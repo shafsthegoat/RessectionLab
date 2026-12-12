@@ -32,6 +32,59 @@ Each 112-byte slot still starts at payload offset `88 + slotIndex * 112`. The ne
 
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
 
+### Input effect evidence
+
+When `started.inputEffects` is true, the same ordered JSON lane also carries
+`{kind: "inputEffects", revision, effects: [...]}`. Each row names the hand
+(`slot`) and the mailbox command (`inputSeq`). A populated revision names the
+tick that sampled the goal, including a sampled goal that produced no control.
+An exchange runs between ticks. Its row names the next POSE revision, where the
+committed exchange will first appear. Mailbox refusals, cancellation and
+replacement before sampling use a null revision.
+
+A controlled tick reports `status`, `operation`, `outcomeClass`,
+`removedSubSamples`, `removedCells` (newly emptied source cells), `movedMm`
+(accepted tip displacement), `rotated`, `toolStateChanged`, `aspiratedMm3`, and
+`contactStop` when applicable. The accepted control and its own dwell supply the
+effects for that hand. CUSA apply also reports `materialChanged` and
+`liquidChanged` from accepted effects and the retained-field comparison.
+An absent cutting target or a stable material field can establish zero retained
+material change. A field stamp alone does not prove a visible change. Irrigation
+can be aspirated within the same control with no retained liquid change. These live
+rows stay ephemeral across replay, saving, and cache publication.
+
+A zero-effect row can carry an explicit `noEffectReason`, such as
+`TARGET_ALREADY_REACHED`, `NO_TISSUE_IN_CUTTING_REGION`, or the engine's refusal
+reason. `noRemovalReason` describes the removal component of an apply that can
+also move the tool or aspirate liquid. An unclassified outcome can have zero
+known measured components and no reason. The meter keeps it unexplained.
+A `cancelled` row for a cancel command names the goal it ended (`setSeq`).
+`NO_GOAL_TO_CANCEL` records an empty hand's cancel request. A goal displaced
+before sampling has its own `superseded` row.
+
+### Latency stamps
+
+Set `RESSECTIONLAB_EPISODE_LATENCY=1` for the hidden episode capture. Each
+relevant command's `inputTiming` event names `inputSeq`, `slot` and the first
+sampling revision, with `mailboxEpochMs`, `tickStartEpochMs`, `tickEndEpochMs`
+and `owedTicks`. Owed ticks are the real-time pacing debt when the writer
+samples the goal. An exchange supplies the start and end of the between-tick
+action and a null debt. The writer records the tick start and end in the
+existing POSE time fields. The optional final eight bytes of the binary
+header, after the padded loop ID, hold a little-endian float64 publication time
+in epoch milliseconds. It times enqueueing the complete POSE or FIELD for
+binary delivery. The main process then stamps receipt of the complete frame.
+The renderer records receipt, admission, submission and the completed fence.
+The hidden capture calibrates the renderer clock against main. Cross-process
+differences near zero can be signed within that calibration error.
+
+When `started.prioritizeCutWall` is true, the first positive removal for each
+goal requests a complete wall sample ahead of the regular interval. The writer
+can still defer a label-wall sample while its worker is occupied. The next
+available sample covers the newest accepted state. A changed wall enters the
+same cumulative FIELD lane and carries its actual sampled revision.
+`episode-first-cut-wall` selects the ordinary interval for every sample.
+
 ### 5. Instruments at start
 
 `started.instruments` is an object keyed by exchange instrument ID. Each entry includes `id`, display `name`, `radiusMm`, the engine's tool fields and available catalogue geometry, `defaultParameters` keyed by parameter name, and `parameterLimits` keyed by parameter name with inclusive `[min, max]` pairs. Revision selectors are outside these controls. The catalogue includes CUSA (`cusa`), Frazier (`frazier_suction`), bipolar (`bipolar_forceps`) and retractor (`brain_retractor`) on the generated test scene. Availability is scene-specific. An exchange still requires the hand to meet the engine's current exchange conditions.

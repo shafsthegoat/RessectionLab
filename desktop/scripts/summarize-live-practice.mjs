@@ -192,6 +192,7 @@ function summarize(dir) {
         wallSeconds:end.wallSeconds,backlogEnd:end.behindTicksEnd,tickMs:end.tickMs,publishMs:end.publishMs,wallFields:end.wall??null}:null,
       displayFps:m?.displayFps??null,responseMs:m?.responseMs??null,responseConditionalOnMatches:true,
       matched:m?.measured??null,inputs:m?.inputs??null,gestureCoverage:e.coverage??null,
+      latencyBudget:m?.latencyBudget??null,latencyClock:e.latencyClock??run.clock??null,load:{start:e.loadStart??null,end:e.loadEnd??null},
       unmatched:m?.unmatched??[],staleGeometry:m?.staleGeometry??null,
       inputAccounting:e.inputAccounting?{counts:e.inputAccounting.counts,commandCounts:e.inputAccounting.commandCounts,
         unexplained:e.inputAccounting.unexplained,

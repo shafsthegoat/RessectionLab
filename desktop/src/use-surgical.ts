@@ -451,7 +451,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
   function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Record<string,{instrument:string;
-    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;gripHolds?:boolean;contact:boolean}>;persistentEpisode?:true;slotGeometryPending?:readonly string[]}){
+    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;gripHolds?:boolean;contact:boolean}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
     if(typeof document==='undefined')return;
     const view=current.current.result?.view;
     const slots=Object.fromEntries(Object.entries(pose.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
@@ -459,7 +459,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:run.id,quantum:pose.quantum,inputSeq:pose.inputSeq,
       seq:pose.seq,stateId:pose.stateId,caseHash:run.caseHash,sceneId:view?.scene?.sceneId??null,operation:pose.operation,status:pose.status,
       outcomeClass:pose.outcomeClass,committedEpochMs:pose.committedEpochMs,startEpochMs:pose.startEpochMs,simulatedS:pose.simulatedS,
-      lagS:pose.lagS,receivedAt:pose.receivedAt,persistentEpisode:pose.persistentEpisode,slotGeometryPending:pose.slotGeometryPending,slots}}));
+      lagS:pose.lagS,receivedAt:pose.receivedAt,persistentEpisode:pose.persistentEpisode,pollEpisodeFence:pose.pollEpisodeFence,slotGeometryPending:pose.slotGeometryPending,slots}}));
   }
   function receiveLive(run:LiveLoopRun,event:LiveEvent,decodedFrom?:number,arrays?:FieldArrays){
     if(!ownsLiveRun(run)||run.finished||run.streamFailed)return;
@@ -564,7 +564,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       onPose:pose=>{
         if(!ownsEpisode(owner))return;
         acceptedPoseEvent({id:owner.run.id,caseHash:source.caseHash},{...pose,stateId:`episode:${owner.run.id}:pose:${pose.quantum}`,
-          seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,slotGeometryPending:owner.run.pendingSlotGeometry,
+          seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,pollEpisodeFence:owner.run.log.started?.pollEpisodeFence===true,slotGeometryPending:owner.run.pendingSlotGeometry,
           slots:Object.fromEntries(Object.entries(pose.slots).map(([n,s])=>[n,{...s,gripHolds:s.held||s.grip}]))});
         const behind=!!(pose.flags&4);
         setEpisodeStatus(s=>s&&s.behind!==behind?{...s,behind}:s);

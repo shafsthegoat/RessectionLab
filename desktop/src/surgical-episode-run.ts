@@ -3,7 +3,7 @@
 // acknowledgements as `episodeInput` without waiting for answers, applies POSE and FIELD frames as they arrive and
 // hands the displayed view to the app. Nothing moves without a tick: the drawn hands are the newest POSE, the drawn
 // fields the newest applied FIELD message.
-import {decodeEpisodeField,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
+import {decodeEpisodeField,decodeEpisodeInputEffects,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED} from './surgical-state-stream.ts';
@@ -216,12 +216,12 @@ export class EpisodeRun {
     if(slot&&transition&&!transition.failed){
       const queued={command,entry};
       if(kind&&guarded){
-        this.discard(transition.after);
+        this.discard(transition.after,'superseded');
         transition.after=undefined;
-        this.discard(transition.transitions.get(kind));
+        this.discard(transition.transitions.get(kind),'superseded');
         transition.transitions.set(kind,queued);
       }else{
-        this.discard(transition.after);
+        this.discard(transition.after,'superseded');
         transition.after=queued;
       }
     }else if(slot&&guarded){
@@ -237,8 +237,9 @@ export class EpisodeRun {
     this.safety.set(slot,{entry:input.entry,done,settle,failed:false,transitions,after});
     this.dispatch(input.command,input.entry);
   }
-  private discard(input?:QueuedInput){
+  private discard(input:QueuedInput|undefined,disposition:'superseded'|'cancelled'='cancelled'){
     if(!input)return;
+    input.entry.disposition=disposition;
     this.sender.refused(input.entry);
     this.resolveGoal(input.entry);
   }
@@ -271,6 +272,7 @@ export class EpisodeRun {
   }
   private dispatch(command:EpisodeCommand,entry:SentCommand){
     const {command:name,...payload}=command;
+    entry.dispatchedAt=performance.now();
     void this.api.episodeInput({episodeId:this.id,command:name,...payload}).then(receipt=>{
       const seq=sequence(receipt?.inputSeq);
       if(receipt?.episodeId===this.id&&receipt.accepted&&seq!==null){
@@ -280,6 +282,7 @@ export class EpisodeRun {
         this.log.refused++;
       }
     }).catch(cause=>{
+      entry.refusalReason=String(cause);
       this.sender.refused(entry);
       this.log.refused++;this.log.failure=String(cause);
     }).finally(()=>{
@@ -297,6 +300,7 @@ export class EpisodeRun {
     const kind=live.kind;
     if(kind==='started'){
       this.log.started=live;
+      this.meter.hasInputEffects=live.inputEffects===true;
       try{
         this.instruments=episodeInstruments(live,this.base.catalog??[]);
         const wall=episodeWall(live.materialBoundary);
@@ -304,6 +308,17 @@ export class EpisodeRun {
       }
       catch(cause){this.protocolError(cause);return;}
       this.schedule();
+    }
+    else if(kind==='inputEffects'&&this.measure){
+      try{for(const effect of decodeEpisodeInputEffects(live))this.meter.effect(effect);}
+      catch(cause){this.protocolError(cause);}
+    }
+    else if(kind==='inputTiming'&&this.measure){
+      const seq=sequence(live.inputSeq);
+      if(seq!==null&&typeof live.revision==='number'&&typeof live.mailboxEpochMs==='number'&&
+        typeof live.tickStartEpochMs==='number'&&typeof live.tickEndEpochMs==='number')
+        this.meter.input(seq,{revision:live.revision,mailboxEpochMs:live.mailboxEpochMs,tickStartEpochMs:live.tickStartEpochMs,
+          tickEndEpochMs:live.tickEndEpochMs,owedTicks:typeof live.owedTicks==='number'?live.owedTicks:null});
     }
     else if(kind==='rate'){if(this.measure)this.log.rates.push({...live,at:performance.now()});}
     else if(kind==='failed')this.failed=String(live.message??live.code??'Episode failed');
@@ -356,9 +371,13 @@ export class EpisodeRun {
   }
   private frame(frame:StreamFrame){
     if(this.finished&&frame.kind!=='field')return;
+    const at=performance.now();
+    if(this.measure&&frame.kind!=='end')
+      this.meter.publication(frame.kind,frame.seq,{publishedEpochMs:frame.publishedEpochMs,
+        mainReceivedEpochMs:frame.mainReceivedEpochMs,rendererAt:at});
     if(frame.kind==='pose'){
       const previous=this.poses.newest;
-      const at=performance.now(),pose=this.poses.take(frame,at);
+      const pose=this.poses.take(frame,at);
       if(!pose)return;
       if(this.measure){
         this.log.poses.push({revision:pose.quantum,inputSeq:pose.inputSeq,at,simulatedS:pose.simulatedS,behind:!!(pose.flags&4)});
@@ -381,7 +400,7 @@ export class EpisodeRun {
     }
     if(frame.kind==='field'){
       // Only the newest waiting FIELD message is applied (to the base it names); older ones are dropped.
-      const skipped=this.pendingField;this.pendingField=frame;this.pendingFieldAt=performance.now();
+      const skipped=this.pendingField;this.pendingField=frame;this.pendingFieldAt=at;
       if(skipped&&this.measure)this.log.fields.push({revision:skipped.seq,base:-1,at:performance.now(),applyMs:0,changed:[],skipped:1});
       if(skipped)this.fieldConsumed(skipped);
       this.schedule();
@@ -430,6 +449,7 @@ export class EpisodeRun {
         Object.assign(this.fieldsView,overlay);
         if(this.measure){
           this.log.fields.push({revision:taken.revision,base:message.base,at:started,applyMs:performance.now()-started,changed:taken.changed,skipped:0});
+          this.meter.appliedField(taken.revision,performance.now());
           if(taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
         }
         if(!this.finished&&!message.final)acknowledgement=taken.revision;

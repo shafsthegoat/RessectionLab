@@ -138,14 +138,14 @@ export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'releas
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}
   |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string};
 export interface SentCommand {seq:number|null;at:number;inputAt:number;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
-  refused?:boolean}
+  refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number}
 
 // Key-ordered JSON (nested objects included): equal goals compare equal whatever their key order.
 const ordered=(v:unknown):unknown=>Array.isArray(v)?v.map(ordered):v&&typeof v==='object'
   ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered((v as Record<string,unknown>)[k])])):v;
 const canonical=(goal:EpisodeGoal|null)=>goal?JSON.stringify(ordered(goal)):'';
 
-/** Per-hand goals at the display rate, sent without waiting for answers. */
+/** Changed per-hand goals from input handlers and display frames, without waiting for answers. */
 export class EpisodeGoalSender {
   private held=new Map<EpisodeSlot,{key:string;entry:SentCommand}>();
   readonly sent:SentCommand[]=[];
@@ -246,11 +246,52 @@ export function pendingGoal(sender:EpisodeGoalSender,slot:EpisodeSlot,drawnInput
 // --- measurement ----------------------------------------------------------------------------------------------------
 const quantile=(values:number[],q:number)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(q*s.length)-1))];};
 
-interface MeterFrame {episodeId:string;at:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;
+interface MeterFrame {episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean}
 type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
+export interface EpisodeInputEffect {
+  inputSeq:number;slot:EpisodeSlot;revision:number|null;status:'accepted'|'partial'|'refused'|'rejected'|'superseded'|'cancelled';
+  operation?:string;outcomeClass?:string|null;noEffectReason?:string|null;noRemovalReason?:string|null;contactStop?:string|null;
+  movedMm?:number;rotated?:boolean;toolStateChanged?:boolean;removedSubSamples?:number;removedCells?:number;aspiratedMm3?:number;
+  liquidChanged?:boolean|null;materialChanged?:boolean|null;setSeq?:number|null;
+}
+const inputEffectStatuses=new Set(['accepted','partial','refused','rejected','superseded','cancelled']);
+export function decodeEpisodeInputEffects(message:Record<string,unknown>):EpisodeInputEffect[]{
+  const {revision,effects}=message;
+  if(!Array.isArray(effects)||revision!==null&&!(typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>0))
+    throw Error('EPISODE_INVALID: input effects envelope');
+  return effects.map(effect=>{
+    if(!effect||!['left','right'].includes(effect.slot)||!Number.isSafeInteger(effect.inputSeq)||effect.inputSeq<1||
+      !inputEffectStatuses.has(effect.status))
+      throw Error('EPISODE_INVALID: input effect identity');
+    for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3']){
+      const value=effect[key];
+      if(value!==undefined&&(!Number.isFinite(value)||value<0||
+        (key==='removedSubSamples'||key==='removedCells')&&!Number.isSafeInteger(value)))
+        throw Error('EPISODE_INVALID: input effect value');
+    }
+    for(const key of ['noEffectReason','noRemovalReason','contactStop','outcomeClass']){
+      if(effect[key]!==undefined&&effect[key]!==null&&typeof effect[key]!=='string')
+        throw Error('EPISODE_INVALID: input effect reason');
+    }
+    for(const key of ['rotated','toolStateChanged','liquidChanged','materialChanged']){
+      if(effect[key]!==undefined&&effect[key]!==null&&typeof effect[key]!=='boolean')
+        throw Error('EPISODE_INVALID: input effect flag');
+    }
+    return {...effect,revision};
+  });
+}
+const cutsMaterial=(effect:EpisodeInputEffect)=>!!(effect.removedSubSamples||effect.removedCells);
+const movesTool=(effect:EpisodeInputEffect)=>!!(effect.movedMm||effect.rotated);
+const physicalEffect=(effect:EpisodeInputEffect)=>cutsMaterial(effect)||movesTool(effect)||
+  !!(effect.toolStateChanged||effect.materialChanged||(effect.liquidChanged??effect.aspiratedMm3));
 type PhysicalEffect='move'|'instrument'|'removal';
+type StreamTiming={publishedEpochMs?:number;mainReceivedEpochMs?:number;rendererAt:number};
+type InputTiming={revision:number;mailboxEpochMs:number;tickStartEpochMs:number;tickEndEpochMs:number;owedTicks:number|null};
+type ResponseMatch={episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;
+  ms:number;frameSerial:number;revision:number;timing:ReturnType<EpisodeResponseMeter['latency']>};
+
 const translated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>Math.hypot(...a.position.map((p,i)=>p-b.position[i]))>.001;
 const rotated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>1-Math.abs(a.quaternion.reduce((sum,v,i)=>sum+v*b.quaternion[i],0))>1e-9;
 const toolMoved=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>translated(a,b)||rotated(a,b);
@@ -264,6 +305,13 @@ export class EpisodeResponseMeter {
   private outcomes=new Map<number,MeterGoal>();
   private cancellations=new Map<number,MeterGoal>();
   private fields:{revision:number;at:number}[]=[];
+  private readonly inputTiming=new Map<number,InputTiming>();
+  private readonly engineEffects=new Map<number,EpisodeInputEffect[]>();
+  hasInputEffects=false;
+  rendererEpochOffset=performance.timeOrigin;
+  private readonly poseTiming=new Map<number,StreamTiming>();
+  private readonly fieldTiming=new Map<number,StreamTiming>();
+  private readonly fieldAppliedAt=new Map<number,number>();
   private frames=new Map<number,MeterFrame>();
   private fences:{serial:number;at:number}[]=[];
   private readonly sender:EpisodeGoalSender;
@@ -282,6 +330,49 @@ export class EpisodeResponseMeter {
     if(event.status==='cancelled'&&event.inputSeq!==null&&event.inputSeq!==event.setSeq)this.cancellations.set(event.inputSeq,event);
   }
   field(revision:number,at:number){this.fields.push({revision,at});}
+  appliedField(revision:number,at:number){this.fieldAppliedAt.set(revision,at);}
+  effect(effect:EpisodeInputEffect){
+    const rows=this.engineEffects.get(effect.inputSeq)??[];
+    rows.push(effect);
+    this.engineEffects.set(effect.inputSeq,rows);
+  }
+  input(seq:number,timing:InputTiming){this.inputTiming.set(seq,timing);}
+  publication(kind:'pose'|'field',revision:number,timing:StreamTiming){
+    (kind==='pose'?this.poseTiming:this.fieldTiming).set(revision,timing);
+  }
+  private latency(s:SentCommand,firstIntentAt:number,f:MeterFrame&{fenceAt:number},effect:PhysicalEffect,revision:number){
+    const input=this.inputTiming.get(s.seq!);
+    const effectPose=this.poses.get(revision)?.pose;
+    const drawnPose=this.poseTiming.get(f.poseRevision),publication=this.poseTiming.get(revision);
+    const field=f.fieldRevision===null?undefined:this.fieldTiming.get(f.fieldRevision);
+    const primary=effect==='removal'?field:drawnPose;
+    const origin=this.rendererEpochOffset;
+    const diff=(a:number|undefined,b:number|undefined)=>a===undefined||b===undefined?null:b-a;
+    const rendererSendEpoch=s.dispatchedAt===undefined?undefined:origin+s.dispatchedAt;
+    const effectEnd=s.goal?.kind==='exchange'?input?.tickEndEpochMs:effectPose?.committedEpochMs||undefined;
+    const readyField=f.fieldRevision===null?undefined:this.fieldAppliedAt.get(f.fieldRevision);
+    return {consumedRevision:input?.revision??null,owedTicks:input?.owedTicks??null,poseRevision:f.poseRevision,fieldRevision:f.fieldRevision,
+      stamps:{inputAt:s.inputAt,firstIntentAt,intentAt:s.at,dispatchAt:s.dispatchedAt,input,pose:publication,drawnPose,field,
+        fieldAppliedAt:readyField,poseAdmittedAt:f.poseAdmittedAt,frameStartedAt:f.frameStartedAt,submittedAt:f.at,fenceAt:f.fenceAt},
+      hops:{
+        inputToFirstIntent:diff(s.inputAt,firstIntentAt),firstIntentToMatchedIntent:diff(firstIntentAt,s.at),
+        inputToIntent:diff(s.inputAt,s.at),intentToSend:diff(s.at,s.dispatchedAt),
+        sendToMailbox:diff(rendererSendEpoch,input?.mailboxEpochMs),
+        mailboxToTick:diff(input?.mailboxEpochMs,input?.tickStartEpochMs),
+        tick:diff(input?.tickStartEpochMs,input?.tickEndEpochMs),
+        consumedToEffect:diff(input?.tickEndEpochMs,effectEnd),
+        effectToPosePublish:diff(effectEnd,publication?.publishedEpochMs),
+        effectToDrawnPosePublish:diff(publication?.publishedEpochMs,drawnPose?.publishedEpochMs),
+        effectToFieldPublish:effect==='removal'?diff(effectEnd,field?.publishedEpochMs):null,
+        fieldToApply:effect==='removal'?diff(field?.rendererAt,readyField):null,
+        publishToMain:diff(primary?.publishedEpochMs,primary?.mainReceivedEpochMs),
+        mainToRenderer:diff(primary?.mainReceivedEpochMs,primary?origin+primary.rendererAt:undefined),
+        poseToAdmission:diff(drawnPose?.rendererAt,f.poseAdmittedAt),
+        interpolationDelay:drawnPose&&f.poseAdmittedAt!==undefined?0:null,
+        readyToFrameStart:diff(effect==='removal'?readyField??field?.rendererAt:f.poseAdmittedAt,f.frameStartedAt),
+        frameCpu:diff(f.frameStartedAt,f.at),submitToFence:diff(f.at,f.fenceAt),
+      }};
+  }
   frame(serial:number,frame:MeterFrame){this.frames.set(serial,frame);}
   fence(serial:number,at:number){if(this.frames.has(serial))this.fences.push({serial,at});}
   summary(){
@@ -293,33 +384,41 @@ export class EpisodeResponseMeter {
     }).sort((a,b)=>a.fenceAt-b.fenceAt);
     const orderedGoals=goals.filter((g):g is SentCommand&{seq:number}=>g.seq!==null&&!g.refused).sort((a,b)=>a.seq-b.seq);
     const inputs=new Map<string,{command:SentCommand;ms:number|null;reason:string}>();
+    const firstIntentAt=new Map<string,number>();
     const commandEvidence=[];
-    const matches:Array<{episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;ms:number;frameSerial:number;revision:number}>=[];
+    const matches:ResponseMatch[]=[];
     const cuttingGoal=(goal:SentCommand|undefined)=>goal?.goal?.kind==='apply'||goal?.goal?.apply===true;
     for(const s of goals){
-      const slot=s.slot!,seq=s.seq;
+      const slot=s.slot!,seq=s.seq,input=`${slot}:${s.inputAt}`;
+      if(!firstIntentAt.has(input))firstIntentAt.set(input,s.at);
       const next=seq===null?undefined:orderedGoals.find(x=>x.slot===slot&&x.seq>seq);
       const beforeTick=seq===null?undefined:lastMatching(poses,({pose})=>pose.inputSeq<seq)?.pose;
       const before=beforeTick?.slots[slot]??this.startSlots[slot];
       const beforeFrame=lastMatching(fenced,f=>f.at<s.at);
       const outcome=seq===null?null:this.outcomes.get(seq);
       const kind=s.goal?.kind??s.command;
-      // A completed activation or deactivation is a persistent state: its first fenced frame may follow the goal's end.
-      const latched=outcome?.status==='done'&&(kind==='activate'||kind==='deactivate');
+      const engineEffects=seq===null?[]:(this.engineEffects.get(seq)??[]).filter(row=>row.slot===slot);
+      const firstPoseEffect=engineEffects.find(effect=>kind==='move'||kind==='steer'?movesTool(effect):
+        effect.toolStateChanged||kind==='withdraw'&&movesTool(effect));
+      const firstCut=engineEffects.find(cutsMaterial);
+      const measuredEffect=(effect:EpisodeInputEffect|undefined)=>!this.hasInputEffects||effect?.revision!=null;
+      // Latched activation and an exchanged tool can first appear in a POSE after the goal event.
+      const latched=outcome?.status==='done'&&(kind==='activate'||kind==='deactivate')||
+        kind==='exchange'&&outcome?.status==='accepted';
       const inWindow=(pose:AcceptedPose|undefined):pose is AcceptedPose=>!!pose&&pose.loopId===episodeId&&seq!==null&&
         pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null;
       if(seq!==null&&!s.refused&&before&&outcome?.status!=='refused'){
         const add=(f:typeof fenced[number],effect:PhysicalEffect,revision:number)=>{
           const elapsed=f.fenceAt-s.inputAt;
-          matches.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:elapsed,frameSerial:f.serial,revision});
+          matches.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:elapsed,frameSerial:f.serial,revision,timing:this.latency(s,firstIntentAt.get(input)!,f,effect,revision)});
           ms=Math.min(ms??elapsed,elapsed);
         };
-        if(!['apply','hold','cancelGoal'].includes(kind)){
+        if(!['apply','hold','cancelGoal'].includes(kind)&&measuredEffect(firstPoseEffect)){
           const effect=kind==='move'||kind==='steer'?'move':'instrument';
           const drawn=fenced.find(f=>{
             const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
-            if(f.at<s.at||!inWindow(pose)||!hand||!sample||toolMoved(hand,sample)||hand.instrument!==sample.instrument||
+            if(f.at<s.at||!inWindow(pose)||f.poseRevision<(firstPoseEffect?.revision??0)||!hand||!sample||toolMoved(hand,sample)||hand.instrument!==sample.instrument||
               hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
             if(kind==='withdraw'&&!hand.inserted&&before.inserted&&beforeFrame?.slots?.[slot]?.visible!==false)return true;
             if(hand.visible===false)return false;
@@ -337,8 +436,15 @@ export class EpisodeResponseMeter {
           });
           if(drawn)add(drawn,effect,drawn.poseRevision);
         }
+        const cutRevision=firstCut?.revision;
+        if(cuttingGoal(s)&&cutRevision!=null){
+          const drawn=fenced.find(f=>f.at>=s.at&&f.poseRevision>=cutRevision&&f.fieldRevision!==null&&
+            f.fieldRevision>=cutRevision&&(f.wallRevision!=null&&f.wallRevision>=cutRevision||
+              !firstCut?.removedSubSamples&&f.wallRevision===undefined&&(f.removal?.revision??-1)>=cutRevision));
+          if(drawn)add(drawn,'removal',cutRevision);
+        }
         const oldCells=beforeFrame?.removal?.cells??this.startRemovedCells;
-        if(cuttingGoal(s)&&oldCells!==undefined){
+        if(!this.hasInputEffects&&cuttingGoal(s)&&oldCells!==undefined){
           const drawn=fenced.find(f=>{
             const revision=f.removal?.revision;
             if(f.at<s.at||f.fieldRevision===null||revision===undefined||f.fieldRevision<revision||
@@ -353,15 +459,21 @@ export class EpisodeResponseMeter {
         }
       }
       const reason=s.refused?'mailbox refused':seq===null?'no mailbox sequence':outcome?.status==='refused'?'goal refused':'no matching physical change in a fenced frame';
-      const tickAtEnd=outcome&&this.poses.get(outcome.revision)?.pose;
-      const target=s.goal?.pose;
-      const atTarget=!!(target&&before&&target.position.every((value,i)=>value===before.position[i])&&
-        (target.quaternion.every((value,i)=>value===before.quaternion[i])||target.quaternion.every((value,i)=>value===-before.quaternion[i])));
+      const observedEffect=engineEffects.some(physicalEffect);
+      const refused=engineEffects.find(effect=>effect.status==='refused'||effect.status==='rejected');
+      const disposition=engineEffects.find(effect=>effect.status==='cancelled'||effect.status==='superseded');
+      const noEffect=engineEffects.length>0&&engineEffects.every(effect=>effect.noEffectReason)&&engineEffects[0];
+      const classificationEvidence=ms!==null?{classification:'applied',reason:'matching physical change in a completed frame'}:
+        refused||s.refused&&!s.disposition?{classification:'refused',reason:refused?.noEffectReason??s.refusalReason??'MAILBOX_REFUSED'}:
+        disposition||s.disposition?{classification:disposition?.status??s.disposition,reason:disposition?.noEffectReason??'RENDERER_SAFETY_QUEUE'}:
+        !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
+        {classification:'unexplained',reason:observedEffect?'engine reported an effect without a matching completed frame':reason};
       commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,reason,
+        ...(this.hasInputEffects?{classificationEvidence,engineEffects}:{}),
         outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,
         next:next?{seq:next.seq,kind:next.goal?.kind??next.command,inputAt:next.inputAt}:null,
-        inputSeqAtGoalEnd:tickAtEnd?.inputSeq??(outcome?.revision===0?0:null),atTarget,applying:cuttingGoal(s)});
-      const input=`${slot}:${s.inputAt}`,existing=inputs.get(input);
+        applying:cuttingGoal(s)});
+      const existing=inputs.get(input);
       if(!existing||ms!==null&&(existing.ms===null||ms<existing.ms))inputs.set(input,{command:s,ms,reason});
     }
     const rows=[...inputs.values()];
@@ -378,7 +490,25 @@ export class EpisodeResponseMeter {
       const waiting=this.fields.find(m=>m.revision>revision&&m.at<f.at-frameMs);
       if(waiting){stale++;staleMs=Math.max(staleMs,f.at-waiting.at);}
     }
-    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,commandEvidence,
+    const perKind=new Map<string,Map<string,ResponseMatch>>();
+    for(const match of matches){
+      const kind=match.effect==='removal'?'apply':match.kind==='steer'?'move':match.kind;
+      const group=perKind.get(kind)??new Map<string,ResponseMatch>();
+      perKind.set(kind,group);
+      const key=`${match.slot}:${match.inputAt}`;
+      if(!group.has(key)||group.get(key)!.ms>match.ms)group.set(key,match);
+    }
+    for(const kind of ['move','activate','deactivate','apply','withdraw','exchange']){
+      if(!perKind.has(kind))perKind.set(kind,new Map());
+    }
+    const stats=(samples:number[])=>({n:samples.length,p50:quantile(samples,.5),p95:quantile(samples,.95)});
+    const latencyBudget=Object.fromEntries([...perKind].map(([kind,group])=>{
+      const matched=[...group.values()];
+      return [kind,{responseMs:stats(matched.map(m=>m.ms)),owedTicks:stats(matched.flatMap(m=>m.timing.owedTicks??[])),
+        hops:Object.fromEntries(Object.keys(matched[0]?.timing.hops??{}).map(hop=>[hop,stats(matched.flatMap(m=>
+          m.timing.hops[hop as keyof typeof m.timing.hops]??[]))]))}];
+    }));
+    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,commandEvidence,latencyBudget,
       responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},
       unmatched:rows.filter(r=>r.ms===null).map(({command:s,reason})=>({seq:s.seq,command:s.goal?.kind??s.command,slot:s.slot,reason})),
       displayFps:span(fenced.map(f=>({at:f.fenceAt})))?(fenced.length-1)/span(fenced.map(f=>({at:f.fenceAt}))):null,

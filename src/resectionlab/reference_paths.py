@@ -22,6 +22,8 @@ rest model with deepcopy instead of using the engine's exact detached graph copi
 ``episode-pial-band-overlay`` merges sparse voxel positions before packing the band.
 ``episode-wall-owned-rows`` uses the existing mask-wall snapshot comparison instead of owned-row revisions.
 ``episode-field-coalescing`` sends every changed FIELD sample before the reader acknowledges the prior one.
+``episode-first-cut-wall`` samples the material wall at its regular interval.
+``episode-frame-fence`` makes the episode viewer poll submitted GPU fences on display refresh.
 
 Hex8 revision-4 coupling paths: ``membrane-block`` recomputes the arachnoid block
 (tangent with its eigen projection, internal force, in-situ support, outward side,

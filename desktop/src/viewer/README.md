@@ -925,6 +925,18 @@ The [hidden episode verifier](../../../docs/rehearsal-performance.md#hidden-veri
 field timings, worker band results and frame submission stages with Chromium long tasks. The wall's sampled
 revision and pending flag accompany the fenced frame.
 
+The live episode applies each accepted POSE directly to the tool meshes.
+The viewer draws the newest admitted tool state in the next eligible frame.
+This exact pose path adds zero interpolation delay.
+The completed fence identifies the submitted frame by serial. Active episode
+fences can be polled on a timer between display refreshes, with one submission
+in flight. The previous refresh-only poll is available through
+`RESECTIONLAB_REFERENCE_PATHS=episode-frame-fence`. The timer checks the
+existing fence. The accepted geometry demand and the worker installation still
+determine when the instruments can be drawn. The receipt retains the POSE
+admission timestamp, any waiting or unsettled geometry, the submitted frame
+serial, and the observed fence completion time.
+
 The persistent episode carries the pial stream's typed rows through to the viewer. Stable range edits write
 into the resident positions for the exact drawn base. First views, skipped bases, and appended vertices merge
 the typed rows with the authenticated opening packet. For pial packets with at least 4,096 rows, the source-motion

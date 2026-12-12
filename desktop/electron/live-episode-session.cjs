@@ -11,7 +11,9 @@
 //   memory           process working sets and JS heap every 10 s (growth first two samples to last two)
 // Nothing here moves a tool or changes a state except through the production controls.
 const assert = require('node:assert/strict');
+const {loadavg} = require('node:os');
 const {gestureSchedule, shaft} = require('./live-scenario.cjs');
+const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37],
@@ -19,7 +21,7 @@ const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' '
 
 // Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
 const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],stale:{},motion:{},
-  wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
+  wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},exchanges:[],longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
   document.documentElement.dataset.episodeHarness='';
   const observer=new PerformanceObserver(list=>{for(const e of list.getEntries())h.longTasks.push({at:e.startTime,ms:e.duration});});
   observer.observe({type:'longtask'});
@@ -35,7 +37,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       labelUploads:d.labelUploads,resources:d.resources,displayWork:d.displayWork,surgicalAppearance:d.surgicalAppearance});
     h.resources={gpu:d.resources,estimatedAllocation:d.estimatedAllocation};
     const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
-    run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseRevision:eng.poseRevision??-1,
+    run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
       fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,
       slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
     if(eng.poseRevision!==null)for(const [slot,hand] of Object.entries(eng.slots??{})){
@@ -51,16 +53,21 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       const s=h.stale[field]??={from:d.submittedAt,last:d.submittedAt,frames:0};s.last=d.submittedAt;s.frames++;
     }
     h.frames++;});
-  document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode;if(run&&!run.finished&&e.detail.completed!==false){run.meter.fence(e.detail.serial,performance.now());h.fences++;}});
+  document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode;if(run&&!run.finished&&e.detail.completed!==false){run.meter.fence(e.detail.serial,e.detail.completionAt);h.fences++;}});
   document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode,wall=e.detail.episodeWall;
     if(!run||run.finished||!e.detail.completed||wall?.episodeId!==run.id)return;
     if(wall.pending)h.wall.pendingFrames++;
     if(wall.ageTicks!==null){h.wall.sampledFrames++;if(wall.ageTicks>0)h.wall.staleFrames++;
       h.wall.maxAgeTicks=Math.max(h.wall.maxAgeTicks,wall.ageTicks);}});
+  document.addEventListener('change',e=>{
+    if(e.target instanceof HTMLSelectElement&&e.target.getAttribute('aria-label')==='Practice instrument')
+      h.exchanges.push({trusted:e.isTrusted,inputAt:e.timeStamp,instrument:e.target.value});
+  },true);
   document.addEventListener('surgical-episode-goal',e=>h.goals.push({...e.detail,at:performance.now()}));
   h.readRun=()=>{
     const run=globalThis.__resectionlabEpisode;
     if(!run)return null;
+    if(h.clock?.valid)run.meter.rendererEpochOffset=h.clock.offset;
     const l=run.log,{frames,fences,motion,stale,wall,longTasks}=h;
     const fieldStages=h.fieldStages.filter(t=>t.at>=l.startedAt&&(!t.episodeId||t.episodeId===run.id));
     const renderTasks=h.renderTasks.filter(t=>t.at>=l.startedAt);
@@ -103,32 +110,13 @@ function episodeCoverage({measured,phases,outcomes}) {
 }
 
 const classes = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'unexplained'];
-const continuous = new Set(['move', 'steer', 'apply']);
 
 /** Classify the same inputs used for latency and keep the evidence for every command sharing their timestamp. */
 function classifyEpisodeInputs(evidence) {
   const inputs = new Map();
   const commands = evidence.map(row => {
-    const {kind, seq, ms, outcome, cancellation, inputSeqAtGoalEnd, next} = row;
-    let classification = 'unexplained', evidence = row.reason;
-    if (ms !== null) {
-      classification = 'applied';
-      evidence = 'physical change in a completed frame';
-    } else if (kind === 'cancelGoal' && cancellation) {
-      classification = 'cancelled';
-      evidence = 'goal ' + cancellation.setSeq + ' ended at revision ' + cancellation.revision;
-    } else if (['refused', 'rejected'].includes(outcome?.status)) {
-      classification = 'refused';
-      evidence = outcome.reason ?? outcome.reasonCode ?? 'engine refused without a reason';
-    } else if (outcome?.status === 'replaced' && continuous.has(kind) && next &&
-      continuous.has(next.kind) && seq !== null && inputSeqAtGoalEnd !== null && inputSeqAtGoalEnd < seq) {
-      classification = 'superseded';
-      evidence = 'replaced before a simulation tick by continuous command ' + next.seq;
-    } else if (outcome?.status === 'done' && kind === 'move' && !row.applying && row.atTarget &&
-      seq !== null && inputSeqAtGoalEnd !== null && inputSeqAtGoalEnd < seq) {
-      classification = 'no-effect-by-law';
-      evidence = 'engine completed the move at the already accepted target without running it';
-    }
+    const {classification, reason: evidence} = row.classificationEvidence ??
+      {classification: 'unexplained', reason: row.reason};
     const classified = {...row, classification, evidence};
     const key = row.slot + ':' + row.inputAt;
     const group = inputs.get(key) ?? [];
@@ -147,8 +135,9 @@ function classifyEpisodeInputs(evidence) {
     unexplained: rows.filter(row => row.classification === 'unexplained')};
 }
 
-async function run({js, q, press, point, until, wait, send, byName, choose, hand, number, snapshot, appMetrics, durationS, seed, log}) {
-  const out = {durationS, seed, phases: [], outcomes: [], memory: [], episodes: [], error: null};
+async function run({js, q, press, point, until, wait, send, byName, hand, number, snapshot, appMetrics, durationS, seed, log}) {
+  const exchangeExternal = process.env.RESSECTIONLAB_EPISODE_EXCHANGE_EXTERNAL === '1';
+  const out = {durationS, seed, loadStart:loadavg(), exchangeExternal, phases: [], outcomes: [], memory: [], episodes: [], error: null};
   const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
     windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1]});
   const now = () => js('performance.now()');
@@ -164,6 +153,9 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   const handState = slot => js(`(()=>{const run=globalThis.__resectionlabEpisode,p=run&&!run.finished?run.poses.newest:null,s=p?.slots[${q(slot)}];
     return s?{instrument:s.instrument,active:s.active,inserted:s.inserted,grip:s.grip,held:s.held,position:s.position}:null})()`);
   await js(install);
+  const {valid, offset, maxErrorMs} = await alignRendererClock(js);
+  out.latencyClock = {valid, offset, maxErrorMs};
+  await js(`window.__episodeHarness.clock=${q(out.latencyClock)}`);
   const checkFailure = async () => {
     const end = await js(`window.__episodeHarness.ends.find(e=>e.failure||e.summary?.status==='failed')??null`);
     if (end) throw Error(end.failure ?? end.summary?.failure?.message ?? 'The sidecar episode failed.');
@@ -259,9 +251,30 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
     await hand(slot); await selectLive();
     try { await wait(() => enabled('Practice instrument'), 'instrument exchange available', 10000); }
     catch { return record(phase, null, {slot, instrument, unavailable: true}); }
-    const at = await now();
-    await choose('Practice instrument', instrument);
-    return record(phase, await outcome(slot, ['exchange'], at), {slot, instrument});
+    if(exchangeExternal){
+      await press('External anatomy view');
+      await until("document.querySelector('[data-accepted-tools]')?.dataset.operativeView==='external'", 10000);
+      await delay(300);
+    }
+    const select = byName('Practice instrument');
+    await point(select);
+    const option = await js(`(()=>{
+      const e=${select},options=[...e.options],target=options.find(o=>o.value===${q(instrument)});
+      const label=target?.label.trim(),key=label?.[0]?.toLowerCase();
+      if(!key||!/[a-z]/.test(key))return null;
+      const ordered=[...options.slice(e.selectedIndex+1),...options.slice(0,e.selectedIndex+1)];
+      if(ordered.find(o=>!o.disabled&&o.label.trim().toLowerCase().startsWith(key))!==target)return null;
+      e.focus();
+      return {label,key,at:performance.now()};
+    })()`);
+    if(!option)return record(phase, null, {slot, instrument, unavailable:true});
+    const code = 'Key' + option.key.toUpperCase(), vk = code.charCodeAt(3);
+    await send('dispatchKeyEvent', {type:'keyDown',key:option.key,code,text:option.key,
+      windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk});
+    await send('dispatchKeyEvent', {type:'keyUp',key:option.key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk});
+    const input = await js(`window.__episodeHarness.exchanges.find(e=>e.inputAt>=${option.at}&&e.instrument===${q(instrument)})??null`);
+    const result = input?.trusted ? await outcome(slot, ['exchange'], option.at) : null;
+    return record(phase, result, {slot, instrument, input, label:option.label, external:exchangeExternal});
   };
   const sampleMemory = async () => {
     const renderer = await js(`({heap:performance.memory?{used:performance.memory.usedJSHeapSize,total:performance.memory.totalJSHeapSize}:null,
@@ -356,9 +369,12 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
           const ex=await exchange(`exchange-${cycle}`, 'left', other);
           if(ex.outcomeClass==='accepted'){
             await wait(async () => (await handState('left'))?.instrument===other, 'left exchanged', 15000);
-            const label=await js(`(${byName('Practice instrument')})?.selectedOptions[0]?.textContent.trim()??''`);
-            ex.handCard=await checkHandCard('left', label);
-            ex.confirmed=!!label&&ex.handCard.matched;
+            ex.handCard=await checkHandCard('left', ex.label);
+            ex.confirmed=ex.input?.trusted===true&&ex.handCard.matched;
+          }
+          if(exchangeExternal){
+            await delay(600);
+            await press('Surgeon / Microscope');
           }
         }
       }
@@ -375,6 +391,7 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   out.measured = measurement ? measured : null;
   out.sent = sentInputs ?? [];
   if (out.measured?.meter?.commandEvidence) {
+    out.loadEnd = loadavg();
     out.inputAccounting = classifyEpisodeInputs(out.measured.meter.commandEvidence);
     delete out.measured.meter.commandEvidence;
   }

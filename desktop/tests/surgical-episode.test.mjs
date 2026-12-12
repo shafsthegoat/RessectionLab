@@ -4,7 +4,7 @@
 // reference consumer is tests/surgical-episode-crossstack.mjs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {decodeEpisodeField,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
+import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
 
 const pad=n=>(8-n%8)%8;
@@ -146,6 +146,40 @@ test('the physical meter rejects removal from another hand, an older capture or 
   }
 });
 
+test('the episode meter uses per-hand sub-cell evidence and waits for the matching wall fence',()=>{
+  const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=sender.sent.length+1;return true;},()=>5);
+  const slot={position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true};
+  const meter=new EpisodeResponseMeter(sender,{left:slot,right:slot},'ep');
+  meter.hasInputEffects=true;
+  sender.once({kind:'apply',slot:'left'},1);
+  sender.once({kind:'apply',slot:'right'},2).dispatchedAt=5;
+  meter.rendererEpochOffset=1000;
+  meter.input(2,{revision:3,owedTicks:4,mailboxEpochMs:1005.5,tickStartEpochMs:1006,tickEndEpochMs:1007});
+  meter.pose({loopId:'ep',quantum:3,inputSeq:2,simulatedS:.075,committedEpochMs:1007,slots:{}},7.5);
+  meter.publication('pose',3,{publishedEpochMs:1007,mainReceivedEpochMs:1007.25,rendererAt:7.5});
+  meter.publication('field',4,{publishedEpochMs:1007.5,mainReceivedEpochMs:1007.75,rendererAt:8});
+  meter.appliedField(4,8.25);
+  const right={inputSeq:2,slot:'right',status:'accepted',removedSubSamples:6,removedCells:0};
+  const left={inputSeq:1,slot:'left',status:'accepted',noEffectReason:'NO_TISSUE_IN_CUTTING_REGION',
+    aspiratedMm3:.5,liquidChanged:false,materialChanged:false};
+  for(const effect of decodeEpisodeInputEffects({revision:3,effects:[left,right]}))meter.effect(effect);
+  // The displayed cell total is unchanged. Revision 3 contributes a traceable,
+  // visible cut only once that revision's wall is installed and fenced.
+  for(const serial of [1,2]){
+    meter.frame(serial,{episodeId:'ep',poseRevision:4,at:8.5+serial,fieldRevision:4,wallRevision:serial+1,frameStartedAt:8.5,
+      poseAdmittedAt:7.75,
+      slots:{},removal:{subSamples:null,cells:10,revision:1}});
+    meter.fence(serial,10+serial);
+  }
+  const {matches,commandEvidence} = meter.summary();
+  assert.deepEqual(matches.map(m=>[m.slot,m.frameSerial,m.revision]),[['right',2,3]]);
+  const {hops,owedTicks,consumedRevision}=matches[0].timing;
+  assert.deepEqual([hops.sendToMailbox,hops.tick,hops.effectToFieldPublish,hops.fieldToApply,hops.submitToFence,
+    owedTicks,consumedRevision],[.5,1,.5,.25,1.5,4,3]);
+  assert.deepEqual(commandEvidence.map(row=>row.classificationEvidence.classification),['no-effect-by-law','applied']);
+  assert.throws(()=>decodeEpisodeInputEffects({revision:3,effects:[{...right,removedSubSamples:-1}]}),/effect value/);
+});
+
 test('a completed activation may first be fenced after its goal ended; a refused one and a move may not',()=>{
   const hand=(active=false,z=0)=>({instrument:'cusa',position:[0,0,z],quaternion:[0,0,0,1],active,inserted:true,visible:true,outcomeClass:null});
   for(const [mode,expected] of [['activate-done',1],['activate-refused',0],['move-done',0]]){
@@ -166,6 +200,22 @@ test('a completed activation may first be fenced after its goal ended; a refused
     assert.equal(summary.measured,expected,mode);
     if(expected)assert.equal(summary.responseMs.p50,8,mode);
   }
+});
+
+test('an exchange can first match the POSE after the between-tick action',()=>{
+  const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=1;return true;},()=>3);
+  const track=new EpisodePoseTrack();
+  const before=track.take(poseFrame(1,0,[0,0,0]),1);
+  const after=track.take(poseFrame(2,1,[0,0,0],.05,{instrument:'frazier_suction'}),4);
+  const meter=new EpisodeResponseMeter(sender,before.slots,before.loopId);
+  meter.hasInputEffects=true;
+  sender.once({kind:'exchange',slot:'right',instrument:'frazier_suction'},2);
+  meter.pose(before,1);meter.pose(after,4);
+  meter.goal({setSeq:1,inputSeq:1,status:'accepted',revision:1});
+  meter.effect({inputSeq:1,slot:'right',revision:2,status:'accepted',toolStateChanged:true});
+  meter.frame(1,{episodeId:before.loopId,poseRevision:2,fieldRevision:0,at:5,slots:after.slots,removal:null});
+  meter.fence(1,6);
+  assert.deepEqual(meter.summary().matches.map(row=>[row.kind,row.ms,row.revision]),[['exchange',4,2]]);
 });
 
 test('episode POSE distinguishes per-hand contact and absent outcomes from state contact',()=>{

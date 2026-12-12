@@ -438,7 +438,7 @@ export class VolumeRenderer {
   /** POSE stream adapter (contracts STATE-STREAM.md R1): an accepted quantum's instrument poses, delivered outside
    * React, are drawn on the next refresh over the installed (possibly older) tissue state of the same scene, and
    * kept over older full states until a full state of that id arrives or the loop ends. */
-  private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];persistentEpisode?:true}|null=null;
+  private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];persistentEpisode?:true;pollEpisodeFence?:boolean;admittedAt:number}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
   private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;};
   // A live state's material band goes to the band worker on receipt; its result waits for the state's install.
@@ -461,7 +461,7 @@ export class VolumeRenderer {
   /** Hidden A/B check of the material band build (verify-live-practice --band-ab): rebuild the held band. */
   private readonly onRebuildBand=()=>{if(this.sourceScene?.rebuildMaterialBand())this.requestRender();};
   acceptPosePacket(packet:{loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
-    slotGeometryPending?:readonly string[];
+    pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[];
     slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean}>}|null|undefined){
     const interaction=this.surgicalInteraction,installed=interaction?.view;
     if(!packet?.slots||!installed||!interaction?.practiceHud||interaction.preview||installed.stateId===packet.stateId)return;
@@ -481,8 +481,9 @@ export class VolumeRenderer {
       slots[name]={...toolState,position:[...pose.position] as Point3,quaternion:[...pose.quaternion] as [number,number,number,number],
         active:pose.active??base.active,inserted:pose.inserted??base.inserted};
     }
-    this.posePacket={loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,persistentEpisode:packet.persistentEpisode};
+    this.posePacket={loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
     this.showAcceptedPoses({...interaction,view:{...installed,stateId:packet.stateId,slots}},false,packet.persistentEpisode,pending);
+    this.posePacket.admittedAt=performance.now();
   }
   private refinementStarted=0;
   private readonly onControlsStart = () => { this.interaction.start(); };
@@ -3834,7 +3835,7 @@ export class VolumeRenderer {
       operativeVesselSurfaces:this.displayedOperativeVessels(),
       sourceSurfaces:this.sourceScene?this.sourceScene.summary():this.sourceAsset?{refused:this.sourceRefusal}:null,
       picking:this.picking?.stats()??null,
-      episodeWall,engineFrame}}));
+      episodeWall,engineFrame,episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));
     if(surgicalAnimationActive)this.needsFrame=true;
     const pulse=this.scenarios?.tick(performance.now(),!!this.microscopeTissueView());
     if(pulse!=null&&!this.scenarioPulse)this.scenarioPulse=setTimeout(()=>{this.scenarioPulse=undefined;this.requestRender(false);},pulse);
@@ -3858,15 +3859,17 @@ export class VolumeRenderer {
     // polled back to back only around its predicted completion.
     const pathTraced=scanQuality?.mode==='cinematic'&&scanQuality.shadowSampling==='path-traced';
     const pace=pathTraced?interactive?'motion':this.scanVolume.cinematicPace:null;
+    const pollEpisodeFence=this.posePacket?.pollEpisodeFence===true;
+    const pollFenceSoon=pace==='fast'||pace==='motion'||pollEpisodeFence;
     if(pace==='motion'){this.motionSerials.add(serial);if(this.motionSerials.size>16)this.motionSerials.delete(this.motionSerials.values().next().value!);}
     const poll=(time?:number)=>{
       this.gpuPoll=0;
-      if(this.disposed||this.graphicsLost||(pace==='fast'||pace==='motion')&&this.gpuSync!==sync)return;
+      if(this.disposed||this.graphicsLost||this.gpuSync!==sync)return;
       if(pace==='motion'&&time!==undefined)this.motionBudget.frame(time);
       let status:number;try{status=gl.clientWaitSync(sync,0,0);}catch{status=gl.WAIT_FAILED;}
       if(status===gl.TIMEOUT_EXPIRED){
         if(pace==='fast'&&this.restFence.eager(performance.now()-frameStarted))nextTask(poll);
-        else if(pace==='fast'||pace==='motion')pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
+        else if(pollFenceSoon)pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
         return;}
       gl.deleteSync(sync);this.gpuSync=null;
       const completionAt=performance.now(),elapsed=completionAt-frameStarted;
@@ -3892,6 +3895,9 @@ export class VolumeRenderer {
         this.canvas.dispatchEvent(new CustomEvent('anatomy-refined',{bubbles:true,detail:{completed,milliseconds:performance.now()-refinement,volume:this.scanVolume.active}}));
       }
       if(this.needsFrame||this.continuousActive()){this.needsFrame=false;if(!this.frame){
+        const newerAccepted=this.posePacket?.quantum!==engineFrame?.poseRevision||this.surgicalInteraction?.view!==renderedView;
+        const refreshIntervalMs=1000/60;
+        if(pollEpisodeFence&&!newerAccepted&&elapsed<refreshIntervalMs){this.requestRender(false);return;}
         if(pace==='paced'&&this.scanVolume.cinematicPace==='paced')this.refineTimer=setTimeout(()=>{
           this.refineTimer=undefined;
           if(!this.disposed&&!this.graphicsLost&&!this.frame&&!this.rendering&&!this.gpuSync){this.controls.update();this.render();}
@@ -3900,7 +3906,8 @@ export class VolumeRenderer {
       }}
     };
     this.rendering=false;
-    if(pace==='fast')pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
+    if(pollEpisodeFence)setTimeout(poll,4);
+    else if(pace==='fast')pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
   }
 
   dispose(): void {

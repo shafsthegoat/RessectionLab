@@ -2036,6 +2036,7 @@ class EpisodeRunner:
         self.publish_wall = bool(publish_wall)
         self._cond = threading.Condition()
         self._mail = []
+        self._measure_latency = os.environ.get('RESSECTIONLAB_EPISODE_LATENCY') == '1'
         self._stop = None
         self._stop_seq = None
         self._seq = 0
@@ -2049,6 +2050,7 @@ class EpisodeRunner:
     def post(self, command, **payload):
         """Queue one command (EPISODE_COMMANDS); returns the sequence number it was assigned (1, 2, ...: the stream's
         ``inputSeq`` once the episode applied it), or False once the episode is stopping."""
+        received_at = self.clock() if self._measure_latency and command == 'setGoal' else None
         if command not in EPISODE_COMMANDS:
             raise ValueError('EPISODE_INVALID: command')
         if command == 'setGoal':
@@ -2080,7 +2082,7 @@ class EpisodeRunner:
                 if command == 'requestView':
                     self._view_request_seq = self._seq
                     self._mail = [item for item in self._mail if item[1] != 'requestView']
-                self._mail.append((self._seq, command, payload))
+                self._mail.append((self._seq, command, payload, received_at))
             self._cond.notify_all()
             return self._seq
 
@@ -2130,6 +2132,37 @@ class EpisodeRunner:
         input_seq = [0]
         publication_rows, terminal_records, view_rows = [], {}, []
         mailbox_ms = 0.
+        arrivals = {}
+        exchanges = {}
+        first_cut_goal = {}
+        urgent_wall_revision = 0
+        prioritize_cut_wall = wall is not None and not reference_paths.use_reference('episode-first-cut-wall')
+        epoch_offset = time.time() - self.clock()
+
+        def epoch_ms(at):
+            return (epoch_offset + at) * 1000.
+
+        def publication_time():
+            return epoch_ms(self.clock()) if self._measure_latency else None
+
+        def report_input_timing(seq, slot, revision, begin, end, owed):
+            arrived = arrivals.pop(seq, None)
+            if arrived is not None:
+                emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'inputTiming',
+                      'inputSeq': seq, 'slot': slot, 'revision': revision, 'owedTicks': owed,
+                      'mailboxEpochMs': epoch_ms(arrived), 'tickStartEpochMs': epoch_ms(begin),
+                      'tickEndEpochMs': epoch_ms(end)})
+
+
+        def report_input_effects(revision, effects):
+            if effects:
+                emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'inputEffects',
+                      'revision': revision, 'effects': effects})
+
+        def disposition(seq, slot, status, reason, revision=None, **details):
+            if seq is not None:
+                report_input_effects(revision, [{'inputSeq': seq, 'slot': slot, 'status': status,
+                                               'noEffectReason': reason, **details}])
 
         def send(kind, payload, count):
             if emit_binary is not None:
@@ -2154,7 +2187,8 @@ class EpisodeRunner:
                     stats['wallRecordRows'] += len(keys)
             payload = episode_field_payload(revision, base, records, field_revisions=revisions, final=final,
                                             record_bytes=record_bytes)
-            send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, revision, revision, input_seq[0], payload),
+            send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, revision, revision, input_seq[0], payload,
+                                            published_epoch_ms=publication_time()),
                  'fieldBytes')
             stats['fieldMessages'] += 1
 
@@ -2170,18 +2204,28 @@ class EpisodeRunner:
                   'position': len(engine.actions)})
 
         def publish(revision, engine_, row):
-            nonlocal mailbox_ms
+            nonlocal mailbox_ms, urgent_wall_revision
             started = self.clock()
             timings = {} if profile_publication else None
             record_bytes = {} if profile_publication else None
             meta = {'simulatedS': row['simSeconds'], 'lagS': row['behindTicks'] / loop.rate, 'status': 'accepted',
-                    'operation': None, 'stateId': pending_state[0], 'controls': row['controls']}
+                    'operation': None, 'stateId': pending_state[0], 'controls': row['controls'],
+                    **({'startEpochMs': epoch_ms(row['startedAt']), 'committedEpochMs': epoch_ms(row['endedAt'])}
+                       if self._measure_latency else {})}
             pending_state[0] = None
             flags = stream.BEHIND if row['behindTicks'] > 0 else 0
             send(stream.POSE, stream.frame(stream.POSE, self.episode_id, revision, revision, input_seq[0],
-                                           stream.pose_payload(engine_, meta, flags=flags)), 'poseBytes')
+                                           stream.pose_payload(engine_, meta, flags=flags),
+                                           published_epoch_ms=publication_time()), 'poseBytes')
             stats['poses'] += 1
             after_pose = self.clock() if profile_publication else None
+            if prioritize_cut_wall:
+                for slot, effect in row['effects'].items():
+                    if effect.get('removedSubSamples') or effect.get('removedCells'):
+                        seq = row['sampled'][slot]
+                        if first_cut_goal.get(slot) != seq:
+                            first_cut_goal[slot] = seq
+                            urgent_wall_revision = revision
             sample_wall(engine_, revision, row['simSeconds'])
             after_wall = self.clock() if profile_publication else None
             publisher.sample(engine_, revision, timings=timings)
@@ -2192,6 +2236,18 @@ class EpisodeRunner:
                 send_fields(revision, record_bytes=record_bytes)
             if wall is not None:
                 wall_ages.append(revision - publisher.current[stream.WALL][0])
+            report_input_effects(revision, [
+                {'inputSeq': row['sampled'][slot], 'slot': slot, **effect,
+                 'outcomeClass': _goal_outcome(effect['status'], effect.get('contactStop') or effect.get('noEffectReason'))['outcomeClass']}
+                for slot, effect in row['effects'].items()])
+            for slot, seq in row['sampled'].items():
+                if seq in arrivals:
+                    due = loop.due()
+                    owed = max(0, math.floor((row['startedAt'] - due) * loop.rate) + 1)
+                    report_input_timing(seq, slot, revision, row['startedAt'], row['endedAt'], owed)
+            for seq, (slot, begin, end) in exchanges.items():
+                report_input_timing(seq, slot, revision, begin, end, None)
+            exchanges.clear()
             spent = (self.clock() - started) * 1e3
             if profile_publication:
                 timings.update(pose=(after_pose - started) * 1e3, wall=(after_wall - after_pose) * 1e3,
@@ -2225,6 +2281,7 @@ class EpisodeRunner:
                 window.update(t=now, rows=0, sim=row['simSeconds'], tick=[], publish=[], bytes=0)
 
         loop = EpisodeLoop(engine, real_time=False, publish=publish, clock=self.clock, on_commit=on_commit,
+                           report_control_effects=True,
                            tick_budget_s=self.tick_budget_s or min(TICK_BUDGET_S, 1. / engine.state['worldClockV2']['rateHz']))
         self.loop = loop
         intervals = {stream.PIAL: publisher.pial_interval_s, 'viewFields': VIEW_FIELD_INTERVAL_S, **_SLOW_VIEW_FIELDS}
@@ -2233,7 +2290,9 @@ class EpisodeRunner:
         emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', 'loop': LOOP_SCHEMA,
               'rateHz': loop.rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time, 'stateId': last['stateId'],
               'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS, 'fieldIntervalsSeconds': intervals,
-              'pialRows': publisher.pial_rows,
+              'pialRows': publisher.pial_rows, 'inputEffects': True,
+              'pollEpisodeFence': not reference_paths.use_reference('episode-frame-fence'),
+              'prioritizeCutWall': prioritize_cut_wall,
               'movedPublished': publisher.moved, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S,
               **({'materialBoundary': wall.metadata} if wall is not None else {}),
               'instruments': _episode_instruments(engine),
@@ -2247,7 +2306,7 @@ class EpisodeRunner:
         view_closed = threading.Event()
         view_future, pending_view = None, None
         field_future, field_bucket = None, None
-        wall_future, wall_bucket = None, None
+        wall_future, wall_bucket, wall_sampled = None, None, 0
         stats.update(wallRecordBytes=0, wallRecordRows=0)
         view_fields = EpisodeViewFields(self.episode_id)
 
@@ -2287,7 +2346,7 @@ class EpisodeRunner:
             publisher.install_wall(wall.buffer, source, revision)
 
         def sample_wall(current, revision, simulated):
-            nonlocal wall_future, wall_bucket
+            nonlocal wall_future, wall_bucket, wall_sampled
             if wall is None:
                 return
             if wall_future is not None:
@@ -2297,7 +2356,7 @@ class EpisodeRunner:
                 wall_future = None
             interval = publisher.pial_interval_s
             bucket = math.floor(simulated / interval + 1e-9) if interval else revision
-            if bucket == wall_bucket:
+            if bucket == wall_bucket and urgent_wall_revision <= wall_sampled:
                 return
             if wall.label:
                 if ((view_future is not None and not view_future.done())
@@ -2313,14 +2372,14 @@ class EpisodeRunner:
                         snapshot = current.fork()
                         wall_future = view_worker.submit(build_wall, snapshot, revision, None if edits is False else edits)
                         wall.inputs = wall.label_inputs(snapshot)
-                        wall_bucket = bucket
+                        wall_bucket, wall_sampled = bucket, revision
                         return
             else:
                 started = self.clock()
                 wall.sample_mask(current, revision)
                 wall.build_ms.append((self.clock() - started) * 1e3)
             publisher.install_wall(wall.buffer, revision, revision)
-            wall_bucket = bucket
+            wall_bucket, wall_sampled = bucket, revision
 
         def sample_view_fields(current, revision, simulated):
             nonlocal field_future, field_bucket
@@ -2374,30 +2433,57 @@ class EpisodeRunner:
             for goal in loop.ended[reported:]:
                 # inputSeq: the cancelGoal (or stopEpisode) that ended a cancelled goal, else the setGoal that created
                 # it; setSeq is always the creating setGoal (a goal that is cancelled would otherwise lose it).
+                if goal.input_seq in arrivals and goal.status in ('replaced', 'cancelled'):
+                    arrivals.pop(goal.input_seq)
+                if not goal.sampled and goal.status in ('replaced', 'cancelled'):
+                    disposition(goal.input_seq, goal.goal['slot'],
+                                'superseded' if goal.status == 'replaced' else 'cancelled',
+                                'REPLACED_BEFORE_TICK' if goal.status == 'replaced' else 'CANCELLED_BEFORE_TICK')
                 ended_by = goal.end_seq if goal.status == 'cancelled' and goal.end_seq is not None else goal.input_seq
                 emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                       'slot': goal.goal['slot'], 'goal': goal.goal['kind'], 'status': goal.status, 'reason': goal.reason,
                       'inputSeq': ended_by, 'setSeq': goal.input_seq, **_goal_outcome(goal.status, goal.reason)})
             reported = len(loop.ended)
 
-        def apply(seq, command, payload):
+        def apply(seq, command, payload, received_at):
             nonlocal pending_view
             input_seq[0] = seq
             if command == 'setGoal':
+                if received_at is not None:
+                    arrivals[seq] = received_at
+                begin = self.clock() if received_at is not None else None
+                goal = payload['goal']
+                slot = goal['slot']
+                previous_tool = engine.state['slots'][slot]['instrument'] if goal['kind'] == 'exchange' else None
                 try:
                     outcome = loop.set_goal(payload['goal'], seq)
                 except ValueError as error:
+                    arrivals.pop(seq, None)
+                    disposition(seq, slot, 'refused', str(error))
                     emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                           'slot': payload['goal']['slot'], 'goal': payload['goal']['kind'], 'status': 'refused',
                           'reason': str(error), 'inputSeq': seq, 'setSeq': seq, **_goal_outcome('refused', str(error))})
                     return
                 if outcome is not None:
+                    status = outcome['status']
+                    changed = previous_tool != engine.state['slots'][slot]['instrument']
+                    reason = outcome.get('reason') if status == 'rejected' else None if changed else 'TOOL_ALREADY_SELECTED'
+                    disposition(seq, slot, status, reason, loop.revision + 1 if status != 'rejected' else None,
+                                toolStateChanged=changed, operation='exchange',
+                                outcomeClass=_goal_outcome(status, outcome.get('reason'))['outcomeClass'])
+                    if begin is not None and status != 'rejected':
+                        exchanges[seq] = (slot, begin, self.clock())
+                    else:
+                        arrivals.pop(seq, None)
                     emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                           'slot': payload['goal']['slot'], 'goal': 'exchange', 'status': outcome['status'],
                           'reason': outcome.get('reason'), 'inputSeq': seq, 'setSeq': seq,
                           **_goal_outcome(outcome['status'], outcome.get('reason'))})
             elif command == 'cancelGoal':
-                loop.cancel_goal(payload['slot'], seq)
+                cancelled = loop.cancel_goal(payload['slot'], seq)
+                disposition(seq, payload['slot'], 'cancelled' if cancelled else 'accepted',
+                            'CANCELLED_GOAL' if cancelled else 'NO_GOAL_TO_CANCEL',
+                            setSeq=cancelled.input_seq if cancelled else None)
             elif command == 'episodeAck':
                 publisher.ack(payload['revision'])
             elif command == 'requestView':

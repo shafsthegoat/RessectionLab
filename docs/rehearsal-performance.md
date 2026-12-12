@@ -4023,12 +4023,31 @@ viewer installation for the same revision, counting overlapping time once and re
 Later worker installations have their own timings.
 See the [viewer contract](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
 
-The receipt classifies every hand command and keeps the commands behind each timed input. An applied command has
+The A4 receipt classifies hand commands and keeps the commands behind each timed input. An applied command has
 a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.
 A continuous target is superseded if the engine replaced it before a simulation tick could use it.
 A move that completed at an already accepted target without running is recorded as having no effect.
 An accepted apply with no visible removal still needs per-command physical outcome evidence. Unexplained input
 rows retain their sequence and evidence. The meter retains the original matched-fence latency distribution.
+
+The optional episode latency budget (`RESSECTIONLAB_EPISODE_LATENCY=1`)
+joins the trusted input and its first intent to the intent that reached a
+matching frame, the dispatched command, mailbox receipt, first consuming tick
+and its pacing debt, the effect tick,
+publication and IPC, the actual viewer admission, frame submission, and GPU
+fence. The JSON summary includes sample count, p50 and p95 for each hop per
+operation. POSE and FIELD are timed separately, and a missing hop has zero
+samples. Report the first observed physical response for each input and the
+first material-removal fence for apply. The latter can arrive after the
+controlled tick while the wall is being sampled and installed.
+
+With `started.inputEffects`, the meter requires the engine's sequence- and
+hand-attributed control evidence. It classifies a no-effect operation from
+the engine's own reason. A positive response requires a matching completed
+frame. Sub-cell removal can match an installed wall even when the number
+of emptied cells stays the same. A physical effect without a matching
+completed frame remains unexplained. See the
+[episode stream contract](episode-stream-contract.md#input-effect-evidence).
 
 Large pial changes and material-wall poses run in the source-motion worker. Small pial edits still use their
 dirty ranges and update the installed attributes. WebGL frames with released FIELD geometry still pending

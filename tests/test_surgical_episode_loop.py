@@ -9,7 +9,7 @@ from resectionlab import surgical_world_clock as world_clock
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_episode_loop import CHECKPOINT_PERIOD_S, EpisodeLoop, validate_goal
 
-from test_surgical_stepping_revision_3 import CUT, coupon, pose
+from test_surgical_stepping_revision_3 import CUT, coupon, pose, prepared
 
 DOWN = [1., 0., 0., 0.]
 
@@ -63,6 +63,30 @@ def goals_episode(loop):
     loop.set_goal({'kind': 'withdraw', 'slot': 'left', 'distanceMm': 5.}); until_idle()
     loop.set_goal({'kind': 'move', 'slot': 'right', 'pose': pose([-8., 60., 84.8])}); until_idle()
     loop.run(ticks=20)
+
+
+def test_tick_effects_are_per_hand_and_excluded_from_the_recording():
+    observed = prepared(3, opened=True)
+    stock = observed.fork()
+    controls = [{'slot': 'left', 'operation': 'move', 'path': [pose([12., 60.15, 90.])]},
+                {'slot': 'right', 'operation': 'apply', 'parameters': CUT}]
+    action = world_clock.quantum_of({}, controls)
+    before = (stock.state_id, stock.state['elapsedSeconds'], set(stock.state['removed']))
+    evidence = {}
+    with_evidence = observed.tick_uncommitted(action, control_evidence=evidence)
+    without = stock.tick_uncommitted(action)
+    assert with_evidence == without
+    assert evidence['left']['movedMm'] == pytest.approx(.15)
+    assert evidence['left']['removedSubSamples'] == evidence['left']['removedCells'] == 0
+    removed = [row['removalFieldV1']['carvedSubSamples'] for row in without['events']
+               if row['kind'] == 'cusa_contact' and 'removalFieldV1' in row]
+    assert removed and evidence['right']['removedSubSamples'] == sum(removed)
+    assert evidence['right']['movedMm'] == 0
+    assert '_episode_control_evidence' not in observed.__dict__
+    commit = {'slot': 'left', 'operation': 'quanta', 'controls': [with_evidence['action']['controls']]}
+    for engine, outcome in ((observed, with_evidence), (stock, without)):
+        engine.commit_ticks(commit, [outcome], before_id=before[0], before_time=before[1], before_removed=before[2])
+    assert observed.snapshot() == stock.snapshot()
 
 
 def test_the_episode_loop_records_compact_actions_that_replay_to_the_same_ids():

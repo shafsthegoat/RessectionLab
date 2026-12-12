@@ -156,6 +156,8 @@ class Goal:
         self.end_seq = None
         self.ticks = 0
         self.status = 'active'
+        self.sampled = 0
+        self.no_effect_reason = None
         self.reason = None
         self.retracted = 0.
         self.limit = None if 'seconds' not in goal else max(1, round(goal['seconds'] * rate))
@@ -166,6 +168,7 @@ class Goal:
     def control(self, engine):
         """This tick's control, or None (the goal has nothing to do this tick; a finished goal is then removed)."""
         from .surgical_live_loop import steer_pose
+        self.no_effect_reason = None
         goal, tick = self.goal, 1. / self.rate
         kind, slot = goal['kind'], goal['slot']
         state = engine.state['slots'][slot]
@@ -199,6 +202,7 @@ class Goal:
         if kind == 'steer':
             velocity = np.asarray(goal['velocityMmPerSecond'])
             if not velocity.any() and not goal['apply']:
+                self.no_effect_reason = 'ZERO_STEERING_VELOCITY'
                 return None
             end = (np.asarray(state['position'], float) + velocity * tick).tolist()
             return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move',
@@ -212,6 +216,7 @@ class Goal:
             self.finish('refused', blocked)
             return None
         if not moved:
+            self.no_effect_reason = 'TARGET_ALREADY_REACHED'
             self.finish('done')
             return None
         return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move', 'path': [pose],
@@ -222,7 +227,7 @@ class EpisodeLoop:
     """The single writer of one revision-3 practice episode (see the module docstring)."""
 
     def __init__(self, engine, *, real_time=False, watchdog_s=math.inf, publish=None, clock=time.perf_counter,
-                 tick_budget_s=TICK_BUDGET_S, on_commit=None):
+                 tick_budget_s=TICK_BUDGET_S, on_commit=None, report_control_effects=False):
         if not world_clock.revision_3(engine):
             raise ValueError('EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3')
         refusal = engine.uncommitted_ticks_refusal()
@@ -235,6 +240,7 @@ class EpisodeLoop:
         self.tick_budget_s = tick_budget_s
         # ``on_commit(result, action)`` after each recorded action (the bridge installs the committed state).
         self.on_commit = on_commit
+        self.report_control_effects = report_control_effects
         self.goals = {}
         self.ended = []
         self.revision = 0
@@ -370,6 +376,7 @@ class EpisodeLoop:
             goal.end_seq = input_seq
             self.ended.append(goal)
             self._note_end(slot, goal)
+        return goal
 
     def cancel(self, reason='Cancelled.'):
         self.cancelled = reason
@@ -464,10 +471,18 @@ class EpisodeLoop:
                 time.sleep(pause)
         begin = self.clock()
         controls = {}
+        sampled, effects = {}, {}
         for slot in sorted(self.goals):
             goal = self.goals[slot]
+            sampled[slot] = goal.input_seq
+            goal.sampled += 1
             self._note_goal(slot, goal)
             control = goal.control(self.engine)
+            if self.report_control_effects and goal.input_seq is not None and control is None:
+                if goal.status == 'refused':
+                    effects[slot] = {'status': 'refused', 'noEffectReason': goal.reason}
+                elif goal.no_effect_reason is not None:
+                    effects[slot] = {'status': 'accepted', 'noEffectReason': goal.no_effect_reason}
             if goal.status != 'active' and goal.status != 'withdrawn':
                 self._end(slot)
             elif control is not None:
@@ -486,8 +501,11 @@ class EpisodeLoop:
             discrete = kind == 'quanta' and any(c['operation'] in CHECKPOINT_OPERATIONS for c in controls.values())
             if self._run and (kind != self._run_kind or discrete):
                 self.commit()
+            control_evidence = {} if self.report_control_effects and any(
+                sampled[s] is not None for s in controls) else None
             try:
-                result = self.engine.tick_uncommitted(action)
+                result = (self.engine.tick_uncommitted(action) if control_evidence is None
+                          else self.engine.tick_uncommitted(action, control_evidence=control_evidence))
             except ValueError as error:
                 self._check_scene_error(str(error))
                 result = {'status': 'rejected', 'reason': str(error)}
@@ -497,11 +515,15 @@ class EpisodeLoop:
                 slot = _refused_slot(result.get('reason'), controls)
                 if kind == 'advance' or slot is None:
                     raise ValueError('EPISODE_TICK_REFUSED: ' + str(result.get('reason')))
+                if self.report_control_effects and sampled[slot] is not None:
+                    effects[slot] = {'status': 'refused', 'noEffectReason': result.get('reason')}
                 self.goals[slot].finish('refused', result.get('reason'))
                 self._end(slot)
                 controls.pop(slot)
                 continue
             outcome = result
+            if control_evidence:
+                effects.update((slot, value) for slot, value in control_evidence.items() if sampled[slot] is not None)
             if kind == 'quanta':
                 # The controls as the engine recorded-prepared them (for example the breach revision of scissors).
                 controls = {control['slot']: control for control in result.get('action', action)['controls']}
@@ -535,7 +557,8 @@ class EpisodeLoop:
         row = {'revision': self.revision, 'kind': kind, 'controls': control_outcomes, 'ms': (end - begin) * 1e3,
                'operations': {slot: action['operation'] for slot, action in controls.items()}, 'refusals': refusals,
                'simSeconds': sim, 'wallSeconds': wall, 'behindTicks': max(0, math.floor((wall - sim) * self.rate)),
-               'overrun': (end - begin) > self.tick_budget_s}
+               'overrun': (end - begin) > self.tick_budget_s, 'startedAt': begin, 'endedAt': end,
+               'sampled': sampled, 'effects': effects}
         self.rows.append(row)
         self._notify(self.publish, self.revision, self.engine, row)
         return row
