@@ -814,12 +814,19 @@ class ShiftedOccupancy(MaterialOccupancy):
 _MISSING_BODY = object()
 
 
+def _shared_shift_membership(engine):
+    declaration = engine.state.get('tissueMechanicsV3', {}).get('declaration', {})
+    revision = declaration.get('shiftMembershipRevision')
+    return declaration.get('revision') == 4 and type(revision) is int and revision == 1
+
+
 class _BodyOverlay:
     """Private snapshot of a successful overlay, independent of every returned owner."""
 
     def __init__(self, engine, owner, pairs, base_sources, material_ids, body_cells):
         self.labels = engine.scene.labels
         self.shift = owner._shift
+        self.shared_shift_membership = _shared_shift_membership(engine)
         self.pairs = pairs
         self.base_sources = frozenset(base_sources)
         self.cleared_base = owner.cleared.intersection(self.base_sources)
@@ -837,6 +844,7 @@ class _BodyOverlay:
 
     def _dependencies_match(self, engine, shift, precedence, cleared):
         if (self.labels is not engine.scene.labels or self.shift is not shift
+                or self.shared_shift_membership != _shared_shift_membership(engine)
                 or self.cleared_base != cleared.intersection(self.base_sources)
                 or self.precedence != tuple(precedence.items())):
             return False
@@ -945,13 +953,19 @@ def _base_occupants(shift, labels, queried, cleared, base_sources=None):
 
 
 def _soft_claims(engine, labels, pairs, present, precedence, destinations, memberships, material_ids=None):
+    shift = active_map(engine) if _shared_shift_membership(engine) else None
+    members = shift.members if shift is not None else {}
     for original, target in pairs:
         if target in destinations:
             raise ValueError('DISPLACEMENT_COLLISION')
         owners = present[int(target)]
         for cell in owners:
             material_id = int(labels[cell])
-            if engine.by_label[material_id]['material'] not in ('soft_tissue', 'tumor'):
+            material = engine.by_label[material_id]['material']
+            # A patch member may continue sharing the destination assigned by
+            # the scenario when another member lies outside the active patch.
+            if material not in ('soft_tissue', 'tumor') and not (
+                    material == 'vessel' and original in members.get(target, ())):
                 raise ValueError('DISPLACEMENT_COLLISION')
             if material_ids is not None:
                 material_ids.add(material_id)

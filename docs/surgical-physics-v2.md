@@ -743,6 +743,24 @@ The difference is the time spent in the larger, more compliant merged box. No hi
 - `TISSUE_MULTI_PATCH_REQUIRES_PERSISTENCE_AND_RECENTRE`.
 - `TISSUE_MULTI_PATCH_HOLDS_DO_NOT_FIT_ONE_PATCH`, raised in a tick when the pinned holds cannot fit one base box with a one-element margin.
 
+#### Shared vessel membership after brain shift
+
+Declare `tissueMechanics.shiftMembershipRevision: 1` with Hex8 revision 4
+to retain existing vessel memberships when the patch moves. The shift raster
+can assign two source cells to the same destination. A local displacement may
+then be published for just one source because the other lies outside the patch.
+If the local claim still names that destination, revision 1 admits it only
+when the active shift map already lists the claiming source there. Membership
+and raster-label precedence are resolved in the usual order.
+
+A claim of a new destination occupied by vessel, or of a destination occupied
+by another non-soft material such as bone or dura, raises
+`DISPLACEMENT_COLLISION`. The engine records the integer revision in the
+mechanics declaration and rejects other values with
+`INVALID_SHIFT_MEMBERSHIP_REVISION`. An absent declaration selects the archived
+collision rule. The archived-control test and opt-in case exercise the same
+[shifted occupancy seam](../src/resectionlab/surgical_brain_shift.py).
+
 #### Tube-wall indentation (`tubeContactRevision: 1`, Hex8 revision 4)
 
 An opt-in key of the revision-4 declaration (`tissueMechanics.tubeContactRevision: 1`). Without it

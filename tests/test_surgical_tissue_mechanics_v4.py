@@ -489,3 +489,27 @@ def test_held_patch_tear_is_refused_in_guarded_mode_and_recorded_in_injury_mode(
     # The tear happens far below the vacuum release load: the tissue, not the seal, gives way.
     assert release['loadN'] < .05 * release['holdForceN']
     assert not recorded.state['holds'] and recorded.state[hex4.FIELD]['exposure']['tears']
+
+
+@pytest.mark.parametrize('invalid', [None, True, 0, 2, 1.0, '1'])
+def test_shift_membership_revision_rejects_invalid_values(invalid):
+    engine = SurgicalEngine(scene())
+    before = engine.state_id
+    result = declare4(engine, shiftMembershipRevision=invalid)
+    assert result['reasonCode'] == 'INVALID_SHIFT_MEMBERSHIP_REVISION'
+    assert engine.state_id == before
+
+
+def test_shift_membership_revision_survives_save_reopen_and_replay(tmp_path):
+    engine = SurgicalEngine(scene())
+    declared = declare4(engine, shiftMembershipRevision=1)
+    assert declared['status'] == 'accepted'
+    tick = {'slot': 'left', 'operation': 'inspect', 'duration': .05}
+    assert engine.step(tick)['status'] == 'accepted'
+    path = tmp_path / 'shift-membership.json'
+    path.write_text(json.dumps(engine.snapshot(), allow_nan=False))
+    restored = SurgicalEngine.restore(engine.scene, json.loads(path.read_text()), use_cache=False, force_verify=True)
+    assert restored.state_id == engine.state_id
+    assert restored.state[hex4.FIELD]['declaration']['shiftMembershipRevision'] == 1
+    assert restored.replay(restored.actions).state_id == engine.state_id
+    assert restored.step(tick)['stateId'] == engine.step(tick)['stateId']

@@ -61,7 +61,7 @@ _BARRIERS = v3._BARRIERS
 _SLIDING = ('bone', 'dura')
 _OPTIONAL = ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision',
              'poissonRatio', 'modulusScale', 'recentre', 'persistenceRevision', 'fractureRevision',
-             'multiPatchRevision', 'tubeContactRevision', 'staticLatticeRevision')
+             'multiPatchRevision', 'tubeContactRevision', 'staticLatticeRevision', 'shiftMembershipRevision')
 PERSISTENCE_REVISION = 1
 MULTI_PATCH_REVISION = 1
 FRACTURE_REVISION = 1
@@ -159,6 +159,9 @@ def _validate(engine, payload):
     if 'tubeContactRevision' in payload:
         from . import surgical_passive_contact as passive
         passive.validate_tube_contact(payload['tubeContactRevision'])
+    if 'shiftMembershipRevision' in payload and (
+            type(payload['shiftMembershipRevision']) is not int or payload['shiftMembershipRevision'] != 1):
+        raise ValueError('INVALID_SHIFT_MEMBERSHIP_REVISION')
     frame_payload = {key: payload[key] for key in required}
     frame_payload['revision'] = v3.REVISION
     return v3._frame(engine, frame_payload)
