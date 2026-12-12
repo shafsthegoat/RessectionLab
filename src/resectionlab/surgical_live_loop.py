@@ -65,6 +65,7 @@ import base64
 import copy
 import hashlib
 import math
+import os
 import sys
 import threading
 import time
@@ -1214,7 +1215,7 @@ def moved_pairs(engine):
     return stream.typed_value(stream.MOVED_PAIRS, moved) if moved else None
 
 
-def _field_sources(engine, *, pial=True, band=None, moved=True):
+def _field_sources(engine, *, pial=True, band=None, moved=True, timings=None):
     """``{field id: (change key, thunk -> typed buffer or None)}`` of the typed fields present in ``engine.state``.
 
     ``pial`` False leaves the pial positions out of this sample (``pial_interval_s``); ``band`` (a PialBand) gives
@@ -1230,7 +1231,10 @@ def _field_sources(engine, *, pial=True, band=None, moved=True):
         out[stream.FLUID_CELLS] = (fluid, lambda: stream.typed_value(stream.FLUID_CELLS, fluid))
     if state.get('deformation'):
         from .surgical_exposure_geometry import local_deformation
+        started = time.perf_counter() if timings is not None else None
         field = local_deformation(engine)
+        if timings is not None:
+            timings['deformationProject'] = (time.perf_counter() - started) * 1e3
         if field:
             out[stream.DEFORMATION_ROWS] = (field, lambda: stream.typed_value(stream.DEFORMATION_ROWS, field))
     if moved:
@@ -1241,6 +1245,7 @@ def _field_sources(engine, *, pial=True, band=None, moved=True):
                state.get('operativeExposureV1'))
         out[stream.MOVED_PAIRS] = (key, lambda: moved_pairs(engine))
     if pial and stream.PIAL in state:
+        started = time.perf_counter() if timings is not None else None
         if band is not None:
             key, rows = band.rows(engine)
             out[stream.PIAL_POSITIONS] = (('band', key), lambda: rows)
@@ -1249,6 +1254,8 @@ def _field_sources(engine, *, pial=True, band=None, moved=True):
             packet = pial_view(engine)
             out[stream.PIAL_POSITIONS] = (packet.get(stream.PIAL_FIELD),
                                           lambda: stream.typed_value(stream.PIAL_POSITIONS, packet))
+        if timings is not None:
+            timings['pialProject'] = (time.perf_counter() - started) * 1e3
     return out
 
 
@@ -1309,7 +1316,11 @@ class MaterialWall:
             self.coverage = Counter()
             self.pia = {}
             self.inputs = ({}, (), (), {})
-            self.sample_mask(engine)
+            self.owned_mask = boundary.owned_mask_wall(field)
+            self.cursor = None
+            self._sample_mask_reference(engine)
+            if self.owned_mask:
+                self.cursor = boundary.wall_cursor(engine)
 
     def full_label_wall(self, engine):
         from . import surgical_material_boundary as boundary
@@ -1333,7 +1344,9 @@ class MaterialWall:
         from . import surgical_removal_field as rf
         field, state = rf.state(engine), engine.state
         fracture = state.get('tissueMechanicsV3', {}).get('fracture', {}).get('fragments')
-        return (field['cells'], field['emptied'], field.get(boundary.UNCUT), state['removed'], state['holds'],
+        owned = ((type(field.store), field.store.stamp) if boundary.owned_mask_wall(field)
+                 else (field['cells'], field['emptied'], field.get(boundary.UNCUT)))
+        return (owned, state['removed'], state['holds'],
                 state.get('detachedFragments'), state.get('deformation'), state.get('brainShiftV1'),
                 state.get('operativeExposureV1'), fracture)
 
@@ -1398,6 +1411,38 @@ class MaterialWall:
         return rows
 
     def sample_mask(self, engine):
+        """Read the owned rows changed since this wall, or rebuild after a lost cursor."""
+        from . import surgical_material_boundary as boundary
+        from . import surgical_removal_field as rf
+
+        if not self.owned_mask:
+            self._sample_mask_reference(engine)
+            return
+        self.changes += 1
+        delta = boundary.wall_changes(engine, self.cursor)
+        if delta is None:
+            self.none += 1
+            self.fallbacks += 1
+            self.none_causes['cursor-invalidated'] += 1
+            self.buffer = self.buffer[0][:0], self.buffer[1][:0]
+            self.coverage.clear()
+            self.inputs = ({}, (), (), {})
+            self._sample_mask_reference(engine)
+            self.fallback_rows += len(self.buffer[0])
+            self.fallback_bytes += sum(array.nbytes for array in self.buffer)
+            self.cursor = boundary.wall_cursor(engine)
+            return
+        changed, _, _, self.cursor = delta
+        if not len(changed):
+            return
+        keep = np.isin(changed, self.cursor.band)
+        keys, dropped = changed[keep], changed[~keep]
+        field = rf.state(engine)
+        removed = set(engine.state['removed'])
+        uncut = field.get(boundary.UNCUT, {})
+        self._merge(keys, self._mask_rows(engine, keys, removed, uncut), dropped)
+
+    def _sample_mask_reference(self, engine):
         """Incremental mask wall. Update membership only around added or dropped edit seeds."""
         from . import surgical_material_boundary as boundary
         from . import surgical_removal_field as rf
@@ -1469,7 +1514,7 @@ class MaterialWall:
 class FieldPublisher:
     """Per-tick field records against the consumer's acknowledged base (see the episode section above)."""
 
-    def __init__(self, *, pial_interval_s=None, moved=True):
+    def __init__(self, *, pial_interval_s=None, moved=True, coalesce=False):
         self.current = {}        # field -> (revision, buffer, change key)
         self.sent = {}           # tick revision -> {field: (revision, buffer)} as of that FIELD message
         self.base = (0, {})      # (acknowledged tick revision, {field: (revision, buffer)})
@@ -1480,25 +1525,40 @@ class FieldPublisher:
         self.band = None
         self.pial_rows = 'sparse-packet' if reference_paths.use_reference('episode-pial-sparse') else 'band'
         self._pial_bucket = None
+        self.coalesce = coalesce and not reference_paths.use_reference('episode-field-coalescing')
+        self.coalesced_frames = 0
+        self.coalesced_samples = 0
 
-    def sample(self, engine, revision, *, force=False):
+    def prepare(self, engine):
+        """Prepare scene-bound publication data before the pacing clock starts."""
+        from . import surgical_pial_boundary as pial
+
+        if pial.PROPERTY not in engine.state or reference_paths.use_reference('episode-publication-cold'):
+            return
+        engine.scene.require_cache_source()
+        pial.prepare_episode_projection(engine)
+        if self.pial_rows == 'band':
+            self.band = PialBand(engine)
+
+    def sample(self, engine, revision, *, force=False, timings=None):
         """Update the current buffers from ``engine``; returns the fields that changed at ``revision``. ``force``
         samples the interval fields (pial positions, moved) whatever the interval (the flush at stop)."""
         from . import surgical_state_stream as stream
         changed = []
-        if force:
-            pial = True
-        elif self.pial_interval_s > 0:
-            bucket = math.floor(float(engine.state.get('elapsedSeconds') or 0.) / self.pial_interval_s + 1e-9)
-            pial = bucket != self._pial_bucket
+        bucket = (math.floor(float(engine.state.get('elapsedSeconds') or 0.) / self.pial_interval_s + 1e-9)
+                  if self.pial_interval_s > 0 else revision)
+        pial = force or bucket != self._pial_bucket
+        if pial and not force and self.waiting_for_reader(revision):
+            self.coalesced_samples += 1
+            pial = False
+        if pial:
             self._pial_bucket = bucket
-        else:
-            pial = True
         if pial and self.band is None and self.pial_rows == 'band' and stream.PIAL in engine.state:
             self.band = PialBand(engine)
         # moved is sampled with the pial positions: both are displayed geometry derived from the deformation, and
         # its raster costs about 11 ms on a real head (CTRL_1277, December 11), half a tick.
-        sources = _field_sources(engine, pial=pial, band=self.band, moved=self.moved and pial)
+        sources = _field_sources(engine, pial=pial, band=self.band, moved=self.moved and pial,
+                                 **({'timings': timings} if timings is not None else {}))
         for field, present in ((stream.PIAL_POSITIONS, stream.PIAL in engine.state),
                                (stream.MOVED_PAIRS, self.moved)):
             if not pial and present and field in self.current:
@@ -1507,7 +1567,10 @@ class FieldPublisher:
             held = self.current.get(field)
             if held is not None and _same_key(held[2], key):
                 continue
+            started = time.perf_counter() if timings is not None else None
             buffer = thunk()
+            if timings is not None:
+                timings[stream.TYPED[field][0] + 'Typed'] = (time.perf_counter() - started) * 1e3
             if buffer is None:
                 if field in self.current:
                     del self.current[field]
@@ -1538,9 +1601,16 @@ class FieldPublisher:
         """The acknowledged base lacks a change (sent or not): what a flush at stop must send."""
         return self.last_change > self.last_sent or self.base[0] < self.last_change
 
+    def waiting_for_reader(self, revision):
+        return (self.coalesce and self.base[0] < self.last_sent
+                and revision - self.last_sent < FIELD_RESEND_TICKS)
+
     def due(self, revision):
         """A FIELD message is due at ``revision``: a field changed since the last message, or the acknowledged base
         still predates the newest change ``FIELD_RESEND_TICKS`` ticks after the last message (it may have been lost)."""
+        if self.waiting_for_reader(revision):
+            self.coalesced_frames += self.last_change > self.last_sent
+            return False
         return self.last_change > self.last_sent or (self.base[0] < self.last_change
                                                      and revision - self.last_sent >= FIELD_RESEND_TICKS)
 
@@ -1585,7 +1655,8 @@ def _buffers_equal(a, b):
     return a.shape == b.shape and a.tobytes() == b.tobytes()
 
 
-def episode_field_payload(revision, base, records, *, state_id=None, field_revisions=None, final=False):
+def episode_field_payload(revision, base, records, *, state_id=None, field_revisions=None, final=False,
+                          record_bytes=None):
     """A FIELD payload of field records only: header seq = ``revision``, base token = the acknowledged revision;
     ``final`` sets the FINAL flag (the flush at stop: every field as of the committed endpoint)."""
     import json as _json
@@ -1593,6 +1664,9 @@ def episode_field_payload(revision, base, records, *, state_id=None, field_revis
     text = _json.dumps({'schema': EPISODE_STREAM, 'revision': revision, 'base': base,
                         'fieldRevisions': field_revisions or {}}, separators=(',', ':')).encode()
     sections = [stream._section(stream.REPLY_JSON, stream.U8, text), *(stream._record_section(rec) for rec in records)]
+    if record_bytes is not None:
+        record_bytes.update({stream.TYPED[rec['field']][0]: len(section)
+                             for rec, section in zip(records, sections[1:], strict=True)})
     token, base_token = str(revision).encode(), str(base).encode()
     tokens = token + base_token
     head = stream._FIELD.pack(revision & 0xffffffff, len(sections), 2 if final else 0, 0, stream._state_bytes(state_id),
@@ -1685,8 +1759,9 @@ class EpisodeViewFields:
                          'offsetMm': list(piece['displacementMm'])})
         return sorted(rows, key=lambda row: row['id'])
 
-    def _sample_field(self, name, inputs, build, revision, emit):
+    def _sample_field(self, name, inputs, build, revision, emit, timings=None):
         from . import surgical_view_delta as delta
+        started = time.perf_counter() if timings is not None else None
         current = SimpleNamespace(state=inputs)
         prior = self._inputs.get(name)
         if prior is not None and not delta.changed_state_keys(prior, current):
@@ -1695,6 +1770,8 @@ class EpisodeViewFields:
         before = self._values.get(name, _VIEW_ABSENT)
         self._inputs[name] = current
         if delta._same(before, value):
+            if timings is not None:
+                timings[name] = (time.perf_counter() - started) * 1e3
             return
         event = {'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'viewField',
                  'revision': revision, 'name': name}
@@ -1705,9 +1782,11 @@ class EpisodeViewFields:
             patch = delta._patch_for(name, before, value)
             event.update({'patch': patch} if patch is not None else {'value': value})
             self._values[name] = value
+        if timings is not None:
+            timings[name] = (time.perf_counter() - started) * 1e3
         emit(event)
 
-    def sample(self, engine, revision, emit, *, force=False):
+    def sample(self, engine, revision, emit, *, force=False, timings=None):
         from . import surgical_field_pools as pools
         from . import surgical_fluid_hydrostatic as hydrostatic
         from . import surgical_vessel_bleeding as bleeding
@@ -1724,7 +1803,7 @@ class EpisodeViewFields:
                     return
                 self._buckets[name] = bucket
             self._sample_field(name, {key: state[key] for key in keys if key in state},
-                               build if present else lambda: _VIEW_ABSENT, revision, emit)
+                               build if present else lambda: _VIEW_ABSENT, revision, emit, timings)
 
         positioned = engine._operative and 'patientPosition' in state
         sample(pools.KEY, delta.DEPENDS[pools.KEY], lambda: pools._pools(engine), present=positioned)
@@ -1738,7 +1817,7 @@ class EpisodeViewFields:
             sample(name, delta.DEPENDS[name], lambda: copy.deepcopy(state.get(name)))
         fragment_inputs = {'holds': state['holds'], 'detachedFragments': state.get('detachedFragments'),
                            'fractureFragments': state.get('tissueMechanicsV3', {}).get('fracture', {}).get('fragments')}
-        self._sample_field('fragments', fragment_inputs, lambda: self.fragments(engine), revision, emit)
+        self._sample_field('fragments', fragment_inputs, lambda: self.fragments(engine), revision, emit, timings)
         for name in _VIEW_CUT_AND_THERMAL:
             sample(name, delta.DEPENDS[name], lambda: copy.deepcopy(state.get(name)),
                    present=name != 'bipolarThermalV1' or name in state)
@@ -1978,11 +2057,16 @@ class EpisodeRunner:
         # A live verified-cache capture stays with the committed engines (episode_commit), never the ticking fork.
         engine.__dict__.pop('_verified_writer', None)
         start_actions = len(engine.actions)
-        publisher = FieldPublisher(pial_interval_s=self.pial_interval_s, moved=self.publish_moved)
+        profile_publication = os.environ.get('RESECTIONLAB_EPISODE_PUBLICATION_PROFILE') == '1'
+        preparation_started = self.clock()
+        publisher = FieldPublisher(pial_interval_s=self.pial_interval_s, moved=self.publish_moved,
+                                   coalesce=emit_binary is not None)
         self.publisher = publisher
         wall = MaterialWall(engine) if self.publish_wall and removal_field.material_boundary(engine) is not None else None
         if wall is not None:
             publisher.install_wall(wall.buffer, 0, 1)
+        publisher.prepare(engine)
+        preparation_ms = (self.clock() - preparation_started) * 1e3
         wall_ages = []
         stats = {'tickMs': [], 'publishMs': [], 'poseBytes': 0, 'fieldBytes': 0, 'fieldMessages': 0, 'poses': 0,
                  'commitInstallMs': [], 'pausedS': 0., 'saves': [], 'viewForkMs': [], 'viewFieldForkMs': []}
@@ -1990,6 +2074,8 @@ class EpisodeRunner:
         pending_state = [last['stateId']]
         window = {'t': None, 'rows': 0, 'sim': 0., 'tick': [], 'publish': [], 'bytes': 0}
         input_seq = [0]
+        publication_rows, terminal_records, view_rows = [], {}, []
+        mailbox_ms = 0.
 
         def send(kind, payload, count):
             if emit_binary is not None:
@@ -1997,7 +2083,7 @@ class EpisodeRunner:
             stats[count] += len(payload)
             window['bytes'] += len(payload)
 
-        def send_fields(revision, *, final=False):
+        def send_fields(revision, *, final=False, record_bytes=None):
             base, records = publisher.records(revision)
             revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
             if wall is not None:
@@ -2012,7 +2098,8 @@ class EpisodeRunner:
                     stats['wallRecordBytes'] += (48 + keys.nbytes + stream._pad(keys.nbytes) + data.nbytes
                                                  + deleted + stream._pad(deleted) + stream._pad(data.nbytes))
                     stats['wallRecordRows'] += len(keys)
-            payload = episode_field_payload(revision, base, records, field_revisions=revisions, final=final)
+            payload = episode_field_payload(revision, base, records, field_revisions=revisions, final=final,
+                                            record_bytes=record_bytes)
             send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, revision, revision, input_seq[0], payload),
                  'fieldBytes')
             stats['fieldMessages'] += 1
@@ -2029,7 +2116,10 @@ class EpisodeRunner:
                   'position': len(engine.actions)})
 
         def publish(revision, engine_, row):
+            nonlocal mailbox_ms
             started = self.clock()
+            timings = {} if profile_publication else None
+            record_bytes = {} if profile_publication else None
             meta = {'simulatedS': row['simSeconds'], 'lagS': row['behindTicks'] / loop.rate, 'status': 'accepted',
                     'operation': None, 'stateId': pending_state[0], 'controls': row['controls']}
             pending_state[0] = None
@@ -2037,14 +2127,30 @@ class EpisodeRunner:
             send(stream.POSE, stream.frame(stream.POSE, self.episode_id, revision, revision, input_seq[0],
                                            stream.pose_payload(engine_, meta, flags=flags)), 'poseBytes')
             stats['poses'] += 1
+            after_pose = self.clock() if profile_publication else None
             sample_wall(engine_, revision, row['simSeconds'])
-            publisher.sample(engine_, revision)
+            after_wall = self.clock() if profile_publication else None
+            publisher.sample(engine_, revision, timings=timings)
+            after_typed = self.clock() if profile_publication else None
             sample_view_fields(engine_, revision, row['simSeconds'])
+            after_view = self.clock() if profile_publication else None
             if publisher.due(revision):
-                send_fields(revision)
+                send_fields(revision, record_bytes=record_bytes)
             if wall is not None:
                 wall_ages.append(revision - publisher.current[stream.WALL][0])
             spent = (self.clock() - started) * 1e3
+            if profile_publication:
+                timings.update(pose=(after_pose - started) * 1e3, wall=(after_wall - after_pose) * 1e3,
+                               typed=(after_typed - after_wall) * 1e3, view=(after_view - after_typed) * 1e3,
+                               fields=(self.clock() - after_view) * 1e3)
+                publication_rows.append({'revision': revision, 'kind': row['kind'], 'controls': row['controls'],
+                                         'operations': row['operations'], 'refusals': row['refusals'],
+                                         'tickMs': row['ms'], 'publishMs': spent, 'inputMs': mailbox_ms,
+                                         'behindTicks': row['behindTicks'], 'stagesMs': timings,
+                                         'fieldRecordBytes': record_bytes,
+                                         'fieldAgeTicks': {stream.TYPED[field][0]: revision - item[0]
+                                                           for field, item in publisher.current.items()}})
+                mailbox_ms = 0.
             stats['tickMs'].append(row['ms'])
             stats['publishMs'].append(spent)
             row['publishMs'] = spent
@@ -2090,6 +2196,22 @@ class EpisodeRunner:
         wall_future, wall_bucket = None, None
         stats.update(wallRecordBytes=0, wallRecordRows=0)
         view_fields = EpisodeViewFields(self.episode_id)
+
+        def build_view_fields(snapshot, revision, *, force=False):
+            if not profile_publication:
+                view_fields.sample(snapshot, revision, emit, force=force)
+                return
+            import json
+            bytes_by_field, timings = {}, {}
+
+            def measure(event):
+                bytes_by_field[event['name']] = len(json.dumps(event, separators=(',', ':'), allow_nan=False).encode())
+                emit(event)
+
+            started = self.clock()
+            view_fields.sample(snapshot, revision, measure, force=force, timings=timings)
+            view_rows.append({'revision': revision, 'ms': (self.clock() - started) * 1e3, 'bytes': bytes_by_field,
+                              'buildMs': timings})
 
         def build_wall(snapshot, revision, edits=None):
             started = self.clock()
@@ -2160,7 +2282,7 @@ class EpisodeRunner:
             started = self.clock()
             fork = current.fork()
             stats['viewFieldForkMs'].append((self.clock() - started) * 1e3)
-            field_future = view_worker.submit(view_fields.sample, fork, revision, emit)
+            field_future = view_worker.submit(build_view_fields, fork, revision)
             field_bucket = bucket
 
         def build_view(fork, revision, seq, fields):
@@ -2252,7 +2374,10 @@ class EpisodeRunner:
                         mail, self._mail = self._mail, []
                         stop = self._stop
                     for item in mail:
+                        input_started = self.clock() if profile_publication else None
                         apply(*item)
+                        if profile_publication:
+                            mailbox_ms += (self.clock() - input_started) * 1e3
                     if stop is not None:
                         if self._stop_seq is not None:
                             input_seq[0] = self._stop_seq
@@ -2313,7 +2438,7 @@ class EpisodeRunner:
                     emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'wallDigest',
                           'revision': wall_revision, 'bandDigest': wall.digest()})
                     stats['wallDigestMs'] = (self.clock() - started) * 1e3
-                view_worker.submit(view_fields.sample, engine, final_revision, emit, force=True).result()
+                view_worker.submit(build_view_fields, engine, final_revision, force=True).result()
         except Exception as error:  # noqa: BLE001
             failure = error
         finally:
@@ -2328,8 +2453,8 @@ class EpisodeRunner:
             # of the endpoint. (After a failure the loop's engine may hold a tick that was never committed: no flush.)
             end_seq = loop.revision + 1
             publisher.sample(engine, end_seq, force=True)
-            if publisher.owed():
-                send_fields(end_seq, final=True)
+            if publisher.coalesce or publisher.owed():
+                send_fields(end_seq, final=True, record_bytes=terminal_records if profile_publication else None)
         rows = loop.rows
         wall_seconds = self.clock() - started_wall
         cached = session.surgical_sessions.get(identity)
@@ -2345,7 +2470,10 @@ class EpisodeRunner:
                    'publishMs': _percentiles(stats['publishMs']), 'commitInstallMs': _percentiles(stats['commitInstallMs']),
                    'viewForkMs': _percentiles(stats['viewForkMs']), 'viewForks': len(stats['viewForkMs']),
                    'viewFieldForkMs': _percentiles(stats['viewFieldForkMs']),
+                   'publicationPreparationMs': preparation_ms,
                    'poses': stats['poses'], 'poseBytes': stats['poseBytes'], 'fieldMessages': stats['fieldMessages'],
+                   'coalescedFieldTicks': publisher.coalesced_frames,
+                   'coalescedSampleTicks': publisher.coalesced_samples,
                    'fieldBytes': stats['fieldBytes'],
                    'bytesPerSecond': (stats['poseBytes'] + stats['fieldBytes']) / max(wall_seconds - stats['pausedS'], 1e-9),
                    'commits': loop.commits, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'saves': stats['saves'],
@@ -2354,6 +2482,9 @@ class EpisodeRunner:
                    'stateId': last['stateId'], 'position': last['position'], 'startPosition': start_actions,
                    'installedStateId': (session.__dict__.get('surgical_step_identity') or (None, None, None))[2]
                    if cached is not None and cached[1] is not engine else None}
+        if profile_publication:
+            summary['publicationProfile'] = {'preparationMs': preparation_ms, 'ticks': publication_rows,
+                                             'viewSamples': view_rows, 'terminalRecordBytes': terminal_records}
         if wall is not None:
             summary['wall'] = {'journalCalls': wall.changes, 'journalMisses': wall.none,
                                'missCauses': dict(wall.none_causes), 'fallbacks': wall.fallbacks,

@@ -466,6 +466,22 @@ def _motion_result(engine, surface):
     return _base_motion_result(engine, surface)
 
 
+def prepare_episode_projection(engine):
+    """Warm the scene table for the patch present at episode admission."""
+    from . import surgical_material_boundary as boundary
+    from . import surgical_removal_field as removal
+    from . import surgical_tissue_mechanics_v3 as mechanics
+
+    if PROPERTY not in engine.state or removal.material_boundary(engine) is None:
+        return
+    transport = mechanics.cut_transport(engine)
+    if transport is not None and len(transport.owner_ids):
+        table = boundary.table(engine)
+        table.prepare(transport.owner_ids.tolist())
+        if not reference_paths.use_reference('episode-pial-binding'):
+            _transport_binding(engine.scene, table, transport.owner_ids, tuple(engine.state['removed']))
+
+
 def _single_transport(engine, surface, base):
     """Move pial vertices inside the cut-boundary patch by the same Hex8 map as the material.
 
@@ -488,54 +504,65 @@ def _single_transport(engine, surface, base):
     if (cached is not None and cached[0] is base and cached[1] is transport
             and cached[2] is table and cached[3] == removed_ids):
         return cached[4]
-    xyz, ijk, changed, bound = base.materialize(surface) if isinstance(base, _PackedMotion) else base
-    shape = np.asarray(engine.scene.shape)
     owners = np.asarray(transport.owner_ids, dtype=np.int64)
-    owner_index = np.column_stack(np.unravel_index(owners, engine.scene.shape))
+    rows, position = _transport_binding(engine.scene, table, owners, removed_ids)
+    result = base
+    if len(rows):
+        xyz, ijk, changed, _ = base.materialize(surface) if isinstance(base, _PackedMotion) else base
+        rest = surface.ijk[rows].astype(float)
+        elements = transport.owner_elements[position]
+        t = (rest - transport.element_low[elements]) / transport.cells_per_element
+        affine = transport.affine
+        world = rest @ affine[:3, :3].T + affine[:3, 3]
+        world += np.einsum('nc,ncd->nd', mechanics._corner_weights(t), transport.corners[elements])
+        moved = ((world - affine[:3, 3]) @ np.linalg.inv(affine[:3, :3]).T).astype('<f4')
+        xyz, ijk = np.array(xyz, dtype=float, copy=True), np.array(ijk, copy=True)
+        ijk[rows] = moved
+        xyz[rows] = ijk[rows] @ affine[:3, :3].T + affine[:3, 3]
+        changed = np.union1d(np.asarray(changed, dtype=np.int64),
+                             rows[np.any(moved != surface.ijk[rows], axis=1)])
+        changed = changed[np.any(ijk[changed] != surface.ijk[changed], axis=1)]
+        bound = float(np.linalg.norm(xyz[changed] - surface.rest[changed], axis=1).max(initial=0.))
+        result = xyz, ijk, changed, bound
+    engine._source_pial_single_transport = base, transport, table, removed_ids, result
+    return result
+
+
+def _transport_binding(scene, table, owners, removed_ids):
+    """Select exact retained owners in rest space, independent of corner motion."""
+    reuse = not reference_paths.use_reference('episode-pial-binding')
+    held = getattr(table, 'pial_transport_binding', None) if reuse else None
+    if held is not None and held[1] == removed_ids and np.array_equal(held[0], owners):
+        return held[2]
+    shape = np.asarray(scene.shape)
+    owner_index = np.column_stack(np.unravel_index(owners, scene.shape))
     low, high = owner_index.min(axis=0) - 1.5, owner_index.max(axis=0) + 1.5
-    rest = surface.ijk.astype(float)
+    rest = table.surface.ijk.astype(float)
     rows = np.flatnonzero(np.all((rest >= low) & (rest <= high), axis=1))
-    if not len(rows):
-        result = base
-    else:
+    result = rows, np.empty(0, np.int64)
+    if len(rows):
         removed = set(removed_ids)
-        _, masks, _ = table.info(owners.tolist())
-        retained = {int(c) for c, alive in zip(owners.tolist(), masks.any(axis=1).tolist())
-                    if alive and int(c) not in removed}
+        sources = owners.tolist()
+        _, masks, _ = table.info(sources)
+        retained = {cell for cell, alive in zip(sources, masks.any(axis=1).tolist(), strict=True)
+                    if alive and cell not in removed}
         steps = np.array([[i, j, k] for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)])
         chosen = np.full(len(rows), -1, dtype=np.int64)
         base_cells = np.rint(rest[rows]).astype(np.int64)
-        for n, (point, cell) in enumerate(zip(rest[rows], base_cells)):
+        for n, (point, cell) in enumerate(zip(rest[rows], base_cells, strict=True)):
             candidates = cell + steps
             valid = np.all((candidates >= 0) & (candidates < shape), axis=1)
             candidates = candidates[valid]
-            order = np.lexsort((np.ravel_multi_index(candidates.T, engine.scene.shape),
-                                np.sum((candidates - point) ** 2, axis=1)))
-            for flat in np.ravel_multi_index(candidates[order].T, engine.scene.shape).tolist():
-                if flat in retained:
-                    chosen[n] = flat
+            flat = np.ravel_multi_index(candidates.T, scene.shape)
+            order = np.lexsort((flat, np.sum((candidates - point) ** 2, axis=1)))
+            for source in flat[order].tolist():
+                if source in retained:
+                    chosen[n] = source
                     break
         bound_rows = chosen >= 0
-        if not bound_rows.any():
-            result = base
-        else:
-            rows, chosen = rows[bound_rows], chosen[bound_rows]
-            position = np.searchsorted(owners, chosen)
-            elements = transport.owner_elements[position]
-            t = (rest[rows] - transport.element_low[elements]) / transport.cells_per_element
-            affine = transport.affine
-            world = rest[rows] @ affine[:3, :3].T + affine[:3, 3]
-            world += np.einsum('nc,ncd->nd', mechanics._corner_weights(t), transport.corners[elements])
-            moved = ((world - affine[:3, 3]) @ np.linalg.inv(affine[:3, :3]).T).astype('<f4')
-            xyz, ijk = np.array(xyz, dtype=float, copy=True), np.array(ijk, copy=True)
-            ijk[rows] = moved
-            xyz[rows] = ijk[rows] @ affine[:3, :3].T + affine[:3, 3]
-            changed = np.union1d(np.asarray(changed, dtype=np.int64),
-                                 rows[np.any(moved != surface.ijk[rows], axis=1)])
-            changed = changed[np.any(ijk[changed] != surface.ijk[changed], axis=1)]
-            bound = float(np.linalg.norm(xyz[changed] - surface.rest[changed], axis=1).max(initial=0.))
-            result = xyz, ijk, changed, bound
-    engine._source_pial_single_transport = base, transport, table, removed_ids, result
+        result = rows[bound_rows], np.searchsorted(owners, chosen[bound_rows])
+    if reuse:
+        table.pial_transport_binding = owners.copy(), removed_ids, result
     return result
 
 

@@ -2987,6 +2987,38 @@ The late-carve median still exceeds the 25 ms budget. The two-second
 tail starts in first-use pial table population. Periodic field publication
 dominates the remaining slow ticks, so publication is the next part of unit 5.
 
+##### Episode publication preparation and reader backpressure (December 12)
+
+Set `RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1` on `live_tick_profile.py --scenario late|wet --mode wall`
+or on the hidden episode harness. The receipt separates the synchronous writer phases, the derived JSON worker,
+and the per-family wire bytes. Run under the shared job lock. The complete-tick stopwatch includes input,
+physics, synchronous publication and commit installation. The separate `tickMs` in the app ends before publication.
+
+| Family | Work and scheduling | Reference late / wet bytes |
+| --- | --- | ---: |
+| Hands | Pose, contact and input sequence are packed synchronously every accepted tick. The next pose after a commit also carries its canonical id. | 1,284,480 / 1,373,040 |
+| Material wall | The starting band and packed rows are built before the loop. At the sampled interval, changed masks or front rows and band membership need rebuilding. Label-wall membership and carrier rows can use a detached snapshot on a lost cursor. A stop flushes the wall and its digest. | 1,176,392 / 1,176,392 |
+| Pial band and moved raster | At the sampled interval the writer projects the current pial positions, packs stable rows and diffs against the acknowledged base. The raster recomputes only when the move sources differ. The projection's first read used to populate static rows for Hex8 owners. | 23,378,264 + 186,280 / 23,378,264 + 186,280 |
+| Hex8 and removed cells | The writer checks local deformation and removed cells every tick. The full cut transport, including its owner map and corner displacements, is a periodic JSON worker field. The frozen episodes sent no separate deformation records. | 5,616 removed + 213,909 cut transport / same |
+| Fluid and pools | The writer checks free-fluid rows every tick. Derived pools and body descriptions are sampled on the JSON worker; wet work exercises deposit, redistribution and aspiration. | 0 + 12,935 / 544,408 + 154,372 |
+| Vessels | Bleeding, wounds and lumen are built on the JSON worker. Lumen samples at a 1.5 s simulated interval. | 2,830,963 / 2,835,458 |
+
+These are one locked late and wet reference run. Binary counts include each family's section framing.
+Derived JSON counts include the event object. They exclude the sidecar wrapper and can vary with worker scheduling.
+Both carve groups averaged about 55 ms per periodic pial projection. Late carve emitted only 14,360 FIELD record
+bytes across its 79 ticks. Whole field encoding and dispatch averaged 0.013 ms across the late episode, with an
+11.4 ms maximum. The initial headless advance following the exchange spent 1,924 ms in pial projection and about
+1,942 ms in publication. The complete tick reached 2,037 ms including the mailbox exchange. Bridge commit install
+took 1.42 / 1.92 ms p50 / p95 over the reference late episode. Commit installation may also capture an authenticated
+cache position when the bridge has an active cache writer. The timed frozen episode uses an in-memory installed branch.
+
+Admission now warms the pial table and the fixed owner binding for the admitted patch before ticking. Binding reuse
+compares the ordered Hex8 owners and removed cells against the scene-bound table. Current corner displacements still
+drive each projection. The owned mask-wall publisher reads the store's per-source revisions and the wall journal,
+including tombstones. It rebuilds changed packed rows and falls back to a full wall if lineage cannot be proven.
+Binary readers can coalesce upcoming display samples and cumulative sends while an acknowledgement is outstanding.
+The stop always samples the committed endpoint before sending END. [Episode stream contract](episode-stream-contract.md#preparation-and-reader-backpressure)
+
 #### Live tick stage profile and the live transaction (December 10)
 
 `scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`

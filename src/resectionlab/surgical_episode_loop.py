@@ -473,6 +473,7 @@ class EpisodeLoop:
             elif control is not None:
                 controls[slot] = control
         outcome, kind = None, None
+        refusals = 0
         while outcome is None:
             if controls:
                 kind = 'quanta'
@@ -491,6 +492,7 @@ class EpisodeLoop:
                 self._check_scene_error(str(error))
                 result = {'status': 'rejected', 'reason': str(error)}
             if result['status'] == 'rejected':
+                refusals += 1
                 self._check_scene_error(result.get('reason'))
                 slot = _refused_slot(result.get('reason'), controls)
                 if kind == 'advance' or slot is None:
@@ -531,6 +533,7 @@ class EpisodeLoop:
         sim = self.engine.state['elapsedSeconds'] - self._sim0
         wall = end - self._started
         row = {'revision': self.revision, 'kind': kind, 'controls': control_outcomes, 'ms': (end - begin) * 1e3,
+               'operations': {slot: action['operation'] for slot, action in controls.items()}, 'refusals': refusals,
                'simSeconds': sim, 'wallSeconds': wall, 'behindTicks': max(0, math.floor((wall - sim) * self.rate)),
                'overrun': (end - begin) > self.tick_budget_s}
         self.rows.append(row)

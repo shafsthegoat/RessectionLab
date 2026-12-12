@@ -62,9 +62,19 @@ For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit
 
 A terminal `wallDigest {revision, bandDigest}` names the authoritative digest of the entire wall for that wall revision. `requestView` can also return the full material-boundary packet with its digest. During play, the FIELD record revision identifies the wall. `started.fieldIntervalsSeconds.materialBoundaryV1` declares the sampling interval. The label-wall reader uses the owner's dirty journal when available and takes a detached sample when the cursor is invalidated. No interpolated or partially rebuilt wall is published. The final worker flush includes the endpoint even when the last ordinary interval was skipped.
 
+For an owned mask wall the cursor also reads the removal store's per-source revisions, including tombstones. Journal lineage must continue across accepted writes. On a lost cursor the publisher rebuilds and establishes a new cursor. On ordinary writes it packs only affected rows and edits band membership around added or dropped sites. `episode-wall-owned-rows` restores snapshot comparison for the mask layout. The label layout continues to use the label-specific occupancy and carrier dependencies.
+
 `cutBoundaryTransportV1` is another ordered JSON `viewField` when the transport model has a value, with the rules in item 7.
 
 For a KEYED row, pad the key group and the deleted-key group independently to eight bytes. Row data immediately precedes the deleted-key group. With an odd U32 row width, deletions can begin at a four-byte boundary. The outer SECTION's byte count excludes its final alignment padding.
+
+### Preparation and reader backpressure
+
+Before the pacing clock starts, the episode validates the scene source and prepares the pial table for the admitted Hex8 owners, the rest-space owner binding, and the stable pial-band rows. Motion and new topology still use the current state. The rest-space binding is reusable only with the same scene table, ordered owners and removed cells. `episode-publication-cold` and `episode-pial-binding` select the respective reference paths.
+
+With a binary reader the writer coalesces FIELD work while a sent frame awaits acknowledgement. Pial and moved sampling can be postponed until the acknowledgement or the 20-tick resend interval. Newer samples supersede pending display data. The newest buffers are always compared with the acknowledged base, and the resend remains cumulative. All accepted POSE revisions still travel, and the field revisions retain the source ticks of the displayed geometry. The terminal FIELD frame samples the committed endpoint and precedes END even when the reader has already acknowledged all displayed values. `episode-field-coalescing` restores immediate sends on each field change. There are no wire layout changes.
+
+`RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1` adds an opt-in terminal receipt for tick kind, accepted operations, refusals, mailbox time, synchronous phases, field ages and typed section bytes. Derived JSON samples carry their own worker build time and payload byte counts in the receipt. Those JSON bytes exclude the sidecar's outer event wrapper. The existing display counters still measure renderer delivery and GPU settlement separately.
 
 ## Material boundary view schema v3
 
@@ -91,7 +101,7 @@ The current `cutBoundaryTransportV1` packet supplies a majority element id per s
 
 ## Material wall stream API
 
-Use these four functions in `resectionlab.surgical_material_boundary` for the declared label boundary, on the episode writer thread after commit.
+Use these four functions in `resectionlab.surgical_material_boundary` for the declared label boundary, on the episode writer thread after acceptance. The owned mask publisher shares the cursor and change functions and retains its mask-specific row packing.
 
 - `wall_cells(engine)` returns the sorted, unique `int64[K]` source ids in the current wall. It unions the band, the displaced bodies and the skin rows of their vacant neighbours.
 - `wall_rows(engine, cells)` returns `(label, vacant, f, g, carrier)` in the supplied cell order, including an empty input. The dtypes and shapes are `uint16[K]`, `bool[K]`, and three `int8[K,S]` arrays, where S = n³. A displaced row retains its original label and has `vacant=True`. Use the encoded f and g directly. Carrier values are -1 (not carried), -2 (no carrier) or a fine-lattice offset index 0–63. See RENDERER-V3.md.

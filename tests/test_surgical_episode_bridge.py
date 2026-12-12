@@ -1028,6 +1028,78 @@ def test_label_wall_cursor_survives_an_accepted_episode_tick():
     assert boundary.wall_changes(engine, cursor) is not None
 
 
+@pytest.mark.parametrize('references', [frozenset(), frozenset({
+    'episode-publication-cold', 'episode-pial-binding', 'episode-wall-owned-rows', 'episode-field-coalescing',
+})], ids=['candidate', 'reference'])
+def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(references, monkeypatch):
+    from resectionlab import reference_paths, surgical_material_boundary as boundary
+    from resectionlab import surgical_pial_boundary as pial
+    from resectionlab.surgical_live_loop import EpisodeViewFields
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', references)
+    engine = wall_coupon('pia-clipped-v2')
+    wall = MaterialWall(engine)
+    publisher = FieldPublisher(pial_interval_s=0., coalesce=True)
+    publisher.prepare(engine)
+    assert (publisher.band is not None) == (not references)
+    publisher.install_wall(wall.buffer, 0, 1)
+    consumer, json_fields = EpisodeConsumer(), EpisodeViewFields('frame-oracle')
+    checked = []
+
+    def verify(current, revision, *, final=False):
+        base, records = publisher.records(revision)
+        assert consumer.take(episode_field_payload(revision, base, records, final=final)) == revision
+        fresh = current.fork()
+        for key in ('_source_pial_single_transport', '_source_pial_view', '_source_pial_sparse_motion',
+                    '_cut_boundary_transport', '_occupancy_pin'):
+            fresh.__dict__.pop(key, None)
+        with monkeypatch.context() as scope:
+            scope.setattr(reference_paths, 'REFERENCE_PATHS', references | {'episode-pial-binding'})
+            expected = fresh.view(include_history=False)
+
+        packed_wall = wall.buffer
+        wall.buffer = consumer.buffers[stream.WALL][1]
+        try:
+            assert wall.json_rows() == expected['materialBoundaryV1']['rows']
+        finally:
+            wall.buffer = packed_wall
+        rest = pial._surface(fresh.scene).ijk.astype('<f4').view('<u4')
+        full_rows = stream.typed_value(stream.PIAL_POSITIONS, expected[stream.PIAL])
+        want = rest.copy()
+        want[full_rows[:, 0]] = full_rows[:, 1:]
+        published = consumer.buffers[stream.PIAL_POSITIONS][1]
+        got = rest.copy()
+        got[published[:, 0]] = published[:, 1:]
+        assert got.tobytes() == want.tobytes()
+        assert consumer.view_fields['cutBoundaryTransportV1'] == expected['cutBoundaryTransportV1']
+        checked.append(revision)
+
+    def publish(revision, current, _):
+        wall.sample_mask(current)
+        publisher.install_wall(wall.buffer, revision, revision)
+        publisher.sample(current, revision)
+        json_fields.sample(current, revision, consumer.take_view_field)
+        if publisher.due(revision):
+            verify(current, revision)
+        if revision % 5 == 0 and consumer.revision:
+            publisher.ack(consumer.revision)
+
+    loop = EpisodeLoop(engine, publish=publish)
+    loop.set_goal({'kind': 'move', 'slot': 'right', 'pose': {'position': [-8., 60., 82.8],
+                                                           'quaternion': [1., 0., 0., 0.]},
+                   'parameters': {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.},
+                   'apply': True, 'speedMmPerSecond': 3.})
+    loop.run(ticks=16)
+    loop.close()
+    assert boundary.rf.state(engine)['removedSubSamples'] > 0
+    final = loop.revision + 1
+    publisher.sample(engine, final, force=True)
+    json_fields.sample(engine, final, consumer.take_view_field, force=True)
+    verify(engine, final, final=True)
+    assert checked[-1] == 17 and len(checked) >= 3
+    assert bool(publisher.coalesced_samples) == (not references)
+
+
 def test_scene_edit_in_foreign_hook_discards_tentative_episode_ticks(thermal):
     from resectionlab.surgical_scene import metadata_scope_open
 

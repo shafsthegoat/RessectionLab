@@ -169,21 +169,23 @@ class _Table:
         self.normals = normals * self.orientation
         self.cells = {}
 
-    def status(self, cells):
-        """The initial status of each source cell (``info``'s first array, without the masks)."""
-        cells = [int(c) for c in cells]
+    def prepare(self, cells):
+        """Fill missing scene-bound rows without materializing a read of the table."""
         missing = [c for c in cells if c not in self.cells]
         if missing:
             self._compute(missing)
+
+    def status(self, cells):
+        """The initial status of each source cell (``info``'s first array, without the masks)."""
+        cells = [int(c) for c in cells]
+        _Table.prepare(self, cells)
         entries = self.cells
         return [entries[c][0] for c in cells]
 
     def info(self, cells):
         """(status, mask (k, n^3) bool, quantised distance (k, n^3) int8) for source cells."""
         cells = [int(c) for c in cells]
-        missing = [c for c in cells if c not in self.cells]
-        if missing:
-            self._compute(missing)
+        _Table.prepare(self, cells)
         status = np.asarray([self.cells[c][0] for c in cells], dtype=np.int64)
         masks = np.ones((len(cells), self.count), dtype=bool)
         values = np.full((len(cells), self.count), 127, dtype=np.int8)
@@ -284,18 +286,19 @@ class _LabelTable(_Table):
         for c, st, v in zip(cells, status.tolist(), values):
             self.folded[c] = (st, v)
 
-    def status(self, cells):
-        cells = [int(c) for c in cells]
+    def prepare(self, cells):
         missing = [c for c in cells if c not in self.folded]
         if missing:
             self._fold(missing)
+
+    def status(self, cells):
+        cells = [int(c) for c in cells]
+        self.prepare(cells)
         return [self.folded[c][0] for c in cells]
 
     def info(self, cells):
         cells = [int(c) for c in cells]
-        missing = [c for c in cells if c not in self.folded]
-        if missing:
-            self._fold(missing)
+        self.prepare(cells)
         values = np.asarray([self.folded[c][1] for c in cells], dtype=np.int8).reshape(len(cells), self.count)
         status = np.asarray([self.folded[c][0] for c in cells], dtype=np.int64)
         return status, values > 0, values
@@ -888,6 +891,7 @@ def wall_rows(engine, cells):
 # Journal bits are shared with the wall publisher and the planned field store.
 MASK, EMPTIED, UNCUT_ROW, VACANT, DROPPED = 1, 2, 4, 8, 16
 WALL_JOURNAL_REFERENCE = 'material-journal'
+OWNED_WALL_REFERENCE = 'episode-wall-owned-rows'
 _WALL_RECORD_LIMIT = 4096
 
 
@@ -930,6 +934,22 @@ class _WallCursor:
     sources: np.ndarray
     occupancy: object
     present: set
+
+
+@dataclass(frozen=True, eq=False)
+class _MaskWallCursor:
+    journal: _WallJournal
+    epoch: int
+    serial: int
+    stamp: int
+    removed: frozenset
+    edits: frozenset
+    band: np.ndarray
+
+
+def owned_mask_wall(field):
+    return (type(field) is MaterialField and not reference_paths.use_reference(OWNED_WALL_REFERENCE)
+            and not reference_paths.use_reference(WALL_JOURNAL_REFERENCE))
 
 
 def _note_wall(engine, cells, kind):
@@ -1004,9 +1024,10 @@ def _wall_sources(engine, cells):
 
 
 def wall_cursor(engine):
-    """Take a cursor at the current full label wall. Call on the episode writer thread."""
+    """Take a cursor at the current full wall. Call on the episode writer thread."""
     field = rf.state(engine)
-    if label_boundary.declaration(engine) is None or reference_paths.use_reference(WALL_JOURNAL_REFERENCE):
+    label = label_boundary.declaration(engine) is not None
+    if reference_paths.use_reference(WALL_JOURNAL_REFERENCE) or (not label and not owned_mask_wall(field)):
         return None
     journal = engine.__dict__.get('_wall_journal')
     if journal is None or journal.owner() is not engine or journal.field is not field:
@@ -1014,6 +1035,9 @@ def wall_cursor(engine):
     removed = frozenset(engine.state['removed'])
     edits = frozenset(map(int, field['cells'])) | frozenset(field['emptied']) | removed
     current_band = _band_of(engine, edits)
+    if not label:
+        return _MaskWallCursor(journal, journal.epoch, field.store.serial, field.store.stamp,
+                               removed, edits, current_band)
     displaced = label_boundary.displaced_key(engine)
     core = np.union1d(current_band, label_boundary.displaced_cells(engine))
     cells = np.union1d(core, _wall_skin(engine, table(engine), core))
@@ -1042,6 +1066,16 @@ def wall_changes(engine, cursor):
     removed = frozenset(engine.state['removed'])
     for cell in removed ^ cursor.removed:
         dirty[cell] = dirty.get(cell, 0) | MASK
+    if isinstance(cursor, _MaskWallCursor):
+        if not owned_mask_wall(field):
+            return None
+        if field.store.stamp != cursor.stamp:
+            if field.store.serial <= cursor.serial:
+                return None
+            # The accepted journal proves continuing ancestry. Columns keep revisions of tombstoned rows too.
+            recent = field.column('revision') > cursor.serial
+            for cell in field.column('cells')[recent].tolist():
+                dirty[cell] = dirty.get(cell, 0) | MASK
     edits, current_band = cursor.edits, cursor.band
     lost, added = set(), set()
     emptied = field['emptied']
@@ -1055,6 +1089,16 @@ def wall_changes(engine, cursor):
     if added or lost:
         edits = (edits - lost) | added
         current_band = _band_of(engine, edits) if lost else np.union1d(current_band, _band_of(engine, added))
+
+    if isinstance(cursor, _MaskWallCursor):
+        if added or lost:
+            for cell in np.setdiff1d(current_band, cursor.band, assume_unique=True).tolist():
+                dirty[cell] = dirty.get(cell, 0) | MASK
+            for cell in np.setdiff1d(cursor.band, current_band, assume_unique=True).tolist():
+                dirty[cell] = dirty.get(cell, 0) | DROPPED
+        next_cursor = _MaskWallCursor(journal, journal.epoch, field.store.serial, field.store.stamp,
+                                      removed, edits, current_band)
+        return _wall_delta(engine, dirty, current_band, cursor.band, next_cursor)
 
     displaced = label_boundary.displaced_key(engine)
     tab = table(engine)
@@ -1091,16 +1135,22 @@ def wall_changes(engine, cursor):
         changed = np.asarray(sorted(dirty), dtype=np.int64)
         for cell in _wall_skin(engine, tab, changed[~_vacant_mask(engine, changed)]).tolist():
             dirty[cell] = dirty.get(cell, 0) | VACANT
+    next_cursor = _WallCursor(journal, journal.epoch, removed, edits, current_band, displaced, wall,
+                              sources, occupancy, present)
+    return _wall_delta(engine, dirty, wall, cursor.cells, next_cursor)
+
+
+def _wall_delta(engine, dirty, wall, prior_wall, cursor):
     # Carry dependency cells may be outside the wall. Only send current rows or former rows to evict.
     cells = np.asarray(sorted(dirty), dtype=np.int64)
-    cells = cells[np.isin(cells, wall) | np.isin(cells, cursor.cells)]
+    if len(cells):
+        cells = cells[np.isin(cells, wall) | np.isin(cells, prior_wall)]
     kinds = np.asarray([dirty[c] for c in cells.tolist()], dtype=np.uint8)
     box = np.asarray([0, 0, 0, -1, -1, -1], dtype=np.int32)
     if len(cells):
         ijk = np.asarray(np.unravel_index(cells, engine.scene.shape))
         box[:3], box[3:] = ijk.min(axis=1), ijk.max(axis=1)
-    return cells, kinds, box, _WallCursor(journal, journal.epoch, removed, edits, current_band, displaced, wall,
-                                         sources, occupancy, present)
+    return cells, kinds, box, cursor
 
 
 def _wall_view_rows(engine):
