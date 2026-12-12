@@ -890,9 +890,14 @@ def _stage_functions(mode):
         ('motionTrajectory', 'surgical_world_clock', 'run_trajectory'),
         ('motionFirstContact', 'surgical_world_clock', '_first_contact'),
         ('motionDwell', 'surgical_world_clock', 'dwell'),
+        ('instrumentContact', 'surgical_clock', 'advance_instruments'),
+        ('tubeAdmission', 'surgical_passive_contact', 'admit_tube_pose'),
+        ('tubeWitnesses', 'surgical_passive_contact', '_tube_witnesses'),
         ('fluidFlood', 'surgical_fluid_hydrostatic', '_flood_for'),
         ('fluidComponents', 'surgical_fluid_hydrostatic', '_linked_components'),
         ('fluidDrain', 'surgical_fluid_hydrostatic', '_drain'),
+        ('fluidDescent', 'surgical_fluid_hydrostatic', '_descend'),
+        ('fluidExtendPia', 'surgical_fluid_container', 'exterior_open'),
         ('fluidMerge', 'surgical_fluid_hydrostatic', '_merge'),
         ('fluidSplit', 'surgical_fluid_hydrostatic', '_split'),
         ('stationaryInstruments', 'surgical_world_clock', '_stationary_instruments'),
@@ -912,6 +917,8 @@ def _stage_functions(mode):
         ('materialGroupedTransport', 'surgical_cusa_flat_tip', '_grouped_transport'),
         ('materialMasksAndRadii', 'surgical_material_boundary', 'current_masks_and_radii'),
         ('materialPiaRows', 'surgical_material_boundary', '_Table.info'),
+        ('materialPiaCompute', 'surgical_material_boundary', '_Table._compute'),
+        ('materialPiaNearest', 'surgical_material_boundary', '_nearest'),
         ('materialLabelRows', 'surgical_material_boundary', '_LabelTable.info'),
         ('materialFrontValues', 'surgical_material_boundary', 'uncut_values'),
         ('materialPolytopeBuild', 'surgical_material_native', '_build'),
@@ -930,6 +937,8 @@ def _stage_functions(mode):
         ('fluidRedistribution', 'surgical_fluid_hydrostatic', '_settle'),
         ('fluidBooking', 'surgical_fluid_hydrostatic', '_book_v4'),
         ('hex8Factor', 'surgical_tissue_mechanics_v4', 'CoupledSolver._factor'),
+        ('hex8History', 'surgical_tissue_mechanics_v4', 'history_cached'),
+        ('hex8Pieces', 'surgical_tissue_mechanics_v4', '_piece_domain'),
     )
     for name, module, path in stages:
         value = importlib.import_module('resectionlab.' + module)

@@ -1421,3 +1421,11 @@ arithmetic stay in the original law. The grouped transport evaluates one owner
 lookup and one corner row per source cell for stock unsplit transport. NumPy
 retains the original affine batch and contraction order. Split, custom, incomplete
 or unqualified transports use the original point gather and are counted by reason.
+
+For steering and cutting measurements, use the
+[recorded app workload](rehearsal-performance.md#frozen-complete-episode-ticks)
+with separate wall, stages and native coverage passes. The stage pass splits
+trajectory and instrument contact, Hex8 pieces and history, pial row
+construction, and the fluid flood, descent and solve. Rank the stages on
+ticks above 25 ms to select the next path to measure. Use the ordinary replay
+and per-tick ID checks on the same control trace when qualifying a change.
