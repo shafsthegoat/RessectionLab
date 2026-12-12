@@ -347,6 +347,16 @@ def test_cube_cache_refreshes_a_relocated_gather_after_an_edit(monkeypatch):
         assert np.array_equal(getattr(resident, name), getattr(fresh, name)), name
         assert np.array_equal(getattr(resident, name), getattr(python, name)), name
 
+    for mirror in native._mirrors.values():
+        if mirror.cubes is not None:
+            mirror.cubes.clear()
+    with monkeypatch.context() as reference_only:
+        reference_only.setattr(reference_paths, 'REFERENCE_PATHS',
+                               reference_paths.REFERENCE_PATHS | {'material-cube-corner-reuse'})
+        remapped = native.polytopes(engine, end, end, reach, sources=owners)
+    for name in FIELDS:
+        assert getattr(resident, name).tobytes() == getattr(remapped, name).tobytes(), name
+
 
 def test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks(monkeypatch):
     """Resident gathers (the held sets and the cube cache) equal direct gathers and the Python reference bit for bit
@@ -406,3 +416,27 @@ def test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks(m
     assert sizes['reused'] > 0 and sizes['built'] > 0 and sizes['mapped'] > sizes['built']
     after = native.counters()
     assert after['cubeStampBumps'] > counts['cubeStampBumps'] and after['residentHits'] > counts['residentHits']
+
+
+def test_pial_closest_points_match_float_bits_in_cold_batches(monkeypatch):
+    from resectionlab import surgical_world_state as world
+
+    kernel = world.pial_closest_points_kernel()
+    if kernel is None:
+        pytest.skip('optional pial closest-points kernel unavailable')
+    assert boundary._pial_closest_qualified(kernel)
+    rng = np.random.default_rng(217)
+    triangles = rng.normal(size=(193, 3, 3)) + [-4., 64., 82.]
+    triangles[0, 2] = triangles[0, 1]
+    for count in (1, 8, 64, 512):
+        points = rng.normal(size=(count, 3)) + [-4., 64., 82.]
+        points[0] = triangles[0, 0]
+        actual = boundary._closest_points(points, triangles)
+        with monkeypatch.context() as reference_only:
+            reference_only.setattr(reference_paths, 'REFERENCE_PATHS',
+                                   reference_paths.REFERENCE_PATHS | {'pial-closest-points'})
+            expected = boundary._closest_points(points, triangles)
+        assert actual.tobytes() == expected.tobytes()
+    assert kernel(points[:, ::-1], triangles) is None
+    assert boundary._closest_points(points[:, ::-1], triangles).tobytes() == (
+        boundary._closest_points_reference(points[:, ::-1], triangles).tobytes())

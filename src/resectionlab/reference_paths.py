@@ -47,6 +47,8 @@ transport, pose, tool and retained material (surgical_passive_contact).
 Fluid law revision 4 (surgical_fluid_container): ``fluid-container`` answers container queries cell by cell, joins
 components by union-find, rebuilds every flood on a container change and runs the Python flood instead of the
 resident arrays, flood reuse and native ``priority_flood_container``.
+``fluid-container-pia-noop`` repeats the pia lookup for negative entries and routes all scalar extensions
+through the batch lookup, including answers already held by the raster table.
 
 Material field (surgical_removal_field, surgical_material_native): ``material-field-store`` keeps the
 original dict and list representation and the dict-backed polytope mirror. ``material-store-kernels``
@@ -56,6 +58,7 @@ transport's interpolation weights for every supported sample. ``material-copy-me
 reference graph traversal instead of seeding its fork before the native graph copy.
 
 Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
+``pial-closest-points`` retains the NumPy closest-point arrays used by the pial row and label builders.
 ``cusa-unused-tube-gather`` fully builds the starting-pose samples that a moving flat tube discards.
 ``cusa-discarded-gather-table-only`` materializes masks and radii even when the starting-pose query only warms the pia.
 ``cusa-sweep-endpoint-arrays`` builds the sweep's indexed endpoint arrays and the unused aperture projection.
@@ -71,7 +74,8 @@ instead of the native kernel. ``material-journal`` requests a full label-wall re
 dirty-row journal (surgical_material_boundary).
 ``material-polytope-resident`` builds every native gather directly instead of answering from the held gathers of
 the material lattice and its cube cache; ``material-polytope-fused`` maps, bounds and filters a direct gather in
-separate steps instead of the fused native pass.
+separate steps instead of the fused native pass. ``material-cube-corner-reuse`` maps every vertex of each cube
+individually when refreshing the moved geometry.
 ``episode-pial-sparse`` publishes the episode stream's pial positions as the view's sparse packet rows instead of
 the PialBand's stable rows (surgical_live_loop).
 ``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over

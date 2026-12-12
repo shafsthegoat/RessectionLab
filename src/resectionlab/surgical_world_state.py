@@ -87,7 +87,7 @@ def _file_digest(path):
 def _load_native():
     specification = find_spec(_NATIVE_MODULE)
     if specification is None:
-        return None, None, None, None, None, None
+        return None, None, None, None, None, None, None
     binary = Path(specification.origin).resolve()
     # A module imported before selection has no file identity observed before load.
     try:
@@ -96,9 +96,9 @@ def _load_native():
         if before is not None and _file_digest(binary) != before:
             before = None
     except ImportError:
-        return None, None, None, None, None, None
+        return None, None, None, None, None, None, None
     return (module, binary, before, module.field_laws, getattr(module, 'priority_flood', None),
-            getattr(module, 'point_triangles', None))
+            getattr(module, 'point_triangles', None), getattr(module, 'pial_closest_points', None))
 
 
 def native_module():
@@ -122,6 +122,15 @@ def point_triangle_contact(point, triangles, with_points):
     return kernel(point, triangles, with_points) if kernel is not None else None
 
 
+
+def pial_closest_points_kernel():
+    """The selected optional pial kernel. The pial table qualifies its arithmetic."""
+    if any(reference_paths.use_reference(name)
+           for name in ('pial-closest-points', NATIVE, RESIDENT, 'fields')):
+        return None
+    return _native_selection[6] if native_module() is not None else None
+
+
 def strict_live_identity():
     """Bind the selected world kernel at replay/cache boundaries.
 
@@ -143,7 +152,7 @@ def _world_identity():
         return {'mode': 'reference', 'selection': 'unavailable'}
     from . import build_world_native as recipe
 
-    module, binary, digest, entry, flood, point_triangles = _native_selection
+    module, binary, digest, entry, flood, point_triangles, pial_points = _native_selection
     if (digest is None or sys.modules.get(_NATIVE_MODULE) is not module or module.field_laws is not entry
             or Path(module.__spec__.origin).resolve() != binary or _file_digest(binary) != digest):
         raise ValueError('Selected world-tick binary or entry point changed since load')
@@ -154,6 +163,8 @@ def _world_identity():
                           or reference_paths.use_reference('point-triangle-contact'))
     if not triangle_reference and getattr(module, 'point_triangles', None) is not point_triangles:
         raise ValueError('Selected point-triangle entry point changed since load')
+    if not reference_paths.use_reference('pial-closest-points') and getattr(module, 'pial_closest_points', None) is not pial_points:
+        raise ValueError('Selected pial closest-points entry point changed since load')
     receipt = binary.with_name('_world_cpp.build.json').read_bytes()
     build = json.loads(receipt)
     if (build.get('schema') != recipe.SCHEMA or build.get('module') != _NATIVE_MODULE

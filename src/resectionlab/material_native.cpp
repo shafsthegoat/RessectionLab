@@ -1971,11 +1971,58 @@ I64Array select_cached(const Lattice& L, CubeCache& cache, I64Array corner0, Map
   return out;
 }
 
+// A gather remaps shared lattice corners many times when the patch moves. MapContext maps a point
+// independently of its caller, so keep one result per exact integral corner within this call.
+class GatherCorners {
+ public:
+  GatherCorners(int n, const i64 lo[3], const i64 hi[3], bool enabled) {
+    if (!enabled) return;
+    constexpr i64 limit = 1 << 18;
+    i64 total = 1;
+    for (int d = 0; d < 3; ++d) {
+      origin_[d] = lo[d] * n;
+      span_[d] = (hi[d] - lo[d] + 1) * n;
+      if (span_[d] <= 0 || span_[d] > limit / total) return;
+      total *= span_[d];
+    }
+    size_ = static_cast<std::size_t>(total);
+  }
+
+  void map(MapContext& context, const double point[3], double result[3]) {
+    if (!size_) { context.map(point, result); return; }
+    i64 relative[3];
+    for (int d = 0; d < 3; ++d) {
+      // Keep every fractional coordinate and negative zero on the original path.
+      const double offset = point[d] - static_cast<double>(origin_[d]);
+      if (!(offset >= 0. && offset < span_[d]) || (point[d] == 0. && std::signbit(point[d]))) {
+        context.map(point, result);
+        return;
+      }
+      relative[d] = static_cast<i64>(offset);
+      if (static_cast<double>(relative[d]) != offset) { context.map(point, result); return; }
+    }
+    if (points_.empty()) points_.resize(size_);
+    auto& entry = points_[(relative[0] * span_[1] + relative[1]) * span_[2] + relative[2]];
+    if (!entry.ready) {
+      context.map(point, entry.ras);
+      entry.ready = true;
+    }
+    std::copy(entry.ras, entry.ras + 3, result);
+  }
+
+ private:
+  struct Entry { double ras[3]; bool ready = false; };
+  i64 origin_[3], span_[3];
+  std::size_t size_ = 0;
+  std::vector<Entry> points_;
+};
+
 // polys_mapped from cached cubes: (re)build a cube whose corner values changed, (re)map one whose corner stamps
 // changed, then assemble, bound and filter exactly as polys_mapped.
 py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64Array needed_cells,
                        BoolArray labelled, BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx,
-                       F64Array a, F64Array b, double reach, BoolArray vacant = BoolArray()) {
+                       F64Array a, F64Array b, double reach, BoolArray vacant = BoolArray(),
+                       bool reuse_corners = false) {
   auto c = corner0.unchecked<2>();
   auto need = needed_cells.unchecked<1>();
   auto lab = labelled.unchecked<1>();
@@ -1993,6 +2040,7 @@ py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64
     cache.bound();
     i64 lo[3], hi[3];
     cube_box(L, c, lo, hi);
+    GatherCorners corners(L.n(), lo, hi, reuse_corners);
     const bool* vac = Lattice::vacant_flags(vacant, m);
     if (vac) {
       // A carrier lies within one cell of its carried point.
@@ -2062,7 +2110,8 @@ py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64
           (!e.mapped_ok || !std::equal(now, now + 8, e.stamps) || !std::equal(moved, moved + 8, e.moved))) {
         ++cache.mapped;
         e.mapped.resize(e.rest.size());
-        for (std::size_t v = 0; v * 3 < e.rest.size(); ++v) ctx.map(&e.rest[3 * v], &e.mapped[3 * v]);
+        for (std::size_t v = 0; v * 3 < e.rest.size(); ++v)
+          corners.map(ctx, &e.rest[3 * v], &e.mapped[3 * v]);
         std::copy(now, now + 8, e.stamps);
         std::copy(moved, moved + 8, e.moved);
         e.mapped_ok = true;
@@ -2200,23 +2249,24 @@ PYBIND11_MODULE(_material_cpp, m) {
       .def("polys",
            [](CubeCache& self, const Lattice& lattice, I64Array corner0, I64Array needed, BoolArray labelled,
               BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx, F64Array a, F64Array b,
-              double reach) {
+              double reach, bool reuse_corners) {
              return polys_cached(lattice, self, corner0, needed, labelled, kept, candidates, unlabelled_uncut, ctx, a,
-                                 b, reach);
+                                 b, reach, BoolArray(), reuse_corners);
            },
            py::arg("lattice"), py::arg("corner0"), py::arg("needed_cells"),
            py::arg("labelled"), py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"),
-           py::arg("a"), py::arg("b"), py::arg("reach"))
+           py::arg("a"), py::arg("b"), py::arg("reach"), py::arg("reuse_corners") = false)
       .def("polys_v",
            [](CubeCache& self, const Lattice& lattice, I64Array corner0, I64Array needed, BoolArray labelled,
               BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx, F64Array a, F64Array b,
-              double reach, BoolArray vacant) {
+              double reach, BoolArray vacant, bool reuse_corners) {
              return polys_cached(lattice, self, corner0, needed, labelled, kept, candidates, unlabelled_uncut, ctx, a,
-                                 b, reach, vacant);
+                                 b, reach, vacant, reuse_corners);
            },
            py::arg("lattice"), py::arg("corner0"), py::arg("needed_cells"),
            py::arg("labelled"), py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"),
-           py::arg("a"), py::arg("b"), py::arg("reach"), py::arg("vacant"));
+           py::arg("a"), py::arg("b"), py::arg("reach"), py::arg("vacant"), py::arg("reuse_corners") = false);
+  m.attr("cube_corner_reuse") = true;
   m.def("select_cubes", &select_cubes, py::arg("corner0"), py::arg("context"), py::arg("a"), py::arg("b"),
         py::arg("slack2"));
   m.def("label_stencil", []() {

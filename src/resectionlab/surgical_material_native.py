@@ -1098,16 +1098,25 @@ def _build_fused(native, boundary, rf, engine, field, frame, mirror, a, b, reach
         if not len(corner0):
             return _empty(boundary)
     needed, labelled, kept, vacant = _needed(boundary, rf, engine, field, frame, mirror, corner0, candidates)
-    tail = () if vacant is None else (vacant,)
-    if cubes is not None:
-        call = cubes.polys if vacant is None else cubes.polys_v
-        owner, bit, vertices, counts, centres, radii = call(
-            lattice, corner0, needed, labelled, kept, candidates, boundary.unlabelled_uncut(engine), context, a, b,
-            float(reach), *tail)
-    else:
+    unlabelled = boundary.unlabelled_uncut(engine)
+    if cubes is None:
         owner, bit, vertices, counts, centres, radii = lattice.polys_mapped(
-            corner0, needed, labelled, kept, candidates, boundary.unlabelled_uncut(engine), context, a, b,
-            float(reach), *tail)
+            corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach),
+            *(() if vacant is None else (vacant,)))
+    elif getattr(native, 'cube_corner_reuse', False):
+        reuse = not reference_paths.use_reference('material-cube-corner-reuse')
+        if vacant is None:
+            owner, bit, vertices, counts, centres, radii = cubes.polys(
+                lattice, corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach), reuse)
+        else:
+            owner, bit, vertices, counts, centres, radii = cubes.polys_v(
+                lattice, corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach), vacant, reuse)
+    elif vacant is None:
+        owner, bit, vertices, counts, centres, radii = cubes.polys(
+            lattice, corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach))
+    else:
+        owner, bit, vertices, counts, centres, radii = cubes.polys_v(
+            lattice, corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach), vacant)
     _counters['native'] += 1
     if not len(owner):
         return _empty(boundary)

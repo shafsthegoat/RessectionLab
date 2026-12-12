@@ -2932,6 +2932,34 @@ to 23.1%. The two 1-minute load averages at profile start were 4.34 and
 3.26. Both passes matched the app's 195 commit IDs. The steering and
 carving gate remains open.
 
+##### Material and fluid geometry on recorded sessions
+
+On CTRL_1277 the native cube cache now maps an integral lattice vertex once
+within a gather when several remapped cubes share it. The reference remains
+selectable with `material-cube-corner-reuse`. Against the Hex8 pass, the
+`right:apply` p95 fell from 79.29 to 75.20 ms and material polytope time in
+that class fell from 12.08 to 11.38 ms per tick inclusive. Complete-tick p95
+fell from 56.19 to 54.48 ms. The 1-minute load averages were 3.26 and 3.47.
+Both runs matched all 195 app commits.
+
+PTNT_9458 corridor 2 recorded 855 ticks and 117 commits. In its initial stage
+pass, the 576 ticks above 25 ms spent a mean 17.59 ms exclusive extending
+the fluid container at the pia, 8.60 ms in pial nearest-point work and
+7.40 ms in flood work. Reusing positive and negative exterior answers
+(`fluid-container-pia-noop`) reduced exterior extension from 11.85 to
+10.60 ms per tick across the full session. The same pass includes the
+Hex8 model-key memo. Complete-tick p95 changed from 189.94 to 174.24 ms
+at 1-minute loads of 3.82 and 3.57.
+
+The existing world extension evaluates closest points in the original
+triangle-region order. The pial and label tables use that kernel after a
+bit-exact comparison on each of the supported batch sizes. With the fluid
+change already active, nearest-point time fell from 5.86 to 0.75 ms per
+tick exclusive and the maximum complete tick fell from 1,878.75 to
+789.49 ms. P95 was 173.38 ms at a 1-minute load of 2.75. Both patient
+candidates reproduced all 117 app commit IDs and the fluid ledger.
+`pial-closest-points` selects NumPy.
+
 ##### Material gather and the episode tail (December 12)
 
 The frozen late and wet profiles declare `pia-clipped-v1` with the revision-3 tube. The native polytope

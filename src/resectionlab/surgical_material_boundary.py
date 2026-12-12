@@ -48,6 +48,7 @@ from collections import deque
 import hashlib
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import islice
 import math
 from weakref import ref
@@ -412,7 +413,45 @@ def _nearest(points, triangles, normals, trusted=None):
     return best, signed, ok, nearest
 
 
+@lru_cache(maxsize=1)
+def _pial_closest_qualified(kernel):
+    rng = np.random.default_rng(20261212)
+    for count in (1, 8, 64, 512):
+        points = rng.normal(size=(count, 3))
+        triangles = rng.normal(size=(73, 3, 3))
+        triangles[:5, 2] = triangles[:5, 1]
+        triangles[5] = -0.
+        points[0] = [0., -0., 0.]
+        expected = _closest_points_reference(points, triangles)
+        actual = kernel(points, triangles)
+        if actual is None or actual.tobytes() != expected.tobytes():
+            return False
+    return True
+
+
 def _closest_points(p, triangles):
+    from . import surgical_world_state as world
+    from .surgical_material_native import note_field_fallback
+
+    kernel = world.pial_closest_points_kernel()
+    if kernel is None:
+        reason = ('reference' if any(reference_paths.use_reference(name)
+                                    for name in ('pial-closest-points', world.NATIVE, world.RESIDENT, 'fields'))
+                  else 'unavailable')
+    elif type(p) is not np.ndarray or type(triangles) is not np.ndarray:
+        reason = 'array-type'
+    elif not _pial_closest_qualified(kernel):
+        reason = 'arithmetic'
+    else:
+        result = kernel(p, triangles)
+        if result is not None:
+            return result
+        reason = 'shape-or-values'
+    note_field_fallback('pial-closest-' + reason)
+    return _closest_points_reference(p, triangles)
+
+
+def _closest_points_reference(p, triangles):
     """Closest points on each triangle for each point (Ericson), shape (m, k, 3)."""
     a, b, c = (triangles[None, :, i, :] for i in range(3))
     p = p[:, None, :]

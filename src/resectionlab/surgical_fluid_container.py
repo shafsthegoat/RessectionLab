@@ -69,6 +69,7 @@ REFERENCE = 'fluid-container'
 # RESECTIONLAB_REFERENCE_PATHS name: locate displaced edited sources with ``surgical_removal_field.locations``
 # (one occupancy pass over every raster cell) instead of over the cells that can hold them (``source_cells``).
 LOCATIONS_REFERENCE = 'fluid-container-locations'
+EXTEND_REFERENCE = 'fluid-container-pia-noop'
 
 
 def _holders(occupancy, sources):
@@ -315,6 +316,7 @@ class ContainerLookup(FreeLookup):
         n = self.found.n if self.found is not None else 1
         self.reference = self.found is None or reference_paths.use_reference(REFERENCE) or n * n > 64
         self._built, self._arr, self._extended = -1, None, set()
+        self._reuse_exterior = not reference_paths.use_reference(EXTEND_REFERENCE)
 
     def _raster(self, cells):
         return FreeLookup.many(self, cells)
@@ -339,7 +341,7 @@ class ContainerLookup(FreeLookup):
             if base(cell):
                 return z
             if pia and cell not in partial:
-                self._extend([cell])
+                self._extend_one(cell)
             entry = partial.get(cell)
             return z if entry is None else z + self._lift(entry)
         return key
@@ -414,7 +416,7 @@ class ContainerLookup(FreeLookup):
 
     def _extend_on_miss(self, cell):
         """Pia-clipped only: extend lazily to ``cell`` and return (lift, six face words), or None."""
-        self._extend([cell])
+        self._extend_one(int(cell))
         entry = self.partial.get(int(cell))
         if entry is None:
             return None
@@ -462,11 +464,29 @@ class ContainerLookup(FreeLookup):
         """Lazily add never-edited pia-clipped exterior cells (pia-clipped boundary only)."""
         if not self.pia or not len(cells):
             return
-        todo = [c for c in np.asarray(cells, dtype=np.int64).tolist() if c not in self.partial]
+        extended = self._extended if self._reuse_exterior else ()
+        todo = [c for c in np.asarray(cells, dtype=np.int64).tolist() if c not in self.partial and c not in extended]
         if todo:
             self._extended.update(todo)
             self.partial.update(exterior_open(self.engine, self.found, self.occupancy, self.tag, todo, self._raster,
                                               self.capacity_q, self.geo))
+
+    def _extend_one(self, cell):
+        if not self._reuse_exterior:
+            self._extend([cell])
+            return
+        if not self.pia or cell in self.partial or cell in self._extended:
+            return
+        # The table keeps both outcomes for this raster tag. A scalar flood
+        # read can reuse either without building a one-element NumPy query.
+        memo = self.found.exterior.get(self.tag)
+        if memo is None or cell not in memo:
+            self._extend([cell])
+            return
+        self._extended.add(cell)
+        entry = memo[cell]
+        if entry is not None:
+            self.partial[cell] = entry
 
     def many(self, cells):
         if self.reference:
@@ -507,7 +527,7 @@ class ContainerLookup(FreeLookup):
             if base(cell):
                 return True
             if self.pia and cell not in partial:
-                self._extend([cell])
+                self._extend_one(cell)
             return cell in partial and cell not in blocked
         return free_at
 

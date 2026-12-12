@@ -1429,3 +1429,20 @@ trajectory and instrument contact, Hex8 pieces and history, pial row
 construction, and the fluid flood, descent and solve. Rank the stages on
 ticks above 25 ms to select the next path to measure. Use the ordinary replay
 and per-tick ID checks on the same control trace when qualifying a change.
+
+### Shared lattice vertices and cold pia rows (December 12)
+
+The material extension reuses an integral vertex's mapped RAS coordinates
+within one gather when the cube cache refreshes several adjacent cubes.
+Fractional coordinates, signed zero and oversized scratch spans retain the
+per-vertex map. The scratch belongs to that gather and retains no geometry
+between calls. Set `material-cube-corner-reuse` for the direct map.
+
+The world extension's pial closest-point kernel preserves the NumPy
+region order, three-term dot reductions and first applicable condition.
+The pial distance and label builders keep the original distance, sign,
+trust, rounding and tie operations. Qualification checks byte equality for
+1, 8, 64 and 512 points, including degeneracy and signed zero. The
+`pial-closest-points` switch selects NumPy. The
+[recorded steering and carving measurements](rehearsal-performance.md#material-and-fluid-geometry-on-recorded-sessions)
+include the exact commit boundaries and the cold pial cost.
