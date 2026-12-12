@@ -2112,7 +2112,8 @@ app.on('browser-window-created', (_, win) => {
           bothHandsMoved:['left','right'].every(slot=>e.phases.some(p=>p.slot===slot&&p.maxMm>.1)),
           cutActivated:acceptedGoal('activate','right'),cutReleased:acceptedGoal('deactivate','right'),
           carved:removal>0,exchanged:e.outcomes.some(o=>o.goal==='exchange'&&o.slot==='left'&&o.outcomeClass==='accepted'&&o.confirmed),
-          withdrew:acceptedGoal('withdraw','right'),returned:acceptedGoal('place','right')&&e.outcomes.some(o=>o.phase==='return-to-field'&&o.inserted&&o.travelTowardFieldMm>1),
+          withdrew:acceptedGoal('withdraw','right'),returned:acceptedGoal('place','right')&&e.outcomes.some(o=>o.phase==='return-to-field'&&
+            o.outcomeClass==='accepted'&&o.inserted&&o.travelTowardFieldMm>1),
           handCardsAgree:e.outcomes.filter(o=>o.handCard).every(o=>o.handCard.matched),
           endedCleanly:!!e.endDisplay&&e.ends?.length===1&&e.ends[0].episodeId===m?.episodeId&&!e.ends[0].failure&&
             e.ends[0].summary?.status==='stopped'&&e.ends[0].summary.stateId===e.endDisplay.stateId};
