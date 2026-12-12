@@ -174,7 +174,9 @@ def test_no_sub_sample_is_removed_outside_the_posed_fragmentation_region(tilt):
     rf.check_conservation(engine)
 
 
-def test_swept_annulus_contact_matches_dense_sampling():
+def test_swept_annulus_contact_matches_dense_sampling(monkeypatch):
+    from resectionlab import reference_paths
+
     rng = np.random.default_rng(7)
     inner, outer, length = .785, 1., 12.
 
@@ -185,7 +187,13 @@ def test_swept_annulus_contact_matches_dense_sampling():
         end = start + rng.uniform(-1.5, 1.5, 3)
         points = rng.uniform(-2.5, 2.5, (300, 3)) + start
         limit = np.full(len(points), .1)
-        touch, when = flat.swept_annulus_touch(points, limit, start, end, np.array([0., 0., 1.]), inner, outer, length)
+        axis = np.array([0., 0., 1.])
+        with monkeypatch.context() as mode:
+            mode.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+            touch, when = flat.swept_annulus_touch(points, limit, start, end, axis, inner, outer, length)
+            mode.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'cusa-sweep-endpoint-arrays'}))
+            prior_touch, prior_when = flat.swept_annulus_touch(points, limit, start, end, axis, inner, outer, length)
+        assert touch.tobytes() == prior_touch.tobytes() and when.tobytes() == prior_when.tobytes()
         ts = np.linspace(0., 1., 4001)
         dense = np.min([gap(points, start + t * (end - start)) for t in ts], axis=0)
         # Dense sampling can only over-estimate the minimum (by at most half its step).

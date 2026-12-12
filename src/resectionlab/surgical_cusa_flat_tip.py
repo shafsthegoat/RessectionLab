@@ -224,6 +224,8 @@ def _patch_set(engine, transport, patch):
 
 
 TUBE_TRANSPORT_REFERENCE = 'cusa-gather-transport'
+TUBE_WEIGHT_REFERENCE = 'cusa-gather-weight-table'
+TUBE_WARM_REFERENCE = 'cusa-discarded-gather-table-only'
 
 
 @lru_cache(maxsize=1)
@@ -239,6 +241,37 @@ def _grouped_transport_qualified():
             if grouped.tobytes() != reference.tobytes():
                 return False
     return True
+
+
+@lru_cache(maxsize=4)
+def _weights_by_local_cell(n, elements):
+    from .surgical_tissue_mechanics_v3 import _corner_weights
+
+    axis = (np.arange(n, dtype=float) + .5) / n - .5
+    offsets = np.stack(np.meshgrid(axis, axis, axis, indexing='ij'), -1).reshape(-1, 3)
+    local = rf._source_indices((elements,) * 3, np.arange(elements ** 3)) + .5
+    parameter = (local[:, None, :] + offsets) / elements
+    weights = _corner_weights(parameter.reshape(-1, 3)).reshape(len(local), n ** 3, 8)
+    offsets.setflags(write=False)
+    weights.setflags(write=False)
+    return offsets, weights
+
+
+def _table_weights(frame, size, sources, low):
+    # Bounded integer source coordinates and half-integer element origins make both
+    # subtraction orders exact, including the smallest supported sub-sample offsets.
+    if (type(frame) is not rf._Frame or size not in (1, 2, 3, 4) or max(frame.shape) >= 2 ** 49
+            or not np.isfinite(low).all() or np.max(np.abs(low), initial=0.) >= 2 ** 49):
+        return None
+    cell = sources - (low + .5)
+    relative = cell.astype(np.int64)
+    if not np.all((cell == relative) & (relative >= 0) & (relative < size)):
+        return None
+    size = int(size)
+    offsets, weights = _weights_by_local_cell(frame.n, size)
+    if not np.array_equal(offsets, frame.offsets):
+        return None
+    return weights[np.ravel_multi_index(relative.T, (size,) * 3)]
 
 
 def _grouped_transport(frame, transport, owners):
@@ -260,14 +293,23 @@ def _grouped_transport(frame, transport, owners):
             note_field_fallback('gather-owner')
             return None
         elements = transport.owner_elements[row]
-        index = rf._source_indices(frame.shape, owners)[:, None, :] + frame.offsets[None]
-        parametric = (index - transport.element_low[elements, None]) / transport.cells_per_element
-        if not np.all((parametric >= 0.) & (parametric <= 1.)):
-            note_field_fallback('gather-partial-support')
-            return None
+        sources = rf._source_indices(frame.shape, owners)
+        low = transport.element_low[elements]
+        index = sources[:, None, :] + frame.offsets[None]
+        if reference_paths.use_reference(TUBE_WEIGHT_REFERENCE):
+            weights = None
+        else:
+            weights = _table_weights(frame, transport.cells_per_element, sources, low)
+            if weights is None:
+                note_field_fallback('gather-weight-grid')
+        if weights is None:
+            parametric = (index - low[:, None, :]) / transport.cells_per_element
+            if not np.all((parametric >= 0.) & (parametric <= 1.)):
+                note_field_fallback('gather-partial-support')
+                return None
+            weights = mechanics._corner_weights(parametric.reshape(-1, 3)).reshape(len(owners), frame.count, 8)
         shape = index.shape
         ras = (index.reshape(-1, 3) @ transport.affine[:3, :3].T + transport.affine[:3, 3]).reshape(shape)
-        weights = mechanics._corner_weights(parametric.reshape(-1, 3)).reshape(len(owners), frame.count, 8)
         ras += np.einsum('kbc,kcd->kbd', weights, transport.corners[elements])
         if np.isfinite(ras).all():
             return ras
@@ -338,13 +380,17 @@ def gather(engine, a, b, reach, *, _warm_only=False):
         empty = np.empty(0, dtype=np.int64)
         return Samples(empty, empty, np.empty((0, 3)), np.empty(0), empty, empty, empty, empty,
                        np.zeros((0, count), bool), n, np.zeros((0, count, 3)))
-    masks, rho = boundary.current_masks_and_radii(engine, field, frame, rows_source)
     if _warm_only:
         from .surgical_material_native import note_field_fallback
         from .surgical_tissue_mechanics_v3 import CutBoundaryTransport
         if transport is None or type(transport) is CutBoundaryTransport:
+            if reference_paths.use_reference(TUBE_WARM_REFERENCE):
+                boundary.current_masks_and_radii(engine, field, frame, rows_source)
+            elif rf.material_boundary(engine) is not None:
+                boundary.table(engine).prepare(rows_source.tolist())
             return None
         note_field_fallback('discarded-gather-custom-transport')
+    masks, rho = boundary.current_masks_and_radii(engine, field, frame, rows_source)
     centres = _sample_centres(frame, rows_source, rows_spatial, transport, patch, mapped)
     table = rf._kind_table(engine)
     codes_row = table[labels[rows_source]]
@@ -485,17 +531,23 @@ def swept_annulus_touch(points, limit, start, end, axis, inner, outer, length):
     radial_d = delta - zd * axis
     lateral = float(np.linalg.norm(radial_d))
 
+    def norm(radial):
+        return np.sqrt(np.sum(radial * radial, axis=1))
+
     def meridian(index, t):
-        radial = radial0[index] - t[:, None] * radial_d
-        return np.sqrt(np.sum(radial * radial, axis=1)), z0[index] - t * zd
+        return norm(radial0[index] - t[:, None] * radial_d), z0[index] - t * zd
 
     def gap(r, z):
         dz = np.maximum(z, 0.) + np.maximum(-length - z, 0.)
         dr = np.maximum(r - outer, 0.) + np.maximum(inner - r, 0.)
         return np.sqrt(dz * dz + dr * dr)
-    every = np.arange(len(points))
-    ra, za = meridian(every, np.zeros(len(points)))
-    rb, zb = meridian(every, np.ones(len(points)))
+    if reference_paths.use_reference('cusa-sweep-endpoint-arrays'):
+        every = np.arange(len(points))
+        ra, za = meridian(every, np.zeros(len(points)))
+        rb, zb = meridian(every, np.ones(len(points)))
+    else:
+        ra, za = norm(radial0 - 0. * radial_d), z0 - 0. * zd
+        rb, zb = norm(radial0 - 1. * radial_d), z0 - 1. * zd
     g0, g1 = gap(ra, za), gap(rb, zb)
     touch = (g0 <= limit) | (g1 <= limit)
     when = np.where(g0 <= limit, 0., np.where(g1 <= limit, 1., np.nan))
@@ -715,6 +767,8 @@ def swept_regions(engine, start, q0, end, q1, *, aspiration=0., metal_only=False
     part, _, _ = _metal_part(centres - faces + start, start, axis1, inner, length)
     for code, name in enumerate(('metalRim', 'metalInnerWall', 'metalOuterWall')):
         result[name] = set(sources[touch & (part == code)].tolist())
+    if metal_only and aspiration <= 0. and not reference_paths.use_reference('cusa-sweep-endpoint-arrays'):
+        return result
     # Open aperture at the end pose: the ball meets the bore cylinder r < Ri, -(L - Ro) <= z <= top.
     _, r, z = _metal_part(centres, end, axis1, inner, length)
     depth = bore_open_depth(engine)

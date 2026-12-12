@@ -48,11 +48,14 @@ resident arrays, flood reuse and native ``priority_flood_container``.
 Material field (surgical_removal_field, surgical_material_native): ``material-field-store`` keeps the
 original dict and list representation and the dict-backed polytope mirror. ``material-store-kernels``
 reads and writes words individually over the owned rows. ``cusa-gather-transport`` maps each point
-through the original owner-expanded transport. ``material-copy-memo`` copies the owner during
+through the original owner-expanded transport. ``cusa-gather-weight-table`` recomputes the grouped
+transport's interpolation weights for every supported sample. ``material-copy-memo`` copies the owner during
 reference graph traversal instead of seeding its fork before the native graph copy.
 
 Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
 ``cusa-unused-tube-gather`` fully builds the starting-pose samples that a moving flat tube discards.
+``cusa-discarded-gather-table-only`` materializes masks and radii even when the starting-pose query only warms the pia.
+``cusa-sweep-endpoint-arrays`` builds the sweep's indexed endpoint arrays and the unused aperture projection.
 ``material-polytope-builder`` builds the polytopes in Python from the decoded word lists instead of the native
 builder over the resident typed lattice mirror; ``material-polytope-tick`` gathers them again for every query
 instead of once per substep; ``material-polytope-memo`` builds an identical capsule's gather again instead of

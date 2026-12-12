@@ -189,31 +189,33 @@ def test_engine_snapshot_and_cache_parts_match_reference_and_reopen(tmp_path, mo
 
 
 @pytest.mark.parametrize('n', [2, 4, 8])
-def test_grouped_transport_repeats_original_point_order(n):
+@pytest.mark.parametrize('size', [1, 2, 3, 4])
+def test_grouped_transport_repeats_original_point_order(n, size):
     from types import SimpleNamespace
 
-    from resectionlab.surgical_cusa_flat_tip import _grouped_transport
+    from resectionlab.surgical_cusa_flat_tip import _grouped_transport, _table_weights
+    from resectionlab.surgical_removal_field import _Frame
     from resectionlab.surgical_tissue_mechanics_v3 import CutBoundaryTransport
 
     rng = np.random.default_rng(91534)
     shape = (24, 24, 24)
-    axis = (np.arange(n, dtype=float) + .5) / n - .5
-    offsets = np.stack(np.meshgrid(axis, axis, axis, indexing='ij'), -1).reshape(-1, 3)
-    frame = SimpleNamespace(shape=shape, count=n ** 3, offsets=offsets)
+    frame = _Frame(SimpleNamespace(shape=shape, affine=np.eye(4), spacing=(1., 1., 1.)), n)
     owners = np.array([1, 144, 200, 512, 654, 1077], dtype=np.int64)
     ijk = np.column_stack(np.unravel_index(owners, shape))
     transport = CutBoundaryTransport.__new__(CutBoundaryTransport)
     transport.affine = rng.normal(size=(4, 4))
     transport.owner_ids = owners
     transport.owner_elements = np.arange(len(owners), dtype=np.int64)
-    transport.element_low = ijk - .5
-    transport.cells_per_element = 1
+    transport.element_low = (ijk // size) * size - .5
+    transport.cells_per_element = size
     transport.corners = rng.normal(size=(len(owners), 8, 3))
     transport._split = None
     rows = np.array([4, 3, 4, 2, 1])
-    points = ijk[rows, None] + offsets[None]
+    points = ijk[rows, None] + frame.offsets[None]
     expected, admitted = transport.points_ras(np.repeat(owners[rows], frame.count), points.reshape(-1, 3))
     assert admitted.all()
+    assert _table_weights(frame, size, ijk[rows], transport.element_low[rows]) is not None
+    assert _table_weights(frame, size, ijk[rows], transport.element_low[rows] + .25) is None
     got = _grouped_transport(frame, transport, owners[rows])
     assert got.tobytes() == expected.tobytes()
 

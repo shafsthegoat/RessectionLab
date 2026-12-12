@@ -3036,6 +3036,25 @@ The delayed-reader frame checks compare decoded wall rows, pial positions and cu
 view, including the forced terminal field. A separate overlay check preserves the row of an appended vertex and the
 rest-position bits when the patch returns a vertex to rest.
 
+For unsplit CUSA transport on the stock half-cell lattice, the grouped gather now reuses exact Hex8 weights indexed
+by local cell and sub-sample. The original affine product and corner contraction keep their ordering. The measured
+exclusive grouped-transport time was 10.02 → 6.49 ms per late-carve tick. The discarded starting-pose gather can
+warm only the scene table in the same source order. This saved 0.31 ms per tick in pial row preparation, with no
+measured improvement in the complete-tick p95 of that arm. The annular sweep computes its endpoint rows directly
+and omits the aperture projection on metal-only reads. Annular sweep time was 2.82 → 1.95 ms per late-carve tick,
+and complete-tick p95 was 44.5 → 42.1 ms in that pair. The three paths have independent reference switches.
+
+| Frozen workload | Complete tick p50 / p95 / max, ms | Ticks/s | Publication p50 / p95 / max, ms | Binary bytes/tick | Peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Late carve, 79 ticks | 40.55 / 97.57 / 124.58 → 35.08 / 42.06 / 65.35 | 21.41 → 27.45 | 0.043 / 56.95 / 60.23 → 0.043 / 4.70 / 23.66 | 542 → 542 | whole late process |
+| Whole late, 3,568 ticks | 9.62 / 57.38 / 2,037.34 → 9.61 / 32.67 / 207.42 | 59.47 → 87.53 | 0.036 / 47.95 / 1,942.18 → 0.036 / 4.30 / 44.94 | 7,297 → 7,297 | 1,173 → 1,183 |
+| Whole wet, 3,814 ticks | 10.49 / 58.57 / 2,016.57 → 10.49 / 33.61 / 237.37 | 54.09 → 76.27 | 0.040 / 48.20 / 1,941.46 → 0.039 / 4.36 / 69.22 | 7,038 → 7,039 | 1,220 → 1,191 |
+
+The carved subset's bytes count POSE and typed sections. Whole-episode bytes also include FIELD framing. The
+extra derived JSON averaged 871 bytes per late tick and 854 per wet tick in both arms. The initial prepared late
+tick took 8 ms in pial projection. Preparation before pacing took about 4.0 s, from 2.2 s with the cold reference.
+No owned wall cursor invalidations occurred in either headless workload. Late carve still exceeds 25 ms p95.
+
 #### Live tick stage profile and the live transaction (December 10)
 
 `scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`
