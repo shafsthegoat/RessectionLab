@@ -24,20 +24,59 @@ export interface PialSource {
   triangles: Uint32Array;
 }
 
+type RasterMoves=readonly (readonly [number,number])[];
+const voxelOf=(cell:number,[,ny,nz]:readonly number[])=>[Math.floor(cell/(ny*nz)),Math.floor(cell/nz)%ny,cell%nz] as [number,number,number];
+const cellOf=([x,y,z]:readonly number[],[,ny,nz]:readonly number[])=>(x*ny+y)*nz+z;
+function roundEven(x:number){
+  const lower=Math.floor(x);
+  return x-lower===.5 ? lower+(lower%2!==0?1:0) : Math.round(x);
+}
+
+/** Geometric nearest-sample owner for the label law. The triangle's material carrier has no role in this map. */
+export function labelWallOffset(point:[number,number,number],n:number,shape:readonly number[],
+  moved:ReadonlyMap<number,number>,transport:CutBoundaryTransport|undefined,offset:THREE.Vector3,gradient:THREE.Matrix3){
+  const ijk=point.map((x,a)=>Math.floor(Math.max(0,Math.min(n*shape[a]-1,roundEven((x+.5)*n-.5)))/n));
+  const owner=cellOf(ijk,shape),destination=voxelOf(moved.get(owner)??owner,shape);
+  offset.set(destination[0]-ijk[0],destination[1]-ijk[1],destination[2]-ijk[2]);
+  gradient.identity();
+  if(!transport)return offset.lengthSq()>0;
+  if(transport.owns(owner)){
+    const own=new THREE.Vector3();
+    if(transport.ownerOffset(owner,point,own,gradient)){offset.copy(own);return true;}
+    return offset.lengthSq()>0;
+  }
+  let closest=-1,distance=Infinity,inBox:[number,number,number]=[0,0,0];
+  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
+    const near=[ijk[0]+dx,ijk[1]+dy,ijk[2]+dz];
+    if(near.some((x,a)=>x<0||x>=shape[a]))continue;
+    const id=cellOf(near,shape);
+    if(!transport.owns(id))continue;
+    const clamped=point.map((x,a)=>Math.min(near[a]+.5,Math.max(near[a]-.5,x))) as typeof inBox;
+    const gap=clamped.reduce((sum,x,a)=>sum+(point[a]-x)**2,0);
+    if(gap<distance||gap===distance&&id<closest){closest=id;distance=gap;inBox=clamped;}
+  }
+  const shift=new THREE.Vector3();
+  if(closest>=0&&transport.ownerOffset(closest,inBox,shift,gradient)){offset.add(shift);return true;}
+  return offset.lengthSq()>0;
+}
+
 const restPositions = (pial: PialSource) =>
   ((pial.geometry.getAttribute('sourcePialVoxel') ?? pial.geometry.getAttribute('position')) as THREE.BufferAttribute).array as ArrayLike<number>;
 
 /** The pose of a result's wall vertices: per vertex the transport offset (x y z, bound flag) and the posed normal. */
 export function materialWallPose(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
   grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,
-  motion = new Float32Array(4 * (result.positions.length / 3)), posedNormal = new Float32Array(result.positions.length)) {
+  motion = new Float32Array(4 * (result.positions.length / 3)), posedNormal = new Float32Array(result.positions.length),
+  movedCells:RasterMoves=[]) {
   const {positions: rest, normals, vertexNodes, vertexWeights} = result, count = rest.length / 3;
+  const labelPositions=result.labelRestPositions,labelN=result.labelSamplesPerAxis;
+  const locations=labelN?new Map(movedCells):null;
   // Lattice nodes: offset (voxel units) and the deformation gradient of each, by its own cell's element.
   const nodeCount = result.nodes.owners.length;
   const nodeOffset = new Float32Array(3 * nodeCount), nodeGradient = new Float32Array(9 * nodeCount), nodeBound = new Uint8Array(nodeCount);
   const offset = new THREE.Vector3(), gradient = new THREE.Matrix3(), point: [number, number, number] = [0, 0, 0];
   let boundNodes = 0;
-  for (let i = 0; i < nodeCount; i++) {
+  if(!locations)for (let i = 0; i < nodeCount; i++) {
     point[0] = result.nodes.positions[3 * i]; point[1] = result.nodes.positions[3 * i + 1]; point[2] = result.nodes.positions[3 * i + 2];
     gradient.identity();
     if (transport && (transport.ownerOffset(result.nodes.owners[i], point, offset, gradient) || transport.boundOffset(point, shape, offset, gradient))) {
@@ -68,6 +107,12 @@ export function materialWallPose(result: MaterialBandResult, transport: CutBound
       }
       if (posed.lengthSq() > 0) vector.copy(posed).normalize();
       moved = offset.lengthSq() > 0;
+    } else if(locations&&labelN&&labelPositions){
+      point[0]=labelPositions[3*v];point[1]=labelPositions[3*v+1];point[2]=labelPositions[3*v+2];
+      moved=labelWallOffset(point,labelN,shape,locations,transport,offset,gradient);
+      if(moved&&gradient.determinant()>1e-8)vector.applyMatrix3(gradient.invert().transpose()).normalize();
+      // Keep the nearest-sample computation in float64 even though the GPU buffers are float32.
+      if(moved)offset.add(new THREE.Vector3(point[0]-rest[3*v],point[1]-rest[3*v+1],point[2]-rest[3*v+2]));
     } else {
       let first = -1;
       for (let k = 0; k < 4; k++) {
@@ -95,9 +140,9 @@ export function materialWallPose(result: MaterialBandResult, transport: CutBound
  * and posed-normal attributes are rewritten where they changed and uploaded by sub-range, every other attribute and
  * the index stay resident. The values are those `materialWallGeometry` gives for the same inputs. */
 export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
-  grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource) {
+  grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,moved?:RasterMoves) {
   const motionAttribute = wall.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute, normalAttribute = wall.getAttribute(CUT_WALL_NORMAL) as THREE.BufferAttribute;
-  const pose = materialWallPose(result, transport, grid, shape, pial);
+  const pose = materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
   let changed = 0;
   for (const [attribute, next, size] of [[motionAttribute, pose.motion, 4], [normalAttribute, pose.posedNormal, 3]] as const) {
     const held = attribute.array as Float32Array, moved: number[] = [];
@@ -119,15 +164,20 @@ export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: Mate
 
 /** The wall of a result, posed through the cut transport (or the scenario shift). */
 export function materialWallGeometry(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
-  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource) {
+  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource,moved?:RasterMoves) {
   const {positions: rest, normals} = result, count = rest.length / 3;
-  const {motion, posedNormal, current, bound, boundNodes} = materialWallPose(result, transport, grid, shape, pial);
+  const {motion, posedNormal, current, bound, boundNodes} = materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
+  let indices=result.wall;
+  if(!pial&&result.skin?.length){
+    indices=new Uint32Array(result.wall.length+result.skin.length);
+    indices.set(result.wall);indices.set(result.skin,result.wall.length);
+  }
   const inward = new Float32Array(rest.length);
   for (let i = 0; i < inward.length; i++) inward[i] = -normals[i];
   const ol = Math.hypot(outward[0], outward[1], outward[2]) || 1, o = outward.map(v => v / ol);
   let top = -Infinity;
-  for (let i = 0; i < result.wall.length; i++) {
-    const v = result.wall[i];
+  for (let i = 0; i < indices.length; i++) {
+    const v = indices[i];
     top = Math.max(top, rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2]);
   }
   const depth = new Float32Array(count), open = new Float32Array(count);
@@ -149,7 +199,7 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
   wall.setAttribute('clotFilm', new THREE.BufferAttribute(new Float32Array(count), 1));
   wall.setAttribute(CUT_WALL_MOTION, new THREE.BufferAttribute(motion, 4));
   wall.setAttribute(CUT_WALL_NORMAL, new THREE.BufferAttribute(posedNormal, 3));
-  wall.setIndex(new THREE.BufferAttribute(result.wall, 1));
+  wall.setIndex(new THREE.BufferAttribute(indices, 1));
   wall.computeBoundingBox(); wall.computeBoundingSphere();
   return {wall, current, top, bound, boundNodes};
 }

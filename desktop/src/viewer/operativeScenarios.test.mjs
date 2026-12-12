@@ -374,6 +374,27 @@ test('only registered preoperative tract estimates accompany an unknown patient 
   assert.equal(mappingText({...sample,imageAssociation:'unregistered'}),'Patient functional response UNKNOWN');
 });
 
+test('the episode hand readout uses only hand state published in POSE',()=>{
+  const view={...base(),stateId:'episode:practice:12',operativeExposureV1:{},
+    slots:{left:{instrument:'retractor',active:true,inserted:true},
+      right:{instrument:'cusa',active:false,inserted:false,grip:[1],parameters:{rpm:500}}},
+    operatorObservationV1:{stateId:'previous',slots:{right:{instrument:'drill',active:true,inserted:true}}},
+    episodeDisplay:{hands:{right:{contact:null}}}};
+  assert.deepEqual(observedSlots(view),{right:{instrument:'cusa',active:false,inserted:false}});
+  assert.deepEqual(observedSlots({...view,episodeDisplay:{hands:{}}}),{});
+  assert.deepEqual(observedSlots(view,true),view.slots);
+});
+
+test('episode teaching audit labels the checkpoint removal and injury',()=>{
+  const view={...base(),originalTargetResidualMm3:15,episodeDisplay:{elapsedSeconds:2,
+    stale:['originalTargetResidualMm3','surgicalInjuryV1']},
+    surgicalInjuryV1:{eventCount:1,events:[{structures:['tissue']}],totalsMm3:{lacerated:2,contused:0},vesselInjured:[]}};
+  const status=practiceStatus(view,20,true);
+  assert.match(status.removed,/at checkpoint/);
+  assert.match(status.urgent.text,/at checkpoint/);
+  assert.match(scenarioReadout(view,null,true).find(line=>line.key==='injury').text,/at checkpoint/);
+});
+
 test('host rehearsal reads only the state-bound operator projection, including missing readings',()=>{
   const rawNav={kind:'navigation',reportedImageRasMm:[9,9,9],imageRegion:{name:'Private'},distanceToPlannedTumourMm:99};
   const rawMap=mapping('model_estimate_response',{}, {imageAssociation:'registered-preoperative'});

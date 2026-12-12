@@ -37,16 +37,21 @@ export const isMaterialBoundaryLaw = (law: unknown) => typeof law === 'string' &
 
 /** `[source, label, maskWords | null, pialDistanceB64 | null, uncutDistanceB64?]` (the fifth entry: v2 only, null =
  * +127 everywhere: no carve front within the clamp). */
-export type MaterialBoundaryRow = [source: number, label: number, maskWords: number[] | null, pialDistanceB64: string | null, uncutDistanceB64?: string | null];
+type LegacyMaterialBoundaryRow = [source: number, label: number, maskWords: number[] | null, pialDistanceB64: string | null, uncutDistanceB64?: string | null];
+export type LabelBoundaryRow = [source:number,label:number,vacant:boolean,f:string|null,g:string|null,carrier:string|null];
+export type MaterialBoundaryRow = LegacyMaterialBoundaryRow|LabelBoundaryRow;
+const LABEL_VIEW_SCHEMA='resectionlab.material-boundary-view.v3';
+export const labelBoundaryRow=(row:MaterialBoundaryRow|undefined):row is LabelBoundaryRow=>typeof row?.[2]==='boolean';
 export interface MaterialBoundaryView {
   schema: string; materialBoundary: string; sceneId: string; shape: Shape3; affine: number[][];
   subSamplesPerAxis: number; wordBits: number; pialDistanceQuantumMm: number; bandMm: number; bandDigest: string;
   rows: MaterialBoundaryRow[];
+  labelBoundary?:{law:string};
 }
 /** The row's int8 uncut distance (base64) under v2, else null (v1: binary from the mask). The one place that names
  * the v2 row field, so the contract's final name is swapped here. */
 export function rowUncutDistance(law: string, row: MaterialBoundaryRow): string | null {
-  return isFrontLaw(law) ? row[4] ?? null : null;
+  return isFrontLaw(law) ? (labelBoundaryRow(row)?row[3]:row[4]??null) : null;
 }
 
 /** The law whose drawn set the engine collides with (`contactPrimitive`): the renderer takes its fields as they are. */
@@ -125,6 +130,13 @@ export interface BandSurface {
   pialFace: Int32Array;
   pialBary: Float32Array;
   wall: Uint32Array;
+  /** Schema-v3 label boundary. Source ownership of each pure wall triangle: (carrier cell, carrier sample bit). */
+  wallOwners?:Int32Array;
+  /** Material skin is retained separately when a registered pia supplies the drawn surface. */
+  skin?:Uint32Array;
+  skinOwners?:Int32Array;
+  labelSamplesPerAxis?:number;
+  labelRestPositions?:Float64Array;
   /** Lattice nodes used by the wall: rest voxel position and owner cell (the node is that cell's sub-sample). */
   nodes: {positions: Float32Array; owners: Int32Array};
   /** The clipped pial patch: per vertex a source pial triangle and barycentric weights; its triangles. */
@@ -217,7 +229,23 @@ interface BandLattice {
   carvedDirty?: {box: [number[], number[]] | null; consumed: boolean};
   /** Phase (b) entries the incremental builder keeps between builds (see `WallCache`). */
   wallCache?: WallCache;
+  carriers?:Int32Array;
+  carrierBits?:Uint8Array;
 }
+const labelStencil=(()=>{
+  const offsets=[[0,0,0]];
+  for(let i=1;i<8;i++){
+    const v=[i>>2&1,i>>1&1,i&1];
+    offsets.push(v,v.map(x=>-x));
+  }
+  const unique=new Map<string,number[]>();
+  for(const a of offsets)for(const b of offsets){
+    const v=a.map((x,i)=>x+b[i]);
+    if(v.some(Boolean))unique.set(v.join(','),v);
+  }
+  const length=(v:number[])=>v.reduce((sum,x)=>sum+x*x,0);
+  return [...unique.values()].sort((a,b)=>length(a)-length(b)||a[0]-b[0]||a[1]-b[1]||a[2]-b[2]);
+})();
 /** Phase (b) per crossing cube: the lattice edges in the order the cube first refers to them and its oriented triangles
  * over them; per lattice edge: its vertex record. An entry holds while its build is not older than the stamp of the
  * nodes it read (`cubeAt` at the cube's base: its eight nodes' values; `edgeAt` at an end: the values and the shading
@@ -305,6 +333,7 @@ export function bandLattice(input: BandInput): BandLattice | null {
   const pialForNonPial = input.pialForNonPial !== false;
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   const polytope = law === POLYTOPE_LAW;
+  const labelNet = labelBoundaryRow(rows[0]);
   const rowOf = new Map<number, MaterialBoundaryRow>();
   for (const row of rows) {
     const c = row[0];
@@ -322,6 +351,8 @@ export function bandLattice(input: BandInput): BandLattice | null {
   const pia = new Float32Array(points), uncut = new Float32Array(points);
   const known = new Uint8Array(points), carved = new Float32Array(points), material = new Uint8Array(points);
   const nodeOwner = new Int32Array(points).fill(-1);
+  const carriers=labelNet?new Int32Array(points).fill(-1):undefined;
+  const carrierBits=labelNet?new Uint8Array(points):undefined;
   const quantise = (mm: number) => Math.round(Math.max(-half, Math.min(half, mm)) / quantumMm) * quantumMm;
   let depthQueries = 0;
   const depthAt = (x: number, y: number, z: number, reach: number) => { depthQueries++; return input.pialDepth?.(x, y, z, reach) ?? null; };
@@ -340,6 +371,31 @@ export function bandLattice(input: BandInput): BandLattice | null {
   for (let x = 0; x < cs[0]; x++) for (let y = 0; y < cs[1]; y++) for (let z = 0; z < cs[2]; z++) {
     const cx = x + c0[0], cy = y + c0[1], cz = z + c0[2], cell = (cx * ny + cy) * nz + cz, label = labels[cell];
     const row = rowOf.get(cell);
+    if(labelNet){
+      if(row&&!labelBoundaryRow(row))throw Error('MATERIAL_BOUNDARY_ROW: mixed layouts');
+      // Omitted labelled material is supplied by the existing static layers. No seam is invented for unknown rows.
+      if(!row&&label)continue;
+      const f=row?.[3]?decodeBase64(row[3]):null,g=row?.[4]?decodeBase64(row[4]):null,carried=row?.[5]?decodeBase64(row[5]):null;
+      if([f,g,carried].some(values=>values&&values.length!==count))throw Error('MATERIAL_BOUNDARY_ROW: invalid label row width');
+      for(let a=0;a<n;a++)for(let b=0;b<n;b++)for(let c=0;c<n;c++){
+        const k=(a*n+b)*n+c,i=lattice.index(x*n+a,y*n+b,z*n+c);
+        const u=row?(f?.[k]??127)*quantumMm:-half,p=row?(g?.[k]??127)*quantumMm:-half;
+        known[i]=1;uncut[i]=u;pia[i]=p;nodeOwner[i]=cell;carriers![i]=cell;carrierBits![i]=k;
+        const code=carried?.[k]??-1;
+        if(code>=0){
+          const step=labelStencil[code];
+          if(!step)throw Error('MATERIAL_BOUNDARY_ROW: invalid carrier');
+          const q=[cx*n+a+step[0],cy*n+b+step[1],cz*n+c+step[2]];
+          if(q.some((v,j)=>v<0||v>=shape[j]*n))throw Error('MATERIAL_BOUNDARY_ROW: carrier outside lattice');
+          carriers![i]=(Math.floor(q[0]/n)*ny+Math.floor(q[1]/n))*nz+Math.floor(q[2]/n);
+          carrierBits![i]=((q[0]%n)*n+q[1]%n)*n+q[2]%n;
+        }else if(code < -2)throw Error('MATERIAL_BOUNDARY_ROW: invalid carrier');
+        if(p>0&&u>0)material[i]=1;
+        if(p>0&&u<=0){carved[i]=1;carvedSamples++;}
+        if(row?.[2]&&!material[i])carved[i]=1;
+      }
+      continue;
+    }
     const pialLabel = pialRegions.has(label), outside = !label || (input.brainLabels ? !input.brainLabels.has(label) : false);
     const rule = cellRule(law, label, outside, !!row, input.unlabelledClamp);
     if (!row) {
@@ -365,7 +421,7 @@ export function bandLattice(input: BandInput): BandLattice | null {
     const uncutText = row && !outside ? rowUncutDistance(law, row) : null;
     if (uncutText) { const q = decodeBase64(uncutText); for (let k = 0; k < count; k++) cellUncut[k] = q[k] * quantumMm; }
     // v1 (and a v2 row without a front): the binary uncut term from the mask.
-    const words = row?.[2] ?? null, emptied = removedWhole(rule, words, cellPia);
+    const words = !labelBoundaryRow(row)?row?.[2]??null:null, emptied = removedWhole(rule, words, cellPia);
     for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let c = 0; c < n; c++) {
       const k = (a * n + b) * n + c, i = lattice.index(x * n + a, y * n + b, z * n + c), p = cellPia[k];
       known[i] = 1; pia[i] = p; nodeOwner[i] = cell;
@@ -417,7 +473,7 @@ export function bandLattice(input: BandInput): BandLattice | null {
   const shade = new Float32Array(points);
   for (let i = 0; i < points; i++) shade[i] = known[i] ? uncut[i] : half;
   if (!input.law || law === 'pia-clipped-v1') blur(shade, lattice.size, NORMAL_SIGMA);
-  return {lattice, rowOf, half, pia, uncut, known, carved, material, nodeOwner, shade, shellCells, carvedSamples, depthQueries};
+  return {lattice, rowOf, half, pia, uncut, known, carved, material, nodeOwner, shade, shellCells, carvedSamples, depthQueries,carriers,carrierBits};
 }
 
 /** One cell's lattice samples (phase (0) for that cell alone): what the band box holds at its n³ nodes before the
@@ -568,6 +624,7 @@ export class MaterialBandBuilder {
 
   /** Phase (0) of one cell, the same arithmetic as `bandLattice`. */
   private computeSamples(cell: number, row: MaterialBoundaryRow | undefined): CellSamples {
+    if(labelBoundaryRow(row))throw Error('MATERIAL_BOUNDARY_ROW: label rows require a whole band');
     const {shape, n, spacingMm, labels, pialRegions} = this.base, [, ny, nz] = shape;
     const quantumMm = this.quantumMm, half = this.half, count = n * n * n, law = this.law ?? MATERIAL_BOUNDARY_LAW;
     const pialForNonPial = this.base.pialForNonPial !== false;
@@ -855,6 +912,56 @@ export function bandSurface(input: BandInput, L: BandLattice, t0: number, t1: nu
 export function runSteps<T>(steps: Generator<void, T>): T {
   for (;;) { const next = steps.next(); if (next.done) return next.value; }
 }
+
+/** Clip the whole planar section before triangulating. The two-field intersections are on tetrahedron faces. */
+function labelSection(nodes:number[],field:Float32Array,clip:Float32Array,position:(node:number,point:number[])=>number[]){
+  const positive=nodes.filter(node=>field[node]>0),outside=nodes.filter(node=>field[node]<=0);
+  if(!positive.length||!outside.length)return null;
+  const points=nodes.map(node=>position(node,[0,0,0]));
+  const blend=(a:number[],b:number[],t:number)=>a.map((v,i)=>v+(b[i]-v)*t);
+  const units=nodes.map((_,i)=>nodes.map((__,j)=>+(i===j)));
+  const section:number[][]=[];
+  for(const [i,node] of nodes.entries()){
+    const x=field[node];
+    if(x===0)section.push(units[i]);
+    for(let j=i+1;j<4;j++){
+      const y=field[nodes[j]];
+      if(x*y<0)section.push(blend(units[i],units[j],x/(x-y)));
+    }
+  }
+  if(section.length<3)return null;
+  const point=(w:number[])=>[0,1,2].map(a=>w.reduce((sum,v,i)=>sum+v*points[i][a],0));
+  const attributes=section.map(w=>({w,p:point(w),angle:0}));
+  const centre=[0,1,2].map(a=>attributes.reduce((sum,v)=>sum+v.p[a],0)/attributes.length);
+  const u=attributes[0].p.map((x,i)=>x-centre[i]);
+  const cross=(a:number[],b:number[])=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const dot=(a:number[],b:number[])=>a.reduce((sum,v,i)=>sum+v*b[i],0);
+  let outward=[0,0,0];
+  for(const row of attributes.slice(1)){
+    outward=cross(u,row.p.map((x,i)=>x-centre[i]));
+    if(Math.hypot(...outward)>1e-14)break;
+  }
+  const length=Math.hypot(...outward);
+  if(length<=1e-14)return null;
+  const direction=[0,1,2].map(a=>outside.reduce((sum,node)=>sum+points[nodes.indexOf(node)][a],0)/outside.length-
+    positive.reduce((sum,node)=>sum+points[nodes.indexOf(node)][a],0)/positive.length);
+  const sign=dot(outward,direction)<0?-1:1;
+  outward=outward.map(x=>x*sign/length);
+  const v=cross(outward,u);
+  for(const row of attributes){const d=row.p.map((x,i)=>x-centre[i]);row.angle=Math.atan2(dot(v,d),dot(u,d));}
+  const ordered=attributes.sort((a,b)=>a.angle-b.angle).map(row=>row.w);
+  const value=(w:number[])=>w.reduce((sum,x,i)=>sum+x*clip[nodes[i]],0);
+  const values=ordered.map(value);
+  if(!values.some(x=>x>0))return null;
+  const clipped:number[][]=[];
+  for(const [i,w] of ordered.entries()){
+    const j=(i+1)%ordered.length,x=values[i],y=values[j];
+    if(x>=0)clipped.push(w);
+    if(x*y<0)clipped.push(blend(w,ordered[j],x/(x-y)));
+  }
+  return clipped.length>=3?{weights:clipped,point,outward}:null;
+}
+
 /** `bandSurface` by phases: yields after phases (b), (a) and (c); phase times exclude the time spent suspended. */
 function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: number): Generator<void, BandSurface> {
   let paused = 0;
@@ -884,6 +991,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const nodePosition = (i: number, out: number[]) => {
     const x = Math.floor(i / (sy * sz)), y = Math.floor(i / sz) % sy, z = i % sz;
     out[0] = lattice.coordinate(x, 0); out[1] = lattice.coordinate(y, 1); out[2] = lattice.coordinate(z, 2);
+    return out;
     return out;
   };
   const central = (i: number, out: number[]) => {
@@ -973,6 +1081,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     return v;
   };
   const raw: number[] = [];
+  const labelWall:number[]=[],labelSkin:number[]=[],wallOwners:number[]=[],skinOwners:number[]=[];
   const offsets = [0, 1, 2, 3, 4, 5, 6, 7].map(c => (c >> 2 & 1) * step[0] + (c >> 1 & 1) * step[1] + (c & 1) * step[2]);
   const value = new Float64Array(8), index8 = new Int32Array(8);
   // v3 keeps the engine's clip, phi_pia > 0 (see the restriction below): like `march_tetrahedra` it skips a cube with
@@ -1039,7 +1148,65 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     }
   };
   // The crossing cubes in lattice order: those the incremental builder holds, else every cube of the box.
-  if (L.cubes) for (let k = 0; k < L.cubes.length; k++) march(L.cubes[k]);
+  if(L.carriers){
+    const wallVertices=new Map<string,number>(),skinVertices=new Map<string,number>();
+    const emit=(nodes:number[],field:Float32Array,clip:Float32Array,table:Map<string,number>,indices:number[],owners:number[],skin:boolean)=>{
+      const face=labelSection(nodes,field,clip,nodePosition);
+      if(!face)return;
+      let owner=-1,score=-Infinity;
+      for(const i of nodes){
+        if(pia[i]<=0)continue;
+        const value=Math.min(uncut[i],pia[i]);
+        if(value>score){owner=i;score=value;}
+      }
+      if(owner<0)return;
+      const polygon=face.weights.map(w=>{
+        const key=face.point(w).map(x=>Math.round(x*1e9)).join(',');
+        let vertex=table.get(key);
+        if(vertex===undefined){
+          vertex=addVertex(nodes,w);
+          if(skin)for(let a=0;a<3;a++)VNor[3*vertex+a]=face.outward[a];
+          table.set(key,vertex);
+        }
+        return vertex;
+      });
+      for(let i=1;i+1<polygon.length;i++){
+        const a=polygon[0],b=polygon[i],c=polygon[i+1];
+        if(a===b||b===c||a===c)continue;
+        indices.push(a,b,c);
+        owners.push(L.carriers![owner],L.carrierBits![owner]);
+      }
+    };
+    for(let x=0;x+1<sx;x++)for(let y=0;y+1<sy;y++)for(let z=0;z+1<sz;z++){
+      const base=lattice.index(x,y,z);
+      const cube=offsets.map(offset=>base+offset);
+      if(!cube.every(i=>known[i])||!cube.some(i=>pia[i]>0)||!cube.some(i=>uncut[i]>0))continue;
+      if(cube.every(i=>pia[i]>0&&uncut[i]>0))continue;
+      for(const tet of TETRAHEDRA){
+        const nodes=tet.map(i=>cube[i]);
+        emit(nodes,uncut,pia,wallVertices,labelWall,wallOwners,false);
+        emit(nodes,pia,uncut,skinVertices,labelSkin,skinOwners,true);
+      }
+    }
+    for(const [indices,owners] of [[labelWall,wallOwners],[labelSkin,skinOwners]]){
+      const shared=new Map<string,number>();
+      const internal=new Set<number>();
+      for(let i=0;i<indices.length;i+=3){
+        const key=indices.slice(i,i+3).sort((a,b)=>a-b).join(',');
+        const other=shared.get(key);
+        if(other===undefined){shared.set(key,i);continue;}
+        internal.add(other);internal.add(i);shared.delete(key);
+      }
+      let out=0;
+      for(let i=0;i<indices.length;i+=3){
+        if(internal.has(i))continue;
+        for(let j=0;j<3;j++)indices[out+j]=indices[i+j];
+        owners[2*out/3]=owners[2*i/3];owners[2*out/3+1]=owners[2*i/3+1];
+        out+=3;
+      }
+      indices.length=out;owners.length=2*out/3;
+    }
+  }else if (L.cubes) for (let k = 0; k < L.cubes.length; k++) march(L.cubes[k]);
   else for (let x = 0; x + 1 < sx; x++) for (let y = 0; y + 1 < sy; y++) for (let z = 0; z + 1 < sz; z++) march(lattice.index(x, y, z));
   const tMarch = clock();
   // Restriction to phi_pia > 0 (marching triangles; phi_pia is linear on each tetrahedron, so a crossing is the
@@ -1063,7 +1230,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     crossingOf.set(key, v);
     return v;
   };
-  const wallTris: number[] = [];
+  const wallTris: number[] = labelWall;
   // v3 keeps the engine's clip, phi_pia > 0: a triangle lying on {phi_uncut = phi_pia = 0} (material against an
   // unlabelled cell, on the face between the cells) is neither the engine's wall nor its pia, and the registered pia
   // is drawn there instead. v1 and v2 keep the rim triangles on phi_pia = 0.
@@ -1098,7 +1265,11 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     // holds no material), but nothing was cut there: for this clip it reads as uncut, so the registered pia stays
     // drawn across source vacancy (as under v1 and v2) instead of being hidden and capped flat at the cell faces.
     const labels = input.labels;
-    const cutUncut = strict ? (i: number) => (labels[nodeOwner[i]] === 0 ? half : uncut[i]) : (i: number) => uncut[i];
+    const cutUncut = strict ? (i: number) => {
+      const row=rowOf.get(nodeOwner[i]);
+      if(labelBoundaryRow(row)&&row[2])return pia[i]>0?uncut[i]:-half;
+      return (L.carriers?labels[L.carriers[i]]:labels[nodeOwner[i]])===0?half:uncut[i];
+    } : (i: number) => uncut[i];
     const uncutAt = (x: number, y: number, z: number) => linearAt(lattice, uncut, known, lattice.local([x, y, z], local), half, cutUncut);
     // Source pial vertices in the band against the lattice pia (the engine's collision term), unclamped samples only.
     const vertexInBox = (v: number) => {
@@ -1111,7 +1282,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       inBox[v] = 1;
       const x = Math.floor(local[0]), y = Math.floor(local[1]), z = Math.floor(local[2]);
       const cell = nodeOwner[lattice.index(x, y, z)];
-      if (cell < 0 || !rowOf.get(cell)?.[3]) return;
+      const row=rowOf.get(cell);
+      if (cell < 0 || !(labelBoundaryRow(row)?row[4]:row?.[3])) return;
       const d = linearAt(lattice, pia, known, local, NaN);
       if (Number.isFinite(d) && Math.abs(d) < half * .99) piaGap.push(Math.abs(d));
     };
@@ -1421,6 +1593,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const t5 = clock();
   return {positions: Float32Array.from(VP), normals: Float32Array.from(VNor), owners, vertexNodes, vertexWeights, pialFace, pialBary,
     wall: Uint32Array.from(wallTris), nodes: {positions: nodePositions, owners: nodeOwners},
+    ...(L.carriers?{labelSamplesPerAxis:n,labelRestPositions:Float64Array.from(VP),skin:Uint32Array.from(labelSkin),skinOwners:Int32Array.from(skinOwners),
+      wallOwners:Int32Array.from(wallOwners)}:{}),
     patch: {face: Int32Array.from(patchFace), bary: Float32Array.from(patchBary), triangles: Uint32Array.from(patchTris), sourceFaces: Uint32Array.from(patchSourceFaces)},
     hidden: Uint32Array.from(hidden), weldReport, carved: {values: carved, size: [sx, sy, sz], origin: latticeOrigin, step: 1 / n},
     stats: {rows: rows.length, shellCells, latticePoints: points, vertices: vertexCount, wallTriangles: wallTris.length / 3,
@@ -1500,7 +1674,12 @@ function blur(values: Float32Array, size: readonly number[], sigma: number) {
 /** Decode and check a view field; null when it is absent or not a known law. */
 export function materialBoundaryOf(view: unknown): MaterialBoundaryView | null {
   const field = (view as {materialBoundaryV1?: MaterialBoundaryView} | null)?.materialBoundaryV1;
-  if (!field || !isMaterialBoundaryLaw(field.materialBoundary) || field.schema !== MATERIAL_BOUNDARY_VIEW_SCHEMAS[field.materialBoundary] ||
-    field.wordBits !== 32) return null;
+  if (!field || !isMaterialBoundaryLaw(field.materialBoundary) || field.wordBits !== 32 || !Array.isArray(field.rows)) return null;
+  const labelNet=field.schema===LABEL_VIEW_SCHEMA;
+  if(labelNet){
+    if(field.materialBoundary!==POLYTOPE_LAW||field.labelBoundary?.law!=='label-net-v1'||
+      !field.rows.every(row=>Array.isArray(row)&&row.length===6&&labelBoundaryRow(row)))return null;
+  }else if(field.labelBoundary||field.schema!==MATERIAL_BOUNDARY_VIEW_SCHEMAS[field.materialBoundary]||
+    field.rows.some(labelBoundaryRow))return null;
   return field;
 }

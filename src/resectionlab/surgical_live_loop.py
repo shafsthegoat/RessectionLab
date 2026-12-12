@@ -61,10 +61,16 @@ Only the worker that activated this hand can neutralize it, with a recorded ``de
 state is published only after a detached ordinary deactivation from that exact state clears vacuum and contact.
 Loss of the held grip input, a stop, or an expired input lease all end the run and perform that deactivation.
 """
+import base64
+import copy
+import hashlib
 import math
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
+from types import MappingProxyType, SimpleNamespace
 
 import numpy as np
 
@@ -1102,7 +1108,7 @@ class LiveLoop:
 # started event): ``moved`` (moved_pairs, the view's three sources) and the registered pial positions as the stable
 # rows of a PialBand.
 EPISODE_STREAM = 'resectionlab.episode-stream.v1'
-EPISODE_COMMANDS = ('setGoal', 'cancelGoal', 'episodeAck', 'saveEpisode', 'stopEpisode')
+EPISODE_COMMANDS = ('setGoal', 'cancelGoal', 'episodeAck', 'saveEpisode', 'stopEpisode', 'requestView')
 EPISODE_RATE_WINDOW_S = 1.0
 EPISODE_MAX_WALL_S = 3600.
 # While the consumer's acknowledged base is older than the newest field change and nothing newer was sent for this
@@ -1116,6 +1122,8 @@ FIELD_RESEND_TICKS = 20
 # a 25 ms tick. Between samples the consumer holds the last sampled rows; the cadence is declared in the stream
 # (``fieldIntervalsSeconds``) and the content of every sample is exact.
 PIAL_PUBLISH_INTERVAL_S = 0.25
+VIEW_FIELD_INTERVAL_S = 0.25
+_SLOW_VIEW_FIELDS = {'vesselLumenV1': 1.5}
 _FIELD_RING = 64
 
 
@@ -1250,6 +1258,213 @@ def _same_key(a, b):
         return False
 
 
+class MaterialWall:
+    """One episode's packed material wall, preserving the source cell order of the boundary view."""
+
+    def __init__(self, engine):
+        from . import surgical_material_boundary as boundary
+        from . import surgical_removal_field as rf
+
+        field = rf.state(engine)
+        declaration = field['declaration']
+        self.frame = rf._frame(engine, declaration['subSamplesPerAxis'])
+        self.tab = boundary.table(engine)
+        law = rf.material_boundary(engine)
+        front = boundary._front_field(field)
+        self.label = boundary.label_boundary.declaration(engine) is not None
+        self.width = 1 + (3 * self.frame.count // 4 if self.label
+                          else self.frame.words + 2 * (self.frame.count // 4))
+        self.metadata = {
+            'schema': boundary.VIEW_SCHEMA_3 if self.label else boundary.VIEW_SCHEMA_2 if front else boundary.VIEW_SCHEMA,
+            'materialBoundary': law, 'sceneId': engine.scene.identity, 'shape': list(self.frame.shape),
+            'affine': self.frame.affine.tolist(), 'subSamplesPerAxis': self.frame.n, 'wordBits': rf.WORD_BITS,
+            'bitOrder': rf.BIT_ORDER, 'pialDistanceQuantumMm': self.tab.quantum, 'bandMm': declaration['bandMm'],
+            'pialDistanceEncoding': 'int8, value*q mm, positive inside material; clamp +-127',
+            'pialDigests': field['materialBoundaryV1']['pialDigests'], 'declaration': copy.deepcopy(declaration),
+            'wallLayout': 'label-wall-v1' if self.label else 'material-mask-v1', 'wallRowWords': self.width}
+        if front:
+            self.metadata.update(
+                uncutDistanceQuantumMm=self.tab.quantum,
+                uncutDistanceEncoding='int8, value*q mm signed distance to the carved solids, positive in '
+                                      'uncut material; clamp +-127; row element 4, null = +127',
+                interpolation='linear on the six-tetrahedron split of each sub-sample lattice cube '
+                              '(corner c = 4*di + 2*dj + dk; tetrahedra 0137 0157 0237 0267 0457 0467)')
+        if law == boundary.LAW_3:
+            self.metadata['contactPrimitive'] = boundary.POLYTOPE_PRIMITIVE
+        self.buffer = (np.empty(0, '<i4'), np.empty((0, self.width), '<u4'))
+        self.build_ms = []
+        self.changes = self.fallbacks = self.none = self.fallback_rows = self.fallback_bytes = 0
+        self.fallback_revisions = []
+        self.membership_checks = 0
+        self.none_causes = Counter()
+        if self.label:
+            self.metadata.update(labelBoundary=dict(field['materialBoundaryV1']['labelBoundary']),
+                                 pialDistanceEncoding='row element 4: int8 g (folded pia and label boundary), null = +127',
+                                 uncutDistanceEncoding='row element 3: int8 f (uncut material), null = +127')
+            self.buffer = self.full_label_wall(engine)
+            self.cursor = boundary.wall_cursor(engine)
+            self.inputs = self.label_inputs(engine)
+        else:
+            self.coverage = Counter()
+            self.pia = {}
+            self.inputs = ({}, (), (), {})
+            self.sample_mask(engine)
+
+    def full_label_wall(self, engine):
+        from . import surgical_material_boundary as boundary
+        keys = boundary.wall_cells(engine)
+        return keys.astype('<i4'), self._label_rows(engine, keys)
+
+    def _label_rows(self, engine, keys):
+        from . import surgical_material_boundary as boundary
+        labels, vacant, f, g, carrier = boundary.wall_rows(engine, keys)
+        rows = np.empty((len(keys), self.width), '<u4')
+        rows[:, 0] = labels | (vacant.astype(np.uint32) << 16)
+        for flag, start, channels, default in zip((17, 18, 19), (1, 1 + self.frame.count // 4,
+                                                               1 + self.frame.count // 2),
+                                                  (f, g, carrier), (127, 127, -1), strict=True):
+            rows[:, 0] |= np.all(channels == default, axis=1).astype(np.uint32) << flag
+            rows[:, start:start + self.frame.count // 4] = np.ascontiguousarray(channels).view('<u4')
+        return rows
+
+    def label_inputs(self, engine):
+        from . import surgical_material_boundary as boundary
+        from . import surgical_removal_field as rf
+        field, state = rf.state(engine), engine.state
+        fracture = state.get('tissueMechanicsV3', {}).get('fracture', {}).get('fragments')
+        return (field['cells'], field['emptied'], field.get(boundary.UNCUT), state['removed'], state['holds'],
+                state.get('detachedFragments'), state.get('deformation'), state.get('brainShiftV1'),
+                state.get('operativeExposureV1'), fracture)
+
+    def sample_label(self, engine, inputs, *, defer_membership=False):
+        """Update dirty rows, or return False on a lost cursor. Membership checks can be deferred to a snapshot."""
+        from . import surgical_material_boundary as boundary
+        self.changes += 1
+        delta = boundary.wall_changes(engine, self.cursor)
+        if delta is None:
+            self.none += 1
+            cause = ('reference' if reference_paths.use_reference(boundary.WALL_JOURNAL_REFERENCE)
+                     else 'no-cursor' if self.cursor is None
+                     else 'cursor-invalidated')
+            self.none_causes[cause] += 1
+            return False
+        keys, kinds, _, self.cursor = delta
+        self.inputs = inputs
+        dropped = keys[(kinds & boundary.DROPPED) != 0]
+        if len(dropped) and defer_membership:
+            return keys, dropped
+        if len(keys) or len(dropped):
+            self._merge(*self.label_edits(engine, keys, dropped))
+        return True
+
+    def label_edits(self, engine, keys, dropped):
+        from . import surgical_material_boundary as boundary
+        if len(dropped):
+            dropped = dropped[~np.isin(dropped, boundary.wall_cells(engine), assume_unique=True)]
+            keys = keys[~np.isin(keys, dropped, assume_unique=True)]
+        return keys, self._label_rows(engine, keys), dropped
+
+    def _mask_rows(self, engine, keys, removed, stored):
+        from . import surgical_material_boundary as boundary
+        from . import surgical_removal_field as rf
+        count, words = self.frame.count, self.frame.words
+        rows = np.empty((len(keys), self.width), '<u4')
+        if not len(keys):
+            return rows
+        masks, _ = boundary.current_masks_and_radii(engine, rf.state(engine), self.frame, keys)
+        masks[np.isin(keys, list(removed))] = False
+        labels = engine.scene.labels.ravel()[keys]
+        rows[:, 0] = labels.astype(np.uint32) | (masks.all(axis=1).astype(np.uint32) << 16)
+        bits = np.zeros((len(keys), words * 4), np.uint8)
+        bits[:, :count // 8] = np.packbits(masks, axis=1, bitorder='little')
+        rows[:, 1:1 + words] = bits.view('<u4')
+        rows[masks.all(axis=1), 1:1 + words] = 0
+
+        missing = [key for key in keys.tolist() if key not in self.pia]
+        if missing:
+            status, _, values = self.tab.info(missing)
+            for key, state, value in zip(missing, status, values, strict=True):
+                self.pia[key] = (value.astype(np.int8).view('<u4')
+                                 if state in (boundary.CLIPPED, boundary.EXTERIOR, boundary.UNKNOWN)
+                                 and np.any(value != 127) else None)
+        distance_words = count // 4
+        null_word = 0x7f7f7f7f
+        for i, key in enumerate(keys.tolist()):
+            pia, uncut = self.pia[key], stored.get(str(key))
+            rows[i, 0] |= (0 if pia is not None else 1 << 17) | (0 if uncut is not None else 1 << 18)
+            rows[i, 1 + words:1 + words + distance_words] = pia if pia is not None else null_word
+            rows[i, 1 + words + distance_words:] = uncut if uncut is not None else null_word
+        return rows
+
+    def sample_mask(self, engine):
+        """Incremental mask wall. Update membership only around added or dropped edit seeds."""
+        from . import surgical_material_boundary as boundary
+        from . import surgical_removal_field as rf
+        field = rf.state(engine)
+        previous_masks, previous_emptied, previous_removed, previous_uncut = self.inputs
+        masks, emptied, removed = field['cells'], tuple(field['emptied']), tuple(engine.state['removed'])
+        uncut = field.get(boundary.UNCUT, {})
+        current = (masks, emptied, removed, uncut)
+        if _same_key(current, self.inputs):
+            return
+        self.inputs = (masks.copy(), emptied, removed, uncut.copy())
+        old_sites = set(map(int, previous_masks)) | set(previous_emptied) | set(previous_removed)
+        new_sites = set(map(int, masks)) | set(emptied) | set(removed)
+        dirty, dropped = set(), set()
+        for site in old_sites - new_sites:
+            for cell in boundary._band_of(engine, {site}).tolist():
+                self.coverage[cell] -= 1
+                if not self.coverage[cell]:
+                    del self.coverage[cell]
+                    dropped.add(cell)
+        for site in new_sites - old_sites:
+            for cell in boundary._band_of(engine, {site}).tolist():
+                if cell not in self.coverage:
+                    dirty.add(cell)
+                self.coverage[cell] += 1
+        dirty.update(set(removed).symmetric_difference(previous_removed))
+        for old, new in ((previous_masks, masks), (previous_uncut, uncut)):
+            dirty.update(int(key) for key in old.keys() | new.keys() if old.get(key) != new.get(key))
+        keys = np.asarray(sorted(dirty.intersection(self.coverage)), dtype='<i4')
+        evicted = np.asarray(sorted(dropped.difference(self.coverage)), dtype='<i4')
+        if len(keys) or len(evicted):
+            self._merge(keys, self._mask_rows(engine, keys, set(removed), uncut), evicted)
+
+    def _merge(self, keys, rows, dropped):
+        old_keys, old_rows = self.buffer
+        keep = ~np.isin(old_keys, np.concatenate((keys, dropped)), assume_unique=True)
+        keys = np.concatenate((old_keys[keep], keys)).astype('<i4', copy=False)
+        rows = np.concatenate((old_rows[keep], rows))
+        order = np.argsort(keys)
+        self.buffer = keys[order], rows[order]
+
+    def json_rows(self):
+        """Canonical JSON wall rows for endpoint digest and comparison with the ordinary engine view."""
+        keys, packed = self.buffer
+        words = self.frame.words
+        stride = self.frame.count // 4
+
+        def channel(row, at, marker):
+            return None if row[0] & marker else base64.b64encode(row[at:at + stride].tobytes()).decode('ascii')
+
+        rows = []
+        for cell, row in zip(keys.tolist(), packed, strict=True):
+            label = int(row[0]) & 0xffff
+            if self.label:
+                rows.append([cell, label, bool(row[0] & (1 << 16)), channel(row, 1, 1 << 17),
+                             channel(row, 1 + stride, 1 << 18), channel(row, 1 + 2 * stride, 1 << 19)])
+            else:
+                mask = None if row[0] & (1 << 16) else row[1:1 + words].tolist()
+                item = [cell, label, mask, channel(row, 1 + words, 1 << 17)]
+                if 'uncutDistanceQuantumMm' in self.metadata:
+                    item.append(channel(row, 1 + words + stride, 1 << 18))
+                rows.append(item)
+        return rows
+
+    def digest(self):
+        return 'sha256:' + hashlib.sha256(repr(self.json_rows()).encode()).hexdigest()
+
+
 class FieldPublisher:
     """Per-tick field records against the consumer's acknowledged base (see the episode section above)."""
 
@@ -1302,12 +1517,21 @@ class FieldPublisher:
                 continue
             self.current[field] = (revision, buffer, _key_copy(key))
             changed.append(field)
-        for field in [f for f in self.current if f not in sources]:
+        for field in [f for f in self.current if f not in sources and f != stream.WALL]:
             del self.current[field]
             changed.append(field)
         if changed:
             self.last_change = revision
         return changed
+
+    def install_wall(self, buffer, source_revision, publication_revision):
+        from .surgical_state_stream import WALL
+        current = self.current.get(WALL)
+        if current is not None and (current[1] is buffer or all(
+                np.array_equal(old, new) for old, new in zip(current[1], buffer, strict=True))):
+            return
+        self.current[WALL] = (source_revision, buffer, None)
+        self.last_change = max(self.last_change, publication_revision)
 
     def owed(self):
         """The acknowledged base lacks a change (sent or not): what a flush at stop must send."""
@@ -1386,6 +1610,22 @@ class EpisodeConsumer:
         self.bases = {0: {}}     # acknowledged tick revision -> {field: (revision, buffer)}
         self.buffers = {}        # the newest applied buffers
         self.revision = 0
+        self.view_fields = {}
+        self.view_revisions = {}
+
+    def take_view_field(self, event):
+        """Apply one ordered JSON viewField event, independent of FIELD acknowledgements."""
+        from .surgical_view_delta import apply_patch
+        name, revision = event['name'], event['revision']
+        if revision <= self.view_revisions.get(name, -1):
+            return
+        if 'patch' in event:
+            self.view_fields[name] = apply_patch(self.view_fields[name], event['patch'])
+        elif event.get('absent'):
+            self.view_fields.pop(name, None)
+        else:
+            self.view_fields[name] = event['value']
+        self.view_revisions[name] = revision
 
     def take(self, payload):
         from . import surgical_state_stream as stream
@@ -1409,6 +1649,168 @@ class EpisodeConsumer:
         return revision
 
 
+_VIEW_CUT_AND_THERMAL = ('thermal', 'bipolarThermalV1', 'cuts', 'cutEdges', 'transectedEdges',
+                         'flapComponents', 'separatedAttachments')
+_OCCUPANCY_DEPENDS = ('removed', 'holds', 'detachedFragments', 'deformation', 'brainShiftV1', 'operativeExposureV1',
+                      'tissueMechanicsV3')
+_VIEW_ABSENT = object()
+
+
+class EpisodeViewFields:
+    """One base per JSON field. Only the display worker reads a fork and advances these bases."""
+
+    def __init__(self, episode_id):
+        self.episode_id = episode_id
+        self._inputs = {}
+        self._values = {}
+        self._buckets = {}
+        self._fragment_ids = {}
+
+    def fragments(self, engine):
+        """Display rows for detached and held rigid pieces in physical RAS millimetres."""
+        state = engine.state
+        legacy = [(slot, hold) for slot, hold in state['holds'].items() if 'target' not in hold]
+        legacy.extend((None, piece) for piece in state.get('detachedFragments', ()))
+        rows = []
+        for holder, piece in legacy:
+            key = ('cells', tuple(sorted(piece['cells'])))
+            index = self._fragment_ids.setdefault(key, len(self._fragment_ids))
+            offset = engine.scene.affine[:3, :3] @ np.asarray(piece['offset'])
+            rows.append({'id': index, 'cells': len(piece['cells']), 'holder': holder, 'offsetMm': offset.tolist()})
+        fracture = state.get('tissueMechanicsV3', {}).get('fracture', {})
+        for key, piece in fracture.get('fragments', {}).items():
+            index = self._fragment_ids.setdefault(('fracture', key), len(self._fragment_ids))
+            rows.append({'id': index, 'cells': len(piece['subSamples']), 'holder': None,
+                         'offsetMm': list(piece['displacementMm'])})
+        return sorted(rows, key=lambda row: row['id'])
+
+    def _sample_field(self, name, inputs, build, revision, emit):
+        from . import surgical_view_delta as delta
+        current = SimpleNamespace(state=inputs)
+        prior = self._inputs.get(name)
+        if prior is not None and not delta.changed_state_keys(prior, current):
+            return
+        value = build()
+        before = self._values.get(name, _VIEW_ABSENT)
+        self._inputs[name] = current
+        if delta._same(before, value):
+            return
+        event = {'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'viewField',
+                 'revision': revision, 'name': name}
+        if value is _VIEW_ABSENT:
+            event['absent'] = True
+            self._values.pop(name, None)
+        else:
+            patch = delta._patch_for(name, before, value)
+            event.update({'patch': patch} if patch is not None else {'value': value})
+            self._values[name] = value
+        emit(event)
+
+    def sample(self, engine, revision, emit, *, force=False):
+        from . import surgical_field_pools as pools
+        from . import surgical_fluid_hydrostatic as hydrostatic
+        from . import surgical_vessel_bleeding as bleeding
+        from . import surgical_vessel_lumen as lumen
+        from . import surgical_view_delta as delta
+        from .surgical_tissue_mechanics_v3 import CUT_BOUNDARY_FIELD, cut_boundary_transport_view
+        state = engine.state
+
+        def sample(name, keys, build, *, present=True):
+            interval = _SLOW_VIEW_FIELDS.get(name)
+            if interval is not None and not force:
+                bucket = math.floor(state['elapsedSeconds'] / interval + 1e-9)
+                if self._buckets.get(name) == bucket:
+                    return
+                self._buckets[name] = bucket
+            self._sample_field(name, {key: state[key] for key in keys if key in state},
+                               build if present else lambda: _VIEW_ABSENT, revision, emit)
+
+        positioned = engine._operative and 'patientPosition' in state
+        sample(pools.KEY, delta.DEPENDS[pools.KEY], lambda: pools._pools(engine), present=positioned)
+        sample('fluidBodiesV2', (*delta.DEPENDS[pools.KEY], hydrostatic.FIELD, *_OCCUPANCY_DEPENDS, 'cusaV4'),
+               lambda: hydrostatic.view(engine)['fluidBodiesV2'], present=positioned and hydrostatic.enabled(engine))
+        sample(bleeding.PROPERTY, (bleeding.PROPERTY, *_OCCUPANCY_DEPENDS, 'embeddedVesselsV1', 'vascularGraphV1'),
+               lambda: bleeding.view(engine), present=bleeding.PROPERTY in state)
+        sample(lumen.PROPERTY, (*delta.LUMEN_DEPENDS, 'vascularGraphV1'),
+               lambda: lumen.view(engine), present=lumen.PROPERTY in state)
+        for name in ('sources', 'vesselWounds'):
+            sample(name, delta.DEPENDS[name], lambda: copy.deepcopy(state.get(name)))
+        fragment_inputs = {'holds': state['holds'], 'detachedFragments': state.get('detachedFragments'),
+                           'fractureFragments': state.get('tissueMechanicsV3', {}).get('fracture', {}).get('fragments')}
+        self._sample_field('fragments', fragment_inputs, lambda: self.fragments(engine), revision, emit)
+        for name in _VIEW_CUT_AND_THERMAL:
+            sample(name, delta.DEPENDS[name], lambda: copy.deepcopy(state.get(name)),
+                   present=name != 'bipolarThermalV1' or name in state)
+        if 'tissueMechanicsV3' in state:
+            def transport():
+                value = cut_boundary_transport_view(engine)
+                return _VIEW_ABSENT if value is None else value
+
+            sample(CUT_BOUNDARY_FIELD, delta.DEPENDS[CUT_BOUNDARY_FIELD], transport)
+
+
+def _restore_view_mapping(values):
+    return MappingProxyType(values)
+
+
+def _view_process_source(engine):
+    """Package the trusted scene and read-only bindings for one display process."""
+    import copyreg
+    import io
+    import pickle
+    import zlib
+
+    class ViewPickler(pickle.Pickler):
+        def reducer_override(self, value):
+            # Native geometry checks scalar dtype identity. Preserve NumPy's canonical descriptors
+            # when crossing the process boundary, along with the original strides and byte order.
+            if (isinstance(value, np.dtype) and value.kind in 'buifc' and value.isnative
+                    and value.fields is None and value.subdtype is None and value.metadata is None):
+                return np.dtype, (value.str,)
+            return NotImplemented
+
+    dispatch = copyreg.dispatch_table.copy()
+    dispatch[MappingProxyType] = lambda value: (_restore_view_mapping, (dict(value),))
+    output = io.BytesIO()
+    writer = ViewPickler(output, protocol=5)
+    writer.dispatch_table = dispatch
+    stages = engine._cranial_stages.as_dict() if engine._cranial_stages is not None else None
+    writer.dump((engine.scene, engine._protection_contract, stages))
+    return zlib.compress(output.getbuffer(), level=1)
+
+
+_view_process_engine = None
+
+
+def _open_view_process(source):
+    """Rebind the static engine from the episode's private snapshot package."""
+    import pickle
+    import zlib
+    from .surgical_engine import SurgicalEngine
+    from .surgical_rl_protection import restore_protection_contract
+    scene, contract, stages = pickle.loads(zlib.decompress(source))
+    options = {'cranial_stages': stages}
+    if contract is not None:
+        options['protection'], options['guard_config'] = restore_protection_contract(scene, contract)
+    global _view_process_engine
+    _view_process_engine = SurgicalEngine(scene, **options)
+
+
+def _requested_view(engine, identity, fields):
+    options = {'_state_id': identity}
+    if fields is not None:
+        options.update(include_history='history' in fields, _omit_fields=engine._view_omit_fields.difference(fields),
+                       _include_operator='operatorObservationV1' in fields)
+    return engine.view(**options)
+
+
+def _view_in_process(state, actions, history, identity, fields):
+    """Build a view in the spawned process at the exact detached tick."""
+    engine = copy.copy(_view_process_engine)
+    engine.state, engine.actions, engine.history = state, actions, history
+    return _requested_view(engine, identity, fields)
+
+
 _GOAL_STATUS = {'done': 'accepted', 'accepted': 'accepted', 'partial': 'partial', 'refused': 'rejected',
                 'rejected': 'rejected'}
 
@@ -1428,16 +1830,65 @@ def _goal_outcome(status, reason):
 
 def _percentiles(values):
     if not values:
-        return {'p50': None, 'p95': None, 'max': None}
+        return {'mean': None, 'p50': None, 'p95': None, 'max': None}
     array = np.asarray(values, float)
-    return {'p50': float(np.percentile(array, 50)), 'p95': float(np.percentile(array, 95)), 'max': float(array.max())}
+    return {'mean': float(array.mean()), 'p50': float(np.percentile(array, 50)),
+            'p95': float(np.percentile(array, 95)), 'max': float(array.max())}
+
+
+def _episode_instruments(engine):
+    """The scene's static exchange catalogue. Slot pose and tool state can still prevent an exchange."""
+    from . import surgical_cusa_v3 as cusa_v3
+    from . import surgical_cusa_v4 as cusa_v4
+    from . import surgical_suction_traction as suction
+    from .surgical_engine import _REFERENCE_INSTRUMENT_PROPERTIES
+    from .surgical_tools import catalog
+
+    # SurgicalEngine._validate owns these bounds. The revision selectors it also accepts are declarations,
+    # rather than controls that should appear in the instrument menu.
+    properties = engine.scene.properties
+    physics_v2 = properties.get('tissuePhysicsV2')
+    limits = {'radiusMm': (.1, 12.), 'depthMm': (.1, 20.), 'flowMm3PerSecond': (0., 1000.),
+              'power': (0., 10.), 'jawOpeningMm': (0., 12.),
+              'amplitudeMa': (0., 20.), 'frequencyHz': (0., 500.), 'pulseWidthUs': (0., 1000.)}
+    if physics_v2:
+        limits.update(rpm=(0., 80000.), forceN=(0., 20.), duty=(0., 1.))
+    if any(name in properties for name in _REFERENCE_INSTRUMENT_PROPERTIES):
+        limits.update(amplitude=(0., 1.), aspiration=(0., 1.), duty=(0., 1.),
+                      irrigation=(0., cusa_v4.IRRIGATION_LIMIT_ML_PER_MINUTE))
+    descriptors = {tool['id']: tool for tool in catalog(operative=engine._operative_tool_revision if engine._operative
+                                                      else False)}
+    instruments = {}
+    for name, tool in engine.tools.items():
+        bounds = limits.copy()
+        defaults = engine.parameters({'instrument': name, 'parameters': {}})
+        if engine._operative:
+            bounds['radiusMm'] = (tool['radiusMm'],) * 2
+        elif name == 'cranial_drill' and physics_v2:
+            bounds['radiusMm'] = (.1, min(12., physics_v2['bone']['maxRadiusMm']))
+        if name == 'cusa':
+            if cusa_v4.enabled(engine):
+                bounds['radiusMm'] = (cusa_v4.TIP_RADIUS_MM,) * 2
+                parameters = cusa_v4.validate_parameters(defaults, cusa_v4.profile(engine))
+                defaults.update(zip(('amplitude', 'aspiration', 'irrigation', 'duty'), parameters, strict=True))
+            elif cusa_v3.profile(engine) is not None:
+                bounds['radiusMm'] = (cusa_v3.TIP_RADIUS_MM,) * 2
+                activation, duty = cusa_v3.validate_parameters(defaults)
+                bounds['power'] = (0., 1.)
+                defaults.update(power=activation, duty=duty)
+        elif name == 'frazier_suction' and suction.enabled(engine):
+            defaults['aspiration'] = suction.profile(engine)['defaultAspiration']
+        instruments[name] = {**descriptors.get(name, {}), **tool, 'id': name,
+                             'defaultParameters': {key: value for key, value in defaults.items() if key in bounds},
+                             'parameterLimits': {key: list(pair) for key, pair in bounds.items()}}
+    return instruments
 
 
 class EpisodeRunner:
     """One persistent revision-3 episode: its mailbox (any thread) and its run (the single writer's thread)."""
 
     def __init__(self, episode_id, *, real_time=True, max_wall_seconds=EPISODE_MAX_WALL_S, clock=time.perf_counter,
-                 tick_budget_s=None, pial_interval_s=None, publish_moved=True):
+                 tick_budget_s=None, pial_interval_s=None, publish_moved=True, publish_wall=True):
         if not isinstance(episode_id, str) or not 0 < len(episode_id.encode()) <= 128:
             raise ValueError('EPISODE_INVALID: episode id')
         self.episode_id = episode_id
@@ -1448,10 +1899,13 @@ class EpisodeRunner:
         self.pial_interval_s = PIAL_PUBLISH_INTERVAL_S if pial_interval_s is None else _number(
             pial_interval_s, 'pialIntervalSeconds', 0., 10.)
         self.publish_moved = bool(publish_moved)
+        self.publish_wall = bool(publish_wall)
         self._cond = threading.Condition()
         self._mail = []
         self._stop = None
+        self._stop_seq = None
         self._seq = 0
+        self._view_request_seq = None
         self.loop = None
         self.publisher = None
         # Optional test hook: called on the loop thread before each tick with the loop (raising inside it is a crash).
@@ -1459,7 +1913,8 @@ class EpisodeRunner:
 
     # --- mailbox: any thread -------------------------------------------------------------------------------------
     def post(self, command, **payload):
-        """Queue one command (EPISODE_COMMANDS); returns False once the episode is stopping."""
+        """Queue one command (EPISODE_COMMANDS); returns the sequence number it was assigned (1, 2, ...: the stream's
+        ``inputSeq`` once the episode applied it), or False once the episode is stopping."""
         if command not in EPISODE_COMMANDS:
             raise ValueError('EPISODE_INVALID: command')
         if command == 'setGoal':
@@ -1474,16 +1929,26 @@ class EpisodeRunner:
         elif command == 'saveEpisode':
             if not isinstance(payload.get('path'), str) or not payload['path']:
                 raise ValueError('EPISODE_INVALID: path')
+        elif command == 'requestView':
+            fields = payload.get('fields')
+            if 'fields' in payload and (not isinstance(fields, list) or len(fields) > 128
+                                        or any(not isinstance(name, str) or not 0 < len(name) <= 128 for name in fields)):
+                raise ValueError('EPISODE_INVALID: fields')
+            payload = {'fields': None if fields is None else tuple(dict.fromkeys(fields))}
         with self._cond:
             if self._stop is not None:
                 return False
             self._seq += 1
             if command == 'stopEpisode':
                 self._stop = str(payload.get('reason') or 'Stopped.')[:200]
+                self._stop_seq = self._seq
             else:
+                if command == 'requestView':
+                    self._view_request_seq = self._seq
+                    self._mail = [item for item in self._mail if item[1] != 'requestView']
                 self._mail.append((self._seq, command, payload))
             self._cond.notify_all()
-        return True
+            return self._seq
 
     def stop(self, reason):
         with self._cond:
@@ -1495,14 +1960,16 @@ class EpisodeRunner:
     def run(self, session, args, emit, emit_binary=None):
         """Run the episode until stopEpisode, a stop, the wall budget or a failure; returns the summary.
 
-        ``emit(payload)`` sends JSON events (started, goal, commit, rate, saved); ``emit_binary(kind, bytes)`` sends
+        ``emit(payload)`` sends JSON events (including view replies from the view worker); ``emit_binary(kind, bytes)`` sends
         POSE and FIELD frames (state_stream.frame). A failure inside a tick ends the loop, reports it, and leaves the
         last committed state installed (each commit installs a detached fork; ticks run on the loop's own engine).
         """
         from . import surgical_bridge
+        from . import surgical_removal_field as removal_field
         from . import surgical_state_stream as stream
         from .desktop_bridge import _Request
-        from .surgical_episode_loop import CATCH_UP_POLICY, EpisodeLoop, SCHEMA as LOOP_SCHEMA, TICK_BUDGET_S
+        from .surgical_episode_loop import (CATCH_UP_POLICY, CHECKPOINT_PERIOD_S, EpisodeLoop, SCHEMA as LOOP_SCHEMA,
+                                            TICK_BUDGET_S)
         identity, episode = args['caseHash'], args['expectedEpisodeId']
         committed, _ = surgical_bridge.episode_admit(session, identity, episode, args.get('expectedStateId'))
         engine = committed.fork()
@@ -1511,8 +1978,12 @@ class EpisodeRunner:
         start_actions = len(engine.actions)
         publisher = FieldPublisher(pial_interval_s=self.pial_interval_s, moved=self.publish_moved)
         self.publisher = publisher
+        wall = MaterialWall(engine) if self.publish_wall and removal_field.material_boundary(engine) is not None else None
+        if wall is not None:
+            publisher.install_wall(wall.buffer, 0, 1)
+        wall_ages = []
         stats = {'tickMs': [], 'publishMs': [], 'poseBytes': 0, 'fieldBytes': 0, 'fieldMessages': 0, 'poses': 0,
-                 'commitInstallMs': [], 'pausedS': 0., 'saves': []}
+                 'commitInstallMs': [], 'pausedS': 0., 'saves': [], 'viewForkMs': [], 'viewFieldForkMs': []}
         last = {'stateId': args.get('expectedStateId'), 'position': start_actions, 'revision': 0}
         pending_state = [last['stateId']]
         window = {'t': None, 'rows': 0, 'sim': 0., 'tick': [], 'publish': [], 'bytes': 0}
@@ -1523,6 +1994,26 @@ class EpisodeRunner:
                 emit_binary(kind, payload)
             stats[count] += len(payload)
             window['bytes'] += len(payload)
+
+        def send_fields(revision, *, final=False):
+            base, records = publisher.records(revision)
+            revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
+            if wall is not None:
+                for record in records:
+                    if record['field'] != stream.WALL:
+                        continue
+                    if record['op'] == stream.FULL:
+                        keys, data = record['buffer']
+                        deleted = 0
+                    else:
+                        keys, data, deleted = record['keys'], record['data'], record['deleted'].nbytes
+                    stats['wallRecordBytes'] += (48 + keys.nbytes + stream._pad(keys.nbytes) + data.nbytes
+                                                 + deleted + stream._pad(deleted) + stream._pad(data.nbytes))
+                    stats['wallRecordRows'] += len(keys)
+            payload = episode_field_payload(revision, base, records, field_revisions=revisions, final=final)
+            send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, revision, revision, input_seq[0], payload),
+                 'fieldBytes')
+            stats['fieldMessages'] += 1
 
         def on_commit(result, action):
             started = self.clock()
@@ -1538,20 +2029,19 @@ class EpisodeRunner:
         def publish(revision, engine_, row):
             started = self.clock()
             meta = {'simulatedS': row['simSeconds'], 'lagS': row['behindTicks'] / loop.rate, 'status': 'accepted',
-                    'operation': None, 'stateId': pending_state[0]}
+                    'operation': None, 'stateId': pending_state[0], 'controls': row['controls']}
             pending_state[0] = None
             flags = stream.BEHIND if row['behindTicks'] > 0 else 0
             send(stream.POSE, stream.frame(stream.POSE, self.episode_id, revision, revision, input_seq[0],
                                            stream.pose_payload(engine_, meta, flags=flags)), 'poseBytes')
             stats['poses'] += 1
+            sample_wall(engine_, revision, row['simSeconds'])
             publisher.sample(engine_, revision)
+            sample_view_fields(engine_, revision, row['simSeconds'])
             if publisher.due(revision):
-                base, records = publisher.records(revision)
-                revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
-                payload = episode_field_payload(revision, base, records, field_revisions=revisions)
-                send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, revision, revision, input_seq[0], payload),
-                     'fieldBytes')
-                stats['fieldMessages'] += 1
+                send_fields(revision)
+            if wall is not None:
+                wall_ages.append(revision - publisher.current[stream.WALL][0])
             spent = (self.clock() - started) * 1e3
             stats['tickMs'].append(row['ms'])
             stats['publishMs'].append(spent)
@@ -1563,52 +2053,175 @@ class EpisodeRunner:
             if window['t'] is None:
                 window['t'], window['sim'] = now, row['simSeconds']
             elif now - window['t'] >= EPISODE_RATE_WINDOW_S:
-                wall = now - window['t']
+                window_seconds = now - window['t']
                 emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'rate', 'revision': revision,
-                      'ticksPerSecond': window['rows'] / wall, 'simulatedOverWall': (row['simSeconds'] - window['sim']) / wall,
+                      'ticksPerSecond': window['rows'] / window_seconds,
+                      'simulatedOverWall': (row['simSeconds'] - window['sim']) / window_seconds,
                       'behindTicks': row['behindTicks'], 'tickMs': _percentiles(window['tick']),
-                      'publishMs': _percentiles(window['publish']), 'bytesPerSecond': window['bytes'] / wall,
+                      'publishMs': _percentiles(window['publish']), 'bytesPerSecond': window['bytes'] / window_seconds,
                       'rateHz': loop.rate})
                 window.update(t=now, rows=0, sim=row['simSeconds'], tick=[], publish=[], bytes=0)
 
         loop = EpisodeLoop(engine, real_time=False, publish=publish, clock=self.clock, on_commit=on_commit,
                            tick_budget_s=self.tick_budget_s or min(TICK_BUDGET_S, 1. / engine.state['worldClockV2']['rateHz']))
         self.loop = loop
+        intervals = {stream.PIAL: publisher.pial_interval_s, 'viewFields': VIEW_FIELD_INTERVAL_S, **_SLOW_VIEW_FIELDS}
+        if wall is not None:
+            intervals['materialBoundaryV1'] = publisher.pial_interval_s
         emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', 'loop': LOOP_SCHEMA,
               'rateHz': loop.rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time, 'stateId': last['stateId'],
-              'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,
-              'fieldIntervalsSeconds': {stream.PIAL: publisher.pial_interval_s}, 'pialRows': publisher.pial_rows,
-              'movedPublished': publisher.moved})
+              'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS, 'fieldIntervalsSeconds': intervals,
+              'pialRows': publisher.pial_rows,
+              'movedPublished': publisher.moved, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S,
+              **({'materialBoundary': wall.metadata} if wall is not None else {}),
+              'instruments': _episode_instruments(engine),
+              'slots': {name: {'instrument': slot['instrument'], 'parameters': dict(slot['parameters'])}
+                        for name, slot in engine.state['slots'].items()}})
         reported = 0
         failure, reason = None, None
         started_wall = self.clock()
+        view_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='episode-view')
+        view_process = None
+        view_closed = threading.Event()
+        view_future, pending_view = None, None
+        field_future, field_bucket = None, None
+        wall_future, wall_bucket = None, None
+        stats.update(wallRecordBytes=0, wallRecordRows=0)
+        view_fields = EpisodeViewFields(self.episode_id)
+
+        def build_wall(snapshot, revision, edits=None):
+            started = self.clock()
+            result = wall.full_label_wall(snapshot) if edits is None else wall.label_edits(snapshot, *edits)
+            return revision, edits is None, result, (self.clock() - started) * 1e3
+
+        def finish_wall(rebuild, revision):
+            source, is_fallback, result, elapsed = rebuild.result()
+            wall.build_ms.append(elapsed)
+            if is_fallback:
+                wall.buffer = result
+                wall.fallbacks += 1
+                wall.fallback_revisions.append(source)
+                wall.fallback_rows += len(wall.buffer[0])
+                wall.fallback_bytes += sum(array.nbytes for array in wall.buffer)
+            else:
+                wall._merge(*result)
+                wall.membership_checks += 1
+            publisher.install_wall(wall.buffer, source, revision)
+
+        def sample_wall(current, revision, simulated):
+            nonlocal wall_future, wall_bucket
+            if wall is None:
+                return
+            if wall_future is not None:
+                if not wall_future.done():
+                    return
+                finish_wall(wall_future, revision)
+                wall_future = None
+            interval = publisher.pial_interval_s
+            bucket = math.floor(simulated / interval + 1e-9) if interval else revision
+            if bucket == wall_bucket:
+                return
+            if wall.label:
+                if ((view_future is not None and not view_future.done())
+                        or (field_future is not None and not field_future.done())):
+                    return
+                inputs = wall.label_inputs(current)
+                if not _same_key(inputs, wall.inputs):
+                    started = self.clock()
+                    edits = wall.sample_label(current, inputs, defer_membership=True)
+                    if edits is True:
+                        wall.build_ms.append((self.clock() - started) * 1e3)
+                    else:
+                        snapshot = current.fork()
+                        wall_future = view_worker.submit(build_wall, snapshot, revision, None if edits is False else edits)
+                        wall.inputs = wall.label_inputs(snapshot)
+                        wall_bucket = bucket
+                        return
+            else:
+                started = self.clock()
+                wall.sample_mask(current)
+                wall.build_ms.append((self.clock() - started) * 1e3)
+            publisher.install_wall(wall.buffer, revision, revision)
+            wall_bucket = bucket
+
+        def sample_view_fields(current, revision, simulated):
+            nonlocal field_future, field_bucket
+            if field_future is not None:
+                if not field_future.done():
+                    return
+                field_future.result()
+                field_future = None
+            bucket = math.floor(simulated / VIEW_FIELD_INTERVAL_S + 1e-9)
+            if (bucket == field_bucket or (view_future is not None and not view_future.done())
+                    or (wall_future is not None and not wall_future.done())):
+                return
+            started = self.clock()
+            fork = current.fork()
+            stats['viewFieldForkMs'].append((self.clock() - started) * 1e3)
+            field_future = view_worker.submit(view_fields.sample, fork, revision, emit)
+            field_bucket = bucket
+
+        def build_view(fork, revision, seq, fields):
+            nonlocal view_process
+            event = {'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'view',
+                     'revision': revision, 'inputSeq': seq}
+            try:
+                identity = f'episode:{self.episode_id}:{revision}'
+                if fields is not None and {'stateId', 'slots', 'fragments'}.issuperset(fields):
+                    view = _requested_view(fork, identity, fields)
+                else:
+                    if view_process is None:
+                        from multiprocessing import get_context
+                        view_process = ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn'),
+                                                           initializer=_open_view_process,
+                                                           initargs=(_view_process_source(fork),))
+                    view = view_process.submit(_view_in_process, fork.state, fork.actions, fork.history,
+                                               identity, fields).result()
+                if fields is None or 'fragments' in fields:
+                    view['fragments'] = view_fields.fragments(fork)
+                if fields is not None:
+                    view = {key: view[key] for key in ('stateId', *fields) if key in view}
+                event['view'] = view
+            except Exception as error:  # noqa: BLE001 - one display failure must not stop the simulation
+                event['error'] = {'code': 'EPISODE_VIEW_FAILED', 'message': str(error)[:500]}
+            with self._cond:
+                deliver = self._stop is None and not view_closed.is_set() and seq == self._view_request_seq
+            if deliver:
+                emit(event)
 
         def report_goals():
             nonlocal reported
             for goal in loop.ended[reported:]:
+                # inputSeq: the cancelGoal (or stopEpisode) that ended a cancelled goal, else the setGoal that created
+                # it; setSeq is always the creating setGoal (a goal that is cancelled would otherwise lose it).
+                ended_by = goal.end_seq if goal.status == 'cancelled' and goal.end_seq is not None else goal.input_seq
                 emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                       'slot': goal.goal['slot'], 'goal': goal.goal['kind'], 'status': goal.status, 'reason': goal.reason,
-                      **_goal_outcome(goal.status, goal.reason)})
+                      'inputSeq': ended_by, 'setSeq': goal.input_seq, **_goal_outcome(goal.status, goal.reason)})
             reported = len(loop.ended)
 
         def apply(seq, command, payload):
+            nonlocal pending_view
             input_seq[0] = seq
             if command == 'setGoal':
                 try:
-                    outcome = loop.set_goal(payload['goal'])
+                    outcome = loop.set_goal(payload['goal'], seq)
                 except ValueError as error:
                     emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                           'slot': payload['goal']['slot'], 'goal': payload['goal']['kind'], 'status': 'refused',
-                          'reason': str(error), **_goal_outcome('refused', str(error))})
+                          'reason': str(error), 'inputSeq': seq, 'setSeq': seq, **_goal_outcome('refused', str(error))})
                     return
                 if outcome is not None:
                     emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                           'slot': payload['goal']['slot'], 'goal': 'exchange', 'status': outcome['status'],
-                          'reason': outcome.get('reason'), **_goal_outcome(outcome['status'], outcome.get('reason'))})
+                          'reason': outcome.get('reason'), 'inputSeq': seq, 'setSeq': seq,
+                          **_goal_outcome(outcome['status'], outcome.get('reason'))})
             elif command == 'cancelGoal':
-                loop.cancel_goal(payload['slot'])
+                loop.cancel_goal(payload['slot'], seq)
             elif command == 'episodeAck':
                 publisher.ack(payload['revision'])
+            elif command == 'requestView':
+                pending_view = (seq, payload['fields'])
             elif command == 'saveEpisode':
                 paused = self.clock()
                 loop.commit()
@@ -1635,11 +2248,22 @@ class EpisodeRunner:
                 for item in mail:
                     apply(*item)
                 if stop is not None:
+                    if self._stop_seq is not None:
+                        input_seq[0] = self._stop_seq
                     reason = stop
                     break
                 if self.clock() - started_wall - stats['pausedS'] > self.max_wall_seconds:
                     reason = 'Wall budget reached.'
                     break
+                if (pending_view is not None and (view_future is None or view_future.done())
+                        and (field_future is None or field_future.done())
+                        and (wall_future is None or wall_future.done())):
+                    seq, fields = pending_view
+                    pending_view = None
+                    started = self.clock()
+                    fork = engine.fork()
+                    stats['viewForkMs'].append((self.clock() - started) * 1e3)
+                    view_future = view_worker.submit(build_view, fork, loop.revision, seq, fields)
                 due = loop.due()
                 if self.real_time and due is not None:
                     with self._cond:
@@ -1655,13 +2279,40 @@ class EpisodeRunner:
                 report_goals()
         except Exception as error:  # noqa: BLE001 - reported; the last committed state stays installed
             failure = error
-        end_seq = None
-        if failure is None:
-            try:
-                loop.close()
+        finally:
+            view_closed.set()
+
+        try:
+            if failure is None:
+                if field_future is not None:
+                    field_future.result()
+                loop.close(self._stop_seq)
                 report_goals()
-            except Exception as error:  # noqa: BLE001
-                failure = error
+                # The writer is done. Finish both lanes at the same endpoint before the terminal result.
+                final_revision = loop.revision + 1
+                if wall is not None:
+                    if wall_future is not None:
+                        finish_wall(wall_future, final_revision)
+                    if wall.label:
+                        inputs = wall.label_inputs(engine)
+                        if not _same_key(inputs, wall.inputs) and not wall.sample_label(engine, inputs):
+                            finish_wall(view_worker.submit(build_wall, engine, final_revision), final_revision)
+                    else:
+                        wall.sample_mask(engine)
+                    publisher.install_wall(wall.buffer, final_revision, final_revision)
+                    wall_revision = publisher.current[stream.WALL][0]
+                    started = self.clock()
+                    emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'wallDigest',
+                          'revision': wall_revision, 'bandDigest': wall.digest()})
+                    stats['wallDigestMs'] = (self.clock() - started) * 1e3
+                view_worker.submit(view_fields.sample, engine, final_revision, emit, force=True).result()
+        except Exception as error:  # noqa: BLE001
+            failure = error
+        finally:
+            view_worker.shutdown(wait=True, cancel_futures=True)
+            if view_process is not None:
+                view_process.shutdown(wait=True, cancel_futures=True)
+        end_seq = None
         if failure is None:
             # Flush at stop: the interval fields are sampled from the committed endpoint, and whatever the
             # acknowledged base lacks (a change not yet sent, or sent and not acknowledged) goes in one last
@@ -1670,34 +2321,39 @@ class EpisodeRunner:
             end_seq = loop.revision + 1
             publisher.sample(engine, end_seq, force=True)
             if publisher.owed():
-                base, records = publisher.records(end_seq)
-                revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
-                payload = episode_field_payload(end_seq, base, records, field_revisions=revisions, final=True)
-                send(stream.FIELD, stream.frame(stream.FIELD, self.episode_id, end_seq, end_seq, input_seq[0], payload),
-                     'fieldBytes')
-                stats['fieldMessages'] += 1
+                send_fields(end_seq, final=True)
         rows = loop.rows
-        wall = self.clock() - started_wall
+        wall_seconds = self.clock() - started_wall
         cached = session.surgical_sessions.get(identity)
         summary = {'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'reason': reason,
                    'status': 'failed' if failure is not None else 'stopped', 'catchUp': CATCH_UP_POLICY,
-                   'rateHz': loop.rate, 'ticks': len(rows), 'wallSeconds': wall, 'pausedSeconds': stats['pausedS'],
+                   'rateHz': loop.rate, 'ticks': len(rows), 'wallSeconds': wall_seconds, 'pausedSeconds': stats['pausedS'],
                    'simulatedSeconds': rows[-1]['simSeconds'] if rows else 0.,
-                   'ticksPerSecond': len(rows) / max(wall - stats['pausedS'], 1e-9),
-                   'simulatedOverWall': (rows[-1]['simSeconds'] if rows else 0.) / max(wall - stats['pausedS'], 1e-9),
+                   'ticksPerSecond': len(rows) / max(wall_seconds - stats['pausedS'], 1e-9),
+                   'simulatedOverWall': (rows[-1]['simSeconds'] if rows else 0.) / max(wall_seconds - stats['pausedS'], 1e-9),
                    'behindTicksMax': max((row['behindTicks'] for row in rows), default=0),
                    'behindTicksEnd': rows[-1]['behindTicks'] if rows else 0,
                    'overruns': sum(row['overrun'] for row in rows), 'tickMs': _percentiles(stats['tickMs']),
                    'publishMs': _percentiles(stats['publishMs']), 'commitInstallMs': _percentiles(stats['commitInstallMs']),
+                   'viewForkMs': _percentiles(stats['viewForkMs']), 'viewForks': len(stats['viewForkMs']),
+                   'viewFieldForkMs': _percentiles(stats['viewFieldForkMs']),
                    'poses': stats['poses'], 'poseBytes': stats['poseBytes'], 'fieldMessages': stats['fieldMessages'],
                    'fieldBytes': stats['fieldBytes'],
-                   'bytesPerSecond': (stats['poseBytes'] + stats['fieldBytes']) / max(wall - stats['pausedS'], 1e-9),
-                   'commits': loop.commits, 'saves': stats['saves'],
+                   'bytesPerSecond': (stats['poseBytes'] + stats['fieldBytes']) / max(wall_seconds - stats['pausedS'], 1e-9),
+                   'commits': loop.commits, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'saves': stats['saves'],
                    'goalEnds': [{'slot': g.goal['slot'], 'goal': g.goal['kind'], 'status': g.status, 'reason': g.reason}
                                 for g in loop.ended],
                    'stateId': last['stateId'], 'position': last['position'], 'startPosition': start_actions,
                    'installedStateId': (session.__dict__.get('surgical_step_identity') or (None, None, None))[2]
                    if cached is not None and cached[1] is not engine else None}
+        if wall is not None:
+            summary['wall'] = {'journalCalls': wall.changes, 'journalMisses': wall.none,
+                               'missCauses': dict(wall.none_causes), 'fallbacks': wall.fallbacks,
+                               'fallbackRevisions': wall.fallback_revisions,
+                               'fallbackRows': wall.fallback_rows, 'fallbackBytes': wall.fallback_bytes,
+                               'membershipChecks': wall.membership_checks, 'recordRows': stats['wallRecordRows'],
+                               'recordBytes': stats['wallRecordBytes'], 'ageTicks': _percentiles(wall_ages),
+                               'sampleMs': _percentiles(wall.build_ms), 'digestMs': stats.get('wallDigestMs')}
         if failure is not None:
             summary['failure'] = {'code': getattr(failure, 'code', 'EPISODE_TICK_FAILED'), 'message': str(failure)[:500],
                                   'lastCommittedStateId': last['stateId'], 'lastCommittedPosition': last['position'],

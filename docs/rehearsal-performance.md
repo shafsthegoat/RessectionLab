@@ -3673,6 +3673,127 @@ NumPy C, 19.8 % in other C (12.5 % of it is `marshal.dumps`), and 61 % in Python
 Memory: RSS fell from 1.43 GB after the open to 0.82 GB at the end of the run. From the first quarter of the run
 to its end, RSS changed by −289 MB over 2001 ticks, so the run shows no growth.
 
+#### The episode stream completed and the episode in the desktop controls (December 12)
+
+Two units land together: the Python stream publishes what the renderer and the controls lacked, and the desktop
+runs revision-3 practice as one persistent episode. The wire layouts are in
+[the stream contract](episode-stream-contract.md). The integrated configuration still declares stepping revision
+2, so this path is reached with the stepping choice "Revision 3 · persistent episode, world clock 40 Hz".
+
+Status at the close of the branch: the gates are not met on this path (about 24 ticks per second in the app
+under load against 40, matched response p95 229 to 274 ms against 100). No app session was recorded after the
+review fixes below, so their effect on response and stale geometry is not measured.
+
+##### Stream additions (Python)
+
+The sidecar's single writer applies mailbox commands between ticks. An accepted input receives a positive sequence number scoped to the episode. Goal events use that number to correlate results with inputs. A cancelled goal names the cancel or stop sequence and retains the creating sequence as `setSeq`.
+
+The engine records combined controlled or idle intervals. The checkpoint period is 2 simulated seconds. Activate, deactivate, hold, release, exchange, a controlled/idle change, save and stop also delimit runs. Only sampled goal changes appear in `goalRows` on the history receipt, with one row per hand and tick and only changed target parameters. The state ID still comes from the engine at recorded checkpoints. A cold restore reconstructs checkpoint IDs from the recorded controls. Verified cached history retains goal provenance.
+
+POSE keeps its existing slot size and carries the per-control outcome class plus contact and contact-stop bits for each hand. These flags use the current tick's attributed outcome. The existing accumulated contact ledger has no hand attribution for stationary contact. The `started` event carries the scene's exchange catalogue, accepted parameter bounds and the two slots' parameter overrides.
+
+A requested view carries a display ID for its captured revision. The writer hands a detached fork to the display worker. Full and potentially expensive projections use a spawned process with one private copy of the trusted scene and the exact captured tick. Slot, fragment and ID-only requests can run directly on the display worker. One request can run at a time and the newest waiting request replaces the preceding one. The same worker publishes exact sampled fluid pools, fluid bodies, bleeding, lumen, wounds, fragments, thermal state and cuts on the ordered JSON lane. Samples with unchanged dependencies bypass the builder. Vessel lumen updates have a 1.5 simulated second interval, based on their measured 25.7 ms mean sample cost on the late CTRL_1277 state. Other derived fields use 0.25 simulated seconds. The writer skips a sample while the display worker is busy. A field may send a replacement or patch, and the worker samples the committed endpoint before the terminal receipt. Fragment IDs are episode-scoped. Their positions are physical RAS offsets. All these publications project simulator state or model estimates and preserve the source's provenance and unavailable values.
+
+FIELD id 6 carries the material-boundary rows as keyed U32. The start metadata declares the mask layout or the label-wall layout, the physical grid and the number of words per row. The label wall puts the current material and vacant rows together with the contact builder's carrier bytes. The writer uses dirty journal results when it holds a valid cursor. The journal survives accepted transitions and the rollback of a generated contact stop with the current material journal hooks. A lost cursor produces a detached, bounded rebuild and retains the revision of that capture. Wall and transport data can therefore lag POSE while the workers catch up. The teardown sends the exact endpoint wall and digest. The integrated configuration needs no new declaration.
+
+In the first late CTRL_1277 recording, 1,729 ticks ran at 33.15 ticks/s. Tick cost averaged 23.65 ms with 50.20 ms at p95. The wall used 726.31 record bytes per tick. Its 8,492 decoded endpoint rows and digest matched the ordinary material view. The saved position 353 reopened at the same state and history through both the verified cache and independent cold replay.
+
+The paired `label-net-v1` proof on the late case ran at 22.99 ticks/s with the wall record and 23.23 ticks/s with it disabled. Tick mean and p95 were 35.31 and 74.41 ms with the wall, and 36.52 and 74.39 ms without. The wall-on decoder matched all 30,899 endpoint rows and their digest. Four journal calls returned changes and the fallback did zero work. Journal samples reached 1.69 s at p95, so the current label path can pause publication visibly. The writer advanced 691 ticks during a 32.49 s full subprocess view request. The response describes the exact revision captured when the request began.
+
+The generated contact-stop trace retained the cursor with the rollback hooks. Contact-stop performance on late CTRL_1277 remains unmeasured. The native runs refused the deeper move on an older lattice binding, and the separate reference-path run timed out waiting for a cut goal.
+
+##### Persistent episodes in Rehearse
+
+Select **Revision 3 · persistent episode, world clock 40 Hz** when starting practice or resuming a compatible saved
+checkpoint. An upgrade from revision 2 requires both instruments to be withdrawn. A saved revision-3 checkpoint
+retains its declaration. Resume uses the saved state and labels its replay verification status.
+
+Select a hand and enter **Live manipulation → Take instrument**. Deactivate an instrument before taking it if the
+checkpoint saved it active. The first goal starts the persistent sidecar episode. The world keeps advancing between
+gestures and while switching hands. The viewer draws the newest engine POSE. Each hand card reads its instrument,
+insertion and activation from the same published state. **End episode** commits and redraws the endpoint. An
+ordinary rehearsal operation or workspace save first stops the episode and synchronizes the endpoint. A Frazier
+release requests an engine action and the hand's POSE supplies confirmation of held tissue.
+
+| Control | Mailbox goal |
+| --- | --- |
+| Arrows, W/S, Q/E, operative drag and wheel | `move` toward the displayed proposal, with apply enabled while Space is held |
+| Space with a stationary tip | `apply` until release |
+| G held and released with a supported suction tool | `hold` and `release` |
+| Place, Move, Apply, Activate, Deactivate, Hold and Release | Corresponding single goal |
+| Withdraw | `withdraw` along the accepted shaft, subject to the engine's checks |
+| Instrument chooser after withdrawal | `exchange` |
+
+Re-entry uses an exterior placement and a checked move. An explicit multi-waypoint action and withdrawal to a proposed
+pose use the ordinary rehearsal path. Goal-end status uses the operator outcome class. A hold requires engine evidence
+of purchase. The status shows when physics owes ticks.
+
+`desktop/src/surgical-episode-run.ts` owns one run and posts inputs directly to the mailbox. It matches returned
+mailbox sequences and goal events, decodes per-hand contact from POSE and applies each binary FIELD against the
+acknowledged base it names. The ordered JSON lane supplies derived view fields. A requested view is a snapshot
+matched by mailbox sequence and does not enter the renderer's FIELD acknowledgement chain. `episodeDisplay.stale`
+names the changing fields drawn from the starting view. `episodeDisplay.fieldRevisions` retains each published
+field's own revision, including a wall sampled before its enclosing FIELD message. An endpoint inspect replaces
+stale fields with the committed state.
+
+The two wall layouts are documented in [the stream contract](episode-stream-contract.md). For `label-net-v1`, the material worker
+clips the two zero planes in each tetrahedron. It reads vacancy, source labels and fine-lattice carriers from the
+published rows. The wall's pick owner uses the carrier. Vertex motion uses the geometric nearest-sample owner,
+including raster relocation and supported cut transport. The source pia and the existing exposure-body geometry
+remain the display sources for their respective surfaces. A label row outside the published wall cannot supply
+a matching contact surface. Schema-v3 bands use the whole-band worker path.
+
+###### Hidden verification
+
+`desktop/electron/verify-live-practice.cjs PACKAGE OUTPUT --episode --stepping r3-40 --size WIDTHxHEIGHT --duration 65`
+drives the actual app controls. With `--record-ms 160`, it captures the hidden window on a 160 ms schedule and records
+the actual requested times. The frames are encoded to H.264 with `ffmpeg` and the phase stills kept (the driver used on December 12 is archived with the hand-backs).
+`desktop/scripts/summarize-live-practice.mjs RUN_DIR` reads the receipt. Use the supervision lease and a
+`scripts/dev_job.py run --kind capture` job. The derived CTRL_1277 practice checkpoint (`ctrl1277-episode-saved.ressectionlab`) is archived on the owner's drive with the other packages of this round.
+
+The verifier checks physical travel separately during each hand's steering gesture, then checks the exchanged tool and
+the withdrawn and inserted states against both POSE and the hand cards. It compares the committed removal ledger
+with the opening view and waits until the canonical endpoint is drawn.
+
+Measure from the production event timestamp through input handling, goal dispatch, mailbox and physics, IPC, renderer
+installation and a completed GPU fence. The meter requires a matching physical consequence in the affected hand's
+sequence window. Consecutive goals generated by one held input share the event timestamp. Unmatched inputs are
+reported separately. A carve can also be checked by comparing the committed endpoint's engine removal ledger with
+the opening view. Recording overhead is included when the run captures frames.
+
+Report the sidecar's terminal tick rate and ratio of simulated to wall time, the renderer's fenced frame rate,
+and the H.264 capture rate separately. The `fromStart` timings cover the interval between the first and last
+frame marking each field as still drawn from the start. The `staleGeometry` timings concern a newer FIELD waiting
+to be drawn and count unsettled frames separately. The wall record can carry an earlier sampled wall revision.
+Process working-set growth is the mean of the last two samples minus the mean of the first two samples. Record
+machine load before and after a capture, and identify any concurrent work when comparing timing across runs.
+
+On December 12 the hidden app passed the full CTRL_1277 control sequence at both window sizes. At 1440 × 900 the
+71.04 s recording measured 23.77 ticks/s and 51.15 fenced frames/s, with matched response 116.9 ms p50 and
+273.5 ms p95. At 1050 × 720 the 70.24 s recording measured 23.86 ticks/s and 60.67 fenced frames/s, with matched
+response 112.8 ms p50 and 229.4 ms p95. These loaded-machine captures used the pia-clipped-v3 mask layout. The
+label-net wall is covered separately by the Site B mesh fixtures. The full field ages, memory, unmatched inputs,
+long tasks and capture paths are in the the hand-backs archived on the owner's drive (`qc/surgical-sandbox-20261210/round-3-20261212/lead.tar`).
+
+###### Fixes after the independent review
+
+Live manipulation runs its controls on the episode clock. Jog and commit, and any action with a path or duration
+the live goal cannot express, use the checked action path after the episode endpoint is drawn. Deactivation and
+release block later movement of the same hand until the matching goal end and confirming POSE. During a declared
+Frazier suction grip, G activates the vacuum, held steering moves under suction, and G-up deactivates. Tissue held
+is reported from POSE. The app displays the available operator outcome when a grip fails.
+
+The wall age describes the last complete band actually drawn, and the pending label shows when a newer wall is
+known. An exchanged instrument is hidden until its accepted geometry arrives via a slot-only view request. A
+terminal endpoint waits for a fence that captured settled geometry. Main stops and drains the episode before
+navigation or save prompts, and on loss of the originating document. Its FIELD channel holds one outstanding
+record and one latest waiting record. The independent POSE channel continues during that wait.
+
+The verifier correlates each required physical gesture by episode and mailbox sequence. A cavity change can be
+credited when the drawn removal capture and wall revisions establish that the affected hand cut during its command.
+Ambiguous effects remain unmatched. Report the response percentiles together with input and gesture coverage.
+See the the hand-backs archived on the owner's drive (`qc/surgical-sandbox-20261210/round-3-20261212/lead.tar`).
+
 #### Carving, stationary and idle ticks on late CTRL_1277: native coverage and an exact container lookup (December 11)
 
 The carving, stationary-cutter and idle ticks of the persistent episode loop were profiled on the late CTRL_1277 state with the integrated declarations. None of the three targets is met: a carving tick takes 30 to 35 ms (target 25) and 76 ms after the brain shift has settled, a stationary cutter 28 to 34 ms (target 15) and 47 ms after settling, and an idle tick 13.5 to 21 ms (target 5). Between 4 and 14 % of the tick runs inside the project's compiled extensions; the rest is Python. Every tick pays about 5 ms of scene metadata proof and 4 to 8 ms of transition clone before any physics, and the CUSA's narrow substep is the largest stage at 11 to 13 ms.

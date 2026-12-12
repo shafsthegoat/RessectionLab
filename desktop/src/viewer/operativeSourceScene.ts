@@ -48,7 +48,7 @@ import {unchangedFields} from './incrementalAdmission.ts';
 import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP} from './removalFieldWall.ts';
 import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWallGeometry.ts';
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
-import {materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
+import {labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, type PialSource} from './materialBoundaryDisplay.ts';
 import {foldField, PialAppearance} from './pialAppearance.ts';
@@ -890,6 +890,7 @@ function materialBandBackend(init: MaterialBandInit,
 /** Same row (identity, else the same label, mask words and distance strings). */
 function sameBandRow(a: MaterialBoundaryRow, b: MaterialBoundaryRow) {
   if (a === b) return true;
+  if(labelBoundaryRow(a)||labelBoundaryRow(b))return a.length===b.length&&a.every((value,i)=>value===b[i]);
   if (a[0] !== b[0] || a[1] !== b[1] || a[3] !== b[3] || (a[4] ?? null) !== (b[4] ?? null) || a.length !== b.length) return false;
   const u = a[2], v = b[2];
   if (u === v) return true;
@@ -906,7 +907,7 @@ function materialBandRecorder(init: MaterialBandInit): MaterialBandRecord | unde
   (globalThis as {__rlMaterialBandRecord?: MaterialBandRecord}).__rlMaterialBandRecord = record;
   return record;
 }
-type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean};
+type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean; wallRevision?:number};
 type MaterialBandState = {backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number;
   /** The newest job whose result was applied (results of older jobs are dropped). */
   appliedSeq: number; record?: MaterialBandRecord;
@@ -918,9 +919,9 @@ type MaterialBandState = {backend: MaterialBandBackend; owner: Uint16Array; seq:
   /** A/B rebuild (`rebuildMaterialBand`): pending until a job is sent, then that job's seq. */
   rebuild?: {seq: number | null};
   target: {view: SurgicalView; material: MaterialBoundaryView} | null; sentDigest: string | null; result?: MaterialBandResult;
-  drawn?: {result: MaterialBandResult; packet: SurgicalView['cutBoundaryTransportV1']; transport?: CutBoundaryTransport;
-    pia?: SourcePialBoundaryView; grid?: BrainShiftGrid | null};
-  wall?: Piece; patch?: THREE.Mesh; hidden?: Uint32Array; stats?: Record<string, number>};
+  drawn?: {result: MaterialBandResult; wallRevision?:number; packet: SurgicalView['cutBoundaryTransportV1']; transport?: CutBoundaryTransport;
+    pia?: SourcePialBoundaryView; grid?: BrainShiftGrid | null;moved?:SurgicalView['moved']};
+  resultWallRevision?:number;wall?: Piece; patch?: THREE.Mesh; hidden?: Uint32Array; stats?: Record<string, number>};
 
 export class OperativeSourceScene {
   readonly group = new THREE.Group();
@@ -2425,7 +2426,8 @@ export class OperativeSourceScene {
     const owner = this.owner;
     const field = (view as unknown as {cusaV4?: {removalFieldV1?: RemovalFieldView}}).cusaV4?.removalFieldV1;
     const material = materialBoundaryOf(view);
-    if (field && owner && material?.rows.length && (field.declaration as {materialBoundary?: string} | undefined)?.materialBoundary === material.materialBoundary &&
+    const streamed=!!view.episodeDisplay?.fieldRevisions.materialBoundaryV1;
+    if (owner && material?.rows.length && (streamed||(field?.declaration as {materialBoundary?: string} | undefined)?.materialBoundary === material.materialBoundary) &&
       !(this.failedBand?.owner === owner && this.failedBand.digest === material.bandDigest) && materialBoundaryEnabled()) { this.updateMaterialBand(view, material, owner); return; }
     if (this.materialBand) this.dropMaterialBand();
     if (field && owner && removalFieldWallEnabled()) { this.updateFieldCavity(view, removed, field, owner); return; }
@@ -2497,6 +2499,14 @@ export class OperativeSourceScene {
     const mb = this.materialBand;
     return !!mb && (mb.inFlight > 0 || (!!mb.target && mb.target.material.bandDigest !== mb.sentDigest));
   }
+  get episodeWallStatus():import('../surgical-episode').EpisodeWallStatus|null {
+    const mb=this.materialBand,display=mb?.target?.view.episodeDisplay;
+    if(!display||!mb?.target)return null;
+    const wallRevision=mb.drawn?(mb.drawn.wallRevision??0):null;
+    return {episodeId:display.episodeId,fieldRevision:display.revision,wallRevision,
+      ageTicks:wallRevision===null?null:Math.max(0,display.revision-wallRevision),
+      pending:mb.target.material.bandDigest!==mb.drawn?.result.digest};
+  }
   /** The material band's drawn parts (audits): the wall mesh, the pial patch and the hidden source triangles. */
   get materialBandParts() {
     const mb = this.materialBand;
@@ -2562,12 +2572,12 @@ export class OperativeSourceScene {
   /** Send the target band: as row edits against the rows the worker holds (so every result is a base for the next
    * and cuts arriving during a build never restart it), or whole when the worker holds none or under the reference
    * switch. One job in flight. */
-  private sendMaterialBand(material = this.materialBand?.target?.material, stateId = this.materialBand?.target?.view.stateId) {
+  private sendMaterialBand(material = this.materialBand?.target?.material, view = this.materialBand?.target?.view) {
     const mb = this.materialBand;
     if (!mb?.target || !material) return;
     const {rows, pialDistanceQuantumMm, bandDigest, materialBoundary} = material;
     if (bandDigest === mb.sentDigest) return;
-    const reference = materialBandReference();
+    const reference = !!material.labelBoundary||materialBandReference();
     // Incremental protocol: edits go to the worker as they come (it merges those arriving during a build into the
     // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
     if (mb.inFlight && (reference || !mb.sentRows)) return;
@@ -2585,9 +2595,10 @@ export class OperativeSourceScene {
     mb.sentDigest = bandDigest;
     mb.inFlight = ++mb.seq;
     if (mb.rebuild && mb.rebuild.seq === null) mb.rebuild.seq = mb.seq;
-    this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: stateId ?? '', edited: edit ? edit.set.length + edit.drop.length : null, reference});
+    this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: view?.stateId ?? '', edited: edit ? edit.set.length + edit.drop.length : null,
+      reference,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0});
     mb.backend.build({seq: mb.seq, request, edit, reference});
-    mb.record?.requests.push({rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: stateId ?? '', at: performance.now()});
+    mb.record?.requests.push({rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
   }
   /** A live state's band, sent to the worker when the state is received, before it is installed (the install waits for
    * the view merge, the React transition and a frame: 50-440 ms on scenario-11). Its result is held until that state
@@ -2597,10 +2608,10 @@ export class OperativeSourceScene {
     const mb = this.materialBand;
     if (!mb?.target || !mb.sentRows || mb.owner !== this.owner || materialBandReference()) return false;
     const material = materialBoundaryOf(view);
-    if (!material?.rows.length || material.materialBoundary !== mb.target.material.materialBoundary ||
+    if (!material?.rows.length || material.labelBoundary || material.materialBoundary !== mb.target.material.materialBoundary ||
       material.pialDistanceQuantumMm !== mb.target.material.pialDistanceQuantumMm || material.bandDigest === mb.sentDigest) return false;
     mb.ahead.push(material.bandDigest);
-    this.sendMaterialBand(material, view.stateId);
+    this.sendMaterialBand(material, view);
     return true;
   }
   /** Hidden A/B check: build the held target's band again from its full rows, by the build the reference switch
@@ -2642,7 +2653,7 @@ export class OperativeSourceScene {
     // A band older than the target is drawn (it is newer than the drawn one) and the newest is sent as edits against
     // it; the reference protocol dropped it and sent the newest whole.
     const superseded = result.digest !== mb.target.material.bandDigest;
-    if (superseded && (sent?.reference ?? materialBandReference())) {
+    if (superseded && !mb.target.view.episodeDisplay && (sent?.reference ?? materialBandReference())) {
       this.logAsync({kind: 'band', outcome: 'stale', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: result.stats.ms.total, phases: {...result.stats.ms},
         vertices: result.stats.vertices, triangles: result.stats.wallTriangles});
       this.sendMaterialBand(); return;
@@ -2661,6 +2672,7 @@ export class OperativeSourceScene {
     const started = performance.now();
     const previous = mb.result;
     mb.result = result;
+    mb.resultWallRevision=sent?.wallRevision;
     // The clip of the surfaces under and over the pia (white matter, tumour, arachnoid): the carved samples. The
     // worker's region is against the surface it returned before this one (results arrive in order and each is
     // applied): used only while the clip holds that surface's field.
@@ -2702,11 +2714,13 @@ export class OperativeSourceScene {
   private poseMaterialBand() {
     const mb = this.materialBand, result = mb?.result;
     // Incremental protocol: the drawn band follows the newest transport and pia while a newer band is built.
-    if (!mb?.target || !result || (materialBandReference() && (mb.inFlight || result.digest !== mb.target.material.bandDigest))) return;
+    if (!mb?.target || !result || (!mb.target.view.episodeDisplay&&(mb.target.material.labelBoundary||materialBandReference()) &&
+      (mb.inFlight || result.digest !== mb.target.material.bandDigest))) return;
     const {view} = mb.target;
     const packet = view.cutBoundaryTransportV1, grid = this.cutWallShift?.grid, pia = this.pialBoundaryPacket;
+    const moved=result.labelSamplesPerAxis?view.moved:undefined;
     const drawn = mb.drawn;
-    if (drawn?.result === result && drawn.packet === packet && drawn.grid === grid && drawn.pia === pia) return;
+    if (drawn?.result === result && drawn.packet === packet && drawn.grid === grid && drawn.pia === pia&&drawn.moved===moved) return;
     const started = performance.now();
     const transport = CutBoundaryTransport.decode(packet, view.scene.sceneId, this.shape, this.affine);
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
@@ -2715,18 +2729,18 @@ export class OperativeSourceScene {
       // The same band under a new transport, shift or pia: re-pose the drawn wall in place (motion and posed normal
       // rewritten where they changed, uploaded by sub-range) and the patch on the current pia.
       const geometry = mb.wall.mesh.geometry as THREE.BufferGeometry;
-      const {bound, boundNodes, changed} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial);
+      const {bound, boundNodes, changed} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved);
       if (pial && mb.patch) posePialPatch(result, pial, mb.patch.geometry);
       this.fluidFloor = undefined; this.lazyFloor = undefined;
       this.updateBleeding(view);
-      mb.drawn = {result, packet, transport, grid, pia};
+      mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
       mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
       this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
         vertices: mb.stats.vertices, triangles: geometry.index ? geometry.index.count / 3 : 0, rebuilt: 'ranges', changed,
         cause: [drawn.packet !== packet && 'transport', drawn.grid !== grid && 'shift', drawn.pia !== pia && 'pia'].filter(Boolean).join('+')});
       return;
     }
-    const {wall, top, bound, boundNodes} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial);
+    const {wall, top, bound, boundNodes} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial,moved);
     if (mb.wall) this.removePiece(mb.wall, true);
     const regions = this.cavityInput?.regions ?? [];
     const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
@@ -2737,6 +2751,8 @@ export class OperativeSourceScene {
     if (created) cavityWallFinish(mb.wallMaterial, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms);
     wallPiece.mesh.name = 'source-cavity-wall';
     wallPiece.mesh.userData.materialBoundary = true;
+    if(result.wallOwners)wallPiece.mesh.userData.labelOwners={wall:result.wallOwners,wallFaces:result.wall.length/3,
+      skin:pial?undefined:result.skinOwners};
     wallPiece.mesh.visible = this.visibility(layer);
     wallPiece.mesh.userData.cavityClip = this.cavity.uniforms;
     wallPiece.mesh.userData.cavityOwnerNormals = wall.getAttribute('ownerNormal');
@@ -2767,7 +2783,7 @@ export class OperativeSourceScene {
       clot: wall.getAttribute('clotFilm') as THREE.BufferAttribute, key: ''};
     this.fluidFloor = undefined; this.lazyFloor = undefined;
     this.updateBleeding(view);
-    mb.drawn = {result, packet, transport, grid, pia};
+    mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
     mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
     this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
       vertices: mb.stats.vertices, triangles: wall.index ? wall.index.count / 3 : 0, rebuilt: 'mesh',
@@ -3557,6 +3573,14 @@ export class OperativeSourceScene {
     const weights = hit.barycoord ??
       (shifted ? null : THREE.Triangle.getBarycoord(mesh.worldToLocal(hit.point.clone()), vertex(a), vertex(b), vertex(c), new THREE.Vector3()));
     if (!weights) return null;
+    const labelOwners=mesh.userData.labelOwners as {wall:Int32Array;wallFaces:number;skin?:Int32Array}|undefined;
+    if(labelOwners&&hit.faceIndex!==undefined&&hit.faceIndex!==null){
+      const face=hit.faceIndex,cell=face<labelOwners.wallFaces?labelOwners.wall[2*face]:labelOwners.skin?.[2*(face-labelOwners.wallFaces)];
+      if(cell!==undefined){
+        const layer=this.regionName.get(this.owner?.[cell]??0);
+        return layer&&this.visibility(layer)?{cell,point:hit.point.toArray(),layer}:null;
+      }
+    }
     const point = THREE.Triangle.getInterpolatedAttribute(position, a, b, c, weights, new THREE.Vector3());
     const cut = mesh.geometry.hasAttribute(CUT_WALL_MOTION) ? this.fieldWall?.cut?.drawn : undefined;
     const support = cut?.display.support.nearest(point.toArray());

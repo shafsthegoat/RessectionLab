@@ -54,7 +54,7 @@ export interface OperatorObservation extends OperatorEvidence {
   surfaceSurvey:{actionNumber:number;elapsedSeconds:number;columns:Array<[number,number,number|null]>;pools:SurfacePool[]}|null;
   decisionEvidence:OperatorEvidence|null; residualEstimateMm3:null;functionalMargin:'UNKNOWN';patientOutcome:'UNKNOWN';
 }
-export interface SurgicalAction {slot:string;operation:string;assessment?:ResectionChoice;fieldDressingRevision?:1;fieldObservationIndex?:number;bedSiteRasMm?:Point3;fieldOpticsRevision?:2;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;steppingRevision?:2;worldClockHz?:number;removalField?:true|Record<string,unknown>;fluidLawRevision?:2|3|4;cusaPassiveContactRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
+export interface SurgicalAction {slot:string;operation:string;assessment?:ResectionChoice;fieldDressingRevision?:1;fieldObservationIndex?:number;bedSiteRasMm?:Point3;fieldOpticsRevision?:2;maneuverPhase?:'approach'|'indent'|'hold'|'withdraw';mechanicsRevision?:1|2;clockRevision?:1;steppingRevision?:2|3;worldClockHz?:number;removalField?:true|Record<string,unknown>;fluidLawRevision?:2|3|4;cusaPassiveContactRevision?:1;instrument?:string;pose?:SurgicalPose;path?:SurgicalPose[];parameters?:Record<string,number>;position?:PatientPosition;duration:number}
 export interface PlanarBladeManeuver {schema:'resectionlab.planar-blade-maneuver-view.v1';declarationId:string;phase:'ready'|'approached'|'indented'|'held'|'withdrawn';activePhase:string|null;available:boolean;refusal:string|null;inContact:boolean;normalReactionN:number|null;contactAreaMm2:number|null;maxDisplacementMm:number|null;offsetMm:number|null;nextActions:Array<{label:string;action:SurgicalAction}>;details:Record<string,unknown>;contactSurface:{positionsMm:Point3[];triangles:Array<[number,number,number]>;sourceIds:number[]}|null;opticalFrame?:{targetMm:Point3;outward:Point3}}
 export interface PatientPosition {preset:string;bodyTiltDeg?:number;headRotationRasDeg?:Point3;heartToSiteRasMm?:Point3;siteHeightAboveHeartMm?:number;heightEstimateSource?:string}
 export interface PositionEffects extends PatientPosition {bodyRasToRoom?:[Point3,Point3,Point3];headRasToRoom?:[Point3,Point3,Point3];gravityRasMPerS2:Point3;siteHeightAboveHeartEstimateMm:number;hydrostaticSiteMinusHeartPa:number;hydrostaticSiteMinusHeartMmHg:number;qualitativeContext:string[];mechanicsAssumptions:string}
@@ -82,7 +82,7 @@ export interface SurgicalVesselMechanics {
   editedWallsByLabel?:Record<string,{identity:string;positionsIJK:Point3[];triangles:[number,number,number][];sourceCells:number[];cuboidSourceCells?:number[];vesselClasses?:number[];tubeRemovedCells?:number[];tubeModelDigest?:string}>;
 }
 /** Declared stepping law (stepping revision 2 and its world-clock rate); absent means the legacy revision-1 law. */
-export interface SteppingModel {schema:'resectionlab.stepping-model.v1';revision:2;worldClockHz:number;worldTicks:number;label:string}
+export interface SteppingModel {schema:'resectionlab.stepping-model.v1';revision:2|3;worldClockHz:number;worldTicks:number;label:string}
 export const legacySteppingLabel='Stepping revision 1 · legacy reference law';
 /** A practice episode started from a package's embedded checkpoint state with no replay of its prefix. */
 export interface SavedStateResume {schema:'resectionlab.saved-state-resume.v1';replayVerified:false;sourceBranchId:string;position:number;stateId:string;episodeId:string;label:string}
@@ -100,6 +100,7 @@ export interface SurgicalAction {embeddedVessels?:{revision:1;paths:string[];mar
 export interface SurgicalView {steppingModelV1?:SteppingModel;removalModelV1?:RemovalModel;fluidLawModelV1?:FluidLawModel}
 export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBoundaryTransport').CutBoundaryTransportPacket}
 export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}
+export interface SurgicalView {episodeDisplay?:import('./surgical-episode').EpisodeDisplay}
 export interface SurgicalView {cusaPassiveContactModel?:{revision:0|1}}
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
 export interface SurgicalView {
@@ -209,8 +210,10 @@ export interface SurgicalResponse {
   practiceMetrics?:{originalTargetVolumeMm3:number|null;nonTargetBrainRemovedMm3:number|null};
   savedStateResume?:SavedStateResume;
 }
-export interface SurgicalRequest {checkpointSeal?:string;expectedEpisodeId?:string;guidedCueToken?:string;steppingRevision?:2;worldClockHz?:number;removalField?:true;fluidLawRevision?:2|3}
+export interface SurgicalRequest {checkpointSeal?:string;expectedEpisodeId?:string;guidedCueToken?:string;steppingRevision?:2|3;worldClockHz?:number;removalField?:true;fluidLawRevision?:2|3}
 export interface SurgicalInteraction {
+  /** The episode endpoint has to complete a frame with all deferred geometry installed. */
+  requireSettledGeometry?:boolean;
   practiceHud?:{episodeId:string;originalTargetVolumeMm3?:number|null;nonTargetBrainRemovedMm3?:number|null};
   materialSection?:{
     identity:MaterialSectionIdentity;
@@ -236,4 +239,8 @@ export interface SurgicalApi {
 export interface SurgicalApi {surgicalLiveLoop?(input:import('./surgical-live-loop').LiveLoopRequest):Promise<import('./surgical-live-loop').LiveLoopSummary|null>;
   liveInput?(input:import('./surgical-live-loop').LiveInputRequest):Promise<unknown>;onEvent?(callback:(event:import('./surgical-live-loop').LiveEvent)=>void):()=>void;
   // Binary live state-stream frames (surgical-state-stream.ts), when the sidecar opened the stream pipe.
-  onStream?(callback:(frame:import('./surgical-state-stream').StreamFrame)=>void):()=>void}
+  onStream?(callback:(frame:import('./surgical-state-stream').StreamFrame)=>void):()=>void;
+  // Persistent revision-3 episode (surgical-episode-run.ts): one request until stopped; its inputs go to its mailbox.
+  surgicalEpisode?:import('./surgical-episode-run').EpisodeApi['surgicalEpisode'];
+  episodeInput?:import('./surgical-episode-run').EpisodeApi['episodeInput'];
+  episodeFieldConsumed?:import('./surgical-episode-run').EpisodeApi['episodeFieldConsumed']}

@@ -107,6 +107,11 @@ const heldSourceCell = gripPlan ? plan?.heldSourceCell ?? null : null;
 const trials = option('--trials') === undefined ? null : Number(option('--trials'));
 const trialSeed = Number(option('--seed') ?? 20261203);
 const scenario = argv.includes('--scenario');
+// --episode: one persistent stepping revision-3 episode through the production controls (live-episode-session.cjs).
+const episodeMode = argv.includes('--episode');
+// --record-ms N (with --episode): a hidden capture of the whole window every N ms as JPEG under OUTPUT/frames (the
+// runner encodes them to MP4). Performance reported for a recorded session includes capture overhead.
+const recordMs = Number(option('--record-ms') ?? 0);
 const scenarioSeconds = Number(option('--duration') ?? 60);
 const configuration = option('--configuration') ?? 'current';
 const scenarioLib = require('./live-scenario.cjs');
@@ -127,7 +132,9 @@ const siteBDebug = argv.includes('--site-b-debug');
 assert(!loopMode || stepping !== 'legacy', 'The live loop needs stepping revision 2');
 assert(bandBuild === undefined || ['reference', 'incremental'].includes(bandBuild), 'Use --band-build reference or incremental');
 assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <= 7500), 'Use --hold-ms between 200 and 7500');
-assert(['legacy', 'r2-20', 'r2-40'].includes(stepping), 'Choose --stepping legacy, r2-20 or r2-40');
+assert(['legacy', 'r2-20', 'r2-40', 'r3-40'].includes(stepping), 'Choose --stepping legacy, r2-20, r2-40 or r3-40');
+assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan && !trials && !loopMode), '--episode needs --stepping r3-40 and no other session');
+assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
@@ -160,11 +167,15 @@ const sidecar = observeSidecar(main);
 const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const engineFolder = path.join(root, 'src/resectionlab');
 const engineModules = ['surgical_engine.py', 'surgical_bridge.py', 'surgical_live_loop.py', 'surgical_world_clock.py',
-  ...fs.readdirSync(engineFolder).filter(name => /^_world_cpp\..*\.(so|pyd)$/.test(name))];
+  ...(episodeMode ? ['desktop_bridge.py','surgical_episode_loop.py','surgical_state_stream.py',
+    'surgical_material_boundary.py','surgical_label_boundary.py','surgical_view_delta.py'] : []),
+  ...fs.readdirSync(engineFolder).filter(name => /^_(world|material)_cpp\..*\.(so|pyd)$/.test(name))];
 const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, continuous, scenario: scenario ? {configuration, durationS: scenarioSeconds, seed: trialSeed} : null, gripPlan, stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
-  harnessSha256: hashFile(__filename), engineModules: Object.fromEntries(engineModules.map(name => [name, hashFile(path.join(engineFolder, name))])),
+  harnessSha256: hashFile(__filename),
+  ...(episodeMode ? {episodeHarnessSha256: hashFile(path.join(__dirname,'live-episode-session.cjs'))} : {}),
+  engineModules: Object.fromEntries(engineModules.map(name => [name, hashFile(path.join(engineFolder, name))])),
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),
   actions: [], holds: [], rendering: null, ipc: [], loops: [], liveInputs: [], manipulation: [], stills: [], errors: []};
@@ -1694,7 +1705,46 @@ app.on('browser-window-created', (_, win) => {
         (report.planStills ??= []).push(await operativeCapture(file, crop, wallProbe));
       };
       const tools = () => js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
-      if (scenario) await runScenario({aim, tools, setv, paint});
+      if (episodeMode) {
+        if(tipCamera!==null){
+          const initial=await tools();
+          if(initial.right?.position)report.camera=await aim({focus:initial.right.position,fieldMm:tipCamera});
+        }
+        const recording = {stop: false, frames: [], intervalMs: recordMs, done: null, missed: 0, failures: 0};
+        if (recordMs > 0) {
+          fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
+          recording.done = (async () => {
+            let deadline=performance.now();
+            while (!recording.stop) {
+              try {
+                const file = `ep-${String(recording.frames.length).padStart(5, '0')}.jpg`;
+                const requestedAt=wall(),image=await wc.capturePage(undefined, {stayHidden:true,stayAwake:true});
+                await fs.promises.writeFile(path.join(output,'frames',file),image.toJPEG(85));
+                recording.frames.push(requestedAt);
+              } catch { recording.failures++; }
+              deadline+=recordMs;
+              while(deadline<performance.now()){deadline+=recordMs;recording.missed++;}
+              await delay(Math.max(0,deadline-performance.now()));
+            }
+          })();
+        }
+        const hand = async slot => {
+          const selected=`[...document.querySelectorAll('.surgical-slots button')].some(b=>b.getAttribute('aria-pressed')==='true'&&b.querySelector('strong')?.textContent.trim()===${q(slot+' hand')})`;
+          if(!await js(selected))await press(slot+' hand');
+          await until(selected,10000);
+        };
+        report.episode = await require('./live-episode-session.cjs').run({js, q, press, point, until, wait, send, byName, choose, hand,number,snapshot,
+          appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()), durationS: scenarioSeconds, seed: trialSeed, log: (...a) => console.log(...a)});
+        if (recordMs > 0) {
+          await delay(3000);   // the committed endpoint drawn after the episode ends
+          recording.stop = true; await recording.done;
+          const f = recording.frames;
+          report.episode.recording = {intervalMs: recordMs, frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
+            missed:recording.missed,failures:recording.failures,
+            rendererTimeMs:f.map(toRenderer),meanIntervalMs: f.length > 1 ? (f.at(-1) - f[0]) / (f.length - 1) : null};
+        }
+        persist();
+      } else if (scenario) await runScenario({aim, tools, setv, paint});
       else if (gripPlan) {
         await press(plan.slot + ' hand');
         const tool = (await tools())[plan.slot];
@@ -1914,6 +1964,21 @@ app.on('browser-window-created', (_, win) => {
           matchingCamera: grip.grip.matchingCamera,
           gripNeutralized: grip.grip.neutralized,
           allSentStatesFenced: grip.delivery.sent > 0 && grip.delivery.sent === grip.delivery.fenced};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (episodeMode) {
+        const e = report.episode, m = e.measured;
+        const acceptedGoal=(goal,slot)=>e.outcomes.some(o=>o.episodeId===m?.episodeId&&o.setSeq!==null&&o.goal===goal&&o.slot===slot&&o.outcomeClass==='accepted');
+        const start=e.startDisplay?.recorded,end=e.endDisplay?.recorded;
+        const removal=(end?.subSamples??end?.cells??0)-(start?.subSamples??start?.cells??0);
+        report.manipulationChecks = {sessionCompleted: !e.error&&!m?.failure, episodeRan: !!m && m.poses > 0, goalsSent: !!m && m.meter.inputs > 0,
+          physicalCoverage:e.coverage.passed,
+          bothHandsMoved:['left','right'].every(slot=>e.phases.some(p=>p.slot===slot&&p.maxMm>.1)),
+          cutActivated:acceptedGoal('activate','right'),cutReleased:acceptedGoal('deactivate','right'),
+          carved:removal>0,exchanged:e.outcomes.some(o=>o.goal==='exchange'&&o.slot==='left'&&o.outcomeClass==='accepted'&&o.confirmed),
+          withdrew:acceptedGoal('withdraw','right'),returned:acceptedGoal('place','right')&&e.outcomes.some(o=>o.phase==='return-to-field'&&o.inserted&&o.travelTowardFieldMm>1),
+          endedCleanly:!!e.endDisplay&&e.ends?.length===1&&e.ends[0].episodeId===m?.episodeId&&!e.ends[0].failure&&
+            e.ends[0].summary?.status==='stopped'&&e.ends[0].summary.stateId===e.endDisplay.stateId};
+        if(recordMs>0)report.manipulationChecks.videoDuration=e.recording.seconds>=60;
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
       } else if (scenario) {
         const sc = report.scenario;

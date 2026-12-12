@@ -10,15 +10,16 @@ function AuditMetrics({view,total,other}:{view:SurgicalView;total?:number|null;o
   const field=surgicalFieldAmounts(view);
   const remaining=view.originalTargetResidualMm3;
   const removed=finite(total)&&finite(remaining)?total-remaining:null;
+  const checkpoint=view.episodeDisplay?' at checkpoint':'';
   return <dl>
-    <div><dt>Original target removed</dt><dd>{quantity(removed,'mm³')}</dd></div>
-    <div><dt>Original target remaining</dt><dd>{quantity(remaining,'mm³')}</dd></div>
-    <div><dt>Non-target brain removed</dt><dd>{quantity(other,'mm³')}</dd></div>
-    <div><dt>Free-field fluid</dt><dd>{quantity(field.spatialFluidMm3,'mm³')}</dd></div>
-    <div><dt>Outlet reservoir</dt><dd>{quantity(field.reservoirFluidMm3,'mm³')}</dd></div>
-    <div><dt>Retained fluid total</dt><dd>{quantity(field.retainedFluidMm3,'mm³')}</dd></div>
-    <div><dt>Field debris</dt><dd>{quantity(view.metrics.debrisMm3,'mm³')}</dd></div>
-    {finite(view.metrics.brainMaxDisplacementMm)&&<div><dt>Max local tissue displacement</dt><dd>{quantity(view.metrics.brainMaxDisplacementMm,'mm')}</dd></div>}
+    <div><dt>Original target removed{checkpoint}</dt><dd>{quantity(removed,'mm³')}</dd></div>
+    <div><dt>Original target remaining{checkpoint}</dt><dd>{quantity(remaining,'mm³')}</dd></div>
+    <div><dt>Non-target brain removed{checkpoint}</dt><dd>{quantity(other,'mm³')}</dd></div>
+    <div><dt>Free-field fluid{view.episodeDisplay?.stale.includes('fluid')?checkpoint:''}</dt><dd>{quantity(field.spatialFluidMm3,'mm³')}</dd></div>
+    <div><dt>Outlet reservoir{view.episodeDisplay?.stale.includes('sources')?checkpoint:''}</dt><dd>{quantity(field.reservoirFluidMm3,'mm³')}</dd></div>
+    <div><dt>Retained fluid total{checkpoint}</dt><dd>{quantity(field.retainedFluidMm3,'mm³')}</dd></div>
+    <div><dt>Field debris{checkpoint}</dt><dd>{quantity(view.metrics.debrisMm3,'mm³')}</dd></div>
+    {finite(view.metrics.brainMaxDisplacementMm)&&<div><dt>Max local tissue displacement{checkpoint}</dt><dd>{quantity(view.metrics.brainMaxDisplacementMm,'mm')}</dd></div>}
   </dl>;
 }
 
@@ -33,9 +34,12 @@ export function PracticeHud({view,interaction,membrane,scenarios=[],audit=false,
   const slot=observedSlots(view,audit)[hand];
   const active=slot&&(interaction.effectiveActivation?.[hand]??slot.active);
   const outcome=interaction.outcome;
-  const status=interaction.recordedFrame?'Recorded frame':outcome?`${outcome.status} action`:'Verified checkpoint';
+  const status=view.episodeDisplay?'Live episode':interaction.recordedFrame?'Recorded frame':outcome?`${outcome.status} action`:'Verified checkpoint';
   const liveOutcome=!interaction.recordedFrame&&!interaction.readOnly?outcome:null;
   const line=practiceStatus(view,hud.originalTargetVolumeMm3,audit,liveOutcome,hand);
+  const seconds=view.episodeDisplay?.elapsedSeconds;
+  const elapsed=finite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:line.elapsed;
+  const handActive=view.episodeDisplay?view.slots[hand]?.active:active;
   const urgent=line.urgent&&<b data-tone={line.urgent.tone}>{line.urgent.text}</b>;
   const contact=line.urgent?.tone==='contact';
   const suction=scenarios.filter(scenario=>scenario.tone==='suction');
@@ -43,14 +47,14 @@ export function PracticeHud({view,interaction,membrane,scenarios=[],audit=false,
     onDoubleClick={event=>event.stopPropagation()} onPointerDown={event=>event.stopPropagation()}>
     <summary title={audit?'Teaching audit of simulated state':'Show operative observations'} data-urgent={line.urgent?.tone}
       data-cusa-proximity={line.urgent?.cusaEffectProximity}>
-      {contact&&urgent}{audit&&<b>Teaching audit</b>}<span>{line.elapsed}</span><span>{line.removed}</span>{line.bloodLoss&&<span>{line.bloodLoss}</span>}
+      {contact&&urgent}{audit&&<b>Teaching audit</b>}<span>{elapsed}</span><span>{line.removed}</span>{line.bloodLoss&&<span>{line.bloodLoss}</span>}
       {!contact&&urgent}
       {line.urgent?.detail&&<small data-tone={line.urgent.tone}>{line.urgent.detail}</small>}
       {suction.map(scenario=><small key={scenario.key} title={scenario.text}>{scenario.text}</small>)}
     </summary>
     <div className="practice-hud-body">
-      <strong>{status} · {hand} {active===undefined?'activation UNKNOWN':active?'active':'inactive'}</strong>
-      {contact&&<span>{line.elapsed} · {line.removed}</span>}
+      <strong>{status} · {hand} {handActive===undefined?'activation UNKNOWN':handActive?'active':'inactive'}</strong>
+      {contact&&<span>{elapsed} · {line.removed}</span>}
       {audit&&membrane&&<span>{membrane}</span>}
       {!audit&&<span>Patient functional response UNKNOWN · blood loss unmeasured</span>}
       <ScenarioReadout lines={scenarios.filter(scenario=>scenario.tone!=='suction')}/>

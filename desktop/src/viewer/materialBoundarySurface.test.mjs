@@ -634,3 +634,25 @@ test('a band sent ahead of its state is held until the state is installed', () =
     assert.equal(scene.prefetchMaterialBand({...d, materialBoundaryV1: {...d.materialBoundaryV1, materialBoundary: 'pia-clipped-v1', bandDigest: 'x'}}), false);
   } finally { scene.dispose(); }
 });
+test('label-boundary rows keep two independently clipped planes and give carried faces their source cell and bit',()=>{
+  const bytes=values=>Buffer.from(Int8Array.from(values)).toString('base64');
+  const shape=[2,1,1],n=2,labels=Uint16Array.of(11,11);
+  const f=bytes([-63,-63,-63,-63,63,63,63,63]);
+  const g=bytes([-63,-63,63,63,-63,-63,63,63]);
+  // First stencil entry is -1 along i. The vacancy can still have carried positive samples.
+  const carried=bytes([0,0,0,0,-1,-1,-1,-1]);
+  const keep=[0,11,false,f,g,null];
+  const vacant=[1,11,true,null,g,carried];
+  const rows=[keep,vacant];
+  const view={materialBoundaryV1:{schema:'resectionlab.material-boundary-view.v3',materialBoundary:'pia-clipped-v3',
+    labelBoundary:{law:'label-net-v1'},wordBits:32,rows}};
+  assert.equal(materialBoundaryOf(view),view.materialBoundaryV1);
+  const surface=buildMaterialBand({shape,n,labels,rows,spacingMm:1,quantumMm:1/127,law:'pia-clipped-v3',
+    pialRegions:new Set([11]),outward:[0,1,0]});
+  assert.ok(surface.wall.length>0&&surface.skin.length>0);
+  for(const i of surface.wall)assert.ok(Math.abs(surface.positions[3*i])<1e-6,'f = 0 at x = 0');
+  for(const i of surface.skin)assert.ok(Math.abs(surface.positions[3*i+1])<1e-6,'g = 0 at y = 0');
+  assert.equal(surface.skinOwners.length,2*surface.skin.length/3);
+  assert.ok(surface.skinOwners.some((cell,i)=>i%2===0&&cell===0));
+  assert.ok(surface.carved.values.some(x=>x===1),'vacant material suppresses static rest occupancy');
+});

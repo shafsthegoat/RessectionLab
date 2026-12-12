@@ -20,7 +20,9 @@ test('a frame record marks only engine changes that alter the drawn pose', () =>
   assert.equal(record.settledStateId, null, 'pending deferred layers leave the frame unsettled');
   assert.deepEqual(record.removal, {subSamples: 5, cells: 1});
   assert.deepEqual(trace.take(true), {changed: [], poseStateId: 'c', geometryStateId: 'c', settledStateId: 'c',
-    slots: {right: slot(0, true)}, removal: {subSamples: 5, cells: 1}});
+    slots: {right: slot(0, true)}, poseRevision: null, removal: {subSamples: 5, cells: 1}});
+  trace.setPoses('c', {right: slot(1, true)}, 12);
+  assert.equal(trace.take(true).poseRevision, 12, 'a streamed pose names its engine tick');
   trace.clear();
   assert.equal(trace.take(true).poseStateId, null);
 });

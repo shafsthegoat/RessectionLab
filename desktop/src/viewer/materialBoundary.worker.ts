@@ -12,7 +12,9 @@ channel.port1.onmessage = () => waiting.shift()?.();
 const yieldTask = () => new Promise<void>(resolve => { waiting.push(resolve); channel.port2.postMessage(0); });
 const post = ({seq, result, build, edits, oldestWaitMs}: MaterialBandPost) => {
   const transfer = [result.positions, result.normals, result.owners, result.vertexNodes, result.vertexWeights, result.pialFace, result.pialBary, result.wall,
-    result.nodes.positions, result.nodes.owners, result.patch.face, result.patch.bary, result.patch.triangles, result.patch.sourceFaces, result.hidden, result.carved.values, result.tint, result.tissue]
+    result.nodes.positions, result.nodes.owners, result.patch.face, result.patch.bary, result.patch.triangles, result.patch.sourceFaces, result.hidden, result.carved.values, result.tint, result.tissue,
+    ...(result.skin&&result.skinOwners&&result.wallOwners&&result.labelRestPositions?
+      [result.skin,result.skinOwners,result.wallOwners,result.labelRestPositions]:[])]
     .map(a => a.buffer as ArrayBuffer);
   (self as unknown as Worker).postMessage({seq, result, build, merge: {edits, oldestWaitMs}}, transfer);
 };

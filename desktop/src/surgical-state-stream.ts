@@ -22,8 +22,8 @@ const PIAL='sourcePialBoundaryV1',PIAL_FIELD='positionsByVertexLE';
 export interface StreamFrame {loopId:string;kind:'pose'|'field'|'end';seq:number;quantum:number;inputSeq:number;bytes:Uint8Array;mainReceivedEpochMs?:number}
 export interface AcceptedSlotPose {instrument:string;position:[number,number,number];quaternion:[number,number,number,number];
   active:boolean;inserted:boolean;grip:boolean;held:boolean;
-  // Tissue contact of the committed state (the engine records contact per state, not per hand).
-  contact:boolean}
+  // Gesture streams report state contact. Persistent episodes report the slot's control outcome.
+  contact:boolean;contactLimited?:boolean;outcomeClass?:string|null}
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
 export interface AcceptedPose {loopId:string;poseSeq:number;quantum:number;inputSeq:number;stateId:string;simulatedS:number;
   elapsedSeconds:number;lagS:number;committedEpochMs:number;startEpochMs:number;worldTicks:number;status:string|null;operation:string;outcomeClass:string;
@@ -53,7 +53,7 @@ function header(frame:StreamFrame){
 }
 
 /** The accepted pose of a POSE frame. */
-export function decodePose(frame:StreamFrame):AcceptedPose {
+export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   const h=header(frame);
   if(h.kind!==STREAM_POSE)fail('not a pose frame');
   const p=h.payload,view=new DataView(p.buffer,p.byteOffset,p.byteLength);
@@ -63,7 +63,9 @@ export function decodePose(frame:StreamFrame):AcceptedPose {
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
     slots[cstr(p.subarray(o,o+16))]={instrument:cstr(p.subarray(o+16,o+48)),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
-      active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),contact};
+      active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),
+      contact:episode?!!(bits&16):contact,
+      ...(episode?{contactLimited:!!(bits&32),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{})};
   }
   return {loopId:frame.loopId,poseSeq:h.seq,quantum:h.quantum,inputSeq:h.inputSeq,simulatedS:view.getFloat64(0,true),
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),
@@ -85,6 +87,7 @@ const i32=(body:Uint8Array,offset:number,n:number)=>new Int32Array(own(body,offs
 export const FIELD_RECORDS_SCHEMA='resectionlab.field-records.v1';
 export const RECORD_FULL=0,RECORD_RANGES=1,RECORD_KEYED=2,RECORD_ABSENT=3;
 export const FIELD_PIAL_POSITIONS=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
+export const FIELD_MATERIAL_WALL=6;
 const RECORD_BYTES=32,DTYPE_U32=3,DTYPE_I32=2,DTYPE_F64=5;
 type Kind='dense'|'keyed';
 type Rows=Uint32Array|Int32Array|Float64Array;
@@ -93,7 +96,8 @@ const SPEC:Record<number,{name:string;kind:Kind;dtype:number;width:number}>={
   [FIELD_REMOVED]:{name:'removed',kind:'keyed',dtype:DTYPE_I32,width:0},
   [FIELD_MOVED]:{name:'moved',kind:'dense',dtype:DTYPE_I32,width:2},
   [FIELD_DEFORMATION]:{name:'deformation',kind:'keyed',dtype:DTYPE_F64,width:3},
-  [FIELD_FLUID]:{name:'fluid',kind:'keyed',dtype:DTYPE_F64,width:1}};
+  [FIELD_FLUID]:{name:'fluid',kind:'keyed',dtype:DTYPE_F64,width:1},
+  [FIELD_MATERIAL_WALL]:{name:'materialBoundaryV1',kind:'keyed',dtype:DTYPE_U32,width:-1}};
 const ITEM:Record<number,number>={[DTYPE_U32]:4,[DTYPE_I32]:4,[DTYPE_F64]:8};
 function typed(dtype:number,n:number):Rows{return dtype===DTYPE_U32?new Uint32Array(n):dtype===DTYPE_I32?new Int32Array(n):new Float64Array(n);}
 function view(dtype:number,buffer:ArrayBuffer):Rows{return dtype===DTYPE_U32?new Uint32Array(buffer):dtype===DTYPE_I32?new Int32Array(buffer):new Float64Array(buffer);}
@@ -104,13 +108,15 @@ export interface FieldRecord {field:number;op:number;width:number;rows:number;re
 /** A persistent field buffer: rows*width live elements of data (capacity may be larger); keyed fields hold keys. */
 export interface FieldBuffer {field:number;revision:number;width:number;rows:number;data:Rows;keys?:Int32Array}
 
-export function parseRecord(body:Uint8Array):FieldRecord {
+export function parseRecord(body:Uint8Array,wallWidth?:number):FieldRecord {
   if(body.byteLength<RECORD_BYTES)fail('record header');
   const v=new DataView(body.buffer,body.byteOffset,body.byteLength);
   const field=v.getUint16(0,true),op=body[2],dtype=body[3],width=v.getUint32(4,true),rows=v.getUint32(8,true);
   const revision=v.getUint32(12,true),base=v.getUint32(16,true),count=v.getUint32(20,true),deleted=v.getUint32(24,true);
   const spec=SPEC[field];
-  if(!spec||spec.dtype!==dtype||spec.width!==width||op>RECORD_ABSENT)fail('record header');
+  const declaredWidth=field===FIELD_MATERIAL_WALL&&wallWidth!==undefined?(op===RECORD_ABSENT?0:wallWidth):spec?.width;
+  if(!spec||spec.dtype!==dtype||declaredWidth!==width||op>RECORD_ABSENT||
+    (field===FIELD_MATERIAL_WALL&&op===RECORD_RANGES))fail('record header');
   const item=ITEM[dtype];let o=RECORD_BYTES;
   const take=(n:number,size:number)=>{const b=own(body,o,n*size);if(b.byteLength!==n*size)fail('record size');o+=n*size;return b;};
   const align=()=>{o+=pad8(o);};
@@ -123,7 +129,7 @@ export function parseRecord(body:Uint8Array):FieldRecord {
     rec.data=view(dtype,take(n*width,item));
   }else if(op===RECORD_KEYED){
     rec.keys=new Int32Array(take(count,4));align();rec.data=view(dtype,take(count*width,item));
-    rec.deleted=new Int32Array(take(deleted,4));align();
+    rec.deleted=new Int32Array(take(deleted,4));o+=pad8(deleted*4);
   }
   if(o!==body.byteLength)fail('record size');
   return rec;

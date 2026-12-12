@@ -128,6 +128,16 @@ test('a resumed saved state is accepted only with its unverified label and its o
   assert(matchesResumedState(inherited,20,true,true));
   assert(matchesResumedState(inherited,20));
   assert(matchesResumedState(inherited),'absence of a requested law retains the saved checkpoint law');
+  // Stepping revision 3: inherited from a revision-3 saved state, or the rate-free upgrade of a revision-2 one.
+  const model3={...model,revision:3,worldClockHz:40,label:'Stepping revision 3 · world clock 40 Hz'};
+  const inherited3={...legacy,view:{...legacy.view,steppingModelV1:model3}};
+  assert(matchesResumedState(inherited3,40,false,false,3));
+  assert.equal(matchesResumedState(inherited3,40),false,'a revision-3 state does not satisfy a revision-2 request');
+  const upgraded={...legacy,position:108,timeline:[{status:'accepted',action:{slot:'left',operation:'configure',steppingRevision:3}}],
+    view:{...legacy.view,stateId:'upgraded',steppingModelV1:model3}};
+  assert(matchesResumedState(upgraded,40,false,false,3));
+  assert.equal(matchesResumedState({...upgraded,timeline:[{status:'accepted',action:{slot:'left',operation:'configure',steppingRevision:3,worldClockHz:20}}]},40,false,false,3),false);
+  assert.deepEqual(steppingRequest('r3-40'),{steppingRevision:3,worldClockHz:40});
   assert.equal(matchesResumedState(inherited,40,true,true),false,'the inherited rate must match the request');
   assert.equal(matchesResumedState({...inherited,view:{...inherited.view,fluidLawModelV1:undefined}},20,true,true),false);
   assert.equal(matchesResumedState({...inherited,position:108},20,true,true),false);

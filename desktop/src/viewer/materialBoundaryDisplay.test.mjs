@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {Matrix3,Vector3} from 'three';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport} from './cutBoundaryTransport.ts';
-import {materialWallGeometry, poseMaterialWallInPlace} from './materialBoundaryDisplay.ts';
+import {labelWallOffset,materialWallGeometry, poseMaterialWallInPlace} from './materialBoundaryDisplay.ts';
 
 // A generated two-element transport (as in cutBoundaryTransport.test.mjs) and a small wall whose lattice nodes lie in
 // both elements' cells; one vertex is welded to nothing (no pia), the rest follow their nodes.
@@ -21,6 +22,36 @@ const result = {
   pialFace: Int32Array.of(-1, -1, -1, -1), pialBary: new Float32Array(12),
   wall: Uint32Array.of(0, 1, 2, 1, 3, 2), tint: new Float32Array(12), tissue: new Float32Array(16),
 };
+
+test('an episode draws the completed label band while the newer target waits',async()=>{
+  const {OperativeSourceScene}=await import('./operativeSourceScene.ts');
+  const scene=Object.create(OperativeSourceScene.prototype),applied=[];
+  scene.materialBand={target:{view:{episodeDisplay:{episodeId:'ep',revision:50,fieldRevisions:{materialBoundaryV1:40}}},
+    material:{bandDigest:'waiting',labelBoundary:{}}},appliedSeq:0,seq:1,inFlight:1,ahead:[]};
+  scene.bandSentAt=new Map([[1,{reference:true,wallRevision:20}]]);
+  scene.logAsync=()=>{};
+  scene.sendMaterialBand=()=>{};
+  scene.drawMaterialBand=(seq,result,build,merge,held,timing)=>{
+    applied.push(seq);scene.materialBand.drawn={result,wallRevision:timing.sent.wallRevision};
+  };
+  scene.applyMaterialBand(1,{digest:'ready',stats:{ms:{},vertices:0,wallTriangles:0}});
+  assert.deepEqual(applied,[1]);
+  assert.deepEqual(scene.episodeWallStatus,{episodeId:'ep',ageTicks:30,fieldRevision:50,wallRevision:20,pending:true});
+});
+
+test('label-wall motion uses nearest-sample tie-to-even and the nearest patch cell box',()=>{
+  const offset=new Vector3(),gradient=new Matrix3();
+  const original=new Map([[0,2],[4,5]]);
+  assert.equal(labelWallOffset([.5,0,0],4,shape,original,undefined,offset,gradient),true);
+  assert.deepEqual(offset.toArray(),[0,0,1]);
+  // The exact half-sample tie resolves to fine sample 4 (source cell 4); just below it belongs to source cell 0.
+  labelWallOffset([.5-1e-6,0,0],4,shape,original,undefined,offset,gradient);
+  assert.deepEqual(offset.toArray(),[0,1,0]);
+  const transport=CutBoundaryTransport.decode({...packetOf(2),owners:[[4,1]]},'source',shape,affine);
+  assert.ok(transport);
+  labelWallOffset([0,.2,0],4,shape,new Map(),transport,offset,gradient);
+  assert.deepEqual(offset.toArray(),[0,-1,0]);
+});
 
 test('a wall re-posed in place equals the wall built for the new pose, and only its pose attributes are written', () => {
   const before = CutBoundaryTransport.decode(packetOf(2), 'source', shape, affine);

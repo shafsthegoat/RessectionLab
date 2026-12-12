@@ -81,7 +81,7 @@ class StreamFrameReader {
 const REHEARSAL_TIMING_PREFIX = 'RESSECTIONLAB_REHEARSAL_TIMING ';
 const REHEARSAL_TIMING_SCHEMA = 'resectionlab.rehearsal-timing.v1';
 const TIMED_SIDE_OPERATIONS = new Set(['saveCase', 'loadCase', 'anatomySavePackage', 'anatomyOpen']);
-const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','surgicalLiveLoop','liveInput','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
+const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','surgicalLiveLoop','liveInput','surgicalEpisode','episodeInput','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
 
 function timingText(value) {
   return typeof value === 'string' && value.length <= 128 ? value : undefined;
@@ -182,6 +182,9 @@ class Sidecar extends EventEmitter {
     if (op === 'evaluateDevelopmentEpisodeVascular') {
       try { args=vascularRequest(args); } catch(error) { return Promise.reject(error); }
     }
+    if(op==='surgicalEpisode'&&(!this.streamAvailable||args.stateStream!==true)){
+      return Promise.reject(new Error('EPISODE_STREAM_UNAVAILABLE: a persistent episode requires the binary state stream'));
+    }
     if (op === 'surgicalLiveLoop' && Object.hasOwn(args, 'stateStream')) {
       // Offered only when this process opened the stream pipe; otherwise the loop uses JSON live events.
       const {stateStream, ...rest} = args;
@@ -189,7 +192,7 @@ class Sidecar extends EventEmitter {
     }
     // Owned identities let the renderer cancel a specific run before its first
     // event. Transport metadata must not enter the Python operation arguments.
-    const requestPrefix = op === 'surgicalRehearsal' || op === 'surgicalLiveLoop' ? 'surgical' :
+    const requestPrefix = op === 'surgicalRehearsal' || op === 'surgicalLiveLoop' || op === 'surgicalEpisode' ? 'surgical' :
       op === 'anatomyPrepare' && args.action === 'run' ? 'prepare' :
       op === 'inspectNativeWallSource' ? 'wall-source' :
       op === 'anatomyView' ? 'wall-source-view' : null;
@@ -224,7 +227,7 @@ class Sidecar extends EventEmitter {
         caseHash: timingText(args.caseHash), expectedStateId: timingText(args.expectedStateId),
         actionOperation: timingText(args.action?.operation), actionSlot: timingText(args.action?.slot) };
       this.pending.set(id, { resolve, reject, timeout, op, timing, ...(renew ? { renew } : {}),
-        ...(op === 'surgicalLiveLoop' && args.stateStream === true ? { stateStream: true } : {}),
+        ...((op === 'surgicalLiveLoop' || op === 'surgicalEpisode') && args.stateStream === true ? { stateStream: true } : {}),
         ...(op === 'importDiagnosticLayer' ? {diagnosticArgs:{caseHash:args.caseHash,seriesId:args.seriesId}} : {}),
         ...(op === 'evaluateDevelopmentEpisodeVascular' ? { vascularArgs: args } : {}),
         ...(op === 'executePublicContactFamilyEpisode' ? {familyArgs:args,familyCatalog:structuredClone(this.contactFamilyAvailability)} : {}),
@@ -309,7 +312,7 @@ class Sidecar extends EventEmitter {
   receiveFrame(frame) {
     if (this.closed) return;
     const pending = this.pending.get(frame.loopId);
-    if (!pending || pending.op !== 'surgicalLiveLoop' || !pending.stateStream) return;
+    if (!pending || (pending.op !== 'surgicalLiveLoop' && pending.op !== 'surgicalEpisode') || !pending.stateStream) return;
     frame.mainReceivedEpochMs = performance.timeOrigin + performance.now();
     if (frame.kind === 'end') {
       this.streamEnded.add(frame.loopId);
@@ -333,8 +336,9 @@ class Sidecar extends EventEmitter {
     if (!['started', 'progress', 'live', 'result', 'error', 'cancelled'].includes(message.event)) throw new Error('Unknown local engine event');
     // A live loop's shown state (resectionlab.live-loop.v1): forwarded at once like a result, its assets exposed.
     if (message.event === 'live') {
-      if (pending.op !== 'surgicalLiveLoop' || !message.live || typeof message.live !== 'object') throw new Error('Unexpected live state');
-      message.live.reply = await this.assets.expose(message.live.reply);
+      if ((pending.op !== 'surgicalLiveLoop' && pending.op !== 'surgicalEpisode') || !message.live || typeof message.live !== 'object') throw new Error('Unexpected live state');
+      // A persistent episode's events (resectionlab.episode-stream.v1) carry no view and no assets.
+      if (pending.op === 'surgicalLiveLoop') message.live.reply = await this.assets.expose(message.live.reply);
       this.emit('event', { op: pending.op, ...message,
         ...(transport ? {mainReceivedEpochMs: performance.timeOrigin + performance.now(), responseBytes: transport.responseBytes} : {}) });
       return;

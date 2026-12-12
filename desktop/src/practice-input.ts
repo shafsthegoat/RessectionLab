@@ -53,18 +53,20 @@ export function practiceStartIssue(result: SurgicalResponse | null, studyRecordi
   return null;
 }
 
-/** Stepping law a new episode asks for: none (legacy revision 1) or revision 2 at a world-clock rate. */
-export type SteppingChoice = 'legacy' | 'r2-20' | 'r2-40';
+/** Stepping law a new episode asks for: none (legacy revision 1), revision 2 at a world-clock rate, or revision 3 at
+ * 40 Hz (the persistent episode loop: free movement of both hands, surgical-episode-run.ts). */
+export type SteppingChoice = 'legacy' | 'r2-20' | 'r2-40' | 'r3-40';
 export const steppingChoices: Array<{value: SteppingChoice; label: string}> = [
   {value: 'legacy', label: 'Revision 1 · legacy reference law'},
   {value: 'r2-20', label: 'Revision 2 · world clock 20 Hz'},
   {value: 'r2-40', label: 'Revision 2 · world clock 40 Hz'},
+  {value: 'r3-40', label: 'Revision 3 · persistent episode, world clock 40 Hz'},
 ];
 export type PracticeFluidLaw = false | 2 | 3;
 const requestedFluidRevision = (fluidLaw: PracticeFluidLaw | true) => fluidLaw === true ? 2 : fluidLaw;
-export function steppingRequest(choice: SteppingChoice, removalField = false, fluidLaw: PracticeFluidLaw | true = false): {steppingRevision?: 2; worldClockHz?: number; removalField?: true; fluidLawRevision?: 2|3} {
+export function steppingRequest(choice: SteppingChoice, removalField = false, fluidLaw: PracticeFluidLaw | true = false): {steppingRevision?: 2 | 3; worldClockHz?: number; removalField?: true; fluidLawRevision?: 2|3} {
   if (choice === 'legacy') return {};
-  return {steppingRevision: 2, worldClockHz: choice === 'r2-20' ? 20 : 40, ...(removalField ? {removalField: true as const} : {}),
+  return {steppingRevision: choice === 'r3-40' ? 3 : 2, worldClockHz: choice === 'r2-20' ? 20 : 40, ...(removalField ? {removalField: true as const} : {}),
     ...(fluidLaw ? {fluidLawRevision: fluidLaw === true ? 2 : fluidLaw} : {})};
 }
 /** The opt-in sub-cell removal field, declared after the stepping law; a legacy episode never switches model. */
@@ -80,13 +82,12 @@ export const practiceConfigurations: Array<{value: PracticeConfiguration; label:
   {value: 'current', label: 'Current · chosen stepping law and options'},
   {value: 'integrated', label: 'Integrated · continuum, coupling, injury and fluid'},
 ];
-/** The integrated configuration starts the episode under stepping revision 2 at 40 Hz and declares nothing else at
- * the start: a resumed late state usually has an instrument inserted, and every model declaration needs both tools
- * withdrawn (WITHDRAW_BOTH_TOOLS_BEFORE_SETUP). */
-export const integratedStepping: SteppingChoice = 'r2-40';
+/** Setup declares the remaining models after both instruments are withdrawn. */
+export const integratedStepping = integratedConfiguration.stepping;
 export function practiceStartRequest(configuration: PracticeConfiguration, choice: SteppingChoice, removalField = false,
   fluidLaw: PracticeFluidLaw = false) {
-  return configuration === 'integrated' ? steppingRequest(integratedStepping) : steppingRequest(choice, removalField, fluidLaw);
+  if(configuration==='integrated')return {steppingRevision:integratedStepping.steppingRevision as 2|3,worldClockHz:integratedStepping.worldClockHz};
+  return steppingRequest(choice,removalField,fluidLaw);
 }
 
 export type IntegratedItem = 'removalField2' | 'tissueMechanics4' | 'cusaPassiveContact' | 'embeddedVessels' | 'membranes' | 'fluidLaw4';
@@ -189,14 +190,16 @@ export function integratedStatus(view: IntegratedView, rows: Row[], landmark: nu
   });
   const stepping = view.steppingModelV1;
   return {stepping: {revision: stepping?.revision ?? null, worldClockHz: stepping?.worldClockHz ?? null}, items,
-    complete: stepping?.revision === integratedConfiguration.stepping.steppingRevision && items.every(row => row.state === 'active' || row.state === 'not-applicable'),
+    complete: stepping?.revision === integratedStepping.steppingRevision && stepping.worldClockHz===integratedStepping.worldClockHz &&
+      items.every(row => row.state === 'active' || row.state === 'not-applicable'),
     patchCentre: integratedPatchCentre(view, landmark),
     sceneProperties: {injuryLedger: !!view.surgicalInjuryV1, vesselBleeding: !!view.vesselBleedingV1}};
 }
 
 /** Desktop precondition shown before any declaration is sent (the engine checks it again). */
 export function integratedSetupIssue(view: Pick<SurgicalView, 'slots' | 'holds' | 'steppingModelV1'>) {
-  if (view.steppingModelV1?.revision !== 2) return 'The integrated configuration needs a stepping revision 2 episode.';
+  if (view.steppingModelV1?.revision !== integratedStepping.steppingRevision||view.steppingModelV1.worldClockHz!==integratedStepping.worldClockHz)
+    return `The integrated configuration needs stepping revision ${integratedStepping.steppingRevision} at ${integratedStepping.worldClockHz} Hz.`;
   if (Object.values(view.slots).some(hand => hand.inserted || hand.active) || Object.keys(view.holds ?? {}).length > 0)
     return 'Withdraw both instruments and release held tissue before setup.';
   return null;
@@ -392,12 +395,16 @@ export function cusaPassiveConfigureAction(view: Pick<SurgicalView, 'cusaPassive
 
 /** The child's first recorded actions are the declared models, when requested: the stepping law, then the removal
  * field. A resumed saved state has no prefix rows, so the declarations are checked as the last rows of the new episode. */
-export function declaredStepping(child: SurgicalResponse, hz: number | undefined, removalField = false, fluidLaw: PracticeFluidLaw | true = false) {
+/** The configure row of a requested stepping law: revision 2 or 3 at `hz`; a resumed revision-2 state's upgrade to
+ * revision 3 is declared without a rate (the clock keeps its own, surgical_bridge._upgrade_declaration). */
+const steppingRow = (action: SurgicalAction | undefined, hz: number, revision: 2 | 3) => action?.operation === 'configure' &&
+  action.steppingRevision === revision && (action.worldClockHz === hz || (revision === 3 && action.worldClockHz === undefined));
+export function declaredStepping(child: SurgicalResponse, hz: number | undefined, removalField = false, fluidLaw: PracticeFluidLaw | true = false, revision: 2 | 3 = 2) {
   if (hz === undefined) return !child.view.steppingModelV1 && !removalField && !fluidLaw && !child.view.removalModelV1 && !child.view.fluidLawModelV1;
   const rows = child.timeline ?? child.view.history, n = declarations(hz, removalField, fluidLaw);
   const row = rows.at(-n), removal = removalField ? rows.at(-n + 1) : undefined, fluid = fluidLaw ? rows.at(-1) : undefined;
-  const stepping = child.view.steppingModelV1?.revision === 2 && child.view.steppingModelV1.worldClockHz === hz &&
-    row?.action.operation === 'configure' && row.action.steppingRevision === 2 && row.action.worldClockHz === hz;
+  const stepping = child.view.steppingModelV1?.revision === revision && child.view.steppingModelV1.worldClockHz === hz &&
+    steppingRow(row?.action, hz, revision);
   const field = removalField
     ? child.view.removalModelV1?.model === 'removalFieldV1' && removal?.action.operation === 'configure' && !!removal.action.removalField
     : !child.view.removalModelV1;
@@ -409,7 +416,7 @@ export function declaredStepping(child: SurgicalResponse, hz: number | undefined
 }
 const declarations = (hz: number | undefined, removalField: boolean, fluidLaw: PracticeFluidLaw | true = false) => (hz === undefined ? 0 : 1) + (removalField ? 1 : 0) + (fluidLaw ? 1 : 0);
 
-export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw: PracticeFluidLaw | true = false) {
+export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw: PracticeFluidLaw | true = false, revision: 2 | 3 = 2) {
   const episode = child.practiceEpisode;
   const declared = worldClockHz !== undefined;
   return !!episode && child.caseHash === parent.caseHash && child.view.scene.sceneId === parent.view.scene.sceneId &&
@@ -418,11 +425,11 @@ export function matchesPracticeParent(parent: SurgicalResponse, child: SurgicalR
     child.position === parent.position + declarations(worldClockHz, removalField, fluidLaw) && child.branchId === episode.episodeId && child.branchId !== parent.branchId && !child.readOnly && !child.verification?.readOnly &&
     !child.playback && (declared || child.view.stateId === parent.view.stateId) && episode.parent.stateId === parent.view.stateId &&
     episode.parent.branchId === parent.branchId && episode.parent.position === parent.position &&
-    declaredStepping(child, worldClockHz, removalField, fluidLaw);
+    declaredStepping(child, worldClockHz, removalField, fluidLaw, revision);
 }
 
 /** A resumed saved state is a new episode whose parent is the package's own checkpoint, labelled unverified. */
-export function matchesResumedState(child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw: PracticeFluidLaw | true = false) {
+export function matchesResumedState(child: SurgicalResponse, worldClockHz?: number, removalField = false, fluidLaw: PracticeFluidLaw | true = false, revision: 2 | 3 = 2) {
   const episode = child.practiceEpisode, resumed = child.savedStateResume;
   if (!episode || !resumed || resumed.replayVerified !== false || resumed.episodeId !== child.branchId ||
     child.branchId !== episode.episodeId || episode.parent.position !== resumed.position ||
@@ -430,7 +437,7 @@ export function matchesResumedState(child: SurgicalResponse, worldClockHz?: numb
     child.readOnly || child.verification?.readOnly || child.playback) return false;
   const n = child.position - resumed.position, v = child.view;
   if (!Number.isInteger(n) || n < 0 || n > declarations(worldClockHz, removalField, fluidLaw)) return false;
-  if (worldClockHz !== undefined && (v.steppingModelV1?.revision !== 2 || v.steppingModelV1.worldClockHz !== worldClockHz) ||
+  if (worldClockHz !== undefined && (v.steppingModelV1?.revision !== revision || v.steppingModelV1.worldClockHz !== worldClockHz) ||
     removalField && v.removalModelV1?.model !== 'removalFieldV1' || fluidLaw && v.fluidLawModelV1?.revision !== requestedFluidRevision(fluidLaw)) return false;
   if (n === 0) return v.stateId === resumed.stateId;
   // A requested law can be inherited or appear in the new suffix. The suffix can only contain the requested
@@ -438,7 +445,7 @@ export function matchesResumedState(child: SurgicalResponse, worldClockHz?: numb
   const rows = (child.timeline ?? v.history ?? []).slice(-n);
   const declared = (action: SurgicalAction) => {
     if (action.operation !== 'configure') return -1;
-    if (worldClockHz !== undefined && action.steppingRevision === 2 && action.worldClockHz === worldClockHz) return 0;
+    if (worldClockHz !== undefined && steppingRow(action, worldClockHz, revision)) return 0;
     if (removalField && action.removalField) return 1;
     if (fluidLaw && action.fluidLawRevision === requestedFluidRevision(fluidLaw)) return 2;
     return -1;
@@ -488,10 +495,12 @@ export function practiceWithdrawalAction(result: SurgicalResponse, hand: string,
   const view = result.view, slot = view.slots[hand];
   if (!slot) return null;
   const action = {slot: hand, operation: 'withdraw', duration};
-  if (view.operativeExposureV1 && view.steppingModelV1?.revision === 2) {
-    if (!slot.inserted || slot.active || slot.grip.length || view.holds?.[hand] ||
-      Object.values(view.operativeExposureV1.bodies).some(body => body.heldBy === hand) ||
-      view.operativeExposureV1.objects?.some(object => object.heldBy === hand)) return null;
+  if (view.operativeExposureV1 && (view.steppingModelV1?.revision === 2 || view.steppingModelV1?.revision === 3)) {
+    const liveHand=view.episodeDisplay?.hands[hand];
+    const held=liveHand ? liveHand.grip||liveHand.held : slot.grip.length>0||!!view.holds?.[hand]||
+      Object.values(view.operativeExposureV1.bodies).some(body => body.heldBy === hand)||
+      view.operativeExposureV1.objects?.some(object => object.heldBy === hand);
+    if (!slot.inserted || slot.active || held) return null;
     // The ordinary pathless engine withdrawal retracts along the accepted shaft
     // and checks the complete instrument at the declared exterior.
     return explicitPose ? {...action, pose: explicitPose} : action;

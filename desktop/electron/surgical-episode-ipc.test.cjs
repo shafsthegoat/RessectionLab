@@ -1,0 +1,90 @@
+'use strict';
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { SurgicalEpisodeIpc } = require('./surgical-episode-ipc.cjs');
+
+function fixture() {
+  const sent = [], inputs = [], changes = [];
+  const owner = {isDestroyed:() => false,send:(channel,frame) => sent.push({channel,frame})};
+  let finish;
+  const ipc = new SurgicalEpisodeIpc({
+    request:(op,args) => {
+      if(op==='surgicalEpisode')return new Promise(resolve=>{finish=resolve;});
+      inputs.push({op,args});return Promise.resolve({accepted:true,episodeId:args.episodeId,inputSeq:inputs.length});
+    },
+    changed:() => changes.push(true),
+    report:error => {throw error;},
+  });
+  const done=ipc.run(owner,{requestId:'ep',caseHash:'case'});
+  return {sent,inputs,changes,owner,ipc,done,finish:(commits=[])=>finish({status:'stopped',commits})};
+}
+
+test('the owning renderer gets its episode, and dirty commits precede a navigation decision',async()=>{
+  const f=fixture();
+  assert.equal(f.ipc.running,true);
+  assert.equal(await f.ipc.input({}, {episodeId:'ep',command:'setGoal'}).then(x=>x.accepted),false);
+  assert.equal(f.ipc.event({id:'another',op:'surgicalEpisode',event:'live',live:{kind:'commit'}}),true);
+  f.ipc.event({id:'ep',op:'surgicalEpisode',event:'live',live:{kind:'commit'}});
+  assert.equal(f.changes.length,1);
+  const permits=[];
+  const navigation=f.ipc.withStopped('Open case.',()=>permits.push('prompt'));
+  await new Promise(setImmediate);
+  assert.deepEqual(permits,[]);
+  assert.equal(f.inputs.at(-1).args.command,'stopEpisode');
+  assert.deepEqual(await f.ipc.input(f.owner,{episodeId:'ep',command:'setGoal'}),{episodeId:'ep',accepted:false,inputSeq:null});
+  f.ipc.frame({loopId:'ep',seq:4,kind:'end'});
+  f.finish();
+  await f.done;
+  await navigation;
+  assert.deepEqual(permits,['prompt']);
+  assert.equal(f.ipc.running,false);
+});
+
+test('renderer loss drops its deliveries and still stops and records trailing commits',async()=>{
+  const f=fixture();
+  f.ipc.frame({loopId:'ep',seq:1,kind:'field'});
+  f.ipc.frame({loopId:'ep',seq:2,kind:'field'});
+  const ending=f.ipc.disconnect(f.owner,'Renderer lost.');
+  f.ipc.event({id:'ep',op:'surgicalEpisode',event:'live',live:{kind:'commit'}});
+  f.ipc.frame({loopId:'ep',seq:3,kind:'pose'});
+  assert.equal(f.changes.length,1);
+  assert.deepEqual(f.sent.map(x=>x.frame.seq),[1]);
+  assert.equal(f.inputs.at(-1).args.episodeId,'ep');
+  f.finish();
+  await ending;
+  await f.done;
+  assert.equal(f.ipc.running,false);
+});
+
+test('a renderer disappearing during send stops the episode before further delivery',async()=>{
+  const f=fixture();
+  f.owner.send=()=>{throw Error('Render frame was disposed');};
+  try{
+    assert.doesNotThrow(()=>f.ipc.frame({loopId:'ep',seq:1,kind:'field'}));
+    assert.equal(f.inputs.at(-1).args.command,'stopEpisode');
+    assert.doesNotThrow(()=>f.ipc.frame({loopId:'ep',seq:2,kind:'pose'}));
+  }finally{f.finish();await f.done;}
+});
+
+test('FIELD IPC holds only the outstanding and newest waiting delivery, retaining the terminal flush',async()=>{
+  const f=fixture();
+  for(const seq of [1,2,3])f.ipc.frame({loopId:'ep',seq,kind:'field'});
+  f.ipc.frame({loopId:'ep',seq:3,kind:'pose'});
+  assert.deepEqual(f.sent.map(x=>[x.frame.kind,x.frame.seq]),[['field',1],['pose',3]]);
+  assert.equal(f.ipc.consumed({},'ep',1),false);
+  assert.equal(f.ipc.consumed(f.owner,'ep',2),false);
+  assert.equal(f.ipc.consumed(f.owner,'ep',1),true);
+  assert.equal(f.sent.at(-1).frame.seq,3);
+  f.ipc.frame({loopId:'ep',seq:4,kind:'field'});
+  f.ipc.frame({loopId:'ep',seq:4,kind:'end'});
+  f.finish();
+  let returned=false;
+  void f.done.then(()=>{returned=true;});
+  await new Promise(setImmediate);
+  assert.equal(returned,false);
+  assert.equal(f.ipc.consumed(f.owner,'ep',3),true);
+  assert.deepEqual(f.sent.map(x=>x.frame.kind),['field','pose','field','field']);
+  assert.equal(f.ipc.consumed(f.owner,'ep',4),true);
+  await f.done;
+  assert.equal(f.sent.at(-1).frame.kind,'end');
+});

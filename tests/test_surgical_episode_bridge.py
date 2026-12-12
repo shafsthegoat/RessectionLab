@@ -3,10 +3,13 @@
 Generated scenes only (the thermal control and the registered-cortex coupon); no acquired anatomy.
 """
 import copy
+import json
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -16,7 +19,7 @@ from resectionlab.desktop_bridge import BridgeSession, _Request
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_environment import SCHEMA
 from resectionlab.surgical_episode_loop import CATCH_UP_POLICY, EpisodeLoop
-from resectionlab.surgical_live_loop import FIELD_RESEND_TICKS, EpisodeConsumer, EpisodeRunner, FieldPublisher, \
+from resectionlab.surgical_live_loop import FIELD_RESEND_TICKS, EpisodeConsumer, EpisodeRunner, FieldPublisher, MaterialWall, \
     _field_sources, episode_field_payload
 from resectionlab.surgical_practice import THERMAL
 
@@ -270,7 +273,10 @@ def test_the_save_of_an_episode_on_a_captured_engine_reopens_warm_with_the_cold_
     for view in (reopened, replayed):
         assert view['branchId'] == reply['branchId'] and view['position'] == save['position']
         assert view['view']['stateId'] == save['stateId']
-    assert cold.surgical_sessions[cold_identity][1].history == warm.surgical_sessions[warm_identity][1].history
+    warm_history = warm.surgical_sessions[warm_identity][1].history
+    cold_history = cold.surgical_sessions[cold_identity][1].history
+    assert any(row.get('goalRows') for row in warm_history)
+    assert cold_history == [{key: value for key, value in row.items() if key != 'goalRows'} for row in warm_history]
 
 
 def test_owed_ticks_run_without_sleeping_and_time_is_never_rescaled(thermal):
@@ -419,6 +425,7 @@ class Sidecar:
             pass_fds=(write_fd,))
         os.close(write_fd)
         self.messages, self.frames, self.cond, self.seq = [], [], threading.Condition(), 0
+        self.input_seqs = []      # the input seq of each frame's header, in arrival order
         self.consumer, self.episode = EpisodeConsumer(), None
         threading.Thread(target=self._read_messages, daemon=True).start()
         threading.Thread(target=self._read_frames, daemon=True).start()
@@ -435,12 +442,13 @@ class Sidecar:
         while chunk := os.read(self.read_fd, 1 << 20):
             buffer += chunk
             while len(buffer) >= 32:
-                kind, header, size, seq, *_ = stream.parse_header(buffer)
+                kind, header, size, seq, _, input_seq, _ = stream.parse_header(buffer)
                 if len(buffer) < header + size:
                     break
                 payload, buffer = buffer[header:header + size], buffer[header + size:]
                 with self.cond:
                     self.frames.append((kind, seq, payload))
+                    self.input_seqs.append(input_seq)
                 if kind == stream.FIELD and self.episode is not None:
                     revision = self.consumer.take(payload)
                     if revision is not None:      # the acknowledgement rule: ack every FIELD message applied
@@ -494,7 +502,7 @@ def test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_reques
         assert sidecar.wait(episode, ('started',))['event'] == 'started'
         accepted = sidecar.call('episodeInput', episodeId=episode, command='setGoal', goal={
             'kind': 'place', 'slot': 'right', 'pose': {'position': [11., 10., -5.], 'quaternion': Q}, 'parameters': HEAT})
-        assert accepted == {'episodeId': episode, 'accepted': True}
+        assert accepted['episodeId'] == episode and accepted['accepted'] is True and accepted['inputSeq'] >= 1
         refused = sidecar.wait(sidecar.send('episodeInput', episodeId=episode, command='setGoal', goal={'kind': 'fly'}))
         assert refused['event'] == 'error' and refused['error']['code'] == 'INVALID_ARGUMENT'
         assert sidecar.call('episodeInput', episodeId='another', command='cancelGoal', slot='right')['accepted'] is False
@@ -598,3 +606,423 @@ def test_the_stop_flushes_what_the_acknowledged_base_lacks_in_a_final_field_fram
     # Nothing is owed once the consumer acknowledges the final message: a publisher flush then has nothing to send.
     runner.publisher.ack(final_seq)
     assert not runner.publisher.owed()
+
+
+def test_every_reply_names_the_mailbox_sequence_its_goal_event_and_later_frames_carry(thermal, tmp_path):
+    """``post`` returns the sequence it assigned, the ``episodeInput`` reply carries it (``inputSeq``), and the goal
+    events (and from then on the frame headers) carry it: a goal ends with the seq of its setGoal, or of the
+    cancelGoal that cancelled it."""
+    package = tmp_path / 'parent.ressectionlab'
+    sidecar = Sidecar(tmp_path)
+    try:
+        identity = sidecar.call('loadCase', path=str(package))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected',
+                             steppingRevision=3, worldClockHz=40)
+        episode = sidecar.send('surgicalEpisode', caseHash=identity, expectedEpisodeId=reply['branchId'],
+                               expectedStateId=reply['view']['stateId'], practiceHistory='selected', stateStream=True)
+        sidecar.episode = episode
+        sidecar.wait(episode, ('started',))
+
+        def post(**args):
+            result = sidecar.call('episodeInput', episodeId=episode, **args)
+            assert result['accepted'] is True and type(result['inputSeq']) is int
+            return result['inputSeq']
+
+        def goal_event(slot_goal, seq_key, seq):
+            wait_for(lambda: any(e.get('kind') == 'goal' and e['goal'] == slot_goal and e[seq_key] == seq
+                                 for e in sidecar.live(episode)))
+            return next(e for e in sidecar.live(episode) if e.get('kind') == 'goal' and e['goal'] == slot_goal
+                        and e[seq_key] == seq)
+        place = post(command='setGoal', goal={'kind': 'place', 'slot': 'right', 'parameters': HEAT,
+                                              'pose': {'position': [11., 10., -5.], 'quaternion': Q}})
+        ended = goal_event('place', 'inputSeq', place)
+        assert ended['status'] == 'done' and ended['setSeq'] == place
+        view_seq = post(command='requestView', fields=['slots'])
+        wait_for(lambda: any(e.get('inputSeq') == view_seq and e['kind'] == 'view' for e in sidecar.live(episode)))
+        view = next(e for e in sidecar.live(episode) if e.get('inputSeq') == view_seq and e['kind'] == 'view')
+        assert view['view']['stateId'] == f"episode:{episode}:{view['revision']}"
+        assert set(view['view']) == {'stateId', 'slots'}
+        full_seq = post(command='requestView')
+        wait_for(lambda: any(e.get('inputSeq') == full_seq and e['kind'] == 'view' for e in sidecar.live(episode)))
+        full = next(e for e in sidecar.live(episode) if e.get('inputSeq') == full_seq and e['kind'] == 'view')
+        assert 'view' in full, full.get('error')
+        assert full['view']['stateId'] == f"episode:{episode}:{full['revision']}"
+        assert full['view']['slots'] == view['view']['slots'] and 'history' in full['view']
+        apply_ = post(command='setGoal', goal={'kind': 'apply', 'slot': 'right', 'parameters': HEAT})
+        cancel = post(command='cancelGoal', slot='right')
+        assert place < apply_ < cancel
+        cancelled = goal_event('apply', 'inputSeq', cancel)
+        assert cancelled['status'] == 'cancelled' and cancelled['setSeq'] == apply_
+        # The frames' header input seq is the newest command applied before that tick.
+        wait_for(lambda: any(seq >= cancel for seq in sidecar.input_seqs))
+        assert sidecar.input_seqs == sorted(sidecar.input_seqs) and max(sidecar.input_seqs) >= cancel
+        denied = post(command='setGoal', goal={'kind': 'exchange', 'slot': 'right', 'instrument': 'absent'})
+        assert goal_event('exchange', 'inputSeq', denied)['outcomeClass'].startswith('refused-')
+        # A stop is a sequence too, and a command after it is not accepted.
+        stop = post(command='stopEpisode', reason='Done.')
+        assert stop > cancel
+        ended = sidecar.wait(episode)
+        assert ended['event'] == 'result' and ended['result']['reason'] == 'Done.'
+        wait_for(lambda: sidecar.frames and sidecar.frames[-1][0] == stream.END)
+        assert sidecar.input_seqs[-1] == stop
+        late = sidecar.call('episodeInput', episodeId=episode, command='cancelGoal', slot='right')
+        assert late == {'episodeId': episode, 'accepted': False, 'inputSeq': None}
+    finally:
+        sidecar.close()
+
+
+def test_post_returns_the_assigned_sequence_and_false_once_stopping():
+    runner = EpisodeRunner('episode-seq')
+    goal = {'kind': 'apply', 'slot': 'right', 'parameters': HEAT}
+    assert runner.post('setGoal', goal=goal) == 1 and runner.post('episodeAck', revision=0) == 2
+    assert runner.post('cancelGoal', slot='left') == 3 and runner.post('stopEpisode') == 4
+    assert runner.post('setGoal', goal=goal) is False
+
+
+def test_started_describes_the_exchange_catalogue_and_slot_parameters(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    original = session.surgical_sessions[identity][1].fork()
+    runner = EpisodeRunner('episode-instruments')
+    thread, events, out = start(runner, session, identity, reply)
+    try:
+        wait_for(lambda: events and events[0]['kind'] == 'started')
+        started = events[0]
+        tools = started['instruments']
+        assert set(tools) == set(original.tools)
+        assert {'cusa', 'frazier_suction', 'bipolar_forceps', 'brain_retractor'} <= tools.keys()
+        for name, tool in tools.items():
+            result = EpisodeLoop(original.fork()).set_goal({'kind': 'exchange', 'slot': 'right', 'instrument': name})
+            assert result['status'] == 'accepted', (name, result.get('reason'))
+            assert tool['id'] == name and tool['radiusMm'] == original.tools[name]['radiusMm']
+            assert tool['defaultParameters']['radiusMm'] == tool['radiusMm']
+            assert tool['parameterLimits']['power'] == [0., 1. if name == 'cusa' else 10.]
+        assert started['slots'] == {
+            name: {field: slot[field] for field in ('instrument', 'parameters')}
+            for name, slot in original.state['slots'].items()}
+        denied = runner.post('setGoal', goal={'kind': 'exchange', 'slot': 'right', 'instrument': 'absent'})
+        wait_for(lambda: any(event.get('inputSeq') == denied for event in events))
+        refused = next(event for event in events if event.get('inputSeq') == denied)
+        assert refused['kind'] == 'goal' and refused['reasonCode'] == 'UNKNOWN_INSTRUMENT'
+    finally:
+        runner.post('stopEpisode')
+        thread.join(30)
+    assert out['summary']['status'] == 'stopped'
+
+
+def test_request_view_uses_a_detached_revision_and_coalesces_waiting_requests(thermal, monkeypatch):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner = EpisodeRunner('episode-view')
+    entered, release = threading.Event(), threading.Event()
+    snapshots = {}
+    original = SurgicalEngine.view
+
+    def view(engine, **kwargs):
+        assert threading.current_thread().name.startswith('episode-view')
+        assert engine is not runner.loop.engine
+        saved = copy.deepcopy(engine.state['slots'])
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(20.)
+            assert engine.state['slots'] == saved
+        result = original(engine, **kwargs)
+        snapshots[result['stateId']] = result['slots']
+        return result
+
+    monkeypatch.setattr(SurgicalEngine, 'view', view)
+    thread, events, out = start(runner, session, identity, reply)
+    try:
+        wait_for(lambda: events and events[0]['kind'] == 'started')
+        first = runner.post('requestView', fields=['slots'])
+        assert entered.wait(20.)
+        revision = runner.loop.revision
+        runner.post('setGoal', goal={'kind': 'place', 'slot': 'right',
+                                     'pose': {'position': [11., 10., -5.], 'quaternion': Q}})
+        superseded = runner.post('requestView', fields=['thermal'])
+        latest = runner.post('requestView', fields=['slots'])
+        wait_for(lambda: runner.loop.revision >= revision + 5)
+        assert not any(event['kind'] == 'view' for event in events)
+        release.set()
+        wait_for(lambda: any(event.get('inputSeq') == latest and event['kind'] == 'view' for event in events))
+        views = [event for event in events if event['kind'] == 'view']
+        assert [event['inputSeq'] for event in views] == [latest] and first < superseded < latest
+        captured = views[0]
+        assert captured['revision'] >= revision + 5
+        display_id = f"episode:{runner.episode_id}:{captured['revision']}"
+        assert captured['view'] == {'stateId': display_id, 'slots': snapshots[display_id]}
+        assert captured['view']['slots']['right']['position'] == [11., 10., -5.]
+    finally:
+        release.set()
+        runner.post('stopEpisode')
+        thread.join(30)
+    assert out['summary']['status'] == 'stopped' and out['summary']['viewForks'] == 2
+
+
+def test_view_process_scene_preserves_geometry_arrays(thermal, monkeypatch):
+    from resectionlab import surgical_live_loop as live
+
+    open_session, child = thermal
+    session, identity = open_session('s')
+    child(session)
+    engine = session.surgical_sessions[identity][1]
+    monkeypatch.setattr(live, '_view_process_engine', None)
+    live._open_view_process(live._view_process_source(engine))
+    scene = live._view_process_engine.scene
+    scene.require_cache_source()
+    for name in ('affine', 'spacing', 'inverse', 'labels'):
+        original = getattr(engine.scene, name)
+        restored = getattr(scene, name)
+        assert restored.dtype is original.dtype
+        assert restored.strides == original.strides and not restored.flags.writeable
+        np.testing.assert_array_equal(restored, original)
+
+
+def configure_episode(engine, **declarations):
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'duration': .1,
+                          'clockRevision': 1, 'steppingRevision': 3, 'worldClockHz': 20, **declarations})
+    assert result['status'] == 'accepted', result.get('reason')
+
+
+def run_generated_episode(engine, ticks, goals=(), *, frames=None):
+    """Install the generated engine as a bridge practice endpoint without a case archive."""
+    episode, identity, artifacts = 'practice', 'generated', {}
+    record = {'branchId': episode, 'practiceEpisodes': {episode: {}}, 'position': len(engine.actions),
+              'branches': {episode: {'actions': engine.actions[:]}}, 'timeline': {episode: engine.history[:]}}
+    session = SimpleNamespace(cases={identity: SimpleNamespace(artifacts=artifacts)},
+                              surgical_sessions={identity: (None, engine, record, artifacts)})
+    runner = EpisodeRunner(episode, real_time=False)
+    for goal in goals:
+        runner.post('setGoal', goal=goal)
+
+    def before_tick(loop):
+        if loop.revision == ticks - 1:
+            runner.post('stopEpisode')
+
+    runner.before_tick = before_tick
+    events, consumer = [], EpisodeConsumer()
+
+    def emit(event):
+        event = json.loads(json.dumps(event, allow_nan=False))
+        if event['kind'] == 'viewField':
+            consumer.take_view_field(event)
+        events.append(event)
+
+    with patch.object(SurgicalEngine, 'view', side_effect=AssertionError('full view in episode publication')):
+        summary = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': episode,
+                                       'expectedStateId': engine.state_id}, emit,
+                             None if frames is None else lambda kind, data: frames.append((kind, data)))
+    assert summary['status'] == 'stopped', summary.get('failure')
+    endpoint = session.surgical_sessions[identity][1]
+    assert replay_from(engine.fork(), endpoint.actions[len(engine.actions):],
+                       endpoint.history[len(engine.history):]) == endpoint.state_id
+    return endpoint, consumer, events, summary
+
+
+def test_episode_view_fields_follow_vessel_bleeding_and_lumen():
+    from tests.test_surgical_vessel_lumen import fixture, public_side_stroke
+
+    engine, _, _ = fixture()
+    configure_episode(engine)
+    target, _ = public_side_stroke(engine)
+    endpoint, consumer, events, _ = run_generated_episode(
+        engine, 23, [{'kind': 'move', 'slot': 'right', 'pose': target['pose'], 'parameters': target['parameters'],
+                      'apply': True, 'speedMmPerSecond': 12.}])
+    view = endpoint.view()
+    assert any(segment.get('lateralBreach') for segment in view['vesselLumenV1']['segments'])
+    assert endpoint.state['fluid']
+    for name in ('vesselLumenV1', 'vesselBleedingV1', 'vesselWounds', 'sources'):
+        assert consumer.view_fields[name] == view[name]
+    assert any(event.get('name') == 'vesselLumenV1' and 'patch' in event for event in events)
+
+
+def test_episode_view_fields_follow_pools_with_hydrostatic_bodies():
+    from scripts.generated_glioma_walkthrough_case import build_glioma_case
+    from resectionlab import surgical_fluid_hydrostatic as hydrostatic
+
+    engine = SurgicalEngine(build_glioma_case()[1])
+    configured = engine.step({'slot': 'left', 'operation': 'position', 'duration': .1, 'position': {'preset': 'supine'}})
+    assert configured['status'] == 'accepted', configured.get('reason')
+    free = np.flatnonzero(engine.scene.labels == 0)
+    cell = int(free[len(free) // 2])
+    configure_episode(engine)
+    engine.state['fluid'][str(cell)] = .5
+    hydrostatic.configure(engine, 2)
+    endpoint, consumer, _, _ = run_generated_episode(engine, 8)
+    view = endpoint.view()
+    assert view['fluidBodiesV2']['bodies'] and view['displayFieldPoolsV1']['pools']
+    for name in ('displayFieldPoolsV1', 'fluidBodiesV2'):
+        assert consumer.view_fields[name] == view[name]
+
+
+def test_episode_view_fields_follow_a_detached_tissue_fragment():
+    from tests.test_surgical_tissue_fragments import ISLAND, fracture, scene, shell
+    from resectionlab import surgical_tissue_mechanics_v4 as hex4
+
+    engine = SurgicalEngine(scene())
+    configure_episode(engine, tissueMechanics=hex4.default_declaration((14., 14., 8.), half_width_mm=4.,
+                                                                      cells_per_element=1, fractureRevision=2))
+    engine.state['removed'] = sorted(set(shell(engine.scene.shape)))
+    assert not fracture(engine)['fragments']
+    endpoint, consumer, _, _ = run_generated_episode(engine, 3)
+    (_, piece), = fracture(endpoint)['fragments'].items()
+    assert consumer.view_fields['fragments'] == [
+        {'id': 0, 'cells': len(ISLAND), 'holder': None, 'offsetMm': piece['displacementMm']}]
+
+
+def test_episode_view_fields_follow_bipolar_heating(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    child(session)
+    engine = session.surgical_sessions[identity][1].fork()
+    pose = lambda z: {'position': [4.5, 6., z], 'quaternion': Q}
+    for action in ({'operation': 'exchange', 'instrument': 'bipolar_forceps'},
+                   {'operation': 'place', 'pose': pose(-5.), 'parameters': {'jawOpeningMm': .5, 'power': 0.}},
+                   {'operation': 'apply', 'pose': pose(11.8), 'parameters': {'power': 0.}}):
+        result = engine.step({'slot': 'left', 'duration': .5, **action})
+        assert result['status'] == 'accepted', result.get('reason')
+    endpoint, consumer, _, _ = run_generated_episode(
+        engine, 8, [{'kind': 'apply', 'slot': 'left', 'seconds': .3, 'parameters': {'power': 1.}}])
+    view = endpoint.view()
+    assert endpoint.metrics()['bipolarHeatInputJ'] > 0.
+    for name in ('thermal', 'bipolarThermalV1'):
+        assert consumer.view_fields[name] == view[name]
+
+
+def test_episode_view_fields_follow_cuts_and_flap_state():
+    from tests.test_surgical_revised_tools import coupon, pose, prepare
+
+    engine = coupon('membrane', ((8, 7, 10), (8, 8, 10), (8, 9, 10)))
+    configure_episode(engine)
+    prepare(engine, 'dural_scissors')
+    endpoint, consumer, _, _ = run_generated_episode(
+        engine, 12, [{'kind': 'move', 'slot': 'left', 'pose': pose(9.8), 'apply': True, 'speedMmPerSecond': 12.}])
+    view = endpoint.view()
+    assert view['cutEdges']
+    for name in ('cuts', 'cutEdges', 'transectedEdges', 'flapComponents', 'separatedAttachments'):
+        assert consumer.view_fields[name] == view[name]
+
+
+def wall_coupon(law, label=False, n=4):
+    from resectionlab import surgical_label_boundary as label_boundary
+    from resectionlab import surgical_removal_field as rf
+    from resectionlab import surgical_tissue_mechanics_v4 as hex4
+    from registered_cortex_coupon import registered_cortex
+
+    engine = SurgicalEngine(registered_cortex(84.2)[0])
+    declaration = {**rf.default_declaration(rf.REVISION_2), 'materialBoundary': law, 'subSamplesPerAxis': n,
+                   'cusaTipRevision': 3 if law == 'pia-clipped-v3' else 2}
+    if label:
+        declaration['labelBoundary'] = {'law': label_boundary.LAW}
+    configure_episode(engine, removalField=declaration, tissueMechanics=hex4.default_declaration(
+        (-8., 60., 82.), half_width_mm=3., cells_per_element=2, cutBoundaryRevision=1))
+    for action in ({'operation': 'exchange', 'instrument': 'cusa'},
+                   {'operation': 'place', 'pose': {'position': [-8., 60., 85.], 'quaternion': [1., 0., 0., 0.]}}):
+        result = engine.step({'slot': 'right', 'duration': .1, **action})
+        assert result['status'] == 'accepted', result.get('reason')
+    return engine
+
+
+@pytest.mark.parametrize(('law', 'label', 'force_fallback'), [
+    ('pia-clipped-v2', False, False), ('pia-clipped-v3', False, False), ('pia-clipped-v3', True, False),
+    ('pia-clipped-v3', True, True)])
+def test_cusa_episode_wall_reconstructs_exact_view_rows(law, label, force_fallback, monkeypatch):
+    from resectionlab import reference_paths
+    from resectionlab import surgical_material_boundary as boundary
+    from resectionlab import surgical_removal_field as rf
+
+    engine = wall_coupon(law, label)
+    frames = []
+    if force_fallback:
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', {'material-journal'})
+    with patch.object(boundary, 'view', side_effect=AssertionError('material view in episode publication')):
+        endpoint, consumer, events, summary = run_generated_episode(
+            engine, 16, [{'kind': 'move', 'slot': 'right', 'pose': {'position': [-8., 60., 82.8],
+                                                                  'quaternion': [1., 0., 0., 0.]},
+                          'parameters': {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.},
+                          'apply': True, 'speedMmPerSecond': 3.}], frames=frames)
+    assert rf.state(endpoint)['removedSubSamples'] > 0
+    view = boundary.view(endpoint)
+    for kind, data in frames:
+        if kind == stream.FIELD:
+            _, header, size, *_ = stream.parse_header(data)
+            consumer.take(data[header:header + size])
+    revision, packed = consumer.buffers[stream.WALL]
+    decoder = MaterialWall(engine)
+    decoder.buffer = packed
+    assert decoder.json_rows() == view['rows']
+    if label:
+        assert any(row[2] for row in view['rows'])    # vacant rows travel in WALL
+        assert summary['wall']['journalCalls'] > 0
+        if force_fallback:
+            assert summary['wall']['fallbacks'] > 0
+            assert summary['wall']['missCauses'] == {'reference': summary['wall']['journalMisses']}
+        else:
+            assert summary['wall']['journalCalls'] > summary['wall']['journalMisses']
+            assert summary['wall']['fallbacks'] == summary['wall']['journalMisses']
+    started = events[0]['materialBoundary']
+    assert started['wallRowWords'] == (49 if label else 35)
+    assert {name: started[name] for name in view if name not in ('rows', 'bandDigest')} == {
+        name: value for name, value in view.items() if name not in ('rows', 'bandDigest')}
+    digest = next(event for event in events if event['kind'] == 'wallDigest')
+    assert digest['revision'] == revision and digest['bandDigest'] == view['bandDigest']
+    endpoint_view = endpoint.view()
+    assert consumer.view_fields['cutBoundaryTransportV1'] == endpoint_view['cutBoundaryTransportV1']
+
+
+@pytest.mark.parametrize('label', [False, True])
+def test_an_incremental_wall_drops_cells_that_left_publication(label):
+    from resectionlab import surgical_material_boundary as boundary
+    from resectionlab import surgical_removal_field as rf
+
+    engine = wall_coupon('pia-clipped-v3', label)
+    wall = MaterialWall(engine)
+    base_field = copy.deepcopy(rf.state(engine))
+    point = (engine.scene.inverse @ [-8., 60., 83., 1.])[:3].round().astype(int)
+    source = int(np.ravel_multi_index(point, engine.scene.shape))
+    mask = np.zeros(wall.frame.count, bool)
+    mask[0] = True
+    rf.remove_sub_samples(engine, {source: mask})
+    if label:
+        assert wall.sample_label(engine, wall.label_inputs(engine))
+    else:
+        wall.sample_mask(engine)
+    consumer = EpisodeConsumer()
+    set_buffer = wall.buffer
+    assert source in set_buffer[0]
+    record = stream.record(stream.WALL, 1, set_buffer)
+    consumer.take(episode_field_payload(1, 0, [record]))
+    if label:
+        # A journaled coverage change can drop label rows when a previously displaced body is restored.
+        bone = engine.state['operativeExposureV1']['bodies']['bone']
+        bone['status'] = 'parked'
+        assert wall.sample_label(engine, wall.label_inputs(engine))
+        consumer.take(episode_field_payload(2, 1, [stream.record(stream.WALL, 2, wall.buffer,
+                                                                consumer.buffers[stream.WALL])]))
+        assert len(wall.buffer[0]) > len(set_buffer[0])
+        bone['status'] = 'attached'
+        assert wall.sample_label(engine, wall.label_inputs(engine))
+        assert len(wall.buffer[0]) == len(set_buffer[0])
+        revision = 3
+    else:
+        engine.state['cusaV4'][rf.PROPERTY] = base_field
+        wall.sample_mask(engine)
+        assert source not in wall.buffer[0]
+        revision = 2
+    record = stream.record(stream.WALL, revision, wall.buffer, consumer.buffers[stream.WALL])
+    consumer.take(episode_field_payload(revision, revision - 1, [record]))
+    wall.buffer = consumer.buffers[stream.WALL][1]
+    assert wall.json_rows() == boundary.view(engine)['rows']
+
+
+def test_label_wall_cursor_survives_an_accepted_episode_tick():
+    from resectionlab import surgical_material_boundary as boundary
+
+    engine = wall_coupon('pia-clipped-v3', label=True)
+    cursor = boundary.wall_cursor(engine)
+    outcome = engine.tick_uncommitted({'slot': 'left', 'operation': 'advance', 'duration': .05})
+    assert outcome['status'] == 'accepted'
+    assert boundary.wall_changes(engine.fork(), cursor) is None
+    assert boundary.wall_changes(engine, cursor) is not None

@@ -35,7 +35,7 @@ POSE, FIELD, END = 1, 2, 3
 MAX_PAYLOAD = 64 * 1024 * 1024
 _HEADER = struct.Struct('<4sHHIIIHHQ')          # 32 bytes, then the loop id
 _POSE = struct.Struct('<dddddIBBBB32sII')        # 88 bytes, then slots
-_SLOT = struct.Struct('<16s32sdddddddB7x')       # 112 bytes
+_SLOT = struct.Struct('<16s32sdddddddBB6x')      # 112 bytes
 _FIELD = struct.Struct('<IIII32sHHId')            # 64 bytes, then tokens
 _SECTION = struct.Struct('<HHIQ')                 # 16 bytes
 STATUS = {'accepted': 0, 'partial': 1, 'rejected': 2}
@@ -46,6 +46,7 @@ PIAL = 'sourcePialBoundaryV1'
 PIAL_FIELD = 'positionsByVertexLE'
 # Pose flags.
 FINAL, RELEASE_CHECKED, BEHIND, CONTACT = 1, 2, 4, 8
+SLOT_CONTACT, SLOT_CONTACT_STOP = 16, 32
 
 # Operator-observable outcome classes (never the material or structure the engine met).
 ACCEPTED, CONTACT_STOP, CONTACT_LIMIT, CUTTING_DWELL, REFUSED_TOOL, REFUSED_WORKSPACE, REFUSED_GUARD, ENGINE_LIMIT, \
@@ -136,26 +137,42 @@ def parse_header(data, offset=0):
 # --- POSE -----------------------------------------------------------------------------------------------------
 def pose_payload(engine, meta, flags=0):
     """The POSE payload of a committed state: read from ``engine.state`` on the simulation thread (microseconds)."""
+    from .surgical_observation_leakage import CONTACT_CLASS, refusal_class
     state = engine.state
     slots = state['slots']
     clock = state.get('worldClockV2') or {}
     holds = state.get('holds') or {}
+    controls = meta.get('controls')
     if state.get('contact'):
         flags |= CONTACT
-    parts = [_POSE.pack(float(meta.get('simulatedS', 0.)), float(state.get('elapsedSeconds') or 0.),
-                        float(meta.get('lagS', 0.)), float(meta.get('committedEpochMs', 0.)),
-                        float(meta.get('startEpochMs', 0.)), int(clock.get('ticks') or 0),
-                        STATUS.get(meta.get('status'), 255), OPERATION.get(meta.get('operation'), 255),
-                        outcome_class(meta.get('outcome')), len(slots), _state_bytes(meta.get('stateId')), flags, 0)]
+    parts = []
     for name in sorted(slots):
         slot = slots[name]
         x, y, z = slot['position']
         qx, qy, qz, qw = slot['quaternion']
         bits = ((1 if slot.get('active') else 0) | (2 if slot.get('inserted') else 0) | (4 if slot.get('grip') else 0)
                 | (8 if name in holds else 0))
+        # A gesture-loop POSE keeps its original zero-filled padding. Episode POSE always supplies controls.
+        control = None if controls is None else controls.get(name)
+        klass = ACCEPTED if controls is None else OTHER
+        if control is not None:
+            klass = outcome_class(control)
+            code = control['reasonCode']
+            # Only evidence attributed by the tick to this control. The global contact ledger is keyed by cell,
+            # accumulates across ticks, and cannot tell us which instrument made contact at rest.
+            if code in _DWELL or refusal_class(code) == CONTACT_CLASS:
+                bits |= SLOT_CONTACT
+                flags |= CONTACT
+                if code not in _DWELL and klass in (CONTACT_LIMIT, CONTACT_STOP):
+                    bits |= SLOT_CONTACT_STOP
         parts.append(_SLOT.pack(_text(name, 16), _text(slot.get('instrument') or '', 32), float(x), float(y), float(z),
-                                float(qx), float(qy), float(qz), float(qw), bits))
-    return b''.join(parts)
+                                float(qx), float(qy), float(qz), float(qw), bits, klass))
+    head = _POSE.pack(float(meta.get('simulatedS', 0.)), float(state.get('elapsedSeconds') or 0.),
+                      float(meta.get('lagS', 0.)), float(meta.get('committedEpochMs', 0.)),
+                      float(meta.get('startEpochMs', 0.)), int(clock.get('ticks') or 0),
+                      STATUS.get(meta.get('status'), 255), OPERATION.get(meta.get('operation'), 255),
+                      outcome_class(meta.get('outcome')), len(slots), _state_bytes(meta.get('stateId')), flags, 0)
+    return b''.join((head, *parts))
 
 
 def decode_pose(payload):
@@ -164,10 +181,13 @@ def decode_pose(payload):
      _) = _POSE.unpack_from(payload, 0)
     slots = {}
     for i in range(count):
-        name, instrument, x, y, z, qx, qy, qz, qw, bits = _SLOT.unpack_from(payload, _POSE.size + i * _SLOT.size)
+        name, instrument, x, y, z, qx, qy, qz, qw, bits, slot_class = _SLOT.unpack_from(
+            payload, _POSE.size + i * _SLOT.size)
         slots[name.rstrip(b'\0').decode()] = {
             'instrument': instrument.rstrip(b'\0').decode(), 'position': [x, y, z], 'quaternion': [qx, qy, qz, qw],
-            'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8)}
+            'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8),
+            'contact': bool(bits & SLOT_CONTACT), 'contactStop': bool(bits & SLOT_CONTACT_STOP),
+            'outcomeClass': None if slot_class == OTHER else CLASS_NAMES.get(slot_class)}
     return {'simulatedS': simulated, 'elapsedSeconds': elapsed, 'lagS': lag, 'committedEpochMs': committed,
             'startEpochMs': started,
             'worldTicks': ticks, 'status': {v: k for k, v in STATUS.items()}.get(status),
@@ -212,10 +232,14 @@ FULL, RANGES, KEYED, ABSENT = 0, 1, 2, 3
 _RECORD = struct.Struct('<HBBIIIIII4x')          # 32 bytes
 # Typed fields: id -> (view field, kind, dtype, width).
 PIAL_POSITIONS, REMOVED_CELLS, MOVED_PAIRS, DEFORMATION_ROWS, FLUID_CELLS = 1, 2, 3, 4, 5
+WALL = 6   # id 7 is reserved; the label wall includes vacant rows and carriers in the same record
+_WALL_WIDTHS = frozenset(1 + words for n in (2, 4, 8)
+                         for words in ((n**3 + 31) // 32 + 2 * (n**3 // 4), 3 * (n**3 // 4)))
 TYPED = {PIAL_POSITIONS: (PIAL, 'dense', U32, 4), REMOVED_CELLS: ('removed', 'keyed', I32, 0),
          MOVED_PAIRS: ('moved', 'dense', I32, 2), DEFORMATION_ROWS: ('deformation', 'keyed', F64, 3),
          FLUID_CELLS: ('fluid', 'keyed', F64, 1)}
-BY_NAME = {spec[0]: field for field, spec in TYPED.items()}
+TYPED[WALL] = ('materialBoundaryV1', 'keyed', U32, None)   # the declaration gives the width of each episode row
+BY_NAME = {spec[0]: field for field, spec in TYPED.items() if field != WALL}
 
 
 def _pial_rows(packet):
@@ -325,8 +349,14 @@ def _runs(index):
 def record(field, revision, buffer, held=None):
     """The record turning ``held`` ((revision, buffer) or None) into ``buffer``: (op, base, ranges/keys, data)."""
     name, kind, dtype, width = TYPED[field]
-    if held is None:
-        return {'field': field, 'op': FULL, 'revision': revision, 'base': 0, 'buffer': buffer}
+    variable = width is None
+    if variable:
+        width = buffer[1].shape[1]
+        if width not in _WALL_WIDTHS:
+            raise ValueError('STATE_STREAM_INVALID: wall record width')
+    dimensions = {'width': width} if variable else {}
+    if held is None or (variable and held[1][1].shape[1] != width):
+        return {'field': field, 'op': FULL, 'revision': revision, 'base': 0, 'buffer': buffer, **dimensions}
     base_revision, old = held
     if kind == 'dense':
         m = min(len(old), len(buffer))
@@ -346,14 +376,17 @@ def record(field, revision, buffer, held=None):
     upsert = ~same
     deleted = old_keys[~np.isin(old_keys, keys, assume_unique=True)]
     if int(upsert.sum()) * 2 > len(keys) + len(deleted):
-        return {'field': field, 'op': FULL, 'revision': revision, 'base': 0, 'buffer': buffer}
+        return {'field': field, 'op': FULL, 'revision': revision, 'base': 0, 'buffer': buffer, **dimensions}
     return {'field': field, 'op': KEYED, 'revision': revision, 'base': base_revision, 'rows': len(keys),
-            'keys': keys[upsert], 'data': np.ascontiguousarray(rows[upsert]), 'deleted': deleted.astype('<i4')}
+            'keys': keys[upsert], 'data': np.ascontiguousarray(rows[upsert]), 'deleted': deleted.astype('<i4'),
+            **dimensions}
 
 
 def _record_section(rec):
     field, op = rec['field'], rec['op']
     name, kind, dtype, width = TYPED[field]
+    if width is None:
+        width = rec.get('width', 0)  # ABSENT has no row width
     item = _DTYPE[dtype]
     if op == ABSENT:
         head, parts = _RECORD.pack(field, op, dtype, width, 0, rec['revision'], rec['base'], 0, 0), []
@@ -381,12 +414,19 @@ def _record_section(rec):
 
 def _parse_record(body):
     field, op, dtype, width, rows, revision, base, count, deleted = _RECORD.unpack_from(body, 0)
-    if field not in TYPED or TYPED[field][2] != dtype or TYPED[field][3] != width or op not in (FULL, RANGES, KEYED, ABSENT):
+    spec = TYPED.get(field)
+    exact_width = ((width == 0 if op == ABSENT else width in _WALL_WIDTHS) if field == WALL
+                   else spec is not None and spec[3] == width)
+    if spec is None or spec[2] != dtype or not exact_width or op not in (FULL, RANGES, KEYED, ABSENT):
         raise ValueError('STATE_STREAM_INVALID: record header')
+    if field == WALL and op == RANGES:
+        raise ValueError('STATE_STREAM_INVALID: wall records are keyed')
     item = _DTYPE[dtype]
     offset = _RECORD.size
     kind = TYPED[field][1]
     rec = {'field': field, 'op': op, 'revision': revision, 'base': base, 'rows': rows}
+    if field == WALL:
+        rec['width'] = width
 
     def take(n, dtype_):
         nonlocal offset
@@ -412,7 +452,7 @@ def _parse_record(body):
         skip_pad()
         rec['data'] = take(count * width, item).reshape(count, width).copy()
         rec['deleted'] = take(deleted, np.dtype('<i4')).copy()
-        skip_pad()
+        offset += _pad(4 * deleted)
     if offset != len(body):
         raise ValueError('STATE_STREAM_INVALID: record size')
     return rec
@@ -428,6 +468,10 @@ def apply_record(held, rec):
     if held is None or held[0] != rec['base']:
         raise ValueError('STATE_STREAM_INVALID: record base revision')
     kind, width = TYPED[field][1], TYPED[field][3]
+    if width is None:
+        width = rec['width']
+        if width != held[1][1].shape[1]:
+            raise ValueError('STATE_STREAM_INVALID: changed wall width on keyed delta')
     if op == RANGES:
         old = held[1]
         buffer = np.empty((rec['rows'], width), old.dtype)
@@ -589,6 +633,10 @@ def coalesce(first, second):
     if second['base'] != first['revision'] or first['op'] == ABSENT:
         raise ValueError('STATE_STREAM_INVALID: record base revision')
     kind, width = TYPED[first['field']][1], TYPED[first['field']][3]
+    if width is None:
+        width = first['width']
+        if width != second['width']:
+            raise ValueError('STATE_STREAM_INVALID: coalesce across wall widths')
     if first['op'] == FULL:
         revision, buffer = apply_record((first['revision'], first['buffer']), second)
         return {**first, 'revision': revision, 'buffer': buffer}

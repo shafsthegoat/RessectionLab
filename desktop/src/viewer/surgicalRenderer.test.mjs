@@ -651,6 +651,18 @@ test('only the latest tool state publishes after a completed frame and newer tis
     const previous=r.modelWorker.messages.length;r.installSurgicalState(next,request(tissue));assert.deepEqual(ready,[a,c,tissue,tissue]);assert.equal(r.modelWorker.messages.length,previous,'already published pose update needs no anatomy work');
   }finally{mock.restore();}
 });
+test('an endpoint requires a fence for a submission that captured settled geometry',()=>{
+  const r=renderer(),ready=[],view={stateId:'endpoint'},interaction={view,requireSettledGeometry:true,onDisplayReady:v=>ready.push(v)};
+  r.surgicalInteraction=interaction;
+  r.pendingSurgicalPublication=interaction;
+  r.canvas={dispatchEvent(){}};
+  r.surgicalDisplayIdentity=()=>({});
+  r.finishSurgicalFrame(interaction,12,false);
+  assert.deepEqual(ready,[]);
+  assert.equal(r.pendingSurgicalPublication,interaction);
+  r.finishSurgicalFrame(interaction,13,true);
+  assert.deepEqual(ready,[view]);
+});
 test('mapping reorder rebinds hidden-layer visibility and exact label codes at the same commit',()=>{
   const mock=modelWorkerMock();try{
     const {r,source,uniforms}=modeledFixture();r.visible={brain:true,vessel:false};
@@ -1205,6 +1217,27 @@ test('accepted pose packets draw the newest engine pose over an older full state
   r.acceptPosePacket({loopId:'L',quantum:4,stateId:'q4',slots:pose(11)});r.posePacket=null;// surgical-live-end
   r.setSurgical({...input,view:{...caught,stateId:'q5'}});
   assert.deepEqual(left.position.toArray(),[1,2,9],'after the loop ends a full state is drawn as it is');
+});
+test('an episode hides the exchanged instrument until descriptors arrive and preserves the newest POSE',()=>{
+  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
+  r.volume={caseHash:'case'};
+  r.setSurgical(input);
+  const left=r.surgicalSlots.get('left').group,right=r.surgicalSlots.get('right').group;
+  r.acceptPosePacket({loopId:'L',quantum:4,stateId:'episode:L:pose:4',persistentEpisode:true,slots:{
+    left:{instrument:'micro_scissors',position:[1,2,9],quaternion:[0,0,0,1],active:false,inserted:true},
+    right:{instrument:'micro_scissors',position:[3,4,5],quaternion:[0,0,0,1],active:false,inserted:true},
+  }});
+  assert.equal(left.visible,false);
+  assert.equal(r.surgicalSlots.get('left').group,left);
+  assert.deepEqual(right.position.toArray(),[3,4,5]);
+  r.setSurgical({...input,view:{...input.view,stateId:'episode:L:2'}});
+  assert.equal(r.surgicalSlots.has('left'),false);
+  r.setSurgical({...input,view:{...input.view,stateId:'episode:L:3',slots:{...input.view.slots,left:slot('micro_scissors')}}});
+  const exchanged=r.surgicalSlots.get('left').group;
+  assert.notEqual(exchanged,left);
+  assert.equal(exchanged.name,'instrument:micro_scissors');
+  assert.deepEqual(exchanged.position.toArray(),[1,2,9]);
+  assert.equal(r.engineTrace.take(true).poseRevision,4);
 });
 test('admission slices run after a presented frame, newest per key, within the slice budget, and hold the settled flag',async()=>{
   const r=renderer(),ran=[];let settled=0;

@@ -188,7 +188,7 @@ def test_field_records_round_trip_pial_rows_and_typed_fields():
             'viewToken': 'a'}
     header, sections = stream.decode_field(encoder.payload(full, seq=1, skipped=0, build_ms=1.))
     assert header['full'] and {r['op'] for r in sections[stream.RECORD]} == {stream.FULL}
-    assert {r['field'] for r in sections[stream.RECORD]} == set(stream.TYPED)
+    assert {r['field'] for r in sections[stream.RECORD]} == set(stream.BY_NAME.values())
     assert 'removed' not in sections[stream.REPLY_JSON]['view']  # bulk fields travel only as typed records
     reply, held = stream.wire_reply(sections)
     assert canonical(reply['view']) == canonical(json.loads(json.dumps(full['view'])))
@@ -362,3 +362,25 @@ def test_bridge_releases_the_privileged_summary_only_on_debrief(tmp_path, monkey
         assert call('surgicalLiveDebrief', 'd3', loopId='plain')['error']['code'] == 'NOT_FOUND'
     finally:
         runtime.close()
+
+
+@pytest.mark.parametrize('width', [6, 7, 35, 49, 273, 385])
+def test_wall_records_encode_full_and_keyed_rows_at_each_declared_width(width):
+    keys = np.arange(4, dtype='<i4')
+    rows = np.arange(4 * width, dtype='<u4').reshape(4, width)
+    full = stream.record(stream.WALL, 1, (keys, rows))
+    next_keys = keys[1:]
+    next_rows = rows[1:].copy()
+    next_rows[0, -1] ^= 0xffffffff
+    update = stream.record(stream.WALL, 2, (next_keys, next_rows), (1, (keys, rows)))
+    assert update['op'] == stream.KEYED
+    from resectionlab.surgical_live_loop import episode_field_payload
+    _, sections = stream.decode_field(episode_field_payload(1, 0, [full]))
+    full = sections[stream.RECORD][0]
+    _, sections = stream.decode_field(episode_field_payload(2, 1, [update]))
+    update = sections[stream.RECORD][0]
+    both = stream.coalesce(full, update)
+    revision, (actual_keys, actual_rows) = stream.apply_record(None, both)
+    assert revision == 2 and both['width'] == width
+    np.testing.assert_array_equal(actual_keys, next_keys)
+    np.testing.assert_array_equal(actual_rows, next_rows)

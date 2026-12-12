@@ -1,10 +1,13 @@
 """The persistent episode loop of stepping revision 3 (surgical_episode_loop): goals compiled into one control per
 tick, compact recording at commit boundaries, idle advances and replay. Generated scenes only."""
+import copy
+import math
+
 import pytest
 
 from resectionlab import surgical_world_clock as world_clock
 from resectionlab.surgical_engine import SurgicalEngine
-from resectionlab.surgical_episode_loop import EpisodeLoop, validate_goal
+from resectionlab.surgical_episode_loop import CHECKPOINT_PERIOD_S, EpisodeLoop, validate_goal
 
 from test_surgical_stepping_revision_3 import CUT, coupon, pose
 
@@ -131,6 +134,7 @@ def test_a_goal_that_presses_a_tube_into_a_wall_ends_partial_at_the_tube_limit(m
     tube past the indentation limit ends as partial ``TUBE_CONTACT_LIMIT``; the recording replays to the same ids."""
     from resectionlab import surgical_cusa_v4 as cusa
     from resectionlab import surgical_removal_field as rf
+    from resectionlab import surgical_state_stream as stream
     from resectionlab import surgical_tissue_mechanics_v4 as hex4
     from tests.test_surgical_suction_traction import scene
     from tests.test_surgical_tube_contact import ACTIONS, Q, _carve_only
@@ -149,17 +153,129 @@ def test_a_goal_that_presses_a_tube_into_a_wall_ends_partial_at_the_tube_limit(m
         return engine
     engine = build()
     start = len(engine.actions)
-    loop = EpisodeLoop(engine)
+    poses = []
+    loop = EpisodeLoop(engine, publish=lambda revision, current, row: poses.append(
+        stream.decode_pose(stream.pose_payload(current, {'controls': row['controls']}))))
     for target in ([12., 12., 10.], [11.5, 13., 10.], [9.5, 13., 10.]):
         loop.set_goal({'kind': 'move', 'slot': 'right', 'pose': {'position': target, 'quaternion': Q},
                        'speedMmPerSecond': 2.})
         assert loop.run(until=lambda: not loop.goals, ticks=200) == 'until'
     ended = [(g.status, g.reason) for g in loop.ended]
     assert ended[-1] == ('partial', 'TUBE_CONTACT_LIMIT'), ended
+    stopped = poses[-1]
+    assert stopped['flags'] & stream.CONTACT
+    assert stopped['slots']['right']['contact'] and stopped['slots']['right']['contactStop']
+    assert stopped['slots']['right']['outcomeClass'] == 'contact-limit'
+    assert not stopped['slots']['left']['contact'] and stopped['slots']['left']['outcomeClass'] is None
     assert engine.state['slots']['right']['position'][0] > 10.
     loop.run(ticks=10)
+    assert not poses[-1]['slots']['right']['contact'] and poses[-1]['slots']['right']['outcomeClass'] is None
     final = loop.close()
     replay = build()
     for action, receipt in zip(engine.actions[start:], engine.history[start:]):
         assert replay.step(action)['stateId'] == receipt['stateAfter'], action['operation']
     assert replay.state_id == final
+
+
+def dragged(loop, ticks, start=0, seq=1):
+    """A pointer drag: the move goal of the cutter re-targeted every tick, 4 um lower each (free space above the coupon)."""
+    for i in range(start, start + ticks):
+        loop.set_goal({'kind': 'move', 'slot': 'right', 'pose': pose([-8., 60., 86.4 - .004 * (i + 1)]),
+                       'speedMmPerSecond': 10.}, input_seq=seq + i)
+        loop.step()
+
+
+def replay_ids(engine, start, build):
+    """The recording replayed from the same setup: every recorded id, and the endpoint, reproduced."""
+    replay = build()
+    assert len(replay.actions) == start
+    for action, receipt in zip(engine.actions[start:], engine.history[start:]):
+        assert replay.step(copy.deepcopy(action))['stateId'] == receipt['stateAfter'], action['operation']
+    assert replay.state_id == engine.state_id
+
+
+def test_a_goal_retargeted_every_tick_commits_at_checkpoints_and_a_cold_restore_reproduces_every_id():
+    engine = cutter_ready(coupon(3))
+    start = len(engine.actions)
+    loop = EpisodeLoop(engine)
+    dragged(loop, 200)
+    loop.close()
+    recorded = engine.actions[start:]
+    assert 1 < len(recorded) <= math.ceil(200 / (40 * CHECKPOINT_PERIOD_S)) + 2        # was one action per tick
+    assert {a['operation'] for a in recorded} == {'quanta'} and sum(len(a['controls']) for a in recorded) == 200
+    assert all('goalRows' not in a for a in recorded)             # provenance stays out of the action and its id
+    # Cold: the snapshot's actions re-executed from the scene's start give every checkpoint id and the endpoint.
+    restored = SurgicalEngine.restore(engine.scene, engine.snapshot())
+    assert [r['stateAfter'] for r in restored.history] == [r['stateAfter'] for r in engine.history]
+    assert restored.state_id == engine.state_id
+    # One row per tick for the one hand; the pose is the only target that changed after the first row.
+    rows = [row for receipt in engine.history[start:] for row in receipt['goalRows']]
+    assert len(rows) == 200 and [row[3] for row in rows] == list(range(1, 201))
+    assert rows[0][1:3] == ['right', 'move'] and set(rows[0][4]) == {'pose', 'parameters'}
+    assert all(set(row[4]) == {'pose'} for row in rows[1:]) and rows[1][0] == 1 and rows[0][0] == 0
+
+
+def test_an_activation_in_the_middle_of_a_drag_is_an_action_of_its_own():
+    def build():
+        return cutter_ready(coupon(3))
+    engine = build()
+    start = len(engine.actions)
+    loop = EpisodeLoop(engine)
+    dragged(loop, 30)
+    loop.set_goal({'kind': 'activate', 'slot': 'right', 'parameters': CUT}, input_seq=99)
+    loop.step()
+    dragged(loop, 30, start=30, seq=100)
+    loop.close()
+    recorded = engine.actions[start:]
+    assert [len(a['controls']) for a in recorded] == [30, 1, 30]
+    assert recorded[1]['controls'][0][0]['operation'] == 'activate'
+    assert [receipt['goalRows'][0][1:4] for receipt in engine.history[start:]] == [
+        ['right', 'move', 1], ['right', 'activate', 99], ['right', 'move', 130]]
+    replay_ids(engine, start, build)
+
+
+def test_idle_ticks_are_committed_every_checkpoint_period_and_a_cancel_is_a_row_without_a_commit():
+    engine = cutter_ready(coupon(3))
+    start = len(engine.actions)
+    loop = EpisodeLoop(engine)
+    loop.set_goal({'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., -1.]}, input_seq=7)
+    loop.run(ticks=10)
+    loop.cancel_goal('right', input_seq=8)
+    loop.run(ticks=int(CHECKPOINT_PERIOD_S * 40) + 20)
+    loop.close()
+    kinds = [(a['operation'], len(a['controls']) if a['operation'] == 'quanta' else round(a['duration'] * 40))
+             for a in engine.actions[start:]]
+    # 10 steered ticks (their own run: the cancel is no boundary, the change to idle is), then idle in checkpoint runs.
+    assert kinds == [('quanta', 10), ('advance', int(CHECKPOINT_PERIOD_S * 40)), ('advance', 20)], kinds
+    assert [row[1:4] for row in engine.history[start]['goalRows']] == [['right', 'steer', 7]]
+    # The cancel is a row of the first tick that no longer has the goal: index 0 of the idle run that follows.
+    ended = engine.history[start + 1]['goalRows']
+    assert [row[1:4] for row in ended] == [['right', 'end', 8]] and ended[0][0] == 0 and ended[0][4] == {'status': 'cancelled'}
+    replay_ids(engine, start, lambda: cutter_ready(coupon(3)))
+
+
+def test_only_the_newest_goal_for_a_hand_is_recorded_on_a_tick():
+    engine = cutter_ready(coupon(3))
+    loop = EpisodeLoop(engine)
+    goal = {'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., -1.]}
+    loop.set_goal(goal, input_seq=1)
+    loop.cancel_goal('right', input_seq=2)
+    loop.set_goal(goal, input_seq=3)
+    loop.set_goal({**goal, 'velocityMmPerSecond': [0., 0., -.5]}, input_seq=4)
+    loop.step()
+    loop.close(input_seq=5)
+    assert engine.history[-1]['goalRows'] == [
+        [0, 'right', 'steer', 4, {'velocityMmPerSecond': [0., 0., -.5], 'parameters': {}}]]
+
+
+def test_replacing_then_cancelling_a_goal_before_the_next_tick_records_the_end():
+    engine = cutter_ready(coupon(3))
+    loop = EpisodeLoop(engine)
+    goal = {'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., -1.]}
+    loop.set_goal(goal, input_seq=1)
+    loop.step()
+    loop.set_goal(goal, input_seq=2)
+    loop.cancel_goal('right', input_seq=3)
+    loop.step()
+    loop.close()
+    assert engine.history[-1]['goalRows'] == [[0, 'right', 'end', 1, {'status': 'replaced'}]]

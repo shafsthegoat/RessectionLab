@@ -777,7 +777,8 @@ export default function App() {
     cancel:(requestId:string)=>api.cancel(requestId),
     ...(api.surgicalLiveLoop&&api.liveInput&&!native.binding?{surgicalLiveLoop:api.surgicalLiveLoop,liveInput:api.liveInput,
       onEvent:(callback:(event:import('./surgical-live-loop').LiveEvent)=>void)=>api.onEvent(event=>callback(event as unknown as import('./surgical-live-loop').LiveEvent)),
-      ...(api.onStream?{onStream:api.onStream}:{})}:{}),
+      ...(api.onStream?{onStream:api.onStream}:{}),
+      ...(api.surgicalEpisode&&api.episodeInput&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput}:{})}:{}),
   }:null,[api,native.binding?.collectionId,native.binding?.document.snapshot_id,native.series]);
   const surgical = useSurgical(displayedCase, surgicalApi, workbenchTab === "rehearsal" && rehearsalModel==='standard' && !native.binding && (!payload?.artifacts?.nativeStudyReplay||!imaging.selected),
     !payload?.artifacts?.nativeStudyReplay && !!(payload?.artifacts?.surgical_toolbox as {archivePreviewAvailable?:boolean}|undefined)?.archivePreviewAvailable,!!payload?.artifacts?.nativeStudyReplay);
@@ -1178,7 +1179,7 @@ export default function App() {
         );
         return;
       }
-      if (["cancel", "ping", "inspectEvidence", "operativeSourceSurfaces"].includes(event.op ?? ""))
+      if (["cancel", "ping", "inspectEvidence", "operativeSourceSurfaces", "surgicalEpisode", "episodeInput"].includes(event.op ?? ""))
         return;
       if (event.event === "started")
         setOperation({

@@ -1,5 +1,5 @@
 import {PracticeControls} from './PracticeControls';
-import {cusaPassiveConfigureAction,cutBoundarySetupIssue,fluidLawOption,integratedCentreUnknown,integratedLabels,integratedNextAction,integratedSetupIssue,integratedStatus,localTissueConfigureAction,practiceConfigurations,practiceFieldTargets,practiceSolverReading,practiceStartIssue,practiceStartRequest,removalFieldOption,steppingChoices,supportsPassiveBluntContact} from './practice-input';
+import {cusaPassiveConfigureAction,cutBoundarySetupIssue,fluidLawOption,integratedCentreUnknown,integratedLabels,integratedNextAction,integratedSetupIssue,integratedStatus,integratedStepping,localTissueConfigureAction,practiceConfigurations,practiceFieldTargets,practiceSolverReading,practiceStartIssue,practiceStartRequest,removalFieldOption,steppingChoices,supportsPassiveBluntContact} from './practice-input';
 import type {IntegratedItem,PracticeConfiguration,PracticeFluidLaw,SteppingChoice} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
 import {SurgicalMovieExport} from './SurgicalMovieExport';
@@ -131,7 +131,7 @@ function LocalTissueSetup({c,disabled}:{c:SurgicalController;disabled:boolean}){
   const transportIssueId=useId();
   const view=c.view, brain=view?.physics?.brain;
   useEffect(()=>setPassiveBluntRequested(false),[view?.scene.sceneId,c.result?.branchId]);
-  if(view?.steppingModelV1?.revision!==2 || !brain) return null;
+  if((view?.steppingModelV1?.revision!==2&&view?.steppingModelV1?.revision!==3)||!brain) return null;
   const active=brain.model==='tissueMechanicsV3'?brain.declaration:undefined;
   if(!active && (brain.assignment || brain.model==='resectionlab.voxel-continuum.v1')) return null;
   const center=active?.centerRasMm ?? c.pose.position;
@@ -283,7 +283,7 @@ function MechanicsV2Details({view,preview}:{view:SurgicalView;preview:boolean}){
 function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onFluidLaw,disabled,resume=false,configuration,onConfiguration}:{value:SteppingChoice;onChange:(value:SteppingChoice)=>void;removalField:boolean;onRemovalField:(value:boolean)=>void;fluidLaw:PracticeFluidLaw;onFluidLaw:(value:PracticeFluidLaw)=>void;disabled:boolean;resume?:boolean;configuration:PracticeConfiguration;onConfiguration:(value:PracticeConfiguration)=>void}){
   const choice=<label>Practice configuration<select aria-label="Practice configuration" value={configuration} disabled={disabled} onChange={e=>onConfiguration(e.target.value as PracticeConfiguration)}>
     {practiceConfigurations.map(row=><option key={row.value} value={row.value}>{row.label}</option>)}</select></label>;
-  if(configuration==='integrated')return <>{choice}<p className="surgical-note">Starts under stepping revision 2 at 40 Hz. After both instruments are withdrawn, Integrated configuration declares removal field revision 2 with the open CUSA tube, Hex8 tissue mechanics revision 4, inactive CUSA contact, embedded vessels, the arachnoid membrane and fluid law revision 4, one recorded action each.</p></>;
+  if(configuration==='integrated')return <>{choice}<p className="surgical-note">Starts under stepping revision {integratedStepping.steppingRevision} at {integratedStepping.worldClockHz} Hz. After both instruments are withdrawn, Integrated configuration declares removal field revision 2 with the open CUSA tube, Hex8 tissue mechanics revision 4, inactive CUSA contact, embedded vessels, the arachnoid membrane and fluid law revision 4, one recorded action each.</p></>;
   return <>{choice}<label>Stepping law<select aria-label="Practice stepping law" value={value} disabled={disabled} onChange={e=>onChange(e.target.value as SteppingChoice)}>
     {steppingChoices.map(row=><option key={row.value} value={row.value}>{resume&&row.value==='legacy'?'Saved checkpoint stepping law':row.label}</option>)}</select></label>
     <label title={value==='legacy'?'Revision 2 only: a legacy episode never switches model.':undefined}><input type="checkbox" aria-label="Practice removal field"

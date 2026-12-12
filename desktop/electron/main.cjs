@@ -25,6 +25,7 @@ const { importDiagnosticLayer } = require('./diagnostic-import.cjs');
 const { inspectAxisPlanning } = require('./axis-inspection.cjs');
 const { observedRequest, validateObservedResult } = require('./observed-landmark-contract.cjs');
 const { CaseLibrarySelection } = require('./case-library-selection.cjs');
+const { SurgicalEpisodeIpc } = require('./surgical-episode-ipc.cjs');
 
 let log = message => process.stderr.write(String(message) + '\n');
 let window;
@@ -44,6 +45,9 @@ const rehearsalUnsaved = new RehearsalUnsaved(async()=>{
     buttons:['Keep working','Discard unsaved rehearsal'],defaultId:0,cancelId:0,noLink:true});
   return answer.response === 1;
 });
+const episodeIpc=new SurgicalEpisodeIpc({request:(...args)=>engine.request(...args),
+  changed:()=>rehearsalUnsaved.changed({command:'step'},{changed:true,outcome:{status:'accepted'}}),report:error=>log(String(error))});
+const allowNavigation=()=>episodeIpc.withStopped('Workspace navigation.',()=>rehearsalUnsaved.allowNavigation());
 let currentCaseHash;
 let currentCaseName = 'research-case';
 const secondaryDisplayOnly=process.argv.includes('--secondary-display');
@@ -125,17 +129,16 @@ async function startEngine() {
   engine = pipelineEnabled
     ? await PrefixEngine.create({createWorker, enabled:true, sourceForHash:hash => casePaths.get(hash), maxWallMs})
     : await createWorker();
-  engine.on('event', payload => { if (window && !window.isDestroyed()) window.webContents.send('research:event', payload); });
-  // Binary live state-stream frames (sidecar.cjs StreamFrameReader): forwarded at once, one Uint8Array per frame.
-  engine.on('stream', frame => { if (window && !window.isDestroyed()) window.webContents.send('research:stream', frame); });
+  engine.on('event', payload => { if(!episodeIpc.event(payload)&&window&&!window.isDestroyed())window.webContents.send('research:event',payload); });
+  engine.on('stream', frame => { if(!episodeIpc.frame(frame)&&window&&!window.isDestroyed())window.webContents.send('research:stream',frame); });
   engine.on('diagnostic', message => log(message));
 }
 
-function handle(name, operation) {
+function handle(name, operation, owned=false) {
   ipcMain.handle(`research:${name}`, async (event, ...args) => {
     assertSender(event, window, allowedUrl);
     if (!engine) throw new Error('Local research engine is unavailable');
-    return operation(...args);
+    return owned?operation(event.sender,...args):operation(...args);
   });
 }
 
@@ -147,7 +150,7 @@ async function pick(title, extensions) {
 function bindOperations() {
   const openWorkspace = async selected => {
     const filename=await fs.realpath(selected);
-    if (!await rehearsalUnsaved.allowNavigation()) return null;
+    if (!await allowNavigation()) return null;
     const portable=filename.endsWith('.rsworkspace');
     const native=nativeManifest(filename)||portable;
     const readOnlyPackage=caseLibrary.isManagedNativePath(selected)||caseLibrary.isManagedNativePath(filename);
@@ -173,7 +176,7 @@ function bindOperations() {
     const cases=await caseLibrary.list();return cases.length?openWorkspace(await caseLibrary.resolve(cases[0].id)):null;
   });
   const openSaved = async filename => {
-    if (!await rehearsalUnsaved.allowNavigation()) return null;
+    if (!await allowNavigation()) return null;
     const result = await engine.request('loadCase', {path: filename});
     rememberReplayMode(result);
     currentCasePath = filename;
@@ -182,7 +185,7 @@ function bindOperations() {
     return result;
   };
   handle('anatomyCreate', async args => {
-    if (!await rehearsalUnsaved.allowNavigation()) return null;
+    if (!await allowNavigation()) return null;
     plainArgs(args,['patientId','timepoint']);
     const selected=await dialog.showOpenDialog(window,{title:'Choose an empty patient collection directory',properties:['openDirectory','createDirectory']});
     if(selected.canceled)return null;
@@ -193,7 +196,7 @@ function bindOperations() {
   });
   handle('anatomyOpen', async () => {
     const filename = cliValue('--anatomy') || await pick('Open native patient collection', ['json']);
-    return filename ? engine.request('anatomyOpen', {path:path.resolve(filename)}) : null;
+    return filename&&await allowNavigation()?engine.request('anatomyOpen', {path:path.resolve(filename)}):null;
   });
   const anatomyKeys = {
     anatomySaveView: ['viewState','saveArchive'],
@@ -275,7 +278,7 @@ function bindOperations() {
     if(selected.canceled)return null;
     return engine.request('anatomyImport',{...args,path:selected.filePaths[0]},300000);
   });
-  handle('anatomySavePackage', async args => {
+  handle('anatomySavePackage', args => episodeIpc.withStopped('Save workspace package.',async()=>{
     args=plainArgs(args,['collectionId','snapshotId']);
     const selected=await dialog.showSaveDialog(window,{title:'Save portable patient study',defaultPath:'Patient-study.rsworkspace',filters:[{name:'Patient study',extensions:['rsworkspace']}]});
     if(selected.canceled||!selected.filePath)return null;
@@ -284,7 +287,7 @@ function bindOperations() {
       throw new Error('Choose a save location outside the published native study collection.');
     const result=await engine.request('anatomySavePackage',{...args,path:selected.filePath},300000);
     await caseLibrary.remember(selected.filePath);return result;
-  });
+  }));
   handle('anatomyExport', async args => {
     const selected=await dialog.showOpenDialog(window,{title:'Select simulation snapshot destination',properties:['openDirectory','createDirectory']});
     if(selected.canceled)return null;
@@ -292,7 +295,7 @@ function bindOperations() {
   });
   handle('ping', () => engine.request('ping'));
   handle('createSurgicalFixture', async () => {
-    if (!await rehearsalUnsaved.allowNavigation()) return null;
+    if (!await allowNavigation()) return null;
     const result=await engine.request('createSurgicalFixture', {}); currentCasePath=null; return result;
   });
   handle('compareBoundSurgicalReplays', async args=>{
@@ -305,7 +308,7 @@ function bindOperations() {
   });
   handle('openBoundSurgicalReplay', async args=>{
     args=plainArgs(args,['collectionId','snapshotId','targetLayerId','approachId']);
-    if(!await rehearsalUnsaved.allowNavigation())return null;
+    if(!await allowNavigation())return null;
     const filename=await pick('Open recorded engine episode for this study',['ressectionlab','rslab']);
     if(!filename)return null;
     const result=await engine.request('openBoundSurgicalReplay',{...args,path:filename},300000);
@@ -315,7 +318,7 @@ function bindOperations() {
     return result;
   });
   handle('prepareSurgicalEnvironment', async args=>{
-    if(!await rehearsalUnsaved.allowNavigation())return null;
+    if(!await allowNavigation())return null;
     args=plainArgs(args,['collectionId','snapshotId','layers','allowUnreviewedRegistration','approach','nativeWallCenter','vesselGeometry']);
     const result=await engine.request('prepareSurgicalEnvironment',args,300000);rememberReplayMode(result);currentCasePath=null;return result;
   });
@@ -337,7 +340,7 @@ function bindOperations() {
   });
   handle('closeNativeWallSource', args=>engine.request('closeNativeWallSource',plainArgs(args,['collectionId'])));
   handle('importSurgicalScene', async args => {
-    if (!await rehearsalUnsaved.allowNavigation()) return null;
+    if (!await allowNavigation()) return null;
     args=plainArgs(args,['frame','units','material','resolution','topology','thicknessMm']);
     const filename=await pick('Import segmented geometry', ['nii','gz','obj','stl']);
     if (!filename) return null;
@@ -433,6 +436,19 @@ function bindOperations() {
     return result;
   });
   handle('liveInput', async args => engine.request('liveInput', plainArgs(args, ['loopId','seq','intent','release','ack','stop']), 10000));
+  // Persistent revision-3 episode (surgical_live_loop.EpisodeRunner; docs-drafts/episode-bridge.md): one request runs
+  // until stopped; its JSON events are 'live' research events and its POSE and FIELD frames the binary stream. Goals,
+  // acknowledgements, save and stop are episodeInput messages to its mailbox (never waiting for the engine).
+  handle('surgicalEpisode', async (owner,args) => {
+    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream']);
+    if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
+    return episodeIpc.run(owner,args);
+  },true);
+  handle('episodeInput', (owner,args) => episodeIpc.input(owner,plainArgs(args, ['episodeId','command','goal','slot','revision','reason','fields'])),true);
+  handle('episodeFieldConsumed', (owner,args) => {
+    args=plainArgs(args,['episodeId','revision']);
+    return episodeIpc.consumed(owner,args.episodeId,args.revision);
+  },true);
   handle('inspectMaterialSection', async args => {
     args=plainArgs(args,['caseHash','sceneId','stateId','branchId','position','frameIndex','plane']);
     if(args.caseHash!==currentCaseHash)return {status:'unavailable'};
@@ -469,13 +485,13 @@ function bindOperations() {
   handle('executeDevelopmentEpisode', args => engine.request('executeDevelopmentEpisode', episodeRequest(args), 30000));
   handle('executePersistentPassiveEpisode', args => engine.request('executePersistentPassiveEpisode', persistentPassiveRequest(args), 30000));
   handle('evaluateDevelopmentEpisodeVascular', async args => { const request=vascularRequest(args); return validateVascularResult(await engine.request('evaluateDevelopmentEpisodeVascular',request),request); });
-  handle('createSyntheticCase', async () => await rehearsalUnsaved.allowNavigation()?engine.request('createSyntheticCase'):null);
+  handle('createSyntheticCase', async () => await allowNavigation()?engine.request('createSyntheticCase'):null);
   handle('openCase', async () => {
     const selected = await pick('Open a saved research case', ['ressectionlab', 'rslab']);
     return selected ? openSaved(selected) : null;
   });
   handle('importNifti', async () => {
-    if (!await rehearsalUnsaved.allowNavigation()) return null;
+    if (!await allowNavigation()) return null;
     const structuralPath = await pick('Select the structural MRI', ['nii', 'gz']);
     if (!structuralPath) return null;
     const tumorMaskPath = await pick('Select the tumor segmentation (Cancel to import MRI only)', ['nii', 'gz']);
@@ -486,7 +502,7 @@ function bindOperations() {
   handle('importDiagnosticLayer', args => importDiagnosticLayer(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
   handle('importDisplaySeries', args => importDisplaySeries(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
   handle('importStructuralEvidence', args => importStructuralEvidence(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
-  handle('saveCase', async args => {
+  handle('saveCase', args => episodeIpc.withStopped('Save workspace.',async()=>{
     plainArgs(args, ['caseHash', 'workspace']);
     const practiceName=unsavedPracticeNames.get(args.caseHash);
     const selected = await dialog.showSaveDialog(window, { title: practiceName?'Save practice episode':'Save anatomy workspace', defaultPath: practiceName || casePaths.get(args.caseHash) || currentCaseName+'.ressectionlab', filters: [{ name: 'RessectionLab case', extensions: ['ressectionlab'] }] });
@@ -498,7 +514,7 @@ function bindOperations() {
     rehearsalUnsaved.saved();
     await caseLibrary.remember(selected.filePath);
     return result;
-  });
+  }));
   handle('generateRoutes', args => engine.request('generateRoutes', plainArgs(args, ['caseHash', 'toolIds', 'allowEstimatedSupport', 'config'])));
   handle('generateNativeRoutes', args => engine.request('generateNativeRoutes', plainArgs(args, ['caseHash'])));
   handle('inspectRefinement', args => engine.request('inspectRefinement', plainArgs(args, ['caseHash', 'routeId'])));
@@ -546,16 +562,26 @@ async function createWindow() {
     ...details.responseHeaders,
     'Content-Security-Policy': ["default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'" + (devUrl ? ' ws://127.0.0.1:5173' : '') + "; object-src 'none'; base-uri 'none'; frame-src 'none'"],
   } }));
+  const additionalArguments=[];
+  if(engine?.streamAvailable)additionalArguments.push('--rl-episode-stream');
+  if(frozenManifest)additionalArguments.push('--rl-frozen-state='+encodeURIComponent(JSON.stringify({
+    label:frozenManifest.label,position:frozenManifest.position,stateId:frozenManifest.stateId})));
   window = new BrowserWindow({ width: 1460, height: 980, minWidth: 1050, minHeight: 720, ...secondary?.options, title: 'RessectionLab', backgroundColor: '#080909', show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, allowRunningInsecureContent: false, devTools: !app.isPackaged,
-      ...(frozenManifest ? {additionalArguments: ['--rl-frozen-state=' + encodeURIComponent(JSON.stringify({label: frozenManifest.label, position: frozenManifest.position, stateId: frozenManifest.stateId}))]} : {}) },
+      additionalArguments },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const owner=window.webContents;
+  const disconnect=reason=>void episodeIpc.disconnect(owner,reason).catch(error=>log(String(error)));
+  owner.on('did-start-navigation',(details,_url,isInPlace,isMainFrame)=>{
+    if((details.isMainFrame??isMainFrame)&&!(details.isSameDocument??isInPlace))disconnect('The rehearsal window navigated.');
+  });
+  owner.on('destroyed',()=>disconnect('The rehearsal window closed.'));
   if (frozenStateDir) window.webContents.on('did-start-loading', () => { frozenStartup = undefined; });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.on('console-message', (_event, details) => { if (details.level === 'error' || details.level === 'warning') log(`Renderer ${details.level}: ${details.message}`); });
-  window.webContents.on('render-process-gone', (_event, details) => log(`Renderer stopped: ${details.reason}`));
+  owner.on('render-process-gone', (_event, details) => {log(`Renderer stopped: ${details.reason}`);disconnect('The rehearsal renderer stopped.');});
   const menuAction = action => { if (window && !window.isDestroyed()) window.webContents.send('research:event', {event: 'menuAction', action}); };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'appMenu' },
@@ -573,8 +599,16 @@ async function createWindow() {
   };
   if(secondaryDisplayOnly){screen.on('display-removed',guardSecondaryDisplay);screen.on('display-metrics-changed',guardSecondaryDisplay);}
   window.once('ready-to-show', () => {if(!automationHidden&&secondaryAvailable()&&!secondaryDisplayUnavailable){if(secondaryDisplayOnly)window.showInactive();else window.show();}});
+  const closingWindow=window;
+  let closePending=false,closeAllowed=false;
   window.on('close', event=>{
-    if(!quitting&&rehearsalUnsaved.dirty){event.preventDefault();void rehearsalUnsaved.allowNavigation().then(allowed=>{if(allowed){rehearsalUnsaved.saved();window?.close();}});}
+    if(quitting||closeAllowed||!episodeIpc.running&&!rehearsalUnsaved.dirty)return;
+    event.preventDefault();
+    if(closePending)return;
+    closePending=true;
+    void allowNavigation().then(allowed=>{
+      if(allowed&&!closingWindow.isDestroyed()){closeAllowed=true;rehearsalUnsaved.saved();closingWindow.close();}
+    }).catch(error=>log(String(error))).finally(()=>{closePending=false;});
   });
   window.on('closed', () => {void replayRecorder.clear().catch(error=>log(String(error)));screen.removeListener('display-removed',guardSecondaryDisplay);screen.removeListener('display-metrics-changed',guardSecondaryDisplay);window = undefined;});
   await window.loadURL(allowedUrl);
@@ -597,6 +631,13 @@ if (ownsAppInstance) app.whenReady().then(async () => { log = createLogger(app.g
   if(!secondaryDisplayOnly&&!automationHidden)dialog.showErrorBox('RessectionLab could not start', error.message); log(error.stack); app.quit();
 });
 app.on('window-all-closed', () => app.quit());
+let quitPending=false;
 app.on('before-quit', event => {
-  if (!quitting && engine) { event.preventDefault();void rehearsalUnsaved.allowNavigation().then(allowed=>{if(allowed){quitting = true;frozenCusaAbort?.abort();engine.stop().finally(() => app.quit());}}); }
+  if(quitting||!engine)return;
+  event.preventDefault();
+  if(quitPending)return;
+  quitPending=true;
+  void allowNavigation().then(allowed=>{
+    if(allowed){quitting=true;frozenCusaAbort?.abort();void engine.stop().finally(()=>app.quit());}
+  }).catch(error=>log(String(error))).finally(()=>{quitPending=false;});
 });

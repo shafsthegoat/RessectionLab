@@ -13,7 +13,7 @@ export const liveLoopDisplayIntervalSeconds=.2;
 export const liveLoopMaxSeconds=8;
 // A live manipulation session may run longer (the loop's own limit is 60 simulated seconds).
 export const liveManipulationMaxSeconds=60;
-export interface LiveLoopOptions {quantumSeconds?:number;maxSeconds?:number;displayIntervalSeconds?:number;signal?:AbortSignal}
+export interface LiveLoopOptions {quantumSeconds?:number;maxSeconds?:number;displayIntervalSeconds?:number;signal?:AbortSignal;inputAt?:number}
 
 export type LiveIntentKind='advance'|'retract'|'apply'|'pose'|'steer'|'grip';
 // 'steer' (live manipulation, live-manipulation.ts): target is the REQUESTED pose; the loop moves toward it within

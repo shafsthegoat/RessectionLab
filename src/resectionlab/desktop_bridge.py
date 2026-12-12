@@ -2158,17 +2158,21 @@ class BridgeRuntime:
                 if operation == "episodeInput":
                     # Persistent-episode commands (surgical_live_loop.EPISODE_COMMANDS): only the episode's mailbox is
                     # touched, never the engine; the episode applies them on its own thread between ticks.
-                    _keys(args, {"episodeId", "command", "goal", "slot", "revision", "path", "reason"})
+                    _keys(args, {"episodeId", "command", "goal", "slot", "revision", "path", "reason", "fields"})
                     episode_id = _string(args.get("episodeId"), "episodeId", maximum=128)
                     runner = self._episode
-                    accepted = False
+                    sequence = False
                     if runner is not None and runner.episode_id == episode_id:
                         payload = {key: value for key, value in args.items() if key not in ("episodeId", "command")}
                         try:
-                            accepted = runner.post(args.get("command"), **payload)
+                            sequence = runner.post(args.get("command"), **payload)
                         except ValueError as exc:
                             raise BridgeError("INVALID_ARGUMENT", str(exc)) from None
-                    self.emit({"id": request_id, "event": "result", "result": {"episodeId": episode_id, "accepted": accepted}})
+                    # inputSeq: the mailbox sequence the command was assigned; the episode's goal events and the
+                    # POSE/FIELD frame headers carry the newest one it applied.
+                    self.emit({"id": request_id, "event": "result",
+                               "result": {"episodeId": episode_id, "accepted": sequence is not False,
+                                          "inputSeq": None if sequence is False else sequence}})
                     return
                 if operation == "surgicalLiveDebrief":
                     # The privileged summary of an operator-projected live loop, released once on explicit request
@@ -2446,6 +2450,8 @@ def _count_physical_updates(timings) -> None:
 
 
 def main() -> int:
+    from multiprocessing import freeze_support
+    freeze_support()  # A packaged sidecar can spawn the isolated episode view builder.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transfer-dir", required=True, type=Path)
     parser.add_argument("--run-dir", type=Path, help="Persistent local checkpoint directory supplied by Electron main")

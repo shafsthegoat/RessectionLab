@@ -1,5 +1,5 @@
 /** The material-boundary cut (wall, pial patch, weld) with the wall's per-vertex tissue attributes, for a worker. */
-import {buildMaterialBand, MaterialBandBuilder, type BandBase, type BandEdit, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
+import {buildMaterialBand,labelBoundaryRow, MaterialBandBuilder, type BandBase, type BandEdit, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {PialDepthIndex} from './pialDepthIndex.ts';
 import type {Shape3} from './coordinates';
@@ -44,11 +44,12 @@ export class MaterialBandCore {
    * builder takes these rows as its new state. */
   build(request: MaterialBandRequest, options: {reference?: boolean} = {}): MaterialBandResult {
     let surface: BandSurface;
-    if (options.reference) {
+    const reference=options.reference||labelBoundaryRow(request.rows[0]);
+    if (reference) {
       // The incremental state is kept: the next whole request is diffed against its rows.
       surface = buildMaterialBand({...this.base(), quantumMm: request.quantumMm, law: request.law, rows: request.rows});
     } else surface = (this.builder ??= new MaterialBandBuilder(this.base())).build(request.rows, request.quantumMm, request.law);
-    return this.finish(surface, request.digest, !options.reference);
+    return this.finish(surface, request.digest, !reference);
   }
   /** Apply row edits to the rows of the last (non-reference) request and build. */
   apply(edit: MaterialBandEdit): MaterialBandResult {

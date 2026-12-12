@@ -157,6 +157,20 @@ function scenarioText(row) {
 
 function summarize(dir) {
   const run = JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
+  if(run.episode){
+    const {episode:e}=run,end=e.ends?.at(-1)?.summary,m=e.measured?.meter,trace=e.measured?.harness;
+    return {kind:'episode',dir,viewport:run.viewport,passed:!!run.passed,checks:run.manipulationChecks??null,
+      error:run.error??e.error??end?.failure?.message??null,recording:e.recording?{seconds:e.recording.seconds,frames:e.recording.frames,
+        intervalMs:e.recording.intervalMs,missed:e.recording.missed,failures:e.recording.failures}:null,
+      simulation:end?{ticks:end.ticks,ticksPerSecond:end.ticksPerSecond,simulatedOverWall:end.simulatedOverWall,
+        wallSeconds:end.wallSeconds,backlogEnd:end.behindTicksEnd,tickMs:end.tickMs,publishMs:end.publishMs,wallFields:end.wall??null}:null,
+      displayFps:m?.displayFps??null,responseMs:m?.responseMs??null,responseConditionalOnMatches:true,
+      matched:m?.measured??null,inputs:m?.inputs??null,gestureCoverage:e.coverage??null,
+      unmatched:m?.unmatched??[],staleGeometry:m?.staleGeometry??null,
+      fromStart:trace?Object.fromEntries(Object.entries(trace.stale).map(([name,row])=>[name,{seconds:(row.last-row.from)/1000,frames:row.frames}])):null,
+      longTasks:trace?.longTasks?stat(trace.longTasks.map(t=>t.ms)):null,memoryGrowth:e.memoryGrowth??null,
+      source:run.source,sourceSha256:run.sourceSha256,endpoint:end?.stateId??null};
+  }
   if (run.scenario?.metrics) return summarizeScenario(dir, run);
   if (run.continuous) return {dir, viewport: run.viewport, stepping: run.stepping, source: run.source, sourceSha256: run.sourceSha256,
     scene: run.scene, resume: run.resume, passed: run.passed ?? false, error: run.error ?? null,

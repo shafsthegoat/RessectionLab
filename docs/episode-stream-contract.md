@@ -1,0 +1,129 @@
+# Episode stream contract
+
+What the persistent episode (stepping revision 3) publishes to the desktop, as implemented in
+`src/resectionlab/surgical_live_loop.py`, `surgical_state_stream.py` and `surgical_material_boundary.py`, and decoded
+in `desktop/src/surgical-episode.ts`, `surgical-episode-run.ts` and `desktop/src/viewer/materialBoundarySurface.ts`.
+The base message contract (commands, POSE and FIELD framing, acknowledgement) is in
+[rehearsal performance](rehearsal-performance.md#the-episode-through-the-sidecar-message-contract-stable-pial-rows-and-measurements-december-11).
+This page holds the additions of December 12 in three parts: the stream records, the cavity-wall rows under the
+label boundary as the renderer reads them, and the engine functions that produce the wall and its change journal.
+
+## Episode stream additions for the desktop decoder
+
+These additions use the existing JSON event envelope and binary stream schemas.
+
+### 2. Mailbox sequence
+
+An `episodeInput` result is `{episodeId, accepted, inputSeq}`. An accepted command gets a positive integer sequence scoped to this episode. A request for a missing or stopping episode gets `accepted: false` and `inputSeq: null`. Invalid command arguments still return an error.
+
+Every `goal` event carries `inputSeq` and `setSeq`. `setSeq` identifies the original `setGoal`. `inputSeq` identifies the command that ended the goal when it was cancelled by `cancelGoal` or `stopEpisode`, and equals `setSeq` for other endings. An exchange or a refused `setGoal` carries its own sequence in both fields. A cancellation issued for an empty slot generates no goal event.
+
+The existing u64 at binary header offset 24 gives the most recently applied mailbox sequence (0 before the first command). It can advance past a goal's sequence, for example when processing a FIELD acknowledgement. A terminal FIELD and END reflect the applied stop command when there was one. Match individual inputs to goal events by their sequences.
+
+### 3. Checkpoints and history
+
+`started.checkpointPeriodSeconds` and the terminal result declare 2.0 simulated seconds. Goal changes alone have no commit event. Control ticks for activate, deactivate, hold and release, exchanges, transitions between idle and controlled runs, save and stop also make checkpoints. The state id in a commit remains canonical.
+
+History entries can carry `goalRows` for provenance. Each row is `[tickIndexInRun, slot, kind, inputSeq, targets]`. Indices are zero-based within the action's recorded ticks. For each hand, a changed goal records only changed values of `pose`, `velocityMmPerSecond` and `parameters`, using one row at most per tick. Target values are carried forward across checkpoint boundaries. `end` rows carry `{status}` and an exchange has a row with `{instrument}` on its own action. A mailbox goal replaced before a tick has no history row. Cancellation after the last tick can still produce its goal event. Cold replay uses the recorded controls and reconstructs the checkpoint IDs. The verified cache retains the original history with its provenance.
+
+### 4. Per-hand outcomes in POSE
+
+Each 112-byte slot still starts at payload offset `88 + slotIndex * 112`. The new little-endian layout is `<16s32sdddddddBB6x`. The slot flag byte at offset 104 keeps bits 1, 2, 4 and 8. Bit 16 means the control reported contact or cutting dwell. Bit 32 means that contact limited or stopped the control. Offset 105 is the control's outcome-class byte, using the existing class codes from the POSE header. 255 represents an absent or unclassified control. Bytes 106 through 111 are padding.
+
+The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
+
+### 5. Instruments at start
+
+`started.instruments` is an object keyed by exchange instrument ID. Each entry includes `id`, display `name`, `radiusMm`, the engine's tool fields and available catalogue geometry, `defaultParameters` keyed by parameter name, and `parameterLimits` keyed by parameter name with inclusive `[min, max]` pairs. Revision selectors are outside these controls. The catalogue includes CUSA (`cusa`), Frazier (`frazier_suction`), bipolar (`bipolar_forceps`) and retractor (`brain_retractor`) on the generated test scene. Availability is scene-specific. An exchange still requires the hand to meet the engine's current exchange conditions.
+
+`started.slots` is keyed by the slot name. Each entry is `{instrument, parameters}`, with the current parameter overrides. For effective defaults, combine these with the catalogue defaults for that instrument.
+
+### 6. Requested views
+
+Send `episodeInput` with `command: "requestView"` and optional `fields` (up to 128 field names). The reply follows the usual mailbox sequence rules. The JSON live event is `{kind: "view", revision, inputSeq, view}`. The fork is captured between ticks at the returned revision. `view.stateId` is the display ID `episode:<episodeId>:<revision>`, including when specific fields were requested. An empty field selection returns only this ID. A missing requested field is omitted. Omitting `fields` requests a full view. A view event may carry `error: {code, message}` in place of `view`.
+
+Only the newest waiting request is retained, and a superseded build may be discarded. Full views and named requests for geometry or other potentially expensive fields are built in an episode-local subprocess using a private snapshot of the trusted scene and the detached tick. A request limited to slot pose, fragments or the display ID can use the display thread directly. Match responses by `inputSeq` and use `revision` when comparing them to other publications. Continue applying binary FIELD and POSE publications separately. A requested view supplies no new FIELD acknowledgement base and creates no checkpoint.
+
+### 7. Derived and direct view fields
+
+The ordered JSON lane emits `{kind: "viewField", revision, name, value}`, or the same event with `patch` in place of `value`. An optional field can instead be removed with `absent: true`. A full value establishes that field's base. Each patch edits the most recent value for that same name from this lane. Apply updates in arrival order and track revisions per name. JSON events are independent of binary FIELD acknowledgements and can arrive after a POSE at a later revision. Apply newly received values to the current display while retaining their own revision for age tracking.
+
+A patch is an array of operations. `[path, value]` sets or replaces the given path and `[path]` deletes it. A path is an array of object keys or numeric array indices from the field root. The writer samples about every `started.fieldIntervalsSeconds.viewFields` simulated seconds, skips samples while the display worker is busy, and flushes remaining changes at the endpoint. A named entry of `fieldIntervalsSeconds` overrides the derived interval for that field. The current `vesselLumenV1` interval is 1.5 simulated seconds. Endpoint JSON field revisions use the last tick revision plus one, as terminal FIELD frames do. When a delta is large, it is sent as a replacement value.
+
+Field names are `displayFieldPoolsV1`, `fluidBodiesV2`, `vesselBleedingV1`, `vesselLumenV1`, `sources`, `vesselWounds`, `fragments`, `thermal`, `bipolarThermalV1`, `cuts`, `cutEdges`, `transectedEdges`, `flapComponents` and `separatedAttachments`. Except for the new `fragments` projection, values and optional presence follow the corresponding full engine-view fields. Each fragment row is `{id, cells, holder, offsetMm}`. `id` is a zero-based episode identity assigned on first observation, `cells` is the source-cell count, `holder` is the holding slot or null, and `offsetMm` is a three-element physical RAS displacement vector in millimetres. A fully requested view or a request for `fragments` returns the same projection at the requested snapshot revision.
+
+### 1. Material wall FIELD record
+
+`started.materialBoundary` describes the static material packet, including its view schema, law, shape and RAS affine, `subSamplesPerAxis`, word bit order, distance quantization and encodings, band size, the removal `declaration`, and optional `labelBoundary` and contact primitive. The episode adds `wallLayout` and `wallRowWords`. Cavity wall rows use FIELD id **6** (`materialBoundaryV1`), a keyed U32 record. Id 7 is reserved. The key is the source cell, encoded as i32, and keys are sorted. Every record carries the declared width. Use the standard FULL or KEYED merge, including keyed deletions. The per-field revision in the header and `fieldRevisions.materialBoundaryV1` identifies the captured wall state. An asynchronous wall capture can be older than the enclosing FIELD frame, so use the wall field revision for geometry age and caching.
+
+Let S = `subSamplesPerAxis³`. For `material-mask-v1`, word 0 has the source label in bits 0–15, and null markers at bits 16 (all material), 17 (pia), and 18 (uncut). Next come `ceil(S/32)` words of mask bits, as in the removal field, then `S/4` words each of signed int8 pia and uncut values. Null mask words are zero. Null distance bytes are +127. Width at n = 4 is 35 words. The decoded legacy row is `[cell, label, words|null, pia|null, uncut|null]`, with base64 distance bytes. The earliest law omits the uncut element in its JSON representation and still carries the null marker on the wire.
+
+For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.
+
+A terminal `wallDigest {revision, bandDigest}` names the authoritative digest of the entire wall for that wall revision. `requestView` can also return the full material-boundary packet with its digest. During play, the FIELD record revision identifies the wall. `started.fieldIntervalsSeconds.materialBoundaryV1` declares the sampling interval. The label-wall reader uses the owner's dirty journal when available and takes a detached sample when the cursor is invalidated. No interpolated or partially rebuilt wall is published. The final worker flush includes the endpoint even when the last ordinary interval was skipped.
+
+`cutBoundaryTransportV1` is another ordered JSON `viewField` when the transport model has a value, with the rules in item 7.
+
+For a KEYED row, pad the key group and the deleted-key group independently to eight bytes. Row data immediately precedes the deleted-key group. With an odd U32 row width, deletions can begin at a four-byte boundary. The outer SECTION's byte count excludes its final alignment padding.
+
+## Material boundary view schema v3
+
+Accept `resectionlab.material-boundary-view.v3` with law `pia-clipped-v3` and a `labelBoundary` declaration. The existing v1/v2 layouts still apply to views without the declaration. Read `shape`, the rest voxel-to-RAS `affine`, and `subSamplesPerAxis` as before. `labelBoundary` carries the law record. The `rows` array is sorted by source cell, with one entry per cell. A displaced flap has a row even when it is far from an edit.
+
+Each row is `[cell, label, vacant, f, g, carrier]`.
+
+- `cell` is the C-order rest cell id `(i * ny + j) * nz + k`. `label` is the original uint16 label. The boolean `vacant` overrides that label as a material classification. In particular, a held, supported or parked body is vacant at rest and must take precedence over static geometry there. Its own displayed body comes from the existing exposure-body path.
+- `f` and `g` are signed int8 arrays, each of length S = n³, encoded as base64 of the raw bytes. Sample bit `(a * n + b) * n + c` has fine-lattice coordinate `q = n * [i,j,k] + [a,b,c]` and rest voxel coordinate `(q + 0.5) / n - 0.5` on each axis. For either field, null means an array of +127. Both fields are already evaluated by the contact builder's rules. In particular, absent sources, lowered vacant fronts and the carrier's f are already accounted for. Multiply by the distance quantum only when displaying a distance in mm.
+- `carrier` is a base64 signed int8 array of the same length. Null means all -1. -1 is uncarried, -2 means a positive label term with no eligible carrier, and 0–63 select an offset in the stencil below. A carried point's ownership is the sample at `q + STENCIL[carrier]`. Use floor division by n to get the carrier cell and the remainders to get its bit. This is a fine-lattice offset, so it can change the bit without changing the cell. For a negative code, the ownership stays with the point itself and the encoded fields already describe whether it is solid.
+- `bandDigest` includes these exact rows. There is no second array of vacant rows. Outside the published wall, the existing static layers still supply the scene. Use explicitly published rows first, including those with a nonzero original label and `vacant: true`. An omitted unlabelled point beyond the wall skin defaults to f = g = -127. Exact wall/contact comparisons apply where the required labelled corner rows are published.
+
+Generate the stencil by adding every ordered pair of offsets from `[0,0,0]`, the seven nonzero binary vectors, and their negatives. Deduplicate, remove zero and sort by squared length, then lexicographically by all three components. The resulting order is the 64-entry `surgical_label_boundary.STENCIL`.
+
+### Geometry
+
+A lattice cube uses corners `4*di + 2*dj + dk`. Visit shared cubes once, including cubes across row or chunk boundaries. All eight corners positive in both fields form a whole cube. Otherwise, the fixed tetrahedra are 0137, 0157, 0237, 0267, 0457 and 0467. In each tetrahedron, interpolate f and g independently and clip its solid by f > 0 and g > 0. The closed hull has three types of vertices. Keep original corners satisfying both nonnegative tests. Intersect each edge with each strict sign crossing and retain the intersection if the other field is nonnegative there. On each triangular face, solve f = g = 0 in barycentric coordinates and keep the solution if all weights are nonnegative and the system is nonsingular. Keep boundary faces once and discard internal faces. The cut wall is f = 0 within g > 0 and the material skin is g = 0 within f > 0. Continue the existing registered-pia compositing policy where the cut has not opened the pia.
+
+For the ownership of a full cube choose the first corner with maximal min(f, g). For a clipped tetrahedron choose the first corner with maximal min(f, g) among corners with g > 0. Resolve the chosen corner through its carrier, when present, before selecting the source label or bit.
+
+For exact contact positions use the engine's current per-vertex map after clipping in rest fine-lattice coordinates. The implementation of `lattice_map_reference` chooses the geometric source cell of the nearest fine-lattice sample per axis (ties to even), including for a vertex in a tetrahedron owned by a carrier. It uses that source's raster relocation on the base affine, then applies the cut transport at the unshifted voxel point if supported. For a source outside the patch, choose the nearest patch cell among its 26 raster neighbours by squared distance to its closed voxel box, with ties to the lower id. Clamp the unshifted voxel point into that box, evaluate that source's cut transport there, and add the displacement to the base RAS point. Use the current relocation and cut-transport inputs alongside the wall rows to compute world positions. Applying a single polytope owner's transform to all vertices, or interpolating already mapped corner positions, can differ from contact when transforms vary across the lattice. Carrier ownership and vertex mapping are distinct in the current native and Python builders.
+
+The current `cutBoundaryTransportV1` packet supplies a majority element id per source and its element corner offsets. On a fractured patch it includes negative piece ids and `pieceIndexBase`, but carries no sub-sample piece memberships. `CutBoundaryTransport.decode` currently declines those ids. To pose the v3 wall exactly under fracture, the transport publisher needs the split block tables as well. An additive per-block record can contain `[globalBlockId, pieceElementIds, labels]`, where the signed labels in C order select an index in `pieceElementIds` or are -1 for a removed sub-sample, with an accompanying `samplesPerBlockAxis`. Decode a negative id's global block as `floor((-id - 1) / pieceIndexBase)` and use that block's rest low corner. For a supported point, sample all sides within 1e-9 in dimensionless sub-sample coordinates, preferring the incoming piece and otherwise choosing the first retained label in Kuhn corner order. In void, keep the incoming piece. That packet addition belongs to the transport publisher.
+
+## Material wall stream API
+
+Use these four functions in `resectionlab.surgical_material_boundary` for the declared label boundary, on the episode writer thread after commit.
+
+- `wall_cells(engine)` returns the sorted, unique `int64[K]` source ids in the current wall. It unions the band, the displaced bodies and the skin rows of their vacant neighbours.
+- `wall_rows(engine, cells)` returns `(label, vacant, f, g, carrier)` in the supplied cell order, including an empty input. The dtypes and shapes are `uint16[K]`, `bool[K]`, and three `int8[K,S]` arrays, where S = n³. A displaced row retains its original label and has `vacant=True`. Use the encoded f and g directly. Carrier values are -1 (not carried), -2 (no carrier) or a fine-lattice offset index 0–63. See RENDERER-V3.md.
+- `wall_cursor(engine)` returns an opaque cursor for the state used to build the current full wall. Keep it only as long as you hold the rows of that publication. Call without an intervening mutation between reading the rows and taking the cursor.
+- `wall_changes(engine, cursor)` returns `(cells, kinds, box, cursor)` or `None`. Ids are sorted, unique `int64[K]` and kinds are `uint8[K]` OR flags. The `int32[6]` box is inclusive `[minI,minJ,minK,maxI,maxJ,maxK]` and is `[0,0,0,-1,-1,-1]` when there are no changes. Flags are MASK=1 (mask, presence, newly published), EMPTIED=2, UNCUT=4, VACANT=8 (vacant row or its carrier dependency), DROPPED=16 (a possibly evicted wall row or a reconciled field row). With DROPPED, check current membership using `wall_cells(engine)` once and delete only absent ids. A reconciled row can still be published. `None` means rebuild in full after an independent fork, restore, an untracked field replacement, history eviction, or with `material-journal` selected.
+
+The label WALL layout from the spec uses one little-endian uint32 header per row (bits 0–15 label, bit 16 vacant, bit 17 f is all +127, bit 18 g is all +127, bit 19 carrier is all -1) followed by fixed-width signed byte rows f, g and carrier in that order. The payload is 49 uint32 words at n = 4. Each group has S bytes. The supported n values (2, 4 and 8) all give S divisible by four, so W = 1 + 3*S/4. No WALL_SKIN record is needed for this declaration.
+
+```python
+from resectionlab import surgical_material_boundary as wall
+
+delta = wall.wall_changes(engine, cursor)
+if delta is None:
+    cells = wall.wall_cells(engine)
+    held.replace(cells, wall.wall_rows(engine, cells))
+    cursor = wall.wall_cursor(engine)
+else:
+    cells, kinds, box, cursor = delta
+    if (kinds & wall.DROPPED).any():
+        import numpy as np
+        keep = np.isin(cells, wall.wall_cells(engine))
+        held.delete(cells[~keep])
+        cells = cells[keep]
+    held.upsert(cells, wall.wall_rows(engine, cells))
+```
+
+For v1/v2/v3 laws with no label declaration, continue using the existing words/pia/uncut publication.
+
+### Accepted transition succession
+
+The cursor continues across an accepted per-tick transition of the persistent episode and across a recorded action. It can skip several accepted transitions as long as their records remain in the bounded history. Pass the same cursor after adoption without comparing the field dict for identity on the publisher side. `begin_wall_transition(engine, candidate)` stages writes privately on the candidate. `accept_wall_transition(engine, candidate)` publishes them at adoption. A discarded candidate leaves the committed cursor and records usable. A contact rollback to a checkpoint registered inside the same candidate continues incrementally. It may report cells written before rollback even when their final rows equal the preceding publication. A rollback to an unregistered replacement still requires a full refresh. Separate forks and save/restore establish their own cursors. The bridge's detached transaction transfers ownership only at its request commit.
+
+The four reader function signatures and row layouts above apply throughout. The engine and the bridge carry the transition hooks (`begin_wall_transition`, `accept_wall_transition`). Twelve focused journal and publisher tests passed with those hooks in place.
+
+The rollback hooks (`save_wall_checkpoint`, `restore_wall_checkpoint` in the engine, the world clock and the rollback journal) register a copy when the trajectory takes it and check that exact state object, its saved field dict, and the pending transition when the copy becomes current. The redo journal registers the replacement before it replays accepted substeps so subsequent writes join the same journal. Its verification-only copy restores the original live field and has no effect on wall lineage. The two contact tests exercise repeated stops, then another cut, on both the redo and per-substep-copy paths.

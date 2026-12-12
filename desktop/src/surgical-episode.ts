@@ -1,0 +1,643 @@
+// The renderer side of the persistent episode (resectionlab.episode-stream.v1; src/resectionlab/surgical_live_loop.py
+// EpisodeRunner, FieldPublisher, EpisodeConsumer; docs/rehearsal-performance.md "The episode through the bridge,
+// headless"). The sidecar routing (`surgicalEpisode`, `episodeInput`) is the bridge's; this module holds what the
+// desktop does with it, without the transport:
+//
+// - EpisodeFieldConsumer applies FIELD messages of field records to the buffers of the base each one names (the
+//   acknowledged tick revision) and returns the revision to acknowledge; older messages are skipped. It is the
+//   reference consumer's port (EpisodeConsumer.take), byte for byte.
+// - EpisodeGoalSender turns per-hand input state into goals: once per display frame at most, a hand whose goal changed
+//   gets `setGoal` (or `cancelGoal`), sent without waiting for any answer. The mailbox receipts supply the sequences.
+// - EpisodePoseTrack holds the engine's poses per hand. The tool is drawn at the newest engine pose; optionally
+//   interpolated between the two newest engine poses (labelled, one tick behind, never extrapolated). Nothing moves
+//   without a tick. The pending goal (sent, not yet consumed or not yet reached) is reported apart, to be drawn as such.
+// - EpisodeResponseMeter measures, per input, goal sent -> the GPU fence of the first frame whose drawn state includes a
+//   tick that consumed it; display frame rate and physical tick rate apart; inputs never consumed; stale geometry
+//   (frames drawn while a received FIELD message newer than the drawn geometry waited).
+import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
+  type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
+import type {SurgicalTool} from './surgical-types';
+import type {MaterialBoundaryRow,MaterialBoundaryView} from './viewer/materialBoundarySurface';
+import {applyViewPatch} from './surgical-view-delta.ts';
+
+export const EPISODE_STREAM_SCHEMA='resectionlab.episode-stream.v1';
+export type EpisodeSlot='left'|'right';
+const HEADER_BYTES=32,FIELD_BYTES=64,SECTION_BYTES=16,REPLY_JSON=1,RECORD=32,FIELD_FINAL=2;
+const fail=(why:string):never=>{throw Error('EPISODE_STREAM_INVALID: '+why);};
+const pad8=(n:number)=>(8-n%8)%8;
+const utf8=new TextDecoder('utf-8',{fatal:true});
+
+// --- FIELD messages -------------------------------------------------------------------------------------------------
+export interface EpisodeFieldMessage {revision:number;base:number;final:boolean;inputSeq:number;
+  fieldRevisions:Record<string,number>;records:FieldRecord[]}
+
+/** A FIELD frame of the episode stream: header seq = tick revision, base token = the acknowledged revision. */
+export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeFieldMessage {
+  const b=frame.bytes,dv=new DataView(b.buffer,b.byteOffset,b.byteLength);
+  if(b.byteLength<HEADER_BYTES||b[0]!==0x52||b[1]!==0x4c||b[2]!==0x53||b[3]!==0x31)fail('magic');
+  if(dv.getUint16(4,true)!==STREAM_FIELD)fail('not a field frame');
+  const headerBytes=dv.getUint16(6,true),size=dv.getUint32(8,true);
+  if(headerBytes+size!==b.byteLength)fail('frame size');
+  const inputSeq=Number(dv.getBigUint64(24,true));
+  const p=b.subarray(headerBytes),v=new DataView(p.buffer,p.byteOffset,p.byteLength);
+  if(p.byteLength<FIELD_BYTES)return fail('field header');
+  const seq=v.getUint32(0,true),count=v.getUint32(4,true),flags=v.getUint32(8,true);
+  const tokenBytes=v.getUint16(48,true),baseBytes=v.getUint16(50,true);
+  let o=FIELD_BYTES;
+  if(o+tokenBytes+baseBytes+pad8(tokenBytes+baseBytes)>p.length)return fail('revision tokens');
+  const token=utf8.decode(p.subarray(o,o+tokenBytes)),baseText=utf8.decode(p.subarray(o+tokenBytes,o+tokenBytes+baseBytes));
+  o+=tokenBytes+baseBytes+pad8(tokenBytes+baseBytes);
+  const revision=Number(token),base=Number(baseText);
+  if(!Number.isInteger(revision)||revision!==seq||revision!==frame.seq||!Number.isInteger(base)||base<0)fail('revision tokens');
+  let json:{schema?:string;revision?:number;base?:number;fieldRevisions?:Record<string,number>}|null=null;
+  const records:FieldRecord[]=[];
+  for(let i=0;i<count;i++){
+    if(o+SECTION_BYTES>p.byteLength)fail('section header');
+    const code=v.getUint16(o,true),n=v.getUint32(o+4,true),bytes=Number(v.getBigUint64(o+8,true));
+    const body=p.subarray(o+SECTION_BYTES,o+SECTION_BYTES+bytes);
+    if(body.byteLength!==bytes)fail('section size');
+    o+=SECTION_BYTES+bytes;
+    if(code===REPLY_JSON&&!json)json=JSON.parse(utf8.decode(body.subarray(0,n)));
+    else if(code===RECORD){
+      const rec=parseRecord(body.subarray(0,n),wallWidth);
+      if(records.some(r=>r.field===rec.field))fail('repeated record');
+      records.push(rec);
+    }else fail('section '+code);
+  }
+  if(o!==p.byteLength||!json||json.schema!==EPISODE_STREAM_SCHEMA||json.revision!==revision||json.base!==base)return fail('message body');
+  return {revision,base,final:!!(flags&FIELD_FINAL),inputSeq,fieldRevisions:json.fieldRevisions??{},records};
+}
+
+const cloneBuffer=(b:FieldBuffer):FieldBuffer=>({...b,data:b.data.slice(0,b.rows*b.width) as FieldBuffer['data'],
+  keys:b.keys?b.keys.slice(0,b.rows):undefined});
+
+/** The consumer of an episode's FIELD stream (EpisodeConsumer.take): the newest message is applied to the buffers of
+ * the base it names; those of every acknowledged base a later message may name are kept (copy on write per field). */
+export class EpisodeFieldConsumer {
+  /** acknowledged (applied) revision -> {field -> buffer} as of it */
+  private bases=new Map<number,Map<number,FieldBuffer>>([[0,new Map()]]);
+  buffers=new Map<number,FieldBuffer>();
+  revision=0;
+  private lastBase=0;
+  private baseUses=0;
+  /** Apply one FIELD message; null when it is older than what is held (skipped). Returns the revision to
+   * acknowledge (`episodeAck`) and the fields the message changed. */
+  take(message:EpisodeFieldMessage):{revision:number;changed:number[];final:boolean}|null {
+    if(message.revision<=this.revision)return null;
+    const held=this.bases.get(message.base);
+    if(!held)throw Error('EPISODE_STREAM_BASE: a record names a base this consumer never acknowledged');
+    // FieldPublisher retains 64 named acknowledgements. Keep its base and the recent candidates. If sending
+    // acknowledgements cannot advance the base across that window, stop instead of growing retained buffers.
+    this.baseUses=message.base===this.lastBase?this.baseUses+1:1;
+    this.lastBase=message.base;
+    if(this.baseUses>64&&!message.final)throw Error('EPISODE_STREAM_BASE: the FIELD acknowledgement base did not advance');
+    const buffers=new Map(held);
+    for(const rec of message.records){
+      const before=buffers.get(rec.field);
+      const current=this.buffers.get(rec.field);
+      const after=current?.revision===rec.revision ? current : applyRecord(before&&cloneBuffer(before),rec);
+      if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
+    }
+    const changed=[...new Set([...buffers.keys(),...this.buffers.keys()])].filter(field=>buffers.get(field)!==this.buffers.get(field));
+    this.buffers=buffers;this.revision=message.revision;
+    for(const key of [...this.bases.keys()])if(key<message.base)this.bases.delete(key);
+    this.bases.set(message.revision,buffers);
+    for(const key of this.bases.keys()){
+      if(this.bases.size<=65)break;
+      if(key!==message.base)this.bases.delete(key);
+    }
+    return {revision:message.revision,changed,final:message.final};
+  }
+}
+
+// --- goals ----------------------------------------------------------------------------------------------------------
+export interface EpisodePose {position:[number,number,number];quaternion:[number,number,number,number]}
+/** A goal (surgical_episode_loop.validate_goal); `pose` for place and move, `velocityMmPerSecond` for steer. */
+export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'release'|'activate'|'deactivate'|'withdraw'|'exchange';
+  slot:EpisodeSlot;pose?:EpisodePose;velocityMmPerSecond?:[number,number,number];apply?:boolean;parameters?:Record<string,number>;
+  speedMmPerSecond?:number;angularDegPerSecond?:number;pivot?:[number,number,number]|null;seconds?:number;distanceMm?:number;instrument?:string}
+export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}
+  |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string};
+export interface SentCommand {seq:number|null;at:number;inputAt:number;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
+  refused?:boolean}
+
+// Key-ordered JSON (nested objects included): equal goals compare equal whatever their key order.
+const ordered=(v:unknown):unknown=>Array.isArray(v)?v.map(ordered):v&&typeof v==='object'
+  ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered((v as Record<string,unknown>)[k])])):v;
+const canonical=(goal:EpisodeGoal|null)=>goal?JSON.stringify(ordered(goal)):'';
+
+/** Per-hand goals at the display rate, sent without waiting for answers. */
+export class EpisodeGoalSender {
+  private held=new Map<EpisodeSlot,{key:string;entry:SentCommand}>();
+  readonly sent:SentCommand[]=[];
+  private readonly post:(command:EpisodeCommand,entry:SentCommand)=>boolean;
+  private readonly now:()=>number;
+  constructor(post:(command:EpisodeCommand,entry:SentCommand)=>boolean,now:()=>number=()=>performance.now()){this.post=post;this.now=now;}
+  private push(command:EpisodeCommand,extra:Partial<SentCommand>={},inputAt?:number){
+    const at=this.now();
+    const entry:SentCommand={seq:null,at,inputAt:inputAt??at,command:command.command,...extra};
+    if(!this.post(command,entry))return null;
+    this.sent.push(entry);
+    return entry;
+  }
+  /** One display frame: the goal each hand's input asks for now (null: none). A hand whose goal is unchanged sends
+   * nothing; a changed goal replaces the previous one (`setGoal`); a dropped one is cancelled. */
+  frame(desired:Partial<Record<EpisodeSlot,EpisodeGoal|null>>,inputAt?:number):SentCommand[]{
+    const out:SentCommand[]=[];
+    for(const slot of ['left','right'] as EpisodeSlot[]){
+      if(!(slot in desired))continue;
+      const goal=desired[slot]??null,key=canonical(goal);
+      if(key===(this.held.get(slot)?.key??''))continue;
+      const entry=goal?this.push({command:'setGoal',goal},{slot,goal},inputAt):this.push({command:'cancelGoal',slot},{slot},inputAt);
+      if(entry){this.held.set(slot,{key,entry});out.push(entry);}
+    }
+    return out;
+  }
+  /** A one-shot goal (activate, hold, exchange...): sent whatever was sent before; the hand's held goal is then this. */
+  once(goal:EpisodeGoal,inputAt?:number){
+    const entry=this.push({command:'setGoal',goal},{slot:goal.slot,goal},inputAt);
+    if(entry)this.held.set(goal.slot,{key:canonical(goal),entry});
+    return entry;
+  }
+  ack(revision:number){return this.push({command:'episodeAck',revision});}
+  /** Other mailbox commands share the same sequence space. */
+  send(command:EpisodeCommand){return this.push(command,'slot' in command?{slot:command.slot}:{});}
+  numbered(entry:SentCommand,seq:number){entry.seq=seq;}
+  matching(slot:EpisodeSlot,goal:EpisodeGoal){
+    const held=this.held.get(slot);
+    return held?.key===canonical(goal)?held.entry:null;
+  }
+  retire(entry:SentCommand){if(entry.slot&&this.held.get(entry.slot)?.entry===entry)this.held.delete(entry.slot);}
+  refused(entry:SentCommand){
+    entry.refused=true;
+    this.retire(entry);
+  }
+  /** The goal a slot was last sent, when it was set (not cancelled). */
+  lastGoal(slot:EpisodeSlot){for(let i=this.sent.length-1;i>=0;i--){const s=this.sent[i];if(s.slot===slot)return s.command==='setGoal'?s:null;}return null;}
+}
+
+// --- poses ----------------------------------------------------------------------------------------------------------
+export interface DrawnToolPose extends AcceptedSlotPose {revision:number;
+  /** Interpolated between two engine poses (labelled; the draw is then up to one tick behind the newest pose). */
+  interpolated:null|{from:number;to:number;t:number}}
+
+/** The engine's poses of the episode, by tick revision. */
+export class EpisodePoseTrack {
+  private last:{pose:AcceptedPose;at:number}|null=null;
+  private previous:{pose:AcceptedPose;at:number}|null=null;
+  /** Take one POSE frame (decoded); frames older than the newest are ignored. */
+  take(frame:StreamFrame,at:number):AcceptedPose|null{
+    if(frame.kind!=='pose')return null;
+    const pose=decodePose(frame,true);
+    if(this.last&&pose.quantum<=this.last.pose.quantum)return null;
+    this.previous=this.last;this.last={pose,at};
+    return pose;
+  }
+  get newest(){return this.last?.pose??null;}
+  /** The drawn pose of `slot`: the newest engine pose; with `interpolate`, the pose between the two newest engine poses
+   * at the fraction of the newest tick interval elapsed since the newest arrived (clamped: never past the newest). */
+  drawn(slot:string,now:number,interpolate=false):DrawnToolPose|null{
+    const last=this.last,slotPose=last?.pose.slots[slot];
+    if(!last||!slotPose)return null;
+    const prev=this.previous,from=prev?.pose.slots[slot];
+    if(!interpolate||!prev||!from||from.instrument!==slotPose.instrument||last.at<=prev.at)
+      return {...slotPose,revision:last.pose.quantum,interpolated:null};
+    const t=Math.min(1,Math.max(0,(now-last.at)/(last.at-prev.at)));
+    const position=from.position.map((p,i)=>p+(slotPose.position[i]-p)*t) as [number,number,number];
+    return {...slotPose,position,quaternion:slerp(from.quaternion,slotPose.quaternion,t),revision:last.pose.quantum,
+      interpolated:{from:prev.pose.quantum,to:last.pose.quantum,t}};
+  }
+}
+function slerp(a:readonly number[],b:readonly number[],t:number):[number,number,number,number]{
+  let dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3];
+  const s=dot<0?-1:1;dot*=s;
+  if(dot>.9995){const q=a.map((v,i)=>v+(s*b[i]-v)*t),n=Math.hypot(...q);return q.map(v=>v/n) as [number,number,number,number];}
+  const th=Math.acos(dot),sa=Math.sin((1-t)*th)/Math.sin(th),sb=s*Math.sin(t*th)/Math.sin(th);
+  return a.map((v,i)=>sa*v+sb*b[i]) as [number,number,number,number];
+}
+
+/** The goal of `slot` that the drawn state does not show yet: sent and not consumed by the drawn tick (`consumed`
+ * false), or consumed and not ended (an engine goal event ends it). Draw it apart from the tool. */
+export function pendingGoal(sender:EpisodeGoalSender,slot:EpisodeSlot,drawnInputSeq:number,ended:ReadonlySet<number>){
+  const last=sender.lastGoal(slot);
+  if(!last||last.refused||last.seq!==null&&ended.has(last.seq))return null;
+  return {goal:last.goal!,seq:last.seq,consumed:last.seq!==null&&drawnInputSeq>=last.seq};
+}
+
+// --- measurement ----------------------------------------------------------------------------------------------------
+const quantile=(values:number[],q:number)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(q*s.length)-1))];};
+
+interface MeterFrame {episodeId:string;at:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;
+  slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
+interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean}
+type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string};
+type PhysicalEffect='move'|'instrument'|'removal';
+const translated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>Math.hypot(...a.position.map((p,i)=>p-b.position[i]))>.001;
+const rotated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>1-Math.abs(a.quaternion.reduce((sum,v,i)=>sum+v*b.quaternion[i],0))>1e-9;
+const toolMoved=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>translated(a,b)||rotated(a,b);
+function lastMatching<T>(rows:readonly T[],matches:(row:T)=>boolean){
+  for(let i=rows.length-1;i>=0;i--)if(matches(rows[i]))return rows[i];
+}
+
+/** Matches each command to a fenced change in the engine's drawing, within its hand's mailbox sequence window. */
+export class EpisodeResponseMeter {
+  private poses=new Map<number,{pose:AcceptedPose;at:number}>();
+  private outcomes=new Map<number,MeterGoal>();
+  private fields:{revision:number;at:number}[]=[];
+  private frames=new Map<number,MeterFrame>();
+  private fences:{serial:number;at:number}[]=[];
+  private readonly sender:EpisodeGoalSender;
+  private readonly startSlots:Record<string,EpisodeFrameSlot>;
+  private readonly episodeId?:string;
+  private readonly startRemovedCells?:number;
+  constructor(sender:EpisodeGoalSender,startSlots:Record<string,EpisodeFrameSlot>={},episodeId?:string,startRemovedCells?:number){
+    this.sender=sender;
+    this.startSlots=startSlots;
+    this.episodeId=episodeId;
+    this.startRemovedCells=startRemovedCells;
+  }
+  pose(p:AcceptedPose,at:number){if(!this.episodeId||p.loopId===this.episodeId)this.poses.set(p.quantum,{pose:p,at});}
+  goal(event:MeterGoal){
+    if(event.setSeq!==null)this.outcomes.set(event.setSeq,event);
+  }
+  field(revision:number,at:number){this.fields.push({revision,at});}
+  frame(serial:number,frame:MeterFrame){this.frames.set(serial,frame);}
+  fence(serial:number,at:number){if(this.frames.has(serial))this.fences.push({serial,at});}
+  summary(){
+    const poses=[...this.poses.values()],goals=this.sender.sent.filter(s=>s.slot);
+    const episodeId=this.episodeId??poses[0]?.pose.loopId;
+    const fenced=this.fences.flatMap(f=>{
+      const frame=this.frames.get(f.serial);
+      return frame&&frame.episodeId===episodeId?[{...frame,fenceAt:f.at,serial:f.serial}]:[];
+    }).sort((a,b)=>a.fenceAt-b.fenceAt);
+    const orderedGoals=goals.filter((g):g is SentCommand&{seq:number}=>g.seq!==null&&!g.refused).sort((a,b)=>a.seq-b.seq);
+    const inputs=new Map<string,{command:SentCommand;ms:number|null;reason:string}>();
+    const matches:Array<{episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;ms:number;frameSerial:number;revision:number}>=[];
+    const cuttingGoal=(goal:SentCommand|undefined)=>goal?.goal?.kind==='apply'||goal?.goal?.apply===true;
+    for(const s of goals){
+      const slot=s.slot!,seq=s.seq;
+      const next=seq===null?undefined:orderedGoals.find(x=>x.slot===slot&&x.seq>seq);
+      const beforeTick=seq===null?undefined:lastMatching(poses,({pose})=>pose.inputSeq<seq)?.pose;
+      const before=beforeTick?.slots[slot]??this.startSlots[slot];
+      const beforeFrame=lastMatching(fenced,f=>f.at<s.at);
+      const outcome=seq===null?null:this.outcomes.get(seq);
+      const kind=s.goal?.kind??s.command;
+      const inWindow=(pose:AcceptedPose|undefined):pose is AcceptedPose=>!!pose&&pose.loopId===episodeId&&seq!==null&&
+        pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision);
+      let ms:number|null=null;
+      if(seq!==null&&!s.refused&&before&&outcome?.status!=='refused'){
+        const add=(f:typeof fenced[number],effect:PhysicalEffect,revision:number)=>{
+          const elapsed=f.fenceAt-s.inputAt;
+          matches.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:elapsed,frameSerial:f.serial,revision});
+          ms=Math.min(ms??elapsed,elapsed);
+        };
+        if(!['apply','hold','cancelGoal'].includes(kind)){
+          const effect=kind==='move'||kind==='steer'?'move':'instrument';
+          const drawn=fenced.find(f=>{
+            const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
+            if(f.at<s.at||!inWindow(pose)||!hand||!sample||toolMoved(hand,sample)||hand.instrument!==sample.instrument||
+              hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
+            if(kind==='withdraw'&&!hand.inserted&&before.inserted&&beforeFrame?.slots?.[slot]?.visible!==false)return true;
+            if(hand.visible===false)return false;
+            if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
+            if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
+            if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
+            if(s.goal?.pose){
+              const target=s.goal.pose;
+              const distance=(p:EpisodeFrameSlot)=>Math.hypot(...target.position.map((v,j)=>v-p.position[j]));
+              return distance(before)-distance(hand)>.001||rotated(hand,before)&&
+                Math.abs(hand.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0))>
+                Math.abs(before.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0));
+            }
+            return toolMoved(hand,before);
+          });
+          if(drawn)add(drawn,effect,drawn.poseRevision);
+        }
+        const oldCells=beforeFrame?.removal?.cells??this.startRemovedCells;
+        if(cuttingGoal(s)&&oldCells!==undefined){
+          const drawn=fenced.find(f=>{
+            const revision=f.removal?.revision;
+            if(f.at<s.at||f.fieldRevision===null||revision===undefined||f.fieldRevision<revision||
+              (f.wallRevision!==undefined&&(f.wallRevision===null||f.wallRevision<revision))||f.removal!.cells<=oldCells)return false;
+            const pose=this.poses.get(revision)?.pose;
+            if(!inWindow(pose)||!pose.slots[slot]?.outcomeClass)return false;
+            return Object.entries(pose.slots).every(([name,hand])=>name===slot||!hand.active&&
+              !cuttingGoal(lastMatching(orderedGoals,goal=>goal.slot===name&&goal.seq<=pose.inputSeq&&
+                (this.outcomes.get(goal.seq)?.revision??Infinity)>=revision)));
+          });
+          if(drawn)add(drawn,'removal',drawn.removal!.revision!);
+        }
+      }
+      const reason=s.refused?'mailbox refused':seq===null?'no mailbox sequence':outcome?.status==='refused'?'goal refused':'no matching physical change in a fenced frame';
+      const input=`${slot}:${s.inputAt}`,existing=inputs.get(input);
+      if(!existing||ms!==null&&(existing.ms===null||ms<existing.ms))inputs.set(input,{command:s,ms,reason});
+    }
+    const rows=[...inputs.values()];
+    const response=rows.flatMap(r=>r.ms===null?[]:[r.ms]);
+    const span=(xs:{at:number}[])=>xs.length>1?(xs.at(-1)!.at-xs[0].at)/1000:0;
+    const ticks=poses.length>1?poses.at(-1)!.pose.quantum-poses[0].pose.quantum:0;
+    // Stale geometry: a fenced frame drew field revision r while a FIELD message newer than r had been received
+    // more than one frame interval before the frame was submitted.
+    const intervals=fenced.slice(1).map((f,i)=>f.at-fenced[i].at),frameMs=quantile(intervals,.5)??16.7;
+    let stale=0,staleMs=0,unsettled=0;
+    for(const f of fenced){
+      const revision=f.fieldRevision;
+      if(revision===null){unsettled++;continue;}
+      const waiting=this.fields.find(m=>m.revision>revision&&m.at<f.at-frameMs);
+      if(waiting){stale++;staleMs=Math.max(staleMs,f.at-waiting.at);}
+    }
+    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,
+      responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},
+      unmatched:rows.filter(r=>r.ms===null).map(({command:s,reason})=>({seq:s.seq,command:s.goal?.kind??s.command,slot:s.slot,reason})),
+      displayFps:span(fenced.map(f=>({at:f.fenceAt})))?(fenced.length-1)/span(fenced.map(f=>({at:f.fenceAt}))):null,
+      tickRate:span(poses)?ticks/span(poses):null,
+      simulatedOverWall:span(poses)?(poses.at(-1)!.pose.simulatedS-poses[0].pose.simulatedS)/span(poses):null,
+      staleGeometry:{frames:stale,of:fenced.length,unsettled,maxWaitMs:staleMs}};
+  }
+}
+
+// --- controls -> goals ----------------------------------------------------------------------------------------------
+type Intent=import('./surgical-live-loop').LiveIntent;
+type Action=import('./surgical-types').SurgicalAction;
+const slotOf=(slot:string):EpisodeSlot|null=>slot==='left'||slot==='right'?slot:null;
+const poseOf=(pose:{position:number[];quaternion:number[]}):EpisodePose=>({position:[pose.position[0],pose.position[1],pose.position[2]],
+  quaternion:[pose.quaternion[0],pose.quaternion[1],pose.quaternion[2],pose.quaternion[3]]});
+/** The goal of a held manipulation input (live-manipulation.ts steerIntent): a requested pose is a `move` toward it
+ * (applying when the act key is held), an act without motion an `apply` until released. A suction gesture
+ * moves with the instrument's persistent activation;
+ * no goal (null) when the hand holds still. Undefined: not a goal of this episode. */
+export function goalOfIntent(intent:Intent):EpisodeGoal|null|undefined{
+  const slot=slotOf(intent.slot);
+  if(!slot)return undefined;
+  const parameters=intent.parameters??{};
+  const suction=intent.kind==='grip';
+  if(!suction&&intent.kind!=='steer'&&intent.kind!=='pose')return undefined;
+  if(intent.target&&!intent.holdPosition)return {kind:'move',slot,pose:poseOf(intent.target),apply:!suction&&!!intent.apply,parameters,
+    ...(intent.speedMmPerSecond!==undefined?{speedMmPerSecond:intent.speedMmPerSecond}:{}),
+    ...(intent.angularDegPerSecond!==undefined?{angularDegPerSecond:intent.angularDegPerSecond}:{}),
+    ...(intent.pivot?{pivot:[intent.pivot[0],intent.pivot[1],intent.pivot[2]] as [number,number,number]}:{})};
+  return !suction&&intent.apply?{kind:'apply',slot,parameters}:null;
+}
+
+export function suctionGripTransition(slot:EpisodeSlot,parameters:Record<string,number>,active:boolean):EpisodeGoal{
+  return active?{kind:'activate',slot,parameters}:{kind:'deactivate',slot};
+}
+/** The goal of a practice step (SurgicalPanel controls) while an episode runs; undefined: not a goal (the request
+ * then stops the episode first, as the bridge does for any other request). */
+export function goalOfLiveControl(action:Pick<Action,'operation'|'slot'|'instrument'|'pose'|'path'|'parameters'>):EpisodeGoal|undefined{
+  const slot=slotOf(action.slot),parameters=action.parameters??{},path=action.path??[];
+  if(!slot||path.length>1||(action.pose&&path.length))return undefined;
+  const pose=action.pose??path[0];
+  if(pose&&action.operation!=='move'&&action.operation!=='place')return undefined;
+  switch(action.operation){
+    case 'exchange':return action.instrument?{kind:'exchange',slot,instrument:action.instrument}:undefined;
+    case 'activate':case 'deactivate':case 'hold':case 'release':return {kind:action.operation,slot,parameters};
+    case 'withdraw':return {kind:'withdraw',slot};
+    case 'place':case 'move':return pose?{kind:action.operation,slot,pose:poseOf(pose),parameters}:undefined;
+    default:return undefined;
+  }
+}
+
+export function goalOfAction(action:Action,rate=40):EpisodeGoal|undefined{
+  if(Object.keys(action).some(key=>!['operation','slot','instrument','pose','path','parameters','duration'].includes(key)))return undefined;
+  const ticks=action.duration*rate;
+  if(!Number.isFinite(ticks)||ticks<1||Math.abs(ticks-Math.round(ticks))>1e-8)return undefined;
+  if(action.operation==='apply'){
+    const slot=slotOf(action.slot);
+    if(slot&&!action.pose&&!action.path?.length&&action.duration<=3600)
+      return {kind:'apply',slot,parameters:action.parameters??{},seconds:action.duration};
+    return undefined;
+  }
+  if(Math.round(ticks)!==1||action.operation==='move'||action.operation==='withdraw')return undefined;
+  return goalOfLiveControl(action);
+}
+
+export const isSafetyTransition=(kind:string|undefined)=>kind==='deactivate'||kind==='release';
+
+/** Operator text of a goal event's outcome class (never the developer reason, which can name the material met). */
+export function episodeOutcomeText(event:{goal:string;status:string;outcomeClass:string|null}){
+  // A Frazier hold that the engine could not take is shown from the outcome, never assumed formed.
+  if((isSafetyTransition(event.goal)||event.goal==='activate')&&['refused','replaced','cancelled'].includes(event.status)){
+    const label=event.goal==='deactivate'?'Deactivation':event.goal==='activate'?'Activation':'Release';
+    return `${label} ${event.status}. Movement held.`;
+  }
+  if(event.status==='cancelled'||event.status==='replaced')return null;
+  const detail=({'accepted':'Accepted.','contact-stop':'Stopped at contact.','contact-limit':'Contact limit reached.','cutting-dwell':'Cutting dwell.',
+    'refused-tool':'Refused: instrument state.','refused-workspace':'Refused: outside the workspace.','refused-guard':'Refused by a guard.',
+    'engine-limit':'Engine limit.','refused-other':'Refused.'} as Record<string,string|null>)[event.outcomeClass??'']??(event.status==='refused'?'Refused.':null);
+  return event.goal==='hold'&&(event.status!=='done'||event.outcomeClass!=='accepted') ? 'No purchase. '+(detail??'') : detail;
+}
+
+// --- the displayed view of an episode -------------------------------------------------------------------------------
+const FIELD_PIAL=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
+export const episodeStaleFields={
+  materialBoundaryV1:'Cavity wall', cusaV4:'Sub-cell removal', vesselBleedingV1:'Bleeding', fluidBodiesV2:'Fluid bodies',
+  displayFieldPoolsV1:'Fluid pools',thermal:'Thermal effects',cuts:'Cuts and cut edges', fragments:'Fragments',
+  operativeExposureV1:'Exposure bodies',operatorObservationV1:'Operator observations',fieldFilmSupportV1:'Fluid film support',
+  cutBoundaryTransportV1:'Cut wall transport',sourceVacancyV1:'Source vacancy',brainShiftV1:'Brain shift',contact:'Contact geometry',
+  moved:'Moved tissue',sourcePialBoundaryV1:'Pial positions',removed:'Removed cells',fluid:'Free fluid',deformation:'Local deformation',
+  originalTargetResidualMm3:'Checkpoint target accounting',surgicalInjuryV1:'Checkpoint injury accounting',metrics:'Checkpoint metrics',
+  sources:'Fluid sources',vesselLumenV1:'Vessel lumen',vesselWounds:'Vessel wounds',
+} as const;
+export const episodeBinaryViewFields:Readonly<Record<number,string>>={
+  [FIELD_PIAL]:'sourcePialBoundaryV1',[FIELD_REMOVED]:'removed',[FIELD_MOVED]:'moved',
+  [FIELD_DEFORMATION]:'deformation',[FIELD_FLUID]:'fluid',6:'materialBoundaryV1',
+};
+export interface EpisodeWallStatus {episodeId:string;fieldRevision:number;wallRevision:number|null;ageTicks:number|null;pending:boolean}
+export interface EpisodeSlotGeometry {
+  slots:Record<string,{slot:import('./surgical-types').SurgicalSlot;revision:number}>;
+  pending:readonly string[];
+}
+export interface EpisodeDisplay {episodeId:string;revision:number;poseRevision:number|null;elapsedSeconds:number|null;stale:(keyof typeof episodeStaleFields)[];
+  fieldRevisions:Record<string,number>;slotGeometryPending:readonly string[];slotGeometryRevisions:Record<string,number>;
+  hands:Record<string,{grip:boolean;held:boolean;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
+const episodeJsonFields=new Set(['displayFieldPoolsV1','fluidBodiesV2','vesselBleedingV1','vesselLumenV1','sources','vesselWounds',
+  'fragments','thermal','bipolarThermalV1','cuts','cutEdges','transectedEdges','flapComponents','separatedAttachments','cutBoundaryTransportV1']);
+
+/** The ordered JSON lane edits each field independently. Its revisions are never binary FIELD bases. */
+export class EpisodeViewFields {
+  readonly fields:Record<string,unknown>={};
+  readonly revisions:Record<string,number>={};
+  take(event:Record<string,unknown>){
+    const {name,revision}=event;
+    if(typeof name!=='string'||!episodeJsonFields.has(name))return false;
+    if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0)return fail('view field revision');
+    if(Object.hasOwn(this.revisions,name)&&revision<=this.revisions[name])return false;
+    const value=Object.hasOwn(event,'value'),patch=Object.hasOwn(event,'patch'),absent=event.absent===true;
+    if(Number(value)+Number(patch)+Number(absent)!==1)return fail('view field body');
+    if(patch&&!Object.hasOwn(this.fields,name))return fail('view field patch base');
+    this.fields[name]=value?event.value:patch?applyViewPatch(this.fields[name],event.patch,name):undefined;
+    this.revisions[name]=revision;
+    return true;
+  }
+}
+export interface EpisodeInstruments {
+  catalog:SurgicalTool[];
+  defaults:Record<string,Record<string,number>>;
+  slots:Record<string,{instrument:string;parameters:Record<string,number>}>;
+}
+const object=(value:unknown):Record<string,unknown>|null=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
+const numbers=(value:unknown)=>Object.fromEntries(Object.entries(object(value)??{}).flatMap(([key,n])=>
+  typeof n==='number'&&Number.isFinite(n)?[[key,n]]:[])) as Record<string,number>;
+
+/** Bind the episode catalogue and default/initial parameters from the started event. */
+export function episodeInstruments(started:Record<string,unknown>,fallback:readonly SurgicalTool[]):EpisodeInstruments|undefined{
+  const instruments=object(started.instruments);
+  if(!instruments)return;
+  const result:EpisodeInstruments={catalog:[],defaults:{},slots:{}};
+  for(const [id,value] of Object.entries(instruments)){
+    const wire=object(value);
+    if(!wire||wire.id!==id||typeof wire.name!=='string'||typeof wire.radiusMm!=='number')fail('instrument catalogue');
+    const tool={...fallback.find(t=>t.id===id),...wire} as unknown as SurgicalTool;
+    const defaults=numbers(wire?.defaultParameters);
+    const parameters={...tool.parameters};
+    for(const [key,range] of Object.entries(object(wire?.parameterLimits)??{})){
+      if(Array.isArray(range)&&range.length===2&&range.every(Number.isFinite)&&Number.isFinite(defaults[key])){
+        parameters[key]={...parameters[key],min:range[0],max:range[1],default:defaults[key]};
+      }
+    }
+    result.catalog.push({...tool,parameters});
+    result.defaults[id]=defaults;
+  }
+  for(const [name,value] of Object.entries(object(started.slots)??{})){
+    const wire=object(value);
+    if(wire&&typeof wire.instrument==='string')result.slots[name]={instrument:wire.instrument,parameters:numbers(wire.parameters)};
+  }
+  return result;
+}
+const PIAL_VIEW='sourcePialBoundaryV1',PIAL_ROWS='positionsByVertexLE';
+const base64=(bytes:Uint8Array)=>{let s='';for(let i=0;i<bytes.length;i+=0x8000)s+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(s);};
+const unbase64=(text:string)=>{const raw=atob(text),out=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);return out;};
+const packetRows=new WeakMap<object,Uint32Array>();
+/** The packet's rows (vertex id, x, y, z bits) with the stream's band rows over them, ascending by vertex id as the
+ * packet requires (operative-source-surfaces.ts sharedPialMoves): absolute positions, so a stream row replaces the
+ * start view's row of the same vertex and the start view's other moved vertices are kept. */
+function pialRows(packet:Record<string,unknown>,rows:Uint32Array){
+  let start=packetRows.get(packet);
+  if(!start){const bytes=typeof packet[PIAL_ROWS]==='string'?unbase64(packet[PIAL_ROWS] as string):new Uint8Array(0);
+    start=new Uint32Array(bytes.buffer,0,bytes.length>>2);packetRows.set(packet,start);}
+  const at=new Map<number,number>();
+  for(let r=0;r<start.length;r+=4)at.set(start[r],-1-r);
+  for(let r=0;r<rows.length;r+=4)at.set(rows[r],r);
+  const ids=[...at.keys()].sort((x,y)=>x-y),out=new Uint32Array(4*ids.length);
+  ids.forEach((id,i)=>{const r=at.get(id)!,src=r<0?start!:rows,o=r<0?-1-r:r;out.set(src.subarray(o,o+4),4*i);});
+  return base64(new Uint8Array(out.buffer));
+}
+
+export type EpisodeWall = Omit<MaterialBoundaryView,'rows'|'bandDigest'> & {
+  wallLayout:'material-mask-v1'|'label-wall-v1';wallRowWords:number;declaration:{materialBoundary:string}
+};
+export function episodeWall(value:unknown):EpisodeWall|undefined{
+  if(value===undefined||value===null)return;
+  const meta=object(value),n=meta?.subSamplesPerAxis;
+  if(!meta||typeof n!=='number'||!Number.isSafeInteger(n)||n<=0||n>8||n**3%4||
+    meta.wordBits!==32||!(meta.wallLayout==='material-mask-v1'||meta.wallLayout==='label-wall-v1')||
+    typeof meta.pialDistanceQuantumMm!=='number'||!Number.isFinite(meta.pialDistanceQuantumMm)||meta.pialDistanceQuantumMm<=0||
+    object(meta.declaration)?.materialBoundary!==meta.materialBoundary)return fail('wall metadata');
+  const sampleWords=n**3/4,maskWords=Math.ceil(n**3/32);
+  const width=meta.wallLayout==='label-wall-v1'?1+3*sampleWords:1+maskWords+2*sampleWords;
+  if(width!==meta.wallRowWords)return fail('wall width');
+  return meta as unknown as EpisodeWall;
+}
+
+/** Keyed wall rows on the binary lane. The wall's own revision identifies the captured geometry. */
+export class EpisodeMaterialWall {
+  private last:{buffer:FieldBuffer;rows:MaterialBoundaryRow[];digest:string;view:MaterialBoundaryView}|null=null;
+  private readonly meta:EpisodeWall;
+  constructor(meta:EpisodeWall){this.meta=meta;}
+  view(buffer:FieldBuffer,digest:string):MaterialBoundaryView{
+    const last=this.last;
+    if(last?.buffer===buffer){
+      if(last.digest===digest)return last.view;
+      last.digest=digest;
+      return last.view={...last.view,bandDigest:digest};
+    }
+    const {wallRowWords:width,wallLayout,subSamplesPerAxis:n,...staticPacket}=this.meta;
+    const layout=wallLayout==='label-wall-v1',samples=n**3,words=samples/4,maskWords=Math.ceil(samples/32);
+    if(buffer.field!==FIELD_MATERIAL_WALL||buffer.width!==width||!(buffer.data instanceof Uint32Array)||!buffer.keys)
+      return fail('wall buffer');
+    const rows:MaterialBoundaryRow[]=[];
+    const {keys,data}=buffer;
+    const bytes=new Uint8Array(samples);
+    const encode=(at:number)=>{
+      for(let i=0;i<words;i++){
+        const v=data[at+i];
+        bytes.set([v&255,v>>>8&255,v>>>16&255,v>>>24],4*i);
+      }
+      return base64(bytes);
+    };
+    let prior=0;
+    for(let i=0;i<buffer.rows;i++){
+      const key=keys[i],at=i*width,flags=data[at],label=flags&65535;
+      if(last?.buffer.keys){
+        while(prior<last.rows.length&&last.buffer.keys[prior]<key)prior++;
+        if(prior<last.rows.length&&last.buffer.keys[prior]===key&&
+          data.subarray(at,at+width).every((value,k)=>value===last.buffer.data[prior*width+k])){
+          rows.push(last.rows[prior]);
+          continue;
+        }
+      }
+      if(layout)rows.push([key,label,!!(flags&65536),flags&131072?null:encode(at+1),
+        flags&262144?null:encode(at+1+words),flags&524288?null:encode(at+1+2*words)]);
+      else{
+        const legacy:MaterialBoundaryRow=[key,label,flags&65536?null:Array.from(data.subarray(at+1,at+1+maskWords)),
+          flags&131072?null:encode(at+1+maskWords)];
+        if(staticPacket.materialBoundary!=='pia-clipped-v1')legacy.push(flags&262144?null:encode(at+1+maskWords+words));
+        rows.push(legacy);
+      }
+    }
+    const view={...staticPacket,subSamplesPerAxis:n,bandDigest:digest,rows};
+    this.last={buffer,rows,digest,view};
+    return view;
+  }
+}
+/** The fields of a view the episode's records stand for (exactly the values the view would hold), for the records
+ * `changed` names; the pial packet keeps the base view's packet with the band rows as its rows (vertex id and float32
+ * voxel position; rest positions for band vertices that did not move are the source positions). */
+export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,changed:readonly number[],pialPacket?:Record<string,unknown>,sparsePial=false){
+  const out:Record<string,unknown>={};
+  for(const field of new Set(changed)){
+    const b=buffers.get(field);
+    const live=b?b.data.subarray(0,b.rows*b.width):null;
+    if(field===FIELD_REMOVED)out.removed=b?Array.from(b.keys!.subarray(0,b.rows)):[];
+    else if(field===FIELD_MOVED){const m:Array<[number,number]>=[];if(live)for(let i=0;i<b!.rows;i++)m.push([live[2*i],live[2*i+1]]);out.moved=m;}
+    else if(field===FIELD_DEFORMATION){const d:Record<string,[number,number,number]>={};if(b)for(let i=0;i<b.rows;i++)d[String(b.keys![i])]=[live![3*i],live![3*i+1],live![3*i+2]];out.deformation=d;}
+    else if(field===FIELD_FLUID){const f:Record<string,number>={};if(b)for(let i=0;i<b.rows;i++)f[String(b.keys![i])]=live![i];out.fluid=f;}
+    else if(field===FIELD_PIAL&&pialPacket&&(live||sparsePial)){
+      const positions=sparsePial?(live?base64(new Uint8Array(live.buffer,live.byteOffset,live.byteLength)):''):pialRows(pialPacket,live as Uint32Array);
+      out[PIAL_VIEW]={...pialPacket,[PIAL_ROWS]:positions};
+    }
+  }
+  return out;
+}
+/** The view drawn for an episode: the view at its start with the fields its records carry and the hands of the
+ * newest POSE. Fields the stream does not carry yet (the cavity wall of the material field, bleeding, fluid bodies,
+ * thermal, cuts) stay those of the start view: `episodeDisplay.stale` names them. `stateId` is a display identity
+ * (`episode:<id>:<revision>`); canonical ids arrive at commits. */
+export function episodeView<V extends {stateId:string;slots:Record<string,{instrument:string;position:number[];quaternion:number[];
+  active?:boolean;inserted?:boolean;parameters?:Record<string,number>}>}>(
+  base:V,fields:Record<string,unknown>,pose:AcceptedPose|null,episodeId:string,revision:number,instruments?:EpisodeInstruments,
+  fieldRevisions:Record<string,number>={},displaySerial?:number,geometry?:EpisodeSlotGeometry):V&{episodeDisplay:EpisodeDisplay}{
+  const slots={...base.slots};
+  if(pose)for(const [name,slot] of Object.entries(pose.slots)){
+    const held=slots[name];
+    if(!held)continue;
+    const descriptor=geometry?.slots[name]?.slot;
+    const confirmed=descriptor?.instrument===slot.instrument?descriptor:undefined;
+    const original=instruments?.slots[name];
+    const useStart=held.instrument===slot.instrument&&!geometry?.pending.includes(name)&&!confirmed;
+    const parameters=confirmed?.parameters??(instruments?{...instruments.defaults[slot.instrument],
+      ...(useStart&&original?.instrument===slot.instrument?original.parameters:{})}:useStart?held.parameters:{});
+    slots[name]={...(confirmed??(useStart?held:{grip:[]})),parameters,instrument:slot.instrument,position:[...slot.position],
+      quaternion:[...slot.quaternion],active:slot.active,inserted:slot.inserted};
+  }
+  const stale=(Object.keys(episodeStaleFields) as EpisodeDisplay['stale']).filter(name=>!(name in fields)&&(name in base||name==='fragments'));
+  return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,
+    stateId:`episode:${episodeId}:${revision}`+(displaySerial===undefined?'':`:${displaySerial}`),
+    episodeDisplay:{episodeId,revision,poseRevision:pose?.quantum??null,
+      elapsedSeconds:pose&&Number.isFinite(pose.elapsedSeconds)?pose.elapsedSeconds:null,
+      fieldRevisions:{...Object.fromEntries(stale.map(name=>[name,0])),...fieldRevisions},stale,
+      slotGeometryPending:geometry?.pending??[],slotGeometryRevisions:Object.fromEntries(Object.keys(slots).map(name=>[name,geometry?.slots[name]?.revision??0])),
+      hands:Object.fromEntries(Object.entries(pose?.slots??{}).map(([name,slot])=>[name,{grip:slot.grip,held:slot.held,contact:slot.contact,
+        contactLimited:slot.contactLimited===true,outcomeClass:slot.outcomeClass??null}]))}};
+}

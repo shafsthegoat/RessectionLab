@@ -490,6 +490,9 @@ export interface ResectionApi extends TrainingApi {
   surgicalLiveLoop?: import("./surgical-types").SurgicalApi["surgicalLiveLoop"];
   liveInput?: import("./surgical-types").SurgicalApi["liveInput"];
   onStream?: import("./surgical-types").SurgicalApi["onStream"];
+  surgicalEpisode?: import("./surgical-types").SurgicalApi["surgicalEpisode"];
+  episodeInput?: import("./surgical-types").SurgicalApi["episodeInput"];
+  episodeFieldConsumed?: import("./surgical-types").SurgicalApi["episodeFieldConsumed"];
   executeFrozenCusa?(args:{caseHash:string;branchId:string;kind?:'cusa'|'sector'}):Promise<{case:CasePayload;workspacePath:string;receiptPath:string;admissionId:string;status:string;taskGateMet:boolean;cleanupComplete:boolean;deltaTargetMm3:number;deltaNonTargetMm3:number}|null>;
   finishFrozenCusa?(args:{admissionId:string;accepted:boolean}):Promise<boolean>;
   cancelFrozenCusa?():Promise<boolean>;

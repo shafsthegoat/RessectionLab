@@ -53,6 +53,14 @@ export function observedSeconds(view:SurgicalView,audit=false) {
 }
 
 export function observedSlots(view:SurgicalView,audit=false) {
+  if(!audit&&view.episodeDisplay){
+    const slots:Record<string,Pick<SurgicalView['slots'][string],'instrument'|'active'|'inserted'>>={};
+    for(const name of Object.keys(view.episodeDisplay.hands)){
+      const slot=view.slots[name];
+      if(slot)slots[name]={instrument:slot.instrument,active:slot.active,inserted:slot.inserted};
+    }
+    return slots;
+  }
   return !audit&&requiresObservation(view)?currentObservation(view)?.slots??{}:view.slots;
 }
 
@@ -252,7 +260,8 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
   const injury=view.surgicalInjuryV1 as InjuryDisplay|undefined;
   if(injury&&injury.eventCount){
     const structures=[...new Set(injury.events.flatMap(e=>e.structures))];
-    lines.push({key:'injury',tone:'injury',text:`Injury recorded · contused ${injury.totalsMm3.contused.toFixed(0)} mm³ · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`+
+    const checkpoint=view.episodeDisplay?.stale.includes('surgicalInjuryV1')?' at checkpoint':'';
+    lines.push({key:'injury',tone:'injury',text:`Injury recorded${checkpoint} · contused ${injury.totalsMm3.contused.toFixed(0)} mm³ · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`+
       (injury.vesselInjured.length?` · ${injury.vesselInjured.length} vessel cells`:'')+(injury.avulsions?` · ${injury.avulsions} avulsion${injury.avulsions>1?'s':''}`:'')+
       (structures.length?` · ${structures.join(', ')}`:'')});
   }
@@ -286,8 +295,9 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,
       field?.sample.centerObscured?{tone:'bleeding',text:'Field obscured at last inspection'}:null};
   }
   const remaining=view.originalTargetResidualMm3;
+  const atCheckpoint=(field:'originalTargetResidualMm3'|'surgicalInjuryV1')=>view.episodeDisplay?.stale.includes(field)?' at checkpoint':'';
   const removed=finite(originalTargetMm3)&&originalTargetMm3>0&&finite(remaining)?
-    `${+(100*(originalTargetMm3-remaining)/originalTargetMm3).toFixed(1)}% of target`:'target removal unknown';
+    `${+(100*(originalTargetMm3-remaining)/originalTargetMm3).toFixed(1)}% of target${atCheckpoint('originalTargetResidualMm3')}`:'target removal unknown';
   const bleeding=bleedingSummary(view.vesselBleedingV1 as VesselBleedingState|undefined);
   const ports=view.vesselLumenV1?.segments.flatMap(s=>s.openPorts??[])??[];
   const woundVolume=ports.reduce((total,port)=>total+port.generatedMm3,0);
@@ -309,7 +319,7 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,
   }
   else if(injury?.eventCount){
     const structures=[...new Set(injury.events.flatMap(e=>e.structures))];
-    urgent={tone:'injury',text:`Injury · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`,...(structures.length?{detail:`${structures[0]}${structures.length>1?` +${structures.length-1}`:''}`}:{})};
+    urgent={tone:'injury',text:`Injury${atCheckpoint('surgicalInjuryV1')} · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`,...(structures.length?{detail:`${structures[0]}${structures.length>1?` +${structures.length-1}`:''}`}:{})};
   }else if(truth&&finite(truth.navigationErrorMm)&&truth.navigationErrorMm>=1)
     urgent={tone:'navigation',text:`Rehearsal truth · navigation off ${mm(truth.navigationErrorMm)}`};
   return {elapsed,removed,bloodLoss,urgent};
