@@ -825,6 +825,9 @@ class BridgeSession:
                 if workspace.pop(key, None) is not None:
                     result["withheldTrainingReason"] = "saved_training_requires_current_validation"
         result.pop("route_search", None)
+        source_reference = result.pop("preparedRehearsalSource", None)
+        if source_reference:
+            result["preparedStudyScan"] = source_reference["scanLabel"]
         return result
 
     @staticmethod
@@ -1625,12 +1628,26 @@ class BridgeSession:
             progress(0.1, "Creating the synthetic geometry fixture")
             return self._install_case(create_synthetic_case(tuple(shape)), {}, request)
         if operation == "loadCase":
-            _keys(args, {"path"})
+            _keys(args, {"path", "preparedRehearsalSource"})
             path = _path(args.get("path"), kind="case")
             progress(0.1, "Checking saved imaging and source versions")
             from .workspace_bundle import load_workspace
             case,artifacts,saved=load_workspace(path,cancelled=request.cancelled.is_set)
             request.check()
+            from .anatomy_preparation import PREPARED_SOURCE, prepared_source_location, recover_prepared_source
+            reference = args.get(PREPARED_SOURCE, artifacts.get(PREPARED_SOURCE))
+            location = prepared_source_location(reference)
+            if location is None or not location[0].is_dir():
+                try:
+                    nearby = recover_prepared_source(case, path)
+                except (ValueError, OSError):
+                    nearby = None
+                if nearby is not None and (location is None or nearby["sha256"] == reference["sha256"]):
+                    reference = nearby
+            if prepared_source_location(reference) is not None:
+                artifacts[PREPARED_SOURCE] = reference
+            else:
+                artifacts.pop(PREPARED_SOURCE, None)
             if 'nativeStudyReplay' in artifacts:
                 from .surgical_study_replay import validate_saved_binding
                 validate_saved_binding(case, artifacts)
@@ -1697,16 +1714,32 @@ class BridgeSession:
                     "clinicalDeficitProbability": None, "clinicalRiskReason": "no_validated_clinical_outcome_model"}
         if operation == "operativeSourceSurfaces":
             # Read-only display surfaces of this exact case version (surgical_source_surfaces); never an engine input.
-            _keys(args, {"caseHash", "casePath", "assetPath"})
+            _keys(args, {"caseHash", "casePath", "assetPath", "rebuild"})
             entry = self._get_case(args.get("caseHash"))
             paths = {key: Path(_string(args[key], key)).expanduser() for key in ("casePath", "assetPath")
                      if args.get(key) is not None}
             if any(not path.is_absolute() for path in paths.values()):
                 raise BridgeError("INVALID_PATH", "File paths must be absolute")
             from .surgical_source_surfaces import bridge_result
-            result = bridge_result(entry.case, encode=self.transfers.array, case_path=paths.get("casePath"),
-                                   asset_path=paths.get("assetPath"), check=request.check)
-            if result.get("code") == "ASSET_NOT_FOUND" and "assetPath" not in paths:
+            from .anatomy_preparation import PREPARED_SOURCE, prepared_surface_asset
+            reference = entry.artifacts.get(PREPARED_SOURCE)
+            if reference is not None:
+                try:
+                    asset = prepared_surface_asset(thaw_json(reference), case_hash=entry.case.semantic_hash,
+                                                   rebuild=args.get("rebuild") is True,
+                                                   check=request.check, progress=progress)
+                except (ValueError, OSError, RuntimeError):
+                    asset = None
+                result = (bridge_result(entry.case, encode=self.transfers.array, asset_path=asset, check=request.check)
+                          if asset is not None else {"caseHash": entry.case.semantic_hash, "status": "unavailable",
+                                                     "code": "PREPARED_SURFACES_MISSING",
+                                                     "reason": "The saved operative surfaces could not be restored."})
+                if result["status"] == "unavailable":
+                    result["canRebuild"] = True
+            else:
+                result = bridge_result(entry.case, encode=self.transfers.array, case_path=paths.get("casePath"),
+                                       asset_path=paths.get("assetPath"), check=request.check)
+            if reference is None and result.get("code") == "ASSET_NOT_FOUND" and "assetPath" not in paths:
                 # A saved state copied away from its asset: try the declared asset folders. The asset is
                 # admitted only if it was built for this exact case (read_asset checks case and host hashes).
                 for folder in _source_surface_dirs():
@@ -2110,7 +2143,8 @@ class BridgeRuntime:
             replay_admission = (operation == 'surgicalRehearsal' and args.get('command') in
                                 {'inspect', 'seek', 'seekFrame', 'selectBranch', 'undo', 'redo', 'selectScene'})
             preparation_comparison = operation == 'surgicalRehearsal' and args.get('command') == 'generatePreparations'
-            maximum_timeout = 3600000 if operation in ('surgicalLiveLoop', 'surgicalEpisode') else 1800000 if operation == 'anatomyReconstruct' else 3600000 if replay_admission or operation == "anatomyPrepare" and args.get("action") in {"run", "rehearsalRun", "rehearsalExplore"} else 600000 if preparation_comparison else 300000
+            surface_rebuild = operation == 'operativeSourceSurfaces' and args.get('rebuild') is True
+            maximum_timeout = 3600000 if operation in ('surgicalLiveLoop', 'surgicalEpisode') else 1800000 if operation == 'anatomyReconstruct' or surface_rebuild else 3600000 if replay_admission or operation == "anatomyPrepare" and args.get("action") in {"run", "rehearsalRun", "rehearsalExplore"} else 600000 if preparation_comparison else 300000
             if type(timeout) is not int or not 100 <= timeout <= maximum_timeout:
                 raise BridgeError("INVALID_ARGUMENT", f"timeoutMs must be an integer between 100 and {maximum_timeout}")
             if len(json.dumps(message, allow_nan=False).encode()) > MAX_REQUEST_BYTES:

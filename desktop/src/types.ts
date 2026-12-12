@@ -543,7 +543,7 @@ export interface ResectionApi extends TrainingApi {
   inspectObservedLandmarkUpdate?(args: InspectObservedLandmarkRequest): Promise<ObservedLandmarkResult>;
   inspectEvidence(args?: Record<string, unknown>): Promise<unknown>;
   /** Read-only source-resolution display surfaces beside the opened host-rehearsal case. */
-  operativeSourceSurfaces?(args: { caseHash: string }): Promise<unknown>;
+  operativeSourceSurfaces?(args: { caseHash: string; rebuild?: boolean }): Promise<unknown>;
   cancel(requestId: string): Promise<unknown>;
   readAsset(assetId: string): Promise<Uint8Array>;
   onEvent(callback: (event: BridgeEvent) => void): () => void;

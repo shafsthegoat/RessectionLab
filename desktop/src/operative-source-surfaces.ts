@@ -112,7 +112,7 @@ export interface OperativeSourceAsset {
 export type SourceSurfaceStatus =
   | {status: 'loading'; caseHash: string}
   | {status: 'available'; caseHash: string; asset: OperativeSourceAsset}
-  | {status: 'unavailable'; caseHash: string; code: string; reason: string};
+  | {status: 'unavailable'; caseHash: string; code: string; reason: string; canRebuild?: boolean};
 
 let loadedScalp: {caseHash:string; bounds:Bounds3} | undefined;
 
@@ -124,7 +124,7 @@ export function loadedSourceScalpBounds(caseHash:string):Bounds3|undefined {
 type Descriptor = {assetId?: string; data?: Uint8Array; dtype: string; shape: number[]; byteOrder: string; order: string; byteLength: number; sha256: string};
 const ARRAY_TYPES = {float32: Float32Array, int32: Int32Array, uint32: Uint32Array, uint8: Uint8Array} as const;
 type ArrayType = keyof typeof ARRAY_TYPES;
-type Api = {operativeSourceSurfaces?: (args: {caseHash: string}) => Promise<unknown>; readAsset: (id: string) => Promise<Uint8Array>};
+type Api = {operativeSourceSurfaces?: (args: {caseHash: string; rebuild?: boolean}) => Promise<unknown>; readAsset: (id: string) => Promise<Uint8Array>};
 const MAX_SOURCE_BYTES = 512 * 1024 ** 2;
 
 function record(value: unknown, what: string): Record<string, unknown> {
@@ -144,13 +144,14 @@ export function checkedDescriptor(raw: unknown, key: string, dtype: ArrayType, w
 }
 
 /** Request and read the source surfaces of an open host-rehearsal case. */
-export async function loadOperativeSourceSurfaces(api: Api, caseHash: string): Promise<SourceSurfaceStatus> {
+export async function loadOperativeSourceSurfaces(api: Api, caseHash: string, rebuild = false): Promise<SourceSurfaceStatus> {
   const started = performance.now();
   if (!api.operativeSourceSurfaces) return {status: 'unavailable', caseHash, code: 'NOT_SUPPORTED', reason: 'this build has no source-surface operation'};
-  const reply = record(await api.operativeSourceSurfaces({caseHash}), 'reply');
+  const reply = record(await api.operativeSourceSurfaces(rebuild ? {caseHash, rebuild} : {caseHash}), 'reply');
   if (reply.caseHash !== caseHash) throw Error('Source surfaces belong to another case');
   if (reply.status !== 'available')
-    return {status: 'unavailable', caseHash, code: String(reply.code ?? 'UNAVAILABLE'), reason: String(reply.reason ?? 'no source-surface asset')};
+    return {status: 'unavailable', caseHash, code: String(reply.code ?? 'UNAVAILABLE'),
+      reason: String(reply.reason ?? 'no source-surface asset'), canRebuild: reply.canRebuild === true};
   const header = record(reply.header, 'header'), arrays = record(reply.arrays, 'arrays');
   let bytes = 0;
   const queue: Array<() => Promise<void>> = [];

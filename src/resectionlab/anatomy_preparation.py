@@ -436,6 +436,146 @@ REHEARSAL_STAGES = (
     ("start", "Position the instruments", ("cusa-standoff.ressectionlab", "operative-source-surfaces.npz", "prepared-start.json")),
 )
 
+PREPARED_SOURCE = "preparedRehearsalSource"
+
+
+def prepared_source(collection, start, sha256):
+    """Reference the study's existing surface asset without duplicating it in a save."""
+    scan = next((row for row in collection.document["series"]
+                 if row["id"] == collection.document.get("reference_series")), {})
+    label = str(scan.get("label") or scan.get("modality") or "Source imaging")[:256]
+    return {"studyRoot": str(collection.root), "start": str(start.relative_to(collection.root)),
+            "sha256": sha256, "scanLabel": label}
+
+
+def prepared_source_location(reference):
+    if not isinstance(reference, dict) or set(reference) != {"studyRoot", "start", "sha256", "scanLabel"}:
+        return None
+    if not all(isinstance(value, str) for value in reference.values()):
+        return None
+    root = Path(reference["studyRoot"])
+    if (not root.is_absolute() or not _receipt_key(reference["sha256"]) or len(reference["scanLabel"]) > 256
+            or not re.fullmatch(r"rehearsal-cache/[a-f0-9]{64}/(?:field-v2/)?(?:corridor-b/)?start",
+                                reference["start"])):
+        return None
+    start = root / reference["start"]
+    try:
+        inside = start.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):
+        return None
+    if not inside:
+        return None
+    return root, start
+
+
+def recover_prepared_source(case, package):
+    """Locate an older save's study cache using the exact asset case identity."""
+    from .surgical_source_surfaces import ASSET_NAME, source_asset_header
+
+    if not case.metadata.get("surgical_properties", {}).get("preparedExposureV1"):
+        return None
+    cache = next((parent for parent in package.parents if parent.name == "rehearsal-cache"), None)
+    if cache is None or not (cache.parent / "patient-anatomy.json").is_file():
+        return None
+    collection = PatientImagingCollection(cache.parent)
+    for key, receipt in _receipts(collection).items():
+        parts = key.split(":")
+        if parts[0] != "rehearsal" or parts[-1] != "start" or receipt["status"] != "cached":
+            continue
+        variant = ("field-v2/" if "field-v2" in parts else "") + ("corridor-b/" if "b" in parts else "")
+        start = cache / parts[1] / variant / "start"
+        sha256 = next((row["sha256"] for row in receipt["outputs"] if row["id"] == ASSET_NAME), None)
+        reference = prepared_source(collection, start, sha256)
+        if not prepared_source_location(reference):
+            continue
+        summary = start / "prepared-start.json"
+        if summary.is_file() and summary.stat().st_size <= 1024 ** 2:
+            try:
+                saved_case = json.loads(summary.read_text()).get("caseHash")
+            except (OSError, ValueError, AttributeError):
+                saved_case = None
+            if saved_case == case.semantic_hash:
+                return reference
+        for directory in (start, start.parent / "pia"):
+            try:
+                header = source_asset_header(directory / ASSET_NAME)
+            except (OSError, ValueError):
+                continue
+            if header.get("operativeCaseHash") == case.semantic_hash:
+                return reference
+    return None
+
+
+def prepared_surface_asset(reference, *, case_hash=None, rebuild=False, check=lambda: None, progress=lambda *_: None):
+    """Resolve the exact asset, or rebuild just the display stages from the cached opening."""
+    from .patient_anatomy import file_hash
+    from .surgical_source_surfaces import ASSET_NAME, source_asset_header
+
+    location = prepared_source_location(reference)
+    if location is None:
+        return None
+    root, start = location
+    stage_root = start.parent
+    destination = start / ASSET_NAME
+
+    def matches(path):
+        try:
+            return (not path.is_symlink() and path.is_file() and path.stat().st_size <= 1024 ** 3
+                    and file_hash(path, check=check) == reference["sha256"])
+        except OSError:
+            return False
+
+    for path in (destination, stage_root / "pia" / ASSET_NAME):
+        if matches(path):
+            return path
+    if not rebuild or not (root / "patient-anatomy.json").is_file():
+        return None
+    collection = PatientImagingCollection(root)
+    paths = {name: stage_root / name for name, _, _ in REHEARSAL_STAGES}
+    relative = Path(reference["start"])
+    paths["host"] = root / "rehearsal-cache" / relative.parts[1] / "host"
+    if not (paths["opening"] / "host-rehearsal.ressectionlab").is_file():
+        return None
+
+    with _exclusive(collection), tempfile.TemporaryDirectory(dir=stage_root) as scratch:
+        progress(.1, "Rebuilding the patient’s operative surfaces")
+        scratch = Path(scratch)
+        key = f"rehearsal:{relative.parts[1]}:" + ("field-v2:" if "field-v2" in relative.parts else "")
+        if "corridor-b" in relative.parts:
+            key += "b:"
+        receipts = _receipts(collection)
+        if not any(row["id"] == ASSET_NAME and row["sha256"] == reference["sha256"]
+                   for row in receipts.get(key + "start", {}).get("outputs", [])):
+            return None
+        vessels = "vesselMask" in json.loads((paths["host"] / "host-sources.json").read_text())
+        # Reuse the closest checked predecessor. A lost final asset must not
+        # invalidate a saved physical state or its preparation receipts.
+        cached = None
+        for name, _, outputs in reversed(REHEARSAL_STAGES[2:4]):
+            if name == "vessels" and not vessels:
+                continue
+            expected = {row["id"]: row["sha256"] for row in receipts.get(key + name, {}).get("outputs", [])}
+            if expected.keys() == set(outputs) and all(
+                    (paths[name] / member).is_file() and file_hash(paths[name] / member, check=check) == expected[member]
+                    for member in outputs):
+                cached = name
+                break
+        stages = {"vessels": ("pia",), "surfaces": ("vessels", "pia"), None: ("surfaces", "vessels", "pia")}
+        for name in stages[cached]:
+            if name == "vessels" and not vessels:
+                continue
+            paths[name] = scratch / name
+            _rehearsal_stage(name, paths[name], paths, collection, None, check,
+                             lambda: progress({"surfaces": .2, "vessels": .5, "pia": .7}[name],
+                                              "Rebuilding the patient’s operative surfaces"))
+        rebuilt = paths["pia"] / ASSET_NAME
+        if not matches(rebuilt) or source_asset_header(rebuilt).get("operativeCaseHash") != case_hash:
+            return None
+        check()
+        start.mkdir(exist_ok=True)
+        os.replace(rebuilt, destination)
+        return destination
+
 
 def _rehearsal_stage(name, output, paths, collection, inputs, check, log, candidate=None):
     from argparse import Namespace
@@ -452,7 +592,7 @@ def _rehearsal_stage(name, output, paths, collection, inputs, check, log, candid
             margin_mm=5., radius_range=(18., 30.), separation_deg=0., first=None,
             tilts=(3., 6., 9.), bearings=8, radius_step=2., corridors=1,
             budget_seconds=900., prepared_exposure=True, dural_margin_mm=7., candidate_rule=None,
-        ), check=check, log=lambda message: log(), compact=candidate is None, candidate=candidate)
+        ), check=check, log=lambda message: log(), compact=candidate is None, candidate=candidate, working_field=True)
     elif name == "surfaces":
         def surface_progress(_message):
             check()
@@ -539,14 +679,17 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
             return {"status": "blocked", "reason": "Review the available rehearsal corridors again.", "outcomes": []}
         candidate = {"hostCaseHash": record["hostCaseHash"], "chosen": corridor["candidate"]} if corridor else None
         alternative = corridor_id == "b"
-        paths = {name: collection.path(f"rehearsal-cache/{input_key}/"
-                                      f"{'corridor-b/' if alternative and name != 'host' else ''}{name}")
+        def variant(corridor):
+            return "field-v2/corridor-b" if corridor == "b" else "field-v2"
+
+        paths = {name: root / name if name == "host" else root / variant(corridor_id) / name
                  for name, _, _ in REHEARSAL_STAGES}
 
         def published_corridor(row):
             result = {k: v for k, v in row.items() if k != "candidate"}
-            prefix = root / "corridor-b" if row["id"] == "b" else root
-            proof = receipts.get(f"rehearsal:{input_key}:{'b:' if row['id'] == 'b' else ''}start", {})
+            prefix = root / variant(row["id"])
+            key = f"rehearsal:{input_key}:field-v2:{'b:' if row['id'] == 'b' else ''}"
+            proof = receipts.get(key + "start", {})
             start = prefix / "start"
             package = start / "cusa-standoff.ressectionlab"
             if proof.get("status") == "cached" and package.is_file():
@@ -559,10 +702,17 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                     json.loads((start / "prepared-start.json").read_text()),
                     json.loads((prefix / "opening/opening-rule.json").read_text()), row,
                 )
+            else:
+                failure = next((receipts[key + name]["reason"] for name, _, _ in REHEARSAL_STAGES[1:]
+                                if receipts.get(key + name, {}).get("status") == "failed"), None)
+                if failure:
+                    result["refusal"] = failure
             return result
 
         def stage_key(name):
-            return f"rehearsal:{input_key}:{'b:' if alternative and name != 'host' else ''}{name}"
+            if name == "host":
+                return f"rehearsal:{input_key}:host"
+            return f"rehearsal:{input_key}:field-v2:{'b:' if alternative else ''}{name}"
 
         outcomes = []
         ready = True
@@ -610,8 +760,8 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                     for downstream, _, _ in REHEARSAL_STAGES[index + 1:]:
                         receipts.pop(stage_key(downstream), None)
                         if name == "host":
-                            for variant in ("", "b:"):
-                                receipts.pop(f"rehearsal:{input_key}:{variant}{downstream}", None)
+                            for corridor_prefix in ("", "b:"):
+                                receipts.pop(f"rehearsal:{input_key}:field-v2:{corridor_prefix}{downstream}", None)
                     if name == "host":
                         proposal.unlink(missing_ok=True)
                     _checkpoint(collection, receipts)
@@ -624,7 +774,7 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                             raise error
 
                     shutil.rmtree(output, onexc=tolerate_removed_sidecar)
-                root.mkdir(parents=True, exist_ok=True)
+                output.parent.mkdir(parents=True, exist_ok=True)
 
                 try:
                     _rehearsal_stage(name, output, paths, collection, inputs, check,
@@ -713,8 +863,11 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                   "outcomes": outcomes, "wallSeconds": time.monotonic() - started}
         if ready:
             result["packagePath"] = str(paths["start"] / "cusa-standoff.ressectionlab")
+            surface_sha = next(row["sha256"] for row in receipts[stage_key("start")]["outputs"]
+                               if row["id"] == "operative-source-surfaces.npz")
+            result[PREPARED_SOURCE] = prepared_source(collection, paths["start"], surface_sha)
             if run:
-                if corridor is not None:
-                    result["corridors"] = [published_corridor(corridor)]
                 publish(1., "Ready to rehearse")
+        if run and corridor is not None:
+            result["corridors"] = [published_corridor(corridor)]
         return result

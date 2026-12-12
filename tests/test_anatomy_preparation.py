@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import nibabel as nib
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 
 from resectionlab import anatomy_preparation as preparation
 from resectionlab.anatomy_package import open_package, save_package
-from resectionlab.patient_anatomy import PatientImagingCollection
+from resectionlab.patient_anatomy import PatientImagingCollection, file_hash
 
 
 def _study(tmp_path):
@@ -18,6 +19,67 @@ def _study(tmp_path):
     study.add_series(image, series_id="s", modality="T1")
     study.save()
     return study
+
+
+def test_saved_surface_reference_uses_the_matching_digest_from_the_study(tmp_path):
+    from resectionlab.surgical_source_surfaces import ASSET_NAME
+
+    study = _study(tmp_path)
+    field = study.root / "rehearsal-cache" / ("a" * 64) / "field-v2" / "corridor-b"
+    start, pia = field / "start", field / "pia"
+    start.mkdir(parents=True)
+    pia.mkdir()
+    original = pia / ASSET_NAME
+    original.write_bytes(b"original surface")
+    companion = start / ASSET_NAME
+    companion.write_bytes(b"wrong surface")
+    reference = preparation.prepared_source(study, start, file_hash(original))
+    assert preparation.prepared_surface_asset(reference) == original
+
+    companion.write_bytes(original.read_bytes())
+    assert preparation.prepared_surface_asset(reference) == companion
+    original.unlink()
+    companion.unlink()
+    assert preparation.prepared_surface_asset(reference) is None
+    assert preparation.prepared_surface_asset({**reference, "start": "../start"}) is None
+
+
+def test_rebuild_reuses_cached_working_surfaces_and_publishes_the_exact_saved_asset(tmp_path, monkeypatch):
+    from resectionlab.surgical_source_surfaces import ASSET_NAME, SCHEMA, write_asset
+
+    study = _study(tmp_path)
+    input_key = "a" * 64
+    cache = study.root / "rehearsal-cache" / input_key
+    field = cache / "field-v2"
+    for directory in (cache / "host", field / "opening", field / "surfaces"):
+        directory.mkdir(parents=True)
+    (cache / "host/host-sources.json").write_text("{}")
+    (field / "opening/host-rehearsal.ressectionlab").touch()
+    (field / "surfaces" / ASSET_NAME).write_bytes(b"cached working surfaces")
+    case_hash = "sha256:" + "b" * 64
+    original = tmp_path / ASSET_NAME
+    write_asset({"header": {"schema": SCHEMA, "operativeCaseHash": case_hash}, "arrays": {}}, original)
+    reference = preparation.prepared_source(study, field / "start", file_hash(original))
+    preparation._checkpoint(study, {
+        f"rehearsal:{input_key}:field-v2:{name}": {
+            "status": "cached", "reason": "Fixture", "inputKey": input_key, "elapsedSeconds": 0.,
+            "outputs": [{"id": ASSET_NAME, "sha256": checksum}],
+        } for name, checksum in (
+            ("surfaces", file_hash(field / "surfaces" / ASSET_NAME)), ("start", reference["sha256"]),
+        )
+    })
+
+    def rebuild(name, output, paths, *args):
+        assert name == "pia"
+        assert paths["surfaces"] == field / "surfaces"
+        output.mkdir()
+        (output / ASSET_NAME).write_bytes(original.read_bytes())
+
+    monkeypatch.setattr(preparation, "_rehearsal_stage", rebuild)
+    assert preparation.prepared_surface_asset(reference, case_hash="another-case", rebuild=True) is None
+    restored = preparation.prepared_surface_asset(reference, case_hash=case_hash, rebuild=True)
+    assert restored == field / "start" / ASSET_NAME
+    assert restored.read_bytes() == original.read_bytes()
 
 
 def _job(job_id, *, environment=1, depends_on=()):
@@ -148,13 +210,14 @@ def test_rehearsal_resumes_stages_and_rebuilds_changed_artifacts(tmp_path, monke
     assert all(stage["elapsedSeconds"] >= 0. for stage in result["outcomes"])
     assert [stage["status"] for stage in result["outcomes"]] == ["cached"] + ["complete"] * 5
     assert calls == ["host", "opening", "opening", "surfaces", "vessels", "pia", "start"]
-    assert result["packagePath"] == str(next(study.root.glob("rehearsal-cache/*/start/cusa-standoff.ressectionlab")))
+    start = Path(result["packagePath"]).parent
+    assert start == next(study.root.glob("rehearsal-cache/*/field-v2/start"))
     warm = preparation.prepare_for_rehearsal(study, run=True)
     assert [stage["status"] for stage in warm["outcomes"]] == ["cached"] * 6
-    next(study.root.glob("rehearsal-cache/*/pia/source-pial-boundary.ressectionlab")).write_text("changed")
+    (start.parent / "pia/source-pial-boundary.ressectionlab").write_text("changed")
     preparation.prepare_for_rehearsal(study, run=True)
     assert calls[-2:] == ["pia", "start"]
-    next(study.root.glob("rehearsal-cache/*/opening/opening-rule.json")).unlink()
+    (start.parent / "opening/opening-rule.json").unlink()
     opening_blocker = "PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:Scalp skin"
     blocked = preparation.prepare_for_rehearsal(study, run=True)
     assert blocked["status"] == "failed"

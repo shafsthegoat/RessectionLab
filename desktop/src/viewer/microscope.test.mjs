@@ -59,6 +59,23 @@ test('prepared working column stays in the aperture with the inserted shaft at a
   const column=Math.round(entry.x)*31+Math.round(entry.y);
   assert(columns.some(([start,count])=>column>=start&&column<start+count));
 });
+test('the prepared microscope looks past a reflected sheet without losing the working point',()=>{
+  const centre=[15,15,20],target=[15,15,12],blocker=new THREE.Vector3(15,15,25);
+  const columns=Array.from({length:17},(_,i)=>[(i+7)*31+7,17]);
+  const view={
+    scene:{shape:[31,31,41],affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]},
+    operativeExposureV1:{exteriorNormalRas:[0,0,1],
+      preparedExposure:{duralOpening:{centerRasMm:centre,radiusMm:8,columnRuns:columns}},
+      bodies:{dura:{hingeOriginMm:[15,7,20],centersMm:[blocker.toArray()]}}},
+    physics:{brain:{declaration:{centerRasMm:target}}},slots:{}};
+  const camera=microscopeCamera(exposureMicroscope(view));
+  const ray=new THREE.Line3(new THREE.Vector3(...camera.target),new THREE.Vector3(...camera.position));
+  assert.deepEqual(camera.target,target);
+  assert(ray.closestPointToPoint(blocker,true,new THREE.Vector3()).distanceTo(blocker)>Math.sqrt(3)/2);
+  const entry=ray.at((centre[2]-target[2])/(camera.position[2]-target[2]),new THREE.Vector3());
+  const column=Math.round(entry.x)*31+Math.round(entry.y);
+  assert(columns.some(([start,count])=>column>=start&&column<start+count));
+});
 test('prepared scalp overview fits the head beyond the source grid in compact and wide panes',()=>{
   const view={scene:{shape:[151,131,187],affine:[[1,0,0,-75],[0,1,0,-65],[0,0,1,-100],[0,0,0,1]]},
     operativeExposureV1:{exteriorNormalRas:[.6,0,.8],preparedExposure:{}}};

@@ -277,7 +277,8 @@ function bindOperations() {
       if(!prepared?.packagePath&&corridorId===undefined&&prepared?.status==='available')
         prepared=await engine.request('anatomyPrepare',{...status,corridorId:'b'},300000);
       if(!prepared?.packagePath||!await allowNavigation())return null;
-      const source=await engine.request('loadCase',{path:prepared.packagePath},300000);
+      const source=await engine.request('loadCase',{path:prepared.packagePath,
+        preparedRehearsalSource:prepared.preparedRehearsalSource},300000);
       rememberReplayMode(source);
       casePaths.set(source.caseHash,prepared.packagePath);
       currentCasePath=null;
@@ -543,9 +544,11 @@ function bindOperations() {
   // transfer files until the next case install; the renderer reads each array as a
   // transfer asset, whose bytes the asset registry checks against the engine's digest.
   handle('operativeSourceSurfaces', async args => {
-    args=plainArgs(args, ['caseHash']);
+    args=plainArgs(args, ['caseHash','rebuild']);
     const casePath=casePaths.get(args.caseHash)??currentCasePath;
-    return engine.request('operativeSourceSurfaces', {caseHash:args.caseHash,...(casePath&&path.isAbsolute(casePath)?{casePath}:{})}, 120000);
+    const rebuild=args.rebuild===true;
+    return engine.request('operativeSourceSurfaces', {caseHash:args.caseHash,...(rebuild?{rebuild}:{}),
+      ...(casePath&&path.isAbsolute(casePath)?{casePath}:{})}, rebuild?1800000:120000);
   });
   handle('trainPatient', args => engine.request('trainPatient', plainArgs(args, ['caseHash', 'budgetSeconds', 'seed', 'routeId', 'resumeRunId']), 300000));
   handle('listRuns', args => engine.request('listRuns', plainArgs(args, ['caseHash'])));

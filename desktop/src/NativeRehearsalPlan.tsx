@@ -95,12 +95,13 @@ export function useNativeRehearsalPlan(workspace:NativeWorkspace, active:boolean
         if(scope.current!==key)return;
         if(next.status!=='prepared'){
           const reason=next.reason??next.outcomes.find(stage=>stage.status==='failed')?.reason??'The opening could not be prepared.';
-          setError(previous=>[previous,`Corridor ${id.toUpperCase()} · ${reason}`].filter(Boolean).join(' '));
+          if(!next.corridors?.some(row=>row.refusal))
+            setError(previous=>[previous,`Corridor ${id.toUpperCase()} · ${reason}`].filter(Boolean).join(' '));
           completed.delete(id);
         }else {
           completed.add(id);
-          for(const row of next.corridors??[])published.set(row.id,row);
         }
+        for(const row of next.corridors??[])published.set(row.id,row);
         setPlan({key,result:{...result,corridors:[...published.values()],preparedCorridorIds:[...completed]}});
       }
     }catch(error){
@@ -181,6 +182,7 @@ function RehearsalProgress({plan}:{plan:ReturnType<typeof useNativeRehearsalPlan
 
 export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehearsalPlan>}){
   const row=plan.corridors.find(item=>item.id===plan.selected);
+  const field=row?.prepared?.workingField;
   const failure=plan.result?.reason??plan.result?.outcomes.find(stage=>stage.status==='failed')?.reason;
   return <section className="operative-inspector" aria-label="Rehearsal corridors">
     <h2>Rehearsal corridors</h2>
@@ -211,7 +213,8 @@ export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehe
           type="button" aria-label={`Corridor ${item.id.toUpperCase()}`} aria-pressed={item.id===plan.selected}
           disabled={plan.busy} onClick={()=>plan.select(item.id)}>
           <span className="approach-card-heading"><b>Corridor {item.id.toUpperCase()}</b>
-            {plan.ready.includes(item.id)&&<span>Ready to rehearse</span>}</span>
+            {plan.ready.includes(item.id)?<span>{item.prepared?.workingField?.limited?'Limited working field':'Ready to rehearse'}</span>:
+              item.refusal&&<span>Preparation refused</span>}</span>
           <span>{(item.prepared??item).depthMm.toFixed(1)} mm to lesion centre along axis · {item.lesionEvidence}</span>
         </button>)}
       </div>
@@ -222,20 +225,34 @@ export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehe
           onClick={()=>void plan.prepare(plan.corridors.map(item=>item.id))}>Prepare both</button>}
       </div>
       {row&&<>
+        {row.refusal&&<p className="surgical-warning" role="status">{row.refusal}</p>}
         {row.prepared&&<h3>Proposed corridor</h3>}
         <CorridorValues geometry={row} lesionEvidence={row.lesionEvidence}/>
         {row.prepared&&<>
           <h3>Prepared corridor</h3>
           <CorridorValues geometry={row.prepared} lesionEvidence={row.lesionEvidence}/>
+          {field&&<dl className="surgical-declared-fields" aria-label="Prepared working field">
+            <div><dt>Visible cortex along the corridor · model estimate</dt><dd>{field.visibleCorticalAreaMm2.toFixed(0)} mm²</dd></div>
+            <div><dt>Clear shaft tilt around the working axis · model estimate</dt><dd>{field.workingConeHalfAngleDeg.toFixed(0)}° in each tested direction</dd></div>
+          </dl>}
+          {field?.limited&&<p className="surgical-warning" role="status"><strong>Limited working field.</strong>{' '}
+            The prepared opening passed the exposure checks. This model has less visible cortex or shaft room
+            than the rehearsal minimum of {field.minimumCorticalAreaMm2} mm² and {field.minimumConeHalfAngleDeg}°.</p>}
+          {row.prepared.straightReachPercent<row.straightReachPercent&&<p className="surgical-warning" role="status">
+            <strong>Less straight reach after preparation.</strong>{' '}
+            With the prepared window and working site, {(100-row.prepared.straightReachPercent).toFixed(1)}% of the lesion estimate lies
+            outside straight paths parallel to this axis. Compare the prepared values when choosing a corridor.</p>}
           <p>Registered cortical site · {coordinates(row.prepared.workingSite)} mm RAS</p>
           {row.prepared.scalpReflectionDeg!==null&&row.prepared.duralReflectionDeg!==null&&
             <p>Recorded reflection · scalp {row.prepared.scalpReflectionDeg.toFixed(1)}° · dura {row.prepared.duralReflectionDeg.toFixed(1)}°</p>}
           {row.prepared.reasons.map(reason=><p key={reason}>{reason}</p>)}
         </>}
       </>}
-      <p>UNKNOWN · tracts, function, vessel completeness</p>
+      <p>UNKNOWN · tracts, function, {plan.result?.evidence?.vesselStage===null?'vessels':'vessel completeness'}</p>
       <details><summary>How reach is estimated</summary>
         <p><strong>Axis projection.</strong> The share of lesion voxels behind the entry whose projection parallel to the corridor axis fits within the dural opening with 1 mm of room for the shaft. The proposal uses a circular window. The prepared corridor uses the saved footprint and the instrument's working axis. This calculation includes no obstacle checks along the path.</p>
+        <p><strong>Prepared working field.</strong> Visible cortex is the projected cortical area seen straight through the modeled opening.
+          Clear shaft tilt is the largest tested angle from the working axis that cleared the opening and modeled obstacles in every tested direction.</p>
         <p><strong>Research comparison · sampled CUSA reach with clearance.</strong> The share of lesion estimate volume near sampled tip sites with at least one straight CUSA path through the prepared dural window. The calculation tries several angles and checks clearance from modeled vessels and rigid tissue along the shaft and handpiece.</p>
       </details>
     </>}

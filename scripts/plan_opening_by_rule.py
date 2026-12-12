@@ -314,6 +314,7 @@ def prepared_corridor(host, package, start, opening_rule, proposed):
             'depthMm': depth, 'boneDiameterMm': 2. * planned['boneRadiusMm'],
             'duralDiameterMm': 2. * window['radiusMm'], 'straightReachPercent': 100. * float(np.mean(reached)),
             'nearestVesselMm': nearest, 'workingSite': site.tolist(), 'reasons': reasons,
+            'workingField': start.get('workingField'),
             'scalpReflectionDeg': math.degrees(exposure['initial']['scalpAngleRad']) if 'initial' in exposure else None,
             'duralReflectionDeg': math.degrees(exposure['initial']['duraAngleRad']) if 'initial' in exposure else None}
 
@@ -390,7 +391,7 @@ def settle_opening_candidate(engine, outward):
 
 
 def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempts=None, check=lambda: None,
-                      retry_scalp=False):
+                      retry_scalp=False, working_field=False):
     from resectionlab.surgical_exposure_geometry import MAX_ANGLE
     from resectionlab.surgical_host_rehearsal import build_host_rehearsal
 
@@ -412,6 +413,8 @@ def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempt
             prepared_attempts=attempts, prepared_check=check,
         )
 
+    if working_field:
+        return build({**prepared, 'workingField': True, 'scalpAngleRad': MAX_ANGLE})
     try:
         return build(prepared)
     except ValueError:
@@ -421,14 +424,16 @@ def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempt
     return build({**prepared, 'scalpAngleRad': MAX_ANGLE})
 
 
-def assess_prepared_candidate(host, axis, candidate, *, rule_schema, margin_mm, check=lambda: None, retry_scalp=False):
+def assess_prepared_candidate(host, axis, candidate, *, rule_schema, margin_mm, check=lambda: None, retry_scalp=False,
+                              working_field=False):
     rule_meta = {'schema': rule_schema, 'candidateRank': candidate['candidateRank'],
                  'marginMm': margin_mm, 'extentPercentile': EXTENT_PERCENTILE,
                  'normalSource': candidate['normalSource']}
     attempts = candidate['foldAttempts'] = []
     try:
         built = evaluate_prepared(host, axis, candidate['boneRadiusMm'], dural_margin_mm=candidate['duralMarginMm'],
-                                  rule_meta=rule_meta, attempts=attempts, check=check, retry_scalp=retry_scalp)
+                                  rule_meta=rule_meta, attempts=attempts, check=check, retry_scalp=retry_scalp,
+                                  **({'working_field': True} if working_field else {}))
     except ValueError as error:
         candidate.update(status='refused', reason=str(error))
         return None
@@ -491,7 +496,7 @@ def main():
 
 
 def plan_opening(args, *, check=lambda: None, log=lambda message: print(message, flush=True),
-                 candidate=None, compact=False):
+                 candidate=None, compact=False, working_field=False):
     from host_rehearsal_actions import KERF_COURSE_OUTSET_MM, OPENING_RULE_SCHEMA
     from resectionlab.imaging import load_case
     from resectionlab.surgical_host_rehearsal import host_roles
@@ -563,16 +568,19 @@ def plan_opening(args, *, check=lambda: None, log=lambda message: print(message,
         }
         if args.candidate_rule is not None:
             row_base['fromRule'] = str(args.candidate_rule)
-        for candidate_rank, candidate_radius in enumerate(radius_ladder(radius, 0., min(low, radius), radius,
-                                                                         args.radius_step)):
+        radii = (radius_ladder(extent, args.margin_mm, low, high, 0.) if working_field else
+                 radius_ladder(radius, 0., min(low, radius), radius, args.radius_step))
+        for candidate_rank, candidate_radius in enumerate(radii):
             check()
             if time.perf_counter() - started >= args.budget_seconds:
                 budget_spent = True
                 break
             row = dict(row_base, candidateRank=candidate_rank, boneRadiusMm=candidate_radius,
                        exposureShortfallMm=round(max(0., extent + args.margin_mm - candidate_radius), 2))
-            built = assess_prepared_candidate(host, axis, row, rule_schema=OPENING_RULE_SCHEMA,
-                                              margin_mm=args.margin_mm, check=check, retry_scalp=candidate is not None)
+            built = assess_prepared_candidate(host, axis, row,
+                                              rule_schema='resectionlab.opening-by-rule.field-v2' if working_field else OPENING_RULE_SCHEMA,
+                                              margin_mm=args.margin_mm, check=check, retry_scalp=candidate is not None,
+                                              **({'working_field': True} if working_field else {}))
             tried.append(row)
             log(json.dumps(row))
             receipt.write_text(json.dumps(record, indent=1) + '\n')

@@ -262,7 +262,7 @@ def prepared_removed_cells(scene):
     return cells
 
 
-def prepared_corridor_blocker(engine, site, *, check_vessels):
+def prepared_corridor_blocker(engine, site, *, check_vessels, direction=None):
     """Screen an axial CUSA corridor against the prepared footprint and posed obstacles."""
     from scipy.ndimage import binary_fill_holes
     from .surgical_tool_profiles import CUSA_FLAT_TIP_RADIUS_MM
@@ -271,22 +271,29 @@ def prepared_corridor_blocker(engine, site, *, check_vessels):
     exposure = scene.properties[PROPERTY]
     config = exposure['bodies']
     outward = np.asarray(exposure['exterior']['normalRas'])
+    axis = outward if direction is None else direction
+    alignment = axis @ outward
     radius = CUSA_FLAT_TIP_RADIUS_MM
+    aperture_radius = radius if direction is None else radius / alignment
     pitch = np.linalg.norm(scene.affine[:3, :2], axis=0)
-    ij = scene.inverse[:2, :3] @ site + scene.inverse[:2, 3]
+    crossing = site
+    if direction is not None:
+        window = np.asarray(config['dura']['restCenterMm'])
+        crossing = site + axis * ((window - site) @ outward / alignment)
+    ij = scene.inverse[:2, :3] @ crossing + scene.inverse[:2, 3]
     field = np.zeros(scene.shape[:2], dtype=bool)
     field.flat[np.asarray(config['dura']['cells']) // scene.shape[2]] = True
     # Air or vessels may already occupy holes inside the source flap footprint.
     field = binary_fill_holes(field)
-    low = np.ceil(ij - radius / pitch - .5).astype(int)
-    high = np.floor(ij + radius / pitch + .5).astype(int)
+    low = np.ceil(ij - aperture_radius / pitch - .5).astype(int)
+    high = np.floor(ij + aperture_radius / pitch + .5).astype(int)
     for i in range(low[0], high[0] + 1):
         for j in range(low[1], high[1] + 1):
             gap = np.maximum(np.abs(ij - [i, j]) - .5, 0.) * pitch
-            if gap @ gap <= radius ** 2 and not (0 <= i < field.shape[0] and 0 <= j < field.shape[1] and field[i, j]):
+            if gap @ gap <= aperture_radius ** 2 and not (0 <= i < field.shape[0] and 0 <= j < field.shape[1] and field[i, j]):
                 return 'OUTSIDE_DURAL_FOOTPRINT'
     exterior = scene.points([scene.labels.size - 1])[0] + radius * outward
-    end = site + ((exterior - site) @ outward) * outward
+    end = site + ((exterior - site) @ outward / alignment) * axis
     sweep = [(site, end, radius, 'shaft')]
     for obj in engine.state[PROPERTY]['objects']:
         if pair_conflict(sweep, object_envelopes(engine, obj)):
@@ -306,6 +313,53 @@ def prepared_corridor_blocker(engine, site, *, check_vessels):
         if name is not None:
             return ('REFLECTED_OR_PARKED:' if cell in engine._operative_body_for_cell else 'RETAINED:') + name
     return None
+
+
+def prepared_visible_cortex(engine):
+    """Centers of visible cortex columns through the dural footprint, viewed along the approach axis."""
+    scene = engine.scene
+    config = scene.properties[PROPERTY]['bodies']['dura']
+    depth = scene.shape[2]
+    columns = np.unique(np.asarray(config['cells']) // depth)
+    rays = columns[:, None] * depth + np.arange(depth)
+    occupied = engine.occupancy()[rays]
+    labels = np.where(occupied, scene.labels.flat[np.maximum(occupied - 1, 0)], 0).astype(np.int32)
+    blockers = [envelope for obj in engine.state[PROPERTY]['objects'] for envelope in object_envelopes(engine, obj)]
+    blockers.extend(engine._bone_rest)
+    for a, b, radius, _ in blockers:
+        cells = engine.cells(a, b, radius)
+        position = np.searchsorted(columns, cells // depth)
+        valid = (position < len(columns)) & (columns[np.minimum(position, len(columns) - 1)] == cells // depth)
+        labels[position[valid], cells[valid] % depth] = -1
+    top = depth - 1 - np.argmax(labels[:, ::-1] != 0, axis=1)
+    cortex = [row['id'] for row in scene.regions if row['name'] == 'Cerebral cortex']
+    visible = np.isin(labels[np.arange(len(columns)), top], cortex)
+    return scene.points(rays[visible, top[visible]])
+
+
+PREPARED_MIN_CORTEX_MM2 = 100.
+PREPARED_MIN_CONE_HALF_ANGLE_DEG = 6.
+
+
+def prepared_field_metrics(engine, site, *, check_vessels):
+    """Projected model area and the largest tested CUSA cone clear in every sampled bearing."""
+    lattice = engine.scene.affine[:3, :3]
+    area = len(prepared_visible_cortex(engine)) * np.linalg.norm(np.cross(lattice[:, 0], lattice[:, 1]))
+    basis = lattice / np.linalg.norm(lattice, axis=0)
+    bearings = np.deg2rad(np.arange(0, 360, 30))
+    lateral = np.cos(bearings)[:, None] * basis[:, 0] + np.sin(bearings)[:, None] * basis[:, 1]
+    cone = 0.
+    for angle in (3., 6., 9., 12., 15., 20., 25., 30.):
+        phi = math.radians(angle)
+        directions = math.cos(phi) * basis[:, 2] + math.sin(phi) * lateral
+        if any(prepared_corridor_blocker(engine, site, check_vessels=check_vessels, direction=ray)
+               for ray in directions):
+            break
+        cone = angle
+    return {'visibleCorticalAreaMm2': float(area), 'workingConeHalfAngleDeg': cone,
+            'minimumCorticalAreaMm2': PREPARED_MIN_CORTEX_MM2,
+            'minimumConeHalfAngleDeg': PREPARED_MIN_CONE_HALF_ANGLE_DEG,
+            'limited': bool(area < PREPARED_MIN_CORTEX_MM2 or cone < PREPARED_MIN_CONE_HALF_ANGLE_DEG)}
 
 
 def _initialize_prepared(engine):
@@ -446,7 +500,8 @@ def validate_prepared_exposure(engine, *, park_hands=False):
         pos = centers(engine, name)
         ijk = np.rint(pos @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)
         if np.any(ijk < 0) or np.any(ijk >= engine.scene.shape):
-            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: moved {name} outside grid')
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: moved {name} outside grid '
+                             f'({ijk.min(axis=0).tolist()} to {ijk.max(axis=0).tolist()}, shape {engine.scene.shape})')
         moved_positions[name] = pos
     try:
         engine._occupancy_cache = None

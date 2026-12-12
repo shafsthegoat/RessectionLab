@@ -49,7 +49,11 @@ outcomes recorded alongside the anatomy preparation checkpoints.
 In **Plan**, choose a rehearsal corridor on the patient's reconstruction or
 prepare both options. The route and window overlay follows the study's
 registered physical coordinates. A prepared corridor shows its saved window
-and working site alongside the proposal, with the reasons for changes.
+and working site alongside the proposal, with the reasons for changes. The
+prepared measurements include the visible area of modeled cortex and the
+clear tilt around the working axis. **Limited working field** marks a
+guarded start with less than the declared rehearsal minimum. Plan keeps
+the reason when the lesion-sized opening fails the exposure checks.
 
 **Prepare for rehearsal** needs an intact full-head structural scan, labels
 for scalp skin and skull, and separate labels for cerebral cortex and white
@@ -82,7 +86,11 @@ to cancel and resume from completed stages. Preparation can proceed after
 a failed brain-region reconstruction if the required head, lesion and
 registration inputs are available.
 **Rehearse** opens the prepared corridor with its saved models and the
-instruments at the field. **Source and model details** holds the
+instruments at the field. A rehearsal save references its operative surface
+asset in the study cache by digest. Reopening restores the saved view and
+instruments under **Prepared field**. If the surface asset is missing,
+**Rebuild surfaces from study** uses the cached preparation and checks the
+result before showing the field. **Source and model details** holds the
 internal settings and action history details.
 
 ### Direct MRI tissue estimates with SIAM v2

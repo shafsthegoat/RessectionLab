@@ -1522,6 +1522,22 @@ def write_asset(asset, path):
     return header
 
 
+def source_asset_header(path):
+    """Read the small identity header without expanding any surface arrays."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            member = archive.getinfo(HEADER_KEY + '.npy')
+            if member.file_size > 4 * 1024 ** 2:
+                raise ValueError('SOURCE_SURFACES_INVALID: header exceeds its size budget')
+            with archive.open(member) as data:
+                header = json.loads(bytes(np.load(data, allow_pickle=False)).decode())
+    except (KeyError, zipfile.BadZipFile) as error:
+        raise ValueError('SOURCE_SURFACES_INVALID: no readable header') from error
+    if not isinstance(header, dict) or header.get('schema') != SCHEMA:
+        raise ValueError('SOURCE_SURFACES_SCHEMA: expected ' + SCHEMA)
+    return header
+
+
 def read_asset(path, *, case_hash=None, host_case_hash=None, verify=True):
     """Read and check an asset; refuses another case, another host, a wrong schema or a changed array."""
     with np.load(str(path), allow_pickle=False) as data:

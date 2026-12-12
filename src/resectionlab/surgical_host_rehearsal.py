@@ -426,7 +426,8 @@ def _horseshoe(shape, centre, radius, *, offset, hinge, axis_ij=(1., 0.), fwd_ij
     return inside[:, :, None]
 
 
-def _scalp_flap(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_margin_mm=SCALP_MARGIN_MM):
+def _scalp_flap(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_margin_mm=SCALP_MARGIN_MM,
+                scalp_hinge_margin_mm=SCALP_HINGE_MARGIN_MM):
     """Scalp flap footprint: the horseshoe, above the roof, outside any other tissue of its column.
 
     Only the scalp run from the skin surface down to the first other tissue
@@ -449,10 +450,11 @@ def _scalp_flap(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_margin
     floor = np.maximum(top, skin - int(round(SCALP_FLAP_DEPTH_MM * scale)))
     return roof & (k > floor[:, :, None]) & _horseshoe(
         shape, centre, (bone_radius_mm + scalp_margin_mm) * scale, offset=2. * scale,
-        hinge=(bone_radius_mm + SCALP_HINGE_MARGIN_MM) * scale)
+        hinge=(bone_radius_mm + scalp_hinge_margin_mm) * scale)
 
 
-def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm):
+def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_margin_mm=SCALP_MARGIN_MM,
+                    scalp_hinge_margin_mm=SCALP_HINGE_MARGIN_MM):
     """Assumed dissection plane under the scalp flap.
 
     The scalp flap is elevated in the loose areolar plane before it is
@@ -464,7 +466,8 @@ def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm):
     elevated too, so the burr and the cutter meet bone only. Returns the
     plane; ``role`` is updated in place.
     """
-    flap = _scalp_flap(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm)
+    flap = _scalp_flap(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
+                       scalp_margin_mm=scalp_margin_mm, scalp_hinge_margin_mm=scalp_hinge_margin_mm)
     scalp = (role['skin'] | role['subcutaneous']) & flap
     present = scalp.any(axis=2)
     deepest = np.argmax(scalp, axis=2)
@@ -487,7 +490,7 @@ def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm):
 
 
 def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., dural_margin_mm=7.,
-                   scalp_margin_mm=SCALP_MARGIN_MM, dural_hinge_mm=10.,
+                   scalp_margin_mm=SCALP_MARGIN_MM, scalp_hinge_margin_mm=SCALP_HINGE_MARGIN_MM, dural_hinge_mm=10.,
                    dural_axis_ij=(1., 0.), dural_fwd_ij=(0., -1.)):
     """Scalp, bone and dural bodies of one circular craniotomy under a horseshoe scalp flap.
 
@@ -502,7 +505,7 @@ def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., dural
     dural_radius = (bone_radius_mm - dural_margin_mm) * scale
     members = {
         'scalp': scalp & _scalp_flap(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
-                                     scalp_margin_mm=scalp_margin_mm),
+                                     scalp_margin_mm=scalp_margin_mm, scalp_hinge_margin_mm=scalp_hinge_margin_mm),
         'bone': bone & roof & _disc(shape, centre, bone_radius_mm * scale),
         'dura': role['dura'] & roof & _horseshoe(shape, centre, dural_radius, offset=0., hinge=dural_hinge_mm * scale,
                                                  axis_ij=dural_axis_ij, fwd_ij=dural_fwd_ij),
@@ -753,12 +756,29 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     if not math.isfinite(pilot_azimuth_deg) or abs(pilot_azimuth_deg) > 180.:
         raise ValueError('HOST_REHEARSAL_INVALID_PILOT_AZIMUTH')
     prepared_cfg = None
+    scalp_geometry = {}
     if prepared_exposure is not None:
         prepared_cfg = dict(prepared_exposure) if isinstance(prepared_exposure, dict) else {}
         mode = prepared_cfg.get('mode', 'supported-bodies')
         if mode != 'supported-bodies':
             raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: unsupported mode ' + str(mode))
         min_reach = float(math.ceil(2. * bone_radius_mm + 30.))
+        if prepared_cfg.get('workingField'):
+            from .surgical_exposure_geometry import MAX_ANGLE
+            from .surgical_operative_exposure import PREPARED_MIN_CONE_HALF_ANGLE_DEG
+            from .surgical_tool_profiles import CUSA_FLAT_TIP_RADIUS_MM
+
+            # Keep the full bone window clear through the height of the raised
+            # flap, including clearance for a CUSA shaft at the cone edge.
+            rise = 2. * bone_radius_mm + SCALP_FLAP_DEPTH_MM
+            clearance = CUSA_FLAT_TIP_RADIUS_MM + rise * math.tan(math.radians(PREPARED_MIN_CONE_HALF_ANGLE_DEG))
+            roll = SCALP_BEND_MM / MAX_ANGLE
+            scalp_geometry = {'scalp_margin_mm': max(SCALP_MARGIN_MM, math.ceil(clearance + 2.)),
+                              'scalp_hinge_margin_mm': math.ceil(roll + clearance + 2.)}
+            # Entry is on the brain envelope. Include the full cut length
+            # and the overlying head layers in the outward grid extent.
+            raised_extent = 2. * bone_radius_mm + sum(scalp_geometry.values()) + 30.
+            above_mm = max(float(above_mm), raised_extent)
         above_mm = max(float(above_mm), min_reach)
         half_width_mm = max(float(half_width_mm), min_reach)
     host = thaw_json(case.metadata)
@@ -776,7 +796,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                            radius_mm=bone_radius_mm + EPIDURAL_MARGIN_MM, depth_mm=epidural_mm,
                            interior_mm=EPIDURAL_INTERIOR_MM,
                            spacing_mm=spacing_mm)
-    subgaleal = subgaleal_plane(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm)
+    subgaleal = subgaleal_plane(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
+                               **scalp_geometry)
     tract_layers = tuple((name + ' (tract)', 'soft_tissue', 'tract', '#d6c79a', name, provenance.get('tract'))
                          for name in sorted(tracts))
     rows = [*LAYERS, *tract_layers, *TUMOUR_LAYERS, *VESSEL_LAYERS]
@@ -833,7 +854,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
             fwd_ij = (float(np.dot(lateral, dura_fwd)), float(np.dot(toward_hinge, dura_fwd)))
         bodies, members = opening_bodies(final_role, shape, centre, spacing_mm=spacing_mm,
                                          bone_radius_mm=bone_radius_mm, dural_margin_mm=dural_margin_mm,
-                                         dural_hinge_mm=dural_hinge_mm, dural_axis_ij=axis_ij, dural_fwd_ij=fwd_ij)
+                                         dural_hinge_mm=dural_hinge_mm, dural_axis_ij=axis_ij, dural_fwd_ij=fwd_ij,
+                                         **scalp_geometry)
         bone_layer = bodies['bone']['layerCells']
         exposure = exposure_declaration(
             shape, affine, scalp=bodies['scalp'], bone=bodies['bone'], dura=bodies['dura'], bone_material=bone_layer,
@@ -842,7 +864,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         # The thick scalp is gripped 4 mm inside its rim. The thin dura is gripped at
         # its rim, so after it is folded back the rim is what a closing jaw meets first.
         for name, bend, rim, inset, g_fwd in (
-            ('scalp', SCALP_BEND_MM, bone_radius_mm + SCALP_MARGIN_MM - 2., GRIP_INSET_MM, (0., -1.)),
+            ('scalp', SCALP_BEND_MM, bone_radius_mm + scalp_geometry.get('scalp_margin_mm', SCALP_MARGIN_MM) - 2.,
+             GRIP_INSET_MM, (0., -1.)),
             ('dura', dural_bend_mm, bone_radius_mm - dural_margin_mm, 0., fwd_ij),
         ):
             try:
@@ -1015,12 +1038,23 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
             *((azimuth, 8., 3.) for azimuth in (45., 315., 135., 225.)),
         )))
         angles = (float(prepared_cfg.get('duraAngleRad', PREPARED_REFLECTION_RAD)),)
+        if prepared_cfg.get('workingField'):
+            from .surgical_exposure_geometry import MAX_ANGLE
+
+            # Fold the dura back from the edge of the actual aperture. Keep
+            # the compact bend first, with bearings explored around the same window.
+            window_radius = bone_radius_mm - dural_margin_mm
+            hinge_attempts = tuple((bearing, window_radius + inset, bend)
+                                   for inset, bend in ((0., 3.), (-2., 3.), (0., DURAL_BEND_MM))
+                                   for bearing in (0., 90., 270., 180., 45., 315., 135., 225.))
+            angles = (MAX_ANGLE, PREPARED_REFLECTION_RAD)
         if prepared_validator is not None and 'duraAngleRad' not in prepared_cfg:
             from .surgical_exposure_geometry import MAX_ANGLE
             # Preserve the established hinge order at the nominal reflection.
             # Then retry the supported range with a higher reflection before
             # the caller advances the opening radius ladder.
-            angles += tuple(np.linspace(PREPARED_REFLECTION_RAD, MAX_ANGLE, 4)[1:])
+            if not prepared_cfg.get('workingField'):
+                angles += tuple(np.linspace(PREPARED_REFLECTION_RAD, MAX_ANGLE, 4)[1:])
         attempts = [] if prepared_attempts is None else prepared_attempts
         id_to_name = {region['id']: region['name'] for region in mapping}
         voxel_mm3 = abs(float(np.linalg.det(affine[:3, :3])))
@@ -1089,8 +1123,16 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                     cand_scene = from_case(cand_derived, mapping)
                 candidate = SurgicalEngine(cand_scene)
                 if prepared_cfg.get('requireClearCorridor'):
-                    from .surgical_operative_exposure import prepared_corridor_blocker
+                    from .surgical_operative_exposure import prepared_corridor_blocker, prepared_visible_cortex
                     blocker = prepared_corridor_blocker(candidate, np.asarray(cortical_contact), check_vessels=False)
+                    if blocker is not None and prepared_cfg.get('workingField'):
+                        visible = prepared_visible_cortex(candidate)
+                        nearest = np.argsort(np.linalg.norm(visible - cortical_contact, axis=1), kind='stable')
+                        for point in visible[nearest]:
+                            prepared_check()
+                            if prepared_corridor_blocker(candidate, point, check_vessels=False) is None:
+                                blocker = None
+                                break
                     if blocker is not None:
                         raise ValueError('PREPARED_CORRIDOR_BLOCKED: ' + blocker)
                 if prepared_validator is not None:

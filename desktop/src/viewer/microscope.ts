@@ -51,34 +51,47 @@ export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefin
     const depth=Math.max(0,centre.clone().sub(target).dot(outward));
     const inserted=Object.values(view.slots??{}).filter(slot=>slot.inserted);
     const tool=inserted.find(slot=>slot.active)??inserted[0];
-    const openAngle=front.lengthSq()>1e-6&&inOpening(target.clone().addScaledVector(
-      openSide,depth*Math.tan(THREE.MathUtils.degToRad(8))))?8:0;
-    let side=openSide,angleDeg=openAngle;
-    if(tool){
-      const shaft=new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(...tool.quaternion).normalize());
-      const clearance=THREE.MathUtils.degToRad(28);
-      let best=-Infinity;
-      // Compare directions in the open half of the aperture. The optical
-      // ray must still enter its footprint at the depth of the dura.
-      for(const angle of [0,8,16,22,28,32]){
-        const slope=Math.tan(THREE.MathUtils.degToRad(angle));
-        for(const turn of [0,-35,35,-70,70,-90,90]){
-          const offset=openSide.clone().applyAxisAngle(outward,THREE.MathUtils.degToRad(turn));
-          if(!inOpening(target.clone().addScaledVector(offset,depth*slope)))continue;
-          const eye=outward.clone().addScaledVector(offset,slope).normalize();
-          const screenRight=new THREE.Vector3().crossVectors(reference,eye);
-          if(screenRight.lengthSq()<1e-8)continue;
-          const lateral=Math.min(Math.abs(shaft.dot(screenRight.normalize())),Math.sin(clearance));
-          const score=2*Math.min(eye.angleTo(shaft),clearance)+lateral+.08*offset.dot(openSide)-.002*angle;
-          if(score>best){best=score;side=offset;angleDeg=angle;}
+    const shaft=tool?new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(...tool.quaternion).normalize()):null;
+    const obstacles=Object.values(exposure.bodies).flatMap(body=>body.centersMm??[]);
+    const across=new THREE.Vector3().crossVectors(outward,openSide).normalize();
+    const apertureCenter=centre.clone().addScaledVector(outward,-depth);
+    const samples=[target,apertureCenter];
+    for(const axis of [openSide,across])for(const sign of [-1,1]){
+      samples.push(apertureCenter.clone().addScaledVector(axis,sign*.48*opening.radiusMm));
+    }
+    const cellRadius=view.scene?.resolutionMm?Math.hypot(...view.scene.resolutionMm)/2:Math.sqrt(3)/2;
+    const clearance=THREE.MathUtils.degToRad(28);
+    let side=openSide,angleDeg=0,best=-Infinity;
+    for(const angle of [0,4,8,12,16,22,28,32]){
+      const slope=Math.tan(THREE.MathUtils.degToRad(angle));
+      for(const turn of angle?[0,-45,45,-90,90,-135,135,180]:[0]){
+        const offset=openSide.clone().applyAxisAngle(outward,THREE.MathUtils.degToRad(turn));
+        if(!inOpening(target.clone().addScaledVector(offset,depth*slope)))continue;
+        const eye=outward.clone().addScaledVector(offset,slope).normalize();
+        let visible=0;
+        for(const [index,point] of samples.entries()){
+          if(!inOpening(point.clone().addScaledVector(offset,depth*slope)))continue;
+          const blocked=obstacles.some(([x,y,z])=>{
+            const dx=x-point.x,dy=y-point.y,dz=z-point.z;
+            const along=dx*eye.x+dy*eye.y+dz*eye.z;
+            return along>0&&dx*dx+dy*dy+dz*dz-along*along<cellRadius**2;
+          });
+          if(!blocked)visible+=index===0?8:1;
         }
+        const screenRight=new THREE.Vector3().crossVectors(reference,eye).normalize();
+        const shaftClearance=shaft?2*Math.min(eye.angleTo(shaft),clearance)+
+          Math.min(Math.abs(shaft.dot(screenRight)),Math.sin(clearance)):0;
+        const angleCost=shaft ? .01*angle : .025*Math.abs(angle-4);
+        const score=2*visible+shaftClearance+.08*offset.dot(openSide)-angleCost;
+        if(score>best){best=score;side=offset;angleDeg=angle;}
       }
     }
     const tilt=new THREE.Vector3().crossVectors(outward,side).normalize();
     const azimuth=Math.atan2(outward.dot(new THREE.Vector3().crossVectors(right,tilt)),right.dot(tilt));
     return {target:target.toArray(),outward:outward.toArray(),angleDeg,
       azimuthDeg:THREE.MathUtils.radToDeg(azimuth),workingDistanceMm:160,
-      fieldMm:Math.min(120,Math.max(22,2.7*opening.radiusMm)),focusOffsetMm:0,light:2.1};
+      fieldMm:Math.min(120,Math.max(22,2.9*opening.radiusMm+
+        target.clone().sub(apertureCenter).projectOnPlane(outward).length())),focusOffsetMm:0,light:2.1};
   }
   if(!bodies?.scalp.cells.length||!bodies.dura.cells.length)return;
   const points=(cells:number[])=>cells.map(id=>new THREE.Vector3(...sourceCenter(id,view.scene.shape,view.scene.affine)));

@@ -47,7 +47,7 @@ if(rehearsalPlan){
     path.resolve(output,'../../../../')],{cwd:root,encoding:'utf8'}).trim()+path.sep;
   assert(manifest.startsWith(dataRoot+'prepared'+path.sep));
   rehearsalEvidenceRoot=path.join(dataRoot,'qc/patient-to-surgery-20261212');
-  assert(['b7','b8'].some(folder=>output.startsWith(path.join(rehearsalEvidenceRoot,folder)+path.sep)));
+  assert(['b7','b8','b9'].some(folder=>output.startsWith(path.join(rehearsalEvidenceRoot,folder)+path.sep)));
 }else{
   assert(manifest.startsWith(fixtureRoot), 'Use a writable verification copy under testcases/outputs');
   assert(output.startsWith(fixtureRoot), 'Choose an evidence directory under testcases/outputs');
@@ -100,7 +100,7 @@ const rehearsalSavePath=saveRehearsal?path.join(rehearsalSaveRoot,path.basename(
 if(rehearsalSavePath)assert(!fs.existsSync(rehearsalSavePath),'Choose a new rehearsal save');
 let savedReport;
 if(reopenRehearsal){
-  assert(path.dirname(path.dirname(reopenRehearsal))===path.join(rehearsalEvidenceRoot,'b8'));
+  assert(['b8','b9'].some(folder=>path.dirname(path.dirname(reopenRehearsal))===path.join(rehearsalEvidenceRoot,folder)));
   savedReport=JSON.parse(fs.readFileSync(reopenRehearsal));
   assert(savedReport.manifest===manifest&&savedReport.sourceUnchanged&&!savedReport.everVisible&&
     !savedReport.errors.length&&savedReport.firstCut?.committed&&savedReport.persistence?.saved);
@@ -363,6 +363,49 @@ app.on('browser-window-created', (_, win) => {
               document.querySelector('[aria-label="'+label+'"]')?.textContent??null),
             exposure:document.querySelector('[aria-label="Operative exposure"] header span')?.textContent??null};
         })()`);
+        const sourceFieldReady=()=>until(`!!document.querySelector('.rl-viewer-anatomy-image[data-source-surfaces]')
+          && !document.querySelector('[data-source-surfaces="loading"],[data-source-surfaces="unavailable"]')`,120000);
+        const operativeFrame=()=>js(`(()=>{
+          const pane=document.querySelector('.rl-viewer-anatomy-image');
+          const {x,y,width,height}=pane.getBoundingClientRect();
+          return {camera:JSON.parse(pane.dataset.opticalCamera??'null'),rect:{x:Math.ceil(x),y:Math.ceil(y),
+            width:Math.floor(width),height:Math.floor(height)}};
+        })()`);
+        const liveSection='document.querySelector(\'[aria-label="Live manipulation"]\')';
+        const field="JSON.parse(document.querySelector('.rl-viewer-anatomy-image')?.dataset.recordedRemoval??'{}')";
+        const makeCut=async (onRemoval,onTaken=async()=>{})=>{
+          await press('Take instrument');
+          await until(`${liveSection}?.dataset.steerEngaged==='on'`);
+          await until("document.activeElement?.getAttribute('aria-label')==='Manipulation pad'");
+          await onTaken();
+          const before=await js(field);
+          const cut=`((${field}).subSamples??0)>${before.subSamples??0} || ((${field}).cells??0)>${before.cells??0}`;
+          const key=(type,code,key,windowsVirtualKeyCode)=>input('dispatchKeyEvent',{type,code,key,windowsVirtualKeyCode});
+          try{
+            await key('keyDown','Space',' ',32);
+            await key('keyDown','KeyW','w',87);
+            await until(cut,7000);
+            await onRemoval();
+            await pause(250);
+          }finally{
+            await key('keyUp','KeyW','w',87);
+            await key('keyUp','Space',' ',32);
+          }
+          const after=await js(field);
+          await capture('first-cut');
+          await press('Put down instrument');
+          await until(`${liveSection}?.dataset.steerEngaged==='off'`);
+          const stop=await js(`!!(${button('Stop live practice')})`)?'Stop live practice':'End episode';
+          if(await js(`!!(${button(stop)})`))await press(stop);
+          await until("!document.querySelector('.practice-hold-status[data-episode-id]') && document.querySelector('.surgical-panel[data-practice-active=true]')");
+          while(activeRequests)await pause(100);
+          const committed=await js(field);
+          assert(committed.subSamples>(before.subSamples??0)||committed.cells>(before.cells??0)||
+            report.engineStates?.at(-1)?.nonTargetRemovedMm3>report.engineStates?.[0]?.nonTargetRemovedMm3||
+            report.engineStates?.at(-1)?.targetRemovedMm3>report.engineStates?.[0]?.targetRemovedMm3,
+          'The committed endpoint must record modeled tissue removal');
+          return {before,after,committed};
+        };
         let begin=performance.now();
         await press('Cases');
         await until("!!document.querySelector('.case-library-actions')");
@@ -384,10 +427,33 @@ app.on('browser-window-created', (_, win) => {
             await until(accepted,180000);
           }
           await until("document.querySelector('.surgical-panel')?.dataset.stateId==="+JSON.stringify(expected.stateId));
+          await sourceFieldReady();
+          assert.match(await js("document.querySelector('.surgical-panel').innerText"),/Prepared field/);
           report.steps.openThroughSavedFieldMs=performance.now()-openingStarted;
           report.reopenedField=await fieldSnapshot();
           assert.deepEqual(report.reopenedField,expected,'The saved field, removal, instruments and model labels must match');
-          await capture('reopened-field');
+          const shot=await capture('reopened-field');
+          if(savedReport.persistence.operativeFrame){
+            const reopened=await operativeFrame();
+            assert(reopened.camera,'The reopened microscope must have an optical camera');
+            assert.deepEqual(reopened.rect,savedReport.persistence.operativeFrame.rect);
+            for(const key of ['position','target','up'])
+              assert(reopened.camera[key].every((value,index)=>Math.abs(value-savedReport.persistence.operativeFrame.camera[key][index])<1e-5),
+                'The reopened microscope must match the saved '+key);
+            const previous=nativeImage.createFromPath(path.join(path.dirname(reopenRehearsal),'before-save.png'));
+            const before=previous.crop(reopened.rect).toBitmap(),after=shot.crop(reopened.rect).toBitmap();
+            assert(before.length===after.length&&before.length===reopened.rect.width*reopened.rect.height*4);
+            let changed=0,stronglyChanged=0,delta=0;
+            for(let offset=0;offset<before.length;offset+=4){
+              const diffs=[0,1,2].map(channel=>Math.abs(before[offset+channel]-after[offset+channel]));
+              const max=Math.max(...diffs);
+              if(max)changed++;
+              if(max>=8)stronglyChanged++;
+              delta+=diffs[0]+diffs[1]+diffs[2];
+            }
+            report.pixelComparison={...reopened,pixels:before.length/4,changed,stronglyChanged,meanChannelDifference:delta/(before.length*.75)};
+            report.continuedCut=await makeCut(async()=>{});
+          }
           finish();
           return;
         }
@@ -417,10 +483,12 @@ app.on('browser-window-created', (_, win) => {
         else await both('rehearsal-plan');
         if(captureReach){
           await js(`(()=>{
-            const details=document.querySelector('[aria-label="Rehearsal corridors"] details');
+            const details=[...document.querySelectorAll('[aria-label="Rehearsal corridors"] details')]
+              .find(item=>item.querySelector('summary')?.textContent==='How reach is estimated');
             details.open=true; details.scrollIntoView({block:'nearest'});
           })()`);
-          report.reachDisclosure=await js(`document.querySelector('[aria-label="Rehearsal corridors"] details').innerText`);
+          report.reachDisclosure=await js(`[...document.querySelectorAll('[aria-label="Rehearsal corridors"] details')]
+            .find(item=>item.querySelector('summary')?.textContent==='How reach is estimated').innerText`);
           await capture('reach-disclosure');
         }
         if(rehearsalWalkthrough&&process.argv.includes('--expect-refusal')){
@@ -463,12 +531,20 @@ app.on('browser-window-created', (_, win) => {
             assert.equal(report.preparation?.status,'prepared');
             await until(`!!(${button('Prepare for rehearsal')}) && !(${button('Prepare for rehearsal')}).disabled`);
             await capture('prepared');
+            const workingField='document.querySelector(\'[aria-label="Prepared working field"]\')';
+            await until(`!!${workingField}`);
+            report.preparedPlan=await js("document.querySelector('[aria-label=\"Rehearsal corridors\"]').innerText");
+            if(captureReach){
+              await js(`${workingField}.scrollIntoView({block:'center'})`);
+              await capture('prepared-working-field');
+            }
           }
           begin=performance.now();
           await press('Rehearse');
           await until(`!!(${button('Take instrument')}) && !(${button('Take instrument')}).disabled`,180000);
           report.steps.rehearseMs=performance.now()-begin;
           report.rehearsal=await js("document.querySelector('.surgical-panel').innerText");
+          await sourceFieldReady();
           assert.match(report.rehearsal,/Prepared exposure · assumed before rehearsal · 0 opening actions/);
           assert.match(report.rehearsal,/replay not verified/);
           assert.doesNotMatch(report.rehearsal,/CACHE_MISS|sha256:|practice configuration|stepping law|revision \d|parent action/i);
@@ -477,8 +553,6 @@ app.on('browser-window-created', (_, win) => {
             assert.match(report.rehearsal,/UNKNOWN · tracts, function, vessels\b/);
             assert.doesNotMatch(report.rehearsal,/UNKNOWN · tracts, function, vessel completeness/);
             await capture('rehearse-vessels-unknown');
-            finish();
-            return;
           }
           if(rehearsalWalkthrough||process.argv.includes('--plain-study-name')){
             report.header=await js("document.querySelector('.app-header').innerText");
@@ -489,45 +563,21 @@ app.on('browser-window-created', (_, win) => {
           if(rehearsalWalkthrough){
             await capture('rehearse');
             begin=performance.now();
-            await press('Take instrument');
-            const liveSection='document.querySelector(\'[aria-label="Live manipulation"]\')';
-            await until(`${liveSection}?.dataset.steerEngaged==='on'`);
-            await until("document.activeElement?.getAttribute('aria-label')==='Manipulation pad'");
-            report.steps.takeCusaMs=performance.now()-begin;
-            await capture('take-cusa');
-            const field="JSON.parse(document.querySelector('.rl-viewer-anatomy-image')?.dataset.recordedRemoval??'{}')";
-            const before=await js(field);
-            const cut=(`((${field}).subSamples??0)>${before.subSamples??0} || ((${field}).cells??0)>${before.cells??0}`);
-            const key=(type,code,key,windowsVirtualKeyCode)=>input('dispatchKeyEvent',{type,code,key,windowsVirtualKeyCode});
-            begin=performance.now();
-            try{
-              await key('keyDown','Space',' ',32);
-              await key('keyDown','KeyW','w',87);
-              await until(cut,7000);
+            report.firstCut=await makeCut(async()=>{
               report.steps.firstCutMs=performance.now()-begin;
               report.steps.openThroughFirstCutMs=performance.now()-openingStarted;
-              await pause(250);
-            }finally{
-              await key('keyUp','KeyW','w',87);
-              await key('keyUp','Space',' ',32);
-            }
-            report.firstCut={before,after:await js(field)};
-            await capture('first-cut');
-            await press('Put down instrument');
-            await until(`${liveSection}?.dataset.steerEngaged==='off'`);
-            const stop=await js(`!!(${button('Stop live practice')})`)?'Stop live practice':'End episode';
-            if(await js(`!!(${button(stop)})`))await press(stop);
-            await until("!document.querySelector('.practice-hold-status[data-episode-id]') && document.querySelector('.surgical-panel[data-practice-active=true]')");
-            while(activeRequests)await pause(100);
-            report.firstCut.committed=await js(field);
-            assert(report.firstCut.committed.subSamples>before.subSamples||
-              report.engineStates?.at(-1)?.nonTargetRemovedMm3>report.engineStates?.[0]?.nonTargetRemovedMm3||
-              report.engineStates?.at(-1)?.targetRemovedMm3>report.engineStates?.[0]?.targetRemovedMm3,
-            'The committed endpoint must record modeled tissue removal');
+            },async()=>{
+              report.steps.takeCusaMs=performance.now()-begin;
+              await capture('take-cusa');
+              begin=performance.now();
+            });
             if(saveRehearsal){
               const snapshot=await fieldSnapshot();
               assert(snapshot.stateId&&snapshot.tools&&snapshot.removal&&snapshot.exposure&&snapshot.labels.every(Boolean));
-              report.persistence={path:rehearsalSavePath,field:snapshot};
+              const frame=await operativeFrame();
+              assert(frame.camera,'The microscope camera must be available before saving');
+              report.persistence={path:rehearsalSavePath,field:snapshot,operativeFrame:frame};
+              await capture('before-save');
               begin=performance.now();
               await press('Save');
               await until("document.querySelector('footer')?.innerText.includes('Workspace saved locally')",180000);

@@ -817,7 +817,7 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
     from resectionlab.desktop_bridge import BridgeSession
     from resectionlab.surgical_environment import load_environment
     from resectionlab.surgical_operative_exposure import PREPARED_PROPERTY, prepared_declaration, expand_runs
-    from resectionlab.surgical_operative_exposure import validate_prepared_passive_settle
+    from resectionlab.surgical_operative_exposure import prepared_field_metrics, validate_prepared_passive_settle
     from resectionlab.surgical_pial_boundary import PROPERTY as PIAL_BOUNDARY
     from resectionlab.surgical_source_surfaces import ASSET_NAME
     from rehearse_glioma_walkthrough import DesktopEpisode, dump
@@ -918,6 +918,8 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
         'declarationState': declaration_state,
         'notes': notes,
         'standOff': stand_off,
+        'workingField': prepared_field_metrics(live.engine, np.asarray(stand_off['posedPiaRasMm']),
+                                               check_vessels=vascular_evidence),
         'passiveSettle': passive_settle,
         'effectiveDeclarations': effective_declarations(live.engine),
     }

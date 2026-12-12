@@ -607,8 +607,9 @@ export default function App() {
     !study.draft&&!planningEditsPending&&recordingMatchesStudy(payload.verifiedStudyReplay,payload.caseHash,currentSelection);
   const viewingStudyRecording=boundRecording&&workbenchTab==='rehearsal';
   // The native study stays resident while its separate, source-bound engine case owns the playback controls.
-  const viewingPrepared=workbenchTab==='rehearsal'&&!!study.binding&&!!payload&&
-    preparedField?.selection===preparedSelection&&preparedField.caseHash===payload.caseHash;
+  const viewingPrepared=workbenchTab==='rehearsal'&&!!payload&&(study.binding?
+    preparedField?.selection===preparedSelection&&preparedField.caseHash===payload.caseHash:
+    (payload.metadata.integrated_rehearsal as {stage?:string}|undefined)?.stage==='prepared_exposure_assumed');
   const native=viewingStudyRecording||viewingPrepared?{...study,binding:null}:study;
   const replayReceipt=payload?.verifiedStudyReplay??payload?.artifacts?.nativeStudyReplay as VerifiedStudyReplay|undefined;
   const showEngineRecording=workbenchTab==='rehearsal'&&!native.binding&&!!replayReceipt&&replayReceipt.caseHash===payload?.caseHash;
@@ -1649,8 +1650,10 @@ export default function App() {
   const libraryOpen = workbenchTab === 'cases' || (!hasStudy && (workbenchTab === 'anatomy' || workbenchTab === 'data'));
   const activeTab = libraryOpen ? 'cases' : workbenchTab;
   const preparedReference=viewingPrepared?study.binding?.document.series.find(scan=>scan.id===study.binding?.document.reference_series):undefined;
-  const patientId = (viewingPrepared?study.binding:native.binding)?.document.patient_id ?? replayReceipt?.patientId ?? caseData?.caseId ?? null;
-  const scanName = preparedReference?scanLabel(preparedReference):showEngineRecording?'Engine playback':native.binding ? scanLabel(native.binding.document.series.find(s => s.id === native.series) ?? {id: '', modality: 'Study'})
+  const savedPreparedScan=viewingPrepared?payload?.artifacts?.preparedStudyScan:undefined;
+  const patientId = (viewingPrepared?study.binding:native.binding)?.document.patient_id ?? replayReceipt?.patientId ??
+    (viewingPrepared&&typeof payload?.metadata.patient_id==='string'?payload.metadata.patient_id:caseData?.caseId) ?? null;
+  const scanName = preparedReference?scanLabel(preparedReference):typeof savedPreparedScan==='string'?savedPreparedScan:showEngineRecording?'Engine playback':native.binding ? scanLabel(native.binding.document.series.find(s => s.id === native.series) ?? {id: '', modality: 'Study'})
     : displayedSource ? String(displayedSource.metadata.selected_modality ?? 'Source imaging') : '';
   const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: 'Rehearsal'}[workbenchTab];
 

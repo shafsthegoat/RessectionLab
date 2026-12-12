@@ -371,17 +371,32 @@ with clearance along paths through the prepared dural window. Choose **Prepare f
 rehearsal** for the selection or **Prepare both** to try each corridor and
 retain any prepared starts. If moved tissue still blocks a corridor, Plan
 shows the refusal and leaves the other corridor available.
-For a selected corridor blocked by reflected scalp, preparation can retry
-with the supported maximum scalp reflection. It applies the same clearance
-and passive stability checks and records the assumed fold in the saved field.
+Preparation sizes the bone window from the projected lesion extent and
+the rule's margin. It extends the scalp incision and hinge from that window
+to clear the working cone, folds the dura back from the aperture, and parks
+the bone laterally on its support. Each accepted exposure passes the modeled
+clearance and passive stability checks. A failed exposure leaves a refusal
+for the selected corridor at its lesion-sized window.
 If the instrument has no clear, registered cortical site near the entry axis,
 preparation searches the remaining dural footprint with the same clearance checks.
+Plan estimates the visible cortex from the cortical area projected through
+the opening. It estimates shaft room around the working axis by checking
+increasing angles in twelve bearings against the aperture and represented
+obstacles. **Limited working field** marks a guarded start below 100 mm² of
+visible cortex or 6° of clear shaft tilt per bearing. A decrease in straight
+reach tells you how much of the modeled lesion lies outside straight paths
+through the prepared window.
 Open **Rehearse** to continue from the prepared field with its saved
-instrument settings. Take the CUSA to begin using the field. The opening
+instrument settings. The microscope frames the working point and sizes its
+field from the dural opening. Take the CUSA to begin using the field. The opening
 stays labeled as assumed and the saved start identifies its replay status
 until it is verified.
 Use **Save** from Rehearse to write the current field to a workspace file.
-The status bar confirms the save.
+The status bar confirms the save. Reopen to return to **Prepared field**
+with the saved microscope view. The workspace references the exact surface
+asset in the study cache by digest. If the saved surfaces are missing, the
+operative pane offers **Rebuild surfaces from study** and checks the rebuilt
+asset against that digest before showing it.
 
 The [hidden native workspace verifier](../desktop/electron/verify-native-operative-preview.cjs)
 supports `rehearsal-plan --walkthrough --size 1440x900` and the compact
@@ -392,8 +407,10 @@ for a defaced study. Use `--corridor-b` to exercise the other corridor and
 `--check-preparation-cancellation` checks that cancellation leaves completed
 stages available when preparation resumes. The verifier can save the field
 with `--save-rehearsal` and open that save
-in a fresh process with `--reopen-rehearsal REPORT.json`. It records stage
-timings and stills on the verified data drive.
+in a fresh process with `--reopen-rehearsal REPORT.json`. The fresh process
+checks the saved camera and field, compares the operative pane pixels, and
+makes another cut. It records stills on the verified data drive and records
+stage timings during timed runs.
 
 Plan shows the state and elapsed time for each stage as it prepares
 registered anatomy, checks an assumed exposure, builds the working surfaces,
@@ -402,8 +419,7 @@ instruments. **Cancel preparation** retains completed stages. **Resume
 preparation** reuses their outputs when study inputs match. Plan explains
 when brain-region reconstruction failed and can continue with the full-head
 reconstruction. Missing region labels remain unknown. The workspace cache holds
-the derived rehearsal and its evidence. The opening search starts within the
-projected lesion extent and checks the modeled clearance and passive settle.
+the derived rehearsal and its evidence.
 It uses the recorded acquisition modality to keep angiography estimates
 separate from vessels inferred from the structural scan. A model estimate stays labeled as
 an estimate even when it has been reviewed. The exposure is assumed before
