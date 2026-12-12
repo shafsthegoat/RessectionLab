@@ -27,7 +27,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN. The 180 s scripted sessions ended without an error but failed the harness's coverage check: late activations refused, several deactivations and (at 1050 × 720) three right-hand gestures without physical travel | same |
 | Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
 | Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | EDEN2020 PTNT_9458: import, QC, host study, bound scene, two prepared exposures; tissue cut in the app on both corridors and saved workspaces reopen with cavity, tools and configuration (`49a7b992`). FAIL: no 60 s session passes. Corridor 1 dies at about 18 s on a passive `OPERATIVE_DISPLACEMENT_COLLISION`; corridor 2 reaches 10 of 14 checks; 7–17 ticks/s | local `b4/`; drive `qc/patient-to-surgery-20261212/b4/` |
-| Second anatomy | same sequence | CTRL_1686 (existing acquired host, simulated opening, saved episode at action 303): FAIL. The 60 s app session at `36111c93`, 1440 × 900, resumed in 9.7 s, parked and steered the right hand 7.5 mm, then lost controls: `Deactivate tool` and the exchange were unavailable twice, the left and second right gestures travelled under 1 mm, and it ended on `Timed out waiting for right hand card shows withdrawn` | drive `qc/patient-to-surgery-20261212/desk-36111c93-ctrl1686/` |
+| Second anatomy | same sequence | CTRL_1686 (existing acquired host, simulated opening, saved episode at action 303). After `4942a88a` the 60 s sessions complete at both sizes with one coverage miss (`deactivate-2`): 38.4 and 38.8 ticks/s (0.96x, 0.97x), 22.8 and 25.9 FPS, response p95 174 and 196 ms on 81 of 180 inputs. FAIL on frames, response and coverage; save, reopen and continue not yet run in the app | drive `qc/patient-to-surgery-20261212/desk-4942a88a/` |
 | Two-approach comparison with uncertainty | separately saved starts, matched laws | NOT STARTED | |
 | Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
 | Tracked separately: 5x matched workloads | all ids equal | closed branch: 1.39x to 9.26x | |
@@ -211,6 +211,11 @@ lead thread.
   operative view and hides the working point; folded cortex and two vessel-estimate tubes are drawn; a grey
   square appears on the cortex at 20–25 s and dark translucent patches at 30 s; no cavity is readable; the
   clock advances 14 s in 30 s.
+- **CTRL sessions after the control fixes (`4942a88a`, 60 s, snapshot, recording off; load average 4–10 because
+  two implementers were working, so indicative only).** CTRL_1277 passes the harness's coverage at both sizes:
+  25.7 and 35.8 ticks/s, 45.2 and 35.4 FPS, response p50 124 and 102 ms, p95 264 and 222 ms, 74 and 72 of 153
+  inputs matched, long tasks median 89 and 96 ms. CTRL_1686: see the gate table; stale geometry up to 804 ms.
+  Qualifying measurements need the machine quiet: delegates are paused for them.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
