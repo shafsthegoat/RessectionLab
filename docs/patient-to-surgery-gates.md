@@ -174,6 +174,17 @@ lead thread.
   rim, an open dural window with a folded flap and a band of exposed cortex, with the label "Prepared exposure ·
   assumed before rehearsal · 0 opening actions", footprint and UNKNOWN layers; the overview is filled by a dense
   unreviewed TOF vessel estimate; corridor 2's operative camera looks along the wound edge and shows no cortex.
+- **Workstream A, unit 3 (`b9850670` … `c00df376`):** publication made incremental and the first-use pial table
+  moved to admission. Headless late carve p50 40.6 → 35.1 ms, p95 97.6 → 42.1 ms (27.5 ticks/s); whole late
+  episode p95 57.4 → 32.7 ms, max 2,037 → 207 ms, 87.5 ticks/s unpaced; publication p95 48 → 4.3 ms. All 12
+  switch configurations match every id set, snapshot bytes and cache parts; a frame oracle checks 128 ticks and
+  96 decoded FIELD frames; the bridge resume is tested with native and NumPy stores. **The app did not follow:**
+  a paired 45 s session went 34.25 → 34.85 ticks/s. The frozen headless workloads are mostly idle and do not
+  represent the app's continuous two-hand steering, where the tick costs 15 ms p50 and 76 ms p95. A 534 ms
+  publication tick remains when pial rows are cold after the Hex8 patch moves.
+- **Renderer finding (lead, from the 180 s receipts):** applying a FIELD update takes 104–121 ms on the
+  renderer's main thread about every other update (`fieldApplyMs`), which matches the 105 ms long tasks and by
+  itself keeps the response above 100 ms and the frame rate under 30.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
