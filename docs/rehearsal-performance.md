@@ -72,6 +72,41 @@ Each start and end is one line in `testcases/outputs/dev-jobs/status.jsonl`
 (wall time, peak RSS, CPU and the last log lines). Read
 `scripts/dev_job.py status` instead of tailing logs.
 
+**Supervision lease for unattended agents.** A lead that delegates work to
+agents writes a lease with `scripts/dev_job.py lease --extend MINUTES --holder
+NAME` and renews it while it supervises. Once the lease file
+(`testcases/outputs/dev-jobs/supervision-lease.json`) exists and its time has
+passed, `dev_job.py run` refuses every job, tests included, with exit status 75,
+and `dev_job.py lease` prints `EXPIRED`. An agent that sees this stops and
+writes its hand-back. `lease --extend 0` stops all agents at their next check,
+and `lease --clear` removes the lease. Without the file nothing changes. A job
+already running is not interrupted, so jobs stay short.
+
+**Implementation epoch of the proof caches.** `surgical_proof_cache.implementation_epoch()`
+fingerprints every global of the modules a cached planning, strategy,
+preparation or sensitivity verdict depends on. A global it cannot fingerprint
+makes the epoch `None`, and every `ProofCache` then stops reusing verdicts
+without any error. Between November 30 and December 11 this was the case for
+the whole process: `surgical_engine` held `json.dumps` as a module global, and
+later commits added `importlib` functions, `functools.lru_cache` wrappers,
+numpy dispatchers and compiled scipy functions. Results were correct but
+nothing was reused. The epoch now accepts a library callable only when
+something pinned identifies it:
+
+- a standard-library function or class by module and name, when the module is
+  loaded from the interpreter's own standard-library directory (the interpreter
+  build is part of the epoch);
+- a numpy dispatcher through its implementation function, and a compiled scipy
+  function through its extension file;
+- `functools.lru_cache` of a project function through the wrapped function and
+  the cache parameters. The memo is dropped whenever the epoch changes.
+
+Custom callables, unbound wrappers and modules that only claim a library name
+are still refused. `tests/test_surgical_proof_epoch_pins.py` checks both
+directions, and that a fresh interpreter has an epoch. When a new module-level
+global makes the epoch `None`, that test fails: fix the global, do not widen
+the rule.
+
 ## Manual rehearsal on Apple M2 Pro
 
 This work is merged onto the vascular parity line (`shaf/medivis-vascular-parity-20261125`, merge `bcf3be83` on `f2562cae`). The parity line changed the same engine and renderer code after the performance branch was frozen, so the merge re-applies the performance work onto the current code. The sections below retain the EDEN1277 operative measurements, the merged-line benchmarks and the original November 21 comparison on the performance branch.

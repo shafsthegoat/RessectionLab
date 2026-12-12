@@ -91,12 +91,15 @@ def check_radius(engine, action, radius_caps):
         raise ValueError('WITHDRAW_BEFORE_RADIUS_CHANGE: an inserted or active instrument cannot resize')
 
 
-def admit(engine, action, profile=BRIDGE_PROFILE):
+def admit(engine, action, profile=None):
     """Validate one primitive for this controller profile; returns ``(duration, points)`` or raises ValueError.
 
     Order and messages match the historical SurgicalRLEnv checks. The engine
-    re-validates and owns every physical refusal.
+    re-validates and owns every physical refusal. Omitting ``profile`` selects
+    ``BRIDGE_PROFILE``; the default is not a profile object so that the loaded
+    implementation can be fingerprinted (see ``surgical_proof_cache``).
     """
+    if profile is None: profile = BRIDGE_PROFILE
     if not isinstance(action, dict) or not isinstance(action.get('parameters', {}), dict):
         raise ValueError('INVALID_ACTION: action and parameters must be objects')
     if profile.forbid_configure and action.get('operation') == 'configure':
