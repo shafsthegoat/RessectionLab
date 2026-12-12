@@ -82,3 +82,47 @@ def test_waiting_expensive_jobs_are_served_in_the_order_they_asked(tmp_path):
     held.close()
     for thread in threads: thread.join(10)
     assert order == ['second', 'third', 'fourth'] and not list((tmp_path / 'queue').iterdir())
+
+
+def test_a_running_job_is_stopped_with_its_children_when_the_lease_expires(tmp_path):
+    import time
+    dev_job.lease(tmp_path, extend_minutes=1 / 60, holder='lead')        # one second
+    marker = tmp_path / 'child-survived'
+    child = 'import sys, time, pathlib; time.sleep(4); pathlib.Path(sys.argv[1]).touch()'
+    script = ('import subprocess, sys, time; subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]]); '
+              'print("started", flush=True); time.sleep(30)')
+    began = time.time()
+    code = dev_job.run('long', 'test', [sys.executable, '-c', script, child, str(marker)], directory=tmp_path,
+                       lease_poll_seconds=.2)
+    assert code == dev_job.LEASE_EXPIRED and time.time() - began < 15
+    end = [json.loads(line) for line in (tmp_path / 'status.jsonl').read_text().splitlines()][-1]
+    assert end['stoppedByLease'] and end['exit'] == dev_job.LEASE_EXPIRED
+    time.sleep(4.5)
+    assert not marker.exists()          # the job's own child was in its process group and died with it
+
+
+def test_the_watchdog_checkpoints_then_stops_matching_processes_only_after_the_grace_period(tmp_path):
+    import subprocess, time
+    root = tmp_path / 'tree'
+    root.mkdir()
+    for args in (['init', '-q'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']):
+        subprocess.run(['git', '-C', str(root), *args], check=True)
+    (root / 'new.py').write_text('x = 1\n')
+    token = f'watchdog-test-agent-{time.time_ns()}'
+    agent = subprocess.Popen([sys.executable, '-c', f'import time; token = {token!r}; time.sleep(60)'])
+    other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+    try:
+        # No lease file: the watchdog ends at once and stops nothing.
+        assert dev_job.watchdog(tmp_path, patterns=[token], root=root, poll_seconds=.05) == 'cleared'
+        assert agent.poll() is None
+        dev_job.lease(tmp_path, extend_minutes=1 / 120, holder='lead')   # half a second
+        result = dev_job.watchdog(tmp_path, grace_minutes=1 / 60, patterns=[token], root=root, poll_seconds=.05)
+        assert result == 'stopped' and agent.wait(5) is not None and other.poll() is None
+        saved = sorted((tmp_path / 'checkpoints').iterdir())
+        assert len(saved) == 2 and 'new.py' in (saved[0] / 'untracked.txt').read_text()
+        assert (saved[0] / 'untracked.tar').exists() and (saved[0] / 'tree.diff').exists()
+        log = (tmp_path / 'watchdog.log').read_text()
+        assert 'EXPIRED' in log and 'stopping pid' in log and 'Nothing resumes by itself' in log
+    finally:
+        for process in (agent, other):
+            process.kill()

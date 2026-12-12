@@ -82,8 +82,28 @@ NAME` and renews it while it supervises. Once the lease file
 passed, `dev_job.py run` refuses every job, tests included, with exit status 75,
 and `dev_job.py lease` prints `EXPIRED`. An agent that sees this stops and
 writes its hand-back. `lease --extend 0` stops all agents at their next check,
-and `lease --clear` removes the lease. Without the file nothing changes. A job
-already running is not interrupted, so jobs stay short.
+and `lease --clear` removes the lease. Without the file nothing changes.
+
+Two parts do not depend on an agent's cooperation:
+
+- A job that is running when the lease expires is terminated with its whole
+  process group and ends with exit status 75 (`stoppedByLease` in the status
+  line).
+- `scripts/dev_job.py watchdog --grace-minutes M --stop-pattern REGEX` runs
+  detached from the lead. When the lease expires it saves a checkpoint of the
+  working tree (branch and status, the full diff against HEAD, the untracked
+  source files as a tar) under `testcases/outputs/dev-jobs/checkpoints/` or
+  `--checkpoint DIR`. It then waits the grace period for agents to stop and
+  hand back by themselves. If the lease is still expired it sends SIGTERM to
+  every process whose command line matches a pattern (the agents' host
+  process), saves a second checkpoint and exits. It writes each step to
+  `testcases/outputs/dev-jobs/watchdog.log`. Nothing resumes by itself. A
+  renewed lease during the grace period cancels the stop, and a cleared lease
+  ends the watchdog.
+
+The hard stop ends every agent hosted by the matched process, including ones
+of another session. An edit in progress at that moment may be left incomplete;
+the two checkpoints show exactly what the tree held.
 
 **Implementation epoch of the proof caches.** `surgical_proof_cache.implementation_epoch()`
 fingerprints every global of the modules a cached planning, strategy,
