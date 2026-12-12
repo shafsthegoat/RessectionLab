@@ -325,7 +325,7 @@ export const LINING_PALE = [.78, .70, .55] as const, LINING_TAN = [.62, .50, .35
 export const LINING_SOAKED = [.5, .2, .16] as const;
 
 export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: CavityFieldUniforms, marks?: WallMarkUniforms,
-  lining?: WallLiningFinishUniforms, materialBoundary = false) {
+  lining?: WallLiningFinishUniforms, materialBoundary?: 'facet'|'field') {
   if (material.userData.cavityWallFinish) return;
   material.userData.cavityWallFinish = true;
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
@@ -435,10 +435,10 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         roughnessFactor=mix(roughnessFactor,.8,liningCover);`)
         // Fine relief: diffuse normal lightly, the wet lobe's normal more (glints break into specks).
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        ${materialBoundary ? `// Shade the posed material boundary itself. The carved texture still controls obscurance.
+        ${materialBoundary==='facet' ? `// Shade the posed material boundary itself. The carved texture still controls obscurance.
         vec3 facet=cross(dFdx(-vViewPosition),dFdy(-vViewPosition));
         if(dot(facet,facet)>1e-16){facet=normalize(facet);normal=dot(facet,normal)<0.?-facet:facet;}
-        ` : ao ? `// A smoother shading normal from the cavity field's gradient (stencil 0.6 voxel), blended with the
+        ` : !materialBoundary && ao ? `// A smoother shading normal from the cavity field's gradient (stencil 0.6 voxel), blended with the
         // vertex normal: the 1 mm terraces of cells removed whole (blended at 0.7 cell) otherwise show as contour
         // lines under the coaxial lamp. Shading only.
         if(uCavityOn){
@@ -536,6 +536,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           #endif
         }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v11' + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-facet' : '');
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v11' + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }

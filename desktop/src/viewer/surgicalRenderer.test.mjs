@@ -1249,9 +1249,28 @@ test('live microscope steering places the editable pose beside the accepted inst
   r.controls.target=new THREE.Vector3(...input.pose.position);
   r.setSurgical(input);
   const target=r.surgicalGhost.position.clone().project(r.camera);
-  assert.ok(Math.abs(target.x-.72)<1e-9&&Math.abs(target.y-.71)<1e-9);
+  assert.ok(Math.abs(target.x-.72)<1e-9&&Math.abs(target.y-.46)<1e-9);
   assert.deepEqual(r.surgicalSlots.get('left').group.position.toArray(),input.pose.position);
   assert.ok(r.surgicalGhost.position.clone().sub(r.surgicalGhostOffset).distanceTo(r.controls.target)<1e-9);
+});
+test('the spare instrument keeps its accepted transform and leaves the live microscope field readable',()=>{
+  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
+  r.workspaceSettings={operativeView:'surgeon'};
+  input.view.episodeDisplay={episodeId:'e',revision:1,fieldRevisions:{}};
+  input.view.slots.right.position=[-31,16,125];
+  r.setSurgical(input);
+  const group=r.surgicalSlots.get('right').group;
+  const mesh=group.children[0];
+  assert.equal(group.visible,true);
+  assert.deepEqual(group.position.toArray(),[-31,16,125]);
+  assert.equal(mesh.material.opacity,.18);
+  assert.equal(mesh.material.depthWrite,false);
+  assert.equal(mesh.castShadow,false);
+  r.setSurgical({...input,selectedSlot:'right'});
+  assert.equal(r.surgicalSlots.get('right').group,group);
+  assert.deepEqual(group.position.toArray(),[-31,16,125]);
+  assert.equal(mesh.material.opacity,1);
+  assert.equal(mesh.material.depthWrite,true);
 });
 test('admission slices run after a presented frame, newest per key, within the slice budget, and hold the settled flag',async()=>{
   const r=renderer(),ran=[];let settled=0;

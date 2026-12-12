@@ -99,6 +99,25 @@ test('source-rest injury marks use retained tissue for contusion and the removed
   assert.notEqual(material.customProgramCacheKey(), legacy.customProgramCacheKey());
 });
 
+test('binary material bands light the posed field gradient with the same cavity obscurance', () => {
+  const field = {uCavityOn: {value: true}, uCavity: {value: null}, uCavityOrigin: {value: new THREE.Vector3()},
+    uCavityStep: {value: .25}, uCavityLevel: {value: .5}};
+  const shader = mode => {
+    const material = new THREE.MeshStandardMaterial();
+    const code = {uniforms: {}, vertexShader: '#include <begin_vertex>',
+      fragmentShader: '#include <clipping_planes_fragment>\n#include <normal_fragment_maps>\n#include <lights_fragment_end>'};
+    cavityWallFinish(material, field, undefined, undefined, mode);
+    material.onBeforeCompile(code, null);
+    return {path: material.customProgramCacheKey(), fragment: code.fragmentShader};
+  };
+  const binary = shader('field'), distance = shader('facet');
+  assert.doesNotMatch(binary.fragment, /vec3 facet=cross/);
+  assert.match(distance.fragment, /vec3 facet=cross/);
+  assert.match(binary.fragment, /occ\+=wallTissueAt/);
+  assert.match(binary.fragment, /if\(vCavityKeep<0\.\)discard/);
+  assert.notEqual(binary.path, distance.path);
+});
+
 test('a wall where every site is bleeding reads wet red; the same wall after tamponade is dry with no char; bipolar chars', () => {
   // A 10 x 10 mm wall patch with a site every 0.5 mm (denser than the sheen threshold).
   const pts = [], sites = [];

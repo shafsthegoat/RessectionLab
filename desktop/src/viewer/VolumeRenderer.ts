@@ -20,7 +20,7 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {cachedSurface,retainSurface} from './surfaceCache';
 import type {SurfaceDiagnostics} from './surfacePolicy';
 import {applyTubeVesselColor,applyWetVesselFinish,SurgicalFieldResources,SurgicalWetting} from "./surgicalFieldOptics";
-import {surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
+import {contextualInstrument,surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
 import {surgicalFlowGroup,updateSurgicalFlowAnimation} from './surgicalFlowGeometry';
 import {OperativeScenarioScene} from './operativeScenarioScene';
 import type {SurgicalInteraction} from "../surgical-types";
@@ -1161,9 +1161,12 @@ export class VolumeRenderer {
   /** During a live episode withdrawal moves the accepted shaft out of the field without suppressing its mesh. */
   private presentParkedTools(){
     const surgeon=this.workspaceSettings?.operativeView==='surgeon';
-    const live=!!this.surgicalInteraction?.view?.episodeDisplay&&!this.surgicalInteraction.preview;
-    for(const {group} of this.surgicalSlots?.values()??[]){
-      presentParkedTool(group,!live&&group.userData.parked===true,surgeon);
+    const interaction=this.surgicalInteraction;
+    const live=!!interaction?.view?.episodeDisplay&&!interaction.preview;
+    for(const [name,{group}] of this.surgicalSlots??[]){
+      const parked=group.userData.parked===true;
+      presentParkedTool(group,!live&&parked,surgeon);
+      contextualInstrument(group,live&&surgeon&&(parked||name!==interaction.selectedSlot&&!group.userData.acceptedActive));
     }
   }
   /** A host head is a modeled engine scene whose layers declare provenance. */
@@ -2409,6 +2412,7 @@ export class VolumeRenderer {
       // Only the requested pose, path, mode or parameters changed: the accepted display is already installed.
       const view=interaction!.preview??interaction!.view!;
       this.surgicalInteraction=interaction;this.displayWork.ghostOnlyUpdates++;
+      this.presentParkedTools();
       this.updateSurgicalGhost(interaction!,view,cusaContactModel(view)?.profile.schema===SELECTIVE_CUSA_SCHEMA);
       this.requestRender();return;
     }
@@ -2620,12 +2624,12 @@ export class VolumeRenderer {
     const beside=!!interaction.practiceHud&&!interaction.preview&&this.workspaceSettings?.operativeView==='surgeon';
     this.surgicalGhostOffset.set(0,0,0);
     if(beside){
-      const depth=this.controls.target.clone().lerp(this.camera.position,.55).project(this.camera).z;
-      this.surgicalGhostOffset.set(.72,.71,depth).unproject(this.camera).sub(new THREE.Vector3(...interaction.pose.position));
+      const depth=this.controls.target.clone().project(this.camera).z;
+      this.surgicalGhostOffset.set(.72,.46,depth).unproject(this.camera).sub(new THREE.Vector3(...interaction.pose.position));
     }
     ghost.position.set(...interaction.pose.position).add(this.surgicalGhostOffset);
     ghost.scale.setScalar(beside ? .14 : 1);
-    gizmo.setSize(beside ? .46 : 1);
+    gizmo.setSize(beside ? .52 : 1);
   }
   /** The editing ghost (requested pose), its transform handles and the drawn path: interaction state only. */
   private updateSurgicalGhost(interaction:SurgicalInteraction,view:SurgicalView,selectiveCusa:boolean){

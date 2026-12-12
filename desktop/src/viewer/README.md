@@ -932,8 +932,8 @@ The completed fence identifies the submitted frame by serial. Active episode
 fences can be polled on a timer between display refreshes, with one submission
 in flight. The previous refresh-only poll is available through
 `RESECTIONLAB_REFERENCE_PATHS=episode-frame-fence`. The timer checks the
-existing fence. The accepted geometry demand and the worker installation still
-determine when the instruments can be drawn. The receipt retains the POSE
+existing fence. Accepted geometry demand and worker installation determine when
+tissue becomes current. The receipt retains the POSE
 admission timestamp, any waiting or unsettled geometry, the submitted frame
 serial, and the observed fence completion time.
 
@@ -948,11 +948,13 @@ stream can still prepare large pial and wall updates independently in the source
 During a live episode the solid instrument meshes follow accepted POSE packets while anatomy waits for
 its next complete sample. The tissue remains marked stale during that wait. When an exchange descriptor
 is pending, the current mesh follows the accepted pose until the new mesh is ready. In the practice
-microscope, the editable proposal is drawn beside the operative field. A handle drag maps back to the
-actual proposed pose before the app receives it.
+microscope, a parked instrument or inactive spare hand becomes translucent and stops casting a shadow.
+Its geometry and accepted RAS transform stay attached to the tracked instrument. The editable proposal
+is drawn beside the operative field at the focal depth. A handle drag maps back to the actual proposed
+pose before the app receives it.
 
 A settled frame uses the same positions and pristine triangle normals as a rebuild.
-A frame waiting for changed geometry omits the tools and is reported as unsettled.
+A frame waiting for changed geometry keeps drawing the accepted tools and reports unsettled tissue.
 The episode can verify a newer sample with identical geometry while the current surface stays installed.
 Pose updates continue against the installed base between geometry publications.
 The [field sequence test](materialBoundarySurface.test.mjs) compares the drawn pia, band, wall, patch and
@@ -964,10 +966,12 @@ its digest matches the admitting view. The wall, the cavity texture and the hidd
 update after the wall pose is ready. A dirty
 texture region is relative to the preceding worker result, so a skipped result requires a full texture
 comparison. The registered pia and the installed patch and weld retain the previous sample's coordinates
-while the next sample prepares. The episode counts every fenced frame that suppressed tools
+while the next sample prepares. The episode counts fenced frames that showed stale tissue
 while acknowledged geometry was pending.
 
-The material-band wall shades with the normals of its posed triangles. Its carved texture still provides
+The binary `pia-clipped-v1` material band uses the posed field gradients already computed from its
+0.25 mm samples for lighting. The distance-row bands shade with the normals of their posed triangles.
+Both use the same geometry and clip through a lighting change. The carved texture still provides
 local obscurance and clips the deeper layers. The renderer links the wall material at opening, before the
 first cut. Both December 12 timing packages carry four removal
 samples per 1 mm cell axis, giving 0.25 mm sample spacing. PTNT_9458 corridor 1 supplies the

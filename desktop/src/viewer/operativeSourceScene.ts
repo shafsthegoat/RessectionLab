@@ -2971,10 +2971,20 @@ export class OperativeSourceScene {
     const regions = this.cavityInput?.regions ?? [];
     const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
     const layer = cortex?.name ?? 'cavity';
+    // The v1 band already supplies posed gradients of its 0.25 mm binary field. Keep them for lighting.
+    // A separate facet normal on every tetrahedron made the depth read as stripes.
+    const shading=mb.target.material.materialBoundary==='pia-clipped-v1'?'field':'facet';
+    if(mb.wallMaterial&&mb.wallMaterial.userData.bandShading!==shading){
+      mb.wallMaterial.dispose();
+      mb.wallMaterial=undefined;
+    }
     const created = !mb.wallMaterial;
     const wallPiece = this.piece(wall, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', new Int32Array(), 'brain', mb.wallMaterial, false);
     mb.wallMaterial = wallPiece.mesh.material as THREE.MeshStandardMaterial;
-    if (created) cavityWallFinish(mb.wallMaterial, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms, true);
+    if (created) {
+      mb.wallMaterial.userData.bandShading=shading;
+      cavityWallFinish(mb.wallMaterial, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms, shading);
+    }
     wallPiece.mesh.name = 'source-cavity-wall';
     wallPiece.mesh.userData.materialBoundary = true;
     if(result.wallOwners)wallPiece.mesh.userData.labelOwners={wall:result.wallOwners,wallFaces:result.wall.length/3,
