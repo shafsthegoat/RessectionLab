@@ -26,7 +26,7 @@ the December 12 numbers of the closed branch are context, not current measuremen
 | Frozen visual iteration | under 30 s | NOT MEASURED | |
 | Continuous free session | at least 10 min on both anatomies, both sizes | NOT RUN | |
 | Boundary agreement (drawn, contact, fluid) | p99 at most 0.05 mm in a domain declared beforehand | NOT MEASURED | |
-| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | NOT STARTED | |
+| Acquired-lesion case, unused before | import to exposed field, free surgery, save, reopen, continue | Case class chosen (below); preparation running; no exposed field yet | |
 | Second anatomy | same sequence | NOT STARTED | |
 | Two-approach comparison with uncertainty | separately saved starts, matched laws | NOT STARTED | |
 | Visual review by the lead and an independent reviewer | each milestone, both sizes, three views, motion | Baseline done by both (below). One fixed operative camera only; no overview or oblique view exists in the baseline | drive `qc/surgical-sandbox-20261210/captures-20261212/desk7-episode-session/` |
@@ -99,6 +99,18 @@ lead thread.
   (5) the ghost and a retained older display linger, and the view changes again at commit; (6) steering arrows hide
   the tip; (7) dry field; (8) no readable bore; (9) at 1050 × 720 names truncate and warnings are faint. To keep:
   folds, bone edge, MRI panels, continuous tool paths, the honest status and UNKNOWN labels.
+- **Case decision (lead, December 12):** the new acquired-lesion case is one of the 29 unused EDEN2020 glioma
+  patients, chosen by rule (full head, TOF and diffusion present, superficial supratentorial lesion); its lesion
+  outline is a model estimate and is labelled so. Reason: the unused cases with a supplied annotation have no
+  scalp, skull, vessel or diffusion evidence. BTC-PAT22 (supplied annotation, T1 only, CC0) is refused by head
+  coverage because it is defaced (`HOST_REHEARSAL_MISSING_ANATOMY`), and the unused UCSF-PDGM cases are
+  skull-stripped. BTC-PAT22 stays the supplied-annotation alternative once a prepared exposure exists. The second
+  anatomy is an existing acquired host (CTRL_1277 or CTRL_1686).
+- **Prepared exposure:** allowed as a recorded preparation assumption; its interface is under architecture review
+  (bodies of the existing exposure initialised open, or a pre-carved aperture with its own record).
+- **Host handoff (`4cd64ea4`):** the converter now forwards a CT skull, a vessel probability map, tract
+  streamlines and a non-T1 reference modality. Still dropped: a direct read of `patient-anatomy.json`, more than
+  one scalar volume, more than one vessel layer, scalar diffusion maps.
 - **Video review route:** Astra reviews decoded frames. Native video through Hydrogen on Antigravity is untested.
 - **Running:** see the lead thread for task ids. Heavy jobs go one at a time through `scripts/dev_job.py`.
 - **Next:** workstream A freezes complete-tick workloads on the episode path and removes measured exact costs;
