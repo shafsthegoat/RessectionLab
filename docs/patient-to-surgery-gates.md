@@ -101,16 +101,11 @@ scripts 8.9, docs 6.6), pack 340 MiB. Internal disk 19 GiB free of 460; drive 83
 Updated at each milestone and before long jobs. Goal text: the `/goal` of December 12 and its supplement in the
 lead thread.
 
-**Current handoff (December 12, 16:45).** Branch `shaf/its-not-rocket-surgery`, pushed through `8799bff4`.
+**Current handoff (December 12, 18:20).** Branch `shaf/its-not-rocket-surgery`, pushed through `8799bff4`.
 Lead Fable 5.2 High; succession Astra 6.3 High, Sol 6.2 High, Hydrogen High (the owner switches the composer).
-**Blocked on disk:** the internal disk is at 9.4 GiB free, under the 10 GiB floor, because swap has grown to 10
-of 11 GiB (the owner's applications and the agents share 16 GB of memory). The goal's own local outputs are
-1.3 GiB; two closed folders (2.5 GiB) were archived to the drive with verified restores; every other large local
-folder is active test material named in `testcases/README.md`, so it is the owner's to decide. Heavy generation
-(preparation runs, hidden app sessions, engine profiles) is paused until memory or disk is freed or the owner
-changes the floor. Running: V1 (the cut visible within two frames, the cortical cracks and plates, a readable
-cavity), which can iterate in the frozen studio but cannot take app sessions below the floor. Stopped at the
-floor: B7 step 1 ("Prepare for rehearsal" as one bridge operation deriving its inputs from the opened study;
+**Disk:** unblocked on December 12 at about 17:30. The owner closed other applications (swap fell from 10 to about 3 GiB) and asked for everything not actively used to be archived: 19 folders (about 8.4 GiB) are now on the drive with verified restores ([ledger](local-storage-ledger.md)); 21 GiB free. Running: V1 (the cut visible within two frames, the cortical cracks and plates, a readable
+cavity), which can iterate in the frozen studio but cannot take app sessions below the floor. Restarted in its own thread after the
+stop: B7 step 1 ("Prepare for rehearsal" as one bridge operation deriving its inputs from the opened study;
 PTNT_9458 reported eligible, BTC-PAT22 refused in plain language for lacking scalp and skull; 13 focused tests),
 **uncommitted** in the working tree (`anatomy_preparation.py`, `surgical_patient.py`, `anatomy_bridge.py`,
 `desktop_bridge.py`, `host_conversion.py`, five preparation scripts, `tests/test_anatomy_preparation.py`, two
