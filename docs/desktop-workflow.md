@@ -302,11 +302,14 @@ rule: every SuperSynth code becomes a `head_<code>` layer labelled as a T1 model
 cortex/white split. Source layers keep their own label and provenance: a lesion outlined by a model is labelled a
 model estimate in the layer, the host declaration and the landmarks; a supplied annotation takes the same path as
 `observed`. A lesion replaces the brain tissue it covers in the active masks and the healthy memberships keep that
-tissue. A layer no rule covers is refused by name (`HOST_CONVERSION_UNCLASSIFIED_LAYER`). Missing tracts,
+tissue; a supplied CT `skull` layer replaces T1 bone estimates in the active masks and clears the MRI-bone-only
+warning, and `modality` may be declared when the structural reference is not T1. A layer no rule covers is
+refused by name (`HOST_CONVERSION_UNCLASSIFIED_LAYER`). Missing tracts,
 angiography and functional mapping are listed in the case's `unknowns` and `missing_anatomy` and never filled in:
 UNKNOWN, not zero risk.
 
-The converter writes `host-sources.json`, which `build_operative_source_surfaces.py CASE --sources host-sources.json
+The converter writes `host-sources.json` (forwarding `vesselProbability` and `tract` streamline paths when present),
+which `build_operative_source_surfaces.py CASE --sources host-sources.json`
 --output DIR` reads, so the source-surface build does not depend on a drive layout. Run order: the converter,
 `build_host_glioma_rehearsal.py`, the source surfaces, `--bind-pial-boundary`, then
 `rehearse_host_glioma.py run … --direct --declare-models sandbox`. Restricted cases stay under `testcases/`.

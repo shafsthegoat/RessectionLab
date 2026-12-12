@@ -316,6 +316,9 @@ def converted_host_paths(path):
         raise SystemExit(f'SOURCE_SURFACES_HOST_SOURCES_UNKNOWN: {path} is not a host-sources.v1 record')
     paths = {key: value for key, value in record.items() if key not in ('schema', 'omitted')}
     missing = [key for key, value in paths.items() if isinstance(value, str) and not Path(value).exists()]
+    for entry in paths.get('tracts') or ():
+        if isinstance(entry, dict) and isinstance(entry.get('path'), str) and not Path(entry['path']).exists():
+            missing.append('tracts:' + str(entry.get('bundle') or entry['path']))
     if missing:
         raise SystemExit('SOURCE_SURFACES_SOURCE_MISSING: ' + ', '.join(sorted(missing)))
     return paths

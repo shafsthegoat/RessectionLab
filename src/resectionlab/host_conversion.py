@@ -32,7 +32,7 @@ BRAIN_IDS = frozenset({2, 3, 7, 8, 10, 11, 12, 13, 16, 17, 18, 26, 41, 42, 46, 4
                        819, 820, 821, 822, 843, 844, 865, 866, 869, 870})
 CSF_IDS = frozenset({4, 5, 14, 15, 24, 43, 44})
 CEREBRAL_IDS = (2, 3, 41, 42)
-SOURCE_KINDS = ('tumor', 'edema', 'vessels', 'tract')
+SOURCE_KINDS = ('tumor', 'edema', 'vessels', 'tract', 'skull')
 
 
 def sha256_file(path):
@@ -105,7 +105,8 @@ def host_grid(t1, spacing_mm):
 
 
 def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), spacing_mm=1.2, license=None,
-            source_url=None, classification, display_label, limitations=(), missing_anatomy=(), patient_id=None):
+            source_url=None, classification, display_label, limitations=(), missing_anatomy=(), patient_id=None,
+            modality='T1'):
     """A host CaseData and its conversion receipt.
 
     ``source_layers``: rows ``{'name', 'path', 'kind', 'label', 'provenance', 'sourceProvenance', 'toHost'
@@ -149,14 +150,21 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
         layers[name] = {'kind': row['kind'], 'label': row['label'], 'color': row.get('color', '#c56df1'),
                         'provenance': row['provenance'], 'review_status': row.get('reviewStatus', 'unreviewed'),
                         'protected': row['kind'] in ('vessels', 'tract'), 'description': row.get('description')}
-        materials[name] = {'tumor': 'tumor', 'vessels': 'vessel', 'tract': 'functional_region'}.get(row['kind'], 'soft_tissue')
+        materials[name] = {'tumor': 'tumor', 'vessels': 'vessel', 'tract': 'functional_region',
+                           'skull': 'bone'}.get(row['kind'], 'soft_tissue')
         if row['kind'] == 'tumor':
             lesion |= mask
-        sources.append({'name': name, 'path': str(row['path']), 'sha256': sha256_file(row['path']), 'kind': row['kind'],
-                        'label': row['label'], 'provenance': row['provenance'], 'threshold': row.get('threshold'),
-                        'toHost': None if row.get('toHost') is None else np.asarray(row['toHost'], float).tolist(),
-                        'hostVoxels': int(mask.sum()),
-                        'hostVolumeMm3': float(mask.sum() * spacing_mm ** 3), 'description': row.get('description')})
+        entry = {'name': name, 'path': str(row['path']), 'sha256': sha256_file(row['path']), 'kind': row['kind'],
+                 'label': row['label'], 'provenance': row['provenance'], 'threshold': row.get('threshold'),
+                 'toHost': None if row.get('toHost') is None else np.asarray(row['toHost'], float).tolist(),
+                 'hostVoxels': int(mask.sum()),
+                 'hostVolumeMm3': float(mask.sum() * spacing_mm ** 3), 'description': row.get('description')}
+        if row.get('probabilityPath') is not None:
+            entry['probabilityPath'] = str(row['probabilityPath'])
+        if row.get('streamlinePath') is not None:
+            entry['streamlinePath'] = str(row['streamlinePath'])
+            entry['bundle'] = row.get('bundle') or name
+        sources.append(entry)
         refs.append(SourceRef(name, Path(row['path']).absolute().as_uri(), sha256_file(row['path']), license, 'RAS+',
                               row.get('sourceProvenance', 'estimated')))
     layers['brain'] = {'kind': 'brain', 'label': 'Brain overview · MODEL ESTIMATE', 'color': '#9eb8cd',
@@ -164,18 +172,26 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
     unclassified = sorted(name for name, layer in layers.items() if name != 'brain' and host_role(name, layer) is None)
     if unclassified:
         raise ValueError('HOST_CONVERSION_UNCLASSIFIED_LAYER: ' + ', '.join(unclassified))
-    # A lesion replaces the brain tissue it covers; the healthy memberships stay in the source compartments.
+    kinds = {row['kind'] for row in source_layers}
+    # A lesion replaces the brain tissue it covers in the active masks; supplied CT skull replaces T1 bone estimates.
     healthy = dict(compartments)
     active = {name: (mask & ~lesion if name.startswith('head_') and int(name[5:]) in BRAIN_IDS else mask)
-              for name, mask in compartments.items()}
-    unknowns = ['segmentation_unreviewed', 'MRI_bone_estimate_not_CT', 'functional_mapping_missing',
+              for name, mask in compartments.items()
+              if not ('skull' in kinds and name in ('head_915', 'head_916'))}
+    if 'skull' in kinds:
+        for bone_name in ('head_915', 'head_916'):
+            layers.pop(bone_name, None)
+            materials.pop(bone_name, None)
+    unknowns = ['segmentation_unreviewed', 'functional_mapping_missing',
                 'mass_effect_not_simulated', 'registration_unreviewed']
-    kinds = {row['kind'] for row in source_layers}
+    if 'skull' not in kinds:
+        unknowns.append('MRI_bone_estimate_not_CT')
     if 'tract' not in kinds:
         unknowns.append('tracts_missing')
     if 'vessels' not in kinds:
         unknowns.append('acquired_vessels_missing')
-    missing = sorted({*missing_anatomy, 'dura', 'measured_CT_bone', 'functional_mapping',
+    missing = sorted({*missing_anatomy, 'dura', 'functional_mapping',
+                      *(() if 'skull' in kinds else ('measured_CT_bone',)),
                       *(() if 'tract' in kinds else ('tracts',)),
                       *(() if 'vessels' in kinds else ('acquired_vessel_geometry',))})
     receipt = {'schema': SCHEMA, 'caseId': case_id,
@@ -187,11 +203,12 @@ def convert(t1_path, head_labels_path, lut_path, *, case_id, source_layers=(), s
                'sourceLayers': sources, 'unclassifiedLayers': [], 'missingAnatomy': missing,
                'roles': {name: host_role(name, layer) for name, layer in layers.items() if name != 'brain'}}
     lesions = [row for row in sources if row['kind'] == 'tumor']
+    active_names = [name for name in compartments if name in active]
     metadata = {
         'patient_group': patient_id, 'patient_id': patient_id, 'split': {'role': 'DEVELOPMENT'}, 'training_admitted': False,
-        'is_synthetic': False, 'selected_modality': 'T1 (resampled host grid)', 'display_label': display_label,
+        'is_synthetic': False, 'selected_modality': f'{modality} (resampled host grid)', 'display_label': display_label,
         'anatomy_layers': layers,
-        'surgical_adapter': {'ownershipPrecedence': ['brain', *compartments], 'materialByRegion': materials},
+        'surgical_adapter': {'ownershipPrecedence': ['brain', *active_names], 'materialByRegion': materials},
         'data_case': {'source_url': source_url, 'source_license': license, 'role': 'DEVELOPMENT',
                       'clinical_validation': False, 'classification': classification,
                       'limitations': list(limitations), 'missing_anatomy': missing,
@@ -216,13 +233,18 @@ def host_sources(receipt, host_path, directory):
     The lesion's source mesh is not included: the surface builder labels any tumour mesh as generated, which a
     model estimate or a supplied annotation is not. The engine's own lesion layer is displayed instead.
     """
+    tracts = [{'bundle': row.get('bundle') or row['name'], 'path': row['streamlinePath'],
+               'toHost': row['toHost'] or np.eye(4).tolist()}
+              for row in receipt['sourceLayers'] if row['kind'] == 'tract' and row.get('streamlinePath')]
     rows = {'schema': 'resectionlab.host-sources.v1', 'hostStudy': str(Path(host_path).resolve()),
-            'headLabels': receipt['headModel']['path'], 't1': receipt['t1']['path'], 'tracts': [],
+            'headLabels': receipt['headModel']['path'], 't1': receipt['t1']['path'], 'tracts': tracts,
             'omitted': {'tumourLabels': 'the surface builder labels a tumour mesh as generated'}}
     vessel = next((row for row in receipt['sourceLayers'] if row['kind'] == 'vessels'), None)
     if vessel is not None:
         rows['vesselMask'] = vessel['path']
         rows['vesselToHost'] = vessel['toHost'] or np.eye(4).tolist()
+        if vessel.get('probabilityPath'):
+            rows['vesselProbability'] = vessel['probabilityPath']
     path = Path(directory) / 'host-sources.json'
     path.write_text(json.dumps(rows, indent=1))
     return path

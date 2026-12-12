@@ -64,7 +64,9 @@ def main():
     spec = json.loads(args.spec.read_text())
     if (args.output / 'host.ressectionlab').exists():
         parser.error(f'{args.output / "host.ressectionlab"} exists')
-    layers = [{**row, 'path': _resolve(base, row['path']), 'toHost': _matrix(base, row.get('toHost'))}
+    layers = [{**row, 'path': _resolve(base, row['path']), 'toHost': _matrix(base, row.get('toHost')),
+               **({'probabilityPath': _resolve(base, row['probabilityPath'])} if row.get('probabilityPath') else {}),
+               **({'streamlinePath': _resolve(base, row['streamlinePath'])} if row.get('streamlinePath') else {})}
               for row in spec.get('sourceLayers', [])]
     started = time.perf_counter()
     case, receipt = convert(_resolve(base, spec['t1']), _resolve(base, spec['headLabels']),
@@ -72,7 +74,8 @@ def main():
                             spacing_mm=float(spec.get('spacingMm', 1.2)), license=spec.get('license'),
                             source_url=spec.get('sourceUrl'), classification=spec['classification'],
                             display_label=spec['displayLabel'], limitations=spec.get('limitations', ()),
-                            missing_anatomy=spec.get('missingAnatomy', ()), patient_id=spec.get('patientId'))
+                            missing_anatomy=spec.get('missingAnatomy', ()), patient_id=spec.get('patientId'),
+                            modality=spec.get('modality', 'T1'))
     args.output.mkdir(parents=True, exist_ok=True)
     host = save_case(case, args.output / 'host.ressectionlab')
     receipt['caseHash'] = case.semantic_hash
