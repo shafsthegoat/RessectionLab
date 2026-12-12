@@ -4012,10 +4012,18 @@ machine load before and after a capture, and identify any concurrent work when c
 
 The episode receipt includes each binary FIELD application and main-thread stage intervals for record decode,
 record merge, view overlays, wall rows, and the ordered JSON field lane. Viewer intervals cover pial and cavity
-installation, cut transport, wall and patch posing, vessels and source-scene traversal. Each Chromium long task
+installation, cut transport, wall and patch posing, vessels, source-scene traversal and WebGL uploads taking at
+least 0.1 ms to submit. Each Chromium long task
 records overlapping stage intervals, material-band worker completions and CPU render intervals. Memory samples
 include the named FIELD bases and their retained typed buffers as well as the viewer's resource counts.
 See the [viewer contract](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
+
+The receipt classifies every hand command and keeps the commands behind each timed input. An applied command has
+a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.
+A continuous target is superseded if the engine replaced it before a simulation tick could use it.
+A move that completed at an already accepted target without running is recorded as having no effect.
+An accepted apply with no visible removal still needs per-command physical outcome evidence. Unexplained input
+rows retain their sequence and evidence, and the original matched-fence latency distribution is unchanged.
 
 On December 12 the hidden app passed the full CTRL_1277 control sequence at both window sizes. At 1440 × 900 the
 71.04 s recording measured 23.77 ticks/s and 51.15 fenced frames/s, with matched response 116.9 ms p50 and

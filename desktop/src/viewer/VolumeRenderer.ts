@@ -1,4 +1,5 @@
-import {measureEpisodeField} from './episodeFieldTiming.ts';
+import {episodeFieldTimingEnabled, measureEpisodeField, traceEpisodeUploads} from './episodeFieldTiming.ts';
+import {episodeGeometryPending, type EpisodeDisplay} from '../surgical-episode.ts';
 import {CachedSequentialWorker, CachedSurfaceWorker, surfaceCacheEnabled} from './surfaceWorkerCache';
 import type {SurgicalView} from '../surgical-types';
 import {cusaContactModel,SELECTIVE_CUSA_SCHEMA} from '../cusa-research';
@@ -439,9 +440,21 @@ export class VolumeRenderer {
    * kept over older full states until a full state of that id arrives or the loop ends. */
   private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];persistentEpisode?:true}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
-  private readonly onLiveEnd=()=>{this.posePacket=null;};
+  private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;};
   // A live state's material band goes to the band worker on receipt; its result waits for the state's install.
-  private readonly onAcceptedField=(event:Event)=>{const view=(event as CustomEvent<{view?:SurgicalView}>).detail?.view;if(view)this.sourceScene?.prefetchMaterialBand(view);};
+  private episodeGeometryDemand:EpisodeDisplay|null=null;
+  private restoreEpisodeUploads?:()=>void;
+  private readonly onAcceptedField=(event:Event)=>{
+    const view=(event as CustomEvent<{view?:SurgicalView}>).detail?.view;
+    if(!view)return;
+    this.episodeGeometryDemand=view.episodeDisplay??null;
+    if(view.episodeDisplay&&episodeFieldTimingEnabled()&&!this.restoreEpisodeUploads)
+      this.restoreEpisodeUploads=traceEpisodeUploads(this.renderer.getContext(),()=>{
+        const display=this.surgicalInteraction?.view?.episodeDisplay;
+        return {episodeId:display?.episodeId,revision:display?.revision};
+      });
+    this.sourceScene?.prefetchMaterialBand(view);
+  };
   /** Hidden A/B check of the material band build (verify-live-practice --band-ab): rebuild the held band. */
   private readonly onRebuildBand=()=>{if(this.sourceScene?.rebuildMaterialBand())this.requestRender();};
   acceptPosePacket(packet:{loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
@@ -2531,6 +2544,7 @@ export class VolumeRenderer {
     if(!interaction.preview)this.traceEngineState(view,interaction,motionApplied||!!prepared,this.posePacket?.stateId===override?.stateId?override:null);
     this.updateSurgicalGhost(interaction,view,selectiveCusa);
     if(appearanceChanged||motionApplied)this.surgicalAppearanceWork={stateId:view.stateId,startedAt,ms:performance.now()-startedAt,motionMs,motionApplied,effectMs,sourceMs};
+    if(view.episodeDisplay)measureEpisodeField('viewer-install',startedAt,{episodeId:view.episodeDisplay.episodeId,revision:view.episodeDisplay.revision});
     if(!interaction.preview){this.admitDeferred(view.stateId);if(interaction.practiceHud)this.extendContinuous();}
     this.requestRender();
   }
@@ -3649,6 +3663,15 @@ export class VolumeRenderer {
     const surgicalAnimationActive=this.advanceSurgicalAnimation(performance.now());
     // Capture before any synchronous telemetry listener can replace the view.
     const publication=this.pendingSurgicalPublication,renderedView=this.surgicalInteraction?.preview??this.surgicalInteraction?.view??null;
+    const episodeWall=this.sourceScene?.episodeWallStatus??null;
+    const episodeWaiting=!this.surgicalInteraction?.preview&&
+      (episodeGeometryPending(renderedView?.episodeDisplay,this.episodeGeometryDemand)||!!episodeWall?.pending);
+    const suppressedTools:THREE.Object3D[]=[];
+    if(episodeWaiting){
+      for(const {group} of this.surgicalSlots?.values()??[])if(group.visible)suppressedTools.push(group);
+      if(this.surgicalGhost?.visible)suppressedTools.push(this.surgicalGhost);
+      for(const tool of suppressedTools)tool.visible=false;
+    }
     const display=this.surgicalDisplayIdentity(this.volume,this.surgicalInteraction),sourceShape=[...this.volume.shape],sourceSignal=sourceSignalFingerprint(this.volume.mri),routeSignature=this.routeSignature,cursor=[...this.cursor],selectedStructure=this.selectedStructure;
     const labelSyncStart=performance.now();
     this.labelTextureUpdates?.sync(this.renderer,this.labelTexture);
@@ -3736,14 +3759,15 @@ export class VolumeRenderer {
     this.gpuTimer?.end();
     this.queueAdmissionSlices();
     this.lastSubmittedSurgicalView=renderedView;
-    const settledGeometry=!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
-    const episodeWall=this.sourceScene?.episodeWallStatus??null;
+    for(const tool of suppressedTools)tool.visible=true;
+    const settledGeometry=!episodeWaiting&&!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
     const engineFrame=this.surgicalInteraction?.view&&!this.surgicalInteraction.preview?this.engineTrace.take(settledGeometry):null;
+    if(episodeWaiting&&engineFrame)engineFrame.slots=null;
     if(engineFrame?.poseStateId?.startsWith('episode:')&&engineFrame.slots){
       const tip=new THREE.Vector3();
       engineFrame.slots=Object.fromEntries(Object.entries(engineFrame.slots).map(([name,slot])=>{
         tip.set(slot.position[0],slot.position[1],slot.position[2]).project(this.camera);
-        return [name,{...slot,visible:!!main&&slot.visible!==false&&[tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)}];
+        return [name,{...slot,visible:!episodeWaiting&&!!main&&slot.visible!==false&&[tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)}];
       }));
     }
     const interactive=this.interacting,submittedAt=performance.now(),cpuMs=submittedAt-frameStarted,cameraState=this.getCameraState(),renderedTractIds=this.tractObjects?[...this.tractObjects].filter(([,object])=>object.visible&&(object.geometry.getAttribute('position')?.count??0)>0).map(([id])=>id):[];
@@ -3845,6 +3869,7 @@ export class VolumeRenderer {
   }
 
   dispose(): void {
+    this.restoreEpisodeUploads?.();
     this.clearModelStage();
     this.exposure?.clear();this.exposure?.group.removeFromParent();
     this.stopSourceMotion(true);

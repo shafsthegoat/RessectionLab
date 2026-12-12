@@ -69,7 +69,8 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     return {episodeId:run.id,meter:run.meter.summary(),sent:l.sent.length,refused:l.refused,poses:l.poses.length,
       behindPoses:l.poses.filter(p=>p.behind).length,fields:l.fields.filter(f=>!f.skipped).length,fieldsSkipped:l.fields.filter(f=>f.skipped).length,
       fieldApplyMs:l.fields.filter(f=>!f.skipped).map(f=>f.applyMs),goals:l.goals.length,rates:l.rates,started:l.started??null,
-      fieldApplications:l.fields,fieldStages,bandTasks,
+      fieldApplications:l.fields.map(row=>({...row,stages:fieldStages.filter(stage=>stage.revision===row.revision||
+        stage.revision===undefined&&overlaps(row,stage))})),fieldStages,bandTasks,
       failure:l.failure??run.failed??null,harness:{frames,fences,motion,stale,wall,longTasks:longTasks.filter(t=>t.at>=l.startedAt)
         .map(t=>({...t,fields:fieldStages.filter(s=>overlaps(t,s)),render:renderTasks.filter(s=>overlaps(t,s)),
           bands:bandTasks.filter(s=>overlaps(t,{at:s.doneAt-(s.mainMs??0),ms:(s.mainMs??0)+(s.followMs??0)}))}))},
@@ -99,6 +100,51 @@ function episodeCoverage({measured,phases,outcomes}) {
   const missing=Object.keys(covered).filter(key=>!covered[key]);
   return {passed:!!episodeId&&(measured?.meter?.measured??0)>0&&matches.length>0&&!missing.length,passedCount:Object.keys(covered).length-missing.length,
     requiredCount:Object.keys(covered).length,covered,missing};
+}
+
+const classes = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'unexplained'];
+const continuous = new Set(['move', 'steer', 'apply']);
+
+/** Classify the same inputs used for latency and keep the evidence for every command sharing their timestamp. */
+function classifyEpisodeInputs(evidence) {
+  const inputs = new Map();
+  const commands = evidence.map(row => {
+    const {kind, seq, ms, outcome, cancellation, inputSeqAtGoalEnd, next} = row;
+    let classification = 'unexplained', evidence = row.reason;
+    if (ms !== null) {
+      classification = 'applied';
+      evidence = 'physical change in a completed frame';
+    } else if (kind === 'cancelGoal' && cancellation) {
+      classification = 'cancelled';
+      evidence = 'goal ' + cancellation.setSeq + ' ended at revision ' + cancellation.revision;
+    } else if (['refused', 'rejected'].includes(outcome?.status)) {
+      classification = 'refused';
+      evidence = outcome.reason ?? outcome.reasonCode ?? 'engine refused without a reason';
+    } else if (outcome?.status === 'replaced' && continuous.has(kind) && next &&
+      continuous.has(next.kind) && seq !== null && inputSeqAtGoalEnd !== null && inputSeqAtGoalEnd < seq) {
+      classification = 'superseded';
+      evidence = 'replaced before a simulation tick by continuous command ' + next.seq;
+    } else if (outcome?.status === 'done' && kind === 'move' && !row.applying && row.atTarget &&
+      seq !== null && inputSeqAtGoalEnd !== null && inputSeqAtGoalEnd < seq) {
+      classification = 'no-effect-by-law';
+      evidence = 'engine completed the move at the already accepted target without running it';
+    }
+    const classified = {...row, classification, evidence};
+    const key = row.slot + ':' + row.inputAt;
+    const group = inputs.get(key) ?? [];
+    group.push(classified);
+    inputs.set(key, group);
+    return classified;
+  });
+  const rows = [...inputs.values()].map(group => {
+    const matched = group.filter(row => row.classification === 'applied').sort((a, b) => a.ms - b.ms)[0];
+    const selected = matched ?? group.find(row => row.classification === 'unexplained') ?? group[0];
+    const {seq, slot, kind, inputAt, classification, evidence} = selected;
+    return {seq, slot, kind, inputAt, classification, evidence, commandSeqs: group.map(row => row.seq)};
+  });
+  const counts = list => Object.fromEntries(classes.map(key => [key, list.filter(row => row.classification === key).length]));
+  return {counts: counts(rows), commandCounts: counts(commands), inputs: rows, commands,
+    unexplained: rows.filter(row => row.classification === 'unexplained')};
 }
 
 async function run({js, q, press, point, until, wait, send, byName, choose, hand, number, snapshot, appMetrics, durationS, seed, log}) {
@@ -220,7 +266,10 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   const sampleMemory = async () => {
     const renderer = await js(`({heap:performance.memory?{used:performance.memory.usedJSHeapSize,total:performance.memory.totalJSHeapSize}:null,
       fields:globalThis.__resectionlabEpisode?.consumer.retainedFields??null,resources:window.__episodeHarness.resources??null})`);
-    out.memory.push({...appMetrics(), at: await now(), ...renderer});
+    // Read the inspected renderer without triggering a collection or a heap snapshot.
+    const debug = require('electron').webContents.getAllWebContents().find(contents => contents.debugger.isAttached())?.debugger;
+    const v8 = await debug?.sendCommand('Runtime.getHeapUsage').catch(() => null);
+    out.memory.push({...appMetrics(), at: await now(), ...renderer, v8: v8 ?? null});
   };
   const proposeTip = async target => {
     const details = byName('Pose, stroke and tool settings');
@@ -318,6 +367,10 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   const {sentInputs, ...measured} = measurement ?? {};
   out.measured = measurement ? measured : null;
   out.sent = sentInputs ?? [];
+  if (out.measured?.meter?.commandEvidence) {
+    out.inputAccounting = classifyEpisodeInputs(out.measured.meter.commandEvidence);
+    delete out.measured.meter.commandEvidence;
+  }
   out.coverage=episodeCoverage(out);
   // Leave: the production control ends the episode; its committed endpoint is inspected and shown.
   if (await js(`!!(${byName('End episode')})`)) {
@@ -326,6 +379,15 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
     await wait(() => js(`window.__episodeHarness.ends.some(e=>e.at>=${at})`), 'episode end', 45000).catch(() => {});
   }
   out.ends = await js('window.__episodeHarness.ends');
+  if (measured?.episodeId) {
+    const seen = Math.max(-1, ...measured.fieldApplications.map(row=>row.revision));
+    out.terminalFieldApplications = await js(`(()=>{
+      const run=globalThis.__resectionlabEpisode;
+      if(run?.id!==${q(measured.episodeId)})return [];
+      return run.log.fields.filter(row=>row.revision>${seen}).map(row=>({...row,
+        stages:window.__episodeHarness.fieldStages.filter(stage=>stage.revision===row.revision)}));
+    })()`);
+  }
   if(out.ends.at(-1)?.summary?.stateId){
     const stateId=out.ends.at(-1).summary.stateId;
     try{
@@ -340,14 +402,21 @@ async function run({js, q, press, point, until, wait, send, byName, choose, hand
   const mem = out.memory;
   if (mem.length > 2) {
     const firstMinute = mem.slice(0,2), lastMinute = mem.slice(-2);
-    const mean = (rows, f) => rows.reduce((a, m) => a + (f(m) ?? 0), 0) / rows.length;
+    const mean = (rows, f) => {
+      const values = rows.map(f).filter(Number.isFinite);
+      return values.length ? values.reduce((sum,value)=>sum+value,0) / values.length : null;
+    };
+    const growth = f => {
+      const first = mean(firstMinute, f), last = mean(lastMinute, f);
+      return {first,last,growth:first===null||last===null?null:last-first};
+    };
     out.memoryGrowth = {minutes: (mem.at(-1).at - mem[0].at) / 60000,
-      ...Object.fromEntries(['renderer', 'gpu', 'main', 'sidecar'].map(k => [k + 'MiB', {first: mean(firstMinute, m => m[k]), last: mean(lastMinute, m => m[k]),
-        growth: mean(lastMinute, m => m[k]) - mean(firstMinute, m => m[k])}])),
-      heapMiB: {first: mean(firstMinute, m => m.heap?.used / 2 ** 20), last: mean(lastMinute, m => m.heap?.used / 2 ** 20),
-        growth: mean(lastMinute, m => m.heap?.used / 2 ** 20) - mean(firstMinute, m => m.heap?.used / 2 ** 20)}};
+      ...Object.fromEntries(['renderer', 'gpu', 'main', 'sidecar'].map(k => [k + 'MiB', growth(m => m[k])])),
+      heapMiB: growth(m => m.heap?.used / 2 ** 20),
+      v8HeapMiB: growth(m => m.v8?.usedSize / 2 ** 20),
+      v8BackingMiB: growth(m => m.v8?.backingStorageSize / 2 ** 20)};
   }
   return out;
 }
 
-module.exports = {run,episodeCoverage};
+module.exports = {run,episodeCoverage,classifyEpisodeInputs};

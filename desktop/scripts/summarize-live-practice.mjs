@@ -175,6 +175,8 @@ function summarize(dir) {
       displayFps:m?.displayFps??null,responseMs:m?.responseMs??null,responseConditionalOnMatches:true,
       matched:m?.measured??null,inputs:m?.inputs??null,gestureCoverage:e.coverage??null,
       unmatched:m?.unmatched??[],staleGeometry:m?.staleGeometry??null,
+      inputAccounting:e.inputAccounting?{counts:e.inputAccounting.counts,commandCounts:e.inputAccounting.commandCounts,
+        unexplained:e.inputAccounting.unexplained}:null,
       fromStart:trace?Object.fromEntries(Object.entries(trace.stale).map(([name,row])=>[name,{seconds:(row.last-row.from)/1000,frames:row.frames}])):null,
       fieldApplyMs:e.measured?.fieldApplyMs?timing(e.measured.fieldApplyMs):null,
       fieldStages:Object.fromEntries([...stages].map(([key,values])=>[key,timing(values)])),

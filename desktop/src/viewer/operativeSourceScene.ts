@@ -21,7 +21,8 @@ import {measureEpisodeField} from './episodeFieldTiming.ts';
  * surfaces resolves to a retained engine cell bound to the visible surface. */
 import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface} from '../operative-source-surfaces';
-import {sharedPialMoves, type SourcePialBoundaryView} from '../operative-source-surfaces.ts';
+import type {SourcePialBoundaryView} from '../operative-source-surfaces';
+import {episodePialMoves, updateEpisodePialRanges, type EpisodePialPacket} from './episodePialRows.ts';
 import {applyMovedVertices, containMovedVertices, updatePialTarget, vertexFaceAdjacency, type VertexAdjacency} from './incrementalVertexUpdate.ts';
 import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
@@ -848,7 +849,7 @@ function materialBandBackend(init: MaterialBandInit,
   let worker: Worker | undefined, inline: MaterialBandCore | undefined;
   // Jobs sent and not yet answered (a result answers its own job and the older ones merged into it); `pending` is the
   // newest, rebuilt whole inline if the worker fails.
-  const outstanding = new Map<number, MaterialBandJob>();
+  const outstanding = new Map<number, string>();
   let pending: MaterialBandJob | undefined;
   const runInline = (job: MaterialBandJob) => {
     let result: MaterialBandResult;
@@ -870,9 +871,9 @@ function materialBandBackend(init: MaterialBandInit,
       worker = new Worker(new URL('./materialBoundary.worker.ts', import.meta.url), {type: 'module'});
       worker.onerror = worker.onmessageerror = recover;
       worker.onmessage = (event: MessageEvent<{seq: number; result?: MaterialBandResult; error?: string; build?: MaterialBandCore['lastBuild']; merge?: MaterialBandMerge}>) => {
-        const job = outstanding.get(event.data.seq);
-        if (!worker || (event.data.seq !== -1 && !job)) return;
-        if (!event.data.result || event.data.result.digest !== job?.request.digest) { recover(); return; }
+        const digest = outstanding.get(event.data.seq);
+        if (!worker || (event.data.seq !== -1 && digest === undefined)) return;
+        if (!event.data.result || event.data.result.digest !== digest) { recover(); return; }
         for (const seq of [...outstanding.keys()]) if (seq <= event.data.seq) outstanding.delete(seq);
         if (pending?.seq === event.data.seq) pending = undefined;
         onResult(event.data.seq, event.data.result, event.data.build ?? null, event.data.merge);
@@ -882,7 +883,7 @@ function materialBandBackend(init: MaterialBandInit,
   }
   return {build(job) {
     if (!worker) { runInline(job); return; }
-    pending = job; outstanding.set(job.seq, job);
+    pending = job; outstanding.set(job.seq, job.request.digest);
     try {
       worker.postMessage(job.edit ? {type: 'apply', seq: job.seq, edit: job.edit} : {type: 'build', seq: job.seq, request: job.request, reference: !!job.reference});
     } catch { recover(); }
@@ -1675,23 +1676,28 @@ export class OperativeSourceScene {
     this.timings.updateMs = performance.now() - started;
   }
 
-  private pialBoundaryPacket?: SourcePialBoundaryView;
-  private updateSharedPia(packet: SourcePialBoundaryView | undefined) {
+  private pialBoundaryPacket?: EpisodePialPacket;
+  private updateSharedPia(packet: EpisodePialPacket | undefined) {
     const mesh = this.pialMesh, rest = this.voxel.get('pial');
     if (!mesh || !rest || !this.asset.pialContactBound) return;
     const prior = this.pialBoundaryPacket;
-    if (packet === prior || (packet && prior && packet.schema === prior.schema &&
+    if (packet === prior || (packet && prior && !packet.episodeRows && !prior.episodeRows && packet.schema === prior.schema &&
         packet.positionsSha256 === prior.positionsSha256 && packet.trianglesSha256 === prior.trianglesSha256 &&
         packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE)) return;
     const started = performance.now();
-    const moves = packet ? sharedPialMoves(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
-    this.pialBoundaryPacket = packet && {...packet};
-    mesh.userData.sharedPialBoundary = !!moves;
+    const direct = this.pialTarget && prior && packet && mesh.userData.sharedPialBoundary ?
+      updateEpisodePialRanges(this.pialTarget, prior, packet) : null;
+    const moves = !direct && packet ? episodePialMoves(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
+    this.pialBoundaryPacket = packet?.episodeRows ? packet : packet && {...packet};
+    mesh.userData.sharedPialBoundary = !!(direct || moves);
     const geometry = mesh.geometry;
     // The packet lists every vertex away from rest. `pialTarget` is rest plus the current packet, kept resident and
     // changed only at the previous and current packet's vertices, so a state costs its moved count, not the mesh.
-    let next = rest.positions, candidates: Uint32Array | null = null;
-    if (moves?.indices.length) {
+    let next = rest.positions, candidates: Uint32Array | number[] | null = null;
+    if (direct) {
+      candidates = direct;
+      next = this.pialTarget!;
+    } else if (moves?.indices.length) {
       const target = this.pialTarget ??= rest.positions.slice();
       candidates = updatePialTarget(target, rest.positions, this.pialTargetMoved, moves.indices, moves.positions);
       this.pialTargetMoved = moves.indices;
@@ -2538,6 +2544,8 @@ export class OperativeSourceScene {
     if (pial && index && mb.hidden?.length) hidePialTriangles(index, pial.triangles, mb.hidden, new Uint32Array(0));
     if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, true);
     mb.backend.dispose();
+    this.bandSentAt.clear();
+    this.bandHeld.clear();
     if (this.cavity.field === mb.result?.carved) this.cavity.set(null);
     this.materialBand = undefined;
     this.cavityFilms = undefined; this.fluidFloor = undefined; this.lazyFloor = undefined;
@@ -2736,7 +2744,8 @@ export class OperativeSourceScene {
     if (drawn?.result === result && drawn.packet === packet && drawn.grid === grid && drawn.pia === pia&&drawn.moved===moved) return;
     const started = performance.now();
     const trace = {episodeId: view.episodeDisplay?.episodeId, revision: view.episodeDisplay?.revision};
-    const transport = CutBoundaryTransport.decode(packet, view.scene.sceneId, this.shape, this.affine);
+    const transport = drawn?.packet === packet ? drawn?.transport :
+      CutBoundaryTransport.decode(packet, view.scene.sceneId, this.shape, this.affine);
     measureEpisodeField('cut-transport-decode', started, {...trace, family: 'cutBoundaryTransportV1'});
     let stageAt = performance.now();
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;

@@ -14,7 +14,7 @@
 // - EpisodeResponseMeter measures, per input, goal sent -> the GPU fence of the first frame whose drawn state includes a
 //   tick that consumed it; display frame rate and physical tick rate apart; inputs never consumed; stale geometry
 //   (frames drawn while a received FIELD message newer than the drawn geometry waited).
-import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
+import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
 import type {SurgicalTool} from './surgical-types';
 import type {MaterialBoundaryRow,MaterialBoundaryView} from './viewer/materialBoundarySurface';
@@ -102,7 +102,8 @@ export class EpisodeFieldConsumer {
       const started=performance.now();
       const before=buffers.get(rec.field);
       const current=this.buffers.get(rec.field);
-      const after=current?.revision===rec.revision ? current : applyRecord(before&&cloneBuffer(before),rec);
+      const after=current?.revision===rec.revision?current:applyRecord(
+        before&&(rec.op===RECORD_RANGES?cloneBuffer(before):rec.op===RECORD_KEYED?{...before}:undefined),rec);
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
       measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
     }
@@ -121,6 +122,10 @@ export class EpisodeFieldConsumer {
     const bytes:Record<number,number>={};
     for(const buffer of buffers)bytes[buffer.field]=(bytes[buffer.field]??0)+buffer.data.byteLength+(buffer.keys?.byteLength??0);
     return {bases:this.bases.size,buffers:buffers.size,bytes};
+  }
+  release(){
+    this.bases.clear();
+    this.buffers=new Map();
   }
 }
 
@@ -244,7 +249,7 @@ const quantile=(values:number[],q:number)=>{if(!values.length)return null;const 
 interface MeterFrame {episodeId:string;at:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean}
-type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string};
+type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
 type PhysicalEffect='move'|'instrument'|'removal';
 const translated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>Math.hypot(...a.position.map((p,i)=>p-b.position[i]))>.001;
 const rotated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>1-Math.abs(a.quaternion.reduce((sum,v,i)=>sum+v*b.quaternion[i],0))>1e-9;
@@ -257,6 +262,7 @@ function lastMatching<T>(rows:readonly T[],matches:(row:T)=>boolean){
 export class EpisodeResponseMeter {
   private poses=new Map<number,{pose:AcceptedPose;at:number}>();
   private outcomes=new Map<number,MeterGoal>();
+  private cancellations=new Map<number,MeterGoal>();
   private fields:{revision:number;at:number}[]=[];
   private frames=new Map<number,MeterFrame>();
   private fences:{serial:number;at:number}[]=[];
@@ -273,6 +279,7 @@ export class EpisodeResponseMeter {
   pose(p:AcceptedPose,at:number){if(!this.episodeId||p.loopId===this.episodeId)this.poses.set(p.quantum,{pose:p,at});}
   goal(event:MeterGoal){
     if(event.setSeq!==null)this.outcomes.set(event.setSeq,event);
+    if(event.status==='cancelled'&&event.inputSeq!==null&&event.inputSeq!==event.setSeq)this.cancellations.set(event.inputSeq,event);
   }
   field(revision:number,at:number){this.fields.push({revision,at});}
   frame(serial:number,frame:MeterFrame){this.frames.set(serial,frame);}
@@ -286,6 +293,7 @@ export class EpisodeResponseMeter {
     }).sort((a,b)=>a.fenceAt-b.fenceAt);
     const orderedGoals=goals.filter((g):g is SentCommand&{seq:number}=>g.seq!==null&&!g.refused).sort((a,b)=>a.seq-b.seq);
     const inputs=new Map<string,{command:SentCommand;ms:number|null;reason:string}>();
+    const commandEvidence=[];
     const matches:Array<{episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;ms:number;frameSerial:number;revision:number}>=[];
     const cuttingGoal=(goal:SentCommand|undefined)=>goal?.goal?.kind==='apply'||goal?.goal?.apply===true;
     for(const s of goals){
@@ -343,6 +351,14 @@ export class EpisodeResponseMeter {
         }
       }
       const reason=s.refused?'mailbox refused':seq===null?'no mailbox sequence':outcome?.status==='refused'?'goal refused':'no matching physical change in a fenced frame';
+      const tickAtEnd=outcome&&this.poses.get(outcome.revision)?.pose;
+      const target=s.goal?.pose;
+      const atTarget=!!(target&&before&&target.position.every((value,i)=>value===before.position[i])&&
+        (target.quaternion.every((value,i)=>value===before.quaternion[i])||target.quaternion.every((value,i)=>value===-before.quaternion[i])));
+      commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,reason,
+        outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,
+        next:next?{seq:next.seq,kind:next.goal?.kind??next.command,inputAt:next.inputAt}:null,
+        inputSeqAtGoalEnd:tickAtEnd?.inputSeq??(outcome?.revision===0?0:null),atTarget,applying:cuttingGoal(s)});
       const input=`${slot}:${s.inputAt}`,existing=inputs.get(input);
       if(!existing||ms!==null&&(existing.ms===null||ms<existing.ms))inputs.set(input,{command:s,ms,reason});
     }
@@ -360,7 +376,7 @@ export class EpisodeResponseMeter {
       const waiting=this.fields.find(m=>m.revision>revision&&m.at<f.at-frameMs);
       if(waiting){stale++;staleMs=Math.max(staleMs,f.at-waiting.at);}
     }
-    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,
+    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,commandEvidence,
       responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},
       unmatched:rows.filter(r=>r.ms===null).map(({command:s,reason})=>({seq:s.seq,command:s.goal?.kind??s.command,slot:s.slot,reason})),
       displayFps:span(fenced.map(f=>({at:f.fenceAt})))?(fenced.length-1)/span(fenced.map(f=>({at:f.fenceAt}))):null,
@@ -465,6 +481,13 @@ export interface EpisodeSlotGeometry {
 export interface EpisodeDisplay {episodeId:string;revision:number;poseRevision:number|null;elapsedSeconds:number|null;stale:(keyof typeof episodeStaleFields)[];
   fieldRevisions:Record<string,number>;slotGeometryPending:readonly string[];slotGeometryRevisions:Record<string,number>;
   hands:Record<string,{grip:boolean;held:boolean;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
+const drawnEpisodeFields = ['sourcePialBoundaryV1','removed','moved','deformation','materialBoundaryV1','cutBoundaryTransportV1'];
+/** POSE may run ahead of the FIELD cadence. A received geometry revision must be installed before drawing tools. */
+export function episodeGeometryPending(installed:EpisodeDisplay|undefined,demand:EpisodeDisplay|null){
+  if(!demand)return false;
+  const revisions=installed?.episodeId===demand.episodeId?installed.fieldRevisions:{};
+  return drawnEpisodeFields.some(field=>(demand.fieldRevisions[field]??0)>(revisions[field]??0));
+}
 const episodeJsonFields=new Set(['displayFieldPoolsV1','fluidBodiesV2','vesselBleedingV1','vesselLumenV1','sources','vesselWounds',
   'fragments','thermal','bipolarThermalV1','cuts','cutEdges','transectedEdges','flapComponents','separatedAttachments','cutBoundaryTransportV1']);
 
@@ -608,7 +631,8 @@ export class EpisodeMaterialWall {
 /** The fields of a view the episode's records stand for (exactly the values the view would hold), for the records
  * `changed` names; the pial packet keeps the base view's packet with the band rows as its rows (vertex id and float32
  * voxel position; rest positions for band vertices that did not move are the source positions). */
-export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,changed:readonly number[],pialPacket?:Record<string,unknown>,sparsePial=false){
+export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,changed:readonly number[],pialPacket?:Record<string,unknown>,
+  sparsePial=false,pialRecord?:FieldRecord|null){
   const out:Record<string,unknown>={};
   for(const field of new Set(changed)){
     const started=performance.now();
@@ -619,8 +643,15 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
     else if(field===FIELD_DEFORMATION){const d:Record<string,[number,number,number]>={};if(b)for(let i=0;i<b.rows;i++)d[String(b.keys![i])]=[live![3*i],live![3*i+1],live![3*i+2]];out.deformation=d;}
     else if(field===FIELD_FLUID){const f:Record<string,number>={};if(b)for(let i=0;i<b.rows;i++)f[String(b.keys![i])]=live![i];out.fluid=f;}
     else if(field===FIELD_PIAL&&pialPacket&&(live||sparsePial)){
-      const positions=sparsePial?(live?base64(new Uint8Array(live.buffer,live.byteOffset,live.byteLength)):''):pialRows(pialPacket,live as Uint32Array);
-      out[PIAL_VIEW]={...pialPacket,[PIAL_ROWS]:positions};
+      if(pialRecord!==undefined){
+        const data=live as Uint32Array|null;
+        const ranges=pialRecord?.op===RECORD_RANGES&&pialRecord.revision===b?.revision?pialRecord.ranges:undefined;
+        out[PIAL_VIEW]={...pialPacket,episodeRows:{data:data??new Uint32Array(0),sparse:sparsePial,revision:b?.revision??0,
+          ranges,base:ranges?pialRecord?.base:undefined}};
+      }else{
+        const positions=sparsePial?(live?base64(new Uint8Array(live.buffer,live.byteOffset,live.byteLength)):''):pialRows(pialPacket,live as Uint32Array);
+        out[PIAL_VIEW]={...pialPacket,[PIAL_ROWS]:positions};
+      }
     }
     measureEpisodeField('view-field-overlay',started,{family:field,rows:b?.rows,bytes:live?.byteLength});
   }

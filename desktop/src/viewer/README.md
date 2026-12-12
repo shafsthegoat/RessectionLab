@@ -925,6 +925,14 @@ The [hidden episode verifier](../../../docs/rehearsal-performance.md#hidden-veri
 field timings, worker band results and frame submission stages with Chromium long tasks. The wall's sampled
 revision and pending flag accompany the fenced frame.
 
+The persistent episode carries the pial stream's typed rows through to the viewer. Stable range edits write
+into the resident positions for the exact drawn base. First views, skipped bases, and appended vertices merge
+the typed rows with the authenticated opening packet. A settled frame uses the same positions and pristine
+triangle normals as a rebuild. A frame waiting for received geometry to install omits the tools and is
+reported as unsettled. Pose updates continue against the installed base between geometry publications.
+The [field sequence test](materialBoundarySurface.test.mjs) compares the drawn pia, band, wall, patch and
+transported attributes with fresh builds through removal, relocation and the endpoint flush.
+
 **Wall normals.** These are per vertex, not per face: the gradient of the band lattice at the vertex's nodes, interpolated with the vertex's own weights. Under v1 the field is blurred. Under v2 and v3 the field is the engine's phi_uncut itself, and 98% of v3 wall vertices read a clamped node (no row, removed whole, unlabelled). That makes the field a step, whose central difference is locked to a lattice axis. The node gradient is now the central difference averaged over 3×3×3 neighbours (Sobel weights). The spread of vertex normals within a triangle drops from p90 37° / p99 71° to p90 23° / p99 39°. No vertex moves, and the wall still equals the engine's to 7e-6 mm. The pocket in rim-close is not the band: it is unchanged with the band wall or the pial patch hidden, and is there before any cut. It is the registered source cortical surface (0.71 mm edges, dihedral angles up to 47°, smooth vertex normals).
 
 ### Response gate: the band build kept local (December 11)

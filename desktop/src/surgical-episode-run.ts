@@ -109,6 +109,10 @@ export class EpisodeRun {
       this.viewRequest?.resolve(null);
       this.viewRequest=null;
       this.offs.splice(0).forEach(off=>off());
+      this.pendingField=null;
+      this.consumer.release();
+      this.fieldsView={};
+      this.wall=undefined;
     }
   }
   /** Per display frame: the goal each hand's input asks for now (EpisodeGoalSender.frame). */
@@ -336,7 +340,11 @@ export class EpisodeRun {
         }
         for(const entry of this.waiting.keys())this.resolveGoal(entry);
       }
-      if(this.measure){this.meter.goal(event);this.log.goals.push(event);}
+      if(this.measure){
+        this.meter.goal({...event,reason:typeof live.reason==='string'?live.reason:null,
+          reasonCode:typeof live.reasonCode==='string'?live.reasonCode:null});
+        this.log.goals.push(event);
+      }
       this.lastGoal.set(event.slot,event);this.onGoal(event);
       const sent=this.sender.sent.find(entry=>entry.seq!==null&&entry.seq===event.setSeq)?.goal;
       if(sent&&['accepted','partial','done'].includes(event.status)){
@@ -395,6 +403,7 @@ export class EpisodeRun {
   private flush(){
     // stdout and fd 3 are independent. A FIELD record may reach IPC before the metadata in started.
     if(!this.log.started)return;
+    const flushStarted=performance.now();
     const frame=this.pendingField;this.pendingField=null;
     if(frame){
       try{
@@ -409,7 +418,8 @@ export class EpisodeRun {
           if(sparsePial&&this.base.sourcePialBoundaryV1)sampled.add(FIELD_PIAL_POSITIONS);
         }
         const overlay=episodeViewFields(this.consumer.buffers,[...sampled],
-          this.base.sourcePialBoundaryV1 as Record<string,unknown>|undefined,sparsePial);
+          this.base.sourcePialBoundaryV1 as Record<string,unknown>|undefined,sparsePial,
+          message.records.find(record=>record.field===FIELD_PIAL_POSITIONS)??null);
         for(const field of sampled){
           const name=episodeBinaryViewFields[field];
           if(name&&(name in overlay||field===FIELD_MATERIAL_WALL))
@@ -441,5 +451,6 @@ export class EpisodeRun {
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
       {slots:this.slotGeometry,pending:this.pendingSlotGeometry}) as unknown as SurgicalView,pose);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
+    if(frame)measureEpisodeField('field-flush',flushStarted,{episodeId:this.id,revision:frame.seq,bytes:frame.bytes.byteLength});
   }
 }

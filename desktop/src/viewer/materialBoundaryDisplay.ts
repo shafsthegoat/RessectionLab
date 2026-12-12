@@ -146,11 +146,13 @@ export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: Mate
   let changed = 0;
   for (const [attribute, next, size] of [[motionAttribute, pose.motion, 4], [normalAttribute, pose.posedNormal, 3]] as const) {
     const held = attribute.array as Float32Array, moved: number[] = [];
+    const heldBits = new Uint32Array(held.buffer, held.byteOffset, held.length);
+    const nextBits = new Uint32Array(next.buffer, next.byteOffset, next.length);
     for (let v = 0; v < held.length / size; v++) {
       let same = true;
-      for (let c = 0; c < size; c++) if (held[size * v + c] !== next[size * v + c] && !(Number.isNaN(held[size * v + c]) && Number.isNaN(next[size * v + c]))) { same = false; break; }
+      for (let c = 0; c < size; c++) if (heldBits[size * v + c] !== nextBits[size * v + c]) { same = false; break; }
       if (same) continue;
-      for (let c = 0; c < size; c++) held[size * v + c] = next[size * v + c];
+      for (let c = 0; c < size; c++) heldBits[size * v + c] = nextBits[size * v + c];
       moved.push(v);
     }
     if (!moved.length) continue;

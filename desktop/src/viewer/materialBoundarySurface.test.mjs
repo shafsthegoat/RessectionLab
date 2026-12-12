@@ -182,7 +182,8 @@ const surfaceCells = Int32Array.from({length: pial.positions.length / 3}, (_, i)
   return x >= 0 && y >= 0 && z >= 0 && x < 16 && y < 16 && z < 16 ? id(x,y,z) : -1;
 });
 function materialScene() {
-  const pia = {...pial, name: 'pial', layers: [regions[0].name], body: null, ownerCells: surfaceCells, cells: surfaceCells};
+  const pia = {...pial, name: 'pial', layers: [regions[0].name], body: null, ownerCells: surfaceCells, cells: surfaceCells,
+    sourceDigests: {positions: 'p', triangles: 't', ownerCells: 'o'}};
   const asset = {surfaces: new Map([['pial', pia]]), grid: {shape, affine}, outlines: {}, vessels: null, tracts: [],
     pialContactBound: true};
   const scene = new OperativeSourceScene(asset, [{name: regions[0].name, displayKind: 'grayMatter'}], normal,
@@ -197,6 +198,66 @@ function materialView(stateId) {
     materialBoundaryV1: {schema: 'resectionlab.material-boundary-view.v2', sceneId: 'coupon', shape, affine,
       wordBits: 32, subSamplesPerAxis: n, pialDistanceQuantumMm: q, materialBoundary: law, rows: rows(true), bandDigest: 'cut'}};
 }
+
+test('episode fields match a fresh cavity, pia and transported wall through removal, relocation and endpoint flush', async () => {
+  const {EpisodeFieldConsumer, episodeViewFields} = await import('../surgical-episode.ts');
+  const {FIELD_PIAL_POSITIONS, RECORD_FULL, RECORD_RANGES} = await import('../surgical-state-stream.ts');
+  const field = FIELD_PIAL_POSITIONS, consumer = new EpisodeFieldConsumer();
+  const row = (vertex, lift) => [vertex, pial.positions[3 * vertex], pial.positions[3 * vertex + 1], pial.positions[3 * vertex + 2] + lift];
+  const packed = rows => {
+    const bytes = Buffer.alloc(rows.length * 16);
+    rows.forEach(([id, ...xyz], i) => {
+      bytes.writeUInt32LE(id, i * 16);
+      xyz.forEach((value, axis) => bytes.writeFloatLE(value, i * 16 + (axis + 1) * 4));
+    });
+    return bytes;
+  };
+  const start = {schema: 'resectionlab.source-pial-boundary.v1', positionsSha256: 'p', trianglesSha256: 't', ownersSha256: 'o',
+    positionsByVertexLE: packed([row(3, .125), row(8, .125)]).toString('base64')};
+  const view = materialView('opening'), scene = materialScene();
+  const cut = (x, y) => ({schema: 'resectionlab.cut-boundary-transport.v1', sceneId: 'coupon', originIndex: [6,6,6],
+    elementCounts: [1,1,1], cellsPerElement: 4, motionBoundMm: 1,
+    owners: [[id(8,8,8), 0]], elements: [[0, Array.from({length: 8}, () => [x, y, 0]).flat()]]});
+  const steps = [
+    {rows: [row(3, .2), row(100, .125)], band: view.materialBoundaryV1.rows, transport: cut(.1, 0)},
+    {rows: [row(3, .25)], ranges: [0, 1], band: view.materialBoundaryV1.rows.slice(1), removed: [id(8, 8, 8)], transport: cut(.1, 0)},
+    {rows: [row(9, .5)], ranges: [2, 1], count: 3, moved: [[id(8, 8, 7), id(7, 8, 7)]], transport: cut(.2, .3)},
+    {rows: [row(100, 0)], ranges: [1, 1], count: 3, band: view.materialBoundaryV1.rows.slice(2), transport: cut(.25, .3), final: true},
+  ];
+  const compareMesh = (actual, expected) => {
+    assert.ok(actual && expected);
+    assert.deepEqual(actual.geometry.index.array, expected.geometry.index.array);
+    for (const [name, attribute] of Object.entries(expected.geometry.attributes)) {
+      const values = actual.geometry.getAttribute(name).array;
+      assert.equal(values.length, attribute.array.length, name);
+      assert.equal(values.findIndex((value, i) => !Object.is(value, attribute.array[i])), -1, name);
+    }
+  };
+  let current = view;
+  try {
+    for (const [i, step] of steps.entries()) {
+      const data = Uint32Array.from(new Uint32Array(packed(step.rows).buffer));
+      const revision = i + 1;
+      const record = {field, op: step.ranges ? RECORD_RANGES : RECORD_FULL, width: 4, rows: step.count ?? 2,
+        revision, base: i, ranges: step.ranges && Uint32Array.from(step.ranges), data};
+      const taken = consumer.take({revision, base: i, records: [record], final: !!step.final});
+      if (step.band) current = {...current, materialBoundaryV1: {...current.materialBoundaryV1, rows: step.band, bandDigest: `band-${i}`}};
+      current = {...current, stateId: `episode:test:${revision}`, removed: step.removed ?? current.removed,
+        moved: step.moved ?? current.moved, cutBoundaryTransportV1: step.transport,
+        episodeDisplay: {episodeId: 'test', revision, fieldRevisions: {materialBoundaryV1: revision}}};
+      scene.update({...current, ...episodeViewFields(consumer.buffers, taken.changed, start, false, record)});
+      const fresh = materialScene();
+      try {
+        fresh.update({...current, ...episodeViewFields(consumer.buffers, taken.changed, start)});
+        assertSameBand(fresh.materialBandParts.result, scene.materialBandParts.result, `episode FIELD ${revision}`);
+        assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data, fresh.cavity.uniforms.uCavity.value.image.data);
+        for (const name of ['wall', 'patch']) compareMesh(scene.materialBandParts[name], fresh.materialBandParts[name]);
+        compareMesh(scene.pialSourceMesh, fresh.pialSourceMesh);
+        if (step.final) assert.equal(scene.pialAdmission.incremental, 1);
+      } finally { fresh.dispose(); }
+    }
+  } finally { scene.dispose(); }
+});
 
 test('wetting admission follows the displayed material topology, transport and shift', () => {
   const scene = materialScene(), original = materialView('initial'), material = original.materialBoundaryV1;

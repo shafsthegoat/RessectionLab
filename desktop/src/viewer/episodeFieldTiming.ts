@@ -17,3 +17,24 @@ export function measureEpisodeField(stage: string, start: number, detail: Episod
   performance.measure(name, {start, end: performance.now(), detail});
   performance.clearMeasures(name);
 }
+
+/** Time driver submission of uploads in the hidden verifier using the same clock as its frame and task spans. */
+export function traceEpisodeUploads(gl: WebGLRenderingContext, detail: () => EpisodeFieldSpan) {
+  const restore: Array<() => void> = [];
+  for (const name of ['bufferData', 'bufferSubData', 'texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D']) {
+    const original = Reflect.get(gl, name);
+    if (typeof original !== 'function') continue;
+    const own = Object.getOwnPropertyDescriptor(gl, name);
+    const tracked = (...args: unknown[]) => {
+      const started = performance.now();
+      const value = Reflect.apply(original, gl, args);
+      if (performance.now() - started >= .1) measureEpisodeField('gl-' + name, started, detail());
+      return value;
+    };
+    if (Reflect.set(gl, name, tracked)) restore.push(() => {
+      if (own) Object.defineProperty(gl, name, own);
+      else Reflect.deleteProperty(gl, name);
+    });
+  }
+  return () => { for (const reset of restore) reset(); };
+}
