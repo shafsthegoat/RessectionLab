@@ -33,9 +33,9 @@ const slot=id=>({instrument:id,active:false,parameters:{jawOpeningMm:3},position
 function interaction(){return {view:{stateId:'accepted',scene:{shape:[3,3,3],resolutionMm:[1,1,1],affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]},
   slots:{left:slot('cusa'),right:slot('micro_scissors')},catalog:[tool('cusa'),tool('micro_scissors')],moved:[],removed:[],contact:[13],cuts:[],thermal:{},fluid:{},history:[]},
   pose:{position:[1,2,3],quaternion:[0,0,0,1]},path:[],parameters:{jawOpeningMm:3},selectedSlot:'left',mode:'navigate',onPose(){},onStroke(){}};}
-function renderer(){const r=Object.create(VolumeRenderer.prototype);Object.assign(r,{scene:new THREE.Scene(),surgicalGroup:null,surgicalGhost:new THREE.Group(),surgicalGhostKey:null,
-  surgicalGizmo:{attach(){},detach(){},setMode(){}},surgicalSlots:new Map(),surgicalEffects:null,surgicalEffectsView:null,surgicalPath:null,surgicalPathSource:null,
-  displayWork:{surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0,ghostOnlyUpdates:0,acceptedPoseUpdates:0,admissionSlices:0},controls:{enabled:true},requestRender(){}});return r;}
+function renderer(){const r=Object.create(VolumeRenderer.prototype);Object.assign(r,{scene:new THREE.Scene(),camera:new THREE.PerspectiveCamera(),surgicalGroup:null,surgicalGhost:new THREE.Group(),surgicalGhostKey:null,
+  surgicalGhostOffset:new THREE.Vector3(),surgicalGizmo:{attach(){},detach(){},setMode(){},setSize(){}},surgicalSlots:new Map(),surgicalEffects:null,surgicalEffectsView:null,surgicalPath:null,surgicalPathSource:null,
+  displayWork:{surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0,ghostOnlyUpdates:0,acceptedPoseUpdates:0,admissionSlices:0},controls:{enabled:true,target:new THREE.Vector3()},requestRender(){}});return r;}
 test('declared exact Q1 body hides only represented rounded anatomy, restores it on exit and leaves source masks intact',()=>{
   const r=renderer(),input=interaction(),mask=Uint8Array.from({length:27},(_,i)=>i===13?1:0),other=Uint8Array.from({length:27},(_,i)=>i===5?1:0);
   r.volume={shape:[3,3,3],compartments:[{name:'body',mask},{name:'other',mask:other}]};r.surfaces=new Map([['body',new THREE.Mesh()],['other',new THREE.Mesh()]]);r.visible={};
@@ -1218,7 +1218,7 @@ test('accepted pose packets draw the newest engine pose over an older full state
   r.setSurgical({...input,view:{...caught,stateId:'q5'}});
   assert.deepEqual(left.position.toArray(),[1,2,9],'after the loop ends a full state is drawn as it is');
 });
-test('an episode hides the exchanged instrument until descriptors arrive and preserves the newest POSE',()=>{
+test('an episode keeps the instrument at its accepted pose while exchange geometry is pending',()=>{
   const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
   r.volume={caseHash:'case'};
   r.setSurgical(input);
@@ -1227,17 +1227,31 @@ test('an episode hides the exchanged instrument until descriptors arrive and pre
     left:{instrument:'micro_scissors',position:[1,2,9],quaternion:[0,0,0,1],active:false,inserted:true},
     right:{instrument:'micro_scissors',position:[3,4,5],quaternion:[0,0,0,1],active:false,inserted:true},
   }});
-  assert.equal(left.visible,false);
+  assert.equal(left.visible,true);
+  assert.deepEqual(left.position.toArray(),[1,2,9]);
   assert.equal(r.surgicalSlots.get('left').group,left);
   assert.deepEqual(right.position.toArray(),[3,4,5]);
   r.setSurgical({...input,view:{...input.view,stateId:'episode:L:2'}});
-  assert.equal(r.surgicalSlots.has('left'),false);
+  assert.equal(r.surgicalSlots.get('left').group,left);
   r.setSurgical({...input,view:{...input.view,stateId:'episode:L:3',slots:{...input.view.slots,left:slot('micro_scissors')}}});
   const exchanged=r.surgicalSlots.get('left').group;
   assert.notEqual(exchanged,left);
   assert.equal(exchanged.name,'instrument:micro_scissors');
   assert.deepEqual(exchanged.position.toArray(),[1,2,9]);
   assert.equal(r.engineTrace.take(true).poseRevision,4);
+});
+test('live microscope steering places the editable pose beside the accepted instrument',()=>{
+  const r=renderer(),input={...interaction(),mode:'translate',practiceHud:{episodeId:'e'}};
+  r.workspaceSettings={operativeView:'surgeon'};
+  r.camera=new THREE.PerspectiveCamera(45,1,.1,1000);
+  r.camera.position.set(1,2,50);
+  r.camera.updateMatrixWorld();
+  r.controls.target=new THREE.Vector3(...input.pose.position);
+  r.setSurgical(input);
+  const target=r.surgicalGhost.position.clone().project(r.camera);
+  assert.ok(Math.abs(target.x-.72)<1e-9&&Math.abs(target.y-.71)<1e-9);
+  assert.deepEqual(r.surgicalSlots.get('left').group.position.toArray(),input.pose.position);
+  assert.ok(r.surgicalGhost.position.clone().sub(r.surgicalGhostOffset).distanceTo(r.controls.target)<1e-9);
 });
 test('admission slices run after a presented frame, newest per key, within the slice budget, and hold the settled flag',async()=>{
   const r=renderer(),ran=[];let settled=0;

@@ -945,6 +945,12 @@ shared pia, brain-shift grid, transported wall, cut opening and vacancy clip in 
 the wall and patch from the same pial attributes used by the registered cortical mesh. The reference
 stream can still prepare large pial and wall updates independently in the source-motion worker.
 
+During a live episode the solid instrument meshes follow accepted POSE packets while anatomy waits for
+its next complete sample. The tissue remains marked stale during that wait. When an exchange descriptor
+is pending, the current mesh follows the accepted pose until the new mesh is ready. In the practice
+microscope, the editable proposal is drawn beside the operative field. A handle drag maps back to the
+actual proposed pose before the app receives it.
+
 A settled frame uses the same positions and pristine triangle normals as a rebuild.
 A frame waiting for changed geometry omits the tools and is reported as unsettled.
 The episode can verify a newer sample with identical geometry while the current surface stays installed.

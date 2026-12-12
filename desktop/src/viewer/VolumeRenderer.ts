@@ -1158,12 +1158,12 @@ export class VolumeRenderer {
     const view=interaction.preview??interaction.view;
     return interaction.mode==='navigate'&&!!view?.operativeExposureV1&&!view.slots[interaction.selectedSlot]?.inserted;
   }
-  /** Parked (not inserted) tools of an operative exposure: hidden in the microscope, faint outside it. */
+  /** During a live episode withdrawal moves the accepted shaft out of the field without suppressing its mesh. */
   private presentParkedTools(){
     const surgeon=this.workspaceSettings?.operativeView==='surgeon';
+    const live=!!this.surgicalInteraction?.view?.episodeDisplay&&!this.surgicalInteraction.preview;
     for(const {group} of this.surgicalSlots?.values()??[]){
-      presentParkedTool(group,group.userData.parked===true,surgeon);
-      if(group.userData.geometryPending)group.visible=false;
+      presentParkedTool(group,!live&&group.userData.parked===true,surgeon);
     }
   }
   /** A host head is a modeled engine scene whose layers declare provenance. */
@@ -2239,6 +2239,7 @@ export class VolumeRenderer {
   private planningOverlaySource:SurgicalInteraction['planningOverlay'];
   private surgicalGhost: THREE.Group | null = null;
   private surgicalGizmo: TransformControls | null = null;
+  private surgicalGhostOffset = new THREE.Vector3();
   private surgicalInteraction: SurgicalInteraction | null = null;
   private surgicalEffectsView: SurgicalInteraction['view'] = null;
   private surgicalEffectsOutcome: SurgicalInteraction['outcome'];
@@ -2563,7 +2564,14 @@ export class VolumeRenderer {
     const retained=new Set<string>();
     for(const [name,stateSlot] of Object.entries(view.slots)){
       const newest=override?.persistentEpisode?override.slots[name]:null;
-      if(view.episodeDisplay?.slotGeometryPending?.includes(name)||newest&&newest.instrument!==stateSlot.instrument)continue;
+      const old=this.surgicalSlots.get(name);
+      const pending=view.episodeDisplay?.slotGeometryPending?.includes(name)||newest&&newest.instrument!==stateSlot.instrument;
+      if(pending&&old){
+        updateSurgicalToolMesh(old.group,newest??stateSlot);
+        old.group.userData.parked=!!view.operativeExposureV1&&!(newest??stateSlot).inserted;
+        retained.add(name);
+        continue;
+      }
       const recordedSlot=newest?{...stateSlot,position:newest.position,quaternion:newest.quaternion,active:newest.active,inserted:newest.inserted}:stateSlot;
       // Planning guides remain visible through the existing exposure; canonical
       // withdrawn poses still belong to acceptedTools and collision state.
@@ -2574,7 +2582,7 @@ export class VolumeRenderer {
       const effective=interaction.effectiveActivation?.[name];
       const slot=typeof effective==='boolean'?{...recordedSlot,active:effective}:recordedSlot;
       const tool=instrumentFor(slot.instrument);if(!tool)continue;
-      retained.add(name);const key=surgicalToolGeometryKey(tool,slot,false,selectiveCusa),old=this.surgicalSlots.get(name);
+      retained.add(name);const key=surgicalToolGeometryKey(tool,slot,false,selectiveCusa);
       if(old?.key===key)updateSurgicalToolMesh(old.group,slot);
       else {
         if(old){disposeObject(old.group);this.surgicalGroup.remove(old.group);}
@@ -2583,7 +2591,6 @@ export class VolumeRenderer {
       // Latched slot activation alone does not prove that the observed
       // microstep applied a working part. Animate only explicit evidence.
       this.surgicalSlots.get(name)!.group.userData.effectiveActive=interaction.effectiveActivation?.[name]===true;
-      this.surgicalSlots.get(name)!.group.userData.geometryPending=false;
       this.surgicalSlots.get(name)!.group.userData.parked=!!view.operativeExposureV1&&!recordedSlot.inserted;
     }
     for(const [name,old] of this.surgicalSlots)if(!retained.has(name)){
@@ -2607,6 +2614,19 @@ export class VolumeRenderer {
     const navigationInstrument=view.navigationV1?.instrument;
     return view.catalog.find(tool=>tool.id===id)??(navigationInstrument?.id===id?navigationInstrument:undefined);
   }
+  private positionSurgicalGhost(interaction:SurgicalInteraction){
+    const ghost=this.surgicalGhost,gizmo=this.surgicalGizmo;
+    if(!ghost||!gizmo||gizmo.dragging)return;
+    const beside=!!interaction.practiceHud&&!interaction.preview&&this.workspaceSettings?.operativeView==='surgeon';
+    this.surgicalGhostOffset.set(0,0,0);
+    if(beside){
+      const depth=this.controls.target.clone().lerp(this.camera.position,.55).project(this.camera).z;
+      this.surgicalGhostOffset.set(.72,.71,depth).unproject(this.camera).sub(new THREE.Vector3(...interaction.pose.position));
+    }
+    ghost.position.set(...interaction.pose.position).add(this.surgicalGhostOffset);
+    ghost.scale.setScalar(beside ? .14 : 1);
+    gizmo.setSize(beside ? .46 : 1);
+  }
   /** The editing ghost (requested pose), its transform handles and the drawn path: interaction state only. */
   private updateSurgicalGhost(interaction:SurgicalInteraction,view:SurgicalView,selectiveCusa:boolean){
     const {pose,path,selectedSlot,mode}=interaction;
@@ -2615,11 +2635,17 @@ export class VolumeRenderer {
       this.surgicalGizmo=new TransformControls(this.camera,this.panes.anatomy);
       this.scene.add(this.surgicalGizmo.getHelper());
       this.surgicalGizmo.addEventListener('dragging-changed',event=>{this.controls.enabled=!event.value;if(event.value)this.beginInteraction();else this.endInteraction();});
-      this.surgicalGizmo.addEventListener('objectChange',()=>{if(this.surgicalGhost&&this.surgicalInteraction){this.surgicalInteraction.onPose({position:this.surgicalGhost.position.toArray(),quaternion:this.surgicalGhost.quaternion.toArray()});this.requestRender();}});
+      this.surgicalGizmo.addEventListener('objectChange',()=>{
+        if(this.surgicalGhost&&this.surgicalInteraction){
+          const position=this.surgicalGhost.position.clone().sub(this.surgicalGhostOffset).toArray();
+          this.surgicalInteraction.onPose({position,quaternion:this.surgicalGhost.quaternion.toArray()});
+          this.requestRender();
+        }
+      });
     }
     this.surgicalGhost.visible=!interaction.readOnly&&!this.parkedGhost(interaction)&&!view.episodeDisplay?.slotGeometryPending?.includes(selectedSlot)&&
       (mode!=='navigate'||(!interaction.practiceHud&&this.workspaceSettings?.operativeView!=='surgeon'));
-    this.surgicalGhost.position.set(...pose.position);this.surgicalGhost.quaternion.set(...pose.quaternion);
+    this.positionSurgicalGhost(interaction);this.surgicalGhost.quaternion.set(...pose.quaternion);
     const selected=view.slots[selectedSlot],tool=selected?this.instrumentFor(view,selected.instrument):undefined;
     const ghostSlot=selected?{...selected,parameters:{...selected.parameters,...interaction.parameters},position:[0,0,0] as Point3,quaternion:[0,0,0,1] as [number,number,number,number]}:null;
     const ghostKey=tool&&ghostSlot?surgicalToolGeometryKey(tool,ghostSlot,true,selectiveCusa):null;
@@ -2657,11 +2683,8 @@ export class VolumeRenderer {
     for(const [name,entry] of this.surgicalSlots){
       const recorded=view.slots[name],effective=interaction.effectiveActivation?.[name];
       if(!recorded)return;
-      if(persistentEpisode){
-        entry.group.userData.geometryPending=pendingGeometry.has(name);
-        if(pendingGeometry.has(name))continue;
-      }
       const slot=typeof effective==='boolean'?{...recorded,active:effective}:recorded,tool=this.instrumentFor(view,slot.instrument);
+      if(persistentEpisode&&pendingGeometry.has(name)){updates.push([entry.group,slot]);continue;}
       if(!tool)return;
       const key=surgicalToolGeometryKey(tool,slot,false,selectiveCusa);
       if(key!==entry.key){
@@ -3726,12 +3749,6 @@ export class VolumeRenderer {
     const episodeWall=wallStatus?{...wallStatus,pending:episodeWaiting||wallStatus.pending,
       ageTicks:wallStatus.wallRevision!==null&&poseRevision!==null?
         Math.max(wallStatus.ageTicks??0,poseRevision-wallStatus.wallRevision):wallStatus.ageTicks}:null;
-    const suppressedTools:THREE.Object3D[]=[];
-    if(episodeWaiting){
-      for(const {group} of this.surgicalSlots?.values()??[])if(group.visible)suppressedTools.push(group);
-      if(this.surgicalGhost?.visible)suppressedTools.push(this.surgicalGhost);
-      for(const tool of suppressedTools)tool.visible=false;
-    }
     const display=this.surgicalDisplayIdentity(this.volume,this.surgicalInteraction),sourceShape=[...this.volume.shape],sourceSignal=sourceSignalFingerprint(this.volume.mri),routeSignature=this.routeSignature,cursor=[...this.cursor],selectedStructure=this.selectedStructure;
     const labelSyncStart=performance.now();
     this.labelTextureUpdates?.sync(this.renderer,this.labelTexture);
@@ -3773,6 +3790,7 @@ export class VolumeRenderer {
       if (this.pendingFit) this.fitCamera(this.pendingFit);
       this.camera.aspect = main.w / main.h;
       this.camera.updateProjectionMatrix();
+      if(this.surgicalInteraction)this.positionSurgicalGhost(this.surgicalInteraction);
       if(this.surgicalFieldResources?.hasSupportedFilm)this.surgicalFieldResources.setFilmView(
         this.camera.getWorldDirection(this.fieldViewDirection),this.sourceScene?.fluidFloorVisible()===true);
       this.prepareVesselDepth(this.camera, main.w * pixelRatio, main.h * pixelRatio,
@@ -3819,15 +3837,13 @@ export class VolumeRenderer {
     this.gpuTimer?.end();
     this.queueAdmissionSlices();
     this.lastSubmittedSurgicalView=renderedView;
-    for(const tool of suppressedTools)tool.visible=true;
     const settledGeometry=!episodeWaiting&&!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
     const engineFrame=this.surgicalInteraction?.view&&!this.surgicalInteraction.preview?this.engineTrace.take(settledGeometry):null;
-    if(episodeWaiting&&engineFrame)engineFrame.slots=null;
     if(engineFrame?.poseStateId?.startsWith('episode:')&&engineFrame.slots){
       const tip=new THREE.Vector3();
       engineFrame.slots=Object.fromEntries(Object.entries(engineFrame.slots).map(([name,slot])=>{
         tip.set(slot.position[0],slot.position[1],slot.position[2]).project(this.camera);
-        return [name,{...slot,visible:!episodeWaiting&&!!main&&slot.visible!==false&&[tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)}];
+        return [name,{...slot,visible:!!main&&slot.visible!==false&&[tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)}];
       }));
     }
     const interactive=this.interacting,submittedAt=performance.now(),cpuMs=submittedAt-frameStarted,cameraState=this.getCameraState(),renderedTractIds=this.tractObjects?[...this.tractObjects].filter(([,object])=>object.visible&&(object.geometry.getAttribute('position')?.count??0)>0).map(([id])=>id):[];
