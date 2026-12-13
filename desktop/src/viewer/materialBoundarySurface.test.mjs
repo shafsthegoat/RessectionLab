@@ -67,9 +67,9 @@ const labelsOf = labels;
 const input = (v2 = false) => ({shape, n, spacingMm: 1, quantumMm: q, rows: rows(v2), labels, pialRegions: new Set([7]), outward: normal,
   law: v2 ? 'pia-clipped-v2' : 'pia-clipped-v1', pialDepth: (x, y, z) => piaDepth(x, y, z), pial});
 
-const patchPoint = (band, v) => {
+const patchPoint = (band, v, source = pial) => {
   const f = band.patch.face[v], out = [0, 0, 0];
-  for (let k = 0; k < 3; k++) { const i = pial.triangles[3 * f + k]; for (let a = 0; a < 3; a++) out[a] += band.patch.bary[3 * v + k] * pial.positions[3 * i + a]; }
+  for (let k = 0; k < 3; k++) { const i = source.triangles[3 * f + k]; for (let a = 0; a < 3; a++) out[a] += band.patch.bary[3 * v + k] * source.positions[3 * i + a]; }
   return out;
 };
 
@@ -162,6 +162,79 @@ test('the weld: the wall with its strip is open only along the patch edge, which
     const [a, b] = k.split(',').map(Number).map(v => [P[3 * v], P[3 * v + 1], P[3 * v + 2]]);
     assert.ok(patchEdges.some(([p, q]) => (close(a, p) && close(b, q)) || (close(a, q) && close(b, p))), 'a weld edge is not a patch edge');
   }
+});
+
+function sparseRim(cutBridgeLayer, sourceZ) {
+  const latticePiaZ = 5.02, words = [0, 0], pia = new Int8Array(n ** 3);
+  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let c = 0; c < n; c++) {
+    const k = (a * n + b) * n + c;
+    pia[k] = clamp(latticePiaZ - (5 + (c + .5) / n - .5));
+    const cut = b === 1 && (a === 0 || a === n - 1 || c === cutBridgeLayer);
+    if (pia[k] > 0 && !cut) words[k >>> 5] |= 1 << (k & 31);
+  }
+  const positions = [], normals = [], triangles = [], side = 9;
+  for (let a = 0; a < side; a++) for (let b = 0; b < side; b++) {
+    positions.push(3.8 + .3 * a, 3.8 + .3 * b, sourceZ);
+    normals.push(0, 0, 1);
+    if (a + 1 < side && b + 1 < side) {
+      const i = a * side + b;
+      triangles.push(i, i + side, i + side + 1, i, i + side + 1, i + 1);
+    }
+  }
+  return {shape, n, spacingMm: 1, quantumMm: q, labels, pialRegions: new Set([7]),
+    law: 'pia-clipped-v1', outward: [0, 0, 1], pialDepth: (_x, _y, z) => latticePiaZ - z,
+    rows: [[id(5, 5, 5), 7, words.map(w => w >>> 0), Buffer.from(pia).toString('base64')]],
+    pial: {positions: Float32Array.from(positions), normals: Float32Array.from(normals), triangles: Uint32Array.from(triangles)}};
+}
+
+for (const [rim, bridgeLayer, pialLoops, wallLoops] of [['split', 1, 2, 1], ['merged', 0, 1, 2]]) {
+  test(`a shifted pia with a ${rim} rim leaves the measured v1 wall and clipped openings exposed`, () => {
+    // The two sample columns are joined at exactly one depth. Shifting the source pia inward can therefore
+    // change how many apertures the source patch has while the lattice wall still has its original rim(s).
+    const base = sparseRim(bridgeLayer, 4.7);
+    const band = buildMaterialBand(base);
+    const measured = buildMaterialBand({...base, pial: undefined});
+    assert.equal(band.stats.pialLoops, pialLoops);
+    assert.equal(band.stats.wallLoops, wallLoops);
+    assert.ok(measured.wall.length > 0);
+    assert.ok(band.hidden.length > 0 && band.patch.triangles.length > 0);
+    assert.equal(band.stats.capTriangles, 0, 'no closure across an unmatched pial opening');
+    assert.equal(band.stats.weldTriangles, 0, 'no bridge across split or merged rims');
+    assert.deepEqual(band.wall, measured.wall);
+    assert.deepEqual(band.positions, measured.positions);
+    assert.deepEqual(band.vertexNodes, measured.vertexNodes);
+    assert.deepEqual(band.vertexWeights, measured.vertexWeights);
+    assert.deepEqual(band.carved, measured.carved);
+
+    const hidden = new Set(band.hidden), {pial} = base;
+    const contains = (x, y) => {
+      const p = new THREE.Vector3(x, y, 4.7);
+      const check = (indices, point, skip = () => false) => {
+        for (let i = 0; i < indices.length; i += 3) {
+          if (skip(i / 3)) continue;
+          const triangle = new THREE.Triangle(point(indices[i]), point(indices[i + 1]), point(indices[i + 2]));
+          if (triangle.containsPoint(p)) return true;
+        }
+        return false;
+      };
+      return check(pial.triangles, v => new THREE.Vector3().fromArray(pial.positions, 3 * v), f => hidden.has(f)) ||
+        check(band.patch.triangles, v => new THREE.Vector3().fromArray(patchPoint(band, v, pial)));
+    };
+    assert.equal(contains(4.625, 4.875), false);
+    assert.equal(contains(5.375, 4.875), false);
+    assert.equal(contains(5, 4.875), rim === 'split');
+    assert.equal(contains(5, 5.375), true);
+    const builder = new MaterialBandBuilder(base);
+    assertSameBand(band, builder.build(base.rows, base.quantumMm, base.law), 'shifted sparse rim');
+  });
+}
+
+test('a slightly shifted pia still welds a corresponding sparse v1 rim', () => {
+  const band = buildMaterialBand(sparseRim(1, 5.1));
+  assert.equal(band.stats.pialLoops, 1);
+  assert.equal(band.stats.wallLoops, 1);
+  assert.equal(band.stats.weldedLoops, 1);
+  assert.ok(band.stats.weldTriangles > 0);
 });
 
 test('the tetrahedra are the engine Kuhn split (corner c = 4i + 2j + k, all six around the 0-7 diagonal)', () => {

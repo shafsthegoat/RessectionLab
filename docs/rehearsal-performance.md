@@ -4303,8 +4303,12 @@ with the existing rim, wall positions and clip.
 For the cut and revisit check, run the hidden episode harness with
 `--episode --stepping r3-40 --cut-revisit --record-ms 1`. It uses the
 production controls for the initial CUSA pass, withdrawal, ten simulated
-seconds of idle and a return to the latest accepted cutting contact. The
-short revisit must remove additional material. When the tip returns to
+seconds of idle and a return to the latest accepted cutting contact.
+During the first pass, if the drawn tip has advanced less than 4 mm along
+its initial shaft direction, the operator reverses for at most 200 ms
+and spends the balance of that key interval off the depth keys. First-pass
+removal matches must span at least ten seconds. The short revisit must
+remove additional material. When the tip returns to
 empty space the first advance can extend for up to 1.2 s, ending earlier
 on drawn removal, 3 mm of observed travel or a stop. Only a matched
 removal in a completed frame counts. For a procedurally opened field the
@@ -4312,11 +4316,12 @@ harness uses **Frame operative opening** unless given an explicit tip camera.
 Set `RESECTIONLAB_EPISODE_CONTROL_TRACE=1` to replay admitted inputs.
 The harness streams the
 video to FFmpeg and saves operative and oblique stills at the marked
-contact, mid-cut, withdrawal, idle endpoint and revisit. On the Mac it
+contact, mid-cut, withdrawal, idle endpoint, revisit and a final withdrawal
+to inspect the exposed cut. On the Mac it
 records swap and load before starting video and declines the run above
 2 GiB of used swap. While the harness takes an oblique photograph it
 pauses video capture and restores the operative camera before resuming.
-The operative stills must show the same camera through all five moments.
+The operative stills must show the same camera through all six moments.
 Use `--untimed-cut-revisit` for visual and functional checks under load.
 It takes stills alone unless paired with `--record-ms 1`, which also
 streams an untimed video. The summary omits performance measurements for

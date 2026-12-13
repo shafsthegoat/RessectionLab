@@ -87,6 +87,8 @@ const flagValue = name => {
   return index<0 ? null : path.resolve(process.argv[index+1]);
 };
 const saveRehearsal=process.argv.includes('--save-rehearsal');
+const uncoverCut=process.argv.includes('--uncover-cut');
+assert(!uncoverCut||(untimed&&saveRehearsal),'--uncover-cut requires --untimed --save-rehearsal');
 const reopenRehearsal=flagValue('--reopen-rehearsal');
 const captureProgress=process.argv.includes('--capture-preparation-progress');
 const captureReach=process.argv.includes('--capture-reach-disclosure');
@@ -359,6 +361,8 @@ app.on('browser-window-created', (_, win) => {
           await js(`(()=>{
             const pending=new WeakMap();
             document.addEventListener('anatomy-frame',({target,detail:d})=>{
+              if(!d.preview&&d.engineFrame?.poseStateId?.startsWith('episode:'))
+                window.displayedRightHand=d.engineFrame.slots?.right;
               pending.set(target,{serial:d.serial,stateId:d.engineFrame?.settledStateId,preview:d.preview});
             });
             document.addEventListener('anatomy-gpu',({target,detail:d})=>{
@@ -442,6 +446,20 @@ app.on('browser-window-created', (_, win) => {
           }
           receipt.after=await js(field);
           await capture('first-cut');
+          if(uncoverCut){
+            // Back the inactive hand out with ordinary steering. Keep the actual
+            // accepted pose in the save so a new process can inspect the same site.
+            const tip='window.displayedRightHand';
+            const from=await until(`(()=>{const s=${tip};return s?.inserted&&!s.active&&s.position})()`,10000);
+            try{
+              await key('keyDown','KeyS','s',83);
+              await until(`(()=>{const s=${tip};return s?.inserted&&!s.active&&
+                Math.hypot(...s.position.map((v,i)=>v-${JSON.stringify(from)}[i]))>=4})()`,5000);
+            }finally{
+              await key('keyUp','KeyS','s',83);
+            }
+            receipt.retreat={from};
+          }
           await press('Put down instrument');
           await until(`${liveSection}?.dataset.steerEngaged==='off'`);
           const stop=await js(`!!(${button('Stop live practice')})`)?'Stop live practice':'End episode';
@@ -450,6 +468,12 @@ app.on('browser-window-created', (_, win) => {
           while(activeRequests)await pause(100);
           await settledField('committed',report.engineStates.findLast(row=>row.command==='inspect')?.stateId);
           const committed=receipt.committed=await js(field);
+          if(receipt.retreat){
+            const right=(await fieldSnapshot()).tools.right;
+            const mm=Math.hypot(...right.position.map((v,i)=>v-receipt.retreat.from[i]));
+            assert(right.inserted&&mm>=4,'The saved hand must be drawn back from the cut');
+            Object.assign(receipt.retreat,{to:right.position,mm});
+          }
           const current=await exposureCounts();
           const lost=Object.fromEntries(Object.keys(previous).map(name=>[name,current[name]-previous[name]]));
           const exposureCells=Object.values(lost).reduce((a,b)=>a+b,0);

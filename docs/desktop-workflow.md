@@ -432,7 +432,10 @@ The cut receipt separates exposure sources from subcell removal. Material
 identity still needs separate verification. Use `--expect-view-only` to
 check that an obstructed field opens with both hands withdrawn and no
 manipulation controls, or `--untimed --inspect-scans` to include the Scans
-view of the reconstructed study. It records stills on the verified data drive and records
+view of the reconstructed study. With `--untimed --save-rehearsal --uncover-cut`,
+the operator releases Apply and steers the inactive tip back at least 4 mm
+before saving. Inspect the same uncovered site after reopening, then continue
+from the saved pose. The verifier records stills on the verified data drive and records
 stage timings during timed runs.
 
 Plan shows the state and elapsed time for each stage as it prepares

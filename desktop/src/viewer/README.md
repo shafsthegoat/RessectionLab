@@ -674,6 +674,9 @@ slot position, no ball and no cap. The `materialBoundaryV1` view carries retaine
 and quantised rest-pia distances. With `pia-clipped-v2` it also carries the
 signed distance to the carve front. The engine declares the units and source
 bindings in the [CUSA contact model](../../../docs/cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2).
+For the accepted revision 3 tube the distal wall has a satin finish.
+The annular face sits at the declared end plane with a single visible
+surface. From behind, the side of the tube can occlude its opening.
 
 The worker extracts the cut wall on the engine's six-tetrahedron lattice,
 clips it at the pia, and joins it to a patch of the original pial triangles.
@@ -683,6 +686,11 @@ owner and visibility checks as the surrounding cortex. Wall vertices follow
 the cut transport. The scalp, bone and dura retain their own display layers.
 `materialBoundarySurface.ts` defines the surface construction and
 `materialBoundaryDisplay.ts` poses it.
+The join requires consistent loop orientation and limits each connecting
+edge to 0.5 mm in rest space. If a split, merged or unmatched rim fails
+these checks the viewer preserves the measured wall and clipped pia,
+leaving the join open. Inspect unmatched loops for gaps. The bridge
+limit is a display constraint and gives no physical error bound.
 
 The viewer admits fluid contact shading once the drawn wall matches the
 accepted state, material-band digest, transport and shift. A failed worker

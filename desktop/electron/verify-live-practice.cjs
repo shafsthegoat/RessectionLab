@@ -2258,7 +2258,7 @@ app.on('browser-window-created', (_, win) => {
           delete report.manipulationChecks.cutReleased;
           const operative = e.recording?.milestoneStills.filter(still=>still.view==='operative') ?? [];
           const first = operative[0]?.camera;
-          report.manipulationChecks.operativeCameraStable = operative.length===5 && !!first &&
+          report.manipulationChecks.operativeCameraStable = operative.length===6 && !!first &&
             operative.every(({camera})=>camera&&['position','target','up'].every(key=>
               camera[key].every((value,i)=>Math.abs(value-first[key][i])<1e-4)));
         }

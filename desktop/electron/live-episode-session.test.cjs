@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {episodeCoverage,cutRevisitCoverage} = require('./live-episode-session.cjs');
+const {episodeCoverage,cutRevisitCoverage,reversePressMs} = require('./live-episode-session.cjs');
 
 test('the episode gate requires matches for each mandatory gesture in the same episode',()=>{
   const episodeId='test-episode';
@@ -21,14 +21,24 @@ test('the episode gate requires matches for each mandatory gesture in the same e
   assert.equal(coverage(noCarve).passed,false);
 });
 
-test('cut and revisit coverage requires cuts in both passes, idle simulation time and paired stills',()=>{
-  const milestoneStills=['contact','mid-cut','withdrawn','idle-end','revisit'].flatMap(name=>
+test('short reverse strokes until the drawn hand has advanced along its shaft',()=>{
+  const start={position:[3,4,5],quaternion:[0,0,0,1],inserted:true};
+  assert.equal(reversePressMs(800,start,{...start,position:[10,4,6]}),200);
+  assert.equal(reversePressMs(150,start,start),150);
+  assert.equal(reversePressMs(800,start,{...start,position:[3,4,9]}),800);
+  assert.equal(reversePressMs(800,start,null),800);
+});
+
+test('cut and revisit coverage requires cuts in both passes, idle simulation time, final withdrawal and paired stills',()=>{
+  const milestoneStills=['contact','mid-cut','withdrawn','idle-end','revisit','after-revisit'].flatMap(name=>
     ['operative','oblique'].map(view=>({name,view})));
   const match=inputAt=>({episodeId:'cut',slot:'right',effect:'removal',inputAt});
   const episode={measured:{episodeId:'cut',meter:{matches:[match(1000),match(11000),match(27000)]}},
+    outcomes:[{phase:'withdraw-after-revisit',episodeId:'cut',slot:'right',outcomeClass:'accepted',handCard:{matched:true}}],
     phases:[{name:'right-0',start:500,end:15000},{name:'right-2',start:26500,end:29000}],
     milestones:[{name:'idle-end',idleSimSeconds:10}],recording:{milestoneStills,failures:0}};
   assert.equal(cutRevisitCoverage(episode),true);
+  assert.equal(cutRevisitCoverage({...episode,outcomes:[]}),false);
   const shorter=structuredClone(episode);shorter.measured.meter.matches[1].inputAt=10999;
   assert.equal(cutRevisitCoverage(shorter),false);
   const noRevisit=structuredClone(episode);noRevisit.measured.meter.matches.pop();

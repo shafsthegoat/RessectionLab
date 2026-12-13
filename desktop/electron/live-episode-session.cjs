@@ -121,7 +121,7 @@ function episodeCoverage({measured,phases,outcomes}) {
     requiredCount:Object.keys(covered).length,covered,missing};
 }
 
-function cutRevisitCoverage({measured, phases, milestones, recording}) {
+function cutRevisitCoverage({measured, phases, milestones, recording, outcomes}) {
   const removalTimes = name => {
     const phase = phases.find(phase => phase.name === name);
     return phase ? (measured?.meter.matches ?? []).filter(row => row.episodeId === measured?.episodeId &&
@@ -131,8 +131,18 @@ function cutRevisitCoverage({measured, phases, milestones, recording}) {
   const first = removalTimes('right-0'), revisit = removalTimes('right-2');
   return first.length >= 2 && Math.max(...first) - Math.min(...first) >= 10000 && revisit.length > 0 &&
     milestones?.find(mark => mark.name === 'idle-end')?.idleSimSeconds >= 10 && recording?.failures === 0 &&
-    ['contact','mid-cut','withdrawn','idle-end','revisit'].every(name =>
+    outcomes?.some(o=>o.phase==='withdraw-after-revisit'&&o.episodeId===measured?.episodeId&&
+      o.slot==='right'&&o.outcomeClass==='accepted'&&o.handCard?.matched) &&
+    ['contact','mid-cut','withdrawn','idle-end','revisit','after-revisit'].every(name =>
       ['operative','oblique'].every(view => recording.milestoneStills.some(still => still.name === name && still.view === view)));
+}
+
+// A contact stop can consume an entire forward key press. Reversing for
+// the full requested time then carries the working end back into air.
+function reversePressMs(requested, start, displayed) {
+  if(!start?.inserted||!displayed?.inserted)return requested;
+  const advance=shaft(start.quaternion).reduce((d,v,i)=>d+v*(displayed.position[i]-start.position[i]),0);
+  return advance<4 ? Math.min(200,requested) : requested;
 }
 
 const classes = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'unexplained'];
@@ -244,8 +254,16 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
       const returning = cutRevisit && name === 'right-2';
       const removal = () => js('window.__episodeHarness.lastDrawnFrame?.removal');
       const baseline = returning && await removal();
+      const drawnHand=()=>js('window.__episodeHarness.lastDrawnFrame?.slots.right??null');
+      const firstPass=cutRevisit && name==='right-0' && await drawnHand();
       for (const step of gestureSchedule(ms, {act, seed: gesSeed})) {
-        await delay(step.waitMs);
+        let holdMs=step.waitMs;
+        if(firstPass && step.code==='KeyS' && !step.down && down.has('KeyS')){
+          const current=await drawnHand();
+          holdMs=reversePressMs(step.waitMs,firstPass,current);
+          (row.reversals??=[]).push({requestedMs:step.waitMs,holdMs,position:current?.position});
+        }
+        await delay(holdMs);
         if (!step.code || !keyCodes[step.code]) continue;
         if (baseline && step.code === 'KeyW' && !step.down && down.has('KeyW') && !row.returnAdvance) {
           const start=Date.now();
@@ -266,6 +284,7 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
         }
         await keyTo(step.code, step.down);
         if (step.down) down.add(step.code); else down.delete(step.code);
+        if(holdMs<step.waitMs)await delay(step.waitMs-holdMs);
         if (cutRevisit && name === 'right-0') {
           if (!out.milestones?.some(mark => mark.name === 'contact')) {
             const contact = await js('window.__episodeHarness.firstRightContact??null');
@@ -450,6 +469,13 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
               })()`,10000);
               await milestone('revisit',{target,accepted:position});
               await gesture('right-2','right',6500,true,seed+2);
+              const final=await panel('withdraw-after-revisit','right','Withdraw tool',['withdraw']);
+              if(final.outcomeClass==='accepted'){
+                await until(`(()=>{const f=window.__episodeHarness.lastDrawnFrame;
+                  return f?.settled&&f.slots.right.inserted===false&&!f.slots.right.visible})()`,30000);
+                final.handCard=await checkHandCard('right','Withdrawn');
+                await milestone('after-revisit');
+              }
             }
           }
         }
@@ -537,4 +563,4 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
   return out;
 }
 
-module.exports = {run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs};
+module.exports = {run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs};
