@@ -157,6 +157,65 @@ selects the earlier independent sampling for differential runs.
 
 `RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1` adds an opt-in terminal receipt for tick kind, accepted operations, refusals, mailbox time, synchronous phases, field ages and typed section bytes. The pial timings separate base motion, the current cut transport and binding, including table reads for newly encountered owners. Derived JSON samples carry their own worker build time and payload byte counts in the receipt. Those JSON bytes exclude the sidecar's outer event wrapper. The existing display counters still measure renderer delivery and GPU settlement separately.
 
+## Pause, resume and reset
+
+The mailbox takes two more commands, and the bridge one more request. All three work on the one existing writer and the
+one committed practice endpoint (`surgical_live_loop.py`, `surgical_episode_loop.py`, `surgical_bridge.py`); the same
+commands serve Rehearse and the Sandbox.
+
+**`pauseEpisode`** (no arguments; reply `{episodeId, accepted, inputSeq}`). The writer takes it at a tick boundary, in
+mailbox order:
+
+1. every active goal ends as a `cancelGoal` ends it: a `goal` event with status `cancelled`, reason `EPISODE_PAUSED`,
+   `inputSeq` the pause's sequence and `setSeq` the goal's own;
+2. every hand whose instrument is transiently active (`slots[hand].active`) and that holds nothing (no entry in
+   `holds`, no grip) receives the ordinary `deactivate` control through the normal tick path: two ticks (the control,
+   a checkpoint of its own, and the tick that ends the goal), with guards, effects and recording as for a user's
+   deactivate. Its `inputEffects` row carries the pause's `inputSeq`. A suction grip, a retractor hold, a grasp and any
+   placed instrument are **not** released;
+3. the writer commits (an `advance` action of the ticks since the last checkpoint, if there are any), brings the wall,
+   cortical and view-field lanes to that state, and sends one FIELD for it (fields are labelled with the last tick's
+   revision, the message with the next number; the first tick after a resume sends no FIELD of that number, the next one
+   carries everything cumulatively; a stop while paused sends its final FIELD one number later still);
+4. it emits `{schema: EPISODE_STREAM, episodeId, kind: 'paused', inputSeq, revision, simSeconds, stateId,
+   deactivated: [hand names]}`. `revision` is the last tick, `simSeconds` the simulated seconds of the run so far,
+   `stateId` the committed state.
+
+While paused no tick runs and simulated time does not advance. `episodeAck`, `requestView`, `saveEpisode` and
+`stopEpisode` behave as before. A `setGoal` or `cancelGoal` is answered, never dropped: a `goal` event with status
+`refused`, reason `EPISODE_PAUSED` and its own `inputSeq` and `setSeq` (a cancel names `goal: 'cancel'`), and an
+`inputEffects` row with `noEffectReason: 'EPISODE_PAUSED'`. A second `pauseEpisode` emits `paused` again with the new
+`inputSeq` and the same `revision`, `simSeconds`, `stateId` and `deactivated`.
+
+**`resumeEpisode`** (no arguments) re-anchors the pacing (`EpisodeLoop.rebase`): no tick is owed and nothing catches up
+for the paused wall time. It emits `{kind: 'resumed', inputSeq, revision}`; when the episode is not paused it emits the
+same event and does nothing else. The paused wall time (from the pause to the resume, or to the stop) is added to the
+summary's `pausedSeconds`: it is outside the wall budget and the rate statistics (the rate window restarts at the
+resume). `CATCH_UP_POLICY.rebasedPauses` lists `save` and `pause`.
+
+**Reset to the baseline** is a bridge request on the same path as `resumeSavedState`.
+
+- `resumeSavedState` accepts `retainBaseline: true` (a boolean). Right after the resume installs the practice endpoint,
+  the session keeps one baseline for the case: a private fork of that committed engine and the practice record (episode
+  identity, position, declared laws and their recorded actions) without its rebuildable branch snapshot. Without the
+  argument nothing is kept and the resume is unchanged.
+- `resetPractice {caseHash, expectedEpisodeId}` (`surgicalRehearsal`) names the displayed practice episode (anything else:
+  `EPISODE_STALE`; no retained baseline for this open case: `PRACTICE_BASELINE_MISSING`; both are checked before anything
+  is stopped). It (1) stops a live episode writer of that session with reason `reset`, without saving, and joins it, so
+  its terminal frames have gone out and its last commit is in the cache; in the sidecar the supersede of the running
+  episode names the same reason; (2) discards the deferred commit, the live view base and lineage, the sole-writer
+  identity and the frame and material-section engines of that case; (3) installs a fresh fork of the baseline engine
+  (topology, removal field in either store, deformation and mechanical history, holds, instrument slots and activation,
+  injury, fluid, heat, clock, random generator, actions and history) and the record under a **new** `practice-<uuid>`
+  episode id, so the old id is refused by every later `surgicalEpisode`, `resetPractice` or `step` (`EPISODE_STALE`);
+  (4) replies with the reply of `resumeSavedState` (the view to install, `branchId`, `practiceEpisode`, the practice
+  admission and metrics), whose `view.stateId` is the baseline's. The baseline stays for the next reset. The archive
+  snapshot of the restored endpoint is written by the next request that reads the archive, as after a commit. No history
+  is replayed and nothing is read or reopened. A record bound to cranial planning roots refuses
+  (`PRACTICE_BASELINE_UNSUPPORTED`): their registry names the episode id.
+- A later `resumeSavedState`/`practice` start without `retainBaseline` drops the baseline, as does a replay-verified
+  open; a baseline of an earlier open of the same file (another case entry) is never used.
+
 ## Material boundary view schema v3
 
 Accept `resectionlab.material-boundary-view.v3` with law `pia-clipped-v3` and a `labelBoundary` declaration. The existing v1/v2 layouts still apply to views without the declaration. Read `shape`, the rest voxel-to-RAS `affine`, and `subSamplesPerAxis` as before. `labelBoundary` carries the law record. The `rows` array is sorted by source cell, with one entry per cell. A displaced flap has a row even when it is far from an edit.
