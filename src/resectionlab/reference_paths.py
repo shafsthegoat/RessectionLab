@@ -106,6 +106,10 @@ instead of only its overridden, moved and shared cells (surgical_brain_shift.Shi
 instead of searching the strictly increasing cover (surgical_removal_field._cut_transport).
 ``cut-transport-reject`` builds the motion-widened capsule cover of every cut-transport query even when no patch
 cell centre lies within the reach plus a cell's half diagonal (surgical_removal_field._cut_transport).
+``shifted-overlay-soft-replace`` rebuilds the whole shifted overlay when the rounded soft pairs change instead of
+resolving only the soft claims again while the operative pairs, the sources at their targets and their bodies are
+unchanged (surgical_brain_shift._BodyOverlay.replace_soft_pairs; the full build then reads its operative targets'
+sources in a separate pass).
 ``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over
 every raster cell (surgical_removal_field.locations) instead of over the cells that can hold them.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
