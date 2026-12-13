@@ -881,4 +881,795 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
   return out;
 }
 
-module.exports = {sandbox,installScript:install,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs};
+
+// ---- Free Sandbox session (--sandbox --session) ---------------------------------------------------------------------------
+// A programme of minutes on the production Sandbox controls, measured with the episode's own meter. Everything the app is
+// asked to do is a trusted mouse or keyboard event (tray clicks, Tab, Space, G, X, W/S, arrows, drags, the wheel, K through the
+// Pause button, Reset and its inline confirmation). Targets come from the poses the engine accepted. The records are the
+// renderer's (accepted poses, GPU fences, long tasks) and the episode's (goal ends, engine effects, one-second rate rows); the
+// persistence rows come from the engine through the episode's requestView command, not from pixels.
+
+/** Page side of the session record: accepted poses, fenced frames and stale frames with their renderer times, the run's meter
+ * reduced to what the aggregation needs, and a requestView that returns a digest. Runs in the renderer. */
+function installSessionRecorder() {
+  if (window.__sandboxSession) return true;
+  const s = window.__sandboxSession = {fences: [], stale: [], poses: [], loops: [], staleSerials: new Set()};
+  const loopIndex = id => { let i = s.loops.indexOf(id); if (i < 0) { i = s.loops.length; s.loops.push(id); } return i; };
+  document.addEventListener('surgical-accepted-pose', e => { const d = e.detail; s.poses.push([d.receivedAt, loopIndex(d.loopId), d.quantum, d.simulatedS, d.lagS]); });
+  document.addEventListener('anatomy-frame', e => { if (e.detail.episodeGeometryStale) s.staleSerials.add(e.detail.serial); });
+  document.addEventListener('anatomy-gpu', e => {
+    const d = e.detail;
+    if (d.completed === false || !Number.isFinite(d.completionAt)) return;
+    s.fences.push(d.completionAt);
+    if (s.staleSerials.has(d.serial)) s.stale.push(d.completionAt);
+    s.staleSerials.delete(d.serial);
+  });
+  s.read = () => {
+    const run = globalThis.__resectionlabEpisode;
+    if (!run) return null;
+    const h = window.__episodeHarness, l = run.log;
+    if (h.clock?.valid) run.meter.rendererEpochOffset = h.clock.offset;
+    const began = performance.now(), summary = run.meter.summary();
+    const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
+      aspiratedMm3: e.aspiratedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
+    return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
+      poses: l.poses.length, behindPoses: l.poses.filter(p => p.behind).length,
+      rates: l.rates.map(r => ({at: r.at, ticksPerSecond: r.ticksPerSecond, simulatedOverWall: r.simulatedOverWall, behindTicks: r.behindTicks,
+        tickMs: r.tickMs && {p50: r.tickMs.p50, p95: r.tickMs.p95, max: r.tickMs.max}, publishMs: r.publishMs && {p50: r.publishMs.p50, p95: r.publishMs.p95, max: r.publishMs.max}})),
+      meter: {inputs: summary.inputs, measured: summary.measured, commands: summary.commands, responseMs: summary.responseMs, staleGeometry: summary.staleGeometry,
+        displayFps: summary.displayFps, tickRate: summary.tickRate, simulatedOverWall: summary.simulatedOverWall, unmatched: summary.unmatched,
+        commandEvidence: summary.commandEvidence.map(c => ({seq: c.seq, slot: c.slot, kind: c.kind, inputAt: c.inputAt, sentAt: c.sentAt, ms: c.ms, reason: c.reason,
+          classificationEvidence: c.classificationEvidence, effects: (c.engineEffects ?? []).map(effect),
+          outcome: c.outcome && {status: c.outcome.status, outcomeClass: c.outcome.outcomeClass, reason: String(c.outcome.reason ?? '').slice(0, 120)}}))},
+      summarizeMs: performance.now() - began};
+  };
+  s.view = async (fields, limitMs = 120000) => {
+    const run = globalThis.__resectionlabEpisode;
+    if (!run || run.finished) return {error: 'no running episode'};
+    const began = performance.now();
+    let timer;
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), limitMs); });
+    const event = await Promise.race([run.requestView(fields), timeout]);
+    clearTimeout(timer);
+    const ms = performance.now() - began;
+    if (event === 'timeout' || !event) return {error: event ?? 'requestView refused', ms};
+    if (event.error) return {error: event.error.code + ': ' + event.error.message, ms};
+    const v = event.view ?? {}, field = v.cusaV4?.removalFieldV1;
+    const number = x => typeof x === 'number' ? x : Number.isFinite(x?.volumeMm3) ? x.volumeMm3 : Number.isFinite(x?.volume) ? x.volume : 0;
+    return {ms, revision: event.revision, stateId: v.stateId, removed: v.removed ?? null, removedSubSamples: field?.removedSubSamples ?? null,
+      holds: Object.fromEntries(Object.entries(v.holds ?? {}).map(([key, hold]) => [key, hold?.cells ?? []])),
+      fluidMm3: v.fluid ? Object.values(v.fluid).reduce((a, x) => a + number(x), 0) : null, fluidCells: v.fluid ? Object.keys(v.fluid).length : null,
+      viewKeys: Object.keys(v), at: performance.now()};
+  };
+  return true;
+}
+
+/** The inputs of harvested episodes as one row each: the classification of the episode's own accounting and, for an applied input, the
+ * shortest input-to-fence time of its commands. */
+function sessionInputRows(episodes) {
+  const rows = [];
+  for (const episode of episodes) {
+    const evidence = episode.meter?.commandEvidence ?? [];
+    const accounting = classifyEpisodeInputs(evidence), msBySeq = new Map(evidence.map(c => [c.seq, c.ms]));
+    for (const input of accounting.inputs) {
+      const times = input.commandSeqs.map(seq => msBySeq.get(seq)).filter(Number.isFinite);
+      rows.push({episode: episode.episodeId, seq: input.seq, slot: input.slot, kind: input.kind, inputAt: input.inputAt, classification: input.classification,
+        evidence: input.evidence, ms: input.classification === 'applied' && times.length ? Math.min(...times) : null});
+    }
+  }
+  return rows;
+}
+const LOST_REASONS = /MAILBOX_REFUSED|no mailbox sequence/;
+/** The input accounting of a session: every class, and the inputs the app dropped (refused by the mailbox) or could not explain. */
+function sessionAccounting(rows) {
+  const counts = Object.fromEntries(classes.map(key => [key, rows.filter(row => row.classification === key).length]));
+  const lost = rows.filter(row => row.classification === 'refused' && LOST_REASONS.test(String(row.evidence ?? '')));
+  const unexplained = rows.filter(row => row.classification === 'unexplained');
+  const kinds = Object.entries(rows.reduce((a, row) => ({...a, [row.kind]: (a[row.kind] ?? 0) + 1}), {}));
+  return {n: rows.length, counts, lost: lost.length, unexplained: unexplained.length, kinds: Object.fromEntries(kinds),
+    lostRows: lost.slice(0, 20), unexplainedRows: unexplained.slice(0, 40)};
+}
+
+const SESSION_TOOLS = {cusa: 'CUSA / ultrasonic aspirator', brain_retractor: 'Brain retractor', frazier_suction: 'Frazier suction',
+  irrigation: 'Irrigation', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps'};
+const arrowFor = deg => { const a = ((deg % 360) + 360) % 360; return a < 45 || a >= 315 ? 'ArrowRight' : a < 135 ? 'ArrowUp' : a < 225 ? 'ArrowLeft' : 'ArrowDown'; };
+const sub3 = (a, b) => a.map((v, i) => v - b[i]);
+const dot3 = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+const norm3 = a => Math.hypot(...a);
+const lateralOf = (v, axis) => { const d = dot3(v, axis); return v.map((x, i) => x - d * axis[i]); };
+
+/** The arrow-key velocities (mm per second) from two measured presses, and the key times that move the tip by `delta`. */
+function arrowSolve(e1, e2, delta) {
+  const a11 = dot3(e1, e1), a12 = dot3(e1, e2), a22 = dot3(e2, e2), b1 = dot3(e1, delta), b2 = dot3(e2, delta);
+  const det = a11 * a22 - a12 * a12;
+  if (!(Math.abs(det) > 1e-9)) return null;
+  return {right: (b1 * a22 - b2 * a12) / det, up: (a11 * b2 - a12 * b1) / det};
+}
+
+/** Key times (s) a, b, c with a*e1 + b*e2 + c*e3 = delta, or null when the three directions do not span space. */
+function solve3([e1, e2, e3], delta) {
+  const det = (a, b, c) => a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+  const d = det(e1, e2, e3), scale = norm3(e1) * norm3(e2) * norm3(e3);
+  if (!(scale > 0) || Math.abs(d) < 1e-3 * scale) return null;
+  return [det(delta, e2, e3) / d, det(e1, delta, e3) / d, det(e1, e2, delta) / d];
+}
+
+class SessionOver extends Error {}
+
+async function sandboxSession(ctx) {
+  const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
+  const metricsLib = require('./live-render-metrics.cjs'), scenarioLib = require('./live-scenario.cjs');
+  const {execFileSync} = require('node:child_process');
+  const wanted = id => !stepFilter || id === 'a' || stepFilter.includes(id);
+  const out = {schema: 'resectionlab.sandbox-session.v1', requestedS: durationS, seed, size, record: !!ctx.record, steps: {}, phases: [], excluded: [], cycles: [],
+    exchanges: [], hands: [], persistenceViews: [], resets: [], holds: [], sites: [], timings: {launchToRunningS: launch?.toRunningS ?? null}, log: [], error: null, completed: false};
+  const note = (...a) => { const line = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); out.log.push(line.length > 400 ? line.slice(0, 400) : line); log('session', ...a); };
+  const delay_ = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const down = new Set();
+  const key = async (code, isDown) => {
+    await send('dispatchKeyEvent', {type: isDown ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0], windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1]});
+    if (isDown) down.add(code); else down.delete(code);
+  };
+  // A Frazier grip is a held key: it stays down across hand changes until the programme lets it go.
+  const grip = {on: false};
+  const releaseAll = async (except = []) => { for (const code of [...down]) if (!except.includes(code) && !(grip.on && code === 'KeyG')) await key(code, false).catch(() => {}); };
+  const holdKey = async (code, ms) => { await key(code, true); await delay_(ms); await key(code, false); };
+  const mouse = (type, x, y, buttons = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1});
+  const now = () => js('performance.now()');
+  const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
+  const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,baseline:s.dataset.sandboxBaseline,
+    clock:s.dataset.simSeconds===undefined?null:Number(s.dataset.simSeconds),text:s.querySelector('.sandbox-status')?.textContent??''}:null})()`);
+  const episode = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;const n=r.poses.newest;
+    return {id:r.id,paused:r.paused,poses:r.log.poses.length,sent:r.log.sent.filter(s=>s.command==='setGoal').length,newest:n?{revision:n.quantum,simulatedS:n.simulatedS,right:n.slots.right,left:n.slots.left}:null}})()`);
+  const pose = async slot => (await episode())?.newest?.[slot] ?? null;
+  // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
+  const lastSeq = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;let m=0;for(const x of r.log.sent)if(x.command==='setGoal'&&x.seq!==null&&x.seq>m)m=x.seq;return m})()`);
+  const consumedSeq = () => js('globalThis.__resectionlabEpisode?.poses.newest?.inputSeq??null');
+  const settled = async (maxMs = 8000) => {
+    const seq = await lastSeq(), began = Date.now();
+    for (;;) {
+      const n = await consumedSeq();
+      if (n !== null && seq !== null && n >= seq) return true;
+      if (Date.now() - began > maxMs) return false;
+      await delay_(60);
+    }
+  };
+  const freshPose = async (slot, maxMs = 8000) => { const ok = await settled(maxMs); await delay_(150); const p = await pose(slot); return p && {...p, settled: ok}; };
+  const removal = () => js('window.__episodeHarness.lastDrawnFrame?.removal??null');
+  const handsNow = async label => {
+    const e = await episode(), row = {label, at: await now()};
+    for (const slot of ['left', 'right']) { const p = e?.newest?.[slot]; row[slot] = p && {instrument: p.instrument, inserted: p.inserted, active: p.active, held: p.held, grip: p.grip, contact: p.contact, position: p.position?.map(v => Math.round(v * 10) / 10),
+      depthMm: siteState.A0 && p.position ? Math.round(depthOf(p.position, siteState.A0) * 10) / 10 : null}; }
+    out.hands.push(row);
+    return row;
+  };
+  const exists = label => js(`!!(${ctx.byName(label)})`);
+  const enabled = label => js(`!!(${ctx.byName(label)})&&!(${ctx.byName(label)}).matches(':disabled')`);
+  const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
+  const card = (slot, what) => js(`(()=>{const e=document.querySelector('[aria-label="${slot} hand ${what}"]');return e?e.textContent.trim():null})()`);
+  const padFocused = () => js(`document.activeElement===document.querySelector('[aria-label="Manipulation pad"]')`);
+  const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass}))`);
+  const until_ = () => start.wall + durationS * 1000;
+  const start = {wall: 0, t: 0};
+  const guard = () => { if (Date.now() >= until_()) throw new SessionOver('The requested duration ended.'); };
+  const sleep = async ms => { const end = Date.now() + ms; while (Date.now() < end) { guard(); await delay_(Math.min(100, end - Date.now())); } };
+
+  const phase = async (name, stepId, fn, {excluded = false} = {}) => {
+    const a = await now();
+    try { return await fn(); }
+    finally { const b = await now(); out.phases.push({phase: name, step: stepId, start: a, end: b}); if (excluded) out.excluded.push([a, b]); }
+  };
+  // A step is recorded when it ends; the steps that cut are judged again at the end of the session on the engine's own effect rows
+  // (the removal the drawn frame shows can be seconds behind an engine that is behind).
+  const stepRuns = [], REMOVAL_STEPS = new Set(['b', 'd', 'f', 'g']);
+  const record = (id, ok, reason) => {
+    const mine = out.phases.filter(p => p.step === id).at(-1);
+    stepRuns.push({id, ok: !!ok, reason: reason ?? null, cycle: out.cycles.at(-1)?.index ?? null, start: mine?.start ?? null, end: mine?.end ?? null});
+    note('step', id, ok ? 'ok' : 'FAILED', reason ?? '');
+  };
+  const finalizeSteps = episodesList => {
+    const effects = episodesList.flatMap(e => (e.meter?.commandEvidence ?? []).filter(c => c.slot === 'right').map(c => ({inputAt: c.inputAt,
+      removed: (c.effects ?? []).reduce((a, x) => a + (x.removedSubSamples ?? 0) + (x.removedCells ?? 0), 0)})));
+    const steps = {};
+    for (const run of stepRuns) {
+      const removed = REMOVAL_STEPS.has(run.id) && run.start !== null ? effects.filter(x => x.inputAt >= run.start && x.inputAt <= run.end).reduce((a, x) => a + x.removed, 0) : null;
+      run.removed = removed;
+      const ok = run.ok && (removed === null || removed > 0);
+      const reason = run.ok && removed === 0 ? 'the engine reported no removal for its strokes' : run.reason;
+      const row = steps[run.id] ??= {attempted: true, count: 0, okCount: 0, failCount: 0, ok: null, reasons: [], removed: 0};
+      row.count++; row.removed += removed ?? 0;
+      if (ok) row.okCount++; else { row.failCount++; if (reason && !row.reasons.includes(reason)) row.reasons.push(reason); }
+      row.ok = row.okCount > 0 ? true : false;
+    }
+    out.stepRuns = stepRuns;
+    return steps;
+  };
+
+  // ---- primitives (trusted input only) ----
+  const takeHand = async slot => {
+    if ((await selectedHand()) === slot + ' hand') return;
+    await releaseAll();
+    await key('Tab', true); await key('Tab', false);
+    try { await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 4000); }
+    catch { await ctx.hand(slot); }
+  };
+  const dragField = async (dx, dy, steps = 3, stepMs = 275) => {
+    const p = await field();
+    await mouse('mouseMoved', p.x, p.y); await mouse('mousePressed', p.x, p.y, 1);
+    for (let i = 1; i <= steps; i++) { await mouse('mouseMoved', Math.round(p.x + dx * i / steps), Math.round(p.y + dy * i / steps), 1); await delay_(stepMs); }
+    await mouse('mouseReleased', Math.round(p.x + dx), Math.round(p.y + dy), 0);
+    await delay_(300);
+  };
+  const wheel = async deltaY => { const p = await field(); await mouse('mouseMoved', p.x, p.y); await send('dispatchMouseEvent', {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY}); await delay_(300); };
+  const waitIdleChange = slot => wait(async () => !(await js(`!!document.querySelector('[aria-label="${slot[0].toUpperCase() + slot.slice(1)} hand progress"]')`)), slot + ' tool change finished', 90000);
+  /** Withdraw a hand through its own button when it holds nothing: a tool left in the field can block the other hand's way out. */
+  const clearHand = async slot => {
+    const p = await pose(slot);
+    if (!p?.inserted || p.held || p.grip) return {skipped: true, inserted: !!p?.inserted, holding: !!(p?.held || p?.grip)};
+    const label = 'Withdraw ' + slot + ' hand', t0 = await now();
+    try {
+      await wait(() => enabled(label), label + ' enabled', 10000);
+      await press(label);
+      await wait(async () => !(await pose(slot))?.inserted, slot + ' hand withdrawn', 12000);
+      return {ok: true, ms: (await now()) - t0};
+    } catch (error) { return {ok: false, reason: String(error.message ?? error).split('\n')[0], ms: (await now()) - t0}; }
+  };
+  const trayExchange = async (slot, instrument) => {
+    const name = SESSION_TOOLS[instrument] ?? instrument;
+    await takeHand(slot);
+    if ((await pose(slot))?.instrument === instrument) return {instrument, skipped: true};
+    if (slot === 'right') { const cleared = await clearHand('left'); if (!cleared.skipped) out.exchanges.push({slot: 'left', cleared, at: await now()}); await takeHand(slot); }
+    const goals = [];
+    const t0 = await now();
+    await wait(() => enabled(name), name + ' enabled in the tray', 20000);
+    const row = await phase('exchange', null, async () => {
+      await press(name);
+      await wait(async () => {
+        if ((await pose(slot))?.instrument === instrument) return true;
+        const stopped = await card(slot[0].toUpperCase() + slot.slice(1), 'tool change stopped');
+        if (stopped) throw Error(name + ' was not taken: ' + stopped);
+        return false;
+      }, name + ' exchanged into the ' + slot + ' hand', 90000);
+      await waitIdleChange(slot);
+      await delay_(250);
+      return {instrument, slot, ms: (await now()) - t0, stopped: await card(slot[0].toUpperCase() + slot.slice(1), 'tool change stopped')};
+    });
+    out.exchanges.push({...row, at: t0});
+    await handsNow('after exchange ' + instrument);
+    return row;
+  };
+  const siteState = {A0: null, cal: null, A0episode: null};
+  const depthOf = (pos, ref) => dot3(sub3(pos, ref.position), shaft(ref.quaternion));
+  const retreat = async (ref, tolMm = .4, budgetMs = 40000) => {
+    const began = Date.now();
+    for (let i = 0; i < 16; i++) {
+      guard();
+      const p = await freshPose('right', 6000);
+      if (!p?.inserted || depthOf(p.position, ref) <= tolMm) return {depthMm: p ? depthOf(p.position, ref) : null, chunks: i, settled: p?.settled};
+      if (Date.now() - began > budgetMs) return {depthMm: depthOf(p.position, ref), chunks: i, settled: p.settled, overBudget: true};
+      await holdKey('KeyS', Math.min(1200, Math.max(300, Math.round(depthOf(p.position, ref) / 5 * 1000))));
+    }
+    return {depthMm: depthOf((await pose('right')).position, ref), chunks: 16};
+  };
+  const calibrate = async (slot = 'right') => {
+    const cal = {};
+    const axis = shaft((await freshPose(slot, 8000)).quaternion);
+    for (const [name, plus, minus] of [['right', 'ArrowRight', 'ArrowLeft'], ['up', 'ArrowUp', 'ArrowDown']]) {
+      const before = (await freshPose(slot, 8000)).position;
+      await holdKey(plus, 300);
+      const mid = (await freshPose(slot, 8000)).position;
+      await holdKey(minus, 300);
+      cal[name] = lateralOf(sub3(mid, before), axis).map(v => v / .3);
+    }
+    cal.speedMmPerS = [norm3(cal.right), norm3(cal.up)];
+    return cal;
+  };
+  /** The velocity (mm/s) of W: where the key really takes the tip, not where the shaft quaternion says. */
+  const calibrateAxial = async slot => {
+    const before = (await freshPose(slot, 8000)).position;
+    await holdKey('KeyW', 300);
+    const mid = (await freshPose(slot, 8000)).position;
+    await holdKey('KeyS', 300);
+    return sub3(mid, before).map(v => v / .3);
+  };
+  /** Servo the right tip's lateral position to `target` with arrow presses, from the poses the engine accepted. */
+  const moveLateralTo = async (targetOf, tolMm = 1, budgetMs = 60000) => {
+    const began = Date.now();
+    const ref = siteState.A0, axis = shaft(ref.quaternion);
+    const cal = siteState.cal = await calibrate('right');
+    if (cal.speedMmPerS.some(v => !(v > .3))) return {ok: false, reason: 'arrow keys did not move the tip', cal};
+    const target = targetOf(cal);
+    if (!target) return {ok: false, reason: 'arrow directions could not be calibrated', cal};
+    let error = null;
+    for (let i = 0; i < 12; i++) {
+      guard();
+      const fresh = await freshPose('right', 8000), p = fresh.position, delta = lateralOf(sub3(target, p), axis);
+      error = norm3(delta);
+      if (error <= tolMm) return {ok: true, errorMm: error, iterations: i, cal, settled: fresh.settled};
+      if (Date.now() - began > budgetMs) return {ok: false, errorMm: error, iterations: i, cal, reason: 'over its time budget', settled: fresh.settled};
+      const t = arrowSolve(cal.right, cal.up, delta);
+      if (!t) return {ok: false, reason: 'arrow directions are parallel', cal};
+      for (const [code, seconds] of [[t.right >= 0 ? 'ArrowRight' : 'ArrowLeft', Math.abs(t.right)], [t.up >= 0 ? 'ArrowUp' : 'ArrowDown', Math.abs(t.up)]]) {
+        let left = Math.min(seconds, 4) * 1000;
+        while (left > 30) { guard(); const chunk = Math.min(left, 700); await holdKey(code, chunk); left -= chunk; await delay_(120); }
+      }
+    }
+    const p = (await freshPose('right', 8000)).position;
+    return {ok: norm3(lateralOf(sub3(target, p), axis)) <= tolMm * 1.5, errorMm: norm3(lateralOf(sub3(target, p), axis)), iterations: 12, cal};
+  };
+  /** After a tool change the hand is outside the field and enters at the hand's speed limit: hold W until the tip is at the standoff (right) or touches tissue (left). */
+  const enterField = async (slot, budgetMs = 60000) => {
+    const began = Date.now(), ref = siteState.A0;
+    let last = null;
+    for (;;) {
+      guard();
+      const p = await freshPose(slot, 6000);
+      last = p;
+      if (!p) return {ok: false, reason: 'no pose'};
+      const depth = slot === 'right' && ref ? depthOf(p.position, ref) : null;
+      if (slot === 'right' && ref ? depth >= -1.5 : p.contact) return {ok: true, depthMm: depth, ms: Date.now() - began};
+      if (Date.now() - began > budgetMs) return {ok: false, overBudget: true, depthMm: depth, ms: Date.now() - began, settled: p.settled};
+      await holdKey('KeyW', depth === null ? 2000 : Math.min(4000, Math.max(300, Math.round((-depth - 1) / 5 * 1000))));
+    }
+  };
+  const effectText = slot => card(slot[0].toUpperCase() + slot.slice(1), 'last effect');
+  /** One CUSA stroke: a nudge by drag, an advance with Space held from 0.6 s (the proven cut of the Sandbox check), a lateral sweep, a dwell, a back-out
+   * of the same length so the tip returns toward its standoff. Nothing here waits on the engine's poses, which can be seconds behind. */
+  const stroke = async spec => {
+    guard();
+    const rad = spec.azimuthDeg * Math.PI / 180;
+    await dragField(Math.round(Math.cos(rad) * spec.nudgePx), -Math.round(Math.sin(rad) * spec.nudgePx));
+    const before = await removal();
+    const forwardMs = 2000 + spec.advanceMs;
+    await key('KeyW', true);
+    await delay_(600);
+    await key('Space', true);
+    await delay_(forwardMs - 600);
+    await key('KeyW', false);
+    await holdKeyWith(arrowFor(spec.azimuthDeg), spec.sweepMs);
+    await delay_(Math.round(spec.dwellMs * .7));
+    await key('KeyS', true); await delay_(Math.round(forwardMs * .85)); await key('KeyS', false);
+    await key('Space', false);
+    await delay_(Math.round(spec.restMs * .7));
+    const after = await removal();
+    return {effect: await effectText('right'), subSamples: (after?.subSamples ?? 0) - (before?.subSamples ?? 0), cells: (after?.cells ?? 0) - (before?.cells ?? 0)};
+  };
+  const holdKeyWith = async (code, ms) => { await key(code, true); await delay_(ms); await key(code, false); };
+  const strokes = async (specs, label) => {
+    const rows = [];
+    try { for (const spec of specs) rows.push(await stroke(spec)); }
+    finally { await releaseAll(); }
+    const gain = rows.reduce((a, r) => a + Math.max(r.subSamples, r.cells), 0);
+    note(label, rows.length + ' strokes', 'removal +' + gain, rows.map(r => r.effect ?? '-').join(' | '));
+    return {rows, gain};
+  };
+  /** Servo a hand's tip to a 3D target with the velocities its arrow keys and W really have (measured by short presses), from the poses the engine accepted. */
+  const approach = async (slot, target, {tolMm = 3, budgetMs = 60000} = {}) => {
+    const began = Date.now();
+    let cal = null, last = null;
+    for (let i = 0; i < 12; i++) {
+      guard();
+      const p = await freshPose(slot, 8000);
+      if (!p) return {ok: false, reason: 'no pose'};
+      const delta = sub3(target, p.position);
+      last = {errorMm: norm3(delta), contact: !!p.contact, iteration: i, settled: p.settled};
+      if (p.contact || last.errorMm <= tolMm) return {ok: true, ...last, ms: Date.now() - began};
+      if (Date.now() - began > budgetMs) return {ok: false, ...last, reason: 'over its time budget', ms: Date.now() - began};
+      if (!cal) { cal = await calibrate(slot); cal.w = await calibrateAxial(slot); cal.axes = [cal.right, cal.up, cal.w]; continue; }
+      const t = solve3(cal.axes, delta);
+      if (!t) return {ok: false, ...last, reason: 'the key directions are degenerate', cal};
+      const plan = [[t[0] >= 0 ? 'ArrowRight' : 'ArrowLeft', Math.abs(t[0])], [t[1] >= 0 ? 'ArrowUp' : 'ArrowDown', Math.abs(t[1])], [t[2] >= 0 ? 'KeyW' : 'KeyS', Math.abs(t[2])]];
+      for (const [code, seconds] of plan) {
+        let left = Math.min(seconds, 6) * 1000;
+        while (left > 30) { guard(); const chunk = Math.min(left, 700); await holdKey(code, chunk); left -= chunk; await delay_(100); }
+      }
+    }
+    return {ok: false, ...last, reason: 'did not converge'};
+  };
+  /** Bring the other hand's tool into contact: a drag, a held advance, then tilts if the blade lies over the tissue. */
+  const reachContact = async (slot, maxMs) => {
+    const began = Date.now(), over = () => Date.now() - began > maxMs;
+    const contact = async () => !!(await freshPose(slot, 5000))?.contact;
+    await dragField(28, 0);
+    for (let i = 0; i < 40 && !over() && !(await contact()); i++) { guard(); await holdKey('KeyW', 1500); }
+    for (const tilt of ['ArrowUp', 'ArrowDown']) {
+      if (over() || await contact()) break;
+      await key('ShiftLeft', true); await holdKey(tilt, 2000); await key('ShiftLeft', false);
+      for (let i = 0; i < 8 && !over() && !(await contact()); i++) { guard(); await holdKey('KeyW', 1000); }
+      if (!(await contact()) && !over()) {
+        for (let i = 0; i < 8; i++) await holdKey('KeyS', 1000);
+        await key('ShiftLeft', true); await holdKey(tilt === 'ArrowUp' ? 'ArrowDown' : 'ArrowUp', 2000); await key('ShiftLeft', false);
+      }
+    }
+    await delay_(500);
+    return {contact: await contact(), ms: Date.now() - began};
+  };
+
+  // ---- the engine's view (requestView) ----
+  const viewDigest = async (label, fields = ['removed', 'holds', 'fluid', 'cusaV4']) => {
+    const view = await phase('probe', null, () => js(`window.__sandboxSession.view(${q(fields)})`));
+    const row = {label, at: await now(), ms: view.ms ?? null, error: view.error ?? null, stateId: view.stateId ?? null, revision: view.revision ?? null,
+      removedCells: view.removed?.length ?? null, removedSubSamples: view.removedSubSamples ?? null, fluidMm3: view.fluidMm3 ?? null, fluidCells: view.fluidCells ?? null,
+      holds: Object.fromEntries(Object.entries(view.holds ?? {}).map(([k, v]) => [k, v.length])), viewKeys: view.viewKeys ?? null};
+    out.persistenceViews.push(row);
+    note('view', label, view.error ?? `${row.removedCells} cells, ${row.removedSubSamples} sub-samples, holds ${JSON.stringify(row.holds)}, liquid ${row.fluidMm3}, ${Math.round(row.ms)} ms`);
+    return view.error ? null : {...view, removed: view.removed ?? [], clockS: (await ui())?.clock ?? null};
+  };
+
+  // ---- harvest the run's records (before a Reset, before leaving, at the end) ----
+  const episodes = new Map();
+  const harvest = async label => {
+    const data = await js('window.__sandboxSession.read()');
+    if (data) { episodes.set(data.episodeId, {...data, harvestedAt: await now(), label}); note('harvest', label, data.episodeId.slice(-8), data.sent + ' goals, ' + Math.round(data.summarizeMs) + ' ms'); }
+    return data;
+  };
+
+  // ---- memory, environment ----
+  const memory = [];
+  const sampleMemory = async () => {
+    const renderer = await js(`({heap:performance.memory?{used:performance.memory.usedJSHeapSize}:null,at:performance.now()})`);
+    memory.push({...appMetrics(), at: renderer.at, jsHeapMiB: renderer.heap ? renderer.heap.used / 2 ** 20 : null});
+  };
+  const environment = () => {
+    let swap = null;
+    try { const s = execFileSync('/usr/sbin/sysctl', ['-n', 'vm.swapusage'], {encoding: 'utf8'}).trim(); const m = /used = ([\d.]+)M/.exec(s); swap = {text: s, usedMiB: m ? Number(m[1]) : null}; } catch { /* unavailable */ }
+    return {at: new Date().toISOString(), loadAverage: loadavg(), swap};
+  };
+
+  // ---- the programme ----
+  const programme = scenarioLib.sandboxProgramme(seed, Math.ceil(durationS / 60) + 2);
+  const persistenceCycles = [], resetViews = [];
+  let resetBaseline = null;
+  let leftOnce = false, sinceStartOrReset = null, resetCount = 0;
+  const cutterId = {value: null};
+
+  const stepA = async spec => phase('idle', 'a', async () => {
+    await releaseAll();
+    const before = await episode(), t0 = await now();
+    await sleep(spec.idleS * 1000);
+    const after = await episode(), seconds = ((await now()) - t0) / 1000;
+    const advanced = (after?.newest?.simulatedS ?? 0) - (before?.newest?.simulatedS ?? 0), goals = (after?.sent ?? 0) - (before?.sent ?? 0);
+    out.cycles.at(-1).idle = {seconds, simulatedS: advanced, goalsSent: goals};
+    record('a', goals === 0 && advanced >= seconds * .8, goals ? goals + ' goals were sent while idle' : advanced < seconds * .8 ? `only ${advanced.toFixed(1)} simulated s in ${seconds.toFixed(1)} s` : null);
+  });
+  const stepB = async spec => {
+    const r = await phase('cut', 'b', async () => {
+      const swapped = await trayExchange('right', cutterId.value);
+      await takeHand('right');
+      if (!swapped.skipped) out.cutterEntry = await enterField('right');
+      return strokes(spec.siteA, 'A strokes');
+    });
+    record('b', true, null);
+    return r;
+  };
+  const stepC = async spec => {
+    const tried = [];
+    let formed = null;
+    const before = await pose('left');
+    if (before?.held || before?.grip) {
+      out.holds.push({cycle: out.cycles.at(-1)?.index, formed: before.instrument, retainedFromEarlier: true});
+      record('c', true, null);
+      return {tool: before.instrument, frazierDown: grip.on};
+    }
+    await phase('hold', 'c', async () => {
+      for (const tool of spec.hold.tools) {
+        guard();
+        const row = {tool};
+        tried.push(row);
+        let frazierDown = false;
+        try {
+          await takeHand('left');
+          await trayExchange('left', tool);
+          await handsNow('before reaching with the ' + tool);
+          const ref = siteState.A0, axisA = shaft(ref.quaternion);
+          // The cut is below the standoff along the cutter's shaft: take the other tool to a point a few millimetres into it.
+          row.approach = await approach('left', ref.position.map((v, i) => v + axisA[i] * 8), {tolMm: 3, budgetMs: 15000});
+          row.reach = row.approach.contact ? {contact: true, ms: row.approach.ms} : await reachContact('left', 5000);
+          await handsNow('after reaching with the ' + tool);
+          const at = await now();
+          if (tool === 'frazier_suction') { await key('KeyG', true); frazierDown = true; grip.on = true; await delay_(spec.hold.holdMs); }
+          else { await holdKey('KeyG', 120); try { await wait(async () => (await goalEnds(at)).some(g => g.slot === 'left' && g.goal === 'hold'), 'hold goal ended', 20000); } catch { /* reported below */ } await delay_(900); }
+          const p = await pose('left');
+          Object.assign(row, {held: !!(p?.held || p?.grip), holding: await card('Left', 'holding'), effect: await effectText('left'), ends: (await goalEnds(at)).filter(g => g.slot === 'left')});
+        } catch (error) {
+          if (error instanceof SessionOver) throw error;
+          row.error = String(error.message ?? error).split('\n')[0].slice(0, 200);
+          row.held = false;
+        }
+        if (row.held) { formed = {tool, frazierDown}; break; }
+        if (frazierDown) { grip.on = false; await key('KeyG', false).catch(() => {}); }
+        row.cleared = await clearHand('left');
+      }
+    });
+    out.holds.push({cycle: out.cycles.at(-1)?.index, tried, formed: formed?.tool ?? null});
+    if (formed) out.holdKind = formed.tool;
+    record('c', !!formed, formed ? null : 'no hold formed: ' + tried.map(t => `${t.tool} ${t.error ?? t.holding ?? t.effect ?? 'nothing held'}`).join('; '));
+    return formed;
+  };
+  const stepD = async (spec, formed) => {
+    const r = await phase('hold-cut', 'd', async () => { await takeHand('right'); return strokes(spec.holdCut, 'cut with the hold'); });
+    const p = await pose('left'), still = !!(p?.held || p?.grip);
+    record('d', !!formed && still, !formed ? 'there was no retained hold' : !still ? 'the hold was lost during the cut' : null);
+    return {...r, holdKept: still};
+  };
+  const stepE = async spec => {
+    const result = {};
+    await phase('fluid', 'e', async () => {
+      await takeHand('right');
+      for (const [tool, approachMs, spaceMs, key_] of [['irrigation', spec.fluid.approachMs, spec.fluid.irrigateMs, 'irrigation'], ['frazier_suction', spec.fluid.approachMs, spec.fluid.aspirateMs, 'suction']]) {
+        guard();
+        await trayExchange('right', tool);
+        await takeHand('right');
+        result[key_ + 'Entry'] = await enterField('right');
+        await holdKey('KeyW', approachMs);
+        await key('Space', true); await delay_(spaceMs);
+        result[key_] = {effect: await effectText('right'), pose: (await pose('right'))?.active};
+        await key('Space', false);
+        await delay_(300);
+      }
+      const back = await trayExchange('right', cutterId.value);
+      await takeHand('right');
+      if (!back.skipped) result.cutterEntry = await enterField('right');
+    });
+    record('e', !!result.irrigation && !!result.suction, null);
+    out.fluid = result;
+    return result;
+  };
+  // A step that needs the cutter at the standoff first makes sure it is there (it is outside the field after any tool change).
+  const ensureInField = async () => {
+    await takeHand('right');
+    const p = await freshPose('right', 6000);
+    if (p && siteState.A0 && depthOf(p.position, siteState.A0) < -3) return enterField('right');
+    return null;
+  };
+  const stepF = async (spec, ref) => {
+    const result = {};
+    await phase('cut', 'f', async () => {
+      await takeHand('right');
+      result.entry = await ensureInField();
+      const back = await retreat(ref);
+      const axis = shaft(ref.quaternion);
+      const rad = spec.siteB.azimuthDeg * Math.PI / 180;
+      // The calibration gives the two lateral directions of the arrow keys; B is a seeded distance from A in that plane.
+      const moved = await moveLateralTo(cal => {
+        const e1 = lateralOf(cal.right, axis), n1 = norm3(e1) > 0 ? e1.map(v => v / norm3(e1)) : null;
+        const e2o = lateralOf(cal.up, axis), e2 = n1 ? e2o.map((v, i) => v - dot3(e2o, n1) * n1[i]) : e2o, n2 = norm3(e2) > 0 ? e2.map(v => v / norm3(e2)) : null;
+        return n1 && n2 ? ref.position.map((v, i) => v + spec.siteB.distanceMm * (Math.cos(rad) * n1[i] + Math.sin(rad) * n2[i])) : null;
+      }, 1.2);
+      const p = (await pose('right')).position;
+      result.reachedMm = norm3(lateralOf(sub3(p, ref.position), axis));
+      result.requestedMm = spec.siteB.distanceMm;
+      result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, retreat: back};
+      if (!moved.ok) return;
+      const r = await strokes(spec.siteB.strokes, 'B strokes');
+      result.gain = r.gain;
+    });
+    const near = result.reachedMm >= 5 && result.reachedMm <= 11;
+    record('f', near, result.error ?? (near ? null : `reached ${result.reachedMm?.toFixed?.(1)} mm from A, not 6 to 10`));
+    out.sites.push({cycle: out.cycles.at(-1)?.index, siteB: result});
+    return result;
+  };
+  const stepG = async (spec, ref, views) => {
+    const result = {};
+    await phase('cut', 'g', async () => {
+      await takeHand('right');
+      result.entry = await ensureInField();
+      await retreat(ref);
+      const moved = await moveLateralTo(() => ref.position, 1.2);
+      result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason};
+      views.back = await viewDigest('back-at-A');
+      if (!moved.ok) return;
+      const r = await strokes(spec.revisit, 'revisit strokes at A');
+      result.gain = r.gain;
+      await delay_(600);
+      views.after = await viewDigest('after-cut-at-A');
+    });
+    record('g', !!result.move?.ok, result.move?.ok ? null : 'did not return to A: ' + (result.move?.reason ?? `error ${result.move?.errorMm?.toFixed?.(1)} mm`));
+    return result;
+  };
+  const stepH = async spec => {
+    const result = {};
+    await phase('bipolar', 'h', async () => {
+      await trayExchange('right', 'bipolar_forceps');
+      await takeHand('right');
+      result.entry = await enterField('right');
+      await holdKey('KeyW', spec.bipolar.approachMs);
+      await key('Space', true); await delay_(spec.bipolar.spaceMs); result.effect = await effectText('right'); await key('Space', false);
+      await delay_(500);
+    });
+    record('h', true, null);
+    out.bipolar = result;
+    return result;
+  };
+  const stepI = async spec => {
+    const result = {};
+    await phase('pause', 'i', async () => {
+      await releaseAll();
+      const t0 = await now();
+      await press('Pause');
+      await wait(async () => (await ui())?.run === 'paused' && (await episode())?.paused === true, 'engine paused event', 20000);
+      result.pausedMs = (await now()) - t0;
+      const p0 = await episode();
+      if (!leftOnce) {
+        leftOnce = true;
+        await harvest('before leaving');
+        await press('3D workspace');
+        await delay_(2500);
+        result.leftTab = !(await js('!!document.querySelector("[aria-label=\\"Sandbox controls\\"]")'));
+        await press('Sandbox');
+        await wait(async () => (await ui())?.run === 'paused', 'back in the Sandbox, paused', 30000);
+        result.returnedText = (await ui())?.text;
+        result.leftAndReturned = result.leftTab;
+      } else await sleep_(spec.pauseS * 1000);
+      const p1 = await episode();
+      result.frozen = !!p0?.newest && !!p1?.newest && p0.newest.simulatedS === p1.newest.simulatedS;
+      const t1 = await now();
+      await press('Resume');
+      await wait(async () => (await ui())?.run === 'running' && (await episode())?.paused === false, 'engine resumed', 30000);
+      result.resumedMs = (await now()) - t1;
+    }, {excluded: true});
+    if (result.leftAndReturned) out.leftAndReturned = true;
+    record('i', result.frozen !== false && !!result.resumedMs, result.frozen === false ? 'the clock moved while paused' : null);
+    out.pause = result;
+    return result;
+  };
+  const sleep_ = async ms => { await delay_(ms); };
+  const stepJ = async name => {
+    const result = {name};
+    await phase('reset', 'j', async () => {
+      await releaseAll();
+      await harvest('before reset ' + name);
+      const before = await episode(), rows = ipcRows().filter(r => r.command === 'resetPractice').length;
+      const t0 = await now();
+      await press('Reset');
+      result.asked = await js(`/Reset discards everything done in this Sandbox session\\./.test(document.querySelector('[aria-label="Sandbox controls"]')?.innerText??'')`);
+      await press('Confirm reset');
+      await wait(() => ipcRows().filter(r => r.command === 'resetPractice').length > rows, 'reset reply', 120000);
+      await wait(async () => { const u = await ui(), e = await episode(); return u?.run === 'running' && e?.id && e.id !== before.id && !!e.newest; }, 'running again after the reset', 180000);
+      result.runningMs = (await now()) - t0;
+      await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")'), 'viewer settled after the reset', 120000);
+      result.settledMs = (await now()) - t0;
+      const reply = ipcRows().filter(r => r.command === 'resetPractice').at(-1);
+      result.replyStateId = reply?.stateId ?? null;
+      result.baselineStateId = ipcRows().find(r => r.command === 'resumeSavedState')?.stateId ?? null;
+    }, {excluded: true});
+    const view = await viewDigest('after reset ' + name);
+    result.clockS = view?.clockS ?? (await ui())?.clock ?? null;
+    resetViews.push({name, view, result});
+    out.resets.push(result);
+    resetCount++;
+    siteState.A0 = null; siteState.cal = null;
+    record('j', !!result.runningMs, null);
+    return result;
+  };
+
+  // ---- run ----
+  let consecutiveErrors = 0;
+  const recoverState = async () => { await releaseAll(); try { if ((await ui())?.run === 'paused') { await press('Resume'); await wait(async () => (await ui())?.run === 'running', 'running after recovery', 30000); } } catch { /* the next step reports it */ } };
+  try {
+    await js(`(${installSessionRecorder.toString()})()`);
+    await js('void(window.__episodeHarness.rightPoses=new Map())');
+    const clock = await alignRendererClock(js);
+    await js(`window.__episodeHarness.clock=${q(clock)}`);
+    await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
+    await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
+    await delay_(1500);
+    out.environmentStart = environment();
+    const startSwap = out.environmentStart.swap?.usedMiB, startLoad = out.environmentStart.loadAverage[0];
+    out.indicative = (Number.isFinite(startSwap) && startSwap > 2048) || startLoad > 4;
+    resetBaseline = await viewDigest('baseline');
+    out.baselineView = out.persistenceViews.find(v => v.label === 'baseline') ?? null;
+    // The cutter's id and tray name come from the start state, not from a list.
+    await takeHand('right');
+    cutterId.value = (await pose('right'))?.instrument;
+    SESSION_TOOLS[cutterId.value] ??= await js(`document.querySelector('[aria-label="Right tools"] button[aria-pressed="true"]')?.getAttribute('aria-label')??null`);
+    start.wall = Date.now(); start.t = await now();
+    out.startedAt = start.t;
+    sinceStartOrReset = Date.now();
+    await sampleMemory();
+    await handsNow('session start');
+    const timer = setInterval(() => { sampleMemory().catch(() => {}); }, 5000);
+    try {
+      for (let c = 0; c < programme.length; c++) {
+        const spec = programme[c];
+        out.cycles.push({index: c, startedAt: await now()});
+        const views = {};
+        let formed = null;
+        const run = async (id, fn) => {
+          if (!wanted(id)) return null;
+          guard();
+          try { const r = await fn(); consecutiveErrors = 0; persist(out); return r; }
+          catch (error) {
+            if (error instanceof SessionOver) throw error;
+            consecutiveErrors++;
+            record(id, false, String(error.message ?? error).split('\n')[0].slice(0, 200));
+            await recoverState();
+            if (consecutiveErrors >= 4) throw Error('Four steps in a row failed: ' + String(error.message ?? error).split('\n')[0]);
+            return null;
+          }
+        };
+        await run('a', () => stepA(spec));
+        if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
+        const ref = siteState.A0;
+        await run('b', () => stepB(spec));
+        formed = await run('c', () => stepC(spec));
+        await run('d', () => stepD(spec, formed));
+        await run('e', () => stepE(spec));
+        views.leave = await viewDigest('leaving-A').catch(() => null);
+        await run('f', () => stepF(spec, ref));
+        await run('g', () => stepG(spec, ref, views));
+        // At least two Resets in five minutes: once A to B to A has run, a Reset is due when 150 s have passed since the start or the last one.
+        if (wanted('j') && scenarioLib.resetOverdue((Date.now() - sinceStartOrReset) / 1000)) {
+          await run('j', () => stepJ('reset ' + (resetCount + 1)));
+          sinceStartOrReset = Date.now();
+          grip.on = false; await key('KeyG', false).catch(() => {});
+          // The prepared field is back and the cutter is at its standoff again: that pose is site A for what is left of the cycle.
+          siteState.A0 = await pose('right');
+        }
+        await run('h', () => stepH(spec));
+        await run('i', () => stepI(spec));
+        persistenceCycles.push(views);
+        out.cycles.at(-1).endedAt = await now();
+        persist(out);
+        if (wanted('j') && scenarioLib.resetDue(c, (Date.now() - sinceStartOrReset) / 1000)) {
+          await run('j', () => stepJ('reset ' + (resetCount + 1)));
+          sinceStartOrReset = Date.now();
+          grip.on = false; await key('KeyG', false).catch(() => {});
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof SessionOver)) { out.error = String(error.stack ?? error); }
+    } finally { clearInterval(timer); await releaseAll(); }
+  } catch (error) { out.error = String(error.stack ?? error); }
+  // ---- the end: records, aggregation, gates ----
+  try {
+    await releaseAll();
+    out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
+    await sampleMemory().catch(() => {});
+    out.environmentEnd = environment();
+    await harvest('end');
+    out.ends = await js('window.__episodeHarness.ends').catch(() => []);
+    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
+    const sessionEpisodes = [...episodes.values()];
+    const rows = sessionInputRows(sessionEpisodes);
+    const poses = trace.poses.map(([at, episode, quantum, simulatedS, lagS]) => ({at, episode, quantum, simulatedS, lagS}));
+    const rates = sessionEpisodes.flatMap(e => e.rates);
+    const data = {poses, fences: trace.fences, longTasks: trace.longTasks, stale: trace.stale, rates, inputs: rows};
+    const t0 = out.startedAt ?? 0, t1 = out.end.at, excluded = out.excluded;
+    const phaseOf = range => { const names = [...new Set(out.phases.map(p => p.phase))]; let best = null, bestMs = 0;
+      for (const name of names) { const ms = out.phases.filter(p => p.phase === name).reduce((a, p) => a + Math.max(0, Math.min(p.end, range[1]) - Math.max(p.start, range[0])), 0); if (ms > bestMs) { best = name; bestMs = ms; } } return best; };
+    out.windows = metricsLib.sessionWindows(data, t0, t1, excluded, phaseOf);
+    out.phaseMetrics = metricsLib.sessionPhaseMetrics(data, out.phases.filter(p => p.start >= t0), excluded);
+    out.thirds = metricsLib.sessionThirds(data, t0, t1, excluded);
+    out.total = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded);
+    // The gate counts stale frames by the meter's own rule (a frame flagged stale, or one waiting on a newer field published more than a frame earlier).
+    out.total.staleFrames = sessionEpisodes.reduce((a, e) => a + (e.meter?.staleGeometry?.frames ?? 0), 0);
+    out.total.staleOf = sessionEpisodes.reduce((a, e) => a + (e.meter?.staleGeometry?.of ?? 0), 0);
+    out.backlog = metricsLib.backlogTrend(out.windows);
+    out.memorySamples = memory;
+    out.memory = metricsLib.memorySlopes(memory, t0);
+    out.accounting = sessionAccounting(rows);
+    out.inputKinds = out.accounting.kinds;
+    out.engineReports = sessionEpisodes.map(e => ({episodeId: e.episodeId, label: e.label, sent: e.sent, poses: e.poses, behindPoses: e.behindPoses, meter: {inputs: e.meter.inputs, measured: e.meter.measured, staleGeometry: e.meter.staleGeometry, displayFps: e.meter.displayFps, tickRate: e.meter.tickRate, simulatedOverWall: e.meter.simulatedOverWall}, summarizeMs: e.summarizeMs}));
+    out.trace = {poses: poses.length, fences: trace.fences.length, stale: trace.stale.length, longTasks: trace.longTasks.length, rates: rates.length, inputs: rows.length};
+    out.rawTrace = {...trace, rates, inputs: rows};
+    // persistence
+    const toDigest = view => view && {removed: view.removed, removedSubSamples: view.removedSubSamples, holds: view.holds, fluidMm3: view.fluidMm3, clockS: view.clockS, stateId: view.stateId};
+    const rowsPerCycle = persistenceCycles.map(v => scenarioLib.evaluatePersistence({leave: v.leave && toDigest(v.leave), back: v.back && toDigest(v.back), after: v.after && toDigest(v.after)})
+      .filter(row => row.id !== 'persistence-reset'));
+    const resetRows = scenarioLib.evaluatePersistence({baseline: resetBaseline && toDigest(resetBaseline), resets: out.resets.map(r => ({name: r.name, replyStateId: r.replyStateId, baselineStateId: r.baselineStateId, clockS: r.clockS,
+        view: toDigest(resetViews.find(x => x.name === r.name)?.view) ?? {removed: [], holds: {}}}))}).filter(r => r.id === 'persistence-reset');
+    out.persistence = scenarioLib.combinePersistence(rowsPerCycle, resetRows);
+    out.steps = finalizeSteps(sessionEpisodes);
+    out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: Math.max(wanted('j') ? 1 : 0, Math.floor(durationS / 150)),
+      leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter};
+    out.completed = !out.error && out.end.wallS >= durationS - 2;
+    out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
+      backlog: out.backlog, memory: out.memory, accounting: out.accounting, persistence: out.persistence});
+    out.gateLines = scenarioLib.sessionGateText(out.gates);
+  } catch (error) { out.error ??= 'aggregation failed: ' + String(error.stack ?? error); out.completed = false; }
+  return out;
+}
+
+module.exports = {sandbox,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
+  sessionInputRows,sessionAccounting,arrowSolve,arrowFor,solve3};

@@ -444,6 +444,199 @@ function gateText(rows) {
   return rows.map(r => `${r.met ? 'MET  ' : 'UNMET'} ${r.gate}: session ${r.session}, worst window ${r.worstWindow}${r.note ? ` (${r.note})` : ''}`);
 }
 
-module.exports = {GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
+
+// --- Free Sandbox session (verify-live-practice.cjs --sandbox --session) --------------------------------------------------
+// The programme, its persistence checks and the owner's gates as one block. Pure: the driver (live-episode-session.cjs
+// sandboxSession) supplies what it measured and nothing here moves a tool.
+
+/** Programme steps, in the order of one cycle. `phase` names the per-phase table the step's time is booked under. */
+const SESSION_STEPS = [
+  {id: 'a', name: 'idle', phase: 'idle'},
+  {id: 'b', name: 'CUSA strokes at site A', phase: 'cut'},
+  {id: 'c', name: 'second hand takes a retained hold', phase: 'hold'},
+  {id: 'd', name: 'CUSA cuts at A with the hold retained', phase: 'hold-cut'},
+  {id: 'e', name: 'irrigation and Frazier aspiration at the cut', phase: 'fluid'},
+  {id: 'f', name: 'cut at site B along the cortical band', phase: 'cut'},
+  {id: 'g', name: 'return to A and cut further', phase: 'cut'},
+  {id: 'h', name: 'bipolar from the tray, Space once', phase: 'bipolar'},
+  {id: 'i', name: 'Pause and Resume', phase: 'pause'},
+  {id: 'j', name: 'Reset through the button and its confirmation', phase: 'reset'}];
+const SESSION_PHASES = ['idle', 'cut', 'hold-cut', 'fluid', 'exchange', 'bipolar', 'pause', 'reset'];
+const SESSION_LIMITS = {ticksPerSecond: 39.6, simulatedOverWall: .99, fps: 30, p95Ms: 100, minMatched: 20, memorySlopeMiBPerMin: 10,
+  memoryMinSpanS: 120, minWindowSeconds: 2, resetClockS: 6, resetIntervalS: 100, resetOverdueS: 150};
+
+/** One seeded cycle of the programme. Directions, depths and dwell vary with the seed; the same seed gives the same programme. */
+function sandboxCycle(seed, index) {
+  const r = random(((seed >>> 0) + 1) * 2654435761 + (index + 1) * 40503);
+  for (let i = 0; i < 4; i++) r();
+  const between = (a, b) => Math.round(a + r() * (b - a));
+  const tenth = (a, b) => Math.round((a + r() * (b - a)) * 10) / 10;
+  const strokes = (min, max, scale = 1) => Array.from({length: between(min, max)}, () => ({
+    azimuthDeg: between(0, 359), nudgePx: between(10, 24), advanceMs: Math.round(between(700, 1500) * scale),
+    dwellMs: Math.round(between(1200, 3000) * scale), sweepMs: between(300, 900), backMs: between(600, 1400), restMs: between(400, 900)}));
+  return {index, seed,
+    idleS: between(8, 12),
+    siteA: strokes(3, 5),
+    hold: {tools: ['brain_retractor', 'frazier_suction'], reachMs: between(2000, 3500), holdMs: between(1500, 2500)},
+    holdCut: strokes(1, 2),
+    fluid: {irrigateMs: between(1500, 3000), aspirateMs: between(2000, 3500), approachMs: between(1200, 2200)},
+    siteB: {azimuthDeg: between(0, 359), distanceMm: tenth(6, 10), strokes: strokes(2, 3, .8)},
+    revisit: strokes(2, 3, .8),
+    bipolar: {approachMs: between(1200, 2200), spaceMs: between(800, 1500)},
+    pauseS: 3};
+}
+function sandboxProgramme(seed, cycles = 8) { return Array.from({length: cycles}, (_, index) => sandboxCycle(seed, index)); }
+
+/** A Reset is due at the end of every second cycle, and whenever the last start or Reset is at least `intervalS` behind
+ * (so a 5-minute session has at least two). */
+function resetDue(cycleIndex, secondsSinceStartOrReset, intervalS = SESSION_LIMITS.resetIntervalS) {
+  return cycleIndex % 2 === 1 || secondsSinceStartOrReset >= intervalS;
+}
+
+/** The extra Reset that keeps a 5-minute session at two: due once this much time has passed since the start or the last Reset. */
+const resetOverdue = (secondsSinceStartOrReset, limitS = SESSION_LIMITS.resetOverdueS) => secondsSinceStartOrReset >= limitS;
+
+const countsOf = list => {
+  const out = new Map();
+  for (const x of list) out.set(x, (out.get(x) ?? 0) + 1);
+  return out;
+};
+const sortedSet = list => [...new Set(list)].sort((a, b) => a - b);
+const isSubset = (small, large) => { const set = new Set(large); return small.every(v => set.has(v)); };
+const sameSet = (a, b) => a.length === b.length && isSubset(a, b);
+
+/**
+ * The persistence rows. Each argument is a digest of one engine view (requestView): `{removed: [cell ids], removedSubSamples,
+ * holds: {slot: [cell ids]}, fluidMm3, clockS, stateId}`. Nothing is interpreted beyond these counts.
+ */
+function evaluatePersistence({baseline = null, leave = null, back = null, after = null, resets = []} = {}) {
+  const row = (id, gate, target, status, measured) => ({id, gate, target, status, measured});
+  const rows = [];
+  const removalHeld = leave && back ? (() => {
+    if (!(leave.removedSubSamples > 0 || leave.removed.length > 0)) return {status: 'NOT MEASURED', text: 'nothing was removed at A before leaving it'};
+    const ok = (back.removedSubSamples ?? 0) >= (leave.removedSubSamples ?? 0) && back.removed.length >= leave.removed.length && isSubset(leave.removed, back.removed);
+    return {status: ok ? 'PASS' : 'FAIL', text: `leaving A ${leave.removedSubSamples ?? '-'} sub-samples / ${leave.removed.length} cells; back at A ${back.removedSubSamples ?? '-'} / ${back.removed.length}; the cells of A ${isSubset(leave.removed, back.removed) ? 'are all' : 'are NOT all'} still removed`};
+  })() : {status: 'NOT MEASURED', text: 'the session did not go A → B → A'};
+  rows.push(row('persistence-removal', 'Removal at A is still present on return from B', 'count not smaller, same cells', removalHeld.status, removalHeld.text));
+  const leaveHolds = Object.entries(leave?.holds ?? {}).filter(([, cells]) => cells.length);
+  const holdHeld = leave && back ? (!leaveHolds.length ? {status: 'NOT MEASURED', text: 'no hold was retained when A was left'} : (() => {
+    const lost = leaveHolds.filter(([slot, cells]) => !sameSet(sortedSet(cells), sortedSet(back.holds?.[slot] ?? [])));
+    return {status: lost.length ? 'FAIL' : 'PASS', text: leaveHolds.map(([slot, cells]) => `${slot} hand ${cells.length} cells leaving, ${(back.holds?.[slot] ?? []).length} on return`).join('; ')};
+  })()) : {status: 'NOT MEASURED', text: 'the session did not go A → B → A'};
+  rows.push(row('persistence-hold', 'The retained hold is still retained on return', 'same hold cells', holdHeld.status, holdHeld.text));
+  const ledger = leave && back && Number.isFinite(leave.fluidMm3) && Number.isFinite(back.fluidMm3) ? (() => {
+    const ok = leave.fluidMm3 <= 0 ? back.fluidMm3 >= 0 : back.fluidMm3 > 0;
+    return {status: ok ? 'PASS' : 'FAIL', text: `liquid ${leave.fluidMm3.toFixed(3)} mm³ leaving A, ${back.fluidMm3.toFixed(3)} mm³ back at A`};
+  })() : {status: 'NOT MEASURED', text: 'no liquid ledger at both ends'};
+  rows.push(row('persistence-liquid', 'The liquid ledger is continuous across the revisit', 'present at both ends, not reset', ledger.status, ledger.text));
+  const grows = back && after ? (() => {
+    const ok = (after.removedSubSamples ?? 0) > (back.removedSubSamples ?? 0) || after.removed.length > back.removed.length;
+    return {status: ok ? 'PASS' : 'FAIL', text: `${back.removedSubSamples ?? '-'} sub-samples / ${back.removed.length} cells on return, ${after.removedSubSamples ?? '-'} / ${after.removed.length} after cutting further`};
+  })() : {status: 'NOT MEASURED', text: 'no cut after the return to A'};
+  rows.push(row('persistence-growth', 'Cutting further at A adds to the removal', 'count grows', grows.status, grows.text));
+  const bad = resets.map(reset => {
+    const failures = [];
+    if (baseline) {
+      if (!reset.replyStateId || reset.replyStateId !== reset.baselineStateId) failures.push(`state ${reset.replyStateId ?? '-'} is not the baseline ${reset.baselineStateId ?? '-'}`);
+      if (reset.view.removed.length !== baseline.removed.length || (reset.view.removedSubSamples ?? 0) !== (baseline.removedSubSamples ?? 0)) failures.push('removal not zero');
+      if (!sameSet(sortedSet(reset.view.removed), sortedSet(baseline.removed))) failures.push('removed cells differ from the baseline');
+    }
+    if (Object.values(reset.view.holds ?? {}).some(cells => cells.length)) failures.push('a hold remains');
+    if (!(reset.clockS < SESSION_LIMITS.resetClockS)) failures.push(`clock at ${reset.clockS}`);
+    return {name: reset.name, failures};
+  });
+  rows.push(row('persistence-reset', 'After each Reset the baseline state, no removal, no holds, the clock at the start',
+    'state id equals the baseline, removal zero, no holds, clock under ' + SESSION_LIMITS.resetClockS + ' s',
+    !resets.length || !baseline ? 'NOT MEASURED' : bad.some(b => b.failures.length) ? 'FAIL' : 'PASS',
+    !baseline ? 'the baseline view could not be read' : !resets.length ? 'no Reset in the session' : `${resets.length} reset${resets.length === 1 ? '' : 's'}` + bad.filter(b => b.failures.length).map(b => `; ${b.name}: ${b.failures.join(', ')}`).join('')));
+  return rows;
+}
+
+/** One persistence row per id from several cycles' rows: FAIL if any cycle failed, PASS if any passed, otherwise NOT MEASURED. */
+function combinePersistence(rowsPerCycle, extra = []) {
+  const byId = new Map();
+  for (const rows of [...rowsPerCycle, extra]) for (const row of rows) { const list = byId.get(row.id) ?? []; list.push(row); byId.set(row.id, list); }
+  return [...byId.values()].map(list => {
+    const status = list.some(r => r.status === 'FAIL') ? 'FAIL' : list.some(r => r.status === 'PASS') ? 'PASS' : 'NOT MEASURED';
+    const shown = list.filter(r => r.status === status || status === 'NOT MEASURED');
+    return {...list[0], status, measured: list.length === 1 ? list[0].measured : shown.map((r, i) => `[${i + 1}] ${r.status}: ${r.measured}`).join(' | ')};
+  });
+}
+
+/**
+ * The gates of one session at one size. `session`: {requestedS, completed, error, programme: {steps: {id: {attempted, ok, reasons}},
+ * holdKind, resets, resetsRequired, leftAndReturned, revisit}, total, windows, backlog, memory, accounting, persistence}.
+ * PASS needs the measurement inside its bound and a programme that ran in full; a measurement outside its bound is FAIL; a
+ * measurement inside it from a session that skipped part of the programme is NOT MEASURED.
+ */
+function evaluateSessionGates(session, limits = SESSION_LIMITS) {
+  const rows = [];
+  const add = (id, gate, target, status, measured, note = '') => rows.push({id, gate, target, status, measured, note});
+  const p = session.programme ?? {steps: {}};
+  const attempted = id => !!p.steps?.[id]?.attempted;
+  const failedSteps = SESSION_STEPS.filter(step => p.steps?.[step.id]?.attempted && p.steps[step.id].ok === false);
+  const missingSteps = SESSION_STEPS.filter(step => !attempted(step.id));
+  const problems = [];
+  if (!session.completed) problems.push(session.error ? `session ended early: ${String(session.error).split('\n')[0].slice(0, 160)}` : 'session ended early');
+  if ((p.resets ?? 0) < (p.resetsRequired ?? 0)) problems.push(`${p.resets ?? 0} of ${p.resetsRequired} Resets`);
+  if (!p.leftAndReturned) problems.push('no leave and return to Anatomy');
+  if (!p.revisit) problems.push('no revisit of A after B');
+  const programmeStatus = failedSteps.length || (!session.completed && session.error) ? 'FAIL'
+    : missingSteps.length || problems.length ? 'NOT MEASURED' : 'PASS';
+  const programmeOk = programmeStatus === 'PASS';
+  const programmeText = SESSION_STEPS.map(step => `${step.id}${p.steps?.[step.id]?.attempted ? (p.steps[step.id].ok === false ? '✗' : '✓') : '·'}`).join(' ')
+    + ` · resets ${p.resets ?? 0}/${p.resetsRequired ?? 0} · hold: ${p.holdKind ?? 'none formed'}`;
+  const programmeNote = [failedSteps.length ? 'failed: ' + failedSteps.map(step => `${step.id} (${(p.steps[step.id].reasons ?? []).slice(0, 2).join('; ') || 'no reason recorded'})`).join(', ') : '',
+    missingSteps.length ? 'not reached: ' + missingSteps.map(step => step.id).join(', ') : '', ...problems].filter(Boolean).join(' · ');
+  add('programme', 'Free session programme: idle, multi-tool cuts, retained hold, fluid, revisit, repeated Reset, Pause, leave and return',
+    'every step run, resets as required, full duration', programmeStatus, programmeText, programmeNote);
+  // A measurement inside its bound counts only when the programme ran in full.
+  const decide = (inside, outside) => outside ? 'FAIL' : inside ? (programmeOk ? 'PASS' : 'NOT MEASURED') : 'NOT MEASURED';
+  const note = programmeOk ? '' : 'programme ' + programmeStatus.toLowerCase();
+  const total = session.total ?? {};
+  const windows = (session.windows ?? []).filter(w => !w.partial && w.seconds >= limits.minWindowSeconds);
+  const worst = (key, list = windows) => list.reduce((m, w) => Number.isFinite(w[key]) ? Math.min(m, w[key]) : m, Infinity);
+  const fmt = v => v === Infinity || v === null || v === undefined ? 'n/a' : String(Math.round(v * 100) / 100);
+
+  const tps = total.ticksPerSecond, sim = total.simulatedOverWall;
+  const tpsWorst = worst('ticksPerSecond'), simWorst = worst('simulatedOverWall');
+  const rateKnown = Number.isFinite(tps) && Number.isFinite(sim);
+  const rateOutside = rateKnown && (tps < limits.ticksPerSecond || sim < limits.simulatedOverWall || tpsWorst < limits.ticksPerSecond || simWorst < limits.simulatedOverWall);
+  add('simulation-rate', 'Simulation at least 1x at 40 Hz while running', `ticks/s ≥ ${limits.ticksPerSecond}, simulated/wall ≥ ${limits.simulatedOverWall} (1% timing tolerance); session and every 10 s window`,
+    rateKnown ? decide(true, rateOutside) : 'NOT MEASURED', `session ${fmt(tps)} ticks/s, ${fmt(sim)}x; worst window ${fmt(tpsWorst)} ticks/s, ${fmt(simWorst)}x`, note);
+  const trend = session.backlog ?? {};
+  add('backlog', 'No growing backlog', 'owed ticks do not grow (growing = slope above 1 tick/min and last third more than 2 ticks above the first)',
+    trend.growing === null || trend.growing === undefined ? 'NOT MEASURED' : decide(true, trend.growing),
+    `owed ticks mean ${fmt(total.owedTicks?.mean)}, p95 ${fmt(total.owedTicks?.p95)}, max ${fmt(total.owedTicks?.max)}; slope ${fmt(trend.slopeTicksPerMin)} ticks/min, last third − first third ${fmt(trend.riseTicks)}`, note);
+  const fps = total.fps, fpsWorst = worst('fps');
+  add('frames', 'At least 30 completed (GPU-fenced) frames per second', `session ≥ ${limits.fps}, worst 10 s window ≥ ${limits.fps}`,
+    Number.isFinite(fps) ? decide(true, fps < limits.fps || fpsWorst < limits.fps) : 'NOT MEASURED', `session ${fmt(fps)} fps; worst window ${fmt(fpsWorst)} fps`, note);
+  const lat = total.inputs?.responseMs ?? {};
+  const matched = total.inputs?.matched ?? 0;
+  add('input-latency', 'p95 input-to-visible physical response under 100 ms', `p95 < ${limits.p95Ms} ms over at least ${limits.minMatched} matched inputs`,
+    matched >= limits.minMatched ? decide(true, !(lat.p95 < limits.p95Ms)) : 'NOT MEASURED',
+    `${matched} matched inputs: p50 ${fmt(lat.p50)}, p95 ${fmt(lat.p95)}, max ${fmt(lat.max)} ms`, note);
+  const acc = session.accounting ?? {counts: {}, lost: 0, unexplained: 0, n: 0};
+  add('input-accounting', 'Every input accounted: no lost or unexplained input', 'unexplained = 0 and lost = 0',
+    acc.n > 0 ? decide(true, acc.unexplained > 0 || acc.lost > 0) : 'NOT MEASURED',
+    `${acc.n} inputs: ` + Object.entries(acc.counts ?? {}).map(([k, v]) => `${k} ${v}`).join(', ') + `, lost ${acc.lost}`, note);
+  add('stale-geometry', 'No stale geometry', 'zero fenced frames drawing older geometry than the engine had delivered',
+    (total.staleOf ?? total.fenced) > 0 ? decide(true, total.staleFrames > 0) : 'NOT MEASURED', `${total.staleFrames ?? 0} of ${total.staleOf ?? total.fenced ?? 0} frames`, note);
+  const memory = session.memory ?? {};
+  const kinds = ['renderer', 'gpu', 'main', 'sidecar'].filter(k => memory[k]);
+  const memoryOutside = kinds.some(k => memory[k].slopeMiBPerMin > limits.memorySlopeMiBPerMin);
+  add('memory', 'No unbounded memory growth', `slope ≤ ${limits.memorySlopeMiBPerMin} MiB/min per process, first 30 s left out, at least ${limits.memoryMinSpanS} s measured`,
+    memory.spanS >= limits.memoryMinSpanS && kinds.length ? decide(true, memoryOutside) : memoryOutside ? 'FAIL' : 'NOT MEASURED',
+    `${fmt(memory.spanS)} s: ` + (kinds.map(k => `${k} ${fmt(memory[k].slopeMiBPerMin)} MiB/min (${fmt(memory[k].startMiB)} → ${fmt(memory[k].endMiB)})`).join('; ') || 'no samples'), note);
+  for (const persistence of session.persistence ?? []) add(persistence.id, persistence.gate, persistence.target, persistence.status, persistence.measured);
+  return rows;
+}
+
+function sessionGateText(rows) {
+  return rows.map(r => `${r.status.padEnd(12)} ${r.gate}: ${r.measured} [target ${r.target}]${r.note ? ` (${r.note})` : ''}`);
+}
+
+module.exports = {SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetDue, resetOverdue, evaluatePersistence, combinePersistence,
+  evaluateSessionGates, sessionGateText, GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
   memoryBreakdown, deriveTargets, scenarioPlan, gestureSchedule,
   staleGeometry, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};

@@ -2,6 +2,8 @@
 // Reads each verify-live-practice.cjs receipt (RUN_DIR/live.json) and prints the three separate measurements:
 // rendering while stepping, physics throughput with the bridge split, and input-to-visible latency per action kind.
 // Percentiles use the nearest rank (the p95 of fewer than 20 samples is the maximum).
+// A --sandbox --session receipt (verify-live-practice.cjs --sandbox --session) is summarized as the owner's gate block, per 10 s window,
+// per phase, per third of the session, the persistence rows and the programme; --text prints those tables.
 // A --scenario receipt (verify-live-practice.cjs --scenario) is summarized per session and per 10 s window with a
 // met/unmet line for each gate (electron/live-scenario.cjs); --text prints those lines instead of JSON.
 import fs from 'node:fs';
@@ -155,6 +157,48 @@ function scenarioText(row) {
   return lines.join('\n');
 }
 
+
+function summarizeSession(dir, run) {
+  const s = run.sandboxSession;
+  const gates = s.gates ?? scenarioLib.evaluateSessionGates({completed: false, error: 'no gate block in the receipt', programme: {steps: {}}});
+  const env = [s.environmentStart, s.environmentEnd];
+  const quiet = !s.indicative;
+  return {dir, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
+    passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
+    machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
+    timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToSettledMs: r.settledMs}))},
+    programme: s.programme ?? null, holdKind: s.holdKind ?? null, holds: s.holds ?? [], steps: s.steps ?? {}, cycles: s.cycles?.length ?? 0,
+    sites: s.sites ?? [], exchanges: (s.exchanges ?? []).map(e => ({slot: e.slot, instrument: e.instrument, ms: e.ms})),
+    total: s.total ?? null, windows: s.windows ?? [], phases: s.phaseMetrics ?? {}, thirds: s.thirds ?? [], backlog: s.backlog ?? null,
+    memory: s.memory ?? null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
+    gates, gateLines: scenarioLib.sessionGateText(gates)};
+}
+
+function sessionText(row) {
+  const f = (v, d = 1) => v === null || v === undefined || !Number.isFinite(v) ? '-' : String(Math.round(v * 10 ** d) / 10 ** d);
+  const lines = [`${row.dir} · ${row.viewport?.join('x')} · seed ${row.seed} · ${row.requestedS} s requested, ${f(row.wallS)} s run · ${row.completed ? 'completed' : 'NOT completed'}`
+    + ` · ${row.record ? 'RECORDED run: timings are not qualifying' : 'unrecorded'} · machine ${row.machine.label}`];
+  if (row.error) lines.push('  ERROR: ' + String(row.error).split('\n')[0]);
+  lines.push(`  load average start ${row.machine.start?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.start?.swap?.usedMiB ?? '-'} MiB; end ${row.machine.end?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.end?.swap?.usedMiB ?? '-'} MiB`);
+  lines.push(`  launch to a running field ${f(row.timings.launchToRunningS)} s; resets to a running field: ${row.timings.resets.map(r => `${r.name} ${f(r.clickToRunningMs / 1000)} s (settled ${f(r.clickToSettledMs / 1000)} s)`).join(', ') || 'none'}`);
+  if (row.recording) lines.push(`  recording ${row.recording.file}: ${row.recording.frames} frames over ${f(row.recording.seconds)} s, ${row.recording.missed} missed, ${row.recording.failures} failures`);
+  lines.push('  GATES');
+  lines.push(...row.gateLines.map(l => '    ' + l));
+  lines.push(`  programme: ${row.cycles} cycles; steps ${Object.entries(row.steps).map(([id, v]) => `${id} ${v.okCount}/${v.count}`).join(' ')}; hold: ${row.holdKind ?? 'none formed'}`);
+  for (const h of row.holds) lines.push(`    hold attempt, cycle ${h.cycle}: ${h.retainedFromEarlier ? 'retained from earlier' : (h.tried ?? []).map(t => `${t.tool} contact=${t.reach?.contact} held=${t.held} "${t.holding ?? t.effect ?? ''}"`).join('; ')}`);
+  for (const [id, v] of Object.entries(row.steps)) if (v.reasons?.length) lines.push(`    step ${id}: ${v.reasons.join('; ')}`);
+  const metric = m => m ? `${f(m.seconds)} s · ${f(m.ticksPerSecond)} ticks/s · ${f(m.simulatedOverWall, 3)}x · owed ${f(m.owedTicks?.mean, 2)}/${f(m.owedTicks?.max, 2)} · tick ms p50 ${f(m.tickMs?.p50, 2)} p95 ${f(m.tickMs?.p95, 2)} max ${f(m.tickMs?.max, 2)} · ${f(m.fps)} fps · inputs ${m.inputs?.n} (${m.inputs?.matched} matched) p50 ${f(m.inputs?.responseMs?.p50)} p95 ${f(m.inputs?.responseMs?.p95)} max ${f(m.inputs?.responseMs?.max)} ms [${Object.entries(m.inputs?.counts ?? {}).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ')}] · stale ${m.staleFrames} · long tasks ${m.longTasks?.n} (max ${f(m.longTasks?.maxMs)} ms)` : '-';
+  lines.push('  THIRDS', ...row.thirds.map(t => `    ${t.name}: ${metric(t)}`));
+  lines.push('  PHASES', ...Object.entries(row.phases).map(([name, m]) => `    ${name} (${m.intervals}): ${metric(m)}`));
+  lines.push('  WINDOWS (10 s)', ...row.windows.map(w => `    @${f(w.start / 1000, 0)}${w.partial ? ' (partial)' : ''} ${w.phase ?? '-'}: ${metric(w)}`));
+  if (row.backlog) lines.push(`  backlog: ${JSON.stringify(row.backlog)}`);
+  lines.push(`  memory: ${row.memory ? JSON.stringify(Object.fromEntries(Object.entries(row.memory).map(([k, v]) => [k, v && typeof v === 'object' ? {slope: v.slopeMiBPerMin, from: v.startMiB, to: v.endMiB} : v]))) : '-'}`);
+  lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained}; by kind ${JSON.stringify(row.accounting?.kinds)}`);
+  for (const u of row.accounting?.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
+  lines.push('  PERSISTENCE VIEWS', ...row.persistenceViews.map(v => `    ${v.label}: ${v.error ?? `${v.removedCells} cells, ${v.removedSubSamples} sub-samples, holds ${JSON.stringify(v.holds)}, liquid ${f(v.fluidMm3, 3)} mm³, state ${v.stateId}, ${f(v.ms, 0)} ms`}`));
+  return lines.join('\n');
+}
+
 function summarize(dir) {
   const run = JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
   if(run.episode){
@@ -214,6 +258,7 @@ function summarize(dir) {
       wall:trace?.wall??null,
       source:run.source,sourceSha256:run.sourceSha256,endpoint:end?.stateId??null};
   }
+  if (run.sandboxSession) return summarizeSession(dir, run);
   if (run.scenario?.metrics) return summarizeScenario(dir, run);
   if (run.continuous) return {dir, viewport: run.viewport, stepping: run.stepping, source: run.source, sourceSha256: run.sourceSha256,
     scene: run.scene, resume: run.resume, passed: run.passed ?? false, error: run.error ?? null,
@@ -345,5 +390,5 @@ function summarize(dir) {
 
 const args = process.argv.slice(2), text = args.includes('--text');
 const rows = args.filter(arg => arg !== '--text').map(summarize);
-if (text) console.log(rows.map(row => row.kind === 'scenario' ? scenarioText(row) : JSON.stringify(row)).join('\n'));
+if (text) console.log(rows.map(row => row.kind === 'scenario' ? scenarioText(row) : row.kind === 'sandboxSession' ? sessionText(row) : JSON.stringify(row)).join('\n'));
 else console.log(JSON.stringify(rows, (key, value) => typeof value === 'number' && Number.isFinite(value) ? +value.toFixed(2) : value, 1));

@@ -319,5 +319,143 @@ if (require.main === module) {
     toRenderer: epoch => epoch - clockOffset, loops, memory: summarizeMemory(memory), label: process.argv[2]}), null, 1) + '\n');
 }
 
+
+// --- Free Sandbox session (verify-live-practice.cjs --sandbox --session): pure aggregation over the records of one session.
+// Every time is a renderer millisecond (performance.now). A range is [start, end); `excluded` ranges (Pause, leaving the tab,
+// a Reset until the field runs again, the harness's own reads) are not simulation time and are left out of every rate.
+const SESSION_RATE_HZ = 40;
+const SESSION_WINDOW_MS = 10000;
+const INPUT_CLASSES = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'unexplained'];
+
+function mergeRanges(ranges) {
+  const rows = ranges.map(([a, b]) => [a, b]).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a).sort((x, y) => x[0] - y[0]);
+  const out = [];
+  for (const [a, b] of rows) {
+    if (out.length && a <= out.at(-1)[1]) out.at(-1)[1] = Math.max(out.at(-1)[1], b); else out.push([a, b]);
+  }
+  return out;
+}
+function subtractRanges(ranges, excluded) {
+  const out = [];
+  for (const [a, b] of mergeRanges(ranges)) {
+    let from = a;
+    for (const [x, y] of mergeRanges(excluded)) {
+      if (y <= from || x >= b) continue;
+      if (x > from) out.push([from, x]);
+      from = Math.max(from, y);
+    }
+    if (from < b) out.push([from, b]);
+  }
+  return out;
+}
+const rangesLength = ranges => ranges.reduce((total, [a, b]) => total + Math.max(0, b - a), 0);
+const inRanges = (t, ranges) => ranges.some(([a, b]) => t >= a && t < b);
+
+/**
+ * Metrics of one set of ranges. `poses`: {at, episode, quantum, simulatedS, lagS}, `fences`: completion times of GPU-fenced frames,
+ * `longTasks`: {at, ms}, `stale`: frame times drawing older geometry, `rates`: the engine's one-second rate rows {at, tickMs, behindTicks},
+ * `inputs`: {inputAt, classification, ms}. Ticks and simulated seconds are counted between the first and last pose received in a range
+ * (inside one episode), so a window's edge never costs a tick.
+ */
+function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [], rates = [], inputs = []}, ranges, excluded = []) {
+  const active = subtractRanges(ranges, excluded), seconds = rangesLength(active) / 1000;
+  let ticks = 0, wallMs = 0, simulatedS = 0, received = 0;
+  const owed = [];
+  for (const [a, b] of active) {
+    const rows = poses.filter(p => p.at >= a && p.at < b);
+    received += rows.length;
+    let first = 0;
+    for (let i = 1; i <= rows.length; i++) {
+      if (i < rows.length && rows[i].episode === rows[first].episode) continue;
+      if (i - first >= 2) {
+        ticks += rows[i - 1].quantum - rows[first].quantum;
+        wallMs += rows[i - 1].at - rows[first].at;
+        simulatedS += rows[i - 1].simulatedS - rows[first].simulatedS;
+      }
+      first = i;
+    }
+    for (const p of rows) if (Number.isFinite(p.lagS)) owed.push(p.lagS * SESSION_RATE_HZ);
+  }
+  const fenced = fences.filter(t => inRanges(t, active)).length;
+  const rows = rates.filter(r => inRanges(r.at, active));
+  const tasks = longTasks.filter(t => inRanges(t.at, active));
+  const own = inputs.filter(row => inRanges(row.inputAt, ranges));
+  const matched = own.filter(row => row.classification === 'applied' && Number.isFinite(row.ms)).map(row => row.ms);
+  return {seconds: round(seconds), fenced, fps: perSecond(fenced, seconds),
+    posesReceived: received, ticks, ticksPerSecond: wallMs > 0 ? round(ticks / (wallMs / 1000)) : null,
+    simulatedS: round(simulatedS), simulatedOverWall: wallMs > 0 ? round(simulatedS / (wallMs / 1000)) : null,
+    owedTicks: {n: owed.length, mean: owed.length ? round(owed.reduce((a, v) => a + v, 0) / owed.length) : null,
+      p95: round(quantile(owed, .95)), max: owed.length ? round(owed.reduce((m, v) => Math.max(m, v), -Infinity)) : null},
+    behindTicksMax: rows.length ? Math.max(...rows.map(r => r.behindTicks ?? 0)) : null,
+    tickMs: rows.length ? {rows: rows.length, p50: round(quantile(rows.map(r => r.tickMs?.p50), .5)),
+      p95: round(quantile(rows.map(r => r.tickMs?.p95), .95)), max: round(Math.max(...rows.map(r => r.tickMs?.max ?? 0)))} : null,
+    longTasks: {n: tasks.length, totalMs: round(tasks.reduce((a, t) => a + t.ms, 0)), maxMs: round(tasks.reduce((m, t) => Math.max(m, t.ms), 0))},
+    staleFrames: stale.filter(t => inRanges(t, active)).length,
+    inputs: {n: own.length, counts: Object.fromEntries(INPUT_CLASSES.map(k => [k, own.filter(row => row.classification === k).length])),
+      matched: matched.length, responseMs: {p50: round(quantile(matched, .5)), p95: round(quantile(matched, .95)), max: round(matched.length ? Math.max(...matched) : null)}}};
+}
+
+/** Ten-second windows from `start` to `end`; `labelOf(range)` names the phase that covers most of a window. */
+function sessionWindows(data, start, end, excluded = [], labelOf = () => null, windowMs = SESSION_WINDOW_MS) {
+  const out = [];
+  for (let a = start, index = 0; a < end; a += windowMs, index++) {
+    const b = Math.min(end, a + windowMs);
+    out.push({index, start: round(a - start), end: round(b - start), partial: b - a < windowMs * .8, phase: labelOf([a, b]),
+      ...sessionRangeMetrics(data, [[a, b]], excluded)});
+  }
+  return out;
+}
+
+/** The same metrics over every interval of each named phase. `phases`: [{phase, start, end}]. */
+function sessionPhaseMetrics(data, phases, excluded = []) {
+  const names = [...new Set(phases.map(p => p.phase))];
+  return Object.fromEntries(names.map(name => {
+    const mine = phases.filter(p => p.phase === name);
+    return [name, {intervals: mine.length, ...sessionRangeMetrics(data, mine.map(p => [p.start, p.end]), excluded)}];
+  }));
+}
+
+/** Early, middle and late thirds of the session. */
+function sessionThirds(data, start, end, excluded = []) {
+  const third = (end - start) / 3;
+  return ['early', 'middle', 'late'].map((name, i) => ({name, ...sessionRangeMetrics(data, [[start + i * third, start + (i + 1) * third]], excluded)}));
+}
+
+/** Whether the simulation's owed ticks grow: the least-squares slope over the running windows and the late-third against the early-third mean. */
+function backlogTrend(windows, {slopeLimitTicksPerMin = 1, riseLimitTicks = 2} = {}) {
+  const rows = windows.filter(w => !w.partial && w.owedTicks?.n > 0 && Number.isFinite(w.owedTicks.mean));
+  if (rows.length < 3) return {windows: rows.length, slopeTicksPerMin: null, growing: null};
+  const fit = leastSquares(rows.map(w => [(w.start + w.end) / 2 / 60000, w.owedTicks.mean]));
+  const third = Math.max(1, Math.floor(rows.length / 3));
+  const mean = list => list.reduce((a, w) => a + w.owedTicks.mean, 0) / list.length;
+  const rise = mean(rows.slice(-third)) - mean(rows.slice(0, third));
+  return {windows: rows.length, slopeTicksPerMin: round(fit?.slope ?? null), riseTicks: round(rise),
+    growing: !!fit && fit.slope > slopeLimitTicksPerMin && rise > riseLimitTicks};
+}
+
+/** Least-squares slope and Pearson r of y on x. */
+function leastSquares(rows) {
+  const v = rows.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+  if (v.length < 3) return null;
+  const mx = v.reduce((a, [x]) => a + x, 0) / v.length, my = v.reduce((a, [, y]) => a + y, 0) / v.length;
+  const sxx = v.reduce((a, [x]) => a + (x - mx) ** 2, 0), syy = v.reduce((a, [, y]) => a + (y - my) ** 2, 0);
+  const sxy = v.reduce((a, [x, y]) => a + (x - mx) * (y - my), 0);
+  return sxx > 0 ? {slope: sxy / sxx, r: syy > 0 ? sxy / Math.sqrt(sxx * syy) : null, n: v.length} : null;
+}
+
+/** MiB per minute of each process kind over the session, leaving out the first `excludeMs` after `start`. `samples`: {at, renderer, gpu, main, sidecar}. */
+function memorySlopes(samples, start, {excludeMs = 30000, keys = ['renderer', 'gpu', 'main', 'sidecar']} = {}) {
+  const rows = samples.filter(s => s.at >= start + excludeMs);
+  const spanS = rows.length > 1 ? (rows.at(-1).at - rows[0].at) / 1000 : 0;
+  return {spanS: round(spanS), samples: rows.length, ...Object.fromEntries(keys.map(key => {
+    const points = rows.filter(s => Number.isFinite(s[key]));
+    const fit = leastSquares(points.map(s => [(s.at - start) / 60000, s[key]]));
+    return [key, fit ? {slopeMiBPerMin: round(fit.slope), r: round(fit.r), startMiB: round(points[0][key]), endMiB: round(points.at(-1)[key]),
+      peakMiB: round(Math.max(...points.map(s => s[key])))} : null];
+  }))};
+}
+
 module.exports = {installLiveRenderTrace, resetLiveRenderTrace, takeLiveRenderTrace, summarizeLiveRender, classifyInputs,
-  inputLatency, sampleMemory, summarizeMemory, trialSchedule, quantile, stats, shaft};
+  inputLatency, sampleMemory, summarizeMemory, trialSchedule, quantile, stats, shaft,
+  SESSION_RATE_HZ, SESSION_WINDOW_MS, INPUT_CLASSES, mergeRanges, subtractRanges, rangesLength, sessionRangeMetrics, sessionWindows,
+  sessionPhaseMetrics, sessionThirds, backlogTrend, leastSquares, memorySlopes};

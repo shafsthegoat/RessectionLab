@@ -111,6 +111,13 @@ const scenario = argv.includes('--scenario');
 const episodeMode = argv.includes('--episode');
 // --sandbox: the Sandbox mode of Rehearse on a prepared start, driven through its production controls (live-episode-session.cjs sandbox()).
 const sandboxMode = argv.includes('--sandbox');
+// --sandbox --session --duration S [--seed N] [--record] [--steps b,c,...]: a free Sandbox session of minutes on the production controls,
+// measured with the episode meter and judged against the owner's gates (live-episode-session.cjs sandboxSession, live-scenario.cjs
+// evaluateSessionGates). --record writes one normal-speed MP4 of the window and is never a timed run. --steps runs only the named
+// programme steps of each cycle (a development aid: the gates then say what was not run).
+const sessionMode = argv.includes('--session');
+const sessionRecord = argv.includes('--record');
+const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
 const cutRevisit = argv.includes('--cut-revisit');
 const untimedRevisit = argv.includes('--untimed-cut-revisit');
 const saveReopen = argv.includes('--save-reopen');
@@ -141,6 +148,10 @@ assert(['legacy', 'r2-20', 'r2-40', 'r3-40'].includes(stepping), 'Choose --stepp
 assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan && !trials && !loopMode), '--episode needs --stepping r3-40 and no other session');
 assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
 assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
+assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
+assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= 1800), 'Use --duration between 30 and 1800 seconds');
+assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
+assert(!sessionSteps || sessionSteps.every(id => 'abcdefghij'.includes(id)), 'Use --steps with letters a to j');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
@@ -1727,6 +1738,7 @@ app.on('browser-window-created', (_, win) => {
       else await until("document.querySelector('[aria-label=\"Sandbox controls\"]')?.dataset.sandboxRun==='running'", 300000);
       report.resume.clickToVisibleMs = wall() - resumeAt;
       if (sandboxMode) report.sandboxOpening = await js('(()=>{clearInterval(window.__openingTimer);return window.__openingSeen})()');
+      if (sandboxMode) report.launchToRunningS = (wall() - performance.timeOrigin) / 1000;
       console.log('saved state', report.resume.position, 'admitted in', Math.round(report.resume.clickToVisibleMs), 'ms');
       persist();
       report.labels = await js(`({stepping:document.querySelector('[aria-label="Stepping law"]')?.textContent,
@@ -1811,8 +1823,54 @@ app.on('browser-window-created', (_, win) => {
           if (!await js(selected)) await press(slot + ' hand');
           await until(selected, 10000);
         };
-        report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, until, wait, send, byName, choose, hand, shot,
-          ipcRows: () => report.ipc, log: (...a) => console.log(...a)});
+        if (sessionMode) {
+          // One normal-speed MP4 of the whole window (never frame dumps). A recorded session is not a timed run.
+          let video = null;
+          if (sessionRecord) {
+            const intervalMs = Number(option('--record-ms') ?? 100);
+            const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-framerate', '1000',
+              '-vcodec', 'mjpeg', '-i', 'pipe:0', '-fps_mode', 'vfr', '-threads', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
+              '-movflags', '+faststart', path.join(output, 'session.mp4')], {stdio: ['pipe', 'ignore', 'inherit']});
+            const encoded = new Promise(resolve => { ffmpeg.once('close', resolve); ffmpeg.once('error', () => resolve(1)); });
+            video = {stop: false, frames: [], failures: 0, missed: 0, intervalMs};
+            ffmpeg.stdin.on('error', () => { video.failures++; video.stop = true; });
+            video.done = (async () => {
+              try {
+                let deadline = performance.now();
+                while (!video.stop) {
+                  const requestedAt = wall();
+                  const image = await wc.capturePage(undefined, {stayHidden: true, stayAwake: true});
+                  if (!ffmpeg.stdin.write(image.toJPEG(87))) await new Promise(resolve => {
+                    const ready = () => { ffmpeg.stdin.off('drain', ready); ffmpeg.stdin.off('error', ready); resolve(); };
+                    ffmpeg.stdin.once('drain', ready); ffmpeg.stdin.once('error', ready);
+                  });
+                  video.frames.push(requestedAt);
+                  deadline += intervalMs;
+                  while (deadline < performance.now()) { deadline += intervalMs; video.missed++; }
+                  await delay(Math.max(0, deadline - performance.now()));
+                }
+              } finally { ffmpeg.stdin.end(); if (await encoded !== 0) video.failures++; }
+            })();
+          }
+          const slim = ({rawTrace, ...rest}) => rest;
+          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand,
+            ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
+            durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord,
+            launch: {toRunningS: report.launchToRunningS}, persist: partial => { report.sandboxSession = slim(partial); persist(); }});
+          if (video) {
+            video.stop = true; await video.done;
+            const f = video.frames;
+            report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0, intervalMs: video.intervalMs,
+              missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
+          }
+          const {rawTrace} = report.sandboxSession;
+          delete report.sandboxSession.rawTrace;
+          if (rawTrace) fs.writeFileSync(path.join(output, 'session-trace.json'), JSON.stringify(rawTrace));
+          persist();
+        } else {
+          report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, until, wait, send, byName, choose, hand, shot,
+            ipcRows: () => report.ipc, log: (...a) => console.log(...a)});
+        }
         persist();
       } else if (episodeMode) {
         if(tipCamera!==null){
@@ -2269,6 +2327,11 @@ app.on('browser-window-created', (_, win) => {
           matchingCamera: grip.grip.matchingCamera,
           gripNeutralized: grip.grip.neutralized,
           allSentStatesFenced: grip.delivery.sent > 0 && grip.delivery.sent === grip.delivery.fenced};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode && sessionMode) {
+        // The harness ran to its end. Whether the gates hold is the gate block's answer, not this run's exit code.
+        report.manipulationChecks = {sessionCompleted: !report.sandboxSession.error && report.sandboxSession.completed === true,
+          gatesEvaluated: Array.isArray(report.sandboxSession.gates) && report.sandboxSession.gates.length > 0};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
       } else if (sandboxMode) {
         report.manipulationChecks = {...report.sandbox.checks, sessionCompleted: !report.sandbox.error};

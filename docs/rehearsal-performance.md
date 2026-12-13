@@ -7125,3 +7125,65 @@ pipeline-run requirement and moves product work forward without a further
 backend optimization sweep. The original reports remain unchanged; supplemental
 results and exact reproduction commands are in
 `testcases/outputs/rl-readiness-20261022/desktop-full-vascular-pipeline-v17-reaudit-empty-envelope-v1/`.
+
+### Free Sandbox session (December 13)
+
+`--sandbox --session` runs a free Sandbox session of minutes on the production controls and judges it against the owner's gates. It extends the
+`--sandbox` check (`live-episode-session.cjs sandboxSession`, beside `sandbox()`), reuses the `--episode` meter (`EpisodeResponseMeter`: input-to-fence
+matching, the six-class input accounting, stale geometry) and the live-scenario helpers, and writes `live.json` and `session-trace.json`.
+
+```
+RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 \
+desktop/node_modules/.bin/electron desktop/electron/verify-live-practice.cjs PACKAGE OUT \
+  --sandbox --session --stepping r3-40 --size 1440x900 --duration 300 [--seed N] [--record] [--steps b,c,...]
+node desktop/scripts/summarize-live-practice.mjs --text OUT
+```
+
+Run it through `scripts/dev_job.py run --kind capture`; the app stays hidden. `--duration` is the programme time after the field runs (30 to 1800 s).
+`--seed` defaults to 20261203. `--record` writes one normal-speed `session.mp4` of the window (JPEG captures at 100 ms into `ffmpeg`, no frame
+dumps) and marks the run as recorded: its timings are never qualifying and it is not mixed with a timed run. `--steps` runs only the named steps of each
+cycle (a development aid; every step left out is reported as not reached).
+
+**Input.** Only trusted mouse and keyboard events on the production controls: tray clicks, Tab, Space, G, W/S, the arrows, drags, the Pause and Reset
+buttons and the Reset confirmation. Targets come from the poses the engine accepted: site A is the cutter's accepted tip, site B a seeded 6 to 10 mm away
+in the plane of the arrow keys, found by measuring what short arrow presses do. A pose counts as current once it has consumed the newest input sent, so an
+engine that is behind is waited for (at most 6 to 8 s per read), never trusted stale. The seeded programme (`sandboxProgramme`) varies stroke
+directions, depths and dwell and repeats in cycles until the duration ends:
+
+| Step | What is driven | Booked under |
+| --- | --- | --- |
+| a | idle 8 to 12 s, nothing pressed | idle |
+| b | CUSA at A: 3 to 5 strokes, Space held, advance, lateral sweep, back out | cut |
+| c | Tab, left hand: the retractor and a G hold; if the card reports nothing held, the Frazier grip (G held); the one that formed is recorded, or that none did | hold, exchange |
+| d | right hand cuts again at A with the hold retained | hold-cut |
+| e | irrigation, then Frazier aspiration, by the tray (automatic withdraw then exchange), then the CUSA again | fluid, exchange |
+| f | to site B (6 to 10 mm along the band) and cut there | cut |
+| g | back to A and cut further | cut |
+| h | bipolar from the tray, Space once | bipolar, exchange |
+| i | Pause 3 s and Resume; once per session also leave to Anatomy and return | pause |
+| j | Reset by its button and confirmation: at the end of every second cycle, at the end of any cycle when the last start or Reset is 100 s old, and after step g once 150 s have passed (the A to B to A block always finishes first) | reset |
+
+A tool change leaves the new tool outside the field (45 to 140 mm behind the standoff); the session brings it back in with W at the hand's 5 mm/s, and withdraws the other hand first when it holds nothing, because an inserted tool can block the other hand's way out. A step that cuts (b, d, f, g) is recorded when it ends and judged again at the end of the session on the engine's own effect rows (a step with no engine-reported removal is a failure), because the removal the drawn frame shows can be seconds behind an engine that is behind. A full cycle takes about four minutes at the present pace of the product, so the two Resets in five minutes are met only when the product is faster; the programme row says how many Resets ran and how many were required (one per 150 s).
+
+**Meters**, per 10 s window, per phase and for the early, middle and late third, all over running time (Pause, the visit to Anatomy and a Reset until the
+field runs again are left out): ticks per second and simulated over wall time from the accepted poses (counted between the first and last pose of a
+range); owed ticks (the pose's `lagS` at 40 Hz) and the engine's `behindTicks`; tick milliseconds from the engine's one-second rate rows; GPU-fenced frames per
+second; input-to-visible response p50, p95 and maximum over matched inputs with the six classes (applied, superseded, cancelled, refused by law, no effect by
+law, unexplained; a refusal by the mailbox counts as lost); stale-geometry frames by the meter's rule; renderer long tasks; memory of renderer, GPU, main and
+sidecar every 5 s with a least-squares slope in MiB/min excluding the first 30 s; launch to a running field; every Reset click to a running field. Load
+average and swap are recorded at start and end; with more than 2 GiB of swap or a 1-minute load above 4 at the start the summary says
+*indicative (machine not quiet)*.
+
+**Persistence** is read from the engine through the episode's `requestView` command (fields `removed`, `holds`, `fluid`, `cusaV4`), not from pixels:
+when A is left, on arrival back at A after B, after cutting further at A, and after every Reset. Rows: the removal at A is still present (sub-samples and
+cells not fewer, the same cells), the hold is still retained, the liquid is present at both ends, cutting adds removal, and after each Reset the state
+id is the baseline's, removal is zero, no hold remains and the clock is under 6 s. Nothing more is interpreted. Each request forks the engine and builds the
+view in a separate process, so it is booked as the phase `probe`.
+
+**Gates** (`evaluateSessionGates`, one row per gate, per size, in `live.json` `sandboxSession.gates` and the summary): ticks per second at least 39.6 and
+simulated over wall at least 0.99 (a 1% timing tolerance), for the session and every 10 s window with at least 2 s of running time; owed ticks not growing
+(slope above 1 tick/min together with a rise above 2 ticks from the first to the last third); at least 30 fenced frames per second, session and worst window;
+p95 input-to-visible response under 100 ms over at least 20 matched inputs; no unexplained and no lost input; zero stale-geometry frames; memory slope at most
+10 MiB/min per process over at least 120 s; the programme row; and the persistence rows. A measurement outside its bound is FAIL. A measurement inside it
+counts as PASS only when the programme ran in full (every step, the Resets it needs, the leave and return, the revisit, the whole duration); otherwise it
+is NOT MEASURED. A step that ran and failed makes the programme row FAIL, a session that ended early is never PASS, and nothing measured is never PASS.

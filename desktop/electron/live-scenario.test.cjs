@@ -176,3 +176,155 @@ test('windows with a capture are reported but do not decide a gate', () => {
   const metrics = {session: w(), windows: [w(), w({fps: 5, capture: true})], inputToVisible: {unmatched: [], rows: []}};
   assert(s.evaluateGates(metrics).every(r => r.met));
 });
+
+// ---- Free Sandbox session: programme, persistence rows and gates ----
+
+test('the session programme is deterministic per seed and stays inside its ranges', () => {
+  const a = JSON.stringify(s.sandboxProgramme(7, 6)), b = JSON.stringify(s.sandboxProgramme(7, 6));
+  assert.equal(a, b);
+  assert.notEqual(a, JSON.stringify(s.sandboxProgramme(8, 6)));
+  assert.notEqual(JSON.stringify(s.sandboxCycle(7, 0)), JSON.stringify(s.sandboxCycle(7, 1)));
+  for (const cycle of s.sandboxProgramme(11, 12)) {
+    assert(cycle.idleS >= 8 && cycle.idleS <= 12);
+    assert(cycle.siteA.length >= 3 && cycle.siteA.length <= 5);
+    assert(cycle.siteB.distanceMm >= 6 && cycle.siteB.distanceMm <= 10);
+    assert.deepEqual(cycle.hold.tools, ['brain_retractor', 'frazier_suction']);
+    for (const stroke of [...cycle.siteA, ...cycle.holdCut, ...cycle.siteB.strokes, ...cycle.revisit]) {
+      assert(stroke.azimuthDeg >= 0 && stroke.azimuthDeg <= 359);
+      assert(stroke.advanceMs > 0 && stroke.dwellMs > 0 && stroke.backMs > 0);
+    }
+  }
+  // Seeds vary the strokes: not every cycle of one seed has the same first stroke.
+  assert(new Set(s.sandboxProgramme(3, 8).map(c => c.siteA[0].azimuthDeg)).size > 3);
+});
+
+test('a Reset is due at the end of every second cycle and whenever a start or Reset is about 100 s old', () => {
+  assert.equal(s.resetDue(0, 60), false);
+  assert.equal(s.resetDue(1, 20), true);
+  assert.equal(s.resetDue(2, 100), true);
+  assert.equal(s.resetDue(2, 99), false);
+});
+
+test('an extra Reset is due 150 s after the start or the last Reset', () => {
+  assert.equal(s.resetOverdue(149), false);
+  assert.equal(s.resetOverdue(150), true);
+});
+
+const view = (o = {}) => ({removed: [1, 2, 3], removedSubSamples: 30, holds: {left: [7, 8]}, fluidMm3: 1.5, clockS: 0, stateId: 'x', ...o});
+
+test('persistence: the removal, the hold and the liquid at A survive a visit to B, and cutting again adds to them', () => {
+  const rows = s.evaluatePersistence({leave: view(), back: view({removed: [1, 2, 3, 4], removedSubSamples: 31}), after: view({removed: [1, 2, 3, 4, 5], removedSubSamples: 50})});
+  const status = id => rows.find(r => r.id === id).status;
+  assert.equal(status('persistence-removal'), 'PASS');
+  assert.equal(status('persistence-hold'), 'PASS');
+  assert.equal(status('persistence-liquid'), 'PASS');
+  assert.equal(status('persistence-growth'), 'PASS');
+  assert.equal(status('persistence-reset'), 'NOT MEASURED');
+});
+
+test('persistence: a smaller count, a different cell set, a lost hold or no growth fail; nothing to compare is not measured', () => {
+  const lostCell = s.evaluatePersistence({leave: view(), back: view({removed: [1, 2, 9]})});
+  assert.equal(lostCell.find(r => r.id === 'persistence-removal').status, 'FAIL');
+  const fewer = s.evaluatePersistence({leave: view(), back: view({removedSubSamples: 29, removed: [1, 2, 3]})});
+  assert.equal(fewer.find(r => r.id === 'persistence-removal').status, 'FAIL');
+  const holdLost = s.evaluatePersistence({leave: view(), back: view({holds: {left: []}})});
+  assert.equal(holdLost.find(r => r.id === 'persistence-hold').status, 'FAIL');
+  const noHold = s.evaluatePersistence({leave: view({holds: {}}), back: view({holds: {}})});
+  assert.equal(noHold.find(r => r.id === 'persistence-hold').status, 'NOT MEASURED');
+  const nothingRemoved = s.evaluatePersistence({leave: view({removed: [], removedSubSamples: 0}), back: view()});
+  assert.equal(nothingRemoved.find(r => r.id === 'persistence-removal').status, 'NOT MEASURED');
+  const flat = s.evaluatePersistence({back: view(), after: view()});
+  assert.equal(flat.find(r => r.id === 'persistence-growth').status, 'FAIL');
+  assert.equal(s.evaluatePersistence({}).every(r => r.status === 'NOT MEASURED'), true);
+});
+
+test('persistence: every Reset must restore the baseline state, zero removal, no holds and a clock at the start', () => {
+  const baseline = view({removed: [], removedSubSamples: 0, holds: {}, fluidMm3: 0});
+  const good = {name: 'reset 1', replyStateId: 'S', baselineStateId: 'S', clockS: .8, view: baseline};
+  assert.equal(s.evaluatePersistence({baseline, resets: [good]}).find(r => r.id === 'persistence-reset').status, 'PASS');
+  const row = reset => s.evaluatePersistence({baseline, resets: [good, reset]}).find(r => r.id === 'persistence-reset');
+  assert.equal(row({...good, name: 'reset 2', replyStateId: 'T'}).status, 'FAIL');
+  assert.equal(row({...good, name: 'reset 2', view: view({removed: [], removedSubSamples: 4, holds: {}})}).status, 'FAIL');
+  assert.equal(row({...good, name: 'reset 2', view: view({removed: [9], removedSubSamples: 0, holds: {}})}).status, 'FAIL');
+  assert.match(row({...good, name: 'reset 2', view: {...baseline, holds: {left: [1]}}}).measured, /a hold remains/);
+  assert.equal(row({...good, name: 'reset 2', clockS: 30}).status, 'FAIL');
+  assert.equal(s.evaluatePersistence({resets: [good]}).find(r => r.id === 'persistence-reset').status, 'NOT MEASURED');
+});
+
+test('persistence rows of several cycles combine: a failure anywhere fails, one pass with no failure passes', () => {
+  const row = (status, measured = status) => ({id: 'p', gate: 'g', target: 't', status, measured});
+  assert.equal(s.combinePersistence([[row('PASS')], [row('FAIL')]]).find(r => r.id === 'p').status, 'FAIL');
+  assert.equal(s.combinePersistence([[row('PASS')], [row('NOT MEASURED')]]).find(r => r.id === 'p').status, 'PASS');
+  assert.equal(s.combinePersistence([[row('NOT MEASURED')]]).find(r => r.id === 'p').status, 'NOT MEASURED');
+});
+
+const fullSteps = () => Object.fromEntries(s.SESSION_STEPS.map(step => [step.id, {attempted: true, ok: true, okCount: 1, count: 1, reasons: []}]));
+const goodMetrics = (o = {}) => ({seconds: 10, ticksPerSecond: 40, simulatedOverWall: 1, fps: 45, fenced: 450, staleFrames: 0, owedTicks: {mean: .2, p95: .5, max: 1},
+  inputs: {n: 30, matched: 30, responseMs: {p50: 40, p95: 80, max: 95}}, ...o});
+const goodSession = (o = {}) => ({requestedS: 300, completed: true, error: null,
+  programme: {steps: fullSteps(), holdKind: 'brain_retractor', resets: 2, resetsRequired: 2, leftAndReturned: true, revisit: true},
+  total: goodMetrics({seconds: 300, fenced: 13500}), windows: [goodMetrics(), goodMetrics(), goodMetrics()], backlog: {growing: false, slopeTicksPerMin: 0, riseTicks: 0},
+  memory: {spanS: 260, renderer: {slopeMiBPerMin: 1, startMiB: 500, endMiB: 505}, gpu: {slopeMiBPerMin: 0, startMiB: 300, endMiB: 300},
+    main: {slopeMiBPerMin: 0, startMiB: 100, endMiB: 100}, sidecar: {slopeMiBPerMin: 2, startMiB: 1200, endMiB: 1210}},
+  accounting: {n: 30, counts: {applied: 28, superseded: 1, cancelled: 0, refused: 0, 'no-effect-by-law': 1, unexplained: 0}, lost: 0, unexplained: 0},
+  persistence: [{id: 'persistence-removal', gate: 'removal', target: 't', status: 'PASS', measured: 'ok'}], ...o});
+const byId = (rows, id) => rows.find(r => r.id === id);
+
+test('a complete, healthy session passes every measured gate', () => {
+  const rows = s.evaluateSessionGates(goodSession());
+  assert.deepEqual(rows.filter(r => r.status !== 'PASS').map(r => r.id), []);
+  assert(rows.every(r => r.target && r.measured !== undefined));
+  assert.equal(s.sessionGateText(rows).length, rows.length);
+});
+
+test('a measurement outside its bound fails the gate', () => {
+  const fails = (id, o) => assert.equal(byId(s.evaluateSessionGates(goodSession(o)), id).status, 'FAIL', id);
+  fails('simulation-rate', {total: goodMetrics({simulatedOverWall: .8})});
+  fails('simulation-rate', {windows: [goodMetrics(), goodMetrics({ticksPerSecond: 30})]});
+  fails('backlog', {backlog: {growing: true}});
+  fails('frames', {total: goodMetrics({fps: 25})});
+  fails('frames', {windows: [goodMetrics(), goodMetrics({fps: 12})]});
+  fails('input-latency', {total: goodMetrics({inputs: {n: 30, matched: 30, responseMs: {p50: 40, p95: 140, max: 400}}})});
+  fails('input-accounting', {accounting: {n: 30, counts: {unexplained: 1}, lost: 0, unexplained: 1}});
+  fails('input-accounting', {accounting: {n: 30, counts: {refused: 1}, lost: 1, unexplained: 0}});
+  fails('stale-geometry', {total: goodMetrics({staleFrames: 1})});
+  fails('memory', {memory: {spanS: 260, renderer: {slopeMiBPerMin: 40, startMiB: 500, endMiB: 650}}});
+});
+
+test('a window too short to count does not decide the worst-window gates', () => {
+  const rows = s.evaluateSessionGates(goodSession({windows: [goodMetrics(), goodMetrics({seconds: 1, fps: 2, ticksPerSecond: 3, partial: false}), goodMetrics({fps: 2, partial: true})]}));
+  assert.equal(byId(rows, 'frames').status, 'PASS');
+});
+
+test('a session that ends early, skips a step or lacks a Reset never passes by omission', () => {
+  const early = s.evaluateSessionGates(goodSession({completed: false, error: 'The harness failed.'}));
+  assert.equal(byId(early, 'programme').status, 'FAIL');
+  for (const id of ['simulation-rate', 'backlog', 'frames', 'input-latency', 'input-accounting', 'stale-geometry', 'memory']) assert.notEqual(byId(early, id).status, 'PASS', id);
+  const cut = goodSession();
+  delete cut.programme.steps.g;
+  const skipped = s.evaluateSessionGates(cut);
+  assert.equal(byId(skipped, 'programme').status, 'NOT MEASURED');
+  assert.match(byId(skipped, 'programme').note, /not reached: g/);
+  assert.equal(byId(skipped, 'frames').status, 'NOT MEASURED');
+  const noReset = s.evaluateSessionGates(goodSession({programme: {...goodSession().programme, resets: 1}}));
+  assert.equal(byId(noReset, 'programme').status, 'NOT MEASURED');
+  assert.equal(byId(noReset, 'memory').status, 'NOT MEASURED');
+  const noLeave = s.evaluateSessionGates(goodSession({programme: {...goodSession().programme, leftAndReturned: false}}));
+  assert.equal(byId(noLeave, 'programme').status, 'NOT MEASURED');
+  const noRevisit = s.evaluateSessionGates(goodSession({programme: {...goodSession().programme, revisit: false}}));
+  assert.equal(byId(noRevisit, 'programme').status, 'NOT MEASURED');
+  // A failed step fails the programme row and the gates that rely on it are at most not measured.
+  const noHold = goodSession();
+  noHold.programme.steps.c = {attempted: true, ok: false, okCount: 0, count: 1, reasons: ['no hold formed']};
+  const failedHold = s.evaluateSessionGates(noHold);
+  assert.equal(byId(failedHold, 'programme').status, 'FAIL');
+  assert.match(byId(failedHold, 'programme').note, /no hold formed/);
+  assert.equal(byId(failedHold, 'simulation-rate').status, 'NOT MEASURED');
+  // Nothing measured is not measured, never a pass.
+  const empty = s.evaluateSessionGates(goodSession({total: {}, windows: [], backlog: {}, memory: {}, accounting: {n: 0, counts: {}, lost: 0, unexplained: 0}}));
+  for (const id of ['simulation-rate', 'backlog', 'frames', 'input-latency', 'input-accounting', 'stale-geometry', 'memory']) assert.equal(byId(empty, id).status, 'NOT MEASURED', id);
+  // A memory span under two minutes cannot show unbounded growth.
+  assert.equal(byId(s.evaluateSessionGates(goodSession({memory: {spanS: 60, renderer: {slopeMiBPerMin: 1}}})), 'memory').status, 'NOT MEASURED');
+  // Too few matched inputs cannot give a p95.
+  assert.equal(byId(s.evaluateSessionGates(goodSession({total: goodMetrics({inputs: {n: 5, matched: 5, responseMs: {p95: 10}}})})), 'input-latency').status, 'NOT MEASURED');
+});

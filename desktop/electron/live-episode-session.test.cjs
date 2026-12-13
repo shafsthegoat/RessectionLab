@@ -55,3 +55,37 @@ test('the --sandbox session is exported with the episode record it needs in the 
   assert.match(session.installScript,/__episodeHarness/);
   assert.match(session.installScript,/episodeHarness=''|dataset\.episodeHarness/);
 });
+
+test('session inputs: an applied input takes its shortest time, and every class is counted with the lost ones named', () => {
+  const {sessionInputRows, sessionAccounting, arrowSolve, arrowFor} = require('./live-episode-session.cjs');
+  const row = (seq, slot, kind, inputAt, ms, classification, reason) => ({seq, slot, kind, inputAt, ms, classificationEvidence: {classification, reason}});
+  const episodes = [{episodeId: 'e1', meter: {commandEvidence: [row(1, 'right', 'steer', 100, 60, 'applied', 'ok'), row(2, 'right', 'steer', 100, 45, 'applied', 'ok'),
+    row(3, 'right', 'activate', 200, null, 'refused', 'MAILBOX_REFUSED'), row(4, 'left', 'move', 300, null, 'unexplained', 'no frame'),
+    row(5, 'left', 'hold', 400, null, 'no-effect-by-law', 'NO_COMPATIBLE_STRUCTURE'), row(6, 'right', 'apply', 500, null, 'refused', 'TOOL_COLLISION')]}}];
+  const rows = sessionInputRows(episodes);
+  assert.equal(rows.length, 5);
+  assert.equal(rows.find(r => r.seq === 2).ms, 45);
+  const accounting = sessionAccounting(rows);
+  assert.equal(accounting.n, 5);
+  assert.equal(accounting.counts.applied, 1);
+  assert.equal(accounting.counts.refused, 2);
+  assert.equal(accounting.lost, 1);
+  assert.equal(accounting.unexplained, 1);
+  assert.equal(accounting.counts['no-effect-by-law'], 1);
+  assert.equal(accounting.unexplainedRows[0].seq, 4);
+  assert.equal(sessionAccounting([]).n, 0);
+  // arrow keys: solve the key times that move the tip by a lateral vector
+  const solved = arrowSolve([2, 0, 0], [0, 3, 0], [4, -6, 0]);
+  assert(Math.abs(solved.right - 2) < 1e-9 && Math.abs(solved.up + 2) < 1e-9);
+  assert.equal(arrowSolve([1, 0, 0], [2, 0, 0], [1, 1, 0]), null);
+  assert.deepEqual([0, 90, 180, 270, 350, 44, 135].map(arrowFor), ['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'ArrowLeft']);
+});
+
+test('three measured key velocities give the key times that reach a 3D target, or nothing when they do not span space', () => {
+  const {solve3} = require('./live-episode-session.cjs');
+  const t = solve3([[2, 0, 0], [0, 3, 0], [0, 0, -5]], [4, -6, 10]);
+  assert(Math.abs(t[0] - 2) < 1e-9 && Math.abs(t[1] + 2) < 1e-9 && Math.abs(t[2] + 2) < 1e-9);
+  assert.equal(solve3([[1, 0, 0], [2, 0, 0], [0, 0, 1]], [1, 1, 1]), null);
+  const skew = solve3([[1, 0, 0], [1, 1, 0], [1, 1, 1]], [3, 2, 1]);
+  assert.deepEqual(skew.map(v => Math.round(v * 1e9) / 1e9), [1, 1, 1]);
+});
