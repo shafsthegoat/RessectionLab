@@ -802,7 +802,12 @@ class ShiftedOccupancy(MaterialOccupancy):
         return mask
 
     def material_ids(self, indices):
-        ids = np.unique(np.asarray(indices, dtype=np.int64).ravel())
+        ids = np.asarray(indices, dtype=np.int64).ravel()
+        # A capsule cover is already strictly increasing, which is what np.unique would return (its hashed
+        # unique costs 0.5 ms on a 7,000-cell cover).
+        if (len(ids) < 2 or not bool(np.all(ids[1:] > ids[:-1]))
+                or reference_paths.use_reference('shifted-material-ids-batch')):
+            ids = np.unique(ids)
         # values_many equals _values element for element and reads the whole
         # value array once this owner keeps one (engine-speed batch 3a;
         # RESECTIONLAB_REFERENCE_PATHS=material-ids restores _values).
