@@ -238,22 +238,40 @@ export interface HandKeys {
   take: null | {type: 'suction' | 'hold' | 'grasp'; momentary: boolean; noun: string};
   /** X: pull what is grasped out (only for a grasping tool). */
   extract: boolean;
+  /** What a held Space adds to the tool's parameters: jaws, electrodes and blades act closed (the engine acts at <= 0.5 mm). */
+  closing: Record<string, number>;
+}
+/** How far the closing stroke of a hold or grasp may advance along the shaft, and how fast (mm, mm/s). An inactive
+ *  instrument stops at contact short of the tissue, so an in-place hold or grasp there takes nothing. */
+export const takeStroke = {advanceMm: 4, speedMmPerSecond: 2};
+const closedJaws = new Set(['grasp', 'coagulate', 'transect', 'sheet_cut']);
+/** The pose `mm` ahead of `pose` along the shaft (the tool's +z). */
+export function advanceAlongShaft(pose: {position: readonly number[]; quaternion: readonly number[]}, mm: number) {
+  const [x, y, z, w] = pose.quaternion, n = Math.hypot(x, y, z, w) || 1;
+  const [a, b, c, d] = [x / n, y / n, z / n, w / n];
+  const axis = [2 * (a * c + d * b), 2 * (b * c - d * a), 1 - 2 * (a * a + b * b)];
+  return {position: pose.position.map((v, i) => v + axis[i] * mm) as [number, number, number],
+    quaternion: [a, b, c, d] as [number, number, number, number]};
 }
 export function handKeys(tool: Pick<SurgicalTool, 'effect' | 'id'> | undefined, suctionGrip: boolean): HandKeys {
   const effect = tool?.effect ?? '';
   const apply = applyVerbs[effect] ?? 'applies the tool';
-  if (effect === 'retract') return {apply, take: {type: 'hold', momentary: false, noun: 'tissue held by the retractor'}, extract: false};
-  if (effect === 'grasp') return {apply, take: {type: 'grasp', momentary: false, noun: 'grasped tissue'}, extract: true};
-  if (effect === 'suction' && suctionGrip) return {apply, take: {type: 'suction', momentary: true, noun: 'tissue held by suction'}, extract: false};
-  return {apply, take: null, extract: false};
+  const closing: Record<string, number> = closedJaws.has(effect) ? {jawOpeningMm: 0} : {};
+  if (effect === 'retract') return {apply, take: {type: 'hold', momentary: false, noun: 'tissue held by the retractor'}, extract: false, closing};
+  if (effect === 'grasp') return {apply, take: {type: 'grasp', momentary: false, noun: 'grasped tissue'}, extract: true, closing};
+  if (effect === 'suction' && suctionGrip) return {apply, take: {type: 'suction', momentary: true, noun: 'tissue held by suction'}, extract: false, closing};
+  return {apply, take: null, extract: false, closing};
 }
 /** The goal G sends for a hand: take (nothing held yet) or release (held). Suction is a momentary grip owned by LiveManipulation. */
-export function takeGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, parameters: Record<string, number>): EpisodeGoal | null {
+export function takeGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, parameters: Record<string, number>,
+  accepted?: {position: readonly number[]; quaternion: readonly number[]}): EpisodeGoal | null {
   const take = keys.take;
   if (!take || take.momentary) return null;
   if (held) return {kind: 'release', slot};
-  // A retractor hold is the goal itself: it names no path (the panel's path-carrying hold is refused by the engine).
-  return take.type === 'hold' ? {kind: 'hold', slot} : {kind: 'grasp', slot, parameters};
+  // The episode's closing stroke (episode stream contract, `hold` and `grasp` with a pose): the hand advances along its
+  // shaft at the stroke speed until it holds. The goal names no path (the panel's path-carrying hold is refused).
+  const stroke = accepted ? {pose: advanceAlongShaft(accepted, takeStroke.advanceMm), speedMmPerSecond: takeStroke.speedMmPerSecond} : {};
+  return take.type === 'hold' ? {kind: 'hold', slot, ...stroke} : {kind: 'grasp', slot, parameters: {...parameters, ...keys.closing}, ...stroke};
 }
 /** The goal X sends: pull out what the hand grasps. Nothing is sent when nothing is held. */
 export function extractGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean): EpisodeGoal | null {

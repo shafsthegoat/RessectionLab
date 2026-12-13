@@ -120,7 +120,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   }
 
   function publish(now: number, force = false, finish = false) {
-    const s = live.current, {c, params, canGrip} = latest.current;
+    const s = live.current, {c, params, canGrip, keys} = latest.current;
     const dirs = heldDirections(s.keys);
     if (s.owner?.controller.signal.aborted || s.owner?.finishing) return;
     const grip = canGrip && s.keys.has(gripKey);
@@ -129,8 +129,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (finish && (!s.request || grip || apply)) return;
     const vacuum = grip ? params.aspiration ?? c.view?.slots[c.slot]?.parameters.aspiration ??
       aspirationParameterSpecs(c.view,'frazier_suction').aspiration?.default : undefined;
+    // Sandbox: a held Space closes the jaws, electrodes or blades of the tools that act closed (sandbox.ts handKeys).
     const parameters = c.action(grip ? 'activate' : apply ? 'apply' : 'move',
-      vacuum===undefined ? params : {...params,aspiration:vacuum},liveLoopQuantumSeconds).parameters ?? {};
+      vacuum===undefined ? apply && keys ? {...params,...keys.closing} : params : {...params,aspiration:vacuum},liveLoopQuantumSeconds).parameters ?? {};
     const intent = steerIntent(c.slot, s.request, s.pivot, apply, parameters, s.gesture, kind);
     if (finish) intent.finishGesture = true;
     const key = JSON.stringify(intent);
@@ -321,7 +322,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const hands = c.view?.episodeDisplay?.hands[c.slot], held = !!hands && (hands.held || hands.grip);
       const name = c.slot as EpisodeSlot;
       const grasp = slot.parameters?.jawOpeningMm ?? params.jawOpeningMm;
-      const goal = event.code === gripKey ? takeGoal(keys!, name, held, grasp === undefined ? {} : {jawOpeningMm: grasp}) : extractGoal(keys!, name, held);
+      const goal = event.code === gripKey ? takeGoal(keys!, name, held, grasp === undefined ? {} : {jawOpeningMm: grasp},
+        {position: slot.position, quaternion: slot.quaternion}) : extractGoal(keys!, name, held);
       if (goal) c.runEpisodeControl(goal, event.timeStamp);
       else if (event.code === extractKey) setStatus('Grasp tissue first (G), then X extracts it.');
       return;

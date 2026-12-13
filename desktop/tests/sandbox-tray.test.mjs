@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {adjacentTool,changeTool,effectNote,extractGoal,goalNote,HandNotes,handKeys,handKeysText,holdingText,plainReason,sandboxClock,
-  sandboxHotkey,SessionClock,takeGoal,toolChangeText,toolGroups} from '../src/sandbox.ts';
+  sandboxHotkey,SessionClock,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
 const catalog=[
   {id:'cranial_drill',name:'Cranial drill',category:'Bone',effect:'burr'},{id:'cusa',name:'CUSA / ultrasonic aspirator',category:'Removal',effect:'remove'},
@@ -56,13 +56,20 @@ test('G, X and Space follow what the catalogue says each tool is',()=>{
   assert.equal(frazierOff.take,null,'suction grip needs the declared traction model');
   assert.equal(cusa.take,null);assert.equal(cusa.extract,false);assert.equal(unknown.take,null);
   assert.equal(cusa.apply,'removes tissue');assert.equal(handKeys(tool('bipolar_forceps'),false).apply,'coagulates');
-  // retractor hold: the goal names no path
+  // retractor hold: the goal names no path; with the hand's accepted pose it carries the closing stroke along the shaft
   const hold=takeGoal(retractor,'left',false,{});
   assert.deepEqual(hold,{kind:'hold',slot:'left'});
   assert.ok(!('path' in hold)&&!('pose' in hold));
-  assert.deepEqual(takeGoal(retractor,'left',true,{}),{kind:'release',slot:'left'},'G again releases');
-  // grasp takes the tool's own default jaw opening; X extracts only while held
-  assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5}),{kind:'grasp',slot:'right',parameters:{jawOpeningMm:2.5}});
+  const identity={position:[1,2,3],quaternion:[0,0,0,1]},turned={position:[0,0,0],quaternion:[0,Math.SQRT1_2,0,Math.SQRT1_2]};
+  assert.deepEqual(takeGoal(retractor,'left',false,{},identity),{kind:'hold',slot:'left',
+    pose:{position:[1,2,3+takeStroke.advanceMm],quaternion:[0,0,0,1]},speedMmPerSecond:takeStroke.speedMmPerSecond});
+  const ahead=advanceAlongShaft(turned,2).position;
+  assert.ok(Math.abs(ahead[0]-2)<1e-12&&Math.abs(ahead[1])<1e-12&&Math.abs(ahead[2])<1e-12,'the shaft is the tool +z');
+  assert.deepEqual(takeGoal(retractor,'left',true,{},identity),{kind:'release',slot:'left'},'G again releases');
+  // grasp closes the jaws (the engine grasps at <= 0.5 mm) whatever opening the tool rests at; X extracts only while held
+  assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5}),{kind:'grasp',slot:'right',parameters:{jawOpeningMm:0}});
+  assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5},identity).pose.position,[1,2,3+takeStroke.advanceMm]);
+  assert.deepEqual(handKeys(tool('bipolar_forceps'),false).closing,{jawOpeningMm:0});assert.deepEqual(cusa.closing,{});
   assert.deepEqual(takeGoal(forceps,'right',true,{jawOpeningMm:2.5}),{kind:'release',slot:'right'});
   assert.equal(extractGoal(forceps,'right',false),null);
   assert.deepEqual(extractGoal(forceps,'right',true),{kind:'extract',slot:'right'});
