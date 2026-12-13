@@ -787,6 +787,20 @@ class ShiftedOccupancy(MaterialOccupancy):
             return dense[ids].astype(np.int64)
         return self._values(ids)
 
+    def _special_mask(self, ids):
+        """Cells of ``ids`` (sorted) that are overridden, moved or shared by the scenario shift."""
+        overrides = self._overrides
+        held = self.__dict__.get('_override_keys')
+        if held is None or held[0] is not overrides or held[1] != len(overrides):
+            held = self._override_keys = (overrides, len(overrides),
+                                          np.sort(np.fromiter(overrides, dtype=np.int64, count=len(overrides))))
+        mask = np.zeros(len(ids), bool)
+        for keys in (held[2], self._moved_keys, self._shift.member_locations):
+            if len(keys):
+                position = np.minimum(np.searchsorted(keys, ids), len(keys) - 1)
+                mask |= keys[position] == ids
+        return mask
+
     def material_ids(self, indices):
         ids = np.unique(np.asarray(indices, dtype=np.int64).ravel())
         # values_many equals _values element for element and reads the whole
@@ -795,6 +809,14 @@ class ShiftedOccupancy(MaterialOccupancy):
         values = self._values(ids) if reference_paths.use_reference('material-ids') else self.values_many(ids)
         result = set()
         members = self._shift.members
+        if (len(ids) and len(self._moved_keys) == len(self.moved)
+                and not reference_paths.use_reference('shifted-material-ids-batch')):
+            # Only an overridden, moved or shared cell takes a branch below; every other cell adds its value - 1
+            # when it holds one. Those plain cells go in one array pass; the special ones keep the loop.
+            special = self._special_mask(ids)
+            plain = values[~special]
+            result.update((plain[plain != 0] - 1).tolist())
+            ids, values = ids[special], values[special]
         for cell, value in zip(ids.tolist(), values.tolist()):
             if cell in self._overrides:
                 result.update(self._overrides[cell])

@@ -965,6 +965,12 @@ def _cut_transport(engine, field, a, b, radius, *, edited_only=True):
     if not len(patch):
         return transport, patch, patch
     cover = engine.cells(a, b, radius + transport.motion_bound_mm + 1e-6)
+    if (len(cover) > 1 and not reference_paths.use_reference('cut-transport-sorted-cover')
+            and bool(np.all(cover[1:] > cover[:-1]))):
+        # A capsule cover is strictly increasing: the sorted unique patch cells found in it are the intersection.
+        owners = np.unique(patch)
+        position = np.minimum(np.searchsorted(cover, owners), len(cover) - 1)
+        return transport, patch, owners[cover[position] == owners]
     return transport, patch, np.intersect1d(patch, cover)
 
 

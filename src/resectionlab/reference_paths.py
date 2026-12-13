@@ -100,6 +100,10 @@ the PialBand's stable rows (surgical_live_loop).
 ``occupancy-rounded-key`` rebuilds the shifted occupancy owner (surgical_brain_shift.occupancy) whenever the
 displacement field differs instead of reusing the keyed owner while its rounded raster pairs, removed cells and
 every other key input are unchanged (surgical_engine._keyed_occupancy).
+``shifted-material-ids-batch`` resolves every cover cell of a shifted owner's ``material_ids`` in the Python loop
+instead of only its overridden, moved and shared cells (surgical_brain_shift.ShiftedOccupancy).
+``cut-transport-sorted-cover`` intersects the cut transport's patch with a capsule cover by ``np.intersect1d``
+instead of searching the strictly increasing cover (surgical_removal_field._cut_transport).
 ``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over
 every raster cell (surgical_removal_field.locations) instead of over the cells that can hold them.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
