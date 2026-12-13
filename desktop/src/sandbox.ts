@@ -157,7 +157,18 @@ export interface SandboxPort {
 }
 
 /** What stopped a Sandbox session in the panel: the plain message and the step it belongs to (Retry repeats that step). */
-export interface SandboxFault {kind: 'open' | 'start' | 'reset'; message: string}
+export interface SandboxFault {kind: 'open' | 'start' | 'reset' | 'engine'; message: string}
+/** The research engine process itself exited: its own fault, with its own words. */
+export const sandboxEngineStopped = 'The research engine stopped. Retry restarts it and reopens the prepared field; what you did in this Sandbox session is lost.';
+/** A later failure never replaces the stated engine exit: it is the cause the others follow from. */
+export const keepEngineFault = (current: SandboxFault | null, next: SandboxFault | null): SandboxFault | null => current?.kind === 'engine' && next ? current : next;
+/** Retry of an engine exit: restart the engine (any request does), then reopen the same prepared start, which resumes it retaining the
+ * baseline and starts the idle episode. Resolves to the message of a restart that did not work (the engine keeps stopping), else null. */
+export async function retryAfterEngineExit(port: {restart(): Promise<unknown>; reopen(): Promise<unknown>}): Promise<string | null> {
+  try { await port.restart(); } catch (cause) { return 'The research engine could not be restarted. ' + (cause instanceof Error ? cause.message : String(cause)); }
+  await port.reopen();
+  return null;
+}
 /** How long the Sandbox waits for each step before it says so (the engine's own request limits are longer). */
 export const sandboxWaits = {openMs: 120000, startMs: 20000, installMs: 30000, resetMs: 120000};
 /** `work`, or a rejection with `message` once `ms` have passed. The work is not cancelled; its late answer is ignored by its owner. */

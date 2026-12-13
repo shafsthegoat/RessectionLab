@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {exchangeBlock,matchesResetBaseline,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
+import {exchangeBlock,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
 
 const world=patch=>sandboxWorld({hasCase:true,viewingPrepared:false,studyBound:false,opening:false,notCached:false,savedPackage:false,...patch});
 
@@ -248,4 +248,26 @@ test('D5: a pause, reset or end moves the epoch, so a bring or tool change begun
   const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8');
   assert.match(hook,/if\(stale\(\)\|\|episode\.current!==owner\|\|owner\.run\.paused\)\{resolve\(\{ok:false,status:'cancelled',reason:null\}\);return;\}/);
   assert.match(hook,/if\(!fromLifecycle&&lifecycle\.current\?\.working\)return null;/,'no episode starts under a reset or end');
+});
+
+test('an engine exit is its own fault with its own words; no later failure replaces it',()=>{
+  assert.equal(sandboxEngineStopped,'The research engine stopped. Retry restarts it and reopens the prepared field; what you did in this Sandbox session is lost.');
+  const engine={kind:'engine',message:sandboxEngineStopped},later={kind:'start',message:'The episode ended and its last state could not be shown.'};
+  assert.equal(keepEngineFault(engine,later),engine);
+  assert.equal(keepEngineFault(null,later),later);
+  assert.equal(keepEngineFault(engine,null),null,'Retry clears it');
+  assert.equal(keepEngineFault(later,engine),engine);
+});
+
+test('Retry after an engine exit restarts the engine first, then reopens the prepared field; a restart that fails stops there',async()=>{
+  const steps=[];
+  assert.equal(await retryAfterEngineExit({restart:async()=>{steps.push('restart');},reopen:async()=>{steps.push('reopen');}}),null);
+  assert.deepEqual(steps,['restart','reopen']);
+  const failed=[];
+  const message=await retryAfterEngineExit({restart:async()=>{throw new Error('The local research engine keeps stopping (3 restarts within 60 seconds); restart RessectionLab to retry.');},reopen:async()=>{failed.push('reopen');}});
+  assert.match(message,/could not be restarted\. .*keeps stopping.*restart RessectionLab/);
+  assert.deepEqual(failed,[]);
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8'),app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+  assert.match(hook,/\.event==='engineStopped'&&current\.current\.sandbox!==false\)setFault\(\{kind:'engine',message:sandboxEngineStopped\}\)/,'the exit is shown at once');
+  assert.match(app,/retryAfterEngineExit\(\{restart: \(\) => api!\.ping\(\), reopen: reopenForSandbox\}\)/);
 });

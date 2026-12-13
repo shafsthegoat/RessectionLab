@@ -68,3 +68,58 @@ test('Sandbox work never marks the workspace unsaved; Rehearse still does', asyn
   unsaved.installed();
   assert.equal(unsaved.dirty, false);
 });
+
+// The engine is a child process that can die. A fake engine answers `ping` with its process id and exits on `die`.
+async function engineFixture(t, options = {}) {
+  const { Sidecar } = require('./sidecar.cjs');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ressectionlab-respawn-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const script = path.join(root, 'fake-engine.js');
+  await fs.writeFile(script, `#!/usr/bin/env node
+let buffer='';process.stdin.setEncoding('utf8');
+process.stdin.on('data',chunk=>{buffer+=chunk;let i;while((i=buffer.indexOf('\\n'))>=0){const m=JSON.parse(buffer.slice(0,i));buffer=buffer.slice(i+1);
+  if(m.op==='loadCase'){process.kill(process.pid,'SIGKILL');}
+  else process.stdout.write(JSON.stringify({id:m.id,event:'result',result:{pid:process.pid,operations:['ping']}})+'\\n');}});
+`, { mode: 0o755 });
+  const transferDir = path.join(root, 'transfers'); await fs.mkdir(transferDir);
+  const sidecar = new Sidecar({ executable: script, cwd: root, transferDir, ...options });
+  const events = []; sidecar.on('event', event => events.push(event.event));
+  t.after(() => sidecar.stop());
+  return { sidecar, events };
+}
+
+test('the engine restarts on the next request after it exits; the request in flight fails with a clear error', async t => {
+  const { sidecar, events } = await engineFixture(t);
+  const first = (await sidecar.request('ping')).pid;
+  await assert.rejects(sidecar.request('loadCase', { path: '/x' }), /local research engine stopped \(SIGKILL\)/);
+  assert.deepEqual(events.filter(event => event === 'engineStopped'), ['engineStopped']);
+  assert.equal(sidecar.closed, true);
+  const second = (await sidecar.request('ping')).pid;
+  assert.notEqual(second, first);
+  assert.equal(sidecar.closed, false);
+  assert.equal((await sidecar.request('ping')).pid, second, 'one new process, not one per request');
+});
+
+test('a crash loop is bounded: after the restarts allowed in the window the error says to restart the app', async t => {
+  const { sidecar } = await engineFixture(t, { restartLimit: 2, restartWindowMs: 60000 });
+  await sidecar.request('ping');
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(sidecar.request('loadCase', { path: '/x' }), /stopped \(SIGKILL\)/);
+    await sidecar.request('ping');                         // restart number i + 1
+  }
+  await assert.rejects(sidecar.request('loadCase', { path: '/x' }), /stopped \(SIGKILL\)/);
+  await assert.rejects(sidecar.request('ping'), /keeps stopping \(2 restarts within 60 seconds\); restart RessectionLab to retry/);
+});
+
+test('the restart budget renews once the window has passed, and a stopped sidecar is not restarted', async t => {
+  const { sidecar } = await engineFixture(t, { restartLimit: 1, restartWindowMs: 150 });
+  await sidecar.request('ping');
+  await assert.rejects(sidecar.request('loadCase', { path: '/x' }), /stopped/);
+  await sidecar.request('ping');
+  await assert.rejects(sidecar.request('loadCase', { path: '/x' }), /stopped/);
+  await assert.rejects(sidecar.request('ping'), /keeps stopping/);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.ok((await sidecar.request('ping')).pid);
+  await sidecar.stop();
+  await assert.rejects(sidecar.request('ping'), /not running/);
+});

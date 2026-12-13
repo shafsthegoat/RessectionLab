@@ -1,5 +1,5 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
-import {bodyNoun,bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,matchesResetBaseline,planBring,plainReason,sandboxAutoStart,sandboxBaselineOf,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs,workingSourceText} from './sandbox.ts';
+import {bodyNoun,bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs,workingSourceText} from './sandbox.ts';
 import type {BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -173,7 +173,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();setExposureHolds({});sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();setExposureHolds({});sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     episode.current?.run.stop(reason);
@@ -799,13 +799,13 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         const explanation=(summary?.failure as {message?:string}|undefined)?.message;
         const message='The episode ended: '+(run.failed??explanation??summary?.reason??'transport failure')+'.';
         setError(message);
-        if(current.current.sandbox!==false)setFault({kind:'start',message});
+        if(current.current.sandbox!==false)setFault(f=>keepEngineFault(f,{kind:'start',message}));
       }
     }catch(cause){
       if(ownsEpisode(owner)){viewDeltas.current.clear();current.current.displayFailed=true;setDisplayFailed(true);
         const message='The episode endpoint could not be recovered. Inspect the practice checkpoint before continuing. '+String(cause);
         setError(message);
-        if(current.current.sandbox!==false)setFault({kind:'start',message:'The episode ended and its last state could not be shown.'});}
+        if(current.current.sandbox!==false)setFault(f=>keepEngineFault(f,{kind:'start',message:'The episode ended and its last state could not be shown.'}));}
     }finally{
       if(episode.current===owner){episode.current=null;if(owner.generation===generation.current)busy.current=false;setEpisodeStatus(null);}
     }
@@ -1028,13 +1028,13 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   async function resetSandbox(){
     const life=sandboxLifecycle(),token=generation.current;
-    if(life.working)return false;
+    if(life.working||fault?.kind==='engine')return false; // a stopped engine is restarted by Retry, which reopens the field
     sandboxIntent.current='run';
     setFault(null);setResetting(true);setPausing(false);setSandboxMode('operate');
     try{
       const ok=await life.reset();
       // A reset that fails always ends in a stated fault with Retry and Leave, never in the middle of "Resetting…".
-      if(token===generation.current&&!ok&&life.failure)setFault({kind:life.failure.step==='start'?'start':'reset',message:life.failure.message});
+      if(token===generation.current&&!ok&&life.failure){const failure=life.failure;setFault(f=>keepEngineFault(f,{kind:failure.step==='start'?'start':'reset',message:failure.message}));}
       return ok;
     }finally{if(token===generation.current)setResetting(false);}
   }
@@ -1048,10 +1048,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     try{return await life.end()?null:life.failure?.message??'The Sandbox could not be ended.';}
     finally{if(token===generation.current)setEnding(false);}
   }
+  // The engine process exiting is its own fault, shown at once: the session it held is gone.
+  useEffect(()=>{
+    if(!api?.onEvent)return;
+    return api.onEvent(event=>{if((event as unknown as {event?:string}).event==='engineStopped'&&current.current.sandbox!==false)setFault({kind:'engine',message:sandboxEngineStopped});});
+  },[api]);
   /** Retry the step that stopped the session. */
   async function retrySandbox(){
     const was=fault;
     if(!was||sandboxLifecycle().working)return false;
+    if(was.kind==='engine')return false; // restarting the engine and reopening the field is the App's (it installs the case again)
     setFault(null);
     if(was.kind==='open')return openForSandbox();
     if(was.kind==='reset')return resetSandbox();
@@ -1067,7 +1073,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const ok=await run('resumeSavedState',{retainBaseline:true});
     if(token!==generation.current)return false;
     if(ok)preparedSource.current=source;
-    else setFault({kind:'open',message:'The prepared field could not be opened.'});
+    else setFault(f=>keepEngineFault(f,{kind:'open',message:'The prepared field could not be opened.'}));
     return ok;
   }
   // The idle episode of a visible Sandbox runs by itself, and runs again after one ends on its own (the wall budget),
@@ -1083,7 +1089,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const sandboxWaiting=sandbox==='visible'&&sandboxIntent.current==='run'&&!episodeStatus&&!resetting&&!ending&&!fault,baselineKept=!!baseline.current;
   useEffect(()=>{
     if(!sandboxWaiting)return;
-    const timer=setTimeout(()=>setFault(baselineKept?{kind:'start',message:'The Sandbox did not start. Retry, or Reset to the prepared start.'}:{kind:'open',message:'The prepared field did not open in time.'}),
+    const timer=setTimeout(()=>setFault(f=>keepEngineFault(f,baselineKept?{kind:'start',message:'The Sandbox did not start. Retry, or Reset to the prepared start.'}:{kind:'open',message:'The prepared field did not open in time.'})),
       baselineKept?sandboxWaits.startMs:sandboxWaits.openMs);
     return()=>clearTimeout(timer);
   },[sandboxWaiting,baselineKept]);

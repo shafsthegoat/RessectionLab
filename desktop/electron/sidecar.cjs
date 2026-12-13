@@ -90,7 +90,7 @@ function timingText(value) {
 }
 
 class Sidecar extends EventEmitter {
-  constructor({ python, cwd, sourcePath, transferDir, executable, runDir, observedSourceRoot, prefixWorker, preparedPrefixCacheDirectory }) {
+  constructor({ python, cwd, sourcePath, transferDir, executable, runDir, observedSourceRoot, prefixWorker, preparedPrefixCacheDirectory, restartLimit = 3, restartWindowMs = 60000 }) {
     super();
     this.assets = new AssetRegistry(transferDir);
     this.pending = new Map();
@@ -128,34 +128,64 @@ class Sidecar extends EventEmitter {
       args.push('--prefix-worker-role',prefixWorker.role,'--prefix-worker-source',prefixWorker.sourcePath,
         '--prefix-worker-sha256',prefixWorker.sourceSha256,'--prefix-worker-branch',prefixWorker.branchId);
     }
-    this.child = spawn(command, args, { cwd, env, stdio: this.streamAvailable ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'], shell: false });
+    this.launch = { command, args, cwd, env };
+    // A stopped engine is started again by the next request: at most `restartLimit` times within `restartWindowMs`.
+    this.restartLimit = restartLimit; this.restartWindowMs = restartWindowMs; this.restarts = [];
+    this.start();
+  }
+
+  /** Spawns the engine process with this sidecar's configuration. Handlers of an earlier child are ignored once a newer one exists. */
+  start() {
+    const { command, args, cwd, env } = this.launch;
+    const child = this.child = spawn(command, args, { cwd, env, stdio: this.streamAvailable ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'], shell: false });
+    const live = () => child === this.child;
+    this.closed = false;
     if (this.streamAvailable) {
       this.streamReader = new StreamFrameReader(frame => this.receiveFrame(frame));
-      this.child.stdio[3].on('data', chunk => {
-        try { this.streamReader.push(chunk); } catch (error) { this.failAll(error); this.child.kill('SIGTERM'); }
+      child.stdio[3].on('data', chunk => {
+        if (!live()) return;
+        try { this.streamReader.push(chunk); } catch (error) { this.failAll(error); child.kill('SIGTERM'); }
       });
-      this.child.stdio[3].on('error', error => { if (!this.closed) this.failAll(error); });
+      child.stdio[3].on('error', error => { if (live() && !this.closed) this.failAll(error); });
     }
-    this.child.stdin.on('error', error => { if (!this.closed) this.failAll(error); });
-    this.child.stdout.setEncoding('utf8');
-    this.child.stdout.on('data', chunk => this.consume(chunk));
+    child.stdin.on('error', error => { if (live() && !this.closed) this.failAll(error); });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => { if (live()) this.consume(chunk); });
     if (this.rehearsalTiming) {
       this.diagnosticBuffer = '';
       this.diagnosticOverflow = false;
-      this.child.stderr.setEncoding('utf8');
-      this.child.stderr.on('data', chunk => this.consumeDiagnostics(chunk));
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', chunk => { if (live()) this.consumeDiagnostics(chunk); });
     } else {
-      this.child.stderr.on('data', chunk => this.emit('diagnostic', String(chunk).slice(0, 16000)));
+      child.stderr.on('data', chunk => { if (live()) this.emit('diagnostic', String(chunk).slice(0, 16000)); });
     }
-    this.child.on('error', error => this.failAll(error));
-    this.child.on('exit', (code, signal) => this.failAll(new Error(`Local research engine exited (${signal || code}); restart RessectionLab to retry.`)));
+    child.on('error', error => { if (live()) this.failAll(error); });
+    child.on('exit', (code, signal) => { if (live() && !this.closed) this.failAll(new Error(`The local research engine stopped (${signal || code}); work in flight was lost. It restarts on the next request.`)); });
+  }
+
+  /** Starts a fresh engine process after the last one stopped; refused (with the reason) when it keeps stopping. */
+  restart() {
+    const now = Date.now();
+    this.restarts = this.restarts.filter(at => now - at < this.restartWindowMs);
+    if (this.restarts.length >= this.restartLimit)
+      throw new Error(`The local research engine keeps stopping (${this.restarts.length} restarts within ${Math.round(this.restartWindowMs / 1000)} seconds); restart RessectionLab to retry.`);
+    this.restarts.push(now);
+    const old = this.child;
+    if (old && old.exitCode === null && old.signalCode === null) { try { old.kill('SIGKILL'); } catch { /* already gone */ } }
+    // Nothing of the earlier process is addressed again: its exposed assets, stream bookkeeping and the family catalogue it announced.
+    this.assets.clear();
+    for (const deferred of this.streamDeferred.values()) clearTimeout(deferred.timer);
+    this.streamDeferred.clear(); this.streamEnded.clear();
+    this.buffer = ''; this.bufferBytes = 0;
+    this.contactFamilyAvailability = undefined;
+    this.start();
   }
 
   request(op, args = {}, timeoutMs = 120000, lease = null) {
     const requestStartedNs = this.rehearsalTiming ? process.hrtime.bigint() : null;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > surgicalTransportLimitMs(op,args)) return Promise.reject(new Error('Invalid operation time budget'));
     if (!OPERATIONS.has(op)) return Promise.reject(new Error('Unsupported research operation'));
-    if (this.closed || this.stopping) return Promise.reject(new Error('Local research engine is not running'));
+    if (this.stopping || this.closed && (op === 'cancel' || op === 'shutdown')) return Promise.reject(new Error('Local research engine is not running'));
     if (!args || typeof args !== 'object' || Array.isArray(args)) return Promise.reject(new Error('Operation arguments must be an object'));
     if (op === 'importDiagnosticLayer') {
       try { const {descriptorPath,...identity}=args; const checked=diagnosticRequest(identity);
@@ -212,6 +242,7 @@ class Sidecar extends EventEmitter {
     const message = JSON.stringify({ id, op, args, timeoutMs });
     const encodeRequest = encodingStartedNs === null ? undefined : Number(process.hrtime.bigint() - encodingStartedNs);
     if (Buffer.byteLength(message) > 1024 * 1024) return Promise.reject(new Error('Operation request is too large'));
+    if (this.closed) { try { this.restart(); } catch (error) { return Promise.reject(error); } }
     if (lease) lease.id = id;
     const ceilingMs = progressRenewalCeilingMs(op, args);
     return new Promise((resolve, reject) => {

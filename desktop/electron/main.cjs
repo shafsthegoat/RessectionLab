@@ -75,6 +75,13 @@ let frozenManifest, frozenStartup;
 if (frozenStateDir) rehearsalUnsaved.changed = () => {};
 const startupCasePath = () => cliValue('--case') ?? (frozenStateDir ? path.join(frozenStateDir, 'case.ressectionlab') : undefined);
 
+/** The engine process stopped; the sidecar starts a fresh one on the next request. What main kept about the dead process's sessions no
+ * longer holds: its practice episodes, replay bindings and an admission awaiting display. Case paths and the open case's hash stay: they
+ * are how the same case is loaded into the new process (`sandboxReopen`, Leave Sandbox). The episode owner ends with its failed request. */
+function engineLost() {
+  unsavedPracticeNames.clear(); studyReplaySources.clear(); frozenCusaAdmission = null;
+}
+
 async function startEngine() {
   const bundled = path.join(process.resourcesPath, 'research-engine', 'ressectionlab-engine');
   const repo = path.resolve(__dirname, '../..');
@@ -129,7 +136,7 @@ async function startEngine() {
   engine = pipelineEnabled
     ? await PrefixEngine.create({createWorker, enabled:true, sourceForHash:hash => casePaths.get(hash), maxWallMs})
     : await createWorker();
-  engine.on('event', payload => { if(!episodeIpc.event(payload)&&window&&!window.isDestroyed())window.webContents.send('research:event',payload); });
+  engine.on('event', payload => { if(payload.event==='engineStopped')engineLost(); if(!episodeIpc.event(payload)&&window&&!window.isDestroyed())window.webContents.send('research:event',payload); });
   engine.on('stream', frame => { if(!episodeIpc.frame(frame)&&window&&!window.isDestroyed())window.webContents.send('research:stream',frame); });
   engine.on('diagnostic', message => log(message));
 }
