@@ -906,7 +906,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const result=await bringToStandoff(bringPort(owner),slot,planned.plan,stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
       if(result.ok)anchorHand(owner,slot,planned.plan.point);
-      if(result.ok&&handNotes.current.take(slot,{text:`At the working point (${workingSourceText[planned.plan.source]}) · ${bringLimits.standoffMm} mm clear`,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,{text:`At the working point · ${workingSourceText[planned.plan.source]} · ${bringLimits.standoffMm} mm clear`,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{toolBusy.current.delete(slot);}
   }

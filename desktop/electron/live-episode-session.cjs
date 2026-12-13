@@ -1838,13 +1838,12 @@ async function sandboxSession(ctx) {
           }
         };
         // The Resets of the session (live-scenario.resetPlan): two in a row at about 45 % and one more at about 85 % of the duration (one at 60 % under
-        // 180 s). A Reset waits for a safe point (never inside the A to B to A block) unless it is 15 % of the duration late.
-        const resets = async safe => {
+        // 180 s). A Reset is taken at the first step boundary after its time, never between f and g (the A to B to A block).
+        const resets = async () => {
           if (!wanted('j')) return;
           for (;;) {
             const elapsed = (Date.now() - start.wall) / 1000;
             if (!scenarioLib.resetsDue(durationS, elapsed, resetCount)) return;
-            if (!safe && !scenarioLib.resetOverdue(durationS, elapsed, resetCount)) return;
             await run('j', () => stepJ('reset ' + (resetCount + 1)));
             sinceStartOrReset = Date.now();
             grip.on = false; await key('KeyG', false).catch(() => {});
@@ -1854,26 +1853,30 @@ async function sandboxSession(ctx) {
             out.resetsTaken = out.resets.length;
           }
         };
-        await resets(true);
+        await resets();
         await run('a', () => stepA(spec));
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
         let ref = siteState.A0;
         await run('b', () => stepB(spec));
-        await resets(false);
+        await resets();
         ref = siteState.A0;
         formed = await run('c', () => stepC(spec));
+        await resets();
+        ref = siteState.A0;
         await run('d', () => stepD(spec, formed));
-        await resets(false);
+        await resets();
         ref = siteState.A0;
         await run('e', () => stepE(spec));
+        await resets();
+        ref = siteState.A0;
         views.leave = await viewDigest('leaving-A').catch(() => null);
         await run('f', () => stepF(spec, ref));
         await run('g', () => stepG(spec, ref, views));
-        await resets(true);
+        await resets();
         if (c === 0 && wanted('x')) await run('x', () => stepX());
         await run('h', () => stepH(spec));
         await run('i', () => stepI(spec, c));
-        await resets(true);
+        await resets();
         persist(out);
         persistenceCycles.push(views);
         out.cycles.at(-1).endedAt = await now();

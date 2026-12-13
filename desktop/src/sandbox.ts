@@ -505,8 +505,7 @@ export function refusalSentence(slot: string, motion: MotionKind, reason: string
 export type Vec3 = [number, number, number];
 export interface HandPose {position: Vec3; quaternion: [number, number, number, number]}
 export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site';
-export const workingSourceText: Record<WorkingSource, string> = {pointer: 'the pointed surface', 'last-tip': 'where it last worked',
-  'other-tip': 'beside the other hand', 'prepared-site': 'the prepared site'};
+export const workingSourceText: Record<WorkingSource, string> = {pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site'};
 export const bringLimits = {
   /** The stand-off: the tip stops this far short of the working point along its approach. */
   standoffMm: 4,

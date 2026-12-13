@@ -217,13 +217,6 @@ test('Resets come due as the session passes their time, and the two at 45 % are 
   assert.equal(s.resetsDue(120, 119, 1), 0);
 });
 
-test('a planned Reset that is 15 % of the duration late is taken at the next step boundary', () => {
-  assert.equal(s.resetOverdue(300, 179, 0), false);
-  assert.equal(s.resetOverdue(300, 180, 0), true);
-  assert.equal(s.resetOverdue(300, 200, 3), false, 'none left to take');
-  assert.equal(s.resetOverdue(120, 90, 0), true);
-});
-
 const view = (o = {}) => ({removed: [1, 2, 3], removedSubSamples: 30, holds: {left: [7, 8]}, fluidMm3: 1.5, clockS: 0, stateId: 'x', ...o});
 
 test('persistence: the removal, the hold and the liquid at A survive a visit to B, and cutting again adds to them', () => {

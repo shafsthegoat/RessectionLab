@@ -492,19 +492,12 @@ function sandboxProgramme(seed, cycles = 8) { return Array.from({length: cycles}
 function resetPlan(durationS) {
   return durationS < SESSION_LIMITS.resetShortS ? [0.6] : [0.45, 0.45, 0.85];
 }
-/** How many planned Resets are due now: those whose time (fraction of the duration) has passed, less those already done. A Reset
- * waits for a safe point of the programme (never inside the A to B to A block); `slack` is how much later than planned it may still be
- * taken at any other step boundary rather than waiting for the next safe one. */
+/** How many planned Resets are due now: those whose time (fraction of the duration) has passed, less those already done. The session
+ * takes them at the first step boundary after their time, never inside the A to B to A block. */
 function resetsDue(durationS, elapsedS, done) {
   const plan = resetPlan(durationS);
   return Math.max(0, plan.filter(f => elapsedS >= f * durationS).length - done);
 }
-/** Whether a planned Reset is so late that it is taken at the next step boundary, safe point or not. */
-const resetOverdue = (durationS, elapsedS, done, slack = 0.15) => {
-  const plan = resetPlan(durationS);
-  return plan.length > done && elapsedS >= (plan[done] + slack) * durationS;
-};
-
 const countsOf = list => {
   const out = new Map();
   for (const x of list) out.set(x, (out.get(x) ?? 0) + 1);
@@ -645,7 +638,7 @@ function sessionGateText(rows) {
   return rows.map(r => `${r.status.padEnd(12)} ${r.gate}: ${r.measured} [target ${r.target}]${r.note ? ` (${r.note})` : ''}`);
 }
 
-module.exports = {SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, resetOverdue, evaluatePersistence, combinePersistence,
+module.exports = {SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, evaluatePersistence, combinePersistence,
   evaluateSessionGates, sessionGateText, GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
   memoryBreakdown, deriveTargets, scenarioPlan, gestureSchedule,
   staleGeometry, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};
