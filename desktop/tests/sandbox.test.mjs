@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {exchangeBlock,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
+import {exchangeBlock,isSandboxStart,plainReason,plannedOpeningSite,sandboxEntryWorld,sandboxStartInfo,sandboxWorldOptions,workingPoint,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
 
 const world=patch=>sandboxWorld({hasCase:true,viewingPrepared:false,studyBound:false,opening:false,notCached:false,savedPackage:false,...patch});
 
@@ -270,4 +270,63 @@ test('Retry after an engine exit restarts the engine first, then reopens the pre
   const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8'),app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
   assert.match(hook,/\.event==='engineStopped'&&current\.current\.sandbox!==false\)setFault\(\{kind:'engine',message:sandboxEngineStopped\}\)/,'the exit is shown at once');
   assert.match(app,/retryAfterEngineExit\(\{restart: \(\) => api!\.ping\(\), reopen: reopenForSandbox\}\)/);
+});
+
+const intactMetadata={integrated_rehearsal:{stage:'intact_opening_planned',label:'Intact head · opening planned, not performed · 0 opening actions',openingActions:0,
+  openingPlan:{performed:false,boneRadiusMm:24,duralMarginMm:7,pilotCenterRasMm:[-17,-6,102.5]}}};
+
+test('both starts are Sandbox starts; an intact head names what is planned and not done, never opened',()=>{
+  assert.equal(isSandboxStart(intactMetadata),true);
+  assert.equal(isSandboxStart({integrated_rehearsal:{stage:'prepared_exposure_assumed'}}),true);
+  assert.equal(isSandboxStart({integrated_rehearsal:{stage:'conditional_post_scalp_exposure'}}),false);
+  const info=sandboxStartInfo(intactMetadata);
+  assert.equal(info.kind,'intact');assert.equal(info.label,'Intact head · opening planned, not performed · 0 opening actions');
+  assert.match(info.planLine,/^Planned, not done: scalp incision, burr hole, bone flap and dural opening \(bone flap Ø 48 mm, dural margin 7 mm\)\. .*UNKNOWN/);
+  assert.doesNotMatch(info.label+' '+info.planLine,/\bopened\b/);
+  assert.equal(sandboxStartInfo({integrated_rehearsal:{stage:'prepared_exposure_assumed'}}).planLine,null);
+  assert.equal(sandboxStartInfo({}),null);
+});
+
+test('the World switch is offered only with a sibling, intact first, and entering opens the intact world',()=>{
+  assert.deepEqual(sandboxWorldOptions('prepared',[]),[]);
+  assert.deepEqual(sandboxWorldOptions(null,['intact']),[]);
+  assert.deepEqual(sandboxWorldOptions('prepared',['intact']).map(o=>[o.id,o.label,o.current]),[['intact','Intact head',false],['prepared','Prepared exposure (assumed)',true]]);
+  assert.equal(sandboxEntryWorld('prepared',['intact']),'intact');
+  assert.equal(sandboxEntryWorld('intact',['prepared']),null);
+  assert.equal(sandboxEntryWorld('prepared',[]),null);
+});
+
+test('an opening tool that stopped on an intact head says which layer is in the way',()=>{
+  assert.equal(plainReason('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED'),'the scalp incision is not complete here');
+  assert.equal(plainReason('Incise scalp around the calvarial contour: unexpected partial: OPERATIVE_INTRACRANIAL_ACCESS_CLOSED'),'the scalp incision is not complete here');
+  assert.equal(plainReason('OPERATIVE_SKULL_COVERED'),'the skull is still covered by scalp');
+  assert.equal(plainReason('OPERATIVE_BODY_STILL_ATTACHED'),'this flap is still attached');
+  assert.equal(plainReason('SOME_NEW_CODE'),'some new code');
+});
+
+test('F on an intact head with no pointer or tip goes to the planned opening on the scalp, before the parked hand',()=>{
+  const surface=(from,axis)=>[from[0]+axis[0]*28,from[1]+axis[1]*28,from[2]+axis[2]*28];
+  const site=plannedOpeningSite({pilotCenterRasMm:[0,0,100]},[0,0,1],surface);
+  assert.deepEqual(site,[0,0,102]);
+  assert.equal(plannedOpeningSite({pilotCenterRasMm:[0,0,100]},null,surface),null);
+  assert.equal(plannedOpeningSite({},[0,0,1],surface),null);
+  const parked={position:[50,0,150],quaternion:[0,0,0,1]};
+  assert.deepEqual(workingPoint({planned:site,site:parked}),{point:[0,0,102],source:'planned-opening'});
+  assert.equal(workingPoint({planned:site,pointer:[1,2,3],site:parked}).source,'pointer');
+  assert.equal(workingPoint({planned:null,site:parked}).source,'prepared-site');
+});
+
+test('sibling Sandbox worlds are found through their receipts beside the open start, the same patient and plan only',async()=>{
+  const {mkdtempSync,mkdirSync,writeFileSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+  const {createRequire}=await import('node:module');const {findWorlds}=createRequire(import.meta.url)('../electron/sandbox-worlds.cjs');
+  const root=mkdtempSync(join(tmpdir(),'worlds-'));
+  const make=(name,receipt,files)=>{mkdirSync(join(root,name));writeFileSync(join(root,name,'prepared-start.json'),JSON.stringify({schema:'resectionlab.prepared-start.v1',configurationDigest:'sha256:c',...receipt}));for(const f of files)writeFileSync(join(root,name,f),'x');};
+  make('ptnt1-corridor',{},['cusa-standoff.ressectionlab','editable-start.ressectionlab']);
+  make('ptnt1-intact',{kind:'intact',stage:'intact_opening_planned'},['intact-start.ressectionlab','editable-start.ressectionlab']);
+  make('ptnt2-intact',{kind:'intact'},['intact-start.ressectionlab']);
+  make('ptnt1-other-plan',{kind:'intact',configurationDigest:'sha256:d'},['intact-start.ressectionlab']);
+  const found=await findWorlds(join(root,'ptnt1-corridor','cusa-standoff.ressectionlab'));
+  assert.equal(found.current,'prepared');assert.deepEqual(found.siblings.map(s=>[s.world,s.path.slice(root.length+1)]),[['intact','ptnt1-intact/intact-start.ressectionlab']]);
+  assert.equal((await findWorlds(join(root,'ptnt1-intact','intact-start.ressectionlab'))).siblings[0].path.endsWith('ptnt1-corridor/cusa-standoff.ressectionlab'),true);
+  assert.equal(await findWorlds(join(root,'nowhere','x.ressectionlab')).catch(()=>null),null);
 });

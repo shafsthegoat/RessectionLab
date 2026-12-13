@@ -502,6 +502,10 @@ export interface ResectionApi extends TrainingApi {
   /** Sandbox work never marks the workspace unsaved: the main process stops asking "Unsaved rehearsal" while it is on. */
   setSandboxActive?(active:boolean):Promise<boolean>;
   /** Open the current prepared case again (a fresh resume), without the Rehearse state it held. */
+  /** The other Sandbox worlds of the open start's patient (siblings with a `prepared-start.json` receipt), or null. */
+  sandboxWorlds?(args:{caseHash:string}):Promise<{current:'intact'|'prepared';siblings:('intact'|'prepared')[]}|null>;
+  /** Open a sibling world's start for the Sandbox (the renderer ended the session first). */
+  sandboxSwitchWorld?(args:{caseHash:string;world:'intact'|'prepared'}):Promise<CasePayload|null>;
   sandboxReopen?(args:{caseHash:string;discardUnsaved?:boolean}):Promise<CasePayload|null>;
   /** The workspace holds the user's own unsaved rehearsal work (an automatic resume of a prepared field is not). */
   rehearsalUnsaved?():Promise<boolean>;

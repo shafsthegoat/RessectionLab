@@ -124,6 +124,8 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   sandboxLaunch: typeof process !== 'undefined' && !!process.argv?.includes('--rl-sandbox'),
   setSandboxActive: active => ipcRenderer.invoke('research:setSandboxActive', active),
   rehearsalUnsaved: () => ipcRenderer.invoke('research:rehearsalUnsaved'),
+  sandboxWorlds: args => ipcRenderer.invoke('research:sandboxWorlds', args),
+  sandboxSwitchWorld: args => ipcRenderer.invoke('research:sandboxSwitchWorld', args),
   sandboxReopen: args => ipcRenderer.invoke('research:sandboxReopen', args),
   compareBoundSurgicalReplays: args => ipcRenderer.invoke('research:compareBoundSurgicalReplays', args),
   openBoundSurgicalReplay: args => ipcRenderer.invoke('research:openBoundSurgicalReplay', args),

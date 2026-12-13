@@ -8,6 +8,44 @@ import type {EpisodeGoal,EpisodeInputEffect,EpisodeSlot} from './surgical-episod
 
 export type SandboxInputMode = 'operate' | 'navigate';
 
+/** The starts the Sandbox can open: the prepared exposure (assumed before rehearsal) and the intact head (opening planned, not performed). */
+export const sandboxStages = ['prepared_exposure_assumed', 'intact_opening_planned'] as const;
+export type SandboxStage = typeof sandboxStages[number];
+export interface SandboxStartInfo {stage: SandboxStage; kind: 'intact' | 'prepared'; label: string; planLine: string | null}
+const stageOf = (metadata: unknown): Record<string, unknown> | undefined =>
+  (metadata as {integrated_rehearsal?: Record<string, unknown>} | null | undefined)?.integrated_rehearsal;
+/** Whether an open case is a Sandbox-capable start (either stage). */
+export function isSandboxStart(metadata: unknown): boolean {
+  return sandboxStages.includes(stageOf(metadata)?.stage as SandboxStage);
+}
+/** The start's own words: the intact label from the case, one plain line on what is planned and not done, never "opened". */
+export function sandboxStartInfo(metadata: unknown): SandboxStartInfo | null {
+  const ir = stageOf(metadata), stage = ir?.stage as SandboxStage | undefined;
+  if (!ir || !stage || !sandboxStages.includes(stage)) return null;
+  if (stage === 'prepared_exposure_assumed') return {stage, kind: 'prepared', label: 'Prepared exposure · assumed before rehearsal', planLine: null};
+  const plan = ir.openingPlan as {performed?: boolean; boneRadiusMm?: number; duralMarginMm?: number} | undefined;
+  const opening = typeof ir.openingActions === 'number' ? ir.openingActions : 0;
+  const label = typeof ir.label === 'string' && ir.label ? ir.label : `Intact head · opening planned, not performed · ${opening} opening actions`;
+  const size = typeof plan?.boneRadiusMm === 'number' ? ` (bone flap Ø ${(2 * plan.boneRadiusMm).toFixed(0)} mm${typeof plan.duralMarginMm === 'number' ? `, dural margin ${plan.duralMarginMm.toFixed(0)} mm` : ''})` : '';
+  return {stage, kind: 'intact', label, planLine: plan && plan.performed === false
+    ? `Planned, not done: scalp incision, burr hole, bone flap and dural opening${size}. Tracts, function and anything the scans do not show stay UNKNOWN.`
+    : 'The opening plan is not recorded in this start. Tracts, function and anything the scans do not show stay UNKNOWN.'};
+}
+export type SandboxWorldId = 'intact' | 'prepared';
+export interface SandboxWorldOption {id: SandboxWorldId; label: string; current: boolean}
+export const sandboxWorldLabels: Record<SandboxWorldId, string> = {intact: 'Intact head', prepared: 'Prepared exposure (assumed)'};
+/** The World switch's options: the current start plus its siblings, intact first; no switch without a sibling. */
+export function sandboxWorldOptions(current: SandboxWorldId | null, siblings: SandboxWorldId[]): SandboxWorldOption[] {
+  if (!current) return [];
+  const ids = [...new Set([current, ...siblings])];
+  if (ids.length < 2) return [];
+  return (['intact', 'prepared'] as SandboxWorldId[]).filter(id => ids.includes(id)).map(id => ({id, label: sandboxWorldLabels[id], current: id === current}));
+}
+/** Entering the Sandbox opens the intact world when the case has one beside it, else stays on the prepared exposure. */
+export function sandboxEntryWorld(current: SandboxWorldId | null, siblings: SandboxWorldId[]): SandboxWorldId | null {
+  return siblings.includes('intact') && current !== 'intact' ? 'intact' : null;
+}
+
 /** What the Sandbox can open from the current workspace. Only the two prepared-start routes exist in this version. */
 export type SandboxWorld =
   | {kind: 'ready'}
@@ -370,7 +408,11 @@ const reasonWords: Record<string, string> = {
   NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE: 'nothing was removed or aspirated', TOOL_STATE_ALREADY_SET: 'the instrument was already in that state',
   NO_GOAL_TO_CANCEL: 'nothing to stop', GRASP_BEFORE_EXTRACTION: 'nothing is held that can be extracted (a held flap is released with G)',
   UNSUPPORTED_EXTRACTION: 'this instrument has no extraction', MOVE_FRAGMENT_THROUGH_EXIT_BEFORE_EXTRACTION: 'the held fragment has to be carried out through the opening first',
-  OPERATIVE_BODY_ALREADY_HELD: 'the other hand already holds it', OPERATIVE_BODY_HAS_CLOSURE_ANCHORS: 'it is already closed with anchors'};
+  OPERATIVE_BODY_ALREADY_HELD: 'the other hand already holds it', OPERATIVE_BODY_HAS_CLOSURE_ANCHORS: 'it is already closed with anchors',
+  // The opening tools on an intact head: the engine's stage guards, as the layer that is still in the way.
+  OPERATIVE_INTRACRANIAL_ACCESS_CLOSED: 'the scalp incision is not complete here', OPERATIVE_SKULL_COVERED: 'the skull is still covered by scalp',
+  OPERATIVE_DURA_COVERED: 'the dura is still covered by bone', OPERATIVE_BODY_STILL_ATTACHED: 'this flap is still attached',
+  MISSING_ATTACHMENT_PROPERTIES: 'this head declares no attachment of this tissue to cut', UNSUPPORTED_MATERIAL: 'this tool does not act on this tissue here'};
 /** Benign no-ops of steering that are not worth saying. */
 const quietReasons = new Set(['TARGET_ALREADY_REACHED', 'ZERO_STEERING_VELOCITY', 'NO_GOAL_TO_CANCEL', 'TOOL_STATE_ALREADY_SET']);
 /** The engine's refusal codes whose detail after the colon is a hand or an object, in words. `TOOL_COLLISION:right` is the
@@ -403,6 +445,9 @@ export function plainReason(reason: string | null | undefined): string {
   if (coded && codedWords[coded[1]]) return codedWords[coded[1]](coded[2]);
   const bare = /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/.exec(text);
   if (bare && codeWords[bare[1]]) return codeWords[bare[1]];
+  // A step record's `message: CODE` keeps no sentence of its own: the last code is the reason.
+  const trailing = /:\s*([A-Z][A-Z0-9_]+)$/.exec(text);
+  if (trailing && (reasonWords[trailing[1]] ?? codeWords[trailing[1]]) && !/^[A-Z][A-Z0-9_]+:/.test(text)) return reasonWords[trailing[1]] ?? codeWords[trailing[1]];
   const word = /^[A-Z][A-Z0-9_]+$/.test(text) ? text : /^([A-Z][A-Z0-9_]+):\s*(.+)$/.exec(text)?.[2];
   if (word === text) return reasonWords[text] ?? text.toLowerCase().replace(/_/g, ' ');
   return (word ?? text).replace(/\.$/, '');
@@ -575,8 +620,8 @@ export function refusalSentence(slot: string, motion: MotionKind, reason: string
 // --- bringing a tool to the working point --------------------------------------------------------------------------------
 export type Vec3 = [number, number, number];
 export interface HandPose {position: Vec3; quaternion: [number, number, number, number]}
-export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'grip';
-export const workingSourceText: Record<WorkingSource, string> = {grip: 'grip of the flap', pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site'};
+export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'grip' | 'planned-opening';
+export const workingSourceText: Record<WorkingSource, string> = {grip: 'grip of the flap', pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site', 'planned-opening': 'planned opening on the scalp'};
 export const bringLimits = {
   /** The stand-off: the tip stops this far short of the working point along its approach. */
   standoffMm: 4,
@@ -634,12 +679,24 @@ export interface WorkingPointMemory {
   other?: {inserted: boolean; position: readonly number[]} | null;
   /** The prepared start's site: the right hand's pose at the baseline. */
   site?: HandPose | null;
+  /** An intact head's planned opening on the scalp surface: the working point while nothing else is defined (it comes before the parked hand). */
+  planned?: readonly number[] | null;
 }
-/** The working point, in the order: pointer, this hand's last tip, the other hand's tip, the prepared site. */
+/** The planned opening on the scalp surface of an intact start: the plan's pilot site, lifted outward and projected back onto the displayed
+ * surface along the inward axis. Null while the viewer measures no surface (the hand's own parked pose is then the only site). */
+export function plannedOpeningSite(plan: {pilotCenterRasMm?: readonly number[]} | null | undefined, outward: readonly number[] | null | undefined,
+  surface: (from: Vec3, axis: Vec3) => Vec3 | null): Vec3 | null {
+  const centre = plan?.pilotCenterRasMm, n = outward ? unit(outward) : null;
+  if (!centre || centre.length !== 3 || !centre.every(Number.isFinite) || !n) return null;
+  const lifted = centre.map((v, i) => v + n[i] * 30) as Vec3;
+  return surface(lifted, n.map(v => -v) as Vec3);
+}
+/** The working point, in the order: pointer, this hand's last tip, the other hand's tip, the planned opening, the prepared site. */
 export function workingPoint(memory: WorkingPointMemory): {point: Vec3; source: WorkingSource} | null {
   if (memory.pointer && memory.pointer.length === 3 && memory.pointer.every(Number.isFinite)) return {point: [...memory.pointer] as Vec3, source: 'pointer'};
   if (memory.last) return {point: [...memory.last.position] as Vec3, source: 'last-tip'};
   if (memory.other?.inserted) return {point: [...memory.other.position] as Vec3, source: 'other-tip'};
+  if (memory.planned && memory.planned.length === 3) return {point: [...memory.planned] as Vec3, source: 'planned-opening'};
   if (memory.site) return {point: [...memory.site.position] as Vec3, source: 'prepared-site'};
   return null;
 }

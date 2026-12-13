@@ -33,7 +33,7 @@ test('Save and Add data are hidden in the Sandbox; the session is held across ta
   assert.match(app,/\{!sandboxShowing&&<button\s+className="header-button"\s+onClick=\{addData\}/);
   assert.match(app,/\{hasStudy && !sandboxShowing && <button\s+className="header-button save-button"/);
   assert.match(app,/!!sandboxSource \|\| \(workbenchTab === "rehearsal" && rehearsalModel==='standard'/,'the hook stays enabled while another tab shows');
-  assert.match(app,/sandbox \? \(workbenchTab === "rehearsal" \? 'visible' : 'away'\) : false\);/);
+  assert.match(app,/sandbox \? \(workbenchTab === "rehearsal" \? 'visible' : 'away'\) : false, openingPlan\);/);
   assert.match(app,/useEffect\(\(\)=>\{if\(sandbox&&workbenchTab!=="rehearsal"\)leaveSandbox\(\);\},\[sandbox,workbenchTab\]\);/,'leaving the tab pauses');
   assert.match(app,/caseData=\{linkedOperative\?native\.volume:sandboxAway\?displayedCase:/,'another tab never draws the Sandbox state');
 });
@@ -41,7 +41,7 @@ test('Save and Add data are hidden in the Sandbox; the session is held across ta
 test('a prepared start passed at launch lands in the Sandbox; the flag reaches the renderer from the main process',()=>{
   assert.match(main,/process\.argv\.includes\('--sandbox'\)\)additionalArguments\.push\('--rl-sandbox'\)/);
   assert.match(preload,/sandboxLaunch: typeof process !== 'undefined' && !!process\.argv\?\.includes\('--rl-sandbox'\)/);
-  assert.match(app,/sandboxLaunch\.current&&\(source\.metadata\.integrated_rehearsal as \{stage\?:string\}\|undefined\)\?\.stage==='prepared_exposure_assumed'/);
+  assert.match(app,/sandboxLaunch\.current&&isSandboxStart\(source\.metadata\)/);
 });
 
 test('the main process keeps Sandbox work out of the unsaved-workspace prompts and lets the retained baseline through',()=>{
@@ -73,4 +73,25 @@ test('entering the Sandbox from Rehearse asks in the app only for the user\'s ow
   assert.match(main,/if\(args\.discardUnsaved===true\)\{await episodeIpc\.withStopped\('Workspace navigation\.',async\(\)=>\{rehearsalUnsaved\.saved\(\);\}\);\}\s*else if\(!await allowNavigation\(\)\)return null;/);
   assert.match(preload,/rehearsalUnsaved: \(\) => ipcRenderer\.invoke\('research:rehearsalUnsaved'\)/);
   assert.match(read('../electron/rehearsal-unsaved.cjs'),/'inspect','resumeSavedState','preview'/);
+});
+
+test('an intact start is a Sandbox start everywhere a prepared one is, and the world switch ends the session before it loads the sibling',()=>{
+  assert.doesNotMatch(app,/stage==='prepared_exposure_assumed'/,'no stage is spelled out in the app: isSandboxStart owns it');
+  assert.match(app,/isSandboxStart\(payload\.metadata\)\);\n  const native=/,'the Rehearse route recognises both');
+  const sw=app.slice(app.indexOf('async function switchSandboxWorld'),app.indexOf('/** Retry after the research engine stopped'));
+  assert.ok(sw.indexOf('surgical.sandbox.end()')>0&&sw.indexOf('surgical.sandbox.end()')<sw.indexOf('api.sandboxSwitchWorld('),'the lifecycle owner ends the session first');
+  assert.match(sw,/keepSandboxOnInstall\.current = true/,'the Sandbox survives the case change');
+  assert.match(sw,/await reopenForSandbox\(\)/,'a failed switch reopens the world in hand');
+  assert.match(app,/!keepNativeStudy&&!keepSandboxOnInstall\.current&&source\.caseHash!==activeCaseHash\.current\)setSandbox\(false\)/);
+  const enter=app.slice(app.indexOf('async function enterSandbox'),app.indexOf('/** Switch to the other world'));
+  assert.match(enter,/sandboxEntryWorld\(worldInfo\?\.current \?\? null, worldInfo\?\.siblings \?\? \[\]\)/,'entering opens the intact world when one exists');
+  assert.match(main,/handle\('sandboxWorlds'/);assert.match(main,/handle\('sandboxSwitchWorld'/);
+  assert.match(preload,/sandboxWorlds: args => ipcRenderer\.invoke\('research:sandboxWorlds', args\)/);
+  assert.match(app,/start=\{startInfo\} world=\{sandbox&&startInfo/);
+});
+
+test('a Sandbox opened while Rehearse is still resuming the field reopens it with its start retained',()=>{
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8');
+  assert.match(hook,/preparedSource\.current===current\.current\.source\|\|plainResume\.current===current\.current\.source\)&&!baseline\.current/);
+  assert.match(hook,/plainResume\.current=source;void run\('resumeSavedState'\)/);
 });

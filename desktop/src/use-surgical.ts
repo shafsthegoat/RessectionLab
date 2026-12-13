@@ -1,5 +1,5 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
-import {bodyNoun,bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs,workingSourceText} from './sandbox.ts';
+import {bodyNoun,bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs,workingSourceText} from './sandbox.ts';
 import type {BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -89,8 +89,8 @@ export async function viewFieldDigests(a:Record<string,unknown>,b:Record<string,
   return out;
 }
 
-export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false,initialPrepared=false,sandbox:SandboxHook=false){
-  const preparedSource=useRef<ViewerVolume|null>(null);
+export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false,initialPrepared=false,sandbox:SandboxHook=false,plan:{pilotCenterRasMm?:readonly number[]}|null=null){
+  const preparedSource=useRef<ViewerVolume|null>(null),plainResume=useRef<ViewerVolume|null>(null);
   const [result,setResult]=useState<SurgicalResponse|null>(null),[requestPending,setPending]=useState(false),[error,setError]=useState<string|null>(null);
   const [replayRequestPending,setReplayPending]=useState(false);
   const replayPendingLease=useRef<number|null>(null);
@@ -121,7 +121,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const [fullCaseVersion,setFullCaseVersion]=useState(0);
   const [playbackVersion,setPlaybackVersion]=useState(0);
   function pauseFullCase(){if(fullCaseComputation.current.scenario){fullCaseComputation.current.pause();setFullCaseVersion(n=>n+1);}}
-  const generation=useRef(0),busy=useRef(false),current=useRef({source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly,sandbox});current.current={source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly,sandbox};
+  const generation=useRef(0),busy=useRef(false),current=useRef({source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly,sandbox,plan});current.current={source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly,sandbox,plan};
   // Sandbox: whether an idle episode should be running (the user's intent), the prepared start a reset returns to,
   // and the transitions in progress. The engine's own pause state is episodeStatus.paused (its events, never a guess).
   const sandboxIntent=useRef<'run'|'paused'>('run');
@@ -929,6 +929,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     return {send:goal=>sendGoalAndWait(owner,goal,stale),hand:name=>handNow(owner,name)};
   }
   /** Whether the lifecycle has moved (pause, reset, end) since a sequence began: it then stops where it is. */
+  /** An intact start's planned opening on the displayed scalp: the working point of F while no pointer, tip or other hand defines one. */
+  function plannedSite(){return plannedOpeningSite(current.current.plan,current.current.result?.view?.operativeExposureV1?.exteriorNormalRas,surfaceAhead);}
   function staleSince(){const life=sandboxLifecycle(),epoch=life.epoch;return ()=>life.epoch!==epoch||life.working;}
   /** F: bring the hand's tool to a stand-off a few millimetres clear of the working point (pointer surface, the hand's last tip, the
    * other hand's tip, the prepared site), through `place` and `move` goals only, and say what happened on the hand's card. */
@@ -947,7 +949,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const grip=gripNear(view,pointer,view?.catalog.find(t=>t.id===mine?.instrument)?.effect);
       const planned=planBring(slot,{pointer,grip,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
         otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[slot],admitted:handMemory.current.admitted[slot],inserted:!!mine?.inserted,
-        site:handMemory.current.site,baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
+        site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
       const result=await bringWithApproaches(bringPort(owner,stale),slot,[planned.plan,...planned.alternatives],stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
       for(const p of result.refused)(handMemory.current.refused[slot]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
@@ -995,7 +997,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         // Where the old tool was working; else the rules of F (the hand's last tip, the other hand's tip, the prepared site).
         const planned=planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
           otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[name],admitted:handMemory.current.admitted[name],
-          site:handMemory.current.site,baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
+          site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
         if(!planned.ok)return {ok:false,message:planned.message};
         const brought=await bringWithApproaches(bringPort(owner,stale),name,[planned.plan,...planned.alternatives],progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
         for(const p of brought.refused)(handMemory.current.refused[name]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
@@ -1099,7 +1101,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     return pose?{position:[...pose.position],quaternion:[...pose.quaternion]} as SurgicalPose:null;
   }
   /** Rehearse already resumed this prepared field without retaining a baseline: the Sandbox needs a fresh resume. */
-  const practiceResumed=()=>!!current.current.source&&preparedSource.current===current.current.source&&!baseline.current;
+  // A Rehearse resume still in flight counts: the Sandbox then reopens the field with its start retained (the plain resume sets no baseline).
+  const practiceResumed=()=>!!current.current.source&&(preparedSource.current===current.current.source||plainResume.current===current.current.source)&&!baseline.current;
   function startPlayback(){
     const c=current.current;
     if(!c.enabled||!c.source||responseSource.current!==c.source||!c.result||busy.current||manualRequests.current||c.displayFailed||(c.result.verification?.readOnly&&!reconstructedPrefix(c.result))||desired.current.preview||desired.current.result!==c.result)return false;
@@ -1135,7 +1138,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(initialPrepared&&preparedSource.current!==source){
       setSlot('right');
       if(current.current.sandbox!==false)void openForSandbox();
-      else void run('resumeSavedState').then(ok=>{if(ok)preparedSource.current=source;});
+      else{plainResume.current=source;void run('resumeSavedState').then(ok=>{if(plainResume.current===source)plainResume.current=null;if(ok)preparedSource.current=source;});}
     }else void run(initialArchivePreview?'inspectArchive':'inspect');
   }else {stopPlayback();replayPendingLease.current=null;setReplayPending(false);generation.current++;requestQueue.current?.invalidate();busy.current=false;displayAdmission.current.invalidate();setResult(null);setPending(false);setDesiredPreview(null);setDesiredPreviewOutcome(null);setPreview(null);setPreviewOutcome(null);}},[source,enabled,api?.surgicalRehearsal,initialArchivePreview,initialPrepared]);
   const view=enabled&&acceptedResponseSource.current===source&&result?.caseHash===source?.caseHash?result?.view??null:null;

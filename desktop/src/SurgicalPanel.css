@@ -228,3 +228,8 @@
   border:1px solid #2f5560;color:#c6e4df;white-space:nowrap}
 .sandbox-depth-chip[data-depth-state="touching"]{border-color:#dcb77f;color:#f0d9aa}
 .sandbox-depth-chip[data-depth-state="inside"]{border-color:#d98b72;color:#f7c3b3}
+.sandbox-world{display:grid;gap:5px}
+.sandbox-world-switch{display:flex;align-items:stretch;gap:5px}
+.sandbox-world-switch button{flex:1 1 0;font-size:12px;line-height:1.2;padding:5px 6px}
+.sandbox-world-name{align-self:center;color:#9aa6ad;font-size:12px}
+.sandbox-start{margin:0}

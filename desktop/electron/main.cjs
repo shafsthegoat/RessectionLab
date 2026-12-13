@@ -10,6 +10,7 @@ const {surgicalTimeoutMs}=require('./surgical-timeout.cjs');
 const {runFrozenCusa,loadFrozenWorkspace}=require('./frozen-cusa.cjs');
 const {randomUUID}=require('node:crypto');
 const path = require('node:path');
+const {findWorlds: findSandboxWorlds} = require('./sandbox-worlds.cjs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
@@ -179,6 +180,29 @@ function bindOperations() {
     // The renderer asked in the app and the user chose to discard: stop the episode, then the work is gone.
     if(args.discardUnsaved===true){await episodeIpc.withStopped('Workspace navigation.',async()=>{rehearsalUnsaved.saved();});}
     else if(!await allowNavigation())return null;
+    const source=await engine.request('loadCase',{path:filename},300000);
+    rememberReplayMode(source);
+    casePaths.set(source.caseHash,filename);
+    return source;
+  });
+  // The other worlds of this Sandbox patient (an intact head and a prepared exposure), found through the receipts beside the open start.
+  const sandboxWorldPaths=new Map();
+  handle('sandboxWorlds', async args=>{
+    args=plainArgs(args,['caseHash']);
+    const filename=casePaths.get(args.caseHash);
+    sandboxWorldPaths.clear();
+    if(!filename||args.caseHash!==currentCaseHash)return null;
+    const worlds=await findSandboxWorlds(filename).catch(()=>null);
+    if(!worlds)return null;
+    for(const sibling of worlds.siblings)sandboxWorldPaths.set(sibling.world,sibling.path);
+    return {current:worlds.current,siblings:worlds.siblings.map(sibling=>sibling.world)};
+  });
+  // Open the other world's start for the Sandbox. The renderer ended the session first; this is the same load as a reopen.
+  handle('sandboxSwitchWorld', async args=>{
+    args=plainArgs(args,['caseHash','world']);
+    const filename=sandboxWorldPaths.get(args.world);
+    if(!filename||args.caseHash!==currentCaseHash)throw new Error('That world is not offered for the open Sandbox');
+    if(!await allowNavigation())return null;
     const source=await engine.request('loadCase',{path:filename},300000);
     rememberReplayMode(source);
     casePaths.set(source.caseHash,filename);

@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {MousePointer2,Move3d,Pause,Play,RotateCcw} from 'lucide-react';
 import {LiveManipulation} from './LiveManipulation';
+import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
@@ -30,6 +31,32 @@ export function ToolTray({c,slot,disabled,reason}:{c:SurgicalController;slot:str
   </div>;
 }
 
+/** The World switch of the Sandbox panel: the current start and its sibling for the same patient and plan. */
+export interface SandboxWorldControl {options:SandboxWorldOption[];start:SandboxStartInfo|null;opening:SandboxWorldId|null;error:string|null;onSwitch:(id:SandboxWorldId)=>void}
+function WorldSwitch({world,working}:{world:SandboxWorldControl;working:boolean}) {
+  const [asking,setAsking]=useState<SandboxWorldId|null>(null);
+  useEffect(()=>{
+    if(!asking)return;
+    const listener=(event:KeyboardEvent)=>{if(event.code==='Escape')setAsking(null);};
+    window.addEventListener('keydown',listener);
+    return ()=>window.removeEventListener('keydown',listener);
+  },[asking]);
+  const label=world.start?.kind==='intact'?<p className="surgical-note sandbox-start" aria-label="Start">{world.start.label}</p>:null;
+  if(world.options.length<2)return label;
+  const target=world.options.find(option=>option.id===asking);
+  return <div className="sandbox-world">
+    <div role="group" aria-label="World" className="practice-mode sandbox-world-switch"><span className="sandbox-world-name">World</span>
+      {world.options.map(option=><button key={option.id} type="button" aria-pressed={option.current} disabled={working||!!world.opening}
+        title={option.current?'The world of this session':'Switch to this world · this session is discarded'} onClick={()=>{if(!option.current)setAsking(option.id);}}>{option.label}</button>)}</div>
+    {target&&<p role="alert" className="sandbox-confirm"><span>Switch world · this Sandbox session is discarded</span>
+      <button type="button" aria-label={`Switch to ${target.label}`} onClick={()=>{setAsking(null);world.onSwitch(target.id);}}>Switch</button>
+      <button type="button" onClick={()=>setAsking(null)}>Keep working</button></p>}
+    {label}
+    {world.opening&&<p role="status" className="surgical-note">Opening the {world.opening==='intact'?'intact head':'prepared exposure'}…</p>}
+    {world.error&&<p role="alert" className="surgical-warning">{world.error}</p>}
+  </div>;
+}
+
 /** What stopped the session, in plain words, with the way on: Retry the step that failed, or leave the Sandbox. */
 export function SandboxFault({c,onLeave,onRestartEngine}:{c:SurgicalController;onLeave?:()=>void;onRestartEngine?:()=>void}) {
   const fault=c.sandbox.fault;
@@ -46,7 +73,7 @@ export function SandboxFault({c,onLeave,onRestartEngine}:{c:SurgicalController;o
 
 /** The Sandbox's own controls: status, Pause/Resume and Reset, Operate/Navigate, the two hands with their tool tray and the
  * steering pad. Everything else the panel shows (exposure label, tool settings, view controls) is the Rehearse panel's own. */
-export function SandboxControls({c,blocked,params,onLeave,onRestartEngine}:{c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void;onRestartEngine?:()=>void}) {
+export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=null}:{world?:SandboxWorldControl|null;c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void;onRestartEngine?:()=>void}) {
   const sandbox=c.sandbox,view=c.view,status=sandbox.status;
   const [confirming,setConfirming]=useState(false);
   const [,setTick]=useState(0);
@@ -129,6 +156,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine}:{c:Su
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
     data-sandbox-baseline={sandbox.baselineRetained?'retained':'missing'} data-sim-seconds={sandbox.clockS??undefined}
     data-episode-id={c.episode?.episodeId}>
+    {world&&<WorldSwitch world={world} working={working}/>}
     <div className="sandbox-top">
     <p role="status" className="sandbox-status"><strong>{status.text}</strong>{status.clock&&<> · {status.clock}</>}
       <span className="surgical-note sandbox-model"> · Research model · uncalibrated</span></p>
@@ -140,7 +168,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine}:{c:Su
         {paused?<Play size={14} aria-hidden="true"/>:<Pause size={14} aria-hidden="true"/>}<span>{paused?'Resume':'Pause'}</span><kbd>K</kbd>
       </button>
       <button type="button" onClick={()=>setConfirming(true)} disabled={working||!!unavailable||!sandbox.baselineRetained} aria-label="Reset"
-        title={sandbox.baselineRetained?'Return to the prepared start':'This session retained no prepared start'}>
+        title={sandbox.baselineRetained?'Return to this world\'s start':'This session retained no prepared start'}>
         <RotateCcw size={14} aria-hidden="true"/><span>Reset</span>
       </button>
     </div>
