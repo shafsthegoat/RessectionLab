@@ -112,9 +112,9 @@ const episodeMode = argv.includes('--episode');
 const cutRevisit = argv.includes('--cut-revisit');
 const untimedRevisit = argv.includes('--untimed-cut-revisit');
 const saveReopen = argv.includes('--save-reopen');
-// --record-ms N (with --episode): a hidden capture of the whole window every N ms as JPEG under OUTPUT/frames (the
-// runner encodes them to MP4). Performance reported for a recorded session includes capture overhead.
+// --record-ms N captures the whole window. Cut/revisit streams directly to MP4, other episodes write JPEGs.
 const recordMs = Number(option('--record-ms') ?? 0);
+assert(Number.isFinite(recordMs) && recordMs >= 0, 'Use a nonnegative capture interval');
 const scenarioSeconds = Number(option('--duration') ?? 60);
 const configuration = option('--configuration') ?? 'current';
 const scenarioLib = require('./live-scenario.cjs');
@@ -168,12 +168,13 @@ let captureEnvironment;
 function cutRevisitEnvironment() {
   const swap = execFileSync('/usr/sbin/sysctl', ['-n', 'vm.swapusage'], {encoding: 'utf8'}).trim();
   const used = /used = ([\d.]+)M/.exec(swap);
-  captureEnvironment = {at: new Date().toISOString(), swap, swapUsedMiB: used ? Number(used[1]) : null, loadAverage: os.loadavg()};
+  captureEnvironment = {at: new Date().toISOString(), timed: !untimedRevisit, swap,
+    swapUsedMiB: used ? Number(used[1]) : null, loadAverage: os.loadavg()};
   fs.writeFileSync(path.join(output, 'capture-environment.json'), JSON.stringify(captureEnvironment, null, 2));
   return captureEnvironment.swapUsedMiB !== null && captureEnvironment.swapUsedMiB <= 2048;
 }
 if (untimedRevisit) {
-  assert(episodeMode && cutRevisit && recordMs === 0, '--untimed-cut-revisit takes stills from an episode without a video');
+  assert(episodeMode && cutRevisit, '--untimed-cut-revisit requires --episode --cut-revisit');
   cutRevisitEnvironment();
 }
 if (cutRevisit && !untimedRevisit) {
@@ -432,6 +433,7 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       eventKinds: Array.isArray(result?.outcome?.events) ? [...new Set(result.outcome.events.map(e => e?.kind).filter(Boolean))] : null,
       elapsedSeconds: result?.view?.metrics?.elapsedSeconds ?? result?.viewDelta?.patches?.metrics?.find(op => op[0].length === 1 && op[0][0] === 'elapsedSeconds')?.[1], worldTicks: result?.view?.steppingModelV1?.worldTicks ?? null,
       stepping: result?.view?.steppingModelV1?.label ?? null, viewDelta: !!result?.viewDelta,
+      steppingRevision: result?.view?.steppingModelV1?.revision, worldClockHz: result?.view?.steppingModelV1?.worldClockHz,
       removalModel: result?.view?.removalModelV1?.label ?? null, removalFieldRows: result?.viewDelta?.removalFieldV1Changed?.length ?? null,
       patchedFields: result?.viewDelta?.patches ? Object.keys(result.viewDelta.patches) : null,
       viewFieldsSent: result?.view ? Object.keys(result.view).length : null};
@@ -1676,26 +1678,37 @@ app.on('browser-window-created', (_, win) => {
       report.clock = {offset: clock.offset, maxErrorMs: clock.maxErrorMs};
       report.gpu = app.getGPUFeatureStatus();
       await until("!!document.querySelector('.rl-viewer canvas') && !document.querySelector('.viewer-loading')", 300000);
+      const enterAt = wall();
       await press('Rehearse');
-      // A warm verified source and a cache-miss checkpoint have separate production controls.
+      // A prepared package resumes on entry. Other checkpoints and verified sources have explicit controls.
       const resumeLabel = 'Resume saved state for practice', verifiedLabel = 'Practice from this verified state';
-      await until(`!!(${byName(resumeLabel)}) || (!!(${byName(verifiedLabel)}) && !(${byName(verifiedLabel)}).disabled)`, 300000);
-      const resumeButton = await js(`!!(${byName(resumeLabel)})`) ? resumeLabel : verifiedLabel;
+      const prepared = `document.querySelector('.surgical-panel .rehearsal-state strong')?.textContent==='Prepared field' && !!document.querySelector('[data-practice-episode]')`;
+      await until(`(${prepared}) || !!(${byName(resumeLabel)}) || (!!(${byName(verifiedLabel)}) && !(${byName(verifiedLabel)}).disabled)`, 300000);
+      const automatic = await js(prepared);
+      const resumeButton = automatic || await js(`!!(${byName(resumeLabel)})`) ? resumeLabel : verifiedLabel;
       const startCommand = resumeButton === resumeLabel ? 'resumeSavedState' : 'practice';
-      await choose('Practice stepping law', stepping);
-      if (configuration !== 'current') assert.equal(await choose('Practice configuration', configuration), configuration);
-      if (removalField) { await press('Practice removal field'); await until(`(${byName('Practice removal field')}).checked`); }
-      if (fluidLaw) { await press('Practice fluid law 2'); await until(`(${byName('Practice fluid law 2')}).checked`); }
-      const resumeAt = wall();
-      await press(resumeButton);
+      let resumeAt = enterAt;
+      if (automatic) {
+        assert(episodeMode && configuration === 'current' && !removalField && !fluidLaw,
+          'Prepared fields run with their saved declarations in episode mode');
+      } else {
+        await choose('Practice stepping law', stepping);
+        if (configuration !== 'current') assert.equal(await choose('Practice configuration', configuration), configuration);
+        if (removalField) { await press('Practice removal field'); await until(`(${byName('Practice removal field')}).checked`); }
+        if (fluidLaw) { await press('Practice fluid law 2'); await until(`(${byName('Practice fluid law 2')}).checked`); }
+        resumeAt = wall();
+        await press(resumeButton);
+      }
       await wait(() => {
         const row = report.ipc.find(r => r.command === startCommand);
         if (row?.error) throw Error(row.error);
         return !!row?.stateId;
       }, 'editable practice state', 300000);
       const resumed = report.ipc.find(r => r.command === startCommand);
+      if (automatic) assert(resumed.steppingRevision === 3 && resumed.worldClockHz === 40,
+        'Prepared episode must have saved revision 3 at 40 Hz');
       report.provenance = startCommand === 'practice' ? 'Practice from a verified state' : 'Resumed from a saved state, not replay-verified';
-      report.resume = {bridgeMs: resumed.received - resumed.started, clickToResponseMs: resumed.received - resumeAt,
+      report.resume = {automatic, bridgeMs: resumed.received - resumed.started, clickToResponseMs: resumed.received - resumeAt,
         position: resumed.position, stateId: resumed.stateId, stepping: resumed.stepping};
       await ready(resumed.stateId);
       report.resume.clickToVisibleMs = wall() - resumeAt;
@@ -1801,7 +1814,7 @@ app.on('browser-window-created', (_, win) => {
             recording.paused = false;
           }
         };
-        if (cutRevisit && !untimedRevisit) {
+        if (cutRevisit && recordMs > 0) {
           const video = spawn('ffmpeg', ['-hide_banner','-loglevel','error','-y','-use_wallclock_as_timestamps','1',
             '-f','image2pipe','-framerate','1000','-vcodec','mjpeg','-i','pipe:0','-fps_mode','vfr','-threads','2',
             '-c:v','libx264','-preset','ultrafast','-crf','21','-pix_fmt','yuv420p','-movflags','+faststart',
@@ -1857,7 +1870,7 @@ app.on('browser-window-created', (_, win) => {
           appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()), durationS: scenarioSeconds, seed: trialSeed, log: (...a) => console.log(...a),
           cutRevisit, onMilestone: cutRevisit ? captureMilestone : undefined});
         if (captureEnvironment) report.episode.captureEnvironment = captureEnvironment;
-        if (untimedRevisit) report.episode.recording = {untimed:true, failures:0, milestoneStills};
+        if (untimedRevisit && !recordMs) report.episode.recording = {untimed:true, failures:0, milestoneStills};
         for (const row of report.episode.outcomes) {
           const diagnostic = report.episodeGoalDiagnostics.find(g => g.episodeId === row.episodeId && g.setSeq === row.setSeq && g.slot === row.slot);
           row.reason = diagnostic?.reason ?? null;
@@ -1873,7 +1886,7 @@ app.on('browser-window-created', (_, win) => {
           await delay(3000);   // the committed endpoint drawn after the episode ends
           recording.stop = true; await recording.done;
           const f = recording.frames;
-          report.episode.recording = {intervalMs: recordMs, frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
+          report.episode.recording = {untimed:untimedRevisit, intervalMs: recordMs, frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
             missed:recording.missed,failures:recording.failures,
             rendererTimeMs:f.map(toRenderer),meanIntervalMs: f.length > 1 ? (f.at(-1) - f[0]) / (f.length - 1) : null,
             ...(cutRevisit?{milestoneStills:milestoneStills.map(still=>still.view==='operative'
@@ -1927,7 +1940,7 @@ app.on('browser-window-created', (_, win) => {
             await press('Rehearse');
             let inspection;
             await wait(() => {
-              inspection = report.ipc.find(row => row.command === 'inspect' && row.started >= report.loadedEpisode.completed);
+              inspection = report.ipc.find(row => ['inspect','resumeSavedState'].includes(row.command) && row.started >= report.loadedEpisode.completed);
               return inspection;
             }, 'saved practice workspace inspected', 60000);
             if (inspection.error?.includes('CACHE_MISS')) {
@@ -1937,8 +1950,8 @@ app.on('browser-window-created', (_, win) => {
               await press(resumeLabel);
             } else {
               if (inspection.error) throw Error(inspection.error);
-              assert.equal(inspection.stateId, before.display.stateId, 'Verified workspace opened at its saved endpoint');
-              outcome.reopenMode = 'verified workspace';
+              assert.equal(inspection.stateId, before.display.stateId, 'Workspace opened at its saved endpoint');
+              outcome.reopenMode = inspection.command === 'resumeSavedState' ? 'prepared field resume' : 'verified workspace';
             }
             await ready(before.display.stateId, 60000);
             await paint();

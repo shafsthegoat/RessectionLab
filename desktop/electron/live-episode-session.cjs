@@ -468,9 +468,10 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
   }
   out.coverage=episodeCoverage(out);
   // Leave: the production control ends the episode; its committed endpoint is inspected and shown.
-  if (await js(`!!(${byName('End episode')})`)) {
+  const stop = await js(`!!(${byName('Stop live practice')})`) ? 'Stop live practice' : 'End episode';
+  if (await js(`!!(${byName(stop)})`)) {
     const at = await now();
-    await press('End episode');
+    await press(stop);
     await wait(() => js(`window.__episodeHarness.ends.some(e=>e.at>=${at})`), 'episode end', 45000).catch(() => {});
   }
   out.ends = await js('window.__episodeHarness.ends');

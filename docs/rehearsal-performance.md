@@ -4311,8 +4311,10 @@ records swap and load before starting video and declines the run above
 2 GiB of used swap. While the harness takes an oblique photograph it
 pauses video capture and restores the operative camera before resuming.
 The operative stills must show the same camera through all five moments.
-Use `--untimed-cut-revisit` in place of `--record-ms 1` for stills and
-functional checks under load.
+Use `--untimed-cut-revisit` for visual and functional checks under load.
+It takes stills alone unless paired with `--record-ms 1`, which also
+streams an untimed video. The summary omits performance measurements for
+both untimed modes. Add `--stills` for the three views after commit.
 
 The A4 receipt classifies hand commands and keeps the commands behind each timed input. An applied command has
 a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.

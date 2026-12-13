@@ -158,6 +158,10 @@ function scenarioText(row) {
 function summarize(dir) {
   const run = JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
   if(run.episode){
+    if (run.episode.recording?.untimed || run.episode.captureEnvironment?.timed === false) {
+      return {dir, kind:'episode', untimed:true, checks:run.manipulationChecks, errors:run.errors,
+        frames:run.episode.recording?.frames, captureFailures:run.episode.recording?.failures};
+    }
     const {episode:e}=run,end=e.ends?.at(-1)?.summary,m=e.measured?.meter,trace=e.measured?.harness;
     const timing = values => ({...stat(values),max:rank(values,1)});
     const active = (e.memory??[]).filter(row=>row.fields?.buffers>0);
