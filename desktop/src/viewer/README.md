@@ -961,7 +961,7 @@ Prepared exposures retain their declared aperture. Framing runs on request witho
 During a live episode the solid instrument meshes follow accepted POSE packets while anatomy waits for
 its next complete sample. The tissue remains marked stale during that wait. When an exchange descriptor
 is pending, the current mesh follows the accepted pose until the new mesh is ready. In the practice
-microscope, only a withdrawn instrument becomes translucent and stops casting a shadow.
+microscope, a withdrawn instrument keeps its accepted pose but leaves the visible field.
 An inserted instrument stays solid through hand selection, deactivation and commit.
 Its geometry and accepted RAS transform stay attached to the tracked instrument. The editable proposal
 is drawn beside the operative field at the focal depth. A handle drag maps back to the actual proposed

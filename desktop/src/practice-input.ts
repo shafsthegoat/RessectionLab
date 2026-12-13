@@ -444,8 +444,14 @@ export function matchesResumedState(child: SurgicalResponse, worldClockHz?: numb
   if (!episode || !resumed || resumed.replayVerified !== false || resumed.episodeId !== child.branchId ||
     child.branchId !== episode.episodeId || episode.parent.position !== resumed.position ||
     episode.parent.stateId !== resumed.stateId || episode.parent.branchId !== resumed.sourceBranchId ||
-    child.readOnly || child.verification?.readOnly || child.playback) return false;
+    child.verification?.readOnly || child.playback) return false;
   const n = child.position - resumed.position, v = child.view;
+  // An obstructed opening is inspectable only at its unchanged, withdrawn checkpoint.
+  if (child.readOnly || child.preparedViewOnlyReason !== undefined) {
+    if (!child.readOnly || !child.preparedViewOnlyReason || child.practiceAdmission?.available !== false ||
+        !v.operativeExposureV1?.preparedExposure || n !== 0 || !v.slots?.left || !v.slots?.right ||
+        Object.values(v.slots).some(hand=>hand.inserted || hand.active)) return false;
+  }
   if (!Number.isInteger(n) || n < 0 || n > declarations(worldClockHz, removalField, fluidLaw)) return false;
   if (worldClockHz !== undefined && (v.steppingModelV1?.revision !== revision || v.steppingModelV1.worldClockHz !== worldClockHz) ||
     removalField && v.removalModelV1?.model !== 'removalFieldV1' || fluidLaw && v.fluidLawModelV1?.revision !== requestedFluidRevision(fluidLaw)) return false;

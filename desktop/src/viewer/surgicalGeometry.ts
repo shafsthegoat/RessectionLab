@@ -34,39 +34,6 @@ export function updateSurgicalToolMesh(group:THREE.Group,slot:SurgicalSlot,ghost
   accent?.color.set(ghost?'#95f4ce':group.userData.planarBladeContactGeometry?(slot.planarBladeGeometry?.inContact?SURGICAL_EFFECT_COLORS.contact:'#41677a'):slot.active?'#e0b35d':'#41677a');
 }
 
-const contextualTools = new WeakMap<THREE.Group,{
-  materials: Map<THREE.Material,{opacity:number;transparent:boolean;depthWrite:boolean}>;
-  shadows: Map<THREE.Mesh,boolean>;
-}>();
-
-/** Keep the accepted pose while a withdrawn shaft crosses the microscope field. */
-export function contextualInstrument(group:THREE.Group,contextual:boolean):void {
-  const held=contextualTools.get(group);
-  if(!contextual){
-    if(!held)return;
-    for(const [material,original] of held.materials){Object.assign(material,original);material.needsUpdate=true;}
-    for(const [mesh,casts] of held.shadows)mesh.castShadow=casts;
-    contextualTools.delete(group);
-    return;
-  }
-  if(held)return;
-  const materials=new Map<THREE.Material,{opacity:number;transparent:boolean;depthWrite:boolean}>();
-  const shadows=new Map<THREE.Mesh,boolean>();
-  group.traverse(object=>{
-    if(!(object instanceof THREE.Mesh))return;
-    shadows.set(object,object.castShadow);
-    object.castShadow=false;
-    for(const material of Array.isArray(object.material)?object.material:[object.material]){
-      if(materials.has(material))continue;
-      materials.set(material,{opacity:material.opacity,transparent:material.transparent,depthWrite:material.depthWrite});
-      material.opacity*=.18;
-      material.transparent=true;
-      material.depthWrite=false;
-      material.needsUpdate=true;
-    }
-  });
-  contextualTools.set(group,{materials,shadows});
-}
 /** Illustrative working-part motion only. The instrument's recorded root pose
  * never changes; paused review restores the commanded jaw geometry. */
 export function updateSurgicalToolAnimation(group:THREE.Group,sourceSeconds:number|null,intervalProgress:number|null):void {

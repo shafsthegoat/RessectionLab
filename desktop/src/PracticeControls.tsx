@@ -128,6 +128,8 @@ export function PracticeControls({c, blocked, settings, params, duration, prepar
     {view.steppingModelV1?.revision===3&&!liveAvailable&&<p className="surgical-note">Live manipulation requires the binary state stream.</p>}
     {liveEpisode&&<p className="surgical-note">Live controls use the episode clock. The duration setting applies to checked actions such as Apply tool.</p>}
     </OtherControls>
+    {/* Keep the steering target above status rows that appear and wrap during a gesture. */}
+    {inputMode === 'live' && liveAvailable && <LiveManipulation key={c.slot + ':' + slot.instrument} c={c} blocked={blocked} params={params}/>}
     {c.episode && <div role="status" className="practice-hold-status" data-episode-id={c.episode.episodeId}
       data-episode-outcome={c.episode.last ? `${c.episode.last.goal}:${c.episode.last.status}:${c.episode.last.outcomeClass ?? ''}` : ''}>
       {preparedEntry?'Instrument in use':'Episode running'}{c.episode.behind ? (preparedEntry?' · simulation slower than real time':' · engine behind real time') : ''}{c.episode.message ? ` · ${c.episode.message}` : ''}
@@ -141,7 +143,7 @@ export function PracticeControls({c, blocked, settings, params, duration, prepar
       {!preparedEntry&&drawnWall.pending&&drawnWall.wallRevision!==null?' · newer wall pending':''}
     </p>}
     {!!pendingSlots.length&&<p className="surgical-note" role="status">{preparedEntry?'Instrument view is catching up':'Instrument geometry pending'} · {pendingSlots.map(slot=>`${slot} hand`).join(', ')}</p>}
-    {inputMode === 'live' && liveAvailable ? <LiveManipulation key={c.slot + ':' + slot.instrument} c={c} blocked={blocked} params={params}/> :
+    {inputMode === 'live' && liveAvailable ? null :
     continuous ? <PracticeHoldControls c={c} blocked={blocked} params={params} onRequest={(action,origin)=>{
       setRequest({action,position:origin.position,previousOutcome:origin.outcome});
     }}/> :

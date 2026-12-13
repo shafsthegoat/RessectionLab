@@ -2471,7 +2471,8 @@ export default function App() {
             ? "Local engine stopped · Reopen the app to reconnect"
             : hydrating
               ? "Transferring source imaging to the local viewer…"
-              : viewingPrepared && message!==WORKSPACE_SAVED_MESSAGE ? (surgical.view?'Prepared field ready':'Opening the rehearsal field…')
+              : viewingPrepared && message!==WORKSPACE_SAVED_MESSAGE ? (surgical.result?.preparedViewOnlyReason?
+                'Prepared field · view only':surgical.view?'Prepared field ready':'Opening the rehearsal field…')
               : native.scanPreview ? native.message : (operation?.message ?? (native.binding?native.message:message))}
         </span>
         {native.scanPreview ? (

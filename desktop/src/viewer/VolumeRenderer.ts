@@ -20,7 +20,7 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {cachedSurface,retainSurface} from './surfaceCache';
 import type {SurfaceDiagnostics} from './surfacePolicy';
 import {applyTubeVesselColor,applyWetVesselFinish,SurgicalFieldResources,SurgicalWetting} from "./surgicalFieldOptics";
-import {contextualInstrument,surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
+import {surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
 import {surgicalFlowGroup,updateSurgicalFlowAnimation} from './surgicalFlowGeometry';
 import {OperativeScenarioScene} from './operativeScenarioScene';
 import type {SurgicalInteraction} from "../surgical-types";
@@ -1158,16 +1158,14 @@ export class VolumeRenderer {
     const view=interaction.preview??interaction.view;
     return interaction.mode==='navigate'&&!!view?.operativeExposureV1&&!view.slots[interaction.selectedSlot]?.inserted;
   }
-  /** During a live episode withdrawal moves the accepted shaft out of the field without suppressing its mesh. */
+  /** Keep withdrawn meshes resident at their accepted poses, outside the microscope display. */
   private presentParkedTools(){
     const surgeon=this.workspaceSettings?.operativeView==='surgeon';
     const interaction=this.surgicalInteraction;
     const live=!!interaction?.view?.episodeDisplay&&!interaction.preview;
     for(const {group} of this.surgicalSlots?.values()??[]){
       const parked=group.userData.parked===true;
-      presentParkedTool(group,!live&&parked,surgeon);
-      // An inserted retractor still occupies the field when the operator steers the other hand.
-      contextualInstrument(group,live&&surgeon&&parked);
+      presentParkedTool(group,parked&&(!live||surgeon));
     }
   }
   /** A host head is a modeled engine scene whose layers declare provenance. */

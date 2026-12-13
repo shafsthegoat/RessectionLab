@@ -612,7 +612,9 @@ app.on('browser-window-created', (_, win) => {
           begin=performance.now();
           await press('Rehearse');
           if(report.preparedPlan?.includes('View only.')){
-            await until(`!!document.querySelector('[aria-label="View-only opening"]')`,180000);
+            await until(`!!document.querySelector('[aria-label="View-only opening"]') ||
+              document.querySelector('.surgical-panel')?.innerText.includes('The prepared field could not be opened.')`,180000);
+            assert(await js(`!!document.querySelector('[aria-label="View-only opening"]')`),'View-only resume failed');
             await sourceFieldReady();
             report.viewOnly=await js(`document.querySelector('[aria-label="View-only opening"]').innerText`);
             assert.equal(await js(`!!(${button('Take instrument')})`),false);

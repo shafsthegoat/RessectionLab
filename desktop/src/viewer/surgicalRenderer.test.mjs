@@ -1253,29 +1253,45 @@ test('live microscope steering places the editable pose beside the accepted inst
   assert.deepEqual(r.surgicalSlots.get('left').group.position.toArray(),input.pose.position);
   assert.ok(r.surgicalGhost.position.clone().sub(r.surgicalGhostOffset).distanceTo(r.controls.target)<1e-9);
 });
-test('only a withdrawn instrument fades in the live microscope, even when steering the other hand',()=>{
-  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
+test('the live microscope hides withdrawn tools and keeps inserted tools visible',()=>{
+  const r=renderer(),input={...interaction(),selectedSlot:'right',mode:'steer',practiceHud:{episodeId:'e'}};
   r.workspaceSettings={operativeView:'surgeon'};
   input.view.episodeDisplay={episodeId:'e',revision:1,fieldRevisions:{}};
   input.view.operativeExposureV1={bodies:{scalp:{seamEdges:[]},bone:{seamEdges:[]},dura:{seamEdges:[]}},exteriorNormalRas:[0,0,1]};
-  input.view.slots.right.inserted=false;
-  input.view.slots.right.position=[-31,16,125];
+  input.view.catalog=[tool('frazier_suction'),tool('cusa'),tool('brain_retractor')];
+  input.view.slots={
+    left:{...slot('frazier_suction'),inserted:false,position:[-31,16,125]},
+    right:{...slot('cusa'),inserted:true},
+  };
   r.setSurgical(input);
-  const group=r.surgicalSlots.get('right').group;
-  const mesh=group.children[0];
-  assert.equal(group.visible,true);
-  assert.deepEqual(group.position.toArray(),[-31,16,125]);
-  assert.equal(mesh.material.opacity,.18);
-  assert.equal(mesh.material.depthWrite,false);
-  assert.equal(mesh.castShadow,false);
-  const placed={...input.view,stateId:'inserted',slots:{...input.view.slots,right:{...input.view.slots.right,inserted:true}}};
-  r.setSurgical({...input,view:placed});
-  assert.equal(r.surgicalSlots.get('right').group,group);
-  assert.deepEqual(group.position.toArray(),[-31,16,125]);
-  assert.equal(mesh.material.opacity,1);
-  assert.equal(mesh.material.depthWrite,true);
-  r.setSurgical({...input,view:{...placed,stateId:'committed',episodeDisplay:undefined}});
-  assert.equal(r.surgicalSlots.get('right').group.children[0].material.opacity,1);
+  const frazier=r.surgicalSlots.get('left').group,cusa=r.surgicalSlots.get('right').group;
+  assert.equal(frazier.visible,false);
+  assert.deepEqual(frazier.position.toArray(),[-31,16,125]);
+  assert.equal(cusa.visible,true);
+  assert.equal(r.surgicalGhost.visible,true);
+
+  const withdrawn={...input.view.slots.right,inserted:false,position:[-4,23,145]};
+  r.acceptPosePacket({loopId:'e',quantum:2,stateId:'withdrawn',persistentEpisode:true,slots:{right:withdrawn}});
+  assert.equal(frazier.visible,false);
+  assert.equal(cusa.visible,false);
+  assert.deepEqual(cusa.position.toArray(),withdrawn.position);
+  const view={...input.view,stateId:'withdrawn',slots:{...input.view.slots,right:withdrawn}};
+  r.setSurgical({...input,view,mode:'navigate'});
+  assert.equal(frazier.visible,false);
+  assert.equal(cusa.visible,false);
+
+  const withRetractor={...view,stateId:'retractor',slots:{...view.slots,left:{...slot('brain_retractor'),inserted:true}}};
+  r.setSurgical({...input,view:withRetractor});
+  const retractor=r.surgicalSlots.get('left').group;
+  assert.equal(retractor.name,'instrument:brain_retractor');
+  assert.equal(retractor.visible,true);
+  assert.equal(retractor.children[0].material.opacity,1);
+  r.acceptPosePacket({loopId:'e',quantum:3,stateId:'reinserted',persistentEpisode:true,slots:{right:input.view.slots.right}});
+  assert.equal(r.surgicalSlots.get('right').group,cusa);
+  assert.equal(cusa.visible,true);
+  assert.equal(cusa.children[0].material.opacity,1);
+  assert.equal(cusa.children[0].material.depthWrite,true);
+  assert.equal(retractor.visible,true);
 });
 test('admission slices run after a presented frame, newest per key, within the slice budget, and hold the settled flag',async()=>{
   const r=renderer(),ran=[];let settled=0;

@@ -111,6 +111,14 @@ test('a resumed saved state is accepted only with its unverified label and its o
     stateId:'state',episodeId:'practice-unique',label:'Resumed from a saved state, not replay-verified'};
   const legacy={...child,savedStateResume:resumed};
   assert(matchesResumedState(legacy));
+  const withdrawn={active:false,inserted:false};
+  const inspection={...legacy,readOnly:true,preparedViewOnlyReason:'SHAFT_COLLISION',practiceAdmission:{available:false},
+    view:{...legacy.view,operativeExposureV1:{preparedExposure:{}},slots:{left:withdrawn,right:withdrawn}}};
+  assert(matchesResumedState(inspection));
+  for(const patch of [{readOnly:false},{practiceAdmission:{available:true}},{verification:{readOnly:true}},
+    {view:{...inspection.view,stateId:'other'}},{view:{...inspection.view,operativeExposureV1:undefined}},
+    {view:{...inspection.view,slots:{left:withdrawn,right:{...withdrawn,inserted:true}}}}])
+    assert.equal(matchesResumedState({...inspection,...patch}),false);
   for (const patch of [{savedStateResume:undefined},{savedStateResume:{...resumed,replayVerified:true}},
     {savedStateResume:{...resumed,episodeId:'other'}},{savedStateResume:{...resumed,stateId:'other'}},{readOnly:true},{position:108}])
     assert.equal(matchesResumedState({...legacy,...patch}),false);

@@ -876,8 +876,10 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
             surface_sha = next(row["sha256"] for row in receipts[stage_key("start")]["outputs"]
                                if row["id"] == "operative-source-surfaces.npz")
             result[PREPARED_SOURCE] = prepared_source(collection, paths["start"], surface_sha)
-            if run:
-                publish(1., "Ready to rehearse")
         if run and corridor is not None:
             result["corridors"] = [published_corridor(corridor)]
+        if ready and run:
+            prepared = result.get("corridors", [{}])[0].get("prepared", {})
+            access = (prepared.get("workingField") or {}).get("cusaAccess")
+            publish(1., "Opening prepared · view only" if access == "view-only" else "Ready to rehearse")
         return result

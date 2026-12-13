@@ -128,6 +128,18 @@ test('eligible paired source uses the single primary staged draft, preserves edi
  }finally{h.close();}
 });
 
+test('the live steering pad precedes changing episode and display warnings',async()=>{
+  const {PracticeControls}=await server.ssrLoadModule('/src/PracticeControls.tsx');
+  const pose={position:[0,0,0],quaternion:[0,0,0,1]};
+  const view={stateId:'accepted',catalog:[],slots:{right:{...pose,instrument:'cusa',grip:[],inserted:true}},
+    operativeExposureV1:{bodies:{}},steppingModelV1:{revision:3},
+    episodeDisplay:{episodeId:'child',hands:{},stale:['history'],slotGeometryPending:['right']}};
+  const c={view,pose,path:[],slot:'right',episodeAvailable:true,episode:{episodeId:'child',behind:true},
+    result:{view,branchId:'child',practiceEpisode:{episodeId:'child',parent:{}}}};
+  const html=renderToStaticMarkup(React.createElement(PracticeControls,{c,preparedEntry:true,params:{},duration:.1}));
+  assert.match(html,/Take instrument.*Manipulation pad.*Stop live practice.*Stale episode fields.*Instrument view is catching up/);
+});
+
 test('held practice submits only from a displayed receipt and ignores late replies after release or focus loss',async()=>{
   globalThis.window=new EventTarget();
   globalThis.document=new EventTarget();
