@@ -227,7 +227,11 @@ waits for each to be shown before sending the next. The order is:
    other existing field is refused with `REMOVAL_FIELD_ALREADY_CONFIGURED`.
 2. Tissue mechanics revision 4 (Hex8): the declared patch centre of the state, half width 6 mm, 2 cells per element,
    with cut-boundary transport, Frazier contact, passive contact and shift membership (`shiftMembershipRevision: 1`,
-   preserving existing shifted vessel memberships when the patch recentres) revisions 1. The engine replaces revision 3 only
+   preserving existing shifted vessel memberships when the patch recentres) revisions 1, persistence revision 1 (tissue
+   that leaves the moving box keeps its deformation and viscoelastic history) and tube contact revision 2 (a switched-off
+   blunt instrument indents the cortex and stops at the contact limit instead of traversing it; see
+   [surgical physics](surgical-physics-v2.md#tube-wall-indentation-tubecontactrevision-1-hex8-revision-4)). The last two
+   were added on December 13 (configuration digest `feeab3f6…`; the starts prepared before carry `50f924e2…`). The engine replaces revision 3 only
    at rest (`TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`). The centre is the one the state already declares, else the
    case's cortical-contact landmark when the engine publishes it. It is never a tool pose. Without either the
    panel reports the patch centre as UNKNOWN and declares nothing from this item on.

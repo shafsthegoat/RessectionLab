@@ -295,7 +295,8 @@ test('integrated declarations follow the engine order, one recorded configure ac
   assert.deepEqual(sent, integratedOrder);
   assert.deepEqual(rows[0].action.removalField, {...integratedRemovalField});
   assert.deepEqual(rows[1].action.tissueMechanics, {revision:4, centerRasMm:[20,20,20], halfWidthMm:6, cellsPerElement:2,
-    cutBoundaryRevision:1, frazierContactRevision:1, passiveContactRevision:1, shiftMembershipRevision:1}, 'the patch keeps the declared centre');
+    cutBoundaryRevision:1, frazierContactRevision:1, passiveContactRevision:1, shiftMembershipRevision:1, persistenceRevision:1,
+    tubeContactRevision:2}, 'the patch keeps the declared centre');
   assert.deepEqual(rows[3].action.embeddedVessels, {revision:1, paths:['near'], marginMm:6}, 'only uncut paths through the patch');
   assert.deepEqual(rows[4].action.membranes, {revision:1, arachnoid:{centerRasMm:[20,20,20], radiusMm:6}});
   const status = integratedStatus(view, rows);
@@ -320,7 +321,7 @@ test('desktop preconditions: withdrawn instruments, stepping revision 2, a vesse
   assert.match(integratedSetupIssue(integratedView({holds:{left:{cells:[1]}}})), /Withdraw both/);
   assert.match(integratedSetupIssue(integratedView({steppingModelV1:undefined})), /stepping revision 2/);
   const tissue = {physics:{brain:{model:'tissueMechanicsV3',declaration:{revision:4,centerRasMm:[20,20,20],halfWidthMm:6,cellsPerElement:2,
-    cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1,shiftMembershipRevision:1}}}};
+    cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1,shiftMembershipRevision:1,persistenceRevision:1,tubeContactRevision:2}}}};
   const ready = integratedView({...tissue, cusaPassiveContactModel:{revision:1}, vesselLumenV1:{segments:[]},
     cusaV4:{removalFieldV1:{revision:2,declaration:{...integratedRemovalField}}}});
   // No uncut lumen within reach of the patch centre: embedded vessels are not applicable there, counted complete, and
@@ -336,8 +337,13 @@ test('desktop preconditions: withdrawn instruments, stepping revision 2, a vesse
   const oldTissue = integratedStatus({...done, physics:{brain:{model:'tissueMechanicsV3',declaration:{revision:4,centerRasMm:[20,20,20],
     halfWidthMm:6,cellsPerElement:2,cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1}}}}, [configureRow({membranes:{revision:1}})]);
   assert.deepEqual(oldTissue.items.find(i => i.item === 'tissueMechanics4'),
-    {item:'tissueMechanics4', state:'different', evidence:'state', detail:'revision 4 · shift membership absent'});
+    {item:'tissueMechanics4', state:'different', evidence:'state', detail:'revision 4 · shift membership absent · persistence absent · tube contact absent'});
   assert(!oldTissue.complete, 'a state missing shiftMembershipRevision is not complete');
+  // A start prepared under the earlier configuration (shift membership, no persistence or tube contact) is not complete.
+  const earlier = integratedStatus({...done, physics:{brain:{model:'tissueMechanicsV3',declaration:{revision:4,centerRasMm:[20,20,20],
+    halfWidthMm:6,cellsPerElement:2,cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1,shiftMembershipRevision:1}}}},
+    [configureRow({membranes:{revision:1}})]);
+  assert.deepEqual(earlier.items.find(i => i.item === 'tissueMechanics4').detail, 'revision 4 · shift membership 1 · persistence absent · tube contact absent');
   const resumed = integratedStatus({...done, steppingModelV1:{revision:3,worldClockHz:40},
     vesselLumenV1:{segments:[{id:'near',pointsRasMm:[[21,20,20],[30,20,20]],cut:null}]},
     declaredModelsV1:{embeddedVesselsV1:{revision:1,paths:['near']},membranesV1:{revision:1}}}, []);

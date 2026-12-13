@@ -97,7 +97,7 @@ export type IntegratedItem = 'removalField2' | 'tissueMechanics4' | 'cusaPassive
 export const integratedOrder = integratedConfiguration.order as IntegratedItem[];
 export const integratedLabels: Record<IntegratedItem, string> = {
   removalField2: 'Removal field revision 2 · open CUSA tube (tip revision 3), pia-clipped material, Frazier acquisition on the material',
-  tissueMechanics4: `Tissue mechanics revision 4 · Hex8 with cut-boundary transport, Frazier, passive contact and shift membership revision ${integratedConfiguration.tissueMechanics.shiftMembershipRevision}`,
+  tissueMechanics4: `Tissue mechanics revision 4 · Hex8 with cut-boundary transport, Frazier, passive contact, shift membership revision ${integratedConfiguration.tissueMechanics.shiftMembershipRevision}, persistence revision ${integratedConfiguration.tissueMechanics.persistenceRevision} and tube contact revision ${integratedConfiguration.tissueMechanics.tubeContactRevision}`,
   cusaPassiveContact: 'Inactive CUSA contact revision 1',
   embeddedVessels: 'Embedded vessel rods revision 1',
   membranes: 'Arachnoid membrane revision 1',
@@ -114,7 +114,7 @@ export const integratedRemovalField = {...integratedConfiguration.removalField, 
  * the patch centre, rod node spacing and the engine's path limit. */
 export const integratedPatch = {...integratedConfiguration.patch, cellsPerElement: integratedConfiguration.patch.cellsPerElement as 2};
 // The engine's declared versions (the types the action contract accepts; the engine refuses any it does not know).
-const integratedTissueMechanics = integratedConfiguration.tissueMechanics as {revision: 4; cutBoundaryRevision: 1; frazierContactRevision: 1; passiveContactRevision: 1; shiftMembershipRevision: 1};
+const integratedTissueMechanics = integratedConfiguration.tissueMechanics as {revision: 4; cutBoundaryRevision: 1; frazierContactRevision: 1; passiveContactRevision: 1; shiftMembershipRevision: 1; persistenceRevision: 1; tubeContactRevision: 2};
 const integratedRevisions = {cusaPassiveContact: integratedConfiguration.cusaPassiveContactRevision as 1,
   embeddedVessels: integratedConfiguration.embeddedVesselsRevision as 1, membranes: integratedConfiguration.membranesRevision as 1,
   fluidLaw: integratedConfiguration.fluidLawRevision as 4};
@@ -167,10 +167,11 @@ export function integratedStatus(view: IntegratedView, rows: Row[], landmark: nu
           (field.revision === 2 ? ` · tip ${String(declared?.cusaTipRevision)} · ${String(declared?.materialBoundary)}` : ''));
     case 'tissueMechanics4': {
       if (!tissue) return state('absent', 'state');
-      const d = tissue as typeof tissue & {revision: number; shiftMembershipRevision?: unknown};
+      const d = tissue as typeof tissue & {revision: number; shiftMembershipRevision?: unknown; persistenceRevision?: unknown; tubeContactRevision?: unknown};
       return Object.entries(integratedTissueMechanics).every(([k, v]) => (d as unknown as Record<string, unknown>)[k] === v)
         ? state('active', 'state') : state('different', 'state', `revision ${d.revision}` +
-          (d.revision === 4 ? ` · shift membership ${String(d.shiftMembershipRevision ?? 'absent')}` : ''));
+          (d.revision === 4 ? ` · shift membership ${String(d.shiftMembershipRevision ?? 'absent')} · persistence ${String(d.persistenceRevision ?? 'absent')}` +
+            ` · tube contact ${String(d.tubeContactRevision ?? 'absent')}` : ''));
     }
     case 'cusaPassiveContact':
       return view.cusaPassiveContactModel?.revision === integratedConfiguration.cusaPassiveContactRevision ? state('active', 'state')
