@@ -491,7 +491,13 @@ TUBE_LAW_2 = {
                          'of the limit behind it at the start of a motion is pressed axially by the whole face (the '
                          'open bore included); material deeper in the bore at that start stays the aperture law\'s'),
     'outsideThePatch': ('a blunt switched-off tip meeting retained tissue the patch does not carry (outside the box, '
-                        'a vessel or membrane cell, beyond the limit) is refused as in guarded mode, never traversed'),
+                        'a membrane cell, beyond the limit) is refused as in guarded mode, never traversed'),
+    'vesselEstimates': ('in injury mode a vessel estimate (material vessel) that a blunt switched-off tip newly meets is '
+                        'compliant contact (working part or shaft, on the way in or out): it is neither refused nor torn and stays in place (the vessel model keeps '
+                        'it); each newly met vessel cell takes dt x the blunt contact force (forceN) as contusion dose, '
+                        'the dose path of a blunt contact without its travel. Retained tissue of the patch below it is '
+                        'indented by the tube law. A contact that also meets other tissue the patch does not carry is '
+                        'refused whole; guarded mode refuses vessel contact as before'),
     'injuryDose': ('in injury mode every witness cell of a supported row takes dt x the solved reaction (both walls) '
                    'as contusion dose, the dose path of a blunt contact without its travel: nothing is lacerated or '
                    'removed by the contact'),

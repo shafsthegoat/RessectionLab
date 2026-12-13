@@ -155,12 +155,21 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
     reason = code.split(':', 1)[0]
     if not converting(engine) or reason not in BLUNT_CODES | MATERIAL_CODES:
         raise ValueError(code)
-    if reason in ('RETAINED_TISSUE_COLLISION', 'UNSUPPORTED_MATERIAL'):
+    if reason in ('RETAINED_TISSUE_COLLISION', 'UNSUPPORTED_MATERIAL', 'WITHDRAWAL_PATH_BLOCKED', 'SHAFT_COLLISION',
+                  'POST_DEFORMATION_SHAFT_COLLISION'):
         # tubeContactRevision 2: a blunt switched-off tip indents the tissue the patch carries (its compliant cells
-        # never reach here) and is refused, as in guarded mode, on anything else; it never traverses tissue.
+        # never reach here) and is refused, as in guarded mode, on anything else; it never traverses tissue. A vessel
+        # estimate it newly meets (working part or shaft, on the way in or out) is compliant contact: dose without
+        # travel, nothing torn. Other shaft contact keeps the shaft guards.
         from .surgical_passive_contact import blunt_inactive
         if blunt_inactive(engine, engine.state['slots'][key]):
-            raise ValueError(code)
+            met = sorted({int(c) for c in cells} - set(engine.state['removed']))
+            if met and all(_material(engine, c) == 'vessel' for c in met):
+                force = float(params.get('forceN', engine._injury['defaultForceN']))
+                load_dose(engine, key, met, force, dt, code=reason)
+                return True
+            if reason in ('RETAINED_TISSUE_COLLISION', 'UNSUPPORTED_MATERIAL'):
+                raise ValueError(code)
     record = engine.state['injuryV1']
     settings = engine._injury
     slot = engine.state['slots'][key]

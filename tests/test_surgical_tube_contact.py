@@ -387,14 +387,25 @@ def test_a_set_of_moving_hands_is_one_hand_when_it_holds_one():
 
 
 # --- tubeContactRevision 2: blunt switched-off instruments (generated slab, tissue at z >= 8) ---------------------------
-def blunt_engine(revision=2, *, injury=True, recentre=True, half_width=6., centre=(10., 10., 8.), stepping=2):
+def vein_scene(extra):
+    """The slab with a vein estimate (material vessel) lying on it at z 6-8 over x, y 8-12."""
+    from resectionlab.surgical_scene import SurgicalScene
+    base = scene(extra=extra)
+    labels = np.array(base.labels, copy=True)
+    labels[8:13, 8:13, 6:8] = 3
+    regions = [*base.regions, {'id': 3, 'name': 'Vein', 'material': 'vessel'}]
+    return SurgicalScene(labels, np.eye(4), regions, {}, dict(base.properties))
+
+
+def blunt_engine(revision=2, *, injury=True, recentre=True, half_width=6., centre=(10., 10., 8.), stepping=2,
+                 vein=False):
     """The slab in injury mode (``surgicalInjuryV1`` 'injury'), Hex8 revision 4 with the removal field and cut transport;
     ``revision`` None declares no tube law (the earlier behaviour: an inactive tip traverses tissue, booked as injury)."""
     from resectionlab import surgical_injury as injury_mode
     extra = {cusa.PROPERTY: {'schema': cusa.SCHEMA}}
     if injury:
         extra[injury_mode.PROPERTY] = injury_mode.default_profile()
-    engine = SurgicalEngine(scene(extra=extra))
+    engine = SurgicalEngine(vein_scene(extra) if vein else scene(extra=extra))
     tube = {} if revision is None else {'tubeContactRevision': revision}
     if not recentre:
         tube['recentre'] = False
@@ -448,6 +459,31 @@ def test_revision2_outside_the_patch_a_blunt_tip_is_refused_not_traversed():
     plain = blunt_engine(1, recentre=False, half_width=3., centre=(16., 16., 8.))
     result, _ = push(plain, 'bipolar_forceps', at=(4., 4.))
     assert result['status'] == 'accepted' and plain.state['injuryV1']['lacerated']     # revision 1: traversal
+
+
+def test_revision2_a_vessel_estimate_is_compliant_dose_booking_contact_in_injury_mode():
+    """A blunt switched-off tip passes a vein estimate lying on the cortex without tearing it (dose, no travel), rests
+    on the cortex at the contact limit and backs out through it; guarded mode still refuses the vessel."""
+    engine = blunt_engine(vein=True)
+    vein = {int(c) for c in np.flatnonzero(engine.scene.labels.ravel() == 3)}
+    result, (removed, _) = push(engine, 'bipolar_forceps', depth=3.)
+    assert result['status'] == 'partial' and result['reason'] == 'TUBE_CONTACT_LIMIT', result.get('reason')
+    assert 6.5 < engine.state['slots']['right']['position'][2] < 9.
+    record = engine.state['injuryV1']
+    dosed = {int(c) for c in record['contusionDoseNs']} & vein
+    assert dosed and not record['lacerated'] and not record['vesselInjured'] and len(engine.state['removed']) == removed
+    assert any(e['kind'] == 'contusion' and e['mechanism'] == 'load' for e in record['events'])
+    assert 'vesselEstimates' in engine.state[hex4.FIELD]['tubeContact']['law']
+    back = engine.step({'slot': 'right', 'operation': 'withdraw', 'duration': .5})
+    assert back['status'] == 'accepted', back.get('reason')
+    assert not engine.state['injuryV1']['lacerated'] and len(engine.state['removed']) == removed
+    guarded = blunt_engine(vein=True, injury=False)
+    _run(guarded, [{'slot': 'right', 'operation': 'exchange', 'instrument': 'bipolar_forceps', 'duration': .1},
+                   {'slot': 'right', 'operation': 'place', 'duration': .1, 'pose': {'position': [10., 10., 2.], 'quaternion': Q}}])
+    result = guarded.step({'slot': 'right', 'operation': 'move', 'duration': 1.2,
+                           'pose': {'position': [10., 10., 11.], 'quaternion': Q}})
+    assert result['status'] == 'partial' and result['reason'].startswith('RETAINED_TISSUE_COLLISION'), result.get('reason')
+    assert guarded.state['slots']['right']['position'][2] < 6.5
 
 
 def test_revision2_a_sustained_push_books_contusion_dose_from_the_solved_load():

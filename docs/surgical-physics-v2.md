@@ -527,6 +527,14 @@ hit), save and reopen give the same id and the same next action, 120 s of idle i
 route recognises it (`prepared_exposure_assumed`). The tests find it through `tests/sandbox_start.py`
 (`RESECTIONLAB_SANDBOX_START` overrides; the start of December 12 when it is absent).
 
+Later that day revision 2 was amended (a vessel estimate is compliant, dose-booking contact for a blunt switched-off
+instrument; [the law](#revision-2-switched-off-blunt-instruments-stop-at-contact-tubecontactrevision-2-december-13)),
+and the start was prepared again by the same command into the same folder (the earlier files are kept in its
+`previous-20261213-evening/`): state `sha256:9c996431…`, the same configuration digest and declaration state
+(`sha256:8c658b95…`). Its 12 ids replay equal from source, save and reopen give the same id and the same next action,
+120 s of idle is accepted, the declarations read back, the route is `prepared_exposure_assumed`, and it opens warm in
+4.8 s (median of 3, all warm, all ids equal).
+
 On it P2 **holds on the start itself**: the retractor's indentation at A (0.047 mm released) goes dormant when the box
 follows the withdrawing tool (69 of A's elements in the store at leave, 4.8e-5 mm published near A), relaxes by the
 slow free-recovery mode while the hand works at B (ratio 0.49 over 17.7 s; `exp(-t/30)` gives 0.55) and re-enters the
@@ -925,14 +933,22 @@ CUSA and Frazier included; `surgical_passive_contact.blunt_inactive`):
 - a switched-off flat CUSA tip presses with its whole face: material ahead of the face or within the limit behind it at
   the start of the motion is pressed axially, the open bore included; material deeper in the bore then stays the
   aperture law's;
-- tissue the patch does not carry (outside the box, a vessel or membrane cell) that the tip **newly** meets is refused
+- tissue the patch does not carry (outside the box, a membrane cell) that the tip **newly** meets is refused
   as in guarded mode (`RETAINED_TISSUE_COLLISION`, or `UNSUPPORTED_MATERIAL` on a hold or grasp stroke), never
   traversed. What it already rests against (moved onto it by brain shift, a released hold), what the exposure law lets
   it touch, and anything met while it retracts along its own axis never block it;
 - from a pose beyond the limit (a released hold) a pure translation that does not move into the pressed tissue is
   admitted (`relieving`), so the hand can always back out;
 - in injury mode each witness cell of a supported row takes `dt` x the solved reaction (both walls) as contusion dose,
-  the dose path of a blunt contact without its travel: nothing is lacerated or removed by the contact.
+  the dose path of a blunt contact without its travel: nothing is lacerated or removed by the contact;
+- in injury mode a **vessel estimate** (material vessel) that the instrument newly meets, with its working part or its
+  shaft, on the way in or out, is compliant contact (amended the same evening; `surgical_injury.admit`, law text
+  `vesselEstimates`): it is neither refused nor torn and stays in place for the vessel model, and each such cell takes
+  `dt` x the blunt contact force (`forceN`) as contusion dose, without travel. The tissue of the patch below it is
+  indented as above. A contact that also meets other tissue the patch does not carry is refused whole, and guarded
+  mode refuses vessel contact as before. Why: on the PTNT_9458 field TOF vein estimates lie 1.5-5.5 mm above the
+  registered pia across the exposed band and are not drawn, so a refusal there is an invisible wall 3-5 mm above the
+  cortex; a blunt instrument pressing a surface vein compresses it, it does not stop on it or tear it.
 
 Switched-on instruments, sharp ones and the dissector keep their laws; an active CUSA is as under revision 1. The
 shaft keeps the shaft guards. The state records `tubeContact.schema resectionlab.tube-contact.v2` with the added law
@@ -992,10 +1008,20 @@ where the goal's and the slot's quaternions differ by noise (about 1e-17; the ge
 bits), its compliant cells, and the powered tip's limited pose (one more flat-tip contact gather); resting in contact
 is the patch's two contact solves (8.5 ms), the projection (4.2 ms) and the occupancy of the moving patch (5.2 ms).
 
-**Limits.** A vessel estimate is not compliant tissue: blunt contact on it is a refusal, and an energised bipolar
-closed at it finds nothing to coagulate (the earlier coagulation followed switched-off tips tearing vein-estimate cells;
-a contact law for vessel estimates is open). Contact with retained tissue the tip already rests against books no dose.
-The limit of a capsule thinner than a sub-sample is zero.
+**On the start prepared again under the amended law** (`sha256:9c996431…`, below): a switched-off retractor brought
+to the registered site A passes the vein estimate above it (1.49 N·s of contusion dose on its cells, nothing torn) and
+stops at the contact limit 0.13 mm above the site; its hold stroke forms the hold there (`coupled_hold_created`), and
+likewise at H and at two points of the six-site walk (0 lacerated, 0 removed at all four). Two walk points lie outside
+the opening (refused on non-vessel tissue 8 mm up) and one is refused 1.1 mm above the pia on tissue that is not a
+vessel. A switched-off bipolar brought 0.5 mm into the vein estimate seats there (4.2 N·s of dose, 0 cells torn or
+removed), closes and is energised for 1 s: 2.39 J of thermal dose on the vessel cells, `local_energy` every tick.
+
+**Limits.** An energised bipolar closed on an intact vessel estimate coagulates nothing: the bleeding law
+(`vesselBleedingV1`) seals only open wounds (`vessel_coagulation` carries a wound id), and an intact vessel has no
+coagulation state on this field (the vascular graph is not declared; `vesselsV2` is superseded by the bleeding law).
+The earlier coagulation followed switched-off tips tearing vein-estimate cells. Sealing an intact segment held between
+closed electrodes needs a versioned bipolar law and its declaration. Contact with retained tissue the tip already
+rests against books no dose. The limit of a capsule thinner than a sub-sample is zero.
 
 ##### Tick cost with the tube in contact (December 11)
 

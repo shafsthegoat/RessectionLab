@@ -404,6 +404,9 @@ def _summary(engine):
             'instrument': s['slots']['right']['instrument']}
 
 
+_RETRACTOR_SITE = 'site' if TUBE_START else 'clearSite'
+
+
 # One plan per instrument: target, steps after the exchange in (each run to its end, as a user waits for the hand),
 # the class, and what the class pins. ``{t}`` is _real_targets().
 REAL_PLANS = {
@@ -411,19 +414,21 @@ REAL_PLANS = {
         ('activate', {'kind': 'activate', 'parameters': CUT}),
         ('cut', {'kind': 'move', 'apply': True, 'parameters': CUT, **_stroke(t['site'], 2.), 'speedMmPerSecond': 1.})]
         + _leave()),
-    # Under tube contact revision 2 a switched-off tip stops before it touches the vein: the electrodes are energised
-    # at the stand-off and close onto the vessel under their own law (the earlier start: switched off, through it).
+    # Under tube contact revision 2 the switched-off electrodes seat 0.5 mm into the vein estimate (compliant contact,
+    # dose without travel), then close and are energised on it (the earlier start: 0.8 mm above it, after tearing it).
     'bipolar_forceps': ('a vessel estimate on the cortex (electrodes closed)', 'FAIL' if TUBE_START else 'EFFECT',
-                        lambda t: (_approach(t['vein'], into=-.8)[:2] + [('activate', {'kind': 'activate'})]
-                                   + _approach(t['vein'], into=-.8)[2:] + [('apply', {'kind': 'apply', 'seconds': 1., 'parameters': CLOSED})]
-                                   if TUBE_START else _approach(t['vein'], into=-.8) + _act(1., CLOSED)) + _leave()),
+                        lambda t: (_approach(t['vein'], into=.5) if TUBE_START else _approach(t['vein'], into=-.8))
+                        + _act(1., CLOSED) + _leave()),
     'micro_scissors': ('a vessel estimate on the cortex (blades closing)', 'EFFECT',
                        lambda t: _approach(t['vein'], into=-.8) + [('activate', {'kind': 'activate'}),
                                                                    ('close', {'kind': 'apply', 'seconds': .5, 'parameters': CLOSED})] + _leave()),
-    'brain_retractor': ('cortex at a registered pial site with no vein estimate above it', 'EFFECT',
-                        lambda t: _approach(t['clearSite']) + [
-        ('hold', {'kind': 'hold', **_stroke(t['clearSite'], 2.)}),
-        ('retract', {'kind': 'move', **_stroke(t['clearSite'], 4.)}),
+    # Under tube contact revision 2 the switched-off blade passes the vein estimate above the registered site
+    # (compliant contact, dose without travel) and holds the cortex there.
+    'brain_retractor': ('cortex at the registered pial site (a vein estimate above it)' if TUBE_START
+                        else 'cortex at a registered pial site with no vein estimate above it', 'EFFECT',
+                        lambda t: _approach(t[_RETRACTOR_SITE]) + [
+        ('hold', {'kind': 'hold', **_stroke(t[_RETRACTOR_SITE], 2.)}),
+        ('retract', {'kind': 'move', **_stroke(t[_RETRACTOR_SITE], 4.)}),
         ('release', {'kind': 'release'})] + _leave()),
     'cortical_probe': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + _act(.5) + _leave()),
     'subcortical_probe': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + _act(.5) + _leave()),
@@ -601,11 +606,13 @@ FAIL_REASONS = {
                      'cell lies in the working tip (no_material_effect; under tubeContactRevision 2 the closing stroke is '
                      'refused UNSUPPORTED_MATERIAL on the vein estimate above the site); then extraction is refused '
                      'GRASP_BEFORE_EXTRACTION. The preparation carries no tumour estimate (missingLayers: tumour_core).',
-    'bipolar_forceps': 'Under tubeContactRevision 2 the switched-off electrodes stop at the vein estimate (refused, '
-                       'not torn); energised at the stand-off and closed 0.8 mm above it they deliver energy '
-                       '(local_energy) but the coagulation law finds no vessel between them (0 vessel_coagulation; '
-                       'also 0 at 0-1 mm into it). The earlier EFFECT followed the switched-off tips tearing three '
-                       'vein-estimate cells on the approach. Needs a law for blunt contact on a vessel estimate.',
+    'bipolar_forceps': 'Under tubeContactRevision 2 the switched-off electrodes seat 0.5 mm into the vein estimate '
+                       '(compliant contact: contusion dose, nothing torn or removed), close and are energised on it: '
+                       'energy is delivered (local_energy, thermal dose on the vessel cells) but the bleeding law '
+                       '(vesselBleedingV1) seals only open wounds, and an intact vessel has none (0 '
+                       'vessel_coagulation). The earlier EFFECT followed the switched-off tips tearing three '
+                       'vein-estimate cells (a wound) on the approach. Needs a versioned bipolar law that seals an '
+                       'intact vessel segment held between the closed electrodes.',
     'dressing_forceps': 'Under tubeContactRevision 2 the switched-off forceps are refused RETAINED_TISSUE_COLLISION on the '
                         'retained dura (assumed) on the way to the declared cottonoid site, which lies 8.5 mm below the '
                         'registered work-site pia under the dural margin; the earlier law tore through the dura. The '
@@ -637,8 +644,9 @@ def _observed_failure(instrument, run):
         assert s(run, 'activate')['reason'].endswith('MISSING_ATTACHMENT_PROPERTIES')
     elif instrument == 'bipolar_forceps':
         assert s(run, 'onto')['status'] == 'done' and s(run, 'apply')['events'].get('local_energy')
+        assert s(run, 'onto')['events'].get('contusion')       # compliant contact on the vein estimate: dose
         assert not s(run, 'apply')['events'].get('vessel_coagulation')
-        assert all(r['state']['lacerated'] == run['before']['lacerated'] for r in run['records'][:4])
+        assert all(r['state']['lacerated'] == run['before']['lacerated'] for r in run['records'])
     elif instrument == 'dressing_forceps':
         assert s(run, 'onto')['status'] == 'partial' and s(run, 'onto')['reason'] == 'RETAINED_TISSUE_COLLISION'
         assert not s(run, 'place_cottonoid')['events'].get('exposure_object_placed')
@@ -805,16 +813,21 @@ def test_real_switched_off_blunt_tip_stops_at_contact(instrument, target):
 
 @needs_real
 @needs_tube
-def test_real_switched_off_tip_at_a_vein_estimate_is_refused_not_traversed():
+def test_real_switched_off_tip_passes_a_vein_estimate_without_tearing_it():
     """The registered work site has vein-estimate voxels 1.5-5.5 mm above the pia, outside the patch: the 6 mm retractor
-    blade meets them first and is refused there (guarded refusal), where the earlier law tore through them."""
+    blade presses through them as compliant contact (contusion dose, no travel; the earlier law tore through them and
+    the unamended revision 2 refused there, 3-5 mm above the cortex) and stops at the contact limit on the cortex."""
     t = _real_targets()
     engine = _real_start()[0].fork()
+    labels = engine.scene.labels.ravel()
     rows = _drive(engine, 'brain_retractor', _approach(t['site'], into=-3.)[:2] + [
         ('push', {'kind': 'move', 'pose': _pose(t['site'] - t['outward'] * 8.), 'speedMmPerSecond': 5.})])
-    assert rows[-1]['status'] == 'partial' and rows[-1]['reason'] in ('UNSUPPORTED_MATERIAL', 'RETAINED_TISSUE_COLLISION')
+    assert rows[-1]['status'] == 'partial' and rows[-1]['reason'] == 'TUBE_CONTACT_LIMIT', rows[-1]
     assert rows[-1]['after']['vesselInjured'] == rows[0]['before']['vesselInjured']
-    assert rows[-1]['after']['removed'] == rows[0]['before']['removed'] and _depth_below(t['site'], engine) < -1.
+    assert rows[-1]['after']['lacerated'] == rows[0]['before']['lacerated']
+    assert rows[-1]['after']['removed'] == rows[0]['before']['removed'] and abs(_depth_below(t['site'], engine)) < 1.
+    dose = engine.state['injuryV1']['contusionDoseNs']
+    assert any(engine.by_label[int(labels[int(c)])]['material'] == 'vessel' and v > 0. for c, v in dose.items())
 
 
 @needs_real
