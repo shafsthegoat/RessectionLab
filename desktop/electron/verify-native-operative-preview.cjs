@@ -223,7 +223,8 @@ function finish(error) {
   report.sourceUnchanged = hash(fs.readFileSync(manifest)) === original;
   const archiveUnchanged=!archive || hash(fs.readFileSync(archive))===report.openedArchive.sha256;
   if(archive) report.openedArchive.unchanged=archiveUnchanged;
-  report.passed = !error && report.sourceUnchanged && archiveUnchanged && !report.everVisible && !report.errors.length;
+  report.passed = !error && report.sourceUnchanged && archiveUnchanged && !report.everVisible &&
+    !report.errors.length && !report.viewErrors?.length;
   if(error) report.error = error.stack || String(error);
   report.measurement.after=hostLoad();
   if(untimed){
@@ -300,6 +301,10 @@ app.on('browser-window-created', (_, win) => {
     const capture = async name => {
       await pause(350);
       assert.equal(win.isVisible(),false);
+      if(rehearsalWalkthrough){
+        const message=await js("document.querySelector('.rl-viewer-error')?.innerText");
+        if(message)(report.viewErrors??=[]).push({capture:name,message});
+      }
       if(geometryReview&&report.emulatedDeviceScale){
         const {data}=await win.webContents.debugger.sendCommand('Page.captureScreenshot',{
           format:'png',fromSurface:true,captureBeyondViewport:false,
