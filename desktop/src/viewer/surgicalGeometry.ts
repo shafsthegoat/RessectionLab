@@ -26,7 +26,6 @@ export function surgicalToolGeometryKey(tool:SurgicalTool,slot:SurgicalSlot,ghos
 }
 export function updateSurgicalToolMesh(group:THREE.Group,slot:SurgicalSlot,ghost=false):void {
   group.position.set(...slot.position);group.quaternion.set(...slot.quaternion);
-  group.userData.acceptedActive=!!slot.active;
   group.userData.effectiveActive=!ghost&&slot.active;
   group.userData.recordedRpm=slot.parameters.rpm;
   const indicator=group.userData.profileIndicator as THREE.MeshStandardMaterial|undefined;
@@ -40,7 +39,7 @@ const contextualTools = new WeakMap<THREE.Group,{
   shadows: Map<THREE.Mesh,boolean>;
 }>();
 
-/** Keep the accepted pose and outline readable while a spare shaft crosses the microscope field. */
+/** Keep the accepted pose while a withdrawn shaft crosses the microscope field. */
 export function contextualInstrument(group:THREE.Group,contextual:boolean):void {
   const held=contextualTools.get(group);
   if(!contextual){

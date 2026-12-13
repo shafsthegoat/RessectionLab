@@ -239,9 +239,31 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
     const row = {name, slot, act, start: await now()}, down = new Set();
     await js(`window.__episodeHarness.gesture={slot:${q(slot)},position:null,maxMm:0}`);
     try {
+      // The last cutting position may now be empty. Release the first forward
+      // press on visible removal, a stop, or a bounded excursion through that void.
+      const returning = cutRevisit && name === 'right-2';
+      const removal = () => js('window.__episodeHarness.lastDrawnFrame?.removal');
+      const baseline = returning && await removal();
       for (const step of gestureSchedule(ms, {act, seed: gesSeed})) {
         await delay(step.waitMs);
         if (!step.code || !keyCodes[step.code]) continue;
+        if (baseline && step.code === 'KeyW' && !step.down && down.has('KeyW') && !row.returnAdvance) {
+          const start=Date.now();
+          for (;;) {
+            const current=await js(`(()=>{
+              const h=window.__episodeHarness;
+              return {removal:h.lastDrawnFrame?.removal,travel:h.gesture.maxMm,
+                stopped:h.goals.some(g=>g.at>=${row.start}&&g.slot==='right'&&g.outcomeClass==='refused')
+                  || ${section}?.dataset.steerEngaged!=='on'};
+            })()`);
+            if (current.stopped || current.travel >= 3 || Date.now()-start >= 1200 ||
+                current.removal?.subSamples > baseline.subSamples || current.removal?.cells > baseline.cells) {
+              row.returnAdvance={baseline,...current,extraMs:Date.now()-start};
+              break;
+            }
+            await delay(50);
+          }
+        }
         await keyTo(step.code, step.down);
         if (step.down) down.add(step.code); else down.delete(step.code);
         if (cutRevisit && name === 'right-0') {

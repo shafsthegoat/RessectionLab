@@ -1253,10 +1253,12 @@ test('live microscope steering places the editable pose beside the accepted inst
   assert.deepEqual(r.surgicalSlots.get('left').group.position.toArray(),input.pose.position);
   assert.ok(r.surgicalGhost.position.clone().sub(r.surgicalGhostOffset).distanceTo(r.controls.target)<1e-9);
 });
-test('the spare instrument keeps its accepted transform and leaves the live microscope field readable',()=>{
+test('only a withdrawn instrument fades in the live microscope, even when steering the other hand',()=>{
   const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
   r.workspaceSettings={operativeView:'surgeon'};
   input.view.episodeDisplay={episodeId:'e',revision:1,fieldRevisions:{}};
+  input.view.operativeExposureV1={bodies:{scalp:{seamEdges:[]},bone:{seamEdges:[]},dura:{seamEdges:[]}},exteriorNormalRas:[0,0,1]};
+  input.view.slots.right.inserted=false;
   input.view.slots.right.position=[-31,16,125];
   r.setSurgical(input);
   const group=r.surgicalSlots.get('right').group;
@@ -1266,11 +1268,14 @@ test('the spare instrument keeps its accepted transform and leaves the live micr
   assert.equal(mesh.material.opacity,.18);
   assert.equal(mesh.material.depthWrite,false);
   assert.equal(mesh.castShadow,false);
-  r.setSurgical({...input,selectedSlot:'right'});
+  const placed={...input.view,stateId:'inserted',slots:{...input.view.slots,right:{...input.view.slots.right,inserted:true}}};
+  r.setSurgical({...input,view:placed});
   assert.equal(r.surgicalSlots.get('right').group,group);
   assert.deepEqual(group.position.toArray(),[-31,16,125]);
   assert.equal(mesh.material.opacity,1);
   assert.equal(mesh.material.depthWrite,true);
+  r.setSurgical({...input,view:{...placed,stateId:'committed',episodeDisplay:undefined}});
+  assert.equal(r.surgicalSlots.get('right').group.children[0].material.opacity,1);
 });
 test('admission slices run after a presented frame, newest per key, within the slice budget, and hold the settled flag',async()=>{
   const r=renderer(),ran=[];let settled=0;

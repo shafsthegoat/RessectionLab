@@ -4304,7 +4304,13 @@ For the cut and revisit check, run the hidden episode harness with
 `--episode --stepping r3-40 --cut-revisit --record-ms 1`. It uses the
 production controls for the initial CUSA pass, withdrawal, ten simulated
 seconds of idle and a return to the latest accepted cutting contact. The
-short revisit must remove additional material. The harness streams the
+short revisit must remove additional material. When the tip returns to
+empty space the first advance can extend for up to 1.2 s, ending earlier
+on drawn removal, 3 mm of observed travel or a stop. Only a matched
+removal in a completed frame counts. For a procedurally opened field the
+harness uses **Frame operative opening** unless given an explicit tip camera.
+Set `RESECTIONLAB_EPISODE_CONTROL_TRACE=1` to replay admitted inputs.
+The harness streams the
 video to FFmpeg and saves operative and oblique stills at the marked
 contact, mid-cut, withdrawal, idle endpoint and revisit. On the Mac it
 records swap and load before starting video and declines the run above

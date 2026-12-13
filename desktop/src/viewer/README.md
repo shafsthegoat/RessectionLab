@@ -157,7 +157,9 @@ count and pick:
 - Inside a body outline (`bodyEdgeMm` > 0) the scalp, bone and dura vertices
   move with that body's engine cells by the per-cell rigid transforms of the
   voxel flap (`ExposureBodyTransport`, tent-weighted over the eight
-  surrounding body cells, else the nearest within 4 cells). Once a body has
+  surrounding body cells, else the nearest within 4 cells). Removed body IDs travel separately
+  from retained centers. The flap keeps original source IDs for clipping and rebinds motion
+  when the compact pose array changes, including when seeking backward. Once a body has
   moved, its sheet is split along the outline with a kerf of 2.2 mm (scalp:
   the wound edge's retraction), 2 mm (bone) or 0.6 mm (dura); vertices near
   the outline's hinge points are not split, so a hinged flap stays joined to
@@ -945,10 +947,15 @@ shared pia, brain-shift grid, transported wall, cut opening and vacancy clip in 
 the wall and patch from the same pial attributes used by the registered cortical mesh. The reference
 stream can still prepare large pial and wall updates independently in the source-motion worker.
 
+For an open procedural exposure, **Frame operative opening** targets the original dural
+footprint and scores sight lines against the displaced cranial layers and inserted instruments.
+Prepared exposures retain their declared aperture. Framing runs on request without tool tracking.
+
 During a live episode the solid instrument meshes follow accepted POSE packets while anatomy waits for
 its next complete sample. The tissue remains marked stale during that wait. When an exchange descriptor
 is pending, the current mesh follows the accepted pose until the new mesh is ready. In the practice
-microscope, a parked instrument or inactive spare hand becomes translucent and stops casting a shadow.
+microscope, only a withdrawn instrument becomes translucent and stops casting a shadow.
+An inserted instrument stays solid through hand selection, deactivation and commit.
 Its geometry and accepted RAS transform stay attached to the tracked instrument. The editable proposal
 is drawn beside the operative field at the focal depth. A handle drag maps back to the actual proposed
 pose before the app receives it.

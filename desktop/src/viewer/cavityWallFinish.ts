@@ -330,6 +330,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
   material.userData.cavityWallFinish = true;
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
   const ao = !!field;
+  const binaryBand = materialBoundary === 'field' && ao;
   const fall = `smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth)`;
   // Per-tissue parameter: weights (white, grey, rim, core) and the vessel remainder.
   const mixP = (p: readonly number[]) => `(dot(vWallTissue,${v4(p)})+vVessel*${f(p[4])})`;
@@ -347,9 +348,11 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWallToView=mat3(viewMatrix)*mat3(modelMatrix);vCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallTissue=wallTissue;vWallRest=position;vWallRestMm=mat3(modelMatrix)*position;vWallRestNormal=normal;vCavityOpen=cavityOpen;');
     shader.fragmentShader = 'varying mat3 vWallToView;varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestMm;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
       (ao ? 'uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;\n' +
+        'float wallCarvedAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));' +
+        'if(any(lessThan(uvw,vec3(0.)))||any(greaterThan(uvw,vec3(1.))))return -1.;return texture(uCavity,uvw).r;}\n' +
         // Tissue fraction of the cavity field at a rest voxel point (0 in the cavity, 1 in tissue).
-        'float wallTissueAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));' +
-        'if(any(lessThan(uvw,vec3(0.)))||any(greaterThan(uvw,vec3(1.))))return 1.;return clamp(.5-(texture(uCavity,uvw).r-uCavityLevel)*4.,0.,1.);}\n' : '') +
+        'float wallTissueAt(vec3 p){float carve=wallCarvedAt(p);return carve<0.?1.:clamp(.5-(carve-uCavityLevel)*4.,0.,1.);}\n' : '') +
+      (binaryBand ? 'float bandCarveAt(vec3 p){return max(0.,wallCarvedAt(p));}\n' : '') +
       (marks ? `uniform bool uWallMarksOn;uniform highp sampler3D uWallMarks;uniform vec3 uWallMarksOrigin;
       vec2 wallMarkAt(vec3 p){
         vec3 uvw=(p-uWallMarksOrigin+.5).zyx/vec3(textureSize(uWallMarks,0));
@@ -438,6 +441,23 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         ${materialBoundary==='facet' ? `// Shade the posed material boundary itself. The carved texture still controls obscurance.
         vec3 facet=cross(dFdx(-vViewPosition),dFdy(-vViewPosition));
         if(dot(facet,facet)>1e-16){facet=normalize(facet);normal=dot(facet,normal)<0.?-facet:facet;}
+        ` : binaryBand ? `// Probe two sub-samples on either side to light the binary wall at the cut's scale.
+        // The coarse gradient only steers the posed normal where it agrees with the local side of the wall.
+        if(uCavityOn){
+          float h=2.*uCavityStep;
+          vec3 x=vec3(h,0,0),y=vec3(0,h,0),z=vec3(0,0,h);
+          vec3 broad=vec3(bandCarveAt(vWallRest+x)-bandCarveAt(vWallRest-x),
+            bandCarveAt(vWallRest+y)-bandCarveAt(vWallRest-y),bandCarveAt(vWallRest+z)-bandCarveAt(vWallRest-z));
+          float strength=length(broad),restLength=length(vWallRestNormal);
+          if(strength>1e-5&&restLength>1e-5){
+            broad/=strength;
+            vec3 restNormal=vWallRestNormal/restLength;
+            float agreement=dot(broad,restNormal);
+            vec3 tangent=vWallToView*(broad-agreement*restNormal)/max(length(vWallToView[0]),1e-5);
+            tangent-=dot(tangent,normal)*normal;
+            normal=normalize(normal+tangent*.5*clamp(agreement*2.,0.,1.)*clamp(strength*2.,0.,1.));
+          }
+        }
         ` : !materialBoundary && ao ? `// A smoother shading normal from the cavity field's gradient (stencil 0.6 voxel), blended with the
         // vertex normal: the 1 mm terraces of cells removed whole (blended at 0.7 cell) otherwise show as contour
         // lines under the coaxial lamp. Shading only.
@@ -446,7 +466,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             wallTissueAt(vWallRest-vec3(0,h,0))-wallTissueAt(vWallRest+vec3(0,h,0)),wallTissueAt(vWallRest-vec3(0,0,h))-wallTissueAt(vWallRest+vec3(0,0,h)));
           if(dot(g,g)>1e-6){vec3 fn=normalize(vWallToView*g);if(dot(fn,normal)<0.)fn=-fn;normal=normalize(mix(normal,fn,.6));}
         }` : ''}
-        float height=dot(wallBands,vec2(${mixP(WALL_RELIEF_MM[0])},${mixP(WALL_RELIEF_MM[1])}));
+        float height=dot(wallBands,vec2(${mixP(WALL_RELIEF_MM[0])},${mixP(WALL_RELIEF_MM[1])}))${binaryBand ? '*.5' : ''};
         vec3 reliefGradient=wallGradient(normal,-vViewPosition,height)*(1.-liningCover);
         vec3 wetNormal=normalize(normal-1.25*reliefGradient);
         normal=normalize(normal-.74*reliefGradient);`)
@@ -536,6 +556,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           #endif
         }`);
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v11' + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
+  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v12' + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }

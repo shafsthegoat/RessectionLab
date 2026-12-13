@@ -1163,10 +1163,11 @@ export class VolumeRenderer {
     const surgeon=this.workspaceSettings?.operativeView==='surgeon';
     const interaction=this.surgicalInteraction;
     const live=!!interaction?.view?.episodeDisplay&&!interaction.preview;
-    for(const [name,{group}] of this.surgicalSlots??[]){
+    for(const {group} of this.surgicalSlots?.values()??[]){
       const parked=group.userData.parked===true;
       presentParkedTool(group,!live&&parked,surgeon);
-      contextualInstrument(group,live&&surgeon&&(parked||name!==interaction.selectedSlot&&!group.userData.acceptedActive));
+      // An inserted retractor still occupies the field when the operator steers the other hand.
+      contextualInstrument(group,live&&surgeon&&parked);
     }
   }
   /** A host head is a modeled engine scene whose layers declare provenance. */

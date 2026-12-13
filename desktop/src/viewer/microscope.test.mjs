@@ -76,6 +76,74 @@ test('the prepared microscope looks past a reflected sheet without losing the wo
   const column=Math.round(entry.x)*31+Math.round(entry.y);
   assert(columns.some(([start,count])=>column>=start&&column<start+count));
 });
+function openedExposure(){
+  const shape=[31,31,41],centre=[15,15,20],target=[15,15,14];
+  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const cell=(i,j,k)=>(i*shape[1]+j)*shape[2]+k;
+  const cells=[];
+  for(let i=7;i<=23;i++)for(let j=7;j<=23;j++){
+    if((i-15)**2+(j-15)**2<=64)cells.push(cell(i,j,20));
+  }
+  return {
+    scene:{shape,affine,resolutionMm:[1,1,1]},
+    operativeExposureV1:{accessOpen:true,exteriorNormalRas:[0,0,1],bodies:{
+      scalp:{cells:[cell(2,2,35),cell(28,28,35)],centersMm:[[2,2,35],[28,28,35]]},
+      bone:{centersMm:[]},
+      dura:{cells,hingeOriginMm:[15,7,20],centersMm:[[15,15,25]]},
+    }},
+    physics:{brain:{declaration:{centerRasMm:target}}},
+    slots:{
+      left:{inserted:true,active:false,position:[15,15,22],quaternion:[0,0,0,1],
+        contactGeometry:[{a:[-6,0,0],b:[6,0,0],radiusMm:3.1,part:'working'}]},
+      right:{inserted:true,active:true,position:[16,15,15],quaternion:[1,0,0,0],
+        contactGeometry:[{a:[0,0,-40],b:[0,0,0],radiusMm:.5,part:'shaft'},
+          {a:[0,0,0],b:[0,0,0],radiusMm:1,part:'working'}]},
+    },
+    centre,
+  };
+}
+
+test('framing an opened field sees the working column through the aperture from beside the inserted tools',()=>{
+  const view=openedExposure(),optics=exposureMicroscope(view),frame=microscopeCamera(optics);
+  const target=new THREE.Vector3(...frame.target),eye=new THREE.Vector3(...frame.position);
+  assert(validMicroscopeSettings(optics));
+  assert.deepEqual(frame.target,view.physics.brain.declaration.centerRasMm);
+  const ray=new THREE.Ray(target,eye.clone().sub(target).normalize());
+  const entry=ray.at((view.centre[2]-target.z)/ray.direction.z,new THREE.Vector3());
+  assert(view.operativeExposureV1.bodies.dura.cells.includes((Math.round(entry.x)*31+Math.round(entry.y))*41+20));
+  assert(ray.distanceSqToPoint(new THREE.Vector3(15,15,25))>3/4);
+  assert(ray.distanceSqToSegment(new THREE.Vector3(9,15,22),new THREE.Vector3(21,15,22))>3.1**2);
+  assert(ray.distanceSqToSegment(new THREE.Vector3(16,15,15),new THREE.Vector3(16,15,55))>.5**2);
+  for(const aspect of [479/600,712/778]){
+    const camera=new THREE.PerspectiveCamera(microscopeFov(optics),aspect,1,1000);
+    camera.position.copy(eye);camera.up.set(...frame.up);camera.lookAt(target);camera.updateMatrixWorld(true);
+    for(const point of [view.centre,view.slots.right.position,[9,15,20],[21,15,20],[15,9,20],[15,21,20]]){
+      const projected=new THREE.Vector3(...point).project(camera);
+      assert(Math.abs(projected.x)<1&&Math.abs(projected.y)<1&&Math.abs(projected.z)<1);
+    }
+  }
+});
+
+test('procedural framing preserves earlier phases and saved optics and can focus the active tip without a patch',()=>{
+  const view=openedExposure();
+  const opening=view.operativeExposureV1;
+  const early={...view,operativeExposureV1:{...opening,accessOpen:false}};
+  const legacy=exposureMicroscope(early);
+  assert.equal(legacy.angleDeg,18);
+  assert.deepEqual(exposureMicroscope({...view,slots:{}}),legacy);
+  const explicit={operativeView:'surgeon',microscope:optical,camera:microscopeCamera(optical)};
+  assert.strictEqual(defaultSurgeonView(view,explicit),explicit);
+  assert.deepEqual(defaultSurgeonView(view,{microscope:optical}).camera,explicit.camera);
+  assert.deepEqual(exposureMicroscope({...view,physics:undefined}).target,view.slots.right.position);
+
+  // Releasing the working tool leaves it in the field. The opening still
+  // frames the work site and considers both accepted tools as occluders.
+  view.slots.right.active=false;
+  const released=exposureMicroscope(view);
+  assert.deepEqual(released.target,view.physics.brain.declaration.centerRasMm);
+  assert.notDeepEqual(released,legacy);
+});
+
 test('prepared scalp overview fits the head beyond the source grid in compact and wide panes',()=>{
   const view={scene:{shape:[151,131,187],affine:[[1,0,0,-75],[0,1,0,-65],[0,0,1,-100],[0,0,0,1]]},
     operativeExposureV1:{exteriorNormalRas:[.6,0,.8],preparedExposure:{}}};

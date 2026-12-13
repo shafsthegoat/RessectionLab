@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import {inverseAffine,rasAffine,transformPoint,type Bounds3,type Point3} from './coordinates.ts';
 import {sourceCenter} from './exposureAnatomy.ts';
-import type {SurgicalView} from '../surgical-types';
+import type {OperativeExposure} from '../operative-exposure-types';
+import type {SurgicalSlot,SurgicalView} from '../surgical-types';
 import type {ViewerVolume} from './contracts';
 import type {MicroscopeSettings,ViewerCameraState,ViewerWorkspaceSettings} from './workspaceSettings';
 
@@ -22,8 +23,105 @@ export function microscopeFov(s:Pick<MicroscopeSettings,'workingDistanceMm'|'fie
 }
 
 
-/** Frame the aperture from outside the retained skin. The prepared view
- * focuses the working column and clears the inserted shaft on one side. */
+type Opening={centre:THREE.Vector3;radiusMm:number;contains:(point:THREE.Vector3)=>boolean};
+
+function instrumentObstacles(slots:SurgicalSlot[]){
+  return slots.flatMap(slot=>{
+    const rotation=new THREE.Quaternion(...slot.quaternion).normalize();
+    const position=new THREE.Vector3(...slot.position);
+    const world=(point:Point3)=>new THREE.Vector3(...point).applyQuaternion(rotation).add(position);
+    return (slot.contactGeometry??[]).map(({a,b,radiusMm})=>({
+      slot,a:world(a),b:world(b),radiusSq:radiusMm**2,
+    }));
+  });
+}
+
+function cranialOccludes(centers:Float64Array,point:THREE.Vector3,sight:THREE.Vector3,radiusSq:number,eyeDistance:number){
+  for(let i=0;i<centers.length;i+=3){
+    const dx=centers[i]-point.x,dy=centers[i+1]-point.y,dz=centers[i+2]-point.z;
+    const along=dx*sight.x+dy*sight.y+dz*sight.z;
+    if(along>0&&along<eyeDistance&&dx*dx+dy*dy+dz*dz-along*along<radiusSq)return true;
+  }
+  return false;
+}
+
+function openingMicroscope(view:SurgicalView,exposure:OperativeExposure,outward:THREE.Vector3,
+  {centre,radiusMm,contains}:Opening,procedural=false):MicroscopeSettings{
+  const reference=Math.abs(outward.z)>.95?new THREE.Vector3(0,1,0):new THREE.Vector3(0,0,1);
+  const right=new THREE.Vector3().crossVectors(reference,outward).normalize();
+  const front=centre.clone().sub(new THREE.Vector3(...exposure.bodies.dura.hingeOriginMm)).projectOnPlane(outward);
+  const openSide=front.lengthSq()>1e-6?front.normalize():right.clone();
+  const inserted=Object.values(view.slots??{}).filter(slot=>slot.inserted);
+  const tool=inserted.find(slot=>slot.active)??(!procedural||inserted.length===1?inserted[0]:undefined);
+  const shaft=tool?new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(...tool.quaternion).normalize()):null;
+  const tip=procedural&&tool?new THREE.Vector3(...tool.position):null;
+  const localTip=tip&&contains(tip)&&Math.abs(centre.clone().sub(tip).dot(outward))<=radiusMm?tip:null;
+  const patch=view.physics?.brain?.declaration?.centerRasMm;
+  const work=patch?new THREE.Vector3(...patch):centre;
+  const target=patch&&contains(work)?work:localTip??centre;
+  const depth=Math.max(0,centre.clone().sub(target).dot(outward));
+  const obstacles=Float64Array.from(Object.values(exposure.bodies).flatMap(body=>body.centersMm?.flat()??[]));
+  const instruments=procedural?instrumentObstacles(inserted):[];
+  const across=new THREE.Vector3().crossVectors(outward,openSide).normalize();
+  const apertureCenter=centre.clone().addScaledVector(outward,-depth);
+  const samples=[{point:target,weight:8},{point:apertureCenter,weight:1}];
+  if(localTip&&localTip.distanceToSquared(target)>1e-6)samples.push({point:localTip,weight:6});
+  for(const axis of [openSide,across])for(const sign of [-1,1]){
+    samples.push({point:apertureCenter.clone().addScaledVector(axis,sign*.48*radiusMm),weight:1});
+  }
+  const cellRadius=view.scene?.resolutionMm?Math.hypot(...view.scene.resolutionMm)/2:Math.sqrt(3)/2;
+  const clearance=THREE.MathUtils.degToRad(28);
+  const angles=procedural?[0,4,8,12,16,22,28,32,38,44,50,56]:[0,4,8,12,16,22,28,32];
+  const turns=procedural?[0,-22.5,22.5,-45,45,-67.5,67.5,-90,90,-112.5,112.5,-135,135,-157.5,157.5,180]
+    :[0,-45,45,-90,90,-135,135,180];
+  const distance=160;
+  const ray=new THREE.Ray(), closest=new THREE.Vector3();
+  // Permit the working tool to meet the target within its own working end.
+  // Its shaft and the other inserted tools can still obscure the view.
+  const tipRadius=2*Math.max(0,...(tool?.contactGeometry??[]).filter(part=>part.part==='working').map(part=>part.radiusMm));
+  let side=openSide,angleDeg=0,best=-Infinity;
+  for(const angle of angles){
+    const slope=Math.tan(THREE.MathUtils.degToRad(angle));
+    for(const turn of angle?turns:[0]){
+      const offset=openSide.clone().applyAxisAngle(outward,THREE.MathUtils.degToRad(turn));
+      if(!contains(target.clone().addScaledVector(offset,depth*slope)))continue;
+      const eye=outward.clone().addScaledVector(offset,slope).normalize();
+      const camera=target.clone().addScaledVector(eye,distance);
+      let visible=0;
+      for(const {point,weight} of samples){
+        const sight=procedural?camera.clone().sub(point).normalize():eye;
+        const crossing=procedural?point.clone().addScaledVector(sight,
+          Math.max(0,centre.clone().sub(point).dot(outward))/sight.dot(outward))
+          :point.clone().addScaledVector(offset,depth*slope);
+        if(!contains(crossing))continue;
+        if(cranialOccludes(obstacles,point,sight,cellRadius**2,procedural?camera.distanceTo(point):Infinity))continue;
+        ray.direction.copy(sight);
+        const hidden=instruments.some(part=>{
+          ray.origin.copy(point);
+          if(part.slot===tool&&tip&&point.distanceToSquared(tip)<=tipRadius**2)
+            ray.origin.addScaledVector(sight,tipRadius);
+          return ray.distanceSqToSegment(part.a,part.b,closest)<part.radiusSq&&
+            closest.distanceToSquared(ray.origin)<camera.distanceToSquared(ray.origin);
+        });
+        if(!hidden)visible+=weight;
+      }
+      const screenRight=new THREE.Vector3().crossVectors(reference,eye).normalize();
+      const shaftClearance=shaft?2*Math.min(eye.angleTo(shaft),clearance)+
+        Math.min(Math.abs(shaft.dot(screenRight)),Math.sin(clearance)):0;
+      const angleCost=shaft ? .01*angle : .025*Math.abs(angle-4);
+      const score=2*visible+shaftClearance+.08*offset.dot(openSide)-angleCost;
+      if(score>best){best=score;side=offset;angleDeg=angle;}
+    }
+  }
+  const tilt=new THREE.Vector3().crossVectors(outward,side).normalize();
+  const azimuth=Math.atan2(outward.dot(new THREE.Vector3().crossVectors(right,tilt)),right.dot(tilt));
+  return {target:target.toArray(),outward:outward.toArray(),angleDeg,
+    azimuthDeg:THREE.MathUtils.radToDeg(azimuth),workingDistanceMm:distance,
+    fieldMm:Math.min(120,Math.max(22,2.9*radiusMm+
+      target.clone().sub(apertureCenter).projectOnPlane(outward).length())),focusOffsetMm:0,light:2.1};
+}
+
+/** Frame the aperture from outside the retained skin. */
 export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefined{
   const exposure=view.operativeExposureV1;
   const bodies=exposure?.bodies;
@@ -32,12 +130,8 @@ export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefin
     const opening=prepared.duralOpening;
     const outward=new THREE.Vector3(...(exposure.exteriorNormalRas??prepared.plannedOpening.outwardRasUnit)).normalize();
     const centre=new THREE.Vector3(...opening.centerRasMm);
-    const reference=Math.abs(outward.z)>.95?new THREE.Vector3(0,1,0):new THREE.Vector3(0,0,1);
-    const right=new THREE.Vector3().crossVectors(reference,outward).normalize();
-    const front=centre.clone().sub(new THREE.Vector3(...exposure.bodies.dura.hingeOriginMm)).projectOnPlane(outward);
-    const openSide=front.lengthSq()>1e-6?front.normalize():right.clone();
     const inverse=opening.columnRuns?.length&&view.scene?.affine?inverseAffine(view.scene.affine):null;
-    const inOpening=(point:THREE.Vector3)=>{
+    const contains=(point:THREE.Vector3)=>{
       if(inverse){
         const [i,j]=transformPoint(inverse,point.toArray()).map(Math.round);
         const [nx,ny]=view.scene.shape, column=i*ny+j;
@@ -45,60 +139,31 @@ export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefin
       }
       return point.clone().sub(centre).projectOnPlane(outward).lengthSq()<opening.radiusMm**2;
     };
-    const patch=view.physics?.brain?.declaration?.centerRasMm;
-    const work=patch?new THREE.Vector3(...patch):centre;
-    const target=inOpening(work)?work:centre;
-    const depth=Math.max(0,centre.clone().sub(target).dot(outward));
-    const inserted=Object.values(view.slots??{}).filter(slot=>slot.inserted);
-    const tool=inserted.find(slot=>slot.active)??inserted[0];
-    const shaft=tool?new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(...tool.quaternion).normalize()):null;
-    const obstacles=Object.values(exposure.bodies).flatMap(body=>body.centersMm??[]);
-    const across=new THREE.Vector3().crossVectors(outward,openSide).normalize();
-    const apertureCenter=centre.clone().addScaledVector(outward,-depth);
-    const samples=[target,apertureCenter];
-    for(const axis of [openSide,across])for(const sign of [-1,1]){
-      samples.push(apertureCenter.clone().addScaledVector(axis,sign*.48*opening.radiusMm));
-    }
-    const cellRadius=view.scene?.resolutionMm?Math.hypot(...view.scene.resolutionMm)/2:Math.sqrt(3)/2;
-    const clearance=THREE.MathUtils.degToRad(28);
-    let side=openSide,angleDeg=0,best=-Infinity;
-    for(const angle of [0,4,8,12,16,22,28,32]){
-      const slope=Math.tan(THREE.MathUtils.degToRad(angle));
-      for(const turn of angle?[0,-45,45,-90,90,-135,135,180]:[0]){
-        const offset=openSide.clone().applyAxisAngle(outward,THREE.MathUtils.degToRad(turn));
-        if(!inOpening(target.clone().addScaledVector(offset,depth*slope)))continue;
-        const eye=outward.clone().addScaledVector(offset,slope).normalize();
-        let visible=0;
-        for(const [index,point] of samples.entries()){
-          if(!inOpening(point.clone().addScaledVector(offset,depth*slope)))continue;
-          const blocked=obstacles.some(([x,y,z])=>{
-            const dx=x-point.x,dy=y-point.y,dz=z-point.z;
-            const along=dx*eye.x+dy*eye.y+dz*eye.z;
-            return along>0&&dx*dx+dy*dy+dz*dz-along*along<cellRadius**2;
-          });
-          if(!blocked)visible+=index===0?8:1;
-        }
-        const screenRight=new THREE.Vector3().crossVectors(reference,eye).normalize();
-        const shaftClearance=shaft?2*Math.min(eye.angleTo(shaft),clearance)+
-          Math.min(Math.abs(shaft.dot(screenRight)),Math.sin(clearance)):0;
-        const angleCost=shaft ? .01*angle : .025*Math.abs(angle-4);
-        const score=2*visible+shaftClearance+.08*offset.dot(openSide)-angleCost;
-        if(score>best){best=score;side=offset;angleDeg=angle;}
-      }
-    }
-    const tilt=new THREE.Vector3().crossVectors(outward,side).normalize();
-    const azimuth=Math.atan2(outward.dot(new THREE.Vector3().crossVectors(right,tilt)),right.dot(tilt));
-    return {target:target.toArray(),outward:outward.toArray(),angleDeg,
-      azimuthDeg:THREE.MathUtils.radToDeg(azimuth),workingDistanceMm:160,
-      fieldMm:Math.min(120,Math.max(22,2.9*opening.radiusMm+
-        target.clone().sub(apertureCenter).projectOnPlane(outward).length())),focusOffsetMm:0,light:2.1};
+    return openingMicroscope(view,exposure,outward,{centre,radiusMm:opening.radiusMm,contains});
   }
-  if(!bodies?.scalp.cells.length||!bodies.dura.cells.length)return;
+  if(!exposure||!bodies?.scalp.cells.length||!bodies.dura.cells.length)return;
   const points=(cells:number[])=>cells.map(id=>new THREE.Vector3(...sourceCenter(id,view.scene.shape,view.scene.affine)));
   const mean=(v:THREE.Vector3[])=>v.reduce((sum,p)=>sum.add(p),new THREE.Vector3()).divideScalar(v.length);
-  const skin=points(bodies.scalp.cells),top=mean(skin),dura=mean(points(bodies.dura.cells));
-  const normal=view.operativeExposureV1?.exteriorNormalRas;
+  const skin=points(bodies.scalp.cells),top=mean(skin),duralBed=points(bodies.dura.cells),dura=mean(duralBed);
+  const normal=exposure.exteriorNormalRas;
   const outward=normal?new THREE.Vector3(...normal).normalize():top.clone().sub(dura).normalize();
+  if(exposure.accessOpen&&Object.values(view.slots??{}).some(slot=>slot.inserted)){
+    // In a simulated opening the source cells under the now-reflected dura
+    // describe the aperture. The transported centers are view obstructions.
+    const [nx,ny,nz]=view.scene.shape;
+    const inverse=inverseAffine(view.scene.affine);
+    const columns=new Set(bodies.dura.cells.map(id=>Math.floor(id/nz)));
+    const contains=(point:THREE.Vector3)=>{
+      const [i,j]=transformPoint(inverse,point.toArray()).map(Math.round);
+      return i>=0&&i<nx&&j>=0&&j<ny&&columns.has(i*ny+j);
+    };
+    const radiusMm=duralBed.reduce((r,p)=>
+      Math.max(r,p.clone().sub(dura).projectOnPlane(outward).length()),0);
+    // An irregular footprint can have an average that falls in a gap.
+    const centre=contains(dura)?dura:duralBed.reduce((nearest,point)=>
+      point.distanceToSquared(dura)<nearest.distanceToSquared(dura)?point:nearest);
+    if(radiusMm>0)return openingMicroscope(view,exposure,outward,{centre,radiusMm,contains},true);
+  }
   const radius=skin.reduce((r,p)=>Math.max(r,p.distanceTo(top)),0);
   return {target:top.lerp(dura,.70).toArray(),outward:outward.toArray(),angleDeg:18,azimuthDeg:15,
     workingDistanceMm:160,fieldMm:Math.min(120,Math.max(22,Math.round(2.85*radius))),focusOffsetMm:0,light:2.1};

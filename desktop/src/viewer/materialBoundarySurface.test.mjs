@@ -108,6 +108,30 @@ test('the pia is the source mesh: carved triangles are hidden and replaced by a 
   assert.equal(inside, 0, 'no patch vertex deep inside the carve');
   // The planar pia against the engine's quantised lattice pia.
   assert.ok(band.stats.piaVsField.n > 50 && band.stats.piaVsField.max < .03, JSON.stringify(band.stats.piaVsField));
+
+  const hidden = new Set(band.hidden);
+  const exterior = new THREE.Vector3(...normal), ray = new THREE.Ray();
+  const corners = Array.from({length: 3}, () => new THREE.Vector3()), hit = new THREE.Vector3();
+  const firstHit = (indices, point, omit = () => false) => {
+    let depth = Infinity;
+    for (let i = 0; i < indices.length; i += 3) {
+      if (omit(i / 3)) continue;
+      for (let k = 0; k < 3; k++) corners[k].fromArray(point(indices[i + k]));
+      if (ray.intersectTriangle(...corners, true, hit)) depth = Math.min(depth, hit.distanceTo(ray.origin));
+    }
+    return depth;
+  };
+  const pointIn = (positions, v) => positions.subarray(3 * v, 3 * v + 3);
+  ray.direction.copy(exterior).negate();
+  for (const x of [7.75, 8, 8.25]) for (const y of [7.75, 8, 8.25]) {
+    ray.origin.set(x, y, carve[2]);
+    ray.origin.addScaledVector(exterior, 3 + piaDepth(x, y, carve[2]));
+    assert.ok(Math.abs(firstHit(pial.triangles, v => pointIn(pial.positions, v)) - 3) < 1e-4);
+    assert.equal(firstHit(pial.triangles, v => pointIn(pial.positions, v), face => hidden.has(face)), Infinity);
+    assert.equal(firstHit(band.patch.triangles, v => patchPoint(band, v)), Infinity);
+    const floor = firstHit(band.wall, v => pointIn(band.positions, v)) - 3;
+    assert.ok(floor > 1.2 && floor < 2.2, `floor ${floor} mm below the aperture`);
+  }
 });
 
 test('the weld: the wall with its strip is open only along the patch edge, which it shares vertex for vertex', () => {

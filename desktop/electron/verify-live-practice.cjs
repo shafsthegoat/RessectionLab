@@ -1781,6 +1781,14 @@ app.on('browser-window-created', (_, win) => {
           const initial=await tools();
           if(initial.right?.position)report.camera=await aim({focus:initial.right.position,fieldMm:tipCamera,
             ...(cutRevisit?{angle:36,azimuth:-165}:{})});
+        }else if(cutRevisit&&!automatic){
+          const settings='Microscope settings and inspection';
+          const closed=await js(`(${byName(settings)})?.parentElement.open===false`);
+          if(closed)await press(settings);
+          await press('Frame operative opening');
+          if(closed)await press(settings);
+          await paint();
+          report.camera=(await snapshot()).camera;
         }
         if (cutRevisit && !untimedRevisit && !cutRevisitEnvironment()) throw Error('Swap increased before recording: '+captureEnvironment.swap);
         const recording = {stop: false, paused:false, active:null, frames: [], intervalMs: recordMs, done: null, missed: 0, failures: 0};
