@@ -1,0 +1,282 @@
+// Bring to the working point (F), the plain two-hand rules, the depth cue and the take-nothing texts of the Sandbox
+// (src/sandbox.ts, src/live-manipulation.ts projectToPane): pure geometry and sequences against a fake engine port.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {Quaternion,Vector3} from 'three';
+import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
+  refusalSentence,sandboxHotkey,shaftAxis,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
+
+const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
+const unit=v=>{const n=Math.hypot(...v);return v.map(x=>x/n);};
+const angle=(a,b)=>Math.acos(Math.max(-1,Math.min(1,a.reduce((s,v,i)=>s+v*b[i],0))))*180/Math.PI;
+const outward=[0,0,1];                       // the exterior normal: the surgeon looks down -z
+const rightBaseline={position:[2,1,10],quaternion:orientAlong([0,0,-1])};
+const poseAt=(position,axis=[0,0,-1],roll)=>({position,quaternion:orientAlong(axis,roll)});
+
+test('a stand-off is a few millimetres short of the working point along the approach, and its orientation points the shaft along it',()=>{
+  const approach={axis:unit([0,.3,-1]),quaternion:orientAlong(unit([0,.3,-1]))};
+  const pose=standoffPose([10,20,-5],approach);
+  assert.ok(Math.abs(dist(pose.position,[10,20,-5])-bringLimits.standoffMm)<1e-9,'4 mm clear');
+  assert.ok(angle(shaftAxis(pose),approach.axis)<1e-3);
+  const behind=new Vector3(...pose.position).sub(new Vector3(10,20,-5)).normalize().toArray();
+  assert.ok(angle(behind,approach.axis.map(v=>-v))<1e-3,'the stand-off lies back along the approach');
+  assert.ok(Math.abs(standoffGap([10,20,-5],pose)-4)<1e-9);
+  // roll is kept by the shortest turn: a roll of 30 degrees about the shaft survives re-aiming
+  const rolled=new Quaternion().setFromAxisAngle(new Vector3(0,0,1),Math.PI/6).toArray();
+  const aimed=orientAlong(unit([.2,0,-1]),rolled);
+  assert.ok(angle(shaftAxis({quaternion:aimed}),unit([.2,0,-1]))<1e-3);
+});
+
+test('both hands: a hand that was in the field keeps its pose there; a hand that never was takes the prepared approach tilted toward its own side',()=>{
+  const was=poseAt([5,5,0],unit([.1,0,-1]));
+  const kept=approachFor('left',{last:was,baseline:rightBaseline,outward});
+  assert.equal(kept.source,'last-in-field');assert.ok(angle(kept.axis,shaftAxis(was))<1e-3);
+  const left=approachFor('left',{baseline:rightBaseline,outward}),right=approachFor('right',{baseline:rightBaseline,outward});
+  assert.equal(left.source,'prepared');
+  for(const a of [left,right])assert.ok(Math.abs(angle(a.axis,[0,0,-1])-bringLimits.tiltDeg)<1e-3,'a fixed tilt from the prepared axis');
+  assert.ok(left.axis[0]>0&&right.axis[0]<0,'the shafts lean to opposite sides: backing off from the point, the left hand sits toward -x, the right toward +x');
+  assert.ok(angle(left.axis,right.axis)>2*bringLimits.tiltDeg-1e-6,'the two shafts do not coincide');
+  const fromNormal=approachFor('right',{outward});
+  assert.ok(Math.abs(angle(fromNormal.axis,[0,0,-1])-bringLimits.tiltDeg)<1e-3,'without a baseline the inward exterior normal is the prepared axis');
+  assert.equal(approachFor('left',{}),null);
+});
+
+test('the working point is taken in order: pointer, this hand\'s last tip, the other hand\'s tip, the prepared site',()=>{
+  const last=poseAt([1,1,1]),site=poseAt([9,9,9]),other={inserted:true,position:[4,4,4]};
+  assert.deepEqual(workingPoint({pointer:[7,7,7],last,other,site}),{point:[7,7,7],source:'pointer'});
+  assert.deepEqual(workingPoint({pointer:null,last,other,site}),{point:[1,1,1],source:'last-tip'});
+  assert.deepEqual(workingPoint({last:null,other,site}),{point:[4,4,4],source:'other-tip'});
+  assert.deepEqual(workingPoint({last:null,other:{inserted:false,position:[4,4,4]},site}),{point:[9,9,9],source:'prepared-site'});
+  assert.equal(workingPoint({other:{inserted:false,position:[4,4,4]}}),null);
+  assert.equal(workingPoint({pointer:[NaN,0,0]}),null);
+});
+
+test('a plan names where, along what and why it cannot: a pointer point for a never-in-field hand; nothing known says so in words',()=>{
+  const plan=planBring('left',{pointer:[3,-2,-8],baseline:rightBaseline,site:rightBaseline,outward});
+  assert.ok(plan.ok);assert.equal(plan.plan.source,'pointer');assert.equal(plan.plan.approach,'prepared');
+  assert.deepEqual(plan.plan.point,[3,-2,-8]);
+  assert.ok(Math.abs(dist(plan.plan.standoff.position,plan.plan.point)-bringLimits.standoffMm)<1e-9);
+  const right=planBring('right',{last:poseAt([0,0,-6]),baseline:rightBaseline,site:rightBaseline,outward});
+  assert.equal(right.plan.source,'last-tip');assert.equal(right.plan.approach,'last-in-field');
+  assert.deepEqual(right.plan.standoff.position,[0,0,-2],'the right hand stops 4 mm short of where it last worked, on its own shaft line');
+  const none=planBring('left',{});
+  assert.equal(none.ok,false);assert.match(none.message,/no working point yet/);
+  const noApproach=planBring('left',{pointer:[0,0,0]});
+  assert.equal(noApproach.ok,false);assert.match(noApproach.message,/declares no approach/);
+});
+
+test('an exterior placement lies behind the stand-off on the approach line; a long gap is placed in hops the engine accepts',()=>{
+  const stand=standoffPose([0,0,-10],{axis:[0,0,-1],quaternion:orientAlong([0,0,-1])});
+  const out=exteriorPlacement(stand,50);
+  assert.ok(Math.abs(dist(out.position,stand.position)-50)<1e-9);assert.ok(out.position[2]>stand.position[2],'outside = against the shaft');
+  assert.deepEqual(out.quaternion,stand.quaternion);
+  const hops=placementHops([0,0,300],out);
+  assert.ok(hops.length>=2);for(const [i,hop] of hops.entries())assert.ok(dist(hop.position,i?hops[i-1].position:[0,0,300])<=bringLimits.hopMm+1e-6);
+  assert.deepEqual(hops.at(-1),out);
+  assert.equal(placementHops([0,0,20],out).length,1);
+});
+
+// --- the sequence against a fake engine ---------------------------------------------------------------------------------
+function engine({start,results={},mate}={}){
+  const state={instrument:'brain_retractor',inserted:false,active:false,grip:false,held:false,position:[0,0,60],quaternion:orientAlong([0,0,-1]),...start},calls=[];
+  const port={
+    hand:slot=>slot===state.slot||slot===undefined||true?{...state}:null,
+    async send(goal){
+      calls.push(goal);
+      const r=results[goal.kind]?.(goal,calls)??{ok:true,status:'done',reason:null};
+      if(r.ok){
+        if(goal.kind==='place'){state.position=[...goal.pose.position];state.quaternion=[...goal.pose.quaternion];}
+        if(goal.kind==='move'){state.position=[...goal.pose.position];state.quaternion=[...goal.pose.quaternion];state.inserted=true;}
+        if(goal.kind==='deactivate')state.active=false;
+        if(goal.kind==='withdraw'){state.inserted=false;state.position=[state.position[0],state.position[1],state.position[2]+50];}
+        if(goal.kind==='exchange')state.instrument=goal.instrument;
+      }
+      return r;
+    },
+    async whenHand(_slot,ready){return ready({...state});},
+    other:()=>mate,
+  };
+  return {state,calls,port};
+}
+const plan0=planBring('left',{pointer:[3,-2,-8],baseline:rightBaseline,site:rightBaseline,outward}).plan;
+
+test('a withdrawn hand is placed outside the head on the approach line, then moved to the stand-off at the speed cap, saying each step',async()=>{
+  const e=engine(),stages=[];
+  const result=await bringToStandoff(e.port,'left',plan0,stage=>stages.push(stage));
+  assert.deepEqual(result,{ok:true,message:null,reachedMm:0});
+  assert.deepEqual(e.calls.map(c=>c.kind),['place','move'],'only existing goals, place first');
+  assert.deepEqual(stages,['placing','moving']);
+  const [place,move]=e.calls;
+  assert.deepEqual(move.pose,plan0.standoff);assert.equal(move.speedMmPerSecond,bringLimits.speedMmPerSecond);
+  assert.ok(angle(shaftAxis(place.pose),shaftAxis(plan0.standoff))<1e-3,'the straight move follows the approach');
+  assert.ok(dist(place.pose.position,plan0.standoff.position)>=bringLimits.exteriorMm[0]-1e-6);
+  assert.ok(e.state.inserted,'the move inserted it');
+});
+
+test('an inserted hand is only moved; an active one is switched off first',async()=>{
+  let e=engine({start:{inserted:true,position:[0,0,-3]}});
+  await bringToStandoff(e.port,'left',plan0,()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move']);
+  e=engine({start:{inserted:true,active:true,position:[0,0,-3]}});const stages=[];
+  await bringToStandoff(e.port,'left',plan0,s=>stages.push(s));
+  assert.deepEqual(e.calls.map(c=>c.kind),['deactivate','move']);assert.deepEqual(stages,['switching-off','moving']);
+});
+
+test('the entry-surface guard is answered with a longer placement until it accepts; any other refusal stops with the hand where it is',async()=>{
+  const e=engine({results:{place:(goal,calls)=>calls.filter(c=>c.kind==='place').length<3?{ok:false,status:'refused',reason:'OPERATIVE_EXTERIOR_REQUIRED: clear the full instrument above the entry surface'}:undefined}});
+  const result=await bringToStandoff(e.port,'left',plan0,()=>{});
+  assert.equal(result.ok,true);
+  const places=e.calls.filter(c=>c.kind==='place');assert.equal(places.length,3);
+  const lengths=places.map(c=>dist(c.pose.position,plan0.standoff.position));
+  assert.ok(lengths[0]<lengths[1]&&lengths[1]<lengths[2],'each try is farther out');
+  const refused=engine({results:{place:()=>({ok:false,status:'refused',reason:'TOOL_COLLISION:right'})}});
+  const r=await bringToStandoff(refused.port,'left',plan0,()=>{},()=>({inserted:true}));
+  assert.equal(r.ok,false);assert.equal(refused.calls.length,1,'a collision is not retried');
+  assert.match(r.message,/path crosses the right instrument\. Withdraw the right hand first/);
+  assert.match(r.message,/left instrument stays where it was/);
+});
+
+test('every refusal leaves the hand in a definite state and says so, with what to do next',async()=>{
+  const blocked=engine({start:{inserted:true,position:[0,0,-3]},results:{move:()=>({ok:false,status:'refused',reason:'TOOL_COLLISION:right'})}});
+  const r=await bringToStandoff(blocked.port,'left',plan0,()=>{},()=>({inserted:true}));
+  assert.equal(r.ok,false);assert.match(r.message,/Withdraw the right hand first/);assert.match(r.message,/left instrument is in the field, \d+ mm short/);
+  const stoppedShort=engine({results:{move:goal=>({ok:true,status:'partial',reason:'CONTACT_LIMIT'})}});
+  stoppedShort.port.send=async goal=>{stoppedShort.calls.push(goal);if(goal.kind==='place'){stoppedShort.state.position=[...goal.pose.position];return{ok:true,status:'done',reason:null};}
+    stoppedShort.state.inserted=true;stoppedShort.state.position=[plan0.standoff.position[0],plan0.standoff.position[1],plan0.standoff.position[2]+9];return{ok:true,status:'done',reason:'CONTACT_LIMIT'};};
+  const s=await bringToStandoff(stoppedShort.port,'left',plan0,()=>{});
+  assert.equal(s.ok,false);assert.match(s.message,/stopped 9 mm short of the working point: contact limit/);assert.match(s.message,/Press F again/);
+  const cancelled=engine({results:{move:()=>({ok:false,status:'cancelled',reason:null})}});
+  assert.match((await bringToStandoff(cancelled.port,'left',plan0,()=>{})).message,/^Stopped on the way\. The left instrument is/);
+  const held=engine({start:{inserted:true,held:true}});
+  const h=await bringToStandoff(held.port,'left',plan0,()=>{});assert.deepEqual(held.calls,[]);assert.match(h.message,/still holds tissue\. Release it \(press G\)/);
+  assert.equal((await bringToStandoff({hand:()=>null,send:async()=>({ok:true})},'left',plan0,()=>{})).ok,false);
+});
+
+test('a tray change ends at the old working stand-off: switch off, withdraw, exchange, then the new tool is brought where the old one worked',async()=>{
+  const worked=poseAt([0,0,-6]);
+  const e=engine({start:{inserted:true,active:true,instrument:'cusa',position:worked.position,quaternion:worked.quaternion}});
+  e.port.working=()=>({position:[...worked.position],quaternion:[...worked.quaternion]});
+  e.port.bring=(slot,working,progress)=>{
+    const plan={source:'last-tip',approach:'last-in-field',point:working.position,standoff:standoffPose(working.position,{axis:shaftAxis(working),quaternion:working.quaternion})};
+    return bringToStandoff(e.port,slot,plan,progress);
+  };
+  const stages=[],result=await changeTool(e.port,'left','brain_retractor',s=>stages.push(s),id=>id);
+  assert.deepEqual(result,{ok:true,message:null});
+  assert.deepEqual(e.calls.map(c=>c.kind),['deactivate','withdraw','exchange','place','move']);
+  assert.deepEqual(stages,['deactivating','withdrawing','exchanging','placing','moving'],'progress text for each step');
+  assert.equal(e.state.instrument,'brain_retractor');
+  assert.ok(dist(e.state.position,[0,0,-2])<1e-9,'4 mm short of where the cutter was working');
+});
+
+test('a tray change whose bring fails still exchanged; it says where the new tool is and that F tries again',async()=>{
+  const worked=poseAt([0,0,-6]);
+  const e=engine({start:{inserted:true,instrument:'cusa',position:worked.position,quaternion:worked.quaternion}});
+  e.port.working=()=>({position:[...worked.position],quaternion:[...worked.quaternion]});
+  e.port.bring=async()=>({ok:false,message:'The left instrument cannot get there: its path crosses the right instrument.'});
+  const result=await changeTool(e.port,'left','brain_retractor',()=>{},id=>id==='brain_retractor'?'Brain retractor':id);
+  assert.equal(result.ok,true);assert.match(result.message,/crosses the right instrument\. The Brain retractor is in the left hand; press F to try again\./);
+  const fromWithdrawn=engine({start:{inserted:false,instrument:'cusa'}});fromWithdrawn.port.working=()=>assert.fail('a withdrawn hand has no working pose');
+  let asked='unset';fromWithdrawn.port.bring=async(slot,working)=>{asked=working;return {ok:true,message:null};};
+  assert.equal((await changeTool(fromWithdrawn.port,'left','brain_retractor',()=>{})).ok,true);
+  assert.equal(asked,null,'a hand that was withdrawn is brought by the rules of F (its last tip, the other hand, the prepared site)');
+});
+
+// --- the two-hand rule, in words ----------------------------------------------------------------------------------------
+test('TOOL_COLLISION:<hand> is the pair guard of the engine: the card says which instrument is in the way and which hand to withdraw first',()=>{
+  assert.equal(plainReason('TOOL_COLLISION:right'),'the instrument would hit the right instrument','never just "right"');
+  assert.equal(plainReason('QUANTUM_CONTROL_REJECTED:left: TOOL_COLLISION:right'),'the instrument would hit the right instrument');
+  const w=refusalSentence('left','withdraw','TOOL_COLLISION:right',{inserted:true});
+  assert.equal(w,'The left instrument cannot be withdrawn: its path out crosses the right instrument. Withdraw the right hand first (choose it, then Withdraw), then the left hand.');
+  assert.doesNotMatch(w,/could not withdraw: right/);
+  assert.match(refusalSentence('right','exchange','TOOL_COLLISION:left'),/The right instrument cannot be changed: its path crosses the left instrument\. Withdraw the left hand first/);
+  assert.match(refusalSentence('left','withdraw','RELEASE_BEFORE_WITHDRAWAL'),/still holds tissue\. Release it \(press G\) first, then withdraw/);
+  assert.match(refusalSentence('left','place','OPERATIVE_EXTERIOR_REQUIRED: clear the full instrument above the entry surface',{inserted:true}),/the right instrument may be in the way\. Withdraw the right hand first, then press F/);
+  assert.match(refusalSentence('left','place','OPERATIVE_EXTERIOR_OCCUPIED',{inserted:false}),/Move it out with the Withdraw button first/);
+  assert.match(refusalSentence('left','move','CRANIAL_ACCESS_WINDOW_OUTSIDE'),/cannot pass the bone opening at that angle/);
+  assert.equal(refusalSentence('left','withdraw','SOMETHING_NEW'),'The left hand could not withdraw: something new.');
+  for(const text of [w,refusalSentence('right','move','TOOL_COLLISION:left')])assert.doesNotMatch(text,/[A-Z]{4,}_/,'no engine code leaks into the card');
+});
+
+test('a tray change refused because the other hand is in the way names it on the refused hand\'s card',async()=>{
+  const e=engine({start:{inserted:true,instrument:'cusa'},mate:{inserted:true},results:{withdraw:()=>({ok:false,status:'refused',reason:'TOOL_COLLISION:right'})}});
+  const r=await changeTool(e.port,'left','brain_retractor',()=>{},id=>id==='cusa'?'CUSA':id);
+  assert.equal(r.ok,false);
+  assert.match(r.message,/^The left instrument cannot be withdrawn: its path out crosses the right instrument\. Withdraw the right hand first/);
+  assert.match(r.message,/The CUSA has not moved and is still in the field\.$/);
+});
+
+// --- depth -------------------------------------------------------------------------------------------------------------
+test('the depth cue says above, touching and inside from the engine contact flag and the measured surface; with no measure it says only what the flag knows',()=>{
+  const cue=input=>depthCue({inserted:true,contact:false,aboveMm:null,...input});
+  assert.deepEqual(cue({aboveMm:3.04}),{state:'above',mm:3.04,text:'3.0 mm above the surface'});
+  assert.equal(cue({aboveMm:.2}).state,'touching','within half a millimetre of the displayed surface');
+  assert.equal(cue({aboveMm:5,contact:true}).state,'touching','the engine\'s contact flag wins');
+  assert.equal(cue({aboveMm:5,contact:true}).text,'Touching');
+  assert.deepEqual(cue({aboveMm:-2.26,trustInside:true,contact:true}),{state:'inside',mm:2.26,text:'2.3 mm inside tissue'});
+  assert.equal(cue({aboveMm:-2.26,trustInside:false}).state,'unknown','without a trustworthy surface, inside is never invented');
+  assert.equal(cue({aboveMm:-2.26,trustInside:false,contact:true}).text,'Touching','the flag alone says touching, no depth number');
+  assert.equal(cue({aboveMm:-2.26,trustInside:false,contact:true}).mm,0);
+  assert.equal(cue({}).state,'unknown');assert.equal(cue({}).text,null);
+  assert.equal(cue({contact:true}).text,'Touching');assert.equal(cue({contact:true}).mm,null,'no number without a measure');
+  assert.equal(cue({contact:true,contactLimited:true}).text,'Touching · contact limit reached');
+  assert.equal(cue({aboveMm:40}).text,'More than 25 mm above the surface');
+  assert.deepEqual(depthCue({inserted:false,contact:true,aboveMm:3}),{state:'unknown',text:null,mm:null},'a withdrawn hand has no depth');
+});
+
+// --- what a hold took --------------------------------------------------------------------------------------------------
+test('what is held is named from the exposure bodies and objects, else it is tissue; a grip that took nothing says so',()=>{
+  const view={operativeExposureV1:{bodies:{dura:{heldBy:'right'},bone:{heldBy:null},scalp:{heldBy:null}},objects:[{kind:'cottonoid',heldBy:'left',status:'carried'}]},holds:{left:{cells:[]},right:{cells:[1]}}};
+  assert.equal(heldWhat(view,'right'),'the dural flap');assert.equal(heldWhat(view,'left'),'a cottonoid');
+  assert.equal(heldWhat({holds:{left:{cells:[4,5]}}},'left'),'tissue');assert.equal(heldWhat({holds:{left:{cells:[]}}},'left'),null);assert.equal(heldWhat(undefined,'left'),null);
+  const forceps=handKeys({id:'tumor_forceps',effect:'grasp'},false),frazier=handKeys({id:'frazier_suction',effect:'suction'},true);
+  assert.equal(holdingText('Membrane forceps',forceps,{grip:false,held:true},heldWhat(view,'right')),'Holding the dural flap');
+  assert.equal(holdingText('Frazier suction',frazier,{grip:false,held:false},null,true),'Suction on · nothing gripped');
+  assert.equal(holdingText('Frazier suction',frazier,{grip:true,held:true},'tissue',true),'Holding tissue');
+});
+
+test('F is the Sandbox key for bringing the tool to the working point, and it yields to fields',()=>{
+  const key=(code,extra={})=>({code,ctrlKey:false,metaKey:false,altKey:false,repeat:false,target:{tagName:'DIV'},...extra});
+  assert.equal(sandboxHotkey(key('KeyF')),'bring');
+  assert.equal(sandboxHotkey(key('KeyF',{metaKey:true})),null);assert.equal(sandboxHotkey(key('KeyF',{target:{tagName:'INPUT'}})),null);assert.equal(sandboxHotkey(key('KeyF',{repeat:true})),null);
+});
+
+test('a RAS point projects to the pane pixel the operative camera draws it at',()=>{
+  const camera={position:[0,0,100],target:[0,0,0],up:[0,1,0]},basis=microscopeBasis(camera);
+  assert.deepEqual(projectToPane(basis,[0,0,0],40,800,600).map(Math.round),[400,300],'the target is the pane centre');
+  const right=projectToPane(basis,[10,0,0],40,800,600),up=projectToPane(basis,[0,10,0],40,800,600);
+  assert.ok(right[0]>400&&Math.abs(right[1]-300)<1e-9);assert.ok(up[1]<300&&Math.abs(up[0]-400)<1e-9,'up is up the screen');
+  const scale=300/Math.tan(20*Math.PI/180)/100;assert.ok(Math.abs(right[0]-(400+10*scale))<1e-6);
+  assert.equal(projectToPane(basis,[0,0,200],40,800,600),null,'behind the camera');
+});
+
+test('a working point taken from another instrument\'s tip is shifted toward the hand\'s own side so two tools do not meet at one point',()=>{
+  const base={baseline:rightBaseline,site:rightBaseline,outward};
+  const left=planBring('left',{...base,other:{inserted:true,position:[0,0,-6]}}).plan,right=planBring('right',{...base,other:{inserted:true,position:[0,0,-6]}}).plan;
+  assert.equal(left.source,'other-tip');
+  assert.ok(Math.abs(dist(left.point,[0,0,-6])-bringLimits.separationMm)<1e-9);assert.ok(left.point[0]<0&&right.point[0]>0,'left toward -x, right toward +x');
+  assert.ok(dist(left.standoff.position,[0,0,-6])>bringLimits.separationMm-1e-9);
+  const own=planBring('left',{...base,last:poseAt([0,0,-6])}).plan;assert.deepEqual(own.point,[0,0,-6],'a hand\'s own last tip is not shifted');
+  assert.deepEqual(planBring('left',{...base,pointer:[1,2,3]}).plan.point,[1,2,3],'neither is the pointer');
+});
+
+test('a hold stopped by the other instrument says that, not "Contact limit reached"',()=>{
+  const note=goalNote({goal:'hold',status:'partial',outcomeClass:'contact-limit',reason:'TOOL_COLLISION:right'});
+  assert.equal(note.tone,'refused');assert.match(note.text,/^The instrument would hit the right instrument\. Move the other instrument clear, then try again\.$/);
+});
+
+test('the stand-off is clear of the tissue under a tip, not of the tip: it does not back off further each time',()=>{
+  // The surface lies 5 mm ahead of any tip on this shaft line (z = -10); a tip anywhere along it gives the same working point.
+  const surface=(from,axis)=>{const t=(-10-from[2])/axis[2];return from.map((v,i)=>v+axis[i]*t);};
+  const last=poseAt([0,0,-6]),again=poseAt([0,0,-14-0]);
+  const one=planBring('left',{last,baseline:rightBaseline,surface}).plan,two=planBring('left',{last:poseAt([0,0,-6-0]),baseline:rightBaseline,surface}).plan;
+  assert.deepEqual(one.point.map(v=>+v.toFixed(9)),[0,0,-10]);
+  assert.deepEqual(one.standoff.position.map(v=>+v.toFixed(9)),[0,0,-6],'4 mm short of the surface along the approach');
+  const fromTheStandoff=planBring('left',{last:poseAt(one.standoff.position),baseline:rightBaseline,surface}).plan;
+  assert.deepEqual(fromTheStandoff.standoff.position.map(v=>+v.toFixed(9)),[0,0,-6],'bringing again from the stand-off moves nothing');
+  const inTheCut=planBring('left',{last:poseAt([0,0,-12]),baseline:rightBaseline,surface}).plan;
+  assert.deepEqual(inTheCut.standoff.position.map(v=>+v.toFixed(9)),[0,0,-6],'a tip inside the cut is brought back out to the same stand-off');
+  assert.deepEqual(planBring('left',{last:poseAt([0,0,-6]),baseline:rightBaseline,surface:()=>null}).plan.point,[0,0,-6],'with no measured surface the tip is the working point');
+  assert.deepEqual(planBring('left',{pointer:[1,2,-3],baseline:rightBaseline,surface}).plan.point,[1,2,-3],'the pointer point is already a surface point');
+  void again;
+});

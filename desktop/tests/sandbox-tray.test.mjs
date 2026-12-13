@@ -76,16 +76,24 @@ test('G, X and Space follow what the catalogue says each tool is',()=>{
   assert.equal(extractGoal(retractor,'left',true),null,'a retractor does not extract');
   assert.equal(takeGoal(frazier,'left',false,{}),null,'suction grip is a held key owned by LiveManipulation');
   assert.equal(takeGoal(cusa,'left',false,{}),null);
-  assert.match(handKeysText(forceps,false),/Space \(hold\) grasps · G grasps tissue · X extracts/);
+  assert.match(handKeysText(forceps,false),/Space \(hold\) grasps · G grasps tissue at the tip · X extracts what is grasped · F brings the tool/);
   assert.match(handKeysText(retractor,true),/G releases/);
   assert.match(handKeysText(frazier,false),/G \(hold\) grips tissue/);
+  assert.match(handKeysText(frazier,false,true),/nothing gripped yet/,'the G hint follows the state: suction on, nothing taken');
+  assert.match(handKeysText(frazier,true,true),/Release G to let go/);
 });
 
 test('a hand that holds something says so, from the engine pose flags',()=>{
   const retractor=handKeys(catalog.find(t=>t.id==='brain_retractor'),false);
-  assert.equal(holdingText('Brain retractor',retractor,{grip:false,held:true}),'Holding · tissue held by the retractor (Brain retractor)');
+  assert.equal(holdingText('Brain retractor',retractor,{grip:false,held:true}),'Holding tissue');
+  assert.equal(holdingText('Membrane forceps',handKeys(catalog.find(t=>t.id==='tumor_forceps'),false),{grip:false,held:true},'the dural flap'),'Holding the dural flap');
   assert.equal(holdingText('Brain retractor',retractor,{grip:false,held:false}),null);
-  assert.equal(holdingText('CUSA / ultrasonic aspirator',handKeys(catalog[1],false),{grip:true,held:false}),'Holding · tissue (CUSA)');
+  assert.equal(holdingText('CUSA / ultrasonic aspirator',handKeys(catalog[1],false),{grip:true,held:false}),'Holding tissue');
+  const frazier=handKeys({id:'frazier_suction',effect:'suction'},true);
+  assert.equal(holdingText('Frazier suction',frazier,{grip:false,held:false},null,true),'Suction on · nothing gripped','a grip that takes nothing says so');
+  assert.equal(holdingText('Frazier suction',frazier,{grip:false,held:false},null,false),null,'with the suction off there is nothing to say');
+  assert.equal(holdingText('Frazier suction',frazier,{grip:true,held:true},null,true),'Holding tissue');
+  assert.equal(holdingText('Brain retractor',retractor,{grip:false,held:false},null,true),null,'a retractor that took nothing is told by the Hold-taken note');
   assert.equal(holdingText('x',retractor,undefined),null);
 });
 
@@ -177,9 +185,9 @@ test('an engine refusal is told in its own words and says where the hand was lef
   let t=fake(inserted,{withdraw:{ok:false,status:'refused',reason:'WITHDRAW_BLOCKED_BY_CONTACT'}}),r=await t.run();
   assert.deepEqual(t.calls,['withdraw']);
   assert.match(r.message,/right hand could not withdraw: withdraw blocked by contact\./);
-  assert.match(r.message,/partly withdrawn; choose the tool again/);
+  assert.match(r.message,/CUSA has not moved and is still in the field/);
   t=fake({...inserted,inserted:false},{exchange:{ok:false,status:'refused',reason:'Instrument is not in the catalogue'}});r=await t.run();
-  assert.match(r.message,/right hand could not exchange tools: Instrument is not in the catalogue\./);
+  assert.match(r.message,/right hand could not change tools: Instrument is not in the catalogue\./);
   assert.match(r.message,/withdrawn and still holds the CUSA/);
   t=fake({...inserted,active:true},{deactivate:{ok:false,status:'refused',reason:null}});r=await t.run();
   assert.deepEqual(t.calls,['deactivate']);assert.match(r.message,/could not switch off: the engine gave no reason\./);
@@ -187,7 +195,7 @@ test('an engine refusal is told in its own words and says where the hand was lef
 
 test('a change stopped partway by Pause or Reset says so instead of failing silently',async()=>{
   const t=fake(inserted,{withdraw:{ok:false,status:'cancelled',reason:null}}),r=await t.run();
-  assert.equal(r.ok,false);assert.match(r.message,/^Stopped while withdrawing\. The right hand is partly withdrawn/);
+  assert.equal(r.ok,false);assert.match(r.message,/^Stopped while withdrawing\. The CUSA has not moved/);
   const u=fake({...inserted,inserted:false},{exchange:{ok:false,status:'replaced',reason:null}});
   assert.match((await u.run()).message,/^Stopped while exchanging\./);
   const stuck=fake(inserted);stuck.port.whenHand=async()=>false;

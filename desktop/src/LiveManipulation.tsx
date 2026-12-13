@@ -589,7 +589,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       {engaged&&slot.instrument==='frazier_suction'&&view?.steppingModelV1?.revision===3&&!canGrip&&
         <span>Suction grip requires a declared traction model in this checkpoint.</span>}
     </div>
-    {keys && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held)}</p>}
+    {keys && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held, slot.active)}</p>}
     {gripRunning && slot.active && <p role="status" className="practice-pose">{held ? liveHand ? 'Tissue held' : `Tissue held · ${heldCellCount} source cell${heldCellCount === 1 ? '' : 's'}` :
       liveHand&&gripOutcome ? `No purchase · ${gripOutcome}` : 'Vacuum on · awaiting tissue contact'}</p>}
     {requested && <p className="practice-pose">Requested tip {coordinates(requested.position)} mm RAS · gap {amount(gap!.mm, 2)} mm, {amount(gap!.deg, 1)}°

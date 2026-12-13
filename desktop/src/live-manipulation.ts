@@ -190,3 +190,13 @@ export function bindSteeringInterrupts(options: {surfaces: readonly EventTarget[
   options.window.addEventListener('blur', () => stop(), {signal});
   options.document.addEventListener('visibilitychange', () => { if (options.document.hidden) stop(); }, capture);
 }
+
+/** The pane-relative pixel of a RAS point in the operative camera (`microscopeBasis`, vertical field of view, pane size), or null
+ * behind the camera. y grows downward. */
+export function projectToPane(basis: MicroscopeBasis, point: readonly number[], verticalFovDeg: number, width: number, height: number): [number, number] | null {
+  const rel = new Vector3(point[0], point[1], point[2]).sub(basis.position);
+  const depth = rel.dot(basis.forward);
+  if (!(depth > 0) || !(height > 0) || !(verticalFovDeg > 0 && verticalFovDeg < 180)) return null;
+  const scale = (height / 2) / Math.tan(verticalFovDeg * Math.PI / 360) / depth;
+  return [width / 2 + rel.dot(basis.right) * scale, height / 2 - rel.dot(basis.up) * scale];
+}

@@ -1,7 +1,8 @@
 // Pure helpers of the Sandbox mode of Rehearse (docs/desktop-workflow.md "Sandbox"). The Sandbox is the Rehearse tab
 // with a `sandbox` flag: one useSurgical hook, one episode controller, one LiveManipulation, one viewer. Nothing here
 // touches React, the DOM or the bridge; the hook injects the port that does.
-import type {SurgicalResponse,SurgicalTool} from './surgical-types';
+import {Quaternion,Vector3} from 'three';
+import type {SurgicalResponse,SurgicalTool,SurgicalView} from './surgical-types';
 import type {EpisodeGoal,EpisodeInputEffect,EpisodeSlot} from './surgical-episode';
 
 export type SandboxInputMode = 'operate' | 'navigate';
@@ -55,7 +56,7 @@ export function exchangeBlock(slot: {inserted: boolean; active: boolean} | undef
  * LiveManipulation (arrows, W/S, Q/E, Space, G, X, P, Escape). Tab takes the other hand and [ ] step through the tool tray;
  * a focused button keeps Tab for ordinary keyboard navigation. */
 export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean;
-  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'toolNext' | 'toolPrevious' | null {
+  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'bring' | 'toolNext' | 'toolPrevious' | null {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return null;
   const target = event.target as {tagName?: string; isContentEditable?: boolean; getAttribute?: (name: string) => string | null} | null | undefined;
   const tag = target?.tagName?.toUpperCase();
@@ -66,7 +67,7 @@ export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: b
       target?.getAttribute?.('data-operative-steering') !== null;
     return !event.shiftKey && (!tag || tag === 'BODY' || steering) ? 'hand' : null;
   }
-  return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'BracketRight' ? 'toolNext'
+  return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'KeyF' ? 'bring' : event.code === 'BracketRight' ? 'toolNext'
     : event.code === 'BracketLeft' ? 'toolPrevious' : null;
 }
 
@@ -164,6 +165,8 @@ export class SandboxLifecycle {
   navigate() { this.port.endHands('Navigate mode.'); }
   /** An exchange replaces the tool a held input was made for. */
   exchange(slot: string) { this.port.endHands('Exchange ' + slot + '.'); }
+  /** Bringing a tool to the working point moves it by goals of its own: every held input ends first. */
+  bring(slot: string) { this.port.endHands('Bring ' + slot + ' to the working point.'); }
   /** Leaving the Sandbox tab pauses; the session and its state stay. */
   leave() { return this.pause('Left the Sandbox.'); }
   resume() { return this.port.resumeEngine() || this.port.startIdle(); }
@@ -277,16 +280,18 @@ export function takeGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, param
 export function extractGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean): EpisodeGoal | null {
   return keys.extract && held ? {kind: 'extract', slot} : null;
 }
-/** The keys line of a hand card. */
-export function handKeysText(keys: HandKeys, held: boolean) {
-  return [`Space (hold) ${keys.apply}`,
-    keys.take ? keys.take.momentary ? 'G (hold) grips tissue' : held ? 'G releases' : `G ${keys.take.type === 'grasp' ? 'grasps' : 'holds'} tissue` : null,
-    keys.extract ? 'X extracts' : null].filter(Boolean).join(' · ');
+/** The keys line of a hand card; the G hint follows the state of the hold (`active`: the tool is on, so a suction grip asked and not taken). */
+export function handKeysText(keys: HandKeys, held: boolean, active = false) {
+  const take = keys.take;
+  const g = !take ? null : take.momentary ? held ? 'Release G to let go' : active ? 'G (hold) grips · nothing gripped yet, press the tip to tissue' : 'G (hold) grips tissue'
+    : held ? 'G releases' : `G ${take.type === 'grasp' ? 'grasps' : 'holds'} tissue at the tip`;
+  return [`Space (hold) ${keys.apply}`, g, keys.extract ? (held ? 'X extracts' : 'X extracts what is grasped') : null, 'F brings the tool to the working point'].filter(Boolean).join(' · ');
 }
-/** What a hand holds, in words, or null. */
-export function holdingText(tool: string | undefined, keys: HandKeys, live: {grip: boolean; held: boolean} | undefined) {
-  if (!live || !(live.grip || live.held)) return null;
-  return `Holding · ${keys.take?.noun ?? 'tissue'}${tool ? ' (' + tool.split(' / ')[0] + ')' : ''}`;
+/** What a hand holds, in words: "Holding tissue", "Holding the dural flap"; a suction grip that holds nothing says so ("Suction on ·
+ * nothing gripped"). Null when the hand takes nothing or no grip is asked. `what` is the named thing held (heldWhat). */
+export function holdingText(_tool: string | undefined, keys: HandKeys, live: {grip: boolean; held: boolean} | undefined, what?: string | null, active = false) {
+  if (live && (live.grip || live.held)) return `Holding ${what ?? 'tissue'}`;
+  return keys.take?.momentary && active ? 'Suction on · nothing gripped' : null;
 }
 
 // --- the engine's words, plain -------------------------------------------------------------------------------------------
@@ -297,10 +302,36 @@ const reasonWords: Record<string, string> = {
   NO_GOAL_TO_CANCEL: 'nothing to stop'};
 /** Benign no-ops of steering that are not worth saying. */
 const quietReasons = new Set(['TARGET_ALREADY_REACHED', 'ZERO_STEERING_VELOCITY', 'NO_GOAL_TO_CANCEL', 'TOOL_STATE_ALREADY_SET']);
-/** An engine reason as a sentence a person can read: codes become words, `CODE: message` keeps its message. */
+/** The engine's refusal codes whose detail after the colon is a hand or an object, in words. `TOOL_COLLISION:right` is the
+ * pair guard of surgical_engine.py (a swept instrument against the other hand's instrument): the detail names that hand. */
+const otherHand = (detail: string) => detail === 'left' || detail === 'right' ? `the ${detail} instrument` : detail;
+const codedWords: Record<string, (detail: string) => string> = {
+  TOOL_COLLISION: detail => `the instrument would hit ${otherHand(detail)}`,
+  BONE_FLAP_OTHER_TOOL_COLLISION: detail => `the bone flap would hit ${otherHand(detail)}`,
+  MEMBRANE_PATCH_OTHER_TOOL_COLLISION: detail => `the membrane would hit ${otherHand(detail)}`,
+  OPERATIVE_SPECIMEN_TOOL_COLLISION: detail => `the specimen would hit ${otherHand(detail)}`,
+  OPERATIVE_CARRIED_BODY_TOOL_COLLISION: detail => `the carried flap would hit ${otherHand(detail)}`,
+};
+const codeWords: Record<string, string> = {
+  OPERATIVE_EXTERIOR_REQUIRED: 'the whole instrument must be clear above the entry surface',
+  OPERATIVE_EXTERIOR_OCCUPIED: 'something is in the way outside the head',
+  WITHDRAW_BEFORE_PLACE: 'the instrument is still inside the field',
+  RELEASE_BEFORE_WITHDRAWAL: 'tissue is still held',
+  CRANIAL_ACCESS_WITHDRAWAL_NOT_AT_EXTERIOR_EXIT: 'the instrument has not reached the exit of the opening',
+  CRANIAL_ACCESS_DEPTH_OUTSIDE: 'the instrument would go deeper than the opening allows',
+  CRANIAL_ACCESS_WINDOW_OUTSIDE: 'the instrument would leave the bone opening',
+  SHAFT_COLLISION: 'the shaft would press on tissue', PATH_TOO_LONG: 'the move is too long for one step',
+  BONE_FLAP_SHAFT_COLLISION: 'the shaft would hit the bone flap'};
+/** An engine reason as a sentence a person can read: codes become words, `CODE: message` keeps its message, `CODE:detail`
+ * names what it concerns (`TOOL_COLLISION:right` is the other instrument, never just "right"). */
 export function plainReason(reason: string | null | undefined): string {
-  const text = (reason ?? '').trim();
+  // A refused quantum control names its hand first (`QUANTUM_CONTROL_REJECTED:left: <reason>`): the card is already that hand's.
+  const text = (reason ?? '').trim().replace(/^QUANTUM_CONTROL_(?:REJECTED|REFUSED):(?:left|right):\s*/, '');
   if (!text) return 'the engine gave no reason';
+  const coded = /^([A-Z][A-Z0-9_]+):([a-z][a-z0-9_-]*)$/.exec(text);
+  if (coded && codedWords[coded[1]]) return codedWords[coded[1]](coded[2]);
+  const bare = /^([A-Z][A-Z0-9_]+)(?::\s*(.*))?$/.exec(text);
+  if (bare && codeWords[bare[1]]) return codeWords[bare[1]];
   const word = /^[A-Z][A-Z0-9_]+$/.test(text) ? text : /^([A-Z][A-Z0-9_]+):\s*(.+)$/.exec(text)?.[2];
   if (word === text) return reasonWords[text] ?? text.toLowerCase().replace(/_/g, ' ');
   return (word ?? text).replace(/\.$/, '');
@@ -326,6 +357,8 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
   if (parts.length) return {text: sentence(parts.join(' · ')), tone: 'effect'};
   if (effect.contactStop) return {text: 'Stopped at contact.', tone: 'effect'};
   if (effect.operation === 'apply' || effect.operation === 'activate') {
+    // A suction tool's own state ("Suction on · nothing gripped", "Holding tissue") is the card's hold line; "Activated" adds nothing.
+    if (effect.operation === 'activate' && tool?.effect === 'suction' && !reason) return null;
     if (reason && quietReasons.has(reason)) return null;
     if (reason) return {text: sentence('Nothing happened: ' + plainReason(reason)), tone: 'none'};
     if (effect.toolStateChanged || effect.materialChanged || effect.liquidChanged)
@@ -335,15 +368,19 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
   return null;
 }
 /** What a finished discrete goal did, in plain words, for the hand's card; null for steering goals that ended normally. */
-export function goalNote(event: {goal: string; status: string; outcomeClass: string | null; reason?: string | null}, noPurchase = false): {text: string; tone: NoteTone} | null {
+export function goalNote(event: {goal: string; status: string; outcomeClass: string | null; reason?: string | null}, noPurchase = false, toolEffect?: string): {text: string; tone: NoteTone} | null {
   const discrete = ['hold', 'release', 'grasp', 'extract', 'activate', 'deactivate', 'exchange', 'withdraw'].includes(event.goal);
   if (event.status === 'cancelled' || event.status === 'replaced' || event.status === 'superseded') return null;
   const refused = event.status === 'refused' || event.status === 'rejected' || (event.outcomeClass ?? '').startsWith('refused');
   if (refused) return {text: sentence('Refused: ' + plainReason(event.reason ?? ({'refused-tool': 'the instrument is not in the right state', 'refused-workspace': 'outside the workspace',
     'refused-guard': 'a guard stopped it', 'refused-other': 'the engine refused it'} as Record<string, string>)[event.outcomeClass ?? ''] ?? null)), tone: 'refused'};
+  // A closing stroke or a move stopped by the other instrument is that, not a contact limit of the tissue.
+  if (/TOOL_COLLISION:(left|right)/.test(event.reason ?? '') && (event.status === 'partial' || event.outcomeClass === 'contact-limit' || event.outcomeClass === 'contact-stop'))
+    return {text: sentence(`${plainReason(event.reason)}. Move the other instrument clear, then try again`), tone: 'refused'};
   if (!discrete) return event.outcomeClass === 'contact-stop' ? {text: 'Stopped at contact.', tone: 'effect'}
     : event.outcomeClass === 'contact-limit' ? {text: 'Contact limit reached.', tone: 'effect'} : null;
   if (event.status !== 'done' && event.status !== 'accepted') return null;
+  if (event.goal === 'activate' && toolEffect === 'suction') return null;
   const done: Record<string, string> = {hold: noPurchase ? 'Hold requested · nothing was held.' : 'Hold taken.', grasp: noPurchase ? 'Grasp requested · nothing was grasped.' : 'Grasp taken.',
     release: 'Released.', extract: 'Extracted.', activate: 'Activated.', deactivate: 'Deactivated.', exchange: 'Instrument exchanged.', withdraw: 'Withdrawn.'};
   return {text: done[event.goal], tone: noPurchase ? 'none' : 'effect'};
@@ -376,39 +413,291 @@ export class HandNotes {
 export interface HandNow {instrument: string; inserted: boolean; active: boolean; grip: boolean; held: boolean}
 export interface GoalResult {ok: boolean; /** the engine's status for the goal; `cancelled` when something stopped it first. */ status: string; reason: string | null}
 export interface ToolChangePort {
-  hand(slot: EpisodeSlot): HandNow | null;
+  hand(slot: EpisodeSlot): (HandNow & {position?: readonly number[]}) | null;
   /** Send one goal and resolve when the engine has ended it. */
   send(goal: EpisodeGoal): Promise<GoalResult>;
   /** Resolve true when the hand's newest pose satisfies `ready`, false after `ms`. */
   whenHand(slot: EpisodeSlot, ready: (hand: HandNow) => boolean, ms: number): Promise<boolean>;
+  /** The other hand, for the sentence that says what blocks a motion. */
+  other?(slot: EpisodeSlot): {inserted: boolean} | undefined;
+  /** Where the hand's tool was working, remembered before it is withdrawn (null: it was not in the field). */
+  working?(slot: EpisodeSlot): HandPose | null;
+  /** Bring the new tool to the working point after the exchange (the same sequence as F): to where the old tool was working when it
+   * was in the field (`working`), else by the rules of F (the hand's last tip, the other hand's tip, the prepared site). */
+  bring?(slot: EpisodeSlot, working: HandPose | null, progress: (stage: BringStage) => void): Promise<{ok: boolean; message: string | null}>;
 }
-export type ToolChangeStage = 'deactivating' | 'withdrawing' | 'exchanging';
-export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…'};
+export type ToolChangeStage = 'deactivating' | 'withdrawing' | 'exchanging' | BringStage;
 const handLabel = (slot: string) => slot === 'left' ? 'left' : 'right';
-/** The one-click sequence behind a tray button: switch off, withdraw if inserted, then exchange. Every stop is told in words: a
- * refusal names the engine's reason, and a stop partway says where the hand was left. */
+/** The one-click sequence behind a tray button: switch off, withdraw if inserted, exchange, then bring the new tool to where the old
+ * one was working. Every stop is told in words: a refusal names what blocked it and what to do, and a stop partway says where the
+ * hand was left. */
 export async function changeTool(port: ToolChangePort, slot: EpisodeSlot, to: string, progress: (stage: ToolChangeStage) => void,
   toolName: (id: string) => string = id => id): Promise<{ok: boolean; message: string | null}> {
-  const now = port.hand(slot);
+  const now = port.hand(slot) as (HandNow & {position?: readonly number[]}) | null;
   if (!now) return {ok: false, message: 'The hand state is not available yet.'};
   if (now.instrument === to) return {ok: true, message: null};
   if (now.grip || now.held) return {ok: false, message: 'Release the held tissue first (press G), then choose the tool.'};
-  const stopped = (result: GoalResult, doing: string, left: string) => result.status === 'cancelled' || result.status === 'replaced' || result.status === 'superseded'
-    ? `Stopped while ${doing}. ${left}` : `${sentence(`The ${handLabel(slot)} hand could not ${doing === 'exchanging' ? 'exchange tools' : doing === 'withdrawing' ? 'withdraw' : 'switch off'}: ${plainReason(result.reason)}`)} ${left}`;
+  const mate = port.other?.(slot);
+  const stopped = (result: GoalResult, motion: MotionKind, doing: string, left: string) => result.status === 'cancelled' || result.status === 'replaced' || result.status === 'superseded'
+    ? `Stopped while ${doing}. ${left}` : `${refusalSentence(slot, motion, result.reason, mate)} ${left}`;
+  // Where the old tool was working, for the new one (null: it was withdrawn already).
+  const working = now.inserted ? port.working?.(slot) ?? null : null;
   if (now.active) {
     progress('deactivating');
     const off = await port.send({kind: 'deactivate', slot});
-    if (!off.ok) return {ok: false, message: stopped(off, 'switching off', `The ${handLabel(slot)} hand's tool is still on.`)};
+    if (!off.ok) return {ok: false, message: stopped(off, 'switch-off', 'switching off', `The ${handLabel(slot)} hand's tool is still on.`)};
   }
   if (port.hand(slot)?.inserted ?? now.inserted) {
     progress('withdrawing');
     const out = await port.send({kind: 'withdraw', slot});
-    if (!out.ok) return {ok: false, message: stopped(out, 'withdrawing', `The ${handLabel(slot)} hand is partly withdrawn; choose the tool again to continue.`)};
+    if (!out.ok) {
+      // A withdrawal is retracted tick by tick: a refusal on the way leaves the hand partly out, and the card says how far.
+      const at = port.hand(slot), back = at?.position && now.position ? Math.hypot(...at.position.map((v, i) => v - now.position![i])) : 0;
+      return {ok: false, message: stopped(out, 'withdraw', 'withdrawing', back > 1
+        ? `The ${toolName(now.instrument)} is partly withdrawn, ${back.toFixed(0)} mm back and still in the field.` : `The ${toolName(now.instrument)} has not moved and is still in the field.`)};
+    }
     if (!await port.whenHand(slot, hand => !hand.inserted, 5000))
       return {ok: false, message: `The withdrawal finished but the ${handLabel(slot)} hand still reads as inserted. Choose the tool again.`};
   }
   progress('exchanging');
   const swapped = await port.send({kind: 'exchange', slot, instrument: to});
-  if (!swapped.ok) return {ok: false, message: stopped(swapped, 'exchanging', `The ${handLabel(slot)} hand is withdrawn and still holds the ${toolName(now.instrument)}.`)};
+  if (!swapped.ok) return {ok: false, message: stopped(swapped, 'exchange', 'exchanging', `The ${handLabel(slot)} hand is withdrawn and still holds the ${toolName(now.instrument)}.`)};
+  if (port.bring) {
+    const brought = await port.bring(slot, working, progress);
+    // The exchange succeeded either way; a failed bring says where the new tool is and that F tries again.
+    return {ok: true, message: brought.ok ? null : `${brought.message ?? 'The new tool did not reach the working point.'} The ${toolName(to)} is in the ${handLabel(slot)} hand; press F to try again.`};
+  }
   return {ok: true, message: null};
+}
+
+// --- two hands: why a motion is refused, in words a surgeon reads, with what to do ---------------------------------------
+const handWord = (slot: string) => slot === 'left' ? 'left' : 'right';
+const otherSlot = (slot: string) => slot === 'left' ? 'right' : 'left';
+export type MotionKind = 'withdraw' | 'exchange' | 'place' | 'move' | 'switch-off';
+const motionWords: Record<MotionKind, string> = {withdraw: 'withdraw', exchange: 'change tools', place: 'move outside the head', move: 'reach the working point',
+  'switch-off': 'switch off'};
+/** One sentence for a hand's refusal and, when the engine's reason has one, the remedy. `TOOL_COLLISION:<hand>` is the engine's
+ * pair guard (surgical_engine.py, swept shaft against the other instrument at its current pose): a geometry law, so the remedy is
+ * to withdraw that other hand first. Everything else keeps the engine's words, cleaned up. */
+export function refusalSentence(slot: string, motion: MotionKind, reason: string | null | undefined, other?: {inserted: boolean}): string {
+  const text = (reason ?? '').trim().replace(/^QUANTUM_CONTROL_(?:REJECTED|REFUSED):(?:left|right):\s*/, '');
+  const name = handWord(slot), mate = otherSlot(slot);
+  const collision = /^TOOL_COLLISION:(left|right)$/.exec(text);
+  if (collision) {
+    const hit = collision[1];
+    return motion === 'withdraw'
+      ? `The ${name} instrument cannot be withdrawn: its path out crosses the ${hit} instrument. Withdraw the ${hit} hand first (choose it, then Withdraw), then the ${name} hand.`
+      : `The ${name} instrument cannot ${motion === 'exchange' ? 'be changed' : 'get there'}: its path crosses the ${hit} instrument. Withdraw the ${hit} hand first (choose it, then Withdraw), or move it clear, then try again.`;
+  }
+  if (/^RELEASE_BEFORE_WITHDRAWAL\b/.test(text)) return `The ${name} hand still holds tissue. Release it (press G) first, then ${motionWords[motion]}.`;
+  if (/^OPERATIVE_EXTERIOR_(REQUIRED|OCCUPIED)\b/.test(text))
+    return `The ${name} instrument has no clear way in from outside the head${other?.inserted ? `; the ${mate} instrument may be in the way. Withdraw the ${mate} hand first` : '. Move it out with the Withdraw button first'}, then press F.`;
+  if (/^CRANIAL_ACCESS_/.test(text)) return `The ${name} instrument cannot pass the bone opening at that angle. Point the pointer at another place and press F, or steer it in by hand.`;
+  return `The ${name} hand could not ${motionWords[motion]}: ${plainReason(reason)}.`;
+}
+
+// --- bringing a tool to the working point --------------------------------------------------------------------------------
+export type Vec3 = [number, number, number];
+export interface HandPose {position: Vec3; quaternion: [number, number, number, number]}
+export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site';
+export const workingSourceText: Record<WorkingSource, string> = {pointer: 'the pointed surface', 'last-tip': 'where it last worked',
+  'other-tip': 'beside the other hand', 'prepared-site': 'the prepared site'};
+export const bringLimits = {
+  /** The stand-off: the tip stops this far short of the working point along its approach. */
+  standoffMm: 4,
+  /** A hand that was never in the field leans toward its own side by this much from the prepared approach axis. */
+  tiltDeg: 20,
+  /** Distances behind the stand-off tried for the exterior placement, shortest first. The engine requires the whole instrument
+   * above the entry surface; a refusal for that reason goes to the next one. */
+  exteriorMm: [30, 50, 80, 120, 170, 220],
+  /** One placement may not be longer than the engine's path limit (250 mm; the harness hops at 200). */
+  hopMm: 200,
+  /** The engine's steering speed cap, which the move runs at. */
+  speedMmPerSecond: 15,
+  /** The accepted tip counts as at the stand-off within this. */
+  reachedMm: 1.5,
+  /** The working point taken from another instrument's tip (the other hand, the prepared site) is shifted this far toward the hand's own
+   * side, so the two tools do not meet at one point (a closing stroke there hit the other instrument: TOOL_COLLISION). */
+  separationMm: 8,
+};
+const vec = (v: readonly number[]) => new Vector3(v[0], v[1], v[2]);
+const arr = (v: Vector3): Vec3 => [v.x, v.y, v.z];
+const unit = (v: readonly number[]): Vec3 | null => { const n = Math.hypot(v[0], v[1], v[2]); return n > 1e-9 ? [v[0] / n, v[1] / n, v[2] / n] : null; };
+const quat = (q: readonly number[]) => new Quaternion(q[0], q[1], q[2], q[3]).normalize();
+/** The shaft direction (toward the tip) of a pose: the tool's +z. */
+export const shaftAxis = (pose: {quaternion: readonly number[]}): Vec3 => arr(new Vector3(0, 0, 1).applyQuaternion(quat(pose.quaternion)));
+/** The orientation whose shaft points along `axis`, keeping the roll of `roll` (the shortest turn from it). */
+export function orientAlong(axis: readonly number[], roll?: readonly number[] | null): HandPose['quaternion'] {
+  const base = roll ? quat(roll) : new Quaternion();
+  const turn = new Quaternion().setFromUnitVectors(new Vector3(0, 0, 1).applyQuaternion(base).normalize(), vec(axis).normalize());
+  return turn.multiply(base).normalize().toArray() as HandPose['quaternion'];
+}
+
+export interface Approach {axis: Vec3; quaternion: HandPose['quaternion']; source: 'last-in-field' | 'prepared'}
+/** The direction a hand approaches the working point along. A hand that has been in the field keeps the pose it had there. A
+ * hand that never was takes the prepared approach (the right hand's baseline shaft, else the inward exterior normal) tilted
+ * toward its own side by `bringLimits.tiltDeg` about the lateral axis perpendicular to it, so the two shafts do not coincide.
+ * Left leans toward -x, right toward +x, the way the engine parks them. RAS millimetres; null when nothing declares one. */
+export function approachFor(slot: string, memory: {last?: HandPose | null; baseline?: HandPose | null; outward?: readonly number[] | null}): Approach | null {
+  if (memory.last) return {axis: shaftAxis(memory.last), quaternion: [...memory.last.quaternion] as HandPose['quaternion'], source: 'last-in-field'};
+  const base = memory.baseline ? shaftAxis(memory.baseline) : memory.outward ? unit(memory.outward.map(v => -v)) : null;
+  if (!base) return null;
+  const axis = vec(base).normalize();
+  let lateral = new Vector3(1, 0, 0).addScaledVector(axis, -axis.x);
+  if (lateral.lengthSq() < 1e-6) lateral = new Vector3(0, 1, 0).addScaledVector(axis, -axis.y);
+  lateral.normalize();
+  const side = slot === 'left' ? -1 : 1, rad = bringLimits.tiltDeg * Math.PI / 180;
+  const tilted = axis.clone().multiplyScalar(Math.cos(rad)).addScaledVector(lateral, -side * Math.sin(rad)).normalize();
+  return {axis: arr(tilted), quaternion: orientAlong(arr(tilted), memory.baseline?.quaternion ?? null), source: 'prepared'};
+}
+
+export interface WorkingPointMemory {
+  /** The surface point under the pointer in the 3D field (viewer picking), or null. */
+  pointer?: readonly number[] | null;
+  /** This hand's last accepted pose while it was in the field. */
+  last?: HandPose | null;
+  other?: {inserted: boolean; position: readonly number[]} | null;
+  /** The prepared start's site: the right hand's pose at the baseline. */
+  site?: HandPose | null;
+}
+/** The working point, in the order: pointer, this hand's last tip, the other hand's tip, the prepared site. */
+export function workingPoint(memory: WorkingPointMemory): {point: Vec3; source: WorkingSource} | null {
+  if (memory.pointer && memory.pointer.length === 3 && memory.pointer.every(Number.isFinite)) return {point: [...memory.pointer] as Vec3, source: 'pointer'};
+  if (memory.last) return {point: [...memory.last.position] as Vec3, source: 'last-tip'};
+  if (memory.other?.inserted) return {point: [...memory.other.position] as Vec3, source: 'other-tip'};
+  if (memory.site) return {point: [...memory.site.position] as Vec3, source: 'prepared-site'};
+  return null;
+}
+/** The pose a few millimetres clear of the working point along the approach (tip short of it by `standoffMm`). */
+export function standoffPose(point: readonly number[], approach: Pick<Approach, 'axis' | 'quaternion'>, standoffMm = bringLimits.standoffMm): HandPose {
+  return {position: arr(vec(point).addScaledVector(vec(approach.axis), -standoffMm)), quaternion: [...approach.quaternion] as HandPose['quaternion']};
+}
+/** The exterior placement `lengthMm` behind the stand-off on the approach line, same orientation: the straight move from it to the
+ * stand-off follows the approach. */
+export function exteriorPlacement(standoff: HandPose, lengthMm: number): HandPose {
+  return {position: arr(vec(standoff.position).addScaledVector(vec(shaftAxis(standoff)), -lengthMm)), quaternion: [...standoff.quaternion] as HandPose['quaternion']};
+}
+/** Placements of at most `hopMm` from `from` to `to`, the last being `to` (the engine refuses a longer path). */
+export function placementHops(from: readonly number[], to: HandPose, hopMm = bringLimits.hopMm): HandPose[] {
+  const gap = vec(to.position).distanceTo(vec(from));
+  const n = Math.max(1, Math.ceil(gap / hopMm - 1e-9));
+  return Array.from({length: n}, (_, i) => i === n - 1 ? to
+    : {position: arr(vec(from).lerp(vec(to.position), (i + 1) / n)), quaternion: [...to.quaternion] as HandPose['quaternion']});
+}
+/** The mm the accepted tip is from the stand-off. */
+export const standoffGap = (accepted: readonly number[], standoff: HandPose) => vec(accepted).distanceTo(vec(standoff.position));
+
+export interface BringPlan {
+  source: WorkingSource;
+  approach: Approach['source'];
+  point: Vec3;
+  standoff: HandPose;
+}
+/** Where a hand's tool goes and along what: null (with the words why) when nothing says. Pure; the hook sends the goals. */
+export function planBring(slot: string, memory: WorkingPointMemory & {baseline?: HandPose | null; outward?: readonly number[] | null;
+  /** The displayed surface ahead of a point along an axis (the viewer's read-only probe), or null. */ surface?: (from: Vec3, axis: Vec3) => Vec3 | null}):
+  {ok: true; plan: BringPlan} | {ok: false; message: string} {
+  const target = workingPoint(memory);
+  if (!target) return {ok: false, message: `The ${handWord(slot)} hand has no working point yet. Point at the field and press F, or move the other hand into it first.`};
+  const approach = approachFor(slot, memory);
+  if (!approach) return {ok: false, message: `This prepared start declares no approach direction for the ${handWord(slot)} hand. Steer it in by hand.`};
+  let point = target.point;
+  if (target.source === 'other-tip' || target.source === 'prepared-site') {
+    const axis = vec(approach.axis);
+    let lateral = new Vector3(1, 0, 0).addScaledVector(axis, -axis.x);
+    if (lateral.lengthSq() < 1e-6) lateral = new Vector3(0, 1, 0).addScaledVector(axis, -axis.y);
+    point = arr(vec(point).addScaledVector(lateral.normalize(), (slot === 'left' ? -1 : 1) * bringLimits.separationMm));
+  }
+  // A tip is not the working point, the tissue under it is: the stand-off is `standoffMm` clear of that surface, so the tip need not have been
+  // clear (a cutting tip is in the cut) and bringing again, or changing tools again, does not back off further each time.
+  if (target.source !== 'pointer') point = memory.surface?.(point, approach.axis) ?? point;
+  return {ok: true, plan: {source: target.source, approach: approach.source, point, standoff: standoffPose(point, approach)}};
+}
+
+export type BringStage = 'switching-off' | 'placing' | 'moving';
+export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
+export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…', ...bringText};
+export interface BringPort {
+  send(goal: EpisodeGoal): Promise<GoalResult>;
+  /** The hand's newest accepted pose (null before the first). */
+  hand(slot: EpisodeSlot): (HandNow & HandPose) | null;
+}
+/** Bring the hand's tool to `plan.standoff` through ordinary goals only: switch off if on, a `place` outside the head when it is
+ * withdrawn (the engine requires an exterior start; each distance is tried until the entry-surface guard accepts), then a `move` at
+ * the steering speed cap. Every sweep is admitted or refused by the engine's own guards; a refusal says in words what it was and
+ * where the hand was left. */
+export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: BringPlan, progress: (stage: BringStage) => void,
+  other: () => {inserted: boolean} | undefined = () => undefined): Promise<{ok: boolean; message: string | null; reachedMm?: number}> {
+  const name = handWord(slot), now = port.hand(slot);
+  if (!now) return {ok: false, message: 'The hand state is not available yet.'};
+  if (now.grip || now.held) return {ok: false, message: `The ${name} hand still holds tissue. Release it (press G) first, then press F.`};
+  if (now.active) {
+    progress('switching-off');
+    const off = await port.send({kind: 'deactivate', slot});
+    if (!off.ok) return {ok: false, message: `${refusalSentence(slot, 'switch-off', off.reason, other())} The ${name} tool is still on.`};
+  }
+  let where = 'where it was';
+  if (!(port.hand(slot)?.inserted ?? now.inserted)) {
+    progress('placing');
+    const from = port.hand(slot)?.position ?? now.position;
+    let last: GoalResult | null = null;
+    for (const length of bringLimits.exteriorMm) {
+      let placed = true;
+      for (const hop of placementHops(from, exteriorPlacement(plan.standoff, length))) {
+        last = await port.send({kind: 'place', slot, pose: hop});
+        if (!last.ok) { placed = false; break; }
+      }
+      if (placed) break;
+      if (!/^OPERATIVE_EXTERIOR_(REQUIRED|OCCUPIED)/.test(last?.reason ?? '')) break;
+    }
+    const placedNow = port.hand(slot);
+    if (!last?.ok) return {ok: false, message: `${last?.status === 'cancelled' || last?.status === 'replaced' ? `Stopped while moving out of the way. The ${name} instrument stays ${where}.` :
+      `${refusalSentence(slot, 'place', last?.reason, other())} The ${name} instrument stays ${placedNow && placedNow.position.some((v, i) => Math.abs(v - from[i]) > 1) ? 'where it stopped, outside the head' : where}.`}`};
+    where = 'outside the head';
+  }
+  progress('moving');
+  const moved = await port.send({kind: 'move', slot, pose: plan.standoff, speedMmPerSecond: bringLimits.speedMmPerSecond});
+  const end = port.hand(slot), gap = end ? standoffGap(end.position, plan.standoff) : undefined;
+  if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
+    return {ok: false, message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm from the working point`}.`, reachedMm: gap};
+  if (!moved.ok) return {ok: false, message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short`}.`, reachedMm: gap};
+  if (gap !== undefined && gap > bringLimits.reachedMm)
+    return {ok: false, message: `The ${name} instrument stopped ${gap.toFixed(0)} mm short of the working point${moved.reason ? `: ${plainReason(moved.reason)}` : ' at contact'}. Press F again or steer it the rest of the way.`, reachedMm: gap};
+  return {ok: true, message: null, reachedMm: gap};
+}
+
+// --- depth: how far the tip is from the tissue ---------------------------------------------------------------------------
+export type DepthState = 'above' | 'touching' | 'inside' | 'unknown';
+export interface DepthCue {state: DepthState; text: string | null; mm: number | null}
+export const depthLimits = {
+  /** Within this of the displayed surface (and no engine contact flag) still reads as touching: the display mesh is finer than this. */
+  touchMm: 0.5,
+  /** Farther than this above the surface is not worth a number. */
+  farMm: 25,
+};
+/** What the cue says. `contact` is the engine's per-hand POSE flag; `aboveMm` is the signed distance of the accepted tip above the
+ * displayed operative surface along the shaft (negative: past it), or null when the viewer could not measure one; `trustInside` is
+ * whether that measure may be called "inside" (the ray started in open air in front of the surface). The numbers are never guessed:
+ * with no measure, the engine's flag alone says "Touching" and nothing else. */
+export function depthCue(input: {inserted: boolean; contact: boolean; contactLimited?: boolean; aboveMm: number | null; trustInside?: boolean}): DepthCue {
+  if (!input.inserted) return {state: 'unknown', text: null, mm: null};
+  const limited = input.contactLimited ? ' · contact limit reached' : '';
+  const s = input.aboveMm !== null && Number.isFinite(input.aboveMm) ? input.aboveMm : null;
+  if (s !== null && s < -depthLimits.touchMm && input.trustInside) return {state: 'inside', mm: -s, text: `${(-s).toFixed(1)} mm inside tissue${limited}`};
+  if (input.contact || (s !== null && Math.abs(s) <= depthLimits.touchMm)) return {state: 'touching', mm: s === null ? null : Math.max(0, s), text: `Touching${limited}`};
+  if (s !== null && s > depthLimits.touchMm) return {state: 'above', mm: s, text: s > depthLimits.farMm ? `More than ${depthLimits.farMm} mm above the surface` : `${s.toFixed(1)} mm above the surface`};
+  return {state: 'unknown', text: null, mm: null};
+}
+
+// --- what a hand holds, and what its grip took ---------------------------------------------------------------------------
+const bodyWords: Record<string, string> = {dura: 'the dural flap', bone: 'the bone flap', scalp: 'the scalp flap'};
+const objectWords: Record<string, string> = {'raney-clip': 'a Raney clip', 'retaining-stay': 'a retaining stay', cottonoid: 'a cottonoid', hemostat: 'a hemostat',
+  'bone-anchor': 'a bone anchor', suture: 'a suture'};
+/** What the hand holds, from the exposure bodies and objects it holds (named) or else the engine's held cells ("tissue"). */
+export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds'> | undefined | null, slot: string): string | null {
+  const exposure = view?.operativeExposureV1;
+  for (const [name, body] of Object.entries(exposure?.bodies ?? {})) if (body?.heldBy === slot && bodyWords[name]) return bodyWords[name];
+  const object = exposure?.objects?.find(o => o.heldBy === slot && o.status === 'carried');
+  if (object) return objectWords[object.kind] ?? 'an object';
+  return view?.holds?.[slot]?.cells.length ? 'tissue' : null;
 }

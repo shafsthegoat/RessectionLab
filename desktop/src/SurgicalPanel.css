@@ -213,3 +213,15 @@
 .surgical-panel .sandbox-tool{padding:3px 6px;font-size:10.5px;line-height:1.3;border-radius:4px;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sandbox-change{color:#9ad9c9;font-size:10px}
 .live-keys{font-size:10px;line-height:1.4}
+
+/* Bring to the working point (F), the depth cue and the chip beside the tip (docs/desktop-workflow.md, "Sandbox"). */
+.sandbox-hand-actions{display:flex;gap:4px;align-self:stretch;flex:none}
+.sandbox-hand-actions>button{flex:1 1 0;min-width:0;text-align:center;padding:4px 3px;font-size:10.5px;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:4px;height:auto}
+.sandbox-hand-actions kbd{font-size:9px;opacity:.7}
+.sandbox-depth{font-size:10px;line-height:1.35;color:#c6e4df}
+.sandbox-depth[data-depth-state="touching"]{color:#e6c488}
+.sandbox-depth[data-depth-state="inside"]{color:#f2b3a0}
+.sandbox-depth-chip{position:fixed;z-index:20;pointer-events:none;font-size:11px;line-height:1.3;padding:2px 7px;border-radius:5px;background:rgba(10,24,30,.82);
+  border:1px solid #2f5560;color:#c6e4df;white-space:nowrap}
+.sandbox-depth-chip[data-depth-state="touching"]{border-color:#dcb77f;color:#f0d9aa}
+.sandbox-depth-chip[data-depth-state="inside"]{border-color:#d98b72;color:#f7c3b3}

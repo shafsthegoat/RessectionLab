@@ -180,7 +180,7 @@ test('a hand card shows what it holds and its last effect, and the effect text r
   const c=controller({handNote:slot=>slot==='right'?{text:'Removed tissue.',tone:'effect',at:1}:null},{right:{instrument:'brain_retractor'}});
   c.view.episodeDisplay={hands:{left:{grip:false,held:false},right:{grip:false,held:true,contact:false,contactLimited:false,outcomeClass:null}}};
   const tree=controls(c);
-  assert.match(text(find(tree,'small','Right hand holding')),/Holding · tissue held by the retractor \(Brain retractor\)/);
+  assert.match(text(find(tree,'small','Right hand holding')),/^Holding tissue$/);
   assert.equal(find(tree,'small','Left hand holding'),undefined);
   assert.equal(text(find(tree,'small','Right hand last effect')),'Removed tissue.');
   assert.equal(find(tree,'small','Left hand last effect'),undefined);

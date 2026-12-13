@@ -1,7 +1,9 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {MousePointer2,Move3d,Pause,Play,RotateCcw} from 'lucide-react';
 import {LiveManipulation} from './LiveManipulation';
-import {adjacentTool,handKeys,holdingText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,handKeys,heldWhat,holdingText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {DepthChip,useDepthCue} from './SandboxDepth';
+import {surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
 import type {EpisodeSlot} from './surgical-episode';
 import {episodeStaleFields} from './surgical-episode';
@@ -34,12 +36,20 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
   const sandbox=c.sandbox,view=c.view,status=sandbox.status;
   const [confirming,setConfirming]=useState(false);
   const [,setTick]=useState(0);
+  // The pointer over the 3D field (F takes the operative surface under it as the working point).
+  const pointer=useRef<{x:number;y:number;inside:boolean}>({x:0,y:0,inside:false});
   const paused=status.run==='paused',running=status.run==='running';
   const working=sandbox.resetting||sandbox.ending;
   const operate=sandbox.mode==='operate';
   const toggleMode=()=>sandbox.setMode(operate?'navigate':'operate');
   const togglePause=()=>{if(working)return;if(paused)sandbox.resume();else if(running||status.run==='starting')sandbox.pause();};
   const slots=view?Object.keys(view.slots):[];
+  const bringTo=(slot:string)=>{
+    const field=document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
+    const over=pointer.current.inside&&!!field&&document.elementFromPoint(pointer.current.x,pointer.current.y)!==null&&field.contains(document.elementFromPoint(pointer.current.x,pointer.current.y));
+    void sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null);
+    focusPad();
+  };
   const changing=!!view&&Object.values(sandbox.toolChanges).some(change=>change.stage!==null);
   const trayBlock=paused||sandbox.pausing?'Resume to change tools.':!running?'Not running.':changing?'A tool change is in progress.':null;
   useEffect(()=>{
@@ -50,6 +60,12 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
         if(!view||working||slots.length<2)return;
         event.preventDefault();
         c.selectSlot(slots[(slots.indexOf(c.slot)+1)%slots.length]);
+        return;
+      }
+      if(action==='bring'){
+        if(!view||working||!running||sandbox.pausing||changing||!operate)return;
+        event.preventDefault();
+        bringTo(c.slot);
         return;
       }
       if(action==='toolNext'||action==='toolPrevious'){
@@ -66,6 +82,14 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
     window.addEventListener('keydown',listener);
     return ()=>window.removeEventListener('keydown',listener);
   });
+  useEffect(()=>{
+    const move=(event:PointerEvent)=>{
+      const field=document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
+      pointer.current={x:event.clientX,y:event.clientY,inside:!!field&&event.target instanceof Node&&field.contains(event.target)};
+    };
+    document.addEventListener('pointermove',move,{capture:true,passive:true});
+    return ()=>document.removeEventListener('pointermove',move,{capture:true});
+  },[]);
   // The notes of the hands fade after a few seconds: render again when the next one does.
   useEffect(()=>{
     const ms=sandbox.nextNoteFadeMs();
@@ -79,6 +103,7 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
     window.addEventListener('keydown',listener);
     return ()=>window.removeEventListener('keydown',listener);
   },[confirming]);
+  const depth=useDepthCue(c,c.slot,running&&!working);
   if(!view)return null;
   const selectedChanging=sandbox.toolChanges[c.slot]?.stage!=null;
   const steering=operate&&running&&!working&&!selectedChanging;
@@ -117,7 +142,7 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
     <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
-      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false});
+      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
       const note=sandbox.handNote(slot),change=sandbox.toolChanges[slot];
       return <div key={slot} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
@@ -128,14 +153,21 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
         {holding&&<small className="sandbox-holding" aria-label={`${handName(slot)} holding`}>{holding}</small>}
         {change?.stage&&<small className="sandbox-progress" aria-label={`${handName(slot)} progress`}>{toolChangeText[change.stage]}</small>}
         {!change?.stage&&change?.message&&<small className="sandbox-reason" role="alert" aria-label={`${handName(slot)} tool change stopped`}>{change.message}</small>}
+        {c.slot===slot&&depth.cue.text&&<small className="sandbox-depth" role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{depth.cue.text}</small>}
         {!change?.message&&!change?.stage&&note&&<small className={'sandbox-effect is-'+note.tone} role="status" aria-label={`${handName(slot)} last effect`}>{note.text}</small>}
-        <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!hand.inserted||!running||working||sandbox.pausing||changing}
-          title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
-          onClick={()=>c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'})}>Withdraw</button>
+        <div className="sandbox-hand-actions">
+          <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!hand.inserted||!running||working||sandbox.pausing||changing}
+            title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
+            onClick={()=>c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'})}>Withdraw</button>
+          <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!running||working||sandbox.pausing||changing||live?.grip||live?.held}
+            title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"
+            onClick={()=>bringTo(slot)}><span>Bring</span><kbd>F</kbd></button>
+        </div>
       </div>;
     })}</div>
     <ToolTray c={c} slot={c.slot} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
+    <DepthChip cue={depth.cue} tip={depth.tip}/>
     <LiveManipulation key={c.slot+':'+(view.slots[c.slot]?.instrument??'')} c={c} blocked={blocked} params={params} armed={steering}/>
     {!!stale.length&&<details className="surgical-note" aria-label="Stale episode fields">
       <summary>Some views show the starting field</summary><p>{stale.map(field=>episodeStaleFields[field]).join(' · ')}</p></details>}

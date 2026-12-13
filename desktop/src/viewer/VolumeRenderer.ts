@@ -3530,6 +3530,44 @@ export class VolumeRenderer {
     return layer;
   }
 
+  /** The objects a pick ray may hit (displayed anatomy, the exposure and source surfaces, replay geometry). */
+  private pickTargets(): THREE.Object3D[] {
+    return [
+        ...(this.sourcePlane.visible ? [this.sourcePlane] : []),
+        ...(this.sectionCap?.mesh.visible?[this.sectionCap.mesh]:[]),
+        ...(this.anatomy.visible
+          ? Array.from(this.surfaces.values()).filter((mesh) => mesh.visible && (mesh.material as THREE.MeshStandardMaterial).opacity > 0)
+          : []),
+        ...(this.anatomy.visible?(this.exposure?.picks??[]):[]),
+        ...(this.anatomy.visible?(this.sourceScene?.picks??[]).filter(mesh=>(mesh.material as THREE.MeshStandardMaterial).opacity>0):[]),
+        ...(this.anatomy.visible?[...(this.planarRemainder?.values()??[])].filter(mesh=>mesh.visible&&(mesh.material as THREE.MeshStandardMaterial).opacity>0):[]),
+        ...(this.anatomy.visible?(this.surgicalEffects?.children??[]).filter(object=>object.name==='effect:planar-blade-q1-surface'&&object.visible):[]),
+        ...this.replayGroup.children.filter((mesh) => mesh.visible &&
+          (!(mesh instanceof THREE.Mesh)||Array.isArray(mesh.material)||mesh.material.opacity>0)),
+    ];
+  }
+  /** Sandbox, read-only: the first displayed operative surface under a screen point, in RAS mm (no cursor event, no selection). */
+  surfaceUnder(clientX: number, clientY: number): Point3 | null {
+    const rect = this.panes.anatomy.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+    this.pickRay.setFromCamera(new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, (-(clientY - rect.top) / rect.height) * 2 + 1), this.camera);
+    const hit = this.firstSurfaceHit();
+    return hit ? hit.point.toArray() as Point3 : null;
+  }
+  /** Sandbox, read-only: the first displayed operative surface along a ray from `origin` (RAS mm, unit `direction`): its distance and
+   * the material of the region it belongs to, or null. The caller decides what a distance means. */
+  surfaceAlong(origin: Point3, direction: Point3): {distance: number; material: string | null; object: string} | null {
+    this.pickRay.set(new THREE.Vector3(...origin), new THREE.Vector3(...direction).normalize());
+    const hit = this.firstSurfaceHit();
+    if (!hit) return null;
+    const name = hit.object?.userData?.compartment;
+    const material = typeof name === 'string' ? this.surgicalInteraction?.view?.scene?.regions?.find(region => region.name === name)?.material ?? null : null;
+    return {distance: hit.distance, material, object: hit.object.name};
+  }
+  private firstSurfaceHit(): THREE.Intersection | null {
+    const planes = [...(this.extraClipPlanes ?? []), ...(this.clipPlane ? [this.clipPlane] : [])];
+    return this.pickRay.intersectObjects(this.pickTargets(), false).find(item => item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0)) ?? null;
+  }
   /** A click on displayed source MRI/surfaces updates the same RAS cursor. */
   pick(clientX: number, clientY: number, onLayer?: (name: string | null) => void): Point3 | null {
     const started=performance.now();
@@ -3555,22 +3593,7 @@ export class VolumeRenderer {
     }
     this.exposure?.useSourceForPick(displayed);
     let hits: THREE.Intersection[];
-    try { hits = this.pickRay.intersectObjects(
-      [
-        ...(this.sourcePlane.visible ? [this.sourcePlane] : []),
-        ...(this.sectionCap?.mesh.visible?[this.sectionCap.mesh]:[]),
-        ...(this.anatomy.visible
-          ? Array.from(this.surfaces.values()).filter((mesh) => mesh.visible && (mesh.material as THREE.MeshStandardMaterial).opacity > 0)
-          : []),
-        ...(this.anatomy.visible?(this.exposure?.picks??[]):[]),
-        ...(this.anatomy.visible?(this.sourceScene?.picks??[]).filter(mesh=>(mesh.material as THREE.MeshStandardMaterial).opacity>0):[]),
-        ...(this.anatomy.visible?[...(this.planarRemainder?.values()??[])].filter(mesh=>mesh.visible&&(mesh.material as THREE.MeshStandardMaterial).opacity>0):[]),
-        ...(this.anatomy.visible?(this.surgicalEffects?.children??[]).filter(object=>object.name==='effect:planar-blade-q1-surface'&&object.visible):[]),
-        ...this.replayGroup.children.filter((mesh) => mesh.visible &&
-          (!(mesh instanceof THREE.Mesh)||Array.isArray(mesh.material)||mesh.material.opacity>0)),
-      ],
-      false,
-    ); } finally { displayed.forEach((geometry, mesh) => { mesh.geometry = geometry; }); }
+    try { hits = this.pickRay.intersectObjects(this.pickTargets(), false); } finally { displayed.forEach((geometry, mesh) => { mesh.geometry = geometry; }); }
     const planes=[...(this.extraClipPlanes??[]),...(this.clipPlane?[this.clipPlane]:[])];
     let resolved:{cell:number;point:Point3;layer:string}|null=null;
     let sectionLayer:string|null=null;
