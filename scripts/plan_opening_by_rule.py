@@ -310,11 +310,16 @@ def prepared_corridor(host, package, start, opening_rule, proposed):
             reasons.append(reason)
     if np.linalg.norm(entry - np.asarray(proposed['entry'])) > .05:
         reasons.append('The instrument was positioned on a clear site on registered cortex inside the opening.')
+    larger = (opening_rule.get('chosen') or {}).get('requestedBoneRadiusMm')
+    requested_window = None
+    if larger is not None and larger > planned['boneRadiusMm']:
+        requested_window = {'boneDiameterMm': 2. * larger,
+                            'duralDiameterMm': 2. * (larger - planned['duralMarginMm'])}
     return {'entry': entry.tolist(), 'target': target.tolist(), 'inward': (-outward).tolist(),
             'depthMm': depth, 'boneDiameterMm': 2. * planned['boneRadiusMm'],
             'duralDiameterMm': 2. * window['radiusMm'], 'straightReachPercent': 100. * float(np.mean(reached)),
             'nearestVesselMm': nearest, 'workingSite': site.tolist(), 'reasons': reasons,
-            'workingField': start.get('workingField'),
+            'workingField': start.get('workingField'), 'requestedWindow': requested_window,
             'scalpReflectionDeg': math.degrees(exposure['initial']['scalpAngleRad']) if 'initial' in exposure else None,
             'duralReflectionDeg': math.degrees(exposure['initial']['duraAngleRad']) if 'initial' in exposure else None}
 
@@ -575,8 +580,12 @@ def plan_opening(args, *, check=lambda: None, log=lambda message: print(message,
         }
         if args.candidate_rule is not None:
             row_base['fromRule'] = str(args.candidate_rule)
-        radii = (radius_ladder(extent, args.margin_mm, low, high, 0.) if working_field else
-                 radius_ladder(radius, 0., min(low, radius), radius, args.radius_step))
+        if working_field:
+            radii = radius_ladder(extent, args.margin_mm, low, high, 0.)
+            if radius < radii[0]:
+                radii.append(radius)
+        else:
+            radii = radius_ladder(radius, 0., min(low, radius), radius, args.radius_step)
         for candidate_rank, candidate_radius in enumerate(radii):
             check()
             if time.perf_counter() - started >= args.budget_seconds:
@@ -584,10 +593,12 @@ def plan_opening(args, *, check=lambda: None, log=lambda message: print(message,
                 break
             row = dict(row_base, candidateRank=candidate_rank, boneRadiusMm=candidate_radius,
                        exposureShortfallMm=round(max(0., extent + args.margin_mm - candidate_radius), 2))
+            if working_field:
+                row['requestedBoneRadiusMm'] = radii[0]
             built = assess_prepared_candidate(host, axis, row,
                                               rule_schema='resectionlab.opening-by-rule.field-v2' if working_field else OPENING_RULE_SCHEMA,
                                               margin_mm=args.margin_mm, check=check, retry_scalp=candidate is not None,
-                                              **({'working_field': True} if working_field else {}))
+                                              **({'working_field': True} if working_field and candidate_rank == 0 else {}))
             tried.append(row)
             log(json.dumps(row))
             receipt.write_text(json.dumps(record, indent=1) + '\n')

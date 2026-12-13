@@ -183,6 +183,7 @@ function RehearsalProgress({plan}:{plan:ReturnType<typeof useNativeRehearsalPlan
 export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehearsalPlan>}){
   const row=plan.corridors.find(item=>item.id===plan.selected);
   const field=row?.prepared?.workingField;
+  const requestedWindow=row?.prepared?.requestedWindow;
   const failure=plan.result?.reason??plan.result?.outcomes.find(stage=>stage.status==='failed')?.reason;
   return <section className="operative-inspector" aria-label="Rehearsal corridors">
     <h2>Rehearsal corridors</h2>
@@ -213,7 +214,8 @@ export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehe
           type="button" aria-label={`Corridor ${item.id.toUpperCase()}`} aria-pressed={item.id===plan.selected}
           disabled={plan.busy} onClick={()=>plan.select(item.id)}>
           <span className="approach-card-heading"><b>Corridor {item.id.toUpperCase()}</b>
-            {plan.ready.includes(item.id)?<span>{item.prepared?.workingField?.limited?'Limited working field':'Ready to rehearse'}</span>:
+            {plan.ready.includes(item.id)?<span>{item.prepared?.workingField?.limited||item.prepared?.requestedWindow?
+              'Limited working field':'Ready to rehearse'}</span>:
               item.refusal&&<span>Preparation refused</span>}</span>
           <span>{(item.prepared??item).depthMm.toFixed(1)} mm to lesion centre along axis · {item.lesionEvidence}</span>
         </button>)}
@@ -238,6 +240,9 @@ export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehe
           {field?.limited&&<p className="surgical-warning" role="status"><strong>Limited working field.</strong>{' '}
             The prepared opening passed the exposure checks. This model has less visible cortex or shaft room
             than the rehearsal minimum of {field.minimumCorticalAreaMm2} mm² and {field.minimumConeHalfAngleDeg}°.</p>}
+          {requestedWindow&&<p className="surgical-warning" role="status"><strong>Smaller prepared window.</strong>{' '}
+            The {requestedWindow.boneDiameterMm.toFixed(1)} mm bone and {requestedWindow.duralDiameterMm.toFixed(1)} mm dural opening
+            failed the exposure checks. This corridor uses the smaller window shown above.</p>}
           {row.prepared.straightReachPercent<row.straightReachPercent&&<p className="surgical-warning" role="status">
             <strong>Less straight reach after preparation.</strong>{' '}
             With the prepared window and working site, {(100-row.prepared.straightReachPercent).toFixed(1)}% of the lesion estimate lies

@@ -377,8 +377,10 @@ to clear the working cone, folds the dura back from the aperture, and parks
 the bone laterally on its support. Each accepted exposure passes the modeled
 clearance and passive stability checks. If the extended fold cannot settle
 or blocks the working path, preparation tries a more compact reflection at
-the same bone and dural window. A failed exposure leaves a refusal
-for the selected corridor at its lesion-sized window.
+the same bone and dural window. If the lesion-sized window fails, Plan can
+offer the smaller window from the proposal after the same checks.
+**Smaller prepared window** gives both sizes and the validation reasons.
+If neither window passes, Plan retains the refusal for that corridor.
 If the instrument has no clear, registered cortical site near the entry axis,
 preparation searches the remaining dural footprint with the same clearance checks.
 It looks for shaft room around the approach and a cortical surface the flat

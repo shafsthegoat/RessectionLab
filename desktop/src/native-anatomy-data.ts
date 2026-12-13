@@ -112,6 +112,7 @@ export type RehearsalCorridor=RehearsalCorridorGeometry&{id:RehearsalCorridorId;
   lesionEvidence:'supplied annotation'|'model estimate';
   refusal?:string;
   prepared?:RehearsalCorridorGeometry&{workingSite:Point3;reasons:string[];
+    requestedWindow?:{boneDiameterMm:number;duralDiameterMm:number}|null;
     workingField?:{visibleCorticalAreaMm2:number;workingConeHalfAngleDeg:number;
       minimumCorticalAreaMm2:number;minimumConeHalfAngleDeg:number;limited:boolean}|null;
     scalpReflectionDeg:number|null;duralReflectionDeg:number|null}};

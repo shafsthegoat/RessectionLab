@@ -131,6 +131,36 @@ def test_a_refused_extended_fold_retries_the_same_bone_and_dural_window(monkeypa
     assert calls[0][3] is calls[1][3]
 
 
+def test_the_smaller_proposal_retains_the_refused_requested_size(case, tmp_path, monkeypatch):
+    from argparse import Namespace
+    from resectionlab import imaging
+
+    study, _ = case
+    monkeypatch.setattr(imaging, 'load_case', lambda _: study)
+    monkeypatch.setattr(rule, 'write_opening', lambda *_: None)
+    radii = []
+
+    def assess(_, _axis, row, **options):
+        radii.append(row['boneRadiusMm'])
+        if options.get('working_field'):
+            row.update(status='refused', reason='PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE')
+            return None
+        row['status'] = 'feasible'
+        return object()
+
+    monkeypatch.setattr(rule, 'assess_prepared_candidate', assess)
+    args = Namespace(host=tmp_path/'host.ressectionlab', directory=tmp_path/'opening', margin_mm=5.,
+                     radius_range=(18., 30.), separation_deg=0., first=None, tilts=(3.,),
+                     bearings=1, radius_step=2., corridors=1, budget_seconds=900.,
+                     prepared_exposure=True, dural_margin_mm=7., candidate_rule=None)
+    candidate = {'hostCaseHash': study.semantic_hash, 'chosen': {
+        'outwardRasUnit': [0., 0., 1.], 'boneRadiusMm': 24., 'projectedExtentMm': 26.,
+    }}
+    result = rule.plan_opening(args, candidate=candidate, working_field=True, log=lambda *_: None)
+    assert radii == [30., 24.]
+    assert result['chosen']['requestedBoneRadiusMm'] == 30.
+
+
 @pytest.mark.parametrize('blocker,retry', [
     ('PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:Scalp skin', True),
     ('PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:Dura (assumed)', False),
@@ -211,7 +241,7 @@ def test_prepared_reach_uses_the_saved_footprint_and_working_site(monkeypatch):
     volume = np.zeros((8, 8, 8), bool)
     volume[4, 4, 1] = volume[5, 5, 1] = volume[1, 1, 1] = True
     proposed = {'entry': [3., 3., 6.]}
-    exposure = {'plannedOpening': {'entryRasMm': proposed['entry'], 'boneRadiusMm': 18.},
+    exposure = {'plannedOpening': {'entryRasMm': proposed['entry'], 'boneRadiusMm': 18., 'duralMarginMm': 7.},
                 'duralOpening': {'centerRasMm': [4., 4., 5.], 'radiusMm': 11.,
                                  'columnRuns': encode_runs({i * 8 + j for i in range(3, 6) for j in range(3, 6)})}}
     source = SimpleNamespace(frame='RAS+', affine=np.eye(4), mri=volume,
@@ -220,10 +250,12 @@ def test_prepared_reach_uses_the_saved_footprint_and_working_site(monkeypatch):
     monkeypatch.setattr(host, 'host_roles', lambda _: ({'tumour_rim': volume}, {}, {}))
     result = rule.prepared_corridor(
         source, 'prepared', {'standOff': {'posedPiaRasMm': [4., 4., 2.], 'cusaStandoffRasMm': [4., 4., 4.]}},
-        {'tried': [{'status': 'refused', 'reason': 'PREPARED_CORRIDOR_BLOCKED: OUTSIDE_DURAL_FOOTPRINT'}]},
+        {'tried': [{'status': 'refused', 'reason': 'PREPARED_CORRIDOR_BLOCKED: OUTSIDE_DURAL_FOOTPRINT'}],
+         'chosen': {'requestedBoneRadiusMm': 24.}},
         proposed,
     )
     assert result['boneDiameterMm'] == 36 and result['duralDiameterMm'] == 22
+    assert result['requestedWindow'] == {'boneDiameterMm': 48., 'duralDiameterMm': 34.}
     assert result['entry'] == [4., 4., 6.] and result['workingSite'] == [4., 4., 2.]
     assert result['depthMm'] == 5 and result['straightReachPercent'] == pytest.approx(100. / 3.)
     assert result['nearestVesselMm'] is None
