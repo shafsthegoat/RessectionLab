@@ -131,6 +131,24 @@ def test_a_refused_extended_fold_retries_the_same_bone_and_dural_window(monkeypa
     assert calls[0][3] is calls[1][3]
 
 
+def test_an_extended_fold_outside_the_grid_gets_more_room_without_changing_the_window(monkeypatch):
+    calls = []
+    accepted = object()
+
+    def build(*_, half_width_mm, bone_radius_mm, dural_margin_mm, prepared_exposure, **_options):
+        calls.append((half_width_mm, bone_radius_mm, dural_margin_mm))
+        assert prepared_exposure['workingField'] and prepared_exposure['requireClearCorridor']
+        if len(calls) == 1:
+            raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: moved scalp outside grid')
+        return accepted
+
+    monkeypatch.setattr(host, 'build_host_rehearsal', build)
+    result = rule.evaluate_prepared(None, np.array([0., 0., 1.]), 22., dural_margin_mm=7.,
+                                    rule_meta={}, working_field=True)
+    assert result is accepted
+    assert calls == [(75., 22., 7.), (86., 22., 7.)]
+
+
 def test_the_smaller_proposal_retains_the_refused_requested_size(case, tmp_path, monkeypatch):
     from argparse import Namespace
     from resectionlab import imaging

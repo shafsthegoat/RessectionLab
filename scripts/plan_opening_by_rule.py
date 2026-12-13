@@ -410,23 +410,29 @@ def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempt
     attempts = [] if attempts is None else attempts
     prepared = {'mode': 'supported-bodies', 'rule': rule_meta, 'requireClearCorridor': True}
 
-    def build(exposure):
+    def build(exposure, working_reach=reach):
         return build_host_rehearsal(
             host, outward=axis, bone_radius_mm=radius, dural_margin_mm=dural_margin_mm,
-            operative_scenario=True, half_width_mm=reach, above_mm=reach,
+            operative_scenario=True, half_width_mm=working_reach, above_mm=working_reach,
             prepared_exposure=exposure, prepared_validator=validate,
             prepared_attempts=attempts, prepared_check=check,
         )
 
     if working_field:
+        extended = {**prepared, 'workingField': True, 'scalpAngleRad': MAX_ANGLE}
         try:
-            return build({**prepared, 'workingField': True, 'scalpAngleRad': MAX_ANGLE})
-        except ValueError:
-            # An extended incision can reach a part of the scalp whose
-            # curvature prevents a supported fold. Keep the requested bone
-            # and dural window and try the more compact reflection geometry.
-            check()
-            return build({**prepared, 'scalpAngleRad': MAX_ANGLE})
+            return build(extended)
+        except ValueError as error:
+            if str(error).startswith('PREPARED_EXPOSURE_INCONSISTENT: moved scalp outside grid'):
+                check()
+                try:
+                    return build(extended, reach + math.ceil(radius / 2.))
+                except ValueError:
+                    pass
+        # On some head shapes an extended fold collides with retained tissue.
+        # Try the more compact fold at the same bone and dural window.
+        check()
+        return build({**prepared, 'scalpAngleRad': MAX_ANGLE})
     try:
         return build(prepared)
     except ValueError:

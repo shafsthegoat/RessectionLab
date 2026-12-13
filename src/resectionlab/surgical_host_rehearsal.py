@@ -1142,6 +1142,10 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                 break
             except ValueError as exc:
                 attempts.append({**attempt, 'status': 'refused', 'reason': str(exc)})
+                if prepared_cfg.get('workingField') and str(exc).startswith(
+                        'PREPARED_EXPOSURE_INCONSISTENT: moved scalp outside grid'):
+                    # The same scalp geometry is used for every dural hinge.
+                    raise
                 if str(exc).startswith('PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE:'):
                     last_passive_refusal = exc
                 last_error = exc
