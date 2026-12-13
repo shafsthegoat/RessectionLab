@@ -375,7 +375,9 @@ Preparation sizes the bone window from the projected lesion extent and
 the rule's margin. It extends the scalp incision and hinge from that window
 to clear the working cone, folds the dura back from the aperture, and parks
 the bone laterally on its support. Each accepted exposure passes the modeled
-clearance and passive stability checks. A failed exposure leaves a refusal
+clearance and passive stability checks. If the extended fold cannot settle
+or blocks the working path, preparation tries a more compact reflection at
+the same bone and dural window. A failed exposure leaves a refusal
 for the selected corridor at its lesion-sized window.
 If the instrument has no clear, registered cortical site near the entry axis,
 preparation searches the remaining dural footprint with the same clearance checks.

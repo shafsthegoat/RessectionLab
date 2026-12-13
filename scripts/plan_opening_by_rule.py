@@ -414,7 +414,14 @@ def evaluate_prepared(host, axis, radius, *, dural_margin_mm, rule_meta, attempt
         )
 
     if working_field:
-        return build({**prepared, 'workingField': True, 'scalpAngleRad': MAX_ANGLE})
+        try:
+            return build({**prepared, 'workingField': True, 'scalpAngleRad': MAX_ANGLE})
+        except ValueError:
+            # An extended incision can reach a part of the scalp whose
+            # curvature prevents a supported fold. Keep the requested bone
+            # and dural window and try the more compact reflection geometry.
+            check()
+            return build({**prepared, 'scalpAngleRad': MAX_ANGLE})
     try:
         return build(prepared)
     except ValueError:

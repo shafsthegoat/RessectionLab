@@ -64,6 +64,24 @@ def _prepared_shift_overlap(engine):
     return ''
 
 
+def _prepared_initial_overlap(engine):
+    pairs = moved(engine)
+    labels = engine.scene.labels.ravel()
+    cleared = set(engine.state['removed'])
+    cleared.update(source for source, _ in pairs)
+    bodies = engine._operative_body_for_cell
+    names = {row['id']: row['name'] for row in engine.scene.regions}
+    destinations = {}
+    for source, target in pairs:
+        previous = destinations.get(target)
+        if previous is None and labels[target] and target not in cleared:
+            previous = target
+        if previous is not None and bodies.get(previous) != bodies[source]:
+            return f'{bodies[source]} overlaps {bodies.get(previous) or names[int(labels[previous])]}'
+        destinations[target] = source
+    return ''
+
+
 def validate_prepared_passive_settle(engine):
     """Probe the declared idle world on a fork without changing the saved start."""
     from . import surgical_world_clock as world
@@ -514,7 +532,9 @@ def validate_prepared_exposure(engine, *, park_hands=False):
         engine._occupancy_cache = None
         occupancy = engine.occupancy()
     except ValueError as exc:
-        raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: occupancy conflict: {exc}') from exc
+        detail = _prepared_initial_overlap(engine) if str(exc) == 'OPERATIVE_DISPLACEMENT_COLLISION' else ''
+        raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: occupancy conflict: {exc}'
+                         + (f' ({detail})' if detail else '')) from exc
     if np.any(occupancy[kerf_expected]):
         raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: prepared kerf is occupied')
     if getattr(engine, '_protected_ids', None):

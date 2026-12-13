@@ -112,6 +112,25 @@ def test_assumed_opening_checks_cancellation_between_refused_folds(case, monkeyp
     assert len(attempts) == 1 and attempts[0]['status'] == 'refused'
 
 
+def test_a_refused_extended_fold_retries_the_same_bone_and_dural_window(monkeypatch):
+    calls = []
+    accepted = object()
+
+    def build(*args, bone_radius_mm, dural_margin_mm, prepared_exposure, prepared_validator, **kwargs):
+        calls.append((bone_radius_mm, dural_margin_mm, prepared_exposure, prepared_validator))
+        if prepared_exposure.get('workingField'):
+            raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: scalp overlaps stationary scalp')
+        return accepted
+
+    monkeypatch.setattr(host, 'build_host_rehearsal', build)
+    result = rule.evaluate_prepared(None, np.array([0., 0., 1.]), 22., dural_margin_mm=7.,
+                                    rule_meta={}, working_field=True)
+    assert result is accepted
+    assert [row[:2] for row in calls] == [(22., 7.), (22., 7.)]
+    assert all(row[2]['requireClearCorridor'] for row in calls)
+    assert calls[0][3] is calls[1][3]
+
+
 @pytest.mark.parametrize('blocker,retry', [
     ('PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:Scalp skin', True),
     ('PREPARED_CORRIDOR_BLOCKED: REFLECTED_OR_PARKED:Dura (assumed)', False),
