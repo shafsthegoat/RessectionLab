@@ -601,16 +601,20 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     // A flap held through the exposure bodies is not in the hand's POSE hold flags (the engine keeps it in the body, `heldBy`), and the episode stream does not
     // carry that field quickly: a grasp or hold that read as "nothing was grasped" from the flags alone is asked of the engine (requestView of the exposure).
     const confirmBodyHold=async(event:EpisodeGoalEvent)=>{
-      for(let attempt=0;attempt<2;attempt++){
+      // Other view requests of the run (the slot geometry refresh) replace one in flight, so an unanswered request is asked again after a short wait.
+      for(let attempt=0;attempt<6;attempt++){
         const reply=await owner.run.requestView(['operativeExposureV1','holds']).catch(()=>null);
         if(!ownsEpisode(owner))return;
-        if(!reply)continue;
-        const bodies=(reply.view?.operativeExposureV1 as {bodies?:Record<string,{heldBy?:string|null}>}|undefined)?.bodies??{};
+        const bodies=(reply?.view?.operativeExposureV1 as {bodies?:Record<string,{heldBy?:string|null}>}|undefined)?.bodies??{};
         const name=Object.entries(bodies).find(([,body])=>body?.heldBy===event.slot)?.[0];
-        if(!name)return;
-        setExposureHolds(h=>({...h,[event.slot]:bodyNoun(name)??'a flap'}));
-        if(handNotes.current.take(event.slot,{text:event.goal==='grasp'?'Grasp taken.':'Hold taken.',tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
-        return;
+        liveDetail('surgical-episode-bodyhold',{slot:event.slot,goal:event.goal,attempt,answered:!!reply,error:reply?.error?String(reply.error.code??reply.error):null,held:name??null,at:performance.now()});
+        if(name){
+          setExposureHolds(h=>({...h,[event.slot]:bodyNoun(name)??'a flap'}));
+          if(handNotes.current.take(event.slot,{text:event.goal==='grasp'?'Grasp taken.':'Hold taken.',tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+          return;
+        }
+        if(reply&&!reply.error)return;
+        await new Promise(resolve=>setTimeout(resolve,500));
       }
     };
     const reportGoal=(event:EpisodeGoalEvent,noPurchase=false)=>{

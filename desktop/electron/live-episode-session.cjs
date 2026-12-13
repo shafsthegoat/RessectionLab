@@ -1080,6 +1080,7 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
   const tipOver = async slot => { const p = await pose(slot); return p ? {position: p.position, inserted: p.inserted, contact: p.contact, held: p.held, grip: p.grip, active: p.active, instrument: p.instrument} : null; };
   try {
     await js(`(${installSessionRecorder.toString()})()`);
+    await js(`document.addEventListener('surgical-episode-bodyhold',e=>(window.__bodyHoldLog??=[]).push(e.detail))`);
     await js('void(window.__episodeHarness.rightPoses=new Map())');
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
@@ -1201,7 +1202,7 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
       // The card learns of a flap held through the exposure bodies from the engine a moment after the grasp ends (a requestView of the exposure).
       const learnedAt = await now();
       await wait(async () => /flap/.test((await card('right')).holding ?? ''), 'the card says what the right hand holds', 15000).catch(() => {});
-      step('G-right-card', {holding: (await card('right')).holding, effect: (await card('right')).effect, learnedAfterMs: Math.round(await now() - learnedAt), keys: (await card('right')).keys,
+      step('G-right-card', {holding: (await card('right')).holding, effect: (await card('right')).effect, learnedAfterMs: Math.round(await now() - learnedAt), bodyHoldLog: await js('window.__bodyHoldLog??null'), keys: (await card('right')).keys,
         engineHeldBy: (await js(`window.__sandboxSession.view(['operativeExposureV1'])`).catch(() => null))?.exposure?.dura ?? null});
       await still('u06-right-grasp');
       if (/flap/.test((await card('right')).holding ?? '')) {
@@ -1679,6 +1680,12 @@ async function sandboxSession(ctx) {
           await handsNow('before reaching with the ' + tool);
           // The tray change brought the tool to the working point; a hand still outside is brought by F. Then advance until the cue says touching.
           row.entry = await enterField('left');
+          // The hold is taken at 6 mm to the image-left of site A (the cutter's tip), on tissue clear of the opening's rim: the engine's contact law stops a wide
+          // blade that meets the rim (UNSUPPORTED_MATERIAL), which a 12 mm offset toward the rim did on the December 13 start.
+          if (siteState.A0?.position) {
+            const cam = await camera();
+            row.holdPoint = await bringAt('left', pixelOf(cam, siteState.A0.position.map((v, i) => v - 6 * cam.right[i]))).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms})).catch(e => ({error: String(e.message ?? e).split('\n')[0]}));
+          }
           row.reach = await advanceToTouching('left', 12000);
           await handsNow('after reaching with the ' + tool);
           const at = await now();
@@ -1996,13 +2003,12 @@ async function sandboxSession(ctx) {
     await sampleMemory().catch(() => {});
     out.environmentEnd = environment();
     await harvest('end');
-    // End the session cleanly (G4d): the last episode is paused, then stopped through its own run, so its terminal summary (with the control trace and
+    // End the session cleanly (G4d): the last episode is stopped through its own run (not paused first: `live_tick_profile.py --recorded` refuses a trace that holds a pauseEpisode command), so its terminal summary (with the control trace and
     // the publication profile when RESECTIONLAB_EPISODE_CONTROL_TRACE / _PUBLICATION_PROFILE are set) reaches the page and live.json before the sidecar is shut down.
     const lastRun = await episode().catch(() => null);
     out.stop = {episodeId: lastRun?.id ?? null, clean: false, error: null};
     if (lastRun?.id) {
       try {
-        if ((await ui())?.run === 'running') { await press('Pause'); await wait(async () => (await episode())?.paused === true, 'engine paused for the end', 20000).catch(() => {}); }
         await js(`globalThis.__resectionlabEpisode?.stop('Sandbox session ended by the harness')`);
         await wait(() => js(`window.__episodeHarness.ends.some(e=>e.episodeId===${q(lastRun.id)})`), 'episode end', 90000);
         out.stop.clean = await js(`(()=>{const e=window.__episodeHarness.ends.find(e=>e.episodeId===${q(lastRun.id)});return !!e&&!e.failure&&e.summary?.status==='stopped'})()`);
