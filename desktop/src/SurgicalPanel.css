@@ -193,3 +193,6 @@
 .sandbox-panel .live-manipulation-pad{min-height:0}
 .sandbox-empty{display:grid;gap:8px;padding:16px}
 .sandbox-empty p{margin:0;line-height:1.5}
+.sandbox-hand>button:first-child strong{text-transform:capitalize}
+.sandbox-hand>button:last-child{align-self:stretch;flex:none}
+.sandbox-hands{align-items:flex-start}

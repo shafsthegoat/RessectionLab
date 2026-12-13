@@ -48,3 +48,10 @@ test('cut and revisit coverage requires cuts in both passes, idle simulation tim
   const missingStill=structuredClone(episode);missingStill.recording.milestoneStills.pop();
   assert.equal(cutRevisitCoverage(missingStill),false);
 });
+
+test('the --sandbox session is exported with the episode record it needs in the page before the episode starts',()=>{
+  const session=require('./live-episode-session.cjs');
+  assert.equal(typeof session.sandbox,'function');
+  assert.match(session.installScript,/__episodeHarness/);
+  assert.match(session.installScript,/episodeHarness=''|dataset\.episodeHarness/);
+});

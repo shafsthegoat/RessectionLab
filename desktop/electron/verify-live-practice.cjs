@@ -109,6 +109,8 @@ const trialSeed = Number(option('--seed') ?? 20261203);
 const scenario = argv.includes('--scenario');
 // --episode: one persistent stepping revision-3 episode through the production controls (live-episode-session.cjs).
 const episodeMode = argv.includes('--episode');
+// --sandbox: the Sandbox mode of Rehearse on a prepared start, driven through its production controls (live-episode-session.cjs sandbox()).
+const sandboxMode = argv.includes('--sandbox');
 const cutRevisit = argv.includes('--cut-revisit');
 const untimedRevisit = argv.includes('--untimed-cut-revisit');
 const saveReopen = argv.includes('--save-reopen');
@@ -139,6 +141,7 @@ assert(['legacy', 'r2-20', 'r2-40', 'r3-40'].includes(stepping), 'Choose --stepp
 assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan && !trials && !loopMode), '--episode needs --stepping r3-40 and no other session');
 assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
 assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
+assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
@@ -451,7 +454,7 @@ fs.mkdirSync(scratchParent, {recursive: true});
 const scratch = fs.mkdtempSync(path.join(scratchParent, 'rslab-live-'));
 app.setPath('userData', path.join(scratch, 'profile'));
 if (process.platform === 'darwin') app.setActivationPolicy('accessory');
-process.argv.push('--case', source, '--automation-hidden');
+process.argv.push('--case', source, '--automation-hidden', ...(sandboxMode ? ['--sandbox'] : []));
 delete process.env.RESSECTIONLAB_DEV_URL;
 dialog.showMessageBox = async (...args) => { throw Error('Unexpected dialog ' + args.at(-1)?.title); };
 if (saveReopen) {
@@ -1657,6 +1660,8 @@ app.on('browser-window-created', (_, win) => {
       if (bandBuild === 'reference') await js(`localStorage.setItem('rl.materialBandBuild','reference');null`);
       else await js(`localStorage.removeItem('rl.materialBandBuild');null`);
       await js('window.practicePerformance.active=true');
+      // The Sandbox episode starts by itself once the prepared state resumes: its record must be in the page first.
+      if (sandboxMode) await js(require('./live-episode-session.cjs').installScript);
       await js(`(${liveRender.installLiveRenderTrace.toString()})()`);
       // Renderer side of each reply that took part in the live view delta: IPC receipt, merge, hand-over to the view.
       await js("window.viewDeltaEvents=[];document.addEventListener('surgical-view-delta',e=>window.viewDeltaEvents.push(e.detail));null");
@@ -1679,17 +1684,19 @@ app.on('browser-window-created', (_, win) => {
       report.gpu = app.getGPUFeatureStatus();
       await until("!!document.querySelector('.rl-viewer canvas') && !document.querySelector('.viewer-loading')", 300000);
       const enterAt = wall();
-      await press('Rehearse');
+      // --sandbox lands in the Sandbox at launch; everything else enters Rehearse from the rail.
+      if (!sandboxMode) await press('Rehearse');
       // A prepared package resumes on entry. Other checkpoints and verified sources have explicit controls.
       const resumeLabel = 'Resume saved state for practice', verifiedLabel = 'Practice from this verified state';
-      const prepared = `document.querySelector('.surgical-panel .rehearsal-state strong')?.textContent==='Prepared field' && !!document.querySelector('[data-practice-episode]')`;
+      const prepared = sandboxMode ? `!!document.querySelector('.surgical-panel[data-sandbox] [aria-label="Sandbox controls"]')`
+        : `document.querySelector('.surgical-panel .rehearsal-state strong')?.textContent==='Prepared field' && !!document.querySelector('[data-practice-episode]')`;
       await until(`(${prepared}) || !!(${byName(resumeLabel)}) || (!!(${byName(verifiedLabel)}) && !(${byName(verifiedLabel)}).disabled)`, 300000);
       const automatic = await js(prepared);
       const resumeButton = automatic || await js(`!!(${byName(resumeLabel)})`) ? resumeLabel : verifiedLabel;
       const startCommand = resumeButton === resumeLabel ? 'resumeSavedState' : 'practice';
       let resumeAt = enterAt;
       if (automatic) {
-        assert(episodeMode && configuration === 'current' && !removalField && !fluidLaw,
+        assert((episodeMode || sandboxMode) && configuration === 'current' && !removalField && !fluidLaw,
           'Prepared fields run with their saved declarations in episode mode');
       } else {
         await choose('Practice stepping law', stepping);
@@ -1710,7 +1717,9 @@ app.on('browser-window-created', (_, win) => {
       report.provenance = startCommand === 'practice' ? 'Practice from a verified state' : 'Resumed from a saved state, not replay-verified';
       report.resume = {automatic, bridgeMs: resumed.received - resumed.started, clickToResponseMs: resumed.received - resumeAt,
         position: resumed.position, stateId: resumed.stateId, stepping: resumed.stepping};
-      await ready(resumed.stateId);
+      // A Sandbox episode starts by itself, so the resumed state is shown only briefly: it is ready when the episode runs.
+      if (!sandboxMode) await ready(resumed.stateId);
+      else await until("document.querySelector('[aria-label=\"Sandbox controls\"]')?.dataset.sandboxRun==='running'", 300000);
       report.resume.clickToVisibleMs = wall() - resumeAt;
       console.log('saved state', report.resume.position, 'admitted in', Math.round(report.resume.clickToVisibleMs), 'ms');
       persist();
@@ -1721,14 +1730,14 @@ app.on('browser-window-created', (_, win) => {
       const surgeon = "document.querySelector('[aria-label=\"Surgeon microscope view\"]')?.dataset.operativeView==='surgeon'";
       if (!await js(surgeon)) await press('Surgeon / Microscope');
       await until(surgeon, 60000);
-      await ready((await accepted()).stateId);
+      if (!sandboxMode) await ready((await accepted()).stateId);
       await wait(() => report.sourceSurfaces?.status, 'source-surface reply', 180000);
       report.scene = report.sourceSurfaces.status === 'available' ? 'source surfaces' : '1 mm engine-cell fallback';
       assert(allowFallback || report.sourceSurfaces.status === 'available',
         'Source surfaces unavailable (' + report.sourceSurfaces.code + '); set RESSECTIONLAB_SOURCE_SURFACE_DIRS or pass --allow-fallback');
       if (report.sourceSurfaces.status !== 'available')
         await until("!!document.querySelector('[data-source-surfaces=unavailable]')", 30000);
-      await ready((await accepted()).stateId);
+      if (!sandboxMode) await ready((await accepted()).stateId);
       await delay(1500);
       // The warm-only refusal leaves an app error notice over the field; dismiss it with its own control.
       if (await js(`!!(${byName('Dismiss error')})`)) await press('Dismiss error');
@@ -1776,7 +1785,30 @@ app.on('browser-window-created', (_, win) => {
         (report.planStills ??= []).push(await operativeCapture(file, crop, wallProbe));
       };
       const tools = () => js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
-      if (episodeMode) {
+      if (sandboxMode) {
+        const suffix = width + 'x' + height;
+        // Stills of one moment: the whole window (panel and field) and the operative field alone.
+        const shot = async name => {
+          await send('dispatchMouseEvent', {type: 'mouseMoved', x: 5, y: height - 5});
+          await js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))'); await delay(400);
+          const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+          const appImage = await wc.capturePage(undefined, {stayHidden: true, stayAwake: true});
+          const fieldImage = await wc.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
+          fs.mkdirSync(path.join(output, 'stills'), {recursive: true});
+          const app = `stills/${name}-app-${suffix}.png`, field = `stills/${name}-field-${suffix}.png`;
+          fs.writeFileSync(path.join(output, app), appImage.toPNG()); fs.writeFileSync(path.join(output, field), fieldImage.toPNG());
+          return {name, app, field, controls: await js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,
+            text:s.querySelector('.sandbox-status')?.textContent}:null})()`), removal: await js('window.__episodeHarness.lastDrawnFrame?.removal??null')};
+        };
+        const hand = async slot => {
+          const selected = `[...document.querySelectorAll('.surgical-slots button')].some(b=>b.getAttribute('aria-pressed')==='true'&&b.querySelector('strong')?.textContent.trim()===${q(slot + ' hand')})`;
+          if (!await js(selected)) await press(slot + ' hand');
+          await until(selected, 10000);
+        };
+        report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, until, wait, send, byName, choose, hand, shot,
+          ipcRows: () => report.ipc, log: (...a) => console.log(...a)});
+        persist();
+      } else if (episodeMode) {
         if(tipCamera!==null){
           const initial=await tools();
           if(initial.right?.position)report.camera=await aim({focus:initial.right.position,fieldMm:tipCamera,
@@ -2232,6 +2264,9 @@ app.on('browser-window-created', (_, win) => {
           gripNeutralized: grip.grip.neutralized,
           allSentStatesFenced: grip.delivery.sent > 0 && grip.delivery.sent === grip.delivery.fenced};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode) {
+        report.manipulationChecks = {...report.sandbox.checks, sessionCompleted: !report.sandbox.error};
+        report.passed &&= report.sandbox.passed === true;
       } else if (episodeMode) {
         const e = report.episode, m = e.measured;
         const acceptedGoal=(goal,slot)=>e.outcomes.some(o=>o.episodeId===m?.episodeId&&o.setSeq!==null&&o.goal===goal&&o.slot===slot&&o.outcomeClass==='accepted');

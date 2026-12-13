@@ -1710,7 +1710,7 @@ export default function App() {
     (viewingPrepared&&typeof payload?.metadata.patient_id==='string'?payload.metadata.patient_id:caseData?.caseId) ?? null;
   const scanName = preparedReference?scanLabel(preparedReference):typeof savedPreparedScan==='string'?savedPreparedScan:showEngineRecording?'Engine playback':native.binding ? scanLabel(native.binding.document.series.find(s => s.id === native.series) ?? {id: '', modality: 'Study'})
     : displayedSource ? String(displayedSource.metadata.selected_modality ?? 'Source imaging') : '';
-  const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: 'Rehearsal'}[workbenchTab];
+  const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: sandbox ? 'Sandbox' : 'Rehearsal'}[workbenchTab];
 
   return (
     <div data-native-series={native.binding?native.series:undefined} data-native-view-state={native.binding?JSON.stringify(native.viewState):undefined} className={`app-shell poc-workbench ${native.binding?"native-workspace":""} ${libraryOpen?"library-open":""} ${workbenchTab === "research" && !native.binding ? "research-open" : "anatomy-only"} ${casePanel ? "" : "case-panel-collapsed"}`}>

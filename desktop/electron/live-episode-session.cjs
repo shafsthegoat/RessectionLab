@@ -563,4 +563,189 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
   return out;
 }
 
-module.exports = {run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs};
+
+/** --sandbox of verify-live-practice.cjs: the Sandbox mode of Rehearse driven through its production controls with trusted
+ * CDP input. The app was launched with `--sandbox` on a prepared start, so the idle episode is already running (the episode
+ * harness `install` was put in the page before it started). Steps, in order: five seconds with no input; a trusted drag, a
+ * held advance to contact and a held apply; Pause (clock frozen three seconds) and Resume; an exchange on the other hand;
+ * Reset (the starting state id, the cut gone from the view); a second cut and Reset; Reset while paused; leaving the tab
+ * and returning. Every result is a named check; nothing is inferred from a state the user could not see. */
+async function sandbox({js, q, press, until, wait, send, byName, choose, hand, shot, ipcRows, log, idleSeconds = 5}) {
+  const out = {steps: [], checks: {}, stills: [], error: null, idleSeconds};
+  const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
+    windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1]});
+  const check = (name, value, evidence) => { out.checks[name] = !!value; out.steps.push({name, passed: !!value, ...(evidence === undefined ? {} : {evidence})});
+    log('sandbox', name, value ? 'ok' : 'FAILED'); return !!value; };
+  const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,
+    baseline:s.dataset.sandboxBaseline,episode:s.dataset.episodeId??null,text:s.querySelector('.sandbox-status')?.textContent??''}:null})()`);
+  const episode = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;const n=r.poses.newest;
+    return {id:r.id,paused:r.paused,poses:r.log.poses.length,sent:r.log.sent.filter(s=>s.command==='setGoal').length,
+      newest:n?{revision:n.quantum,simulatedS:n.simulatedS,flags:n.flags,right:n.slots.right,left:n.slots.left}:null}})()`);
+  const removal = () => js('window.__episodeHarness.lastDrawnFrame?.removal??null');
+  // The engine's own removal effects matched to drawn frames (the episode meter), counted per episode.
+  const removalEffects = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?r.meter.summary().matches.filter(m=>m.effect==='removal'&&m.episodeId===r.id).length:0})()`);
+  const steering = () => js(`document.querySelector('[aria-label="Live manipulation"]')?.dataset.steerEngaged??null`);
+  const exists = label => js(`!!(${byName(label)})`);
+  const running = async () => (await ui())?.run === 'running';
+  const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();
+    return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
+  const mouse = (type, x, y, buttons = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1});
+  const now = () => js('performance.now()');
+  const still = async name => { const row = await shot(name); out.stills.push(row); return row; };
+  try {
+    await js('void(window.__episodeHarness.rightPoses=new Map())');   // the harness draws-frame record needs it
+    await wait(async () => (await running()) && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
+    await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
+    await delay(1500);
+    const start = await ui(), startEpisode = await episode(), startRemoval = await removal();
+    out.start = {ui: start, episodeId: startEpisode.id, removal: startRemoval, right: startEpisode.newest?.right, left: startEpisode.newest?.left};
+    check('opensRunning', start.run === 'running' && start.baseline === 'retained' && start.mode === 'operate', start);
+    check('noSaveOrAddData', !await exists('Save') && !await exists('Add data'));
+    check('replayAndProcedureControlsHidden', !await js(`/Replay controls|Place tool|Move tool|Apply tool|Activate tool|Observe interval|Jog and commit|Resume saved state/.test(document.querySelector('.surgical-panel')?.innerText??'')`));
+    check('operateTakesInstrumentWithoutClick', !await exists('Take instrument') && await steering() === 'on', {steering: await steering()});
+    await still('01-start');
+
+    // 1. Physics evolves with no input.
+    const idle0 = await episode(), t0 = await now();
+    await delay(idleSeconds * 1000);
+    const idle1 = await episode(), seconds = (await now() - t0) / 1000;
+    const advanced = idle1.newest.simulatedS - idle0.newest.simulatedS, poseCount = idle1.poses - idle0.poses;
+    out.idle = {wallSeconds: seconds, simulatedSeconds: advanced, poses: poseCount, ticksPerSecond: poseCount / seconds,
+      simulatedOverWall: advanced / seconds, goalsSent: idle1.sent};
+    check('idleTicksWithNoInput', poseCount >= 20 && advanced >= 1 && idle1.sent === 0, out.idle);
+    check('statusShowsClock', /simulated/.test((await ui()).text), (await ui()).text);
+    await still('02-idle');
+
+    // 2. Steer: a trusted drag, a held advance to contact, a held apply.
+    const cut = async label => {
+      await hand('right');
+      const before = await removal(), effects0 = await removalEffects(), pose0 = (await episode()).newest.right.position;
+      const p = await field();
+      await mouse('mouseMoved', p.x, p.y);
+      await mouse('mousePressed', p.x, p.y, 1);
+      // The recorded standoff plan's own small drags (7 px steps), then a short advance and a held apply while advancing.
+      for (const dx of [7, 7, 14]) { await mouse('mouseMoved', p.x + dx, p.y, 1); await delay(275); }
+      await mouse('mouseReleased', p.x + 14, p.y, 0);
+      await delay(400);
+      const dragged = Math.hypot(...(await episode()).newest.right.position.map((v, i) => v - pose0[i]));
+      await keyTo('KeyW', true);
+      await delay(600);
+      await keyTo('Space', true);
+      await delay(3500);
+      await keyTo('Space', false);
+      await keyTo('KeyW', false);
+      const contact = !!(await js('window.__episodeHarness.firstRightContact?.at'));
+      await keyTo('KeyS', true); await delay(1100); await keyTo('KeyS', false);
+      await delay(1500);
+      const after = await removal();
+      const effect = {label, dragMm: dragged, contact, engineRemovalEffects: (await removalEffects()) - effects0, removedSubSamples: (after?.subSamples ?? 0) - (before?.subSamples ?? 0), removedCells: (after?.cells ?? 0) - (before?.cells ?? 0), before, after};
+      out.steps.push({name: label, ...effect});
+      return effect;
+    };
+    const first = await cut('cut-1');
+    check('trustedDragMovedTool', first.dragMm > .2, first);
+    check('heldApplyCut', first.engineRemovalEffects > 0 || first.removedSubSamples > 0 || first.removedCells > 0, first);
+    await still('03-cut');
+
+    // 3. Pause, frozen clock, Resume.
+    const beforePause = await episode();
+    await press('Pause');
+    await wait(async () => (await ui())?.run === 'paused' && (await episode())?.paused === true, 'engine paused event', 15000);
+    const p0 = await episode();
+    await delay(3000);
+    const p1 = await episode();
+    check('pausedByEngineEvent', (await ui()).run === 'paused' && p1.paused === true, await ui());
+    check('clockFrozenThreeSeconds', p1.newest.simulatedS === p0.newest.simulatedS && p1.poses === p0.poses && p1.newest.revision === p0.newest.revision, {p0, p1});
+    check('noToolEnergisedWhilePaused', !p1.newest.right.active && !p1.newest.left.active && await steering() === 'off', {right: p1.newest.right.active, left: p1.newest.left.active, steering: await steering()});
+    check('pausedHidesNothingButShowsResume', await exists('Resume') && !await exists('Pause'));
+    await still('04-paused');
+    await press('Resume');
+    await wait(async () => (await ui())?.run === 'running' && (await episode())?.paused === false, 'engine resumed event', 15000);
+    await delay(1500);
+    const resumed = await episode();
+    out.pause = {pausedAt: p0.newest.simulatedS, resumedAfterOneAndAHalfSeconds: resumed.newest.simulatedS, sentBefore: beforePause.sent};
+    check('resumeContinuesWithoutCatchUp', resumed.newest.simulatedS > p0.newest.simulatedS && resumed.newest.simulatedS - p0.newest.simulatedS < 4, out.pause);
+    check('resumeRearmsSteering', await steering() === 'on');
+    await still('05-resumed');
+
+    // 4. Exchange the other hand's instrument.
+    const exchanged = await (async () => {
+      const label = 'left hand instrument';
+      const sel = `(()=>{const e=${byName('Left hand instrument')};return e})()`;
+      const state = await js(`(()=>{const e=${sel};return e?{value:e.value,disabled:e.disabled,options:[...e.options].map(o=>o.value),
+        reason:document.querySelector('[aria-label="Left hand exchange blocked"]')?.textContent??null}:null})()`);
+      if (!state) return {error: 'missing selector'};
+      if (state.disabled) return {blocked: state.reason, state};
+      const target = state.options.find(v => v !== state.value);
+      const at = await now();
+      const sent = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?.log.sent.findLast(s=>s.at>=${at}&&s.slot==='left'&&s.goal?.kind==='exchange')?.goal.instrument??null})()`);
+      // One trusted ArrowDown on the focused selector (the select is controlled, so its value snaps back until the POSE changes).
+      await js(`${sel}.focus();null`);
+      await send('dispatchKeyEvent', {type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40});
+      await send('dispatchKeyEvent', {type: 'keyUp', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40});
+      await delay(400);
+      let chosen = await sent(), trusted = !!chosen;
+      if (!chosen) { await choose('Left hand instrument', target); await delay(400); chosen = await sent(); }
+      if (!chosen) return {error: 'no exchange goal was sent', state};
+      await wait(() => js(`window.__episodeHarness.goals.some(g=>g.slot==='left'&&g.goal==='exchange'&&g.at>=${at}&&['done','accepted'].includes(g.status))`), 'exchange goal', 20000);
+      await wait(async () => (await episode())?.newest.left.instrument === chosen, 'exchanged instrument in the POSE', 20000);
+      return {from: state.value, to: chosen, trustedKeyboard: trusted};
+    })();
+    out.exchange = exchanged;
+    check('otherHandExchanged', !exchanged.error && !exchanged.blocked && exchanged.to !== exchanged.from, exchanged);
+    await still('06-exchanged');
+
+    // 5. Reset (state id of the start, cut gone, new episode), cut again, reset again.
+    const startStateId = ipcRows().find(r => r.command === 'resumeSavedState')?.stateId;
+    const reset = async (name, {paused = false} = {}) => {
+      const before = await episode(), rows = ipcRows().filter(r => r.command === 'resetPractice').length;
+      await press('Reset');
+      check(name + 'Asks', await js(`/Reset discards everything done in this Sandbox session\./.test(document.querySelector('[aria-label="Sandbox controls"]')?.innerText??'')`));
+      await press('Confirm reset');
+      await wait(() => ipcRows().filter(r => r.command === 'resetPractice').length > rows, name + ' reply', 120000);
+      await wait(async () => { const u = await ui(), e = await episode(); return u?.run === 'running' && e?.id && e.id !== before.id && !!e.newest; }, name + ' running again', 180000);
+      await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")'), name + ' viewer settled', 120000);
+      await delay(1500);
+      const reply = ipcRows().filter(r => r.command === 'resetPractice').at(-1), now_ = await episode(), r = await removal();
+      const row = {name, previousEpisode: before.id, episode: now_.id, replyStateId: reply.stateId, startStateId, removal: r, startRemoval: out.start.removal,
+        newest: {left: now_.newest.left.instrument, right: now_.newest.right.instrument}, mode: (await ui()).mode, wasPaused: paused};
+      out.steps.push(row);
+      check(name + 'StateIdIsStart', reply.stateId === startStateId && !!startStateId, row);
+      check(name + 'NewEpisodeId', now_.id !== before.id, row);
+      check(name + 'CutGoneFromView', (r?.subSamples ?? 0) === (out.start.removal?.subSamples ?? 0) && (r?.cells ?? 0) === (out.start.removal?.cells ?? 0), row);
+      check(name + 'InstrumentsAsAtStart', row.newest.left === out.start.left.instrument && row.newest.right === out.start.right.instrument, row);
+      check(name + 'OperateRestored', row.mode === 'operate' && await steering() === 'on', row);
+      return row;
+    };
+    await reset('reset1');
+    await still('07-reset-1');
+    const second = await cut('cut-2');
+    check('cutAgainAfterReset', second.engineRemovalEffects > 0 || second.removedSubSamples > 0 || second.removedCells > 0, second);
+    await still('08-cut-2');
+    await reset('reset2');
+    await still('09-reset-2');
+
+    // 6. Reset while paused, and leaving the tab pauses and keeps the session.
+    await press('Pause');
+    await wait(async () => (await ui())?.run === 'paused', 'paused before reset', 15000);
+    await reset('resetWhilePaused', {paused: true});
+    const beforeLeave = await episode();
+    await press('3D workspace');
+    await wait(async () => (await episode())?.paused === true, 'pause on leaving the tab', 20000);
+    check('leavingTheTabPauses', (await episode()).paused === true && (await episode()).id === beforeLeave.id);
+    check('noSandboxControlsInAnatomy', !await js('!!document.querySelector("[aria-label=\\"Sandbox controls\\"]")'));
+    await press('Sandbox');
+    await wait(async () => (await ui())?.run === 'paused', 'back in the Sandbox, paused', 20000);
+    check('returnShowsPausedWithResume', await exists('Resume') && (await episode()).id === beforeLeave.id);
+    await press('Resume');
+    await wait(async () => (await ui())?.run === 'running', 'running after return', 20000);
+    await delay(1000);
+    await still('10-returned');
+    const refused = ipcRows().filter(r => r.command === 'resetPractice' && !r.stateId).length;
+    check('noRefusedResets', refused === 0, refused);
+  } catch (error) { out.error = String(error.stack ?? error); check('sessionCompleted', false, out.error); }
+  out.passed = !out.error && Object.values(out.checks).every(Boolean);
+  return out;
+}
+
+module.exports = {sandbox,installScript:install,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs};

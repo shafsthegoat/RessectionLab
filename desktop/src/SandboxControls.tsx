@@ -44,9 +44,8 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
     data-sandbox-baseline={sandbox.baselineRetained?'retained':'missing'} data-sim-seconds={c.episode?.simulatedS??undefined}
     data-episode-id={c.episode?.episodeId}>
-    <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
     <p role="status" className="sandbox-status"><strong>{status.text}</strong>{status.clock&&<> · {status.clock}</>}
-      {c.episode?.message&&<> · {c.episode.message}</>}</p>
+      {c.episode?.message&&<> · {c.episode.message}</>}<span className="surgical-note sandbox-model"> · Research model · uncalibrated</span></p>
     {unavailable&&<p role="alert" className="surgical-warning">{unavailable}</p>}
     <div className="sandbox-actions">
       <button type="button" onClick={togglePause} disabled={working||!!unavailable||status.run==='pausing'||(!paused&&!running&&status.run!=='starting')}
@@ -73,7 +72,7 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
       const block=paused||sandbox.pausing?'Paused.':exchangeBlock(hand,{grip:!!live?.grip,held:!!live?.held},held);
       return <div key={slot} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}>
-          <strong>{handName(slot)}</strong><span>{tool?.name??hand.instrument}</span>
+          <strong>{slot} hand</strong><span>{tool?.name??hand.instrument}</span>
           <small>{hand.inserted?'Inserted':'Withdrawn'}{hand.active?' · active':hand.inserted?' · inactive':''}{held?' · holding tissue':''}</small>
         </button>
         <label className="sandbox-select">Instrument<select aria-label={`${handName(slot)} instrument`} value={hand.instrument}

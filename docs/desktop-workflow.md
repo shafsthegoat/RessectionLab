@@ -142,6 +142,19 @@ Choose **Withdraw tool**, then **Save** to write the practice episode to its own
 
 The [local storage ledger](local-storage-ledger.md) locates the frozen sources, recordings, state checks and measured response times. [Recreate the cranial control](#reproduce-continuous-rehearsal).
 
+### Sandbox: open a prepared patient and operate
+
+**Sandbox**, directly under **Rehearse** in the rail, is Rehearse without the procedure. It opens the case's prepared start (**Prepared exposure · assumed before rehearsal**), starts the persistent episode by itself with no goal, and lets you steer a tool. The simulated clock runs and physics evolves while you do nothing. There is no script, score, recording or timeline. The mode needs a prepared start, either an open case marked `prepared_exposure_assumed` or a patient study with a cached prepared start. Without one, the Sandbox says what is missing and, for a study, offers **Open Plan** for its **Prepare for rehearsal**. A saved practice package is not a prepared start; open it in Rehearse.
+
+- **Status.** The line under the title reports the engine's own state (Running, Paused, Resetting), the simulated clock and, when it is true, *slower than real time*. A paused state shows only after the engine confirms it.
+- **Operate and Navigate** (M). Operate takes the selected hand's instrument at once: drag or arrows move, Shift tilts, W/S or the wheel change depth, Q/E roll, hold Space to apply, right-drag pans and Shift with right-drag orbits. Hold G on a grip-enabled Frazier. Navigate sends no tool input; a drag moves the camera. Choosing Navigate, releasing, Escape, losing the window's focus or visibility, **Pause**, **Reset**, leaving the tab and an instrument exchange all end the held input, cancel its goals and leave no instrument energised.
+- **Pause and Resume** (K). Pause cancels every goal and deactivates the tools that were only active for a gesture. Held tissue and retractors stay. Resume continues with no catch-up.
+- **Reset.** The inline confirmation says that reset discards everything done in this session. It restores the prepared start retained when the Sandbox opened, under a new episode, and restarts the idle episode. It works while paused, with a goal active, and repeatedly.
+- **Hands.** Each hand card selects the hand and has an instrument selector from the episode's own catalogue and **Withdraw**. A blocked exchange names what blocks it (inserted, active, held).
+- **Leaving.** Going to Cases, Scans, Anatomy or Plan pauses the Sandbox and keeps its state; returning shows it paused with **Resume**. Choosing **Rehearse** while a Sandbox session exists asks to end it first, which returns the prepared start so nothing leaks into Rehearse. Sandbox work never marks the workspace unsaved. **Save** and **Add data** are hidden.
+
+Launch `electron desktop --case PREPARED.ressectionlab --sandbox` to land in the Sandbox. The hidden check is `desktop/electron/verify-live-practice.cjs PACKAGE OUT --sandbox --stepping r3-40 --size 1440x900`, which runs every step above with trusted input and writes `live.json` and stills. The Sandbox needs the binary state stream, which only the unpackaged app provides today.
+
 ### Start a real-time practice episode from a saved late state
 
 Next to **Practice from this verified state**, **Stepping law** chooses the physical stepping of the new episode. **Revision 1 · legacy reference law** is the default. Revision 2 advances passive physics (brain shift, tissue lattice, bleeding and fluids) on a fixed simulated-time clock at 20 Hz or 40 Hz and batches contact-free tool motion. The new episode records its declaration and shows the selected law in the practice panel. Both tools must be withdrawn when an episode starts from a verified state. [Surgical physics V2](surgical-physics-v2.md)

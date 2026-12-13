@@ -561,7 +561,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     {slot.active && !gripRunning && armed === undefined && <p className="surgical-warning">Deactivate the selected instrument before steering.</p>}
     <div ref={pad} aria-label="Manipulation pad" aria-describedby="manipulation-pad-help" role="application" tabIndex={engaged ? 0 : -1}
       className={'practice-jog live-manipulation-pad' + (engaged ? '' : ' is-idle')}>
-      <strong>{engaged ? 'Drag in the operative field or here' : 'Take the instrument to steer it'}</strong>
+      <strong>{engaged ? 'Drag in the operative field or here' : armed === undefined ? 'Take the instrument to steer it' : 'Steering is off · Operate and Resume to steer'}</strong>
       <span id="manipulation-pad-help">Drag or arrows move · Shift tilts · W / S or wheel changes depth · Q / E roll · hold Space to apply · P toggles pivot · Escape stops</span>
       {engaged && <span>Right-drag pans the camera · Shift and right-drag orbit</span>}
       {canGrip && <span>Hold G for suction grip · release G to turn off vacuum</span>}
