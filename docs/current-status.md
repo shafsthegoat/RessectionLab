@@ -57,20 +57,23 @@ evidence safeguards stay. It is a research prototype: nothing here is clinical v
 
 | Gate | Target | State | Evidence |
 | --- | --- | --- | --- |
-| Sandbox opens a prepared world and runs idle | from the rail, no setup | Works on EDEN2020 PTNT_9458 (prepared exposure, assumed, 0 opening actions). Launch to a running field 14 s at 1050 × 720; idle clock keeps real time | lead's hand-driven hidden sessions at both sizes, `0e2d19b3` |
-| Pause and Resume | simulated time frozen, tools de-energised, no catch-up | Works in the app and in 10 engine tests | `tests/test_surgical_episode_pause_reset.py` |
-| Reset | all mutable state from the retained start, no replay | Works: about 90 ms in the engine, about 2 s to a running field in the app; the same inputs after a reset give the same commit ids as a fresh start | same tests, real-fixture run in `m1b/` |
-| Every tool operation through the live writer | per instrument: real effect or a law refusal | NOT MET. At one cortical site only the CUSA changes tissue; `grasp` and `extract` have no live route | `tests/test_surgical_episode_tool_matrix.py` |
-| Persistence A → B → A, holds, fluid, injury | survive tool changes and revisits | NOT MEASURED | |
-| Physical time | at least 1x at 40 Hz | Idle 1.0x. FAIL while cutting (the panel reports slower than real time). Baseline before Sandbox: 37.7 ticks/s over a 60 s scripted session | `m0-baseline-cc88892b/` |
-| Completed frames | at least 30 FPS | Baseline 37.4 FPS in a 60 s scripted session under load. Sandbox sessions NOT MEASURED | same |
-| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL at baseline: p50 88 ms, p95 558 ms, 26 unexplained inputs | same |
-| Free sessions | 5 min, then 10 min, both sizes | NOT RUN | |
-| Visual review by the lead and an independent reviewer | pixels and motion, both sizes | Lead only, on stills: the field and folds are intact and the tools are drawn; the cut is a small jagged pit. Independent review NOT DONE | `m1a/`, `m0-baseline-cc88892b/` |
+| Sandbox opens a prepared world and runs idle | from the rail, no setup | Works on EDEN2020 PTNT_9458 (prepared exposure, assumed, 0 opening actions). Launch to a running field 13–14 s; idle keeps 40 ticks/s | lead's hand-driven hidden sessions at both sizes; `m4h/` |
+| Pause and Resume | simulated time frozen, tools de-energised, no catch-up | Works in the app and in the engine tests | `tests/test_surgical_episode_pause_reset.py` |
+| Reset | all mutable state from the retained start, no replay | Works: about 90 ms in the engine, 2.4 s to a running field in the app; the same inputs after a reset give the same commit ids as a fresh start | same tests; `m4h/dev7/` |
+| Every tool operation through the live writer | per instrument: real effect or a law refusal | PARTIAL. On the real field, each on its own target: 13 instruments show their own effect, 2 are refused by their law, 7 FAIL because the prepared world lacks what their law needs (drill: no burr-hole port; craniotome: no pilot; dissector and elevator: no attachment properties; dural scissors: seam already cut; needle and fixation drivers: closure stage; tumour forceps: no tumour estimate at the cortex). `grasp` and `extract` are live; discrete inputs are ordered per hand. From the production controls no hold or grasp has formed yet | `tests/test_surgical_episode_tool_matrix.py`, `tests/test_surgical_episode_input_order.py` |
+| Blunt contact | no instrument passes through tissue | FAIL at `4514081a`: an inactive instrument pushed into cortex advances and each cell it crosses is booked torn and removed. An opt-in contact revision is being built | `tests/test_surgical_episode_persistence.py`, lead's still `lead/u05-hold-right.jpg` |
+| Persistence A → B → A | cuts, walls, history, holds, fluid, injury survive | Removal, emptied cells, 405 wall rows and injury cells are byte-equal on return from 14.1 mm away; retractor and dural-flap holds survive the other hand's exchanges, pause and idle; the fluid ledger closes. DEFICIENT as declared: deformation and viscoelastic history are dropped when the tool leaves (fixed by the existing `persistenceRevision: 1`, being declared in a re-prepared start). Suction grip NOT COVERED: it takes nothing on this field | `tests/test_surgical_episode_persistence.py` |
+| Physical time | at least 1x at 40 Hz, no growing backlog | FAIL while cutting. 90 s validation: 1440 × 900 worst 10 s window 22.6 ticks/s with the backlog rising 78 ticks/min (cut tick p50 42, p95 522 ms); 1050 × 720 about 40 ticks/s (cut tick p50 15, p95 261 ms). Headless: a dwell costs 24 ms per tick in a 2 mm cavity and 100 ms at 6 mm | `m4h/v1`, `m4h/v2`, `m3p/` |
+| Completed frames | at least 30 FPS | 56 and 59 FPS in the 90 s validation runs (worst window 43) — not a qualifying run | `m4h/v1`, `m4h/v2` |
+| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL: p50 62 / p95 506 ms and p50 49 / p95 229 ms; 4 and 3 of 112 inputs unexplained; 594 and 309 stale-geometry frames | same |
+| Memory | no unbounded growth | NOT MET: sidecar and renderer each grew 33–42 MiB/min over 210–270 s. One known cause (a per-tick row kept for the whole session) is being bounded | `m4h/dev5`, `m4h/dev7` |
+| Free sessions | 5 min, then 10 min, both sizes, full programme | NOT RUN. The measured session exists (`--sandbox --session`), but its programme has never completed: no hold forms from the controls | [protocol](rehearsal-performance.md#free-sandbox-session) |
+| Visual review by the lead and an independent reviewer | pixels and motion, both sizes | FAIL (lead, stills at both sizes and a 102 s recording sampled at 3 s and at 5 frames/s): field, folds and tools are drawn and stable at field scale; the cut is a small brown scribble, not a cavity; cortical relief beside the tip changes shape between consecutive frames. Independent review NOT DONE | `m4h/v3/session.mp4`, `m1a/`, `m2d/` |
 
 Known limits: the Sandbox needs the binary state stream, which only the unpackaged app provides; the world must be a
-prepared start (an intact, unopened head is not offered yet); tracts, function and vessel completeness are UNKNOWN on
-this patient and are labelled so.
+prepared start. An intact, unopened head is not offered: the host study is refused before the episode starts, and it
+would need authored attached bodies, burr-hole ports, periosteal attachments and a scalp port. Tracts, function and
+vessel completeness are UNKNOWN on this patient and are labelled so.
 
 ## Real-time engine work (November 30, 2026)
 
