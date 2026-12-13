@@ -1083,6 +1083,14 @@ def flush_pending_commit(session):
     return True
 
 
+class PracticeResetRefused(ValueError):
+    """A refusal of ``resetPractice``: ``code`` names it on the wire, the message starts with it."""
+
+    def __init__(self, code, message):
+        super().__init__(f'{code}: {message}')
+        self.code = code
+
+
 class PracticeBaseline:
     """The retained start of a practice episode: what ``resumeSavedState`` with ``retainBaseline`` installed.
 
@@ -1110,7 +1118,7 @@ class PracticeBaseline:
         old, new = self.source_id, 'practice-' + str(uuid4())
         record = {**self.record}
         if record.get('cranialPlanningRoots') is not None:
-            raise ValueError('PRACTICE_BASELINE_UNSUPPORTED: a cranial planning root is bound to the episode id')
+            raise PracticeResetRefused('PRACTICE_BASELINE_UNSUPPORTED', 'a cranial planning root is bound to the episode id')
         for key in ('branches', 'timeline', 'parents', 'practiceEpisodes'):
             if key in record:
                 record[key] = {new if name == old else name: value for name, value in record[key].items()}
@@ -1135,9 +1143,9 @@ def practice_baseline(session, identity, entry, expected_episode):
     """The retained baseline of ``identity`` when it still belongs to this open case and to the displayed episode."""
     baseline = session.__dict__.get('surgical_practice_baselines', {}).get(identity)
     if baseline is None or baseline.entry is not entry:
-        raise ValueError('PRACTICE_BASELINE_MISSING: resume the saved state with retainBaseline to keep a baseline')
+        raise PracticeResetRefused('PRACTICE_BASELINE_MISSING', 'resume the saved state with retainBaseline to keep a baseline')
     if baseline.current != expected_episode:
-        raise ValueError('EPISODE_STALE: the displayed practice episode changed. Refresh before resetting it.')
+        raise PracticeResetRefused('EPISODE_STALE', 'the displayed practice episode changed. Refresh before resetting it.')
     return baseline
 
 
@@ -1147,10 +1155,10 @@ def quiesce_episode(session, identity, reason='reset'):
     if runner is None or runner.finished.is_set():
         return False
     if runner.thread is threading.current_thread():
-        raise ValueError('EPISODE_RUNNING: a writer cannot reset its own episode')
+        raise PracticeResetRefused('EPISODE_RUNNING', 'a writer cannot reset its own episode')
     runner.stop(reason)
     if not runner.wait_finished(120.):
-        raise ValueError('EPISODE_NOT_STOPPED: the episode writer did not finish')
+        raise PracticeResetRefused('EPISODE_NOT_STOPPED', 'the episode writer did not finish')
     return True
 
 

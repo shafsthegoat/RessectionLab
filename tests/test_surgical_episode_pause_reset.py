@@ -510,8 +510,9 @@ def test_reset_without_a_baseline_or_for_another_episode_is_refused_and_a_plain_
     session, identity = open_session('plain')
     reply = child(session, identity)
     assert identity not in session.__dict__.get('surgical_practice_baselines', {})
-    with pytest.raises(ValueError, match='PRACTICE_BASELINE_MISSING'):
+    with pytest.raises(ValueError, match='PRACTICE_BASELINE_MISSING') as refused:
         reset(session, identity, reply['branchId'])
+    assert refused.value.code == 'PRACTICE_BASELINE_MISSING'      # the code the sidecar reports
     # The refusal changed nothing: the endpoint still runs.
     _, summary = run_script(session, identity, reply, [CUTTING[0], ('wait', 5)], episode='still-runs')
     assert summary['status'] == 'stopped'
