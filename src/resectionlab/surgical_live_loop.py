@@ -2848,8 +2848,12 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                     if self.before_tick is not None:
                         with loop.foreign_scene_code():
                             self.before_tick(loop)
+                    # Opt-in receipt only: CPU time of this thread across the tick, beside its wall time (waiting vs executing).
+                    cpu_started = time.thread_time() if profile_publication else 0.
                     row = loop.step()
                     report_goals()
+                    if profile_publication and publication_rows:
+                        publication_rows[-1]['stepCpuMs'] = (time.thread_time() - cpu_started) * 1e3
                     if measure_work:
                         work_ms = (work_since_tick + (self.clock() - work_started)) * 1e3
                         work_since_tick = 0.
