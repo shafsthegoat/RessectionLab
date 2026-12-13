@@ -7198,3 +7198,32 @@ p95 input-to-visible response under 100 ms over at least 20 matched inputs; no u
 10 MiB/min per process over at least 120 s; the programme row; and the persistence rows. A measurement outside its bound is FAIL. A measurement inside it
 counts as PASS only when the programme ran in full (every step, the Resets it needs, the leave and return, the revisit, the whole duration); otherwise it
 is NOT MEASURED. A step that ran and failed makes the programme row FAIL, a session that ended early is never PASS, and nothing measured is never PASS.
+
+### Tick cost on the recorded Sandbox session (December 13)
+
+Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
+CUSA strokes on the production controls), replayed with `scripts/live_tick_profile.py START --recorded live.json --mode wall|stages`. Every
+change below keeps all 76 app commit ids, the start's 12 recorded ids from source and its replaced path under a reference switch.
+
+| Change (switch) | What it removes |
+| --- | --- |
+| `occupancy-rounded-key` | rebuilding the shifted occupancy owner when only the displacement field changed (an idle tick after a cut moves the lattice by fractions of a cell; the rounded raster pairs, which the owner reads, are the same) |
+| `shifted-material-ids-batch` | the per-cell Python loop of `ShiftedOccupancy.material_ids` for cells that are neither overridden, moved nor shared, and `np.unique` of an already strictly increasing cover |
+| `cut-transport-sorted-cover` | `np.intersect1d` of the cut patch with a sorted capsule cover |
+| `cut-transport-reject` | the motion-widened cover (a new radius each tick, never cached) when no patch cell centre is within reach plus a half diagonal |
+| `shifted-overlay-soft-replace` | full rebuilds of the shifted overlay (35-80 ms) when the rounded soft pairs change away from the operative targets |
+
+Wall mode, same machine, load average about 2 (two runs each):
+
+| | HEAD `2c8a334c` | after |
+| --- | --- | --- |
+| session tick p50 / p95 / max (ms) | 26.5, 26.0 / 77.9, 78.6 / 966, 961 | 14.9, 14.9 / 62.0, 61.1 / 957, 957 |
+| ticks over 25 ms | 55.1 %, 54.3 % | 26.2 %, 26.4 % |
+| idle p50 / p95 (ms) | 9.7, 9.4 / 62.7, 64.8 | 8.6, 8.6 / 46.4, 45.9 |
+| `right:apply` p50 / p95 (ms) | 58.9, 57.7 / 122.1, 119.7 | 45.0, 44.9 / 92.6, 93.0 |
+| simulated over wall | 0.73, 0.74 | 0.97, 0.97 |
+
+Not met: idle p95 15 ms (every tenth idle tick carries the 4 Hz cortex sample of the field publisher, 40-70 ms, mostly `moved_pairs` and its
+raster on the writer thread), `right:apply` p50 25 ms and session p95 40 ms. Largest remaining exclusive stages (stage mode): `hex8Tick`,
+`touched`, `fieldPublisher`, `hex8Solve`, `keyedOccupancy`. The carve-tick spikes come from the per-scene pial table's cold cells
+(`materialPiaNearest`); removing them exactly means warming that table ahead of the cut.
