@@ -352,6 +352,51 @@ increment gives `passiveContactStatus` instead of a reaction. Held patches
 retain their independent spring estimates. See the matched registered
 indentation and release record in [Surgical physics V2](surgical-physics-v2.md#passive-dissector-indentation-on-registered-pia).
 
+## Every instrument through the live episode (December 13)
+
+The persistent episode (stepping revision 3, `surgical_episode_loop.EpisodeLoop`, the writer of Rehearse and the
+Sandbox) reaches every operation of the catalogue through its goals: `exchange`, `place`, `move` and `steer`
+(optionally `apply`), `activate`, `apply`, `deactivate`, `hold`, `grasp`, `release`, `extract` and `withdraw`. `hold` and
+`grasp` may carry a pose: a closing stroke, one engine hold or grasp control per tick. `extract` runs between ticks as
+its own recorded action. The goal contract and the order of input are in the
+[episode stream contract](episode-stream-contract.md#goal-kinds-and-the-order-of-input). Parameters the laws require are
+the caller's: bipolar electrodes, scissors blades and forceps jaws act only at `jawOpeningMm <= 0.5` (default 2.0); the
+CUSA cuts with `amplitude` and `aspiration`; the Frazier aspirates with `aspiration`.
+
+`tests/test_surgical_episode_tool_matrix.py` drives each instrument by goals only on the real prepared field
+(PTNT_9458, corridor 1, `cusa-standoff.ressectionlab`; optional local data) to a structure its law works on, found
+from the engine's data, and pins one class per instrument. `SANDBOX_TOOL_MATRIX_OUT=1` writes the observed rows to
+`testcases/outputs/sandbox-20261213/m2/tool-targets-real.md`.
+
+| Instrument | Target | Class | What changed, or why not |
+| --- | --- | --- | --- |
+| CUSA | cortex at the registered pial site | effect | removal field sub-samples |
+| bipolar forceps | a vessel estimate on the cortex | effect | `vessel_coagulation`, local energy |
+| micro scissors | the same vessel estimate | effect | `strand_transection`, `transectedEdges` |
+| brain retractor | cortex | effect | `coupled_hold_created` by a hold stroke, retraction, release |
+| cortical and subcortical probes | cortex | effect | `model-estimate` observations |
+| navigation pointer | cortex | effect | `navigation` observations |
+| irrigation | 2 mm above the site | effect | `fluidAddedMm3` (on uncut cortex fluid law 4 spills it) |
+| Frazier suction | irrigant pool in a CUSA cavity | effect | `fluidRemovedMm3` (only carved space holds liquid) |
+| membrane forceps | reflected dural flap grip | effect | dura `held` by the hand, released back to `supported` on its stay |
+| scalpel | retained scalp at the incision margin | effect | `incision`, `cutEdges` |
+| dressing forceps | declared cottonoid site | effect | cottonoid placed and grasped; carrying it out is refused `OPERATIVE_CARRIED_OBJECT_COLLISION` |
+| bone flap holder | parked flap grip | law refusal | `OPERATIVE_CLOSE_DURA_BEFORE_REPLACEMENT` |
+| Raney clip applier | dural retaining stay | law refusal | `OPERATIVE_REGRASP_BEFORE_STAY_REMOVAL` |
+| dissector, periosteal elevator | cortex; kerf bone | fail | `MISSING_ATTACHMENT_PROPERTIES`: the preparation declares no `attachments` |
+| tumour forceps | cortex | fail | the Hex8 cortex is indented, not entered: no cell to grasp; no tumour estimate prepared |
+| dural scissors | reflected dural flap | fail | the authored dural seam is already cut (40/40); nothing for the law to cut at this stage |
+| cranial drill, craniotome | kerf corridor | fail | no authored burr-hole port (`portCells` empty): nothing removable; the craniotome's shaft stops (`SHAFT_COLLISION`) |
+| needle driver, fixation driver | dural and bone anchors | fail | closure needs the dura and the flap seated; they are reflected and parked |
+
+Safety on the live path, same file: on a guarded scene an inactive instrument pushed into tissue stops at contact
+(`RETAINED_TISSUE_COLLISION`) and removes nothing. The real field declares `surgicalInjuryV1` mode `injury`: an inactive
+push into cortex is not refused; every cell it passes through is booked as contusion or laceration, and exactly the
+lacerated cells leave occupancy. A shaft swung into the bone rim stops at `SHAFT_COLLISION`; an active CUSA on a vessel
+estimate books vessel injury. Pause deactivates an active hand and reset restores inactive hands. A hand stopped by
+contact at the kerf, a stay or a carried cottonoid cannot always withdraw along its shaft, and its exchange is then
+refused `OPERATIVE_EXTERIOR_REQUIRED`.
+
 ## Current limits
 
 Mechanics are conservative capsule contact, whole-cell removal, graph cuts, and lattice displacement. Energy is a local scalar, not a calibrated thermal or physiological model. Mesh seams retain connectivity records without remeshing faces or opening a physical aperture. Native mesh seam cutting after lattice displacement rejects explicitly because vertices are not remapped by that deformation model. These outputs support inspection and deterministic engineering tests, not clinical safety or outcome estimates.

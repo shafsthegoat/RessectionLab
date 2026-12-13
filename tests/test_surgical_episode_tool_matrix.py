@@ -1,5 +1,18 @@
-"""Observed EpisodeLoop tool matrix over engine.tools on generated and optional real-head scenes."""
-import json, os, sys, tempfile
+"""Every instrument through the persistent episode (EpisodeLoop goals only), on the generated scene and on the real
+prepared field.
+
+Generated scene: the observed matrix, every instrument at one site (``SANDBOX_TOOL_MATRIX_OUT=1`` writes it).
+
+Real prepared field (PTNT_9458, corridor 1, the prepared start ``cusa-standoff.ressectionlab``; skipped when absent):
+each instrument is exchanged in, placed outside and moved to a structure the law of that instrument works on, found
+from the engine's own data (the registered pial site, a vessel estimate on the cortex, the reflected dural flap's grip,
+the parked bone flap's grip, the retaining stay, the closure anchors, the cottonoid site, the retained scalp margin and
+the kerf corridor of the prepared opening), then acts, releases or deactivates, withdraws and is exchanged back. Each
+instrument pins one class (``REAL_PLANS``): EFFECT (the state family that changed and its counter), LAW REFUSAL (the
+engine's coded refusal, correct for this stage) or FAIL (``xfail(strict)`` on the effect the law would have, with the
+exact reason; ``test_real_fail_reasons`` pins what happens instead). D4 safety invariants follow.
+"""
+import copy, json, os, sys, tempfile
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
@@ -204,21 +217,14 @@ def _write_matrix(stem, engine, idle_keys, meta, all_rows):
 def pytest_generate_tests(metafunc):
     if 'gen_instrument' in metafunc.fixturenames:
         metafunc.parametrize('gen_instrument', sorted(_generated_start()[0].tools))
-    if 'real_instrument' in metafunc.fixturenames:
-        if REAL_PKG.exists():
-            metafunc.parametrize('real_instrument', sorted(_real_start()[0].tools))
-        else:
-            metafunc.parametrize('real_instrument', [pytest.param('__missing__', marks=pytest.mark.skip(reason='real package absent'))])
 
 @pytest.fixture(scope='module')
 def collector():
-    data = {'gen': [], 'real': []}
+    data = {'gen': []}
     yield data
-    if os.environ.get('SANDBOX_TOOL_MATRIX_OUT'):
-        for key, stem, fn in (('gen', 'tool-matrix-observed', _generated_start), ('real', 'tool-matrix-observed-real', _real_start)):
-            if data[key] and (key == 'gen' or REAL_PKG.exists()):
-                eng, _, _, idle, meta = fn()
-                _write_matrix(stem, eng, idle, meta, data[key])
+    if os.environ.get('SANDBOX_TOOL_MATRIX_OUT') and data['gen']:
+        eng, _, _, idle, meta = _generated_start()
+        _write_matrix('tool-matrix-observed', eng, idle, meta, data['gen'])
 
 def _assert_instrument(start_fn, instrument, bucket):
     engine, place, moves, idle_keys, _ = start_fn()
@@ -234,5 +240,524 @@ def _assert_instrument(start_fn, instrument, bucket):
 def test_generated_episode_tool_matrix(gen_instrument, collector):
     _assert_instrument(_generated_start, gen_instrument, collector['gen'])
 
-def test_real_episode_tool_matrix(real_instrument, collector):
-    _assert_instrument(_real_start, real_instrument, collector['real'])
+
+# --- real prepared field: each instrument on its own target ------------------------------------------------------
+from resectionlab import surgical_removal_field as removal_field  # noqa: E402
+from resectionlab.surgical_exposure_geometry import PROPERTY as EXPOSURE, source_position  # noqa: E402
+
+needs_real = pytest.mark.skipif(not REAL_PKG.exists(), reason='real prepared package absent (optional local data)')
+_QUIET = {'quantum', 'quanta', 'world_advance', 'move', 'quantum_control_stopped', 'brain_shift_settling',
+          'tissue_reaction_estimate', 'contact_stop'}
+CUT = {'amplitude': 1., 'aspiration': .5}      # CUSA drive, as the pause and reset tests cut
+CLOSED = {'jawOpeningMm': 0.}                   # electrodes, jaws and blades closed (the engine acts at <= 0.5 mm)
+_REAL_RUNS = {}
+
+
+def _inward(axis):
+    """The quaternion whose tool axis (+z, tip forward) points along ``-axis`` (into the head)."""
+    rotation, _ = Rotation.align_vectors([-np.asarray(axis, float)], [[0., 0., 1.]])
+    return rotation.as_quat().tolist()
+
+
+def _real_targets():
+    """Targets from the prepared world's own data (no hand-placed coordinates)."""
+    if 'targets' in _CACHE:
+        return _CACHE['targets']
+    engine, _, _, _, meta = _real_start()
+    cfg = engine.scene.properties[EXPOSURE]
+    bodies = cfg['bodies']
+    outward = np.asarray(bodies['dura']['outward'], float)
+    entry = np.asarray(engine.scene.properties['preparedExposureV1']['plannedOpening']['entryRasMm'], float)
+    site = np.asarray(meta['posedPiaRasMm'], float)
+    labels, removed = engine.scene.labels.ravel(), set(engine.state['removed'])
+    # Lateral direction away from the scalp hinge (the reflected scalp lies on the hinge side).
+    away = entry - np.asarray(bodies['scalp']['hingeOriginMm'], float)
+    away -= (away @ outward) * outward
+    away /= np.linalg.norm(away)
+
+    def material(cell):
+        return engine.by_label[int(labels[cell])]['material']
+
+    def nearest_vessel():
+        ids = np.array([i for i in np.flatnonzero(labels) if material(i) == 'vessel' and i not in removed])
+        xyz = engine.scene.points(ids)
+        height, distance = (xyz - site) @ outward, np.linalg.norm(xyz - site, axis=1)
+        keep = np.flatnonzero((distance < 5.) & (height > -1.5) & (height < 2.))
+        return xyz[keep[np.argmin(distance[keep])]]
+
+    def outermost(cells, low, high):
+        """The outermost cell (along the outward axis) of ``cells`` at ``low``..``high`` mm from the opening's axis,
+        on the side away from the scalp hinge."""
+        ids = np.asarray(sorted(cells))
+        xyz = engine.scene.points(ids)
+        offset = xyz - entry
+        along = offset @ outward
+        radial = offset - np.outer(along, outward)
+        lateral = np.linalg.norm(radial, axis=1)
+        keep = np.flatnonzero((lateral >= low) & (lateral <= high) & (radial @ away >= .95 * lateral))
+        return xyz[keep[np.argmax(along[keep])]]
+
+    scalp_labels = {int(labels[i]) for i in bodies['scalp']['cells']}
+    scalp_body = set(bodies['scalp']['cells'])
+    scalp_margin = [i for i in np.flatnonzero(np.isin(labels, sorted(scalp_labels))) if i not in scalp_body and i not in removed]
+    corridor = set(bodies['bone'].get('bladeCorridorCells', bodies['bone']['kerfCells'])) - removed
+    stay = next(o for o in engine.state[EXPOSURE]['objects'] if o['body'] == 'dura' and o['kind'] == 'retaining-stay')
+    park = np.asarray(bodies['bone']['parkCenterMm'], float)
+    clear = np.asarray(stay['positionMm']) - park
+    clear -= (clear @ outward) * outward
+    _CACHE['targets'] = targets = {
+        'outward': outward, 'away': away,
+        'site': site,                                                            # registered pia in the dural opening
+        'vein': nearest_vessel(),                                                # a vessel estimate on the cortex
+        'duraGrip': source_position(engine, 'dura', bodies['dura']['gripCell']),  # the reflected dural flap
+        'boneGrip': source_position(engine, 'bone', bodies['bone']['gripCell']),  # the parked bone flap
+        'boneAnchor': source_position(engine, 'bone', bodies['bone']['anchorCells'][0]),
+        'duraAnchor': source_position(engine, 'dura', bodies['dura']['anchorCells'][1]),
+        'stay': np.asarray(stay['positionMm'], float),
+        'stayAxis': outward + .9 * clear / np.linalg.norm(clear),                # clear of the parked flap
+        'cottonoid': np.asarray(cfg['cottonoidSiteMm'], float),
+        'scalpMargin': outermost(scalp_margin, 20., 45.),                        # retained scalp at the incision
+        'kerf': outermost(corridor, bodies['bone'].get('bladeCorridorReachMm', 0.) + 20., 30.),
+    }
+    return targets
+
+
+def _pose(position, axis=None):
+    t = _real_targets()
+    return {'position': np.asarray(position, float).tolist(), 'quaternion': _inward(t['outward'] if axis is None else axis)}
+
+
+def _approach(target, *, into=.5, axis=None, high=40., near=3.):
+    """Place outside, move to a stand-off, then onto (``into`` mm past) the target, along ``axis`` (default outward)."""
+    t = _real_targets()
+    a = t['outward'] if axis is None else np.asarray(axis, float) / np.linalg.norm(axis)
+    target = np.asarray(target, float)
+    return [('place', {'kind': 'place', 'pose': _pose(target + a * high, a)}),
+            ('standoff', {'kind': 'move', 'pose': _pose(target + a * near, a), 'speedMmPerSecond': 15.}),
+            ('onto', {'kind': 'move', 'pose': _pose(target - a * into, a), 'speedMmPerSecond': 5.})]
+
+
+def _stroke(target, depth, **goal):
+    t = _real_targets()
+    return {'pose': _pose(np.asarray(target, float) - t['outward'] * depth), 'speedMmPerSecond': 2., **goal}
+
+
+def _leave():
+    return [('deactivate', {'kind': 'deactivate'}), ('withdraw', {'kind': 'withdraw'})]
+
+
+def _act(seconds, parameters=None):
+    p = {} if parameters is None else {'parameters': parameters}
+    return [('activate', {'kind': 'activate', **p}), ('apply', {'kind': 'apply', 'seconds': seconds, **p})]
+
+
+def _summary(engine):
+    s = engine.state
+    injury = s['injuryV1']
+    field = removal_field.state(engine)
+    exposure = s[EXPOSURE]
+    labels = engine.scene.labels.ravel()
+    return {'removed': len(s['removed']), 'removedSubSamples': field['removedSubSamples'] if field else 0,
+            'removedBone': sum(1 for c in s['removed'] if labels[c] and engine.by_label[int(labels[c])]['material'] == 'bone'),
+            'holds': sorted(s['holds']), 'active': sorted(k for k, v in s['slots'].items() if v['active']),
+            'inserted': sorted(k for k, v in s['slots'].items() if v['inserted']),
+            'lacerated': len(injury['lacerated']), 'contused': len(injury['contused']),
+            'vesselInjured': len(injury['vesselInjured']), 'observations': len(s.get('observations', [])),
+            'cutEdges': len(s['cutEdges']), 'transectedEdges': len(s['transectedEdges']),
+            'fluidAddedMm3': s['fluidAddedMm3'], 'fluidRemovedMm3': s['fluidRemovedMm3'],
+            'bodies': {name: (b['status'], b['heldBy']) for name, b in exposure['bodies'].items()},
+            'objects': [(o['kind'], o['status'], o.get('heldBy')) for o in exposure['objects']],
+            'instrument': s['slots']['right']['instrument']}
+
+
+# One plan per instrument: target, steps after the exchange in (each run to its end, as a user waits for the hand),
+# the class, and what the class pins. ``{t}`` is _real_targets().
+REAL_PLANS = {
+    'cusa': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + [
+        ('activate', {'kind': 'activate', 'parameters': CUT}),
+        ('cut', {'kind': 'move', 'apply': True, 'parameters': CUT, **_stroke(t['site'], 2.), 'speedMmPerSecond': 1.})]
+        + _leave()),
+    'bipolar_forceps': ('a vessel estimate on the cortex (electrodes closed)', 'EFFECT',
+                        lambda t: _approach(t['vein'], into=-.8) + _act(1., CLOSED) + _leave()),
+    'micro_scissors': ('a vessel estimate on the cortex (blades closing)', 'EFFECT',
+                       lambda t: _approach(t['vein'], into=-.8) + [('activate', {'kind': 'activate'}),
+                                                                   ('close', {'kind': 'apply', 'seconds': .5, 'parameters': CLOSED})] + _leave()),
+    'brain_retractor': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + [
+        ('hold', {'kind': 'hold', **_stroke(t['site'], 2.)}),
+        ('retract', {'kind': 'move', **_stroke(t['site'], 4.)}),
+        ('release', {'kind': 'release'})] + _leave()),
+    'cortical_probe': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + _act(.5) + _leave()),
+    'subcortical_probe': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + _act(.5) + _leave()),
+    'navigation_pointer': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + _act(.25) + _leave()),
+    'irrigation': ('2 mm above the registered pial site', 'EFFECT', lambda t: _approach(t['site'], into=-2.) + _act(2.) + _leave()),
+    # Under fluid law revision 4 only carved open space holds liquid: on the uncut cortex irrigant spills. So the same
+    # hand carves a 4 mm CUSA cavity, irrigates into it, and the Frazier mouth goes to the pool at its floor.
+    'frazier_suction': ('the irrigant pool in a CUSA cavity at the site (CUSA, irrigation, then Frazier, one hand)', 'EFFECT',
+                        lambda t: [('exchange_cusa', {'kind': 'exchange', 'instrument': 'cusa'})] + _approach(t['site'])
+                        + [('activate', {'kind': 'activate', 'parameters': CUT}),
+                           ('cut', {'kind': 'move', 'apply': True, 'parameters': CUT, **_stroke(t['site'], 4.),
+                                    'speedMmPerSecond': 1.})] + _leave()
+                        + [('exchange_irrigation', {'kind': 'exchange', 'instrument': 'irrigation'})]
+                        + _approach(t['site'], into=-1.) + _act(1.) + _leave()
+                        + [('exchange_frazier', {'kind': 'exchange', 'instrument': 'frazier_suction'})]
+                        + _approach(t['site'], into=4.3) + _act(2., {'aspiration': .5}) + _leave()),
+    'membrane_forceps': ('the reflected dural flap at its grip', 'EFFECT', lambda t: _approach(t['duraGrip'], into=0.) + [
+        ('grasp', {'kind': 'grasp', **_stroke(t['duraGrip'], 1.), 'parameters': CLOSED}),
+        ('release', {'kind': 'release'})] + _leave()),
+    'scalpel': ('the retained scalp at the incision margin', 'EFFECT', lambda t: _approach(t['scalpMargin'], into=0.) + [
+        ('activate', {'kind': 'activate'}), ('cut', {'kind': 'move', 'apply': True, **_stroke(t['scalpMargin'], 2.)})] + _leave()),
+    'dressing_forceps': ('the declared cottonoid site', 'EFFECT', lambda t: _approach(t['cottonoid'], into=0.) + [
+        ('place_cottonoid', {'kind': 'apply', 'seconds': .1, 'parameters': CLOSED}),
+        ('grasp', {'kind': 'grasp', 'parameters': CLOSED}),
+        ('carry_out', {'kind': 'move', 'pose': _pose(t['cottonoid'] + t['outward'] * 45.), 'speedMmPerSecond': 15.}),
+        ('release', {'kind': 'release'})] + _leave()),
+    'bone_flap_holder': ('the parked bone flap at its grip', 'LAW REFUSAL', lambda t: _approach(t['boneGrip'], into=0.) + [
+        ('grasp', {'kind': 'grasp', **_stroke(t['boneGrip'], 1.), 'parameters': CLOSED})] + _leave()),
+    'raney_clip_applier': ('the dural retaining stay (approached clear of the parked flap)', 'LAW REFUSAL',
+                           lambda t: _approach(t['stay'], into=0., axis=t['stayAxis']) + [
+                               ('grasp', {'kind': 'grasp', 'parameters': CLOSED})] + _leave()),
+    'dissector': ('cortex at the registered pial site', 'FAIL', lambda t: _approach(t['site']) + _act(.25) + _leave()),
+    'periosteal_elevator': ('the kerf corridor bone of the opening', 'FAIL', lambda t: _approach(t['kerf'], into=0.) + _act(.5) + _leave()),
+    'tumor_forceps': ('cortex at the registered pial site (no tumour estimate prepared)', 'FAIL', lambda t: _approach(t['site']) + [
+        ('grasp', {'kind': 'grasp', **_stroke(t['site'], 1.5), 'parameters': CLOSED}),
+        ('extract', {'kind': 'extract'}), ('release', {'kind': 'release'})] + _leave()),
+    'dural_scissors': ('the reflected dural flap at its grip', 'FAIL', lambda t: _approach(t['duraGrip'], into=0.) + [
+        ('activate', {'kind': 'activate'}), ('close', {'kind': 'apply', 'seconds': .5, 'parameters': CLOSED})] + _leave()),
+    'cranial_drill': ('the kerf corridor bone of the opening', 'FAIL', lambda t: _approach(t['kerf'], into=0.) + [
+        ('activate', {'kind': 'activate'}), ('drill', {'kind': 'move', 'apply': True, **_stroke(t['kerf'], 3.), 'speedMmPerSecond': 1.})]
+        + _leave()),
+    'craniotome': ('the kerf corridor bone of the opening', 'FAIL', lambda t: _approach(t['kerf'], into=0.) + [
+        ('activate', {'kind': 'activate'}), ('kerf', {'kind': 'move', 'apply': True, **_stroke(t['kerf'], 3.), 'speedMmPerSecond': 1.})]
+        + _leave()),
+    'needle_driver': ('the dural closure anchor', 'FAIL', lambda t: _approach(t['duraAnchor'], into=0.) + _act(.5, CLOSED) + _leave()),
+    'fixation_driver': ('the bone flap closure anchor (flap parked)', 'FAIL', lambda t: _approach(t['boneAnchor'], into=0.) + _act(.5) + _leave()),
+}
+
+
+def _run_real(instrument):
+    """Drive ``instrument`` by EpisodeLoop goals through its plan on a fork of the real start; cached per run."""
+    if instrument in _REAL_RUNS:
+        return _REAL_RUNS[instrument]
+    start = _real_start()[0]
+    engine = start.fork()
+    loop = EpisodeLoop(engine, report_control_effects=True)
+    first = start.state['slots']['right']['instrument']
+    steps = [('exchange_in', {'kind': 'exchange', 'instrument': instrument})] + REAL_PLANS[instrument][2](_real_targets())
+    steps.append(('exchange_back', {'kind': 'exchange', 'instrument': first}))
+    records = []
+    for index, (label, goal) in enumerate(steps, 1):
+        h0, e0, b0 = len(engine.history), len(loop.ended), len(loop.between)
+        loop.set_goal({'slot': 'right', **goal}, index)
+        assert loop.run(until=lambda: not loop.goals, ticks=1200) == 'until', (instrument, label)
+        loop.commit()
+        ran = [b for b in loop.between[b0:] if b['goal'].input_seq == index]
+        if ran:
+            status, reason, events = ran[0]['outcome']['status'], ran[0]['outcome'].get('reason'), ran[0]['outcome'].get('events', [])
+        else:
+            goal_ = next(g for g in loop.ended[e0:] if g.input_seq == index)
+            status, reason = goal_.status, goal_.reason
+            events = [event for entry in engine.history[h0:] for event in entry.get('events', ())]
+        kinds = Counter(e.get('kind') for e in events if e.get('kind') not in _QUIET)
+        records.append({'step': label, 'kind': goal['kind'], 'status': status, 'reason': reason, 'events': dict(kinds),
+                         'state': _summary(engine)})
+    loop.close()
+    _REAL_RUNS[instrument] = run = {'start': start, 'engine': engine, 'records': records, 'before': _summary(start)}
+    return run
+
+
+def _step(run, label):
+    return next(r for r in run['records'] if r['step'] == label)
+
+
+def _before(run, label):
+    index = next(i for i, r in enumerate(run['records']) if r['step'] == label)
+    return run['records'][index - 1]['state'] if index else run['before']
+
+
+def _check(instrument, run):
+    """The class each instrument pins (EFFECT and LAW REFUSAL pass; FAIL asserts the effect it would need)."""
+    s, b = _step, _before
+    if instrument == 'cusa':
+        assert s(run, 'cut')['state']['removedSubSamples'] > b(run, 'activate')['removedSubSamples']
+        assert s(run, 'cut')['events'].get('cusa_contact')
+    elif instrument == 'bipolar_forceps':
+        assert s(run, 'apply')['events'].get('vessel_coagulation') and s(run, 'apply')['events'].get('local_energy')
+    elif instrument == 'micro_scissors':
+        assert s(run, 'close')['events'].get('strand_transection')
+        assert s(run, 'close')['state']['transectedEdges'] > b(run, 'close')['transectedEdges']
+    elif instrument == 'brain_retractor':
+        assert s(run, 'hold')['events'].get('coupled_hold_created') and s(run, 'hold')['state']['holds'] == ['right']
+        assert s(run, 'retract')['status'] == 'done' and s(run, 'release')['state']['holds'] == []
+    elif instrument in ('cortical_probe', 'subcortical_probe'):
+        assert s(run, 'apply')['events'].get('model-estimate')
+        assert s(run, 'apply')['state']['observations'] > b(run, 'activate')['observations']
+    elif instrument == 'navigation_pointer':
+        assert s(run, 'apply')['events'].get('navigation')
+        assert s(run, 'apply')['state']['observations'] > b(run, 'activate')['observations']
+    elif instrument == 'irrigation':
+        assert s(run, 'apply')['events'].get('irrigation')
+        assert s(run, 'apply')['state']['fluidAddedMm3'] > b(run, 'activate')['fluidAddedMm3']
+    elif instrument == 'frazier_suction':
+        aspirate = [r for r in run['records'] if r['step'] == 'apply'][-1]
+        assert aspirate['events'].get('aspiration') and aspirate['state']['instrument'] == 'frazier_suction'
+        assert aspirate['state']['fluidRemovedMm3'] > run['records'][run['records'].index(aspirate) - 1]['state']['fluidRemovedMm3']
+    elif instrument == 'membrane_forceps':
+        assert s(run, 'grasp')['events'].get('exposure_body_grasped')
+        assert s(run, 'grasp')['state']['bodies']['dura'] == ('held', 'right')
+        assert s(run, 'release')['events'].get('exposure_body_released')
+        assert s(run, 'release')['state']['bodies']['dura'] == ('supported', None)
+    elif instrument == 'scalpel':
+        assert s(run, 'cut')['events'].get('incision') or s(run, 'activate')['events'].get('incision')
+        assert s(run, 'cut')['state']['cutEdges'] > b(run, 'activate')['cutEdges']
+    elif instrument == 'dressing_forceps':
+        assert s(run, 'place_cottonoid')['events'].get('exposure_object_placed')
+        assert ('cottonoid', 'carried', 'right') in s(run, 'grasp')['state']['objects']
+        # Carrying it out of the field is refused by the carried-object sweep, so the hand keeps it inside.
+        assert s(run, 'carry_out')['reason'] == 'OPERATIVE_CARRIED_OBJECT_COLLISION'
+        assert s(run, 'release')['reason'] == 'OPERATIVE_RETRIEVAL_REQUIRES_EXTERIOR'
+    elif instrument == 'bone_flap_holder':
+        grasp = s(run, 'grasp')
+        assert grasp['reason'] == 'OPERATIVE_CLOSE_DURA_BEFORE_REPLACEMENT', grasp
+        assert grasp['state']['bodies']['bone'] == ('parked', None)
+    elif instrument == 'raney_clip_applier':
+        grasp = s(run, 'grasp')
+        assert grasp['reason'] == 'OPERATIVE_REGRASP_BEFORE_STAY_REMOVAL', grasp
+        assert ('retaining-stay', 'placed', None) in grasp['state']['objects']
+    # FAIL: the effect the law would have on a world that carried what it needs.
+    elif instrument in ('dissector', 'periosteal_elevator'):
+        assert s(run, 'apply')['events'].get('attachment_release')
+    elif instrument == 'tumor_forceps':
+        assert s(run, 'grasp')['events'].get('grasp_created') and s(run, 'grasp')['state']['holds'] == ['right']
+    elif instrument == 'dural_scissors':
+        assert s(run, 'close')['events'].get('exposure_seam_cut') or s(run, 'close')['events'].get('sheet_opening')
+    elif instrument == 'cranial_drill':
+        assert s(run, 'drill')['state']['removedBone'] > b(run, 'activate')['removedBone']
+    elif instrument == 'craniotome':
+        assert s(run, 'kerf')['state']['removedBone'] > b(run, 'activate')['removedBone']
+    elif instrument == 'needle_driver':
+        assert any(kind == 'suture' for kind, _, _ in s(run, 'apply')['state']['objects'])
+    elif instrument == 'fixation_driver':
+        assert any(kind == 'bone-anchor' for kind, _, _ in s(run, 'apply')['state']['objects'])
+    else:
+        raise AssertionError('no plan for ' + instrument)
+
+
+# What each FAIL instrument does instead, and what it would take (pinned by test_real_fail_reasons).
+FAIL_REASONS = {
+    'dissector': 'The dissect law releases declared soft attachments; the prepared world declares no `attachments` '
+                 '(activate refused QUANTUM_CONTROL_REJECTED: MISSING_ATTACHMENT_PROPERTIES). The preparation should '
+                 'carry the arachnoid/pial attachments of the working column.',
+    'periosteal_elevator': 'The elevate law releases declared periosteal attachments; the prepared world declares no '
+                           '`attachments` (MISSING_ATTACHMENT_PROPERTIES), and its stage is past elevation.',
+    'tumor_forceps': 'No grasp: under passiveContactRevision 1 the Hex8 cortex is indented by the closing jaws, so no '
+                     'cell lies in the working tip (no_material_effect); then extraction is refused '
+                     'GRASP_BEFORE_EXTRACTION. The preparation carries no tumour estimate (missingLayers: tumour_core).',
+    'dural_scissors': 'The operative dura law cuts only the authored dural seam, which the preparation delivers fully '
+                      'cut and reflected (40/40 edges, status supported): no_material_effect on the flap or margin. It '
+                      'needs a stage with the dura attached (the unopened host).',
+    'cranial_drill': 'The operative bone law removes only authored port bone; the prepared opening declares no burr-hole '
+                     'port (portCells [], pilotCenterMm null), so the kerf corridor gives no_material_effect and the stroke '
+                     'dwells (BONE_CUTTING_IN_PROGRESS). The craniotomy is already complete in this stage.',
+    'craniotome': 'Approaching the kerf the shaft guard stops it (SHAFT_COLLISION) before the side cutter meets bone; '
+                  'the kerf law would refuse OPERATIVE_PILOT_REQUIRED anyway (no authored port column).',
+    'needle_driver': 'Approximation needs a seated dural sheet; the dura is reflected on its stay (supported), so the '
+                     'anchor gives no_material_effect. It needs the closure stage.',
+    'fixation_driver': 'Fixation needs the bone flap seated; it is parked off the head, so the anchor gives '
+                       'no_material_effect. It needs the replacement stage.',
+}
+
+
+def _observed_failure(instrument, run):
+    """What the FAIL instrument's act step did (pinned)."""
+    s = _step
+    if instrument in ('dissector', 'periosteal_elevator'):
+        assert s(run, 'activate')['status'] == 'refused'
+        assert s(run, 'activate')['reason'].endswith('MISSING_ATTACHMENT_PROPERTIES')
+    elif instrument == 'tumor_forceps':
+        assert s(run, 'grasp')['status'] == 'done' and not s(run, 'grasp')['events'].get('grasp_created')
+        assert s(run, 'grasp')['events'].get('no_material_effect') and s(run, 'grasp')['state']['holds'] == []
+        assert s(run, 'extract')['status'] == 'rejected' and s(run, 'extract')['reason'] == 'GRASP_BEFORE_EXTRACTION'
+    elif instrument == 'dural_scissors':
+        assert s(run, 'close')['events'].get('no_material_effect') and s(run, 'close')['state']['bodies']['dura'][0] == 'supported'
+    elif instrument == 'cranial_drill':
+        assert s(run, 'drill')['reason'] == 'BONE_CUTTING_IN_PROGRESS' and s(run, 'drill')['events'].get('no_material_effect')
+    elif instrument == 'craniotome':
+        assert s(run, 'onto')['reason'] == 'SHAFT_COLLISION' and s(run, 'kerf')['events'].get('no_material_effect')
+    elif instrument == 'needle_driver':
+        assert s(run, 'apply')['events'].get('no_material_effect') and s(run, 'apply')['state']['bodies']['dura'][0] == 'supported'
+    elif instrument == 'fixation_driver':
+        assert s(run, 'apply')['events'].get('no_material_effect') and s(run, 'apply')['state']['bodies']['bone'][0] == 'parked'
+
+
+def _real_params():
+    params = []
+    for instrument, (target, cls, _) in sorted(REAL_PLANS.items()):
+        marks = [needs_real]
+        if cls == 'FAIL':
+            marks.append(pytest.mark.xfail(strict=True, raises=AssertionError, reason=FAIL_REASONS[instrument]))
+        params.append(pytest.param(instrument, marks=marks, id=instrument))
+    return params
+
+
+@needs_real
+def test_real_plans_cover_the_catalogue():
+    assert sorted(REAL_PLANS) == sorted(_real_start()[0].tools)
+
+
+@pytest.fixture(scope='module')
+def real_table():
+    """With ``SANDBOX_TOOL_MATRIX_OUT=1`` writes ``tool-targets-real.md`` (one row per instrument) next to the matrix."""
+    rows = {}
+    yield rows
+    if os.environ.get('SANDBOX_TOOL_MATRIX_OUT') and rows:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        lines = ['# Each instrument on its own target, real prepared field (EpisodeLoop goals only)', '',
+                 '| Instrument | Target | Class | Steps (status, reason, events) |', '|---|---|---|---|']
+        for name in sorted(rows):
+            target, cls, run = rows[name]
+            steps = '; '.join(f"{r['step']}: {r['status']}" + (f" {r['reason']}" if r['reason'] else '')
+                              + (f" {r['events']}" if r['events'] else '')
+                              for r in run['records'] if r['step'] not in ('place', 'standoff'))
+            lines.append(f'| `{name}` | {target} | {cls} | {steps} |')
+        (OUT_DIR / 'tool-targets-real.md').write_text('\n'.join(lines) + '\n')
+
+
+@pytest.mark.parametrize('instrument', _real_params())
+def test_real_tool_on_its_target(instrument, real_table):
+    run = _run_real(instrument)
+    real_table[instrument] = (REAL_PLANS[instrument][0], REAL_PLANS[instrument][1], run)
+    for record in run['records']:
+        # No hand is left active after a deactivate, release, withdraw or exchange.
+        if record['kind'] in ('deactivate', 'release', 'withdraw', 'exchange') and record['status'] != 'refused':
+            assert 'right' not in record['state']['active'], (instrument, record['step'])
+    _check(instrument, run)
+
+
+@needs_real
+@pytest.mark.parametrize('instrument', sorted(FAIL_REASONS))
+def test_real_fail_reasons(instrument):
+    _observed_failure(instrument, _run_real(instrument))
+
+
+@needs_real
+@pytest.mark.parametrize('instrument', ['membrane_forceps', 'dressing_forceps', 'bone_flap_holder'])
+def test_real_grasp_recordings_replay_cold(instrument):
+    """The real-field recordings with live grasps (and their checkpoints) replay cold to every commit id."""
+    run = _run_real(instrument)
+    start, engine = run['start'], run['engine']
+    replay = start.fork()
+    for action, receipt in zip(engine.actions[len(start.actions):], engine.history[len(start.history):]):
+        outcome = replay.step(copy.deepcopy(action))
+        assert outcome['stateId'] == receipt['stateAfter'], (action['operation'], outcome.get('reason'))
+    assert replay.state_id == engine.state_id
+    assert any(a['operation'] == 'quanta' and any(c['operation'] == 'grasp' for tick in a['controls'] for c in tick)
+               for a in engine.actions[len(start.actions):])
+
+
+# --- D4: safety invariants on the live path --------------------------------------------------------------------
+def _drive(engine, instrument, steps):
+    loop = EpisodeLoop(engine, report_control_effects=True)
+    out = []
+    for index, (label, goal) in enumerate([('exchange_in', {'kind': 'exchange', 'instrument': instrument})] + steps, 1):
+        e0, b0 = len(loop.ended), len(loop.between)
+        before = _summary(engine)
+        loop.set_goal({'slot': 'right', **goal}, index)
+        assert loop.run(until=lambda: not loop.goals, ticks=1200) == 'until'
+        ran = [b for b in loop.between[b0:] if b['goal'].input_seq == index]
+        ended = ran[0]['goal'] if ran else next(g for g in loop.ended[e0:] if g.input_seq == index)
+        out.append({'step': label, 'status': ended.status, 'reason': ended.reason, 'before': before, 'after': _summary(engine)})
+    loop.close()
+    return out
+
+
+def test_generated_inactive_push_stops_at_contact_and_removes_nothing():
+    """Guarded scene (no injury mode): an inactive instrument pushed into tissue stops at contact."""
+    engine = _generated_start()[0].fork()
+    loop = EpisodeLoop(engine)
+    for index, goal in enumerate([{'kind': 'exchange', 'slot': 'right', 'instrument': 'bipolar_forceps'},
+                                  {'kind': 'place', 'slot': 'right', 'pose': {'position': [5., 6., -5.], 'quaternion': Q_GEN}},
+                                  {'kind': 'move', 'slot': 'right', 'pose': {'position': [5., 6., 20.], 'quaternion': Q_GEN},
+                                   'speedMmPerSecond': 10.}], 1):
+        loop.set_goal(goal, index)
+        assert loop.run(until=lambda: not loop.goals, ticks=800) == 'until'
+    push = loop.ended[-1]
+    assert push.status == 'partial' and push.reason == 'RETAINED_TISSUE_COLLISION'
+    assert engine.state['slots']['right']['position'][2] < 12.5 and not engine.state['removed']
+
+
+@needs_real
+def test_real_inactive_push_books_every_traversed_cell_as_injury():
+    """The real field declares surgicalInjuryV1 mode 'injury': an inactive push into cortex is not refused; every cell
+    it travels through is booked (contusion dose, laceration beyond the travel distance), and what leaves occupancy is
+    exactly the lacerated cells (injury, never a silent removal). Bone stays a refusal (next test)."""
+    t = _real_targets()
+    engine = _real_start()[0].fork()
+    rows = _drive(engine, 'bipolar_forceps', _approach(t['site'], into=-3.)[:2] + [
+        ('push', {'kind': 'move', 'pose': _pose(t['site'] - t['outward'] * 8.), 'speedMmPerSecond': 5.})])
+    push = rows[-1]
+    assert push['status'] == 'done'
+    lacerated = push['after']['lacerated'] - push['before']['lacerated']
+    assert lacerated > 10 and push['after']['contused'] > push['before']['contused']
+    assert push['after']['removed'] - push['before']['removed'] == lacerated
+    assert push['after']['removedSubSamples'] == push['before']['removedSubSamples']
+
+
+@needs_real
+def test_real_shaft_swung_into_the_bone_rim_is_refused():
+    """With the tip held above the pia, swinging the shaft toward the retained skull ends at the shaft guard."""
+    t = _real_targets()
+    engine = _real_start()[0].fork()
+    tip = t['site'] + t['outward']
+    rim = t['kerf'] + t['away'] * 6.
+    axis = (rim - tip) / np.linalg.norm(rim - tip)
+    rows = _drive(engine, 'bipolar_forceps', [
+        ('place', {'kind': 'place', 'pose': _pose(tip + t['outward'] * 40.)}),
+        ('approach', {'kind': 'move', 'pose': _pose(tip), 'speedMmPerSecond': 15.}),
+        ('swing', {'kind': 'move', 'pose': _pose(tip, axis), 'angularDegPerSecond': 30., 'speedMmPerSecond': 5.})])
+    assert rows[-2]['status'] == 'done'
+    assert rows[-1]['status'] == 'partial' and rows[-1]['reason'] == 'SHAFT_COLLISION', rows[-1]
+    reached = Rotation.from_quat(engine.state['slots']['right']['quaternion']).apply([0., 0., -1.])
+    assert np.degrees(np.arccos(np.clip(reached @ axis, -1., 1.))) > 1.   # stopped short of the requested tilt
+
+
+@needs_real
+def test_real_active_cusa_on_a_vessel_estimate_books_vessel_injury():
+    t = _real_targets()
+    engine = _real_start()[0].fork()
+    rows = _drive(engine, 'cusa', _approach(t['vein'], into=-1.) + [
+        ('activate', {'kind': 'activate', 'parameters': CUT}), ('apply', {'kind': 'apply', 'seconds': 1., 'parameters': CUT}),
+        ('deactivate', {'kind': 'deactivate'}), ('withdraw', {'kind': 'withdraw'})])
+    apply = next(r for r in rows if r['step'] == 'apply')
+    assert apply['after']['vesselInjured'] > apply['before']['vesselInjured']
+    assert apply['after']['lacerated'] > apply['before']['lacerated']
+    assert not rows[-1]['after']['active'] and not rows[-1]['after']['inserted']
+
+
+@needs_real
+def test_real_pause_and_reset_leave_no_hand_active(tmp_path):
+    """On the real field: an activated CUSA is deactivated by a pause; a reset restores the baseline's inactive hands."""
+    from test_surgical_episode_bridge import request, wait_for
+    from test_surgical_episode_pause_reset import Writer
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(REAL_PKG))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                        practiceHistory='selected', retainBaseline=True)
+        writer = Writer(session, identity, reply, episode='real-pause').start()
+        runner = writer.runner
+        seq = runner.post('setGoal', goal={'kind': 'activate', 'slot': 'right', 'parameters': CUT})
+        wait_for(lambda: writer.events('goal', setSeq=seq), 60)
+        assert runner.loop.engine.state['slots']['right']['active']
+        runner.post('pauseEpisode')
+        wait_for(lambda: writer.events('paused'), 60)
+        assert writer.events('paused')[0]['deactivated'] == ['right']
+        assert not any(slot['active'] for slot in runner.loop.engine.state['slots'].values())
+        runner.post('stopEpisode')
+        writer.finish()
+        after = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
+                        expectedEpisodeId=reply['branchId'])
+        restored = session.surgical_sessions[identity][1]
+        assert after['view']['stateId'] == reply['view']['stateId'] == restored.state_id
+        assert not any(slot['active'] for slot in restored.state['slots'].values())
+    finally:
+        session.close()
