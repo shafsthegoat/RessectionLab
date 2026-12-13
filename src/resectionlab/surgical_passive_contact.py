@@ -965,7 +965,12 @@ def admit_tube_pose(engine, hand, position, quaternion, *, previous=None):
         def pose(s):
             return (start + s * (end - start)).tolist(), (list(q0) if slerp is None else slerp(s).as_quat().tolist())
         first, first_witness = _tube_depth(engine, slot, model, data, transport, *pose(0.), origin)
-        if first_witness is not None and first > first_witness['limitMm']:
+        if (first_witness is not None and first > first_witness['limitMm'] and tube_revision(engine) == 2
+                and _backing_out(first_witness, start, q0, end, q1)):
+            # Revision 2: from a pose already beyond the limit (a released hold, tissue moved by another load) a
+            # motion away from the pressed tissue is admitted, so the hand can always back out.
+            status = 'relieving'
+        elif first_witness is not None and first > first_witness['limitMm']:
             status, position, quaternion = 'held-at-previous', list(map(float, start)), list(map(float, q0))
             depth, witness = first, first_witness
         else:
@@ -1000,6 +1005,19 @@ def admit_tube_pose(engine, hand, position, quaternion, *, previous=None):
             'events': events}
 
 
+def _backing_out(witness, start, q0, end, q1):
+    """Revision 2: a pure translation that does not move into the pressed tissue (its component along the mean
+    contact normal, from the tissue toward the tool, is not negative). The deepest sample is no measure of this once
+    the axis is inside material, where it saturates at the radius."""
+    if not np.allclose(q0, q1):
+        return False
+    normal = np.asarray(witness['normals'], float).mean(axis=0)
+    size = float(np.linalg.norm(normal))
+    if size <= 1e-9:
+        return False
+    return float((np.asarray(end, float) - np.asarray(start, float)) @ normal) / size >= -_EPSILON_MM
+
+
 def tube_compliant_cells(engine, hand, position=None, quaternion=None):
     """Cells the tube of ``hand`` may overlap at a pose without a collision, under ``tubeContactRevision``.
 
@@ -1028,7 +1046,12 @@ def tube_compliant_cells(engine, hand, position=None, quaternion=None):
     witness, _ = tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin)
     tolerance = _TUBE_RESTING_TOLERANCE * witness['subSampleMm'] if witness is not None else 0.
     if witness is not None and witness['deepestMm'] > witness['limitMm'] + tolerance + _EPSILON_MM:
-        return frozenset()
+        if tube_revision(engine) != 2:
+            return frozenset()
+        # Revision 2: beyond the limit only while backing out from the slot's own pose.
+        resting, _ = tube_witnesses(engine, slot, model, data, transport, None, None, origin)
+        if resting is None or not _backing_out(resting, slot['position'], slot['quaternion'], position, quaternion):
+            return frozenset()
     parts, cylinder = _tube_geometry(engine, slot, position, quaternion)
     cells = _tube_cells(engine, data, parts, transport.motion_bound_mm, cylinder)
     if tube_revision(engine) == 2:

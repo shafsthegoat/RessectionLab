@@ -487,3 +487,23 @@ def test_revision2_keeps_the_active_cusa_and_the_sharp_tools_laws():
     assert passive.tube_slot(engine, {**engine.state['slots']['right'], 'inserted': True, 'instrument': 'bipolar_forceps'})
     assert not passive.tube_slot(engine, {**engine.state['slots']['right'], 'inserted': True, 'active': True,
                                           'instrument': 'bipolar_forceps'})
+
+
+def test_revision2_a_hand_beyond_the_limit_may_back_out_but_not_press_deeper():
+    """From a pose already beyond the limit (here placed there directly; in practice a released hold), a motion that
+    does not deepen the indentation is admitted ('relieving'), a deeper one is held, and the hand withdraws."""
+    engine = blunt_engine()
+    result, _ = push(engine, 'brain_retractor', depth=3., seconds=3.)
+    assert result['reason'] == 'TUBE_CONTACT_LIMIT'
+    slot = engine.state['slots']['right']
+    deeper = [slot['position'][0], slot['position'][1], slot['position'][2] + .6]
+    slot['position'] = deeper
+    resting = passive.admit_tube_pose(engine, 'right', deeper, Q, previous=dict(slot))
+    assert resting['status'] == 'relieving' and resting['depthMm'] > resting['limitMm']      # staying is not deepening
+    back = passive.admit_tube_pose(engine, 'right', [deeper[0], deeper[1], deeper[2] - .3], Q, previous=dict(slot))
+    assert back['status'] == 'relieving' and back['position'][2] == pytest.approx(deeper[2] - .3)
+    on = passive.admit_tube_pose(engine, 'right', [deeper[0], deeper[1], deeper[2] + .2], Q, previous=dict(slot))
+    assert on['status'] == 'held-at-previous' and on['position'][2] == pytest.approx(deeper[2])
+    assert passive.tube_compliant_cells(engine, 'right', [deeper[0], deeper[1], deeper[2] - .3], Q)
+    assert not passive.tube_compliant_cells(engine, 'right', [deeper[0], deeper[1], deeper[2] + .2], Q)
+    assert engine.step({'slot': 'right', 'operation': 'withdraw', 'duration': 1.})['status'] == 'accepted'

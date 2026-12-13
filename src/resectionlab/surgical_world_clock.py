@@ -1167,7 +1167,7 @@ def _tube_admission(engine, key, p, quat):
     slot = engine.state['slots'][key]
     result = passive.admit_tube_pose(engine, key, p, quat,
                                      previous={'position': slot['position'], 'quaternion': slot['quaternion']})
-    if result is None or result['status'] in ('clear', 'indenting'):
+    if result is None or result['status'] in ('clear', 'indenting', 'relieving'):
         return p, quat, None, ()
     return (np.asarray(result['position'], float), np.asarray(result['quaternion'], float),
             'TUBE_CONTACT_LIMIT', result['events'])
