@@ -948,6 +948,7 @@ function installSessionRecorder() {
     return {ms, revision: event.revision, stateId: v.stateId, removed: v.removed ?? null, removedSubSamples: field?.removedSubSamples ?? null,
       holds: Object.fromEntries(Object.entries(v.holds ?? {}).map(([key, hold]) => [key, hold?.cells ?? []])),
       fluidMm3: v.fluid ? Object.values(v.fluid).reduce((a, x) => a + number(x), 0) : null, fluidCells: v.fluid ? Object.keys(v.fluid).length : null,
+      exposure: v.operativeExposureV1 ? Object.fromEntries(Object.entries(v.operativeExposureV1.bodies ?? {}).map(([k, b]) => [k, {heldBy: b.heldBy, status: b.status}])) : null,
       viewKeys: Object.keys(v), at: performance.now()};
   };
   return true;
@@ -1078,6 +1079,7 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
   };
   const tipOver = async slot => { const p = await pose(slot); return p ? {position: p.position, inserted: p.inserted, contact: p.contact, held: p.held, grip: p.grip, active: p.active, instrument: p.instrument} : null; };
   try {
+    await js(`(${installSessionRecorder.toString()})()`);
     await js('void(window.__episodeHarness.rightPoses=new Map())');
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
@@ -1182,8 +1184,9 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
       step('F-right-flap', {pointer: [x, y], goals: (await goalEnds(f2)).map(g => `${g.slot}:${g.goal}:${g.status}${g.reason ? ':' + g.reason : ''}`), right: atFlap, card: await card('right'),
         tipToGripMm: gripMm && atFlap?.position ? dist(atFlap.position, gripMm) : null, pickedGripMm: onFlap[0]?.r ?? null, note: await text('Right hand last effect')});
       await still('u05-right-at-flap');
-      const seen2 = await advanceToTouching('right');
-      step('advance-right', {cueTrace: seen2, atTouch: {cue: await card('right'), pose: await tipOver('right')}});
+      // The grasp of a flap is taken from the stand-off: F put the tip 4 mm over the grip, the hint says "G takes the grip", and the closing stroke goes to
+      // 1 mm past it. (Advancing with W first is not the flow: on the new start the forceps carries on through the flap and the cue never says touching at it.)
+      step('keys-at-grip', {keys: (await card('right')).keys});
       const g2 = await now();
       await holdKey('KeyG', 120);
       await wait(async () => (await goalEnds(g2)).some(g => g.slot === 'right' && g.goal === 'grasp'), 'grasp goal ended', 30000).catch(() => {});
@@ -1191,16 +1194,27 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
       const held2 = await pose('right'), flapAfter = await js(`window.__episodeHarness.lastView?.operativeExposureV1?.bodies?.dura?.heldBy??null`);
       step('G-right', {goals: await goalEnds(g2), held: held2?.held, grip: held2?.grip, duraHeldBy: flapAfter, card: await card('right'),
         duraStatus: await js(`window.__episodeHarness.lastView?.operativeExposureV1?.bodies?.dura?.status??null`),
-        tipToGripMm: gripMm && held2?.position ? dist(held2.position, gripMm) : null});
+        tipToGripMm: gripMm && held2?.position ? dist(held2.position, gripMm) : null,
+        displayedHeldBy: await js(`window.__episodeHarness.lastView?.operativeExposureV1?.bodies?.dura?.heldBy??null`),
+        graspEffects: await js(`window.__episodeHarness.goals.filter(g=>g.goal==='grasp'&&g.slot==='right').map(g=>({setSeq:g.setSeq,status:g.status,reason:g.reason??null,effect:globalThis.__resectionlabEpisode?.effectOf(g.setSeq)??null,
+          hand:globalThis.__resectionlabEpisode?.poses.newest?.slots?.right&&{held:globalThis.__resectionlabEpisode.poses.newest.slots.right.held,grip:globalThis.__resectionlabEpisode.poses.newest.slots.right.grip}}))`)});
+      // The card learns of a flap held through the exposure bodies from the engine a moment after the grasp ends (a requestView of the exposure).
+      const learnedAt = await now();
+      await wait(async () => /flap/.test((await card('right')).holding ?? ''), 'the card says what the right hand holds', 15000).catch(() => {});
+      step('G-right-card', {holding: (await card('right')).holding, effect: (await card('right')).effect, learnedAfterMs: Math.round(await now() - learnedAt), keys: (await card('right')).keys,
+        engineHeldBy: (await js(`window.__sandboxSession.view(['operativeExposureV1'])`).catch(() => null))?.exposure?.dura ?? null});
       await still('u06-right-grasp');
-      if (held2?.held) {
+      if (/flap/.test((await card('right')).holding ?? '')) {
+        // X is not offered for a flap (the engine's extraction takes only retained tissue): the hint does not list it and the key says so.
         const x2 = await now();
-        step('keys-with-flap-held', {keys: (await card('right')).keys});
-        await holdKey('KeyX', 120); await delay(1500);
-        step('X-right', {goals: await goalEnds(x2), held: (await pose('right'))?.held, card: await card('right')});
-        await holdKey('KeyG', 120); await delay(1000);
-        step('G-release', {held: (await pose('right'))?.held, card: await card('right'), duraHeldBy: await js(`window.__episodeHarness.lastView?.operativeExposureV1?.bodies?.dura?.heldBy??null`),
-          duraStatus: await js(`window.__episodeHarness.lastView?.operativeExposureV1?.bodies?.dura?.status??null`)});
+        await holdKey('KeyX', 120); await delay(1200);
+        step('X-right', {hintHasX: /X extracts/.test((await card('right')).keys ?? ''), goals: (await goalEnds(x2)).filter(g => g.goal === 'extract'), status: await js(`document.querySelector('.practice-hold-status')?.textContent??null`)});
+        const r2 = await now();
+        await holdKey('KeyG', 120);
+        await wait(async () => (await goalEnds(r2)).some(g => g.slot === 'right' && g.goal === 'release'), 'release goal ended', 20000).catch(() => {});
+        await delay(1500);
+        const truth = await js(`window.__sandboxSession.view(['operativeExposureV1'])`).catch(() => null);
+        step('G-release', {goals: await goalEnds(r2), card: await card('right'), engineDura: truth?.exposure?.dura ?? null});
         await still('u07-right-released');
       }
     }
@@ -1459,6 +1473,8 @@ async function sandboxSession(ctx) {
         const state = await depthStateOf(slot), text = await card(cap(slot), 'depth');
         if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
         if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
+        // The engine's own stop at a contact limit is touching too (the cue reads the displayed surface and can still say "above" for a wide blade).
+        if (Date.now() - began > 1500 && /Contact limit reached|Stopped at contact/.test(await effectText(slot) ?? '')) return {ok: true, state: 'contact-limit', trace: seen, ms: Date.now() - began};
         if (Date.now() - began > maxMs) return {ok: false, state, trace: seen, ms: Date.now() - began};
         await delay_(120);
       }
@@ -1663,7 +1679,7 @@ async function sandboxSession(ctx) {
           await handsNow('before reaching with the ' + tool);
           // The tray change brought the tool to the working point; a hand still outside is brought by F. Then advance until the cue says touching.
           row.entry = await enterField('left');
-          row.reach = await advanceToTouching('left', 30000);
+          row.reach = await advanceToTouching('left', 12000);
           await handsNow('after reaching with the ' + tool);
           const at = await now();
           if (tool === 'frazier_suction') { await key('KeyG', true); frazierDown = true; grip.on = true; await delay_(spec.hold.holdMs); }
@@ -1778,7 +1794,7 @@ async function sandboxSession(ctx) {
       await trayExchange('left', 'tumor_forceps');
       await takeHand('left');
       result.entry = await enterField('left');
-      result.reach = await advanceToTouching('left', 30000);
+      result.reach = await advanceToTouching('left', 12000);
       const at = await now();
       await holdKey('KeyG', 120);
       try { await wait(async () => (await goalEnds(at)).some(g => g.slot === 'left' && g.goal === 'grasp'), 'grasp goal ended', 20000); } catch { /* reported below */ }

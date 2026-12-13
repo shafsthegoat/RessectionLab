@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 const require_=createRequire(import.meta.url);
 import test from 'node:test';
 import {Vector3} from 'three';
-import {bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardLines,handCardModel,handKeys,handKeysText,
+import {gripGoals,bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardLines,handCardModel,handKeys,handKeysText,
   occlusionRule,occludesWorkingPoint,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance,takeGoal,takeStroke} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
@@ -245,4 +245,20 @@ test('a hand in the field keeps its own approach (no search), and one admitted a
   assert.ok(angle(shaftAxis(again.plan.standoff),admitted.axis)<1e-3,'the admitted approach, as is');
   const far=planBring('left',{pointer:[0,0,0],baseline,outward,view,admitted:{...admitted,point:[90,0,0]}});
   assert.ok(far.ok&&far.alternatives.length>0,'far from where it was admitted the search is open again');
+});
+
+test('the key hint says G takes the flap\'s grip while the tip is within reach of it',()=>{
+  const keys=handKeys({id:'membrane_forceps',effect:'grasp'},false);
+  assert.match(handKeysText(keys,false,false,null,'the dural flap'),/G takes the grip of the dural flap/);
+  assert.match(handKeysText(keys,false,false,null,null),/G grasps tissue at the tip/);
+  assert.match(handKeysText(keys,true,false,'the dural flap','the dural flap'),/G releases/);
+});
+
+test('a grasp at the grip is two goals in the engine test\'s order: the open jaws are carried onto the grip, then closed in the 1 mm stroke',()=>{
+  const grip={name:'dura',position:[10,4,2],outward:[0,0,1],noun:'the dural flap'},q=orientAlong([0,0,-1]);
+  const {carry,close}=gripGoals('right',grip,{quaternion:q},{jawOpeningMm:0});
+  assert.equal(carry.kind,'move');assert.deepEqual(carry.pose.position,[10,4,2]);assert.equal(carry.speedMmPerSecond,gripLimits.carryMmPerSecond);
+  assert.equal(carry.parameters,undefined,'the jaws are not closed while descending');
+  assert.equal(close.kind,'grasp');assert.deepEqual(close.parameters,{jawOpeningMm:0});
+  assert.deepEqual(close.pose.position.map(v=>Math.round(v*1e6)/1e6),[10,4,1]);assert.equal(close.speedMmPerSecond,takeStroke.speedMmPerSecond);
 });

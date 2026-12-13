@@ -1,6 +1,6 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
-import {bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripNear,HandNotes,matchesResetBaseline,planBring,sandboxAutoStart,sandboxBaselineOf,SandboxLifecycle,SessionClock,sandboxStatus,shaftAxis,workingSourceText} from './sandbox.ts';
-import type {BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxInputMode,ToolChangePort,ToolChangeStage} from './sandbox.ts';
+import {bodyNoun,bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,matchesResetBaseline,planBring,plainReason,sandboxAutoStart,sandboxBaselineOf,SandboxLifecycle,SessionClock,sandboxStatus,shaftAxis,workingSourceText} from './sandbox.ts';
+import type {BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxInputMode,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
@@ -130,6 +130,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const lastEnd=useRef<{at:number;clean:boolean;started:number}|null>(null);
   const restarts=useRef<number[]>([]);
   const [sandboxMode,setSandboxMode]=useState<SandboxInputMode>('operate');
+  // What a hand holds through the exposure bodies (the dural flap), learned from the engine when a grasp reads as taking nothing in the pose flags.
+  const [exposureHolds,setExposureHolds]=useState<Record<string,string|null>>({});
   const [pausing,setPausing]=useState(false),[resetting,setResetting]=useState(false),[ending,setEnding]=useState(false);
   // Sandbox: what each hand last did (fades), the tool changes in progress, and the session clock (the engine's cumulative
   // simulated clock minus its value at the prepared start, so it survives an episode restart and only a reset zeroes it).
@@ -169,7 +171,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);handNotes.current.clear();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);handNotes.current.clear();setExposureHolds({});sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     episode.current?.run.stop(reason);
@@ -596,7 +598,24 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const source=c.source,owner:EpisodeOwner={run:null as unknown as EpisodeRun,source,generation:generation.current,origin:r,ended:Promise.resolve(),gestures:new Map()};
     const measure=document.documentElement.dataset.episodeHarness!==undefined;
     const holdOutcomes=new Map<string,EpisodeGoalEvent>();
+    // A flap held through the exposure bodies is not in the hand's POSE hold flags (the engine keeps it in the body, `heldBy`), and the episode stream does not
+    // carry that field quickly: a grasp or hold that read as "nothing was grasped" from the flags alone is asked of the engine (requestView of the exposure).
+    const confirmBodyHold=async(event:EpisodeGoalEvent)=>{
+      for(let attempt=0;attempt<2;attempt++){
+        const reply=await owner.run.requestView(['operativeExposureV1','holds']).catch(()=>null);
+        if(!ownsEpisode(owner))return;
+        if(!reply)continue;
+        const bodies=(reply.view?.operativeExposureV1 as {bodies?:Record<string,{heldBy?:string|null}>}|undefined)?.bodies??{};
+        const name=Object.entries(bodies).find(([,body])=>body?.heldBy===event.slot)?.[0];
+        if(!name)return;
+        setExposureHolds(h=>({...h,[event.slot]:bodyNoun(name)??'a flap'}));
+        if(handNotes.current.take(event.slot,{text:event.goal==='grasp'?'Grasp taken.':'Hold taken.',tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+        return;
+      }
+    };
     const reportGoal=(event:EpisodeGoalEvent,noPurchase=false)=>{
+      if(current.current.sandbox!==false&&event.goal==='release')setExposureHolds(h=>h[event.slot]?{...h,[event.slot]:null}:h);
+      if(noPurchase&&current.current.sandbox!==false&&(event.goal==='grasp'||event.goal==='hold')&&event.status==='done'){void confirmBodyHold(event);}
       const detail=episodeOutcomeText(event),message=noPurchase?'Accepted · No purchase.':detail;
       if(message)setEpisodeStatus(s=>s?{...s,message,last:{slot:event.slot,goal:event.goal,status:event.status,outcomeClass:event.outcomeClass}}:s);
       // The Sandbox shows what a hand did on the hand's own card (a refusal in the engine's words), not on the status line.
@@ -818,7 +837,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(ok){
         setPath([]);setSlot('right');
         // A reset is the one thing that zeroes the clock and clears the notes of the hands.
-        sessionClock.current.reset();setClockS(0);handNotes.current.clear();setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
+        sessionClock.current.reset();setClockS(0);handNotes.current.clear();setExposureHolds({});setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
       }
       return ok;
     }catch(cause){
@@ -920,6 +939,24 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:`At the working point · ${workingSourceText[at.source]} · ${bringLimits.standoffMm} mm clear`,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{toolBusy.current.delete(slot);}
+  }
+  /** G over the grip of a flap: carry the open jaws onto the grip, then close them in the 1 mm stroke (sandbox.ts gripGoals). Both are ordinary goals of the
+   * episode; the card says what the second one did (a hold taken, or nothing held, or the engine's reason). */
+  async function graspAtGrip(slot:EpisodeSlot,grip:GripTarget,closedParameters:Record<string,number>):Promise<boolean>{
+    const owner=episode.current;
+    if(!owner||owner.run.finished||owner.discarded||owner.run.paused)return false;
+    const hand=handNow(owner,slot);
+    if(!hand||hand.grip||hand.held)return false;
+    sandboxLifecycle().bring(slot);
+    const goals=gripGoals(slot,grip,hand,closedParameters);
+    const carried=await sendGoalAndWait(owner,goals.carry);
+    // The carry may end at a contact limit short of the grip; only a refusal stops the grasp, which then says why.
+    if(!carried.ok&&carried.status!=='partial'&&carried.reason){
+      if(handNotes.current.take(slot,{text:`Refused: ${plainReason(carried.reason)}.`,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);
+      return false;
+    }
+    const closed=await sendGoalAndWait(owner,goals.close);
+    return closed.ok;
   }
   /** A tray button: withdraw the hand if it is inserted, then exchange its instrument, then bring the new tool to the stand-off where
    * the old one was working, saying each step and every stop. */
@@ -1119,7 +1156,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
     sandbox:{active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,intent:sandboxIntent.current,pausing,resetting,ending,clockS}),
-      chooseTool,bring:bringHand,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),
+      chooseTool,bring:bringHand,graspAtGrip,exposureHold:(slot:string)=>exposureHolds[slot]??null,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;

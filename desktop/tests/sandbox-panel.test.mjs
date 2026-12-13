@@ -36,7 +36,7 @@ function controller(sandbox={},slots={}){
   return {view,result,calls,preview:null,slot:'right',pose:hand,path:[],parameters:{},pending:false,mode:'navigate',playbackVersion:0,error:null,
     episodeAvailable:true,episode:{episodeId:'episode',message:null,behind:false,last:null,paused:false,simulatedS:4.25},
     sandbox:{active:true,mode:'operate',baselineRetained:true,pausing:false,resetting:false,ending:false,intent:'run',
-      status:{run:'running',text:'Running · real time',clock:'4.2 s simulated'},clockS:4.25,toolChanges:{},handNote:()=>null,nextNoteFadeMs:()=>null,
+      status:{run:'running',text:'Running · real time',clock:'4.2 s simulated'},clockS:4.25,toolChanges:{},exposureHold:()=>null,handNote:()=>null,nextNoteFadeMs:()=>null,
       chooseTool:(slot,id)=>calls.push(['tool',slot,id]),
       setMode:m=>calls.push('mode:'+m),exchange:(slot,id)=>calls.push(['exchange',slot,id]),pause:()=>calls.push('pause'),resume:()=>calls.push('resume'),
       reset:()=>calls.push('reset'),end:()=>calls.push('end'),leave:()=>calls.push('leave'),begin:()=>{},startIdle:()=>true,practiceResumed:()=>false,...sandbox},

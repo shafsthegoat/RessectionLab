@@ -135,7 +135,7 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
     <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
-      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
+      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot)??sandbox.exposureHold?.(slot),!!hand.active);
       const note=sandbox.handNote(slot),change=sandbox.toolChanges[slot];
       const model=handCardModel({slot,tool:tool?.name??hand.instrument,inserted:hand.inserted,active:!!hand.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depth.cue.text:null,effect:note,selected:c.slot===slot});

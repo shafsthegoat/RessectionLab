@@ -286,23 +286,33 @@ export function takeGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, param
     : accepted ? {pose: advanceAlongShaft(accepted, takeStroke.advanceMm), speedMmPerSecond: takeStroke.speedMmPerSecond} : {};
   return take.type === 'hold' ? {kind: 'hold', slot, ...stroke} : {kind: 'grasp', slot, parameters: {...parameters, ...keys.closing}, ...stroke};
 }
+/** Grasping a flap at its grip takes two goals (the engine test's order: the jaws are carried open onto the grip, then closed): descending with the jaws
+ * closed would set them on top of the sheet instead of around it, and the engine reports a grasp that took nothing. `carry` moves the tip onto the grip at
+ * `gripLimits.carryMmPerSecond`; `close` is the closing stroke to `gripLimits.strokeMm` past it, jaws closed. */
+export function gripGoals(slot: EpisodeSlot, grip: GripTarget, accepted: {quaternion: readonly number[]}, closedParameters: Record<string, number>): {carry: EpisodeGoal; close: EpisodeGoal} {
+  const orientation = [...accepted.quaternion] as HandPose['quaternion'];
+  return {carry: {kind: 'move', slot, pose: {position: [...grip.position] as Vec3, quaternion: orientation}, speedMmPerSecond: gripLimits.carryMmPerSecond},
+    close: {kind: 'grasp', slot, parameters: {...closedParameters}, pose: {position: arr(vec(grip.position).addScaledVector(vec(grip.outward).normalize(), -gripLimits.strokeMm)), quaternion: orientation},
+      speedMmPerSecond: takeStroke.speedMmPerSecond}};
+}
 /** The goal X sends: pull out what the hand grasps. Nothing is sent when nothing is held, or when what is held is an exposure body
  * or object (`what` names it: the engine's extraction takes only a retained tissue hold, so a flap is released with G, not extracted). */
 export function extractGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, what: string | null = 'tissue'): EpisodeGoal | null {
   return keys.extract && held && (what === null || what === 'tissue') ? {kind: 'extract', slot} : null;
 }
 /** The keys line of a hand card; the G hint follows the state of the hold (`active`: the tool is on, so a suction grip asked and not taken). */
-export function handKeysText(keys: HandKeys, held: boolean, active = false, what: string | null = 'tissue') {
+export function handKeysText(keys: HandKeys, held: boolean, active = false, what: string | null = 'tissue', grip: string | null = null) {
   const take = keys.take;
   const extractable = keys.extract && (!held || what === null || what === 'tissue');
   const g = !take ? null : take.momentary ? held ? 'Release G to let go' : active ? 'G (hold) grips · nothing gripped yet, press the tip to tissue' : 'G (hold) grips tissue'
-    : held ? 'G releases' : `G ${take.type === 'grasp' ? 'grasps' : 'holds'} tissue at the tip`;
+    : held ? 'G releases' : grip ? `G takes the grip of ${grip}` : `G ${take.type === 'grasp' ? 'grasps' : 'holds'} tissue at the tip`;
   return [`Space (hold) ${keys.apply}`, g, extractable ? (held ? 'X extracts' : 'X extracts what is grasped') : null, 'F brings the tool to the working point'].filter(Boolean).join(' · ');
 }
 /** What a hand holds, in words: "Holding tissue", "Holding the dural flap"; a suction grip that holds nothing says so ("Suction on ·
  * nothing gripped"). Null when the hand takes nothing or no grip is asked. `what` is the named thing held (heldWhat). */
 export function holdingText(_tool: string | undefined, keys: HandKeys, live: {grip: boolean; held: boolean} | undefined, what?: string | null, active = false) {
-  if (live && (live.grip || live.held)) return `Holding ${what ?? 'tissue'}`;
+  // A flap or object held through the exposure bodies is not in the POSE hold flags: the view's holder names it.
+  if ((live && (live.grip || live.held)) || (what && what !== 'tissue')) return `Holding ${what ?? 'tissue'}`;
   return keys.take?.momentary && active ? 'Suction on · nothing gripped' : null;
 }
 
@@ -740,6 +750,8 @@ export const gripLimits = {
   reachMm: 8,
   /** The test's stroke: this far past the grip along the inward axis. */
   strokeMm: 1,
+  /** The speed the open jaws are carried onto the grip at (the test's `onto` move). */
+  carryMmPerSecond: 5,
 };
 export function gripTargets(view: Pick<SurgicalView, 'operativeExposureV1'> | null | undefined): GripTarget[] {
   const exposure = view?.operativeExposureV1, outward = exposure?.exteriorNormalRas;
@@ -926,6 +938,8 @@ export function depthCue(input: {inserted: boolean; contact: boolean; contactLim
 const bodyWords: Record<string, string> = {dura: 'the dural flap', bone: 'the bone flap', scalp: 'the scalp flap'};
 const objectWords: Record<string, string> = {'raney-clip': 'a Raney clip', 'retaining-stay': 'a retaining stay', cottonoid: 'a cottonoid', hemostat: 'a hemostat',
   'bone-anchor': 'a bone anchor', suture: 'a suture'};
+/** The words for an exposure body ("the dural flap"), or null for one that has none. */
+export const bodyNoun = (name: string): string | null => bodyWords[name] ?? null;
 /** What the hand holds, from the exposure bodies and objects it holds (named) or else the engine's held cells ("tissue"). */
 export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds'> | undefined | null, slot: string): string | null {
   const exposure = view?.operativeExposureV1;

@@ -690,7 +690,7 @@ function worstWindows(id, windows, n = 3, limits = SESSION_LIMITS) {
  * the depth of the existing cavity removes almost nothing, so a stroke counts only when it reached touching at the floor and the engine then reported
  * removal; the counters are the engine's inputEffects rows, never the drawn frame. */
 function judgeDeepCut({reach, subSamples = 0, cells = 0}) {
-  if (!reach || !(reach.state === 'touching' || reach.state === 'inside')) return {ok: false, reason: 'the advance did not reach touching at the cavity floor'};
+  if (!reach || !(reach.state === 'touching' || reach.state === 'inside' || reach.state === 'contact-limit')) return {ok: false, reason: 'the advance did not reach touching at the cavity floor'};
   if (!(subSamples > 0 || cells > 0)) return {ok: false, reason: 'the engine reported no removal for the deeper cut'};
   return {ok: true, reason: null};
 }
