@@ -50,6 +50,11 @@ in the [local storage ledger](local-storage-ledger.md).
 
 Under **Field evidence**, choose **Overlapping passes** to follow successive passes through the local target, or **Original spiral** to reproduce the earlier geometric endpoint. The two paths contact different cells. On the indexed BITE-09 route, the default path removes 4,741 local target cells (144.68 mm³) and the original removes 3,224 (98.39 mm³). Both use a 0.84 mm modeled tip radius and preserve the source mask. These quantities describe the geometric preview. The SurgicalEngine records its own instrument contacts and outcome measures.
 
+When staging a scan, verify the suggested sequence against the acquisition record.
+A T1 name with a separate Gd marker can suggest T1CE. Ambiguous pre/post
+descriptions require a choice. An unidentified acquisition still needs a role.
+Scan cards round spacing for readability. **Source & acquisition details** keeps the original values.
+
 In **Scans → Acquisition contributions**, inspect the acquisition role, registration
 and processing outcomes. Compare a moving scan with its reference in
 **Alignment & registration**. Pick corresponding anatomical points on both
@@ -414,8 +419,9 @@ for a defaced study. Use `--corridor-b` to exercise the other corridor and
 stages available when preparation resumes. The verifier can save the field
 with `--save-rehearsal` and open that save
 in a fresh process with `--reopen-rehearsal REPORT.json`. The fresh process
-checks the saved camera and field, compares the operative pane pixels, and
-makes another cut. It records stills on the verified data drive and records
+waits for a GPU fence on the settled saved state, checks the camera and
+field, compares the operative pane pixels, and makes another cut. A renderer
+error or a missing fence fails the walkthrough. It records stills on the verified data drive and records
 stage timings during timed runs.
 
 Plan shows the state and elapsed time for each stage as it prepares

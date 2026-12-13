@@ -32,6 +32,12 @@ def test_reflected_and_removed_material_identities_match_numpy(scene, monkeypatc
         engine.state['removed'] = [src for src, _ in before[::7]]
         expected = moved(engine)
     assert expected and len(expected) < len(before)
+    removed = set(engine.state['removed'])
+    for name, body in exposure.summary(engine)['bodies'].items():
+        sources = set(scene.properties[exposure.PROPERTY]['bodies'][name]['cells'])
+        assert set(body.get('removedCells', [])) == sources & removed
+        assert set(body['cells']) == sources - removed
+        assert len(body['cells']) == len(body['centersMm'])
     admitted = native_backend.backend_identity()['counters']['exposureMovedPairAdmissions']
     assert moved(engine) == expected
     native = native_backend.implementation_identity()[1]

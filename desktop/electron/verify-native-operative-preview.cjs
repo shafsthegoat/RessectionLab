@@ -270,7 +270,8 @@ app.on('browser-window-created', (_, win) => {
         // diagnostic. It still fails the receipt in finish().
         const failure=report.errors.findLast(error=>!rehearsalWalkthrough||error.channel!=='renderer console');
         if(failure)throw Error('Application request failed: '+JSON.stringify(failure));
-        if(await js(expr)) return;
+        const value=await js(expr);
+        if(value)return value;
         await pause(200);
       }
       throw Error('Timed out waiting for '+expr);
@@ -352,7 +353,39 @@ app.on('browser-window-created', (_, win) => {
         assert(['1440x900','1050x720'].includes(`${width}x${height}`));
         win.setContentSize(width,height);
         await until(`innerWidth===${width}&&innerHeight===${height}`);
-        if(rehearsalWalkthrough)win.webContents.debugger.attach('1.3');
+        if(rehearsalWalkthrough){
+          win.webContents.debugger.attach('1.3');
+          // A panel update can lead the deferred wall. Pair submission and completion on the same canvas.
+          await js(`(()=>{
+            const pending=new WeakMap();
+            document.addEventListener('anatomy-frame',({target,detail:d})=>{
+              pending.set(target,{serial:d.serial,stateId:d.engineFrame?.settledStateId,preview:d.preview});
+            });
+            document.addEventListener('anatomy-gpu',({target,detail:d})=>{
+              const frame=pending.get(target);
+              if(frame?.serial!==d.serial)return;
+              window.completedField=d.completed&&!frame.preview&&frame.stateId&&frame.stateId===d.surgicalStateId
+                ? {serial:d.serial,stateId:frame.stateId} : null;
+            });
+          })()`);
+        }
+        const settledField=async (name,stateId)=>{
+          assert.match(stateId??'',/^sha256:/,'Expected a committed operative state');
+          const id=JSON.stringify(stateId);
+          const result=await until(`(()=>{
+            const error=document.querySelector('.rl-viewer-error')?.innerText;
+            if(error)return {error};
+            const frame=window.completedField;
+            return frame?.stateId===${id}
+              && document.querySelector('[data-accepted-tools]')?.dataset.surgicalStateId===${id}
+              && document.querySelector('.surgical-panel')?.dataset.stateId===${id} && frame;
+          })()`,30000);
+          if(result.error){
+            (report.viewErrors??=[]).push({capture:name,message:result.error});
+            throw Error(result.error);
+          }
+          (report.completedFields??={})[name]=result;
+        };
         const input=(action,args)=>win.webContents.debugger.sendCommand('Input.'+action,args);
         const press=async name=>{
           if(!rehearsalWalkthrough)return click(name);
@@ -412,6 +445,7 @@ app.on('browser-window-created', (_, win) => {
           if(await js(`!!(${button(stop)})`))await press(stop);
           await until("!document.querySelector('.practice-hold-status[data-episode-id]') && document.querySelector('.surgical-panel[data-practice-active=true]')");
           while(activeRequests)await pause(100);
+          await settledField('committed',report.engineStates.findLast(row=>row.command==='inspect')?.stateId);
           const committed=receipt.committed=await js(field);
           assert(committed.subSamples>(before.subSamples??0)||committed.cells>(before.cells??0)||
             report.engineStates?.at(-1)?.nonTargetRemovedMm3>report.engineStates?.[0]?.nonTargetRemovedMm3||
@@ -440,6 +474,7 @@ app.on('browser-window-created', (_, win) => {
           }
           await until("document.querySelector('.surgical-panel')?.dataset.stateId==="+JSON.stringify(expected.stateId));
           await sourceFieldReady();
+          await settledField('reopened',expected.stateId);
           assert.match(await js("document.querySelector('.surgical-panel').innerText"),/Prepared field/);
           report.steps.openThroughSavedFieldMs=performance.now()-openingStarted;
           report.reopenedField=await fieldSnapshot();
@@ -599,7 +634,8 @@ app.on('browser-window-created', (_, win) => {
               report.steps.saveMs=performance.now()-begin;
               const savedState=report.engineStates.findLast(row=>row.command==='inspect')?.stateId;
               assert.match(savedState??'',/^sha256:/,'Save must synchronize a committed state');
-              report.persistence.field.stateId=savedState;
+              assert.equal(savedState,snapshot.stateId,'Save must keep the state shown before saving');
+              await settledField('saved',savedState);
               report.persistence.bytes=fs.statSync(rehearsalSavePath).size;
               await capture('saved-field');
             }

@@ -5,6 +5,8 @@ import type {Point3} from './viewer/coordinates';
 export type ExposureBodyName = 'scalp' | 'bone' | 'dura';
 export interface OperativeExposureBody {
   cells: number[];
+  /** Original body identities excluded from the parallel cells / centersMm arrays. */
+  removedCells?: number[];
   centersMm: Point3[];
   status: string;
   heldBy: 'left' | 'right' | null;

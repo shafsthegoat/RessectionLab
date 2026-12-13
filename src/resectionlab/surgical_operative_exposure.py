@@ -1684,6 +1684,10 @@ def summary(engine):
             bodies[name]['gripOffsetMm'] = body['grip']['offset'][:]
         removed = set(engine.state['removed'])
         retained = np.array([cell not in removed for cell in cfg['cells']], dtype=bool)
+        # The display binds the original sheet even on a cold reopen. Removed
+        # sources identify holes only and have no entry in the live pose array.
+        if not retained.all():
+            bodies[name]['removedCells'] = [cell for cell in cfg['cells'] if cell in removed]
         bodies[name].update(
             cells=[cell for cell, keep in zip(cfg['cells'], retained) if keep],
             centersMm=xyz[retained].tolist(),

@@ -132,7 +132,7 @@ export function decodeSourceVacancy(packet: SourceVacancyPacket | undefined, gri
 }
 type Flap = {
   piece: Piece; restRas: Float32Array; restNormalsRas: Float32Array | null; restVoxel: Float32Array; binding: BodyBinding;
-  primary: Int32Array; baseIndex: Uint32Array; goneIds?: number[];
+  primary: Int32Array; reach: number; baseIndex: Uint32Array; goneIds?: number[];
 };
 type BodyDisplay = {
   intact: Piece[]; fixed: Piece[]; flaps: Flap[]; built: boolean;
@@ -1616,14 +1616,18 @@ export class OperativeSourceScene {
     const geometry = geometryOf(part.positions.slice(), part.normals.slice(), part.indices.slice(), true);
     geometry.setAttribute('finishRestOffset', new THREE.BufferAttribute(new Float32Array(part.positions.length), 3).setUsage(THREE.DynamicDrawUsage));
     const piece = this.piece(geometry, layer, kind, role, cells, 'head');
-    // The first (largest) anchor of each vertex; a flap triangle whose anchors were all removed is not drawn.
+    // Ownership is a source ID, independent of the compacted array of remaining poses.
+    // Reconstruct the original footprint on cold reopen so clipping matches continued practice.
+    const sources = body.removedCells?.length ? body.cells.concat(body.removedCells) : body.cells;
+    const original = sources === body.cells ? binding :
+      bindToBody(restVoxel, bound, new Map(sources.map((id,i) => [id,i])), view.scene.shape, reach);
     const primary = new Int32Array(part.positions.length / 3).fill(-1);
     for (let v = 0; v < primary.length; v++) {
       let best = -1, weight = -1;
-      for (let i = binding.offsets[v]; i < binding.offsets[v + 1]; i++) if (binding.weights[i] > weight) { weight = binding.weights[i]; best = binding.anchors[i]; }
+      for (let i = original.offsets[v]; i < original.offsets[v + 1]; i++) if (original.weights[i] > weight) { weight = original.weights[i]; best = sources[original.anchors[i]]; }
       primary[v] = best;
     }
-    return {piece, restRas, restNormalsRas, restVoxel, binding, primary, baseIndex: part.indices.slice()};
+    return {piece, restRas, restNormalsRas, restVoxel, binding, primary, reach, baseIndex: part.indices.slice()};
   }
 
   /** Apply the engine state: body motion, cut seams, planned outlines and removed tissue. */
@@ -1664,7 +1668,17 @@ export class OperativeSourceScene {
       display.displaced = displaced;
       if (displaced && !display.built) this.buildSplit(name, display, body, view);
       const members = body.cells.join(',');
-      if (display.members !== members) { display.transport = new ExposureBodyTransport(body, view.scene); display.members = members; }
+      if (display.members !== members) {
+        const transport = new ExposureBodyTransport(body, view.scene);
+        // Membership can shrink on a cut or grow on replay. Offsets into the previous transport are invalid.
+        if (display.transport) for (const flap of display.flaps) {
+          flap.binding = bindToBody(flap.restVoxel, v => flap.primary[v] >= 0, transport.byId, this.shape, flap.reach);
+          flap.piece.mesh.userData.transported = false;
+        }
+        display.transport = transport;
+        display.members = members;
+        display.fold = undefined;
+      }
       if (name === 'scalp') this.updateAttachedScalp(display,body);
       const changed = display.transport!.update(body.centersMm);
       // The dural leaf folds about the engine's hinge by the bend the engine gave its cells (a sheet
@@ -2067,11 +2081,11 @@ export class OperativeSourceScene {
       flap.piece.mesh.userData.transported = true;
     }
     // Body cells the engine removed (a kerf, an evacuated flap) take their part of the flap with them.
-    const gone = body.cells.filter((id) => removed.has(id));
+    const gone = (body.removedCells ?? []).concat(body.cells.filter(id => removed.has(id)));
     const last = flap.goneIds;
     if (last && last.length === gone.length && gone.every((id, i) => id === last[i])) return;
     flap.goneIds = gone;
-    const goneSet = new Set(gone.map((id) => transport.byId.get(id)!));
+    const goneSet = new Set(gone);
     const base = flap.baseIndex, kept: number[] = [];
     for (let t = 0; t < base.length; t += 3) {
       const a = flap.primary[base[t]], b = flap.primary[base[t + 1]], c = flap.primary[base[t + 2]];
