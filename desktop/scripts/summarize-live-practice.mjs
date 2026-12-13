@@ -171,7 +171,11 @@ function summarizeSession(dir, run) {
     sites: s.sites ?? [], exchanges: (s.exchanges ?? []).map(e => ({slot: e.slot, instrument: e.instrument, ms: e.ms})),
     total: s.total ?? null, windows: s.windows ?? [], phases: s.phaseMetrics ?? {}, thirds: s.thirds ?? [], backlog: s.backlog ?? null,
     memory: s.memory ?? null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
-    gates, gateLines: scenarioLib.sessionGateText(gates)};
+    gates, gateLines: scenarioLib.sessionGateText(gates), gatesWithoutProbe: s.gatesWithoutProbe ?? null, probeWindows: s.probeWindows ?? null,
+    gateTable: scenarioLib.sessionGateTable(gates, s.windows ?? [], {size: (run.viewport ?? []).join(' × '), withoutProbe: s.gatesWithoutProbe ?? null}),
+    pace: {wallS: s.end?.wallS ?? null, cycles: (s.cycles ?? []).map(c => ({index: c.index, seconds: c.endedAt ? Math.round((c.endedAt - c.startedAt) / 100) / 10 : null})),
+      deepStrokes: s.deepStrokes ?? [], wheelGestures: s.wheelGestures ?? 0, pauseKeys: s.pauseKeys ?? 0, graspExtracts: s.graspExtracts ?? [], stop: s.stop ?? null,
+      controlTraces: s.controlTraceFiles ?? [], brings: (s.brings ?? []).map(b => ({slot: b.slot, ok: b.ok, ms: b.ms}))}};
 }
 
 function sessionText(row) {
@@ -182,8 +186,13 @@ function sessionText(row) {
   lines.push(`  load average start ${row.machine.start?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.start?.swap?.usedMiB ?? '-'} MiB; end ${row.machine.end?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.end?.swap?.usedMiB ?? '-'} MiB`);
   lines.push(`  launch to a running field ${f(row.timings.launchToRunningS)} s; resets to a running field: ${row.timings.resets.map(r => `${r.name} ${f(r.clickToRunningMs / 1000)} s (settled ${f(r.clickToSettledMs / 1000)} s)`).join(', ') || 'none'}`);
   if (row.recording) lines.push(`  recording ${row.recording.file}: ${row.recording.frames} frames over ${f(row.recording.seconds)} s, ${row.recording.missed} missed, ${row.recording.failures} failures`);
+  lines.push('  GATE TABLE (paste into the status page)', ...row.gateTable.split('\n').map(l => '    ' + l));
+  lines.push(`  persistence views fall in ${row.probeWindows ?? '-'} of the 10 s windows; the last column shows each gate without those windows`);
   lines.push('  GATES');
   lines.push(...row.gateLines.map(l => '    ' + l));
+  lines.push(`  PACE: cycles ${row.pace.cycles.map(c => `#${c.index} ${c.seconds ?? 'unfinished'} s`).join(', ') || '-'} (budget 150 s each); wheel gestures ${row.pace.wheelGestures}, K pauses ${row.pace.pauseKeys}; session end ${row.pace.stop ? (row.pace.stop.clean ? 'stopped cleanly' : 'NOT clean: ' + (row.pace.stop.error ?? 'failed')) : '-'}; control traces ${row.pace.controlTraces.map(t => `${t.file} (${t.ticks} ticks, ${t.status})`).join(', ') || 'none'}`);
+  for (const d of row.pace.deepStrokes) lines.push(`    ${d.label}: touching ${d.reach?.state ?? 'not reached'} in ${f(d.reach?.ms, 0)} ms, +${d.deepenMm} mm, removal ${d.subSamples} sub-samples / ${d.cells} cells`);
+  for (const g of row.pace.graspExtracts) lines.push(`    grasp/extract, cycle ${g.cycle}: ${g.held ? `held, extract sent ${g.extractSent}` : `not applicable: ${g.reason}`}`);
   lines.push(`  programme: ${row.cycles} cycles; steps ${Object.entries(row.steps).map(([id, v]) => `${id} ${v.okCount}/${v.count}`).join(' ')}; hold: ${row.holdKind ?? 'none formed'}`);
   for (const h of row.holds) lines.push(`    hold attempt, cycle ${h.cycle}: ${h.retainedFromEarlier ? 'retained from earlier' : (h.tried ?? []).map(t => `${t.tool} contact=${t.reach?.contact} held=${t.held} "${t.holding ?? t.effect ?? ''}"`).join('; ')}`);
   for (const [id, v] of Object.entries(row.steps)) if (v.reasons?.length) lines.push(`    step ${id}: ${v.reasons.join('; ')}`);
@@ -201,6 +210,7 @@ function sessionText(row) {
 
 function summarize(dir) {
   const run = JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
+  if (run.sandboxSession) return summarizeSession(dir, run);
   if(run.episode){
     if (run.episode.recording?.untimed || run.episode.captureEnvironment?.timed === false) {
       return {dir, kind:'episode', untimed:true, checks:run.manipulationChecks, errors:run.errors,

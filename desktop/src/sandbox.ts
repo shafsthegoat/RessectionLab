@@ -2,6 +2,7 @@
 // with a `sandbox` flag: one useSurgical hook, one episode controller, one LiveManipulation, one viewer. Nothing here
 // touches React, the DOM or the bridge; the hook injects the port that does.
 import {Quaternion,Vector3} from 'three';
+import {microscopeBasis,projectToPane} from './live-manipulation.ts';
 import type {SurgicalResponse,SurgicalTool,SurgicalView} from './surgical-types';
 import type {EpisodeGoal,EpisodeInputEffect,EpisodeSlot} from './surgical-episode';
 
@@ -256,36 +257,47 @@ export function advanceAlongShaft(pose: {position: readonly number[]; quaternion
   return {position: pose.position.map((v, i) => v + axis[i] * mm) as [number, number, number],
     quaternion: [a, b, c, d] as [number, number, number, number]};
 }
+/** The engine's extraction law (surgical_engine.py:1982-1987): only these instruments extract, and only what is in the hand's retained
+ * tissue hold (`state.holds`), never an exposure body or object. A flap held by membrane forceps is in no such hold, so the engine
+ * answers `GRASP_BEFORE_EXTRACTION`: X is not offered for it. */
+export const extractionTools: readonly string[] = ['tumor_forceps', 'bone_flap_holder', 'membrane_forceps'];
 export function handKeys(tool: Pick<SurgicalTool, 'effect' | 'id'> | undefined, suctionGrip: boolean): HandKeys {
   const effect = tool?.effect ?? '';
   const apply = applyVerbs[effect] ?? 'applies the tool';
   const closing: Record<string, number> = closedJaws.has(effect) ? {jawOpeningMm: 0} : {};
   if (effect === 'retract') return {apply, take: {type: 'hold', momentary: false, noun: 'tissue held by the retractor'}, extract: false, closing};
-  if (effect === 'grasp') return {apply, take: {type: 'grasp', momentary: false, noun: 'grasped tissue'}, extract: true, closing};
+  if (effect === 'grasp') return {apply, take: {type: 'grasp', momentary: false, noun: 'grasped tissue'}, extract: !tool?.id || extractionTools.includes(tool.id), closing};
   if (effect === 'suction' && suctionGrip) return {apply, take: {type: 'suction', momentary: true, noun: 'tissue held by suction'}, extract: false, closing};
   return {apply, take: null, extract: false, closing};
 }
 /** The goal G sends for a hand: take (nothing held yet) or release (held). Suction is a momentary grip owned by LiveManipulation. */
 export function takeGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, parameters: Record<string, number>,
-  accepted?: {position: readonly number[]; quaternion: readonly number[]}): EpisodeGoal | null {
+  accepted?: {position: readonly number[]; quaternion: readonly number[]}, grip?: GripTarget | null): EpisodeGoal | null {
   const take = keys.take;
   if (!take || take.momentary) return null;
   if (held) return {kind: 'release', slot};
   // The episode's closing stroke (episode stream contract, `hold` and `grasp` with a pose): the hand advances along its
   // shaft at the stroke speed until it holds. The goal names no path (the panel's path-carrying hold is refused).
-  const stroke = accepted ? {pose: advanceAlongShaft(accepted, takeStroke.advanceMm), speedMmPerSecond: takeStroke.speedMmPerSecond} : {};
+  // Over an exposure body's grip the stroke is the engine test's: to `gripStrokeMm` past the grip along the inward axis
+  // (tests/test_surgical_episode_tool_matrix.py, membrane forceps on the dural flap), keeping the accepted orientation.
+  const toward = accepted && grip && take.type === 'grasp' && vec(accepted.position).distanceTo(vec(grip.position)) <= gripLimits.reachMm ? grip : null;
+  const stroke = toward ? {pose: {position: arr(vec(toward.position).addScaledVector(vec(toward.outward).normalize(), -gripLimits.strokeMm)),
+    quaternion: [...accepted!.quaternion] as HandPose['quaternion']}, speedMmPerSecond: takeStroke.speedMmPerSecond}
+    : accepted ? {pose: advanceAlongShaft(accepted, takeStroke.advanceMm), speedMmPerSecond: takeStroke.speedMmPerSecond} : {};
   return take.type === 'hold' ? {kind: 'hold', slot, ...stroke} : {kind: 'grasp', slot, parameters: {...parameters, ...keys.closing}, ...stroke};
 }
-/** The goal X sends: pull out what the hand grasps. Nothing is sent when nothing is held. */
-export function extractGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean): EpisodeGoal | null {
-  return keys.extract && held ? {kind: 'extract', slot} : null;
+/** The goal X sends: pull out what the hand grasps. Nothing is sent when nothing is held, or when what is held is an exposure body
+ * or object (`what` names it: the engine's extraction takes only a retained tissue hold, so a flap is released with G, not extracted). */
+export function extractGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, what: string | null = 'tissue'): EpisodeGoal | null {
+  return keys.extract && held && (what === null || what === 'tissue') ? {kind: 'extract', slot} : null;
 }
 /** The keys line of a hand card; the G hint follows the state of the hold (`active`: the tool is on, so a suction grip asked and not taken). */
-export function handKeysText(keys: HandKeys, held: boolean, active = false) {
+export function handKeysText(keys: HandKeys, held: boolean, active = false, what: string | null = 'tissue') {
   const take = keys.take;
+  const extractable = keys.extract && (!held || what === null || what === 'tissue');
   const g = !take ? null : take.momentary ? held ? 'Release G to let go' : active ? 'G (hold) grips · nothing gripped yet, press the tip to tissue' : 'G (hold) grips tissue'
     : held ? 'G releases' : `G ${take.type === 'grasp' ? 'grasps' : 'holds'} tissue at the tip`;
-  return [`Space (hold) ${keys.apply}`, g, keys.extract ? (held ? 'X extracts' : 'X extracts what is grasped') : null, 'F brings the tool to the working point'].filter(Boolean).join(' · ');
+  return [`Space (hold) ${keys.apply}`, g, extractable ? (held ? 'X extracts' : 'X extracts what is grasped') : null, 'F brings the tool to the working point'].filter(Boolean).join(' · ');
 }
 /** What a hand holds, in words: "Holding tissue", "Holding the dural flap"; a suction grip that holds nothing says so ("Suction on ·
  * nothing gripped"). Null when the hand takes nothing or no grip is asked. `what` is the named thing held (heldWhat). */
@@ -299,7 +311,9 @@ const reasonWords: Record<string, string> = {
   EPISODE_PAUSED: 'the session is paused', NO_TISSUE_IN_CUTTING_REGION: 'no tissue in the cutting region',
   CUTTING_CAPACITY_BELOW_SUB_SAMPLE: 'the cut was below the smallest removable amount',
   NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE: 'nothing was removed or aspirated', TOOL_STATE_ALREADY_SET: 'the instrument was already in that state',
-  NO_GOAL_TO_CANCEL: 'nothing to stop'};
+  NO_GOAL_TO_CANCEL: 'nothing to stop', GRASP_BEFORE_EXTRACTION: 'nothing is held that can be extracted (a held flap is released with G)',
+  UNSUPPORTED_EXTRACTION: 'this instrument has no extraction', MOVE_FRAGMENT_THROUGH_EXIT_BEFORE_EXTRACTION: 'the held fragment has to be carried out through the opening first',
+  OPERATIVE_BODY_ALREADY_HELD: 'the other hand already holds it', OPERATIVE_BODY_HAS_CLOSURE_ANCHORS: 'it is already closed with anchors'};
 /** Benign no-ops of steering that are not worth saying. */
 const quietReasons = new Set(['TARGET_ALREADY_REACHED', 'ZERO_STEERING_VELOCITY', 'NO_GOAL_TO_CANCEL', 'TOOL_STATE_ALREADY_SET']);
 /** The engine's refusal codes whose detail after the colon is a hand or an object, in words. `TOOL_COLLISION:right` is the
@@ -504,8 +518,8 @@ export function refusalSentence(slot: string, motion: MotionKind, reason: string
 // --- bringing a tool to the working point --------------------------------------------------------------------------------
 export type Vec3 = [number, number, number];
 export interface HandPose {position: Vec3; quaternion: [number, number, number, number]}
-export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site';
-export const workingSourceText: Record<WorkingSource, string> = {pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site'};
+export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'grip';
+export const workingSourceText: Record<WorkingSource, string> = {grip: 'grip of the flap', pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site'};
 export const bringLimits = {
   /** The stand-off: the tip stops this far short of the working point along its approach. */
   standoffMm: 4,
@@ -596,26 +610,187 @@ export interface BringPlan {
   approach: Approach['source'];
   point: Vec3;
   standoff: HandPose;
+  /** Whether the instrument's proximal shaft and handle keep the centre of the operative field clear from the camera
+   * (`clearanceRule`); null when no camera was given to judge it. */
+  clear: boolean | null;
+  /** The worst clearance of the shaft, as a fraction of the pane height (negative: inside the central region). */
+  marginFraction: number | null;
+  /** Degrees from the approach the hand would otherwise have taken. */
+  deviationDeg: number;
 }
-/** Where a hand's tool goes and along what: null (with the words why) when nothing says. Pure; the hook sends the goals. */
-export function planBring(slot: string, memory: WorkingPointMemory & {baseline?: HandPose | null; outward?: readonly number[] | null;
-  /** The displayed surface ahead of a point along an axis (the viewer's read-only probe), or null. */ surface?: (from: Vec3, axis: Vec3) => Vec3 | null}):
-  {ok: true; plan: BringPlan} | {ok: false; message: string} {
-  const target = workingPoint(memory);
-  if (!target) return {ok: false, message: `The ${handWord(slot)} hand has no working point yet. Point at the field and press F, or move the other hand into it first.`};
-  const approach = approachFor(slot, memory);
-  if (!approach) return {ok: false, message: `This prepared start declares no approach direction for the ${handWord(slot)} hand. Steer it in by hand.`};
-  let point = target.point;
-  if (target.source === 'other-tip' || target.source === 'prepared-site') {
-    const axis = vec(approach.axis);
-    let lateral = new Vector3(1, 0, 0).addScaledVector(axis, -axis.x);
-    if (lateral.lengthSq() < 1e-6) lateral = new Vector3(0, 1, 0).addScaledVector(axis, -axis.y);
-    point = arr(vec(point).addScaledVector(lateral.normalize(), (slot === 'left' ? -1 : 1) * bringLimits.separationMm));
+
+// --- G1: an approach that keeps the field visible -------------------------------------------------------------------------------
+/** The rule for the approach of a brought hand, seen from the operative camera (December 13). The instrument behind the tip is sampled every
+ * `stepMm` from `shaftFromMm` to `handleToMm` (the distal `shaftFromMm` is the working part and may cross the centre: it is what the user
+ * steers). Each sample is a disc in the image of the half-width of the shaft (`shaftHalfWidthMm` up to `shaftToMm`) or the handle
+ * (`handleHalfWidthMm` beyond), at its own depth, so a near handle is large. The approach keeps the centre clear when every such disc lies
+ * outside the central region: a disc of `centreRadiusFraction` of the pane height around the working point's image. A sample behind the
+ * camera is not drawn and counts as clear. Candidates are the default approach and cones about the prepared axis of `tiltsDeg` at every
+ * `azimuthStepDeg`; the engine admits or refuses each sweep. */
+export const clearanceRule = {
+  shaftFromMm: 35,
+  shaftToMm: 80,
+  handleToMm: 190,
+  stepMm: 5,
+  shaftHalfWidthMm: 2.5,
+  handleHalfWidthMm: 9,
+  centreRadiusFraction: 0.2,
+  tiltsDeg: [10, 20, 30, 40, 50, 60],
+  azimuthStepDeg: 30,
+  /** A candidate whose shaft lies within this of the other hand's shaft is skipped (the two shafts must not coincide). */
+  minSeparationDeg: 20,
+  /** Candidates whose handle falls on the side of the image away from the hand are ranked this many degrees worse. */
+  wrongSideDeg: 15,
+  /** At most this many approaches are tried before the best admitted one is taken. */
+  maxTries: 6,
+};
+export interface FieldView {
+  camera: {position: number[]; target: number[]; up: number[]; verticalFovDeg?: number; fovDeg?: number};
+  pane: {width: number; height: number};
+}
+const fovOf = (view: FieldView) => view.camera.verticalFovDeg ?? view.camera.fovDeg ?? 0;
+/** How far the instrument along `axis` (tip at `point`, shaft toward the tip) stays out of the central region of the image. */
+export function shaftClearance(view: FieldView, point: readonly number[], axis: readonly number[]): {clear: boolean; marginFraction: number; handleDx: number | null} {
+  const basis = microscopeBasis(view.camera), fov = fovOf(view), {width, height} = view.pane;
+  const at = basis && projectToPane(basis, point, fov, width, height);
+  if (!basis || !at) return {clear: true, marginFraction: Infinity, handleDx: null};
+  const radius = clearanceRule.centreRadiusFraction * height, direction = vec(axis).normalize();
+  let margin = Infinity, handleDx: number | null = null;
+  for (let s = clearanceRule.shaftFromMm; s <= clearanceRule.handleToMm + 1e-9; s += clearanceRule.stepMm) {
+    const sample = vec(point).addScaledVector(direction, -s);
+    const depth = sample.clone().sub(basis.position).dot(basis.forward);
+    if (!(depth > 1)) continue;
+    const pixel = projectToPane(basis, sample.toArray(), fov, width, height);
+    if (!pixel) continue;
+    const scale = (height / 2) / Math.tan(fov * Math.PI / 360) / depth;
+    const half = (s <= clearanceRule.shaftToMm ? clearanceRule.shaftHalfWidthMm : clearanceRule.handleHalfWidthMm) * scale;
+    margin = Math.min(margin, Math.hypot(pixel[0] - at[0], pixel[1] - at[1]) - half - radius);
+    if (s >= 120 && handleDx === null) handleDx = pixel[0] - at[0];
   }
-  // A tip is not the working point, the tissue under it is: the stand-off is `standoffMm` clear of that surface, so the tip need not have been
-  // clear (a cutting tip is in the cut) and bringing again, or changing tools again, does not back off further each time.
-  if (target.source !== 'pointer') point = memory.surface?.(point, approach.axis) ?? point;
-  return {ok: true, plan: {source: target.source, approach: approach.source, point, standoff: standoffPose(point, approach)}};
+  return {clear: margin >= 0, marginFraction: Number.isFinite(margin) ? margin / height : Infinity, handleDx};
+}
+export interface RankedApproach extends Approach {clear: boolean | null; marginFraction: number | null; deviationDeg: number}
+const angleBetween = (a: readonly number[], b: readonly number[]) => Math.acos(Math.max(-1, Math.min(1, vec(a).normalize().dot(vec(b).normalize())))) * 180 / Math.PI;
+/** The approaches to try for a hand, best first: those that keep the centre clear (nearest the default approach first, the hand's own side
+ * preferred), then the rest by how much of the centre they leave clear. Without a camera the default alone. `other` is the other hand's
+ * shaft axis when it is in the field. */
+export function rankApproaches(slot: string, memory: {last?: HandPose | null; baseline?: HandPose | null; outward?: readonly number[] | null},
+  point: readonly number[], view?: FieldView | null, other?: readonly number[] | null): RankedApproach[] {
+  const base = approachFor(slot, memory);
+  if (!base) return [];
+  const standard: RankedApproach = {...base, clear: null, marginFraction: null, deviationDeg: 0};
+  if (!view || !microscopeBasis(view.camera) || !(view.pane.width > 0 && view.pane.height > 0)) return [standard];
+  const prepared = memory.baseline ? shaftAxis(memory.baseline) : memory.outward ? unit(memory.outward.map(v => -v)) : base.axis;
+  const root = vec(prepared ?? base.axis).normalize();
+  const e1 = new Vector3(1, 0, 0).addScaledVector(root, -root.x);
+  if (e1.lengthSq() < 1e-6) e1.set(0, 1, 0).addScaledVector(root, -root.y);
+  e1.normalize();
+  const e2 = new Vector3().crossVectors(root, e1).normalize();
+  const roll = memory.last?.quaternion ?? memory.baseline?.quaternion ?? null;
+  const axes: Vec3[] = [base.axis];
+  for (const tilt of clearanceRule.tiltsDeg) for (let az = 0; az < 360; az += clearanceRule.azimuthStepDeg) {
+    const a = az * Math.PI / 180, t = tilt * Math.PI / 180;
+    axes.push(arr(root.clone().multiplyScalar(Math.cos(t)).addScaledVector(e1, Math.sin(t) * Math.cos(a)).addScaledVector(e2, Math.sin(t) * Math.sin(a)).normalize()));
+  }
+  const own = slot === 'left' ? -1 : 1;
+  const rows = axes.map((axis, index) => {
+    const clearance = shaftClearance(view, point, axis), deviation = index === 0 ? 0 : angleBetween(axis, base.axis);
+    const wrongSide = clearance.handleDx !== null && clearance.handleDx * own < 0 ? clearanceRule.wrongSideDeg : 0;
+    return {index, axis, clearance, deviation, key: deviation + wrongSide};
+  }).filter(row => row.index === 0 || !other || angleBetween(row.axis, other) >= clearanceRule.minSeparationDeg);
+  const clear = rows.filter(row => row.clearance.clear).sort((a, b) => a.key - b.key);
+  const rest = rows.filter(row => !row.clearance.clear).sort((a, b) => b.clearance.marginFraction - a.clearance.marginFraction);
+  return [...clear, ...rest].map(row => ({axis: row.axis, quaternion: row.index === 0 ? [...base.quaternion] as HandPose['quaternion'] : orientAlong(row.axis, roll),
+    source: base.source, clear: row.clearance.clear, marginFraction: row.clearance.marginFraction, deviationDeg: row.deviation}));
+}
+
+/** The faint drawing of an instrument that lies between the camera and the selected hand's working point (G1, second part). The other hand's
+ * instrument is sampled like a shaft behind its tip (`occlusionRule`); when any section is nearer the camera than the working point (by more than
+ * `depthMarginMm`) and its image disc overlaps the disc of `radiusFraction` of the pane height around the working point's image, the viewer
+ * draws that instrument with its existing faint (ghost) materials, so the tip region is never hidden by it. */
+export const occlusionRule = {fromMm: 0, toMm: 190, stepMm: 5, shaftToMm: 80, shaftHalfWidthMm: 2.5, handleHalfWidthMm: 9, depthMarginMm: 2, radiusFraction: 0.12};
+export function occludesWorkingPoint(view: FieldView, working: readonly number[], hand: {tip: readonly number[]; axis: readonly number[]}): boolean {
+  const basis = microscopeBasis(view.camera), fov = fovOf(view), {width, height} = view.pane;
+  const at = basis && projectToPane(basis, working, fov, width, height);
+  if (!basis || !at || !(height > 0)) return false;
+  const workingDepth = vec(working).sub(basis.position).dot(basis.forward), direction = vec(hand.axis).normalize(), radius = occlusionRule.radiusFraction * height;
+  for (let s = occlusionRule.fromMm; s <= occlusionRule.toMm + 1e-9; s += occlusionRule.stepMm) {
+    const sample = vec(hand.tip).addScaledVector(direction, -s);
+    const depth = sample.clone().sub(basis.position).dot(basis.forward);
+    if (!(depth > 1) || !(depth < workingDepth - occlusionRule.depthMarginMm)) continue;
+    const pixel = projectToPane(basis, sample.toArray(), fov, width, height);
+    if (!pixel) continue;
+    const half = (s <= occlusionRule.shaftToMm ? occlusionRule.shaftHalfWidthMm : occlusionRule.handleHalfWidthMm) * (height / 2) / Math.tan(fov * Math.PI / 360) / depth;
+    if (Math.hypot(pixel[0] - at[0], pixel[1] - at[1]) < radius + half) return true;
+  }
+  return false;
+}
+
+// --- G3: the grip of an exposure body ----------------------------------------------------------------------------------------------
+/** The exposure body's grip a grasping tool can take: the engine grips at the body's `gripCell` (a jaw contact within 2.5 mm of it,
+ * surgical_operative_exposure.py `_grasp`), so a tool brought anywhere else on the flap takes nothing. */
+export interface GripTarget {name: string; position: Vec3; outward: Vec3; noun: string}
+export const gripLimits = {
+  /** A pointer on the drawn body within this of its grip chooses that grip as the working point. */
+  pickMm: 14,
+  /** The closing stroke aims at the grip when the tip is within this of it. */
+  reachMm: 8,
+  /** The test's stroke: this far past the grip along the inward axis. */
+  strokeMm: 1,
+};
+export function gripTargets(view: Pick<SurgicalView, 'operativeExposureV1'> | null | undefined): GripTarget[] {
+  const exposure = view?.operativeExposureV1, outward = exposure?.exteriorNormalRas;
+  if (!exposure || !outward || outward.length !== 3) return [];
+  return Object.entries(exposure.bodies ?? {}).filter(([name, body]) => !!bodyWords[name] && !!body && !body.heldBy && Array.isArray(body.gripMm) && body.gripMm.length === 3
+    && body.gripMm.every(Number.isFinite)).map(([name, body]) => ({name, position: [...body.gripMm] as Vec3, outward: [...outward] as Vec3, noun: bodyWords[name]}));
+}
+/** The grip nearest to `point` within `pickMm` (the pointer's surface point, or the hand's tip with `reachMm`), for a grasping tool. */
+export function gripNear(view: Pick<SurgicalView, 'operativeExposureV1'> | null | undefined, point: readonly number[] | null | undefined, toolEffect: string | undefined,
+  withinMm: number = gripLimits.pickMm): GripTarget | null {
+  if (toolEffect !== 'grasp' || !point || point.length !== 3 || !point.every(Number.isFinite)) return null;
+  let best: GripTarget | null = null, bestMm = withinMm;
+  for (const target of gripTargets(view)) {
+    const mm = vec(point).distanceTo(vec(target.position));
+    if (mm <= bestMm) { best = target; bestMm = mm; }
+  }
+  return best;
+}
+
+/** Where a hand's tool goes and along what: null (with the words why) when nothing says. Pure; the hook sends the goals. `alternatives`
+ * are the other approaches to try, in order, when the engine refuses the first (G1: `rankApproaches`), each built when asked; `plan` is the first. */
+export function planBring(slot: string, memory: WorkingPointMemory & {baseline?: HandPose | null; outward?: readonly number[] | null;
+  /** The displayed surface ahead of a point along an axis (the viewer's read-only probe), or null. */ surface?: (from: Vec3, axis: Vec3) => Vec3 | null;
+  /** The operative camera and pane, to keep the centre of the field clear. */ view?: FieldView | null;
+  /** A grip chosen by the pointer: the working point is the grip, approached along the inward axis. */ grip?: GripTarget | null;
+  /** The other hand's shaft axis while it is in the field. */ otherAxis?: readonly number[] | null}):
+  {ok: true; plan: BringPlan; alternatives: Array<() => BringPlan>} | {ok: false; message: string} {
+  const target = memory.grip ? {point: memory.grip.position, source: 'grip' as WorkingSource} : workingPoint(memory);
+  if (!target) return {ok: false, message: `The ${handWord(slot)} hand has no working point yet. Point at the field and press F, or move the other hand into it first.`};
+  const ranked = rankApproaches(slot, {last: memory.last, baseline: memory.baseline, outward: memory.outward}, target.point, memory.view, memory.otherAxis);
+  const approach = memory.grip && memory.grip.outward ? (() => {
+    const axis = unit(memory.grip.outward.map(v => -v));
+    return axis ? {axis, quaternion: orientAlong(axis, memory.baseline?.quaternion ?? memory.last?.quaternion ?? null), source: 'prepared' as const, clear: null, marginFraction: null, deviationDeg: 0} as RankedApproach : null;
+  })() : null;
+  // A grip is approached along the inward axis first (the engine test's approach), then the ranked alternatives.
+  const list: RankedApproach[] = approach ? [approach, ...ranked.filter(r => angleBetween(r.axis, approach.axis) > 1)] : ranked;
+  if (!list.length) return {ok: false, message: `This prepared start declares no approach direction for the ${handWord(slot)} hand. Steer it in by hand.`};
+  if (approach && memory.view) { const c = shaftClearance(memory.view, target.point, approach.axis); approach.clear = c.clear; approach.marginFraction = c.marginFraction; }
+  // The viewer's surface probe is a raycast: only the approach tried first is probed now, the others when (and if) the engine refuses it.
+  const build = (approach: RankedApproach): BringPlan => {
+    let point = target.point;
+    if (target.source === 'other-tip' || target.source === 'prepared-site') {
+      const axis = vec(approach.axis);
+      let lateral = new Vector3(1, 0, 0).addScaledVector(axis, -axis.x);
+      if (lateral.lengthSq() < 1e-6) lateral = new Vector3(0, 1, 0).addScaledVector(axis, -axis.y);
+      point = arr(vec(point).addScaledVector(lateral.normalize(), (slot === 'left' ? -1 : 1) * bringLimits.separationMm));
+    }
+    // A tip is not the working point, the tissue under it is: the stand-off is `standoffMm` clear of that surface, so the tip need not have been
+    // clear (a cutting tip is in the cut) and bringing again, or changing tools again, does not back off further each time.
+    if (target.source !== 'pointer' && target.source !== 'grip') point = memory.surface?.(point, approach.axis) ?? point;
+    return {source: target.source, approach: approach.source, point, standoff: standoffPose(point, approach), clear: approach.clear, marginFraction: approach.marginFraction,
+      deviationDeg: approach.deviationDeg};
+  };
+  return {ok: true, plan: build(list[0]), alternatives: list.slice(1, clearanceRule.maxTries).map(approach => () => build(approach))};
 }
 
 export type BringStage = 'switching-off' | 'placing' | 'moving';
@@ -631,14 +806,14 @@ export interface BringPort {
  * the steering speed cap. Every sweep is admitted or refused by the engine's own guards; a refusal says in words what it was and
  * where the hand was left. */
 export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: BringPlan, progress: (stage: BringStage) => void,
-  other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined): Promise<{ok: boolean; message: string | null; reachedMm?: number}> {
+  other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined): Promise<{ok: boolean; message: string | null; reachedMm?: number; cause?: 'no-hand' | 'held' | 'stopped' | 'refused' | 'short'}> {
   const name = handWord(slot), now = port.hand(slot);
-  if (!now) return {ok: false, message: 'The hand state is not available yet.'};
-  if (now.grip || now.held) return {ok: false, message: `The ${name} hand still holds tissue. Release it (press G) first, then press F.`};
+  if (!now) return {ok: false, message: 'The hand state is not available yet.', cause: 'no-hand'};
+  if (now.grip || now.held) return {ok: false, message: `The ${name} hand still holds tissue. Release it (press G) first, then press F.`, cause: 'held'};
   if (now.active) {
     progress('switching-off');
     const off = await port.send({kind: 'deactivate', slot});
-    if (!off.ok) return {ok: false, message: `${refusalSentence(slot, 'switch-off', off.reason, other())} The ${name} tool is still on.`};
+    if (!off.ok) return {ok: false, message: `${refusalSentence(slot, 'switch-off', off.reason, other())} The ${name} tool is still on.`, cause: 'refused'};
   }
   let where = 'where it was';
   if (!(port.hand(slot)?.inserted ?? now.inserted)) {
@@ -655,7 +830,7 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
       if (!/^OPERATIVE_EXTERIOR_(REQUIRED|OCCUPIED)/.test(last?.reason ?? '')) break;
     }
     const placedNow = port.hand(slot);
-    if (!last?.ok) return {ok: false, message: `${last?.status === 'cancelled' || last?.status === 'replaced' ? `Stopped while moving out of the way. The ${name} instrument stays ${where}.` :
+    if (!last?.ok) return {ok: false, cause: last?.status === 'cancelled' || last?.status === 'replaced' ? 'stopped' : 'refused', message: `${last?.status === 'cancelled' || last?.status === 'replaced' ? `Stopped while moving out of the way. The ${name} instrument stays ${where}.` :
       `${refusalSentence(slot, 'place', last?.reason, other())} The ${name} instrument stays ${placedNow && placedNow.position.some((v, i) => Math.abs(v - from[i]) > 1) ? 'where it stopped, outside the head' : where}.`}`};
     where = 'outside the head';
   }
@@ -663,11 +838,38 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
   const moved = await port.send({kind: 'move', slot, pose: plan.standoff, speedMmPerSecond: bringLimits.speedMmPerSecond});
   const end = port.hand(slot), gap = end ? standoffGap(end.position, plan.standoff) : undefined;
   if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
-    return {ok: false, message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm from the working point`}.`, reachedMm: gap};
-  if (!moved.ok) return {ok: false, message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short`}.`, reachedMm: gap};
+    return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm from the working point`}.`, reachedMm: gap};
+  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short`}.`, reachedMm: gap};
   if (gap !== undefined && gap > bringLimits.reachedMm)
-    return {ok: false, message: `The ${name} instrument stopped ${gap.toFixed(0)} mm short of the working point${moved.reason ? `: ${plainReason(moved.reason)}` : ' at contact'}. Press F again or steer it the rest of the way.`, reachedMm: gap};
+    return {ok: false, cause: 'short', message: `The ${name} instrument stopped ${gap.toFixed(0)} mm short of the working point${moved.reason ? `: ${plainReason(moved.reason)}` : ' at contact'}. Press F again or steer it the rest of the way.`, reachedMm: gap};
   return {ok: true, message: null, reachedMm: gap};
+}
+
+/** Bring the hand along the first of `plans` the engine admits (G1): a refused sweep leaves the hand outside or partly in; it is withdrawn and
+ * the next approach is tried, at most `clearanceRule.maxTries`. The note says so when the admitted approach does not keep the centre of the
+ * field clear. A hand that holds tissue, a stopped goal and a missing hand state end the attempt at once. */
+export async function bringWithApproaches(port: BringPort, slot: EpisodeSlot, plans: ReadonlyArray<BringPlan | (() => BringPlan)>, progress: (stage: BringStage) => void,
+  other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined):
+  Promise<{ok: boolean; message: string | null; note: string | null; plan: BringPlan | null; tried: number; reachedMm?: number}> {
+  let first: {message: string | null} | null = null;
+  const limit = Math.min(plans.length, clearanceRule.maxTries);
+  for (let i = 0; i < limit; i++) {
+    const plan = typeof plans[i] === 'function' ? (plans[i] as () => BringPlan)() : plans[i] as BringPlan;
+    const result = await bringToStandoff(port, slot, plan, progress, other);
+    if (result.ok) {
+      const note = plan.clear === false ? 'No approach the engine admits keeps the centre of the field clear; this one leaves the most of it free.' : null;
+      return {ok: true, message: null, note, plan, tried: i + 1, reachedMm: result.reachedMm};
+    }
+    first ??= result;
+    if (!result.cause || result.cause === 'held' || result.cause === 'stopped' || result.cause === 'no-hand' || i + 1 >= limit)
+      return {ok: false, message: result.message, note: null, plan, tried: i + 1, reachedMm: result.reachedMm};
+    if (port.hand(slot)?.inserted) {
+      const out = await port.send({kind: 'withdraw', slot});
+      if (!out.ok) return {ok: false, message: `${result.message} The ${handWord(slot)} instrument could not be drawn back to try another approach: ${plainReason(out.reason)}.`, note: null,
+        plan, tried: i + 1, reachedMm: result.reachedMm};
+    }
+  }
+  return {ok: false, message: first?.message ?? 'The hand could not be brought to the working point.', note: null, plan: null, tried: limit};
 }
 
 // --- depth: how far the tip is from the tissue ---------------------------------------------------------------------------
@@ -704,4 +906,29 @@ export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds
   const object = exposure?.objects?.find(o => o.heldBy === slot && o.status === 'carried');
   if (object) return objectWords[object.kind] ?? 'an object';
   return view?.holds?.[slot]?.cells.length ? 'tissue' : null;
+}
+
+// --- the compact hand card (G2) ------------------------------------------------------------------------------------------------------
+export interface HandCardInput {slot: string; tool: string; inserted: boolean; active: boolean; holding: string | null; progress: string | null; stopped: string | null;
+  depth: string | null; depthState?: string; effect: {text: string; tone: NoteTone} | null; selected: boolean}
+export interface HandCardModel {
+  /** Always the first thing on the card: "Left hand". */
+  title: string;
+  tool: string;
+  /** "Inserted · inactive", "Withdrawn". */
+  state: string;
+  /** The lines below the header, in order, at most `handCardLines`: what the hand holds, its progress or why it stopped, the depth cue, the last effect. */
+  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'depth' | 'effect'; text: string; tone?: NoteTone}>;
+}
+/** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
+export const handCardLines = 3;
+export function handCardModel(input: HandCardInput): HandCardModel {
+  const lines: HandCardModel['lines'] = [];
+  if (input.holding) lines.push({kind: 'holding', text: input.holding});
+  if (input.progress) lines.push({kind: 'progress', text: input.progress});
+  else if (input.stopped) lines.push({kind: 'stopped', text: input.stopped});
+  if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
+  if (!input.progress && !input.stopped && input.effect) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
+  return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool,
+    state: input.inserted ? `Inserted · ${input.active ? 'active' : 'inactive'}` : 'Withdrawn', lines};
 }

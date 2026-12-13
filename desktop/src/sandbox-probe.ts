@@ -23,3 +23,14 @@ export function surfaceAhead(tip: readonly number[], axis: readonly number[]): V
   if (!hit || !(hit.distance > 0) || hit.distance > depthRayBackMm + 120) return null;
   return tip.map((v, i) => v + axis[i] * (hit.distance - depthRayBackMm)) as Vec3;
 }
+/** The operative field's camera and pane as the viewer drew them (the `data-steer-projection` of the accepted-tools element), for the
+ * approach rule (sandbox.ts `rankApproaches`) and the faint-instrument rule. Null when no operative field is on screen. */
+export function fieldView(): {camera: {position: number[]; target: number[]; up: number[]; verticalFovDeg: number}; pane: {width: number; height: number}} | null {
+  if (typeof document === 'undefined') return null;
+  const field = document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
+  if (!field?.dataset.steerProjection) return null;
+  try {
+    const camera = JSON.parse(field.dataset.steerProjection), rect = field.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && camera?.position && camera.target && camera.up ? {camera, pane: {width: rect.width, height: rect.height}} : null;
+  } catch { return null; }
+}

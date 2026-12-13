@@ -1869,6 +1869,19 @@ app.on('browser-window-created', (_, win) => {
           const {rawTrace} = report.sandboxSession;
           delete report.sandboxSession.rawTrace;
           if (rawTrace) fs.writeFileSync(path.join(output, 'session-trace.json'), JSON.stringify(rawTrace));
+          // What `scripts/live_tick_profile.py --recorded` reads (G4d): the terminal summary of the episode, with its control trace
+          // (RESECTIONLAB_EPISODE_CONTROL_TRACE=1) and publication profile (RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1), in the fields the --episode session
+          // writes: `episode.ends[].summary`. A session has one episode per Reset, so `episode.ends` holds the last one (it starts from the prepared
+          // start, as a replay must); every episode's end is in `sandboxSession.ends`, and every control trace is also its own file, which the profiler
+          // accepts directly.
+          {
+            const ends = report.sandboxSession.ends ?? [];
+            const withTrace = ends.filter(e => e.summary?.controlTrace);
+            report.episode = {ends: ends.length ? [ends.at(-1)] : [], sessionEpisodes: ends.length,
+              note: 'the last episode of the Sandbox session; sandboxSession.ends holds every episode, control-trace-N.json each trace'};
+            withTrace.forEach((e, i) => fs.writeFileSync(path.join(output, `control-trace-${i + 1}.json`), JSON.stringify(e.summary.controlTrace)));
+            report.sandboxSession.controlTraceFiles = withTrace.map((e, i) => ({file: `control-trace-${i + 1}.json`, episodeId: e.episodeId, ticks: e.summary.controlTrace.ticks, status: e.summary.controlTrace.status}));
+          }
           persist();
         } else if (usabilityMode) {
           report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, until, wait, send, shot,

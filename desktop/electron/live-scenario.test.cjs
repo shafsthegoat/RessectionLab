@@ -185,13 +185,18 @@ test('the session programme is deterministic per seed and stays inside its range
   assert.notEqual(a, JSON.stringify(s.sandboxProgramme(8, 6)));
   assert.notEqual(JSON.stringify(s.sandboxCycle(7, 0)), JSON.stringify(s.sandboxCycle(7, 1)));
   for (const cycle of s.sandboxProgramme(11, 12)) {
-    assert(cycle.idleS >= 8 && cycle.idleS <= 12);
-    assert(cycle.siteA.length >= 3 && cycle.siteA.length <= 5);
+    assert(cycle.idleS >= 3 && cycle.idleS <= 5);
+    assert.equal(cycle.siteA.length, 1);
+    assert.equal(cycle.siteB.strokes.length, 1);
     assert(cycle.siteB.distanceMm >= 6 && cycle.siteB.distanceMm <= 10);
     assert.deepEqual(cycle.hold.tools, ['brain_retractor', 'frazier_suction']);
-    for (const stroke of [...cycle.siteA, ...cycle.holdCut, ...cycle.siteB.strokes, ...cycle.revisit]) {
+    for (const stroke of [...cycle.siteA, ...cycle.siteB.strokes]) {
       assert(stroke.azimuthDeg >= 0 && stroke.azimuthDeg <= 359);
       assert(stroke.advanceMs > 0 && stroke.dwellMs > 0 && stroke.backMs > 0);
+    }
+    // The cuts at a cavity that already exists go deeper: to touching at its floor, then a further 1 to 2 mm.
+    for (const deep of [cycle.holdCut, cycle.revisit]) {
+      assert(deep.deepenMm >= 1 && deep.deepenMm <= 2 && deep.deepenMs >= 1800 && deep.approachMs >= 5000 && deep.nudgePx <= 12);
     }
   }
   // Seeds vary the strokes: not every cycle of one seed has the same first stroke.
@@ -334,4 +339,52 @@ test('a session that ends early, skips a step or lacks a Reset never passes by o
   assert.equal(byId(s.evaluateSessionGates(goodSession({memory: {spanS: 60, renderer: {slopeMiBPerMin: 1}}})), 'memory').status, 'NOT MEASURED');
   // Too few matched inputs cannot give a p95.
   assert.equal(byId(s.evaluateSessionGates(goodSession({total: goodMetrics({inputs: {n: 5, matched: 5, responseMs: {p95: 10}}})})), 'input-latency').status, 'NOT MEASURED');
+});
+
+test('pace: every seeded cycle a to j (with its tray changes, views, Reset and the first cycle\'s leave and return) is expected to fit in 150 s, so 300 s holds one full cycle and 600 s three', () => {
+  assert.equal(s.SESSION_PACE.cycleWallS, 150);
+  for (let seed = 1; seed <= 60; seed++) for (const cycle of s.sandboxProgramme(seed, 4)) {
+    const e = s.cycleEstimateS(cycle, {first: cycle.index === 0});
+    assert(e.totalS <= s.SESSION_PACE.cycleWallS, `seed ${seed} cycle ${cycle.index}: ${e.totalS} s (${e.scriptedS} scripted + ${e.fixedS} fixed)`);
+    assert(e.scriptedS >= 25, 'coverage kept: the scripted work is not emptied');
+  }
+  // 300 s hold a full cycle and the cycles fit as many times as 600 s need
+  const per = s.cycleEstimateS(s.sandboxCycle(20261203, 0), {first: true}).totalS;
+  assert(300 / per >= 1 && 600 / per >= 3, `a cycle of ${per} s gives ${Math.floor(300 / per)} in 300 s and ${Math.floor(600 / per)} in 600 s`);
+});
+
+test('the programme names every step the Free session needs, with x (grasp and extract) as one of them', () => {
+  assert.deepEqual(s.SESSION_STEPS.map(x => x.id), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'x']);
+});
+
+test('the gate table prints one row per gate and, for each FAIL, its three worst 10 s windows with their phase', () => {
+  const windows = [[0, 'idle', 40.1, 62, 0], [10, 'cut', 31.2, 48, 0], [20, 'exchange', 35.5, 25, 1], [30, 'cut', 39.9, 60, 0], [40, 'hold-cut', 22.0, 31, 0]].map(([start, phase, tps, fps, probe]) =>
+    ({start: start * 1000, end: (start + 10) * 1000, seconds: 10, partial: false, phase, ticksPerSecond: tps, fps, probe, inputs: {matched: 3, responseMs: {p95: 50 + start}, counts: {unexplained: 0}}, staleFrames: 0, owedTicks: {mean: 1}}));
+  windows.push({start: 50000, end: 52000, seconds: 2, partial: true, phase: 'cut', ticksPerSecond: 1, fps: 1});
+  const gates = [{id: 'simulation-rate', gate: 'Simulation at least 1x', target: 'ticks/s ≥ 39.6', measured: 'session 36.1 ticks/s', status: 'FAIL'},
+    {id: 'frames', gate: 'At least 30 frames per second', target: 'fps ≥ 30', measured: 'session 50 fps', status: 'PASS'},
+    {id: 'memory', gate: 'No unbounded memory growth', target: '≤ 10 MiB/min', measured: 'no samples', status: 'NOT MEASURED'},
+    {id: 'programme', gate: 'Programme', target: 'every step', measured: 'a✓ b✓', status: 'FAIL'}];
+  const worst = s.worstWindows('simulation-rate', windows);
+  assert.deepEqual(worst.map(w => [w.at, w.phase, w.value]), [[40, 'hold-cut', 22], [10, 'cut', 31.2], [20, 'exchange', 35.5]], 'the three lowest full windows, the partial one left out');
+  assert.equal(worst[2].probe, true);
+  const table = s.sessionGateTable(gates, windows, {size: '1440 × 900'});
+  const rows = table.split('\n').filter(l => l.startsWith('| ') && !l.startsWith('| Gate'));
+  assert.equal(rows.length, 4);
+  assert.match(rows[0], /Programme|Simulation rate \| ≥ 39.6 ticks\/s/);
+  assert.match(rows[0], /^\| Simulation rate \| ≥ 39.6 ticks\/s, ≥ 0.99× \(session and every 10 s\) \| session 36.1 ticks\/s \| FAIL \|/);
+  assert.match(rows[2], /NOT MEASURED \|$/);
+  assert.match(table, /FAIL Simulation rate: worst 10 s windows @40 s \(hold-cut\) 22 ticks\/s; @10 s \(cut\) 31.2 ticks\/s; @20 s \(exchange, view\) 35.5 ticks\/s/);
+  assert.match(table, /FAIL Programme: not a per-window measure/);
+  assert.doesNotMatch(table, /FAIL Frames/, 'a PASS has no window list');
+  const wide = s.sessionGateTable(gates, windows, {withoutProbe: gates.map(g => ({...g, status: g.id === 'simulation-rate' ? 'PASS' : g.status}))});
+  assert.match(wide, /Without the view windows/);assert.match(wide.split('\n')[2], /FAIL \| PASS \|$/);
+});
+
+test('a deeper cut is judged on touching at the floor and the engine\'s own removal counters', () => {
+  assert.deepEqual(s.judgeDeepCut({reach: {state: 'touching'}, subSamples: 120, cells: 0}), {ok: true, reason: null});
+  assert.deepEqual(s.judgeDeepCut({reach: {state: 'inside'}, subSamples: 0, cells: 3}), {ok: true, reason: null});
+  assert.match(s.judgeDeepCut({reach: {state: 'above'}, subSamples: 50}).reason, /did not reach touching/);
+  assert.match(s.judgeDeepCut({reach: {state: 'touching'}, subSamples: 0, cells: 0}).reason, /no removal/);
+  assert.equal(s.judgeDeepCut({reach: null}).ok, false);
 });

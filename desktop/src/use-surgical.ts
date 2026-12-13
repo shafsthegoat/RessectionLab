@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
-import {bringLimits,bringToStandoff,changeTool,effectNote,goalNote,HandNotes,matchesResetBaseline,planBring,sandboxAutoStart,sandboxBaselineOf,SandboxLifecycle,SessionClock,sandboxStatus,workingSourceText} from './sandbox.ts';
+import {bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripNear,HandNotes,matchesResetBaseline,planBring,sandboxAutoStart,sandboxBaselineOf,SandboxLifecycle,SessionClock,sandboxStatus,shaftAxis,workingSourceText} from './sandbox.ts';
 import type {BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxInputMode,ToolChangePort,ToolChangeStage} from './sandbox.ts';
-import {surfaceAhead} from './sandbox-probe.ts';
+import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
@@ -619,6 +619,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(stopped!==null)setClockS(stopped);
       },
       onEffects:(effects,receivedAt)=>{
+        // The hidden harness judges a cutting step on the engine's own removal counters, as they arrive.
+        if(measure&&ownsEpisode(owner)){
+          const removed=effects.filter(e=>(e.removedSubSamples??0)>0||(e.removedCells??0)>0).map(e=>({slot:e.slot,subSamples:e.removedSubSamples??0,cells:e.removedCells??0}));
+          if(removed.length)liveDetail('surgical-episode-removal',{episodeId:owner.run.id,removed,at:receivedAt});
+        }
         if(!ownsEpisode(owner)||current.current.sandbox===false)return;
         let changed=false;
         for(const effect of effects){
@@ -899,14 +904,19 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     sandboxLifecycle().bring(slot);
     setToolChange(slot,{stage:null,to:'',message:null});
     try{
-      const mate=handNow(owner,mateOf(slot)),view=current.current.result?.view;
-      const planned=planBring(slot,{pointer,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,
+      const mate=handNow(owner,mateOf(slot)),view=current.current.result?.view,mine=handNow(owner,slot);
+      // The grip of a flap the pointer is over (a grasping tool only) is the working point; the approach is chosen so the handle and shaft keep the
+      // centre of the field clear from the camera (sandbox.ts rankApproaches), and the engine admits or refuses every sweep.
+      const grip=gripNear(view,pointer,view?.catalog.find(t=>t.id===mine?.instrument)?.effect);
+      const planned=planBring(slot,{pointer,grip,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
+        otherAxis:mate?.inserted?shaftAxis(mate):null,
         site:handMemory.current.site,baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
-      const result=await bringToStandoff(bringPort(owner),slot,planned.plan,stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
+      const result=await bringWithApproaches(bringPort(owner),slot,[planned.plan,...planned.alternatives],stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
-      if(result.ok)anchorHand(owner,slot,planned.plan.point);
-      if(result.ok&&handNotes.current.take(slot,{text:`At the working point · ${workingSourceText[planned.plan.source]} · ${bringLimits.standoffMm} mm clear`,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&result.plan)anchorHand(owner,slot,result.plan.point);
+      const at=result.plan??planned.plan;
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:`At the working point · ${workingSourceText[at.source]} · ${bringLimits.standoffMm} mm clear`,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{toolBusy.current.delete(slot);}
   }
@@ -928,11 +938,13 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       bring:async(name,working,progress)=>{
         const mate=handNow(owner,mateOf(name)),view=current.current.result?.view;
         // Where the old tool was working; else the rules of F (the hand's last tip, the other hand's tip, the prepared site).
-        const planned=planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,
+        const planned=planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
+          otherAxis:mate?.inserted?shaftAxis(mate):null,
           site:handMemory.current.site,baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
         if(!planned.ok)return {ok:false,message:planned.message};
-        const brought=await bringToStandoff(bringPort(owner),name,planned.plan,progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
-        if(brought.ok)anchorHand(owner,name,planned.plan.point);
+        const brought=await bringWithApproaches(bringPort(owner),name,[planned.plan,...planned.alternatives],progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
+        if(brought.ok&&brought.plan)anchorHand(owner,name,brought.plan.point);
+        if(brought.ok&&brought.note&&handNotes.current.take(name,{text:brought.note,tone:'none'},performance.now()))setNotesVersion(n=>n+1);
         return brought;
       },
       whenHand:(name,ready,ms)=>new Promise<boolean>(resolve=>{

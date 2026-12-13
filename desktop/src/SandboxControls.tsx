@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {MousePointer2,Move3d,Pause,Play,RotateCcw} from 'lucide-react';
 import {LiveManipulation} from './LiveManipulation';
-import {adjacentTool,handKeys,heldWhat,holdingText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
@@ -132,6 +132,36 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
     {confirming&&<p role="alert" className="sandbox-confirm"><span>Reset discards everything done in this Sandbox session.</span>
       <button type="button" aria-label="Confirm reset" onClick={()=>{setConfirming(false);void sandbox.reset();}}>Reset</button>
       <button type="button" onClick={()=>setConfirming(false)}>Keep working</button></p>}
+    <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
+      const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
+      const keys=handKeys(tool,suctionGripAvailable(view,slot));
+      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
+      const note=sandbox.handNote(slot),change=sandbox.toolChanges[slot];
+      const model=handCardModel({slot,tool:tool?.name??hand.instrument,inserted:hand.inserted,active:!!hand.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
+        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depth.cue.text:null,effect:note,selected:c.slot===slot});
+      return <div key={slot} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
+        <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
+          title={(c.slot===slot?'Selected · Tab takes the other hand':'Take this hand (Tab)')+' · '+model.tool}>
+          <strong>{slot} hand</strong><span>{model.tool}</span>
+        </button>
+        <div className="sandbox-hand-row">
+          <small className="sandbox-hand-state">{model.state}</small>
+          <div className="sandbox-hand-actions">
+            <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!hand.inserted||!running||working||sandbox.pausing||changing}
+              title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
+              onClick={()=>c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'})}>Withdraw</button>
+            <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!running||working||sandbox.pausing||changing||live?.grip||live?.held}
+              title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"
+              onClick={()=>bringTo(slot)}><span>Bring</span><kbd>F</kbd></button>
+          </div>
+        </div>
+        {model.lines.map(line=>line.kind==='holding'?<small key="holding" className="sandbox-holding" aria-label={`${handName(slot)} holding`}>{line.text}</small>
+          :line.kind==='progress'?<small key="progress" className="sandbox-progress" aria-label={`${handName(slot)} progress`}>{line.text}</small>
+          :line.kind==='stopped'?<small key="stopped" className="sandbox-reason" role="alert" aria-label={`${handName(slot)} tool change stopped`} title={line.text}>{line.text}</small>
+          :line.kind==='depth'?<small key="depth" className="sandbox-depth" role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
+          :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={line.text}>{line.text}</small>)}
+      </div>;
+    })}</div>
     </div>
     <div role="group" aria-label="Input mode" className="practice-mode sandbox-mode">
       <button type="button" aria-pressed={operate} onClick={()=>sandbox.setMode('operate')} title="Steer the selected instrument (M toggles)">
@@ -139,32 +169,6 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
       <button type="button" aria-pressed={!operate} onClick={()=>sandbox.setMode('navigate')} title="Drag moves the camera; no tool input is sent (M toggles)">
         <Move3d size={13} aria-hidden="true"/> Navigate</button>
     </div>
-    <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
-      const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
-      const keys=handKeys(tool,suctionGripAvailable(view,slot));
-      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
-      const note=sandbox.handNote(slot),change=sandbox.toolChanges[slot];
-      return <div key={slot} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
-        <button type="button" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
-          title={c.slot===slot?'Selected · Tab takes the other hand':'Take this hand (Tab)'}>
-          <strong>{slot} hand</strong><span>{tool?.name??hand.instrument}</span>
-          <small>{hand.inserted?'Inserted':'Withdrawn'}{hand.active?' · active':hand.inserted?' · inactive':''}</small>
-        </button>
-        {holding&&<small className="sandbox-holding" aria-label={`${handName(slot)} holding`}>{holding}</small>}
-        {change?.stage&&<small className="sandbox-progress" aria-label={`${handName(slot)} progress`}>{toolChangeText[change.stage]}</small>}
-        {!change?.stage&&change?.message&&<small className="sandbox-reason" role="alert" aria-label={`${handName(slot)} tool change stopped`}>{change.message}</small>}
-        {c.slot===slot&&depth.cue.text&&<small className="sandbox-depth" role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{depth.cue.text}</small>}
-        {!change?.message&&!change?.stage&&note&&<small className={'sandbox-effect is-'+note.tone} role="status" aria-label={`${handName(slot)} last effect`}>{note.text}</small>}
-        <div className="sandbox-hand-actions">
-          <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!hand.inserted||!running||working||sandbox.pausing||changing}
-            title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
-            onClick={()=>c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'})}>Withdraw</button>
-          <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!running||working||sandbox.pausing||changing||live?.grip||live?.held}
-            title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"
-            onClick={()=>bringTo(slot)}><span>Bring</span><kbd>F</kbd></button>
-        </div>
-      </div>;
-    })}</div>
     <ToolTray c={c} slot={c.slot} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
     <DepthChip cue={depth.cue} tip={depth.tip}/>

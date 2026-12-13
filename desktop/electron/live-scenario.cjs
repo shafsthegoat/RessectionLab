@@ -460,30 +460,61 @@ const SESSION_STEPS = [
   {id: 'g', name: 'return to A and cut further', phase: 'cut'},
   {id: 'h', name: 'bipolar from the tray, Space once', phase: 'bipolar'},
   {id: 'i', name: 'Pause and Resume', phase: 'pause'},
-  {id: 'j', name: 'Reset through the button and its confirmation', phase: 'reset'}];
+  {id: 'j', name: 'Reset through the button and its confirmation', phase: 'reset'},
+  {id: 'x', name: 'tumor forceps grasp and extract (X)', phase: 'hold'}];
 const SESSION_PHASES = ['idle', 'cut', 'hold-cut', 'fluid', 'exchange', 'bipolar', 'pause', 'reset'];
 const SESSION_LIMITS = {ticksPerSecond: 39.6, simulatedOverWall: .99, fps: 30, p95Ms: 100, minMatched: 20, memorySlopeMiBPerMin: 10,
   memoryMinSpanS: 120, minWindowSeconds: 2, resetClockS: 6, resetShortS: 180};
 
-/** One seeded cycle of the programme. Directions, depths and dwell vary with the seed; the same seed gives the same programme. */
+/** What one full cycle may cost (G4a, December 13): a cycle a to j, with its tool changes, views and Reset, fits in `cycleWallS` seconds of wall
+ * time at the product's present pace, so a 300 s session completes at least one full cycle and its Resets and a 600 s session three. The
+ * fixed costs are measured on the product (m2f s2/s3: a tray change with its bring took 6.3 to 6.8 s; a requestView 3.3 s; a Reset 2.6 s to
+ * running); the scripted waits of a seeded cycle are added to them by `cycleEstimateS` and checked against the budget in the tests. */
+const SESSION_PACE = {cycleWallS: 150, trayChangeS: 7, trayChangesPerCycle: 7, viewS: 3.4, viewsPerCycle: 3, resetS: 6, bringS: 2.5, bringsPerCycle: 2,
+  touchingS: 3.5, touchingsPerCycle: 2, pauseLeaveS: 4, wheelS: 1.3, clearHandS: 3.5, clearHandsPerCycle: 2,
+  /** The expected seconds of the advance to touching of a deeper stroke (a held W, polled every 120 ms; `approachMs` is its cap). */
+  deepApproachS: 3.5};
+/** The scripted seconds of one stroke of the harness (live-episode-session.cjs `stroke`): the nudge drag, the advance with Space held from 0.6 s, the
+ * lateral sweep, the dwell, the back-out of 85 % of the advance, and the rest. */
+const strokeSeconds = k => (3 * 275 + 300 + 2000 + k.advanceMs + k.sweepMs + k.dwellMs * .7 + (2000 + k.advanceMs) * .85 + k.restMs * .7) / 1000;
+/** The scripted seconds of one deeper stroke (`deepStroke`): the nudge drag, the advance to touching (a held W; `approachMs` is its cap and
+ * `SESSION_PACE.deepApproachS` what it is expected to take), the further `deepenMs` with W and Space held, the sweep, the dwell and the back-out of 85 %. */
+const deepStrokeSeconds = k => (3 * 275 + 300 + k.deepenMs + k.sweepMs + k.dwellMs * .7 + k.restMs * .7) / 1000 + SESSION_PACE.deepApproachS + (SESSION_PACE.deepApproachS + k.deepenMs / 1000) * .85;
+/** The seconds a seeded cycle is expected to take: its scripted waits plus the product's fixed costs. */
+function cycleEstimateS(spec, {first = false} = {}) {
+  const P = SESSION_PACE;
+  const scripted = spec.idleS + spec.siteA.reduce((a, k) => a + strokeSeconds(k), 0) + P.wheelS
+    + spec.hold.holdMs / 1000 + deepStrokeSeconds(spec.holdCut) + (spec.fluid.approachMs * 2 + spec.fluid.irrigateMs + spec.fluid.aspirateMs) / 1000
+    + spec.siteB.strokes.reduce((a, k) => a + strokeSeconds(k), 0) + deepStrokeSeconds(spec.revisit)
+    + (spec.bipolar.approachMs + spec.bipolar.spaceMs) / 1000 + spec.pauseS + P.pauseLeaveS * (first ? 1 : 0);
+  const fixed = P.trayChangeS * P.trayChangesPerCycle + P.viewS * P.viewsPerCycle + P.resetS + P.bringS * P.bringsPerCycle + P.touchingS * P.touchingsPerCycle + P.clearHandS * P.clearHandsPerCycle;
+  return {scriptedS: Math.round(scripted * 10) / 10, fixedS: Math.round(fixed * 10) / 10, totalS: Math.round((scripted + fixed) * 10) / 10};
+}
+
+/** One seeded cycle of the programme. Directions, depths and dwell vary with the seed; the same seed gives the same programme. Coverage is every step
+ * of the table above; the dwell and the stroke counts are short enough for `SESSION_PACE.cycleWallS`. */
 function sandboxCycle(seed, index) {
   const r = random(((seed >>> 0) + 1) * 2654435761 + (index + 1) * 40503);
   for (let i = 0; i < 4; i++) r();
   const between = (a, b) => Math.round(a + r() * (b - a));
   const tenth = (a, b) => Math.round((a + r() * (b - a)) * 10) / 10;
   const strokes = (min, max, scale = 1) => Array.from({length: between(min, max)}, () => ({
-    azimuthDeg: between(0, 359), nudgePx: between(10, 24), advanceMs: Math.round(between(700, 1500) * scale),
-    dwellMs: Math.round(between(1200, 3000) * scale), sweepMs: between(300, 900), backMs: between(600, 1400), restMs: between(400, 900)}));
+    azimuthDeg: between(0, 359), nudgePx: between(10, 24), advanceMs: Math.round(between(500, 1000) * scale),
+    dwellMs: Math.round(between(600, 1200) * scale), sweepMs: between(300, 600), backMs: between(600, 1400), restMs: between(300, 500)}));
+  // A cut at the depth of an existing cavity removes almost nothing: the deeper stroke advances until the cue says touching (the cavity floor), then
+  // cuts a further 1 to 2 mm, and is judged on the engine's own removal counters.
+  const deep = () => ({azimuthDeg: between(0, 359), nudgePx: between(6, 12), approachMs: between(5000, 7000), deepenMm: tenth(1, 2), deepenMs: between(1800, 2400),
+    sweepMs: between(300, 600), dwellMs: between(500, 900), restMs: between(300, 500)});
   return {index, seed,
-    idleS: between(8, 12),
-    siteA: strokes(3, 5),
-    hold: {tools: ['brain_retractor', 'frazier_suction'], reachMs: between(2000, 3500), holdMs: between(1500, 2500)},
-    holdCut: strokes(1, 2),
-    fluid: {irrigateMs: between(1500, 3000), aspirateMs: between(2000, 3500), approachMs: between(1200, 2200)},
-    siteB: {azimuthDeg: between(0, 359), distanceMm: tenth(6, 10), strokes: strokes(2, 3, .8)},
-    revisit: strokes(2, 3, .8),
-    bipolar: {approachMs: between(1200, 2200), spaceMs: between(800, 1500)},
-    pauseS: 3};
+    idleS: between(3, 4),
+    siteA: strokes(1, 1, 1.25),
+    hold: {tools: ['brain_retractor', 'frazier_suction'], reachMs: between(2000, 3500), holdMs: between(1200, 1800)},
+    holdCut: deep(),
+    fluid: {irrigateMs: between(1000, 1600), aspirateMs: between(1200, 1800), approachMs: between(800, 1200)},
+    siteB: {azimuthDeg: between(0, 359), distanceMm: tenth(6, 10), strokes: strokes(1, 1, .9)},
+    revisit: deep(),
+    bipolar: {approachMs: between(800, 1200), spaceMs: between(600, 900)},
+    pauseS: 2};
 }
 function sandboxProgramme(seed, cycles = 8) { return Array.from({length: cycles}, (_, index) => sandboxCycle(seed, index)); }
 
@@ -638,7 +669,63 @@ function sessionGateText(rows) {
   return rows.map(r => `${r.status.padEnd(12)} ${r.gate}: ${r.measured} [target ${r.target}]${r.note ? ` (${r.note})` : ''}`);
 }
 
-module.exports = {SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, evaluatePersistence, combinePersistence,
+/** The window measure behind each gate that has one: `value(window)`, the direction of "worse", and its unit. Gates without a per-window measure
+ * (the programme, memory, persistence) have none. */
+const WINDOW_MEASURES = {
+  'simulation-rate': {unit: 'ticks/s', worse: 'low', value: w => w.ticksPerSecond},
+  backlog: {unit: 'owed ticks (mean)', worse: 'high', value: w => w.owedTicks?.mean},
+  frames: {unit: 'fps', worse: 'low', value: w => w.fps},
+  'input-latency': {unit: 'ms p95', worse: 'high', value: w => w.inputs?.matched > 0 ? w.inputs.responseMs?.p95 : null},
+  'input-accounting': {unit: 'unexplained inputs', worse: 'high', value: w => w.inputs?.counts?.unexplained},
+  'stale-geometry': {unit: 'stale frames', worse: 'high', value: w => w.staleFrames}};
+/** The `n` worst full 10 s windows for a gate, each with its phase: [{at (s), phase, value, unit, probe}]. */
+function worstWindows(id, windows, n = 3, limits = SESSION_LIMITS) {
+  const m = WINDOW_MEASURES[id];
+  if (!m) return [];
+  return (windows ?? []).filter(w => !w.partial && w.seconds >= limits.minWindowSeconds && Number.isFinite(m.value(w)))
+    .sort((a, b) => m.worse === 'low' ? m.value(a) - m.value(b) : m.value(b) - m.value(a)).slice(0, n)
+    .map(w => ({at: Math.round(w.start / 1000), phase: w.phase ?? '-', value: Math.round(m.value(w) * 100) / 100, unit: m.unit, probe: !!w.probe}));
+}
+/** The verdict on one deeper stroke (G4b), from what the harness read: the cue at the end of the advance and the engine's own removal counters. A cut at
+ * the depth of the existing cavity removes almost nothing, so a stroke counts only when it reached touching at the floor and the engine then reported
+ * removal; the counters are the engine's inputEffects rows, never the drawn frame. */
+function judgeDeepCut({reach, subSamples = 0, cells = 0}) {
+  if (!reach || !(reach.state === 'touching' || reach.state === 'inside')) return {ok: false, reason: 'the advance did not reach touching at the cavity floor'};
+  if (!(subSamples > 0 || cells > 0)) return {ok: false, reason: 'the engine reported no removal for the deeper cut'};
+  return {ok: true, reason: null};
+}
+/** Short names and targets for the status page (the full words stay in `gates`). */
+const GATE_SHORT = {
+  programme: ['Programme', 'every step, Resets, leave/return, full duration'],
+  'simulation-rate': ['Simulation rate', '≥ 39.6 ticks/s, ≥ 0.99× (session and every 10 s)'],
+  backlog: ['Backlog', 'owed ticks not growing'],
+  frames: ['Frames', '≥ 30 fenced fps (session and worst 10 s)'],
+  'input-latency': ['Input latency', 'p95 < 100 ms, ≥ 20 matched'],
+  'input-accounting': ['Input accounting', 'no lost, no unexplained'],
+  'stale-geometry': ['Stale geometry', 'zero frames'],
+  memory: ['Memory', '≤ 10 MiB/min per process, ≥ 120 s'],
+  'persistence-removal': ['Removal kept at A', 'count and cells not fewer'],
+  'persistence-hold': ['Hold kept', 'same hold cells'],
+  'persistence-liquid': ['Liquid ledger', 'present at both ends'],
+  'persistence-growth': ['Cut adds removal', 'count grows'],
+  'persistence-reset': ['Reset', 'baseline state, no removal, no holds, clock < 6 s']};
+/** The compact gate table of one size, for the status page: gate, target, measured, PASS/FAIL/NOT MEASURED, and under it the three worst 10 s windows
+ * (with their phase) of every FAIL. `withoutProbe` (the gates recomputed without the windows of the persistence views) adds one column. */
+function sessionGateTable(gates, windows, {size = '', withoutProbe = null} = {}) {
+  const cell = v => String(v ?? '').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+  const other = new Map((withoutProbe ?? []).map(r => [r.id, r]));
+  const lines = [`${size ? `**${size}**\n\n` : ''}| Gate | Target | Measured | Result |${withoutProbe ? ' Without the view windows |' : ''}`, `|---|---|---|---|${withoutProbe ? '---|' : ''}`];
+  const name = r => (GATE_SHORT[r.id] ?? [r.gate, r.target])[0], target = r => (GATE_SHORT[r.id] ?? [r.gate, r.target])[1];
+  for (const r of gates) lines.push(`| ${cell(name(r))} | ${cell(target(r))} | ${cell(r.measured)} | ${r.status} |${withoutProbe ? ` ${other.get(r.id)?.status ?? '-'} |` : ''}`);
+  for (const r of gates.filter(r => r.status === 'FAIL')) {
+    const worst = worstWindows(r.id, windows);
+    lines.push('', `FAIL ${cell(name(r))}: ` + (worst.length ? 'worst 10 s windows ' + worst.map(w => `@${w.at} s (${w.phase}${w.probe ? ', view' : ''}) ${w.value} ${w.unit}`).join('; ')
+      : WINDOW_MEASURES[r.id] ? 'no full window measured it' : 'not a per-window measure'));
+  }
+  return lines.join('\n');
+}
+
+module.exports = {judgeDeepCut, worstWindows, sessionGateTable, SESSION_PACE, strokeSeconds, deepStrokeSeconds, cycleEstimateS, SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, evaluatePersistence, combinePersistence,
   evaluateSessionGates, sessionGateText, GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
   memoryBreakdown, deriveTargets, scenarioPlan, gestureSchedule,
   staleGeometry, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};

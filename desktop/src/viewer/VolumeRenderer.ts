@@ -37,7 +37,8 @@ import {LabelTextureUpdates} from './labelTextureUpdates';
 import {MAX_ENGINE_REFERENCE_BYTES} from './engineImplicitSurface';
 import type {EnginePartitionRequest,EngineSurfaceReference} from './engineImplicitSurface';
 import {HOST_BRAIN_KINDS,HOST_HEAD_KINDS} from './hostSurfaceFairing';
-import {installCropSection,presentParkedTool} from './hostSceneDisplay';
+import {installCropSection,presentFaintTool,presentParkedTool} from './hostSceneDisplay';
+import {occludesWorkingPoint} from '../sandbox.ts';
 import {SectionCap} from './sectionCap';
 import {modeledAnatomy} from './modeledAnatomy';
 import {maskSurface} from './surface';
@@ -2807,6 +2808,26 @@ export class VolumeRenderer {
     for(const resolve of (this.deferredWaiters??=[]).splice(0))resolve();
   }
 
+  /** Sandbox: the other hand's instrument is drawn faint (the ghost's translucency) while any section of it lies between the camera and the
+   * selected hand's working point (sandbox.ts `occludesWorkingPoint`), so the tip region is never hidden by it. Read-only: it changes
+   * only the materials of the accepted tool, and only in a live episode with both hands in the field. */
+  private fadeOccludingTools(width:number,height:number){
+    const interaction=this.surgicalInteraction,view=interaction?.view,slots=this.surgicalSlots;
+    if(!slots?.size)return;
+    const live=!!view?.episodeDisplay&&!interaction?.preview&&!interaction?.readOnly;
+    const selected=live?slots.get(interaction!.selectedSlot)?.group:undefined;
+    let changed=false;
+    for(const [name,{group}] of slots){
+      let faint=false;
+      if(selected&&name!==interaction!.selectedSlot&&group.visible&&selected.visible&&!group.userData.parked&&!selected.userData.parked&&width>0&&height>0){
+        const quaternion=new THREE.Quaternion().copy(group.quaternion),axis=new THREE.Vector3(0,0,1).applyQuaternion(quaternion).normalize();
+        faint=occludesWorkingPoint({camera:{position:this.camera.position.toArray(),target:this.controls.target.toArray(),up:this.camera.up.toArray(),
+          verticalFovDeg:this.camera.getEffectiveFOV()},pane:{width,height}},selected.position.toArray(),{tip:group.position.toArray(),axis:axis.toArray()});
+      }
+      if(presentFaintTool(group,faint))changed=true;
+    }
+    if(changed)this.requestRender();
+  }
   private advanceSurgicalAnimation(now:number):boolean {
     let animation=this.surgicalAnimation;
     let workingPart=false;
@@ -3765,6 +3786,7 @@ export class VolumeRenderer {
     // After the stage commit: the cavity box the shadow covers is the one drawn in this frame.
     this.fitOperativeShadowCamera();
     const surgicalAnimationActive=this.advanceSurgicalAnimation(performance.now());
+    this.fadeOccludingTools(this.panes.anatomy.clientWidth,this.panes.anatomy.clientHeight);
     // Capture before any synchronous telemetry listener can replace the view.
     const publication=this.pendingSurgicalPublication,renderedView=this.surgicalInteraction?.preview??this.surgicalInteraction?.view??null;
     const wallStatus=this.sourceScene?.episodeWallStatus??null;
