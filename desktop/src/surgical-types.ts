@@ -207,6 +207,7 @@ export interface SurgicalResponse {
   walkthroughCue?:import('./WalkthroughCue').PracticeCue;
   practiceAdmission?:{available:boolean;reason:string|null;checkpointSeal:string|null};
   practiceEpisode?:SurgicalPracticeEpisode;
+  preparedViewOnlyReason?:string;
   practiceMetrics?:{originalTargetVolumeMm3:number|null;nonTargetBrainRemovedMm3:number|null};
   savedStateResume?:SavedStateResume;
 }

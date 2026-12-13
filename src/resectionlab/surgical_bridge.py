@@ -834,6 +834,14 @@ def live_transaction_step(session, transaction, args, request):
 
 
 # --- persistent episode (stepping revision 3): one writer, commits at boundaries --------------------------------
+def _view_only_opening(artifacts):
+    """A failed full-profile approach admits inspection, including after save/reopen."""
+    access = artifacts.get('preparedCusaAccess')
+    if isinstance(access, (dict, MappingProxyType)) and access.get('cusaAccess') == 'view-only':
+        return str(access.get('cusaAccessReason') or 'No clear path for the full CUSA profile was found.')
+    return None
+
+
 def episode_admit(session, identity, episode, expected_state_id):
     """The cached engine of an editable revision-3 practice endpoint for a persistent episode (surgical_live_loop).
 
@@ -860,6 +868,8 @@ def episode_admit(session, identity, episode, expected_state_id):
             or record['position'] != len(engine.actions)
             or record['position'] != len(record['branches'][episode]['actions'])):
         raise ValueError('EPISODE_STALE: a persistent episode runs on the exact editable practice endpoint')
+    if _view_only_opening(entry.artifacts):
+        raise ValueError('PREPARED_FIELD_VIEW_ONLY: choose a different approach in Plan.')
     if 'nativeStudyReplay' in entry.artifacts or any(record.get(key) for key in _TRANSACTION_EXCLUDED_RECORD):
         raise ValueError('EPISODE_UNAVAILABLE: this record admits replay or planning only')
     if type(engine) is not SurgicalEngine or '_resident' in engine.__dict__:
@@ -1168,7 +1178,12 @@ def _assembler(session, args, identity, record, engine, outcome, *, artifacts, c
                     result['walkthroughCue'] = cue
             if record['position'] != len(record['branches'][record['branchId']]['actions']):
                 result['readOnly'] = True
-        if study_replay:
+        restriction = _view_only_opening(artifacts)
+        if restriction:
+            result['readOnly'] = True
+            result['preparedViewOnlyReason'] = restriction
+            result['practiceAdmission'] = practice.refusal(restriction)
+        elif study_replay:
             result['practiceAdmission'] = practice.refusal('This source-bound imported recording permits replay only.')
         elif entry is None:
             result['practiceAdmission'] = practice.refusal('Open a verified case checkpoint to start practice.')
@@ -1456,6 +1471,8 @@ def _dispatch(session, operation, args, request, progress):
                        'suggestPreparation','generatePreparations','previewPreparation','applyPreparation','seekFrame', *PREFIX_COMMANDS}:
         raise ValueError('Unsupported surgical command')
     study_replay = artifacts.get('nativeStudyReplay')
+    if _view_only_opening(artifacts) and command not in {'inspect', 'resumeSavedState', 'seek', 'seekFrame'}:
+        raise ValueError('PREPARED_FIELD_VIEW_ONLY: choose a different approach in Plan.')
     if 'nativeStudyReplay' in artifacts:
         # Archived receipts are restrictions only. Every displayed frame still
         # comes from native reconstruction. Other branches need their own join.

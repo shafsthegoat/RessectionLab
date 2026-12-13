@@ -4,6 +4,7 @@ import type {IntegratedItem,PracticeConfiguration,PracticeFluidLaw,SteppingChoic
 import {SelectedPlanResult} from './SelectedPlanResult';
 import {SurgicalMovieExport} from './SurgicalMovieExport';
 import {ExposureControls} from './ExposureControls';
+import {cusaAccessMessage} from './operative-exposure-types';
 import {ResectionAssessmentPanel} from './ResectionAssessmentPanel';
 import {SurgicalWorkflow} from './SurgicalWorkflow';
 import {workflowPlannerOptions} from './surgical-workflow-data';
@@ -436,7 +437,10 @@ export function SurgicalPanel({c,preparedEntry=false,studyRecording=false,onFixt
     })}</div>
     {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry={preparedEntry}
       draft={c.pending||readOnly||playing||c.preview?undefined:point=>c.setPose({...c.pose,position:[...point]})}/>}
-    {practice&&<PracticeControls key={r!.branchId} c={c} preparedEntry={preparedEntry} modelDetails={preparedEntry?modelDetails:undefined}
+    {r?.preparedViewOnlyReason&&<p role="status" className="surgical-warning" aria-label="View-only opening">
+      <strong>View only.</strong> {cusaAccessMessage(r.preparedViewOnlyReason)} Choose another corridor in Plan to use instruments.
+    </p>}
+    {practice&&!r?.preparedViewOnlyReason&&<PracticeControls key={r!.branchId} c={c} preparedEntry={preparedEntry} modelDetails={preparedEntry?modelDetails:undefined}
       blocked={position<steps||c.pending||playing||readOnly||!!c.preview||!!v.planarBladeManeuver} params={params} duration={duration} settings={poseSettings}/>}
     {practice&&v.planarBladeManeuver&&<PlanarBladeManeuverPanel c={c} disabled={playing||readOnly} pause={()=>{setPlaying(false);c.pauseFullCase();}}/>}
     {!practice&&!studyRecording&&<><details><summary>Exchange instrument</summary><input aria-label="Search instruments" placeholder="Search instruments…" value={search} onChange={e=>setSearch(e.target.value)}/>

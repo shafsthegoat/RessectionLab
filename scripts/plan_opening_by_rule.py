@@ -308,7 +308,9 @@ def prepared_corridor(host, package, start, opening_rule, proposed):
             reason = 'The earlier opening did not pass the exposure checks.'
         if reason not in reasons:
             reasons.append(reason)
-    if np.linalg.norm(entry - np.asarray(proposed['entry'])) > .05:
+    if start['standOff'].get('cusaStandoffPlannedOnly'):
+        reasons.append('This projection uses the proposed instrument axis. Both hands remain withdrawn.')
+    elif np.linalg.norm(entry - np.asarray(proposed['entry'])) > .05:
         reasons.append('The instrument was positioned on a clear site on registered cortex inside the opening.')
     larger = (opening_rule.get('chosen') or {}).get('requestedBoneRadiusMm')
     requested_window = None

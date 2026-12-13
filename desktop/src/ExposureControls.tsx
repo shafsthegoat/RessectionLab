@@ -15,12 +15,15 @@ export function ExposureControls({exposure, draft, preparedEntry=false}: {
   const [selected, select] = useState<ExposureBodyName>('scalp');
   const body = exposure.bodies[selected];
   const prepared = exposure.preparedExposure;
+  const losses = prepared ? bodyNames.filter(name=>exposure.bodies[name].removedCells?.length) : [];
   const vascularLabel = prepared?.missingLayers.includes('angiography_vessel')?'vessels':'vessel completeness';
   const carried = exposure.objects.filter(item => item.status === 'carried').length;
   const retrieved = exposure.objects.filter(item => item.status === 'retrieved').length;
   const placed = exposure.objects.length - carried - retrieved;
   const Inspection=preparedEntry?'details':Fragment;
-  return <section className="exposure-controls" aria-label="Operative exposure">
+  return <section className="exposure-controls" aria-label="Operative exposure"
+    data-removed-sources={prepared?JSON.stringify(Object.fromEntries(bodyNames.map(name=>
+      [name,exposure.bodies[name].removedCells?.length??0]))):undefined}>
     <header><h3>Operative exposure</h3>
       <span>{exposure.complete
         ? 'Closure complete'
@@ -33,6 +36,10 @@ export function ExposureControls({exposure, draft, preparedEntry=false}: {
       {preparedEntry?<>{' '}· Opening and dura assumed from the reconstruction.<br/>UNKNOWN · tracts, function, {vascularLabel}</>:
         <>{' '}· Provenance: {prepared.provenance} ({prepared.mode}, {prepared.rule.normalSource})
         {' '}· UNKNOWN layers: {prepared.missingLayers.length > 0 ? prepared.missingLayers.map(describe).join(', ') : 'none'}</>}
+    </p>}
+    {!!losses.length&&<p className="surgical-warning" role="status" aria-label="Exposure tissue removed">
+      <strong>Exposure tissue removed.</strong> The committed field shows loss from {losses.map(name=>
+        titles[name].toLowerCase()).join(', ')}. Check the instrument path before continuing.
     </p>}
     <Inspection>{preparedEntry&&<summary>Inspect exposure</summary>}
     {preparedEntry&&prepared&&<p className="surgical-note">{prepared.provenance} ({prepared.mode}, {prepared.rule.normalSource})

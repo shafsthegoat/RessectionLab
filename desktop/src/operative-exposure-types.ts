@@ -3,6 +3,22 @@ import type {Point3} from './viewer/coordinates';
 /** Accepted research exposure state. Source IDs index scene.shape in C order;
  * positions, vector axes and fixture locations use the scene's patient RAS. */
 export type ExposureBodyName = 'scalp' | 'bone' | 'dura';
+
+/** Keep engine refusal codes in the receipt and explain the obstacle in Plan and Rehearse. */
+export function cusaAccessMessage(reason?:string) {
+  const [code,layer]=reason?.split(':')??[];
+  switch(code){
+    case 'REFLECTED_OR_PARKED': return 'Moved tissue blocks the CUSA path'+(layer?' ('+layer.trim()+').':'.');
+    case 'RETAINED': return 'The CUSA path crosses retained tissue'+(layer?' ('+layer.trim()+').':'.');
+    case 'SHAFT_COLLISION': return 'The CUSA shaft or handpiece would collide with tissue.';
+    case 'RETAINING_STAY': return 'A retaining stay blocks the CUSA path.';
+    case 'OUTSIDE_DURAL_FOOTPRINT': return 'The CUSA does not fit through the opening in the dura.';
+    case 'PROTECTED_STRUCTURE': return 'The CUSA path crosses a protected structure.';
+    case 'STANDOFF_SURFACE_UNKNOWN': return 'The cortical surface could not be located along this axis.';
+    case 'CUSA_STANDOFF_REMOVED_TISSUE': return 'The trial insertion removed tissue.';
+    default: return 'Preparation could not establish a clear path for the full CUSA profile.';
+  }
+}
 export interface OperativeExposureBody {
   cells: number[];
   /** Original body identities excluded from the parallel cells / centersMm arrays. */

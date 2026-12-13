@@ -32,8 +32,8 @@ def test_prepared_start_searches_the_dural_footprint_with_the_same_clearance_gua
     landmarks = {'corticalContactRasMm': centre}
     queries = []
 
-    def blocker(current_engine, site, *, check_vessels):
-        assert current_engine is engine and check_vessels
+    def blocker(current_engine, site, *, check_vessels, full_profile):
+        assert current_engine is engine and check_vessels and full_profile
         queries.append(site.tolist())
         return 'REFLECTED_OR_PARKED:Dura (assumed)' if site[0] == 0. else None
 
@@ -42,11 +42,12 @@ def test_prepared_start_searches_the_dural_footprint_with_the_same_clearance_gua
         (np.asarray(marks['corticalContactRasMm']), None)
     ]))
     monkeypatch.setattr(surgical_operative_exposure, 'prepared_corridor_blocker', blocker)
-    selected, posed_landmarks, refused = guarded_prepared_site(engine, landmarks, lambda: None)
+    selected, posed_landmarks, refused, reason = guarded_prepared_site(engine, landmarks, lambda: None)
     assert selected == outer and posed_landmarks['corticalContactRasMm'] == outer
     assert landmarks['corticalContactRasMm'] == centre
     assert queries == [centre, outer]
     assert refused == [{'siteRasMm': centre, 'reason': 'REFLECTED_OR_PARKED:Dura (assumed)'}]
+    assert reason is None
 
 
 def test_prepared_working_site_prefers_a_clear_cone_and_near_normal_surface(monkeypatch):
@@ -64,11 +65,12 @@ def test_prepared_working_site_prefers_a_clear_cone_and_near_normal_surface(monk
     monkeypatch.setattr(exposure, 'prepared_corridor_blocker', lambda *_, **_options: None)
     monkeypatch.setattr(exposure, 'prepared_working_cone',
                         lambda _engine, site, **_options: 0. if site[0] == 0. else 6.)
-    site, registered, refused = rehearsal.guarded_prepared_site(
+    site, registered, refused, reason = rehearsal.guarded_prepared_site(
         SimpleNamespace(scene=None), landmarks, lambda: None, working_field=True,
     )
     assert site == usable.tolist() and registered['corticalContactRasMm'] == site
     assert not refused
+    assert reason is None
 
 
 @pytest.fixture(scope='module')

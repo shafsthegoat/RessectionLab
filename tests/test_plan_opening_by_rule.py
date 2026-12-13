@@ -278,3 +278,11 @@ def test_prepared_reach_uses_the_saved_footprint_and_working_site(monkeypatch):
     assert result['depthMm'] == 5 and result['straightReachPercent'] == pytest.approx(100. / 3.)
     assert result['nearestVesselMm'] is None
     assert 'The instrument did not fit through the opening in the dura.' in result['reasons']
+    blocked = rule.prepared_corridor(
+        source, 'prepared', {'standOff': {'posedPiaRasMm': [4., 4., 2.], 'cusaStandoffRasMm': [4., 4., 4.],
+                                          'cusaStandoffPlannedOnly': True},
+                             'workingField': {'cusaAccess': 'view-only'}}, {}, proposed)
+    assert blocked['workingField']['cusaAccess'] == 'view-only'
+    assert blocked['straightReachPercent'] == result['straightReachPercent']
+    assert 'Both hands remain withdrawn' in blocked['reasons'][0]
+    assert not any('was positioned' in reason for reason in blocked['reasons'])

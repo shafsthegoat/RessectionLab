@@ -335,13 +335,90 @@ def test_prepared_vessel_declaration_keeps_only_paths_admitted_by_the_patch(monk
                       'refusedPaths': [{'path': 'edge', 'reason': 'EMBEDDED_VESSELS_PATH_OUTSIDE_PATCH'}]}]
 
 
-def test_prepared_start_exchanges_left_drill_for_suction_before_standoff(monkeypatch):
+def test_prepared_corridor_checks_the_proximal_handpiece_against_the_posed_flap():
+    from types import SimpleNamespace
+    from resectionlab.geometry import GeometryScene, capsule_voxel_indices
+    from resectionlab.surgical_occupancy import MaterialOccupancy
+    from resectionlab import surgical_removal_field as removal_field
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+
+    labels = np.zeros((25, 25, 110), dtype=np.int32)
+    site = np.array([12., 12., 5.])
+    labels[12, 12, 5] = 1
+    labels[0, 0, 10] = 2
+    source = np.ravel_multi_index((0, 0, 10), labels.shape)
+    posed = np.ravel_multi_index((18, 12, 97), labels.shape)
+    i, j = np.mgrid[8:17, 8:17]
+    aperture = np.ravel_multi_index((i.ravel(), j.ravel(), np.full(i.size, 15)), labels.shape)
+    regions = [{'id': 1, 'name': 'Cerebral cortex', 'material': 'soft_tissue'},
+               {'id': 2, 'name': 'Scalp skin', 'material': 'soft_tissue'}]
+    scene = SimpleNamespace(
+        labels=labels, shape=labels.shape, affine=np.eye(4), inverse=np.eye(4), regions=regions,
+        points=lambda ids: np.asarray(np.unravel_index(ids, labels.shape)).T,
+        properties={oe.PROPERTY: {'exterior': {'normalRas': [0., 0., 1.]},
+                                  'bodies': {'dura': {'cells': aperture}}}},
+    )
+    grid = GeometryScene(np.zeros_like(labels), scene.affine)
+    engine = SimpleNamespace(
+        scene=scene, tools={'cusa': {}}, _bone_rest=(), _protected_ids=set(),
+        _operative_body_for_cell={source: 'scalp'}, by_label={row['id']: row for row in regions},
+        state={'slots': {'right': {'instrument': 'cusa', 'parameters': {}}},
+               'cusaV4': {removal_field.PROPERTY: {
+                   'revision': removal_field.REVISION_2, 'declaration': {'tipOuterDiameterMm': 2.},
+               }},
+               oe.PROPERTY: {'objects': [], 'bodies': {'scalp': {'angleRad': 2.}, 'dura': {'angleRad': 2.},
+                                                       'bone': {'status': 'parked'}}}},
+        parameters=lambda slot: {'radiusMm': 1., 'operativeToolProfileV1': PROFILE_INDEX['cusa_flat_tip'],
+                                 'operativeToolAssemblyRevision': 2},
+        cells=lambda *query: np.ravel_multi_index(capsule_voxel_indices(grid, *query).T, labels.shape),
+        occupancy=lambda: MaterialOccupancy(labels, {source}, {posed: source + 1}),
+    )
+    assert oe.prepared_corridor_blocker(engine, site, check_vessels=False) is None
+    assert oe.prepared_corridor_blocker(engine, site, check_vessels=False, full_profile=True) == (
+        'REFLECTED_OR_PARKED:Scalp skin'
+    )
+    engine.occupancy = lambda: MaterialOccupancy(labels, (), {})
+    assert oe.prepared_corridor_blocker(engine, site, check_vessels=False, full_profile=True) is None
+
+
+@pytest.mark.parametrize('blocked', [False, True])
+def test_prepared_standoff_records_only_a_guarded_insertion(monkeypatch, blocked):
     import rehearse_host_glioma as driver
+    from resectionlab import surgical_cusa_flat_tip as flat_tip
     from resectionlab import surgical_tissue_mechanics_v4 as hex8
 
-    recorded_actions = []
+    class FakeEngine:
+        state_id = 'state-1'
+
+        def __init__(self, state):
+            self.actions = []
+            self.state = state
+
+        def fork(self):
+            fork = FakeEngine(copy.deepcopy(self.state))
+            fork.trial = True
+            return fork
+
+        def metrics(self):
+            return {'targetRemovedMm3': 0., 'nonTargetRemovedMm3': 0.}
+
+        def step(self, action, **kwargs):
+            slot = self.state['slots'][action['slot']]
+            if action['operation'] == 'exchange':
+                slot['instrument'] = action['instrument']
+            if action['operation'] == 'place':
+                slot['inserted'] = True
+            if 'path' in action:
+                if blocked:
+                    assert self.trial
+                    return {'status': 'rejected', 'reason': 'SHAFT_COLLISION'}
+                slot.update(action['path'][-1])
+            self.actions.append(action)
+            return {'status': 'accepted', 'events': [], 'metrics': self.metrics()}
 
     class FakeLive:
+        check = staticmethod(lambda: None)
+
         def __init__(self):
             self.scene = type('Scene', (), {
                 'identity': 'scene-1',
@@ -366,36 +443,39 @@ def test_prepared_start_exchanges_left_drill_for_suction_before_standoff(monkeyp
                           'quaternion': [1., 0., 0., 0.], 'active': False, 'inserted': False,
                           'parameters': {}, 'contactGeometry': [{'part': 'working', 'radiusMm': 1.}]},
             }
-            self.engine = type('Engine', (), {
-                'actions': recorded_actions,
-                'state': {'slots': slots, hex8.FIELD: {'declaration': {'centerRasMm': [0., 0., 0.], 'halfWidthMm': 6.}}},
-                'state_id': 'state-1',
-                'metrics': lambda _s: {'targetRemovedMm3': 0., 'nonTargetRemovedMm3': 0.},
-            })()
+            self.engine = FakeEngine({
+                'slots': slots, hex8.FIELD: {'declaration': {'centerRasMm': [0., 0., 0.], 'halfWidthMm': 6.}},
+            })
             self.view = {'slots': slots}
             self.last = {'position': 0, 'view': self.view}
 
         def step(self, _label, action, *, allowed_partial=()):
-            recorded_actions.append(action)
-            if action['operation'] == 'exchange':
-                self.engine.state['slots'][action['slot']]['instrument'] = action['instrument']
-            return {'status': 'accepted', 'events': [], 'metrics': self.engine.metrics()}
-
-        def command(self, _name, **_kwargs):
-            return {'status': 'accepted', 'events': [], 'metrics': self.engine.metrics()}
+            return self.engine.step(action)
 
         def save(self, name):
             self.saved.append((name, self.engine.state['slots']['left']['instrument'],
                                self.engine.state['slots']['right']['instrument']))
 
     monkeypatch.setattr('resectionlab.surgical_operative_exposure._access', lambda _e: True)
+    monkeypatch.setattr(oe, 'prepared_corridor_blocker', lambda *args, **kwargs: None)
+    monkeypatch.setattr(flat_tip, 'outer_radius', lambda _e: 1.)
     monkeypatch.setattr(hex8, 'enabled', lambda _e: True)
     monkeypatch.setattr('resectionlab.surgical_patch_centre.registered_sites',
                         lambda _s, _l, engine=None: iter([(np.array([0., 0., 0.]), np.array([0., 0., 1.]))]))
     live = FakeLive()
     out = driver.finish_exposed_field(live, {'sceneId': 'scene-1'}, fixed_patch_column=True)
-    assert out['position'] == len(recorded_actions)
-    assert recorded_actions[0] == {'slot': 'left', 'operation': 'exchange', 'duration': .1, 'instrument': 'frazier_suction'}
+    assert out['position'] == len(live.engine.actions)
+    if blocked:
+        assert out['cusaAccess'] == 'view-only' and out['cusaAccessReason'] == 'SHAFT_COLLISION'
+        assert out['cusaStandoffPlannedOnly'] is True
+        assert out['cusaStandoffRasMm'] == [0., 0., 2.]
+        assert not live.engine.actions and not live.saved
+        assert not any(slot['inserted'] for slot in live.engine.state['slots'].values())
+        return
+    assert out['cusaAccess'] == 'clear' and out['standOffAbovePosedPiaMm'] == 2.
+    assert live.engine.actions[0] == {
+        'slot': 'left', 'operation': 'exchange', 'duration': .1, 'instrument': 'frazier_suction',
+    }
     assert live.engine.state['slots']['left']['instrument'] == 'frazier_suction'
     assert live.engine.state['slots']['left']['inserted'] is False
     assert live.saved[0] == ('cusa-approach-start', 'frazier_suction', 'cusa')

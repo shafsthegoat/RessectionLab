@@ -263,7 +263,73 @@ def stand_off_refusal(preview, baseline):
     return None
 
 
-def finish_exposed_field(live, landmarks, *, fixed_patch_column=False):
+def stage_prepared_cusa(table, site, *, check_vessels, access_reason):
+    """Check the entire inactive insertion on a fork before recording any of it."""
+    import numpy as np
+    from glioma_walkthrough_actions import DOWN, pose
+    from resectionlab import surgical_cusa_flat_tip as flat_tip
+    from resectionlab.surgical_operative_exposure import prepared_corridor_blocker
+
+    live = table.live
+    engine = live.engine
+    reference = table.frame.point(site)
+    clearance = 2. * flat_tip.outer_radius(engine)
+    point = [reference[0], reference[1], reference[2] + clearance]
+    ras_standoff = table.frame.ras_point(point)
+    if access_reason is None:
+        access_reason = prepared_corridor_blocker(engine, site, check_vessels=check_vessels, full_profile=True)
+    if access_reason is None:
+        exchanges = []
+        for side, tool in (('left', 'frazier_suction'), ('right', 'cusa')):
+            slot = engine.state['slots'][side]
+            if slot['instrument'] == tool or (side == 'left' and slot['instrument'] == 'brain_retractor'):
+                continue
+            exchanges.append((f'Select {tool} for the intradural {side} hand',
+                              {'slot': side, 'operation': 'exchange', 'duration': .1, 'instrument': tool}))
+        slot = engine.state['slots']['right']
+        parked = table.frame.point(slot['position'])
+        quaternion = table.frame.quaternion(slot['quaternion'])
+        upper_corner = live.scene.points([live.scene.labels.size - 1])[0]
+        height = max(parked[2], table.frame.point(upper_corner)[2]) + 3.
+        insertion = []
+        for label, operation, target, duration in (
+            ('Mount CUSA at the parked hand', 'place', pose(parked, quaternion), .1),
+            ('Lift CUSA above the working grid', 'move', pose([*parked[:2], height], quaternion), .8),
+            ('Align CUSA over the declared patch column', 'move', pose([*reference[:2], height], DOWN), .7),
+        ):
+            insertion.append((label, {'slot': 'right', 'operation': operation, 'duration': duration, 'pose': target}))
+        insertion.append(('Stage inactive CUSA above the registered cortical work site',
+                          {'slot': 'right', 'operation': 'move', 'duration': .8,
+                           'path': [pose([*reference[:2], height], DOWN), pose(point, DOWN)]}))
+        probe = engine.fork()
+        baseline = probe.metrics()
+        for _, action in (*exchanges, *insertion):
+            result = probe.step(table.frame.ras_action(action), check=live.check)
+            access_reason = stand_off_refusal({**result, 'metrics': probe.metrics()}, baseline)
+            if access_reason is not None:
+                break
+        if access_reason is None:
+            # Recheck the corridor through to cortex with the actual inserted
+            # assembly and the post-positioning anatomy.
+            inserted = probe.state['slots']['right']
+            if (not inserted['inserted'] or inserted['active']
+                    or not np.allclose(inserted['position'], ras_standoff, rtol=0., atol=1.e-6)):
+                access_reason = 'CUSA_STANDOFF_POSE_NOT_REACHED'
+            else:
+                access_reason = prepared_corridor_blocker(probe, site, check_vessels=check_vessels, full_profile=True)
+    if access_reason is not None:
+        return {'cusaAccess': 'view-only', 'cusaAccessReason': access_reason,
+                'cusaStandoffRasMm': ras_standoff, 'cusaStandoffPlannedOnly': True}
+
+    for label, action in exchanges:
+        table.step(label, action)
+    live.save('cusa-approach-start')
+    for label, action in insertion:
+        table.step(label, action)
+    return {'cusaAccess': 'clear', 'standOffAbovePosedPiaMm': clearance, 'cusaStandoffRasMm': ras_standoff}
+
+
+def finish_exposed_field(live, landmarks, *, fixed_patch_column=False, check_vessels=True, access_reason=None):
     """Declare the patch on registered pia and stage CUSA outside that same surface."""
     from itertools import chain
     import numpy as np
@@ -311,45 +377,27 @@ def finish_exposed_field(live, landmarks, *, fixed_patch_column=False):
             (inverse[:2, :3] @ site[0] + inverse[:2, 3]).round().astype(int), column))
     sites = iter(sites)
     first = next(sites, None)
+    if fixed_patch_column:
+        if first is None:
+            site = np.asarray(centre)
+            access_reason = access_reason or 'STANDOFF_SURFACE_UNKNOWN'
+        else:
+            site = first[0]
+        staged = stage_prepared_cusa(table, site, check_vessels=check_vessels, access_reason=access_reason)
+        return {'patchCentreRasMm': patch['centerRasMm'], 'patchCentreSource': source, 'notes': notes,
+                'posedPiaRasMm': site.tolist(), **({'posedPiaProposedOnly': True} if first is None else {}),
+                'position': len(live.engine.actions),
+                'stateId': live.engine.state_id, **staged}
     if first is None:
         raise ValueError('STANDOFF_SURFACE_UNKNOWN: no supported posed pia inside the dural opening')
-    if fixed_patch_column:
-        # Intradural start uses assistant suction (withdrawn) in the left hand
-        # and CUSA in the right hand, never a cranial drill left over from exposure.
-        if left.slot['instrument'] not in ('frazier_suction', 'brain_retractor'):
-            live.step('Select frazier_suction for the intradural assistant hand',
-                      {'slot': left.side, 'operation': 'exchange', 'duration': .1, 'instrument': 'frazier_suction'})
-        if right.slot['instrument'] != 'cusa':
-            live.step('Select cusa for the intradural cutting hand',
-                      {'slot': right.side, 'operation': 'exchange', 'duration': .1, 'instrument': 'cusa'})
     live.save('cusa-approach-start')
     baseline = live.engine.metrics()
-    if fixed_patch_column:
-        # Sweep laterally above the working grid, then descend in the same
-        # column. A folded scalp can extend above the ordinary staging plane.
-        slot = right.slot
-        parked = slot['position']
-        upper_corner = live.scene.points([live.scene.labels.size - 1])[0]
-        height = max(parked[2], table.frame.point(upper_corner)[2]) + 3.
-        reference = table.frame.point(first[0])
-        moves = [
-            ('Mount CUSA at the parked hand', 'place', pose(parked, slot['quaternion']), .1),
-            ('Lift CUSA above the working grid', 'move', pose([*parked[:2], height], slot['quaternion']), .8),
-            ('Align CUSA over the declared patch column', 'move', pose([*reference[:2], height], DOWN), .7),
-        ]
-        for label, operation, target, duration in moves:
-            action = {'slot': right.side, 'operation': operation, 'duration': duration, 'pose': target}
-            reason = stand_off_refusal(table.command('preview', action=action), baseline)
-            if reason is not None:
-                raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {label}: {reason}')
-            table.step(label, action)
-    else:
-        start = len(live.rows)
-        right.prepare('cusa', table.frame.point(first[0]))
-        for row in live.rows[start:]:
-            reason = stand_off_refusal(row, baseline)
-            if reason is not None:
-                raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {reason}')
+    start = len(live.rows)
+    right.prepare('cusa', table.frame.point(first[0]))
+    for row in live.rows[start:]:
+        reason = stand_off_refusal(row, baseline)
+        if reason is not None:
+            raise ValueError(f'CUSA_STANDOFF_PREPARATION_REFUSED: {reason}')
     working_radius = max(part['radiusMm'] for part in right.slot['contactGeometry'] if part['part'] == 'working')
     if patch['centerRasMm'] != centre:
         source = 'tissue mechanics centre already recorded in the source checkpoint'
@@ -359,14 +407,12 @@ def finish_exposed_field(live, landmarks, *, fixed_patch_column=False):
         reference = table.frame.point(site)
         if max(abs(value - center) for value, center in zip(reference, fixed_centre)) >= patch['halfWidthMm']:
             continue
-        heights = (2., 3., 4., 5., 6., 8., 10., 12., 16., 24., 32.) if fixed_patch_column else (2., 3., 4., 6.)
-        for multiple in heights:
+        for multiple in (2., 3., 4., 6.):
             clearance = multiple * working_radius
             point = [reference[0], reference[1], reference[2] + clearance]
             if point[2] >= right.slot['position'][2]:
                 continue
-            if (not fixed_patch_column
-                    and max(abs(value - center) for value, center in zip(point, fixed_centre)) >= patch['halfWidthMm']):
+            if max(abs(value - center) for value, center in zip(point, fixed_centre)) >= patch['halfWidthMm']:
                 continue
             exterior = [reference[0], reference[1], right.slot['position'][2]]
             candidate = {'slot': right.side, 'operation': 'move', 'duration': .8,
@@ -377,7 +423,6 @@ def finish_exposed_field(live, landmarks, *, fixed_patch_column=False):
                 table.step('Stage inactive CUSA above the registered cortical work site', candidate)
                 return {'patchCentreRasMm': patch['centerRasMm'], 'patchCentreSource': source, 'notes': notes,
                         'posedPiaRasMm': site.tolist(), 'refusedCandidates': refusals,
-                        **({'standOffAbovePosedPiaMm': clearance} if fixed_patch_column else {}),
                         'cusaStandoffRasMm': table.frame.ras_point(point), 'position': len(live.engine.actions),
                         'stateId': live.engine.state_id}
             refusals[reason] = refusals.get(reason, 0) + 1
@@ -789,7 +834,7 @@ def prepared_site_anchors(scene, landmarks):
 
 
 def guarded_prepared_site(engine, landmarks, check, *, check_vessels=True, working_field=False):
-    """Select registered pia using the same aperture, modeled vessels and cranial guards."""
+    """Select a full-profile route, or retain a registered site for viewing."""
     from resectionlab.surgical_operative_exposure import (
         PREPARED_MIN_CONE_HALF_ANGLE_DEG, prepared_corridor_blocker, prepared_working_cone,
     )
@@ -799,6 +844,7 @@ def guarded_prepared_site(engine, landmarks, check, *, check_vessels=True, worki
     refused, tested = [], set()
     best = None
     best_score = (-1., -1.)
+    viewing = None
     outward = np.asarray(landmarks['outwardRasUnit']) if working_field else None
     for site_landmarks in prepared_site_anchors(engine.scene, landmarks):
         check()
@@ -808,26 +854,31 @@ def guarded_prepared_site(engine, landmarks, check, *, check_vessels=True, worki
                 continue
             tested.add(key)
             check()
-            blocker = prepared_corridor_blocker(engine, site, check_vessels=check_vessels)
+            selected = (site.tolist(), {**site_landmarks, 'corticalContactRasMm': site.tolist()})
+            blocker = prepared_corridor_blocker(engine, site, check_vessels=check_vessels, full_profile=True)
             if blocker is not None:
                 refused.append({'siteRasMm': site.tolist(), 'reason': blocker})
+                if viewing is None:
+                    viewing = (*selected, blocker)
                 continue
             if not working_field:
-                return site.tolist(), site_landmarks, refused
-            cone = prepared_working_cone(engine, site, check_vessels=check_vessels,
+                return *selected, refused, None
+            cone = prepared_working_cone(engine, site, check_vessels=check_vessels, full_profile=True,
                                          angles=(3., PREPARED_MIN_CONE_HALF_ANGLE_DEG))
             alignment = float(normal @ outward)
-            selected = (site.tolist(), {**site_landmarks, 'corticalContactRasMm': site.tolist()})
             # Aim the flat CUSA face at a supported surface it can meet
             # squarely. Keep the best guarded site if the field is limited.
             if cone >= PREPARED_MIN_CONE_HALF_ANGLE_DEG and alignment >= .8:
-                return *selected, refused
+                return *selected, refused, None
             if (cone, alignment) > best_score:
                 best_score = (cone, alignment)
                 best = selected
     if best is not None:
-        return *best, refused
-    raise ValueError('PATCH_CENTRE_UNKNOWN: no clear registered pia inside the dural opening: ' + json.dumps(refused))
+        return *best, refused, None
+    if viewing is not None:
+        site, selected_landmarks, blocker = viewing
+        return site, selected_landmarks, refused, blocker
+    raise ValueError('PATCH_CENTRE_UNKNOWN: no registered pia inside the dural opening')
 
 
 def prepare_start(source, output, landmarks, *, stepping_revision=None, check=lambda: None):
@@ -886,7 +937,7 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
             raise ValueError('NOT_A_DECLARATION_STATE: ' + ', '.join(blockers))
         vascular_evidence = any(layer.get('role') == 'angiography_vessel'
                                 for layer in live.scene.properties['hostRehearsalV1']['layers'])
-        centre, site_landmarks, corridor_refusals = guarded_prepared_site(
+        centre, site_landmarks, corridor_refusals, access_reason = guarded_prepared_site(
             live.engine, landmarks, check, check_vessels=vascular_evidence,
             working_field=prepared['rule']['schema'] == 'resectionlab.opening-by-rule.field-v2',
         )
@@ -918,7 +969,8 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
                   {'slot': 'right', 'operation': 'position', 'duration': .1,
                    'position': site_up_position(prepared['plannedOpening']['outwardRasUnit'])})
         live.step('Declare the model: fluidLawRevision', fluid)
-        stand_off = finish_exposed_field(live, site_landmarks, fixed_patch_column=True)
+        stand_off = finish_exposed_field(live, site_landmarks, fixed_patch_column=True,
+                                        check_vessels=vascular_evidence, access_reason=access_reason)
         check()
         passive_settle = validate_prepared_passive_settle(live.engine)
     except InterruptedError:
@@ -926,6 +978,10 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
     except Exception:
         live.save('last-accepted')
         raise
+    cusa_access = {key: stand_off[key] for key in ('cusaAccess', 'cusaAccessReason') if key in stand_off}
+    working_field = prepared_field_metrics(live.engine, np.asarray(stand_off['posedPiaRasMm']),
+                                           check_vessels=vascular_evidence, cusa_access=cusa_access)
+    live.artifacts['preparedCusaAccess'] = cusa_access
     live.save('cusa-standoff')
     dump(output / 'registered-site.json', stand_off)
     summary = {
@@ -940,8 +996,7 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
         'declarationState': declaration_state,
         'notes': notes,
         'standOff': stand_off,
-        'workingField': prepared_field_metrics(live.engine, np.asarray(stand_off['posedPiaRasMm']),
-                                               check_vessels=vascular_evidence),
+        'workingField': working_field,
         'passiveSettle': passive_settle,
         'effectiveDeclarations': effective_declarations(live.engine),
     }

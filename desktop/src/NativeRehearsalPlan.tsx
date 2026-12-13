@@ -2,6 +2,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import type {RehearsalCorridor,RehearsalCorridorGeometry,RehearsalCorridorId,RehearsalPreparation,RehearsalPreparationStage} from './native-anatomy-data';
 import {stageStatuses} from './NativePreparePanel';
 import {isOperationCancelled} from './operation-feedback';
+import {cusaAccessMessage} from './operative-exposure-types';
 import type {ViewerRoute} from './viewer/contracts';
 import type {NativeWorkspace} from './use-native-workspace';
 
@@ -214,7 +215,8 @@ export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehe
           type="button" aria-label={`Corridor ${item.id.toUpperCase()}`} aria-pressed={item.id===plan.selected}
           disabled={plan.busy} onClick={()=>plan.select(item.id)}>
           <span className="approach-card-heading"><b>Corridor {item.id.toUpperCase()}</b>
-            {plan.ready.includes(item.id)?<span>{item.prepared?.workingField?.limited||item.prepared?.requestedWindow?
+            {plan.ready.includes(item.id)?<span>{item.prepared?.workingField?.cusaAccess==='view-only'?'View only':
+              item.prepared?.workingField?.limited||item.prepared?.requestedWindow?
               'Limited working field':'Ready to rehearse'}</span>:
               item.refusal&&<span>Preparation refused</span>}</span>
           <span>{(item.prepared??item).depthMm.toFixed(1)} mm to lesion centre along axis · {item.lesionEvidence}</span>
@@ -235,9 +237,13 @@ export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehe
           <CorridorValues geometry={row.prepared} lesionEvidence={row.lesionEvidence}/>
           {field&&<dl className="surgical-declared-fields" aria-label="Prepared working field">
             <div><dt>Visible cortex along the corridor · model estimate</dt><dd>{field.visibleCorticalAreaMm2.toFixed(0)} mm²</dd></div>
-            <div><dt>Clear shaft tilt around the working axis · model estimate</dt><dd>{field.workingConeHalfAngleDeg.toFixed(0)}° in each tested direction</dd></div>
+            <div><dt>Clear shaft tilt around the working axis · model estimate</dt><dd>{field.cusaAccess==='view-only'?
+              'No clear start':field.workingConeHalfAngleDeg.toFixed(0)+'° in each tested direction'}</dd></div>
           </dl>}
-          {field?.limited&&<p className="surgical-warning" role="status"><strong>Limited working field.</strong>{' '}
+          {field?.cusaAccess==='view-only'&&<p className="surgical-warning" role="status"><strong>View only.</strong>{' '}
+            {cusaAccessMessage(field.cusaAccessReason)} You can inspect this opening in Rehearse.
+            Choose another corridor to use instruments.</p>}
+          {field?.limited&&field.cusaAccess!=='view-only'&&<p className="surgical-warning" role="status"><strong>Limited working field.</strong>{' '}
             The prepared opening passed the exposure checks. This model has less visible cortex or shaft room
             than the rehearsal minimum of {field.minimumCorticalAreaMm2} mm² and {field.minimumConeHalfAngleDeg}°.</p>}
           {requestedWindow&&<p className="surgical-warning" role="status"><strong>Smaller prepared window.</strong>{' '}
@@ -255,7 +261,7 @@ export function NativeRehearsalPlan({plan}:{plan:ReturnType<typeof useNativeRehe
       </>}
       <p>UNKNOWN · tracts, function, {plan.result?.evidence?.vesselStage===null?'vessels':'vessel completeness'}</p>
       <details><summary>How reach is estimated</summary>
-        <p><strong>Axis projection.</strong> The share of lesion voxels behind the entry whose projection parallel to the corridor axis fits within the dural opening with 1 mm of room for the shaft. The proposal uses a circular window. The prepared corridor uses the saved footprint and the instrument's working axis. This calculation includes no obstacle checks along the path.</p>
+        <p><strong>Axis projection.</strong> The share of lesion voxels behind the entry whose projection parallel to the corridor axis fits within the dural opening with 1 mm of room for the shaft. The proposal uses a circular window. The prepared corridor uses the saved footprint and working axis. For view-only openings the axis is proposed. This calculation includes no obstacle checks along the path.</p>
         <p><strong>Prepared working field.</strong> Visible cortex is the projected cortical area seen straight through the modeled opening.
           Clear shaft tilt is the largest tested angle from the working axis that cleared the opening and modeled obstacles in every tested direction.</p>
         <p><strong>Research comparison · sampled CUSA reach with clearance.</strong> The share of lesion estimate volume near sampled tip sites with at least one straight CUSA path through the prepared dural window. The calculation tries several angles and checks clearance from modeled vessels and rigid tissue along the shaft and handpiece.</p>

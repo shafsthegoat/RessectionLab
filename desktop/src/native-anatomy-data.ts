@@ -114,6 +114,7 @@ export type RehearsalCorridor=RehearsalCorridorGeometry&{id:RehearsalCorridorId;
   prepared?:RehearsalCorridorGeometry&{workingSite:Point3;reasons:string[];
     requestedWindow?:{boneDiameterMm:number;duralDiameterMm:number}|null;
     workingField?:{visibleCorticalAreaMm2:number;workingConeHalfAngleDeg:number;
+      cusaAccess?:'clear'|'view-only';cusaAccessReason?:string;
       minimumCorticalAreaMm2:number;minimumConeHalfAngleDeg:number;limited:boolean}|null;
     scalpReflectionDeg:number|null;duralReflectionDeg:number|null}};
 export type RehearsalPreparation={status:'available'|'prepared'|'blocked'|'failed';reason?:string;

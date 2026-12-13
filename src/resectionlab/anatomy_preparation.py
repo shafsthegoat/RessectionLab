@@ -437,7 +437,9 @@ REHEARSAL_STAGES = (
 )
 
 PREPARED_SOURCE = "preparedRehearsalSource"
-PREPARED_START_CACHE = "start-site-v2"
+# The full CUSA profile is checked at the start stage. Older saves still
+# reference their original source mesh and never inherit a new tool pose.
+PREPARED_START_CACHE = "start-site-v3"
 
 
 def prepared_source(collection, start, sha256):
@@ -456,7 +458,7 @@ def prepared_source_location(reference):
         return None
     root = Path(reference["studyRoot"])
     if (not root.is_absolute() or not _receipt_key(reference["sha256"]) or len(reference["scanLabel"]) > 256
-            or not re.fullmatch(r"rehearsal-cache/[a-f0-9]{64}/(?:field-v2/)?(?:corridor-b/)?start(?:-site-v2)?",
+            or not re.fullmatch(r"rehearsal-cache/[a-f0-9]{64}/(?:field-v2/)?(?:corridor-b/)?start(?:-site-v[23])?",
                                 reference["start"])):
         return None
     start = root / reference["start"]
@@ -481,7 +483,7 @@ def recover_prepared_source(case, package):
     collection = PatientImagingCollection(cache.parent)
     for key, receipt in _receipts(collection).items():
         parts = key.split(":")
-        if parts[0] != "rehearsal" or parts[-1] not in {"start", PREPARED_START_CACHE} or receipt["status"] != "cached":
+        if parts[0] != "rehearsal" or parts[-1] not in {"start", "start-site-v2", PREPARED_START_CACHE} or receipt["status"] != "cached":
             continue
         variant = ("field-v2/" if "field-v2" in parts else "") + ("corridor-b/" if "b" in parts else "")
         start = cache / parts[1] / variant / parts[-1]

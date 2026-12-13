@@ -223,7 +223,7 @@ function finish(error) {
   report.sourceUnchanged = hash(fs.readFileSync(manifest)) === original;
   const archiveUnchanged=!archive || hash(fs.readFileSync(archive))===report.openedArchive.sha256;
   if(archive) report.openedArchive.unchanged=archiveUnchanged;
-  report.passed = !error && report.sourceUnchanged && archiveUnchanged && !report.everVisible &&
+  report.passed = !error && !report.exposureDamage && report.sourceUnchanged && archiveUnchanged && !report.everVisible &&
     !report.errors.length && !report.viewErrors?.length;
   if(error) report.error = error.stack || String(error);
   report.measurement.after=hostLoad();
@@ -418,8 +418,11 @@ app.on('browser-window-created', (_, win) => {
             width:Math.floor(width),height:Math.floor(height)}};
         })()`);
         const liveSection='document.querySelector(\'[aria-label="Live manipulation"]\')';
+        const exposureCounts=()=>js(`JSON.parse(document.querySelector('[aria-label="Operative exposure"]')?.dataset.removedSources??'null')`);
         const field="JSON.parse(document.querySelector('.rl-viewer-anatomy-image')?.dataset.recordedRemoval??'{}')";
         const makeCut=async (receipt,onRemoval,onTaken=async()=>{})=>{
+          const previous=await exposureCounts();
+          assert(previous,'A prepared cut needs the starting exposure identities');
           await press('Take instrument');
           await until(`${liveSection}?.dataset.steerEngaged==='on'`);
           await until("document.activeElement?.getAttribute('aria-label')==='Manipulation pad'");
@@ -447,6 +450,17 @@ app.on('browser-window-created', (_, win) => {
           while(activeRequests)await pause(100);
           await settledField('committed',report.engineStates.findLast(row=>row.command==='inspect')?.stateId);
           const committed=receipt.committed=await js(field);
+          const current=await exposureCounts();
+          const lost=Object.fromEntries(Object.keys(previous).map(name=>[name,current[name]-previous[name]]));
+          const exposureCells=Object.values(lost).reduce((a,b)=>a+b,0);
+          const cells=committed.cells-before.cells,subSamples=committed.subSamples-before.subSamples;
+          receipt.removalEvidence={cells,subSamples,exposureSources:lost,
+            kind:exposureCells>0?(exposureCells===cells&&!subSamples?'exposure-only':'includes-exposure'):
+              subSamples>0?'subcell-removal':'other-or-unresolved'};
+          if(exposureCells>0){
+            report.exposureDamage=true;
+            assert(await js(`!!document.querySelector('[aria-label="Exposure tissue removed"]')`));
+          }
           assert(committed.subSamples>(before.subSamples??0)||committed.cells>(before.cells??0)||
             report.engineStates?.at(-1)?.nonTargetRemovedMm3>report.engineStates?.[0]?.nonTargetRemovedMm3||
             report.engineStates?.at(-1)?.targetRemovedMm3>report.engineStates?.[0]?.targetRemovedMm3,
@@ -508,6 +522,13 @@ app.on('browser-window-created', (_, win) => {
         await ready();
         report.steps.openMs=performance.now()-begin;
         await capture('open-study');
+        if(untimed&&rehearsalWalkthrough&&process.argv.includes('--inspect-scans')){
+          await press('Scans');
+          await until(`!!(${button('Add NIfTI files…')})`);
+          await capture('source-scans');
+          await press('Anatomy');
+          await ready();
+        }
         begin=performance.now();
         await press('Plan & compare');
         if(excludeVessels){
@@ -590,6 +611,19 @@ app.on('browser-window-created', (_, win) => {
           }
           begin=performance.now();
           await press('Rehearse');
+          if(report.preparedPlan?.includes('View only.')){
+            await until(`!!document.querySelector('[aria-label="View-only opening"]')`,180000);
+            await sourceFieldReady();
+            report.viewOnly=await js(`document.querySelector('[aria-label="View-only opening"]').innerText`);
+            assert.equal(await js(`!!(${button('Take instrument')})`),false);
+            const snapshot=await fieldSnapshot();
+            assert(snapshot.tools&&Object.values(snapshot.tools).every(tool=>!tool.inserted));
+            await capture('view-only');
+            assert(process.argv.includes('--expect-view-only'),'The prepared opening cannot be used for cutting');
+            finish();
+            return;
+          }
+          assert(!process.argv.includes('--expect-view-only'),'Expected an obstructed opening');
           await until(`!!(${button('Take instrument')}) && !(${button('Take instrument')}).disabled`,180000);
           report.steps.rehearseMs=performance.now()-begin;
           report.rehearsal=await js("document.querySelector('.surgical-panel').innerText");

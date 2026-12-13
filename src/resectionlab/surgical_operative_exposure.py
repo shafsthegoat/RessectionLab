@@ -280,9 +280,34 @@ def prepared_removed_cells(scene):
     return cells
 
 
-def prepared_corridor_blocker(engine, site, *, check_vessels, direction=None):
-    """Screen an axial CUSA corridor against the prepared footprint and posed obstacles."""
+def _prepared_cusa_profile(engine, site, exterior, axis):
+    """Cover an axial insertion of the selected CUSA assembly at fixed orientation."""
+    from . import surgical_cusa_flat_tip as flat_tip
+
+    slot = engine.state['slots']['right']
+    if slot['instrument'] != 'cusa':
+        # An exchange clears the previous instrument's settings.
+        slot = {'instrument': 'cusa', 'parameters': {}}
+    params = engine.parameters(slot)
+    quaternion = Rotation.align_vectors([-axis], [[0., 0., 1.]])[0].as_quat()
+    parts = envelopes(engine.tools['cusa'], params, site, quaternion)
+    # The CUSA profile is coaxial. Extending each capsule axially gives the
+    # straight translation cover without inflating its radius by travel length.
+    travel = exterior - site
+    sweep = [(a, b + travel, radius, role) if (b - a) @ axis >= 0.
+             else (b, a + travel, radius, role) for a, b, radius, role in parts]
+    if flat_tip.enabled(engine):
+        # The profile's working capsule is a display proxy inside the tube.
+        # Use its full outer diameter, including the bore, to screen obstacles.
+        sweep = [part for part in sweep if part[3] == 'shaft']
+        sweep.append((site, exterior + flat_tip.exact_length(engine) * axis, flat_tip.outer_radius(engine), 'working'))
+    return sweep
+
+
+def prepared_corridor_blocker(engine, site, *, check_vessels, direction=None, full_profile=False):
+    """Screen the footprint and posed obstacles, with the full CUSA for prepared starts."""
     from scipy.ndimage import binary_fill_holes
+    from . import surgical_cusa_flat_tip as flat_tip
     from .surgical_tool_profiles import CUSA_FLAT_TIP_RADIUS_MM
 
     scene = engine.scene
@@ -292,6 +317,13 @@ def prepared_corridor_blocker(engine, site, *, check_vessels, direction=None):
     axis = outward if direction is None else direction
     alignment = axis @ outward
     radius = CUSA_FLAT_TIP_RADIUS_MM
+    if full_profile:
+        if not _access(engine):
+            return 'OPERATIVE_INTRACRANIAL_ACCESS_CLOSED'
+        if flat_tip.enabled(engine):
+            radius = flat_tip.outer_radius(engine)
+        else:
+            radius = engine.parameters({'instrument': 'cusa', 'parameters': {}})['radiusMm']
     aperture_radius = radius if direction is None else radius / alignment
     pitch = np.linalg.norm(scene.affine[:3, :2], axis=0)
     crossing = site
@@ -312,7 +344,8 @@ def prepared_corridor_blocker(engine, site, *, check_vessels, direction=None):
                 return 'OUTSIDE_DURAL_FOOTPRINT'
     exterior = scene.points([scene.labels.size - 1])[0] + radius * outward
     end = site + ((exterior - site) @ outward / alignment) * axis
-    sweep = [(site, end, radius, 'shaft')]
+    sweep = (_prepared_cusa_profile(engine, site, end, axis) if full_profile
+             else [(site, end, radius, 'shaft')])
     for obj in engine.state[PROPERTY]['objects']:
         if pair_conflict(sweep, object_envelopes(engine, obj)):
             return 'RETAINING_STAY'
@@ -321,15 +354,26 @@ def prepared_corridor_blocker(engine, site, *, check_vessels, direction=None):
         surgical_bone_rest.check_tool(engine, sweep)
     except ValueError as exc:
         return str(exc)
-    ids = engine.occupancy().material_ids(engine.cells(site, end, radius))
     cranial_layers = {'Dura (assumed)', 'Scalp skin', 'Subcutaneous tissue and galea', 'Other head tissue'}
     layer_names = {r['id']: r['name'] for r in scene.regions
                    if r['material'] == 'bone' or r['name'] in cranial_layers
+                   or (full_profile and r['material'] in ('membrane', 'metal'))
                    or (check_vessels and r['material'] == 'vessel')}
-    for cell in sorted(ids):
-        name = layer_names.get(int(scene.labels.flat[cell]))
-        if name is not None:
-            return ('REFLECTED_OR_PARKED:' if cell in engine._operative_body_for_cell else 'RETAINED:') + name
+    occupancy = engine.occupancy()
+    for a, b, width, role in sweep:
+        for cell in occupancy.material_ids(engine.cells(a, b, width)):
+            label = int(scene.labels.flat[cell])
+            name = layer_names.get(label)
+            if name is not None or (full_profile and cell in engine._operative_body_for_cell):
+                prefix = 'REFLECTED_OR_PARKED:' if cell in engine._operative_body_for_cell else 'RETAINED:'
+                return prefix + (name or engine.by_label[label]['name'])
+            if full_profile and role == 'shaft':
+                return 'SHAFT_COLLISION:' + engine.by_label[label]['name']
+    if full_profile and engine._protected_ids:
+        positions = engine._positions()
+        if any(len(engine.protection.capsule_hits(a, b, width, positions=positions))
+               for a, b, width, _ in sweep):
+            return 'PROTECTED_STRUCTURE'
     return None
 
 
@@ -359,7 +403,8 @@ PREPARED_MIN_CORTEX_MM2 = 100.
 PREPARED_MIN_CONE_HALF_ANGLE_DEG = 6.
 
 
-def prepared_working_cone(engine, site, *, check_vessels, angles=(3., 6., 9., 12., 15., 20., 25., 30.)):
+def prepared_working_cone(engine, site, *, check_vessels, full_profile=False,
+                          angles=(3., 6., 9., 12., 15., 20., 25., 30.)):
     """Largest tested shaft angle clear through the window in every sampled bearing."""
     lattice = engine.scene.affine[:3, :3]
     basis = lattice / np.linalg.norm(lattice, axis=0)
@@ -369,22 +414,25 @@ def prepared_working_cone(engine, site, *, check_vessels, angles=(3., 6., 9., 12
     for angle in angles:
         phi = math.radians(angle)
         directions = math.cos(phi) * basis[:, 2] + math.sin(phi) * lateral
-        if any(prepared_corridor_blocker(engine, site, check_vessels=check_vessels, direction=ray)
+        if any(prepared_corridor_blocker(engine, site, check_vessels=check_vessels, direction=ray,
+                                         full_profile=full_profile)
                for ray in directions):
             break
         cone = angle
     return cone
 
 
-def prepared_field_metrics(engine, site, *, check_vessels):
+def prepared_field_metrics(engine, site, *, check_vessels, cusa_access):
     """Projected model area and working cone at the registered cortical site."""
     lattice = engine.scene.affine[:3, :3]
     area = len(prepared_visible_cortex(engine)) * np.linalg.norm(np.cross(lattice[:, 0], lattice[:, 1]))
-    cone = prepared_working_cone(engine, site, check_vessels=check_vessels)
+    clear = cusa_access['cusaAccess'] == 'clear'
+    cone = prepared_working_cone(engine, site, check_vessels=check_vessels, full_profile=True) if clear else 0.
     return {'visibleCorticalAreaMm2': float(area), 'workingConeHalfAngleDeg': cone,
             'minimumCorticalAreaMm2': PREPARED_MIN_CORTEX_MM2,
             'minimumConeHalfAngleDeg': PREPARED_MIN_CONE_HALF_ANGLE_DEG,
-            'limited': bool(area < PREPARED_MIN_CORTEX_MM2 or cone < PREPARED_MIN_CONE_HALF_ANGLE_DEG)}
+            'limited': bool(area < PREPARED_MIN_CORTEX_MM2 or cone < PREPARED_MIN_CONE_HALF_ANGLE_DEG),
+            **cusa_access}
 
 
 def _initialize_prepared(engine):

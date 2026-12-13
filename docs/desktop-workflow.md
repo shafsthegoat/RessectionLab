@@ -389,7 +389,11 @@ If neither window passes, Plan retains the refusal for that corridor.
 If the instrument has no clear, registered cortical site near the entry axis,
 preparation searches the remaining dural footprint with the same clearance checks.
 It looks for shaft room around the approach and a cortical surface the flat
-CUSA tip can meet squarely.
+CUSA tip can meet squarely. New starts check the shaft and handpiece through
+to the cortex, then try the inactive insertion on a copy of the engine state.
+If access fails, **View only** keeps both hands withdrawn. You can inspect
+the anatomy and the proposed axis or choose another corridor. Older saves
+keep their recorded tool poses. Prepare again in Plan to run the new check.
 Plan estimates the visible cortex from the cortical area projected through
 the opening. It estimates shaft room around the working axis by checking
 increasing angles in twelve bearings against the aperture and represented
@@ -401,7 +405,9 @@ Open **Rehearse** to continue from the prepared field with its saved
 instrument settings. The microscope frames the working point and sizes its
 field from the dural opening. Take the CUSA to begin using the field. The opening
 stays labeled as assumed and the saved start identifies its replay status
-until it is verified.
+until it is verified. **Exposure tissue removed** names any prepared flap
+with missing source cells in the committed state. A change to the scalp
+alone gives no evidence of cutting cortex.
 Use **Save** from Rehearse to write the current field to a workspace file.
 The status bar confirms the save. Reopen to return to **Prepared field**
 with the saved microscope view. The workspace references the exact surface
@@ -421,7 +427,12 @@ with `--save-rehearsal` and open that save
 in a fresh process with `--reopen-rehearsal REPORT.json`. The fresh process
 waits for a GPU fence on the settled saved state, checks the camera and
 field, compares the operative pane pixels, and makes another cut. A renderer
-error or a missing fence fails the walkthrough. It records stills on the verified data drive and records
+error, a missing fence or new exposure-body loss fails the walkthrough.
+The cut receipt separates exposure sources from subcell removal. Material
+identity still needs separate verification. Use `--expect-view-only` to
+check that an obstructed field opens with both hands withdrawn and no
+manipulation controls, or `--untimed --inspect-scans` to include the Scans
+view of the reconstructed study. It records stills on the verified data drive and records
 stage timings during timed runs.
 
 Plan shows the state and elapsed time for each stage as it prepares
