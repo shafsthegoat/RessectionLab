@@ -58,10 +58,12 @@ no idle exit.
 """
 from __future__ import annotations
 
+import array
 import contextlib
 import copy
 import math
 import time
+from collections import deque
 
 import numpy as np
 
@@ -96,6 +98,11 @@ SCENE_PROOF_REFERENCE = 'episode-scene-proof-per-tick'
 LEDGER_DIGEST_REFERENCE = 'episode-ledger-digest'
 # Controls whose tick is a checkpoint of its own: a discrete change of what the instrument does.
 CHECKPOINT_OPERATIONS = ('activate', 'deactivate', 'hold', 'grasp', 'release')
+# The tick rows an episode keeps for its consumers: the newest ``ROWS_WINDOW`` (one minute at 40 Hz) and exact running
+# aggregates over all of them (count, tick ms, overruns, the largest ``behindTicks``). Rows are reports, never state:
+# no id depends on them. ``episode-rows-unbounded`` keeps every row (the earlier list).
+ROWS_WINDOW = 2400
+ROWS_UNBOUNDED_REFERENCE = 'episode-rows-unbounded'
 _TARGET_KEYS = ('pose', 'velocityMmPerSecond', 'parameters')
 _INTEGER_PARAMETERS = {SHIFT_REVISION_PARAMETER, ACQUISITION_REVISION_PARAMETER}
 _GOAL_FIELDS = {'kind', 'slot', 'pose', 'parameters', 'apply', 'speedMmPerSecond', 'angularDegPerSecond', 'pivot',
@@ -303,7 +310,7 @@ class EpisodeLoop:
         self.revision = 0
         self.cancelled = None
         self.state_id = engine.state_id
-        self.rows = []
+        self.rows = TickRows(None if reference_paths.use_reference(ROWS_UNBOUNDED_REFERENCE) else ROWS_WINDOW)
         self.commits = []
         self._run = []
         self._run_kind = None
@@ -767,15 +774,70 @@ class EpisodeLoop:
         """Ticks per wall second, simulated over wall time, tick cost percentiles, ticks behind, overruns, actions."""
         if not self.rows:
             return {}
-        ms = np.array([row['ms'] for row in self.rows])
+        ms = np.frombuffer(self.rows.ms, dtype=float)
         last = self.rows[-1]
         return {'ticks': len(self.rows), 'ticksPerWallSecond': len(self.rows) / max(last['wallSeconds'], 1e-9),
                 'simulatedOverWall': last['simSeconds'] / max(last['wallSeconds'], 1e-9),
                 'tickMs': {'p50': float(np.percentile(ms, 50)), 'p95': float(np.percentile(ms, 95)),
                            'max': float(ms.max())},
-                'behindTicks': last['behindTicks'], 'overruns': int(sum(row['overrun'] for row in self.rows)),
+                'behindTicks': last['behindTicks'], 'overruns': self.rows.overruns,
                 'commits': len(self.commits), 'commitMs': [c.get('ms') for c in self.commits],
                 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S}
+
+
+class TickRows:
+    """The rows of an episode's ticks: the newest ``window`` rows and exact aggregates over every row appended.
+
+    Indices are absolute (row ``i`` is the episode's ``i``-th tick): ``len`` counts every row, ``rows[-1]`` is the
+    newest, and ``rows[first:]`` with ``first = len(rows)`` taken earlier gives the rows since then, while they are in
+    the window (an index older than the window raises ``IndexError``, never a silently shorter answer). Iteration
+    yields the retained window. ``ms`` holds every tick's cost (8 bytes per tick) so percentiles stay exact;
+    ``overruns`` and ``behind_max`` are running totals. With ``window=None`` every row is kept.
+    """
+
+    def __init__(self, window=ROWS_WINDOW):
+        self.window = window
+        self._rows = deque(maxlen=window)
+        self.ms = array.array('d')
+        self.overruns = 0
+        self.behind_max = 0
+
+    def append(self, row):
+        self._rows.append(row)
+        self.ms.append(row['ms'])
+        self.overruns += bool(row['overrun'])
+        self.behind_max = max(self.behind_max, row['behindTicks'])
+
+    @property
+    def dropped(self):
+        """Rows appended before the window (no longer retained)."""
+        return len(self.ms) - len(self._rows)
+
+    def __len__(self):
+        return len(self.ms)
+
+    def __bool__(self):
+        return bool(self.ms)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def __getitem__(self, index):
+        total, dropped = len(self.ms), self.dropped
+        if isinstance(index, slice):
+            start, stop, step = index.indices(total)
+            if step != 1:
+                raise ValueError('TickRows slices are contiguous')
+            if start < dropped and stop > start:
+                raise IndexError(f'rows before {dropped} are no longer retained (window {self.window})')
+            return [self._rows[i - dropped] for i in range(start, max(start, stop))]
+        if index < 0:
+            index += total
+        if not 0 <= index < total:
+            raise IndexError('row index out of range')
+        if index < dropped:
+            raise IndexError(f'row {index} is no longer retained (window {self.window})')
+        return self._rows[index - dropped]
 
 
 def _refused_slot(reason, controls):

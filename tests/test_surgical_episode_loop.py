@@ -3,6 +3,7 @@ tick, compact recording at commit boundaries, idle advances and replay. Generate
 import copy
 import math
 
+import numpy as np
 import pytest
 
 from resectionlab import surgical_world_clock as world_clock
@@ -475,3 +476,42 @@ def test_scene_error_during_exchange_install_is_fatal():
             loop.set_goal({'slot': 'right', 'kind': 'exchange', 'instrument': 'cusa'})
     with pytest.raises(EpisodeSceneChanged):
         loop.close()
+
+
+def test_tick_rows_keep_a_window_and_exact_aggregates_without_changing_any_id(monkeypatch):
+    """The loop keeps the newest ROWS_WINDOW tick rows; counts, overruns, the largest lag and every tick's cost stay exact
+    over the whole episode, and no id or recorded action depends on the window (``episode-rows-unbounded`` keeps all)."""
+    from resectionlab import reference_paths, surgical_episode_loop as episode_loop
+
+    def run(window, reference):
+        monkeypatch.setattr(episode_loop, 'ROWS_WINDOW', window)
+        monkeypatch.setattr(reference_paths, 'use_reference',
+                            lambda path: reference and path == episode_loop.ROWS_UNBOUNDED_REFERENCE)
+        engine = coupon(3)
+        start = len(engine.actions)
+        loop = EpisodeLoop(engine)
+        shadow, append = [], loop.rows.append
+        loop.rows.append = lambda row: (shadow.append(row), append(row))
+        goals_episode(loop)
+        loop.close()
+        return engine, start, loop, shadow
+
+    bounded, start, loop, shadow = run(7, False)
+    unbounded, _, full, _ = run(7, True)
+    assert full.rows.window is None and len(list(full.rows)) == len(full.rows)
+    assert [a for a in bounded.actions[start:]] == [a for a in unbounded.actions[start:]]
+    assert [h['stateAfter'] for h in bounded.history] == [h['stateAfter'] for h in unbounded.history]
+    assert [c['stateId'] for c in loop.commits] == [c['stateId'] for c in full.commits]
+    rows = loop.rows
+    assert len(rows) == len(shadow) == len(full.rows) > 7 and len(list(rows)) == 7 and rows.dropped == len(shadow) - 7
+    assert rows[-1] is shadow[-1] and rows[len(rows) - 3:] == shadow[-3:] and rows[-7] is shadow[-7]
+    with pytest.raises(IndexError):
+        rows[len(rows) - 8]
+    with pytest.raises(IndexError):
+        rows[0:]
+    report = loop.report()
+    ms = [row['ms'] for row in shadow]
+    assert report['ticks'] == len(shadow) and report['overruns'] == sum(row['overrun'] for row in shadow)
+    assert report['tickMs'] == {'p50': float(np.percentile(ms, 50)), 'p95': float(np.percentile(ms, 95)), 'max': max(ms)}
+    assert rows.behind_max == max(row['behindTicks'] for row in shadow)
+    assert report['behindTicks'] == shadow[-1]['behindTicks']
