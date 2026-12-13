@@ -500,6 +500,42 @@ def test_shift_membership_revision_rejects_invalid_values(invalid):
     assert engine.state_id == before
 
 
+@pytest.mark.parametrize('invalid', [None, True, 0, 2, 1.0, '1'])
+def test_background_shift_revision_rejects_invalid_values(invalid):
+    engine = SurgicalEngine(scene())
+    before = engine.state_id
+    result = declare4(engine, backgroundShiftRevision=invalid)
+    assert result['reasonCode'] == 'INVALID_BACKGROUND_SHIFT_REVISION'
+    assert engine.state_id == before
+
+
+def test_background_shift_requires_a_registered_material_transport():
+    engine = SurgicalEngine(scene())
+    before = engine.state_id
+    result = declare4(engine, cutBoundaryRevision=1, backgroundShiftRevision=1)
+    assert result['reasonCode'] == 'BACKGROUND_SHIFT_REQUIRES_PIA_AND_MATERIAL_TRANSPORT'
+    assert engine.state_id == before
+
+
+def test_background_shift_revision_is_stored_and_exposed_by_the_cut_transport():
+    from resectionlab import surgical_removal_field as removal
+    from registered_cortex_coupon import registered_cortex
+
+    coupon, _ = registered_cortex()
+    engine = SurgicalEngine(coupon)
+    field = {**removal.default_declaration(removal.REVISION_2), 'materialBoundary': 'pia-clipped-v1'}
+    configured = engine.step({'slot': 'left', 'operation': 'configure', 'removalField': field})
+    assert configured['status'] == 'accepted', configured
+    result = declare4(engine, center=(-8., 60., 82.), half_width=1., cells=2,
+                      cutBoundaryRevision=1, backgroundShiftRevision=1)
+    assert result['status'] == 'accepted', result
+    mechanics = engine.state[hex4.FIELD]
+    assert mechanics['declaration']['backgroundShiftRevision'] == 1
+    transport = hex3.cut_transport(engine)
+    assert transport.background.phase == tuple(origin % 2 for origin in mechanics['originIndex'])
+    assert not transport.local_corners.any()
+
+
 def test_shift_membership_revision_survives_save_reopen_and_replay(tmp_path):
     engine = SurgicalEngine(scene())
     declared = declare4(engine, shiftMembershipRevision=1)

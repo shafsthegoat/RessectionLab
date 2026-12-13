@@ -1,10 +1,15 @@
 """Numerical controls for the optional stock dissector normal response."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from scipy import sparse
-from types import SimpleNamespace
 
+from resectionlab import surgical_brain_shift as brain_shift
+from resectionlab import surgical_material_boundary as boundary
 from resectionlab import surgical_passive_contact as passive
+from resectionlab import surgical_pial_boundary as pial
+from resectionlab import surgical_removal_field as removal
 from resectionlab import surgical_tissue_mechanics_v3 as hex8
 from tests.test_surgical_pial_boundary import prepare
 
@@ -32,6 +37,69 @@ def test_blunt_cap_signed_gap_and_rejects_unsupported_pia():
     opened, _ = prepare(open_top=True)
     opened.touched = lambda *args: ()
     assert passive.blunt_contact(opened, blunt_pose(opened, 5.58), .3) is None
+
+
+def test_background_shift_contact_row_matches_local_motion_of_retained_pia(monkeypatch):
+    engine, _ = prepare(5.8)
+    scene = engine.scene
+    surface = pial._surface(scene)
+    face = surface.faces[2:3]
+    owners = surface.owners[face[0]]
+    centers = np.column_stack(np.unravel_index(owners, scene.shape))
+    # All three vertices extend above their source cells. The first clamps to
+    # the upper corner of a minority piece with its own coincident DOFs.
+    model = SimpleNamespace(n=32, elements=np.arange(32).reshape(4, 8))
+    element_centers = centers[[0, 1, 2, 0]]
+    corners = element_centers[:, None, :] + hex8.CORNERS
+    labels = np.zeros((4, 4, 4), dtype=int)
+    labels[:2, 0, -1] = 1
+    data = {'origin': np.zeros(3, dtype=int), 'blocks': scene.shape, 's': 1,
+            'cells': owners, 'rows': {int(cell): row for row, cell in enumerate(owners)},
+            'cellElement': np.arange(3), 'element_ijk': element_centers,
+            'node_ids': np.ravel_multi_index(corners.reshape(-1, 3).T, scene.shape), 'node_shape': scene.shape,
+            'pieceKeys': ['0:0', '1', '2', '0:1'], 'pieceRows': {0: [0, 3]}, 'pieceLabels': {0: labels},
+            'volumes': np.ones(3), 'floating': np.zeros(model.n, dtype=bool),
+            'backgroundShiftPhase': (0, 0, 0)}
+    state = engine.state[hex8.FIELD] = {
+        'declaration': {'revision': 4, 'cellsPerElement': 1, 'cutBoundaryRevision': 1, 'backgroundShiftRevision': 1},
+        'originIndex': [0, 0, 0], 'history': {}}
+    local = np.zeros((model.n, 3))
+    shift = SimpleNamespace(displacement_mm=lambda cells: np.tile([0., 0., -.375], (len(cells), 1)))
+    table = SimpleNamespace(surface=surface, info=lambda cells: (None, np.ones((len(cells), 1), bool), None))
+    monkeypatch.setattr(brain_shift, 'active_map', lambda _: shift)
+    monkeypatch.setattr(boundary, 'table', lambda _: table)
+    monkeypatch.setattr(removal, 'material_boundary', lambda _: boundary.LAW_3)
+    monkeypatch.setattr(hex8, '_model', lambda _: (model, data))
+    monkeypatch.setattr(hex8, '_history', lambda *_: (local.ravel(), None))
+
+    contacts = passive.NormalWitnesses(face, np.array([[.25, .5, .25]]), np.array([[0., 0., 1.]]), np.array([.1]))
+    size = 3 * model.n + 2
+    (jacobian, weights, receivers), reason = passive._node_rows_revision4(engine, model, data, contacts, size)
+    assert reason is None
+    np.testing.assert_array_equal(receivers, [0, 1, 2])
+    assert weights[0, model.elements[3, 1]] == .25
+    assert not weights[0, model.elements[0]].any()
+    assert not jacobian[:, 3 * model.n:].any()
+
+    posed = pial._motion(engine, surface)[0][face[0]]
+    np.testing.assert_allclose(posed[:, 2] - surface.rest[face[0], 2], -.375)
+    local[model.elements[0], 2] = -.25
+    local[model.elements[3, 1], 2] = .125
+    state['history'] = {'moved': True}
+    moved = pial._motion(engine, surface)[0][face[0]]
+    actual = -(contacts.weights @ (moved - posed) @ contacts.normals[0]).item()
+    predicted = (jacobian @ np.pad(local.ravel(), (0, 2))).item()
+    assert actual == pytest.approx(-.03125)
+    assert predicted == pytest.approx(actual)
+
+    engine._protected_ids = {int(owners[0])}
+    assert passive._node_rows_revision4(engine, model, data, contacts, size) == (
+        None, 'receiver-removed-protected-or-held')
+    engine._protected_ids.clear()
+    labels[0, 0, -1] = -1
+    data.pop('_splitTables')
+    state['history'] = {'void': True}
+    assert passive._node_rows_revision4(engine, model, data, contacts, size) == (None, 'receiver-unsupported')
 
 
 def test_projected_force_uses_existing_tangent_and_releases_without_tension():

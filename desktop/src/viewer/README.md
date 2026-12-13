@@ -514,6 +514,13 @@ same mapped face triangles and carries the wall's existing smoothing offset.
 A coincident support must give the same displacement in each tied element.
 Unsupported vertices follow the ordinary scenario shift.
 
+With the experimental Hex8 `backgroundShiftRevision: 1`, the packet includes
+scene-aligned background nodes around the wall and collar, patch-local
+element references and any split-piece labels. Unbound wall points use the
+fixed field at the rest point. A retained piece adds its local motion.
+The registered pia arrives in absolute engine coordinates. Applying the
+display shift again would move it twice.
+
 Only the affected display offsets and normals are updated during traction.
 The removal bits, material sampling, wall indices and clip field stay in source
 coordinates. Picking reads the visibly posed triangles and resolves the source

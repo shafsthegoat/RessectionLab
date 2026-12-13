@@ -12,7 +12,7 @@
  * - `hidePialTriangles`: the replaced source triangles collapsed in the drawn pial index, by sub-range; the
  *   pristine index stays the one the normals are computed from. */
 import * as THREE from 'three';
-import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, type CutBoundaryTransportPacket} from './cutBoundaryTransport.ts';
+import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, latticeOwner, type CutBoundaryTransportPacket} from './cutBoundaryTransport.ts';
 import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
 import {updateRuns} from './incrementalVertexUpdate.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
@@ -35,16 +35,13 @@ export type EpisodeWallPoseRequest = {type:'band-pose';seq:number;input:WallPose
 export type MaterialWallPose = ReturnType<typeof materialWallPose>;
 const voxelOf=(cell:number,[,ny,nz]:readonly number[])=>[Math.floor(cell/(ny*nz)),Math.floor(cell/nz)%ny,cell%nz] as [number,number,number];
 const cellOf=([x,y,z]:readonly number[],[,ny,nz]:readonly number[])=>(x*ny+y)*nz+z;
-function roundEven(x:number){
-  const lower=Math.floor(x);
-  return x-lower===.5 ? lower+(lower%2!==0?1:0) : Math.round(x);
-}
 
 /** Geometric nearest-sample owner for the label law. The triangle's material carrier has no role in this map. */
 export function labelWallOffset(point:[number,number,number],n:number,shape:readonly number[],
   moved:ReadonlyMap<number,number>,transport:CutBoundaryTransport|undefined,offset:THREE.Vector3,gradient:THREE.Matrix3){
-  const ijk=point.map((x,a)=>Math.floor(Math.max(0,Math.min(n*shape[a]-1,roundEven((x+.5)*n-.5)))/n));
-  const owner=cellOf(ijk,shape),destination=voxelOf(moved.get(owner)??owner,shape);
+  if(transport?.background)return transport.latticeOffset(point,offset,gradient);
+  const owner=latticeOwner(point,n,shape),ijk=voxelOf(owner,shape);
+  const destination=voxelOf(moved.get(owner)??owner,shape);
   offset.set(destination[0]-ijk[0],destination[1]-ijk[1],destination[2]-ijk[2]);
   gradient.identity();
   if(!transport)return offset.lengthSq()>0;
@@ -164,7 +161,8 @@ export function materialWallPose(result: WallPoseInput, transport: CutBoundaryTr
   movedCells:RasterMoves=[]) {
   const {positions: rest, normals, vertexNodes, vertexWeights} = result, count = rest.length / 3;
   const labelPositions=result.labelRestPositions,labelN=result.labelSamplesPerAxis;
-  const locations=labelN?new Map(movedCells):null;
+  const latticeN=transport?.background?.subSamplesPerAxis??labelN;
+  const locations=latticeN?new Map(movedCells):null;
   // Lattice nodes: offset (voxel units) and the deformation gradient of each, by its own cell's element.
   const nodeCount = result.nodes.owners.length;
   const nodeOffset = new Float32Array(3 * nodeCount), nodeGradient = new Float32Array(9 * nodeCount), nodeBound = new Uint8Array(nodeCount);
@@ -193,9 +191,10 @@ export function materialWallPose(result: WallPoseInput, transport: CutBoundaryTr
     let moved = false;
     if (face >= 0 && pial && pialRest && pialCurrent && pialNormal) {
       moved = pialWeldVertex(result,v,pial.triangles,pialRest,pialCurrent,pialNormal,offset,vector,posed);
-    } else if(locations&&labelN&&labelPositions){
-      point[0]=labelPositions[3*v];point[1]=labelPositions[3*v+1];point[2]=labelPositions[3*v+2];
-      moved=labelWallOffset(point,labelN,shape,locations,transport,offset,gradient);
+    } else if(locations&&latticeN&&(labelPositions||transport?.background)){
+      const positions=labelPositions??rest;
+      point[0]=positions[3*v];point[1]=positions[3*v+1];point[2]=positions[3*v+2];
+      moved=labelWallOffset(point,latticeN,shape,locations,transport,offset,gradient);
       if(moved&&gradient.determinant()>1e-8)vector.applyMatrix3(gradient.invert().transpose()).normalize();
       // Keep the nearest-sample computation in float64 even though the GPU buffers are float32.
       if(moved)offset.add(new THREE.Vector3(point[0]-rest[3*v],point[1]-rest[3*v+1],point[2]-rest[3*v+2]));

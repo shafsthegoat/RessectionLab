@@ -1108,6 +1108,17 @@ reads its published owner map (`cut_transport`, `_corner_weights`). The law,
 its parameters and the measurements are in
 [the CUSA contact model](cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2).
 
+The experimental revision-4 declaration `tissueMechanics.backgroundShiftRevision: 1`
+requires a registered pia and material cut transport. It samples the scenario
+on a fixed lattice aligned with the Hex8 nodes. A vertex keeps the same
+trilinear background when the local patch moves. A retained piece adds its
+local displacement. A void has no local contribution. The passive dissector
+uses that piece's local corner weights. The physical wall currently uses
+the Python map for this declaration. Native polytope mapping reports the
+`background-shift-polytope-map` fallback. Recordings without this declaration
+keep their original interpolation. The discrete scenario still evolves in
+steps. This option does not establish boundary accuracy or real-time speed.
+
 ### Passive dissector indentation on registered pia
 
 The optional `tissueMechanics.passiveContactRevision: 1` uses the stock

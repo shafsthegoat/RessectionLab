@@ -1,6 +1,6 @@
 /** Display transport of the documented retained cut support, in source IJK and RAS mm. */
 import * as THREE from 'three';
-import {sampleBrainShiftGrid,type BrainShiftGrid} from './brainShiftField.ts';
+import {sampleBrainShiftGrid,WallBackgroundShift,type BrainShiftGrid,type WallBackgroundShiftPacket} from './brainShiftField.ts';
 import type {Affine,Point3,Shape3} from './coordinates';
 import type {ChunkVertices} from './fieldWallGeometry.ts';
 
@@ -13,6 +13,9 @@ export interface CutBoundaryTransportPacket {
   motionBoundMm:number;
   owners:Array<[source:number,element:number]>;
   elements:Array<[element:number,cornerOffsetsRasMm:number[]]>;
+  backgroundShift?:WallBackgroundShiftPacket;
+  pieceIndexBase?:number;
+  splitBlocks?:Array<[pieces:number[],labelsI16LE:string]>;
 }
 
 const SUPPORT_MM = .75;
@@ -21,8 +24,17 @@ const cartesian = (i:number,[,ny,nz]:Shape3):Point3 =>
 const flatten = (x:number,y:number,z:number,[,ny,nz]:Shape3) => (x*ny+y)*nz+z;
 const finiteTriple = (value:unknown):value is Point3 =>
   Array.isArray(value)&&value.length===3&&value.every(Number.isSafeInteger);
+const roundEven = (x:number) => {
+  const lower=Math.floor(x);
+  return x-lower===.5?lower+(lower%2!==0?1:0):Math.round(x);
+};
+export function latticeOwner(point:Point3,n:number,shape:readonly number[]) {
+  const [x,y,z]=point.map((v,a)=>Math.floor(Math.max(0,Math.min(n*shape[a]-1,roundEven((v+.5)*n-.5)))/n));
+  return (x*shape[1]+y)*shape[2]+z;
+}
 
-type Element = {low:Point3;corners:Float64Array};
+type SplitBlock = {side:number;labels:Int16Array;pieces:Element[]};
+type Element = {block:number;low:Point3;corners:Float64Array;split?:SplitBlock;piece?:number};
 type RetainedFace = {axis:number;low:Point3;high:Point3};
 type Carrier = {voxel:Point3;n:number;mask?:number[]};
 type SupportFace = {owner:number;point:Point3;face?:RetainedFace;carrier?:Carrier};
@@ -39,11 +51,15 @@ export class CutBoundaryTransport {
   readonly low:Point3;
   readonly high:Point3;
   readonly packet:CutBoundaryTransportPacket;
+  readonly background?:WallBackgroundShift;
+  private readonly shape:Shape3;
   private readonly owners:Map<number,Element>;
   private readonly validated=new WeakMap<Carrier,boolean>();
-  private constructor(packet:CutBoundaryTransportPacket,owners:Map<number,Element>){
+  private constructor(packet:CutBoundaryTransportPacket,owners:Map<number,Element>,shape:Shape3,background?:WallBackgroundShift){
     this.packet=packet;
     this.owners=owners;
+    this.background=background;
+    this.shape=shape;
     this.low=packet.originIndex.map(v=>v-.5) as Point3;
     this.high=this.low.map((v,a)=>v+packet.elementCounts[a]*packet.cellsPerElement) as Point3;
   }
@@ -56,23 +72,63 @@ export class CutBoundaryTransport {
       ![1,2,4].includes(value.cellsPerElement)||!Number.isFinite(value.motionBoundMm)||value.motionBoundMm<0||
       !Array.isArray(value.elements)||!Array.isArray(value.owners))return undefined;
     const dims=value.elementCounts, n=value.cellsPerElement, size=dims[0]*dims[1]*dims[2];
-    if(!Number.isSafeInteger(size)||value.elements.length>size||value.owners.length>size*n**3)return undefined;
+    const splitting=value.backgroundShift!==undefined&&value.splitBlocks!==undefined;
+    const base=splitting?value.pieceIndexBase??0:1, side=Math.round(Math.cbrt(base));
+    if(!Number.isSafeInteger(size*base)||value.elements.length>size*base||value.owners.length>size*n**3||
+      (splitting&&(!Array.isArray(value.splitBlocks)||value.splitBlocks.length>size||
+        side!==n*(value.backgroundShift?.subSamplesPerAxis??0)||side**3!==base||side<2||side>32)))return undefined;
     const matrix=new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().fromArray(affine.flat()).transpose());
     if(!matrix.determinant())return undefined;
     const inverse=matrix.invert(), delta=new THREE.Vector3(), elements=new Map<number,Element>();
+    const background=value.backgroundShift===undefined?undefined:
+      WallBackgroundShift.decode(value.backgroundShift,value.originIndex,shape,n,inverse,value.motionBoundMm);
+    if(value.backgroundShift!==undefined&&!background)return undefined;
     for(const row of value.elements){
       if(!Array.isArray(row)||row.length!==2)return undefined;
       const [id,mm]=row;
-      if(!Number.isSafeInteger(id)||id<0||id>=size||elements.has(id)||
+      const block=id<0?Math.floor((-id-1)/base):id;
+      if(!Number.isSafeInteger(id)||id<0&&!splitting||block>=size||elements.has(id)||
         !Array.isArray(mm)||mm.length!==24||!mm.every(Number.isFinite))return undefined;
-      const ijk=cartesian(id,dims), low=ijk.map((v,a)=>value.originIndex[a]+n*v-.5) as Point3;
+      const ijk=cartesian(block,dims), low=ijk.map((v,a)=>value.originIndex[a]+n*v-.5) as Point3;
       const corners=new Float64Array(24);
       for(let i=0;i<24;i+=3){
         delta.fromArray(mm,i);
         if(delta.length()>value.motionBoundMm+1e-6)return undefined;
         delta.applyMatrix3(inverse).toArray(corners,i);
       }
-      elements.set(id,{low,corners});
+      elements.set(id,{block,low,corners});
+    }
+    if(splitting){
+      const blocks=new Set<number>();
+      for(const row of value.splitBlocks!){
+        if(!Array.isArray(row)||row.length!==2)return undefined;
+        const [ids,encoded]=row;
+        if(!Array.isArray(ids)||ids.length<2||ids.length>base||new Set(ids).size!==ids.length||
+          typeof encoded!=='string'||encoded.length!==4*Math.ceil(2*base/3))return undefined;
+        const pieces:Element[]=[];
+        for(const id of ids){
+          const element=elements.get(id);
+          if(!element||id>=0||(pieces.length>0&&element.block!==pieces[0].block))return undefined;
+          pieces.push(element);
+        }
+        const block=pieces[0].block;
+        if(blocks.has(block)||elements.has(block))return undefined;
+        let bytes:string;
+        try{bytes=atob(encoded);}catch{return undefined;}
+        if(bytes.length!==2*base)return undefined;
+        const labels=new Int16Array(base),seen=new Set<number>();
+        for(let i=0;i<base;i++){
+          const label=(bytes.charCodeAt(2*i)|bytes.charCodeAt(2*i+1)<<8)<<16>>16;
+          if(label < -1 || label >= pieces.length)return undefined;
+          labels[i]=label;
+          if(label>=0)seen.add(label);
+        }
+        if(seen.size!==pieces.length)return undefined;
+        const split={side,labels,pieces};
+        pieces.forEach((piece,i)=>{piece.split=split;piece.piece=i;});
+        blocks.add(block);
+      }
+      for(const [id,element] of elements)if(id<0&&!element.split)return undefined;
     }
     const owners=new Map<number,Element>(), cells=shape[0]*shape[1]*shape[2];
     for(const row of value.owners){
@@ -82,14 +138,31 @@ export class CutBoundaryTransport {
         !cartesian(owner,shape).every((v,a)=>v>element.low[a]&&v<element.low[a]+n))return undefined;
       owners.set(owner,element);
     }
-    return new CutBoundaryTransport(value,owners);
+    return new CutBoundaryTransport(value,owners,shape,background);
   }
 
   private samplePoint(owner:number,point:Point3,offset:THREE.Vector3,gradient?:THREE.Matrix3,extrapolate=false) {
-    const element=this.owners.get(owner);
+    let element=this.owners.get(owner);
     if(!element)return false;
-    const n=this.packet.cellsPerElement, t=point.map((v,a)=>(v-element.low[a])/n);
-    if(!extrapolate&&t.some(v=>v < -1e-9 || v > 1+1e-9))return false;
+    const n=this.packet.cellsPerElement, origin=element.low, t=point.map((v,a)=>(v-origin[a])/n);
+    const epsilon=this.background?0:1e-9;
+    if(!extrapolate&&t.some(v=>v < -epsilon || v > 1+epsilon))return false;
+    const split=element.split;
+    if(split){
+      const {side,labels,pieces}=split;
+      const local=t.map(v=>v*side);
+      const clamp=(v:number)=>Math.min(side-1,Math.max(0,Math.floor(v)));
+      const low=local.map(v=>clamp(v-1e-9)), high=local.map(v=>clamp(v+1e-9));
+      let chosen=-1;
+      for(let i=0;i<8;i++){
+        const x=(i&4?high:low)[0],y=(i&2?high:low)[1],z=(i&1?high:low)[2];
+        const label=labels[(x*side+y)*side+z];
+        if(label===element.piece){chosen=label;break;}
+        if(chosen<0&&label>=0)chosen=label;
+      }
+      if(chosen<0)return false;
+      element=pieces[chosen];
+    }
     offset.set(0,0,0);
     gradient?.identity();
     const g=gradient?.elements;
@@ -174,10 +247,19 @@ export class CutBoundaryTransport {
   ownerOffset(owner:number,point:Point3,offset:THREE.Vector3,gradient?:THREE.Matrix3) {
     return this.samplePoint(owner,point,offset,gradient);
   }
+  /** The material lattice's owner-selected map under background shift revision 1. */
+  latticeOffset(point:Point3,offset:THREE.Vector3,gradient:THREE.Matrix3) {
+    const background=this.background;
+    if(!background)return false;
+    if(this.ownerOffset(latticeOwner(point,background.subSamplesPerAxis,this.shape),point,offset,gradient))return true;
+    background.sample(point,offset,gradient);
+    return offset.lengthSq()>0;
+  }
   /** As the engine binds a pial vertex (`surgical_pial_boundary._single_transport`): the element of the transported
    * owner cell containing the rest point, else of the nearest transported cell of its 26-neighbourhood (nearest cell
    * centre first, then cell id), its trilinear map extrapolated at the point. False when none is transported. */
   boundOffset(point:Point3,shape:readonly number[],offset:THREE.Vector3,gradient?:THREE.Matrix3) {
+    if(this.background)return false;
     const [nx,ny,nz]=shape, c=point.map(Math.round);
     const own=(c[0]*ny+c[1])*nz+c[2];
     if(c.every((v,a)=>v>=0&&v<shape[a])&&this.owners.has(own))return this.samplePoint(own,point,offset,gradient,true);
@@ -204,7 +286,7 @@ export class CutBoundaryTransport {
   }
 
   overlaps(low:Point3,high:Point3,inverseSpacing:Point3) {
-    return this.low.every((v,a)=>high[a]>=v-SUPPORT_MM*inverseSpacing[a]&&
+    return !!this.background||this.low.every((v,a)=>high[a]>=v-SUPPORT_MM*inverseSpacing[a]&&
       low[a]<=this.high[a]+SUPPORT_MM*inverseSpacing[a]);
   }
 }
@@ -374,7 +456,7 @@ export class CutWallDisplay {
   bake(chunk:ChunkVertices,transport:CutBoundaryTransport|undefined,grid:BrainShiftGrid|null|undefined) {
     const {positions:p,normals}=chunk, count=p.length/3;
     let support=this.bindings.get(chunk);
-    if(transport&&!support&&this.overlaps(chunk,transport)){
+    if(transport&&!transport.background&&!support&&this.overlaps(chunk,transport)){
       support=Array.from({length:count},(_,i)=>this.support.nearest([p[3*i],p[3*i+1],p[3*i+2]]));
       this.bindings.set(chunk,support);
     }
@@ -382,13 +464,14 @@ export class CutWallDisplay {
     const offset=new THREE.Vector3(), vector=new THREE.Vector3(), gradient=new THREE.Matrix3();
     for(let i=0;i<count;i++){
       const origin=support?.[i];
-      const bound=origin&&transport?.sample(origin,offset,gradient);
+      const bound=transport?.background?transport.latticeOffset([p[3*i],p[3*i+1],p[3*i+2]],offset,gradient):
+        origin&&transport?.sample(origin,offset,gradient);
       if(bound){
         motion[4*i+3]=1;
         vector.fromArray(normals,3*i);
         if(gradient.determinant()>1e-8)vector.applyMatrix3(gradient.invert().transpose()).normalize();
         vector.toArray(normal,3*i);
-      }else if(grid){
+      }else if(grid&&!transport?.background){
         vector.fromArray(p,3*i);
         sampleBrainShiftGrid(grid,vector,offset);
       }else offset.set(0,0,0);

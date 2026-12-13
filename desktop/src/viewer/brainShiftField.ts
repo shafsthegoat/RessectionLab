@@ -149,6 +149,78 @@ export interface BrainShiftGrid {
   /** The engine's own field under the opening (1-voxel lattice): R8 magnitude along `direction`, times `scale`. */
   dense?:{data:Uint8Array;size:[number,number,number];origin:Point3;direction:Point3;scale:number};
 }
+
+export interface WallBackgroundShiftPacket {
+  revision:1;
+  phaseIndex:Point3;
+  subSamplesPerAxis:number;
+  /** Sorted nonzero wall-collar nodes: uint32 id, then three float64 RAS-mm components, little endian. */
+  nodesLE:string;
+}
+
+/** The engine's continuous, scene-fixed Hex8 field on the published wall collar. */
+export class WallBackgroundShift {
+  private readonly origin:Point3;
+  private readonly size:Point3;
+  private readonly stride:number;
+  private readonly nodes:Map<number,Point3>;
+  readonly subSamplesPerAxis:number;
+
+  private constructor(origin:Point3,size:Point3,stride:number,nodes:Map<number,Point3>,subSamplesPerAxis:number) {
+    this.origin=origin;this.size=size;this.stride=stride;this.nodes=nodes;this.subSamplesPerAxis=subSamplesPerAxis;
+  }
+
+  static decode(packet:WallBackgroundShiftPacket,originIndex:Point3,shape:Point3,stride:number,
+    inverse:THREE.Matrix3,boundMm:number) {
+    if(packet?.revision!==1||!Array.isArray(packet.phaseIndex)||packet.phaseIndex.length!==3||
+      !packet.phaseIndex.every((p,a)=>Number.isSafeInteger(p)&&p>=0&&p<stride&&(originIndex[a]-p)%stride===0)||
+      ![2,4,8].includes(packet.subSamplesPerAxis)||typeof packet.nodesLE!=='string')return undefined;
+    const first=packet.phaseIndex.map(p=>p>0?p-stride:p);
+    const size=shape.map((n,a)=>Math.ceil((n-first[a])/stride)+1) as Point3;
+    const limit=size[0]*size[1]*size[2], width=28;
+    if(!Number.isSafeInteger(limit)||limit>2**32||packet.nodesLE.length>4*Math.ceil(width*limit/3))return undefined;
+    let bytes:string;
+    try{bytes=atob(packet.nodesLE);}catch{return undefined;}
+    if(bytes.length%width)return undefined;
+    const view=new DataView(Uint8Array.from(bytes,c=>c.charCodeAt(0)).buffer);
+    const nodes=new Map<number,Point3>(), delta=new THREE.Vector3();
+    let previous=-1;
+    for(let i=0;i<bytes.length;i+=width){
+      const id=view.getUint32(i,true);
+      delta.set(view.getFloat64(i+4,true),view.getFloat64(i+12,true),view.getFloat64(i+20,true));
+      const magnitude=delta.length();
+      if(id<=previous||id>=limit||!Number.isFinite(magnitude)||magnitude>boundMm+1e-6)return undefined;
+      const voxel=delta.applyMatrix3(inverse).toArray() as Point3;
+      if(!voxel.every(Number.isFinite))return undefined;
+      nodes.set(id,voxel);
+      previous=id;
+    }
+    return new WallBackgroundShift(first.map(v=>v-.5) as Point3,size,stride,nodes,packet.subSamplesPerAxis);
+  }
+
+  sample(point:Point3,target:THREE.Vector3,gradient?:THREE.Matrix3) {
+    const {origin,size,stride,nodes}=this;
+    const r=point.map((p,a)=>(p-origin[a])/stride), low=r.map(Math.floor), t=r.map((v,a)=>v-low[a]);
+    const g=gradient?.identity().elements;
+    target.set(0,0,0);
+    for(let dx=0;dx<=1;dx++)for(let dy=0;dy<=1;dy++)for(let dz=0;dz<=1;dz++){
+      const x=low[0]+dx,y=low[1]+dy,z=low[2]+dz;
+      if(x<0||x>=size[0]||y<0||y>=size[1]||z<0||z>=size[2])continue;
+      const vector=nodes.get((x*size[1]+y)*size[2]+z);
+      if(!vector)continue;
+      const a=dx?t[0]:1-t[0],b=dy?t[1]:1-t[1],c=dz?t[2]:1-t[2],w=a*b*c;
+      target.x+=w*vector[0];target.y+=w*vector[1];target.z+=w*vector[2];
+      if(g){
+        const x=(dx?1:-1)*b*c/stride,y=(dy?1:-1)*a*c/stride,z=(dz?1:-1)*a*b/stride;
+        for(let d=0;d<3;d++){
+          g[d]+=x*vector[d];g[3+d]+=y*vector[d];g[6+d]+=z*vector[d];
+        }
+      }
+    }
+    return target;
+  }
+}
+
 /** Weight of the dense engine field at a voxel: 1 inside its box, falling to 0 over the outer two voxels. */
 function denseWeight(dense:NonNullable<BrainShiftGrid['dense']>,voxel:THREE.Vector3){
   const p=[voxel.x,voxel.y,voxel.z];

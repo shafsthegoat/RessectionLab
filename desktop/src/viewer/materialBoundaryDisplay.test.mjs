@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Matrix3,Vector3} from 'three';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport} from './cutBoundaryTransport.ts';
-import {labelWallOffset,materialWallGeometry, poseMaterialWallInPlace} from './materialBoundaryDisplay.ts';
+import {labelWallOffset,materialWallGeometry, materialWallPose, poseMaterialWallInPlace, prepareEpisodeWallPose} from './materialBoundaryDisplay.ts';
 
 // A generated two-element transport (as in cutBoundaryTransport.test.mjs) and a small wall whose lattice nodes lie in
 // both elements' cells; one vertex is welded to nothing (no pia), the rest follow their nodes.
@@ -51,6 +51,41 @@ test('label-wall motion uses nearest-sample tie-to-even and the nearest patch ce
   assert.ok(transport);
   labelWallOffset([0,.2,0],4,shape,new Map(),transport,offset,gradient);
   assert.deepEqual(offset.toArray(),[0,-1,0]);
+});
+
+test('the opt-in wall uses one scene-fixed field through a recenter and between split pieces',()=>{
+  const rows=Buffer.alloc(27*28);
+  for(let i=0;i<27;i++){
+    rows.writeUInt32LE(i,28*i);
+    rows.writeDoubleLE(1+Math.floor(i/9)/2,28*i+4);
+  }
+  const backgroundShift={revision:1,phaseIndex:[0,0,0],subSamplesPerAxis:4,nodesLE:rows.toString('base64')};
+  const base=64, split=Buffer.alloc(2*base);
+  for(let i=0;i<base;i++)split.writeInt16LE([0,-1,-1,1][i%4],2*i);
+  const corners=extra=>Array.from({length:8},(_,i)=>[1+(i&4?.5:0)+extra,0,0]).flat();
+  const before={...packetOf(2),backgroundShift,pieceIndexBase:base,owners:[[0,-1]],
+    elements:[[-1,corners(.5)],[-4,corners(1)]],splitBlocks:[[[-1,-4],split.toString('base64')]]};
+  const after={...packetOf(2),backgroundShift,originIndex:[1,0,0],elementCounts:[1,1,1],owners:[],elements:[]};
+  const near=CutBoundaryTransport.decode(before,'source',shape,affine);
+  const far=CutBoundaryTransport.decode(after,'source',shape,affine);
+  assert.ok(near&&far);
+  const offset=new Vector3(),gradient=new Matrix3(),moved=new Map([[0,4],[4,0]]);
+  for(const [point,expected] of [
+    [[0,0,-.375],-.875], [[0,0,.375],-1.125], [[0,0,0],-.625], [[1,0,0],-.875],
+  ]){
+    assert.equal(labelWallOffset(point,4,shape,moved,near,offset,gradient),true);
+    assert.deepEqual(offset.toArray(),[0,expected,0]);
+  }
+  labelWallOffset([0,0,0],4,shape,moved,far,offset,gradient);
+  assert.deepEqual(offset.toArray(),[0,-.625,0]);
+  const input={...result,labelSamplesPerAxis:4,labelRestPositions:Float64Array.from(result.positions)};
+  const posed=materialWallPose(input,far,null,shape,undefined,undefined,undefined,[...moved]);
+  assert.deepEqual(Array.from(posed.motion.slice(0,4)),[0,-.625,0,1]);
+  const worker=prepareEpisodeWallPose({type:'band-pose',seq:1,input,packet:after,sceneId:'source',shape,affine,grid:null,moved:[...moved]});
+  assert.deepEqual(worker.motion,posed.motion);
+  const invalid={...before,backgroundShift:{...backgroundShift,nodesLE:rows.subarray(0,29).toString('base64')}};
+  assert.equal(CutBoundaryTransport.decode(invalid,'source',shape,affine),undefined);
+  assert.equal(CutBoundaryTransport.decode({...before,splitBlocks:[]},'source',shape,affine),undefined);
 });
 
 test('a wall re-posed in place equals the wall built for the new pose, and only its pose attributes are written', () => {

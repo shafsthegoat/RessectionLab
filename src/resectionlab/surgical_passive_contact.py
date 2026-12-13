@@ -301,6 +301,23 @@ def blunt_contact_status(engine, slot):
     return NormalWitnesses(faces[near], weights, -inward / d[:, None], radius - d), None, radius
 
 
+def _retained_pial_rows(engine, vertices):
+    from . import surgical_material_boundary as boundary
+    from . import surgical_tissue_mechanics_v3 as hex8
+
+    # Use the committed transport even at zero local displacement. The pia
+    # can skip applying that zero offset, but its derivative still carries load.
+    transport = hex8.cut_transport(engine)
+    if transport is None or transport.background is None or not len(transport.owner_ids):
+        return None
+    rows, owners, elements, weights = pial.retained_hex_binding(
+        engine.scene, boundary.table(engine), transport, tuple(engine.state['removed']))
+    positions = np.searchsorted(rows, vertices)
+    if np.any(positions >= len(rows)) or np.any(rows[positions] != vertices) or np.any(elements[positions] < 0):
+        return None
+    return owners[positions], elements[positions], weights[positions]
+
+
 def _node_rows_revision4(engine, model, data, contacts, size):
     surface = pial._surface(engine.scene)
     vertices = contacts.faces.ravel()
@@ -311,6 +328,12 @@ def _node_rows_revision4(engine, model, data, contacts, size):
     columns = np.unique(motion.indices)
     source = surface.motion_cells[columns]
     receivers = np.union1d(surface.owners[vertices], source)
+    registered = 'backgroundShiftPhase' in data
+    retained = _retained_pial_rows(engine, vertices) if registered else None
+    if retained is not None:
+        # Keep the registered owner and source stencil checks and apply the
+        # same guards to any neighbour that actually receives the load.
+        receivers = np.union1d(receivers, retained[0])
     if not len(source) or any(int(c) not in data['rows'] for c in receivers):
         return None, 'receiver-outside-patch'
     blocked = set(engine.state['removed']) | engine._protected_ids | surface.overlaps
@@ -320,8 +343,17 @@ def _node_rows_revision4(engine, model, data, contacts, size):
     receiver_rows = np.array([data['rows'][int(c)] for c in receivers])
     if np.any(data['volumes'][receiver_rows] <= 0.):
         return None, 'receiver-emptied'
-    source_rows = [data['rows'][int(c)] for c in source]
-    node_weights = (motion[:, columns] @ data['interpolation'][source_rows]).toarray()
+    if registered:
+        if retained is None:
+            return None, 'receiver-unsupported'
+        _, elements, corner_weights = retained
+        # Background shift is fixed during the local solve. Transpose only
+        # the local Hex8 displacement of the exact retained piece at each vertex.
+        node_weights = np.zeros((len(vertices), model.n))
+        np.put_along_axis(node_weights, model.elements[elements], corner_weights, axis=1)
+    else:
+        source_rows = [data['rows'][int(c)] for c in source]
+        node_weights = (motion[:, columns] @ data['interpolation'][source_rows]).toarray()
     weights = np.einsum('rf,rfn->rn', contacts.weights, node_weights.reshape(len(contacts.faces), 3, model.n))
     if not np.all(np.any(weights[:, ~data['floating']] != 0., axis=1)):
         return None, 'receiver-unsupported'

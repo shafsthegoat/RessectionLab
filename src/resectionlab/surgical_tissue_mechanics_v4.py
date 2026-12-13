@@ -61,7 +61,8 @@ _BARRIERS = v3._BARRIERS
 _SLIDING = ('bone', 'dura')
 _OPTIONAL = ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision',
              'poissonRatio', 'modulusScale', 'recentre', 'persistenceRevision', 'fractureRevision',
-             'multiPatchRevision', 'tubeContactRevision', 'staticLatticeRevision', 'shiftMembershipRevision')
+             'multiPatchRevision', 'tubeContactRevision', 'staticLatticeRevision', 'shiftMembershipRevision',
+             'backgroundShiftRevision')
 PERSISTENCE_REVISION = 1
 MULTI_PATCH_REVISION = 1
 FRACTURE_REVISION = 1
@@ -162,6 +163,16 @@ def _validate(engine, payload):
     if 'shiftMembershipRevision' in payload and (
             type(payload['shiftMembershipRevision']) is not int or payload['shiftMembershipRevision'] != 1):
         raise ValueError('INVALID_SHIFT_MEMBERSHIP_REVISION')
+    if 'backgroundShiftRevision' in payload:
+        from . import surgical_pial_boundary as pial
+        from . import surgical_removal_field as removal
+
+        version = payload['backgroundShiftRevision']
+        if type(version) is not int or version != v3.BACKGROUND_SHIFT_REVISION:
+            raise ValueError('INVALID_BACKGROUND_SHIFT_REVISION')
+        if ('cutBoundaryRevision' not in payload or pial.PROPERTY not in engine.state
+                or removal.material_boundary(engine) is None):
+            raise ValueError('BACKGROUND_SHIFT_REQUIRES_PIA_AND_MATERIAL_TRANSPORT')
     frame_payload = {key: payload[key] for key in required}
     frame_payload['revision'] = v3.REVISION
     return v3._frame(engine, frame_payload)
@@ -303,7 +314,8 @@ def configure(engine, payload):
                if upgrade is not None else {}),
             **({'staticLatticeCells': len(static['cells']), 'staticLatticeMaxDisplacementMm': static['maxDisplacementMm']}
                if static is not None else {}),
-            **{key: payload[key] for key in ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision')
+            **{key: payload[key] for key in ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRevision',
+                                             'backgroundShiftRevision')
                if key in payload}}
 
 
@@ -397,7 +409,10 @@ def build(engine):
     if fragments and engine.state[FIELD]['fracture']['ledger']['subSamplesPerAxis'] != n:
         raise ValueError('TISSUE_FRAGMENT_SUB_SAMPLE_RESOLUTION_CHANGED')
     law = engine.state[FIELD]['material']
+    background_phase = v3.background_shift_phase(engine.state[FIELD])
     law_key = json.dumps(law, sort_keys=True)
+    if background_phase is not None:
+        law_key = law_key, background_phase
     previous = engine.__dict__.get('_tissue_v4_model')
 
     # Cut transport and contact can ask repeatedly for the same Hex8 model
@@ -550,6 +565,8 @@ def build(engine):
                 centreRas=centre_ras, hostTissueCells=host_cells)
     if fragments:
         data['fragmentCells'] = frozen
+    if background_phase is not None:
+        data['backgroundShiftPhase'] = background_phase
     engine._tissue_v4_model = built = box, key, model, data
     if inputs is not None:
         engine._tissue_v4_build_inputs = built, inputs, removed[:]

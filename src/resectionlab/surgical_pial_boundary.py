@@ -249,7 +249,12 @@ def _surface(scene):
 
 @functools.lru_cache(maxsize=3)
 def _shift_offsets(shift, surface):
-    result = surface.motion_weights @ shift.displacement_mm(surface.motion_cells)
+    from .surgical_tissue_mechanics_v3 import BackgroundShift
+
+    if isinstance(shift, BackgroundShift):
+        result = shift.displacement_mm(surface.ijk[surface.motion_vertices])
+    else:
+        result = surface.motion_weights @ shift.displacement_mm(surface.motion_cells)
     result.setflags(write=False)
     return result
 
@@ -480,23 +485,36 @@ def prepare_episode_projection(engine):
         table = boundary.table(engine)
         table.prepare(transport.owner_ids.tolist())
         if not reference_paths.use_reference('episode-pial-binding'):
-            _transport_binding(engine.scene, table, transport.owner_ids, tuple(engine.state['removed']))
+            _transport_binding(engine.scene, table, transport.owner_ids, tuple(engine.state['removed']),
+                               registered=getattr(transport, 'background', None) is not None)
+
+
+def _patch_transport(engine):
+    from . import surgical_tissue_mechanics_v3 as mechanics
+
+    transport = mechanics.cut_transport(engine)
+    if transport is None or not len(transport.owner_ids):
+        return None
+    if (getattr(transport, 'background', None) is not None and not engine.state.get('deformation')
+            and not transport.local_corners.any()):
+        return None
+    return transport
 
 
 def _single_transport(engine, surface, base):
     """Move pial vertices inside the cut-boundary patch by the same Hex8 map as the material.
 
-    Each vertex is bound to the element of the retained owner cell that contains
+    Under the original law, each vertex is bound to the retained owner cell that contains
     its rest point, else of the nearest retained neighbour (26-neighbourhood,
     nearest cell centre first, then cell id); removed and exterior cells never
     contribute. The element's trilinear map is evaluated (extrapolated for a
-    neighbour) at the vertex's rest index coordinate. Vertices without a
-    retained owner in the patch keep the ordinary projection.
+    neighbour) at the vertex's rest index coordinate. The opt-in background
+    law keeps scenario motion fixed at the vertex and adds the selected
+    retained piece's local motion there or at its closest supported point.
     """
-    from . import surgical_tissue_mechanics_v3 as mechanics
     from . import surgical_material_boundary as boundary
-    transport = mechanics.cut_transport(engine)
-    if transport is None or not len(transport.owner_ids):
+    transport = _patch_transport(engine)
+    if transport is None:
         return base
     table = boundary.table(engine)
     removed_ids = tuple(engine.state['removed'])
@@ -525,6 +543,23 @@ def _single_transport(engine, surface, base):
 def _transport_voxels(scene, table, transport, removed_ids, timings=None):
     from .surgical_tissue_mechanics_v3 import _corner_weights
 
+    background = getattr(transport, 'background', None)
+    if background is not None:
+        rows, _, elements, weights = retained_hex_binding(scene, table, transport, removed_ids, timings)
+        surface = table.surface
+        base_rows = np.searchsorted(surface.motion_vertices, rows)
+        offsets = np.zeros((len(rows), 3))
+        supported = elements >= 0
+        offsets[supported] = np.einsum('nc,ncd->nd', weights[supported], transport.local_corners[elements[supported]])
+        moving = offsets.any(axis=1)
+        if background.shift is None:
+            moved = surface.ijk[rows]
+        else:
+            moved = _shifted_voxels(background, surface)[0][base_rows]
+            offsets[moving] += _shift_offsets(background, surface)[base_rows[moving]]
+        moved[moving] = (surface.ijk[rows[moving]] + offsets[moving] @ surface.inverse_linear).astype('<f4')
+        return rows, moved
+
     owners = np.asarray(transport.owner_ids, dtype=np.int64)
     started = time.perf_counter() if timings is not None else None
     rows, position = _transport_binding(scene, table, owners, removed_ids, timings)
@@ -546,7 +581,6 @@ def episode_position_layers(engine, surface, timings=None):
     """Exact voxel positions of the base projection and the patch that replaces it."""
     from . import surgical_material_boundary as boundary
     from . import surgical_removal_field as removal
-    from . import surgical_tissue_mechanics_v3 as mechanics
 
     started = time.perf_counter() if timings is not None else None
     base = _base_motion_result(engine, surface)
@@ -560,10 +594,10 @@ def episode_position_layers(engine, surface, timings=None):
     if removal.material_boundary(engine) is None:
         return vertices, voxels, None
     started = time.perf_counter() if timings is not None else None
-    transport = mechanics.cut_transport(engine)
+    transport = _patch_transport(engine)
     if timings is not None:
         timings['pialCutTransport'] = (time.perf_counter() - started) * 1e3
-    if transport is None or not len(transport.owner_ids):
+    if transport is None:
         return vertices, voxels, None
     patch = _transport_voxels(engine.scene, boundary.table(engine), transport, tuple(engine.state['removed']), timings)
     return vertices, voxels, patch
@@ -586,17 +620,42 @@ def episode_positions(engine, surface):
     return changed[keep], target[keep]
 
 
-def _transport_binding(scene, table, owners, removed_ids, timings=None):
+def retained_hex_binding(scene, table, transport, removed_ids, timings=None):
+    """Registered vertex, retained owner, actual piece row and local Hex8 weights.
+
+    The scenario acts at the vertex itself. Local motion can follow a retained
+    neighbour at the closest point of its closed source cell; voids between
+    split pieces get no local displacement.
+    """
+    from .surgical_tissue_mechanics_v3 import _corner_weights, split_piece_rows
+
+    started = time.perf_counter() if timings is not None else None
+    rows, positions = _transport_binding(scene, table, transport.owner_ids, removed_ids, timings, registered=True)
+    if timings is not None:
+        timings['pialBinding'] = (time.perf_counter() - started) * 1e3
+    owners = transport.owner_ids[positions]
+    centers = np.column_stack(np.unravel_index(owners, scene.shape))
+    points = np.clip(table.surface.ijk[rows].astype(float), centers - .5, centers + .5)
+    elements = transport.owner_elements[positions]
+    t = (points - transport.element_low[elements]) / transport.cells_per_element
+    elements = split_piece_rows(transport._split, elements, t, void='none')
+    return rows, owners, elements, _corner_weights(t)
+
+
+def _transport_binding(scene, table, owners, removed_ids, timings=None, *, registered=False):
     """Select exact retained owners in rest space, independent of corner motion."""
     reuse = not reference_paths.use_reference('episode-pial-binding')
     held = getattr(table, 'pial_transport_binding', None) if reuse else None
-    if held is not None and held[1] == removed_ids and np.array_equal(held[0], owners):
+    if held is not None and held[1] == removed_ids and held[3] == registered and np.array_equal(held[0], owners):
         return held[2]
     shape = np.asarray(scene.shape)
     owner_index = np.column_stack(np.unravel_index(owners, scene.shape))
     low, high = owner_index.min(axis=0) - 1.5, owner_index.max(axis=0) + 1.5
     rest = table.surface.ijk.astype(float)
     rows = np.flatnonzero(np.all((rest >= low) & (rest <= high), axis=1))
+    if registered:
+        rows = np.intersect1d(rows, table.surface.motion_vertices, assume_unique=True)
+        rows = rows[~np.isin(table.surface.owners[rows], removed_ids)]
     result = rows, np.empty(0, np.int64)
     if len(rows):
         removed = set(removed_ids)
@@ -611,6 +670,11 @@ def _transport_binding(scene, table, owners, removed_ids, timings=None):
         chosen = np.full(len(rows), -1, dtype=np.int64)
         base_cells = np.rint(rest[rows]).astype(np.int64)
         for n, (point, cell) in enumerate(zip(rest[rows], base_cells, strict=True)):
+            if registered:
+                owner = int(table.surface.owners[rows[n]])
+                if owner in retained and np.all(np.abs(point - np.unravel_index(owner, shape)) <= .5):
+                    chosen[n] = owner
+                    continue
             candidates = cell + steps
             valid = np.all((candidates >= 0) & (candidates < shape), axis=1)
             candidates = candidates[valid]
@@ -623,7 +687,7 @@ def _transport_binding(scene, table, owners, removed_ids, timings=None):
         bound_rows = chosen >= 0
         result = rows[bound_rows], np.searchsorted(owners, chosen[bound_rows])
     if reuse:
-        table.pial_transport_binding = owners.copy(), removed_ids, result
+        table.pial_transport_binding = owners.copy(), removed_ids, result, registered
     return result
 
 
@@ -643,7 +707,10 @@ def _base_motion_result(engine, surface):
 def _derive_motion_result(engine, surface):
     from .surgical_brain_shift import active_map
     from .surgical_exposure_geometry import local_deformation
+    from .surgical_tissue_mechanics_v3 import background_shift
     shift = active_map(engine)
+    if shift is not None:
+        shift = background_shift(engine, shift) or shift
     field = local_deformation(engine) or {}
     if reference_paths.use_reference('pial-motion') or len(field) > max(1024, len(surface.motion_cells) // 8):
         return _motion_reference(engine, surface, shift, field)

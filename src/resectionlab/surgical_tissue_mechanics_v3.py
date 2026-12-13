@@ -28,6 +28,7 @@ Engine coupling is in the second half of the module.
 from __future__ import annotations
 
 from itertools import product
+import base64
 import copy
 import hashlib
 import math
@@ -786,6 +787,59 @@ def _scenario_corner_offsets(shift, index, shape):
     return np.einsum('nc,ncd->nd', _corner_weights(index - base), vectors)
 
 
+BACKGROUND_SHIFT_REVISION = 1
+
+
+def background_shift_phase(state):
+    """Index phase of the declared Hex8 lattice, invariant under whole-element recentering."""
+    declaration = state.get('declaration', {})
+    if declaration.get('revision') != 4 or declaration.get('backgroundShiftRevision') != BACKGROUND_SHIFT_REVISION:
+        return None
+    return tuple(int(i) % declaration['cellsPerElement'] for i in state['originIndex'])
+
+
+class BackgroundShift:
+    """The scenario at Hex8 lattice nodes, extended over the scene in rest index coordinates."""
+
+    def __init__(self, shape, phase, stride, shift):
+        self.shape, self.phase, self.stride, self.shift = shape, phase, stride, shift
+
+    @property
+    def motion_bound_mm(self):
+        return float(getattr(self.shift, 'scale', 0.))
+
+    def displacement_mm(self, index):
+        index = np.asarray(index, dtype=float).reshape(-1, 3)
+        result = np.zeros_like(index)
+        if self.shift is None:
+            return result
+        zero = np.asarray(self.phase) - .5
+        # Bound temporary space by query size, independent of the scene volume.
+        for start in range(0, len(index), 8192):
+            batch = slice(start, start + 8192)
+            rel = (index[batch] - zero) / self.stride
+            low = np.floor(rel)
+            nodes = low[:, None, :] + CORNERS
+            unique, rows = np.unique(nodes.reshape(-1, 3), axis=0, return_inverse=True)
+            offsets = _scenario_corner_offsets(self.shift, zero + self.stride * unique, self.shape)
+            result[batch] = np.einsum('nc,ncd->nd', _corner_weights(rel - low), offsets[rows.reshape(-1, 8)])
+        return result
+
+
+def background_shift(engine, shift):
+    """The shared scene-fixed scenario field of the opt-in cut transport."""
+    state = engine.state.get(FIELD, {})
+    phase = background_shift_phase(state)
+    if phase is None:
+        return None
+    shape, stride = engine.scene.shape, state['declaration']['cellsPerElement']
+    cached = getattr(engine, '_hex_background_shift', None)
+    if (cached is None or cached.shift is not shift or cached.shape != shape
+            or cached.phase != phase or cached.stride != stride):
+        cached = engine._hex_background_shift = BackgroundShift(shape, phase, stride, shift)
+    return cached
+
+
 def piece_element_ids(data):
     """Unique int64 element ids of a fracture patch: the global id of a whole block and
     -(gid * m^3 + anchor + 1) for a piece of a split block. Returns (ids, m^3 or None)."""
@@ -868,7 +922,7 @@ class CutBoundaryTransport:
     on separated sides retain their separate local degrees of freedom.
     """
 
-    def __init__(self, scene, model, data, local, shift):
+    def __init__(self, scene, model, data, local, shift, *, background=None):
         self.affine = immutable_array(scene.affine, np.float64)
         self.origin = immutable_array(data['origin'], np.int64)
         self.blocks = immutable_array(data['blocks'], np.int64)
@@ -888,12 +942,19 @@ class CutBoundaryTransport:
             self.element_ids = immutable_array(data['elementIds'], np.int64)
         self.owner_elements = immutable_array(owner_elements, np.int64)
         self.element_low = immutable_array(self.origin + self.cells_per_element * data['element_ijk'] - .5, np.float64)
+        phase = data.get('backgroundShiftPhase')
+        self.background = background
+        if self.background is None and phase is not None:
+            self.background = BackgroundShift(scene.shape, phase, self.cells_per_element, shift)
+        self.local_corners = immutable_array(local[model.elements], np.float64) if self.background is not None else None
         if shift is not None:
             node_ijk = np.column_stack(np.unravel_index(data['node_ids'], data['node_shape']))
             rest = self.origin + self.cells_per_element * node_ijk - .5
             local = local + _scenario_corner_offsets(shift, rest, scene.shape)
         self.corners = immutable_array(local[model.elements], np.float64)
         self.motion_bound_mm = float(np.linalg.norm(self.corners, axis=-1).max(initial=0.))
+        if self.background is not None:
+            self.motion_bound_mm = max(self.motion_bound_mm, self.background.motion_bound_mm)
 
     def _piece_ids(self, data):
         """Integer element ids: the global id of a whole block, -(gid * m^3 + anchor + 1) for a piece."""
@@ -945,7 +1006,8 @@ def cut_transport(engine):
     if cached is not None and cached[0] is model and cached[1] is history and cached[2] is shift:
         return cached[3]
     offsets, _ = _history(state, model, data)
-    result = CutBoundaryTransport(engine.scene, model, data, offsets.reshape(-1, 3), shift)
+    result = CutBoundaryTransport(engine.scene, model, data, offsets.reshape(-1, 3), shift,
+                                  background=background_shift(engine, shift))
     engine._cut_boundary_transport = model, history, shift, result
     return result
 
@@ -955,14 +1017,92 @@ def cut_boundary_transport_view(engine):
     map_ = cut_transport(engine)
     if map_ is None:
         return None
+    ids, extra = map_.element_ids, {}
+    if map_.background is not None:
+        # Persistent mechanics keys are scene-global. The packet indexes the current box, even after recentering.
+        ijk = ((map_.element_low + .5 - map_.origin) / map_.cells_per_element).astype(np.int64)
+        ids = np.ravel_multi_index(ijk.T, tuple(map_.blocks))
+        extra['backgroundShift'] = _wall_background_view(engine, map_.background)
+        if map_._split is not None:
+            _, labels, rows = map_._split
+            base = map_.piece_index_base
+            split = map_.element_ids < 0
+            ids[split] = -(ids[split] * base + (-map_.element_ids[split] - 1) % base + 1)
+            extra['splitBlocks'] = [[ids[row[row >= 0]].tolist(), _transport_base64(label, '<i2')]
+                                    for row, label in zip(rows, labels, strict=True)]
     return {'schema': CUT_BOUNDARY_SCHEMA, 'sceneId': engine.scene.identity,
             'originIndex': map_.origin.tolist(), 'elementCounts': map_.blocks.tolist(),
             'cellsPerElement': map_.cells_per_element, 'motionBoundMm': map_.motion_bound_mm,
             # Fracture revision 1 only: split pieces carry ids -(gid * base + anchor + 1).
             **({'pieceIndexBase': map_.piece_index_base} if map_.piece_index_base is not None else {}),
-            'owners': np.column_stack((map_.owner_ids, map_.element_ids[map_.owner_elements])).tolist(),
+            **extra,
+            'owners': np.column_stack((map_.owner_ids, ids[map_.owner_elements])).tolist(),
             'elements': [[int(key), offsets.ravel().tolist()]
-                         for key, offsets in zip(map_.element_ids, map_.corners, strict=True)]}
+                         for key, offsets in zip(ids, map_.corners, strict=True)]}
+
+
+def _transport_base64(values, dtype):
+    return base64.b64encode(np.asarray(values, dtype=dtype).tobytes()).decode('ascii')
+
+
+def _wall_background_view(engine, background):
+    """Nonzero scene-fixed Hex8 nodes needed by the wall and its raster collar, in RAS mm."""
+    from . import surgical_label_boundary as label_boundary
+    from . import surgical_removal_field as removal
+
+    phase, stride, shape = np.asarray(background.phase), background.stride, np.asarray(background.shape)
+    field = removal.state(engine)
+    header = {'revision': BACKGROUND_SHIFT_REVISION, 'phaseIndex': phase.tolist(),
+              'subSamplesPerAxis': field['declaration']['subSamplesPerAxis']}
+    if background.shift is None:
+        return {**header, 'nodesLE': ''}
+    boxes = []
+
+    def add_box(cells, padding):
+        if len(cells):
+            ijk = np.column_stack(np.unravel_index(cells, shape))
+            boxes.append((tuple(np.maximum(ijk.min(axis=0) - padding, 0)),
+                          tuple(np.minimum(ijk.max(axis=0) + padding, shape - 1))))
+
+    edits = [*map(int, field['cells']), *field['emptied'], *engine.state['removed']]
+    # Band rows, the one-cell vacant skin, and the renderer's shell around the rows.
+    padding = np.ceil(field['declaration']['bandMm'] / engine.scene.spacing).astype(int) + 2
+    add_box(edits, padding)
+    if label_boundary.declaration(engine) is not None:
+        # Any exposure body may supply label-wall rows. Its source extent is scene-fixed.
+        from .surgical_exposure_geometry import PROPERTY
+        for body in engine.scene.properties.get(PROPERTY, {}).get('bodies', {}).values():
+            add_box(body['cells'], 2)
+
+    key = tuple(boxes)
+    cached = getattr(engine, '_wall_background_view', None)
+    if cached is not None and cached[0] is background and cached[1] == key:
+        return cached[2]
+
+    # Number nodes from the first coarse node at or below the scene's closed low face.
+    origin = phase - np.where(phase > 0, stride, 0)
+    counts = (shape - origin + stride - 1) // stride + 1
+    nodes = []
+    for low, high in boxes:
+        first = (np.asarray(low) - origin) // stride
+        last = (np.asarray(high) + 1 - origin + stride - 1) // stride
+        grid = np.meshgrid(*(np.arange(a, b + 1) for a, b in zip(first, last, strict=True)), indexing='ij')
+        nodes.append(np.ravel_multi_index(tuple(grid), counts).ravel())
+    rows = []
+    if nodes:
+        ids = np.unique(np.concatenate(nodes))
+        dtype = np.dtype([('id', '<u4'), ('ras', '<f8', (3,))])
+        for start in range(0, len(ids), 8192):
+            batch = ids[start:start + 8192]
+            ijk = np.column_stack(np.unravel_index(batch, counts))
+            vectors = _scenario_corner_offsets(background.shift, origin + stride * ijk - .5, background.shape)
+            moving = np.any(vectors != 0., axis=1)
+            record = np.empty(int(moving.sum()), dtype)
+            record['id'], record['ras'] = batch[moving], vectors[moving]
+            rows.append(record.tobytes())
+    packet = {**header, 'nodesLE': base64.b64encode(b''.join(rows)).decode('ascii')}
+    engine._wall_background_view = background, key, packet
+    return packet
 
 
 def _solve(engine, model, data, u, z, dt, *, passive_pairs=()):
