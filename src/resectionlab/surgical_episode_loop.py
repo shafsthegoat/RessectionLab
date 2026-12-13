@@ -55,10 +55,11 @@ from .surgical_suction_traction import ACQUISITION_REVISION_PARAMETER, SHIFT_REV
 
 SCHEMA = 'resectionlab.episode-loop.v1'
 # The declared catch-up policy of a real-time episode: a tick that overruns is never shortened, skipped or rescaled;
-# the owed ticks run back to back without sleeping until the loop is on time again. A deliberate pause (a save)
-# re-anchors the pacing instead of being owed (``EpisodeLoop.rebase``), and is reported as paused wall time.
+# the owed ticks run back to back without sleeping until the loop is on time again. A deliberate pause (a save, or
+# ``pauseEpisode`` until ``resumeEpisode``) re-anchors the pacing instead of being owed (``EpisodeLoop.rebase``), and is
+# reported as paused wall time.
 CATCH_UP_POLICY = {'schema': 'resectionlab.episode-catch-up.v1', 'name': 'run-owed-ticks', 'sleepWhileBehind': False,
-                   'skipPhysics': False, 'rescaleDt': False, 'rebasedPauses': ['save']}
+                   'skipPhysics': False, 'rescaleDt': False, 'rebasedPauses': ['save', 'pause']}
 GOAL_KINDS = ('place', 'move', 'steer', 'apply', 'hold', 'release', 'withdraw', 'activate', 'deactivate', 'exchange')
 ONE_TICK = ('place', 'hold', 'release', 'activate', 'deactivate')
 WITHDRAW_DISTANCE_MM = 50.
@@ -388,10 +389,10 @@ class EpisodeLoop:
         self.goals[goal['slot']] = Goal(goal, self.rate, input_seq)
         return None
 
-    def cancel_goal(self, slot, input_seq=None):
+    def cancel_goal(self, slot, input_seq=None, reason=None):
         goal = self.goals.pop(slot, None)
         if goal is not None:
-            goal.finish('cancelled')
+            goal.finish('cancelled', reason)
             goal.end_seq = input_seq
             self.ended.append(goal)
             self._note_end(slot, goal)
@@ -471,6 +472,10 @@ class EpisodeLoop:
         if self._started is None:
             return None
         return self._started + (self.engine.state['elapsedSeconds'] - self._sim0)
+
+    def sim_seconds(self):
+        """Simulated seconds of this run so far (the ``simSeconds`` of the newest tick's row)."""
+        return self.engine.state['elapsedSeconds'] - self._sim0
 
     def rebase(self, now=None):
         """Re-anchor real-time pacing so the next tick is due ``now``: a deliberate pause is not owed."""

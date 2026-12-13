@@ -1,5 +1,7 @@
 'use strict';
 
+const NO_PAYLOAD=new Set(['pauseEpisode','resumeEpisode']);
+
 // The owner of the numerical request is the document that started it. FIELD delivery is acknowledged
 // independently of the engine's reconstruction base, so a slow renderer cannot queue copies over IPC.
 class SurgicalEpisodeIpc {
@@ -72,6 +74,8 @@ class SurgicalEpisodeIpc {
       run.stopping&&!['episodeAck','stopEpisode'].includes(args.command))
       return Promise.resolve({episodeId:args.episodeId,accepted:false,inputSeq:null});
     if(args.command==='stopEpisode')return this.requestStop(run,args.reason);
+    // pauseEpisode and resumeEpisode take no payload: only the episode and the command reach the engine's mailbox.
+    if(NO_PAYLOAD.has(args.command))args={episodeId:args.episodeId,command:args.command};
     return this.request('episodeInput',args,10000);
   }
 

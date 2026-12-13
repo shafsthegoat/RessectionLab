@@ -1110,7 +1110,11 @@ class LiveLoop:
 # started event): ``moved`` (moved_pairs, the view's three sources) and the registered pial positions as the stable
 # rows of a PialBand.
 EPISODE_STREAM = 'resectionlab.episode-stream.v1'
-EPISODE_COMMANDS = ('setGoal', 'cancelGoal', 'episodeAck', 'saveEpisode', 'stopEpisode', 'requestView')
+EPISODE_COMMANDS = ('setGoal', 'cancelGoal', 'episodeAck', 'saveEpisode', 'stopEpisode', 'requestView', 'pauseEpisode',
+                    'resumeEpisode')
+# The ticks a pause may spend on the ordinary ``deactivate`` of the active hands (a deactivate goal takes two: its control
+# and the tick that ends it).
+PAUSE_DEACTIVATE_TICKS = 6
 EPISODE_CONTROL_TRACE = 'resectionlab.episode-controls.v1'
 EPISODE_RATE_WINDOW_S = 1.0
 EPISODE_MAX_WALL_S = 3600.
@@ -2134,6 +2138,9 @@ class EpisodeRunner:
         self._view_request_seq = None
         self.loop = None
         self.publisher = None
+        # Set when ``run`` returns (or raises): a reset waits for the one writer to be gone (``wait_finished``).
+        self.finished = threading.Event()
+        self.thread = None
         # Optional test hook: called on the loop thread before each tick with the loop (raising inside it is a crash).
         self.before_tick = None
 
@@ -2156,6 +2163,8 @@ class EpisodeRunner:
         elif command == 'saveEpisode':
             if not isinstance(payload.get('path'), str) or not payload['path']:
                 raise ValueError('EPISODE_INVALID: path')
+        elif command in ('pauseEpisode', 'resumeEpisode'):
+            payload = {}
         elif command == 'requestView':
             fields = payload.get('fields')
             if 'fields' in payload and (not isinstance(fields, list) or len(fields) > 128
@@ -2183,9 +2192,28 @@ class EpisodeRunner:
                 self._stop = str(reason)[:200]
             self._cond.notify_all()
 
+    def wait_finished(self, timeout=None):
+        """Whether the writer's ``run`` has returned (waits up to ``timeout`` seconds for it)."""
+        return self.finished.wait(timeout)
+
     # --- the run: the single writer's thread ---------------------------------------------------------------------
-    def run(self, session, args, emit, emit_binary=None, *, _exclusive_scene=False, _control_feed=None,
-            _observe_tick=None):
+    def run(self, session, args, emit, emit_binary=None, **options):
+        """``_run``, registered with the session so a reset of the practice endpoint can stop and join this writer
+        (``surgical_bridge.quiesce_episode``) before it replaces the committed state."""
+        runners = session.__dict__.setdefault('surgical_episode_runners', {})
+        identity = args.get('caseHash') if isinstance(args, dict) else None
+        self.thread = threading.current_thread()
+        self.finished.clear()
+        runners[identity] = self
+        try:
+            return self._run(session, args, emit, emit_binary, **options)
+        finally:
+            if runners.get(identity) is self:
+                del runners[identity]
+            self.finished.set()
+
+    def _run(self, session, args, emit, emit_binary=None, *, _exclusive_scene=False, _control_feed=None,
+             _observe_tick=None):
         """Run the episode until stopEpisode, a stop, the wall budget or a failure; returns the summary.
 
         ``emit(payload)`` sends JSON events (including view replies from the view worker); ``emit_binary(kind, bytes)`` sends
@@ -2230,6 +2258,9 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
         pending_state = [last['stateId']]
         window = {'t': None, 'rows': 0, 'sim': 0., 'tick': [], 'publish': [], 'bytes': 0}
         input_seq = [0]
+        paused_at = None          # wall time of the pause in force (pauseEpisode), else None
+        pause_state = {}
+        flushed_message = [0]     # the FIELD message revision of the newest pause flush
         publication_rows, terminal_records, view_rows = [], {}, []
         mailbox_ms = 0.
         arrivals = {}
@@ -2335,7 +2366,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
             after_typed = self.clock() if profile_publication else None
             sample_view_fields(engine_, revision, row['simSeconds'])
             after_view = self.clock() if profile_publication else None
-            if publisher.due(revision):
+            if publisher.due(revision) and revision != flushed_message[0]:
                 send_fields(revision, record_bytes=record_bytes)
             if wall is not None and stream.WALL in publisher.current:
                 source = publisher.cortex[0] if coherent else publisher.current[stream.WALL][0]
@@ -2575,6 +2606,9 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
         def apply(seq, command, payload, received_at):
             nonlocal pending_view
             input_seq[0] = seq
+            if paused_at is not None and command in ('setGoal', 'cancelGoal'):
+                refuse_while_paused(seq, command, payload)
+                return
             if command == 'setGoal':
                 if received_at is not None:
                     arrivals[seq] = received_at
@@ -2625,14 +2659,107 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                 publication = saved.get('verifiedCachePublication') if isinstance(saved, dict) else None
                 # The save flushed the deferred commit; the next commit sets the sole-writer identity again.
                 spent = self.clock() - paused
-                stats['pausedS'] += spent
+                if paused_at is None:   # a pause's own span is counted whole at its resume
+                    stats['pausedS'] += spent
                 stats['saves'].append({'revision': loop.revision, 'stateId': last['stateId'], 'position': last['position'],
                                        'ms': spent * 1e3, 'path': payload['path'], 'verifiedCachePublication': publication})
                 emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'saved', 'revision': loop.revision,
                       'stateId': last['stateId'], 'position': last['position'], 'ms': spent * 1e3,
                       'verifiedCachePublication': publication})
                 loop.rebase()
+            elif command == 'pauseEpisode':
+                pause(seq)
+            elif command == 'resumeEpisode':
+                resume(seq)
             report_goals()
+
+        def finish_lanes(final_revision, *, digest=True):
+            """Bring the wall, cortical and view-field lanes to the committed endpoint, labelled ``final_revision``
+            (the end of the episode: its last tick plus one; a pause: its last tick)."""
+            nonlocal wall_future, wall_snapshot, field_future
+            if field_future is not None:
+                field_future.result()
+                field_future = None
+            if wall is not None:
+                if wall_future is not None:
+                    finish_wall(wall_future, final_revision, publish=not coherent)
+                    wall_future, wall_snapshot = None, None
+                if wall.label:
+                    inputs = wall.label_inputs(engine)
+                    if not _same_key(inputs, wall.inputs) and not wall.sample_label(engine, inputs):
+                        finish_wall(view_worker.submit(build_wall, engine, final_revision), final_revision,
+                                    publish=not coherent)
+                else:
+                    wall.sample_mask(engine, final_revision)
+            if coherent:
+                complete_cortex(engine, final_revision, final_revision, force=True)
+            if wall is not None:
+                if not coherent:
+                    publisher.install_wall(wall.buffer, final_revision, final_revision)
+                if digest:
+                    wall_revision = publisher.current[stream.WALL][0]
+                    started = self.clock()
+                    emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'wallDigest',
+                          'revision': wall_revision, 'bandDigest': wall.digest()})
+                    stats['wallDigestMs'] = (self.clock() - started) * 1e3
+            view_worker.submit(build_view_fields, engine, final_revision, force=True).result()
+
+        def event(kind, **fields):
+            emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': kind, **fields})
+
+        def pause(seq):
+            """``pauseEpisode``: end every goal, deactivate the active hands through the ordinary tick path, commit, flush
+            the lanes and FIELD of the committed state, then report it. No tick runs until ``resumeEpisode``."""
+            nonlocal paused_at
+            if paused_at is None:
+                paused_at = self.clock()
+                for slot in list(loop.goals):
+                    loop.cancel_goal(slot, seq, 'EPISODE_PAUSED')
+                report_goals()
+                # Transient activation only: a hand that holds (a suction grip, a retractor, a grasp) keeps its hold.
+                active = [slot for slot in sorted(engine.state['slots']) if engine.state['slots'][slot]['active']
+                          and slot not in engine.state['holds'] and not engine.state['slots'][slot].get('grip')]
+                for slot in active:
+                    loop.set_goal({'kind': 'deactivate', 'slot': slot}, seq)
+                for _ in range(PAUSE_DEACTIVATE_TICKS):
+                    if not loop.goals:
+                        break
+                    loop.step()
+                    report_goals()
+                for slot in list(loop.goals):   # a deactivate the engine would not finish ends with the pause
+                    loop.cancel_goal(slot, seq, 'EPISODE_PAUSED')
+                report_goals()
+                loop.commit()
+                # Fields are labelled with the last tick's revision; the message takes the next number, so the first tick
+                # after a resume (and a final flush at stop) never reuse a revision the consumer may have acknowledged.
+                finish_lanes(loop.revision, digest=False)
+                publisher.sample(engine, loop.revision, force=True, cortex=False if coherent else None)
+                message = loop.revision + 1
+                if publisher.coalesce or publisher.owed():
+                    send_fields(message)
+                    publisher.last_sent = min(publisher.last_sent, loop.revision)
+                    flushed_message[0] = message
+                pause_state.update(deactivated=[slot for slot in active if not engine.state['slots'][slot]['active']])
+            event('paused', inputSeq=seq, revision=loop.revision, simSeconds=loop.sim_seconds(),
+                  stateId=loop.state_id, deactivated=list(pause_state.get('deactivated', ())))
+
+        def resume(seq):
+            """``resumeEpisode``: re-anchor the pacing (no owed ticks, no catch-up for the paused wall time)."""
+            nonlocal paused_at
+            if paused_at is not None:
+                stats['pausedS'] += self.clock() - paused_at
+                paused_at = None
+                loop.rebase()
+                pause_state.clear()
+                window.update(t=None, rows=0, sim=0., tick=[], publish=[], bytes=0)
+            event('resumed', inputSeq=seq, revision=loop.revision)
+
+        def refuse_while_paused(seq, command, payload):
+            slot = payload['goal']['slot'] if command == 'setGoal' else payload['slot']
+            kind = payload['goal']['kind'] if command == 'setGoal' else 'cancel'
+            disposition(seq, slot, 'refused', 'EPISODE_PAUSED')
+            event('goal', revision=loop.revision, slot=slot, goal=kind, status='refused', reason='EPISODE_PAUSED',
+                  inputSeq=seq, setSeq=seq, **_goal_outcome('refused', 'EPISODE_PAUSED'))
 
         measure_work = profile_publication or _observe_tick is not None
         work_since_tick = 0.
@@ -2650,10 +2777,10 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                             stop = 'Frozen workload complete.'
                     for item in mail:
                         input_started = self.clock() if profile_publication else None
-                        if trace is not None and item[1] in ('setGoal', 'cancelGoal', 'saveEpisode'):
+                        if trace is not None and item[1] in ('setGoal', 'cancelGoal', 'saveEpisode', 'pauseEpisode', 'resumeEpisode'):
                             # Save commits at this boundary. The destination is incidental to the simulation.
                             trace['commands'].append({'afterRevision': loop.revision, 'seq': item[0], 'command': item[1],
-                                                      'payload': {} if item[1] == 'saveEpisode' else item[2]})
+                                                      'payload': {} if item[1] in ('saveEpisode', 'pauseEpisode', 'resumeEpisode') else item[2]})
                         apply(*item)
                         if profile_publication:
                             mailbox_ms += (self.clock() - input_started) * 1e3
@@ -2661,8 +2788,11 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                         if self._stop_seq is not None:
                             input_seq[0] = self._stop_seq
                         reason = stop
+                        if paused_at is not None:
+                            stats['pausedS'] += self.clock() - paused_at
+                            paused_at = None
                         break
-                    if self.clock() - started_wall - stats['pausedS'] > self.max_wall_seconds:
+                    if paused_at is None and self.clock() - started_wall - stats['pausedS'] > self.max_wall_seconds:
                         reason = 'Wall budget reached.'
                         break
                     if (pending_view is not None and (view_future is None or view_future.done())
@@ -2674,6 +2804,12 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                         fork = engine.fork()
                         stats['viewForkMs'].append((self.clock() - started) * 1e3)
                         view_future = view_worker.submit(build_view, fork, loop.revision, seq, fields)
+                    if paused_at is not None:
+                        # No tick and no simulated time while paused; the mailbox, requested views and the stop are served.
+                        with self._cond:
+                            if not self._mail and self._stop is None:
+                                self._cond.wait(.05)
+                        continue
                     due = loop.due()
                     if self.real_time and due is not None:
                         with self._cond:
@@ -2715,27 +2851,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                 report_goals()
                 # The writer is done. Finish both lanes at the same endpoint before the terminal result.
                 final_revision = loop.revision + 1
-                if wall is not None:
-                    if wall_future is not None:
-                        finish_wall(wall_future, final_revision, publish=not coherent)
-                    if wall.label:
-                        inputs = wall.label_inputs(engine)
-                        if not _same_key(inputs, wall.inputs) and not wall.sample_label(engine, inputs):
-                            finish_wall(view_worker.submit(build_wall, engine, final_revision), final_revision,
-                                        publish=not coherent)
-                    else:
-                        wall.sample_mask(engine, final_revision)
-                if coherent:
-                    complete_cortex(engine, final_revision, final_revision, force=True)
-                if wall is not None:
-                    if not coherent:
-                        publisher.install_wall(wall.buffer, final_revision, final_revision)
-                    wall_revision = publisher.current[stream.WALL][0]
-                    started = self.clock()
-                    emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'wallDigest',
-                          'revision': wall_revision, 'bandDigest': wall.digest()})
-                    stats['wallDigestMs'] = (self.clock() - started) * 1e3
-                view_worker.submit(build_view_fields, engine, final_revision, force=True).result()
+                finish_lanes(final_revision)
         except Exception as error:  # noqa: BLE001
             failure = error
         finally:
@@ -2751,6 +2867,8 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
             end_seq = loop.revision + 1
             publisher.sample(engine, end_seq, force=True, cortex=False if coherent else None)
             if publisher.coalesce or publisher.owed():
+                if flushed_message[0] >= end_seq:   # stopped while paused: the pause flush already used this revision
+                    end_seq = flushed_message[0] + 1
                 send_fields(end_seq, final=True, record_bytes=terminal_records if profile_publication else None)
         rows = loop.rows
         wall_seconds = self.clock() - started_wall

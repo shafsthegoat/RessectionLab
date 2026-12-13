@@ -40,6 +40,20 @@ test('the owning renderer gets its episode, and dirty commits precede a navigati
   assert.equal(f.ipc.running,false);
 });
 
+test('pause and resume reach the episode mailbox without a payload, from the owner and while it runs',async()=>{
+  const f=fixture();
+  assert.equal(await f.ipc.input({},{episodeId:'ep',command:'pauseEpisode'}).then(x=>x.accepted),false);
+  assert.equal(await f.ipc.input(f.owner,{episodeId:'ep',command:'pauseEpisode',goal:{kind:'apply'},slot:'left'}).then(x=>x.accepted),true);
+  assert.deepEqual(f.inputs.at(-1).args,{episodeId:'ep',command:'pauseEpisode'});
+  assert.equal(await f.ipc.input(f.owner,{episodeId:'ep',command:'resumeEpisode',reason:'x'}).then(x=>x.accepted),true);
+  assert.deepEqual(f.inputs.at(-1).args,{episodeId:'ep',command:'resumeEpisode'});
+  assert.equal(await f.ipc.input(f.owner,{episodeId:'other',command:'resumeEpisode'}).then(x=>x.accepted),false);
+  const ending=f.ipc.disconnect(f.owner,'Done.');
+  assert.equal(f.inputs.at(-1).args.command,'stopEpisode');
+  assert.equal(await f.ipc.input(f.owner,{episodeId:'ep',command:'resumeEpisode'}).then(x=>x.accepted),false);
+  f.finish();await ending;await f.done;
+});
+
 test('renderer loss drops its deliveries and still stops and records trailing commits',async()=>{
   const f=fixture();
   f.ipc.frame({loopId:'ep',seq:1,kind:'field'});
