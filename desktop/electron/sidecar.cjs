@@ -64,10 +64,12 @@ class StreamFrameReader {
       if (this.bytes < frame.length) return;
       this.frame = null;
       this.bytes = 0;
+      const baseHeader = (STREAM_HEADER_BYTES + frame.readUInt16LE(20) + 7) & ~7;
+      const publishedEpochMs = frame.readUInt16LE(6) === baseHeader + 8 ? frame.readDoubleLE(baseHeader) : undefined;
       this.onFrame({
         kind: STREAM_KINDS.get(frame.readUInt16LE(4)), seq: frame.readUInt32LE(12), quantum: frame.readUInt32LE(16),
         inputSeq: Number(frame.readBigUInt64LE(24)), loopId: frame.toString('utf8', STREAM_HEADER_BYTES, STREAM_HEADER_BYTES + frame.readUInt16LE(20)),
-        bytes: new Uint8Array(frame.buffer, frame.byteOffset, frame.length),
+        bytes: new Uint8Array(frame.buffer, frame.byteOffset, frame.length), publishedEpochMs,
       });
     }
   }
@@ -193,7 +195,7 @@ class Sidecar extends EventEmitter {
     // Owned identities let the renderer cancel a specific run before its first
     // event. Transport metadata must not enter the Python operation arguments.
     const requestPrefix = op === 'surgicalRehearsal' || op === 'surgicalLiveLoop' || op === 'surgicalEpisode' ? 'surgical' :
-      op === 'anatomyPrepare' && args.action === 'run' ? 'prepare' :
+      op === 'anatomyPrepare' && ['run','rehearsalRun','rehearsalExplore'].includes(args.action) ? 'prepare' :
       op === 'inspectNativeWallSource' ? 'wall-source' :
       op === 'anatomyView' ? 'wall-source-view' : null;
     let id = randomUUID();

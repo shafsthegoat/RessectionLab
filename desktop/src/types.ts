@@ -322,7 +322,7 @@ export interface BridgeEvent {
     | "engineStopped"
     | "menuAction";
   action?: "openCase" | "saveCase";
-  progress?: { fraction: number; message: string };
+  progress?: { fraction: number; message: string; rehearsalStages?: import('./native-anatomy-data').RehearsalPreparationStage[] };
   error?: { code: string; message: string };
   result?: unknown;
 }
@@ -543,7 +543,7 @@ export interface ResectionApi extends TrainingApi {
   inspectObservedLandmarkUpdate?(args: InspectObservedLandmarkRequest): Promise<ObservedLandmarkResult>;
   inspectEvidence(args?: Record<string, unknown>): Promise<unknown>;
   /** Read-only source-resolution display surfaces beside the opened host-rehearsal case. */
-  operativeSourceSurfaces?(args: { caseHash: string }): Promise<unknown>;
+  operativeSourceSurfaces?(args: { caseHash: string; rebuild?: boolean }): Promise<unknown>;
   cancel(requestId: string): Promise<unknown>;
   readAsset(assetId: string): Promise<Uint8Array>;
   onEvent(callback: (event: BridgeEvent) => void): () => void;

@@ -4,7 +4,7 @@ Generated registered-cortex coupon only. Under pia-clipped-v1 and -v3 the ledger
 the front law (v3) the retained bits stay ``phi_uncut > 0`` (``check_front``).
 """
 
-import json
+from copy import deepcopy
 
 import numpy as np
 import pytest
@@ -87,10 +87,10 @@ def test_a_sub_sample_that_is_not_retained_changes_nothing(carved):
     emptied, _ = rf.remove_sub_samples(engine, {other: retained(engine, other)})
     assert emptied == [other]
     engine.state['removed'] = sorted(set(engine.state['removed']) | {other})
-    snapshot = json.loads(json.dumps(field))
+    snapshot = deepcopy(rf.state_for_export(engine.state)['cusaV4'][rf.PROPERTY])
     with pytest.raises(ValueError, match='REMOVAL_FIELD_SUBSAMPLE_NOT_RETAINED'):
         rf.remove_sub_samples(engine, {cell: request})
     with pytest.raises(ValueError, match='REMOVAL_FIELD_SUBSAMPLE_CELL_REMOVED'):
         rf.remove_sub_samples(engine, {cell: np.zeros_like(request), other: request})
-    assert json.loads(json.dumps(field)) == snapshot
+    assert rf.state_for_export(engine.state)['cusaV4'][rf.PROPERTY] == snapshot
     checked(engine)

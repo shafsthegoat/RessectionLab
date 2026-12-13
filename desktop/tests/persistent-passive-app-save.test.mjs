@@ -35,6 +35,7 @@ async function savedReplay(episodeWorkflow, staleComparison = false, surgical) {
     rehearsal: {pause:()=>{},viewPreferences:null},
     surgical: surgical??{pauseFullCase:()=>{},pausePlayback:()=>{},view:null},
     cursor: [0, 0, 0], setMessage: () => {},
+    WORKSPACE_SAVED_MESSAGE: 'Workspace saved locally · images, layers and views preserved',
   };
   vm.runInNewContext(`${saveSource}\nglobalThis.saveAction=save;`, context);
   await context.saveAction();

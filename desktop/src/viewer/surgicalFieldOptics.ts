@@ -774,7 +774,13 @@ export class SurgicalFieldResources {
       // Where the liquid bodies draw every wet cell the wet coat is not drawn: it would draw the same liquid
       // again, and its outline follows the floor triangles it copies (saw-teeth at a steep wall).
       const bodies=poolDrawsBodies(this.pool)||!!level?.drawn;
-      group.name='effect:retained-field';group.clear().add(...(this.fluid?.objects??[]),...(this.debris?.objects??[]),...(this.coat&&!bodies?[this.coat.mesh]:[]),...(this.pool?[this.pool]:[]),...(level?[level.group]:[]));
+      group.name='effect:retained-field';
+      group.clear();
+      for(const item of this.fluid?.objects??[])group.add(item);
+      for(const item of this.debris?.objects??[])group.add(item);
+      if(this.coat&&!bodies)group.add(this.coat.mesh);
+      if(this.pool)group.add(this.pool);
+      if(level)group.add(level.group);
       if(this.film){
         group.add(this.film.mesh,...(this.filmRemainder?.objects??[]));
         if(updateFilm){

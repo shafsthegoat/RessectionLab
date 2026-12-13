@@ -410,3 +410,30 @@ def test_declaration_is_validated(case):
             SurgicalEngine(with_properties(base, brainShiftV1={**declared, **change}))
     assert declared['provenance']['evidenceClass'] == 'assumed-research'
     assert {s['id'] for s in declared['provenance']['sources']} == {'roberts-1998', 'nimsky-2000', 'nabavi-2001'}
+
+
+@pytest.mark.parametrize('declared, original, material, accepted', [
+    (False, 0, 'vessel', False),
+    (True, 0, 'vessel', True),
+    (True, 2, 'vessel', False),
+    (True, 0, 'bone', False),
+    (True, 0, 'dura', False),
+])
+def test_shifted_vessel_claim_requires_existing_membership(monkeypatch, declared, original, material, accepted):
+    from types import SimpleNamespace
+
+    declaration = {'revision': 4}
+    if declared:
+        declaration['shiftMembershipRevision'] = 1
+    engine = SimpleNamespace(state={'tissueMechanicsV3': {'declaration': declaration}},
+                             by_label={1: {'material': material}})
+    monkeypatch.setattr(shift, 'active_map', lambda engine: SimpleNamespace(members={4: (0, 1)}))
+    labels = np.array([1, 1, 1, 0, 0])
+    destinations, memberships, seen = {}, {}, set()
+    arguments = (engine, labels, [(original, 4)], {4: [1]}, {1: 0}, destinations, memberships, seen)
+    if accepted:
+        shift._soft_claims(*arguments)
+        assert destinations == {4: 2} and memberships == {4: [0, 1]} and seen == {1}
+    else:
+        with pytest.raises(ValueError, match='^DISPLACEMENT_COLLISION$'):
+            shift._soft_claims(*arguments)

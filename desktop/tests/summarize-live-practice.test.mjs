@@ -10,6 +10,17 @@ const script = fileURLToPath(new URL('../scripts/summarize-live-practice.mjs', i
 const position = z => [0, 0, z];
 const tool = z => ({position: position(z), quaternion: [0, 0, 0, 1]});
 
+test('an untimed video reports functional checks without claiming performance', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-summary-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const receipt = {manipulationChecks:{physicalCoverage:false}, episode:{
+    recording:{untimed:true, frames:520, failures:0}, measured:{meter:{displayFps:48}}}};
+  fs.writeFileSync(path.join(dir, 'live.json'), JSON.stringify(receipt));
+  const [summary] = JSON.parse(execFileSync(process.execPath, [script, dir], {encoding:'utf8'}));
+  assert.deepEqual(summary, {dir, kind:'episode', untimed:true, checks:receipt.manipulationChecks,
+    frames:520, captureFailures:0});
+});
+
 function summarize(input, revisions, states, simulatedPerWallSecond) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-summary-'));
   try {

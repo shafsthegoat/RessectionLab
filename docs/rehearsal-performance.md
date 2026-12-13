@@ -2835,6 +2835,402 @@ The view build runs on the simulation thread between ticks. An input that arrive
 - metadata proofs, state id and request setup proved once per held control or made incremental;
 - the view build moved out of the simulating process, or replaced by dirty-region fields produced by the tick itself. The GIL rules out a thread for this.
 
+#### Frozen complete episode ticks
+
+Run `scripts/live_tick_profile.py` on a saved, registered checkpoint with the inserted right CUSA at the working
+site. The example uses the existing CTRL_1277 checkpoint. The profiler preserves its action prefix, records the
+withdrawal and integrated declarations, and explicitly upgrades the clock to stepping revision 3.
+
+```sh
+P=.venv/bin/python
+A=testcases/outputs/engine-continuation-20261203/render-loop/inputs/registered/transport-cusa-standoff.ressectionlab
+O=testcases/outputs/patient-to-surgery-20261212/a1
+$P scripts/dev_job.py lease
+$P scripts/dev_job.py run --name episode-late-wall --kind replay --wait -- \
+  $P scripts/live_tick_profile.py "$A" --scenario late --mode wall --out "$O/late-wall.json"
+```
+
+The unpaced desktop `EpisodeRunner` drives its real `EpisodeLoop`, installs each committed fork through the
+bridge, and encodes the stream with deterministic immediate field acknowledgements. Complete tick time includes
+the input mailbox work for that tick, loop execution, synchronous publication and in-tick commit installation.
+The runner's wall total also includes the stop flush and outstanding publication work. The profile uses an
+embedded checkpoint and an in-process sink. Verified-cache capture, browser rendering, pipe backpressure and
+input-to-visible latency require their own measurements.
+
+Use `--mode stages` for named Python stage timings and `--mode coverage` for native crossings and native time
+on the writer thread. Compare complete-tick performance with interleaved `--mode wall` receipts. Stage summaries
+include zero for ticks in which a stage did not run, and the exclusive columns avoid counting child stages twice.
+The coverage payload sizes are a lower bound from the first argument. Process RSS covers the Python runner and
+its threads. The receipt includes the package and configuration digests, source and binary hashes, effective
+declarations, phase goals, prepared commit actions and the observed commit ids.
+
+`--compare RECEIPT` checks the same controls and stops at the first changed commit boundary. Each run also replays
+its recorded actions from the post-setup fork unless `--no-replay` is set. Use `--export-package PATH` to write
+the endpoint and its per-commit receipt for `engine_segment_bench.py --from checkpoint` using the original package.
+The `helper` and `loaded` scenarios attempt a second-hand hold. A loaded result requires both retained purchase
+and a nonzero solver iteration count during the hold. `wet` adds irrigation without aspiration, a settling interval,
+and aspiration without irrigation on the integrated fluid law. The receipt marks unsupported scenarios, records
+refusals, and requires observed deposit, aspiration and redistribution before counting the wet workload as exercised.
+The episode command exits 2 for an unsupported scenario and 1 for a failed run or comparison.
+
+For the app's own workload, set `RESECTIONLAB_EPISODE_CONTROL_TRACE=1` on the
+[hidden verifier](#hidden-verification). The terminal summary retains goal and
+cancel payloads, save boundaries, the last completed tick and each installed
+commit ID. The revision of a command is the number of ticks already completed
+when the sidecar takes it from the mailbox. This retains superseded inputs and
+the order of commands that arrived between the same two ticks.
+
+Pass the original episode start package and the verifier's `live.json` to
+`scripts/live_tick_profile.py PACKAGE --recorded LIVE.json --mode stages --out PROFILE.json`.
+The driver also accepts the extracted `controlTrace` object. Admission checks
+the package checkpoint against the recorded start. The unpaced run admits
+both hands' goals through the episode runner, preserves save-triggered commit
+boundaries and compares each installed ID with the app. A second replay
+checks those IDs from the recorded engine actions. The trace carries the
+controls and commit boundaries. The profiler supplies immediate FIELD
+acknowledgements and omits save file I/O. Add `--tick-ids` for a separate
+per-tick identity pass. The receipt includes the count and share over 25 ms,
+their tick classes and ranked exclusive stage times. It also lists the
+classes at and above p95 and the ten slowest ticks. A recorded workload uses
+the declarations in its embedded start checkpoint. Its comparison remains
+valid after changes to the configuration used to prepare future starts. With
+`RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1`, the app's per-tick `workMs`
+includes the mailbox, synchronous preparation, loop execution, publication
+and goal replies. It excludes deliberate pacing waits and the terminal flush.
+
+##### Three recorded app workloads (December 12)
+
+The hidden app captures requested 60 seconds with frame recording disabled.
+The capture export used base `c37d60a9` with the control receipt and tick
+instrumentation. The immutable `before-*/live.json` receipts are under
+`qc/patient-to-surgery-20261212/a6/` on the project drive. Use the original
+start packages and the corresponding receipt together.
+
+| Workload | Start package, under `testcases/outputs/patient-to-surgery-20261212/` | Accepted ticks | Mailbox commands | App commit IDs |
+| --- | --- | ---: | ---: | ---: |
+| Late CTRL_1277 | `fixtures/desk/ctrl1277-episode-saved.ressectionlab` | 2,544 | 1,068 | 195 |
+| CTRL_1686 | `fixtures/desk/ctrl1686-episode-saved.ressectionlab` | 2,687 | 1,110 | 199 |
+| PTNT_9458 lateral corridor 2 | `b5/corridor-2/start-final/cusa-standoff.ressectionlab` | 855 | 643 | 117 |
+
+CTRL_1686 missed the final deactivation fence. Corridor 2 captured the return
+input and its `DISPLACEMENT_COLLISION` refusal under the original recorded
+declaration. The opt-in shift membership revision was absent on all three.
+
+The rankings below use the instrumented baseline pass. Each stage value is
+the mean exclusive milliseconds across all ticks over 25 ms in that trace.
+The p95 classes count the main contributors in the upper 5% of all ticks.
+
+| Workload | Ticks over 25 ms | Leading exclusive stages, ms per slow tick | Main p95 classes | Maximum tick | Load average (1/5/15 min) |
+| --- | ---: | --- | --- | --- | --- |
+| CTRL_1277 | 624 (24.5%) | Hex8 build 7.31, polytope build 6.67, material plan 3.15, keyed occupancy 2.89, instrument clock 2.70, material owner patch 2.50, cut transport 2.41, state copy 2.37 | Right apply 81, carving 15, left move 10 | Left move 355 ms, including 274 ms in cold pial nearest points | 4.34/3.75/3.45 |
+| CTRL_1686 | 399 (14.8%) | World tick 5.26, rest-ledger digest 4.81, keyed occupancy 4.55, state copy 3.83, state identity 3.59, contact `touched` 3.50, pial nearest points 2.49 | Idle 52, carving 21, right apply 20, left move 20 | Right deactivation 643 ms, including 502 ms in keyed occupancy | 2.90/3.34/3.34 |
+| PTNT_9458 | 576 (67.4%) | Exterior pia 17.59, pial nearest points 8.60, fluid flood 7.40, contact `touched` 7.28, keyed occupancy 6.27, Hex8 build 5.57, Hex8 factor 4.29 | Right move 25, idle 5, carving 4 | Right move 1,807 ms, including 1,548 ms in cold pial nearest points | 3.82/3.63/3.44 |
+
+The paired hidden app run at `3484aa3e` used the same viewport and start as
+each baseline. Backlog is reported as maximum / terminal owed ticks. Tick
+quantiles include mailbox handling and synchronous commit and publication.
+Response quantiles use the first physical effect on a completed frame for
+each matched input.
+
+| Workload | Ticks/s | Backlog max/end | Tick p50/p95/max, ms | Response p50/p95, ms | Matched/inputs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CTRL_1277, 1440 × 900 | 37.18 → 39.06 | 244/189 → 223/59 | 18.87/68.47/440.31 → 15.15/64.04/223.38 | 106.4/196.3 → 100.4/202.5 | 93/181 → 93/181 |
+| PTNT_9458 corridor 2, 1050 × 720 | 12.26 → 17.10 | 1,994/1,926 → 1,663/1,467 | 77.16/213.24/2,000.48 → 36.44/176.70/477.75 | 326.2/585.1 → 299.1/1,052.2 | 33/124 → 33/124 |
+
+Load average (1/5/15 min, start → finish) for CTRL_1277 was
+2.56/2.92/3.15 → 3.19/3.09/3.19 before and
+3.44/3.17/3.27 → 3.18/3.16/3.26 after. For corridor 2 it was
+4.94/3.59/3.37 → 4.63/3.80/3.46 before and
+3.43/3.21/3.27 → 4.07/3.50/3.38 after. Both after runs failed the 40 ticks/s
+and 100 ms p95 gates. CTRL_1277 missed the final deactivation fence. The
+patient left withdrawal became visible, while the return and two left-hand
+traverse checks were still missing. The patient after run's p95 carve
+response spent 111.5 ms in the consuming tick, 577.2 ms from effect to FIELD
+publication, and 288.6 ms from FIELD readiness to frame start. The slowest
+matched response was a withdrawal with 12.90 seconds from consumption to
+the recorded effect. The faster engine ticks therefore did not lower the
+app's response p95 on this paired run.
+
+The stock sidecar and the profiler hold a scene metadata proof across trusted ticks. They revalidate at least every
+40 ticks, before committing, on both sides of exchanges, and across saves and foreign hooks. Source binding and
+array checks still run at each engine check. A source change aborts the episode with the last installed commit
+available for revalidation. The rest test still uses the same model fields, tolerances and ledger digest. The
+snapshot uses the engine's exact copier. The vessel provider builds the current capsule list once per block,
+rejects boxes with a proven separating axis, and retains the original arithmetic and order for the remaining pairs.
+
+Use the following independent `RESECTIONLAB_REFERENCE_PATHS` names for paired runs.
+
+| Name | Reference path |
+| --- | --- |
+| `episode-scene-proof-per-tick` | Use the action-local proof on every episode tick. |
+| `rest-snapshot-deepcopy` | Use `deepcopy` for each rest model. |
+| `vessel-contacts-all-capsules` | Build and test the full tool capsule list for each rod. |
+| `episode-ledger-digest` | Re-encode append-only ledger entries for each rest digest and commit. |
+
+The trusted episode writer owns a canonical ledger byte cache between its
+ticks. A foreign callback or the end of the ownership scope discards the
+cached entries. The original per-call digest remains available. On CTRL_1686,
+the trial reduced the exclusive rest digest from 2.51 to 0.76 ms per tick
+and idle tick p95 from 36.44 to 25.47 ms. Complete-tick p95 was 29.23 ms,
+against 37.74 ms on the baseline. Start loads were 2.90 and 2.92 (1 minute).
+That trial matched the app's 199 commit IDs and all 199 replay IDs.
+
+##### Hex8 model keys during recorded steering
+
+The CTRL_1277 app trace has 2,544 completed world ticks and 195 installed
+commits. Its first stage pass ranked Hex8 model construction highest among
+ticks above 25 ms (7.31 ms mean exclusive), followed by material polytope
+construction (6.67 ms). The reader called the builder about 25 times per
+`right:apply` tick even when the model stayed current.
+
+The memo checks the patch, hosts, removed list, cut edges, rigid and carried
+cells, detached fragments, canonical material-law key and the typed carve
+store's stamp before reconstructing the model key. Legacy mask dictionaries
+take the full key path. `hex-build-inputs` selects that path for both
+representations. The Hex8 model and solver use the same inputs.
+
+In stage mode, complete tick p50/p95/max changed from 18.18/61.91/355.23 ms
+to 15.55/56.19/341.07 ms. Hex8 build cost across all ticks fell from 4.10
+to 1.33 ms per tick exclusive. The fraction over 25 ms fell from 24.5%
+to 23.1%. The two 1-minute load averages at profile start were 4.34 and
+3.26. Both passes matched the app's 195 commit IDs. The steering and
+carving gate remains open.
+
+##### Material and fluid geometry on recorded sessions
+
+Two later corridor 2 trials kept the same fluid-law arithmetic and matched
+all 117 app commit IDs. When a native flood rebuilds and its previous trace
+has a large sparse bounding box, it now warms the inspected cells and
+their neighbouring indices. The original per-cell miss handler remains
+the authority for any cell outside the warm set. `fluid-container-prefill-sparse`
+selects the original bounding-box warmup. In stage mode, exclusive flood
+cost averaged 3.98 → 2.53 ms over the full trace and complete tick p95 went
+from 173.38 to 172.21 ms. The 1-minute start loads were 2.75 and 3.58.
+
+`fluid-container-pia-adjacency` selects a separate occupancy query for each
+clipped candidate. The batch path reads all valid faces at once, then
+preserves the candidate order when building partial entries. With only
+that fluid change enabled over the pial-kernel pass, the exterior pia
+stage averaged 10.58 → 4.45 ms exclusive and complete tick p95 was
+164.24 ms at a 3.07 start load. That trial matched the 117 ordinary replay
+IDs as well. The fluid booking was identical, including zero conservation
+violations over the 853 checked wet ticks.
+
+On CTRL_1277 the native cube cache now maps an integral lattice vertex once
+within a gather when several remapped cubes share it. The reference remains
+selectable with `material-cube-corner-reuse`. Against the Hex8 pass, the
+`right:apply` p95 fell from 79.29 to 75.20 ms and material polytope time in
+that class fell from 12.08 to 11.38 ms per tick inclusive. Complete-tick p95
+fell from 56.19 to 54.48 ms. The 1-minute load averages were 3.26 and 3.47.
+Both runs matched all 195 app commits.
+
+PTNT_9458 corridor 2 recorded 855 ticks and 117 commits. In its initial stage
+pass, the 576 ticks above 25 ms spent a mean 17.59 ms exclusive extending
+the fluid container at the pia, 8.60 ms in pial nearest-point work and
+7.40 ms in flood work. Reusing positive and negative exterior answers
+(`fluid-container-pia-noop`) reduced exterior extension from 11.85 to
+10.60 ms per tick across the full session. The same pass includes the
+Hex8 model-key memo. Complete-tick p95 changed from 189.94 to 174.24 ms
+at 1-minute loads of 3.82 and 3.57.
+
+The existing world extension evaluates closest points in the original
+triangle-region order. The pial and label tables use that kernel after a
+bit-exact comparison on each of the supported batch sizes. With the fluid
+change already active, nearest-point time fell from 5.86 to 0.75 ms per
+tick exclusive and the maximum complete tick fell from 1,878.75 to
+789.49 ms. P95 was 173.38 ms at a 1-minute load of 2.75. Both patient
+candidates reproduced all 117 app commit IDs and the fluid ledger.
+`pial-closest-points` selects NumPy.
+
+##### Material gather and the episode tail (December 12)
+
+The frozen late and wet profiles declare `pia-clipped-v1` with the revision-3 tube. The native polytope
+builder serves `pia-clipped-v3`. The frozen late profile recorded zero calls to that builder.
+
+In a locked run on CTRL_1277 with the original gather, all 77 commit IDs matched the frozen receipt.
+Over its 79 late-carve ticks, `gather` ran 5.9 times per tick and took 36.7 ms inclusive at the median.
+The dominant part was `CutBoundaryTransport.points_ras` at 17.9 ms. The gather itself accounted for
+5.8 ms exclusive. Raster sample construction and conversion to RAS accounted for 1.4 and 2.0 ms.
+`_Table.info` took 1.1 ms and mask unpacking took 0.19 ms. The measured output buffers from
+`samples`, `to_ras`, `points_ras`, `info`, mask unpacking and occupancy lookups totalled
+8.75 MiB per late-carve tick. Those allocations give a lower bound on array traffic.
+Outside gathers, the two swept-region calls took 5.8 ms exclusive, the contact-limited pose took
+1.7 ms exclusive, and the physical-substep body took 4.2 ms exclusive. These timings exclude
+their separately measured child calls.
+
+The slowest tick was the first setup tick at 1,986 ms. Of that, 1,889 ms populated initial
+material rows through `_Table.info` during publication. Of the 178 slowest ticks, 80 were idle,
+22 late carve, 22 approach, 16 late stationary, 13 stationary, 13 late idle, 10 initial
+carve and 2 setup. `FieldPublisher.sample` was the largest exclusive stage in 134 of these
+ticks, followed by `points_ras` in 20 and graph copying in 12.
+
+During translation, the flat tube tests the wider swept cover. The first gather warmed the pial
+table and its returned geometry was discarded. The optimized path keeps the original mask and
+pial batch order and skips the unused coordinate transforms and sample arrays for stock
+transports. `RESECTIONLAB_REFERENCE_PATHS=cusa-unused-tube-gather` retains the full gather.
+
+The stage and coverage reports include per-stage call counts and selected material
+array sizes. The output sizes cover raster, pial and transport arrays. They exclude
+intermediate NumPy scratch. The native store separately counts bytes copied into
+forked columns and written rows, and the size of the typed gather outputs. The
+crossing payload reports the first argument size, including arrays shared without
+copying. Native share and crossings come from the instrumented writer thread.
+
+The fused path matched 85 recorded positions on CTRL_1277, all six CTRL_1686
+witness positions and 160 legacy live quantum IDs. At CTRL_1277 position 359,
+the native and dict stores produced the same 800,431 ordered snapshot bytes and
+36 verified-cache parts and descriptors at a fixed fingerprint. Fresh processes
+opened the saved package through its checkpoint using each representation.
+Both matched the warm continuation's next-action ID.
+
+The first fused runs exposed a copy regression in idle and in approach. The
+native graph copier rejected the new field type and sent the surrounding state
+through the Python copy. Across two repetitions per arm, late-carve p50
+fell from 54.1 to 45.7 ms and the complete late episode's p50 rose from
+9.4 to 12.5 ms. Fork and rollback now put the typed field's fork in
+the existing copy memo before the native call. An alias check exercises both
+paths and confirms that the owned field and its aliases share one fork.
+Select `material-copy-memo` to reproduce the earlier traversal.
+
+The frozen late and wet episodes exercise contact and removal planning in the
+existing cavity. The owned-store receipts count zero material-row writes and
+zero fork column copies during both workloads. The
+[archived deep carve](native-core-plan.md#historical-comparisons-when-the-original-fixtures-are-available)
+exercises the writers. Both representations matched all 54 archived IDs and
+removed 125 sub-samples during 24 deepening commands. Across the 240 ticks in
+those commands the native store copied 9,660 bytes of fork columns, wrote
+12,600 row bytes and allocated 29,958,812 bytes of gather output. The native
+polytope builder recorded zero mirror decodes.
+
+In instrumented late-carve ticks after the memo change, median gather time was
+51.1 → 34.0 ms. The largest remaining exclusive stages averaged 10.3 ms in
+grouped transport, 8.4 ms in the surrounding gather, 8.2 ms in narrow-substep
+processing, 7.2 ms in field publication and 5.9 ms in Hex8 build. The
+selected Python arrays accounted for 9.05 → 2.59 MB of output per tick.
+Publication was the largest exclusive stage in 163 of the 179 ticks in the
+episode's upper five percent. These measurements use the coverage mode's
+instrumentation overhead.
+
+| Coverage workload | Project-extension share, before → after | Crossings per tick | First-argument bytes per tick | Selected Python array bytes per tick |
+| --- | ---: | ---: | ---: | ---: |
+| Late carve | 3.41% → 3.94% | 131.1 → 152.1 | 1,932 → 16,187 | 9,054,005 → 2,593,371 |
+| Whole late | 5.80% → 5.94% | 142.7 → 174.2 | 177 → 888 | 454,296 → 155,340 |
+| Whole wet | 6.07% → 6.22% | 155.6 → 190.2 | 236 → 968 | 469,041 → 162,777 |
+
+The owned-store coverage runs allocated 21,124,545 bytes of typed gather
+output in the late episode and 23,226,645 bytes in the wet episode. They
+recorded zero fallbacks for the store, transport and native graph copy.
+The original transport was selected explicitly on the reference arms.
+Both optimized recordings replayed every commit with the same ID
+(77 late and 86 wet).
+
+With all three A1 reference switches enabled together, both representations
+also matched the 77 late commits, 86 wet commits, 160 live quantum IDs, 85
+CTRL_1277 archive positions and six CTRL_1686 witness positions.
+
+Two interleaved wall repetitions per arm used identical source and binary
+fingerprints. These are the medians of the two runs in each arm.
+
+| Workload | Complete tick p50 / p95 / max, ms | Ticks/s | Start / end / peak RSS, MiB |
+| --- | ---: | ---: | ---: |
+| Late carve, 79 ticks | 53.99 / 117.54 / 119.17 → 40.62 / 99.67 / 100.18 | 16.58 → 21.26 | 1086.9 / 867.9 / 1244.1 → 1087.3 / 884.5 / 1165.9 |
+| Whole late, 3,568 ticks | 9.39 / 62.30 / 2010.96 → 9.62 / 57.50 / 2014.90 | 56.53 → 59.47 | 1086.9 / 867.9 / 1244.1 → 1087.3 / 884.5 / 1165.9 |
+| Whole wet, 3,814 ticks | 10.24 / 58.52 / 2027.56 → 10.45 / 58.59 / 2012.51 | 52.97 → 54.16 | 1079.3 / 963.7 / 1226.0 → 1086.1 / 955.0 / 1313.7 |
+
+The late-carve median still exceeds the 25 ms budget. The two-second
+tail starts in first-use pial table population. Periodic field publication
+dominates the remaining slow ticks, so publication is the next part of unit 5.
+
+##### Episode publication preparation and reader backpressure (December 12)
+
+Set `RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1` on `live_tick_profile.py --scenario late|wet --mode wall`
+or on the hidden episode harness. The receipt separates the synchronous writer phases, the derived JSON worker,
+and the per-family wire bytes. Run under the shared job lock. The complete-tick stopwatch includes input,
+physics, synchronous publication and commit installation. The separate `tickMs` in the app ends before publication.
+
+| Family | Work and scheduling | Reference late / wet bytes |
+| --- | --- | ---: |
+| Hands | Pose, contact and input sequence are packed synchronously every accepted tick. The next pose after a commit also carries its canonical id. | 1,284,480 / 1,373,040 |
+| Material wall | The starting band and packed rows are built before the loop. At the sampled interval, changed masks or front rows and band membership need rebuilding. Label-wall membership and carrier rows can use a detached snapshot on a lost cursor. A stop flushes the wall and its digest. | 1,176,392 / 1,176,392 |
+| Pial band and moved raster | At the sampled interval the writer projects the current pial positions, packs stable rows and diffs against the acknowledged base. The raster recomputes only when the move sources differ. The projection's first read used to populate static rows for Hex8 owners. | 23,378,264 + 186,280 / 23,378,264 + 186,280 |
+| Hex8 and removed cells | The writer checks local deformation and removed cells every tick. The full cut transport, including its owner map and corner displacements, is a periodic JSON worker field. The frozen episodes sent no separate deformation records. | 5,616 removed + 213,909 cut transport / same |
+| Fluid and pools | The writer checks free-fluid rows every tick. Derived pools and body descriptions are sampled on the JSON worker; wet work exercises deposit, redistribution and aspiration. | 0 + 12,935 / 544,408 + 154,372 |
+| Vessels | Bleeding, wounds and lumen are built on the JSON worker. Lumen samples at a 1.5 s simulated interval. | 2,830,963 / 2,835,458 |
+
+These are one locked late and wet reference run. Binary counts include each family's section framing.
+Derived JSON counts include the event object. They exclude the sidecar wrapper and can vary with worker scheduling.
+Both carve groups averaged about 55 ms per periodic pial projection. Late carve emitted only 14,360 FIELD record
+bytes across its 79 ticks. Whole field encoding and dispatch averaged 0.013 ms across the late episode, with an
+11.4 ms maximum. The initial headless advance following the exchange spent 1,924 ms in pial projection and about
+1,942 ms in publication. The complete tick reached 2,037 ms including the mailbox exchange. Bridge commit install
+took 1.42 / 1.92 ms p50 / p95 over the reference late episode. Commit installation may also capture an authenticated
+cache position when the bridge has an active cache writer. The timed frozen episode uses an in-memory installed branch.
+
+The historical hidden app probe's 765 ms publication maximum fell in revisions 538–545, inside the left-hand
+withdrawal's motion run. The 381 ms engine-side maximum fell in revisions 1558–1565 during active right-hand
+steering. Both windows lie between commits. The older receipt stores one maximum per window. A separately
+instrumented 45 s reference run located the same withdrawal class at revision 585 with 361 ms of publication,
+including 346 ms of pial projection, 12 ms of moved-raster work and 2.6 ms of FIELD work. Its largest engine-side
+tick was another left-hand move at revision 592, 238 ms with 0.04 ms publication and no commit. It did not reproduce
+the historical 381 or 765 ms sample. The historical receipt cannot identify the exact engine stage of the 381 ms case.
+
+Admission now warms the pial table and the fixed owner binding for the admitted patch before ticking. Binding reuse
+compares the ordered Hex8 owners and removed cells against the scene-bound table. Current corner displacements still
+drive each projection. The owned mask-wall publisher reads the store's per-source revisions and the wall journal,
+including tombstones. It rebuilds changed packed rows and falls back to a full wall if lineage cannot be proven.
+Binary readers can coalesce upcoming display samples and cumulative sends while an acknowledgement is outstanding.
+The stop always samples the committed endpoint before sending END. [Episode stream contract](episode-stream-contract.md#preparation-and-reader-backpressure)
+
+The band can now build its exact voxel rows directly from the base projection and the current cut transport, without
+materializing the full world-space contact surface. In the locked late runs the reference, prepared binding and direct
+band paths averaged 54.9, 42.0 and 39.8 ms per late-carve pial sample. Whole-late publication p95 was 48.0, 42.2 and
+38.8 ms. The final row overlay replaces the full sparse merge with writes into a stable vertex-to-band index. With
+the prior grouped transport selected, publication p95 was 4.3 ms and the complete late-carve p95 was 47.5 ms.
+The delayed-reader frame checks compare decoded wall rows, pial positions and cut transport against a fresh complete
+view, including the forced terminal field. Each of eight generated stream configurations checked all 16 accepted
+operations and decoded 12 FIELD frames. A separate overlay check preserves the row of an appended vertex and the
+rest-position bits when the patch returns a vertex to rest. Saved-state resume and verified practice both returned
+JSON with the expected state id and material field in the native and NumPy-backed bridge checks.
+
+For unsplit CUSA transport on the stock half-cell lattice, the grouped gather now reuses exact Hex8 weights indexed
+by local cell and sub-sample. The original affine product and corner contraction keep their ordering. The measured
+exclusive grouped-transport time was 10.02 → 6.49 ms per late-carve tick. The discarded starting-pose gather can
+warm only the scene table in the same source order. This saved 0.31 ms per tick in pial row preparation, with no
+measured improvement in the complete-tick p95 of that arm. The annular sweep computes its endpoint rows directly
+and omits the aperture projection on metal-only reads. Annular sweep time was 2.82 → 1.95 ms per late-carve tick,
+and complete-tick p95 was 44.5 → 42.1 ms in that pair. The three paths have independent reference switches.
+
+| Frozen workload | Complete tick p50 / p95 / max, ms | Ticks/s | Publication p50 / p95 / max, ms | Binary bytes/tick | Peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Late carve, 79 ticks | 40.55 / 97.57 / 124.58 → 35.08 / 42.06 / 65.35 | 21.41 → 27.45 | 0.043 / 56.95 / 60.23 → 0.043 / 4.70 / 23.66 | 542 → 542 | whole late process |
+| Whole late, 3,568 ticks | 9.62 / 57.38 / 2,037.34 → 9.61 / 32.67 / 207.42 | 59.47 → 87.53 | 0.036 / 47.95 / 1,942.18 → 0.036 / 4.30 / 44.94 | 7,297 → 7,297 | 1,173 → 1,183 |
+| Whole wet, 3,814 ticks | 10.49 / 58.57 / 2,016.57 → 10.49 / 33.61 / 237.37 | 54.09 → 76.27 | 0.040 / 48.20 / 1,941.46 → 0.039 / 4.36 / 69.22 | 7,038 → 7,039 | 1,220 → 1,191 |
+
+The carved subset's bytes count POSE and typed sections. Whole-episode bytes also include FIELD framing. The
+extra derived JSON averaged 871 bytes per late tick and 854 per wet tick in both arms. The initial prepared late
+tick took 8 ms in pial projection. Preparation before pacing took about 4.0 s, from 2.2 s with the cold reference.
+No owned wall cursor invalidations occurred in either headless workload. Late carve still exceeds 25 ms p95.
+
+The 45 s hidden overlay run passed all 13 coverage checks. It reached 34.85 ticks/s with 258 ticks behind at the
+end. The instrumented reference reached 34.25 ticks/s with 285 ticks behind. Publication p95 was 58.18 → 4.03 ms.
+The renderer counted 19 of 1,712 and 26 of 1,724 stale-geometry frames, respectively, with maximum waits of
+188 and 129 ms. The sidecar's wall data age p95 / max was 971 / 1,058 → 1,030 / 1,118 ticks. That age measures
+time since the last changed wall data and continues to grow when rows are unchanged. The overlay run postponed
+31 pial and moved samples and recorded 179 wall cursor reads with zero misses. A 1,038 ms publication outlier
+on an active right-hand apply remained in the overlay run. A follow-up with pial stage timing recorded a 614 ms
+left-hand move publication, including 534 ms in static pial rows for the changed Hex8 owner set. The prepared first
+pial projection took 3.7 ms in that repeat. Preparation covers the admitted patch, and later owner sets can still
+reach cold rows. The repeat reached 35.29 ticks/s with 253 ticks behind, and missed the fenced deactivation matches
+for both cycles despite accepted deactivation events. These runs did not reach the 40 Hz sustained gate.
+
+The locked replay matrix ran the stock paths, each of the nine new reference switches individually, the earlier
+switches together, and all switches together. Each of the 12 selections matched 77 late and 86 wet episode commits
+and their replays, 160 legacy quantum ids, 85 CTRL_1277 checkpoint positions, six CTRL_1686 witness positions and
+54 archived deep-carve ids. Each also reproduced the 800,431-byte ordered snapshot and 36 verified-cache parts and
+descriptors, then produced the same next state id after cold reopen. The stock late and wet runs recorded zero
+owned-wall cursor misses or unavailable native material calls. Selecting the earlier gather reference intentionally
+used its original path 2,024 times in the late run and 2,759 times in the wet run of the combined selection.
+
 #### Live tick stage profile and the live transaction (December 10)
 
 `scripts/live_tick_profile.py PACKAGE --out R.json [--config C.json] [--quanta N] [--seed S] [--compare OTHER.json]`
@@ -3768,12 +4164,444 @@ to be drawn and count unsettled frames separately. The wall record can carry an 
 Process working-set growth is the mean of the last two samples minus the mean of the first two samples. Record
 machine load before and after a capture, and identify any concurrent work when comparing timing across runs.
 
+The episode receipt includes each binary FIELD application and main-thread stage intervals for record decode,
+record merge, view overlays, wall rows, and the ordered JSON field lane. Viewer intervals cover pial and cavity
+installation, cut transport, wall and patch posing, vessels, source-scene traversal and WebGL uploads taking at
+least 0.1 ms to submit. Each Chromium long task
+records overlapping stage intervals, material-band worker completions and CPU render intervals. Memory samples
+include the named FIELD bases and their retained typed buffers as well as the viewer's resource counts.
+The summary includes an active-only memory comparison beginning with the first sampled FIELD buffers and
+retains the whole-session comparison for earlier receipts. The V8 heap and backing-storage samples describe
+the inspected renderer and can vary with collection timing. The summary also combines the flush and first
+viewer installation for the same revision, counting overlapping time once and reporting any missing pair.
+Later worker installations have their own timings.
+See the [viewer contract](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
+
+The episode records queue time before an accepted view is handed to React and marks the start of viewer
+admission. Shared-pia and wall-pose worker round trips are separate from their installation spans.
+`cutToVisibleMs` starts at the first applied FIELD whose sampled wall revision covers the matched removal
+and ends at the first corresponding completed frame. The summary retains per-cut revisions and stamps,
+and counts explicit geometry waits even when the frame omits the tools and has no settled state id.
+
+The historical 904 ms result in `a6/after-ptnt9458/live.json` can be joined using the first wall
+FIELD for effect revision 22. View publication followed FIELD application by 3 ms. The first
+viewer install after publication began 246 ms after FIELD application and still carried revision
+16. It spent 54 ms on the main thread, including 32 ms in the cavity update and 4.5 ms in native
+exposure geometry. The first newer band request was posted to the worker 352 ms after FIELD application.
+That request took 496 ms to install, with 467 ms in the worker including 416 ms in the lattice and
+32 ms in pial clipping. Its successor reached the worker at 631 ms and installed at 884 ms. The
+renderer started the matched frame at 886 ms and completed the fence at 899 ms. The observed texture
+submissions in this interval took at most 0.3 ms. The wait for the older result and the band lattice
+build account for the tail. The older receipt lacks separate queue and worker-posting timestamps for
+the shared-pia and wall-pose jobs, so their overlapping waits cannot be assigned separately.
+
+On the December 12 clean baseline (`6a3dc75c`, prepared PTNT_9458 corridor 1 from `b6`, 1050 × 720,
+60 s recording off, one-minute load 5.93 → 4.92), the nine matched first cuts took 96 ms at the median
+and 263 ms at p95 from the matched FIELD application to the fence. FIELD apply to frame start was
+74/245 ms, CPU submission 3/21 ms and submit to fence 15/21 ms. The first matched cut spent 223 ms
+from band request to result installation, including 129 ms of lattice work and 29 ms of pial clipping.
+Viewer installation across the run was 3.2/10.7 ms. Shared-pia worker result installation was
+1.7/2.0 ms. The earlier CTRL_1277 A5 receipts reached 105/210 ms at 1050 × 720 and 120/231 ms at
+1440 × 900 between the matched FIELD application and fence. These baseline numbers use the older
+matched-FIELD clock. The new metric distinguishes engine wall sampling from a subsequent view.
+`qc/patient-to-surgery-20261212/v1/before-patient-1050x720-timed/live.json` on the data drive
+preserves the patient baseline.
+
+Starting the band job at FIELD application reduced the first patient band request from 223 to 91 ms
+on the next run. The first affected frame started after 97 ms and took a further 195 ms to fence.
+A second pass lets a removal supersede an older admission and links the material-wall shader at
+opening. In the compact patient run, its first cut frame started after 113 ms and took another 12 ms
+from submission to the fence. In the matched wide CTRL_1277 cuts, the second pass took 9 ms at p95
+from React handoff to viewer admission, 181 ms from viewer installation start to frame start, and
+24 ms from submission to fence. Percentiles across stages are not additive. Across the eight
+recording-off runs, each pair used the same fixture and engine hashes.
+
+| Case | Viewport | FIELD to cut fence p50/p95 (ms) | Input response p50/p95 (ms) | Fenced FPS |
+| --- | --- | --- | --- | --- |
+| PTNT_9458 corridor 1 | 1050 × 720 | 96/263 → 84/135 | 75/1059 → 79/835 | 52.4 → 51.0 |
+| PTNT_9458 corridor 1 | 1440 × 900 | 77/124 → 62/121 | 71/732 → 76/334 | 45.4 → 44.8 |
+| CTRL_1277 | 1050 × 720 | 89/207 → 103/217 | 94/169 → 90/210 | 39.1 → 39.3 |
+| CTRL_1277 | 1440 × 900 | 93/217 → 90/212 | 102/226 → 101/197 | 35.0 → 34.7 |
+
+The two-frame target remains open. The full stage, machine load, long-task and stale-frame counts
+are in `qc/patient-to-surgery-20261212/v1/field-stage-matrix.json` on the data drive. The new stale
+count includes frames that omit both instruments while owed geometry is pending. The earlier
+count required an acknowledged view for a frame to register as stale.
+
+A fence can contain the right geometry while the shaft occludes the cut in the operative camera.
+The patient recording shows the exposed red floor after withdrawal. It also shows sharp cortical
+folds away from the tip. The episode stream updates the pial positions and moved raster together
+at a 0.25 s simulated cadence. The live view keeps `brainShiftV1` and `sourceVacancyV1` at its
+opening base, so the current source pia and other surfaces can read different state revisions.
+The frozen renderer fixture checks the published surface without altering those engine values.
+The saved corridor 1 end state (action 156, assembled from its checkpoint) matched all 1,266,600
+pixels outside the cut region in each of the two frozen camera views. The changed pixels inside
+that region follow the drawn wall and cut opening. The fixed comparison and exact RGBA count are
+under `v1/frozen-patient-corridor1-registered/` on the data drive.
+On the archived registered corridor 2 state (action 36), both frozen camera comparisons were pixel
+identical. In a crease region at the oblique view, hiding the registered pia changed 1,449 of 5,751
+pixels and hiding the cavity wall changed zero. In the registered CTRL_1277 frozen state (action
+311), the largest changes were confined to two existing wounds in the operative view. Its oblique
+view had a maximum channel difference of 8. The registered CTRL_1277 comparison did not achieve
+an exact whole-frame match. The archived intermittent grey square remains unattributed.
+
+##### Cortical sample coherence
+
+The PTNT_9458 corridor 1 stream capture was rebuilt in the hidden viewer at
+engine revisions 27, 800 and 1799, corresponding to approximately 2, 20 and
+45 seconds after live publication started. The incremental stream and a fresh
+view at each revision gave identical registered pial positions. At revisions
+800 and 1799 the stream still used the opening shift and vacancy, while the
+fresh views had advanced the shift to 1.67 and 3.33 mm peak. The cut wall
+rows, moved raster and cut transport matched at both instants.
+
+In the 45-second frozen comparison, the fresh shift field alone removed
+the remote pale plates, angular creases and dark patches. The fresh vacancy
+field alone left those features visible. The recorded pial surface still
+has steep local displacement gradients. At 45 seconds one edge outside the
+recentred Hex8 box had a 3.26 mm difference between its ends' displacements.
+Its unsupported endpoint stays at rest, and the other endpoint follows the
+full shift of its neighbouring tumour-rim cells. The 45-second registered
+positions of all 270,640 vertices agree with the source-cell shift projection
+within 0.0001 mm. That geometry is present in both views and is retained. The jagged lip at
+the cut remains visible. The archived corridor 2 grey square was visible
+in the video and did not have a saved live stream for a layer attribution.
+
+The episode delivers a [coherent cortical sample](episode-stream-contract.md#coherent-cortical-samples)
+on the binary FIELD base. The viewer keeps the current cortical geometry
+for an outstanding wall build. When the build is ready it applies the new
+pia, shift and clip with the wall in one task. A wall content revision can
+remain old even when the sampled wall has been verified at a recent tick.
+The age shown in the panel now counts from the coherent sample. See the
+[stream tests](../tests/test_surgical_episode_bridge.py) for incremental
+delivery, endpoint flush and fresh-view comparison.
+
+The paired captures, field swaps, stream and comparison receipts are under
+`qc/patient-to-surgery-20261212/v2/` on the data drive.
+
+The recorded-state replay checked 155 commit IDs and compared the drawn
+registered pia, patch, wall, visibility and clipping with a fresh view at
+revisions 30, 800, 1659, 1799 and 1959. The vertex and wall-motion arrays
+matched, including after the Hex8 patch recentred and the brain shift
+advanced.
+
+The dark red polygon beside the patient cut was isolated to the
+`source-cavity-wall` mesh in the 26.8-second reconstruction of FIELD
+1049. The `pia-clipped-v1` rows list two wholly removed vein cells
+(2329524 and 2329525). Their 128 empty samples form a component separate
+from the 720-sample cortical cut even with diagonal neighbours. The mesh
+draws the removal boundary of both components. Joining them would change
+the recorded removal geometry. The matched still, disabled-wall still and
+mask traversal receipt are in `v2/cavity-isolation/`.
+
+The registered vessel asset has zero vertices owned by either wound cell
+and its closest wall vertex is 14.22 mm from their centre. The lumen view
+has no binding to those cells. The display retains the wound boundary
+from the row mask. The binary wall lighting uses the posed field normals
+with the existing rim, wall positions and clip.
+
+For the cut and revisit check, run the hidden episode harness with
+`--episode --stepping r3-40 --cut-revisit --record-ms 1`. It uses the
+production controls for the initial CUSA pass, withdrawal, ten simulated
+seconds of idle and a return to the latest accepted cutting contact.
+During the first pass, if the drawn tip has advanced less than 4 mm along
+its initial shaft direction, the operator reverses for at most 200 ms
+and spends the balance of that key interval off the depth keys. First-pass
+removal matches must span at least ten seconds. The short revisit must
+remove additional material. When the tip returns to
+empty space the first advance can extend for up to 1.2 s, ending earlier
+on drawn removal, 3 mm of observed travel or a stop. Only a matched
+removal in a completed frame counts. For a procedurally opened field the
+harness uses **Frame operative opening** unless given an explicit tip camera.
+Set `RESECTIONLAB_EPISODE_CONTROL_TRACE=1` to replay admitted inputs.
+The harness streams the
+video to FFmpeg and saves operative and oblique stills at the marked
+contact, mid-cut, withdrawal, idle endpoint, revisit and a final withdrawal
+to inspect the exposed cut. On the Mac it
+records swap and load before starting video and declines the run above
+2 GiB of used swap. While the harness takes an oblique photograph it
+pauses video capture and restores the operative camera before resuming.
+The operative stills must show the same camera through all six moments.
+Use `--untimed-cut-revisit` for visual and functional checks under load.
+It takes stills alone unless paired with `--record-ms 1`, which also
+streams an untimed video. The summary omits performance measurements for
+both untimed modes. Add `--stills` for the three views after commit.
+
+The A4 receipt classifies hand commands and keeps the commands behind each timed input. An applied command has
+a matched fence. A cancel command names the goal end it caused. An engine refusal retains the engine's reason.
+A continuous target is superseded if the engine replaced it before a simulation tick could use it.
+A move that completed at an already accepted target without running is recorded as having no effect.
+An accepted apply with no visible removal still needs per-command physical outcome evidence. Unexplained input
+rows retain their sequence and evidence. The meter retains the original matched-fence latency distribution.
+
+The optional episode latency budget (`RESSECTIONLAB_EPISODE_LATENCY=1`)
+joins the trusted input and its first intent to the intent that reached a
+matching frame, the dispatched command, mailbox receipt, first consuming tick
+and its pacing debt, the effect tick,
+publication and IPC, the actual viewer admission, frame submission, and GPU
+fence. The JSON summary includes sample count, p50 and p95 for each hop per
+operation. POSE and FIELD are timed separately, and a missing hop has zero
+samples. Report the first observed physical response for each input and the
+first material-removal fence for apply. The latter can arrive after the
+controlled tick while the wall is being sampled and installed.
+
+With `started.inputEffects`, the meter requires the engine's sequence- and
+hand-attributed control evidence. It classifies a no-effect operation from
+the engine's own reason. A positive response requires a matching completed
+frame. Sub-cell removal can match an installed wall even when the number
+of emptied cells stays the same. A physical effect without a matching
+completed frame remains unexplained. See the
+[episode stream contract](episode-stream-contract.md#input-effect-evidence).
+
+Large pial changes and material-wall poses run in the source-motion worker. Small pial edits still use their
+dirty ranges and update the installed attributes. WebGL frames with released FIELD geometry still pending
+omit the instruments and count as unsettled. The wall age in a fence uses its sampled revision and the
+newest drawn POSE. A decoded geometry demand reaches the viewer before acknowledgement, including when the
+view is queued for admission. The source and exposure scenes reuse immutable episode fields when their
+geometry dependencies have identical references.
+
+In paired recording-off captures of the late CTRL_1277 rehearsal, the old pial overlay rebuilt roughly 243,000
+rows as base64 in 107.8 ms median at 1440 × 900 and 105.4 ms at 1050 × 720. Binary row decode and merge
+each took at most 1 ms for that field. Shared-pia installation reached 93.4 ms at both sizes.
+Main-thread wall posing took 13.5 and 12.8 ms median. Cut transport decoding took at most 0.1 ms and
+source appearance and traversal took at most 1.7 ms. The frozen registered opening and a later
+voxel-rendered cut both gave exact pixel matches across the tested renderers. The generated field sequence
+compares the material wall, pial patch, cavity texture and prepared transport with fresh builds.
+The compact stage probe (`a4/stage-probe/`) identified native exposure geometry as the largest part
+of three slow removal installs, taking 17.9–29.2 ms. Scan removal took 1.9–2.6 ms, exposure-and-bone
+in the source scene took 2.9–3.4 ms and the cavity update took 2.1–3.1 ms on those installs.
+A trial that reused exposure geometry when changed removals were outside its support still saw native
+exposure work of 28.8–30.8 ms, and its joined FIELD p95 rose at both sizes. The trial was dropped.
+
+The paired runs requested 60 seconds at each size, used the same saved CTRL_1277 package and Python export,
+and ran with recording disabled. Their receipts are under `qc/patient-to-surgery-20261212/a4/` on the
+owner's drive, in `before/` and `after-isolated/`.
+
+| Viewport | Fenced FPS | Binary FIELD p50 / p95 / max (ms) | Chromium long tasks | Matched input response p50 / p95 (ms) |
+| --- | ---: | --- | ---: | --- |
+| 1440 × 900 | 30.9 → 32.1 | 1.3 / 113.5 / 120.5 → 0.6 / 2.0 / 2.1 | 27 → 0 | 113.9 / 251.4 → 112.4 / 207.6 |
+| 1050 × 720 | 34.5 → 35.7 | 1.1 / 112.0 / 134.9 → 0.8 / 2.1 / 2.3 | 22 → 0 | 107.8 / 218.7 → 105.5 / 189.4 |
+
+The after runs measured FIELD flush p95 of 7.8 and 6.2 ms and viewer installation p95 of 5.9 and 6.5 ms.
+Joining each FIELD flush with the first viewer installation of its revision gives p50/p95/max of
+9.2/32.8/43.8 ms and 8.8/36.7/49.9 ms. Whole-cell removal revisions account for much of the tail.
+The 8 ms budget for the complete FIELD application remains open.
+There were zero stale fenced frames at either size and 154 and 191 unsettled frames. The after runs matched
+88 and 87 of 181 timed inputs. The compact run recorded a completed deactivation without its required
+visible fence. The wall publication reached ages of 1,480 and 1,499 POSE ticks, measured separately from
+stale acknowledged geometry. The 100 ms input response gate remains open. Whole-session renderer RSS changed by +185 and
+−82 MiB on the after runs. With FIELD buffers resident it changed by −108 and −280 MiB. Peaks for retained
+typed FIELD buffers were 10.0 and 8.8 MiB and the texture count held at 41 at both sizes.
+
+The follow-up 180-second request at 1050 × 720 (`a4/memory180/`) ran for 195.4 seconds and measured 29.2 fenced FPS, one
+Chromium long task of 52 ms, zero stale fenced frames and 195 unsettled frames. It completed the scripted
+session with gaps in the physical coverage checks. Its renderer RSS grew by 41 MiB over the full run
+(+374 MiB in the earlier 180-second receipt at `36111c93`). Once FIELD buffers were resident, RSS fell
+310 MiB, V8 backing storage fell 73 MiB and sampled V8 used heap grew 71 MiB. FIELD bases peaked at
+12.5 MiB, and sampled GPU resources went from 414 to 393 geometries with 41 textures throughout the
+first and last samples. The long task included 47.5 ms of viewer installation on a removal revision.
+This run leaves the sustained 30 FPS and 50 ms long-task gates open.
+
 On December 12 the hidden app passed the full CTRL_1277 control sequence at both window sizes. At 1440 × 900 the
 71.04 s recording measured 23.77 ticks/s and 51.15 fenced frames/s, with matched response 116.9 ms p50 and
 273.5 ms p95. At 1050 × 720 the 70.24 s recording measured 23.86 ticks/s and 60.67 fenced frames/s, with matched
 response 112.8 ms p50 and 229.4 ms p95. These loaded-machine captures used the pia-clipped-v3 mask layout. The
 label-net wall is covered separately by the Site B mesh fixtures. The full field ages, memory, unmatched inputs,
 long tasks and capture paths are in the the hand-backs archived on the owner's drive (`qc/surgical-sandbox-20261210/round-3-20261212/lead.tar`).
+
+###### Input-to-fence budget and per-hand outcomes (A5, December 12)
+
+Isolated exports used the A4 base `c6d3ef3e` and the A5 changes. The initial measurements below
+precede the suction goal parser correction. The standard
+sessions requested 60 seconds with recording off. Each capture used the shared
+job lock. The raw per-input timestamps, sequence, consuming tick, pacing debt,
+effect tick, submitted frame serial and classifications are in
+`qc/patient-to-surgery-20261212/a5/` on the owner's drive. The summary prints
+the p50/p95 budget and its sample counts by operation.
+
+| Anatomy and viewport | Arm | Response p50/p95, ms | Matched / timed inputs | Fenced FPS | Load average start → end (1/5/15 min) |
+| --- | --- | ---: | ---: | ---: | --- |
+| CTRL_1277, 1440 × 900 | Before | 112.3/198.1 | 86/181 | 32.75 | 3.12/3.33/3.58 → 3.74/3.46/3.61 |
+| CTRL_1277, 1440 × 900 | After | 105.0/282.7 | 89/181 | 33.94 | 4.79/3.95/3.68 → 3.75/3.82/3.65 |
+| CTRL_1277, 1050 × 720 | Before | 99.0/198.2 | 88/181 | 36.18 | 3.60/3.64/3.64 → 2.79/3.41/3.56 |
+| CTRL_1277, 1050 × 720 | After | 95.4/197.9 | 88/181 | 38.12 | 3.05/2.88/3.26 → 2.50/2.74/3.18 |
+| CTRL_1686, 1050 × 720 | After | 102.0/176.5 | 84/180 | 33.13 | 2.32/2.82/3.29 → 2.31/2.75/3.23 |
+
+The wide CTRL_1277 and CTRL_1686 after runs passed all required gesture
+observations. The compact CTRL_1277 after run missed the final deactivation
+fence. The standard microscope exchange confirmed the new hand card after
+a trusted keyboard selection, with zero corresponding physical frames
+matched in the microscope. CTRL_1277's after runs counted 2 and 0 stale
+frames and 235 and 213 unsettled frames. CTRL_1686 counted 0 stale and 311
+unsettled frames. These sessions leave the 100 ms p95 and full-accounting
+gates open.
+
+| Anatomy and viewport, after | Applied | Superseded | Cancelled | Refused | No effect by law | Unexplained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CTRL_1277, 1440 × 900 | 89 | 0 | 58 | 2 | 23 | 9 |
+| CTRL_1277, 1050 × 720 | 88 | 1 | 58 | 2 | 27 | 5 |
+| CTRL_1686, 1050 × 720 | 84 | 2 | 57 | 2 | 30 | 5 |
+
+The remaining wide CTRL_1277 sequences are right applies 44, 72, 142, 146
+and 180, moves 539 and 672, exchange 447 and placement 735. The compact
+sequences are right applies 47 and 114, exchange 446, placement 744 and
+deactivation 1141. The CTRL_1686 sequences are right moves 141, 247 and 345,
+exchange 485 and placement 772. The unexplained apply rows have no retained
+liquid change, and their material outcome remains unresolved. The other
+rows have explicit engine changes whose physical frame could not be joined.
+
+The first intent for CTRL_1277 moves took about 0.3 ms median at either size.
+Later goals sharing that same trusted input explain much of the delay to
+the matching intent. POSE publication precedes FIELD preparation and the
+viewer applies POSE directly to the tool meshes. Admission takes roughly
+0.1 ms with zero interpolation delay. Matched move ticks were typically
+already behind the pacing clock, with median debts of 138 and 141 ticks
+afterward. Moving the idle wake time could not advance those commands.
+The fixed tick schedule and left-to-right control order continued to apply.
+
+Polling the submitted GPU fence between refreshes reduced the measured
+move-to-fence hop from 42.8/49.8 to 38.1/44.8 ms at 1440 × 900 and from
+36.0/43.0 to 32.1/36.1 ms at 1050 × 720. This is an earlier observation of
+the same frame's completion plus an earlier opportunity to submit a successor.
+The first confirmed removal for a goal also prompts an immediate wall
+sample. On the compact size the effect-to-FIELD hop went from 9.6/449.3 ms
+on two baseline matches to 6.9/11.7 ms on five matches. After that publication,
+the compact FIELD-apply-to-frame-start hop was 78.9/190.8 ms. It includes
+geometry installation and frame admission. The wide p95 response spent
+186.1 ms in the activating tick, 38.6 ms waiting for frame start and 40.0 ms
+from submission to fence. The compact p95 response spent 83.2 ms in its
+move tick, 34.0 ms waiting for frame start and 35.6 ms from submission to
+fence. Those are the individual p95-ranked responses. Hop quantiles below
+are computed independently. Signed sub-millisecond IPC intervals are within
+cross-process clock alignment error. A dash indicates a hop without samples.
+The baseline readiness interval for apply starts at FIELD receipt. The after
+interval starts at FIELD application, which is timed separately.
+
+A compact control run on the same A5 meter selected both reference paths.
+It matched 90/181 inputs at 107.5/187.3 ms, with load average
+4.33/3.70/3.50 → 3.97/3.68/3.50. Comparing that run to the compact after
+run, effect-to-FIELD publication for first removal was 420.2/946.6 →
+6.9/11.7 ms and response for first removal was 697.9/1262.8 →
+238.8/345.4 ms (seven and five matches). Submission-to-fence for move was
+34.2/42.0 → 32.1/36.1 ms. The overall p95 went from 187.3 to 197.9 ms.
+
+The two 30-second exterior-view exchange probes
+(`RESSECTIONLAB_EPISODE_EXCHANGE_EXTERNAL=1`) used the native select's
+trusted input. Both engines accepted the new instrument. The hand cards
+still showed the prior instrument during the exterior check, and neither
+probe matched a physical exchange fence. Exchange therefore has no
+input-to-visible quantile at either size. Load average at 1440 × 900 was
+7.14/5.20/4.19 → 6.00/5.12/4.19 and at 1050 × 720 was
+5.58/5.10/4.21 → 5.19/5.06/4.23.
+
+The final late and wet runs reproduced 77 and 86 commit IDs and the same
+number of replay IDs. The late reference selection also reproduced its 77
+IDs. The archive matrix reproduced 160 legacy quantum IDs, 85 CTRL_1277
+positions, six CTRL_1686 witness positions, 54 deep-carve IDs and 11 positions
+in a non-episode revision-2 package. The 800,431-byte ordered snapshot, 36
+verified-cache parts and descriptors, and the next action after cold reopen
+matched. The first wide app trial saved the accepted endpoint, reopened it
+at the same state ID, and continued through the production controls. A
+separate replay from its opening checkpoint checked all 172 commit IDs
+captured by that live session.
+
+###### Preserving suction revision integers and repeating the captures
+
+The episode goal parser preserves the integer type of the suction shift
+and acquisition revision selectors. The generated grip regression first
+reproduced the refusal. With the parser correction, its recorded control
+matched direct execution and replay, while the engine still refused a
+float revision. Both Frazier grips in each prior standard capture had
+been refused with the invalid shift revision. The three repeats below
+use the corrected parser and recording off.
+
+| Anatomy and viewport | Response p50/p95, ms | Matched / timed inputs | Fenced FPS | Load average start → end (1/5/15 min) |
+| --- | ---: | ---: | ---: | --- |
+| CTRL_1277, 1440 × 900 | 109.6/214.4 | 91/181 | 34.03 | 3.05/3.92/3.90 → 3.35/3.84/3.87 |
+| CTRL_1277, 1050 × 720 | 93.6/186.7 | 92/181 | 38.98 | 2.62/3.27/3.60 → 1.90/2.92/3.45 |
+| CTRL_1686, 1050 × 720 | 106.4/162.8 | 86/180 | 33.12 | 5.16/3.44/3.58 → 3.71/3.49/3.60 |
+
+Both Frazier grips and releases were accepted in each repeat. All three
+repeats missed the required fence for the final right-hand deactivation.
+
+| Anatomy and viewport | Applied | Superseded | Cancelled | Refused | No effect by law | Unexplained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CTRL_1277, 1440 × 900 | 91 | 1 | 58 | 0 | 24 | 7 |
+| CTRL_1277, 1050 × 720 | 92 | 0 | 57 | 0 | 26 | 6 |
+| CTRL_1686, 1050 × 720 | 86 | 2 | 58 | 0 | 27 | 7 |
+
+The remaining unexplained sequences are listed with their recorded controls.
+
+- CTRL_1277, 1440 × 900 had right apply 42, 107, 174, left exchange 432, left move 649, right place 720, right deactivate 1117.
+- CTRL_1277, 1050 × 720 had right apply 40, 105, left exchange 423, right move 517, right place 721, right deactivate 1137.
+- CTRL_1686, 1050 × 720 had right move 236, 337, 993, left move 453, left exchange 479, right place 768, right deactivate 1526.
+
+The p95-ranked response in each run had the following three largest
+intervals. The aggregate response still exceeds the 100 ms gate.
+
+- CTRL_1277, 1440 × 900 measured 91.2 ms waiting for frame start, 71.3 ms in the consuming tick and 16.5 ms from input to matching intent.
+- CTRL_1277, 1050 × 720 measured 69.3 ms waiting for frame start, 67.2 ms in the consuming tick and 19.5 ms from input to matching intent.
+- CTRL_1686, 1050 × 720 measured 76.9 ms from mailbox to consuming tick, 47.1 ms in the consuming tick and 13.6 ms from submission to fence.
+
+The per-operation budgets below compare the A4 baseline with these
+corrected-parser repeats. Apply is the first removal fence. An input
+can have both a motion response and a later removal response, so the
+operation-specific percentiles can differ from the aggregate.
+
+**1440 × 900, p50/p95 ms before → after**
+
+| Hop | Move / steer | Activate | Deactivate | Apply · first removal | Withdraw | Exchange |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Input → first intent | 0.3/3.3 → 0.3/2.8 | 0.1/0.2 → 0.2/0.3 | 0.2/0.7 → 0.2/0.9 | — → 0.3/1.0 | 0.1/0.2 → 0.1/0.2 | — → — |
+| First intent → matching intent | 0.0/52.6 → 20.0/66.6 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → 33.9/258.3 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Input → matching intent | 11.5/53.6 → 20.2/66.9 | 0.1/0.2 → 0.2/0.3 | 0.2/0.7 → 0.2/0.9 | — → 34.4/258.6 | 0.1/0.2 → 0.1/0.2 | — → — |
+| Matching intent → send | 0.0/0.1 → 0.0/0.1 | 0.0/0.0 → 0.0/0.0 | 0.0/0.1 → 0.0/0.1 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Send → mailbox | 0.7/3.0 → 0.8/2.4 | 0.7/1.4 → 0.7/1.5 | 0.9/31.6 → 1.0/10.1 | — → 0.6/0.9 | 0.3/0.4 → 0.5/1.7 | — → — |
+| Mailbox → consuming tick | 8.2/16.5 → 7.7/17.3 | 9.7/11.5 → 10.6/20.8 | 26.5/82.1 → 16.8/65.1 | — → 11.9/15.0 | 4.7/7.8 → 0.8/13.6 | — → — |
+| Consuming tick | 25.5/75.0 → 23.4/78.0 | 76.7/192.6 → 55.1/185.2 | 37.5/99.2 → 36.3/112.2 | — → 74.1/99.0 | 27.8/35.4 → 32.1/36.7 | — → — |
+| Consuming tick end → effect | 0.0/15.2 → 0.0/0.0 | 0.0/0.0 → 0.0/34.3 | 0.0/0.0 → 0.0/36.5 | — → 0.0/0.0 | 0.0/0.0 → 0.0/21.8 | — → — |
+| Effect → POSE publication | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.1 | 0.0/2.2 → 0.0/1.1 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → FIELD publication | — → — | — → — | — → — | — → 4.8/12.5 | — → — | — → — |
+| Publication → main | 0.1/0.3 → -0.0/2.6 | 0.0/0.1 → -0.1/-0.0 | 0.1/0.8 → 0.0/0.6 | — → -0.1/0.0 | 0.1/0.3 → -0.1/0.4 | — → — |
+| Main → renderer | 0.1/5.5 → 0.1/5.3 | 0.0/0.5 → 0.1/0.2 | 0.1/0.2 → 0.1/4.0 | — → 0.4/3.3 | 0.1/0.1 → 0.0/0.1 | — → — |
+| Renderer FIELD receipt → apply | — → — | — → — | — → — | — → 1.2/2.1 | — → — | — → — |
+| Drawn POSE receipt → admission | 0.1/0.2 → 0.1/0.2 | 0.1/0.1 → 0.0/0.1 | 0.1/0.6 → 0.1/0.7 | — → 0.1/0.2 | 0.0/0.1 → 0.1/0.2 | — → — |
+| Interpolation hold | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| FIELD applied or POSE admitted → frame start | 8.2/35.6 → 7.7/38.1 | 23.7/34.2 → 12.9/30.3 | 11.2/14.0 → 7.4/12.4 | — → 85.4/198.1 | 10.6/26.2 → 2.5/6.1 | — → — |
+| Frame start → submission | 2.3/2.6 → 2.4/3.1 | 2.3/2.3 → 2.4/2.5 | 2.1/2.5 → 2.3/2.5 | — → 3.0/3.2 | 2.2/10.4 → 1.9/2.5 | — → — |
+| Submission → completed fence | 42.8/49.8 → 38.5/47.1 | 39.5/41.5 → 39.2/43.0 | 23.9/44.4 → 35.4/53.2 | — → 13.0/16.2 | 17.3/46.6 → 13.2/39.7 | — → — |
+| Response | 112.3/193.9 → 108.2/196.2 | 167.3/260.2 → 121.5/260.3 | 111.3/252.3 → 111.2/218.1 | — → 294.3/446.5 | 82.3/108.5 → 73.3/100.7 | — → — |
+| Samples | 78 → 78 | 3 → 5 | 3 → 5 | 0 → 6 | 2 → 2 | 0 → 0 |
+
+**1050 × 720, p50/p95 ms before → after**
+
+| Hop | Move / steer | Activate | Deactivate | Apply · first removal | Withdraw | Exchange |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Input → first intent | 0.3/3.3 → 0.3/1.7 | 0.2/0.2 → 0.1/0.3 | 0.2/0.6 → 0.2/0.8 | 0.3/0.3 → 0.3/1.7 | 0.1/0.2 → 0.2/0.4 | — → — |
+| First intent → matching intent | 0.0/48.8 → 17.6/41.4 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 288.0/621.2 → 33.7/636.9 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Input → matching intent | 1.3/49.1 → 18.3/42.7 | 0.2/0.2 → 0.1/0.3 | 0.2/0.6 → 0.2/0.8 | 288.3/621.5 → 34.2/637.2 | 0.1/0.2 → 0.2/0.4 | — → — |
+| Matching intent → send | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.1 | 0.0/0.1 → 0.0/0.1 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Send → mailbox | 0.7/2.2 → 0.7/2.7 | 1.2/2.4 → 0.3/0.7 | 0.7/10.9 → 0.7/9.9 | 0.6/0.7 → 0.4/1.1 | 0.5/0.9 → 0.4/0.4 | — → — |
+| Mailbox → consuming tick | 7.2/19.1 → 7.8/17.2 | 17.5/18.8 → 6.0/20.4 | 20.1/59.9 → 16.1/58.5 | 15.7/48.7 → 10.1/27.2 | 5.0/14.8 → 3.5/4.5 | — → — |
+| Consuming tick | 27.5/95.7 → 24.4/76.9 | 65.4/150.7 → 48.6/153.2 | 36.6/104.6 → 36.6/102.5 | 82.0/108.4 → 67.2/100.9 | 32.9/37.2 → 27.9/36.8 | — → — |
+| Consuming tick end → effect | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/15.3 | 0.0/0.0 → 0.0/16.8 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → POSE publication | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/1.1 → 0.0/1.1 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| Effect → FIELD publication | — → — | — → — | — → — | 9.6/449.3 → 4.4/13.3 | — → — | — → — |
+| Publication → main | 0.1/0.4 → 0.1/0.5 | 0.0/0.1 → 0.1/0.2 | 0.1/0.9 → 0.1/0.8 | -0.0/0.2 → 0.2/0.3 | 0.0/0.3 → 0.1/0.2 | — → — |
+| Main → renderer | 0.0/3.8 → 0.1/3.1 | -0.0/-0.0 → 0.1/4.1 | -0.0/0.2 → 2.2/4.4 | 6.3/7.8 → 0.2/10.6 | -0.1/0.0 → 0.0/1.9 | — → — |
+| Renderer FIELD receipt → apply | — → — | — → — | — → — | — → 1.1/2.8 | — → — | — → — |
+| Drawn POSE receipt → admission | 0.1/0.2 → 0.1/0.2 | 0.1/0.1 → 0.1/0.1 | 0.1/0.6 → 0.1/0.6 | 0.1/0.1 → 0.1/0.1 | 0.1/0.1 → 0.1/0.1 | — → — |
+| Interpolation hold | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | 0.0/0.0 → 0.0/0.0 | — → — |
+| FIELD applied or POSE admitted → frame start | 8.8/29.6 → 7.2/27.1 | 9.5/26.9 → 9.6/30.1 | 8.9/13.7 → 10.9/13.4 | 170.8/172.8 → 83.0/188.1 | 12.7/18.9 → 10.9/12.3 | — → — |
+| Frame start → submission | 2.3/2.8 → 2.2/2.8 | 2.3/2.5 → 2.3/2.7 | 2.4/2.5 → 2.3/2.5 | 2.7/3.0 → 2.7/3.1 | 1.7/2.1 → 2.0/2.2 | — → — |
+| Submission → completed fence | 36.0/43.0 → 31.9/37.3 | 35.4/42.0 → 34.1/36.3 | 13.8/37.3 → 29.8/36.8 | 12.9/15.3 → 12.2/19.3 | 14.4/35.0 → 11.7/31.3 | — → — |
+| Response | 96.7/185.8 → 92.7/165.7 | 155.5/219.7 → 114.2/222.0 | 101.9/207.9 → 117.6/200.0 | 619.9/1396.6 → 256.4/872.2 | 82.5/94.5 → 67.7/79.3 | — → — |
+| Samples | 79 → 79 | 3 → 5 | 4 → 5 | 2 → 6 | 2 → 2 | 0 → 0 |
+
+The corrected parser matched the same complete archive matrix, including
+the ordered snapshot, cache parts and next state after cold reopen. The
+corrected wide capture reopened its saved endpoint and continued. Replay
+from the opening checkpoint reproduced all 187 IDs of that live session.
 
 ###### Fixes after the independent review
 
@@ -3821,11 +4649,12 @@ idle tick.
 `NativeCoverage` observes a run through `sys.monitoring` on its own tool id. It wraps nothing, so the qualified
 extension's bindings guard and the kernels' load-time digests are untouched.
 
-- **What it observes.** `CALL` fires everywhere. A call site whose callable is not in an extension module
-  `resectionlab._*` answers DISABLE at its first call, so after warm-up only native call sites cost a callback.
-  `C_RETURN` and `C_RAISE` close each native call.
+- **What it observes.** `CALL` finds calls into `resectionlab._*`. A single site can dispatch to several
+  implementations, so it remains monitored. `C_RETURN` and `C_RAISE` close each native call.
 - **How time is charged.** `PY_START` and `PY_RETURN` on the stage code objects of the live-tick split keep a
   stage stack. Each native call is charged to the innermost stage and, through the stack, to its parents.
+  Python callbacks pause native intervals. The stage registry uses original code objects and warns when shared
+  wrapper code makes attribution ambiguous.
 - **What it reports, per stage:**
   - wall time, inclusive and exclusive;
   - native time, inclusive and exclusive;
@@ -3844,14 +4673,15 @@ CPython's own C builtins (`marshal`, `json`, NumPy) count as Python, not as nati
 and no state id changed on the generated case.
 
 Late CTRL_1277 at 40 Hz, all four native layers selected, ids unchanged by the instrument (38 commits). Times are
-ms per world tick:
+ms per world tick. In this historical table the mixed wrapper stage combines six wrappers that shared one code
+object. The original clone-only measurement was 1–1.3 ms. See the [native core plan](native-core-plan.md#decision-and-budget).
 
 | Phase | Ticks | Stage wall | Native | Native share | Crossings | Payload bytes | Largest Python stages (exclusive) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Carving | 101 | 34.5 | 2.63 | 7.6 % | 136 | 46,741 | narrow substep 12.6, metadata proof 5.2, transition clone 4.4, Hex8 build 4.5, vessel block 2.3 |
-| Stationary cutter (apply) | 121 | 32.2 | 2.24 | 6.9 % | 95 | 173,579 | narrow substep 10.9, metadata proof 5.2, transition clone 4.8, Hex8 build 4.0, vessel block 2.6 |
-| Idle, settling | 2000 | 16.3 | 1.78 | 11.0 % | 89 | 0 | metadata proof 5.1, transition clone 4.2, vessel block 2.6, Hex8 build 1.0 |
-| Idle, settled (rest checked) | 120 | 21.2 | 3.00 | 14.2 % | 263 | 0 | transition clone 7.6 (rest snapshot and predicates), metadata proof 5.1, vessel block 2.6 |
+| Carving | 101 | 34.5 | 2.63 | 7.6 % | 136 | 46,741 | narrow substep 12.6, metadata proof 5.2, mixed wrapper stage 4.4, Hex8 build 4.5, vessel block 2.3 |
+| Stationary cutter (apply) | 121 | 32.2 | 2.24 | 6.9 % | 95 | 173,579 | narrow substep 10.9, metadata proof 5.2, mixed wrapper stage 4.8, Hex8 build 4.0, vessel block 2.6 |
+| Idle, settling | 2000 | 16.3 | 1.78 | 11.0 % | 89 | 0 | metadata proof 5.1, mixed wrapper stage 4.2, vessel block 2.6, Hex8 build 1.0 |
+| Idle, settled (rest checked) | 120 | 21.2 | 3.00 | 14.2 % | 263 | 0 | mixed wrapper stage 7.6, metadata proof 5.1, vessel block 2.6 |
 | Carving after settling | 79 | 76.3 | 3.05 | 4.0 % | 135 | 1,746 | (narrow substep) |
 | Stationary after settling | 81 | 47.4 | 2.58 | 5.4 % | 88 | 2,683 | (narrow substep) |
 

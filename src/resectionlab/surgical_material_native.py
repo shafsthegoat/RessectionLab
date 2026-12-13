@@ -40,6 +40,10 @@ fingerprints upper-case module globals as constants.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
+from collections.abc import MutableMapping, Sequence
+from copy import deepcopy
+from itertools import count
 import hashlib
 from importlib import import_module
 from importlib.util import find_spec
@@ -53,6 +57,8 @@ import numpy as np
 from . import reference_paths
 
 REFERENCE = 'material-polytope-builder'
+FIELD_REFERENCE = 'material-field-store'
+FIELD_KERNELS = 'material-store-kernels'
 MODULE = 'resectionlab._material_cpp'
 _MAX_MIRRORS = 4
 
@@ -64,6 +70,8 @@ _counters = {'native': 0, 'unavailable': 0, 'uncutDecoded': 0, 'uncutReused': 0,
              'piaRows': 0, 'residentHits': 0, 'residentMisses': 0,
              'cubeStampBumps': 0, 'transportReference': 0}
 _transport_reference_reasons = dict.fromkeys(('reference-path', 'unavailable', 'other-type'), 0)
+_field_fallbacks = {}
+_field_stamps = count(1)
 # RESECTIONLAB_REFERENCE_PATHS name: ``material-polytope-resident`` builds every gather directly instead of answering
 # a gather whose inputs are unchanged from the held result (``_Mirror.held``).
 RESIDENT = 'material-polytope-resident'
@@ -257,16 +265,427 @@ def _qualify_split_rows(native):
     return None
 
 
-def module():
-    """The qualified compiled builder, or None (reference selected, not built, or not qualified)."""
+def _qualified_module():
     global _selection
-    if reference_paths.use_reference(REFERENCE):
-        return None
     if _selection is None:
         with _lock:
             if _selection is None:
                 _selection = _load()
     return _selection[0]
+
+
+def module():
+    """The qualified compiled builder, or None (reference selected, not built, or not qualified)."""
+    return None if reference_paths.use_reference(REFERENCE) else _qualified_module()
+
+
+MASK_ROW = 1
+EMPTY_ROW = 2
+FRONT_ROW = 4
+_ROW_KINDS = (MASK_ROW, EMPTY_ROW, FRONT_ROW)
+_ORDER_COLUMNS = ('', 'maskOrder', '', '', 'frontOrder')
+
+
+class _NumpyFieldStore:
+    """The material columns used when the extension is unavailable."""
+
+    def __init__(self, n, limit):
+        if n not in (2, 4, 8) or limit < 1:
+            raise ValueError('invalid material store frame')
+        self.n, self.limit = n, limit
+        self.count = n ** 3
+        self.words = (self.count + 31) // 32
+        self.serial = self.stamp = 0
+        self._index = {}
+        self._sizes = dict.fromkeys(_ROW_KINDS, 0)
+        self._columns = {
+            'cells': np.empty(0, np.int64), 'flags': np.empty(0, np.uint8),
+            'mask': np.empty((0, self.words), '<u4'), 'uncut': np.empty((0, self.count), np.int8),
+            'revision': np.empty(0, np.uint64), 'maskOrder': np.empty(0, np.uint64),
+            'frontOrder': np.empty(0, np.uint64),
+        }
+
+    def fork(self):
+        other = type(self)(self.n, self.limit)
+        other.serial, other.stamp = self.serial, self.stamp
+        other._index = self._index.copy()
+        other._sizes = self._sizes.copy()
+        length = len(self._index)
+        other._columns = {name: value[:length].copy() for name, value in self._columns.items()}
+        return other
+
+    def column(self, name):
+        used = self._columns[name][:len(self._index)]
+        # A readonly memoryview of a writable ndarray exposes its writable exporter.
+        # Pin immutable storage for external NumPy readers on this fallback.
+        return np.frombuffer(used.tobytes(), used.dtype).reshape(used.shape)
+
+    def size(self, kind):
+        return self._sizes[kind]
+
+    def has(self, kind, cell):
+        self.size(kind)
+        row = self._index.get(cell)
+        return row is not None and bool(self._columns['flags'][row] & kind)
+
+    def keys(self, kind):
+        self.size(kind)
+        columns = self._columns
+        rows = np.flatnonzero(columns['flags'][:len(self._index)] & kind)
+        ids = columns['cells'][rows]
+        if kind == EMPTY_ROW:
+            return np.sort(ids).tolist()
+        return ids[np.argsort(columns[_ORDER_COLUMNS[kind]][rows])].tolist()
+
+    def row(self, kind, cell):
+        if not self.has(kind, cell) or kind == EMPTY_ROW:
+            raise KeyError(str(cell))
+        slot = self._index[cell]
+        values = self._columns['mask'][slot] if kind == MASK_ROW else self._columns['uncut'][slot].view('<u4')
+        return values.tolist()
+
+    def record(self, kind):
+        return {str(cell): self.row(kind, cell) for cell in self.keys(kind)}
+
+    def _writable_slot(self, cell):
+        row = self._index.get(cell)
+        if row is None:
+            columns = self._columns
+            row = len(self._index)
+            if row == len(columns['cells']):
+                capacity = max(1, row * 2)
+                grown = {}
+                for name, value in columns.items():
+                    grown[name] = np.empty((capacity, *value.shape[1:]), value.dtype)
+                    grown[name][:row] = value[:row]
+                self._columns = columns = grown
+            columns['cells'][row] = cell
+            columns['flags'][row] = 0
+            columns['mask'][row] = 0
+            columns['uncut'][row] = 127
+            columns['maskOrder'][row] = columns['frontOrder'][row] = 0
+            self._index[cell] = row
+        self.serial += 1
+        self.stamp = next(_field_stamps)
+        self._columns['revision'][row] = self.serial
+        return row
+
+    def put(self, kind, cell, values):
+        self.size(kind)
+        width = self.words if kind == MASK_ROW else self.count // 4 if kind == FRONT_ROW else 0
+        if (not 0 <= cell < self.limit or values.dtype != np.dtype('<u4')
+                or values.shape != (width,) or not values.flags.c_contiguous or not values.flags.aligned):
+            raise ValueError('invalid material row')
+        if kind == MASK_ROW and self.count < 32 and values[0] >= 1 << self.count:
+            raise ValueError('material mask has padding bits')
+        row = self._writable_slot(cell)
+        columns = self._columns
+        if not columns['flags'][row] & kind:
+            self._sizes[kind] += 1
+            if kind != EMPTY_ROW:
+                columns[_ORDER_COLUMNS[kind]][row] = self.serial
+        columns['flags'][row] |= kind
+        if kind == MASK_ROW:
+            columns['mask'][row] = values
+        elif kind == FRONT_ROW:
+            columns['uncut'][row] = values.view(np.int8)
+
+    def drop(self, kind, cell):
+        if not self.has(kind, cell):
+            return
+        row = self._writable_slot(cell)
+        self._columns['flags'][row] &= np.uint8(255 ^ kind)
+        self._sizes[kind] -= 1
+        if kind == MASK_ROW:
+            self._columns['mask'][row] = 0
+        if kind == FRONT_ROW:
+            self._columns['uncut'][row] = 127
+
+    def gather(self, sources, masks, uncut):
+        if sources.dtype != np.dtype(np.int64) or sources.ndim != 1 or not sources.flags.c_contiguous:
+            raise ValueError('invalid material sources')
+        shape = (len(sources), self.count)
+        bits = np.ones(shape, bool) if masks else None
+        edited = np.zeros(len(sources), bool) if masks else None
+        distances = np.full(shape, 127, np.int8) if uncut else None
+        columns = self._columns
+        for i, source in enumerate(sources.tolist()):
+            row = self._index.get(source)
+            if row is None:
+                continue
+            flags = columns['flags'][row]
+            if masks and flags & MASK_ROW:
+                edited[i] = True
+                bits[i] = np.unpackbits(columns['mask'][row].view(np.uint8), bitorder='little')[:self.count]
+            if uncut and flags & FRONT_ROW:
+                distances[i] = columns['uncut'][row]
+        return bits, edited, distances
+
+
+def _new_field_store(n, limit):
+    native = _qualified_module() if np.little_endian else None
+    store_type = getattr(native, 'FieldStore', _NumpyFieldStore)
+    if store_type is _NumpyFieldStore:
+        note_field_fallback('numpy')
+    return store_type(n, limit)
+
+
+def _fork_store(store, memo):
+    identity = id(store)
+    if identity not in memo:
+        memo[identity] = store.fork()
+    return memo[identity]
+
+
+def _checked_cell(key, limit, *, string):
+    if string and type(key) is str:
+        try:
+            result = int(key)
+        except ValueError:
+            raise KeyError(key) from None
+        if str(result) == key and 0 <= result < limit:
+            return result
+    if not string and type(key) is int and 0 <= key < limit:
+        return key
+    raise KeyError(key)
+
+
+class _PackedWords(tuple):
+    """Immutable row export, with the comparison semantics of the recorded word list."""
+
+    def __eq__(self, other):
+        if type(other) is list:
+            other = tuple(other)
+        return tuple.__eq__(self, other)
+
+    def __ne__(self, other):
+        result = self.__eq__(other)
+        return NotImplemented if result is NotImplemented else not result
+
+
+class _FieldRows(MutableMapping):
+    def __init__(self, store, kind):
+        self.store, self.kind = store, kind
+        self._order = None
+        self._exports = {}
+
+    def __getitem__(self, key):
+        cell = _checked_cell(key, self.store.limit, string=True)
+        if key not in self._exports:
+            self._exports[key] = _PackedWords(self.store.row(self.kind, cell))
+        return self._exports[key]
+
+    def __contains__(self, key):
+        try:
+            cell = _checked_cell(key, self.store.limit, string=True)
+        except KeyError:
+            return False
+        return key in self._exports or self.store.has(self.kind, cell)
+
+    def __iter__(self):
+        if self._order is None:
+            self._order = tuple(map(str, self.store.keys(self.kind)))
+        return iter(self._order)
+
+    def __len__(self):
+        return self.store.size(self.kind)
+
+    def _checked_words(self, words):
+        count = self.store.n ** 3
+        width = (count + 31) // 32 if self.kind == MASK_ROW else count // 4
+        if (type(words) not in (list, tuple, _PackedWords) or len(words) != width
+                or any(type(word) is not int or not 0 <= word <= 0xffffffff for word in words)
+                or (self.kind == MASK_ROW and count < 32 and words[0] >= 1 << count)):
+            raise ValueError('invalid material row words')
+        return np.asarray(words, dtype='<u4')
+
+    def __setitem__(self, key, words):
+        cell = _checked_cell(key, self.store.limit, string=True)
+        row = self._checked_words(words)
+        if self._order is not None and key not in self:
+            self._order = None
+        self.store.put(self.kind, cell, row)
+        self._exports.pop(key, None)
+
+    def __delitem__(self, key):
+        cell = _checked_cell(key, self.store.limit, string=True)
+        if key not in self:
+            raise KeyError(key)
+        self.store.drop(self.kind, cell)
+        self._exports.pop(key, None)
+        self._order = None
+
+    def replace(self, other):
+        if other is self:
+            return
+        rows = [(_checked_cell(key, self.store.limit, string=True), self._checked_words(words))
+                for key, words in other.items()]
+        for cell in self.store.keys(self.kind):
+            self.store.drop(self.kind, cell)
+        for cell, words in rows:
+            self.store.put(self.kind, cell, words)
+        self._exports.clear()
+        self._order = None
+
+    def invalidate(self, sources):
+        self._order = None
+        for source in sources:
+            self._exports.pop(str(source), None)
+
+    def copy(self):
+        return self.store.record(self.kind)
+
+    def __deepcopy__(self, memo):
+        result = type(self)(_fork_store(self.store, memo), self.kind)
+        result._order = self._order
+        result._exports = self._exports.copy()
+        memo[id(self)] = result
+        return result
+
+
+_no_words = np.empty(0, '<u4')
+_no_words.flags.writeable = False
+
+
+class _Emptied(Sequence):
+    def __init__(self, store):
+        self.store = store
+        self._ids = None
+
+    def __len__(self):
+        return self.store.size(EMPTY_ROW)
+
+    def __getitem__(self, index):
+        if self._ids is None:
+            self._ids = tuple(self.store.keys(EMPTY_ROW))
+        return self._ids[index]
+
+    def __contains__(self, cell):
+        return type(cell) is int and 0 <= cell < self.store.limit and self.store.has(EMPTY_ROW, cell)
+
+    def __eq__(self, other):
+        if type(other) in (list, tuple, _Emptied):
+            return tuple(self) == tuple(other)
+        return NotImplemented
+
+    def add(self, cell):
+        cell = _checked_cell(cell, self.store.limit, string=False)
+        if cell in self:
+            raise ValueError('duplicate emptied material source')
+        self.store.put(EMPTY_ROW, cell, _no_words)
+        self._ids = None
+
+    def insert(self, index, cell):
+        if index != bisect_left(self, cell):
+            raise ValueError('emptied material sources must be sorted')
+        self.add(cell)
+
+    def append(self, cell):
+        self.insert(len(self), cell)
+
+    def replace(self, cells):
+        if cells is self:
+            return
+        cells = [_checked_cell(cell, self.store.limit, string=False) for cell in cells]
+        if any(a >= b for a, b in zip(cells, cells[1:])):
+            raise ValueError('emptied material sources must be sorted and unique')
+        for cell in self.store.keys(EMPTY_ROW):
+            self.store.drop(EMPTY_ROW, cell)
+        for cell in cells:
+            self.store.put(EMPTY_ROW, cell, _no_words)
+        self._ids = None
+
+    def __deepcopy__(self, memo):
+        result = type(self)(_fork_store(self.store, memo))
+        result._ids = self._ids
+        memo[id(self)] = result
+        return result
+
+
+class MaterialField(MutableMapping):
+    """The removal field's ordered JSON shape backed by the one typed row store."""
+
+    def __init__(self, data, limit):
+        self.store = _new_field_store(data['declaration']['subSamplesPerAxis'], limit)
+        self._data = {}
+        for key, value in data.items():
+            self[key] = value
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __contains__(self, key):
+        return key in self._data
+
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+    def __setitem__(self, key, value):
+        if key in ('cells', 'uncutDistance', 'emptied'):
+            rows = self._data.get(key)
+            if rows is None:
+                if key == 'emptied':
+                    rows = _Emptied(self.store)
+                else:
+                    rows = _FieldRows(self.store, MASK_ROW if key == 'cells' else FRONT_ROW)
+            rows.replace(value)
+            value = rows
+        self._data[key] = value
+
+    def __delitem__(self, key):
+        value = self._data[key]
+        if type(value) is _FieldRows:
+            value.replace({})
+        elif type(value) is _Emptied:
+            value.replace(())
+        del self._data[key]
+
+    def setdefault(self, key, value=None):
+        if key not in self._data:
+            self[key] = value
+        return self._data[key]
+
+    def __deepcopy__(self, memo):
+        result = type(self).__new__(type(self))
+        memo[id(self)] = result
+        result.store = _fork_store(self.store, memo)
+        result._data = deepcopy(self._data, memo)
+        return result
+
+    def write_front(self, sources, values):
+        stored = self.setdefault('uncutDistance', {})
+        put = getattr(self.store, 'put_front', None)
+        if put is None or reference_paths.use_reference(FIELD_KERNELS):
+            for source, row in zip(sources, values, strict=True):
+                stored[str(source)] = row.view('<u4').tolist()
+            return
+        put(np.ascontiguousarray(sources, dtype=np.int64), np.ascontiguousarray(values, dtype=np.int8))
+        stored.invalidate(sources)
+
+    def write_masks(self, sources, masks, rows):
+        put = getattr(self.store, 'put_masks', None)
+        if put is None or reference_paths.use_reference(FIELD_KERNELS):
+            return False
+        changed = np.asarray(sources, dtype=np.int64)[rows]
+        put(changed, masks[rows])
+        self._data['cells'].invalidate(changed)
+        self._data['emptied']._ids = None
+        return True
+
+    def json_view(self):
+        """Ordered builtin containers for synchronous encoding."""
+        return {key: value.copy() if type(value) is _FieldRows else list(value) if type(value) is _Emptied else value
+                for key, value in self._data.items()}
+
+    def column(self, name):
+        """Pinned read-only typed rows in slot order."""
+        return np.asarray(self.store.column(name))
 
 
 def status():
@@ -295,8 +714,31 @@ def strict_live_identity():
             'flags': list(recipe.FLAGS)}
 
 
+def field_identity():
+    if reference_paths.use_reference(FIELD_REFERENCE):
+        return {'mode': 'dict'}
+    native = _qualified_module() if np.little_endian else None
+    if not hasattr(native, 'FieldStore'):
+        return {'mode': 'numpy', 'reason': _selection[3] if _selection else 'non-little-endian host'}
+    return {'mode': 'native', 'binarySha256': _selection[2]}
+
+
+def field_byte_counts():
+    """Measured column copies, row writes and allocated gather output of the native owner."""
+    if reference_paths.use_reference(FIELD_REFERENCE):
+        return {}
+    native = _qualified_module() if np.little_endian else None
+    count_bytes = getattr(getattr(native, 'FieldStore', None), 'byte_counts', None)
+    return count_bytes() if count_bytes is not None else {}
+
+
 def counters():
-    return {**_counters, 'transportReferenceByReason': dict(_transport_reference_reasons)}
+    return {**_counters, 'transportReferenceByReason': dict(_transport_reference_reasons),
+            'fieldFallbackByReason': dict(_field_fallbacks)}
+
+
+def note_field_fallback(reason):
+    _field_fallbacks[reason] = _field_fallbacks.get(reason, 0) + 1
 
 
 def note_transport_reference(reason):
@@ -304,15 +746,13 @@ def note_transport_reference(reason):
     _transport_reference_reasons[reason] += 1
 
 
-class _Mirror:
-    """Typed int8 rows of one scene's lattice (``phi_pia``) and of the last reconciled ``phi_uncut``."""
+class _LatticeCache:
+    """Derived scene-static rows and polytope scratch shared across material queries."""
 
     def __init__(self, native, frame, table):
         self.lattice = native.Lattice(int(frame.n), *(int(v) for v in frame.shape))
         self.table = table
         self.count = int(frame.count)
-        self.mirrored = {}  # uncutDistance key -> the word list object whose values the lattice holds
-        self.material_epoch = 0  # bumped whenever a phi_uncut row of the lattice changes
         self.transport, self.transport_epoch = None, 0  # the last cut transport seen and its content epoch
         self.held = {}  # capsule key -> (inputs, frozen Polytopes) of the last gathers (``_HELD_GATHERS``)
         self.cubes = None  # native CubeCache of this lattice (``_build_fused``), made on first use
@@ -323,7 +763,7 @@ class _Mirror:
             self.cubes = native.CubeCache(_CACHED_CUBES)
         return self.cubes
 
-    def inputs(self, engine, field, transport):
+    def inputs(self, engine, field, transport, material_stamp):
         """Everything a direct gather reads besides its capsule, by value or by identity (``_same_inputs``).
 
         The phi_uncut rows (``material_epoch``), the cut transport's content (``transport_epoch``), the occupancy
@@ -337,8 +777,40 @@ class _Mirror:
             if not _same_transport(self.transport, transport):
                 self.transport_epoch += 1
             self.transport = transport
-        return (self.material_epoch, self.transport_epoch, engine.occupancy(), tuple(field['emptied']),
+        emptied = None if type(field) is MaterialField else tuple(field['emptied'])
+        return (material_stamp, self.transport_epoch, engine.occupancy(), emptied,
                 rf._kind_table(engine), boundary.unlabelled_uncut(engine), label_boundary.displaced_key(engine))
+
+    def fill_vacant(self, cells):
+        """Vacant rows (label boundary) of ``cells`` not mirrored yet, from the scene's label table."""
+        missing = self.lattice.vacant_missing(cells)
+        if len(missing):
+            rows = self.table.vacant(missing.tolist())
+            skin = np.asarray([r is not None for r in rows], dtype=bool)
+            if skin.any():
+                held = [r for r in rows if r is not None]
+                self.lattice.vacant_put(missing[skin], np.ascontiguousarray(np.stack([r[0] for r in held]), np.int8),
+                                        np.ascontiguousarray(np.stack([r[1] for r in held]), np.int8))
+            if (~skin).any():
+                self.lattice.vacant_none(missing[~skin])
+        return len(missing)
+
+    def fill_pia(self, cells):
+        """phi_pia rows of labelled ``cells`` not mirrored yet, from the scene table."""
+        missing = self.lattice.pia_missing(cells)
+        if len(missing):
+            _, _, values = self.table.info(missing.tolist())
+            self.lattice.pia_put(missing, np.ascontiguousarray(values, dtype=np.int8))
+        return len(missing)
+
+
+class _Mirror(_LatticeCache):
+    """The reference dict's carve front, decoded on demand by the legacy mirror."""
+
+    def __init__(self, native, frame, table):
+        super().__init__(native, frame, table)
+        self.mirrored = {}
+        self.material_epoch = 0
 
     def reconcile(self, field):
         """Bring the phi_uncut rows to ``field``'s dict; return (decoded, reused, dropped) counts."""
@@ -372,28 +844,6 @@ class _Mirror:
             self.lattice.uncut_put(np.asarray([int(key) for key in decode], dtype=np.int64), rows)
         return len(decode), reused, len(dropped)
 
-    def fill_vacant(self, cells):
-        """Vacant rows (label boundary) of ``cells`` not mirrored yet, from the scene's label table."""
-        missing = self.lattice.vacant_missing(cells)
-        if len(missing):
-            rows = self.table.vacant(missing.tolist())
-            skin = np.asarray([r is not None for r in rows], dtype=bool)
-            if skin.any():
-                held = [r for r in rows if r is not None]
-                self.lattice.vacant_put(missing[skin], np.ascontiguousarray(np.stack([r[0] for r in held]), np.int8),
-                                        np.ascontiguousarray(np.stack([r[1] for r in held]), np.int8))
-            if (~skin).any():
-                self.lattice.vacant_none(missing[~skin])
-        return len(missing)
-
-    def fill_pia(self, cells):
-        """phi_pia rows of labelled ``cells`` not mirrored yet, from the scene table."""
-        missing = self.lattice.pia_missing(cells)
-        if len(missing):
-            _, _, values = self.table.info(missing.tolist())
-            self.lattice.pia_put(missing, np.ascontiguousarray(values, dtype=np.int8))
-        return len(missing)
-
 
 def _same_inputs(held, now):
     return (held[0] == now[0] and held[1] == now[1] and held[2] is now[2] and held[3] == now[3]
@@ -422,14 +872,15 @@ def _same_transport(old, new):
                     for name in ('affine', 'owner_ids', 'owner_elements', 'element_low', 'corners')))
 
 
-def _mirror(native, engine, frame, table):
+def _mirror(native, engine, frame, table, *, owned=False):
     from . import surgical_material_boundary as boundary
     from . import surgical_removal_field as rf
     law = boundary.LAW_2 if rf.material_boundary(engine) in boundary.FRONT_LAWS else boundary.LAW
-    key = (engine.scene.identity, int(frame.n), law)
+    key = (engine.scene.identity, int(frame.n), law, owned)
     mirror = _mirrors.get(key)
     if mirror is None or mirror.table is not table:
-        mirror = _mirrors[key] = _Mirror(native, frame, table)
+        cache_type = _LatticeCache if owned else _Mirror
+        mirror = _mirrors[key] = cache_type(native, frame, table)
         while len(_mirrors) > _MAX_MIRRORS:
             _mirrors.pop(next(iter(_mirrors)))
     return mirror
@@ -464,15 +915,23 @@ def polytopes(engine, a, b, reach, *, sources=None):
     tab = boundary._table(engine, frame.n)
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     resident = sources is None and not reference_paths.use_reference(RESIDENT)
+    owned = field.store if type(field) is MaterialField else None
+    if owned is not None and (not hasattr(native.Lattice, 'bind_field') or not isinstance(owned, native.FieldStore)):
+        note_field_fallback('polytope-store-binding')
+        return None
     with _lock:
-        mirror = _mirror(native, engine, frame, tab)
-        decoded, reused, dropped = mirror.reconcile(field)
-        _counters['uncutDecoded'] += decoded
-        _counters['uncutReused'] += reused
-        _counters['uncutDropped'] += dropped
+        mirror = _mirror(native, engine, frame, tab, owned=owned is not None)
+        if owned is None:
+            decoded, reused, dropped = mirror.reconcile(field)
+            _counters['uncutDecoded'] += decoded
+            _counters['uncutReused'] += reused
+            _counters['uncutDropped'] += dropped
+            material_stamp = mirror.material_epoch
+        else:
+            material_stamp = owned.stamp
         if resident:
             transport = mechanics.cut_transport(engine) if mechanics.cut_transport_enabled(engine) else None
-            inputs = mirror.inputs(engine, field, transport)
+            inputs = mirror.inputs(engine, field, transport, material_stamp)
             key = (a.tobytes(), b.tobytes(), float(reach))
             held = mirror.held.pop(key, None)
             if held is not None and _same_inputs(held[0], inputs):
@@ -482,8 +941,14 @@ def polytopes(engine, a, b, reach, *, sources=None):
             _counters['residentMisses'] += 1
         # The cube cache serves sourced gathers too: a cube's polytopes are a function of its corner values
         # (compared on every use, so a different kept set rebuilds it) and its corner cells' map stamps.
-        result = _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sources,
-                        not reference_paths.use_reference(RESIDENT))
+        if owned is not None:
+            mirror.lattice.bind_field(owned)
+        try:
+            result = _build(native, boundary, rf, engine, field, frame, mirror, a, b, reach, sources,
+                            not reference_paths.use_reference(RESIDENT))
+        finally:
+            if owned is not None:
+                mirror.lattice.bind_field(None)
         if result is None:
             _counters['unavailable'] += 1
             return None
@@ -633,16 +1098,25 @@ def _build_fused(native, boundary, rf, engine, field, frame, mirror, a, b, reach
         if not len(corner0):
             return _empty(boundary)
     needed, labelled, kept, vacant = _needed(boundary, rf, engine, field, frame, mirror, corner0, candidates)
-    tail = () if vacant is None else (vacant,)
-    if cubes is not None:
-        call = cubes.polys if vacant is None else cubes.polys_v
-        owner, bit, vertices, counts, centres, radii = call(
-            lattice, corner0, needed, labelled, kept, candidates, boundary.unlabelled_uncut(engine), context, a, b,
-            float(reach), *tail)
-    else:
+    unlabelled = boundary.unlabelled_uncut(engine)
+    if cubes is None:
         owner, bit, vertices, counts, centres, radii = lattice.polys_mapped(
-            corner0, needed, labelled, kept, candidates, boundary.unlabelled_uncut(engine), context, a, b,
-            float(reach), *tail)
+            corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach),
+            *(() if vacant is None else (vacant,)))
+    elif getattr(native, 'cube_corner_reuse', False):
+        reuse = not reference_paths.use_reference('material-cube-corner-reuse')
+        if vacant is None:
+            owner, bit, vertices, counts, centres, radii = cubes.polys(
+                lattice, corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach), reuse)
+        else:
+            owner, bit, vertices, counts, centres, radii = cubes.polys_v(
+                lattice, corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach), vacant, reuse)
+    elif vacant is None:
+        owner, bit, vertices, counts, centres, radii = cubes.polys(
+            lattice, corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach))
+    else:
+        owner, bit, vertices, counts, centres, radii = cubes.polys_v(
+            lattice, corner0, needed, labelled, kept, candidates, unlabelled, context, a, b, float(reach), vacant)
     _counters['native'] += 1
     if not len(owner):
         return _empty(boundary)

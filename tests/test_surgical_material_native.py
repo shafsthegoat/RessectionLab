@@ -104,8 +104,12 @@ def test_cut_coupon_matches_the_reference_bit_for_bit(cut):
     assert len(assert_same(engine, *queries(end)[1], sources=[])) == 0
 
 
-def test_mirror_rows_decode_like_the_field(cut):
-    engine, end = cut
+def test_legacy_mirror_rows_decode_like_the_field(cut, monkeypatch):
+    source, end = cut
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == native.FIELD_REFERENCE or original(name))
+    engine = source.fork()
+    engine.state = rf.state_for_export(engine.state)
     field = rf.state(engine)
     native.polytopes(engine, *queries(end)[0])
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
@@ -221,7 +225,9 @@ def test_transported_and_relocated_owners_match_the_reference(monkeypatch, cut):
         assert_same(engine, a, b, r)
 
 
-def test_mirror_follows_carving_forks_and_restores():
+def test_legacy_mirror_follows_carving_forks_and_restores(monkeypatch):
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == native.FIELD_REFERENCE or original(name))
     engine = engine_v3()
     end = plunge(engine, [-8., 60., 84.8], 8)
     a, b, r = queries(end)[0]
@@ -257,6 +263,18 @@ def test_mirror_follows_carving_forks_and_restores():
     rf.state(fork)[boundary.UNCUT].pop(next(iter(rf.state(fork)[boundary.UNCUT])))
     assert_same(fork, a, b, r)
     assert native.counters()['uncutDropped'] > dropped
+
+
+def test_owned_polytope_rows_do_not_reconcile_a_mirror(cut):
+    engine, end = cut
+    if not isinstance(rf.state(engine), native.MaterialField):
+        pytest.skip('requires owned material field')
+    previous = native.counters()
+    for candidate in (engine, engine.fork()):
+        assert_same(candidate, *queries(end)[0])
+    final = native.counters()
+    for name in ('uncutDecoded', 'uncutReused', 'uncutDropped'):
+        assert final[name] == previous[name]
 
 
 def test_run_time_memos_are_lower_case():
@@ -329,6 +347,16 @@ def test_cube_cache_refreshes_a_relocated_gather_after_an_edit(monkeypatch):
         assert np.array_equal(getattr(resident, name), getattr(fresh, name)), name
         assert np.array_equal(getattr(resident, name), getattr(python, name)), name
 
+    for mirror in native._mirrors.values():
+        if mirror.cubes is not None:
+            mirror.cubes.clear()
+    with monkeypatch.context() as reference_only:
+        reference_only.setattr(reference_paths, 'REFERENCE_PATHS',
+                               reference_paths.REFERENCE_PATHS | {'material-cube-corner-reuse'})
+        remapped = native.polytopes(engine, end, end, reach, sources=owners)
+    for name in FIELDS:
+        assert getattr(resident, name).tobytes() == getattr(remapped, name).tobytes(), name
+
 
 def test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks(monkeypatch):
     """Resident gathers (the held sets and the cube cache) equal direct gathers and the Python reference bit for bit
@@ -388,3 +416,27 @@ def test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks(m
     assert sizes['reused'] > 0 and sizes['built'] > 0 and sizes['mapped'] > sizes['built']
     after = native.counters()
     assert after['cubeStampBumps'] > counts['cubeStampBumps'] and after['residentHits'] > counts['residentHits']
+
+
+def test_pial_closest_points_match_float_bits_in_cold_batches(monkeypatch):
+    from resectionlab import surgical_world_state as world
+
+    kernel = world.pial_closest_points_kernel()
+    if kernel is None:
+        pytest.skip('optional pial closest-points kernel unavailable')
+    assert boundary._pial_closest_qualified(kernel)
+    rng = np.random.default_rng(217)
+    triangles = rng.normal(size=(193, 3, 3)) + [-4., 64., 82.]
+    triangles[0, 2] = triangles[0, 1]
+    for count in (1, 8, 64, 512):
+        points = rng.normal(size=(count, 3)) + [-4., 64., 82.]
+        points[0] = triangles[0, 0]
+        actual = boundary._closest_points(points, triangles)
+        with monkeypatch.context() as reference_only:
+            reference_only.setattr(reference_paths, 'REFERENCE_PATHS',
+                                   reference_paths.REFERENCE_PATHS | {'pial-closest-points'})
+            expected = boundary._closest_points(points, triangles)
+        assert actual.tobytes() == expected.tobytes()
+    assert kernel(points[:, ::-1], triangles) is None
+    assert boundary._closest_points(points[:, ::-1], triangles).tobytes() == (
+        boundary._closest_points_reference(points[:, ::-1], triangles).tobytes())

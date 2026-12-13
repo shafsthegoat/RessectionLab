@@ -8,6 +8,22 @@ import {fixture as stagedFixture,seal} from './staged-strategy-fixture.mjs';
 let server,Workflow,Preparation,Alternatives,SurgicalPanel,Staged,HoldControls;
 before(async()=>{server=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),logLevel:'error',server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});({SurgicalWorkflow:Workflow}=await server.ssrLoadModule('/src/SurgicalWorkflow.tsx'));({PreparationPlanningPanel:Preparation}=await server.ssrLoadModule('/src/PreparationPlanningPanel.tsx'));({WorkflowAlternatives:Alternatives}=await server.ssrLoadModule('/src/WorkflowAlternatives.tsx'));({SurgicalPanel}=await server.ssrLoadModule('/src/SurgicalPanel.tsx'));({PracticeHoldControls:HoldControls}=await server.ssrLoadModule('/src/PracticeHoldControls.tsx'));({StagedStrategiesPanel:Staged}=await server.ssrLoadModule('/src/StagedStrategiesPanel.tsx'));});
 after(async()=>{await server?.close();});
+test('the prepared exposure identifies removed flap tissue even with inspection collapsed',async()=>{
+ const {cusaAccessMessage}=await server.ssrLoadModule('/src/operative-exposure-types.ts');
+ assert.match(cusaAccessMessage('REFLECTED_OR_PARKED:Scalp skin'),/Moved tissue.*Scalp skin/);
+ assert.match(cusaAccessMessage('SHAFT_COLLISION'),/handpiece/);
+ assert.doesNotMatch(cusaAccessMessage('UNKNOWN_INTERNAL_CODE'),/UNKNOWN_INTERNAL_CODE/);
+ const {ExposureControls}=await server.ssrLoadModule('/src/ExposureControls.tsx');
+ const layer={status:'reflected',closedAnchors:[],angleRad:1,gripMm:[1,2,3],anchorsMm:[],cutCount:1,edgeCount:1};
+ const exposure={objects:[],bodies:{scalp:{...layer},bone:layer,dura:layer},preparedExposure:{
+   missingLayers:['angiography_vessel'],openingActions:0,plannedOpening:{boneRadiusMm:21},duralOpening:{radiusMm:12},
+   rule:{normalSource:'calvarial-fit'}}};
+ const render=()=>renderToStaticMarkup(React.createElement(ExposureControls,{exposure,preparedEntry:true}));
+ assert.doesNotMatch(render(),/Exposure tissue removed/);
+ exposure.bodies.scalp.removedCells=[45,46];
+ assert.match(render(),/Exposure tissue removed.*loss from scalp and galea\..*Inspect exposure/);
+ assert.match(render(),/UNKNOWN · tracts, function, vessels/);
+});
 function nodes(tree){if(!tree||typeof tree!=='object')return [];if(Array.isArray(tree))return tree.flatMap(nodes);return [tree,...nodes(tree.props?.children)];}
 const find=(tree,predicate)=>nodes(tree).find(predicate);
 function harness(Component){
@@ -110,6 +126,18 @@ test('eligible paired source uses the single primary staged draft, preserves edi
  find(panel,node=>node.type==='button'&&node.props.children==='Generate staged source strategies').props.onClick();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls[0].planningHorizon,3);assert.equal(calls[0].beamWidth,3);assert.deepEqual(events,['compare']);panel=h.render({...draft,stage:'compare'});const cards=find(panel,node=>node.type?.name==='WorkflowAlternatives');assert(cards);assert.equal(cards.props.rows[0].nonTargetMm3,80);assert.equal(cards.props.rows[0].fractionRemoved,null);cards.props.onSelect(f.alternative.branchId);await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(calls.at(-1),{command:'selectBranch',branchId:f.alternative.branchId,position:5});assert.deepEqual(events,['compare','rehearse']);
  panel=h.render(draft);assert(nodes(panel).some(node=>node.props?.role==='status'&&String(node.props.children).includes('current branch edits do not recalculate')));f.response.branchId='edited-continuation';f.response.position=1;f.response.view.stateId=seal('d');panel=h.render({...draft,stage:'compare'});assert(nodes(panel).some(node=>node.props?.role==='status'&&String(node.props.children).includes('Edits have not been recomputed')));f.response.view.scene.sceneId=seal('b');panel=h.render({...draft,stage:'compare'});assert(!find(panel,node=>node.type?.name==='WorkflowAlternatives'),'anatomy/source edits cannot keep the recorded comparison eligible');
  }finally{h.close();}
+});
+
+test('the live steering pad precedes changing episode and display warnings',async()=>{
+  const {PracticeControls}=await server.ssrLoadModule('/src/PracticeControls.tsx');
+  const pose={position:[0,0,0],quaternion:[0,0,0,1]};
+  const view={stateId:'accepted',catalog:[],slots:{right:{...pose,instrument:'cusa',grip:[],inserted:true}},
+    operativeExposureV1:{bodies:{}},steppingModelV1:{revision:3},
+    episodeDisplay:{episodeId:'child',hands:{},stale:['history'],slotGeometryPending:['right']}};
+  const c={view,pose,path:[],slot:'right',episodeAvailable:true,episode:{episodeId:'child',behind:true},
+    result:{view,branchId:'child',practiceEpisode:{episodeId:'child',parent:{}}}};
+  const html=renderToStaticMarkup(React.createElement(PracticeControls,{c,preparedEntry:true,params:{},duration:.1}));
+  assert.match(html,/Take instrument.*Manipulation pad.*Stop live practice.*Stale episode fields.*Instrument view is catching up/);
 });
 
 test('held practice submits only from a displayed receipt and ignores late replies after release or focus loss',async()=>{

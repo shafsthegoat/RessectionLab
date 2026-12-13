@@ -43,13 +43,15 @@ no idle exit.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import math
 import time
 
 import numpy as np
 
-from . import surgical_world_clock as world_clock
+from . import reference_paths, surgical_scene, surgical_world_clock as world_clock
+from .surgical_suction_traction import ACQUISITION_REVISION_PARAMETER, SHIFT_REVISION_PARAMETER
 
 SCHEMA = 'resectionlab.episode-loop.v1'
 # The declared catch-up policy of a real-time episode: a tick that overruns is never shortened, skipped or rescaled;
@@ -65,17 +67,27 @@ TICK_BUDGET_S = 0.025
 # capture (up to 80 ms at p95): ticks are committed at checkpoints, at the latest every this much simulated time.
 # The uncommitted ticks a failure would lose are bounded by it. 2 s until the capture is incremental, then 1 s.
 CHECKPOINT_PERIOD_S = 2.0
+SCENE_PROOF_INTERVAL_TICKS = 40
+SCENE_PROOF_REFERENCE = 'episode-scene-proof-per-tick'
+LEDGER_DIGEST_REFERENCE = 'episode-ledger-digest'
 # Controls whose tick is a checkpoint of its own: a discrete change of what the instrument does.
 CHECKPOINT_OPERATIONS = ('activate', 'deactivate', 'hold', 'release')
 _TARGET_KEYS = ('pose', 'velocityMmPerSecond', 'parameters')
+_INTEGER_PARAMETERS = {SHIFT_REVISION_PARAMETER, ACQUISITION_REVISION_PARAMETER}
 _GOAL_FIELDS = {'kind', 'slot', 'pose', 'parameters', 'apply', 'speedMmPerSecond', 'angularDegPerSecond', 'pivot',
                 'velocityMmPerSecond', 'seconds', 'distanceMm', 'instrument'}
 
 
-def _number(value, label, low=-math.inf, high=math.inf):
+class EpisodeSceneChanged(RuntimeError):
+    """The live source changed. Discard ticks since the last installed commit."""
+
+    code = 'EPISODE_SCENE_CHANGED'
+
+
+def _number(value, label, low=-math.inf, high=math.inf, *, keep_type=False):
     if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f'EPISODE_GOAL_INVALID: {label}')
-    return float(value)
+    return value if keep_type else float(value)
 
 
 def validate_goal(goal):
@@ -90,7 +102,9 @@ def validate_goal(goal):
     parameters = goal.get('parameters', {})
     if not isinstance(parameters, dict) or len(parameters) > 32:
         raise ValueError('EPISODE_GOAL_INVALID: parameters')
-    checked['parameters'] = {str(k): _number(v, 'parameter ' + str(k)) for k, v in parameters.items()}
+    # Revision selectors must reach the engine in the original JSON numeric type.
+    checked['parameters'] = {str(k): _number(v, 'parameter ' + str(k), keep_type=k in _INTEGER_PARAMETERS)
+                             for k, v in parameters.items()}
     if kind in ('place', 'move'):
         try:
             checked['pose'] = _pose(goal.get('pose'), 'pose')
@@ -147,6 +161,8 @@ class Goal:
         self.end_seq = None
         self.ticks = 0
         self.status = 'active'
+        self.sampled = 0
+        self.no_effect_reason = None
         self.reason = None
         self.retracted = 0.
         self.limit = None if 'seconds' not in goal else max(1, round(goal['seconds'] * rate))
@@ -157,6 +173,7 @@ class Goal:
     def control(self, engine):
         """This tick's control, or None (the goal has nothing to do this tick; a finished goal is then removed)."""
         from .surgical_live_loop import steer_pose
+        self.no_effect_reason = None
         goal, tick = self.goal, 1. / self.rate
         kind, slot = goal['kind'], goal['slot']
         state = engine.state['slots'][slot]
@@ -190,6 +207,7 @@ class Goal:
         if kind == 'steer':
             velocity = np.asarray(goal['velocityMmPerSecond'])
             if not velocity.any() and not goal['apply']:
+                self.no_effect_reason = 'ZERO_STEERING_VELOCITY'
                 return None
             end = (np.asarray(state['position'], float) + velocity * tick).tolist()
             return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move',
@@ -203,6 +221,7 @@ class Goal:
             self.finish('refused', blocked)
             return None
         if not moved:
+            self.no_effect_reason = 'TARGET_ALREADY_REACHED'
             self.finish('done')
             return None
         return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move', 'path': [pose],
@@ -213,7 +232,7 @@ class EpisodeLoop:
     """The single writer of one revision-3 practice episode (see the module docstring)."""
 
     def __init__(self, engine, *, real_time=False, watchdog_s=math.inf, publish=None, clock=time.perf_counter,
-                 tick_budget_s=TICK_BUDGET_S, on_commit=None):
+                 tick_budget_s=TICK_BUDGET_S, on_commit=None, report_control_effects=False):
         if not world_clock.revision_3(engine):
             raise ValueError('EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3')
         refusal = engine.uncommitted_ticks_refusal()
@@ -226,6 +245,7 @@ class EpisodeLoop:
         self.tick_budget_s = tick_budget_s
         # ``on_commit(result, action)`` after each recorded action (the bridge installs the committed state).
         self.on_commit = on_commit
+        self.report_control_effects = report_control_effects
         self.goals = {}
         self.ended = []
         self.revision = 0
@@ -242,9 +262,100 @@ class EpisodeLoop:
         self._open_run()
         self._started = None
         self._sim0 = engine.state['elapsedSeconds']
+        self._scoped_scene = None
+        self._scene_failure = None
+        self._trusted_callbacks = False
+        self._ledger_bytes = None
+        self._proved_revision = 0
+
+    @contextlib.contextmanager
+    def scene_scope(self, *, exclusive=False, trusted_callbacks=False):
+        """Reuse the scene proof only for a caller that owns the scene for this episode."""
+        from .surgical_engine import SurgicalEngine
+
+        if (not exclusive or self._scoped_scene is not None or self.clock is not time.perf_counter
+                or type(self.engine) is not SurgicalEngine
+                or type(self.engine.state) is not dict
+                or type(self.engine.scene) is not surgical_scene.SurgicalScene or surgical_scene.metadata_scope_open()
+                or any(reference_paths.use_reference(path) for path in
+                       (SCENE_PROOF_REFERENCE, 'scene-check-scope', 'scene-metadata'))):
+            yield
+            return
+        with surgical_scene.metadata_scope():
+            self._scoped_scene = self.engine.scene
+            self._trusted_callbacks = trusted_callbacks
+            if trusted_callbacks and not reference_paths.use_reference(LEDGER_DIGEST_REFERENCE):
+                self._ledger_bytes = {}
+            try:
+                self._prove_scene()
+                try:
+                    yield
+                finally:
+                    self._prove_scene()
+            finally:
+                self._scoped_scene = None
+                self._trusted_callbacks = False
+                self._ledger_bytes = None
+
+    def _check_scene_error(self, reason):
+        if reason == surgical_scene._SCENE_CHANGED:
+            self._scene_failure = EpisodeSceneChanged(reason)
+            raise self._scene_failure
+
+    def _require_live_scene(self):
+        if self._scene_failure is not None:
+            raise self._scene_failure
+
+    def _prove_scene(self):
+        if self._scoped_scene is not None and self._scene_failure is None:
+            if self.engine.scene is not self._scoped_scene:
+                self._check_scene_error(surgical_scene._SCENE_CHANGED)
+            try:
+                surgical_scene.metadata_recheck(self.engine.scene)
+            except ValueError as error:
+                self._check_scene_error(str(error))
+                raise
+            self._proved_revision = self.revision
+
+    @contextlib.contextmanager
+    def foreign_scene_code(self):
+        """Suspend the proof across a caller hook and validate the scene on return."""
+        self._prove_scene()
+        try:
+            with surgical_scene.metadata_scope_suspended():
+                yield
+        except ValueError as error:
+            self._check_scene_error(str(error))
+            raise
+        finally:
+            if self._ledger_bytes is not None:
+                self._ledger_bytes.clear()
+            self._prove_scene()
+
+    def _notify(self, callback, *args):
+        if callback is None:
+            return
+        if self._trusted_callbacks:
+            try:
+                callback(*args)
+            except ValueError as error:
+                self._check_scene_error(str(error))
+                raise
+            return
+        with self.foreign_scene_code():
+            callback(*args)
+
+    def _ledger_digest_scope(self):
+        """Reuse bytes of the stock writer's immutable append-only ledger entries."""
+        from .surgical_engine import _ledger_digest_scope
+
+        if self._ledger_bytes is not None:
+            return _ledger_digest_scope(self._ledger_bytes)
+        return contextlib.nullcontext()
 
     # --- commands (the bridge's setGoal / cancelGoal) -------------------------------------------------------------
     def set_goal(self, goal, input_seq=None):
+        self._require_live_scene()
         goal = validate_goal(goal)
         pending = self.goals.get(goal['slot'])
         if pending is not None and pending.goal['kind'] in ('deactivate', 'release'):
@@ -256,16 +367,22 @@ class EpisodeLoop:
             self._note_end(goal['slot'], previous)
         if goal['kind'] == 'exchange':
             self.commit()
-            outcome = self.engine.step({'slot': goal['slot'], 'operation': 'exchange', 'instrument': goal['instrument'],
-                                        'duration': self.tick})
+            self._prove_scene()
+            try:
+                outcome = self.engine.step({'slot': goal['slot'], 'operation': 'exchange',
+                                            'instrument': goal['instrument'], 'duration': self.tick})
+            except ValueError as error:
+                self._check_scene_error(str(error))
+                raise
+            self._check_scene_error(outcome.get('reason'))
+            self._prove_scene()
             self.state_id = outcome['stateId'] if outcome['status'] != 'rejected' else self.state_id
             self._open_run()
             self.commits.append({'action': 'exchange', 'status': outcome['status'], 'stateId': self.state_id})
             if outcome['status'] != 'rejected':
                 self.engine.history[-1]['goalRows'] = [[0, goal['slot'], 'exchange', input_seq,
                                                         {'instrument': goal['instrument']}]]
-                if self.on_commit is not None:
-                    self.on_commit(outcome, self.engine.actions[-1])
+                self._notify(self.on_commit, outcome, self.engine.actions[-1])
             return outcome
         # Not a commit boundary: the next tick takes the newest goal of each hand (``step``).
         self.goals[goal['slot']] = Goal(goal, self.rate, input_seq)
@@ -278,6 +395,7 @@ class EpisodeLoop:
             goal.end_seq = input_seq
             self.ended.append(goal)
             self._note_end(slot, goal)
+        return goal
 
     def cancel(self, reason='Cancelled.'):
         self.cancelled = reason
@@ -319,8 +437,10 @@ class EpisodeLoop:
 
     def commit(self):
         """Record the completed ticks since the last commit as one action."""
+        self._require_live_scene()
         if not self._run:
             return None
+        self._prove_scene()
         if self._run_kind == 'advance':
             action = {'slot': 'left', 'operation': 'advance', 'duration': len(self._run) / self.rate}
         else:
@@ -328,8 +448,13 @@ class EpisodeLoop:
                       'controls': [controls for controls, _ in self._run]}
         before_id, before_time, before_removed = self._before
         started = self.clock()
-        result = self.engine.commit_ticks(action, [outcome for _, outcome in self._run], before_id=before_id,
-                                          before_time=before_time, before_removed=before_removed)
+        try:
+            with self._ledger_digest_scope():
+                result = self.engine.commit_ticks(action, [outcome for _, outcome in self._run], before_id=before_id,
+                                                  before_time=before_time, before_removed=before_removed)
+        except ValueError as error:
+            self._check_scene_error(str(error))
+            raise
         self.state_id = result['stateId']
         rows = self._attach_goal_rows()
         if rows:
@@ -337,8 +462,7 @@ class EpisodeLoop:
         self.commits.append({'action': action['operation'], 'ticks': len(self._run), 'status': result['status'],
                              'stateId': self.state_id, 'ms': (self.clock() - started) * 1e3, 'revision': self.revision})
         self._open_run()
-        if self.on_commit is not None:
-            self.on_commit(result, self.engine.actions[-1])
+        self._notify(self.on_commit, result, self.engine.actions[-1])
         return result
 
     # --- pacing (CATCH_UP_POLICY) ------------------------------------------------------------------------------------
@@ -357,6 +481,7 @@ class EpisodeLoop:
     # --- the tick ----------------------------------------------------------------------------------------------------
     def step(self):
         """Run one world tick; returns its row."""
+        self._require_live_scene()
         if self._started is None:
             self._started = self.clock()
         if self.real_time:
@@ -366,15 +491,24 @@ class EpisodeLoop:
                 time.sleep(pause)
         begin = self.clock()
         controls = {}
+        sampled, effects = {}, {}
         for slot in sorted(self.goals):
             goal = self.goals[slot]
+            sampled[slot] = goal.input_seq
+            goal.sampled += 1
             self._note_goal(slot, goal)
             control = goal.control(self.engine)
+            if self.report_control_effects and goal.input_seq is not None and control is None:
+                if goal.status == 'refused':
+                    effects[slot] = {'status': 'refused', 'noEffectReason': goal.reason}
+                elif goal.no_effect_reason is not None:
+                    effects[slot] = {'status': 'accepted', 'noEffectReason': goal.no_effect_reason}
             if goal.status != 'active' and goal.status != 'withdrawn':
                 self._end(slot)
             elif control is not None:
                 controls[slot] = control
         outcome, kind = None, None
+        refusals = 0
         while outcome is None:
             if controls:
                 kind = 'quanta'
@@ -387,19 +521,30 @@ class EpisodeLoop:
             discrete = kind == 'quanta' and any(c['operation'] in CHECKPOINT_OPERATIONS for c in controls.values())
             if self._run and (kind != self._run_kind or discrete):
                 self.commit()
+            control_evidence = {} if self.report_control_effects and any(
+                sampled[s] is not None for s in controls) else None
             try:
-                result = self.engine.tick_uncommitted(action)
+                with self._ledger_digest_scope():
+                    result = (self.engine.tick_uncommitted(action) if control_evidence is None
+                              else self.engine.tick_uncommitted(action, control_evidence=control_evidence))
             except ValueError as error:
+                self._check_scene_error(str(error))
                 result = {'status': 'rejected', 'reason': str(error)}
             if result['status'] == 'rejected':
+                refusals += 1
+                self._check_scene_error(result.get('reason'))
                 slot = _refused_slot(result.get('reason'), controls)
                 if kind == 'advance' or slot is None:
                     raise ValueError('EPISODE_TICK_REFUSED: ' + str(result.get('reason')))
+                if self.report_control_effects and sampled[slot] is not None:
+                    effects[slot] = {'status': 'refused', 'noEffectReason': result.get('reason')}
                 self.goals[slot].finish('refused', result.get('reason'))
                 self._end(slot)
                 controls.pop(slot)
                 continue
             outcome = result
+            if control_evidence:
+                effects.update((slot, value) for slot, value in control_evidence.items() if sampled[slot] is not None)
             if kind == 'quanta':
                 # The controls as the engine recorded-prepared them (for example the breach revision of scissors).
                 controls = {control['slot']: control for control in result.get('action', action)['controls']}
@@ -425,15 +570,18 @@ class EpisodeLoop:
         # Checkpoints after the tick: a discrete control's tick, and every CHECKPOINT_PERIOD_S of simulated time.
         if discrete or len(self._run) >= self.checkpoint_ticks:
             self.commit()
+        if self._scoped_scene is not None and self.revision - self._proved_revision >= SCENE_PROOF_INTERVAL_TICKS:
+            self._prove_scene()
         end = self.clock()
         sim = self.engine.state['elapsedSeconds'] - self._sim0
         wall = end - self._started
         row = {'revision': self.revision, 'kind': kind, 'controls': control_outcomes, 'ms': (end - begin) * 1e3,
+               'operations': {slot: action['operation'] for slot, action in controls.items()}, 'refusals': refusals,
                'simSeconds': sim, 'wallSeconds': wall, 'behindTicks': max(0, math.floor((wall - sim) * self.rate)),
-               'overrun': (end - begin) > self.tick_budget_s}
+               'overrun': (end - begin) > self.tick_budget_s, 'startedAt': begin, 'endedAt': end,
+               'sampled': sampled, 'effects': effects}
         self.rows.append(row)
-        if self.publish is not None:
-            self.publish(self.revision, self.engine, row)
+        self._notify(self.publish, self.revision, self.engine, row)
         return row
 
     def _end(self, slot):
@@ -454,8 +602,10 @@ class EpisodeLoop:
                 return 'watchdog'
             if ticks is not None and count >= ticks:
                 return 'ticks'
-            if until is not None and until():
-                return 'until'
+            if until is not None:
+                with self.foreign_scene_code():
+                    if until():
+                        return 'until'
             self.step()
             count += 1
 

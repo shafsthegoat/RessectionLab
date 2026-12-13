@@ -4,7 +4,7 @@
 // reference consumer is tests/surgical-episode-crossstack.mjs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {decodeEpisodeField,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
+import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
 
 const pad=n=>(8-n%8)%8;
@@ -26,8 +26,8 @@ function removedRecord(revision,{full,keys=[],deleted=[],rows,base=0}){
   const parts=full?[i32(full),Buffer.alloc(pad(4*full.length))]:[i32(keys),Buffer.alloc(pad(4*keys.length)),i32(deleted),Buffer.alloc(pad(4*deleted.length))];
   return section(32,1,32+parts.reduce((a,p)=>a+p.length,0),Buffer.concat([h,...parts]));
 }
-function fieldFrame(revision,base,records,{final=false,inputSeq=0}={}){
-  const json=Buffer.from(JSON.stringify({schema:'resectionlab.episode-stream.v1',revision,base,fieldRevisions:{}}));
+function fieldFrame(revision,base,records,{final=false,inputSeq=0,cortex}={}){
+  const json=Buffer.from(JSON.stringify({schema:'resectionlab.episode-stream.v1',revision,base,fieldRevisions:{},cortex}));
   const token=Buffer.from(String(revision)),baseToken=Buffer.from(String(base)),head=Buffer.alloc(64);
   const sections=[section(1,1,json.length,json),...records];
   head.writeUInt32LE(revision,0);head.writeUInt32LE(sections.length,4);head.writeUInt32LE(final?2:0,8);
@@ -66,6 +66,22 @@ test('a stagnant field acknowledgement base stops accepting an unbounded history
   const consumer=new EpisodeFieldConsumer();
   for(let revision=1;revision<=64;revision++)assert(consumer.take(decodeEpisodeField(fieldFrame(revision,0,[]))));
   assert.throws(()=>consumer.take(decodeEpisodeField(fieldFrame(65,0,[]))),/acknowledgement base.*advance/i);
+});
+
+test('a skipped cortical sample carries its field changes against the same acknowledged base',()=>{
+  const consumer=new EpisodeFieldConsumer();
+  const sample=(revision,base,fields,cells)=>decodeEpisodeField(fieldFrame(revision,base,
+    [removedRecord(revision,{full:cells})],{cortex:{revision,fields}}));
+  consumer.take(sample(1,0,{brainShiftV1:{level:0},sourceVacancyV1:null,cutBoundaryTransportV1:{origin:[0,0,0]}},[1]));
+  // Sample 2 was coalesced. Sample 3 supplies both changes against sample 1.
+  consumer.take(sample(3,1,{brainShiftV1:{level:1},cutBoundaryTransportV1:{origin:[2,0,0]}},[1,2]));
+  assert.deepEqual(consumer.cortex,{revision:3,fields:{
+    brainShiftV1:{level:1},sourceVacancyV1:null,cutBoundaryTransportV1:{origin:[2,0,0]}}});
+  assert.deepEqual(removed(consumer),[1,2]);
+  consumer.take(decodeEpisodeField(fieldFrame(4,3,[])));
+  assert.equal(consumer.cortex.revision,3);
+  assert.throws(()=>new EpisodeFieldConsumer().take(sample(5,0,{sourceVacancyV1:null},[])),/cortical sample base/);
+  assert.deepEqual(removed(consumer),[1,2]);
 });
 
 test('goals go out once per display frame per changed hand', () => {
@@ -144,6 +160,78 @@ test('the physical meter rejects removal from another hand, an older capture or 
     meter.fence(2,8);
     assert.equal(meter.summary().measured,expected,mode);
   }
+});
+
+test('the episode meter uses per-hand sub-cell evidence and waits for the matching wall fence',()=>{
+  const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=sender.sent.length+1;return true;},()=>5);
+  const slot={position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true};
+  const meter=new EpisodeResponseMeter(sender,{left:slot,right:slot},'ep');
+  meter.hasInputEffects=true;
+  sender.once({kind:'apply',slot:'left'},1);
+  sender.once({kind:'apply',slot:'right'},2).dispatchedAt=5;
+  meter.rendererEpochOffset=1000;
+  meter.input(2,{revision:3,owedTicks:4,mailboxEpochMs:1005.5,tickStartEpochMs:1006,tickEndEpochMs:1007});
+  meter.pose({loopId:'ep',quantum:3,inputSeq:2,simulatedS:.075,committedEpochMs:1007,slots:{}},7.5);
+  meter.publication('pose',3,{publishedEpochMs:1007,mainReceivedEpochMs:1007.25,rendererAt:7.5});
+  meter.publication('field',4,{publishedEpochMs:1007.5,mainReceivedEpochMs:1007.75,rendererAt:8});
+  meter.appliedField(4,8.25);
+  const right={inputSeq:2,slot:'right',status:'accepted',removedSubSamples:6,removedCells:0};
+  const left={inputSeq:1,slot:'left',status:'accepted',noEffectReason:'NO_TISSUE_IN_CUTTING_REGION',
+    aspiratedMm3:.5,liquidChanged:false,materialChanged:false};
+  for(const effect of decodeEpisodeInputEffects({revision:3,effects:[left,right]}))meter.effect(effect);
+  // The displayed cell total is unchanged. Revision 3 contributes a traceable,
+  // visible cut only once that revision's wall is installed and fenced.
+  for(const serial of [1,2]){
+    meter.frame(serial,{episodeId:'ep',poseRevision:4,at:8.5+serial,fieldRevision:4,wallRevision:serial+1,frameStartedAt:8.5,
+      poseAdmittedAt:7.75,
+      slots:{},removal:{subSamples:null,cells:10,revision:1}});
+    meter.fence(serial,10+serial);
+  }
+  const {matches,commandEvidence} = meter.summary();
+  assert.deepEqual(matches.map(m=>[m.slot,m.frameSerial,m.revision]),[['right',2,3]]);
+  const {hops,owedTicks,consumedRevision}=matches[0].timing;
+  assert.deepEqual([hops.sendToMailbox,hops.tick,hops.effectToFieldPublish,hops.fieldToApply,hops.submitToFence,
+    owedTicks,consumedRevision],[.5,1,.5,.25,1.5,4,3]);
+  assert.deepEqual(commandEvidence.map(row=>row.classificationEvidence.classification),['no-effect-by-law','applied']);
+  assert.throws(()=>decodeEpisodeInputEffects({revision:3,effects:[{...right,removedSubSamples:-1}]}),/effect value/);
+});
+
+test('a completed activation may first be fenced after its goal ended; a refused one and a move may not',()=>{
+  const hand=(active=false,z=0)=>({instrument:'cusa',position:[0,0,z],quaternion:[0,0,0,1],active,inserted:true,visible:true,outcomeClass:null});
+  for(const [mode,expected] of [['activate-done',1],['activate-refused',0],['move-done',0]]){
+    let time=0,seq=0;
+    const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=++seq;return true;},()=>time);
+    const meter=new EpisodeResponseMeter(sender,{right:hand()},'ep');
+    time=1;
+    sender.once(mode==='move-done'?{kind:'move',slot:'right',pose:{position:[0,0,1],quaternion:[0,0,0,1]}}:{kind:'activate',slot:'right'});
+    const after={right:mode==='move-done'?hand(false,1):hand(true)};
+    meter.pose({loopId:'ep',quantum:1,inputSeq:0,slots:{right:hand()},simulatedS:.025},2);
+    meter.pose({loopId:'ep',quantum:2,inputSeq:seq,slots:{right:hand()},simulatedS:.05},4);
+    meter.pose({loopId:'ep',quantum:3,inputSeq:seq,slots:after,simulatedS:.075},6);
+    // The goal ended at revision 2; the first fenced frame that shows its effect draws revision 3.
+    meter.goal({setSeq:seq,inputSeq:seq,status:mode==='activate-refused'?'refused':'done',revision:2});
+    meter.frame(1,{episodeId:'ep',poseRevision:2,fieldRevision:0,at:5,slots:{right:hand()},removal:null});meter.fence(1,6);
+    meter.frame(2,{episodeId:'ep',poseRevision:3,fieldRevision:0,at:7,slots:after,removal:null});meter.fence(2,9);
+    const summary=meter.summary();
+    assert.equal(summary.measured,expected,mode);
+    if(expected)assert.equal(summary.responseMs.p50,8,mode);
+  }
+});
+
+test('an exchange can first match the POSE after the between-tick action',()=>{
+  const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=1;return true;},()=>3);
+  const track=new EpisodePoseTrack();
+  const before=track.take(poseFrame(1,0,[0,0,0]),1);
+  const after=track.take(poseFrame(2,1,[0,0,0],.05,{instrument:'frazier_suction'}),4);
+  const meter=new EpisodeResponseMeter(sender,before.slots,before.loopId);
+  meter.hasInputEffects=true;
+  sender.once({kind:'exchange',slot:'right',instrument:'frazier_suction'},2);
+  meter.pose(before,1);meter.pose(after,4);
+  meter.goal({setSeq:1,inputSeq:1,status:'accepted',revision:1});
+  meter.effect({inputSeq:1,slot:'right',revision:2,status:'accepted',toolStateChanged:true});
+  meter.frame(1,{episodeId:before.loopId,poseRevision:2,fieldRevision:0,at:5,slots:after.slots,removal:null});
+  meter.fence(1,6);
+  assert.deepEqual(meter.summary().matches.map(row=>[row.kind,row.ms,row.revision]),[['exchange',4,2]]);
 });
 
 test('episode POSE distinguishes per-hand contact and absent outcomes from state contact',()=>{

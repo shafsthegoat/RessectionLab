@@ -730,9 +730,15 @@ def _awake_before_tick(engine):
 def _rest_snapshot(engine):
     """What the rest comparison needs from the state before a tick: copies of the fields the law names (the models
     with a tolerance and their groups) and one digest of every other field (the ledgers)."""
+    from . import reference_paths
+    from .surgical_engine import _detached
+
+    # The engine copier preserves exact builtin leaves, order and aliases, and falls back to deepcopy for
+    # unsupported types and custom copy hooks. Each model still has its own copy memo.
+    detach = copy.deepcopy if reference_paths.use_reference('rest-snapshot-deepcopy') else _detached
     law = engine.state[FIELD]['restLaw']
     named = law['groups']
-    models = {name: copy.deepcopy(engine.state[name]) for name in named if name in engine.state}
+    models = {name: detach(engine.state[name]) for name in named if name in engine.state}
     ledgers = sorted(name for name in engine.state if name not in named and name not in ('elapsedSeconds', FIELD))
     return {'models': models, 'ledgers': ledgers, 'digest': _ledger_digest(engine, ledgers)}
 

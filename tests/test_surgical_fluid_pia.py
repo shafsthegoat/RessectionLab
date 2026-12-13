@@ -106,3 +106,45 @@ def test_a_pit_cut_to_the_pia_holds_its_volume_below_the_rim_and_spills_at_the_r
     assert body['levelMm'] == pytest.approx(RIM, abs=1e-9)
     assert body['volumeQ'] / SCALE == pytest.approx(pit, abs=1e-6)
     assert row['outMm3']['spilledQ'] == pytest.approx(pit / 2 + start, abs=1e-5)
+
+
+def test_pia_extension_reuses_positive_and_negative_raster_answers(coupon, monkeypatch):
+    from resectionlab import reference_paths
+
+    scene, _ = coupon
+    engine = carved(scene)
+    corner = grid_cell(scene, LO[0], LO[1], HI[2])
+    geo, occupied = hydrostatic.geometry(engine), engine.occupancy()
+    args = (engine, occupied, hydrostatic.object_cells(engine), geo, SCALE)
+    first = container.ContainerLookup(*args)
+    expected = [first._extend_on_miss(cell) for cell in (corner, corner - 1)]
+    assert expected[0] is not None and expected[1] is None
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('repeated raster extension despite cached positive and negative answers')
+
+    with monkeypatch.context() as forbid_extension:
+        forbid_extension.setattr(container, 'exterior_open', unexpected)
+        fast = container.ContainerLookup(*args)
+        assert [fast._extend_on_miss(cell) for cell in (corner, corner - 1) * 2] == expected * 2
+        assert fast.capacities([corner, corner - 1]).tolist() == [SCALE // 4, 0]
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS',
+                        reference_paths.REFERENCE_PATHS | {container.EXTEND_REFERENCE})
+    reference = container.ContainerLookup(*args)
+    assert [reference._extend_on_miss(cell) for cell in (corner, corner - 1) * 2] == expected * 2
+
+
+def test_batch_exterior_faces_keep_input_order_and_stop_at_grid_edges():
+    shape = (2, 3, 4)
+    clipped = [21, 3, 11, 7, 0, 13, 5, 21]
+    free_cells = np.array([2, 4, 16, 20])
+    free = np.column_stack(np.unravel_index(free_cells, shape))
+    positions = np.column_stack(np.unravel_index(clipped, shape))
+    distance = np.abs(positions[:, None] - free).sum(axis=2)
+    expected = [cell for cell, adjacent in zip(clipped, (distance == 1).any(axis=1)) if adjacent]
+
+    def free_raster(cells):
+        assert np.all((cells >= 0) & (cells < np.prod(shape)))
+        return np.isin(cells, free_cells)
+
+    assert container._exterior_adjacent(clipped, shape, free_raster) == expected

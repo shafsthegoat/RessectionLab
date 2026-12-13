@@ -82,6 +82,20 @@ def test_ledger_entry_bytes_are_reused_only_for_the_very_entries_encoded(realism
         client.session.close()
 
 
+def test_ledger_digest_cache_can_be_owned_by_one_writer_scope():
+    value = {'scene': '', 'state': {'observations': [{'index': i} for i in range(80)]}}
+    first_cache, second_cache = {}, {}
+    with surgical_engine._ledger_digest_scope(first_cache):
+        original = surgical_engine._chunked_owned_digest(value)
+        assert original == surgical_engine._owned_digest_reference(value)
+    value['state']['observations'][0]['index'] = -1
+    with surgical_engine._ledger_digest_scope(second_cache):
+        changed = surgical_engine._chunked_owned_digest(value)
+        assert changed != original
+        assert changed == surgical_engine._owned_digest_reference(value)
+    assert first_cache and second_cache
+
+
 def test_count_based_removed_volumes_equal_the_per_cell_sums(realism_package, tmp_path, monkeypatch):
     client, engine = stepped(realism_package, tmp_path, 'metrics', ACTIONS)
     try:

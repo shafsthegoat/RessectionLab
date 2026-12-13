@@ -13,11 +13,25 @@ full bridge request with fork and step instead of the admitted transaction with
 proves scene metadata per action instead of once per quantum and shown state
 (``surgical_scene.metadata_checkpoint``).
 
+Episode paths (revision 3): ``episode-scene-proof-per-tick`` keeps the engine's action-local scene proof
+for each tick instead of sharing proofs on a trusted writer. ``rest-snapshot-deepcopy`` copies each named
+rest model with deepcopy instead of using the engine's exact detached graph copier.
+``episode-publication-cold`` leaves pial projection tables and band preparation until first use.
+``episode-ledger-digest`` encodes append-only entries again during trusted episode rest checks and commits.
+``episode-pial-binding`` selects the pial transport's rest-space owner rows anew for each projection.
+``episode-pial-display-rows`` builds the pial band's rows from the complete projection used by contact.
+``episode-pial-band-overlay`` merges sparse voxel positions before packing the band.
+``episode-wall-owned-rows`` uses the existing mask-wall snapshot comparison instead of owned-row revisions.
+``episode-field-coalescing`` sends every changed FIELD sample before the reader acknowledges the prior one.
+``episode-first-cut-wall`` samples the material wall at its regular interval.
+``episode-frame-fence`` makes the episode viewer poll submitted GPU fences on display refresh.
+
 Hex8 revision-4 coupling paths: ``membrane-block`` recomputes the arachnoid block
 (tangent with its eigen projection, internal force, in-situ support, outward side,
 located ties as ``Tie`` objects) and its commit measures every tick instead of
 reusing the resident results keyed on their exact inputs (surgical_membranes);
 ``vessel-block`` does the same for the embedded rods (surgical_embedded_vessels);
+``vessel-contacts-all-capsules`` rebuilds and tests the complete capsule list separately for each rod;
 ``coupling-assemble`` assembles and reports ties with the per-tie Python loops
 instead of the array path and the resident assembled matrix
 (surgical_mechanics_coupling). ``hex-factor-eager`` hashes the factor key and factors the
@@ -25,16 +39,34 @@ coupled preconditioner before the residual check, as before the deferral
 (surgical_tissue_mechanics_v4). ``hex-history-rebuild`` rebuilds the patch's node offsets and Prony memory
 from the published ``history`` mapping at every ask instead of once per publication (seeded by the
 publisher); ``hex-publish-rows`` writes the published ``history`` and displacement rows one ``tolist`` per
-row; ``hex-strain-batch-certificate`` measures every moving element (det and SVD) when the strain
+row; ``hex-build-inputs`` rebuilds the Hex8 model key on every reader call, even between edits to the
+same stamped owned field and patch inputs. ``hex-strain-batch-certificate`` measures every moving element (det and SVD) when the strain
 certificate of the whole batch fails instead of certifying element by element (surgical_tissue_mechanics_v4).
 ``tube-witness-rebuild`` builds the cut transport and the tube witnesses at every ask instead of once per
 transport, pose, tool and retained material (surgical_passive_contact).
+``hex-background-shift-projection`` deduplicates float64 triplets of background lattice nodes instead of
+their packed integer keys (surgical_tissue_mechanics_v3).
 
 Fluid law revision 4 (surgical_fluid_container): ``fluid-container`` answers container queries cell by cell, joins
 components by union-find, rebuilds every flood on a container change and runs the Python flood instead of the
 resident arrays, flood reuse and native ``priority_flood_container``.
+``fluid-container-pia-noop`` repeats the pia lookup for negative entries and routes all scalar extensions
+through the batch lookup, including answers already held by the raster table.
+``fluid-container-prefill-sparse`` warms the full previous flood's bounding box before a native rebuild.
+``fluid-container-pia-adjacency`` reads the free face neighbours of each clipped cell in a separate lookup.
+
+Material field (surgical_removal_field, surgical_material_native): ``material-field-store`` keeps the
+original dict and list representation and the dict-backed polytope mirror. ``material-store-kernels``
+reads and writes words individually over the owned rows. ``cusa-gather-transport`` maps each point
+through the original owner-expanded transport. ``cusa-gather-weight-table`` recomputes the grouped
+transport's interpolation weights for every supported sample. ``material-copy-memo`` copies the owner during
+reference graph traversal instead of seeding its fork before the native graph copy.
 
 Material lattice of pia-clipped-v3 (surgical_material_boundary, surgical_material_native):
+``pial-closest-points`` retains the NumPy closest-point arrays used by the pial row and label builders.
+``cusa-unused-tube-gather`` fully builds the starting-pose samples that a moving flat tube discards.
+``cusa-discarded-gather-table-only`` materializes masks and radii even when the starting-pose query only warms the pia.
+``cusa-sweep-endpoint-arrays`` builds the sweep's indexed endpoint arrays and the unused aperture projection.
 ``material-polytope-builder`` builds the polytopes in Python from the decoded word lists instead of the native
 builder over the resident typed lattice mirror; ``material-polytope-tick`` gathers them again for every query
 instead of once per substep; ``material-polytope-memo`` builds an identical capsule's gather again instead of
@@ -47,7 +79,8 @@ instead of the native kernel. ``material-journal`` requests a full label-wall re
 dirty-row journal (surgical_material_boundary).
 ``material-polytope-resident`` builds every native gather directly instead of answering from the held gathers of
 the material lattice and its cube cache; ``material-polytope-fused`` maps, bounds and filters a direct gather in
-separate steps instead of the fused native pass.
+separate steps instead of the fused native pass. ``material-cube-corner-reuse`` maps every vertex of each cube
+individually when refreshing the moved geometry.
 ``episode-pial-sparse`` publishes the episode stream's pial positions as the view's sparse packet rows instead of
 the PialBand's stable rows (surgical_live_loop).
 ``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over

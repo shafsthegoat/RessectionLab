@@ -60,6 +60,7 @@ aspiration and the drawn mesh (``descriptor``):
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -222,7 +223,123 @@ def _patch_set(engine, transport, patch):
     return result
 
 
-def gather(engine, a, b, reach):
+TUBE_TRANSPORT_REFERENCE = 'cusa-gather-transport'
+TUBE_WEIGHT_REFERENCE = 'cusa-gather-weight-table'
+TUBE_WARM_REFERENCE = 'cusa-discarded-gather-table-only'
+
+
+@lru_cache(maxsize=1)
+def _grouped_transport_qualified():
+    """The grouped NumPy contraction must use the original per-point accumulation order."""
+    rng = np.random.default_rng(20261212)
+    for count in (8, 64, 512):
+        for rows in (1, 2, 3, 17):
+            weights = rng.random((rows, count, 8))
+            corners = rng.normal(size=(rows, 8, 3))
+            reference = np.einsum('nc,ncd->nd', weights.reshape(-1, 8), np.repeat(corners, count, axis=0))
+            grouped = np.einsum('kbc,kcd->kbd', weights, corners)
+            if grouped.tobytes() != reference.tobytes():
+                return False
+    return True
+
+
+@lru_cache(maxsize=4)
+def _weights_by_local_cell(n, elements):
+    from .surgical_tissue_mechanics_v3 import _corner_weights
+
+    axis = (np.arange(n, dtype=float) + .5) / n - .5
+    offsets = np.stack(np.meshgrid(axis, axis, axis, indexing='ij'), -1).reshape(-1, 3)
+    local = rf._source_indices((elements,) * 3, np.arange(elements ** 3)) + .5
+    parameter = (local[:, None, :] + offsets) / elements
+    weights = _corner_weights(parameter.reshape(-1, 3)).reshape(len(local), n ** 3, 8)
+    offsets.setflags(write=False)
+    weights.setflags(write=False)
+    return offsets, weights
+
+
+def _table_weights(frame, size, sources, low):
+    # Bounded integer source coordinates and half-integer element origins make both
+    # subtraction orders exact, including the smallest supported sub-sample offsets.
+    if (type(frame) is not rf._Frame or size not in (1, 2, 3, 4) or max(frame.shape) >= 2 ** 49
+            or not np.isfinite(low).all() or np.max(np.abs(low), initial=0.) >= 2 ** 49):
+        return None
+    cell = sources - (low + .5)
+    relative = cell.astype(np.int64)
+    if not np.all((cell == relative) & (relative >= 0) & (relative < size)):
+        return None
+    size = int(size)
+    offsets, weights = _weights_by_local_cell(frame.n, size)
+    if not np.array_equal(offsets, frame.offsets):
+        return None
+    return weights[np.ravel_multi_index(relative.T, (size,) * 3)]
+
+
+def _grouped_transport(frame, transport, owners):
+    """Map complete unsplit source rows without expanding owner ids and corners per sample."""
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    from .surgical_material_native import note_field_fallback
+
+    if reference_paths.use_reference(TUBE_TRANSPORT_REFERENCE):
+        note_field_fallback('gather-reference')
+    elif type(transport) is not mechanics.CutBoundaryTransport:
+        note_field_fallback('gather-custom-transport')
+    elif transport._split is not None:
+        note_field_fallback('gather-split')
+    elif not _grouped_transport_qualified():
+        note_field_fallback('gather-contraction')
+    else:
+        row = np.searchsorted(transport.owner_ids, owners)
+        if np.any(row == len(transport.owner_ids)) or not np.array_equal(transport.owner_ids[row], owners):
+            note_field_fallback('gather-owner')
+            return None
+        elements = transport.owner_elements[row]
+        sources = rf._source_indices(frame.shape, owners)
+        low = transport.element_low[elements]
+        index = sources[:, None, :] + frame.offsets[None]
+        if reference_paths.use_reference(TUBE_WEIGHT_REFERENCE):
+            weights = None
+        else:
+            weights = _table_weights(frame, transport.cells_per_element, sources, low)
+            if weights is None:
+                note_field_fallback('gather-weight-grid')
+        if weights is None:
+            parametric = (index - low[:, None, :]) / transport.cells_per_element
+            if not np.all((parametric >= 0.) & (parametric <= 1.)):
+                note_field_fallback('gather-partial-support')
+                return None
+            weights = mechanics._corner_weights(parametric.reshape(-1, 3)).reshape(len(owners), frame.count, 8)
+        shape = index.shape
+        ras = (index.reshape(-1, 3) @ transport.affine[:3, :3].T + transport.affine[:3, 3]).reshape(shape)
+        ras += np.einsum('kbc,kcd->kbd', weights, transport.corners[elements])
+        if np.isfinite(ras).all():
+            return ras
+        note_field_fallback('gather-nonfinite')
+    return None
+
+
+def _sample_centres(frame, rows_source, rows_spatial, transport, patch, mapped):
+    moving = (np.flatnonzero(np.isin(rows_source, list(mapped)) & np.isin(rows_source, np.asarray(patch)))
+              if transport is not None and mapped else np.empty(0, np.int64))
+    world = _grouped_transport(frame, transport, rows_source[moving]) if moving.size else None
+    if world is not None and moving.size == len(rows_source):
+        return world
+    # Preserve the full raster batch and its affine operation order whenever any raster row will be read.
+    scaled = frame.samples(rows_spatial)
+    centres = frame.to_ras(scaled.reshape(-1, 3)).reshape(len(rows_source), frame.count, 3)
+    if world is not None:
+        centres[moving] = world
+    elif moving.size:
+        owners = rows_source[moving]
+        index = rf._source_indices(frame.shape, owners)[:, None, :] + frame.offsets[None]
+        world, support = transport.points_ras(np.repeat(owners, frame.count), index.reshape(-1, 3))
+        world = world.reshape(len(owners), frame.count, 3)
+        supported = support.reshape(len(owners), frame.count).all(axis=1) & np.isfinite(world).reshape(
+            len(owners), -1).all(axis=1)
+        centres[moving[supported]] = world[supported]
+    return centres
+
+
+def gather(engine, a, b, reach, *, _warm_only=False):
     """Retained sub-samples whose ball may come within ``reach`` of the segment a-b (current geometry).
 
     Raster owners are evaluated at each raster location; owners of the
@@ -258,23 +375,23 @@ def gather(engine, a, b, reach):
     keep = labels[rows_source] > 0 if rows_source.size else np.zeros(0, bool)
     rows_source, rows_spatial = rows_source[keep], rows_spatial[keep]
     if not rows_source.size:
+        if _warm_only:
+            return None
         empty = np.empty(0, dtype=np.int64)
         return Samples(empty, empty, np.empty((0, 3)), np.empty(0), empty, empty, empty, empty,
                        np.zeros((0, count), bool), n, np.zeros((0, count, 3)))
-    masks, rho = boundary.current_masks_and_radii(engine, field, frame, rows_source.tolist())
-    # Rest (raster) centres in RAS.
-    scaled = frame.samples(rows_spatial)
-    centres = frame.to_ras(scaled.reshape(-1, 3)).reshape(len(rows_source), count, 3)
-    if transport is not None and len(mapped):
-        moving = np.flatnonzero(np.isin(rows_source, list(mapped)) & np.isin(rows_source, np.asarray(patch)))
-        if moving.size:
-            owners = rows_source[moving]
-            index = rf._source_indices(frame.shape, owners)[:, None, :] + frame.offsets[None]
-            world, support = transport.points_ras(np.repeat(owners, count), index.reshape(-1, 3))
-            world = world.reshape(len(owners), count, 3)
-            supported = support.reshape(len(owners), count).all(axis=1) & np.isfinite(world).reshape(
-                len(owners), -1).all(axis=1)
-            centres[moving[supported]] = world[supported]
+    if _warm_only:
+        from .surgical_material_native import note_field_fallback
+        from .surgical_tissue_mechanics_v3 import CutBoundaryTransport
+        if transport is None or type(transport) is CutBoundaryTransport:
+            if reference_paths.use_reference(TUBE_WARM_REFERENCE):
+                boundary.current_masks_and_radii(engine, field, frame, rows_source)
+            elif rf.material_boundary(engine) is not None:
+                boundary.table(engine).prepare(rows_source.tolist())
+            return None
+        note_field_fallback('discarded-gather-custom-transport')
+    masks, rho = boundary.current_masks_and_radii(engine, field, frame, rows_source)
+    centres = _sample_centres(frame, rows_source, rows_spatial, transport, patch, mapped)
     table = rf._kind_table(engine)
     codes_row = table[labels[rows_source]]
     row, bit = np.nonzero(masks)
@@ -282,13 +399,21 @@ def gather(engine, a, b, reach):
                    rows_source, rows_spatial, masks, n, centres)
 
 
+UNUSED_TUBE_GATHER = 'cusa-unused-tube-gather'
+
+
 def _gather_tube(engine, start, end, axis, radius, length, inflation):
     """Samples near the distal tube swept from start to end: one capsule per end along the axis."""
     start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
     reach = radius + inflation + 1e-6
-    first = gather(engine, start - length * axis, start, reach)
     if np.array_equal(start, end):
-        return first
+        return gather(engine, start - length * axis, start, reach)
+    # The translated cover is the result. Preserve the initial pial query and its batch order
+    # (first touch can populate the scene table) without mapping geometry that will never be read.
+    if reference_paths.use_reference(UNUSED_TUBE_GATHER):
+        gather(engine, start - length * axis, start, reach)
+    else:
+        gather(engine, start - length * axis, start, reach, _warm_only=True)
     # The translated tube lies within the capsule over the axis segment from
     # the rear of the start pose to the face of the end pose, widened by the
     # lateral part of the translation.
@@ -406,17 +531,23 @@ def swept_annulus_touch(points, limit, start, end, axis, inner, outer, length):
     radial_d = delta - zd * axis
     lateral = float(np.linalg.norm(radial_d))
 
+    def norm(radial):
+        return np.sqrt(np.sum(radial * radial, axis=1))
+
     def meridian(index, t):
-        radial = radial0[index] - t[:, None] * radial_d
-        return np.sqrt(np.sum(radial * radial, axis=1)), z0[index] - t * zd
+        return norm(radial0[index] - t[:, None] * radial_d), z0[index] - t * zd
 
     def gap(r, z):
         dz = np.maximum(z, 0.) + np.maximum(-length - z, 0.)
         dr = np.maximum(r - outer, 0.) + np.maximum(inner - r, 0.)
         return np.sqrt(dz * dz + dr * dr)
-    every = np.arange(len(points))
-    ra, za = meridian(every, np.zeros(len(points)))
-    rb, zb = meridian(every, np.ones(len(points)))
+    if reference_paths.use_reference('cusa-sweep-endpoint-arrays'):
+        every = np.arange(len(points))
+        ra, za = meridian(every, np.zeros(len(points)))
+        rb, zb = meridian(every, np.ones(len(points)))
+    else:
+        ra, za = norm(radial0 - 0. * radial_d), z0 - 0. * zd
+        rb, zb = norm(radial0 - 1. * radial_d), z0 - 1. * zd
     g0, g1 = gap(ra, za), gap(rb, zb)
     touch = (g0 <= limit) | (g1 <= limit)
     when = np.where(g0 <= limit, 0., np.where(g1 <= limit, 1., np.nan))
@@ -636,6 +767,8 @@ def swept_regions(engine, start, q0, end, q1, *, aspiration=0., metal_only=False
     part, _, _ = _metal_part(centres - faces + start, start, axis1, inner, length)
     for code, name in enumerate(('metalRim', 'metalInnerWall', 'metalOuterWall')):
         result[name] = set(sources[touch & (part == code)].tolist())
+    if metal_only and aspiration <= 0. and not reference_paths.use_reference('cusa-sweep-endpoint-arrays'):
+        return result
     # Open aperture at the end pose: the ball meets the bore cylinder r < Ri, -(L - Ro) <= z <= top.
     _, r, z = _metal_part(centres, end, axis1, inner, length)
     depth = bore_open_depth(engine)

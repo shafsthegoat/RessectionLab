@@ -42,6 +42,57 @@ describes stage controls, source evidence and approach selection.
 settings, the selected target and comparison receipts. For hidden verification
 commands, see the [fresh patient reproduction](fresh-patient-reproduction.md).
 
+The desktop bridge also supports [preparing a rehearsal from a native study](desktop-workflow.md#preparation-from-a-native-study).
+Preparation leaves the source layers and saved views in place. It uses the
+selected lesion and registered head labels, plus angiography evidence when available, with stage
+outcomes recorded alongside the anatomy preparation checkpoints.
+In **Plan**, choose a rehearsal corridor on the patient's reconstruction or
+prepare both options. The route and window overlay follows the study's
+registered physical coordinates. A prepared corridor shows its saved window
+and working site alongside the proposal, with the reasons for changes. The
+prepared measurements include the visible area of modeled cortex and the
+clear tilt around the working axis. **Limited working field** marks a
+guarded start with less than the declared rehearsal minimum. Plan keeps
+the reason when the lesion-sized opening fails the exposure checks.
+
+**Prepare for rehearsal** needs an intact full-head structural scan, labels
+for scalp skin and skull, and separate labels for cerebral cortex and white
+matter. A brain envelope alone cannot support an opening. These labels may
+come from supplied annotations or reconstruction estimates. The preparation
+selects by anatomical role and uses the recorded source in the study's
+physical frame. It needs one nonempty lesion mask, either supplied or
+estimated. Select the lesion if more than one is available. The head, lesion
+and any selected angiography must have usable geometry in millimeters with
+a registration into the reference scan. Rehearsal can use recorded estimated
+alignment. The geometric approach comparison requires reviewed or supplied
+alignment for the lesion source.
+
+CSF, deep gray matter, cerebellum, brainstem and extracranial tissue labels
+add detail when available. Missing labels remain unknown. A failed
+brain-region stage can be bypassed when the required cortex and white matter
+are available. Dura and the opening are recorded assumptions.
+
+Vessel evidence is optional. Use a registered vessel mask from TOF, MRA or
+CTA. The mask can be supplied or estimated. A model score volume, when
+available, helps fit the vessel surface. If several layers are available,
+choose one under **Angiography evidence**. With no usable mask or with
+**Continue with vessels UNKNOWN** selected, Plan and Rehearse show vessels
+as UNKNOWN and omit vessel distances and vessel-clearance checks. No source
+vascular anatomy is inferred from the structural scan. **Reconstruction
+used** identifies the evidence stages Plan used.
+
+Plan shows the preparation stages and their elapsed time, with controls
+to cancel and resume from completed stages. Preparation can proceed after
+a failed brain-region reconstruction if the required head, lesion and
+registration inputs are available.
+**Rehearse** opens the prepared corridor with its saved models and the
+instruments at the field. A rehearsal save references its operative surface
+asset in the study cache by digest. Reopening restores the saved view and
+instruments under **Prepared field**. If the surface asset is missing,
+**Rebuild surfaces from study** uses the cached preparation and checks the
+result before showing the field. **Source and model details** holds the
+internal settings and action history details.
+
 ### Direct MRI tissue estimates with SIAM v2
 
 On an Apple Silicon host, install the pinned inference environment and the

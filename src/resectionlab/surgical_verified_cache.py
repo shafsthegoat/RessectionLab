@@ -210,8 +210,10 @@ def _fingerprint():
     from .surgical_world_state import strict_live_identity as world_identity
     add('optional-world-native', json.dumps(world_identity(), sort_keys=True,
         separators=(',', ':'), allow_nan=False).encode())
-    from .surgical_material_native import strict_live_identity as material_identity
+    from .surgical_material_native import field_identity, strict_live_identity as material_identity
     add('optional-material-native', json.dumps(material_identity(), sort_keys=True,
+        separators=(',', ':'), allow_nan=False).encode())
+    add('material-field-store', json.dumps(field_identity(), sort_keys=True,
         separators=(',', ':'), allow_nan=False).encode())
     globals()['_last_components'] = components
     return digest.hexdigest()
@@ -299,7 +301,8 @@ def _encode(value):
 
 
 def _encode_sized(value):
-    raw = json.dumps(value, separators=(',', ':'), allow_nan=False).encode()
+    from .surgical_removal_field import cusa_for_export
+    raw = json.dumps(cusa_for_export(value), separators=(',', ':'), allow_nan=False).encode()
     if len(raw) > MAX_JSON_BYTES:
         raise ValueError('Verified cache JSON exceeds transient decode budget')
     return gzip.compress(raw, compresslevel=1, mtime=0), len(raw)

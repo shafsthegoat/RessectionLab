@@ -14,11 +14,12 @@
 // - EpisodeResponseMeter measures, per input, goal sent -> the GPU fence of the first frame whose drawn state includes a
 //   tick that consumed it; display frame rate and physical tick rate apart; inputs never consumed; stale geometry
 //   (frames drawn while a received FIELD message newer than the drawn geometry waited).
-import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
+import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
 import type {SurgicalTool} from './surgical-types';
 import type {MaterialBoundaryRow,MaterialBoundaryView} from './viewer/materialBoundarySurface';
 import {applyViewPatch} from './surgical-view-delta.ts';
+import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 
 export const EPISODE_STREAM_SCHEMA='resectionlab.episode-stream.v1';
 export type EpisodeSlot='left'|'right';
@@ -29,7 +30,19 @@ const utf8=new TextDecoder('utf-8',{fatal:true});
 
 // --- FIELD messages -------------------------------------------------------------------------------------------------
 export interface EpisodeFieldMessage {revision:number;base:number;final:boolean;inputSeq:number;
-  fieldRevisions:Record<string,number>;records:FieldRecord[]}
+  fieldRevisions:Record<string,number>;records:FieldRecord[];cortex?:CorticalSample}
+
+export const corticalJsonFields=['brainShiftV1','sourceVacancyV1','cutBoundaryTransportV1'] as const;
+type CorticalSample={revision:number;fields:Partial<Record<typeof corticalJsonFields[number],Record<string,unknown>|null>>};
+
+function decodeCorticalSample(value:unknown, revision:number):CorticalSample|undefined {
+  if(value===undefined)return undefined;
+  const sample=object(value),fields=object(sample?.fields),source=sample?.revision;
+  if(typeof source!=='number'||!Number.isSafeInteger(source)||source<=0||source>revision||!fields||
+    Object.entries(fields).some(([key,field])=>!corticalJsonFields.some(name=>name===key)||(field!==null&&!object(field))))
+    return fail('cortical sample');
+  return {revision:source,fields};
+}
 
 /** A FIELD frame of the episode stream: header seq = tick revision, base token = the acknowledged revision. */
 export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeFieldMessage {
@@ -49,7 +62,7 @@ export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeF
   o+=tokenBytes+baseBytes+pad8(tokenBytes+baseBytes);
   const revision=Number(token),base=Number(baseText);
   if(!Number.isInteger(revision)||revision!==seq||revision!==frame.seq||!Number.isInteger(base)||base<0)fail('revision tokens');
-  let json:{schema?:string;revision?:number;base?:number;fieldRevisions?:Record<string,number>}|null=null;
+  let json:{schema?:string;revision?:number;base?:number;fieldRevisions?:Record<string,number>;cortex?:unknown}|null=null;
   const records:FieldRecord[]=[];
   for(let i=0;i<count;i++){
     if(o+SECTION_BYTES>p.byteLength)fail('section header');
@@ -57,15 +70,22 @@ export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeF
     const body=p.subarray(o+SECTION_BYTES,o+SECTION_BYTES+bytes);
     if(body.byteLength!==bytes)fail('section size');
     o+=SECTION_BYTES+bytes;
-    if(code===REPLY_JSON&&!json)json=JSON.parse(utf8.decode(body.subarray(0,n)));
+    const started=performance.now();
+    if(code===REPLY_JSON&&!json){
+      json=JSON.parse(utf8.decode(body.subarray(0,n)));
+      measureEpisodeField('binary-metadata-json',started,{episodeId:frame.loopId,revision,bytes:n});
+    }
     else if(code===RECORD){
       const rec=parseRecord(body.subarray(0,n),wallWidth);
+      measureEpisodeField('record-decode',started,{episodeId:frame.loopId,revision,family:rec.field,bytes:n});
       if(records.some(r=>r.field===rec.field))fail('repeated record');
       records.push(rec);
     }else fail('section '+code);
   }
   if(o!==p.byteLength||!json||json.schema!==EPISODE_STREAM_SCHEMA||json.revision!==revision||json.base!==base)return fail('message body');
-  return {revision,base,final:!!(flags&FIELD_FINAL),inputSeq,fieldRevisions:json.fieldRevisions??{},records};
+  const cortex=decodeCorticalSample(json.cortex,revision);
+  return {revision,base,final:!!(flags&FIELD_FINAL),inputSeq,fieldRevisions:json.fieldRevisions??{},records,
+    ...(cortex?{cortex}: {})};
 }
 
 const cloneBuffer=(b:FieldBuffer):FieldBuffer=>({...b,data:b.data.slice(0,b.rows*b.width) as FieldBuffer['data'],
@@ -75,8 +95,9 @@ const cloneBuffer=(b:FieldBuffer):FieldBuffer=>({...b,data:b.data.slice(0,b.rows
  * the base it names; those of every acknowledged base a later message may name are kept (copy on write per field). */
 export class EpisodeFieldConsumer {
   /** acknowledged (applied) revision -> {field -> buffer} as of it */
-  private bases=new Map<number,Map<number,FieldBuffer>>([[0,new Map()]]);
+  private bases=new Map<number,{buffers:Map<number,FieldBuffer>;cortex?:CorticalSample}>([[0,{buffers:new Map()}]]);
   buffers=new Map<number,FieldBuffer>();
+  cortex?:CorticalSample;
   revision=0;
   private lastBase=0;
   private baseUses=0;
@@ -91,22 +112,40 @@ export class EpisodeFieldConsumer {
     this.baseUses=message.base===this.lastBase?this.baseUses+1:1;
     this.lastBase=message.base;
     if(this.baseUses>64&&!message.final)throw Error('EPISODE_STREAM_BASE: the FIELD acknowledgement base did not advance');
-    const buffers=new Map(held);
+    const buffers=new Map(held.buffers);
     for(const rec of message.records){
+      const started=performance.now();
       const before=buffers.get(rec.field);
       const current=this.buffers.get(rec.field);
-      const after=current?.revision===rec.revision ? current : applyRecord(before&&cloneBuffer(before),rec);
+      const after=current?.revision===rec.revision?current:applyRecord(
+        before&&(rec.op===RECORD_RANGES?cloneBuffer(before):rec.op===RECORD_KEYED?{...before}:undefined),rec);
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
+      measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
     }
     const changed=[...new Set([...buffers.keys(),...this.buffers.keys()])].filter(field=>buffers.get(field)!==this.buffers.get(field));
+    const cortex=message.cortex?{revision:message.cortex.revision,fields:{...held.cortex?.fields,...message.cortex.fields}}:held.cortex;
+    if(this.cortex&&(!cortex||cortex.revision<this.cortex.revision)||
+      cortex&&corticalJsonFields.some(name=>!Object.hasOwn(cortex.fields,name)))return fail('cortical sample base');
+    this.cortex=cortex;
     this.buffers=buffers;this.revision=message.revision;
     for(const key of [...this.bases.keys()])if(key<message.base)this.bases.delete(key);
-    this.bases.set(message.revision,buffers);
+    this.bases.set(message.revision,{buffers,cortex});
     for(const key of this.bases.keys()){
       if(this.bases.size<=65)break;
       if(key!==message.base)this.bases.delete(key);
     }
     return {revision:message.revision,changed,final:message.final};
+  }
+  get retainedFields(){
+    const buffers=new Set([...this.bases.values()].flatMap(base=>[...base.buffers.values()]));
+    const bytes:Record<number,number>={};
+    for(const buffer of buffers)bytes[buffer.field]=(bytes[buffer.field]??0)+buffer.data.byteLength+(buffer.keys?.byteLength??0);
+    return {bases:this.bases.size,buffers:buffers.size,bytes};
+  }
+  release(){
+    this.bases.clear();
+    this.buffers=new Map();
+    this.cortex=undefined;
   }
 }
 
@@ -119,14 +158,14 @@ export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'releas
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}
   |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string};
 export interface SentCommand {seq:number|null;at:number;inputAt:number;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
-  refused?:boolean}
+  refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number}
 
 // Key-ordered JSON (nested objects included): equal goals compare equal whatever their key order.
 const ordered=(v:unknown):unknown=>Array.isArray(v)?v.map(ordered):v&&typeof v==='object'
   ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered((v as Record<string,unknown>)[k])])):v;
 const canonical=(goal:EpisodeGoal|null)=>goal?JSON.stringify(ordered(goal)):'';
 
-/** Per-hand goals at the display rate, sent without waiting for answers. */
+/** Changed per-hand goals from input handlers and display frames, without waiting for answers. */
 export class EpisodeGoalSender {
   private held=new Map<EpisodeSlot,{key:string;entry:SentCommand}>();
   readonly sent:SentCommand[]=[];
@@ -227,11 +266,52 @@ export function pendingGoal(sender:EpisodeGoalSender,slot:EpisodeSlot,drawnInput
 // --- measurement ----------------------------------------------------------------------------------------------------
 const quantile=(values:number[],q:number)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(q*s.length)-1))];};
 
-interface MeterFrame {episodeId:string;at:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;
+interface MeterFrame {episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean}
-type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string};
+type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
+export interface EpisodeInputEffect {
+  inputSeq:number;slot:EpisodeSlot;revision:number|null;status:'accepted'|'partial'|'refused'|'rejected'|'superseded'|'cancelled';
+  operation?:string;outcomeClass?:string|null;noEffectReason?:string|null;noRemovalReason?:string|null;contactStop?:string|null;
+  movedMm?:number;rotated?:boolean;toolStateChanged?:boolean;removedSubSamples?:number;removedCells?:number;aspiratedMm3?:number;
+  liquidChanged?:boolean|null;materialChanged?:boolean|null;setSeq?:number|null;
+}
+const inputEffectStatuses=new Set(['accepted','partial','refused','rejected','superseded','cancelled']);
+export function decodeEpisodeInputEffects(message:Record<string,unknown>):EpisodeInputEffect[]{
+  const {revision,effects}=message;
+  if(!Array.isArray(effects)||revision!==null&&!(typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>0))
+    throw Error('EPISODE_INVALID: input effects envelope');
+  return effects.map(effect=>{
+    if(!effect||!['left','right'].includes(effect.slot)||!Number.isSafeInteger(effect.inputSeq)||effect.inputSeq<1||
+      !inputEffectStatuses.has(effect.status))
+      throw Error('EPISODE_INVALID: input effect identity');
+    for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3']){
+      const value=effect[key];
+      if(value!==undefined&&(!Number.isFinite(value)||value<0||
+        (key==='removedSubSamples'||key==='removedCells')&&!Number.isSafeInteger(value)))
+        throw Error('EPISODE_INVALID: input effect value');
+    }
+    for(const key of ['noEffectReason','noRemovalReason','contactStop','outcomeClass']){
+      if(effect[key]!==undefined&&effect[key]!==null&&typeof effect[key]!=='string')
+        throw Error('EPISODE_INVALID: input effect reason');
+    }
+    for(const key of ['rotated','toolStateChanged','liquidChanged','materialChanged']){
+      if(effect[key]!==undefined&&effect[key]!==null&&typeof effect[key]!=='boolean')
+        throw Error('EPISODE_INVALID: input effect flag');
+    }
+    return {...effect,revision};
+  });
+}
+const cutsMaterial=(effect:EpisodeInputEffect)=>!!(effect.removedSubSamples||effect.removedCells);
+const movesTool=(effect:EpisodeInputEffect)=>!!(effect.movedMm||effect.rotated);
+const physicalEffect=(effect:EpisodeInputEffect)=>cutsMaterial(effect)||movesTool(effect)||
+  !!(effect.toolStateChanged||effect.materialChanged||(effect.liquidChanged??effect.aspiratedMm3));
 type PhysicalEffect='move'|'instrument'|'removal';
+type StreamTiming={publishedEpochMs?:number;mainReceivedEpochMs?:number;rendererAt:number};
+type InputTiming={revision:number;mailboxEpochMs:number;tickStartEpochMs:number;tickEndEpochMs:number;owedTicks:number|null};
+type ResponseMatch={episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;
+  ms:number;frameSerial:number;revision:number;timing:ReturnType<EpisodeResponseMeter['latency']>};
+
 const translated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>Math.hypot(...a.position.map((p,i)=>p-b.position[i]))>.001;
 const rotated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>1-Math.abs(a.quaternion.reduce((sum,v,i)=>sum+v*b.quaternion[i],0))>1e-9;
 const toolMoved=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>translated(a,b)||rotated(a,b);
@@ -243,7 +323,16 @@ function lastMatching<T>(rows:readonly T[],matches:(row:T)=>boolean){
 export class EpisodeResponseMeter {
   private poses=new Map<number,{pose:AcceptedPose;at:number}>();
   private outcomes=new Map<number,MeterGoal>();
+  private cancellations=new Map<number,MeterGoal>();
   private fields:{revision:number;at:number}[]=[];
+  private readonly inputTiming=new Map<number,InputTiming>();
+  private readonly engineEffects=new Map<number,EpisodeInputEffect[]>();
+  hasInputEffects=false;
+  rendererEpochOffset=performance.timeOrigin;
+  private readonly poseTiming=new Map<number,StreamTiming>();
+  private readonly fieldTiming=new Map<number,StreamTiming>();
+  private readonly fieldAppliedAt=new Map<number,number>();
+  private readonly wallApplied:{fieldRevision:number;wallRevision:number;at:number}[]=[];
   private frames=new Map<number,MeterFrame>();
   private fences:{serial:number;at:number}[]=[];
   private readonly sender:EpisodeGoalSender;
@@ -259,8 +348,56 @@ export class EpisodeResponseMeter {
   pose(p:AcceptedPose,at:number){if(!this.episodeId||p.loopId===this.episodeId)this.poses.set(p.quantum,{pose:p,at});}
   goal(event:MeterGoal){
     if(event.setSeq!==null)this.outcomes.set(event.setSeq,event);
+    if(event.status==='cancelled'&&event.inputSeq!==null&&event.inputSeq!==event.setSeq)this.cancellations.set(event.inputSeq,event);
   }
   field(revision:number,at:number){this.fields.push({revision,at});}
+  appliedField(revision:number,at:number,wallRevision?:number){
+    this.fieldAppliedAt.set(revision,at);
+    if(wallRevision!==undefined&&this.wallApplied.at(-1)?.wallRevision!==wallRevision)
+      this.wallApplied.push({fieldRevision:revision,wallRevision,at});
+  }
+  effect(effect:EpisodeInputEffect){
+    const rows=this.engineEffects.get(effect.inputSeq)??[];
+    rows.push(effect);
+    this.engineEffects.set(effect.inputSeq,rows);
+  }
+  input(seq:number,timing:InputTiming){this.inputTiming.set(seq,timing);}
+  publication(kind:'pose'|'field',revision:number,timing:StreamTiming){
+    (kind==='pose'?this.poseTiming:this.fieldTiming).set(revision,timing);
+  }
+  private latency(s:SentCommand,firstIntentAt:number,f:MeterFrame&{fenceAt:number},effect:PhysicalEffect,revision:number){
+    const input=this.inputTiming.get(s.seq!);
+    const effectPose=this.poses.get(revision)?.pose;
+    const drawnPose=this.poseTiming.get(f.poseRevision),publication=this.poseTiming.get(revision);
+    const field=f.fieldRevision===null?undefined:this.fieldTiming.get(f.fieldRevision);
+    const primary=effect==='removal'?field:drawnPose;
+    const origin=this.rendererEpochOffset;
+    const diff=(a:number|undefined,b:number|undefined)=>a===undefined||b===undefined?null:b-a;
+    const rendererSendEpoch=s.dispatchedAt===undefined?undefined:origin+s.dispatchedAt;
+    const effectEnd=s.goal?.kind==='exchange'?input?.tickEndEpochMs:effectPose?.committedEpochMs||undefined;
+    const readyField=f.fieldRevision===null?undefined:this.fieldAppliedAt.get(f.fieldRevision);
+    return {consumedRevision:input?.revision??null,owedTicks:input?.owedTicks??null,poseRevision:f.poseRevision,fieldRevision:f.fieldRevision,
+      stamps:{inputAt:s.inputAt,firstIntentAt,intentAt:s.at,dispatchAt:s.dispatchedAt,input,pose:publication,drawnPose,field,
+        fieldAppliedAt:readyField,poseAdmittedAt:f.poseAdmittedAt,frameStartedAt:f.frameStartedAt,submittedAt:f.at,fenceAt:f.fenceAt},
+      hops:{
+        inputToFirstIntent:diff(s.inputAt,firstIntentAt),firstIntentToMatchedIntent:diff(firstIntentAt,s.at),
+        inputToIntent:diff(s.inputAt,s.at),intentToSend:diff(s.at,s.dispatchedAt),
+        sendToMailbox:diff(rendererSendEpoch,input?.mailboxEpochMs),
+        mailboxToTick:diff(input?.mailboxEpochMs,input?.tickStartEpochMs),
+        tick:diff(input?.tickStartEpochMs,input?.tickEndEpochMs),
+        consumedToEffect:diff(input?.tickEndEpochMs,effectEnd),
+        effectToPosePublish:diff(effectEnd,publication?.publishedEpochMs),
+        effectToDrawnPosePublish:diff(publication?.publishedEpochMs,drawnPose?.publishedEpochMs),
+        effectToFieldPublish:effect==='removal'?diff(effectEnd,field?.publishedEpochMs):null,
+        fieldToApply:effect==='removal'?diff(field?.rendererAt,readyField):null,
+        publishToMain:diff(primary?.publishedEpochMs,primary?.mainReceivedEpochMs),
+        mainToRenderer:diff(primary?.mainReceivedEpochMs,primary?origin+primary.rendererAt:undefined),
+        poseToAdmission:diff(drawnPose?.rendererAt,f.poseAdmittedAt),
+        interpolationDelay:drawnPose&&f.poseAdmittedAt!==undefined?0:null,
+        readyToFrameStart:diff(effect==='removal'?readyField??field?.rendererAt:f.poseAdmittedAt,f.frameStartedAt),
+        frameCpu:diff(f.frameStartedAt,f.at),submitToFence:diff(f.at,f.fenceAt),
+      }};
+  }
   frame(serial:number,frame:MeterFrame){this.frames.set(serial,frame);}
   fence(serial:number,at:number){if(this.frames.has(serial))this.fences.push({serial,at});}
   summary(){
@@ -272,30 +409,41 @@ export class EpisodeResponseMeter {
     }).sort((a,b)=>a.fenceAt-b.fenceAt);
     const orderedGoals=goals.filter((g):g is SentCommand&{seq:number}=>g.seq!==null&&!g.refused).sort((a,b)=>a.seq-b.seq);
     const inputs=new Map<string,{command:SentCommand;ms:number|null;reason:string}>();
-    const matches:Array<{episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;ms:number;frameSerial:number;revision:number}>=[];
+    const firstIntentAt=new Map<string,number>();
+    const commandEvidence=[];
+    const matches:ResponseMatch[]=[];
     const cuttingGoal=(goal:SentCommand|undefined)=>goal?.goal?.kind==='apply'||goal?.goal?.apply===true;
     for(const s of goals){
-      const slot=s.slot!,seq=s.seq;
+      const slot=s.slot!,seq=s.seq,input=`${slot}:${s.inputAt}`;
+      if(!firstIntentAt.has(input))firstIntentAt.set(input,s.at);
       const next=seq===null?undefined:orderedGoals.find(x=>x.slot===slot&&x.seq>seq);
       const beforeTick=seq===null?undefined:lastMatching(poses,({pose})=>pose.inputSeq<seq)?.pose;
       const before=beforeTick?.slots[slot]??this.startSlots[slot];
       const beforeFrame=lastMatching(fenced,f=>f.at<s.at);
       const outcome=seq===null?null:this.outcomes.get(seq);
       const kind=s.goal?.kind??s.command;
+      const engineEffects=seq===null?[]:(this.engineEffects.get(seq)??[]).filter(row=>row.slot===slot);
+      const firstPoseEffect=engineEffects.find(effect=>kind==='move'||kind==='steer'?movesTool(effect):
+        effect.toolStateChanged||kind==='withdraw'&&movesTool(effect));
+      const firstCut=engineEffects.find(cutsMaterial);
+      const measuredEffect=(effect:EpisodeInputEffect|undefined)=>!this.hasInputEffects||effect?.revision!=null;
+      // Latched activation and an exchanged tool can first appear in a POSE after the goal event.
+      const latched=outcome?.status==='done'&&(kind==='activate'||kind==='deactivate')||
+        kind==='exchange'&&outcome?.status==='accepted';
       const inWindow=(pose:AcceptedPose|undefined):pose is AcceptedPose=>!!pose&&pose.loopId===episodeId&&seq!==null&&
-        pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision);
+        pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null;
       if(seq!==null&&!s.refused&&before&&outcome?.status!=='refused'){
         const add=(f:typeof fenced[number],effect:PhysicalEffect,revision:number)=>{
           const elapsed=f.fenceAt-s.inputAt;
-          matches.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:elapsed,frameSerial:f.serial,revision});
+          matches.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:elapsed,frameSerial:f.serial,revision,timing:this.latency(s,firstIntentAt.get(input)!,f,effect,revision)});
           ms=Math.min(ms??elapsed,elapsed);
         };
-        if(!['apply','hold','cancelGoal'].includes(kind)){
+        if(!['apply','hold','cancelGoal'].includes(kind)&&measuredEffect(firstPoseEffect)){
           const effect=kind==='move'||kind==='steer'?'move':'instrument';
           const drawn=fenced.find(f=>{
             const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
-            if(f.at<s.at||!inWindow(pose)||!hand||!sample||toolMoved(hand,sample)||hand.instrument!==sample.instrument||
+            if(f.at<s.at||!inWindow(pose)||f.poseRevision<(firstPoseEffect?.revision??0)||!hand||!sample||toolMoved(hand,sample)||hand.instrument!==sample.instrument||
               hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
             if(kind==='withdraw'&&!hand.inserted&&before.inserted&&beforeFrame?.slots?.[slot]?.visible!==false)return true;
             if(hand.visible===false)return false;
@@ -313,8 +461,15 @@ export class EpisodeResponseMeter {
           });
           if(drawn)add(drawn,effect,drawn.poseRevision);
         }
+        const cutRevision=firstCut?.revision;
+        if(cuttingGoal(s)&&cutRevision!=null){
+          const drawn=fenced.find(f=>f.at>=s.at&&f.poseRevision>=cutRevision&&f.fieldRevision!==null&&
+            f.fieldRevision>=cutRevision&&(f.wallRevision!=null&&f.wallRevision>=cutRevision||
+              !firstCut?.removedSubSamples&&f.wallRevision===undefined&&(f.removal?.revision??-1)>=cutRevision));
+          if(drawn)add(drawn,'removal',cutRevision);
+        }
         const oldCells=beforeFrame?.removal?.cells??this.startRemovedCells;
-        if(cuttingGoal(s)&&oldCells!==undefined){
+        if(!this.hasInputEffects&&cuttingGoal(s)&&oldCells!==undefined){
           const drawn=fenced.find(f=>{
             const revision=f.removal?.revision;
             if(f.at<s.at||f.fieldRevision===null||revision===undefined||f.fieldRevision<revision||
@@ -329,24 +484,75 @@ export class EpisodeResponseMeter {
         }
       }
       const reason=s.refused?'mailbox refused':seq===null?'no mailbox sequence':outcome?.status==='refused'?'goal refused':'no matching physical change in a fenced frame';
-      const input=`${slot}:${s.inputAt}`,existing=inputs.get(input);
+      const observedEffect=engineEffects.some(physicalEffect);
+      const refused=engineEffects.find(effect=>effect.status==='refused'||effect.status==='rejected');
+      const disposition=engineEffects.find(effect=>effect.status==='cancelled'||effect.status==='superseded');
+      const noEffect=engineEffects.length>0&&engineEffects.every(effect=>effect.noEffectReason)&&engineEffects[0];
+      const classificationEvidence=ms!==null?{classification:'applied',reason:'matching physical change in a completed frame'}:
+        refused||s.refused&&!s.disposition?{classification:'refused',reason:refused?.noEffectReason??s.refusalReason??'MAILBOX_REFUSED'}:
+        disposition||s.disposition?{classification:disposition?.status??s.disposition,reason:disposition?.noEffectReason??'RENDERER_SAFETY_QUEUE'}:
+        !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
+        {classification:'unexplained',reason:observedEffect?'engine reported an effect without a matching completed frame':reason};
+      commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,reason,
+        ...(this.hasInputEffects?{classificationEvidence,engineEffects}:{}),
+        outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,
+        next:next?{seq:next.seq,kind:next.goal?.kind??next.command,inputAt:next.inputAt}:null,
+        applying:cuttingGoal(s)});
+      const existing=inputs.get(input);
       if(!existing||ms!==null&&(existing.ms===null||ms<existing.ms))inputs.set(input,{command:s,ms,reason});
     }
     const rows=[...inputs.values()];
     const response=rows.flatMap(r=>r.ms===null?[]:[r.ms]);
     const span=(xs:{at:number}[])=>xs.length>1?(xs.at(-1)!.at-xs[0].at)/1000:0;
     const ticks=poses.length>1?poses.at(-1)!.pose.quantum-poses[0].pose.quantum:0;
-    // Stale geometry: a fenced frame drew field revision r while a FIELD message newer than r had been received
-    // more than one frame interval before the frame was submitted.
+    // An explicitly stale frame counts even when its tools were suppressed and no settled field ID
+    // was attached. Keep the one-frame interval measurement for older callers without the marker.
     const intervals=fenced.slice(1).map((f,i)=>f.at-fenced[i].at),frameMs=quantile(intervals,.5)??16.7;
     let stale=0,staleMs=0,unsettled=0;
     for(const f of fenced){
       const revision=f.fieldRevision;
-      if(revision===null){unsettled++;continue;}
-      const waiting=this.fields.find(m=>m.revision>revision&&m.at<f.at-frameMs);
-      if(waiting){stale++;staleMs=Math.max(staleMs,f.at-waiting.at);}
+      if(revision===null)unsettled++;
+      const waiting=revision===null?undefined:this.fields.find(m=>m.revision>revision&&m.at<f.at-frameMs);
+      if(f.geometryStale||waiting){
+        stale++;
+        if(waiting)staleMs=Math.max(staleMs,f.at-waiting.at);
+      }
     }
-    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,
+    const perKind=new Map<string,Map<string,ResponseMatch>>();
+    for(const match of matches){
+      const kind=match.effect==='removal'?'apply':match.kind==='steer'?'move':match.kind;
+      const group=perKind.get(kind)??new Map<string,ResponseMatch>();
+      perKind.set(kind,group);
+      const key=`${match.slot}:${match.inputAt}`;
+      if(!group.has(key)||group.get(key)!.ms>match.ms)group.set(key,match);
+    }
+    for(const kind of ['move','activate','deactivate','apply','withdraw','exchange']){
+      if(!perKind.has(kind))perKind.set(kind,new Map());
+    }
+    const stats=(samples:number[])=>({n:samples.length,p50:quantile(samples,.5),p95:quantile(samples,.95)});
+    // One first removal per input event. Start at the FIELD whose wall first covers that effect.
+    // A separate deferred layer can still be pending when the exact wall has reached a fence.
+    const cuts=[...(perKind.get('apply')?.values()??[])].filter(match=>match.effect==='removal');
+    const cutDisplay=cuts.flatMap(match=>{
+      const field=this.wallApplied.find(row=>row.wallRevision>=match.revision);
+      if(!field)return [];
+      const frame=fenced.find(row=>row.at>=field.at&&!row.geometryStale&&
+        row.wallRevision!=null&&row.wallRevision>=match.revision);
+      if(!frame)return [];
+      return [{effectRevision:match.revision,fieldRevision:field.fieldRevision,wallRevision:field.wallRevision,
+        fieldAppliedAt:field.at,drawnWallRevision:frame.wallRevision,frameSerial:frame.serial,frameStartedAt:frame.frameStartedAt,
+        submittedAt:frame.at,fenceAt:frame.fenceAt,ms:frame.fenceAt-field.at}];
+    });
+    const latencyBudget=Object.fromEntries([...perKind].map(([kind,group])=>{
+      const matched=[...group.values()];
+      return [kind,{responseMs:stats(matched.map(m=>m.ms)),owedTicks:stats(matched.flatMap(m=>m.timing.owedTicks??[])),
+        hops:Object.fromEntries(Object.keys(matched[0]?.timing.hops??{}).map(hop=>[hop,stats(matched.flatMap(m=>
+          m.timing.hops[hop as keyof typeof m.timing.hops]??[]))]))}];
+    }));
+    const firstContact=poses.find(({pose})=>pose.slots.right?.contact);
+    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,commandEvidence,latencyBudget,
+      cutToVisibleMs:{...stats(cutDisplay.map(row=>row.ms)),matchedCuts:cuts.length},cutDisplay,
+      firstRightContact:firstContact?{revision:firstContact.pose.quantum,at:firstContact.at}:null,
       responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},
       unmatched:rows.filter(r=>r.ms===null).map(({command:s,reason})=>({seq:s.seq,command:s.goal?.kind??s.command,slot:s.slot,reason})),
       displayFps:span(fenced.map(f=>({at:f.fenceAt})))?(fenced.length-1)/span(fenced.map(f=>({at:f.fenceAt}))):null,
@@ -449,8 +655,16 @@ export interface EpisodeSlotGeometry {
   pending:readonly string[];
 }
 export interface EpisodeDisplay {episodeId:string;revision:number;poseRevision:number|null;elapsedSeconds:number|null;stale:(keyof typeof episodeStaleFields)[];
+  corticalRevision?:number;
   fieldRevisions:Record<string,number>;slotGeometryPending:readonly string[];slotGeometryRevisions:Record<string,number>;
   hands:Record<string,{grip:boolean;held:boolean;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
+const drawnEpisodeFields = ['sourcePialBoundaryV1','removed','moved','deformation','materialBoundaryV1',...corticalJsonFields];
+/** POSE may run ahead of the FIELD cadence. A received geometry revision must be installed before drawing tools. */
+export function episodeGeometryPending(installed:EpisodeDisplay|undefined,demand:EpisodeDisplay|null){
+  if(!demand)return false;
+  const revisions=installed?.episodeId===demand.episodeId?installed.fieldRevisions:{};
+  return drawnEpisodeFields.some(field=>(demand.fieldRevisions[field]??0)>(revisions[field]??0));
+}
 const episodeJsonFields=new Set(['displayFieldPoolsV1','fluidBodiesV2','vesselBleedingV1','vesselLumenV1','sources','vesselWounds',
   'fragments','thermal','bipolarThermalV1','cuts','cutEdges','transectedEdges','flapComponents','separatedAttachments','cutBoundaryTransportV1']);
 
@@ -594,9 +808,11 @@ export class EpisodeMaterialWall {
 /** The fields of a view the episode's records stand for (exactly the values the view would hold), for the records
  * `changed` names; the pial packet keeps the base view's packet with the band rows as its rows (vertex id and float32
  * voxel position; rest positions for band vertices that did not move are the source positions). */
-export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,changed:readonly number[],pialPacket?:Record<string,unknown>,sparsePial=false){
+export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,changed:readonly number[],pialPacket?:Record<string,unknown>,
+  sparsePial=false,pialRecord?:FieldRecord|null){
   const out:Record<string,unknown>={};
   for(const field of new Set(changed)){
+    const started=performance.now();
     const b=buffers.get(field);
     const live=b?b.data.subarray(0,b.rows*b.width):null;
     if(field===FIELD_REMOVED)out.removed=b?Array.from(b.keys!.subarray(0,b.rows)):[];
@@ -604,9 +820,17 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
     else if(field===FIELD_DEFORMATION){const d:Record<string,[number,number,number]>={};if(b)for(let i=0;i<b.rows;i++)d[String(b.keys![i])]=[live![3*i],live![3*i+1],live![3*i+2]];out.deformation=d;}
     else if(field===FIELD_FLUID){const f:Record<string,number>={};if(b)for(let i=0;i<b.rows;i++)f[String(b.keys![i])]=live![i];out.fluid=f;}
     else if(field===FIELD_PIAL&&pialPacket&&(live||sparsePial)){
-      const positions=sparsePial?(live?base64(new Uint8Array(live.buffer,live.byteOffset,live.byteLength)):''):pialRows(pialPacket,live as Uint32Array);
-      out[PIAL_VIEW]={...pialPacket,[PIAL_ROWS]:positions};
+      if(pialRecord!==undefined){
+        const data=live as Uint32Array|null;
+        const ranges=pialRecord?.op===RECORD_RANGES&&pialRecord.revision===b?.revision?pialRecord.ranges:undefined;
+        out[PIAL_VIEW]={...pialPacket,episodeRows:{data:data??new Uint32Array(0),sparse:sparsePial,revision:b?.revision??0,
+          ranges,base:ranges?pialRecord?.base:undefined}};
+      }else{
+        const positions=sparsePial?(live?base64(new Uint8Array(live.buffer,live.byteOffset,live.byteLength)):''):pialRows(pialPacket,live as Uint32Array);
+        out[PIAL_VIEW]={...pialPacket,[PIAL_ROWS]:positions};
+      }
     }
+    measureEpisodeField('view-field-overlay',started,{family:field,rows:b?.rows,bytes:live?.byteLength});
   }
   return out;
 }
@@ -617,7 +841,8 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
 export function episodeView<V extends {stateId:string;slots:Record<string,{instrument:string;position:number[];quaternion:number[];
   active?:boolean;inserted?:boolean;parameters?:Record<string,number>}>}>(
   base:V,fields:Record<string,unknown>,pose:AcceptedPose|null,episodeId:string,revision:number,instruments?:EpisodeInstruments,
-  fieldRevisions:Record<string,number>={},displaySerial?:number,geometry?:EpisodeSlotGeometry):V&{episodeDisplay:EpisodeDisplay}{
+  fieldRevisions:Record<string,number>={},displaySerial?:number,geometry?:EpisodeSlotGeometry,
+  corticalRevision?:number):V&{episodeDisplay:EpisodeDisplay}{
   const slots={...base.slots};
   if(pose)for(const [name,slot] of Object.entries(pose.slots)){
     const held=slots[name];
@@ -635,6 +860,7 @@ export function episodeView<V extends {stateId:string;slots:Record<string,{instr
   return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,
     stateId:`episode:${episodeId}:${revision}`+(displaySerial===undefined?'':`:${displaySerial}`),
     episodeDisplay:{episodeId,revision,poseRevision:pose?.quantum??null,
+      ...(corticalRevision===undefined?{}:{corticalRevision}),
       elapsedSeconds:pose&&Number.isFinite(pose.elapsedSeconds)?pose.elapsedSeconds:null,
       fieldRevisions:{...Object.fromEntries(stale.map(name=>[name,0])),...fieldRevisions},stale,
       slotGeometryPending:geometry?.pending??[],slotGeometryRevisions:Object.fromEntries(Object.keys(slots).map(name=>[name,geometry?.slots[name]?.revision??0])),

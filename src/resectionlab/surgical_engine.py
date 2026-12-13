@@ -42,6 +42,7 @@ from . import surgical_injury as injury
 from . import surgical_cusa_v4 as cusa_v4
 from . import surgical_suction_traction as suction_traction
 from . import surgical_removal_field as removal_field
+from .surgical_material_native import MaterialField
 from . import surgical_world_clock as world_clock
 
 # Opt-in instrument laws with no compiled ledger; such scenes run the reference.
@@ -270,24 +271,25 @@ _CHUNK_DEPTH = 64
 # Canonical bytes of the append-only ledgers' entries from the previous live step, by ledger index
 # (_append_only_ledgers order): (entries, parts). Used only inside _ledger_digest_scope.
 _ledger_digest_bytes = {}
-_ledger_digest_active = contextvars.ContextVar('surgical_ledger_digest_active', default=False)
+_ledger_digest_active = contextvars.ContextVar('surgical_ledger_digest_active', default=None)
 
 
 @contextlib.contextmanager
-def _ledger_digest_scope():
+def _ledger_digest_scope(cache=None):
     """Reuse the canonical bytes of ledger entries already encoded by an earlier live step.
 
     Opened by ``step`` only for the bridge's sole-writer live steps. An entry of an append-only ledger
     (``_append_only_ledgers``) is never edited after it is appended, and the engine and its forks share
     the entry objects, so an entry that is the very object encoded before has the same canonical bytes.
     A ledger whose cached entries are not, by identity, a prefix of its current entries is encoded
-    whole. The bytes hashed are the bytes the full encoding gives (observations were 15 of the 22 ms of
+    whole. A caller may supply a separate cache if its sole-writer guarantee ends at a different boundary.
+    The bytes hashed are the bytes the full encoding gives (observations were 15 of the 22 ms of
     a late real-head state id). ``RESECTIONLAB_REFERENCE_PATHS=digest-ledger-cache`` encodes every entry.
     """
-    if reference_paths.use_reference('digest-ledger-cache') or _ledger_digest_active.get():
+    if reference_paths.use_reference('digest-ledger-cache') or _ledger_digest_active.get() is not None:
         yield
         return
-    token = _ledger_digest_active.set(True)
+    token = _ledger_digest_active.set(_ledger_digest_bytes if cache is None else cache)
     try:
         yield
     finally:
@@ -352,7 +354,8 @@ def replaying():
 
 def _ledger_chunk(value, slot, depth):
     """Canonical bytes of a split ledger list, reusing the bytes of its cached entry prefix."""
-    cached = _ledger_digest_bytes.get(slot)
+    cache = _ledger_digest_active.get()
+    cached = cache.get(slot)
     count = 0
     if cached is not None and len(cached[0]) <= len(value) and all(map(_flat_is, cached[0], value)):
         count = len(cached[0])
@@ -362,7 +365,7 @@ def _ledger_chunk(value, slot, depth):
         if part is None:
             return None
         parts.append(part)
-    _ledger_digest_bytes[slot] = (value[:], parts)
+    cache[slot] = (value[:], parts)
     return b'[' + b','.join(parts) + b']'
 
 
@@ -378,6 +381,8 @@ def _canonical_chunk(value, depth, whole=True, ledgers=None):
     None means the whole value must take the reference path.
     """
     kind = type(value)
+    if kind is MaterialField:
+        return _canonical_chunk(value.json_view(), depth, whole=whole, ledgers=ledgers)
     split = (kind is list or kind is tuple) and len(value) > 64 and type(value[0]) is dict
     if whole and not split:
         payload = native_backend.canonical_bytes(value, _digest_fallback)
@@ -427,7 +432,7 @@ def _chunked_owned_digest(value):
             or json.dumps is not _STOCK_JSON_DUMPS or not native_backend.canonical_bytes_available()):
         return None
     ledgers = None
-    if _ledger_digest_active.get() and type(value.get('state')) is dict:
+    if _ledger_digest_active.get() is not None and type(value.get('state')) is dict:
         ledgers = {id(ledger): index for index, ledger in enumerate(_append_only_ledgers(value['state']))}
     payload = _canonical_chunk(value, 0, whole=False, ledgers=ledgers)
     if payload is None:
@@ -514,9 +519,19 @@ def _engine_copy_hooks_unchanged():
         and all(_engine_copy_dispatch.get(kind) is function for kind, function in _engine_copy_entries))
 
 
+def _seed_material_copy(value, memo):
+    """Supply the owned field's fork to the exact-builtin copier through its usual memo."""
+    cusa = value.get(cusa_v4.PROPERTY) if type(value) is dict else None
+    field = cusa.get(removal_field.PROPERTY) if type(cusa) is dict else None
+    if (type(field) is MaterialField and id(field) not in memo and id(value) not in memo
+            and not reference_paths.use_reference('material-copy-memo') and _engine_copy_hooks_unchanged()):
+        copy.deepcopy(field, memo)
+
+
 def _copy_engine_data(value, memo=None):
     """Detach engine graphs with native or unchanged reference copy semantics."""
     memo = {} if memo is None else memo
+    _seed_material_copy(value, memo)
     copied = native_engine_copy(value, memo, _engine_copy_fallback)
     return _copy_engine_data_reference(value, memo) if copied is _engine_copy_fallback else copied
 
@@ -635,7 +650,7 @@ def _sequential_sum(value, count):
     return table[count]
 
 
-def _removal_volumes(engine, lacerated):
+def _removal_volumes(engine, lacerated, prepared_removed=frozenset()):
     """``metrics()``'s removed volume by label name and its target volume, exactly as the per-cell sums.
 
     Each per-name total and the target total add the same voxel volume once per cell, so each depends
@@ -644,6 +659,8 @@ def _removal_volumes(engine, lacerated):
     keep the order of their first cell. ``RESECTIONLAB_REFERENCE_PATHS=metrics-counts`` sums per cell.
     """
     removed, volume = engine.state['removed'], engine.scene.voxel_mm3
+    if prepared_removed:
+        removed = [i for i in removed if i not in prepared_removed]
     labels = engine.scene.labels.ravel()
     if (reference_paths.use_reference('metrics-counts') or type(removed) is not list or type(volume) is not float
             or not all(type(cell) is int for cell in removed)):
@@ -811,6 +828,7 @@ def _microstep_checkpoint(state, _seed=None):
         exposure = state.get('operativeExposureV1') if type(state) is dict else None
         whole = state if exposure is None else {name: value for name, value in state.items()
                                                  if name != 'operativeExposureV1'}
+        _seed_material_copy(state, memo)
         copied = native_engine_copy(whole, memo, _engine_copy_fallback)
         if copied is not _engine_copy_fallback:
             if exposure is not None:
@@ -1726,7 +1744,7 @@ class SurgicalEngine:
         return {**{key: value for key, value in outcome.items() if key != 'passiveContact'},
                 'metrics': engine.metrics(), **passive}
 
-    def _prepare_step(self, action, *, check=None, _before_state_id=None, _uncommitted=False):
+    def _prepare_step(self, action, *, check=None, _before_state_id=None, _uncommitted=False, _control_evidence=None):
         """Evaluate one transaction without publishing its detached candidate.
 
         A rejected candidate is discarded. Only public step publishes a valid
@@ -1762,6 +1780,8 @@ class SurgicalEngine:
             from .surgical_material_boundary import begin_wall_transition
             begin_wall_transition(self, candidate)
         candidate.__dict__.pop('_accepted_passive_contact', None)
+        if _control_evidence is not None:
+            candidate._episode_control_evidence = _control_evidence
         vascular_source = (candidate.scene if 'vascularGraphV1' in candidate.state or
                            'vascularGraphV1' in candidate.scene.properties else None)
         try:
@@ -1804,6 +1824,7 @@ class SurgicalEngine:
                 return None, refused, action
             return None, {**refused, 'metrics': self.metrics()}
         finally:
+            candidate.__dict__.pop('_episode_control_evidence', None)
             candidate.__dict__.pop('_transition_check',None)
             candidate.__dict__.pop('_fixed_dissector_extent', None)
             candidate.__dict__.pop('_injury_seen', None)
@@ -2206,7 +2227,7 @@ class SurgicalEngine:
             outcomes.append(outcome)
         return world_clock.combine(outcomes, 'quanta')
 
-    def tick_uncommitted(self, action, *, check=None):
+    def tick_uncommitted(self, action, *, check=None, control_evidence=None):
         """Stepping revision 3's episode loop: one ``quantum`` or one-tick ``advance``, adopted but not recorded.
 
         The tick goes through the same admission, execution and finalization as ``step`` (``_prepare_step`` with
@@ -2215,6 +2236,8 @@ class SurgicalEngine:
         candidate's state is adopted and the outcome returned with no state id and no history entry, together with
         the action as it would be recorded (``'action'``). A refusal returns the rejected outcome and leaves the
         engine unchanged. ``commit_ticks`` later records the ticks run since the last commit as one action.
+
+        An optional ``control_evidence`` mapping receives transient effects by hand after acceptance.
 
         Refused outright where a check needs a committed state per transition, which an uncommitted tick does not
         have (``uncommitted_ticks_refusal``): a complete-sequence procedure policy and closure readiness.
@@ -2227,7 +2250,9 @@ class SurgicalEngine:
             raise ValueError(refusal)
         with native_backend.action_scope(), metadata_scope():
             check = _scene_bounded_check(check)
-            candidate, result, recorded = self._prepare_step(action, check=check, _uncommitted=True)
+            evidence = {} if control_evidence is not None else None
+            candidate, result, recorded = self._prepare_step(action, check=check, _uncommitted=True,
+                                                              _control_evidence=evidence)
         if candidate is None:
             return {**result, 'action': recorded}
         candidate.__dict__.pop('_accepted_passive_contact', None)
@@ -2239,6 +2264,8 @@ class SurgicalEngine:
             accept_wall_transition(self, candidate)
         self.__dict__.update(candidate.__dict__)
         self.__dict__.pop('_committed_identity', None)
+        if control_evidence is not None:
+            control_evidence.update(evidence)
         return {**result, 'action': recorded}
 
     def uncommitted_ticks_refusal(self):
@@ -2305,6 +2332,7 @@ class SurgicalEngine:
         admit = check or (lambda: None)
         revise = ('vesselLumenV1' in self.scene.properties and '_restoring_legacy_guard_partial' not in self.__dict__)
         outcomes, events = [], []
+        evidence = self.__dict__.get('_episode_control_evidence')
         try:
             with world_clock.deferred(self, [control['slot'] for control in controls]):
                 for control in controls:
@@ -2324,6 +2352,9 @@ class SurgicalEngine:
                         self._fixed_dissector_extent = not {'radiusMm', 'depthMm'}.intersection(sub.get('parameters', {}))
                     self.state['elapsedSeconds'] = start
                     hand = self._hand_snapshot(sub['slot'])
+                    fields_before = None
+                    if evidence is not None and sub['operation'] == 'apply' and hand[0]['instrument'] == 'cusa':
+                        fields_before = (self._episode_material_stamp(), dict(self.state['fluid']), dict(self.state['debris']))
                     try:
                         outcome = self._execute(copy.deepcopy(sub), duration, points, check=check)
                     finally:
@@ -2348,14 +2379,20 @@ class SurgicalEngine:
                                                'slot': sub['slot'], 'reason': outcome['reason'],
                                                'position': outcome.get('contactPosition')}]}
                         outcomes.append((control, outcome))
+                        if evidence is not None:
+                            evidence[sub['slot']] = self._episode_hand_effect(sub, hand, outcome, (), fields_before)
                         events.extend(outcome['events'])
                         continue
                     self._quantum_passive_feedback(sub, outcome)
                     outcomes.append((control, outcome))
                     events.extend(outcome['events'])
                     remaining = start + tick - self.state['elapsedSeconds']
+                    dwell_events = ()
                     if remaining > 1e-12 and self.state['slots'][sub['slot']]['inserted']:
-                        events.extend(world_clock.dwell(self, sub['slot'], remaining))
+                        dwell_events = world_clock.dwell(self, sub['slot'], remaining)
+                        events.extend(dwell_events)
+                    if evidence is not None:
+                        evidence[sub['slot']] = self._episode_hand_effect(sub, hand, outcome, dwell_events, fields_before)
             # A control's rollback may have replaced the state: read the clock afresh.
             world = self.state[world_clock.FIELD]
             injured = injury.converting(self)
@@ -2387,6 +2424,77 @@ class SurgicalEngine:
         return {'status': 'partial' if partial else 'accepted', 'reason': partial['reason'] if partial else None,
                 'completedFraction': min(outcome['completedFraction'] for _, outcome in outcomes),
                 'contactPosition': partial.get('contactPosition') if partial else None, 'events': events}
+
+    def _episode_material_stamp(self):
+        field = removal_field.state(self)
+        owned = getattr(field, 'store', None)
+        return (field, self.__dict__.get('_material_epoch', 0), getattr(owned, 'stamp', None))
+
+    def _episode_hand_effect(self, control, snapshot, outcome, dwell_events, fields_before):
+        """Evidence from this hand's accepted substeps and its own dwell, before the shared world tick."""
+        from itertools import chain
+
+        key = control['slot']
+        before, hold_before, _ = snapshot
+        after = self.state['slots'][key]
+        moved = math.dist(before['position'], after['position'])
+        rotated = min(math.dist(before['quaternion'], after['quaternion']),
+                      math.dist(before['quaternion'], [-x for x in after['quaternion']])) > 1e-8
+        changed = any(before[name] != after[name] for name in ('active', 'inserted', 'instrument', 'grip'))
+        changed |= (hold_before is not None) != (key in self.state['holds'])
+        cut_cells = set()
+        sub_samples, raster_cells, aspirated = 0, 0, 0.
+        cuts, reason, fragments_aspirated = [], None, False
+        for event in chain(outcome['events'], dwell_events):
+            if event['kind'] == 'cusa_contact':
+                cut_cells.update(event['removedCells'])
+                field = event.get(removal_field.PROPERTY)
+                if field is not None:
+                    sub_samples += field['carvedSubSamples']
+                    cuts.append((field, event.get('cusaTip')))
+                aspirated += event.get('fluidAspiratedMm3', 0.) + event.get('debrisAspiratedMm3', 0.)
+                fragments_aspirated |= bool(event.get('fragmentsAspiratedMm3'))
+            elif event['kind'] == 'removal':
+                raster_cells += event['cells']
+            elif event['kind'] == 'aspiration':
+                aspirated += event.get('fluid', 0.) + event.get('debris', 0.)
+            elif event['kind'] == 'suction_no_purchase':
+                reason = event['reasonClass']
+            elif event['kind'] == 'no_material_effect':
+                reason = event['reason']
+        partial_reason = outcome.get('reason') if outcome['status'] == 'partial' else None
+        stop = partial_reason if outcome.get('contactPosition') is not None else None
+        operation = control['operation']
+        no_removal = None
+        if operation == 'apply' and cuts and not (sub_samples or cut_cells):
+            if all(not cut['candidateSubSamples'] and not (tip or {}).get('materialInStroke') for cut, tip in cuts):
+                no_removal = 'NO_TISSUE_IN_CUTTING_REGION'
+            elif any(cut['budgetLimited'] for cut, _ in cuts):
+                no_removal = 'CUTTING_CAPACITY_BELOW_SUB_SAMPLE'
+        liquid_changed = material_changed = None
+        if fields_before is not None:
+            stamp, fluid, debris = fields_before
+            liquid_changed = fluid != self.state['fluid'] or debris != self.state['debris']
+            current = self._episode_material_stamp()
+            if sub_samples or cut_cells or raster_cells or fragments_aspirated:
+                material_changed = True
+            elif (no_removal == 'NO_TISSUE_IN_CUTTING_REGION' or
+                  stamp[0] is current[0] and stamp[1:] == current[1:]):
+                material_changed = False
+        if partial_reason and outcome['completedFraction'] == 0:
+            reason = partial_reason
+        elif operation in ('activate', 'deactivate', 'place', 'withdraw', 'release') and not changed and not moved and not rotated:
+            reason = 'TOOL_STATE_ALREADY_SET'
+        elif cuts and liquid_changed is False and material_changed is False and not (
+                sub_samples or cut_cells or raster_cells or moved or rotated or changed or fragments_aspirated):
+            # Irrigant may enter the aperture and leave in the same control. The
+            # physical fields at the two boundaries establish whether it stayed.
+            reason = no_removal or 'NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE'
+        return {'operation': operation, 'status': outcome['status'], 'removedSubSamples': sub_samples,
+                'removedCells': len(cut_cells) + raster_cells, 'movedMm': moved, 'rotated': rotated,
+                'toolStateChanged': changed, 'aspiratedMm3': aspirated, 'liquidChanged': liquid_changed,
+                'materialChanged': material_changed, 'contactStop': stop,
+                'noEffectReason': reason, 'noRemovalReason': no_removal}
 
     def _hand_snapshot(self, key):
         """What a control may change for its hand before its first substep (slot, the hand's hold, the
@@ -3023,7 +3131,11 @@ class SurgicalEngine:
         return apply_effect(self, key, op, cells, p, q, dt)
 
     def metrics(self):
-        if self.__dict__.get('_resident') is not None:
+        prepared_removed = frozenset()
+        if 'preparedExposureV1' in self.scene.properties:
+            from .surgical_operative_exposure import prepared_removed_cells
+            prepared_removed = prepared_removed_cells(self.scene)
+        if self.__dict__.get('_resident') is not None and not prepared_removed:
             from .surgical_native_engine import sync
             if sync(self, 'metrics'):
                 return native_backend._module.simulation_data(self.__dict__['_resident'], 'metrics')
@@ -3031,14 +3143,17 @@ class SurgicalEngine:
         from .surgical_physics_v2 import metrics as v2_metrics
         # Injury mode: lacerated cells stay removed (cavity) but earn no treatment credit.
         lacerated, injury_share = injury.removal_share(self) if 'injuryV1' in self.state else (frozenset(), {})
-        by_label, target = _removal_volumes(self, lacerated)
+        by_label, target = _removal_volumes(self, lacerated, prepared_removed)
         from .surgical_cusa_v3 import metrics as cusa_metrics
         from .surgical_vessel_bleeding import metrics as bleeding_metrics
+        sim_count = (sum(1 for c in self.state['removed'] if c not in prepared_removed)
+                     if prepared_removed else len(self.state['removed']))
+        prep_share = {'preparationRemovedMm3': len(prepared_removed) * self.scene.voxel_mm3} if prepared_removed else {}
         return {**physics_metrics(self), **v2_metrics(self), **(cusa_metrics(self) if 'cusaV3' in self.state else {}), **(bleeding_metrics(self) if 'vesselBleedingV1' in self.state else {}),
                 **(cusa_v4.metrics(self) if cusa_v4.PROPERTY in self.state else {}),
                 **(suction_traction.metrics(self) if suction_traction.PROPERTY in self.state else {}), 'removedByLabelMm3': by_label, 'targetRemovedMm3': target,
-                'nonTargetRemovedMm3': len(self.state['removed']) * self.scene.voxel_mm3 - target - injury_share.get('injuryLaceratedTargetMm3', 0.),
-                **injury_share,
+                'nonTargetRemovedMm3': sim_count * self.scene.voxel_mm3 - target - injury_share.get('injuryLaceratedTargetMm3', 0.),
+                **prep_share, **injury_share,
                 'elapsedSeconds': self.state['elapsedSeconds'], 'travelMm': self.state['travelMm'],
                 'contactCellSeconds': sum(self.state['contact'].values()), 'debrisMm3': self.state['debrisMm3'],
                 'fluidAddedMm3': self.state['fluidAddedMm3'], 'fluidRemovedMm3': self.state['fluidRemovedMm3'],
@@ -3208,7 +3323,8 @@ class SurgicalEngine:
                 **({vessel_rods.FIELD: vessel_rods.view(self)} if vessel_rods.enabled(self) else {}),
                 **({'bipolarThermalV1': copy.deepcopy(self.state['bipolarThermalV1'])} if 'bipolarThermalV1' in self.state and keep('bipolarThermalV1') else {}),
                 **({'cusaV3': copy.deepcopy(self.state['cusaV3'])} if 'cusaV3' in self.state and keep('cusaV3') else {}),
-                **{name: copy.deepcopy(self.state[name]) for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state and keep(name)},
+                **{name: copy.deepcopy(removal_field.cusa_for_export(self.state[name]))
+                   for name in _REFERENCE_INSTRUMENT_PROPERTIES if name in self.state and keep(name)},
                 **(self._scenario_view() if keep('brainShiftV1') else self._scenario_view_without_brain_shift()),
                 **planar_view}
 
@@ -3274,7 +3390,8 @@ class SurgicalEngine:
                 **({'protectionContract': copy.deepcopy(self._protection_contract)} if self._protection_contract else {}),
                 **({'cranialStagesContract': self._cranial_stages.as_dict()} if self._cranial_stages is not None else {}),
                 **({'provisional': copy.deepcopy(self.__dict__['_provisional'])} if '_provisional' in self.__dict__ else {}),
-                'checkpoint': {'position': len(self.actions), 'stateId': state_id, 'state': _detached(self.state)}}
+                'checkpoint': {'position': len(self.actions), 'stateId': state_id,
+                               'state': _detached(removal_field.state_for_export(self.state))}}
 
     @classmethod
     def restore(cls, scene, record, *, check=None, use_cache=False, force_verify=False, verified_cache=None, on_boundary=None,

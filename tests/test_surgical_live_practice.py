@@ -102,6 +102,35 @@ def test_resumed_saved_state_declares_revision_2_as_its_first_action_and_says_it
         fresh.close()
 
 
+def test_obstructed_prepared_field_is_view_only_after_resume_and_reopen(clocked_source, tmp_path):
+    from resectionlab.core import freeze_json
+    open_session, parent_engine = clocked_source
+    session = open_session()
+    entry = session._get_case(THERMAL)
+    reason = "The full CUSA profile intersects the reflected scalp."
+    entry.artifacts = freeze_json({**thaw_json(entry.artifacts), 'preparedCusaAccess': {
+        'cusaAccess': 'view-only', 'cusaAccessReason': reason}})
+    child = surgical(session, 'resumeSavedState', practiceHistory='selected')
+    assert child['view']['stateId'] == parent_engine.state_id
+    assert child['readOnly'] and child['preparedViewOnlyReason'] == reason
+    assert not child['practiceAdmission']['available']
+    with pytest.raises(ValueError, match='PREPARED_FIELD_VIEW_ONLY'):
+        step(session, child, 'apply')
+    with pytest.raises(ValueError, match='PREPARED_FIELD_VIEW_ONLY'):
+        surgical_bridge.episode_admit(session, THERMAL, child['branchId'], child['view']['stateId'])
+    archive = tmp_path / 'view-only.ressectionlab'
+    request(session, 'saveCase', caseHash=THERMAL, path=str(archive))
+    fresh = BridgeSession(tmp_path / 'reopened')
+    try:
+        request(fresh, 'loadCase', path=str(archive))
+        reopened = surgical(fresh, 'inspect', practiceHistory='selected')
+        assert reopened['readOnly'] and reopened['preparedViewOnlyReason'] == reason
+        with pytest.raises(ValueError, match='PREPARED_FIELD_VIEW_ONLY'):
+            step(fresh, reopened, 'apply')
+    finally:
+        fresh.close()
+
+
 def test_legacy_episode_never_switches_model(clocked_source):
     open_session, parent_engine = clocked_source
     session = open_session()

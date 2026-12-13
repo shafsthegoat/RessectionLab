@@ -113,16 +113,17 @@ def _pad(n):
     return (-n) % 8
 
 
-def frame(kind, loop_id, seq, quantum, input_seq, payload):
+def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms=None):
     loop = str(loop_id).encode('utf-8')
     if len(loop) > 128:
         raise ValueError('STATE_STREAM_INVALID: loop id')
-    header_bytes = _HEADER.size + len(loop) + _pad(_HEADER.size + len(loop))
+    timing = b"" if published_epoch_ms is None else struct.pack("<d", published_epoch_ms)
+    header_bytes = _HEADER.size + len(loop) + _pad(_HEADER.size + len(loop)) + len(timing)
     if len(payload) > MAX_PAYLOAD:
         raise ValueError('STATE_STREAM_LIMIT: frame payload exceeds 64 MiB')
     head = _HEADER.pack(MAGIC, kind, header_bytes, len(payload), seq & 0xffffffff, quantum & 0xffffffff, len(loop), 0,
                         int(input_seq) & 0xffffffffffffffff)
-    return b''.join((head, loop, b'\0' * _pad(_HEADER.size + len(loop)), payload))
+    return b''.join((head, loop, b'\0' * _pad(_HEADER.size + len(loop)), timing, payload))
 
 
 def parse_header(data, offset=0):

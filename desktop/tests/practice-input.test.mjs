@@ -111,6 +111,14 @@ test('a resumed saved state is accepted only with its unverified label and its o
     stateId:'state',episodeId:'practice-unique',label:'Resumed from a saved state, not replay-verified'};
   const legacy={...child,savedStateResume:resumed};
   assert(matchesResumedState(legacy));
+  const withdrawn={active:false,inserted:false};
+  const inspection={...legacy,readOnly:true,preparedViewOnlyReason:'SHAFT_COLLISION',practiceAdmission:{available:false},
+    view:{...legacy.view,operativeExposureV1:{preparedExposure:{}},slots:{left:withdrawn,right:withdrawn}}};
+  assert(matchesResumedState(inspection));
+  for(const patch of [{readOnly:false},{practiceAdmission:{available:true}},{verification:{readOnly:true}},
+    {view:{...inspection.view,stateId:'other'}},{view:{...inspection.view,operativeExposureV1:undefined}},
+    {view:{...inspection.view,slots:{left:withdrawn,right:{...withdrawn,inserted:true}}}}])
+    assert.equal(matchesResumedState({...inspection,...patch}),false);
   for (const patch of [{savedStateResume:undefined},{savedStateResume:{...resumed,replayVerified:true}},
     {savedStateResume:{...resumed,episodeId:'other'}},{savedStateResume:{...resumed,stateId:'other'}},{readOnly:true},{position:108}])
     assert.equal(matchesResumedState({...legacy,...patch}),false);
@@ -287,7 +295,7 @@ test('integrated declarations follow the engine order, one recorded configure ac
   assert.deepEqual(sent, integratedOrder);
   assert.deepEqual(rows[0].action.removalField, {...integratedRemovalField});
   assert.deepEqual(rows[1].action.tissueMechanics, {revision:4, centerRasMm:[20,20,20], halfWidthMm:6, cellsPerElement:2,
-    cutBoundaryRevision:1, frazierContactRevision:1, passiveContactRevision:1}, 'the patch keeps the declared centre');
+    cutBoundaryRevision:1, frazierContactRevision:1, passiveContactRevision:1, shiftMembershipRevision:1}, 'the patch keeps the declared centre');
   assert.deepEqual(rows[3].action.embeddedVessels, {revision:1, paths:['near'], marginMm:6}, 'only uncut paths through the patch');
   assert.deepEqual(rows[4].action.membranes, {revision:1, arachnoid:{centerRasMm:[20,20,20], radiusMm:6}});
   const status = integratedStatus(view, rows);
@@ -312,7 +320,7 @@ test('desktop preconditions: withdrawn instruments, stepping revision 2, a vesse
   assert.match(integratedSetupIssue(integratedView({holds:{left:{cells:[1]}}})), /Withdraw both/);
   assert.match(integratedSetupIssue(integratedView({steppingModelV1:undefined})), /stepping revision 2/);
   const tissue = {physics:{brain:{model:'tissueMechanicsV3',declaration:{revision:4,centerRasMm:[20,20,20],halfWidthMm:6,cellsPerElement:2,
-    cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1}}}};
+    cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1,shiftMembershipRevision:1}}}};
   const ready = integratedView({...tissue, cusaPassiveContactModel:{revision:1}, vesselLumenV1:{segments:[]},
     cusaV4:{removalFieldV1:{revision:2,declaration:{...integratedRemovalField}}}});
   // No uncut lumen within reach of the patch centre: embedded vessels are not applicable there, counted complete, and
@@ -325,6 +333,23 @@ test('desktop preconditions: withdrawn instruments, stepping revision 2, a vesse
   const done = integratedView({...tissue, cusaPassiveContactModel:{revision:1}, vesselLumenV1:{segments:[]}, fluidLawModelV1:{revision:4},
     cusaV4:{removalFieldV1:{revision:2,declaration:{...integratedRemovalField}}}});
   assert(integratedStatus(done, [configureRow({membranes:{revision:1}})]).complete, 'not applicable counts as complete');
+  const oldTissue = integratedStatus({...done, physics:{brain:{model:'tissueMechanicsV3',declaration:{revision:4,centerRasMm:[20,20,20],
+    halfWidthMm:6,cellsPerElement:2,cutBoundaryRevision:1,frazierContactRevision:1,passiveContactRevision:1}}}}, [configureRow({membranes:{revision:1}})]);
+  assert.deepEqual(oldTissue.items.find(i => i.item === 'tissueMechanics4'),
+    {item:'tissueMechanics4', state:'different', evidence:'state', detail:'revision 4 · shift membership absent'});
+  assert(!oldTissue.complete, 'a state missing shiftMembershipRevision is not complete');
+  const resumed = integratedStatus({...done, steppingModelV1:{revision:3,worldClockHz:40},
+    vesselLumenV1:{segments:[{id:'near',pointsRasMm:[[21,20,20],[30,20,20]],cut:null}]},
+    declaredModelsV1:{embeddedVesselsV1:{revision:1,paths:['near']},membranesV1:{revision:1}}}, []);
+  assert(resumed.complete, 'resumed episode reads embeddedVessels and membranes from declaredModelsV1');
+  assert.equal(resumed.items.find(i => i.item === 'embeddedVessels').evidence, 'state');
+  assert.equal(resumed.items.find(i => i.item === 'membranes').evidence, 'state');
+  const noRods = {...done,
+    vesselLumenV1:{segments:[{id:'near',pointsRasMm:[[21,20,20],[30,20,20]],cut:null}]},
+    declaredModelsV1:{membranesV1:{revision:1}}};
+  assert.equal(integratedStatus(noRods, []).items.find(i => i.item === 'embeddedVessels').state, 'absent');
+  const prepared = {...noRods, operativeExposureV1:{preparedExposure:{mode:'supported-bodies'}}};
+  assert.equal(integratedStatus(prepared, []).items.find(i => i.item === 'embeddedVessels').state, 'not-applicable');
   // Patch centre: the declared centre, else a landmark passed in, else null (UNKNOWN). Never the dura flap's centroid,
   // never a tool pose.
   const open = integratedView({physics:{}, operativeExposureV1:{bodies:{dura:{cells:[(10*40+10)*40+10,(12*40+10)*40+10]}}}});

@@ -38,8 +38,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
-const {execFile} = require('node:child_process');
-const {app, BrowserWindow, dialog, ipcMain} = require('electron');
+const {execFile, execFileSync, spawn} = require('node:child_process');
+const {app, BrowserWindow, dialog, ipcMain, Menu} = require('electron');
 const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar} = require('./practice-performance-evidence.cjs');
 const liveRender = require('./live-render-metrics.cjs');
 
@@ -109,9 +109,12 @@ const trialSeed = Number(option('--seed') ?? 20261203);
 const scenario = argv.includes('--scenario');
 // --episode: one persistent stepping revision-3 episode through the production controls (live-episode-session.cjs).
 const episodeMode = argv.includes('--episode');
-// --record-ms N (with --episode): a hidden capture of the whole window every N ms as JPEG under OUTPUT/frames (the
-// runner encodes them to MP4). Performance reported for a recorded session includes capture overhead.
+const cutRevisit = argv.includes('--cut-revisit');
+const untimedRevisit = argv.includes('--untimed-cut-revisit');
+const saveReopen = argv.includes('--save-reopen');
+// --record-ms N captures the whole window. Cut/revisit streams directly to MP4, other episodes write JPEGs.
 const recordMs = Number(option('--record-ms') ?? 0);
+assert(Number.isFinite(recordMs) && recordMs >= 0, 'Use a nonnegative capture interval');
 const scenarioSeconds = Number(option('--duration') ?? 60);
 const configuration = option('--configuration') ?? 'current';
 const scenarioLib = require('./live-scenario.cjs');
@@ -135,6 +138,7 @@ assert(holdMs === null || (Number.isFinite(holdMs) && holdMs >= 200 && holdMs <=
 assert(['legacy', 'r2-20', 'r2-40', 'r3-40'].includes(stepping), 'Choose --stepping legacy, r2-20, r2-40 or r3-40');
 assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan && !trials && !loopMode), '--episode needs --stepping r3-40 and no other session');
 assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
+assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
@@ -158,8 +162,28 @@ const relativeOutput = path.relative(root, output);
 assert(relativeOutput.startsWith('..' + path.sep) || relativeOutput.startsWith(path.join('testcases', 'outputs') + path.sep),
   'Choose an ignored test output or a directory outside the checkout');
 assert(process.env.RESSECTIONLAB_REQUIRE_WARM_OPEN === '1', 'A warm-only open refuses the cold replay of a late state');
-assert(process.env.RESSECTIONLAB_REHEARSAL_TIMING === '1', 'Enable the hidden sidecar timing monitor');
+assert(untimedRevisit || process.env.RESSECTIONLAB_REHEARSAL_TIMING === '1', 'Enable the hidden sidecar timing monitor');
 fs.mkdirSync(output, {recursive: true});
+let captureEnvironment;
+function cutRevisitEnvironment() {
+  const swap = execFileSync('/usr/sbin/sysctl', ['-n', 'vm.swapusage'], {encoding: 'utf8'}).trim();
+  const used = /used = ([\d.]+)M/.exec(swap);
+  captureEnvironment = {at: new Date().toISOString(), timed: !untimedRevisit, swap,
+    swapUsedMiB: used ? Number(used[1]) : null, loadAverage: os.loadavg()};
+  fs.writeFileSync(path.join(output, 'capture-environment.json'), JSON.stringify(captureEnvironment, null, 2));
+  return captureEnvironment.swapUsedMiB !== null && captureEnvironment.swapUsedMiB <= 2048;
+}
+if (untimedRevisit) {
+  assert(episodeMode && cutRevisit, '--untimed-cut-revisit requires --episode --cut-revisit');
+  cutRevisitEnvironment();
+}
+if (cutRevisit && !untimedRevisit) {
+  assert(episodeMode && recordMs > 0, '--cut-revisit requires a recorded episode or --untimed-cut-revisit');
+  if (!cutRevisitEnvironment()) {
+    console.error('Cut/revisit capture blocked by swap usage:', captureEnvironment.swap);
+    process.exit(75);
+  }
+}
 const paper = path.join(output, 'live.json');
 assert(!fs.existsSync(paper), 'Choose a fresh output directory');
 const main = path.join(__dirname, 'main.cjs');
@@ -377,13 +401,26 @@ for (const method of ['show', 'showInactive', 'focus']) BrowserWindow.prototype[
 // Every surgical request and response, timed in the main process; the held-tick observer reads these.
 let receipts = [];
 const handle = ipcMain.handle.bind(ipcMain);
+const savePath = path.join(output, 'saved-episode.ressectionlab');
 ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
   const request = args[1], started = wall();
+  const opensWorkspace = channel === 'research:openWorkspace' || channel === 'research:openCase';
   const input = channel === 'research:liveInput' && request?.seq !== undefined
     ? {started, loopId: request.loopId, seq: request.seq, intent: request.intent ?? null, release: !!request.release}
     : null;
   if (input) report.liveInputs.push(input);
-  const result = await handler(...args);
+  let result;
+  try {
+    result = await handler(...args);
+  } catch (error) {
+    if (channel === 'research:surgicalRehearsal')
+      report.ipc.push({command: request?.command, started, received: wall(), error: String(error)});
+    if (saveReopen && channel === 'research:saveCase') report.savedEpisode = {error: String(error)};
+    if (saveReopen && opensWorkspace) report.loadedEpisode = {error: String(error)};
+    throw error;
+  }
+  if (saveReopen && channel === 'research:saveCase') report.savedEpisode = {started, completed: wall(), result};
+  if (saveReopen && opensWorkspace) report.loadedEpisode = {started, completed: wall(), caseHash: result?.caseHash};
   if (input) Object.assign(input, {received: wall(), result});
   if (channel === 'research:operativeSourceSurfaces')
     report.sourceSurfaces = {status: result?.status, code: result?.code ?? null, reason: result?.reason ?? null,
@@ -396,6 +433,7 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       eventKinds: Array.isArray(result?.outcome?.events) ? [...new Set(result.outcome.events.map(e => e?.kind).filter(Boolean))] : null,
       elapsedSeconds: result?.view?.metrics?.elapsedSeconds ?? result?.viewDelta?.patches?.metrics?.find(op => op[0].length === 1 && op[0][0] === 'elapsedSeconds')?.[1], worldTicks: result?.view?.steppingModelV1?.worldTicks ?? null,
       stepping: result?.view?.steppingModelV1?.label ?? null, viewDelta: !!result?.viewDelta,
+      steppingRevision: result?.view?.steppingModelV1?.revision, worldClockHz: result?.view?.steppingModelV1?.worldClockHz,
       removalModel: result?.view?.removalModelV1?.label ?? null, removalFieldRows: result?.viewDelta?.removalFieldV1Changed?.length ?? null,
       patchedFields: result?.viewDelta?.patches ? Object.keys(result.viewDelta.patches) : null,
       viewFieldsSent: result?.view ? Object.keys(result.view).length : null};
@@ -416,8 +454,22 @@ if (process.platform === 'darwin') app.setActivationPolicy('accessory');
 process.argv.push('--case', source, '--automation-hidden');
 delete process.env.RESSECTIONLAB_DEV_URL;
 dialog.showMessageBox = async (...args) => { throw Error('Unexpected dialog ' + args.at(-1)?.title); };
+if (saveReopen) {
+  assert(!fs.existsSync(savePath), 'Choose a fresh save destination');
+  dialog.showSaveDialog = async () => ({canceled: false, filePath: savePath});
+  dialog.showOpenDialog = async () => ({canceled: false, filePaths: [savePath]});
+}
 
 app.on('browser-window-created', (_, win) => {
+  if (episodeMode) {
+    const wc = win.webContents, send = wc.send.bind(wc);
+    report.episodeGoalDiagnostics = [];
+    wc.send = (channel, payload, ...args) => {
+      if (channel === 'research:event' && payload?.op === 'surgicalEpisode' && payload.live?.kind === 'goal')
+        report.episodeGoalDiagnostics.push({at: wall(), ...payload.live});
+      return send(channel, payload, ...args);
+    };
+  }
   win.webContents.on('console-message', event => { if (event.level === 'error' || event.level === 'warning') report.errors.push({level: event.level, message: String(event.message).slice(0, 2000)}); });
   win.on('show', () => { win.hide(); report.windowShown = true; });
   win.webContents.once('did-finish-load', async () => {
@@ -1626,18 +1678,37 @@ app.on('browser-window-created', (_, win) => {
       report.clock = {offset: clock.offset, maxErrorMs: clock.maxErrorMs};
       report.gpu = app.getGPUFeatureStatus();
       await until("!!document.querySelector('.rl-viewer canvas') && !document.querySelector('.viewer-loading')", 300000);
+      const enterAt = wall();
       await press('Rehearse');
-      // The warm-only open refuses the cold replay; the production control resumes the saved state instead.
-      await until(`!!(${byName('Resume saved state for practice')})`, 300000);
-      await choose('Practice stepping law', stepping);
-      if (configuration !== 'current') assert.equal(await choose('Practice configuration', configuration), configuration);
-      if (removalField) { await press('Practice removal field'); await until(`(${byName('Practice removal field')}).checked`); }
-      if (fluidLaw) { await press('Practice fluid law 2'); await until(`(${byName('Practice fluid law 2')}).checked`); }
-      const resumeAt = wall();
-      await press('Resume saved state for practice');
-      await wait(() => report.ipc.some(r => r.command === 'resumeSavedState' && r.stateId), 'resumed episode', 300000);
-      const resumed = report.ipc.find(r => r.command === 'resumeSavedState');
-      report.resume = {bridgeMs: resumed.received - resumed.started, clickToResponseMs: resumed.received - resumeAt,
+      // A prepared package resumes on entry. Other checkpoints and verified sources have explicit controls.
+      const resumeLabel = 'Resume saved state for practice', verifiedLabel = 'Practice from this verified state';
+      const prepared = `document.querySelector('.surgical-panel .rehearsal-state strong')?.textContent==='Prepared field' && !!document.querySelector('[data-practice-episode]')`;
+      await until(`(${prepared}) || !!(${byName(resumeLabel)}) || (!!(${byName(verifiedLabel)}) && !(${byName(verifiedLabel)}).disabled)`, 300000);
+      const automatic = await js(prepared);
+      const resumeButton = automatic || await js(`!!(${byName(resumeLabel)})`) ? resumeLabel : verifiedLabel;
+      const startCommand = resumeButton === resumeLabel ? 'resumeSavedState' : 'practice';
+      let resumeAt = enterAt;
+      if (automatic) {
+        assert(episodeMode && configuration === 'current' && !removalField && !fluidLaw,
+          'Prepared fields run with their saved declarations in episode mode');
+      } else {
+        await choose('Practice stepping law', stepping);
+        if (configuration !== 'current') assert.equal(await choose('Practice configuration', configuration), configuration);
+        if (removalField) { await press('Practice removal field'); await until(`(${byName('Practice removal field')}).checked`); }
+        if (fluidLaw) { await press('Practice fluid law 2'); await until(`(${byName('Practice fluid law 2')}).checked`); }
+        resumeAt = wall();
+        await press(resumeButton);
+      }
+      await wait(() => {
+        const row = report.ipc.find(r => r.command === startCommand);
+        if (row?.error) throw Error(row.error);
+        return !!row?.stateId;
+      }, 'editable practice state', 300000);
+      const resumed = report.ipc.find(r => r.command === startCommand);
+      if (automatic) assert(resumed.steppingRevision === 3 && resumed.worldClockHz === 40,
+        'Prepared episode must have saved revision 3 at 40 Hz');
+      report.provenance = startCommand === 'practice' ? 'Practice from a verified state' : 'Resumed from a saved state, not replay-verified';
+      report.resume = {automatic, bridgeMs: resumed.received - resumed.started, clickToResponseMs: resumed.received - resumeAt,
         position: resumed.position, stateId: resumed.stateId, stepping: resumed.stepping};
       await ready(resumed.stateId);
       report.resume.clickToVisibleMs = wall() - resumeAt;
@@ -1708,10 +1779,80 @@ app.on('browser-window-created', (_, win) => {
       if (episodeMode) {
         if(tipCamera!==null){
           const initial=await tools();
-          if(initial.right?.position)report.camera=await aim({focus:initial.right.position,fieldMm:tipCamera});
+          if(initial.right?.position)report.camera=await aim({focus:initial.right.position,fieldMm:tipCamera,
+            ...(cutRevisit?{angle:36,azimuth:-165}:{})});
+        }else if(cutRevisit&&!automatic){
+          const settings='Microscope settings and inspection';
+          const closed=await js(`(${byName(settings)})?.parentElement.open===false`);
+          if(closed)await press(settings);
+          await press('Frame operative opening');
+          if(closed)await press(settings);
+          await paint();
+          report.camera=(await snapshot()).camera;
         }
-        const recording = {stop: false, frames: [], intervalMs: recordMs, done: null, missed: 0, failures: 0};
-        if (recordMs > 0) {
+        if (cutRevisit && !untimedRevisit && !cutRevisitEnvironment()) throw Error('Swap increased before recording: '+captureEnvironment.swap);
+        const recording = {stop: false, paused:false, active:null, frames: [], intervalMs: recordMs, done: null, missed: 0, failures: 0};
+        const milestoneStills = [];
+        const captureMilestone = async name => {
+          const camera = await snapshot(), suffix = width + 'x' + height;
+          const take = async view => {
+            const drawn = await snapshot(), frame = await js('window.__episodeHarness?.lastDrawnFrame??null');
+            const at = wall(), image = await wc.capturePage(undefined, {stayHidden:true,stayAwake:true});
+            const file = name + '-' + view + '-' + suffix + '.jpg';
+            fs.writeFileSync(path.join(output, file), image.toJPEG(93));
+            milestoneStills.push({name, view, file, at: toRenderer(at), camera:drawn.camera, stateId:drawn.stateId,
+              tools:drawn.tools, frame});
+          };
+          await take('operative');
+          const summary = byName('Microscope settings and inspection');
+          const angle = Number(await js(`(${byName('Viewing angle')})?.value`));
+          assert(Number.isFinite(angle) && camera.camera, 'The microscope camera controls are unavailable');
+          const closed = await js(`(()=>{const settings=(${summary})?.parentElement;if(settings?.open===false){settings.open=true;return true;}return false;})()`);
+          // The oblique is a separate photograph. The operative video keeps the surgeon's camera.
+          recording.paused = true;
+          try {
+            await recording.active;
+            await setv('Viewing angle', angle >= 35 ? angle - 20 : angle + 20);
+            await paint();
+            await take('oblique');
+          } finally {
+            await setv('Viewing angle', angle);
+            if (closed) await js(`void((${summary}).parentElement.open=false)`);
+            await paint();
+            recording.paused = false;
+          }
+        };
+        if (cutRevisit && recordMs > 0) {
+          const video = spawn('ffmpeg', ['-hide_banner','-loglevel','error','-y','-use_wallclock_as_timestamps','1',
+            '-f','image2pipe','-framerate','1000','-vcodec','mjpeg','-i','pipe:0','-fps_mode','vfr','-threads','2',
+            '-c:v','libx264','-preset','ultrafast','-crf','21','-pix_fmt','yuv420p','-movflags','+faststart',
+            path.join(output,'episode.mp4')], {stdio:['pipe','ignore','inherit']});
+          const encoded = new Promise(resolve => {video.once('close',resolve);video.once('error',()=>resolve(1));});
+          video.stdin.on('error',()=>{recording.failures++;recording.stop=true;});
+          recording.done = (async () => {
+            try {
+              let deadline = performance.now();
+              while (!recording.stop) {
+                if (recording.paused) { await delay(2); deadline = performance.now(); continue; }
+                const requestedAt = wall();
+                recording.active = wc.capturePage(undefined,{stayHidden:true,stayAwake:true});
+                const image = await recording.active;
+                recording.active = null;
+                if (!video.stdin.write(image.toJPEG(87))) await new Promise(resolve => {
+                  const ready = () => {video.stdin.off('drain',ready);video.stdin.off('error',ready);resolve();};
+                  video.stdin.once('drain',ready);video.stdin.once('error',ready);
+                });
+                recording.frames.push(requestedAt);
+                deadline += recordMs;
+                while (deadline < performance.now()) {deadline += recordMs;recording.missed++;}
+                await delay(Math.max(0,deadline-performance.now()));
+              }
+            } finally {
+              video.stdin.end();
+              if (await encoded !== 0) recording.failures++;
+            }
+          })();
+        } else if (recordMs > 0) {
           fs.mkdirSync(path.join(output, 'frames'), {recursive: true});
           recording.done = (async () => {
             let deadline=performance.now();
@@ -1734,14 +1875,140 @@ app.on('browser-window-created', (_, win) => {
           await until(selected,10000);
         };
         report.episode = await require('./live-episode-session.cjs').run({js, q, press, point, until, wait, send, byName, choose, hand,number,snapshot,
-          appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()), durationS: scenarioSeconds, seed: trialSeed, log: (...a) => console.log(...a)});
+          appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()), durationS: scenarioSeconds, seed: trialSeed, log: (...a) => console.log(...a),
+          cutRevisit, onMilestone: cutRevisit ? captureMilestone : undefined});
+        if (captureEnvironment) report.episode.captureEnvironment = captureEnvironment;
+        if (untimedRevisit && !recordMs) report.episode.recording = {untimed:true, failures:0, milestoneStills};
+        for (const row of report.episode.outcomes) {
+          const diagnostic = report.episodeGoalDiagnostics.find(g => g.episodeId === row.episodeId && g.setSeq === row.setSeq && g.slot === row.slot);
+          row.reason = diagnostic?.reason ?? null;
+          row.reasonCode = diagnostic?.reasonCode ?? null;
+        }
+        for (const phase of report.episode.phases) {
+          const inputs = report.episode.sent.filter(input => input.slot === phase.slot && input.at >= phase.start && input.at <= phase.end);
+          phase.engineStops = report.episodeGoalDiagnostics.filter(goal => goal.episodeId === report.episode.measured?.episodeId
+            && goal.slot === phase.slot && ['refused', 'partial', 'rejected'].includes(goal.status)
+            && inputs.some(input => input.seq === goal.setSeq));
+        }
         if (recordMs > 0) {
           await delay(3000);   // the committed endpoint drawn after the episode ends
           recording.stop = true; await recording.done;
           const f = recording.frames;
-          report.episode.recording = {intervalMs: recordMs, frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
+          report.episode.recording = {untimed:untimedRevisit, intervalMs: recordMs, frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
             missed:recording.missed,failures:recording.failures,
-            rendererTimeMs:f.map(toRenderer),meanIntervalMs: f.length > 1 ? (f.at(-1) - f[0]) / (f.length - 1) : null};
+            rendererTimeMs:f.map(toRenderer),meanIntervalMs: f.length > 1 ? (f.at(-1) - f[0]) / (f.length - 1) : null,
+            ...(cutRevisit?{milestoneStills:milestoneStills.map(still=>still.view==='operative'
+              ? {...still,videoSeconds:(still.at-toRenderer(f[0]))/1000} : still)}:{})};
+        }
+        persist();
+        if (stills && report.episode.endDisplay) {
+          const captureView = async name => {
+            await paint(); await delay(250);
+            const native = await wc.capturePage(undefined, {stayHidden: true, stayAwake: true});
+            const file = `${name}-${width}x${height}.png`;
+            fs.writeFileSync(path.join(output, file), native.resize({width, height, quality: 'best'}).toPNG());
+            report.stills.push({name, file, stateId: (await accepted()).stateId, camera: (await snapshot()).camera});
+          };
+          await press(await js(`!!(${byName('External scalp overview')})`) ? 'External scalp overview' : 'External anatomy view');
+          await captureView('overview');
+          await press('Surgeon / Microscope');
+          const details = byName('Microscope settings and inspection');
+          if (await js(`(${details})?.parentElement.open===false`)) await press('Microscope settings and inspection');
+          if (await js(`!!(${byName('Frame operative opening')})`)) await press('Frame operative opening');
+          await captureView('operative');
+          const angle = Number(await js(`(${byName('Viewing angle')})?.value`));
+          await setv('Viewing angle', Math.min(65, angle + 24));
+          await captureView('oblique');
+          await setv('Viewing angle', angle);
+        }
+        if (saveReopen && report.episode.endDisplay) {
+          const outcome = report.persistence = {path: savePath};
+          const declarations = () => js(`({
+            labels: Object.fromEntries(['Stepping law','Removal model','Fluid law'].map(label=>
+              [label,document.querySelector('[aria-label="'+label+'"]')?.textContent??null])),
+            integrated: JSON.parse(document.querySelector('[aria-label="Integrated configuration"]')?.dataset.integratedStatus??'null')
+          })`);
+          const menu = label => Menu.getApplicationMenu().items.find(item => item.label === 'File')
+            .submenu.items.find(item => item.label === label).click();
+          try {
+            const before = outcome.before = {display: await snapshot(), declarations: await declarations()};
+            menu('Save Workspace…');
+            await wait(() => {
+              if (report.savedEpisode?.error) throw Error(report.savedEpisode.error);
+              return report.savedEpisode?.result?.saved;
+            }, 'practice workspace saved', 60000);
+            await until("document.body.innerText.includes('Workspace saved locally')", 10000);
+            await paint();
+            const openedAt = wall();
+            menu('Open Case…');
+            await wait(() => {
+              if (report.loadedEpisode?.error) throw Error(report.loadedEpisode.error);
+              return report.loadedEpisode?.caseHash;
+            }, 'saved practice workspace loaded', 60000);
+            await press('Rehearse');
+            let inspection;
+            await wait(() => {
+              inspection = report.ipc.find(row => ['inspect','resumeSavedState'].includes(row.command) && row.started >= report.loadedEpisode.completed);
+              return inspection;
+            }, 'saved practice workspace inspected', 60000);
+            if (inspection.error?.includes('CACHE_MISS')) {
+              outcome.reopenMode = 'saved checkpoint resume';
+              await until(`!!(${byName(resumeLabel)})`, 10000);
+              await choose('Practice stepping law', stepping);
+              await press(resumeLabel);
+            } else {
+              if (inspection.error) throw Error(inspection.error);
+              assert.equal(inspection.stateId, before.display.stateId, 'Workspace opened at its saved endpoint');
+              outcome.reopenMode = inspection.command === 'resumeSavedState' ? 'prepared field resume' : 'verified workspace';
+            }
+            await ready(before.display.stateId, 60000);
+            await paint();
+            outcome.reopenMs = wall() - openedAt;
+            outcome.reopened = {display: await snapshot(), declarations: await declarations()};
+            const {recorded, tools: reopenedTools} = outcome.reopened.display;
+            assert.deepEqual(recorded?.subSamples, before.display.recorded?.subSamples, 'Reopened sub-cell removal ledger');
+            assert.deepEqual(reopenedTools, before.display.tools, 'Reopened tools');
+            assert.deepEqual(outcome.reopened.declarations, before.declarations, 'Reopened model labels');
+            outcome.reopened.removedSubSamplesSinceStart =
+              (recorded?.subSamples ?? 0) - (report.episode.startDisplay?.recorded?.subSamples ?? 0);
+            await hand('right');
+            if (await js(`!!(${byName('Deactivate tool')})`)) {
+              await press('Jog and commit');
+              const mark = report.ipc.length;
+              await press('Deactivate tool');
+              await wait(() => {
+                const row = report.ipc.slice(mark).find(r => r.command === 'step');
+                if (!row) return false;
+                outcome.reopenDeactivation = {status: row.status, reason: row.reason ?? row.error, stateId: row.stateId};
+                if (row.status !== 'accepted') throw Error(row.reason ?? row.error ?? 'Reopened instrument deactivation failed');
+                return true;
+              }, 'reopened instrument deactivation', 15000);
+              await ready(outcome.reopenDeactivation.stateId, 15000);
+            }
+            await press('Live manipulation');
+            await press('Take instrument');
+            const original = reopenedTools.right.position;
+            const pad = 'document.querySelector(\'[aria-label="Manipulation pad"]\')';
+            await until(`document.activeElement===${pad}`, 5000);
+            await send('dispatchKeyEvent', {type: 'keyDown', code: 'KeyS', key: 's', windowsVirtualKeyCode: 83});
+            try {
+              await wait(() => js(`(()=>{const p=globalThis.__resectionlabEpisode?.poses.newest?.slots?.right?.position;
+                return p&&Math.hypot(...p.map((v,i)=>v-${q(original)}[i]))>.1})()`), 'physical travel after reopening', 5000);
+            } finally {
+              await send('dispatchKeyEvent', {type: 'keyUp', code: 'KeyS', key: 's', windowsVirtualKeyCode: 83});
+              await press('Put down instrument');
+              if (await js(`!!(${byName('End episode')})`)) await press('End episode');
+            }
+            await wait(async () => {
+              const end = await snapshot();
+              if (!end.stateId || end.stateId.startsWith('episode:') || end.stateId === before.display.stateId
+                || end.stateId !== end.panelStateId || end.deferredPending === '1') return false;
+              const tip = end.tools.right?.position;
+              if (!tip || Math.hypot(...tip.map((value, index) => value - original[index])) <= .1) return false;
+              outcome.continued = end;
+              return true;
+            }, 'continued endpoint drawn', 50000);
+          } catch (error) { outcome.error = String(error.stack ?? error); }
         }
         persist();
       } else if (scenario) await runScenario({aim, tools, setv, paint});
@@ -1971,14 +2238,34 @@ app.on('browser-window-created', (_, win) => {
         const start=e.startDisplay?.recorded,end=e.endDisplay?.recorded;
         const removal=(end?.subSamples??end?.cells??0)-(start?.subSamples??start?.cells??0);
         report.manipulationChecks = {sessionCompleted: !e.error&&!m?.failure, episodeRan: !!m && m.poses > 0, goalsSent: !!m && m.meter.inputs > 0,
-          physicalCoverage:e.coverage.passed,
+          physicalCoverage:cutRevisit?require('./live-episode-session.cjs').cutRevisitCoverage(e):e.coverage.passed,
           bothHandsMoved:['left','right'].every(slot=>e.phases.some(p=>p.slot===slot&&p.maxMm>.1)),
           cutActivated:acceptedGoal('activate','right'),cutReleased:acceptedGoal('deactivate','right'),
           carved:removal>0,exchanged:e.outcomes.some(o=>o.goal==='exchange'&&o.slot==='left'&&o.outcomeClass==='accepted'&&o.confirmed),
-          withdrew:acceptedGoal('withdraw','right'),returned:acceptedGoal('place','right')&&e.outcomes.some(o=>o.phase==='return-to-field'&&o.inserted&&o.travelTowardFieldMm>1),
+          withdrew:acceptedGoal('withdraw','right'),returned:acceptedGoal('place','right')&&e.outcomes.some(o=>o.phase==='return-to-field'&&
+            o.outcomeClass==='accepted'&&o.inserted&&o.travelTowardFieldMm>1),
+          handCardsAgree:e.outcomes.filter(o=>o.handCard).every(o=>o.handCard.matched),
           endedCleanly:!!e.endDisplay&&e.ends?.length===1&&e.ends[0].episodeId===m?.episodeId&&!e.ends[0].failure&&
             e.ends[0].summary?.status==='stopped'&&e.ends[0].summary.stateId===e.endDisplay.stateId};
-        if(recordMs>0)report.manipulationChecks.videoDuration=e.recording.seconds>=60;
+        const approach = e.outcomes.find(o => o.phase === 'inactive-approach');
+        if (approach) report.manipulationChecks.approached = cutRevisit ? approach.outcomeClass==='accepted'&&approach.travelMm>.1 :
+          m?.meter.matches.some(row => row.seq === approach.setSeq && row.episodeId === approach.episodeId && row.slot === approach.slot && row.effect === 'move');
+        if(recordMs>0&&!cutRevisit)report.manipulationChecks.videoDuration=e.recording.seconds>=scenarioSeconds;
+        if(cutRevisit) {
+          delete report.manipulationChecks.bothHandsMoved;
+          delete report.manipulationChecks.exchanged;
+          delete report.manipulationChecks.cutActivated;
+          delete report.manipulationChecks.cutReleased;
+          const operative = e.recording?.milestoneStills.filter(still=>still.view==='operative') ?? [];
+          const first = operative[0]?.camera;
+          report.manipulationChecks.operativeCameraStable = operative.length===6 && !!first &&
+            operative.every(({camera})=>camera&&['position','target','up'].every(key=>
+              camera[key].every((value,i)=>Math.abs(value-first[key][i])<1e-4)));
+        }
+        if(saveReopen){
+          report.manipulationChecks.savedReopenedContinued=!!report.persistence?.continued&&!report.persistence?.error;
+          report.manipulationChecks.reopenedCavity=report.persistence?.reopened?.removedSubSamplesSinceStart>0;
+        }
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
       } else if (scenario) {
         const sc = report.scenario;

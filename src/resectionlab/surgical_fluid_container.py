@@ -69,6 +69,8 @@ REFERENCE = 'fluid-container'
 # RESECTIONLAB_REFERENCE_PATHS name: locate displaced edited sources with ``surgical_removal_field.locations``
 # (one occupancy pass over every raster cell) instead of over the cells that can hold them (``source_cells``).
 LOCATIONS_REFERENCE = 'fluid-container-locations'
+EXTEND_REFERENCE = 'fluid-container-pia-noop'
+EXTERIOR_ADJACENCY_REFERENCE = 'fluid-container-pia-adjacency'
 
 
 def _holders(occupancy, sources):
@@ -255,6 +257,19 @@ def _geometry(engine):
     return geometry(engine)
 
 
+def _exterior_adjacent(cells, shape, free_raster):
+    """One occupancy query for the valid faces of these clipped cells."""
+    x, y, z = shape
+    cells = np.asarray(cells, dtype=np.int64)
+    ii, rest = np.divmod(cells, y * z)
+    jj, kk = np.divmod(rest, z)
+    valid = np.stack((ii > 0, ii < x - 1, jj > 0, jj < y - 1, kk > 0, kk < z - 1), axis=1)
+    faces = cells[:, None] + np.array((-y * z, y * z, -z, z, -1, 1), dtype=np.int64)
+    free = np.zeros(valid.shape, dtype=bool)
+    free[valid] = free_raster(faces[valid])
+    return cells[free.any(axis=1)].tolist()
+
+
 def exterior_open(engine, found, occupancy, tag, cells, free_raster, capacity_q, geo):
     """Pia-clipped only: never-edited clipped/exterior pial cells face-adjacent to a free raster cell."""
     from . import surgical_material_boundary as boundary
@@ -276,14 +291,17 @@ def exterior_open(engine, found, occupancy, tag, cells, free_raster, capacity_q,
             status = tab.status(candidates)
             clipped = [c for c, s in zip(candidates, status) if s in (boundary.CLIPPED, boundary.EXTERIOR)]
             if clipped:
-                X, Y, Z = geo.shape
-                adjacent = []
-                for c in clipped:
-                    i, rest = divmod(c, Y * Z); j, k = divmod(rest, Z)
-                    around = [m for m, ok in ((c - Y * Z, i > 0), (c + Y * Z, i < X - 1), (c - Z, j > 0),
-                                              (c + Z, j < Y - 1), (c - 1, k > 0), (c + 1, k < Z - 1)) if ok]
-                    if free_raster(np.asarray(around, dtype=np.int64)).any():
-                        adjacent.append(c)
+                if len(clipped) > 1 and not reference_paths.use_reference(EXTERIOR_ADJACENCY_REFERENCE):
+                    adjacent = _exterior_adjacent(clipped, geo.shape, free_raster)
+                else:
+                    X, Y, Z = geo.shape
+                    adjacent = []
+                    for c in clipped:
+                        i, rest = divmod(c, Y * Z); j, k = divmod(rest, Z)
+                        around = [m for m, ok in ((c - Y * Z, i > 0), (c + Y * Z, i < X - 1), (c - Z, j > 0),
+                                                  (c + Z, j < Y - 1), (c - 1, k > 0), (c + 1, k < Z - 1)) if ok]
+                        if free_raster(np.asarray(around, dtype=np.int64)).any():
+                            adjacent.append(c)
                 if adjacent:
                     _, initial, _ = tab.info(adjacent)
                     dz = _offsets(geo, found.n)
@@ -315,6 +333,7 @@ class ContainerLookup(FreeLookup):
         n = self.found.n if self.found is not None else 1
         self.reference = self.found is None or reference_paths.use_reference(REFERENCE) or n * n > 64
         self._built, self._arr, self._extended = -1, None, set()
+        self._reuse_exterior = not reference_paths.use_reference(EXTEND_REFERENCE)
 
     def _raster(self, cells):
         return FreeLookup.many(self, cells)
@@ -339,7 +358,7 @@ class ContainerLookup(FreeLookup):
             if base(cell):
                 return z
             if pia and cell not in partial:
-                self._extend([cell])
+                self._extend_one(cell)
             entry = partial.get(cell)
             return z if entry is None else z + self._lift(entry)
         return key
@@ -414,7 +433,7 @@ class ContainerLookup(FreeLookup):
 
     def _extend_on_miss(self, cell):
         """Pia-clipped only: extend lazily to ``cell`` and return (lift, six face words), or None."""
-        self._extend([cell])
+        self._extend_one(int(cell))
         entry = self.partial.get(int(cell))
         if entry is None:
             return None
@@ -462,11 +481,29 @@ class ContainerLookup(FreeLookup):
         """Lazily add never-edited pia-clipped exterior cells (pia-clipped boundary only)."""
         if not self.pia or not len(cells):
             return
-        todo = [c for c in np.asarray(cells, dtype=np.int64).tolist() if c not in self.partial]
+        extended = self._extended if self._reuse_exterior else ()
+        todo = [c for c in np.asarray(cells, dtype=np.int64).tolist() if c not in self.partial and c not in extended]
         if todo:
             self._extended.update(todo)
             self.partial.update(exterior_open(self.engine, self.found, self.occupancy, self.tag, todo, self._raster,
                                               self.capacity_q, self.geo))
+
+    def _extend_one(self, cell):
+        if not self._reuse_exterior:
+            self._extend([cell])
+            return
+        if not self.pia or cell in self.partial or cell in self._extended:
+            return
+        # The table keeps both outcomes for this raster tag. A scalar flood
+        # read can reuse either without building a one-element NumPy query.
+        memo = self.found.exterior.get(self.tag)
+        if memo is None or cell not in memo:
+            self._extend([cell])
+            return
+        self._extended.add(cell)
+        entry = memo[cell]
+        if entry is not None:
+            self.partial[cell] = entry
 
     def many(self, cells):
         if self.reference:
@@ -507,7 +544,7 @@ class ContainerLookup(FreeLookup):
             if base(cell):
                 return True
             if self.pia and cell not in partial:
-                self._extend([cell])
+                self._extend_one(cell)
             return cell in partial and cell not in blocked
         return free_at
 

@@ -16,6 +16,11 @@ These additions use the existing JSON event envelope and binary stream schemas.
 
 An `episodeInput` result is `{episodeId, accepted, inputSeq}`. An accepted command gets a positive integer sequence scoped to this episode. A request for a missing or stopping episode gets `accepted: false` and `inputSeq: null`. Invalid command arguments still return an error.
 
+In a goal's parameters, send `suctionTractionShiftRevision` and
+`suctionTractionAcquisitionRevision` as JSON integers. The episode parser
+preserves those numeric types through both validations of the goal. The
+engine validates the revision value and the instrument state at execution.
+
 Every `goal` event carries `inputSeq` and `setSeq`. `setSeq` identifies the original `setGoal`. `inputSeq` identifies the command that ended the goal when it was cancelled by `cancelGoal` or `stopEpisode`, and equals `setSeq` for other endings. An exchange or a refused `setGoal` carries its own sequence in both fields. A cancellation issued for an empty slot generates no goal event.
 
 The existing u64 at binary header offset 24 gives the most recently applied mailbox sequence (0 before the first command). It can advance past a goal's sequence, for example when processing a FIELD acknowledgement. A terminal FIELD and END reflect the applied stop command when there was one. Match individual inputs to goal events by their sequences.
@@ -31,6 +36,59 @@ History entries can carry `goalRows` for provenance. Each row is `[tickIndexInRu
 Each 112-byte slot still starts at payload offset `88 + slotIndex * 112`. The new little-endian layout is `<16s32sdddddddBB6x`. The slot flag byte at offset 104 keeps bits 1, 2, 4 and 8. Bit 16 means the control reported contact or cutting dwell. Bit 32 means that contact limited or stopped the control. Offset 105 is the control's outcome-class byte, using the existing class codes from the POSE header. 255 represents an absent or unclassified control. Bytes 106 through 111 are padding.
 
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
+
+### Input effect evidence
+
+When `started.inputEffects` is true, the same ordered JSON lane also carries
+`{kind: "inputEffects", revision, effects: [...]}`. Each row names the hand
+(`slot`) and the mailbox command (`inputSeq`). A populated revision names the
+tick that sampled the goal, including a sampled goal that produced no control.
+An exchange runs between ticks. Its row names the next POSE revision, where the
+committed exchange will first appear. Mailbox refusals, cancellation and
+replacement before sampling use a null revision.
+
+A controlled tick reports `status`, `operation`, `outcomeClass`,
+`removedSubSamples`, `removedCells` (newly emptied source cells), `movedMm`
+(accepted tip displacement), `rotated`, `toolStateChanged`, `aspiratedMm3`, and
+`contactStop` when applicable. The accepted control and its own dwell supply the
+effects for that hand. CUSA apply also reports `materialChanged` and
+`liquidChanged` from accepted effects and the retained-field comparison.
+An absent cutting target or a stable material field can establish zero retained
+material change. A field stamp alone does not prove a visible change. Irrigation
+can be aspirated within the same control with no retained liquid change. These live
+rows stay ephemeral across replay, saving, and cache publication.
+
+A zero-effect row can carry an explicit `noEffectReason`, such as
+`TARGET_ALREADY_REACHED`, `NO_TISSUE_IN_CUTTING_REGION`, or the engine's refusal
+reason. `noRemovalReason` describes the removal component of an apply that can
+also move the tool or aspirate liquid. An unclassified outcome can have zero
+known measured components and no reason. The meter keeps it unexplained.
+A `cancelled` row for a cancel command names the goal it ended (`setSeq`).
+`NO_GOAL_TO_CANCEL` records an empty hand's cancel request. A goal displaced
+before sampling has its own `superseded` row.
+
+### Latency stamps
+
+Set `RESSECTIONLAB_EPISODE_LATENCY=1` for the hidden episode capture. Each
+relevant command's `inputTiming` event names `inputSeq`, `slot` and the first
+sampling revision, with `mailboxEpochMs`, `tickStartEpochMs`, `tickEndEpochMs`
+and `owedTicks`. Owed ticks are the real-time pacing debt when the writer
+samples the goal. An exchange supplies the start and end of the between-tick
+action and a null debt. The writer records the tick start and end in the
+existing POSE time fields. The optional final eight bytes of the binary
+header, after the padded loop ID, hold a little-endian float64 publication time
+in epoch milliseconds. It times enqueueing the complete POSE or FIELD for
+binary delivery. The main process then stamps receipt of the complete frame.
+The renderer records receipt, admission, submission and the completed fence.
+The hidden capture calibrates the renderer clock against main. Cross-process
+differences near zero can be signed within that calibration error.
+
+When `started.prioritizeCutWall` is true, the first positive removal for each
+goal requests a complete wall sample ahead of the regular interval. The writer
+can still defer a label-wall sample while its worker is occupied. The next
+available sample covers the newest accepted state. A changed wall enters the
+same cumulative FIELD lane and carries its actual sampled revision.
+`episode-first-cut-wall` selects the ordinary interval for every sample.
 
 ### 5. Instruments at start
 
@@ -62,9 +120,42 @@ For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit
 
 A terminal `wallDigest {revision, bandDigest}` names the authoritative digest of the entire wall for that wall revision. `requestView` can also return the full material-boundary packet with its digest. During play, the FIELD record revision identifies the wall. `started.fieldIntervalsSeconds.materialBoundaryV1` declares the sampling interval. The label-wall reader uses the owner's dirty journal when available and takes a detached sample when the cursor is invalidated. No interpolated or partially rebuilt wall is published. The final worker flush includes the endpoint even when the last ordinary interval was skipped.
 
+For an owned mask wall the cursor also reads the removal store's per-source revisions, including tombstones. Journal lineage must continue across accepted writes. On a lost cursor the publisher rebuilds and establishes a new cursor. On ordinary writes it packs only affected rows and edits band membership around added or dropped sites. `episode-wall-owned-rows` restores snapshot comparison for the mask layout. The label layout continues to use the label-specific occupancy and carrier dependencies.
+
 `cutBoundaryTransportV1` is another ordered JSON `viewField` when the transport model has a value, with the rules in item 7.
 
 For a KEYED row, pad the key group and the deleted-key group independently to eight bytes. Row data immediately precedes the deleted-key group. With an odd U32 row width, deletions can begin at a four-byte boundary. The outer SECTION's byte count excludes its final alignment padding.
+
+### Preparation and reader backpressure
+
+Before the pacing clock starts, the episode validates the scene source and prepares the pial table for the admitted Hex8 owners, the rest-space owner binding, and the stable pial-band rows. Motion and new topology still use the current state. The rest-space binding is reusable only with the same scene table, ordered owners and removed cells. The band reads exact projected voxel coordinates without constructing the dense RAS contact projection. The patch overlays base motion at fixed row indices, including vertices it returns to rest. `episode-publication-cold`, `episode-pial-binding`, `episode-pial-display-rows` and `episode-pial-band-overlay` select the respective reference paths.
+
+With a binary reader the writer coalesces FIELD work while a sent frame awaits acknowledgement. It can postpone an entire cortical sample until the acknowledgement or the 20-tick resend interval. A first cut can request the next cortical sample earlier than its usual cadence. The newest buffers are compared with the acknowledged base, and the resend remains cumulative. All accepted POSE revisions still travel, and each typed record retains its own content revision. The terminal FIELD samples the committed endpoint and precedes END even when the reader has already acknowledged all displayed values. `episode-field-coalescing` restores immediate sends on each field change.
+
+### Coherent cortical samples
+
+When `started.coherentCortex` is true, FIELD metadata can include
+`cortex: {revision, fields}`. The revision certifies one engine state for the
+pial positions, moved raster, removed cells, local deformation, material wall,
+brain shift, source vacancy and cut transport. The first sample carries the
+three JSON fields `brainShiftV1`, `sourceVacancyV1` and
+`cutBoundaryTransportV1`. A later sample can carry only the JSON values changed
+since the acknowledged FIELD base. A null explicitly withdraws a field.
+The same base applies to the typed records in the frame. An unchanged typed
+record retains its content revision, including when the writer verifies the
+wall rows against a newer state. Its content revision is distinct from the
+sample revision.
+
+If a label-wall build takes a worker, the other members are read from that
+build's fork before the sample is published. The other JSON view fields and
+the instrument POSE lane keep their own cadence. The renderer binds the
+source-vacancy packet to the cortical sample and verifies the scene identity.
+It holds the installed cortical sample while the material band prepares and
+installs the new positions, wall, shift and clips in the same display task.
+The settled wall age uses the cortical sample revision. `episode-cortical-sample`
+selects the earlier independent sampling for differential runs.
+
+`RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1` adds an opt-in terminal receipt for tick kind, accepted operations, refusals, mailbox time, synchronous phases, field ages and typed section bytes. The pial timings separate base motion, the current cut transport and binding, including table reads for newly encountered owners. Derived JSON samples carry their own worker build time and payload byte counts in the receipt. Those JSON bytes exclude the sidecar's outer event wrapper. The existing display counters still measure renderer delivery and GPU settlement separately.
 
 ## Material boundary view schema v3
 
@@ -91,7 +182,7 @@ The current `cutBoundaryTransportV1` packet supplies a majority element id per s
 
 ## Material wall stream API
 
-Use these four functions in `resectionlab.surgical_material_boundary` for the declared label boundary, on the episode writer thread after commit.
+Use these four functions in `resectionlab.surgical_material_boundary` for the declared label boundary, on the episode writer thread after acceptance. The owned mask publisher shares the cursor and change functions and retains its mask-specific row packing.
 
 - `wall_cells(engine)` returns the sorted, unique `int64[K]` source ids in the current wall. It unions the band, the displaced bodies and the skin rows of their vacant neighbours.
 - `wall_rows(engine, cells)` returns `(label, vacant, f, g, carrier)` in the supplied cell order, including an empty input. The dtypes and shapes are `uint16[K]`, `bool[K]`, and three `int8[K,S]` arrays, where S = n³. A displaced row retains its original label and has `vacant=True`. Use the encoded f and g directly. Carrier values are -1 (not carried), -2 (no carrier) or a fine-lattice offset index 0–63. See RENDERER-V3.md.

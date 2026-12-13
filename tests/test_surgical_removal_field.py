@@ -149,7 +149,8 @@ def test_scene_declaration_enables_the_field_in_state():
     field = rf.state(engine)
     assert field['declaration'] == rf.validate(declaration())
     assert field['cells'] == {} and field['removedSubSamples'] == 0
-    assert json.loads(json.dumps(engine.state)) == engine.state
+    exported = engine.snapshot()['checkpoint']['state']
+    assert json.loads(json.dumps(exported)) == engine.state
 
 
 def test_rate_law_maps_v4_capacity_onto_sub_samples_exactly():

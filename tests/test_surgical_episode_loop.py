@@ -9,7 +9,7 @@ from resectionlab import surgical_world_clock as world_clock
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_episode_loop import CHECKPOINT_PERIOD_S, EpisodeLoop, validate_goal
 
-from test_surgical_stepping_revision_3 import CUT, coupon, pose
+from test_surgical_stepping_revision_3 import CUT, coupon, pose, prepared
 
 DOWN = [1., 0., 0., 0.]
 
@@ -63,6 +63,30 @@ def goals_episode(loop):
     loop.set_goal({'kind': 'withdraw', 'slot': 'left', 'distanceMm': 5.}); until_idle()
     loop.set_goal({'kind': 'move', 'slot': 'right', 'pose': pose([-8., 60., 84.8])}); until_idle()
     loop.run(ticks=20)
+
+
+def test_tick_effects_are_per_hand_and_excluded_from_the_recording():
+    observed = prepared(3, opened=True)
+    stock = observed.fork()
+    controls = [{'slot': 'left', 'operation': 'move', 'path': [pose([12., 60.15, 90.])]},
+                {'slot': 'right', 'operation': 'apply', 'parameters': CUT}]
+    action = world_clock.quantum_of({}, controls)
+    before = (stock.state_id, stock.state['elapsedSeconds'], set(stock.state['removed']))
+    evidence = {}
+    with_evidence = observed.tick_uncommitted(action, control_evidence=evidence)
+    without = stock.tick_uncommitted(action)
+    assert with_evidence == without
+    assert evidence['left']['movedMm'] == pytest.approx(.15)
+    assert evidence['left']['removedSubSamples'] == evidence['left']['removedCells'] == 0
+    removed = [row['removalFieldV1']['carvedSubSamples'] for row in without['events']
+               if row['kind'] == 'cusa_contact' and 'removalFieldV1' in row]
+    assert removed and evidence['right']['removedSubSamples'] == sum(removed)
+    assert evidence['right']['movedMm'] == 0
+    assert '_episode_control_evidence' not in observed.__dict__
+    commit = {'slot': 'left', 'operation': 'quanta', 'controls': [with_evidence['action']['controls']]}
+    for engine, outcome in ((observed, with_evidence), (stock, without)):
+        engine.commit_ticks(commit, [outcome], before_id=before[0], before_time=before[1], before_removed=before[2])
+    assert observed.snapshot() == stock.snapshot()
 
 
 def test_the_episode_loop_records_compact_actions_that_replay_to_the_same_ids():
@@ -127,6 +151,45 @@ def test_goals_are_validated():
             validate_goal(bad)
     with pytest.raises(ValueError, match='EPISODE_LOOP_REQUIRES_STEPPING_REVISION_3'):
         EpisodeLoop(coupon(2))
+
+
+def test_episode_grip_preserves_integer_revision_and_replays():
+    from resectionlab import surgical_suction_traction as suction
+    from tests.test_surgical_suction_traction import engage, run, scene
+
+    engine = SurgicalEngine(scene())
+    run(engine, [{'slot': 'left', 'operation': 'configure', 'duration': .1,
+                  'clockRevision': 1, 'steppingRevision': 3}, *engage(.2),
+                 {'slot': 'left', 'operation': 'deactivate', 'duration': .1}])
+    assert 'left' not in engine.state['holds']
+    reference = engine.fork()
+    replay = engine.fork()
+    goal = {'slot': 'left', 'kind': 'activate',
+            'parameters': {'aspiration': .2, suction.SHIFT_REVISION_PARAMETER: suction.HOLD_FRAME_REVISION}}
+    control = {'slot': 'left', 'operation': 'activate', 'parameters': goal['parameters']}
+    expected = reference.step({'slot': 'left', 'operation': 'quanta', 'controls': [[control]]})
+    assert expected['status'] == 'accepted', expected.get('reason')
+
+    loop = EpisodeLoop(engine, report_control_effects=True)
+    loop.set_goal(goal, 1)
+    row = loop.step()
+    assert row['effects']['left']['status'] == 'accepted', row['effects']['left']
+    assert 'scenarioShiftAtGripMm' in engine.state['holds']['left']
+    assert loop.close() == expected['stateId']
+    assert len(loop.commits) == 1
+    action = engine.actions[-1]
+    recorded = action['controls'][0][0]['parameters'][suction.SHIFT_REVISION_PARAMETER]
+    assert type(recorded) is int
+    assert replay.step(action)['stateId'] == loop.commits[0]['stateId']
+
+    float_goal = {**goal, 'parameters': {**goal['parameters'], suction.SHIFT_REVISION_PARAMETER: 1.0}}
+    invalid = EpisodeLoop(reference)
+    invalid.set_goal(float_goal, 2)
+    invalid.step()
+    assert invalid.ended[-1].status == 'refused'
+    assert 'INVALID_SUCTION_TRACTION_SHIFT_REVISION' in invalid.ended[-1].reason
+    acquisition_goal = {**goal, 'parameters': {suction.ACQUISITION_REVISION_PARAMETER: suction.ACQUISITION_REVISION}}
+    assert type(validate_goal(acquisition_goal)['parameters'][suction.ACQUISITION_REVISION_PARAMETER]) is int
 
 
 def test_a_goal_that_presses_a_tube_into_a_wall_ends_partial_at_the_tube_limit(monkeypatch):
@@ -279,3 +342,136 @@ def test_replacing_then_cancelling_a_goal_before_the_next_tick_records_the_end()
     loop.step()
     loop.close()
     assert engine.history[-1]['goalRows'] == [[0, 'right', 'end', 1, {'status': 'replaced'}]]
+
+
+def test_scene_scope_bounds_proofs_and_keeps_each_commit_id(monkeypatch):
+    from resectionlab import reference_paths, surgical_scene
+    from resectionlab.surgical_episode_loop import SCENE_PROOF_REFERENCE
+
+    start = coupon(3)
+    original = surgical_scene.SurgicalScene._metadata_proof
+    calls = []
+
+    def prove(scene, value):
+        calls.append(scene)
+        return original(scene, value)
+
+    monkeypatch.setattr(surgical_scene.SurgicalScene, '_metadata_proof', prove)
+    checked = []
+    counts = []
+    for switched in (False, True):
+        monkeypatch.setattr(reference_paths, 'use_reference', lambda name: switched and name == SCENE_PROOF_REFERENCE)
+        loop = EpisodeLoop(start.fork())
+        calls.clear()
+        with loop.scene_scope(exclusive=True):
+            loop.run(ticks=120)
+            loop.close()
+        checked.append([row['stateId'] for row in loop.commits])
+        counts.append(len(calls))
+    assert checked[0] == checked[1]
+    assert counts[0] <= 7 and counts[1] >= 120, counts
+
+
+def test_trusted_episode_ledger_bytes_end_at_the_foreign_boundary():
+    from resectionlab import surgical_engine
+
+    if not surgical_engine.native_backend.canonical_bytes_available():
+        pytest.skip('canonical bytes extension unavailable')
+    loop = EpisodeLoop(coupon(3))
+    value = {'scene': '', 'state': {'observations': [{'index': i} for i in range(80)]}}
+    with loop.scene_scope(exclusive=True, trusted_callbacks=True):
+        with loop._ledger_digest_scope():
+            before = surgical_engine._chunked_owned_digest(value)
+        assert loop._ledger_bytes
+        with loop.foreign_scene_code():
+            value['state']['observations'][0]['index'] = -1
+        assert loop._ledger_bytes == {}
+        with loop._ledger_digest_scope():
+            after = surgical_engine._chunked_owned_digest(value)
+        assert after != before and after == surgical_engine._owned_digest_reference(value)
+    assert loop._ledger_bytes is None
+
+
+def test_scene_edit_is_fatal_before_the_next_periodic_publication(monkeypatch):
+    from resectionlab.surgical_episode_loop import EpisodeSceneChanged, SCENE_PROOF_INTERVAL_TICKS
+
+    engine = coupon(3)
+    published = []
+    loop = EpisodeLoop(engine, publish=lambda revision, *_: published.append(revision))
+    original = world_clock.world_tick
+
+    def world_tick(*args, **kwargs):
+        if loop.revision == 4:
+            engine.scene.properties['injectedEdit'] = True
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(world_clock, 'world_tick', world_tick)
+    monkeypatch.setattr(world_clock, '_awake_before_tick', lambda engine: ['sources'])
+    try:
+        with pytest.raises(EpisodeSceneChanged, match='Source scene changed'):
+            with loop.scene_scope(exclusive=True, trusted_callbacks=True):
+                loop.run(ticks=45)
+        assert published == list(range(1, SCENE_PROOF_INTERVAL_TICKS))
+        assert not loop.commits
+    finally:
+        engine.scene.properties.pop('injectedEdit', None)
+    with pytest.raises(EpisodeSceneChanged):
+        loop.close()
+
+
+@pytest.mark.parametrize('boundary', ['publish', 'until', 'exchange'])
+def test_untrusted_episode_boundaries_are_revalidated(boundary):
+    from resectionlab.surgical_episode_loop import EpisodeSceneChanged
+    from resectionlab.surgical_scene import metadata_scope_open
+
+    engine = coupon(3)
+
+    def mutate(*args):
+        assert not metadata_scope_open()
+        with loop.scene_scope(exclusive=True):
+            assert not metadata_scope_open()
+        engine.scene.properties['injectedEdit'] = True
+
+    loop = EpisodeLoop(engine, publish=mutate if boundary == 'publish' else None)
+    try:
+        with pytest.raises(EpisodeSceneChanged, match='Source scene changed'):
+            with loop.scene_scope(exclusive=True):
+                if boundary == 'exchange':
+                    engine.scene.properties['injectedEdit'] = True
+                    loop.set_goal({'slot': 'right', 'kind': 'exchange', 'instrument': 'cusa'})
+                else:
+                    loop.run(ticks=1, until=mutate if boundary == 'until' else None)
+        assert not loop.commits
+    finally:
+        engine.scene.properties.pop('injectedEdit', None)
+
+
+def test_scene_error_from_the_reference_tick_is_not_a_control_refusal(monkeypatch):
+    from resectionlab.surgical_episode_loop import EpisodeSceneChanged
+
+    engine = coupon(3)
+    loop = EpisodeLoop(engine)
+    loop.set_goal({'kind': 'activate', 'slot': 'right'})
+
+    def fail(action):
+        raise ValueError('Source scene changed; construct a newly versioned scene before cached replay')
+
+    monkeypatch.setattr(engine, 'tick_uncommitted', fail)
+    with pytest.raises(EpisodeSceneChanged, match='Source scene changed'):
+        loop.step()
+    assert not loop.ended
+
+
+def test_scene_error_during_exchange_install_is_fatal():
+    from resectionlab.surgical_episode_loop import EpisodeSceneChanged
+    from resectionlab.surgical_scene import _SCENE_CHANGED
+
+    def install(result, action):
+        raise ValueError(_SCENE_CHANGED)
+
+    loop = EpisodeLoop(coupon(3), on_commit=install)
+    with pytest.raises(EpisodeSceneChanged, match='Source scene changed'):
+        with loop.scene_scope(exclusive=True, trusted_callbacks=True):
+            loop.set_goal({'slot': 'right', 'kind': 'exchange', 'instrument': 'cusa'})
+    with pytest.raises(EpisodeSceneChanged):
+        loop.close()

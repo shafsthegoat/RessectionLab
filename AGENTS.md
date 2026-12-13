@@ -91,6 +91,7 @@ constraints and evaluation. It is a research prototype, not a medical device.
 
 **Status, goals and planning**
 - [Current status](docs/current-status.md): maintained entry point and evidence limits
+- [Patient to surgery: gates, shared contract and handoff](docs/patient-to-surgery-gates.md) and [paused branch preservation notice](DO-NOT-DELETE.md)
 - [Decision-system objective](docs/decision-system-objective.md) and [progress](docs/decision-system-progress.md)
 - [Supratentorial procedure policy](docs/supratentorial-procedure-policy.md): what an acquired case needs before a full procedure
 - [Approach comparison checkpoint](docs/approach-comparison-checkpoint.md): native comparisons and evidence-aware planning

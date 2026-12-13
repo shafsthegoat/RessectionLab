@@ -62,6 +62,339 @@ inline double contract4(const double* lam, const double* x0, const double* x1, c
   return std::fma(lam[3], x3[d], acc);
 }
 
+// Each source has one slot. Independent order stamps reproduce each JSON map; emptied ids
+// are sorted by source. A dropped row keeps its revision without retaining its old material.
+constexpr std::uint8_t kMask = 1, kEmpty = 2, kFront = 4;
+using U32 = std::uint32_t;
+using U64 = std::uint64_t;
+using U8 = std::uint8_t;
+using I8 = std::int8_t;
+using CheckedIds = py::array_t<i64, py::array::c_style>;
+using CheckedWords = py::array_t<U32, py::array::c_style>;
+
+struct FieldPage {
+  std::unordered_map<i64, std::size_t> index;
+  std::vector<i64> cells;
+  std::vector<U8> flags;
+  std::vector<U32> masks;
+  std::vector<I8> front;
+  std::vector<U64> revision, mask_order, front_order;
+  U64 serial = 0, stamp = 0;
+};
+
+struct FieldColumn {
+  std::shared_ptr<const FieldPage> page;
+  std::string name;
+  py::ssize_t count, words;
+
+  template <class T>
+  py::buffer_info buffer(const std::vector<T>& values, py::ssize_t width = 0) const {
+    // The read-only exporter pins the allocation even when a sliced ndarray outlives the store.
+    static T empty{};
+    auto* address = values.empty() ? &empty : const_cast<T*>(values.data());
+    const auto rows = static_cast<py::ssize_t>(page->cells.size());
+    const py::ssize_t unit = sizeof(T);
+    if (width)
+      return {address, unit, py::format_descriptor<T>::format(), 2, {rows, width}, {width * unit, unit}, true};
+    return {address, unit, py::format_descriptor<T>::format(), 1, {rows}, {unit}, true};
+  }
+
+  py::buffer_info view() const {
+    if (name == "cells") return buffer(page->cells);
+    if (name == "flags") return buffer(page->flags);
+    if (name == "mask") return buffer(page->masks, words);
+    if (name == "uncut") return buffer(page->front, count);
+    if (name == "revision") return buffer(page->revision);
+    if (name == "maskOrder") return buffer(page->mask_order);
+    if (name == "frontOrder") return buffer(page->front_order);
+    throw py::key_error(name);
+  }
+};
+
+class FieldStore {
+ public:
+  FieldStore(int n, i64 limit) : n_(n), limit_(limit) {
+    if ((n != 2 && n != 4 && n != 8) || limit < 1) throw std::invalid_argument("invalid material store frame");
+    count_ = n * n * n;
+    words_ = (count_ + 31) / 32;
+  }
+
+  FieldStore fork() const { return *this; }
+  FieldColumn column(const std::string& name) const { return {page_, name, count_, words_}; }
+  U64 serial() const { return page_->serial; }
+  U64 stamp() const { return page_->stamp; }
+  static py::dict byte_counts() {
+    py::dict result;
+    result["forkColumns"] = cow_bytes_;
+    result["rowWrites"] = row_bytes_;
+    result["gatherOutputs"] = gather_bytes_;
+    return result;
+  }
+  int n() const { return n_; }
+  i64 limit() const { return limit_; }
+
+  std::size_t size(U8 kind) const {
+    check_kind(kind);
+    return sizes_[kind];
+  }
+
+  bool has(U8 kind, i64 cell) const {
+    check_kind(kind);
+    const auto it = page_->index.find(cell);
+    return it != page_->index.end() && (page_->flags[it->second] & kind) != 0;
+  }
+
+  py::list keys(U8 kind) const {
+    check_kind(kind);
+    std::vector<std::size_t> rows;
+    rows.reserve(sizes_[kind]);
+    for (std::size_t i = 0; i < page_->flags.size(); ++i)
+      if (page_->flags[i] & kind) rows.push_back(i);
+    if (kind == kEmpty) {
+      std::sort(rows.begin(), rows.end(), [this](auto a, auto b) { return page_->cells[a] < page_->cells[b]; });
+    } else {
+      const auto& order = kind == kMask ? page_->mask_order : page_->front_order;
+      std::sort(rows.begin(), rows.end(), [&order](auto a, auto b) { return order[a] < order[b]; });
+    }
+    py::list result;
+    for (auto i : rows) result.append(page_->cells[i]);
+    return result;
+  }
+
+  const I8* front(i64 cell) const {
+    const auto it = page_->index.find(cell);
+    if (it == page_->index.end() || !(page_->flags[it->second] & kFront)) return nullptr;
+    return page_->front.data() + it->second * count_;
+  }
+
+  py::list row(U8 kind, i64 cell) const {
+    if (!has(kind, cell) || kind == kEmpty) throw py::key_error(std::to_string(cell));
+    py::list result;
+    if (kind == kMask) {
+      const auto index = page_->index.at(cell);
+      for (int word = 0; word < words_; ++word) result.append(page_->masks[index * words_ + word]);
+    } else {
+      const I8* data = front(cell);
+      for (int i = 0; i < count_; i += 4) {
+        U32 word = 0;
+        for (int byte = 0; byte < 4; ++byte) word |= U32(static_cast<U8>(data[i + byte])) << (8 * byte);
+        result.append(word);
+      }
+    }
+    return result;
+  }
+
+  py::dict record(U8 kind) const {
+    py::dict result;
+    for (auto key : keys(kind)) {
+      const auto cell = py::cast<i64>(key);
+      result[py::str(std::to_string(cell))] = row(kind, cell);
+    }
+    return result;
+  }
+
+  void put(U8 kind, i64 cell, CheckedWords values) {
+    check_kind(kind);
+    const auto row = values.unchecked<1>();
+    const int width = kind == kMask ? words_ : kind == kFront ? count_ / 4 : 0;
+    if (cell < 0 || cell >= limit_ || row.shape(0) != width ||
+        reinterpret_cast<std::uintptr_t>(values.data()) % alignof(U32))
+      throw std::invalid_argument("invalid material row");
+    if (kind == kMask && count_ < 32 && row(0) >= (U32(1) << count_))
+      throw std::invalid_argument("material mask has padding bits");
+    const auto index = writable_slot(cell);
+    auto& flags = page_->flags[index];
+    if (!(flags & kind)) {
+      ++sizes_[kind];
+      if (kind == kMask) page_->mask_order[index] = page_->serial;
+      if (kind == kFront) page_->front_order[index] = page_->serial;
+    }
+    flags |= kind;
+    if (kind == kMask) {
+      std::copy_n(values.data(), words_, page_->masks.data() + words_ * index);
+      row_bytes_ += words_ * sizeof(U32);
+    } else if (kind == kFront) {
+      auto* out = reinterpret_cast<U8*>(page_->front.data() + count_ * index);
+      row_bytes_ += count_ * sizeof(I8);
+      for (int i = 0; i < width; ++i)
+        for (int byte = 0; byte < 4; ++byte) out[4 * i + byte] = static_cast<U8>(row(i) >> (8 * byte));
+    }
+  }
+
+  void put_front(CheckedIds ids, py::array_t<I8, py::array::c_style> values) {
+    const auto cells = checked_sources(ids);
+    const auto rows = values.unchecked<2>();
+    if (rows.shape(0) != cells.shape(0) || rows.shape(1) != count_)
+      throw std::invalid_argument("invalid uncut distance span");
+    for (py::ssize_t i = 0; i < cells.shape(0); ++i) {
+      const auto slot = writable_slot(cells(i));
+      auto& flags = page_->flags[slot];
+      if (!(flags & kFront)) {
+        flags |= kFront;
+        ++sizes_[kFront];
+        page_->front_order[slot] = page_->serial;
+      }
+      std::copy_n(values.data() + i * count_, count_, page_->front.data() + slot * count_);
+      row_bytes_ += count_ * sizeof(I8);
+    }
+  }
+
+  void put_masks(CheckedIds ids, py::array_t<bool, py::array::c_style> masks) {
+    const auto cells = checked_sources(ids);
+    const auto rows = masks.unchecked<2>();
+    if (rows.shape(0) != cells.shape(0) || rows.shape(1) != count_)
+      throw std::invalid_argument("invalid material mask span");
+    for (py::ssize_t i = 0; i < cells.shape(0); ++i)
+      if (has(kEmpty, cells(i))) throw std::invalid_argument("material source is already empty");
+    for (py::ssize_t i = 0; i < cells.shape(0); ++i) {
+      std::array<U32, 16> packed{};
+      bool occupied = false;
+      for (int bit = 0; bit < count_; ++bit) {
+        if (rows(i, bit)) {
+          packed[bit / 32] |= U32(1) << (bit % 32);
+          occupied = true;
+        }
+      }
+      if (!occupied) {
+        drop(kMask, cells(i));
+        const auto slot = writable_slot(cells(i));
+        page_->flags[slot] |= kEmpty;
+        ++sizes_[kEmpty];
+        continue;
+      }
+      const auto slot = writable_slot(cells(i));
+      auto& flags = page_->flags[slot];
+      if (!(flags & kMask)) {
+        flags |= kMask;
+        ++sizes_[kMask];
+        page_->mask_order[slot] = page_->serial;
+      }
+      std::copy_n(packed.data(), words_, page_->masks.data() + slot * words_);
+      row_bytes_ += words_ * sizeof(U32);
+    }
+  }
+
+  void drop(U8 kind, i64 cell) {
+    if (!has(kind, cell)) return;
+    const auto index = writable_slot(cell);
+    page_->flags[index] &= ~kind;
+    --sizes_[kind];
+    if (kind == kMask) std::fill_n(page_->masks.data() + index * words_, words_, 0);
+    if (kind == kFront) std::fill_n(page_->front.data() + index * count_, count_, 127);
+  }
+
+  py::tuple gather(CheckedIds sources, bool masks, bool uncut) const {
+    if (reinterpret_cast<std::uintptr_t>(sources.data()) % alignof(i64))
+      throw std::invalid_argument("unaligned material sources");
+    const auto ids = sources.unchecked<1>();
+    const py::ssize_t rows = ids.shape(0);
+    BoolArray bits, edited;
+    I8Array distances;
+    if (masks) {
+      bits = BoolArray({rows, static_cast<py::ssize_t>(count_)});
+      edited = BoolArray(rows);
+    }
+    if (uncut) distances = I8Array({rows, static_cast<py::ssize_t>(count_)});
+    auto* bit_data = masks ? bits.mutable_data() : nullptr;
+    auto* edited_data = masks ? edited.mutable_data() : nullptr;
+    auto* distance_data = uncut ? distances.mutable_data() : nullptr;
+    for (py::ssize_t row = 0; row < rows; ++row) {
+      const auto it = page_->index.find(ids(row));
+      const auto flags = it == page_->index.end() ? 0 : page_->flags[it->second];
+      if (masks) {
+        const bool has_mask = flags & kMask;
+        edited_data[row] = has_mask;
+        auto* out = bit_data + row * count_;
+        if (has_mask) {
+          const U32* packed = page_->masks.data() + it->second * words_;
+          for (int bit = 0; bit < count_; ++bit) out[bit] = (packed[bit / 32] >> (bit % 32)) & 1;
+        } else {
+          std::fill_n(out, count_, true);
+        }
+      }
+      if (uncut) {
+        auto* out = distance_data + row * count_;
+        if (flags & kFront) std::copy_n(page_->front.data() + it->second * count_, count_, out);
+        else std::fill_n(out, count_, 127);
+      }
+    }
+    gather_bytes_ += rows * ((masks ? (count_ + 1) * sizeof(bool) : 0) + (uncut ? count_ * sizeof(I8) : 0));
+    return py::make_tuple(masks ? py::object(bits) : py::none(), masks ? py::object(edited) : py::none(),
+                          uncut ? py::object(distances) : py::none());
+  }
+
+ private:
+  auto checked_sources(const CheckedIds& ids) const -> decltype(ids.unchecked<1>()) {
+    if (reinterpret_cast<std::uintptr_t>(ids.data()) % alignof(i64))
+      throw std::invalid_argument("unaligned material sources");
+    const auto cells = ids.unchecked<1>();
+    // Both writers accept the original ordered span with each source appearing once.
+    std::unordered_map<i64, bool> seen;
+    for (py::ssize_t i = 0; i < cells.shape(0); ++i)
+      if (cells(i) < 0 || cells(i) >= limit_ || !seen.emplace(cells(i), true).second)
+        throw std::invalid_argument("invalid material sources");
+    return cells;
+  }
+
+  static void check_kind(U8 kind) {
+    if (kind != kMask && kind != kEmpty && kind != kFront) throw std::invalid_argument("unknown material row kind");
+  }
+
+  std::size_t writable_slot(i64 cell) {
+    if (next_stamp_ == std::numeric_limits<U64>::max()) throw std::overflow_error("material store revision");
+    if (page_.use_count() != 1) {
+      const auto rows = page_->cells.size();
+      page_ = std::make_shared<FieldPage>(*page_);
+      cow_bytes_ += rows * (sizeof(i64) + sizeof(U8) + words_ * sizeof(U32) + count_ * sizeof(I8)
+                            + 3 * sizeof(U64));
+    }
+    auto& page = *page_;
+    const auto found = page.index.find(cell);
+    std::size_t i;
+    if (found != page.index.end()) {
+      i = found->second;
+    } else {
+      i = page.cells.size();
+      // Reserve all columns before publishing the slot to the index.
+      if (i == page.cells.capacity() || i == page.flags.capacity() || i == page.revision.capacity() ||
+          i == page.mask_order.capacity() || i == page.front_order.capacity() ||
+          i == page.masks.capacity() / words_ || i == page.front.capacity() / count_) {
+        const auto cap = std::max(i + 1, i * 2);
+        if (cap > page.front.max_size() / count_ || cap > page.masks.max_size() / words_)
+          throw std::length_error("material store capacity");
+        page.cells.reserve(cap);
+        page.flags.reserve(cap);
+        page.masks.reserve(cap * words_);
+        page.front.reserve(cap * count_);
+        page.revision.reserve(cap);
+        page.mask_order.reserve(cap);
+        page.front_order.reserve(cap);
+      }
+      page.index.emplace(cell, i);
+      page.cells.push_back(cell);
+      page.flags.push_back(0);
+      page.masks.resize((i + 1) * words_, 0);
+      page.front.resize((i + 1) * count_, 127);
+      page.revision.push_back(0);
+      page.mask_order.push_back(0);
+      page.front_order.push_back(0);
+    }
+    page.revision[i] = ++page.serial;
+    page.stamp = ++next_stamp_;
+    return i;
+  }
+
+  int n_, count_, words_;
+  i64 limit_;
+  std::shared_ptr<FieldPage> page_ = std::make_shared<FieldPage>();
+  std::array<std::size_t, 5> sizes_{};
+  // Every binding holds the GIL. A mutation on either side of a fork gets a
+  // different stamp, including after rollback to a shared checkpoint.
+  inline static U64 next_stamp_ = 0;
+  inline static U64 cow_bytes_ = 0, row_bytes_ = 0;
+  inline static U64 gather_bytes_ = 0;
+};
+
 // One row source: a pointer to n^3 int8 values, or a constant.
 struct Row {
   const std::int8_t* values;
@@ -226,6 +559,16 @@ class Lattice {
   i64 extent(int a) const { return shape_[a]; }
   i64 cell_at(i64 x, i64 y, i64 z) const { return cell_of(x, y, z); }
 
+  void bind_field(std::shared_ptr<const FieldStore> field) {
+    if (field) {
+      const auto limit = field->limit();
+      if (field->n() != n_ || shape_[0] > limit / shape_[1] || shape_[0] * shape_[1] > limit / shape_[2] ||
+          shape_[0] * shape_[1] * shape_[2] != limit)
+        throw std::invalid_argument("material field does not match lattice");
+    }
+    field_ = std::move(field);
+  }
+
   // The phi_uncut and phi_pia row sources of a needed cell (build's rules).
   void cell_rows(i64 cell, bool lab, bool keep, i64 unlabelled_uncut, Row& f, Row& g) const {
     if (!lab) {
@@ -240,8 +583,7 @@ class Lattice {
       f = {nullptr, -127};
       return;
     }
-    auto u = uncut_index_.find(cell);
-    f = u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
+    f = front_row(cell);
   }
   // The per-needed-cell vacant flags, or nullptr for an empty array (no label boundary).
   static const bool* vacant_flags(const BoolArray& vacant, py::ssize_t m) {
@@ -264,8 +606,7 @@ class Lattice {
       }
       out.g = {vacant_g_.data() + v->second * count_, 0};
       out.carrier = vacant_carrier_.data() + v->second * count_;
-      auto u = uncut_index_.find(cell);
-      out.f = u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
+      out.f = front_row(cell);
       return;
     }
     cell_rows(cell, lab, keep, unlabelled_uncut, out.f, out.g);
@@ -636,6 +977,13 @@ class Lattice {
   i64 count_;
   i64 shape_[3];
   i64 lattice_[3];
+  Row front_row(i64 cell) const {
+    if (field_) return {field_->front(cell), 127};
+    const auto u = uncut_index_.find(cell);
+    return u == uncut_index_.end() ? Row{nullptr, 127} : Row{uncut_.data() + u->second * count_, 0};
+  }
+
+  std::shared_ptr<const FieldStore> field_;
   std::unordered_map<i64, i64> pia_index_, uncut_index_;
   std::vector<std::int8_t> pia_, uncut_;
   std::vector<i64> uncut_free_;
@@ -1623,11 +1971,58 @@ I64Array select_cached(const Lattice& L, CubeCache& cache, I64Array corner0, Map
   return out;
 }
 
+// A gather remaps shared lattice corners many times when the patch moves. MapContext maps a point
+// independently of its caller, so keep one result per exact integral corner within this call.
+class GatherCorners {
+ public:
+  GatherCorners(int n, const i64 lo[3], const i64 hi[3], bool enabled) {
+    if (!enabled) return;
+    constexpr i64 limit = 1 << 18;
+    i64 total = 1;
+    for (int d = 0; d < 3; ++d) {
+      origin_[d] = lo[d] * n;
+      span_[d] = (hi[d] - lo[d] + 1) * n;
+      if (span_[d] <= 0 || span_[d] > limit / total) return;
+      total *= span_[d];
+    }
+    size_ = static_cast<std::size_t>(total);
+  }
+
+  void map(MapContext& context, const double point[3], double result[3]) {
+    if (!size_) { context.map(point, result); return; }
+    i64 relative[3];
+    for (int d = 0; d < 3; ++d) {
+      // Keep every fractional coordinate and negative zero on the original path.
+      const double offset = point[d] - static_cast<double>(origin_[d]);
+      if (!(offset >= 0. && offset < span_[d]) || (point[d] == 0. && std::signbit(point[d]))) {
+        context.map(point, result);
+        return;
+      }
+      relative[d] = static_cast<i64>(offset);
+      if (static_cast<double>(relative[d]) != offset) { context.map(point, result); return; }
+    }
+    if (points_.empty()) points_.resize(size_);
+    auto& entry = points_[(relative[0] * span_[1] + relative[1]) * span_[2] + relative[2]];
+    if (!entry.ready) {
+      context.map(point, entry.ras);
+      entry.ready = true;
+    }
+    std::copy(entry.ras, entry.ras + 3, result);
+  }
+
+ private:
+  struct Entry { double ras[3]; bool ready = false; };
+  i64 origin_[3], span_[3];
+  std::size_t size_ = 0;
+  std::vector<Entry> points_;
+};
+
 // polys_mapped from cached cubes: (re)build a cube whose corner values changed, (re)map one whose corner stamps
 // changed, then assemble, bound and filter exactly as polys_mapped.
 py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64Array needed_cells,
                        BoolArray labelled, BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx,
-                       F64Array a, F64Array b, double reach, BoolArray vacant = BoolArray()) {
+                       F64Array a, F64Array b, double reach, BoolArray vacant = BoolArray(),
+                       bool reuse_corners = false) {
   auto c = corner0.unchecked<2>();
   auto need = needed_cells.unchecked<1>();
   auto lab = labelled.unchecked<1>();
@@ -1645,6 +2040,7 @@ py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64
     cache.bound();
     i64 lo[3], hi[3];
     cube_box(L, c, lo, hi);
+    GatherCorners corners(L.n(), lo, hi, reuse_corners);
     const bool* vac = Lattice::vacant_flags(vacant, m);
     if (vac) {
       // A carrier lies within one cell of its carried point.
@@ -1714,7 +2110,8 @@ py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64
           (!e.mapped_ok || !std::equal(now, now + 8, e.stamps) || !std::equal(moved, moved + 8, e.moved))) {
         ++cache.mapped;
         e.mapped.resize(e.rest.size());
-        for (std::size_t v = 0; v * 3 < e.rest.size(); ++v) ctx.map(&e.rest[3 * v], &e.mapped[3 * v]);
+        for (std::size_t v = 0; v * 3 < e.rest.size(); ++v)
+          corners.map(ctx, &e.rest[3 * v], &e.mapped[3 * v]);
         std::copy(now, now + 8, e.stamps);
         std::copy(moved, moved + 8, e.moved);
         e.mapped_ok = true;
@@ -1783,11 +2180,32 @@ py::tuple polys_cached(const Lattice& L, CubeCache& cache, I64Array corner0, I64
 
 PYBIND11_MODULE(_material_cpp, m) {
   m.doc() = "Native polytope builder of the pia-clipped-v3 material lattice (surgical_material_native).";
+  py::class_<FieldColumn>(m, "_FieldColumn", py::buffer_protocol()).def_buffer(&FieldColumn::view);
+  py::class_<FieldStore, std::shared_ptr<FieldStore>>(m, "FieldStore")
+      .def(py::init<int, i64>())
+      .def_static("byte_counts", &FieldStore::byte_counts)
+      .def("fork", &FieldStore::fork)
+      .def_property_readonly("serial", &FieldStore::serial)
+      .def_property_readonly("stamp", &FieldStore::stamp)
+      .def_property_readonly("n", &FieldStore::n)
+      .def_property_readonly("limit", &FieldStore::limit)
+      .def("column", &FieldStore::column)
+      .def("size", &FieldStore::size)
+      .def("keys", &FieldStore::keys)
+      .def("has", &FieldStore::has)
+      .def("row", &FieldStore::row)
+      .def("record", &FieldStore::record)
+      .def("put", &FieldStore::put, py::arg("kind"), py::arg("cell"), py::arg("values").noconvert())
+      .def("put_front", &FieldStore::put_front, py::arg("sources").noconvert(), py::arg("values").noconvert())
+      .def("put_masks", &FieldStore::put_masks, py::arg("sources").noconvert(), py::arg("masks").noconvert())
+      .def("drop", &FieldStore::drop)
+      .def("gather", &FieldStore::gather, py::arg("sources").noconvert(), py::arg("masks"), py::arg("uncut"));
   py::class_<Lattice>(m, "Lattice")
       .def(py::init<int, i64, i64, i64>())
       .def_property_readonly("count", &Lattice::count)
       .def_property_readonly("shape", &Lattice::shape)
       .def("sizes", &Lattice::sizes)
+      .def("bind_field", &Lattice::bind_field)
       .def("pia_missing", &Lattice::pia_missing)
       .def("pia_put", &Lattice::pia_put)
       .def("pia_row", &Lattice::pia_row)
@@ -1831,23 +2249,24 @@ PYBIND11_MODULE(_material_cpp, m) {
       .def("polys",
            [](CubeCache& self, const Lattice& lattice, I64Array corner0, I64Array needed, BoolArray labelled,
               BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx, F64Array a, F64Array b,
-              double reach) {
+              double reach, bool reuse_corners) {
              return polys_cached(lattice, self, corner0, needed, labelled, kept, candidates, unlabelled_uncut, ctx, a,
-                                 b, reach);
+                                 b, reach, BoolArray(), reuse_corners);
            },
            py::arg("lattice"), py::arg("corner0"), py::arg("needed_cells"),
            py::arg("labelled"), py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"),
-           py::arg("a"), py::arg("b"), py::arg("reach"))
+           py::arg("a"), py::arg("b"), py::arg("reach"), py::arg("reuse_corners") = false)
       .def("polys_v",
            [](CubeCache& self, const Lattice& lattice, I64Array corner0, I64Array needed, BoolArray labelled,
               BoolArray kept, I64Array candidates, i64 unlabelled_uncut, MapContext& ctx, F64Array a, F64Array b,
-              double reach, BoolArray vacant) {
+              double reach, BoolArray vacant, bool reuse_corners) {
              return polys_cached(lattice, self, corner0, needed, labelled, kept, candidates, unlabelled_uncut, ctx, a,
-                                 b, reach, vacant);
+                                 b, reach, vacant, reuse_corners);
            },
            py::arg("lattice"), py::arg("corner0"), py::arg("needed_cells"),
            py::arg("labelled"), py::arg("kept"), py::arg("candidates"), py::arg("unlabelled_uncut"), py::arg("context"),
-           py::arg("a"), py::arg("b"), py::arg("reach"), py::arg("vacant"));
+           py::arg("a"), py::arg("b"), py::arg("reach"), py::arg("vacant"), py::arg("reuse_corners") = false);
+  m.attr("cube_corner_reuse") = true;
   m.def("select_cubes", &select_cubes, py::arg("corner0"), py::arg("context"), py::arg("a"), py::arg("b"),
         py::arg("slack2"));
   m.def("label_stencil", []() {

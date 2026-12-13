@@ -1,0 +1,159 @@
+{
+  "schema": "resectionlab.experiment-protocol.v1",
+  "id": "approach-comparison-uncertainty-v2",
+  "status": "frozen",
+  "supersedes": "none; approach-comparison-uncertainty-v1 (one generated-tumour host, one shared opening, legacy physics) stays as recorded",
+  "question": "On one acquired-lesion patient, how do two meaningfully different approaches, each with its own prepared exposure, compare in reach, residual lesion estimate, non-target removal and deformation, vessel relationships and injury, and field obstruction, when the operator's lesion estimate and registration are wrong by a declared amount?",
+  "claim": "None. A research comparison of simulated consequences under assumed-research error and assumed mechanics. No clinical outcome, deficit probability or recommendation. Tract and functional consequences are UNKNOWN on this patient and are reported as UNKNOWN, never as zero.",
+  "script": "scripts/compare_approaches_under_uncertainty.py",
+  "physicalModel": {
+    "declaration": "desktop/src/integrated-configuration.json, the same digest in both arms, recorded with every run together with the effective declarations read back from each start state",
+    "note": "A changed law between arms or between seeds invalidates the pair."
+  },
+  "case": {
+    "id": "EDEN2020 PTNT_9458",
+    "role": "development; acquired glioma patient not used in any earlier rehearsal or planning work of this project",
+    "evidence": {
+      "lesion": "model estimate on FLAIR (unreviewed), 48.0 cm3",
+      "vessels": "model estimate from acquired TOF (unreviewed), kept within 2 mm of estimated brain or CSF by the EDEN host rule; completeness UNKNOWN",
+      "skull, scalp, cortex, white matter": "model estimates from T1CE",
+      "dura": "assumed",
+      "tracts": "UNKNOWN (no streamlines in the patient archive, no tractography run)",
+      "function": "UNKNOWN",
+      "registration": "recorded rigid transforms, quality metrics recorded, unreviewed; TOF covers 87.6 % of the head"
+    },
+    "selectionRule": "testcases/outputs/patient-to-surgery-20261212/b2/selection-rule.json (winner of 12 eligible among 29 unused patients)"
+  },
+  "arms": {
+    "selection": "The two best meaningfully different corridors of scripts/plan_opening_by_rule.py on the nominal estimate, chosen before any outcome: the first-ranked corridor and the first-ranked corridor at least 30 degrees from it. Entries 37.2 mm and axes 57.4 degrees apart.",
+    "A": {
+      "name": "corridor 1 (calvarial-normal, superior)",
+      "start": "prepared exposure, mode supported-bodies, CUSA stand-off saved by rehearse_host_glioma.py's prepared start route",
+      "package": {
+        "path": "testcases/outputs/patient-to-surgery-20261212/b6/corridor-1/start-final/cusa-standoff.ressectionlab",
+        "sceneId": "sha256:a532b7f427998a76be9f703f145dd5d373a8f721b95b18d0d83903024f60b28e",
+        "stateId": "sha256:21e48bc1c844eb30e72bf7749891fa014870f268514454d1aac2d04e935128e5",
+        "position": 12
+      },
+      "nominalVesselClearanceMm": 7.5
+    },
+    "B": {
+      "name": "corridor 2 (lateral)",
+      "start": "prepared exposure, mode supported-bodies, CUSA stand-off saved by the same route",
+      "package": {
+        "path": "testcases/outputs/patient-to-surgery-20261212/b6/corridor-2/start-final/cusa-standoff.ressectionlab",
+        "sceneId": "sha256:35a7a67b3d487b94c7079c8fadcacd7af830d607ecfd4a6bdf9492287f242c2a",
+        "stateId": "sha256:99b49e38f8ab34a3d0a531303b3d0b5a0f443f7d1ebdaa52213485fb6bf6e3a9",
+        "position": 13
+      },
+      "nominalVesselClearanceMm": 0.07
+    },
+    "asymmetriesDeclared": [
+      "Each arm has its own assumed opening (bone flap and dural window sized by the rule for that corridor); the cost and risk of making either opening are not simulated and are UNKNOWN.",
+      "Preparation volume (assumed kerf) is reported apart and excluded from operator removal in both arms."
+    ]
+  },
+  "controller": {
+    "description": "The v1 scripted controller unchanged in kind: a pivot fan about the arm axis through the engine's public actions, ring by ring, each line to the deepest admissible point, with the same margins and the same budget in both arms. It plans from the operator's estimate, never from the truth.",
+    "margins": {
+      "vesselClearanceMm": 2.4,
+      "tractBandMm": "not applicable: tract estimate UNKNOWN; no tract margin can be planned and none is claimed"
+    },
+    "tiltRingsDeg": [
+      0.0,
+      7.0,
+      14.0,
+      21.0,
+      28.0,
+      35.0,
+      42.0
+    ]
+  },
+  "stopRules": [
+    "plan-complete; no-admissible-line; action, simulated-time and removal budgets",
+    "vascular-risk: an accepted outcome reports a vessel wall failure or injury event",
+    "access: the shaft meets the exposure bodies or the other hand",
+    "engine-refusal: any other refusal ends the arm and is reported with its code"
+  ],
+  "budgets": {
+    "maxActions": 200,
+    "maxSimulatedSeconds": 600.0,
+    "removalCapMm3": 3000.0
+  },
+  "truthDistribution": {
+    "source": "surgical_operator_env.TruthDistribution defaults reused unchanged where they apply",
+    "lesionShift": [
+      [
+        -1,
+        0.25
+      ],
+      [
+        0,
+        0.5
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "tractShift": "not sampled: no tract estimate exists",
+    "registrationSdMm": 1.5,
+    "registrationMaxMm": 3.0,
+    "provenance": "assumed-research; not a measured error model. Vessel-estimate error is not sampled; vessels are used as estimated."
+  },
+  "sensitivity": {
+    "segmentation": "the lesion shift above (one working cell along the corridor axis)",
+    "registration": "the rigid offset above",
+    "material": "one paired rerun of seeds 1-4 with the stiffness of the declared Hex8 patch scaled by 0.5 and by 2, if the tissue mechanics declaration accepts a material scale; reported as the change in each outcome and not pooled with the main table. If the declaration has no such parameter this row is reported as NOT RUN, with the reason, and material sensitivity stays UNKNOWN"
+  },
+  "samples": {
+    "armsSeeds": "1-8, paired across arms (the same truth sample in A and B)",
+    "negativeControl": "each arm on seeds 9-16 against the same arm on seeds 1-8",
+    "pilot": "seed 0, for timing and controller debugging only; excluded from every table"
+  },
+  "outcomes": {
+    "reach": "depth reached along the axis, fraction of the fan's lines admissible, straight-tool reach of the lesion estimate from the opening (mm3 reachable without leaving the dural window)",
+    "visibility": "fraction of cavity wall cells seen from admissible viewing directions through the opening (the closure-readiness coverage measure), at the end of the arm",
+    "lesion": "lesion-estimate volume removed and residual (mm3, fraction), under truth and as the operator believes",
+    "nonTarget": "non-target removal by region (mm3); peak and final tissue displacement and strain-injury events in the Hex8 patch",
+    "vessels": "minimum approach distance to the vessel estimate, vessel contacts spared, vessel cells removed, wall events, modelled blood loss, open wounds",
+    "fieldObstruction": "liquid volume present and its blood share at the end, time with the tip under liquid, shaft contacts with exposure bodies",
+    "function": "UNKNOWN in both arms; tract-membership accounting is not computed because no tract estimate exists",
+    "refusalsAndStops": "every stop reason and refusal code with counts"
+  },
+  "reporting": "Median, IQR and worst case per arm; paired B minus A by seed; a difference is called larger than chance only if its paired median exceeds the negative-control spread of both arms. Hidden truth and operator-observable quantities are tabulated separately. Every row states the provenance of the evidence it rests on.",
+  "outputs": {
+    "raw": "owner's drive qc/patient-to-surgery-20261212/comparison/ (not in Git)",
+    "result": "artifacts/approach-comparison-uncertainty-v2/RESULT.md (small summary only)",
+    "doc": "docs/approach-comparison-checkpoint.md"
+  },
+  "frozenOn": "2026-12-12",
+  "amendments": [
+    {
+      "date": "2026-12-12",
+      "madeBefore": "any outcome of seeds 1-16; only the seed-0 pilot (excluded from every table) had run",
+      "reason": "The pilot stopped arm B at action 18 on DISPLACEMENT_COLLISION, diagnosed as an engine bookkeeping conflict (two cells of one embedded vessel estimate sharing a brain-shift destination when the Hex8 patch recentres), not a contact. The engine gained the opt-in declaration shiftMembershipRevision 1 (commit 0a278804), which became part of the one integrated configuration (commits e884d4a4, 46c30226). Both arms were rebuilt from the same host under the amended configuration; the left hand of each prepared start now carries Frazier suction instead of the cranial drill.",
+      "changes": {
+        "configurationDigest": "sha256:50f924e20a6d7ae466ec31f94bdf6c69504b8d20fd75fb21d642d9b489f0eeb5",
+        "previousConfigurationDigest": "sha256:7cf52eba554fa923e530c4634c979950c1dfedfaf6232d680205cacec68f5eae",
+        "previousPackages": {
+          "A": {
+            "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-1-folds/start-final/cusa-standoff.ressectionlab",
+            "sceneId": "sha256:a532b7f427998a76be9f703f145dd5d373a8f721b95b18d0d83903024f60b28e",
+            "stateId": "sha256:e18b3453e24194abd899d3b8d981724fa05e5706f71cc27c2a321a9efbda66eb",
+            "position": 11
+          },
+          "B": {
+            "path": "testcases/outputs/patient-to-surgery-20261212/b5/corridor-2/start-final/cusa-standoff.ressectionlab",
+            "sceneId": "sha256:35a7a67b3d487b94c7079c8fadcacd7af830d607ecfd4a6bdf9492287f242c2a",
+            "stateId": "sha256:0a082b72f654f8572405c714b0444841a6538134d7754bff668bf3318a162206",
+            "position": 12
+          }
+        },
+        "controller": "corrected after the pilot (commit 998e72b9): lines admitted by the engine's own sweep and preview, inactive reorientation and travel through the opening, a named access stop on any exposure-layer removal or laceration"
+      },
+      "unchanged": "question, claim, arms and their selection rule, budgets, stop rules, truth distribution, sensitivity, samples, outcomes and reporting",
+      "status": "Seeds 1-16 and the sensitivity reruns are paused by the owner until interactive surgery in the app is stable; a small nominal two-arm comparison comes first and is reported as such, not as this protocol's result."
+    }
+  ]
+}

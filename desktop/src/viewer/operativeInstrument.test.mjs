@@ -144,6 +144,50 @@ test('the checked V4 CUSA shaft uses the open research tube at the accepted tip'
   }
 });
 
+test('accepted open CUSA puts the finish on the visible wall and draws one rim at the face plane',()=>{
+  const tool={id:'cusa',physicalProfile:{profileId:'cusa_flat_tip',parts:['shaft','flat-annular-tip']}};
+  const rotation=new THREE.Quaternion().setFromEuler(new THREE.Euler(.41,-.27,.83));
+  const cusaTip={revision:3,outerRadiusMm:1,innerRadiusMm:.785,exactLengthMm:12,faceLocal:[0,0,0],axisLocal:[0,0,1],
+    shaft:{aLocal:[0,0,-40],bLocal:[0,0,-12],radiusMm:1}};
+  const slot={instrument:'cusa',position:[3.2,-4.1,7.7],quaternion:rotation.toArray(),parameters:{},active:false,
+    contactGeometry:[{a:[0,0,-40],b:[0,0,-12],radiusMm:1,part:'shaft'},
+      {a:[0,0,-1],b:[0,0,-1],radiusMm:1,part:'working'}],cusaTip};
+  const group=surgicalToolMesh(tool,slot);group.updateMatrixWorld(true);
+  const wall=group.getObjectByName('instrument:cusa-flat-wall');
+  const rim=group.getObjectByName('instrument:cusa-flat-rim');
+  const shaft=group.getObjectByName('instrument:cusa-flat-shaft');
+  const bore=group.getObjectByName('instrument:cusa-flat-bore');
+  for(const mesh of [wall,rim,shaft,bore]){
+    assert.equal(mesh.material.transparent,false);
+    assert.equal(mesh.material.depthWrite,true);
+    assert.equal(mesh.material.polygonOffset,false);
+  }
+
+  // The actual annulus is the sole face hit; the open axis reaches the shaft closure.
+  const axis=new THREE.Vector3(0,0,1).applyQuaternion(rotation);
+  const fromFront=(x,y)=>new THREE.Raycaster(group.localToWorld(new THREE.Vector3(x,y,1)),axis.clone().negate())
+    .intersectObject(group,true);
+  const faceHits=fromFront(.89,.04).filter(hit=>Math.abs(hit.distance-1)<1e-6);
+  assert.deepEqual(faceHits.map(hit=>hit.object.name),[rim.name]);
+  const [centreHit]=fromFront(0,0);
+  assert.equal(centreHit.object,shaft);
+  assert(Math.abs(centreHit.distance-12)<1e-6);
+
+  // A camera behind the face sees the distal finish on the same outer surface.
+  const viewFromRear=new THREE.Vector3(.46,0,-.89).normalize();
+  const wallPoint=new THREE.Vector3(1,0,-.3);
+  const rayOrigin=group.localToWorld(wallPoint.clone().addScaledVector(viewFromRear,5));
+  const [sideHit]=new THREE.Raycaster(rayOrigin,viewFromRear.negate().applyQuaternion(rotation)).intersectObject(group,true);
+  assert.equal(sideHit.object,wall);
+  assert(sideHit.point.distanceTo(group.localToWorld(wallPoint))<1e-6);
+  const finish=wall.material.roughnessMap;
+  assert.equal(wall.material.metalnessMap,finish);
+  const {data,height}=finish.image;
+  const distalRow=Math.floor(sideHit.uv.y*height)*4, shaftwardRow=Math.floor(.75*height)*4;
+  assert(data[distalRow+1]>data[shaftwardRow+1],'the distal wall has a satin finish');
+  assert(data[distalRow+2]<data[shaftwardRow+2],'the satin finish has a stronger diffuse response');
+});
+
 const flatTipQuery=`
 import json, numpy as np
 from resectionlab import surgical_cusa_flat_tip as flat, surgical_cusa_v4 as v4, surgical_removal_field as rf

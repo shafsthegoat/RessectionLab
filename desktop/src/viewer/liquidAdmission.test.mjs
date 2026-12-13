@@ -27,12 +27,16 @@ function deferredBackend() {
 }
 const positions = group => Array.from(group.getObjectByName('field:pool-surface').geometry.getAttribute('position').array);
 
-test('deferred liquid bodies keep the drawn pool until replaced, drop intermediate states and drain to a full build', () => {
+test('deferred liquid bodies keep the drawn pool until replaced, drop intermediate states and drain to a full build', t => {
+  const errors = t.mock.method(console, 'error', () => {});
   const {factory, requests} = deferredBackend();
   let notified = 0;
   const resources = new SurgicalFieldResources({liquid: factory, onAsync: () => notified++});
   const field = resources.update(poolView(0), 'c', false, undefined, floor);
   assert.equal(resources.pending, true, 'the first pool is pending');
+  assert.equal(field.group.children.length, 0, 'the group is empty until the first pool is ready');
+  assert.equal(field.group.userData.fieldSummary.liquidPending, true);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [], 'an empty pending field must assemble without Three.js errors');
   requests.shift().run();
   assert.equal(resources.pending, false);
   assert.equal(notified, 1);

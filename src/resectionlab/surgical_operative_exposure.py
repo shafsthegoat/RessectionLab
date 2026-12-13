@@ -23,9 +23,656 @@ from .surgical_exposure_geometry import (
 )
 from .surgical_motion import envelopes, pair_conflict, swept_envelopes
 
+PREPARED_PROPERTY = 'preparedExposureV1'
+PREPARED_SCHEMA = 'resectionlab.prepared-exposure.v1'
+PREPARED_MODE = 'supported-bodies'
+PREPARED_PROVENANCE = 'assumed-research'
+PREPARED_REFLECTION_RAD = math.radians(100.0)
+PREPARED_SETTLE_SECONDS = 120
+
+
+def _prepared_shift_overlap(engine):
+    """Describe the conflicting body and occupant in a failed shifted raster."""
+    from . import surgical_brain_shift as shift, surgical_vessel_rods as rods
+
+    mapping = shift.active_map(engine)
+    if mapping is None:
+        return ''
+    scene = engine.scene
+    labels = scene.labels.ravel()
+    pairs = moved(engine)
+    local = {dst: src for src, dst in shift.shifted_raster(engine, include_rods=False, local_only=True)}
+    cleared = set(engine.state['removed'])
+    cleared.update(src for src, _ in pairs)
+    cleared.update(local.values())
+    if rods.enabled(engine):
+        cleared.update(rods.definitions(engine).index)
+    bodies = engine._operative_body_for_cell
+    precedence = {region['id']: n for n, region in enumerate(scene.regions)}
+    names = {region['id']: region['name'] for region in scene.regions}
+    claimed = dict(local)
+    for source, target in pairs:
+        occupant = claimed.get(target)
+        if occupant is None:
+            owners = (cell for cell in mapping.sources_at(target, labels) if cell not in cleared)
+            occupant = max(owners, key=lambda cell: (precedence[int(labels[cell])], cell), default=None)
+        if occupant is not None and bodies.get(occupant) != bodies[source]:
+            point = np.round(scene.points([target])[0], 3).tolist()
+            return (f'{names[int(labels[source])]} cell {source} and '
+                    f'{names[int(labels[occupant])]} cell {occupant} at RAS mm {point}')
+        claimed[target] = source
+    return ''
+
+
+def _prepared_initial_overlap(engine):
+    pairs = moved(engine)
+    labels = engine.scene.labels.ravel()
+    cleared = set(engine.state['removed'])
+    cleared.update(source for source, _ in pairs)
+    bodies = engine._operative_body_for_cell
+    names = {row['id']: row['name'] for row in engine.scene.regions}
+    destinations = {}
+    for source, target in pairs:
+        previous = destinations.get(target)
+        if previous is None and labels[target] and target not in cleared:
+            previous = target
+        if previous is not None and bodies.get(previous) != bodies[source]:
+            return f'{bodies[source]} overlaps {bodies.get(previous) or names[int(labels[previous])]}'
+        destinations[target] = source
+    return ''
+
+
+def validate_prepared_passive_settle(engine):
+    """Probe the declared idle world on a fork without changing the saved start."""
+    from . import surgical_world_clock as world
+
+    clock = engine.state[world.FIELD]
+    if any(slot['active'] for slot in engine.state['slots'].values()):
+        raise ValueError('PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE: active instrument at validation')
+    initial_ticks = clock['ticks']
+    probe = engine.fork()
+    # Revision 2 has no idle action or rest law. A stationary, inactive motion
+    # uses its existing world-clock path for the full bound.
+    operation = 'advance' if world.revision_3(probe) else 'move'
+    interval = 5
+    action = {'slot': 'right', 'operation': operation, 'duration': interval}
+    for _ in range(PREPARED_SETTLE_SECONDS // interval):
+        outcome = probe.step(action)
+        if outcome['status'] != 'accepted':
+            reason = outcome['reason']
+            pair = ''
+            if reason == 'OPERATIVE_DISPLACEMENT_COLLISION' and operation == 'advance':
+                # Repeat only the failed span on the disposable fork. The public
+                # action rolled it back, so the occupants are gone from its state.
+                try:
+                    world.execute_advance(probe, action, interval, None)
+                except ValueError as error:
+                    if str(error) == reason:
+                        pair = _prepared_shift_overlap(probe)
+            when = (probe.state['elapsedSeconds'] - engine.state['elapsedSeconds'])
+            detail = f' ({pair})' if pair else ''
+            raise ValueError(f'PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE: {reason}{detail} after {when:.3f} s idle')
+        clock = probe.state[world.FIELD]
+        if clock.get('rest') is not None:
+            break
+    return {
+        'seconds': (clock['ticks'] - initial_ticks) / clock['rateHz'],
+        'atRest': clock.get('rest') is not None,
+        'awake': clock.get('awake', []),
+    }
+
+
+def encode_runs(indices):
+    """Encode sorted or unsorted non-negative integer indices into sorted [start, count] runs."""
+    items = sorted({int(x) for x in indices})
+    if not items:
+        return []
+    runs = []
+    start = prev = items[0]
+    for item in items[1:]:
+        if item == prev + 1:
+            prev = item
+        else:
+            runs.append([start, prev - start + 1])
+            start = prev = item
+    runs.append([start, prev - start + 1])
+    return runs
+
+
+def expand_runs(runs, *, max_index, label):
+    """Validate sorted canonical [start, count] runs and return sorted integer indices."""
+    if not isinstance(runs, list):
+        raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: {label} runs must be a list')
+    out = []
+    prev_end = -1
+    for entry in runs:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: invalid {label} run entry')
+        start, count = entry
+        if type(start) is not int or type(count) is not int or start < 0 or count <= 0:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: invalid {label} run bounds')
+        if start <= prev_end:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: unsorted or overlapping {label} runs')
+        end = start + count
+        if end > max_index:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: {label} run exceeds domain')
+        out.extend(range(start, end))
+        prev_end = end
+    return out
+
+
+def prepared_declaration(scene):
+    """Validate and return a copy of ``preparedExposureV1``, or None when absent."""
+    if PREPARED_PROPERTY not in scene.properties:
+        return None
+    raw = scene.properties[PREPARED_PROPERTY]
+    if PROPERTY not in scene.properties:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: operativeExposureV1 missing')
+    expected_keys = {
+        'schema', 'mode', 'provenance', 'openingActions', 'sourceHostCaseHash',
+        'sourceHostRevision', 'rule', 'plannedOpening', 'duralOpening', 'initial',
+        'carvedVolumesMm3', 'missingLayers', 'unknown',
+    }
+    if not isinstance(raw, dict) or set(raw) != expected_keys:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid preparedExposureV1 schema keys')
+    if raw['schema'] != PREPARED_SCHEMA:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid preparedExposureV1 schema')
+    if raw['mode'] != PREPARED_MODE:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: unsupported prepared exposure mode')
+    if raw['provenance'] != PREPARED_PROVENANCE:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid prepared exposure provenance')
+    if type(raw['openingActions']) is not int or raw['openingActions'] != 0:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: openingActions must be 0')
+    if not isinstance(raw['sourceHostCaseHash'], str) or not raw['sourceHostCaseHash'].startswith('sha256:'):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid sourceHostCaseHash')
+    if type(raw['sourceHostRevision']) is not int or raw['sourceHostRevision'] < 0:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid sourceHostRevision')
+    rule = raw['rule']
+    if (not isinstance(rule, dict)
+            or set(rule) != {'schema', 'candidateRank', 'marginMm', 'extentPercentile', 'normalSource'}
+            or not isinstance(rule['schema'], str) or not rule['schema']
+            or type(rule['candidateRank']) is not int or rule['candidateRank'] < 0
+            or type(rule['marginMm']) not in (int, float) or not math.isfinite(rule['marginMm']) or rule['marginMm'] < 0
+            or type(rule['extentPercentile']) not in (int, float) or not (0. < rule['extentPercentile'] <= 100.)
+            or rule['normalSource'] not in ('calvarial-fit', 'cortical-ray')):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid rule block')
+    planned = raw['plannedOpening']
+    if (not isinstance(planned, dict)
+            or set(planned) != {'targetRasMm', 'entryRasMm', 'outwardRasUnit', 'boneRadiusMm', 'duralMarginMm'}):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid plannedOpening block')
+    for k in ('targetRasMm', 'entryRasMm', 'outwardRasUnit'):
+        vec = planned[k]
+        if not isinstance(vec, (list, tuple)) or len(vec) != 3 or not all(
+                type(x) in (int, float) and math.isfinite(x) for x in vec):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: invalid plannedOpening.{k}')
+    if abs(float(np.linalg.norm(planned['outwardRasUnit'])) - 1.0) > 1e-4:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: outwardRasUnit must be unit length')
+    if (type(planned['boneRadiusMm']) not in (int, float) or not math.isfinite(planned['boneRadiusMm'])
+            or type(planned['duralMarginMm']) not in (int, float) or not (0. < planned['duralMarginMm'] < planned['boneRadiusMm'])):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid plannedOpening radii')
+    dural = raw['duralOpening']
+    if not isinstance(dural, dict) or set(dural) != {'centerRasMm', 'radiusMm', 'columnRuns'}:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid duralOpening block')
+    if (not isinstance(dural['centerRasMm'], (list, tuple)) or len(dural['centerRasMm']) != 3
+            or not all(type(x) in (int, float) and math.isfinite(x) for x in dural['centerRasMm'])):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid duralOpening.centerRasMm')
+    expected_dural_r = float(planned['boneRadiusMm']) - float(planned['duralMarginMm'])
+    if (type(dural['radiusMm']) not in (int, float) or not math.isfinite(dural['radiusMm'])
+            or abs(float(dural['radiusMm']) - expected_dural_r) > 1e-5):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: duralOpening.radiusMm mismatch')
+    bodies = scene.properties[PROPERTY].get('bodies')
+    if not isinstance(bodies, dict) or set(bodies) != set(BODIES):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid operativeExposureV1 bodies')
+    dura_cfg = bodies['dura']
+    if not np.allclose(dural['centerRasMm'], dura_cfg['restCenterMm'], rtol=0., atol=1e-6):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: duralOpening.centerRasMm mismatch')
+    col_indices = expand_runs(dural['columnRuns'], max_index=scene.shape[0] * scene.shape[1], label='duralOpening.column')
+    expected_cols = sorted({int(c) // int(scene.shape[2]) for c in dura_cfg['cells']})
+    if col_indices != expected_cols:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: duralOpening.columnRuns mismatch dura mask')
+    initial = raw['initial']
+    if not isinstance(initial, dict) or set(initial) != {'scalpAngleRad', 'duraAngleRad', 'kerfCellRuns'}:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid initial block')
+    for body_name, angle_key in (('scalp', 'scalpAngleRad'), ('dura', 'duraAngleRad')):
+        ang = initial[angle_key]
+        max_ang = scene.properties[PROPERTY]['bodies'][body_name]['maxAngleRad']
+        if type(ang) not in (int, float) or not math.isfinite(ang) or not (math.pi / 2 <= float(ang) <= max_ang):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: invalid {angle_key}')
+    kerf_cells = expand_runs(initial['kerfCellRuns'], max_index=scene.labels.size, label='initial.kerfCell')
+    bone_cfg = bodies['bone']
+    if not kerf_cells or kerf_cells != sorted(set(map(int, bone_cfg['kerfCells']))):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: kerfCellRuns mismatch bone kerfCells')
+    vol = raw['carvedVolumesMm3']
+    if not isinstance(vol, dict) or set(vol) != {'kerfMm3', 'byLabelMm3'}:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid carvedVolumesMm3')
+    expected_kerf_mm3 = len(kerf_cells) * scene.voxel_mm3
+    if (type(vol['kerfMm3']) not in (int, float) or not math.isfinite(vol['kerfMm3'])
+            or abs(float(vol['kerfMm3']) - expected_kerf_mm3) > 1e-3):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: carvedVolumesMm3.kerfMm3 mismatch')
+    by_id = {r['id']: r for r in scene.regions}
+    label_ids, counts = np.unique(scene.labels.ravel()[kerf_cells], return_counts=True)
+    if any(int(label) not in by_id or by_id[int(label)]['material'] != 'bone' for label in label_ids):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: kerf contains non-bone cells')
+    expected_by_label = {by_id[int(label)]['name']: int(count) * scene.voxel_mm3
+                         for label, count in zip(label_ids, counts)}
+    by_label = vol['byLabelMm3']
+    if (not isinstance(by_label, dict) or set(by_label) != set(expected_by_label)
+            or any(type(value) not in (int, float) or not math.isfinite(value)
+                   or abs(value - expected_by_label[label]) > 1e-3 for label, value in by_label.items())):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: carvedVolumesMm3.byLabelMm3 mismatch')
+    if (not raw['unknown'] or any(not isinstance(value, list) or any(not isinstance(s, str) or not s for s in value)
+                                  for value in (raw['missingLayers'], raw['unknown']))):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid missingLayers or unknown')
+    from .core import thaw_json
+    return thaw_json(raw)
+
+
+def prepared_removed_cells(scene):
+    """Return the cached set of pre-rehearsal prepared kerf cell indices, or empty frozenset."""
+    cached = getattr(scene, '_prepared_removed_cells', None)
+    if cached is not None:
+        return cached
+    if PREPARED_PROPERTY not in scene.properties:
+        return frozenset()
+    raw = scene.properties[PREPARED_PROPERTY]
+    cells = frozenset(expand_runs(raw['initial']['kerfCellRuns'], max_index=scene.labels.size, label='initial.kerfCell'))
+    scene._prepared_removed_cells = cells
+    return cells
+
+
+def _prepared_cusa_profile(engine, site, exterior, axis):
+    """Cover an axial insertion of the selected CUSA assembly at fixed orientation."""
+    from . import surgical_cusa_flat_tip as flat_tip
+
+    slot = engine.state['slots']['right']
+    if slot['instrument'] != 'cusa':
+        # An exchange clears the previous instrument's settings.
+        slot = {'instrument': 'cusa', 'parameters': {}}
+    params = engine.parameters(slot)
+    quaternion = Rotation.align_vectors([-axis], [[0., 0., 1.]])[0].as_quat()
+    parts = envelopes(engine.tools['cusa'], params, site, quaternion)
+    # The CUSA profile is coaxial. Extending each capsule axially gives the
+    # straight translation cover without inflating its radius by travel length.
+    travel = exterior - site
+    sweep = [(a, b + travel, radius, role) if (b - a) @ axis >= 0.
+             else (b, a + travel, radius, role) for a, b, radius, role in parts]
+    if flat_tip.enabled(engine):
+        # The profile's working capsule is a display proxy inside the tube.
+        # Use its full outer diameter, including the bore, to screen obstacles.
+        sweep = [part for part in sweep if part[3] == 'shaft']
+        sweep.append((site, exterior + flat_tip.exact_length(engine) * axis, flat_tip.outer_radius(engine), 'working'))
+    return sweep
+
+
+def prepared_corridor_blocker(engine, site, *, check_vessels, direction=None, full_profile=False):
+    """Screen the footprint and posed obstacles, with the full CUSA for prepared starts."""
+    from scipy.ndimage import binary_fill_holes
+    from . import surgical_cusa_flat_tip as flat_tip
+    from .surgical_tool_profiles import CUSA_FLAT_TIP_RADIUS_MM
+
+    scene = engine.scene
+    exposure = scene.properties[PROPERTY]
+    config = exposure['bodies']
+    outward = np.asarray(exposure['exterior']['normalRas'])
+    axis = outward if direction is None else direction
+    alignment = axis @ outward
+    radius = CUSA_FLAT_TIP_RADIUS_MM
+    if full_profile:
+        if not _access(engine):
+            return 'OPERATIVE_INTRACRANIAL_ACCESS_CLOSED'
+        if flat_tip.enabled(engine):
+            radius = flat_tip.outer_radius(engine)
+        else:
+            radius = engine.parameters({'instrument': 'cusa', 'parameters': {}})['radiusMm']
+    aperture_radius = radius if direction is None else radius / alignment
+    pitch = np.linalg.norm(scene.affine[:3, :2], axis=0)
+    crossing = site
+    if direction is not None:
+        window = np.asarray(config['dura']['restCenterMm'])
+        crossing = site + axis * ((window - site) @ outward / alignment)
+    ij = scene.inverse[:2, :3] @ crossing + scene.inverse[:2, 3]
+    field = np.zeros(scene.shape[:2], dtype=bool)
+    field.flat[np.asarray(config['dura']['cells']) // scene.shape[2]] = True
+    # Air or vessels may already occupy holes inside the source flap footprint.
+    field = binary_fill_holes(field)
+    low = np.ceil(ij - aperture_radius / pitch - .5).astype(int)
+    high = np.floor(ij + aperture_radius / pitch + .5).astype(int)
+    for i in range(low[0], high[0] + 1):
+        for j in range(low[1], high[1] + 1):
+            gap = np.maximum(np.abs(ij - [i, j]) - .5, 0.) * pitch
+            if gap @ gap <= aperture_radius ** 2 and not (0 <= i < field.shape[0] and 0 <= j < field.shape[1] and field[i, j]):
+                return 'OUTSIDE_DURAL_FOOTPRINT'
+    exterior = scene.points([scene.labels.size - 1])[0] + radius * outward
+    end = site + ((exterior - site) @ outward / alignment) * axis
+    sweep = (_prepared_cusa_profile(engine, site, end, axis) if full_profile
+             else [(site, end, radius, 'shaft')])
+    for obj in engine.state[PROPERTY]['objects']:
+        if pair_conflict(sweep, object_envelopes(engine, obj)):
+            return 'RETAINING_STAY'
+    from . import surgical_bone_rest
+    try:
+        surgical_bone_rest.check_tool(engine, sweep)
+    except ValueError as exc:
+        return str(exc)
+    cranial_layers = {'Dura (assumed)', 'Scalp skin', 'Subcutaneous tissue and galea', 'Other head tissue'}
+    layer_names = {r['id']: r['name'] for r in scene.regions
+                   if r['material'] == 'bone' or r['name'] in cranial_layers
+                   or (full_profile and r['material'] in ('membrane', 'metal'))
+                   or (check_vessels and r['material'] == 'vessel')}
+    occupancy = engine.occupancy()
+    for a, b, width, role in sweep:
+        for cell in occupancy.material_ids(engine.cells(a, b, width)):
+            label = int(scene.labels.flat[cell])
+            name = layer_names.get(label)
+            if name is not None or (full_profile and cell in engine._operative_body_for_cell):
+                prefix = 'REFLECTED_OR_PARKED:' if cell in engine._operative_body_for_cell else 'RETAINED:'
+                return prefix + (name or engine.by_label[label]['name'])
+            if full_profile and role == 'shaft':
+                return 'SHAFT_COLLISION:' + engine.by_label[label]['name']
+    if full_profile and engine._protected_ids:
+        positions = engine._positions()
+        if any(len(engine.protection.capsule_hits(a, b, width, positions=positions))
+               for a, b, width, _ in sweep):
+            return 'PROTECTED_STRUCTURE'
+    return None
+
+
+def prepared_visible_cortex(engine):
+    """Centers of visible cortex columns through the dural footprint, viewed along the approach axis."""
+    scene = engine.scene
+    config = scene.properties[PROPERTY]['bodies']['dura']
+    depth = scene.shape[2]
+    columns = np.unique(np.asarray(config['cells']) // depth)
+    rays = columns[:, None] * depth + np.arange(depth)
+    occupied = engine.occupancy()[rays]
+    labels = np.where(occupied, scene.labels.flat[np.maximum(occupied - 1, 0)], 0).astype(np.int32)
+    blockers = [envelope for obj in engine.state[PROPERTY]['objects'] for envelope in object_envelopes(engine, obj)]
+    blockers.extend(engine._bone_rest)
+    for a, b, radius, _ in blockers:
+        cells = engine.cells(a, b, radius)
+        position = np.searchsorted(columns, cells // depth)
+        valid = (position < len(columns)) & (columns[np.minimum(position, len(columns) - 1)] == cells // depth)
+        labels[position[valid], cells[valid] % depth] = -1
+    top = depth - 1 - np.argmax(labels[:, ::-1] != 0, axis=1)
+    cortex = [row['id'] for row in scene.regions if row['name'] == 'Cerebral cortex']
+    visible = np.isin(labels[np.arange(len(columns)), top], cortex)
+    return scene.points(rays[visible, top[visible]])
+
+
+PREPARED_MIN_CORTEX_MM2 = 100.
+PREPARED_MIN_CONE_HALF_ANGLE_DEG = 6.
+
+
+def prepared_working_cone(engine, site, *, check_vessels, full_profile=False,
+                          angles=(3., 6., 9., 12., 15., 20., 25., 30.)):
+    """Largest tested shaft angle clear through the window in every sampled bearing."""
+    lattice = engine.scene.affine[:3, :3]
+    basis = lattice / np.linalg.norm(lattice, axis=0)
+    bearings = np.deg2rad(np.arange(0, 360, 30))
+    lateral = np.cos(bearings)[:, None] * basis[:, 0] + np.sin(bearings)[:, None] * basis[:, 1]
+    cone = 0.
+    for angle in angles:
+        phi = math.radians(angle)
+        directions = math.cos(phi) * basis[:, 2] + math.sin(phi) * lateral
+        if any(prepared_corridor_blocker(engine, site, check_vessels=check_vessels, direction=ray,
+                                         full_profile=full_profile)
+               for ray in directions):
+            break
+        cone = angle
+    return cone
+
+
+def prepared_field_metrics(engine, site, *, check_vessels, cusa_access):
+    """Projected model area and working cone at the registered cortical site."""
+    lattice = engine.scene.affine[:3, :3]
+    area = len(prepared_visible_cortex(engine)) * np.linalg.norm(np.cross(lattice[:, 0], lattice[:, 1]))
+    clear = cusa_access['cusaAccess'] == 'clear'
+    cone = prepared_working_cone(engine, site, check_vessels=check_vessels, full_profile=True) if clear else 0.
+    return {'visibleCorticalAreaMm2': float(area), 'workingConeHalfAngleDeg': cone,
+            'minimumCorticalAreaMm2': PREPARED_MIN_CORTEX_MM2,
+            'minimumConeHalfAngleDeg': PREPARED_MIN_CONE_HALF_ANGLE_DEG,
+            'limited': bool(area < PREPARED_MIN_CORTEX_MM2 or cone < PREPARED_MIN_CONE_HALF_ANGLE_DEG),
+            **cusa_access}
+
+
+def _initialize_prepared(engine):
+    prepared = prepared_declaration(engine.scene)
+    config = engine.scene.properties[PROPERTY]
+    initial = prepared['initial']
+    materials = config['materials']
+    bodies = {}
+    objects = []
+    for name in BODIES:
+        cfg = config['bodies'][name]
+        cut = list(range(len(cfg['seamEdges'])))
+        if name == 'bone':
+            translation = (np.asarray(cfg['parkCenterMm'], dtype=float)
+                           - np.asarray(cfg['restCenterMm'], dtype=float)).tolist()
+            bodies[name] = {
+                'status': 'parked',
+                'angleRad': 0.0,
+                'translationMm': translation,
+                'quaternion': [0.0, 0.0, 0.0, 1.0],
+                'heldBy': None,
+                'closedAnchors': [],
+                'cut': cut,
+                'grip': None,
+                'momentNmm': 0.0,
+            }
+        else:
+            angle = float(initial['scalpAngleRad' if name == 'scalp' else 'duraAngleRad'])
+            stiffness = float(materials[name]['bendingStiffnessNmmPerRad'])
+            moment = stiffness * angle
+            bodies[name] = {
+                'status': 'supported',
+                'angleRad': angle,
+                'translationMm': [0.0, 0.0, 0.0],
+                'quaternion': [0.0, 0.0, 0.0, 1.0],
+                'heldBy': None,
+                'closedAnchors': [],
+                'cut': cut,
+                'grip': None,
+                'momentNmm': moment,
+            }
+    engine.state[PROPERTY] = {'bodies': bodies, 'objects': objects}
+    for name in ('scalp', 'dura'):
+        cell = config['bodies'][name]['anchorCells'][0]
+        _place_object(engine, name, 'retaining-stay', source_position(engine, name, cell), cell=cell)
+        objects[-1]['reactionMomentNmm'] = -bodies[name]['momentNmm']
+    bone_cfg = config['bodies']['bone']
+    engine.state['removed'] = sorted(set(map(int, bone_cfg['kerfCells'])))
+    from .surgical_effects import _record_edges
+    _record_edges(
+        engine,
+        'cutEdges',
+        [tuple(sorted(config['bodies'][bn]['seamEdges'][i]))
+         for bn in ('scalp', 'dura')
+         for i in range(len(config['bodies'][bn]['seamEdges']))],
+    )
+    if 'boneRest' in config:
+        from . import surgical_bone_rest
+        surgical_bone_rest.initialize(engine)
+    if not hasattr(engine, '_operative_body_for_cell'):
+        engine._operative_body_for_cell = {
+            int(cell): body_name
+            for body_name in BODIES
+            for cell in config['bodies'][body_name]['cells']
+        }
+    validate_prepared_exposure(engine, park_hands=True)
+
+
+def validate_prepared_exposure(engine, *, park_hands=False):
+    """Validate that an initialized prepared-exposure state is physically and structurally consistent."""
+    prepared = prepared_declaration(engine.scene)
+    config = engine.scene.properties[PROPERTY]
+    state = engine.state.get(PROPERTY)
+    if not isinstance(state, dict) or set(state) != {'bodies', 'objects'}:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: missing exposure state')
+    bodies = state['bodies']
+    if set(bodies) != set(BODIES):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: missing body state')
+    for name in BODIES:
+        cfg = config['bodies'][name]
+        body = bodies[name]
+        if body['heldBy'] is not None or body['closedAnchors'] != [] or body['grip'] is not None:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: unexpected hold or closure on {name}')
+        if body['cut'] != list(range(len(cfg['seamEdges']))):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: {name} seam indices incomplete')
+        if name == 'bone':
+            expected_tr = np.asarray(cfg['parkCenterMm'], dtype=float) - np.asarray(cfg['restCenterMm'], dtype=float)
+            if (body['status'] != 'parked' or body['angleRad'] != 0.0
+                    or body['quaternion'] != [0.0, 0.0, 0.0, 1.0]
+                    or not np.allclose(body['translationMm'], expected_tr, rtol=0.0, atol=1e-6)
+                    or body['momentNmm'] != 0.0):
+                raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: invalid parked bone transform')
+        else:
+            expected_ang = float(prepared['initial']['scalpAngleRad' if name == 'scalp' else 'duraAngleRad'])
+            stiffness = float(config['materials'][name]['bendingStiffnessNmmPerRad'])
+            if (body['status'] != 'supported'
+                    or not math.isclose(body['angleRad'], expected_ang, rel_tol=0.0, abs_tol=1e-9)
+                    or body['translationMm'] != [0.0, 0.0, 0.0]
+                    or body['quaternion'] != [0.0, 0.0, 0.0, 1.0]
+                    or not math.isclose(body['momentNmm'], stiffness * expected_ang, rel_tol=0.0, abs_tol=1e-6)):
+                raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: invalid reflected sheet state for {name}')
+    expected_cuts = sorted({tuple(sorted(map(int, edge)))
+                            for bn in ('scalp', 'dura')
+                            for edge in config['bodies'][bn]['seamEdges']})
+    actual_cuts = [tuple(sorted(map(int, edge))) for edge in engine.state.get('cutEdges', [])]
+    if sorted(actual_cuts) != expected_cuts or len(actual_cuts) != len(expected_cuts):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: global cutEdges mismatch scalp+dura seamEdges')
+    kerf_expected = sorted(set(map(int, config['bodies']['bone']['kerfCells'])))
+    if sorted(engine.state.get('removed', [])) != kerf_expected or len(engine.state.get('removed', [])) != len(kerf_expected):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: removed kerf mismatch')
+    objects = state['objects']
+    if len(objects) != 2 or [o.get('body') for o in objects] != ['scalp', 'dura']:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: retaining stays must be placed for scalp and dura')
+    for ordinal, obj in enumerate(objects, 1):
+        name = obj['body']
+        cfg = config['bodies'][name]
+        surface_offset = float(0.5 * np.abs(engine.scene.affine[:3, :3].T @ cfg['outward']).sum())
+        if (obj.get('id') != f'retaining-stay-{ordinal}' or obj.get('kind') != 'retaining-stay'
+                or obj.get('status') != 'placed' or obj.get('endpointsMm')
+                or obj.get('heldBy') is not None or obj.get('radiusMm') != 0.9
+                or obj.get('sourceCell') != int(cfg['anchorCells'][0])
+                or not math.isclose(obj.get('surfaceOffsetMm', -1.0), surface_offset, rel_tol=0.0, abs_tol=1e-6)):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: invalid retaining stay metadata for {name}')
+        expected_pos = _object_position(engine, obj)
+        if (any(np.shape(obj.get(k)) != (3,) or not np.allclose(obj[k], expected_pos, rtol=0., atol=1e-6)
+                for k in ('positionMm', 'fixedPositionMm'))
+                or not math.isclose(obj.get('reactionMomentNmm', 0.0), -bodies[name]['momentNmm'], rel_tol=0.0, abs_tol=1e-6)):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: retaining stay position or reaction mismatch for {name}')
+    if 'boneRest' not in config:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: boneRest missing for supported-bodies')
+    if not hasattr(engine, '_bone_rest'):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: boneRest not initialized')
+    from . import surgical_bone_rest
+    if not surgical_bone_rest.supported(engine):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: parked bone not supported by boneRest')
+    moved_positions = {}
+    for name in BODIES:
+        pos = centers(engine, name)
+        ijk = np.rint(pos @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)
+        if np.any(ijk < 0) or np.any(ijk >= engine.scene.shape):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: moved {name} outside grid '
+                             f'({ijk.min(axis=0).tolist()} to {ijk.max(axis=0).tolist()}, shape {engine.scene.shape})')
+        moved_positions[name] = pos
+    try:
+        engine._occupancy_cache = None
+        occupancy = engine.occupancy()
+    except ValueError as exc:
+        detail = _prepared_initial_overlap(engine) if str(exc) == 'OPERATIVE_DISPLACEMENT_COLLISION' else ''
+        raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: occupancy conflict: {exc}'
+                         + (f' ({detail})' if detail else '')) from exc
+    if np.any(occupancy[kerf_expected]):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: prepared kerf is occupied')
+    if getattr(engine, '_protected_ids', None):
+        if set(kerf_expected) & engine._protected_ids:
+            raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: protected cells overlap kerf')
+        for name in BODIES:
+            if set(config['bodies'][name]['cells']) & engine._protected_ids:
+                raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: protected cells belong to {name}')
+        from scipy.spatial import cKDTree
+        from .surgical_rl_protection import cell_radius
+        clearance_r = cell_radius(engine.scene.affine)
+        protected = engine._positions()
+        if len(protected):
+            tree = cKDTree(protected)
+            bound = clearance_r + engine.protection.clearance_mm + cell_radius(engine.scene.affine) + 0.05
+            for name in BODIES:
+                pos = moved_positions[name]
+                dists, _ = tree.query(pos)
+                for idx in np.flatnonzero(dists <= bound):
+                    if len(engine.protection.capsule_hits(pos[idx], pos[idx], clearance_r, positions=protected)):
+                        raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: moved {name} violates protected clearance')
+    envelopes_by_obj = [object_envelopes(engine, obj) for obj in objects]
+    if pair_conflict(envelopes_by_obj[0], envelopes_by_obj[1]):
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: retaining stays overlap each other')
+    for obj, env in zip(objects, envelopes_by_obj):
+        try:
+            surgical_bone_rest.check_tool(engine, env)
+        except ValueError as exc:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: stay violates boneRest clearance: {exc}') from exc
+        for a, b, r, _ in env:
+            if any(int(cell) not in engine._operative_body_for_cell for cell in engine.touched(a, b, r)):
+                raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: stay for {obj["body"]} intersects stationary material')
+        if getattr(engine, '_protected_ids', None):
+            protected = engine._positions()
+            for a, b, r, _ in env:
+                if len(engine.protection.capsule_hits(a, b, r, positions=protected)):
+                    raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: stay for {obj["body"]} violates protected clearance')
+        for other_name in BODIES:
+            if other_name == obj['body']:
+                continue
+            other_pos = moved_positions[other_name]
+            for a, b, r, _ in env:
+                if np.any(_distance(other_pos, a, b) < r + 0.25):
+                    raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: stay for {obj["body"]} collides with moved {other_name}')
+    for bn in ('scalp', 'dura'):
+        try:
+            surgical_bone_rest.check_body(engine, bn, moved_positions[bn])
+        except ValueError as exc:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: {bn} collides with boneRest: {exc}') from exc
+    bone_sources = set(config['bodies']['bone']['cells'])
+    for a, b, r, _ in engine._bone_rest:
+        if set(engine.touched(a, b, r)) - bone_sources:
+            raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: boneRest intersects other material')
+    if 'exterior' not in config:
+        raise ValueError('PREPARED_EXPOSURE_INCONSISTENT: exterior declaration required')
+    from .surgical_exterior import plane, require_exterior
+    _, exterior_normal = plane(engine.scene)
+    hand_envelopes = []
+    for key in ('left', 'right'):
+        slot = engine.state['slots'][key]
+        if slot.get('active') or slot.get('inserted') or slot.get('grip'):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: parked hand {key} not idle')
+        offsets = (0., 15., 30., 45.) if park_hands else (0.,)
+        for lift_mm in offsets:
+            position = (np.asarray(slot['position']) + exterior_normal * lift_mm).tolist()
+            try:
+                require_exterior(engine, key, {'position': position, 'quaternion': slot['quaternion']})
+                hand = envelopes(engine.tools[slot['instrument']], engine.parameters(slot), position, slot['quaternion'])
+                surgical_bone_rest.check_tool(engine, hand)
+                if any(pair_conflict(hand, fixture) for fixture in (*envelopes_by_obj, *hand_envelopes)):
+                    raise ValueError('tool or retaining stay collision')
+                if getattr(engine, '_protected_ids', None):
+                    protected = engine._positions()
+                    if any(len(engine.protection.capsule_hits(a, b, r, positions=protected)) for a, b, r, _ in hand):
+                        raise ValueError('protected clearance')
+            except ValueError as exc:
+                refusal = str(exc)
+                continue
+            if park_hands:
+                slot['position'] = position
+            hand_envelopes.append(hand)
+            break
+        else:
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: parked hand {key} clearance failed: {refusal}')
+
+
 
 def initialize(engine):
     config = engine.scene.properties[PROPERTY]
+    prepared = PREPARED_PROPERTY in engine.scene.properties
     if config.get('schema') != SCHEMA or set(config.get('bodies', {})) != set(BODIES):
         raise ValueError('OPERATIVE_EXPOSURE_INVALID_DECLARATION')
     if 'bodyDisplacementModel' in config and config['bodyDisplacementModel'] != EXCLUSIVE_BODY_MOTION:
@@ -72,7 +719,7 @@ def initialize(engine):
         if name == 'bone' and (
             not {j for _, j in declaration['seamEdges']} <= set(declaration['kerfCells'])
             or owned.intersection(declaration['kerfCells'])
-            or not declaration['portCells']
+            or (not declaration['portCells'] and not prepared)
             or owned.intersection(declaration['portCells'])
         ):
             raise ValueError('OPERATIVE_EXPOSURE_INVALID_BONE_CUT')
@@ -100,7 +747,10 @@ def initialize(engine):
             reach = declaration.get('bladeCorridorReachMm', 2.55)
             if type(reach) not in (int, float) or not 0 < reach <= 5.0 or distance.max() > reach:
                 raise ValueError('OPERATIVE_EXPOSURE_OFF_PATH_BONE_CORRIDOR')
-        for left, right in declaration['seamEdges'] + declaration['hingeEdges']:
+        edges = declaration['seamEdges'] + declaration['hingeEdges']
+        if prepared and len({tuple(edge) for edge in edges}) != len(edges):
+            raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: duplicate {name} attachments')
+        for left, right in edges:
             if (
                 left not in owned
                 or right in owned
@@ -108,6 +758,8 @@ def initialize(engine):
                 or not engine.scene.labels.flat[right]
             ):
                 raise ValueError('OPERATIVE_EXPOSURE_INVALID_ATTACHMENT')
+            if prepared and engine.by_label[int(engine.scene.labels.flat[right])]['material'] != expected:
+                raise ValueError(f'PREPARED_EXPOSURE_INCONSISTENT: {name} attachment joins incompatible material')
             if (
                 sum(
                     abs(a - b)
@@ -130,6 +782,9 @@ def initialize(engine):
             'grip': None,
             'momentNmm': 0.0,
         }
+    if prepared:
+        _initialize_prepared(engine)
+        return
     engine.state[PROPERTY] = {'bodies': bodies, 'objects': []}
 
 
@@ -1077,6 +1732,10 @@ def summary(engine):
             bodies[name]['gripOffsetMm'] = body['grip']['offset'][:]
         removed = set(engine.state['removed'])
         retained = np.array([cell not in removed for cell in cfg['cells']], dtype=bool)
+        # The display binds the original sheet even on a cold reopen. Removed
+        # sources identify holes only and have no entry in the live pose array.
+        if not retained.all():
+            bodies[name]['removedCells'] = [cell for cell in cfg['cells'] if cell in removed]
         bodies[name].update(
             cells=[cell for cell, keep in zip(cfg['cells'], retained) if keep],
             centersMm=xyz[retained].tolist(),
@@ -1121,7 +1780,7 @@ def summary(engine):
         holding(engine, key) or slot['active'] or slot['inserted'] or slot['grip']
         for key, slot in engine.state['slots'].items()
     )
-    return {
+    out = {
         'schema': SCHEMA,
         'bodies': bodies,
         'objects': objects,
@@ -1130,3 +1789,7 @@ def summary(engine):
         'closureSecured': closure_secure,
         'exteriorNormalRas': engine.scene.properties[PROPERTY]['exterior']['normalRas'][:],
     }
+    if PREPARED_PROPERTY in engine.scene.properties:
+        from .core import thaw_json
+        out['preparedExposure'] = thaw_json(engine.scene.properties[PREPARED_PROPERTY])
+    return out

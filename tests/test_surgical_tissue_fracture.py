@@ -251,3 +251,37 @@ def test_cut_transport_maps_each_point_with_the_piece_that_holds_it(monkeypatch)
     restored = SurgicalEngine.restore(engine.scene, json.loads(json.dumps(engine.snapshot())))
     assert restored.state_id == engine.state_id
     assert v3.cut_boundary_transport_view(restored) == v3.cut_boundary_transport_view(engine)
+
+
+def test_hex_build_reuses_stamped_inputs_and_reads_edits_on_a_fork(monkeypatch):
+    from resectionlab import reference_paths
+    from resectionlab.surgical_material_native import MaterialField
+
+    engine = SurgicalEngine(scene())
+    assert declare4(engine, half_width=4., cells=1, fractureRevision=1)['status'] == 'accepted'
+    field = MaterialField({'declaration': {'subSamplesPerAxis': N}, 'cells': {}}, int(np.prod(engine.scene.shape)))
+    engine.state['cusaV4'] = {rf.PROPERTY: field}
+    monkeypatch.setattr(hex4, 'removal_field', lambda current: current.state['cusaV4'][rf.PROPERTY])
+    original, rows = hex4.build(engine)
+    source = int(rows['cells'][len(rows['cells']) // 2])
+    fork = engine.fork()
+    assert hex4.build(fork)[0] is original
+
+    edited = fork.state['cusaV4'][rf.PROPERTY]
+    edited['cells'][str(source)] = mask_words(divided_mask())
+    cut, cut_rows = hex4.build(fork)
+    assert cut is not original
+    assert hex4.build(engine)[0] is original
+    assert hex4.build(fork)[0] is cut
+    fork.state['removed'].append(source)
+    removed, removed_rows = hex4.build(fork)
+    assert removed is not cut and source not in removed_rows['rows']
+    assert source in cut_rows['rows']
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', reference_paths.REFERENCE_PATHS | {'hex-build-inputs'})
+    fork.__dict__.pop('_tissue_v4_model')
+    model, data = hex4.build(fork)
+    assert model.nodes.tobytes() == removed.nodes.tobytes()
+    assert model.elements.tobytes() == removed.elements.tobytes()
+    assert model.mu.tobytes() == removed.mu.tobytes()
+    assert data['volumes'].tobytes() == removed_rows['volumes'].tobytes()

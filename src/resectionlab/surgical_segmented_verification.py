@@ -65,6 +65,7 @@ import time
 from types import SimpleNamespace
 
 from .core import semantic_digest
+from .surgical_removal_field import state_for_export
 from . import surgical_verified_cache as vc
 
 SNAPSHOT_SCHEMA = 'resectionlab.surgical-segment-snapshot.v1'
@@ -94,7 +95,8 @@ class SeedHistoryRead(BaseException):
 
 def order_digest(value):
     """SHA-256 of the JSON text in insertion order (the state id sorts keys; this one does not)."""
-    return hashlib.sha256(json.dumps(value, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(state_for_export(value) if type(value) is dict else value,
+                                     separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
 # NumPy float64 scalars a seam state may hold, by path ('*' matches one segment), each with the reason the
@@ -342,7 +344,7 @@ class SnapshotStore:
         payload = {'schema': SNAPSHOT_SCHEMA, 'sceneId': engine.scene.identity, 'position': position,
                    'stateId': state_id,
                    'prefix': (chain or prefix_chain(engine.scene.identity, engine.actions[:position]))[position],
-                   'historyFrom': history_from, 'history': rows, 'state': engine.state}
+                   'historyFrom': history_from, 'history': rows, 'state': state_for_export(engine.state)}
         raw = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode()
         data = gzip.compress(raw, compresslevel=6, mtime=0)
         temporary = folder / ('.' + name + f'.{os.getpid()}.tmp')
@@ -703,7 +705,7 @@ def run_segment(task, report=None, scene=None):
         if end_id != ids.get(end, end_id) or (expected.get(end) is not None and end_id != expected[end]):
             raise VerificationStopped('end-state-id-differs', position=end, recorded=expected.get(end), replayed=end_id)
         scalars = []
-        exact = json_exact(engine.state, scalars)
+        exact = json_exact(state_for_export(engine.state), scalars)
         result.update(endStateId=end_id, endOrderDigest=order_digest(engine.state), endJsonExact=exact,
                       endNumpyFloat64={'count': len(scalars), 'paths': sorted(scalars)[:20]},
                       endSemanticDigest=semantic_digest(engine.state) if end == len(record['actions']) else None,

@@ -409,6 +409,27 @@ def test_pial_band_rows_are_stable_so_a_changed_moved_set_is_a_row_diff_of_the_v
         held, previous = (revision, rows), expected
 
 
+def test_pial_band_overlay_restores_a_base_vertex_and_retains_the_row_of_a_patch_extra(monkeypatch):
+    from resectionlab import reference_paths, surgical_pial_boundary as pial
+    from resectionlab.surgical_live_loop import PialBand
+
+    surface = SimpleNamespace(motion_vertices=np.array([0, 2]),
+                              ijk=np.array([[-0., 0., 0.], [1., 0., 0.], [2., 0., 0.]], '<f4'))
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    monkeypatch.setattr(pial, '_surface', lambda _: surface)
+    band = PialBand(SimpleNamespace(scene=None))
+    base_vertices = np.array([0, 2])
+    base_voxels = np.array([[0., 0., 1.], [2., 0., 1.]], '<f4')
+    patch_vertices = np.array([0, 1])
+    patch = np.array([[0., 0., 0.], [1., 0., 2.]], '<f4')
+    first = band._overlay_rows(base_vertices, base_voxels, (patch_vertices, patch))
+    assert first[:, 0].tolist() == [0, 2, 1]
+    assert first[:, 1:].tobytes() == np.vstack((surface.ijk[0], base_voxels[1], patch[1])).tobytes()
+    second = band._overlay_rows(base_vertices, base_voxels, None)
+    assert second[:, 0].tolist() == [0, 2, 1]
+    assert second[:, 1:].tobytes() == np.vstack((base_voxels, surface.ijk[1])).tobytes()
+
+
 class Sidecar:
     """The real sidecar entry (``python -m resectionlab.desktop_bridge``) speaking its JSONL protocol, with the
     binary state stream on an inherited pipe, as Electron main runs it."""
@@ -570,8 +591,8 @@ def test_the_stop_flushes_what_the_acknowledged_base_lacks_in_a_final_field_fram
     from resectionlab import surgical_live_loop as live
     original = live._field_sources
 
-    def sources(engine, *, pial=True, band=None, moved=True):
-        out = original(engine, pial=pial, band=band, moved=moved)
+    def sources(engine, *, pial=True, band=None, moved=True, timings=None, cortex=None):
+        out = original(engine, pial=pial, band=band, moved=moved, timings=timings, cortex=cortex)
         if moved:
             tick = int(round(engine.state['elapsedSeconds'] * 40))
             out[stream.MOVED_PAIRS] = (tick, lambda: np.asarray([[tick, 0]], '<i4'))
@@ -786,7 +807,7 @@ def configure_episode(engine, **declarations):
     assert result['status'] == 'accepted', result.get('reason')
 
 
-def run_generated_episode(engine, ticks, goals=(), *, frames=None):
+def run_generated_episode(engine, ticks, goals=(), *, frames=None, observe=None):
     """Install the generated engine as a bridge practice endpoint without a case archive."""
     episode, identity, artifacts = 'practice', 'generated', {}
     record = {'branchId': episode, 'practiceEpisodes': {episode: {}}, 'position': len(engine.actions),
@@ -813,7 +834,8 @@ def run_generated_episode(engine, ticks, goals=(), *, frames=None):
     with patch.object(SurgicalEngine, 'view', side_effect=AssertionError('full view in episode publication')):
         summary = runner.run(session, {'caseHash': identity, 'expectedEpisodeId': episode,
                                        'expectedStateId': engine.state_id}, emit,
-                             None if frames is None else lambda kind, data: frames.append((kind, data)))
+                             None if frames is None else lambda kind, data: frames.append((kind, data)),
+                             _observe_tick=None if observe is None else lambda *_: observe(runner.loop))
     assert summary['status'] == 'stopped', summary.get('failure')
     endpoint = session.surgical_sessions[identity][1]
     assert replay_from(engine.fork(), endpoint.actions[len(engine.actions):],
@@ -925,6 +947,66 @@ def wall_coupon(law, label=False, n=4):
     return engine
 
 
+def test_cortical_samples_match_their_fresh_view_through_removal():
+    from resectionlab import surgical_pial_boundary as pial
+    from resectionlab.surgical_bridge import _with_display_fields
+
+    engine = wall_coupon('pia-clipped-v2')
+    frames, snapshots = [], {}
+
+    def observe(loop):
+        if frames[-1][0] != stream.FIELD:
+            return
+        data = frames[-1][1]
+        _, header, size, *_ = stream.parse_header(data)
+        _, sections = stream.decode_field(data[header:header + size])
+        sample = sections[stream.REPLY_JSON].get('cortex')
+        if sample and sample['revision'] == loop.revision and loop.revision not in snapshots:
+            snapshots[loop.revision] = loop.engine.fork()
+
+    endpoint, consumer, _, summary = run_generated_episode(
+        engine, 24, [{'kind': 'move', 'slot': 'right', 'pose': {'position': [-8., 60., 82.8],
+                                                              'quaternion': [1., 0., 0., 0.]},
+                      'parameters': {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.},
+                      'apply': True, 'speedMmPerSecond': 3.}], frames=frames, observe=observe)
+    snapshots[summary['ticks'] + 1] = endpoint
+    rest = pial._surface(engine.scene).ijk.view('<u4')
+    wall = MaterialWall(engine)
+    checked = set()
+    for kind, data in frames:
+        if kind != stream.FIELD:
+            continue
+        _, header, size, *_ = stream.parse_header(data)
+        consumer.take(data[header:header + size])
+        sampled = consumer.cortex_revision
+        if not sampled or sampled in checked:
+            continue
+        checked.add(sampled)
+        settled = snapshots[sampled]
+        expected = _with_display_fields(settled, settled.view(include_history=False))
+        for name in ('brainShiftV1', 'sourceVacancyV1', 'cutBoundaryTransportV1'):
+            actual = consumer.view_fields.get(name)
+            wanted = expected.get(name)
+            if wanted is not None and name == 'sourceVacancyV1':
+                wanted = {**wanted, 'stateId': ''}
+            assert actual == wanted
+        before = rest.copy()
+        stream_rows = consumer.buffers[stream.PIAL_POSITIONS][1]
+        before[stream_rows[:, 0]] = stream_rows[:, 1:]
+        after = rest.copy()
+        fresh_rows = stream.typed_value(stream.PIAL_POSITIONS, expected[stream.PIAL])
+        after[fresh_rows[:, 0]] = fresh_rows[:, 1:]
+        np.testing.assert_array_equal(before, after)
+        wall.buffer = consumer.buffers[stream.WALL][1]
+        assert wall.json_rows() == expected['materialBoundaryV1']['rows']
+        for field in (stream.REMOVED_CELLS, stream.MOVED_PAIRS, stream.DEFORMATION_ROWS):
+            value = expected.get(stream.TYPED[field][0])
+            buffer = consumer.buffers.get(field)
+            assert (stream.json_value(field, buffer[1]) if buffer is not None else None) == (
+                value if field == stream.REMOVED_CELLS else value or None)
+    assert len(checked) >= 3 and summary['ticks'] + 1 in checked
+
+
 @pytest.mark.parametrize(('law', 'label', 'force_fallback'), [
     ('pia-clipped-v2', False, False), ('pia-clipped-v3', False, False), ('pia-clipped-v3', True, False),
     ('pia-clipped-v3', True, True)])
@@ -1026,3 +1108,128 @@ def test_label_wall_cursor_survives_an_accepted_episode_tick():
     assert outcome['status'] == 'accepted'
     assert boundary.wall_changes(engine.fork(), cursor) is None
     assert boundary.wall_changes(engine, cursor) is not None
+
+
+_PUBLICATION_REFERENCES = ('episode-publication-cold', 'episode-pial-binding', 'episode-wall-owned-rows',
+                           'episode-field-coalescing', 'episode-pial-display-rows', 'episode-pial-band-overlay')
+
+
+@pytest.mark.parametrize('references', [(), *((name,) for name in _PUBLICATION_REFERENCES),
+                                         (*_PUBLICATION_REFERENCES, 'episode-pial-sparse')],
+                         ids=['candidate', *_PUBLICATION_REFERENCES, 'combined-and-sparse'])
+def test_sampled_wall_pial_and_transport_match_a_full_view_with_delayed_ack(references, monkeypatch):
+    from resectionlab import reference_paths, surgical_material_boundary as boundary
+    from resectionlab import surgical_pial_boundary as pial
+    from resectionlab.surgical_live_loop import EpisodeViewFields, _buffers_equal
+
+    references = frozenset(references)
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', references)
+    engine = wall_coupon('pia-clipped-v2')
+    wall = MaterialWall(engine)
+    publisher = FieldPublisher(pial_interval_s=0., coalesce=True)
+    publisher.prepare(engine)
+    assert (publisher.band is not None) == ('episode-publication-cold' not in references)
+    publisher.install_wall(wall.buffer, 0, 1)
+    every_tick = FieldPublisher(pial_interval_s=0.)
+    consumer, json_fields = EpisodeConsumer(), EpisodeViewFields('frame-oracle')
+    checked = []
+
+    def fresh_view(current):
+        fresh = current.fork()
+        for key in ('_source_pial_single_transport', '_source_pial_view', '_source_pial_sparse_motion',
+                    '_cut_boundary_transport', '_occupancy_pin'):
+            fresh.__dict__.pop(key, None)
+        with monkeypatch.context() as scope:
+            scope.setattr(reference_paths, 'REFERENCE_PATHS', references | {'episode-pial-binding'})
+            return fresh.view(include_history=False)
+
+    def verify(buffers, expected):
+        packed_wall = wall.buffer
+        wall.buffer = buffers[stream.WALL][1]
+        try:
+            assert wall.json_rows() == expected['materialBoundaryV1']['rows']
+        finally:
+            wall.buffer = packed_wall
+        rest = pial._surface(engine.scene).ijk.astype('<f4').view('<u4')
+        full_rows = stream.typed_value(stream.PIAL_POSITIONS, expected[stream.PIAL])
+        want = rest.copy()
+        want[full_rows[:, 0]] = full_rows[:, 1:]
+        published = buffers[stream.PIAL_POSITIONS][1]
+        got = rest.copy()
+        got[published[:, 0]] = published[:, 1:]
+        assert got.tobytes() == want.tobytes()
+        for field in (stream.REMOVED_CELLS, stream.MOVED_PAIRS, stream.DEFORMATION_ROWS, stream.FLUID_CELLS):
+            value = expected.get(stream.TYPED[field][0])
+            want = stream.typed_value(field, value) if value or field == stream.REMOVED_CELLS else None
+            if want is None:
+                assert field not in buffers
+            else:
+                assert _buffers_equal(buffers[field][1], want)
+        assert consumer.view_fields['cutBoundaryTransportV1'] == expected['cutBoundaryTransportV1']
+
+    def verify_sent(revision, expected, *, final=False):
+        base, records = publisher.records(revision)
+        assert consumer.take(episode_field_payload(revision, base, records, final=final)) == revision
+        verify(consumer.buffers, expected)
+        checked.append(revision)
+
+    def publish(revision, current, _):
+        wall.sample_mask(current)
+        publisher.install_wall(wall.buffer, revision, revision)
+        publisher.sample(current, revision)
+        json_fields.sample(current, revision, consumer.take_view_field)
+        expected = fresh_view(current)
+        every_tick.install_wall(wall.buffer, revision, revision)
+        every_tick.sample(current, revision, force=True)
+        verify(every_tick.current, expected)
+        if publisher.due(revision):
+            verify_sent(revision, expected)
+        if revision % 5 == 0 and consumer.revision:
+            publisher.ack(consumer.revision)
+
+    loop = EpisodeLoop(engine, publish=publish)
+    loop.set_goal({'kind': 'move', 'slot': 'right', 'pose': {'position': [-8., 60., 82.8],
+                                                           'quaternion': [1., 0., 0., 0.]},
+                   'parameters': {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.},
+                   'apply': True, 'speedMmPerSecond': 3.})
+    loop.run(ticks=16)
+    loop.close()
+    assert boundary.rf.state(engine)['removedSubSamples'] > 0
+    final = loop.revision + 1
+    publisher.sample(engine, final, force=True)
+    json_fields.sample(engine, final, consumer.take_view_field, force=True)
+    verify_sent(final, fresh_view(engine), final=True)
+    assert checked[-1] == 17 and len(checked) >= 3
+    assert bool(publisher.coalesced_samples) == ('episode-field-coalescing' not in references)
+
+
+def test_scene_edit_in_foreign_hook_discards_tentative_episode_ticks(thermal):
+    from resectionlab.surgical_scene import metadata_scope_open
+
+    open_session, child = thermal
+    session, identity = open_session('scene-hook')
+    endpoint = child(session)
+    initial_id = endpoint['view']['stateId']
+    engine = session.surgical_sessions[identity][1]
+    runner = EpisodeRunner('scene-hook', real_time=False)
+    events = []
+
+    def mutate(loop):
+        assert not metadata_scope_open()
+        if loop.revision == 5:
+            loop.engine.scene.properties['injectedEdit'] = True
+
+    runner.before_tick = mutate
+    try:
+        summary = runner.run(session, {'caseHash': identity, 'expectedStateId': initial_id,
+                                       'expectedEpisodeId': endpoint['branchId']}, events.append,
+                             _exclusive_scene=True)
+    finally:
+        engine.scene.properties.pop('injectedEdit', None)
+    assert summary['failure']['code'] == 'EPISODE_SCENE_CHANGED'
+    assert summary['failure']['uncommittedTicksLost'] == 5
+    assert summary['failure']['lastCommittedStateId'] == initial_id
+    assert session.surgical_sessions[identity][1] is engine
+    assert events[-1]['kind'] == 'failed'
+    full = request(session, 'surgicalRehearsal', caseHash=identity, command='inspect', practiceHistory='selected')
+    assert full['view']['stateId'] == initial_id

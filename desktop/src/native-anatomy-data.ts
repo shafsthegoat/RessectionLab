@@ -105,6 +105,22 @@ export type IntakeItem={selectionId:string;kind:IntakeKind;modality?:string;seri
 export type PreparationStage={id:string;label:string;status:string;reason?:string;seriesId?:string;retryable?:boolean;device?:string};
 export type PreparationPlan={id:string;stages:PreparationStage[]};
 export type PreparationResponse={document:Document;plan:PreparationPlan;outcomes?:PreparationStage[]};
+export type RehearsalCorridorId='a'|'b';
+export type RehearsalCorridorGeometry={entry:Point3;target:Point3;inward:Point3;depthMm:number;
+  boneDiameterMm:number;duralDiameterMm:number;straightReachPercent:number;nearestVesselMm:number|null};
+export type RehearsalCorridor=RehearsalCorridorGeometry&{id:RehearsalCorridorId;
+  lesionEvidence:'supplied annotation'|'model estimate';
+  refusal?:string;
+  prepared?:RehearsalCorridorGeometry&{workingSite:Point3;reasons:string[];
+    requestedWindow?:{boneDiameterMm:number;duralDiameterMm:number}|null;
+    workingField?:{visibleCorticalAreaMm2:number;workingConeHalfAngleDeg:number;
+      cusaAccess?:'clear'|'view-only';cusaAccessReason?:string;
+      minimumCorticalAreaMm2:number;minimumConeHalfAngleDeg:number;limited:boolean}|null;
+    scalpReflectionDeg:number|null;duralReflectionDeg:number|null}};
+export type RehearsalPreparation={status:'available'|'prepared'|'blocked'|'failed';reason?:string;
+  corridors?:RehearsalCorridor[];preparedCorridorIds?:RehearsalCorridorId[];outcomes:RehearsalPreparationStage[];
+  notices?:string[];evidence?:{headStages:string[];lesionStage:string;vesselStage:string|null}};
+export type RehearsalPreparationStage=PreparationStage&{elapsedSeconds?:number};
 export interface NativeAnatomyApi {
   openWorkspace?():Promise<Binding|CasePayload|null>;
   startupWorkspace?():Promise<Binding|CasePayload|null>;
@@ -132,6 +148,8 @@ export interface NativeAnatomyApi {
   anatomyImport(args:Args):Promise<{document:Document}|null>;
   anatomyPickIntake(args:Args):Promise<{items:IntakeSelection[]}|null>;
   anatomyImportBatch(args:Args&{confirmedAssociation:true;sourcePatientId?:string}):Promise<{document:Document}>;
+  anatomyPrepare(args:Args&{action:'rehearsalStatus'|'rehearsalExplore'|'rehearsalRun'}):Promise<RehearsalPreparation>;
+  anatomyPrepare(args:Args&{action:'rehearsalOpen'}):Promise<CasePayload|null>;
   anatomyPrepare(args:Args):Promise<PreparationResponse>;
   anatomyExport(args:Args):Promise<unknown>;
   anatomySample(args:Args):Promise<unknown>;

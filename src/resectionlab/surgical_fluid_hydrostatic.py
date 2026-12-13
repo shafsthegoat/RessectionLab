@@ -83,6 +83,7 @@ CONTAINER_REVISION = 4
 # space enclosed by labelled cells (its content is UNKNOWN). Liquid falls through background on its way down.
 BOUNDED_REVISION = 5
 FIELD = 'fluidLawV2'
+PREFILL_REFERENCE = 'fluid-container-prefill-sparse'
 QUANTUM_BITS = 20
 SCALE = float(1 << QUANTUM_BITS)
 # assumed-research: first-order settling time constant of free liquid in a
@@ -606,15 +607,22 @@ class FreeLookup:
             free &= self.blocked[at] != cells
         return free
 
-    def prefill_box(self, geo, cells, margin):
-        """Answer every cell of the bounding box of ``cells`` dilated by ``margin`` in one query."""
+    def prefill_box(self, geo, cells, margin, *, sparse=False):
+        """Warm the occupancy memo before a flood. A miss still uses the exact owner lookup."""
         from . import surgical_world_state as world_state
         X, Y, Z = geo.shape
         cells = np.asarray(cells, dtype=np.int64)
         ijk = np.column_stack([cells // (Y * Z), cells // Z % Y, cells % Z])
         lo = np.maximum(ijk.min(axis=0) - margin, 0); hi = np.minimum(ijk.max(axis=0) + margin, np.array([X, Y, Z]) - 1)
-        ii, jj, kk = (np.arange(lo[a], hi[a] + 1, dtype=np.int64) for a in range(3))
-        cover = ((ii[:, None, None] * (Y * Z)) + (jj[None, :, None] * Z) + kk[None, None, :]).ravel()
+        if sparse and int(np.prod(hi - lo + 1)) > 12 * len(cells):
+            # A long narrow trace can enclose a large box of unrelated cells.
+            # Warm the cells the previous flood read and their face neighbours.
+            offsets = np.array([0, -Y * Z, Y * Z, -Z, Z, -1, 1])
+            nearby = (cells[:, None] + offsets).ravel()
+            cover = nearby[(nearby >= 0) & (nearby < X * Y * Z)]
+        else:
+            ii, jj, kk = (np.arange(lo[a], hi[a] + 1, dtype=np.int64) for a in range(3))
+            cover = ((ii[:, None, None] * (Y * Z)) + (jj[None, :, None] * Z) + kk[None, None, :]).ravel()
         world_state.prefill(self.table, self.occupancy, self.tag, cover)
 
     def scalar(self, trace=None):
@@ -940,9 +948,6 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exter
     if found is not None and found.valid_for is not None and (found.end != 'valid' or found.needs >= need_q):
         _counters['floodHits'] += 1
         return found
-    # One batched occupancy query over the region the flood is about to read.
-    lookup.prefill_box(geo, found.inspected if found is not None else np.asarray([seed], dtype=np.int64),
-                       2 if found is not None else max(8, int(round((need_q / capacity_q) ** (1 / 3))) + 4))
     grow = found is not None and found.valid_for is not None
     need = max(need_q, found.needs * 2 if grow else 0)
     from . import surgical_world_state as world_state
@@ -956,6 +961,15 @@ def _flood_for(engine, geo, lookup, seed, need_q, capacity_q, local=False, exter
             and not reference_paths.use_reference(world_state.PRIORITY_FLOOD)):
         # Revision 4: the same flood over the container in the optional native kernel (world_native.cpp).
         container_kernel = getattr(world_state.native_module(), 'priority_flood_container', None)
+    # Memo warming does not change the cells visited by the flood. Only native
+    # container floods with a prior trace use the selective cover.
+    inspected = found.inspected if found is not None else np.asarray([seed], dtype=np.int64)
+    margin = 2 if found is not None else max(8, int(round((need_q / capacity_q) ** (1 / 3))) + 4)
+    if (container_kernel is not None and found is not None
+            and not reference_paths.use_reference(PREFILL_REFERENCE)):
+        lookup.prefill_box(geo, inspected, margin, sparse=True)
+    else:
+        lookup.prefill_box(geo, inspected, margin)
     if container_kernel is not None:
         flood = Flood()
         flood.seed, flood.needs = seed, need

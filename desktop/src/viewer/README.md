@@ -157,7 +157,9 @@ count and pick:
 - Inside a body outline (`bodyEdgeMm` > 0) the scalp, bone and dura vertices
   move with that body's engine cells by the per-cell rigid transforms of the
   voxel flap (`ExposureBodyTransport`, tent-weighted over the eight
-  surrounding body cells, else the nearest within 4 cells). Once a body has
+  surrounding body cells, else the nearest within 4 cells). Removed body IDs travel separately
+  from retained centers. The flap keeps original source IDs for clipping and rebinds motion
+  when the compact pose array changes, including when seeking backward. Once a body has
   moved, its sheet is split along the outline with a kerf of 2.2 mm (scalp:
   the wound edge's retraction), 2 mm (bone) or 0.6 mm (dura); vertices near
   the outline's hinge points are not split, so a hinged flap stays joined to
@@ -512,6 +514,13 @@ same mapped face triangles and carries the wall's existing smoothing offset.
 A coincident support must give the same displacement in each tied element.
 Unsupported vertices follow the ordinary scenario shift.
 
+With the experimental Hex8 `backgroundShiftRevision: 1`, the packet includes
+scene-aligned background nodes around the wall and collar, patch-local
+element references and any split-piece labels. Unbound wall points use the
+fixed field at the rest point. A retained piece adds its local motion.
+The registered pia arrives in absolute engine coordinates. Applying the
+display shift again would move it twice.
+
 Only the affected display offsets and normals are updated during traction.
 The removal bits, material sampling, wall indices and clip field stay in source
 coordinates. Picking reads the visibly posed triangles and resolves the source
@@ -665,6 +674,9 @@ slot position, no ball and no cap. The `materialBoundaryV1` view carries retaine
 and quantised rest-pia distances. With `pia-clipped-v2` it also carries the
 signed distance to the carve front. The engine declares the units and source
 bindings in the [CUSA contact model](../../../docs/cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2).
+For the accepted revision 3 tube the distal wall has a satin finish.
+The annular face sits at the declared end plane with a single visible
+surface. From behind, the side of the tube can occlude its opening.
 
 The worker extracts the cut wall on the engine's six-tetrahedron lattice,
 clips it at the pia, and joins it to a patch of the original pial triangles.
@@ -674,6 +686,11 @@ owner and visibility checks as the surrounding cortex. Wall vertices follow
 the cut transport. The scalp, bone and dura retain their own display layers.
 `materialBoundarySurface.ts` defines the surface construction and
 `materialBoundaryDisplay.ts` poses it.
+The join requires consistent loop orientation and limits each connecting
+edge to 0.5 mm in rest space. If a split, merged or unmatched rim fails
+these checks the viewer preserves the measured wall and clipped pia,
+leaving the join open. Inspect unmatched loops for gaps. The bridge
+limit is a display constraint and gives no physical error bound.
 
 The viewer admits fluid contact shading once the drawn wall matches the
 accepted state, material-band digest, transport and shift. A failed worker
@@ -920,6 +937,67 @@ Checks:
 - The shelf appears only after the cut (absent in the zero-apply stills at the same poses). It is the engine's carve wall where the cortex borders source vacancies: 15 of its 33 cells are unlabelled inside the drawn pia. Under v3 an unlabelled cell carries phi_pia = -clamp, so the wall ends halfway to the vacancy, not at the pia. It therefore has no weld to the pial patch and reads as floating over the hole in the patch. The engine holds contactable material there, connected to the main body and wholly inside the drawn pia. The drawn wall equals the engine's wall to 7e-6 mm.
 
 **Lamp shadow fitted to the field.** The operative lamp's orthographic shadow box now follows the view each frame (`viewer/operativeShadow.ts`). It covers the visible receivers at the depth of the drawn cavity box, bounded by the craniotomy window, which comes from the bone flap's cells, plus margins for the lamp tilt and the filter. Lighting is unchanged: the same lamp position, direction, map size (1024²) and hardware-comparison PCF with five taps, now at a radius of 2 texels. On the anatomy the texel shrinks from 33 µm (box half-width 16.8 mm) to 4.5–9.6 µm. At 1440 × 900 that is from about 7–14 px to about 2 px. GPU frame time shows no measurable change (mean of four stills: v3 5.72 → 5.55 ms, v1 4.91 → 5.07 ms at 1440 × 900).
+
+The [hidden episode verifier](../../../docs/rehearsal-performance.md#hidden-verification) correlates renderer
+field timings, worker band results and frame submission stages with Chromium long tasks. The wall's sampled
+revision and pending flag accompany the fenced frame.
+
+The live episode applies each accepted POSE directly to the tool meshes.
+The viewer draws the newest admitted tool state in the next eligible frame.
+This exact pose path adds zero interpolation delay.
+The completed fence identifies the submitted frame by serial. Active episode
+fences can be polled on a timer between display refreshes, with one submission
+in flight. The previous refresh-only poll is available through
+`RESECTIONLAB_REFERENCE_PATHS=episode-frame-fence`. The timer checks the
+existing fence. Accepted geometry demand and worker installation determine when
+tissue becomes current. The receipt retains the POSE
+admission timestamp, any waiting or unsettled geometry, the submitted frame
+serial, and the observed fence completion time.
+
+The persistent episode carries the pial stream's typed rows through to the viewer. Stable range edits write
+into the resident positions for the drawn base. First views, skipped bases and appended vertices merge
+the typed rows with the authenticated opening packet. For a coherent cortical sample, the material-band
+worker prepares the unposed wall while the previous geometry remains visible. The viewer then applies the
+shared pia, brain-shift grid, transported wall, cut opening and vacancy clip in one display task. It poses
+the wall and patch from the same pial attributes used by the registered cortical mesh. The reference
+stream can still prepare large pial and wall updates independently in the source-motion worker.
+
+For an open procedural exposure, **Frame operative opening** targets the original dural
+footprint and scores sight lines against the displaced cranial layers and inserted instruments.
+Prepared exposures retain their declared aperture. Framing runs on request without tool tracking.
+
+During a live episode the solid instrument meshes follow accepted POSE packets while anatomy waits for
+its next complete sample. The tissue remains marked stale during that wait. When an exchange descriptor
+is pending, the current mesh follows the accepted pose until the new mesh is ready. In the practice
+microscope, a withdrawn instrument keeps its accepted pose but leaves the visible field.
+An inserted instrument stays solid through hand selection, deactivation and commit.
+Its geometry and accepted RAS transform stay attached to the tracked instrument. The editable proposal
+is drawn beside the operative field at the focal depth. A handle drag maps back to the actual proposed
+pose before the app receives it.
+
+A settled frame uses the same positions and pristine triangle normals as a rebuild.
+A frame waiting for changed geometry keeps drawing the accepted tools and reports unsettled tissue.
+The episode can verify a newer sample with identical geometry while the current surface stays installed.
+Pose updates continue against the installed base between geometry publications.
+The [field sequence test](materialBoundarySurface.test.mjs) compares the drawn pia, band, wall, patch and
+transported attributes with fresh builds through removal, relocation and the endpoint flush.
+
+While one episode view awaits its fence, a view carrying a newer removal can replace the pending admission.
+The replaced frame's fence cannot acknowledge the new view. A prepared cortical band is eligible when
+its digest matches the admitting view. The wall, the cavity texture and the hidden or replacement pial faces
+update after the wall pose is ready. A dirty
+texture region is relative to the preceding worker result, so a skipped result requires a full texture
+comparison. The registered pia and the installed patch and weld retain the previous sample's coordinates
+while the next sample prepares. The episode counts fenced frames that showed stale tissue
+while acknowledged geometry was pending.
+
+The binary `pia-clipped-v1` material band uses the posed field gradients already computed from its
+0.25 mm samples for lighting. The distance-row bands shade with the normals of their posed triangles.
+Both use the same geometry and clip through a lighting change. The carved texture still provides
+local obscurance and clips the deeper layers. The renderer links the wall material at opening, before the
+first cut. Both December 12 timing packages carry four removal
+samples per 1 mm cell axis, giving 0.25 mm sample spacing. PTNT_9458 corridor 1 supplies the
+`pia-clipped-v1` occupancy mask and CTRL_1277 supplies the `pia-clipped-v3` signed-distance rows.
 
 **Wall normals.** These are per vertex, not per face: the gradient of the band lattice at the vertex's nodes, interpolated with the vertex's own weights. Under v1 the field is blurred. Under v2 and v3 the field is the engine's phi_uncut itself, and 98% of v3 wall vertices read a clamped node (no row, removed whole, unlabelled). That makes the field a step, whose central difference is locked to a lattice axis. The node gradient is now the central difference averaged over 3×3×3 neighbours (Sobel weights). The spread of vertex normals within a triangle drops from p90 37° / p99 71° to p90 23° / p99 39°. No vertex moves, and the wall still equals the engine's to 7e-6 mm. The pocket in rim-close is not the band: it is unchanged with the band wall or the pial patch hidden, and is there before any cut. It is the registered source cortical surface (0.71 mm edges, dihedral angles up to 47°, smooth vertex normals).
 

@@ -4,6 +4,25 @@ import type {SurgicalTool, SurgicalSlot} from '../surgical-types';
 type Shade = THREE.MeshStandardMaterial;
 const yAxis=new THREE.Vector3(0,1,0);
 
+// The accepted tube wall uses the upper half of the lathe's V range. A short
+// satin finish at its distal end makes the edge readable from behind the face.
+// The green and blue channels drive roughness and metalness, respectively.
+const cusaWallFinish=(()=>{
+  const rows=128, texels=new Uint8Array(rows*4);
+  for(let row=0;row<rows;row++){
+    const satin=THREE.MathUtils.smoothstep((row+.5)/rows,.95,.99);
+    texels[row*4+1]=Math.round(255*THREE.MathUtils.lerp(.32,.44,satin));
+    texels[row*4+2]=Math.round(255*THREE.MathUtils.lerp(.45,.20,satin));
+    texels[row*4+3]=255;
+  }
+  const map=new THREE.DataTexture(texels,1,rows);
+  map.magFilter=THREE.LinearFilter;
+  map.minFilter=THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps=true;
+  map.needsUpdate=true;
+  return map;
+})();
+
 export function annularInstrumentShell(length:number, inner:number, outer:number):THREE.LatheGeometry {
   const lower=-length/2,upper=length/2;
   return new THREE.LatheGeometry([new THREE.Vector2(inner,lower),new THREE.Vector2(outer,lower),
@@ -96,13 +115,21 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     const along=(mesh:THREE.Mesh)=>{mesh.rotation.x=Math.PI/2;return mesh;}; // lathe/cylinder +Y -> tool +Z
     const parts:THREE.Mesh[]=[];
     if(flat.revision===3){
-      // Open annular tube: the wall r in [Ri, Ro] over z in [-L, 0]. The lathe draws the back, the outer wall and
-      // the rim; the inner wall r = Ri is the lumen skin below (one surface there, so no depth fighting).
-      const wall=along(new THREE.Mesh(new THREE.LatheGeometry([new THREE.Vector2(ri,-length),new THREE.Vector2(ro,-length),
-        new THREE.Vector2(ro,0),new THREE.Vector2(ri,0)],48),titanium));
+      // The back, outer wall, annular rim and lumen skin meet at the declared edges.
+      const profile=[new THREE.Vector2(ri,-length),new THREE.Vector2(ro,-length),new THREE.Vector2(ro,0)];
+      const wallFinish=ghost?titanium:titanium.clone();
+      if(ghost){
+        profile.push(new THREE.Vector2(ri,0));
+        face.polygonOffset=true;face.polygonOffsetFactor=-1;face.polygonOffsetUnits=-1;
+      }else{
+        wallFinish.roughness=wallFinish.metalness=1;
+        wallFinish.roughnessMap=wallFinish.metalnessMap=cusaWallFinish;
+        face.roughness=.32;face.metalness=.26;
+      }
+      const wallGeometry=new THREE.LatheGeometry(profile,48);
+      if(!ghost)wallGeometry.normalizeNormals();
+      const wall=along(new THREE.Mesh(wallGeometry,wallFinish));
       wall.name='instrument:cusa-flat-wall';parts.push(wall);
-      // The rim face (Ri <= r <= Ro at z = 0), brighter than the wall; drawn over the lathe's own rim by depth offset.
-      face.polygonOffset=true;face.polygonOffsetFactor=-1;face.polygonOffsetUnits=-1;
       const rim=new THREE.Mesh(new THREE.RingGeometry(ri,ro,48,1),face);
       rim.name='instrument:cusa-flat-rim';parts.push(rim);
       // The inner wall (r = Ri), darker than the outer wall so the open lumen reads as a bore.

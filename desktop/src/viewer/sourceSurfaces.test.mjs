@@ -634,6 +634,30 @@ test('the source scene replaces the voxel layers, moves a flap and resolves pick
   const z = flap.geometry.getAttribute('position').array;
   // Flap vertices moved 5 mm outward (the slab is lifted rigidly).
   for (let v = 0; v < z.length / 3; v++) assert.ok(Math.abs(z[3 * v + 2] - 17.4) < 1e-3 || z[3 * v] < 11.5, `vertex ${v}`);
+  // Exposure summaries compact the remaining centers after a cut. A stale array offset
+  // can either follow another cell or fall off the end of the new transport.
+  const gone = cells.filter((_, i) => i < 60 || i >= cells.length - 60);
+  const compact = view(lift, [...block, ...gone]);
+  const scalp = compact.operativeExposureV1.bodies.scalp;
+  scalp.removedCells = gone;
+  scalp.cells = cells.filter(cell => !gone.includes(cell)).reverse();
+  scalp.centersMm = scalp.cells.map(cell => {
+    const [x,y,z] = sourceCenter(cell, shape, affine);
+    return [x, y, z + 5 + .05 * x];
+  });
+  const originalIndex = flap.geometry.index.array.slice();
+  scene.update(compact);
+  const reopened = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial());
+  reopened.setOwner(owner, compact.scene.regions);
+  reopened.update(compact);
+  const restored = reopened.group.getObjectByName('source-flap:skin').geometry;
+  assert.ok(flap.geometry.index.count < originalIndex.length, 'fully removed source triangles are absent');
+  assert.deepEqual(flap.geometry.index.array, restored.index.array);
+  for (const attribute of ['position','normal','finishRestOffset'])
+    assert.deepEqual(flap.geometry.getAttribute(attribute).array, restored.getAttribute(attribute).array, attribute);
+  reopened.dispose();
+  scene.update(view(lift, block));
+  assert.deepEqual(flap.geometry.index.array, originalIndex);
   assert.ok(scene.cavity.removed([8, 8, 6.4]) && !scene.cavity.removed([12, 8, 6.4]));
   // A hit on the cortex resolves to the engine cell of the nearest vertex and its owner layer.
   const mesh = scene.group.getObjectByName('source-surface:pial');

@@ -33,6 +33,24 @@ def make_scene(shape, free, *, sources=()):
                          {'kind': 'generated fluid-law fixture; no acquired anatomy'}, properties)
 
 
+def test_sparse_flood_prefill_warms_the_previous_trace_and_preserves_misses():
+    scene = make_scene((32, 16, 12), [(slice(1, 16), slice(None), slice(None))])
+    engine = make_engine(scene)
+    geo = hydrostatic.geometry(engine)
+    trace = np.ravel_multi_index(([2, 28], [2, 13], [2, 9]), geo.shape)
+    blocked = trace[:1]
+    lookup = hydrostatic.FreeLookup(engine, engine.occupancy(), blocked)
+    lookup.prefill_box(geo, trace, 2, sparse=True)
+    memo = lookup.memo
+    assert np.count_nonzero((memo >> 1) == lookup.tag) == 14
+    assert np.all((memo[trace] >> 1) == lookup.tag)
+
+    grid = np.arange(scene.labels.size, dtype=np.int64)
+    scalar = lookup.scalar()
+    expected = (scene.labels.ravel() == 0) & (grid != blocked[0])
+    assert np.array_equal(np.asarray([scalar(cell) for cell in grid.tolist()]), expected)
+
+
 def act(engine, operation, *, duration=.1, **fields):
     result = engine.step({'slot': 'left', 'operation': operation, 'duration': duration, **fields})
     assert result['status'] == 'accepted', result

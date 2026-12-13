@@ -33,6 +33,7 @@ export function updateSurgicalToolMesh(group:THREE.Group,slot:SurgicalSlot,ghost
   const accent=group.userData.surgicalAccent as THREE.MeshStandardMaterial|undefined;
   accent?.color.set(ghost?'#95f4ce':group.userData.planarBladeContactGeometry?(slot.planarBladeGeometry?.inContact?SURGICAL_EFFECT_COLORS.contact:'#41677a'):slot.active?'#e0b35d':'#41677a');
 }
+
 /** Illustrative working-part motion only. The instrument's recorded root pose
  * never changes; paused review restores the commanded jaw geometry. */
 export function updateSurgicalToolAnimation(group:THREE.Group,sourceSeconds:number|null,intervalProgress:number|null):void {

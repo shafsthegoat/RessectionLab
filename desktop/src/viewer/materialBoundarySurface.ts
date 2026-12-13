@@ -12,8 +12,8 @@
  *       combination of at most four lattice nodes (a lattice-edge point, or a pia-restriction crossing on a
  *       tetrahedron face): its current position is the same combination of the nodes' CURRENT positions;
  *   (c) WELDS the wall's open boundary (phi_pia = 0) to the patch's clipped edge (phi_uncut = 0 on the source mesh)
- *       by a zipper strip that shares the patch's crossing vertices (posed by the pia) and the wall's boundary
- *       vertices (posed by the lattice): watertight, no lip.
+ *       by a local zipper strip that shares the patch's crossing vertices (posed by the pia) and the wall's boundary
+ *       vertices (posed by the lattice). Unmatched boundaries are left as measured.
  * Positions are never smoothed. Shading normals are the field gradient at the nodes, interpolated (under v2 and v3 the
  * Sobel gradient of the engine's phi_uncut, which its clamped cells make a step; for the binary
  * v1 field, of the field blurred by NORMAL_SIGMA sub-samples, so 0.25 mm facets are not lit as facets).
@@ -143,7 +143,7 @@ export interface BandSurface {
   patch: {face: Int32Array; bary: Float32Array; triangles: Uint32Array; sourceFaces: Uint32Array};
   /** Source pial triangles replaced by the patch (hidden in the drawn pial mesh). */
   hidden: Uint32Array;
-  /** Per pial loop: its size, the nearest wall loop's size and centre distance (voxels), whether it was reversed. */
+  /** Per pial loop: its size, the candidate wall loop's size and mean voting distance (voxels). */
   weldReport?: Array<{pial: number; radius: number; wall: number; centreDistance: number; centre: number[]; flipped?: boolean}>;
   /** Carved indicator on the sub-sample lattice (1 carved, .999 opened above a cut, 0 otherwise): the fragment clip
    * of the surfaces under and over the pia (white matter, tumour, arachnoid). */
@@ -708,15 +708,28 @@ export class MaterialBandBuilder {
   /** The opening extension over the region [r0, r1) of the box (the same loop as `bandLattice`). */
   private extend(L: BandLattice, r0: readonly number[], r1: readonly number[]) {
     if (this.law === POLYTOPE_LAW) return;
-    const {du, steps} = this.extension(), [sx, sy, sz] = L.lattice.size, lattice = L.lattice;
+    const {du, steps} = this.extension(), [, sy, sz] = L.lattice.size, lattice = L.lattice;
     const {known, material, carved, pia, uncut} = L;
+    // Reuse the same rounded ray on each scan line. Round the actual coordinate (including its
+    // integer origin) to preserve the reference's tie behaviour at half-sample boundaries.
+    const ray = L.lattice.size.map((size, axis) => {
+      const offsets = new Int32Array((r1[axis] - r0[axis]) * steps);
+      const stride = [sy * sz, sz, 1][axis];
+      for (let v = r0[axis]; v < r1[axis]; v++) for (let t = 0; t < steps; t++) {
+        const sample = Math.round(v - (t + 1) * du[axis]);
+        offsets[(v - r0[axis]) * steps + t] = sample < 0 || sample >= size ? -1 : sample * stride;
+      }
+      return offsets;
+    });
+    const [rayX, rayY, rayZ] = ray;
     for (let x = r0[0]; x < r1[0]; x++) for (let y = r0[1]; y < r1[1]; y++) for (let z = r0[2]; z < r1[2]; z++) {
       const i = lattice.index(x, y, z);
       if (!known[i] || material[i] || carved[i] || pia[i] > 0) continue;
-      for (let t = 1; t <= steps; t++) {
-        const qx = Math.round(x - t * du[0]), qy = Math.round(y - t * du[1]), qz = Math.round(z - t * du[2]);
-        if (qx < 0 || qy < 0 || qz < 0 || qx >= sx || qy >= sy || qz >= sz) break;
-        const j = lattice.index(qx, qy, qz);
+      const a = (x - r0[0]) * steps, b = (y - r0[1]) * steps, c = (z - r0[2]) * steps;
+      for (let t = 0; t < steps; t++) {
+        const qx = rayX[a + t], qy = rayY[b + t], qz = rayZ[c + t];
+        if (qx < 0 || qy < 0 || qz < 0) break;
+        const j = qx + qy + qz;
         if (!known[j]) break;
         if (carved[j] === 1) { carved[i] = .999; uncut[i] = Math.min(uncut[j], -1e-6); break; }
         if (material[j]) break;
@@ -1459,15 +1472,13 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const t3 = clock();
   yield* pause();
 
-  // (c) The weld: zipper each pial loop to the nearest wall boundary loop (restriction crossings).
+  // (c) The weld: zipper corresponding pial and wall boundary loops (restriction crossings).
   const wallLoops = directedLoops(wallTris, v => VS[v] === 0);
   const extraFace: number[] = [], extraBary: number[] = [];
   const weldReport: Array<{pial: number; radius: number; wall: number; centreDistance: number; centre: number[]; flipped?: boolean}> = [];
   const firstExtra = VS.length;
-  let weldTriangles = 0, welded = 0, flipped = 0, capTriangles = 0;
-  // Pial holes with no wall edge of their own (the source mesh and the lattice pia disagree there by up to the
-  // measured pia gap): closed by a fan of wall-material triangles on the pial points, at the pial surface.
-  const capped: number[][] = [];
+  let weldTriangles = 0, welded = 0;
+  const maxBridge = .5 / spacingMm, maxBridge2 = maxBridge ** 2;
   if (input.pial && piaLoops.length) {
     const {positions: P, normals: PN, triangles: T} = input.pial;
     const patchPoint = (v: number, out: number[]) => {
@@ -1511,17 +1522,16 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       return {vertex: best, distance};
     };
     // Copies of the pial crossings in the wall: posed by the pia, with the pia's normals.
-    const copyLoop = (loop: number[]) => loop.map(v => {
-      const id = VS.length;
-      const at = patchPoint(v, [0, 0, 0]);
-      const f = patchFace[v], w = [patchBary[3 * v], patchBary[3 * v + 1], patchBary[3 * v + 2]];
-      const nn = [0, 0, 0];
-      for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
-      const l = Math.hypot(nn[0], nn[1], nn[2]) || 1;
-      VN.push(-1, -1, -1, -1); VW.push(0, 0, 0, 0); VP.push(...at); VS.push(0); VNor.push(nn[0] / l, nn[1] / l, nn[2] / l);
-      extraFace.push(f); extraBary.push(...w);
-      return id;
-    });
+    const copyLoop = (loop: number[], rim: number[][]) => {
+      for (let i = 0; i < loop.length; i++) {
+        const v = loop[i], f = patchFace[v], w = [patchBary[3 * v], patchBary[3 * v + 1], patchBary[3 * v + 2]];
+        const nn = [0, 0, 0];
+        for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
+        const l = Math.hypot(nn[0], nn[1], nn[2]) || 1;
+        VN.push(-1, -1, -1, -1); VW.push(0, 0, 0, 0); VP.push(...rim[i]); VS.push(0); VNor.push(nn[0] / l, nn[1] / l, nn[2] / l);
+        extraFace.push(f); extraBary.push(...w);
+      }
+    };
     const used = new Set<number>();
     const ordered = [...piaLoops].sort((a, b) => b.length - a.length);
     for (const loop of ordered) {
@@ -1544,32 +1554,32 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       for (const [i, vote] of votes) if (vote.count > bestVote.count) { best = i; bestVote = vote; }
       const meanDistance = best >= 0 ? bestVote.distance / bestVote.count : Infinity;
       weldReport.push({pial: loop.length, radius, wall: best >= 0 ? wallLoops[best].length : 0, centreDistance: meanDistance, centre: c});
-      // A wall loop belongs to this hole when at least half the hole's edge is within half a millimetre of it.
-      if (best < 0 || bestVote.count < loop.length / 2 || meanDistance > .5 / spacingMm) { capped.push(loop); continue; }
-      used.add(best);
-      welded++;
-      const copies = copyLoop(loop);
+      if (best < 0 || bestVote.count < loop.length / 2 || meanDistance > maxBridge) continue;
       // The strip walks the pial loop forward and the wall loop backward (both are boundaries of one oriented surface).
-      let ring = [...wallLoops[best]].reverse();
+      const ring = [...wallLoops[best]].reverse();
       const ap = area(loop, patchPoint), aw = area(ring, wallPoint);
-      if (ap[0] * aw[0] + ap[1] * aw[1] + ap[2] * aw[2] < 0) { ring = ring.reverse(); flipped++; weldReport[weldReport.length - 1].flipped = true; }
-      const p0 = patchPoint(loop[0], [0, 0, 0]);
+      if (ap[0] * aw[0] + ap[1] * aw[1] + ap[2] * aw[2] < 0) continue;
+      const rim = loop.map(v => patchPoint(v, [0, 0, 0]));
+      const d2 = (p: number[], v: number) => (p[0] - VP[3 * v]) ** 2 + (p[1] - VP[3 * v + 1]) ** 2 + (p[2] - VP[3 * v + 2]) ** 2;
       let start = 0, near = Infinity;
-      ring.forEach((v, i) => { const d = (VP[3 * v] - p0[0]) ** 2 + (VP[3 * v + 1] - p0[1]) ** 2 + (VP[3 * v + 2] - p0[2]) ** 2; if (d < near) { near = d; start = i; } });
-      ring = [...ring.slice(start), ...ring.slice(0, start)];
-      const m = copies.length, k = ring.length;
-      const d2 = (a: number, b: number) => (VP[3 * a] - VP[3 * b]) ** 2 + (VP[3 * a + 1] - VP[3 * b + 1]) ** 2 + (VP[3 * a + 2] - VP[3 * b + 2]) ** 2;
+      ring.forEach((v, i) => { const d = d2(rim[0], v); if (d < near) { near = d; start = i; } });
+      const m = loop.length, k = ring.length, firstCopy = VS.length, strip: number[] = [];
       let i = 0, j = 0;
       while (i < m || j < k) {
-        const pi = copies[i % m], pn = copies[(i + 1) % m], wj = ring[j % k], wn = ring[(j + 1) % k];
-        const advanceP = j >= k || (i < m && d2(pn, wj) <= d2(pi, wn));
-        if (advanceP) { wallTris.push(pi, wj, pn); i++; } else { wallTris.push(pi, wj, wn); j++; }
-        weldTriangles++;
+        const pi = i % m, pn = (i + 1) % m, wj = ring[(start + j) % k], wn = ring[(start + j + 1) % k];
+        // A split or merged rim can win the vote along only part of its edge; test every bridge before emitting
+        // any triangles. An incomplete strip or a fan over the pial opening would add unsupported wall.
+        if (d2(rim[pi], wj) > maxBridge2) break;
+        const advanceP = j >= k || (i < m && d2(rim[pn], wj) <= d2(rim[pi], wn));
+        if (advanceP) { strip.push(firstCopy + pi, wj, firstCopy + pn); i++; }
+        else { strip.push(firstCopy + pi, wj, wn); j++; }
       }
-    }
-    for (const loop of capped) {
-      const copies = copyLoop(loop);
-      for (let i = 1; i + 1 < copies.length; i++) { wallTris.push(copies[0], copies[i + 1], copies[i]); capTriangles++; }
+      if (i < m || j < k) continue;
+      copyLoop(loop, rim);
+      for (const v of strip) wallTris.push(v);
+      weldTriangles += strip.length / 3;
+      used.add(best);
+      welded++;
     }
   }
   const t4 = clock();
@@ -1599,7 +1609,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     hidden: Uint32Array.from(hidden), weldReport, carved: {values: carved, size: [sx, sy, sz], origin: latticeOrigin, step: 1 / n},
     stats: {rows: rows.length, shellCells, latticePoints: points, vertices: vertexCount, wallTriangles: wallTris.length / 3,
       patchTriangles: patchTris.length / 3, hiddenTriangles: hidden.length, weldTriangles, pialLoops: piaLoops.length, wallLoops: wallLoops.length,
-      weldedLoops: welded, cappedLoops: capped.length, capTriangles, flippedLoops: flipped, depthQueries, carvedSamples,
+      weldedLoops: welded, cappedLoops: 0, capTriangles: 0, flippedLoops: 0, depthQueries, carvedSamples,
       piaVsField: {n: piaGap.length, p50: percentile(piaGap, .5), p95: percentile(piaGap, .95), max: piaGap.length ? Math.max(...piaGap) : null},
       ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0, march: tMarch - t1, compact: t5 - t4},
       ...(wc ? {reuse} : {})}};

@@ -75,9 +75,11 @@ def test_wall_and_pia_follow_the_analytic_surfaces(top, slope):
     distance = np.abs(pia[:, 2] - top - slope * (pia[:, 0] + 8.)) / np.hypot(1., slope)
     near = (np.abs(pia[:, 0] + 8.) < 2.8) & (np.abs(pia[:, 1] - 60.) < 2.8) & (distance < .5)
     assert near.any() and np.percentile(distance[near], 95) <= .005
-    # The front is plain JSON state (the substeps here bypass the action log, so no replay),
-    # and the view carries phi_uncut beside phi_pia.
-    assert json.loads(json.dumps(field[boundary.UNCUT])) == field[boundary.UNCUT]
+    # The snapshot encodes the front (these substeps bypass the action log), and
+    # the view carries phi_uncut beside phi_pia.
+    checkpoint = engine.snapshot()['checkpoint']['state']
+    words = checkpoint['cusaV4'][rf.PROPERTY][boundary.UNCUT]
+    assert json.loads(json.dumps(words)) == field[boundary.UNCUT]
     view = engine.view()['materialBoundaryV1']
     assert view['schema'] == boundary.VIEW_SCHEMA_2 and view['materialBoundary'] == boundary.LAW_2
     stored = {row[0]: row[4] for row in view['rows'] if row[4] is not None}

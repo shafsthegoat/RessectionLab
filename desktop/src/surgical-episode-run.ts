@@ -3,11 +3,12 @@
 // acknowledgements as `episodeInput` without waiting for answers, applies POSE and FIELD frames as they arrive and
 // hands the displayed view to the app. Nothing moves without a tick: the drawn hands are the newest POSE, the drawn
 // fields the newest applied FIELD message.
-import {decodeEpisodeField,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
+import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
+import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 
 export interface EpisodeApi {
   surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true}):Promise<EpisodeSummary|null>;
@@ -108,6 +109,10 @@ export class EpisodeRun {
       this.viewRequest?.resolve(null);
       this.viewRequest=null;
       this.offs.splice(0).forEach(off=>off());
+      this.pendingField=null;
+      this.consumer.release();
+      this.fieldsView={};
+      this.wall=undefined;
     }
   }
   /** Per display frame: the goal each hand's input asks for now (EpisodeGoalSender.frame). */
@@ -211,12 +216,12 @@ export class EpisodeRun {
     if(slot&&transition&&!transition.failed){
       const queued={command,entry};
       if(kind&&guarded){
-        this.discard(transition.after);
+        this.discard(transition.after,'superseded');
         transition.after=undefined;
-        this.discard(transition.transitions.get(kind));
+        this.discard(transition.transitions.get(kind),'superseded');
         transition.transitions.set(kind,queued);
       }else{
-        this.discard(transition.after);
+        this.discard(transition.after,'superseded');
         transition.after=queued;
       }
     }else if(slot&&guarded){
@@ -232,8 +237,9 @@ export class EpisodeRun {
     this.safety.set(slot,{entry:input.entry,done,settle,failed:false,transitions,after});
     this.dispatch(input.command,input.entry);
   }
-  private discard(input?:QueuedInput){
+  private discard(input:QueuedInput|undefined,disposition:'superseded'|'cancelled'='cancelled'){
     if(!input)return;
+    input.entry.disposition=disposition;
     this.sender.refused(input.entry);
     this.resolveGoal(input.entry);
   }
@@ -266,6 +272,7 @@ export class EpisodeRun {
   }
   private dispatch(command:EpisodeCommand,entry:SentCommand){
     const {command:name,...payload}=command;
+    entry.dispatchedAt=performance.now();
     void this.api.episodeInput({episodeId:this.id,command:name,...payload}).then(receipt=>{
       const seq=sequence(receipt?.inputSeq);
       if(receipt?.episodeId===this.id&&receipt.accepted&&seq!==null){
@@ -275,6 +282,7 @@ export class EpisodeRun {
         this.log.refused++;
       }
     }).catch(cause=>{
+      entry.refusalReason=String(cause);
       this.sender.refused(entry);
       this.log.refused++;this.log.failure=String(cause);
     }).finally(()=>{
@@ -292,6 +300,7 @@ export class EpisodeRun {
     const kind=live.kind;
     if(kind==='started'){
       this.log.started=live;
+      this.meter.hasInputEffects=live.inputEffects===true;
       try{
         this.instruments=episodeInstruments(live,this.base.catalog??[]);
         const wall=episodeWall(live.materialBoundary);
@@ -299,6 +308,17 @@ export class EpisodeRun {
       }
       catch(cause){this.protocolError(cause);return;}
       this.schedule();
+    }
+    else if(kind==='inputEffects'&&this.measure){
+      try{for(const effect of decodeEpisodeInputEffects(live))this.meter.effect(effect);}
+      catch(cause){this.protocolError(cause);}
+    }
+    else if(kind==='inputTiming'&&this.measure){
+      const seq=sequence(live.inputSeq);
+      if(seq!==null&&typeof live.revision==='number'&&typeof live.mailboxEpochMs==='number'&&
+        typeof live.tickStartEpochMs==='number'&&typeof live.tickEndEpochMs==='number')
+        this.meter.input(seq,{revision:live.revision,mailboxEpochMs:live.mailboxEpochMs,tickStartEpochMs:live.tickStartEpochMs,
+          tickEndEpochMs:live.tickEndEpochMs,owedTicks:typeof live.owedTicks==='number'?live.owedTicks:null});
     }
     else if(kind==='rate'){if(this.measure)this.log.rates.push({...live,at:performance.now()});}
     else if(kind==='failed')this.failed=String(live.message??live.code??'Episode failed');
@@ -309,8 +329,13 @@ export class EpisodeRun {
         this.schedule();
       }
     }else if(kind==='viewField'){
+      if(this.log.started?.coherentCortex===true&&live.name==='cutBoundaryTransportV1')return;
+      const started=performance.now();
       try{if(this.jsonFields.take(live))this.schedule();}
       catch(cause){this.protocolError(cause);}
+      finally{
+        measureEpisodeField('ordered-json-field',started,{episodeId:this.id,revision:Number(live.revision),family:String(live.name)});
+      }
     }else if(kind==='view'){
       const inputSeq=sequence(live.inputSeq),revision=live.revision,view=live.view as EpisodeRequestedView['view'],error=live.error as EpisodeRequestedView['error'];
       if(inputSeq===null||typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0||
@@ -331,7 +356,11 @@ export class EpisodeRun {
         }
         for(const entry of this.waiting.keys())this.resolveGoal(entry);
       }
-      if(this.measure){this.meter.goal(event);this.log.goals.push(event);}
+      if(this.measure){
+        this.meter.goal({...event,reason:typeof live.reason==='string'?live.reason:null,
+          reasonCode:typeof live.reasonCode==='string'?live.reasonCode:null});
+        this.log.goals.push(event);
+      }
       this.lastGoal.set(event.slot,event);this.onGoal(event);
       const sent=this.sender.sent.find(entry=>entry.seq!==null&&entry.seq===event.setSeq)?.goal;
       if(sent&&['accepted','partial','done'].includes(event.status)){
@@ -343,9 +372,13 @@ export class EpisodeRun {
   }
   private frame(frame:StreamFrame){
     if(this.finished&&frame.kind!=='field')return;
+    const at=performance.now();
+    if(this.measure&&frame.kind!=='end')
+      this.meter.publication(frame.kind,frame.seq,{publishedEpochMs:frame.publishedEpochMs,
+        mainReceivedEpochMs:frame.mainReceivedEpochMs,rendererAt:at});
     if(frame.kind==='pose'){
       const previous=this.poses.newest;
-      const at=performance.now(),pose=this.poses.take(frame,at);
+      const pose=this.poses.take(frame,at);
       if(!pose)return;
       if(this.measure){
         this.log.poses.push({revision:pose.quantum,inputSeq:pose.inputSeq,at,simulatedS:pose.simulatedS,behind:!!(pose.flags&4)});
@@ -368,7 +401,7 @@ export class EpisodeRun {
     }
     if(frame.kind==='field'){
       // Only the newest waiting FIELD message is applied (to the base it names); older ones are dropped.
-      const skipped=this.pendingField;this.pendingField=frame;this.pendingFieldAt=performance.now();
+      const skipped=this.pendingField;this.pendingField=frame;this.pendingFieldAt=at;
       if(skipped&&this.measure)this.log.fields.push({revision:skipped.seq,base:-1,at:performance.now(),applyMs:0,changed:[],skipped:1});
       if(skipped)this.fieldConsumed(skipped);
       this.schedule();
@@ -390,21 +423,41 @@ export class EpisodeRun {
   private flush(){
     // stdout and fd 3 are independent. A FIELD record may reach IPC before the metadata in started.
     if(!this.log.started)return;
+    const flushStarted=performance.now();
     const frame=this.pendingField;this.pendingField=null;
+    let acknowledgement:number|undefined;
     if(frame){
       try{
       const started=performance.now(),message=decodeEpisodeField(frame,this.wallWidth);
       const first=this.consumer.revision===0;
+      const previousCortex=this.consumer.cortex;
       const taken=this.consumer.take(message);
       if(taken){
         const sampled=new Set(taken.changed),sparsePial=this.log.started.pialRows==='sparse-packet';
+        const cortex=this.consumer.cortex;
+        const newCortex=cortex!==undefined&&cortex.revision!==previousCortex?.revision;
+        let corticalJsonChanged=false;
         if(first){
-          for(const field of [FIELD_REMOVED,FIELD_DEFORMATION,FIELD_FLUID])sampled.add(field);
+          sampled.add(FIELD_FLUID);
+        }
+        if(newCortex&&previousCortex===undefined||first&&this.log.started.coherentCortex!==true){
+          for(const field of [FIELD_REMOVED,FIELD_DEFORMATION])sampled.add(field);
           if(this.log.started.movedPublished===true)sampled.add(FIELD_MOVED);
           if(sparsePial&&this.base.sourcePialBoundaryV1)sampled.add(FIELD_PIAL_POSITIONS);
         }
+        if(newCortex){
+          for(const name of corticalJsonFields){
+            const value=cortex.fields[name]??undefined;
+            this.fieldsView[name]=name==='sourceVacancyV1'&&value?{...value,stateId:`episode:${this.id}:${cortex.revision}`}:value;
+            if(!previousCortex||value!==(previousCortex.fields[name]??undefined)){
+              this.fieldsRevisions[name]=cortex.revision;
+              corticalJsonChanged=true;
+            }
+          }
+        }
         const overlay=episodeViewFields(this.consumer.buffers,[...sampled],
-          this.base.sourcePialBoundaryV1 as Record<string,unknown>|undefined,sparsePial);
+          this.base.sourcePialBoundaryV1 as Record<string,unknown>|undefined,sparsePial,
+          message.records.find(record=>record.field===FIELD_PIAL_POSITIONS)??null);
         for(const field of sampled){
           const name=episodeBinaryViewFields[field];
           if(name&&(name in overlay||field===FIELD_MATERIAL_WALL))
@@ -414,23 +467,32 @@ export class EpisodeRun {
         Object.assign(this.fieldsView,overlay);
         if(this.measure){
           this.log.fields.push({revision:taken.revision,base:message.base,at:started,applyMs:performance.now()-started,changed:taken.changed,skipped:0});
-          if(taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
+          this.meter.appliedField(taken.revision,performance.now(),this.consumer.buffers.get(FIELD_MATERIAL_WALL)?.revision);
+          if(corticalJsonChanged||taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
         }
-        if(!this.finished&&!message.final)this.sender.ack(taken.revision);
+        if(!this.finished&&!message.final)acknowledgement=taken.revision;
       }
       }finally{this.fieldConsumed(frame);}
     }
     const captured=this.consumer.buffers.get(FIELD_MATERIAL_WALL);
     if(captured&&this.wall){
+      const started=performance.now();
       const revision=captured.revision;
       const digest=this.wallDigest?.revision===revision?this.wallDigest.digest:`episode:${this.id}:wall:${revision}`;
       this.fieldsView.materialBoundaryV1=this.wall.view(captured,digest);
+      measureEpisodeField('wall-row-view',started,{episodeId:this.id,revision,family:FIELD_MATERIAL_WALL,rows:captured.rows});
     }else if('materialBoundaryV1' in this.fieldsView){
       this.fieldsView.materialBoundaryV1=undefined;
     }
     const pose=this.poses.newest;
-    this.onView(episodeView(this.base,{...this.fieldsView,...this.jsonFields.fields},pose,this.id,this.consumer.revision,
+    const started=performance.now();
+    const view=episodeView(this.base,{...this.fieldsView,...this.jsonFields.fields},pose,this.id,this.consumer.revision,
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
-      {slots:this.slotGeometry,pending:this.pendingSlotGeometry}) as unknown as SurgicalView,pose);
+      {slots:this.slotGeometry,pending:this.pendingSlotGeometry},
+      this.log.started.coherentCortex===true?this.consumer.cortex?.revision??0:undefined) as unknown as SurgicalView;
+    this.onView(view,pose);
+    if(acknowledgement!==undefined)this.sender.ack(acknowledgement);
+    measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
+    if(frame)measureEpisodeField('field-flush',flushStarted,{episodeId:this.id,revision:frame.seq,bytes:frame.bytes.byteLength});
   }
 }

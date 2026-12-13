@@ -113,6 +113,8 @@ class _ObservedFrames(SurgicalEngine):
         return other
 
     def _capture(self, kind, activation):
+        from .surgical_removal_field import state_for_export
+
         trace = getattr(self, '_flow_display_trace', None)
         if trace is None or not trace.active:
             trace = self._flow_display_trace = FlowDisplayTrace(
@@ -121,7 +123,8 @@ class _ObservedFrames(SurgicalEngine):
         self._frames.append({'observedTimeSeconds': float(self.state['elapsedSeconds']), 'kind': kind,
             'effectiveActivation': activation, 'stateId': state_id,
             'flowDisplay': trace.capture(state_id, self.state['elapsedSeconds']),
-            'state': zlib.compress(json.dumps(self.state, separators=(',', ':'), allow_nan=False).encode(), 1)})
+            'state': zlib.compress(json.dumps(state_for_export(self.state), separators=(',', ':'),
+                                              allow_nan=False).encode(), 1)})
         # Optional indicators may not turn a state-only fallback into a budget
         # failure. Even the empty envelope is optional at zero spare headroom.
         self._flow_capture_bytes = getattr(self, '_flow_capture_bytes', 0) + _owned_bytes(self._frames[-1])

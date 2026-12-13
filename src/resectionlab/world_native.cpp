@@ -585,6 +585,70 @@ py::object point_triangles(const py::array& point, const py::array& triangles, b
     return py::make_tuple(distances, differences);
 }
 
+
+// Closest points for the pial distance table. Keep the first applicable region
+// and the binary64 reduction order of surgical_material_boundary._closest_points_reference.
+ContactPoint pial_closest(const ContactPoint& p, const ContactPoint& a, const ContactPoint& b,
+                          const ContactPoint& c) {
+    const ContactPoint ab = b - a, ac = c - a, ap = p - a;
+    const double d1 = ab.dot(ap), d2 = ac.dot(ap);
+    if (d1 <= 0. && d2 <= 0.) return a;
+    const ContactPoint bp = p - b;
+    const double d3 = ab.dot(bp), d4 = ac.dot(bp);
+    if (d3 >= 0. && d4 <= d3) return b;
+    const double vc = d1 * d4 - d3 * d2;
+    if (vc <= 0. && d1 >= 0. && d3 <= 0.) {
+        const double den = d1 - d3;
+        return a + ab * (den != 0. ? d1 / den : 0.);
+    }
+    const ContactPoint cp = p - c;
+    const double d5 = ab.dot(cp), d6 = ac.dot(cp);
+    if (d6 >= 0. && d5 <= d6) return c;
+    const double vb = d5 * d2 - d1 * d6;
+    if (vb <= 0. && d2 >= 0. && d6 <= 0.) {
+        const double den = d2 - d6;
+        return a + ac * (den != 0. ? d2 / den : 0.);
+    }
+    const double va = d3 * d6 - d5 * d4;
+    const double bp_side = d4 - d3, cp_side = d5 - d6;
+    if (va <= 0. && bp_side >= 0. && cp_side >= 0.) {
+        const double den = bp_side + cp_side;
+        return b + (c - b) * (den != 0. ? bp_side / den : 0.);
+    }
+    const double den = (va + vb) + vc;
+    const double safe = den != 0. ? den : 1.;
+    return (a + ab * (vb / safe)) + ac * (vc / safe);
+}
+
+py::object pial_closest_points(const py::array& points, const py::array& triangles) {
+    if (!(points.flags() & py::array::c_style) || !(triangles.flags() & py::array::c_style)
+            || reinterpret_cast<std::uintptr_t>(points.data()) % alignof(double)
+            || reinterpret_cast<std::uintptr_t>(triangles.data()) % alignof(double)
+            || !points.dtype().is(py::dtype::of<double>()) || !triangles.dtype().is(py::dtype::of<double>())
+            || points.ndim() != 2 || points.shape(1) != 3 || triangles.ndim() != 3
+            || triangles.shape(1) != 3 || triangles.shape(2) != 3) return py::none();
+    const auto probes = points.shape(0), faces = triangles.shape(0);
+    const auto* xyz = static_cast<const double*>(points.data());
+    const auto* verts = static_cast<const double*>(triangles.data());
+    for (py::ssize_t i = 0; i < triangles.size(); i += 3)
+        if (!read_point(verts + i).admitted()) return py::none();
+    for (py::ssize_t i = 0; i < points.size(); i += 3)
+        if (!read_point(xyz + i).admitted()) return py::none();
+    py::array_t<double> result({probes, faces, py::ssize_t(3)});
+    auto* out = result.mutable_data();
+    for (py::ssize_t i = 0; i < probes; ++i) {
+        const ContactPoint p = read_point(xyz + 3 * i);
+        for (py::ssize_t j = 0; j < faces; ++j) {
+            const auto* row = verts + 9 * j;
+            const auto closest = pial_closest(p, read_point(row), read_point(row + 3), read_point(row + 6));
+            if (!std::isfinite(closest.x) || !std::isfinite(closest.y) || !std::isfinite(closest.z))
+                return py::none();
+            write_point(out + 3 * (i * faces + j), closest);
+        }
+    }
+    return result;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_world_cpp, module) {
@@ -592,6 +656,8 @@ PYBIND11_MODULE(_world_cpp, module) {
     module.def("field_laws", &field_laws);
     module.def("priority_flood", &priority_flood);
     module.def("priority_flood_container", &priority_flood_container);
+    module.def("pial_closest_points", &pial_closest_points, py::arg("points").noconvert(),
+               py::arg("triangles").noconvert());
     module.def("point_triangles", &point_triangles, py::arg("point").noconvert(),
                py::arg("triangles").noconvert(), py::arg("with_points"));
 }

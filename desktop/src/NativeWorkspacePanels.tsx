@@ -19,7 +19,7 @@ import {NativePreparePanel} from './NativePreparePanel';
 import {NativeRegistrationReview} from './NativeRegistrationReview';
 import {NativeAttachedVesselReview,NativeReviewSection} from './NativeAttachedVesselReview';
 import {NativeVesselGapReview} from './NativeVesselGapReview';
-import {AcquisitionContributions,NativeLayerEvidence,rehearsalAvailability} from './NativeStudyEvidence';
+import {AcquisitionContributions,formatSpacingMm,NativeLayerEvidence,rehearsalAvailability} from './NativeStudyEvidence';
 import './unified-anatomy.css';
 
 function NativeVesselBranchPanel({workspace:w,layerId}:{workspace:NativeWorkspace;layerId:string}){
@@ -206,11 +206,14 @@ export function NativeSidebar({workspace:w,tab,onOpenAnatomy,onOpenPlan,onOpenSc
     {tab==='anatomy'&&!!b.document.series.length&&<label className="unified-source">{independent?'Independent scan':'Linked source slices'}<select aria-label="Source scan" value={w.series} disabled={changingScanBlocked} onChange={e=>w.selectScan(e.target.value)}>{b.document.series.map(s=><option key={s.id} value={s.id}>{scanLabel(s)}</option>)}</select></label>}
     {tab==='data'?<>
       <div className="study-section-heading"><strong>Study scans</strong><span>{b.document.series.length}</span></div>
-      <div className="study-scan-list" aria-label="Study scans">{b.document.series.map(s=><button key={s.id} data-scan-id={s.id} className={`study-scan-row${w.series===s.id?' is-selected':''}`} aria-pressed={w.series===s.id} disabled={changingScanBlocked} onClick={()=>w.selectScan(s.id)}>
-        <span className="study-scan-row-heading"><span className="study-modality">{s.modality}</span><strong>{scanLabel(s)}</strong>{w.series===s.id?<Check size={14}/>:<ChevronRight size={14}/>}</span>
-        <span className="study-scan-row-meta">{s.grid_spacing_mm.join(' × ')} mm grid{s.id===b.document.reference_series?' · Reference':''}</span>
-        {w.series===s.id&&<NativeScanPreview volume={w.volume} label={scanLabel(s)} modality={s.modality}/>}
-      </button>)}</div>
+      <div className="study-scan-list" aria-label="Study scans">{b.document.series.map(s=>{
+        const spacing=formatSpacingMm(s.grid_spacing_mm);
+        return <button key={s.id} data-scan-id={s.id} className={`study-scan-row${w.series===s.id?' is-selected':''}`} aria-pressed={w.series===s.id} disabled={changingScanBlocked} onClick={()=>w.selectScan(s.id)}>
+          <span className="study-scan-row-heading"><span className="study-modality">{s.modality}</span><strong>{scanLabel(s)}</strong>{w.series===s.id?<Check size={14}/>:<ChevronRight size={14}/>}</span>
+          <span className="study-scan-row-meta">{spacing?`${spacing} grid`:'Grid spacing unreported'}{s.id===b.document.reference_series?' · Reference':''}</span>
+          {w.series===s.id&&<NativeScanPreview volume={w.volume} label={scanLabel(s)} modality={s.modality}/>}
+        </button>;
+      })}</div>
       {source&&<div className="study-scan-status"><span className={w.registration==='alignment preview'?'needs-review':''}>{w.registration==='patient frame'?'Source / reviewed frame':w.registration==='alignment preview'?'Alignment preview · review required':'Alignment unavailable'}</span><span>{b.document.layers.filter(l=>l.source_series===source.id).length} source labels</span></div>}
       {source&&<details className="unified-details study-source-details"><summary>Source & acquisition details</summary><dl>
         <div><dt>Recorded modality</dt><dd>{source.modality}</dd></div>

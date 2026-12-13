@@ -120,6 +120,57 @@ and explicitly requests the pinned meningioma adapter. Its candidate keeps
 the model's unreviewed status. Set `ADAPTIVE_CANCEL=1` during a create run
 with pending work to exercise cancellation and resume.
 
+### Fresh EDEN intake from acquired NIfTIs
+
+For restricted local development on the owner's
+[verified HDD](local-storage-ledger.md), use PTNT_6225's acquired post-contrast
+T1 (PROSET Sag Gd), 3D FLAIR and TOF (s3DI MC HR). These are three publisher
+NIfTI members in `PTNT_6225.zip`. The existing study retains copies under
+`originals/`. The declaration below uses the study manifest as a local
+inventory of the filenames, sequence roles and original hashes. The new study
+imports only those NIfTIs through Scans, starting with an empty collection
+and a new worker output directory. Diffusion, SWI, prior transforms and
+reconstructed layers are outside this run. Use the publisher subject grouping
+to confirm the patient association and retain the unspecified timepoint.
+
+After building the desktop as above, run from the repository root. Choose a
+fresh output basename for each invocation. The data stays on the HDD.
+
+```sh
+export RESSECTIONLAB_DATA_ROOT='/Volumes/shafrir/old coding projects/RessectionLabData'
+source_case="$RESSECTIONLAB_DATA_ROOT/prepared/Eden 2020 ResectionLab Projects (restricted)/PTNT_6225"
+intake=$(jq -ce '{
+  patient: "EDEN2020:PTNT_6225", timepoint: "source-session-unknown",
+  association: "Publisher PTNT_6225 subject archive and acquired source inventory. Visit unspecified.",
+  files: [.series[] | select(.modality == "T1CE" or .modality == "FLAIR" or .modality == "TOF")
+    | {role: .modality, file: (.original.path | ltrimstr("originals/")), sha256: .original.sha256}]
+} | select(.files | length == 3)' "$source_case/patient-anatomy.json")
+out="$RESSECTIONLAB_DATA_ROOT/qc/patient-to-surgery-20261212/fresh-intake-6225-run01"
+.venv/bin/python scripts/dev_job.py run --kind capture --wait --name fresh-intake --log "$out.log" -- \
+  env -u ELECTRON_RUN_AS_NODE ADAPTIVE_PHASE=fresh-intake ADAPTIVE_INTAKE="$intake" \
+  ADAPTIVE_SOURCE="$source_case/originals" ADAPTIVE_OUTPUT="$out" \
+  desktop/node_modules/.bin/electron desktop/electron/verify-adaptive-patient.cjs
+```
+
+Hidden Electron scripts **Cases → New patient study**, **Scans → Add NIfTI
+files…**, the declared role assignments and **Confirm patient and timepoint**.
+Review the staged intake capture and `report.json` for application suggestions
+and warnings. An identity conflict or alias prompt needs owner review in the
+app. The verifier exercises **Review preparation plan**, runs eligible stages
+through **Prepare anatomy**, then opens **Anatomy**. It leaves full-head
+confirmation and the tumor-model indication at their defaults. Model
+estimates and estimated transforms retain their recorded review status. A
+passing verifier can include failed, blocked or unavailable preparation stages
+and does not establish clinical QC.
+
+Keep these diagnostic durations separate from reopening a reconstructed
+study. The 107 MB of source images require several GB for processing.
+The verifier has a 35-minute deadline. In the [first fresh run](patient-to-surgery-gates.md),
+two alignments and 33 layers remained unreviewed. Inspect **Scans → Alignment
+& registration → Load paired source slices** and the estimates in **Anatomy**.
+Record manual decisions and unavailable evidence separately. Keep the
+study and screenshots on the verified drive.
+
 ## Verify migrated studies
 
 To check a migrated study, build the desktop and set the same guarded

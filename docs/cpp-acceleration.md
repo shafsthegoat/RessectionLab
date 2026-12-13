@@ -1383,3 +1383,66 @@ pybind method calls are not profiled separately, so the time was attributed to t
 The not-met parts: the stationary cutter tick is 28.5 ms against a 15 ms target, and the carving tick still grows
 with the cavity (64 to about 96 ms over 1.3 mm of deepening); about half of what remains there is the fluid
 container's rebuild of its locations, then brain shift, outside this module.
+
+### Owned material field columns (December 12)
+
+`FieldStore` holds sparse source slots with int64 cells, presence flags, uint32 masks,
+int8 uncut distances and uint64 source revisions and order stamps. The mask and front
+maps keep independent insertion orders. Emptied ids are sorted. Missing rows read as
+full masks and +127 front. Empty maps and an absent front map retain their distinct
+JSON representations.
+
+The native buffer exporter pins the allocation and refuses writable views. Forks share
+the allocation until the first write. The NumPy fallback uses the same columns and
+provides immutable buffers for external readers. A single copy memo preserves aliases
+between an owned field and its views. Build and test the columns with
+`.venv/bin/python -m resectionlab.build_material_native` and
+`.venv/bin/python -m pytest tests/test_surgical_material_field_store.py -q`.
+The randomized comparison rebuilds both backends after each operation at all three
+sample counts and checks held views, fork isolation, rollback and ordered export.
+
+Stock engine states adopt the ordered views when the removal field is declared or
+first read from a checkpoint. The field's declaration, exact carry, removal totals
+and provenance stay in the Python state. State IDs, snapshots, segmented verification
+and cache capture use the existing JSON layout. `material-field-store` selects the
+original containers as a whole. Existing package schemas and declarations apply to
+both representations.
+
+On the owned path the v3 polytope builder reads the store's signed front rows
+directly. The scene cache holds pial and vacant rows, mapped cubes, and query
+results. A write to either side of a fork advances the material stamp, so held
+results from a different state miss. The dict switch keeps the original mirror
+and reconciliation. The Python builder reads the same owned rows when selected.
+
+The sample gather reads packed masks and front distances together. Native writes
+accept the ordered mask and signed-distance spans that the existing carve and
+fragment aspiration rules produce. Allocation, clipping, ledger order and physical
+arithmetic stay in the original law. The grouped transport evaluates one owner
+lookup and one corner row per source cell for stock unsplit transport. NumPy
+retains the original affine batch and contraction order. Split, custom, incomplete
+or unqualified transports use the original point gather and are counted by reason.
+
+For steering and cutting measurements, use the
+[recorded app workload](rehearsal-performance.md#frozen-complete-episode-ticks)
+with separate wall, stages and native coverage passes. The stage pass splits
+trajectory and instrument contact, Hex8 pieces and history, pial row
+construction, and the fluid flood, descent and solve. Rank the stages on
+ticks above 25 ms to select the next path to measure. Use the ordinary replay
+and per-tick ID checks on the same control trace when qualifying a change.
+
+### Shared lattice vertices and cold pia rows (December 12)
+
+The material extension reuses an integral vertex's mapped RAS coordinates
+within one gather when the cube cache refreshes several adjacent cubes.
+Fractional coordinates, signed zero and oversized scratch spans retain the
+per-vertex map. The scratch belongs to that gather and retains no geometry
+between calls. Set `material-cube-corner-reuse` for the direct map.
+
+The world extension's pial closest-point kernel preserves the NumPy
+region order, three-term dot reductions and first applicable condition.
+The pial distance and label builders keep the original distance, sign,
+trust, rounding and tie operations. Qualification checks byte equality for
+1, 8, 64 and 512 points, including degeneracy and signed zero. The
+`pial-closest-points` switch selects NumPy. The
+[recorded steering and carving measurements](rehearsal-performance.md#material-and-fluid-geometry-on-recorded-sessions)
+include the exact commit boundaries and the cold pial cost.

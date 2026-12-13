@@ -51,6 +51,7 @@ import math
 import numpy as np
 
 from . import reference_paths
+from .surgical_material_native import FIELD_KERNELS, FIELD_REFERENCE, MaterialField, _FieldRows
 from .surgical_occupancy import values_many
 
 PROPERTY = 'removalFieldV1'
@@ -240,7 +241,50 @@ def validate(declaration, spacing=(1., 1., 1.)):
 def state(engine):
     """The field state, or None when the model is not enabled."""
     cusa = engine.state.get('cusaV4')
-    return cusa.get(PROPERTY) if type(cusa) is dict else None
+    field = cusa.get(PROPERTY) if type(cusa) is dict else None
+    if type(field) is not dict or reference_paths.use_reference(FIELD_REFERENCE):
+        return field
+    if engine.__dict__.get('_material_store_rejected') is field:
+        return field
+    from .surgical_engine import SurgicalEngine
+    if type(engine) is not SurgicalEngine or engine.__dict__.get('_resident') is not None:
+        return field
+    try:
+        result = _adopt_field(field, math.prod(engine.scene.shape))
+    except (ValueError, KeyError, TypeError, OverflowError):
+        engine.__dict__['_material_store_rejected'] = field
+        from .surgical_material_native import note_field_fallback
+        note_field_fallback('unsupported-graph')
+        return field
+    cusa[PROPERTY] = result
+    return result
+
+
+def _adopt_field(field, limit):
+    cells, emptied = field['cells'], field['emptied']
+    front = field.get('uncutDistance', {})
+    if type(cells) is not dict or type(emptied) is not list or type(front) is not dict:
+        raise TypeError('expected builtin material containers')
+    seen = {id(cells), id(front), id(emptied)}
+    if len(seen) != 3:
+        raise ValueError('aliased material containers')
+    for row in (*cells.values(), *front.values()):
+        if type(row) is not list or id(row) in seen:
+            raise ValueError('aliased or unsupported material row')
+        seen.add(id(row))
+    return MaterialField(field, limit)
+
+
+def state_for_export(state):
+    """Substitute exact ordered JSON for the typed material field at an encoding boundary."""
+    cusa = state.get('cusaV4')
+    exported = cusa_for_export(cusa)
+    return state if exported is cusa else {**state, 'cusaV4': exported}
+
+
+def cusa_for_export(cusa):
+    field = cusa.get(PROPERTY) if type(cusa) is dict else None
+    return {**cusa, PROPERTY: field.json_view()} if type(field) is MaterialField else cusa
 
 
 def enabled(engine):
@@ -308,6 +352,7 @@ def configure(engine, declaration):
         host['progressExact'].clear()
         host['contactSeconds'].clear()
     host[PROPERTY] = field
+    state(engine)
     return {'kind': 'removal_field_enabled', 'revision': REVISION,
             'subSamplesPerAxis': merged['subSamplesPerAxis'],
             'fragmentationMarginMm': merged['fragmentationMarginMm'], 'discardedPendingMm3': pending}
@@ -329,6 +374,7 @@ def _configure_revision_2(engine, host, merged, upgraded):
     if merged['materialBoundary'] is not None:
         field['materialBoundaryV1'] = boundary.initial_record(engine, merged)
     host[PROPERTY] = field
+    state(engine)
     event = {'kind': 'removal_field_enabled', 'revision': REVISION_2, 'subSamplesPerAxis': merged['subSamplesPerAxis'],
              'cusaTipRevision': merged['cusaTipRevision'], 'materialBoundary': merged['materialBoundary'], 'discardedPendingMm3': pending}
     if upgraded is not None:
@@ -416,6 +462,8 @@ def _unpack(words, count):
 
 def _masks(frame, cells, sources):
     """Remaining-sub-sample masks (k, n**3) for source cells; absent cells are full."""
+    if type(cells) is _FieldRows and not reference_paths.use_reference(FIELD_KERNELS):
+        return cells.store.gather(np.ascontiguousarray(sources, dtype=np.int64), True, False)[0]
     result = np.ones((len(sources), frame.count), dtype=bool)
     for row, source in enumerate(sources):
         words = cells.get(str(source))
@@ -689,6 +737,7 @@ def carve(engine, sweep, available, *, unlimited=False):
         counts = np.bincount(rows, minlength=len(sweep.sources))
         cells = field['cells']
         by_label = field['removedByLabel']
+        stored = type(field) is MaterialField and field.write_masks(sweep.sources, masks, touched_rows)
         for row in touched_rows.tolist():
             source = int(sweep.sources[row])
             name = str(source)
@@ -696,11 +745,13 @@ def carve(engine, sweep, available, *, unlimited=False):
             label = str(int(labels[source]))
             by_label[label] = by_label.get(label, 0) + int(counts[row])
             if masks[row].any():
-                cells[name] = _pack(masks[row], frame.words)
+                if not stored:
+                    cells[name] = _pack(masks[row], frame.words)
             else:
-                cells.pop(name, None)
                 emptied.append(source)
-                bisect.insort(field['emptied'], source)
+                if not stored:
+                    cells.pop(name, None)
+                    bisect.insort(field['emptied'], source)
         field['removedSubSamples'] += int(taken)
         if '_wall_journal' in engine.__dict__:
             from . import surgical_material_boundary as boundary
@@ -796,6 +847,11 @@ def remove_sub_samples(engine, sub_samples):
         raise ValueError('REMOVAL_FIELD_SUBSAMPLE_NOT_RETAINED')
     emptied, per_cell = [], {}
     engine.__dict__['_material_epoch'] = engine.__dict__.get('_material_epoch', 0) + 1
+    stored = False
+    masks = None
+    if type(field) is MaterialField:
+        masks = present & ~take
+        stored = field.write_masks(sources, masks, np.flatnonzero(take.any(axis=1)))
     for row, source in enumerate(sources):
         count = int(take[row].sum())
         if not count:
@@ -803,13 +859,15 @@ def remove_sub_samples(engine, sub_samples):
         per_cell[source] = count
         key = str(int(labels[source]))
         field['removedByLabel'][key] = field['removedByLabel'].get(key, 0) + count
-        mask = present[row] & ~take[row]
+        mask = masks[row] if masks is not None else present[row] & ~take[row]
         if mask.any():
-            field['cells'][str(source)] = _pack(mask, frame.words)
+            if not stored:
+                field['cells'][str(source)] = _pack(mask, frame.words)
         else:
-            field['cells'].pop(str(source), None)
             emptied.append(source)
-            bisect.insort(field['emptied'], source)
+            if not stored:
+                field['cells'].pop(str(source), None)
+                bisect.insort(field['emptied'], source)
     total = sum(per_cell.values())
     field['removedSubSamples'] += total
     tracts = _tract_table(engine)
@@ -832,8 +890,11 @@ def remove_sub_samples(engine, sub_samples):
         values[take[rows]] = -127
         stored = field.setdefault(boundary.UNCUT, {})
         # Emptied cells keep their front too: check_front reads them as edited cells with no retained bit.
-        for row, source in enumerate(sources[row] for row in rows):
-            stored[str(source)] = boundary._uncut_words(values[row])
+        if type(field) is MaterialField:
+            field.write_front([sources[row] for row in rows], values)
+        else:
+            for row, source in enumerate(sources[row] for row in rows):
+                stored[str(source)] = boundary._uncut_words(values[row])
         boundary._note_wall(engine, per_cell, boundary.UNCUT_ROW)
     return sorted(emptied), {'removedSubSamples': total, 'cells': len(per_cell)}
 

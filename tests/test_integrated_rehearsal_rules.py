@@ -18,6 +18,61 @@ sys.path[:0] = [str(ROOT / 'scripts')]
 import integrated_rehearsal as ir  # noqa: E402
 
 
+def test_prepared_start_searches_the_dural_footprint_with_the_same_clearance_guard(monkeypatch):
+    from rehearse_host_glioma import guarded_prepared_site
+    from resectionlab import surgical_operative_exposure, surgical_patch_centre
+
+    centre = [0., 0., 0.]
+    outer = [6., 0., 0.]
+    scene = SimpleNamespace(
+        properties={'operativeExposureV1': {'bodies': {'dura': {'cells': [1, 2]}}}},
+        points=lambda cells: np.asarray([outer, centre]),
+    )
+    engine = SimpleNamespace(scene=scene)
+    landmarks = {'corticalContactRasMm': centre}
+    queries = []
+
+    def blocker(current_engine, site, *, check_vessels, full_profile):
+        assert current_engine is engine and check_vessels and full_profile
+        queries.append(site.tolist())
+        return 'REFLECTED_OR_PARKED:Dura (assumed)' if site[0] == 0. else None
+
+    monkeypatch.setattr(surgical_patch_centre, 'exposed_cortex', lambda scene, point: point.tolist())
+    monkeypatch.setattr(surgical_patch_centre, 'registered_sites', lambda scene, marks: iter([
+        (np.asarray(marks['corticalContactRasMm']), None)
+    ]))
+    monkeypatch.setattr(surgical_operative_exposure, 'prepared_corridor_blocker', blocker)
+    selected, posed_landmarks, refused, reason = guarded_prepared_site(engine, landmarks, lambda: None)
+    assert selected == outer and posed_landmarks['corticalContactRasMm'] == outer
+    assert landmarks['corticalContactRasMm'] == centre
+    assert queries == [centre, outer]
+    assert refused == [{'siteRasMm': centre, 'reason': 'REFLECTED_OR_PARKED:Dura (assumed)'}]
+    assert reason is None
+
+
+def test_prepared_working_site_prefers_a_clear_cone_and_near_normal_surface(monkeypatch):
+    import rehearse_host_glioma as rehearsal
+    from resectionlab import surgical_operative_exposure as exposure, surgical_patch_centre
+
+    landmarks = {'outwardRasUnit': [0., 0., 1.]}
+    narrow, oblique, usable = (np.array([x, 0., 0.]) for x in range(3))
+    monkeypatch.setattr(rehearsal, 'prepared_site_anchors', lambda *_: [landmarks])
+    monkeypatch.setattr(surgical_patch_centre, 'registered_sites', lambda *_: iter([
+        (narrow, np.array([0., 0., 1.])),
+        (oblique, np.array([.8, 0., .6])),
+        (usable, np.array([0., 0., 1.])),
+    ]))
+    monkeypatch.setattr(exposure, 'prepared_corridor_blocker', lambda *_, **_options: None)
+    monkeypatch.setattr(exposure, 'prepared_working_cone',
+                        lambda _engine, site, **_options: 0. if site[0] == 0. else 6.)
+    site, registered, refused, reason = rehearsal.guarded_prepared_site(
+        SimpleNamespace(scene=None), landmarks, lambda: None, working_field=True,
+    )
+    assert site == usable.tolist() and registered['corticalContactRasMm'] == site
+    assert not refused
+    assert reason is None
+
+
 @pytest.fixture(scope='module')
 def host():
     from resectionlab import surgical_host_rehearsal as rehearsal
@@ -40,6 +95,7 @@ def _opened(engine):
 def test_configuration_is_the_one_file_and_the_opening_part_follows_the_position():
     configuration = ir.sandbox_configuration()
     assert configuration['removalField']['materialBoundary'] == 'pia-clipped-v1'
+    assert configuration['tissueMechanics']['shiftMembershipRevision'] == 1
     assert configuration['order'][-1] == 'fluidLaw4'
     opening = ir.opening_declarations(configuration)
     assert [sorted(set(a) - {'slot', 'operation'}) for a in opening] == [
@@ -127,6 +183,7 @@ def test_embedded_vessels_not_applicable_reports_the_distance_and_membranes_foll
         'tissueMechanics', 'cusaPassiveContactRevision', 'membranes']
     assert notes == [{'item': 'embeddedVessels', 'status': 'not-applicable', 'reason': 'the case declares no uncut vessel lumen',
                       'nearestLumenMm': None, 'reachMm': 12}]
+    assert actions[0]['tissueMechanics']['shiftMembershipRevision'] == 1
     assert actions[0]['tissueMechanics']['centerRasMm'] == centre == actions[2]['membranes']['arachnoid']['centerRasMm']
     # A lumen whose nearest point is 20.6 mm away: outside the 12 mm reach, so not applicable with its distance; one through the patch is taken.
     far = np.array(centre) + [[20., -5., 0.], [20., 5., 0.]]
@@ -194,6 +251,7 @@ def test_replay_replaces_recorded_declarations_declares_the_patch_by_rule_and_st
     # With a settle budget the operator waits (recorded 1 s inspections) for the lattice to rest.
     ready['at'] = 7
     live = Live()
-    summary = driver.replay_standoff(live, recorded, {}, settle_seconds=5.)
+    summary = driver.replay_standoff(live, recorded, {}, settle_seconds=5., stepping_revision=3)
+    assert live.engine.actions[1]['steppingRevision'] == 3
     assert [a['operation'] for a in live.engine.actions[4:8]] == ['withdraw', 'inspect', 'inspect', 'configure']
     assert summary['waits'] == [{'afterRecordedIndex': 3, 'seconds': 2., 'blockers': []}]

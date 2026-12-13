@@ -307,7 +307,21 @@ def dispatch(session, operation, args, request, progress):
                 session.anatomy_removal.pop(key, None)
             session.anatomy_collections[key] = c
             return {"document": c.document}
-        from .anatomy_preparation import preparation_plan, prepare_anatomy
+        from .anatomy_preparation import preparation_plan, prepare_anatomy, prepare_for_rehearsal
+        if args.get("action") in {"rehearsalStatus", "rehearsalRun", "rehearsalExplore"}:
+            target = args.get("targetLayerId")
+            vessel_layer = args.get("vesselLayerId")
+            if vessel_layer is not None and not isinstance(vessel_layer, str):
+                raise ValueError("Select a vessel layer or continue with vessels unknown")
+            if target is not None and not isinstance(target, str):
+                raise ValueError("Select a lesion to prepare rehearsal")
+            def check_rehearsal():
+                if request.cancelled.is_set():
+                    raise InterruptedError("Rehearsal preparation stopped. Completed stages are saved.")
+
+            return prepare_for_rehearsal(c, target_layer_id=target, run=args["action"] == "rehearsalRun",
+                                         explore=args["action"] == "rehearsalExplore", corridor_id=args.get("corridorId"),
+                                         vessel_layer_id=vessel_layer, check=check_rehearsal, progress=progress)
         options = dict(indication=args.get("tumorIndication"),
                        full_head_confirmed=args.get("fullHeadConfirmed") is True,
                        include_dural_proxy=args.get("includeDuralProxy") is True)

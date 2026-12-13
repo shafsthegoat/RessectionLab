@@ -179,7 +179,14 @@ def publication(scene, landmarks=None, engine=None):
     With ``engine``, ``staticLattice`` says whether the tissue declaration must carry the static legacy lattice
     (``needed``/``not-needed``).
     """
-    centre, source = patch_centre(scene, landmarks)
+    from .surgical_operative_exposure import PREPARED_PROPERTY
+    from .surgical_tissue_mechanics_v4 import FIELD
+
+    declared = (engine.state.get(FIELD) or {}).get('declaration') if engine is not None else None
+    if PREPARED_PROPERTY in scene.properties and declared and declared.get('centerRasMm') is not None:
+        centre, source = list(declared['centerRasMm']), 'recorded tissue mechanics centre'
+    else:
+        centre, source = patch_centre(scene, landmarks)
     extra = {} if engine is None else {'staticLattice': 'needed' if static_lattice_needed(engine) else 'not-needed'}
     if centre is None:
         return {'status': 'UNKNOWN', 'centreRasMm': None, 'source': None,

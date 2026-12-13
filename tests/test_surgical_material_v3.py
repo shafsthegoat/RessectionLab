@@ -280,7 +280,8 @@ def test_one_gather_per_substep_repeats_the_per_query_gathers(monkeypatch):
             v4.apply(engine, [], .1, {'amplitude': 1., 'aspiration': .5, 'irrigation': 0.}, position=pose,
                      key='right', quaternion=q)
             trace.append((pose.tolist(), contacts))
-        runs[reference] = (trace, json.dumps(rf.state(engine), sort_keys=True))
+        exported = rf.state_for_export(engine.state)['cusaV4'][rf.PROPERTY]
+        runs[reference] = (trace, json.dumps(exported, sort_keys=True))
         monkeypatch.setattr(reference_paths, 'use_reference', original)
     assert all(run == runs[()] for run in runs.values())
     assert rf.state(engine)['removedSubSamples'] > 0
@@ -516,6 +517,95 @@ def test_the_lattice_map_is_row_independent_and_the_native_kernel_repeats_the_re
     assert np.abs(rows - batch).max() < 1e-12
 
 
+def test_background_lattice_keeps_unbound_material_on_the_fixed_field(monkeypatch):
+    from resectionlab import surgical_tissue_mechanics_v3 as mechanics
+
+    shape = (5, 5, 5)
+    affine = np.diag([.8, 1.2, -1.5, 1.])
+    frame = _Frame(4, shape, affine)
+
+    class Shift:
+        def displacement_mm(self, cells):
+            x, y, z = np.unravel_index(cells, shape)
+            return np.column_stack((x, -.125 * y, .25 * z))
+
+    background = mechanics.BackgroundShift(shape, (0, 0, 0), 1, Shift())
+    transport = mechanics.CutBoundaryTransport.__new__(mechanics.CutBoundaryTransport)
+    transport.background, transport.affine, transport.cells_per_element = background, affine, 1
+    transport.owner_ids = np.array([np.ravel_multi_index((2, 2, 2), shape)])
+    transport.owner_elements = np.array([0])
+    transport.element_low = np.full((2, 3), 1.5)
+    labels = np.broadcast_to([0, -1, -1, 1], (1, 4, 4, 4)).copy()
+    transport._split = (np.array([0, 0]), labels, np.array([[0, 1]]))
+    residual = np.array([[.5, 0., 0.], [.75, 0., 0.]])
+    transport.corners = background.displacement_mm(transport.element_low[0] + mechanics.CORNERS)[None] + residual[:, None]
+    points = np.array([[2., 2., 1.625], [2., 2., 2.375], [2., 2., 2.125], [3., 2., 2.125]])
+    lattice = (points + .5) * frame.n - .5
+    rest_plus_shift = boundary.affine_rows(points, affine) + background.displacement_mm(points)
+    expected = rest_plus_shift.copy()
+    expected[:2] += residual
+    where = (np.array([np.ravel_multi_index((3, 2, 2), shape)]), np.array([0]))
+
+    def forbidden_kernel(_):
+        pytest.fail('legacy lattice kernel was queried for the background declaration')
+
+    assert not boundary._plain_transport(transport)
+    monkeypatch.setattr(boundary, '_transport_kernel', forbidden_kernel)
+    got = boundary.lattice_map(frame, lattice, transport, transport.owner_ids, where, True)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=1e-14)
+    # A patch with no owners still moves the wall, including at former owned points.
+    far = boundary.lattice_map(frame, lattice, None, [], where, True, background=background)
+    np.testing.assert_array_equal(far, rest_plus_shift)
+
+
+def test_background_transport_view_exports_wall_nodes_and_box_local_element_ids(monkeypatch):
+    import base64
+
+    from resectionlab import surgical_brain_shift, surgical_tissue_mechanics_v3 as mechanics
+    from resectionlab import surgical_tissue_mechanics_v4 as revision4
+
+    scene, _ = registered_cortex()
+    engine = SurgicalEngine(scene)
+    assert engine.step({'slot': 'left', 'operation': 'configure', 'removalField': V3})['status'] == 'accepted'
+    centre = [-8., 60., 82.]
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2,
+                          'worldClockHz': 20, 'tissueMechanics': revision4.default_declaration(
+                              centre, half_width_mm=1., cells_per_element=2,
+                              cutBoundaryRevision=1, backgroundShiftRevision=1)})
+    assert result['status'] == 'accepted', result
+    ijk = np.rint(scene.inverse[:3, :3] @ centre + scene.inverse[:3, 3]).astype(int)
+    cell = int(np.ravel_multi_index(ijk, scene.shape))
+    take = np.zeros(64, dtype=bool)
+    take[0] = True
+    rf.remove_sub_samples(engine, {cell: take})
+
+    class Shift:
+        scale = 3.
+
+        def displacement_mm(self, cells):
+            delta = np.column_stack(np.unravel_index(cells, scene.shape)) - ijk
+            support = np.all(np.abs(delta) <= 2, axis=1)
+            return support[:, None] * np.column_stack((1 + .125 * delta[:, 0], .125 * delta[:, 1], .125 * delta[:, 2]))
+
+    shift = Shift()
+    monkeypatch.setattr(surgical_brain_shift, 'active_map', lambda _: shift)
+    transport = mechanics.cut_transport(engine)
+    packet = mechanics.cut_boundary_transport_view(engine)
+    assert np.max(transport.element_ids) >= math.prod(packet['elementCounts'])
+    for owner, element in packet['owners']:
+        low = np.asarray(packet['originIndex']) + 2 * np.asarray(np.unravel_index(element, packet['elementCounts']))
+        assert np.all(np.abs(np.asarray(np.unravel_index(owner, scene.shape)) - low - .5) <= .5)
+    encoded = packet['backgroundShift']
+    phase = np.asarray(encoded['phaseIndex'])
+    start = phase - np.where(phase > 0, 2, 0)
+    counts = (np.asarray(scene.shape) - start + 1) // 2 + 1
+    records = np.frombuffer(base64.b64decode(encoded['nodesLE']), dtype=[('id', '<u4'), ('ras', '<f8', (3,))])
+    assert 0 < len(records) < math.prod(counts)
+    assert np.all(np.diff(records['id'].astype(np.int64)) > 0)
+    nodes = start + 2 * np.column_stack(np.unravel_index(records['id'], counts)) - .5
+    np.testing.assert_array_equal(records['ras'], transport.background.displacement_mm(nodes))
+
+
 def _opened(engine):
     import math
     from resectionlab import surgical_operative_exposure as exposure
@@ -637,14 +727,18 @@ def test_held_gathers_repeat_direct_gathers_over_real_edits_with_transport(monke
                     direct = material_native.polytopes(engine, a, b, reach)
                     monkeypatch.setattr(reference_paths, 'use_reference', original)
                     assert _same_polytopes(held, direct)
-        mirror = next(iter(material_native._mirrors.values()))
-        epochs.add((mirror.material_epoch, mirror.transport_epoch))
+        field = rf.state(engine)
+        owned = isinstance(field, material_native.MaterialField)
+        frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
+        cache = material_native._mirror(material_native.module(), engine, frame, boundary.table(engine), owned=owned)
+        stamp = field.store.stamp if owned else cache.material_epoch
+        epochs.add((stamp, cache.transport_epoch))
         transport = mechanics.cut_transport(engine)
         transported += transport is not None and bool(np.abs(transport.corners).max() > 0.)
     assert material_native.counters()['residentHits'] > hits
     assert len({e[0] for e in epochs}) > 3 and len({e[1] for e in epochs}) > 2 and transported
     if hasattr(material_native.module(), 'CubeCache'):
         # The cube cache answered from unchanged cubes, rebuilt edited ones and remapped displaced ones.
-        sizes = next(iter(material_native._mirrors.values())).cubes.sizes()
+        sizes = cache.cubes.sizes()
         assert sizes['reused'] > 0 and sizes['built'] > 0 and sizes['mapped'] > sizes['built']
         assert material_native.counters()['cubeStampBumps'] > 0

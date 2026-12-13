@@ -1,6 +1,6 @@
 'use strict';
 
-// Real renderer, dialogs, preload and engine. Only dialog destinations are supplied.
+// Production renderer, preload and engine, with scripted controls and file dialogs.
 const {app, dialog, ipcMain}=require('electron');
 const assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
@@ -32,24 +32,54 @@ const write=(filename,value)=>fs.writeFileSync(filename,JSON.stringify(value,nul
 const serialized=value=>JSON.parse(JSON.stringify(value));
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const phase=process.env.ADAPTIVE_PHASE||'create';
+const freshIntake=phase==='fresh-intake';
 const source=fs.realpathSync(process.env.ADAPTIVE_SOURCE||'');
 const requestedOutput=path.resolve(process.env.ADAPTIVE_OUTPUT||'');
 const output=path.join(fs.realpathSync(path.dirname(requestedOutput)),path.basename(requestedOutput));
 const within=(parent,filename)=>filename.startsWith(parent+path.sep);
-assert(['create','reopen','incremental','source-review','refresh-comparison','migrated'].includes(phase),'Unknown verification phase');
-assert((phase==='migrated'||within(testcases,source))&&within(testcases,output),
+assert(['create','reopen','incremental','source-review','refresh-comparison','migrated','fresh-intake'].includes(phase),'Unknown verification phase');
+if(!freshIntake)assert((phase==='migrated'||within(testcases,source))&&within(testcases,output),
   'Set ADAPTIVE_SOURCE and a new ADAPTIVE_OUTPUT under ignored testcases/');
 assert(!fs.existsSync(output),'Verification output is already present');
 const migratedCases={
   'EDEN2020-CTRL_0866':{patient:'EDEN2020:CTRL_0866',role:'DEVELOPMENT'},
   'TopCoW-001-CTA':{patient:'TopCoW-001-CTA',role:'DEVELOPMENT'},
 };
-function migratedSource(){
-  const dataRoot=process.env.ADAPTIVE_MIGRATED_DATA_ROOT;
-  assert(dataRoot,'Set ADAPTIVE_MIGRATED_DATA_ROOT to the recorded external data root');
-  const guarded=execFileSync(path.join(root,'.venv/bin/python'),['-c',
+function guardedRoot(variable){
+  const dataRoot=process.env[variable];
+  assert(dataRoot,'Set '+variable+' to the recorded external data root');
+  return execFileSync(path.join(root,'.venv/bin/python'),['-c',
     'from resectionlab.data_root import checked_root; import sys; print(checked_root(sys.argv[1]))',dataRoot],
     {cwd:root,encoding:'utf8',env:{...process.env,PYTHONPATH:path.join(root,'src')}}).trim();
+}
+function freshSource(){
+  const guarded=guardedRoot('RESSECTIONLAB_DATA_ROOT');
+  const qc=path.join(guarded,'qc');
+  assert(within(guarded,source)&&fs.realpathSync(qc)===qc&&within(qc,output)&&!within(source,output),
+    'Fresh intake needs local sources on the guarded drive and a new output under its qc directory');
+  const {patient,timepoint,association,files}=JSON.parse(process.env.ADAPTIVE_INTAKE||'{}');
+  assert(typeof patient==='string'&&patient.trim()&&
+    ['preoperative','postoperative','source-session-unknown'].includes(timepoint)&&
+    typeof association==='string'&&association.trim(),'Declare the patient, timepoint and basis for their association');
+  assert(Array.isArray(files)&&files.length>=2,'Declare a grouped NIfTI intake');
+  const paths={},hashes={};
+  for(const {role,file,sha256} of files){
+    assert(/^(T1|T1CE|T2|FLAIR|TOF|SWI|SWI_MAGNITUDE|SWI_PHASE)$/.test(role)&&!paths[role],
+      'Declare one file per supported MRI sequence');
+    const filename=fs.realpathSync(path.resolve(source,file));
+    assert(within(source,filename)&&/\.nii(?:\.gz)?$/i.test(filename)&&fs.statSync(filename).isFile(),
+      'Select only original NIfTI files beneath ADAPTIVE_SOURCE');
+    assert(/^[a-f0-9]{64}$/.test(sha256)&&sha(filename)===sha256,'Source hash mismatch: '+filename);
+    paths[role]=filename;
+    hashes[role]=sha256;
+  }
+  assert.equal(new Set(Object.values(paths)).size,files.length,'Select distinct files');
+  assert.equal(new Set(Object.values(paths).map(filename=>path.basename(filename))).size,files.length,
+    'Select files with distinct names for review in the UI');
+  return {patient,timepoint,association,paths,hashes,initial:Object.keys(paths)};
+}
+function migratedSource(){
+  const guarded=guardedRoot('ADAPTIVE_MIGRATED_DATA_ROOT');
   const key=path.basename(source), caseProfile=migratedCases[key];
   assert(caseProfile&&source===path.join(guarded,'prepared/adaptive-anatomy-migration-20261117-v1',key),
     'Migration verification needs a named study in the guarded migration output');
@@ -109,7 +139,7 @@ function sourceProfile(){
     description:'Publisher-preprocessed, skull-stripped UCSF-PDGM mirror NIfTIs and supplied multiclass lesion annotation',
     initial:['T1CE','T2'],timepoint:'preoperative'};
 }
-const study=phase==='migrated'?migratedSource():sourceProfile();
+const study=freshIntake?freshSource():phase==='migrated'?migratedSource():sourceProfile();
 const {patient,paths:sourcePaths,hashes:sourceHashes}=study;
 assert(!['incremental','source-review'].includes(phase)||sourcePaths.mask,'Incremental verification uses the multi-scan UCSF source profile');
 const resumeFile=phase==='create'&&process.env.ADAPTIVE_RESUME
@@ -122,7 +152,7 @@ if(resume){
   assert.deepEqual(resume.sourceHashes,sourceHashes);
   assert.notEqual(resume.pid,process.pid);
 }
-const previous=(phase==='create'||phase==='migrated')?null:read(fs.realpathSync(process.env.ADAPTIVE_EXPECTED||''));
+const previous=(phase==='create'||phase==='migrated'||freshIntake)?null:read(fs.realpathSync(process.env.ADAPTIVE_EXPECTED||''));
 if(previous){
   assert(previous.passed&&(previous.phase==='create'||phase==='reopen'&&['refresh-comparison','source-review'].includes(previous.phase)),'Expected finished create or refreshed comparison receipt');
   assert.equal(previous.source,source);
@@ -132,12 +162,19 @@ if(previous){
   assert.equal(sha(previous.saved.path),previous.saved.sha256);
 }
 fs.mkdirSync(output);
+if(freshIntake)process.env.RESSECTIONLAB_POC_OUTPUT_ROOT=path.join(output,'model-workers');
 
 const report={schema:'resectionlab.adaptive-patient-electron.v1',phase,pid:process.pid,source,sourceHashes,patient,
   sourceRole:study.role,sourceRevision:study.revision,sourceDescription:study.description,
   started:new Date().toISOString(),windowEverVisible:false,checks:[],screenshots:[],requests:[],errors:[],passed:false};
+if(freshIntake)report.intake={
+  mode:'Hidden Electron with scripted production controls and file dialogs',
+  timing:'Untimed for performance reporting. Diagnostic durations require owner review of swap and contention.',
+  timepoint:study.timepoint, association:study.association, sourcePaths, actions:[],
+  preparationOptions:{tumorIndication:null,fullHeadConfirmed:false,includeDuralProxy:false},
+};
 const reportFile=path.join(output,'report.json');
-const profile=fs.mkdtempSync(path.join(os.tmpdir(),'rslab-adaptive-verifier-'));
+const profile=fs.mkdtempSync(path.join(freshIntake?output:os.tmpdir(),'rslab-adaptive-verifier-'));
 app.setPath('userData',profile);
 app.on('will-quit',()=>{
   fs.rmSync(profile,{recursive:true,force:true});
@@ -148,6 +185,19 @@ const finish=error=>{
   if(closed)return;
   closed=true;
   if(error){report.error=error.stack||String(error);console.error(report.error);}
+  if(freshIntake){
+    const checkpoint=path.join(output,'native','anatomy-preparation.json');
+    try{
+      const stages=read(checkpoint).stages;
+      report.intake.stageAttempts=Object.fromEntries(Object.entries(stages).map(
+        ([id,{status,reason,elapsedSeconds}])=>[id,{status,reason,elapsedSeconds}]));
+    }catch(failure){
+      if(failure.code!=='ENOENT'){
+        report.intake.checkpointError=String(failure);
+        report.passed=false;
+      }
+    }
+  }
   report.finished=new Date().toISOString();
   write(reportFile,report);
   console.log(JSON.stringify({phase,passed:report.passed,report:reportFile}));
@@ -185,7 +235,7 @@ const responseRows=[];
 const handle=ipcMain.handle.bind(ipcMain);
 let active=0;
 ipcMain.handle=(channel,handler)=>handle(channel,async(...args)=>{
-  const input=args[1],started=Date.now();
+  const input=args[1],started=Date.now(),clock=performance.now();
   const receipt={channel,action:input?.action,startedUtc:new Date(started).toISOString(),
     snapshotId:input?.snapshotId,seriesId:input?.seriesId,targetLayerId:input?.targetLayerId};
   report.requests.push(receipt);
@@ -211,7 +261,7 @@ ipcMain.handle=(channel,handler)=>handle(channel,async(...args)=>{
     report.errors.push({channel,error:String(error)});
     throw error;
   }finally{
-    receipt.elapsedMs=Date.now()-started;
+    receipt.elapsedMs=Math.round(performance.now()-clock);
     active--;
   }
 });
@@ -329,10 +379,12 @@ app.on('browser-window-created',(_event, win)=>{
       return true;
     })()`;
     const enabled=label=>buttonScript(label,'');
+    const action=(control,details={})=>report.intake?.actions.push({control,at:new Date().toISOString(),...details});
     const scrollAndClick=`for(let el=target.parentElement;el;el=el.parentElement){if(el.tagName==='DETAILS')el.open=true}
       target.scrollIntoView({block:'nearest'});target.click();`;
     const click=async label=>{
       await wait(enabled(label),'enabled '+label);
+      action(label);
       assert(await js(buttonScript(label,scrollAndClick)),'Missing enabled '+label);
     };
     const openDetails=async label=>{
@@ -342,6 +394,7 @@ app.on('browser-window-created',(_event, win)=>{
         if(!summary.parentElement.open)summary.click();
         return true;
       })()`),'Missing '+label);
+      action(label);
     };
     const set=async(label,value)=>{
       assert.equal(await js(inputScript(label,value)),String(value));
@@ -417,6 +470,11 @@ app.on('browser-window-created',(_event, win)=>{
       report.proposedStages=await stages();
       await ready();
       await capture('02-preparation-plan');
+      if(freshIntake&&!report.proposedStages.some(row=>row.status==='ready')){
+        report.preparationStages=report.proposedStages;
+        mark('Preparation plan displayed with no runnable stages');
+        return;
+      }
       await click('Prepare anatomy');
       if(cancel){
         await click('Cancel preparation');
@@ -447,12 +505,24 @@ app.on('browser-window-created',(_event, win)=>{
       await click('Scans');
       nextOpen=roles.map(role=>sourcePaths[role]);
       await click('Add NIfTI files…');
+      if(freshIntake){
+        await wait('!!document.querySelector(".intake-review")','intake inspection results');
+        report.intake.review=await js('document.querySelector(".intake-review").innerText');
+        await capture('00-staged-intake',{quiet:true});
+        assert.equal(await js('document.querySelectorAll(\'.intake-review select[aria-label^="Sequence for "]\').length'),
+          roles.length,'Every declared scan must be supported as a selectable 3D acquisition');
+        assert(!await js('!!document.querySelector(\'[aria-label="Source patient ID"]\')'),
+          'A source alias needs owner review in the desktop');
+        assert(!await js('!!document.querySelector(".intake-review [role=alert]")'),
+          'Resolve inconsistent source patient metadata in the desktop');
+      }
       for(const role of roles){
         const label=await stagedLabel('Sequence for',sourcePaths[role]);
         const proposed=await js(`[...document.querySelectorAll('select')].find(e=>e.getAttribute('aria-label')===${JSON.stringify(label)})?.value`);
         report.detectedRoles??={};
         report.detectedRoles[role]=proposed;
         if(proposed!==role)await set(label,role);
+        action(label,{initialSelection:proposed,declaredSelection:role});
       }
       if(annotation){
         nextOpen=[sourcePaths.mask];
@@ -470,6 +540,10 @@ app.on('browser-window-created',(_event, win)=>{
         await set('Segmentation role 3','tumor');
         await set('Segmentation name 3','Enhancing lesion');
       }
+      if(freshIntake){
+        assert(!await js(enabled('Import selected data')),'Import should require an explicit association');
+        action('Confirm patient and timepoint',{basis:study.association});
+      }
       if(!await checked('Confirm patient and timepoint'))await toggle('Confirm patient and timepoint');
       const imports=versions('research:anatomyImportBatch').length;
       await click('Import selected data');
@@ -477,6 +551,44 @@ app.on('browser-window-created',(_event, win)=>{
         'committed reviewed MRI batch');
       await ready();
       assert.equal((await screen()).view.snapshotId,manifest().snapshot_id);
+    };
+    const createStudy=async()=>{
+      fs.mkdirSync(native);
+      await click('Cases');
+      await click('New patient study');
+      await set('New patient ID',patient);
+      await set('New study timepoint',study.timepoint);
+      nextOpen=[native];
+      await click('Create study…');
+      await until(()=>fs.existsSync(manifestFile),'GUI creates native patient');
+    };
+    const verifyFreshIntake=async()=>{
+      report.native=native;
+      const start=performance.now();
+      await createStudy();
+      const empty=manifest();
+      assert.equal(empty.series.length,0);
+      assert.equal(empty.layers.length,0);
+      report.intake.emptySnapshot=empty.snapshot_id;
+      await importBatch(study.initial);
+      const imported=manifest();
+      report.intake.createThroughImportReadyMs=Math.round(performance.now()-start);
+      report.importedSnapshot=imported.snapshot_id;
+      assert.notEqual(imported.snapshot_id,empty.snapshot_id);
+      assert.equal(imported.layers.length,0,'Fresh intake begins without reconstructed layers');
+      verifySources(imported,study.initial);
+      await capture('01-imported-linked-sources');
+      await prepare();
+      const prepared=manifest();
+      report.preparedSnapshot=prepared.snapshot_id;
+      report.intake.registrations=prepared.series.map(({id,modality})=>({
+        id,modality,status:prepared.transforms[id]?.status??'unavailable',
+      }));
+      report.intake.layers=prepared.layers.map(({id,kind,review_status})=>({id,kind,review_status}));
+      verifySources(prepared,study.initial);
+      await click('Anatomy');
+      await openDetails('Coverage & unavailable anatomy');
+      await capture('03-prepared-anatomy');
     };
     const openNormal=async filename=>{
       const before=responses('research:openWorkspace').length;
@@ -660,7 +772,9 @@ app.on('browser-window-created',(_event, win)=>{
     };
     try{
       await wait('!!document.querySelector(".native-workspace")&&document.querySelector("footer")?.innerText.includes("Add a source scan")','empty startup');
-      if(phase==='migrated'){
+      if(freshIntake){
+        await verifyFreshIntake();
+      }else if(phase==='migrated'){
         await verifyMigrated();
       }else if(phase==='create'){
         report.native=native;
@@ -680,14 +794,7 @@ app.on('browser-window-created',(_event, win)=>{
           await capture('01-resumed-prepared-anatomy');
           mark('Opened the exact prepared study from the preceding hidden app run');
         }else{
-          fs.mkdirSync(native);
-          await click('Cases');
-          await click('New patient study');
-          await set('New patient ID',patient);
-          await set('New study timepoint',study.timepoint);
-          nextOpen=[native];
-          await click('Create study…');
-          await until(()=>fs.existsSync(manifestFile),'GUI creates native patient');
+          await createStudy();
           await importBatch(study.initial,{annotation:!!sourcePaths.mask});
           const imported=manifest();
           const supplied=verifySources(imported,study.initial);

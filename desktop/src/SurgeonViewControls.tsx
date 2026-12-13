@@ -1,7 +1,9 @@
 import {useState} from 'react';
 import {Vector3} from 'three';
 import type {Point3} from './viewer/coordinates';
+import type {ViewerVolume} from './viewer/contracts';
 import type {SurgicalController} from './use-surgical';
+import {loadedSourceScalpBounds} from './operative-source-surfaces';
 import type {ViewerWorkspaceSettings,MicroscopeSettings} from './viewer/workspaceSettings';
 import {defaultSurgeonView,exposureMicroscope,exposureOverviewCamera,microscopeCamera} from './viewer/microscope';
 
@@ -25,7 +27,7 @@ function FocusTarget({target,onApply}:{target:Point3;onApply:(p:Point3)=>void}){
   </div>;
 }
 
-export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy}:{onFitAnatomy?:()=>void;c:SurgicalController;settings:ViewerWorkspaceSettings;onSettings:(s:ViewerWorkspaceSettings)=>void}) {
+export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy,sourceVolume}:{onFitAnatomy?:()=>void;c:SurgicalController;settings:ViewerWorkspaceSettings;onSettings:(s:ViewerWorkspaceSettings)=>void;sourceVolume:ViewerVolume|null}) {
   const enabled=settings.operativeView==='surgeon',m=settings.microscope;
   const inspection=!!m&&(m.inspectionCutaway||m.inspectionTransparency);
   function enter(section=false){
@@ -47,8 +49,10 @@ export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy}:{onFitA
   }
   function scalpOverview(){
     if(!c.view?.operativeExposureV1)return;
-    // Look at the operative site from outside along the declared exterior normal.
-    const camera=exposureOverviewCamera(c.view)??null;
+    const pane=document.querySelector('.rl-viewer-anatomy-image')?.getBoundingClientRect();
+    const aspect=pane?.width&&pane.height?pane.width/pane.height:1;
+    const scalpBounds=sourceVolume?loadedSourceScalpBounds(sourceVolume.caseHash):undefined;
+    const camera=exposureOverviewCamera(c.view,34,aspect,sourceVolume,scalpBounds)??null;
     onSettings({...settings,operativeView:'external',camera,showPlane:false,clipping:undefined,clipBox:undefined,obliqueClip:undefined,
       layerOpacity:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,1])),
       layerColor:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,region.color]))});

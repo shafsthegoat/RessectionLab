@@ -220,7 +220,9 @@ export class OperativeExposureScene {
   private outward = up.clone();
   /** Source surfaces draw the flaps, seams and planned outline themselves; only fixtures stay here. */
   private sourceActive = false;
-  private inputs?: {state: unknown; removed: unknown; moved: unknown; volume: ViewerVolume; owner: Uint16Array};
+  private inputs?: {state: NonNullable<SurgicalView['operativeExposureV1']>; removed: SurgicalView['removed'];
+    moved: SurgicalView['moved']; volume: ViewerVolume; owner: Uint16Array};
+  private bodyMembers?: {state: NonNullable<SurgicalView['operativeExposureV1']>; cells: ReadonlySet<number>};
   setSourceSurfaces(active: boolean) {
     if (this.sourceActive === active) return;
     this.sourceActive = active;
@@ -282,6 +284,7 @@ export class OperativeExposureScene {
     this.source = undefined;
     this.view = undefined;
     this.inputs = undefined;
+    this.bodyMembers = undefined;
   }
   update(view: SurgicalView, volume: ViewerVolume, owner: Uint16Array) {
     const state = view.operativeExposureV1;
@@ -376,10 +379,25 @@ export class OperativeExposureScene {
     // same objects), a state whose exposure, removed and moved fields did not change changes nothing here.
     const inputs = this.inputs;
     this.inputs = {state, removed: view.removed, moved: view.moved, volume, owner};
-    if (inputs && inputs.volume === volume && inputs.owner === owner && unchangedFields(view, ['operativeExposureV1', 'removed', 'moved']) &&
-      inputs.state === state && inputs.removed === view.removed && inputs.moved === view.moved) {
-      this.view = view;
-      return;
+    if (inputs && inputs.volume === volume && inputs.owner === owner && inputs.state === state) {
+      const sameGeometry = inputs.removed === view.removed && inputs.moved === view.moved &&
+        (!!view.episodeDisplay || unchangedFields(view, ['operativeExposureV1', 'removed', 'moved']));
+      // Host heads use their native scalp surface. Only removed members of an exposure body affect
+      // these meshes; tissue displacement and cuts elsewhere belong to the operative source scene.
+      let sameBodyRemoval = false;
+      if (!sameGeometry && view.episodeDisplay && this.hostHead) {
+        if (this.bodyMembers?.state !== state)
+          this.bodyMembers = {state, cells: new Set(bodyNames.flatMap(name => state.bodies[name].cells))};
+        const cells = this.bodyMembers.cells;
+        const before = inputs.removed.filter(cell => cells.has(cell));
+        const next = view.removed.filter(cell => cells.has(cell));
+        const previous = new Set(before);
+        sameBodyRemoval = before.length === next.length && next.every(cell => previous.has(cell));
+      }
+      if (sameGeometry || sameBodyRemoval) {
+        this.view = view;
+        return;
+      }
     }
     this.source = owner;
     this.view = view;
@@ -421,7 +439,7 @@ export class OperativeExposureScene {
       }
     }
     if (this.rest) this.rest.userData.engaged = state.boneRest?.engaged;
-    if (this.exterior) {
+    if (this.exterior && !this.hostHead) {
       const {contour, mesh, domain} = this.exterior,
         scalp = state.bodies.scalp;
       const changed = [...view.removed, ...view.moved.flat(), ...scalp.seamEdges.flat()];

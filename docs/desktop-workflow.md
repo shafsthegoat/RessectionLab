@@ -50,6 +50,11 @@ in the [local storage ledger](local-storage-ledger.md).
 
 Under **Field evidence**, choose **Overlapping passes** to follow successive passes through the local target, or **Original spiral** to reproduce the earlier geometric endpoint. The two paths contact different cells. On the indexed BITE-09 route, the default path removes 4,741 local target cells (144.68 mm³) and the original removes 3,224 (98.39 mm³). Both use a 0.84 mm modeled tip radius and preserve the source mask. These quantities describe the geometric preview. The SurgicalEngine records its own instrument contacts and outcome measures.
 
+When staging a scan, verify the suggested sequence against the acquisition record.
+A T1 name with a separate Gd marker can suggest T1CE. Ambiguous pre/post
+descriptions require a choice. An unidentified acquisition still needs a role.
+Scan cards round spacing for readability. **Source & acquisition details** keeps the original values.
+
 In **Scans → Acquisition contributions**, inspect the acquisition role, registration
 and processing outcomes. Compare a moving scan with its reference in
 **Alignment & registration**. Pick corresponding anatomical points on both
@@ -188,8 +193,9 @@ refuses a saved state whose removal field differs (`SAVED_STATE_LAW_DIFFERS`) an
 both instruments withdrawn and no held tissue (`WITHDRAW_BOTH_TOOLS_BEFORE_SETUP`).
 
 After the resume, the **Integrated configuration** panel lists each model with its state (active, absent or
-different) and where that state was read from: the engine state, or for embedded vessels and the arachnoid membrane
-the accepted configure receipt (the operator view carries no field for those two). **Declare integrated
+different) and where that state was read from: the engine state (including `declaredModelsV1` for embedded vessels and
+the arachnoid membrane on a resumed state, and stepping revision 3 on the same 40 Hz world clock), or for newly
+declared embedded vessels and the arachnoid membrane the accepted configure receipt. **Declare integrated
 configuration** is enabled once both instruments are withdrawn. It sends one recorded configure action per model and
 waits for each to be shown before sending the next. The order is:
 
@@ -200,7 +206,8 @@ waits for each to be shown before sending the next. The order is:
    only with tip revision 3). The engine may replace an uncarved revision 1 field. Any
    other existing field is refused with `REMOVAL_FIELD_ALREADY_CONFIGURED`.
 2. Tissue mechanics revision 4 (Hex8): the declared patch centre of the state, half width 6 mm, 2 cells per element,
-   with cut-boundary transport, Frazier contact and passive contact revisions 1. The engine replaces revision 3 only
+   with cut-boundary transport, Frazier contact, passive contact and shift membership (`shiftMembershipRevision: 1`,
+   preserving existing shifted vessel memberships when the patch recentres) revisions 1. The engine replaces revision 3 only
    at rest (`TISSUE_MECHANICS_REQUIRES_QUIESCENT_LATTICE`). The centre is the one the state already declares, else the
    case's cortical-contact landmark when the engine publishes it. It is never a tool pose. Without either the
    panel reports the patch centre as UNKNOWN and declares nothing from this item on.
@@ -246,7 +253,7 @@ hard-coded path.
   note with the nearest lumen distance and the sequence goes on to membranes. The work site is never moved to find
   a vessel.
 - **Re-executing a recorded opening on a bound case.**
-  `rehearse_host_glioma.py replay SOURCE --landmarks L --recorded PACKAGE --output DIR` re-executes the recorded
+  `rehearse_host_glioma.py replay SOURCE --landmarks L --recorded PACKAGE --output DIR [--stepping-revision 2|3]` re-executes the recorded
   public actions under this set, declares the patch part at the first declaration state, stops at the CUSA
   stand-off before the first apply, and saves `cusa-standoff.ressectionlab` with `replay-summary.json`.
 - **Binding pia rebinds the landmarks.** `build_operative_source_surfaces.py CASE --bind-pial-boundary ASSET
@@ -277,7 +284,62 @@ all 275 recorded CTRL_1277 state ids match a source replay.
   registered pia inside the dural field). The landmark and source-column rules remain.
 - `scripts/rehearse_host_glioma.py` adds `stand-off`, `probe-patch` and `replay --registered-site`.
 
-Where each case stands:
+**Prepared exposure.** `scripts/plan_opening_by_rule.py HOST OUT --prepared-exposure` starts the research scene
+with scalp and dura reflected on two retaining stays and the calvarial flap parked on its three-point rest.
+The engine checks the attachments, kerf occupancy, body and fixture clearances, and both parked hands. The
+rule records a refused candidate before trying the next. This route needs no burr port or guarded cutter course.
+Use `--candidate-rule OPENING-RULE.json` to keep a previously selected corridor on the same host and retry
+smaller opening radii along that axis if needed. The rule tests supported dural folds with different hinge
+orientations and bend lengths within each opening candidate. The nominal CUSA corridor must fit within the
+dural footprint and clear the posed cranial layers, stays and bone rest. A fold that crosses that shaft
+path is refused even when the source footprint contains the nominal column. Each candidate that clears the
+shaft path is also tested on a disposable engine fork at the site-up posture and sandbox clock rate. The
+idle world must reach declared rest or advance 120 simulated seconds without a refusal. A fold that overlaps
+the settling anatomy is refused as `PREPARED_EXPOSURE_NOT_PASSIVELY_STABLE`, with the colliding material
+pair when it can be recovered. The opening receipt records the fold attempts and the accepted settle.
+The search tries the nominal reflection across the hinge options before increasing the angle within
+the supported range and moving to the next opening radius.
+
+The scene identity includes `surgical_properties.preparedExposureV1` in mode `supported-bodies` with
+`assumed-research` provenance, the declared dural footprint and `openingActions: 0`. It starts at
+`integrated_rehearsal.stage = prepared_exposure_assumed`. The kerf volume is reported as preparation, separately
+from simulated removal and injury. In Rehearse, the exposure panel shows **Prepared exposure · assumed before
+rehearsal · 0 opening actions**, the footprint, provenance and UNKNOWN layers.
+
+Build source surfaces for that opening's working grid and bind the registered pia using its `landmarks.json`.
+When fitted vessel centrelines qualify, `scripts/prepare_host_vessel_lumens.py` binds that source estimate before
+pia binding. The shared declaration rule records whether any bound lumen can participate at the selected patch.
+Then run `scripts/rehearse_host_glioma.py prepared-start SOURCE --landmarks LANDMARKS.json --output OUT
+--declare-models sandbox`. While the prepared opening is at rest, it checks trusted registered-pia sites
+in order from the nominal column. It declares the patch at the first site with CUSA shaft clearance through
+the dural footprint and no estimated vessel or cranial obstruction in that path. Blocked candidates and
+their reasons appear in the start receipt. The normal positioning action then loads the patch, and fluid law 4 follows the
+positioning. The route admits an embedded rod only if a node other than its anchored endpoints can move in
+the Hex8 box or in a box it can recenter to along the declared local work column. It applies the path cap
+after checking that movable span. The receipt names excluded rods. Their bound lumen geometry remains
+available for contact and guard queries. The route previews CUSA
+alignment above the folded scalp, tests stand-off heights in the declared patch
+column and reports clearance refusals there. The saved tool may stand above the local patch when a lower pose
+is refused. The route saves `cusa-standoff.ressectionlab` before application.
+The `prepared-start.json` receipt includes the configuration digest, the declarations read back from engine
+state and a second passive check at the staged stand-off with the bound pia, patch and fluid law in force.
+The check runs on a fork, so its idle time and actions are absent from the stand-off recording.
+Pass `--stepping-revision 3` when preparing a start for the persistent live episode. The script records the
+revision at the sandbox clock rate with both tools parked, exchanges the left cranial drill for withdrawn Frazier
+suction (`frazier_suction`) so intradural practice starts with suction in the left hand and CUSA in the right, and
+then stages the inserted CUSA.
+The approach planners continue to apply their evidence requirements.
+
+In Rehearse, **Surgeon / Microscope** and **Frame operative opening** use the prepared dural footprint and
+the exterior normal for focus and angle. The microscope focuses the declared working column and looks through
+the footprint from the open side of the flap. With a tool inserted, it angles the view so the shaft enters from
+the side. **External scalp overview** fits the registered whole-head skin and both grids to the 3D pane.
+The hidden `verify-live-practice.cjs --episode` verifier can start at an uncut stand-off. It approaches the
+declared work site before the first cutting gesture. Use `--stills` for the three settled views and
+`--save-reopen` to check workspace save, reopen and one further live withdrawal gesture. A warm-cache miss
+uses the app's saved checkpoint resume control and records that admission separately.
+
+Simulated opening results:
 
 | Case | Lesion evidence | Stage reached | Not done |
 | --- | --- | --- | --- |
@@ -293,6 +355,103 @@ acquired case needs two admitted corridors, two verified exposed starts under ma
 perturbations of the lesion boundary and registration, and paired-seed replays; none of these exists yet.
 
 
+#### Preparation from a native study
+
+The local desktop bridge's **Prepare for rehearsal** operation uses the opened
+study's structural scan, its full-head tissue labels and a lesion mask.
+It can use a registered vessel mask from angiography and an optional model
+score volume. [Required roles and optional evidence](patient-anatomy-workbench.md#prepare-a-patient-study)
+When several lesions are available, select the intended lesion. Without a
+full-head reconstruction that includes scalp and skull, preparation stops.
+A defaced scan can still be inspected in Anatomy.
+
+In **Plan**, choose a rehearsal corridor. The 3D reconstruction shows its
+entry, working axis and planned bone window. Compare depth to the lesion
+centre, straight reach by axis projection, proximity to the nearest
+modeled vessel voxel and both window sizes. Prepared corridors report
+measurements from the saved opening, footprint and working site, with
+the proposal and the validation reasons alongside. **How reach is estimated**
+explains the axis projection and the research runner's sampled CUSA reach
+with clearance along paths through the prepared dural window. Choose **Prepare for
+rehearsal** for the selection or **Prepare both** to try each corridor and
+retain any prepared starts. If moved tissue still blocks a corridor, Plan
+shows the refusal and leaves the other corridor available.
+Preparation sizes the bone window from the projected lesion extent and
+the rule's margin. It extends the scalp incision and hinge from that window
+to clear the working cone, folds the dura back from the aperture, and parks
+the bone laterally on its support. Each accepted exposure passes the modeled
+clearance and passive stability checks. If the extended fold cannot settle
+or blocks the working path, preparation tries a more compact reflection at
+the same bone and dural window. If the lesion-sized window fails, Plan can
+offer the smaller window from the proposal after the same checks.
+**Smaller prepared window** gives both sizes and the validation reasons.
+If neither window passes, Plan retains the refusal for that corridor.
+If the instrument has no clear, registered cortical site near the entry axis,
+preparation searches the remaining dural footprint with the same clearance checks.
+It looks for shaft room around the approach and a cortical surface the flat
+CUSA tip can meet squarely. New starts check the shaft and handpiece through
+to the cortex, then try the inactive insertion on a copy of the engine state.
+If access fails, **View only** keeps both hands withdrawn. You can inspect
+the anatomy and the proposed axis or choose another corridor. Older saves
+keep their recorded tool poses. Prepare again in Plan to run the new check.
+Plan estimates the visible cortex from the cortical area projected through
+the opening. It estimates shaft room around the working axis by checking
+increasing angles in twelve bearings against the aperture and represented
+obstacles. **Limited working field** marks a guarded start below 100 mm² of
+visible cortex or 6° of clear shaft tilt per bearing. A decrease in straight
+reach tells you how much of the modeled lesion lies outside straight paths
+through the prepared window.
+Open **Rehearse** to continue from the prepared field with its saved
+instrument settings. The microscope frames the working point and sizes its
+field from the dural opening. Take the CUSA to begin using the field. The opening
+stays labeled as assumed and the saved start identifies its replay status
+until it is verified. **Exposure tissue removed** names any prepared flap
+with missing source cells in the committed state. A change to the scalp
+alone gives no evidence of cutting cortex.
+Use **Save** from Rehearse to write the current field to a workspace file.
+The status bar confirms the save. Reopen to return to **Prepared field**
+with the saved microscope view. The workspace references the exact surface
+asset in the study cache by digest. If the saved surfaces are missing, the
+operative pane offers **Rebuild surfaces from study** and checks the rebuilt
+asset against that digest before showing it.
+
+The [hidden native workspace verifier](../desktop/electron/verify-native-operative-preview.cjs)
+supports `rehearsal-plan --walkthrough --size 1440x900` and the compact
+`1050x720` size. It exercises the Case library, Plan, preparation and
+the first CUSA cut with the production controls. Use `--expect-refusal`
+for a defaced study. Use `--corridor-b` to exercise the other corridor and
+`--capture-preparation-progress` for a still during preparation.
+`--check-preparation-cancellation` checks that cancellation leaves completed
+stages available when preparation resumes. The verifier can save the field
+with `--save-rehearsal` and open that save
+in a fresh process with `--reopen-rehearsal REPORT.json`. The fresh process
+waits for a GPU fence on the settled saved state, checks the camera and
+field, compares the operative pane pixels, and makes another cut. A renderer
+error, a missing fence or new exposure-body loss fails the walkthrough.
+The cut receipt separates exposure sources from subcell removal. Material
+identity still needs separate verification. Use `--expect-view-only` to
+check that an obstructed field opens with both hands withdrawn and no
+manipulation controls, or `--untimed --inspect-scans` to include the Scans
+view of the reconstructed study. With `--untimed --save-rehearsal --uncover-cut`,
+the operator releases Apply and steers the inactive tip back at least 4 mm
+before saving. Inspect the same uncovered site after reopening, then continue
+from the saved pose. The verifier records stills on the verified data drive and records
+stage timings during timed runs.
+
+Plan shows the state and elapsed time for each stage as it prepares
+registered anatomy, checks an assumed exposure, builds the working surfaces,
+fits vessel boundaries, connects the cortical surface and positions the
+instruments. **Cancel preparation** retains completed stages. **Resume
+preparation** reuses their outputs when study inputs match. Plan explains
+when brain-region reconstruction failed and can continue with the full-head
+reconstruction. Missing region labels remain unknown. The workspace cache holds
+the derived rehearsal and its evidence.
+It uses the recorded acquisition modality to keep angiography estimates
+separate from vessels inferred from the structural scan. A model estimate stays labeled as
+an estimate even when it has been reviewed. The exposure is assumed before
+rehearsal, and vascular completeness, absent tracts and absent functional
+mapping are unknown.
+
 #### Preparing an acquired case as a host study
 
 `scripts/build_host_from_head_model.py SPEC.json OUT` (`resectionlab.host_conversion`) builds the host study the
@@ -302,11 +461,19 @@ rule: every SuperSynth code becomes a `head_<code>` layer labelled as a T1 model
 cortex/white split. Source layers keep their own label and provenance: a lesion outlined by a model is labelled a
 model estimate in the layer, the host declaration and the landmarks; a supplied annotation takes the same path as
 `observed`. A lesion replaces the brain tissue it covers in the active masks and the healthy memberships keep that
-tissue. A layer no rule covers is refused by name (`HOST_CONVERSION_UNCLASSIFIED_LAYER`). Missing tracts,
+tissue; a supplied CT `skull` layer replaces T1 bone estimates in the active masks and clears the MRI-bone-only
+warning, and `modality` may be declared when the structural reference is not T1. A layer no rule covers is
+refused by name (`HOST_CONVERSION_UNCLASSIFIED_LAYER`). Missing tracts,
 angiography and functional mapping are listed in the case's `unknowns` and `missing_anatomy` and never filled in:
 UNKNOWN, not zero risk.
 
-The converter writes `host-sources.json`, which `build_operative_source_surfaces.py CASE --sources host-sources.json
+For an unreviewed categorical vesselFM mask, set `selection` to `eden2020-intracranial-v1` on the vessel source
+layer. The protected host layer then follows the EDEN2020 CTRL rule and retains registered positives within
+2 mm of the head model's estimated brain and CSF. The conversion receipt counts retained and excluded voxels.
+The original mask and probability map remain source evidence. Vascular completeness stays unknown.
+
+The converter writes `host-sources.json` (forwarding `vesselProbability` and `tract` streamline paths when present),
+which `build_operative_source_surfaces.py CASE --sources host-sources.json`
 --output DIR` reads, so the source-surface build does not depend on a drive layout. Run order: the converter,
 `build_host_glioma_rehearsal.py`, the source surfaces, `--bind-pial-boundary`, then
 `rehearse_host_glioma.py run … --direct --declare-models sandbox`. Restricted cases stay under `testcases/`.

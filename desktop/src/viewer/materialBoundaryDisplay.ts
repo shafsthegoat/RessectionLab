@@ -12,10 +12,11 @@
  * - `hidePialTriangles`: the replaced source triangles collapsed in the drawn pial index, by sub-range; the
  *   pristine index stays the one the normals are computed from. */
 import * as THREE from 'three';
-import {CUT_WALL_MOTION, CUT_WALL_NORMAL, type CutBoundaryTransport} from './cutBoundaryTransport.ts';
+import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, latticeOwner, type CutBoundaryTransportPacket} from './cutBoundaryTransport.ts';
 import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
 import {updateRuns} from './incrementalVertexUpdate.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
+import type {Affine, Shape3} from './coordinates';
 
 export interface PialSource {
   /** The drawn pial geometry (current `position` and `normal`, rest `sourcePialVoxel` where shared). */
@@ -25,18 +26,22 @@ export interface PialSource {
 }
 
 type RasterMoves=readonly (readonly [number,number])[];
+type WallPoseInput = Pick<MaterialBandResult, 'positions'|'normals'|'vertexNodes'|'vertexWeights'|'nodes'|
+  'pialFace'|'pialBary'|'labelRestPositions'|'labelSamplesPerAxis'>;
+type WeldSource = {rest:Float32Array; current:Float32Array; normals:Float32Array; triangles:Uint32Array};
+export type EpisodeWallPoseRequest = {type:'band-pose';seq:number;input:WallPoseInput;weld?:WeldSource;
+  packet?:CutBoundaryTransportPacket;sceneId:string;shape:Shape3;affine:Affine;
+  grid:BrainShiftGrid|null|undefined;moved?:RasterMoves};
+export type MaterialWallPose = ReturnType<typeof materialWallPose>;
 const voxelOf=(cell:number,[,ny,nz]:readonly number[])=>[Math.floor(cell/(ny*nz)),Math.floor(cell/nz)%ny,cell%nz] as [number,number,number];
 const cellOf=([x,y,z]:readonly number[],[,ny,nz]:readonly number[])=>(x*ny+y)*nz+z;
-function roundEven(x:number){
-  const lower=Math.floor(x);
-  return x-lower===.5 ? lower+(lower%2!==0?1:0) : Math.round(x);
-}
 
 /** Geometric nearest-sample owner for the label law. The triangle's material carrier has no role in this map. */
 export function labelWallOffset(point:[number,number,number],n:number,shape:readonly number[],
   moved:ReadonlyMap<number,number>,transport:CutBoundaryTransport|undefined,offset:THREE.Vector3,gradient:THREE.Matrix3){
-  const ijk=point.map((x,a)=>Math.floor(Math.max(0,Math.min(n*shape[a]-1,roundEven((x+.5)*n-.5)))/n));
-  const owner=cellOf(ijk,shape),destination=voxelOf(moved.get(owner)??owner,shape);
+  if(transport?.background)return transport.latticeOffset(point,offset,gradient);
+  const owner=latticeOwner(point,n,shape),ijk=voxelOf(owner,shape);
+  const destination=voxelOf(moved.get(owner)??owner,shape);
   offset.set(destination[0]-ijk[0],destination[1]-ijk[1],destination[2]-ijk[2]);
   gradient.identity();
   if(!transport)return offset.lengthSq()>0;
@@ -63,14 +68,101 @@ export function labelWallOffset(point:[number,number,number],n:number,shape:read
 const restPositions = (pial: PialSource) =>
   ((pial.geometry.getAttribute('sourcePialVoxel') ?? pial.geometry.getAttribute('position')) as THREE.BufferAttribute).array as ArrayLike<number>;
 
+/** Copy only the pial triangles referenced by the wall's weld. Other wall arrays stay available to the renderer. */
+export function wallPoseInput(result:WallPoseInput, pial?:PialSource) {
+  const {positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis} = result;
+  const input:WallPoseInput = {positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis};
+  if(!pial)return {input,transfer:[] as ArrayBuffer[]};
+  const faces = new Map<number,number>();
+  input.pialFace = pialFace.map(face=>{
+    if(face<0)return face;
+    const held=faces.get(face);
+    if(held!==undefined)return held;
+    const index=faces.size;
+    faces.set(face,index);
+    return index;
+  });
+  const triangles = new Uint32Array(3*faces.size);
+  const weld:WeldSource = {triangles,rest:new Float32Array(3*triangles.length),current:new Float32Array(3*triangles.length),
+    normals:new Float32Array(3*triangles.length)};
+  const rest = restPositions(pial), current = pial.geometry.getAttribute('position').array, normal = pial.geometry.getAttribute('normal').array;
+  for(const [face, index] of faces)for(let k=0;k<3;k++){
+    const from=3*pial.triangles[3*face+k], vertex=3*index+k, to=3*vertex;
+    triangles[vertex]=vertex;
+    for(let axis=0;axis<3;axis++){
+      weld.rest[to+axis]=rest[from+axis]; weld.current[to+axis]=current[from+axis]; weld.normals[to+axis]=normal[from+axis];
+    }
+  }
+  return {input,weld,transfer:[input.pialFace.buffer,triangles.buffer,weld.rest.buffer,weld.current.buffer,weld.normals.buffer] as ArrayBuffer[]};
+}
+
+export function prepareEpisodeWallPose(request:EpisodeWallPoseRequest) {
+  const {input,weld,packet,sceneId,shape,affine,grid,moved}=request;
+  let pial:PialSource|undefined;
+  if(weld){
+    const geometry=new THREE.BufferGeometry();
+    geometry.setAttribute('sourcePialVoxel',new THREE.BufferAttribute(weld.rest,3));
+    geometry.setAttribute('position',new THREE.BufferAttribute(weld.current,3));
+    geometry.setAttribute('normal',new THREE.BufferAttribute(weld.normals,3));
+    pial={geometry,triangles:weld.triangles};
+  }
+  return materialWallPose(input,CutBoundaryTransport.decode(packet,sceneId,shape,affine),grid,shape,pial,undefined,undefined,moved);
+}
+
+function pialWeldVertex(result:WallPoseInput, v:number, triangles:Uint32Array, rest:ArrayLike<number>,
+  current:ArrayLike<number>, normals:ArrayLike<number>, offset:THREE.Vector3, normal:THREE.Vector3, posed:THREE.Vector3){
+  posed.set(0,0,0);
+  const face=result.pialFace[v];
+  for(let k=0;k<3;k++){
+    const w=result.pialBary[3*v+k],i=3*triangles[3*face+k];
+    offset.x+=w*(current[i]-rest[i]);offset.y+=w*(current[i+1]-rest[i+1]);offset.z+=w*(current[i+2]-rest[i+2]);
+    posed.x+=w*normals[i];posed.y+=w*normals[i+1];posed.z+=w*normals[i+2];
+  }
+  if(posed.lengthSq()>0)normal.copy(posed).normalize();
+  return offset.lengthSq()>0;
+}
+
+const weldVertices=new WeakMap<Int32Array,number[]>();
+/** Keep the installed weld on the current pia while the separate wall transport is being prepared. */
+export function posePialWeldInPlace(wall:THREE.BufferGeometry,result:MaterialBandResult,pial:PialSource){
+  let vertices=weldVertices.get(result.pialFace);
+  if(!vertices){
+    vertices=[];
+    result.pialFace.forEach((face,i)=>{if(face>=0)vertices!.push(i);});
+    weldVertices.set(result.pialFace,vertices);
+  }
+  if(!vertices.length)return;
+  const rest=restPositions(pial),current=pial.geometry.getAttribute('position').array,normals=pial.geometry.getAttribute('normal').array;
+  const motion=wall.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute, normal=wall.getAttribute(CUT_WALL_NORMAL) as THREE.BufferAttribute;
+  const offset=new THREE.Vector3(),vector=new THREE.Vector3(),posed=new THREE.Vector3(),changed:number[]=[];
+  for(const v of vertices){
+    offset.set(0,0,0);
+    vector.fromArray(result.normals,3*v);
+    const bound=+pialWeldVertex(result,v,pial.triangles,rest,current,normals,offset,vector,posed);
+    const [x,y,z]=[Math.fround(offset.x),Math.fround(offset.y),Math.fround(offset.z)];
+    const [nx,ny,nz]=[Math.fround(vector.x),Math.fround(vector.y),Math.fround(vector.z)];
+    if(Object.is(motion.getX(v),x)&&Object.is(motion.getY(v),y)&&Object.is(motion.getZ(v),z)&&motion.getW(v)===bound&&
+      Object.is(normal.getX(v),nx)&&Object.is(normal.getY(v),ny)&&Object.is(normal.getZ(v),nz))continue;
+    motion.setXYZW(v,x,y,z,bound);
+    normal.setXYZ(v,nx,ny,nz);
+    changed.push(v);
+  }
+  if(!changed.length)return;
+  for(const attribute of [motion,normal]){
+    for(const [start,end] of updateRuns(changed))attribute.addUpdateRange(start*attribute.itemSize,(end-start)*attribute.itemSize);
+    attribute.needsUpdate=true;
+  }
+}
+
 /** The pose of a result's wall vertices: per vertex the transport offset (x y z, bound flag) and the posed normal. */
-export function materialWallPose(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
+export function materialWallPose(result: WallPoseInput, transport: CutBoundaryTransport | undefined,
   grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,
   motion = new Float32Array(4 * (result.positions.length / 3)), posedNormal = new Float32Array(result.positions.length),
   movedCells:RasterMoves=[]) {
   const {positions: rest, normals, vertexNodes, vertexWeights} = result, count = rest.length / 3;
   const labelPositions=result.labelRestPositions,labelN=result.labelSamplesPerAxis;
-  const locations=labelN?new Map(movedCells):null;
+  const latticeN=transport?.background?.subSamplesPerAxis??labelN;
+  const locations=latticeN?new Map(movedCells):null;
   // Lattice nodes: offset (voxel units) and the deformation gradient of each, by its own cell's element.
   const nodeCount = result.nodes.owners.length;
   const nodeOffset = new Float32Array(3 * nodeCount), nodeGradient = new Float32Array(9 * nodeCount), nodeBound = new Uint8Array(nodeCount);
@@ -87,7 +179,7 @@ export function materialWallPose(result: MaterialBandResult, transport: CutBound
     nodeGradient.set(gradient.elements, 9 * i);
   }
   const current = new Float32Array(rest.length);
-  const vector = new THREE.Vector3(), matrix = new THREE.Matrix3();
+  const vector = new THREE.Vector3(), matrix = new THREE.Matrix3(), posed = new THREE.Vector3();
   const pialRest = pial ? restPositions(pial) : null;
   const pialCurrent = pial ? (pial.geometry.getAttribute('position') as THREE.BufferAttribute).array as ArrayLike<number> : null;
   const pialNormal = pial ? (pial.geometry.getAttribute('normal') as THREE.BufferAttribute).array as ArrayLike<number> : null;
@@ -98,18 +190,11 @@ export function materialWallPose(result: MaterialBandResult, transport: CutBound
     const face = result.pialFace[v];
     let moved = false;
     if (face >= 0 && pial && pialRest && pialCurrent && pialNormal) {
-      const posed = new THREE.Vector3();
-      for (let k = 0; k < 3; k++) {
-        const w = result.pialBary[3 * v + k], i = pial.triangles[3 * face + k];
-        offset.x += w * (pialCurrent[3 * i] - pialRest[3 * i]); offset.y += w * (pialCurrent[3 * i + 1] - pialRest[3 * i + 1]);
-        offset.z += w * (pialCurrent[3 * i + 2] - pialRest[3 * i + 2]);
-        posed.x += w * pialNormal[3 * i]; posed.y += w * pialNormal[3 * i + 1]; posed.z += w * pialNormal[3 * i + 2];
-      }
-      if (posed.lengthSq() > 0) vector.copy(posed).normalize();
-      moved = offset.lengthSq() > 0;
-    } else if(locations&&labelN&&labelPositions){
-      point[0]=labelPositions[3*v];point[1]=labelPositions[3*v+1];point[2]=labelPositions[3*v+2];
-      moved=labelWallOffset(point,labelN,shape,locations,transport,offset,gradient);
+      moved = pialWeldVertex(result,v,pial.triangles,pialRest,pialCurrent,pialNormal,offset,vector,posed);
+    } else if(locations&&latticeN&&(labelPositions||transport?.background)){
+      const positions=labelPositions??rest;
+      point[0]=positions[3*v];point[1]=positions[3*v+1];point[2]=positions[3*v+2];
+      moved=labelWallOffset(point,latticeN,shape,locations,transport,offset,gradient);
       if(moved&&gradient.determinant()>1e-8)vector.applyMatrix3(gradient.invert().transpose()).normalize();
       // Keep the nearest-sample computation in float64 even though the GPU buffers are float32.
       if(moved)offset.add(new THREE.Vector3(point[0]-rest[3*v],point[1]-rest[3*v+1],point[2]-rest[3*v+2]));
@@ -140,17 +225,19 @@ export function materialWallPose(result: MaterialBandResult, transport: CutBound
  * and posed-normal attributes are rewritten where they changed and uploaded by sub-range, every other attribute and
  * the index stay resident. The values are those `materialWallGeometry` gives for the same inputs. */
 export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
-  grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,moved?:RasterMoves) {
+  grid: BrainShiftGrid | null | undefined, shape: readonly number[], pial?: PialSource,moved?:RasterMoves,prepared?:MaterialWallPose) {
   const motionAttribute = wall.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute, normalAttribute = wall.getAttribute(CUT_WALL_NORMAL) as THREE.BufferAttribute;
-  const pose = materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
+  const pose = prepared ?? materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
   let changed = 0;
   for (const [attribute, next, size] of [[motionAttribute, pose.motion, 4], [normalAttribute, pose.posedNormal, 3]] as const) {
     const held = attribute.array as Float32Array, moved: number[] = [];
+    const heldBits = new Uint32Array(held.buffer, held.byteOffset, held.length);
+    const nextBits = new Uint32Array(next.buffer, next.byteOffset, next.length);
     for (let v = 0; v < held.length / size; v++) {
       let same = true;
-      for (let c = 0; c < size; c++) if (held[size * v + c] !== next[size * v + c] && !(Number.isNaN(held[size * v + c]) && Number.isNaN(next[size * v + c]))) { same = false; break; }
+      for (let c = 0; c < size; c++) if (heldBits[size * v + c] !== nextBits[size * v + c]) { same = false; break; }
       if (same) continue;
-      for (let c = 0; c < size; c++) held[size * v + c] = next[size * v + c];
+      for (let c = 0; c < size; c++) heldBits[size * v + c] = nextBits[size * v + c];
       moved.push(v);
     }
     if (!moved.length) continue;
@@ -164,9 +251,11 @@ export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: Mate
 
 /** The wall of a result, posed through the cut transport (or the scenario shift). */
 export function materialWallGeometry(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
-  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource,moved?:RasterMoves) {
+  grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource,
+  moved?:RasterMoves,prepared?:MaterialWallPose) {
   const {positions: rest, normals} = result, count = rest.length / 3;
-  const {motion, posedNormal, current, bound, boundNodes} = materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
+  const {motion, posedNormal, current, bound, boundNodes} = prepared ??
+    materialWallPose(result, transport, grid, shape, pial,undefined,undefined,moved);
   let indices=result.wall;
   if(!pial&&result.skin?.length){
     indices=new Uint32Array(result.wall.length+result.skin.length);
@@ -238,14 +327,23 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: P
 /** Collapse `next` (source triangle ids) in the drawn index and restore `previous` from the pristine triangles;
  * upload only the touched runs. Returns the triangles touched. */
 export function hidePialTriangles(index: THREE.BufferAttribute, pristine: Uint32Array, previous: Uint32Array | undefined, next: Uint32Array) {
-  const array = index.array as Uint32Array, touched = new Set<number>();
-  if (previous) for (const t of previous) { array.set(pristine.subarray(3 * t, 3 * t + 3), 3 * t); touched.add(t); }
-  for (const t of next) { const a = pristine[3 * t]; array[3 * t] = a; array[3 * t + 1] = a; array[3 * t + 2] = a; touched.add(t); }
-  if (!touched.size) return 0;
-  const sorted = [...touched].sort((a, b) => a - b);
+  const array = index.array as Uint32Array, touched: number[] = [];
+  const old = new Set(previous);
+  for (const t of next) {
+    if (old.delete(t)) continue;
+    const from = 3 * t;
+    array[from] = array[from + 1] = array[from + 2] = pristine[from];
+    touched.push(t);
+  }
+  for (const t of old) {
+    array.set(pristine.subarray(3 * t, 3 * t + 3), 3 * t);
+    touched.push(t);
+  }
+  if (!touched.length) return 0;
+  touched.sort((a, b) => a - b);
   // Ranges not yet uploaded are kept (Three clears them after each upload).
-  for (const [start, end] of updateRuns(sorted)) index.addUpdateRange(3 * start, 3 * (end - start));
+  for (const [start, end] of updateRuns(touched)) index.addUpdateRange(3 * start, 3 * (end - start));
   if (index.updateRanges.length > 512) { index.clearUpdateRanges(); index.addUpdateRange(0, array.length); }
   index.needsUpdate = true;
-  return touched.size;
+  return touched.length;
 }

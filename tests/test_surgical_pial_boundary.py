@@ -277,6 +277,127 @@ def test_sparse_motion_matches_reference_over_later_states(monkeypatch):
         assert projection(True) == projection(False)
 
 
+def test_background_shift_keeps_pia_fixed_when_hex_owner_leaves_patch(monkeypatch):
+    import base64
+
+    from resectionlab import surgical_material_boundary as boundary
+    from resectionlab import surgical_tissue_mechanics_v3 as hex8
+    from resectionlab.surgical_live_loop import PialBand
+
+    engine, _ = prepare()
+    scene = engine.scene
+    surface = pial._surface(scene)
+    vertex = 4
+    rest = surface.ijk[vertex].astype(float)
+    owner = int(surface.owners[vertex])
+
+    class Shift:
+        def displacement_mm(self, cells):
+            x, y, z = np.unravel_index(cells, scene.shape)
+            supported = scene.labels.ravel()[cells] == 1
+            return np.column_stack((.02 * x, -.03 * y, -.08 * z**2)) * supported[:, None]
+
+    active = Shift()
+    table = SimpleNamespace(surface=surface, info=lambda owners: (None, np.ones((len(owners), 1), bool), None))
+    monkeypatch.setattr(surgical_brain_shift, 'active_map', lambda _: active)
+    monkeypatch.setattr(removal, 'material_boundary', lambda _: boundary.LAW_3)
+    monkeypatch.setattr(boundary, 'table', lambda _: table)
+    declaration = {'revision': 4, 'cellsPerElement': 2, 'cutBoundaryRevision': 1}
+    state = engine.state[hex8.FIELD] = {'declaration': declaration}
+    band = PialBand(engine)
+
+    def recenter(origin, source):
+        state.update(originIndex=origin, history={})
+        volumes = np.ones((2, 2, 2))
+        model, data = hex8.build_domain(scene, origin, [1, 1, 1], 2, cell_mu=volumes, cell_kappa=volumes,
+                                       cell_mu1=volumes, rigid=np.zeros_like(volumes, dtype=bool), tau=.25)
+        data.update(cells=np.array([source]), indices=np.array([np.unravel_index(source, scene.shape)]),
+                    elementIds=['0'], backgroundShiftPhase=hex8.background_shift_phase(state))
+        monkeypatch.setattr(hex8, '_model', lambda _: (model, data))
+        local = np.zeros((model.n, 3))
+        monkeypatch.setattr(hex8, '_history', lambda *_: (local.ravel(), None))
+        return hex8.cut_transport(engine), local
+
+    def projection():
+        projected = pial._motion(engine, surface)
+        packet = np.frombuffer(base64.b64decode(pial.view(engine)['positionsByVertexLE']), '<u4').reshape(-1, 4)
+        ids, positions = pial.episode_positions(engine, surface)
+        np.testing.assert_array_equal(packet[:, 0], ids)
+        np.testing.assert_array_equal(packet[:, 1:], positions.view('<u4'))
+        _, field = band.rows(engine)
+        np.testing.assert_array_equal(field[:, 1:].copy().view('<f4'), projected[1][field[:, 0]])
+        faces, triangles = pial._face_geometry(surface, pial._motion_result(engine, surface), np.array([2]))
+        np.testing.assert_array_equal(triangles, projected[0][faces])
+        return projected[1][vertex]
+
+    old, _ = recenter([2, 2, 4], owner)
+    with_owner = projection()
+    other = np.ravel_multi_index((4, 2, 5), scene.shape)
+    recenter([4, 2, 4], other)
+    assert np.linalg.norm(projection() - with_owner) > .5
+
+    declaration['backgroundShiftRevision'] = 1
+    here, _ = recenter([2, 2, 4], owner)
+    expected, supported = old.points_ras([owner], [rest])
+    assert supported[0]
+    expected_index = (expected @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype('<f4')
+    stable = projection()
+    np.testing.assert_array_equal(stable, expected_index[0])
+    there, _ = recenter([4, 2, 4], other)
+    assert there.background is here.background and owner not in there.owner_ids
+    np.testing.assert_array_equal(projection(), stable)
+
+    _, local = recenter([2, 2, 4], owner)
+    local[:] = [.12, -.16, .31]
+    state['history'] = {'moved': True}
+    transport = hex8.cut_transport(engine)
+    expected, supported = transport.points_ras([owner], [rest])
+    assert supported[0]
+    frame = SimpleNamespace(n=4, shape=scene.shape, affine=scene.affine)
+    lattice = (rest + .5) * frame.n - .5
+    wall = boundary.lattice_map_reference(frame, [lattice], transport, transport.owner_ids, None, True)
+    np.testing.assert_allclose(wall, expected, rtol=0, atol=1e-12)
+    expected_index = (expected @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype('<f4')
+    np.testing.assert_array_equal(projection(), expected_index[0])
+    engine.state['removed'].append(owner)
+    np.testing.assert_array_equal(projection(), stable)
+
+
+def test_registered_hex_binding_resolves_the_piece_at_the_vertex_and_rejects_void():
+    from resectionlab.surgical_tissue_mechanics_v3 import BackgroundShift, CutBoundaryTransport
+
+    engine, _ = prepare()
+    scene = engine.scene
+    surface = pial._surface(scene)
+    vertex = 4
+    owner = int(surface.owners[vertex])
+    low = np.asarray(np.unravel_index(owner, scene.shape)) - .5
+    table = SimpleNamespace(surface=surface, info=lambda owners: (None, np.ones((len(owners), 1), bool), None))
+    transport = CutBoundaryTransport.__new__(CutBoundaryTransport)
+    transport.affine = scene.affine
+    transport.owner_ids = np.array([owner])
+    transport.owner_elements = np.array([0])
+    transport.element_low = np.array([low, low])
+    transport.cells_per_element = 1
+    transport.background = BackgroundShift(scene.shape, (0, 0, 0), 1, None)
+    transport.local_corners = transport.corners = np.repeat([[[.25, 0., 0.]], [[.5, 0., 0.]]], 8, axis=1)
+    labels = np.broadcast_to([0, 1], (1, 2, 2, 2)).copy()
+    transport._split = (np.array([0, 0]), labels, np.array([[0, 1]]))
+
+    rows, chosen, elements, weights = pial.retained_hex_binding(scene, table, transport, ())
+    assert rows.tolist() == [vertex] and chosen.tolist() == [owner] and elements.tolist() == [1]
+    assert weights.sum() == pytest.approx(1.)
+    _, moved = pial._transport_voxels(scene, table, transport, ())
+    world, supported = transport.points_ras([owner], surface.ijk[rows])
+    assert supported[0]
+    expected = (world @ scene.inverse[:3, :3].T + scene.inverse[:3, 3]).astype('<f4')
+    np.testing.assert_array_equal(moved, expected)
+
+    labels[0, :, :, 1] = -1
+    assert pial.retained_hex_binding(scene, table, transport, ())[2].tolist() == [-1]
+    np.testing.assert_array_equal(pial._transport_voxels(scene, table, transport, ())[1], surface.ijk[rows])
+
+
 def test_settled_rows_add_and_revert_without_changing_cached_shift_rows():
     stored = np.array([0, 3, 5, 6, 100])
     local = np.array([1, 2, 3, 5, 7, 8, 100, 101])

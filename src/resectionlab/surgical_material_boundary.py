@@ -48,6 +48,7 @@ from collections import deque
 import hashlib
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import islice
 import math
 from weakref import ref
@@ -57,6 +58,7 @@ import numpy as np
 from . import reference_paths
 from . import surgical_label_boundary as label_boundary
 from . import surgical_removal_field as rf
+from .surgical_material_native import FIELD_KERNELS, MaterialField
 
 LAW = 'pia-clipped-v1'
 LAW_2 = 'pia-clipped-v2'
@@ -106,6 +108,8 @@ def _uncut_words(values):
 
 def uncut_values(field, sources, count):
     """phi_uncut (k, n^3) int8 of source cells: stored values, else +127 (no front within h/2)."""
+    if type(field) is MaterialField and not reference_paths.use_reference(FIELD_KERNELS):
+        return field.store.gather(np.ascontiguousarray(sources, dtype=np.int64), False, True)[2]
     values = np.full((len(sources), count), 127, dtype=np.int8)
     stored = field.get(UNCUT)
     if stored:
@@ -166,21 +170,23 @@ class _Table:
         self.normals = normals * self.orientation
         self.cells = {}
 
-    def status(self, cells):
-        """The initial status of each source cell (``info``'s first array, without the masks)."""
-        cells = [int(c) for c in cells]
+    def prepare(self, cells):
+        """Fill missing scene-bound rows without materializing a read of the table."""
         missing = [c for c in cells if c not in self.cells]
         if missing:
             self._compute(missing)
+
+    def status(self, cells):
+        """The initial status of each source cell (``info``'s first array, without the masks)."""
+        cells = [int(c) for c in cells]
+        _Table.prepare(self, cells)
         entries = self.cells
         return [entries[c][0] for c in cells]
 
     def info(self, cells):
         """(status, mask (k, n^3) bool, quantised distance (k, n^3) int8) for source cells."""
         cells = [int(c) for c in cells]
-        missing = [c for c in cells if c not in self.cells]
-        if missing:
-            self._compute(missing)
+        _Table.prepare(self, cells)
         status = np.asarray([self.cells[c][0] for c in cells], dtype=np.int64)
         masks = np.ones((len(cells), self.count), dtype=bool)
         values = np.full((len(cells), self.count), 127, dtype=np.int8)
@@ -281,18 +287,19 @@ class _LabelTable(_Table):
         for c, st, v in zip(cells, status.tolist(), values):
             self.folded[c] = (st, v)
 
-    def status(self, cells):
-        cells = [int(c) for c in cells]
+    def prepare(self, cells):
         missing = [c for c in cells if c not in self.folded]
         if missing:
             self._fold(missing)
+
+    def status(self, cells):
+        cells = [int(c) for c in cells]
+        self.prepare(cells)
         return [self.folded[c][0] for c in cells]
 
     def info(self, cells):
         cells = [int(c) for c in cells]
-        missing = [c for c in cells if c not in self.folded]
-        if missing:
-            self._fold(missing)
+        self.prepare(cells)
         values = np.asarray([self.folded[c][1] for c in cells], dtype=np.int8).reshape(len(cells), self.count)
         status = np.asarray([self.folded[c][0] for c in cells], dtype=np.int64)
         return status, values > 0, values
@@ -406,7 +413,45 @@ def _nearest(points, triangles, normals, trusted=None):
     return best, signed, ok, nearest
 
 
+@lru_cache(maxsize=1)
+def _pial_closest_qualified(kernel):
+    rng = np.random.default_rng(20261212)
+    for count in (1, 8, 64, 512):
+        points = rng.normal(size=(count, 3))
+        triangles = rng.normal(size=(73, 3, 3))
+        triangles[:5, 2] = triangles[:5, 1]
+        triangles[5] = -0.
+        points[0] = [0., -0., 0.]
+        expected = _closest_points_reference(points, triangles)
+        actual = kernel(points, triangles)
+        if actual is None or actual.tobytes() != expected.tobytes():
+            return False
+    return True
+
+
 def _closest_points(p, triangles):
+    from . import surgical_world_state as world
+    from .surgical_material_native import note_field_fallback
+
+    kernel = world.pial_closest_points_kernel()
+    if kernel is None:
+        reason = ('reference' if any(reference_paths.use_reference(name)
+                                    for name in ('pial-closest-points', world.NATIVE, world.RESIDENT, 'fields'))
+                  else 'unavailable')
+    elif type(p) is not np.ndarray or type(triangles) is not np.ndarray:
+        reason = 'array-type'
+    elif not _pial_closest_qualified(kernel):
+        reason = 'arithmetic'
+    else:
+        result = kernel(p, triangles)
+        if result is not None:
+            return result
+        reason = 'shape-or-values'
+    note_field_fallback('pial-closest-' + reason)
+    return _closest_points_reference(p, triangles)
+
+
+def _closest_points_reference(p, triangles):
     """Closest points on each triangle for each point (Ericson), shape (m, k, 3)."""
     a, b, c = (triangles[None, :, i, :] for i in range(3))
     p = p[:, None, :]
@@ -478,17 +523,25 @@ def current_masks_and_radii(engine, field, frame, sources):
 
     Without the material boundary: the removal field's masks and h/2.
     """
-    masks = rf._masks(frame, field['cells'], sources)
+    front = _front_field(field)
+    fused = type(field) is MaterialField and not reference_paths.use_reference(FIELD_KERNELS)
+    if fused:
+        masks, edited, uncut = field.store.gather(np.ascontiguousarray(sources, dtype=np.int64), True, front)
+    else:
+        masks = rf._masks(frame, field['cells'], sources)
     h = float(np.max(frame.spacing)) / frame.n
     rho = np.full(masks.shape, h / 2.)
     if field['revision'] != rf.REVISION_2 or field['declaration'].get('materialBoundary') not in LAWS:
         return masks, rho
     tab = _table(engine, frame.n)
     _, initial, values = tab.info(sources)
-    edited = np.asarray([str(s) in field['cells'] for s in sources], dtype=bool)
+    if not fused:
+        edited = np.asarray([str(s) in field['cells'] for s in sources], dtype=bool)
     masks = np.where(edited[:, None], masks & initial, initial)
-    if _front_field(field):
-        values = np.minimum(values, uncut_values(field, sources, frame.count))
+    if front:
+        if not fused:
+            uncut = uncut_values(field, sources, frame.count)
+        values = np.minimum(values, uncut)
     rho = np.minimum(rho, np.maximum(values.astype(float), 0.) * tab.quantum)
     return masks, rho
 
@@ -547,8 +600,11 @@ def record_front(engine, sweep, rows, columns, reached):
     stored = field.setdefault(UNCUT, {})
     material_changed(engine)
     changed = np.flatnonzero(np.any(new != old, axis=1))
-    for row in changed:
-        stored[str(sources[row])] = _uncut_words(new[row])
+    if type(field) is MaterialField:
+        field.write_front([sources[row] for row in changed], new[changed])
+    else:
+        for row in changed:
+            stored[str(sources[row])] = _uncut_words(new[row])
     _note_wall(engine, (sources[row] for row in changed), UNCUT_ROW)
 
 
@@ -600,8 +656,11 @@ def _record_vacant_front(engine, field, tab, sweep, parts):
     stored = field.setdefault(UNCUT, {})
     material_changed(engine)
     changed = np.flatnonzero(np.any(new != old, axis=1))
-    for row in changed:
-        stored[str(sources[row])] = _uncut_words(new[row])
+    if type(field) is MaterialField:
+        field.write_front([sources[row] for row in changed], new[changed])
+    else:
+        for row in changed:
+            stored[str(sources[row])] = _uncut_words(new[row])
     _note_wall(engine, (sources[row] for row in changed), VACANT)
 
 
@@ -871,6 +930,7 @@ def wall_rows(engine, cells):
 # Journal bits are shared with the wall publisher and the planned field store.
 MASK, EMPTIED, UNCUT_ROW, VACANT, DROPPED = 1, 2, 4, 8, 16
 WALL_JOURNAL_REFERENCE = 'material-journal'
+OWNED_WALL_REFERENCE = 'episode-wall-owned-rows'
 _WALL_RECORD_LIMIT = 4096
 
 
@@ -913,6 +973,22 @@ class _WallCursor:
     sources: np.ndarray
     occupancy: object
     present: set
+
+
+@dataclass(frozen=True, eq=False)
+class _MaskWallCursor:
+    journal: _WallJournal
+    epoch: int
+    serial: int
+    stamp: int
+    removed: frozenset
+    edits: frozenset
+    band: np.ndarray
+
+
+def owned_mask_wall(field):
+    return (type(field) is MaterialField and not reference_paths.use_reference(OWNED_WALL_REFERENCE)
+            and not reference_paths.use_reference(WALL_JOURNAL_REFERENCE))
 
 
 def _note_wall(engine, cells, kind):
@@ -987,9 +1063,10 @@ def _wall_sources(engine, cells):
 
 
 def wall_cursor(engine):
-    """Take a cursor at the current full label wall. Call on the episode writer thread."""
+    """Take a cursor at the current full wall. Call on the episode writer thread."""
     field = rf.state(engine)
-    if label_boundary.declaration(engine) is None or reference_paths.use_reference(WALL_JOURNAL_REFERENCE):
+    label = label_boundary.declaration(engine) is not None
+    if reference_paths.use_reference(WALL_JOURNAL_REFERENCE) or (not label and not owned_mask_wall(field)):
         return None
     journal = engine.__dict__.get('_wall_journal')
     if journal is None or journal.owner() is not engine or journal.field is not field:
@@ -997,6 +1074,9 @@ def wall_cursor(engine):
     removed = frozenset(engine.state['removed'])
     edits = frozenset(map(int, field['cells'])) | frozenset(field['emptied']) | removed
     current_band = _band_of(engine, edits)
+    if not label:
+        return _MaskWallCursor(journal, journal.epoch, field.store.serial, field.store.stamp,
+                               removed, edits, current_band)
     displaced = label_boundary.displaced_key(engine)
     core = np.union1d(current_band, label_boundary.displaced_cells(engine))
     cells = np.union1d(core, _wall_skin(engine, table(engine), core))
@@ -1025,6 +1105,16 @@ def wall_changes(engine, cursor):
     removed = frozenset(engine.state['removed'])
     for cell in removed ^ cursor.removed:
         dirty[cell] = dirty.get(cell, 0) | MASK
+    if isinstance(cursor, _MaskWallCursor):
+        if not owned_mask_wall(field):
+            return None
+        if field.store.stamp != cursor.stamp:
+            if field.store.serial <= cursor.serial:
+                return None
+            # The accepted journal proves continuing ancestry. Columns keep revisions of tombstoned rows too.
+            recent = field.column('revision') > cursor.serial
+            for cell in field.column('cells')[recent].tolist():
+                dirty[cell] = dirty.get(cell, 0) | MASK
     edits, current_band = cursor.edits, cursor.band
     lost, added = set(), set()
     emptied = field['emptied']
@@ -1038,6 +1128,16 @@ def wall_changes(engine, cursor):
     if added or lost:
         edits = (edits - lost) | added
         current_band = _band_of(engine, edits) if lost else np.union1d(current_band, _band_of(engine, added))
+
+    if isinstance(cursor, _MaskWallCursor):
+        if added or lost:
+            for cell in np.setdiff1d(current_band, cursor.band, assume_unique=True).tolist():
+                dirty[cell] = dirty.get(cell, 0) | MASK
+            for cell in np.setdiff1d(cursor.band, current_band, assume_unique=True).tolist():
+                dirty[cell] = dirty.get(cell, 0) | DROPPED
+        next_cursor = _MaskWallCursor(journal, journal.epoch, field.store.serial, field.store.stamp,
+                                      removed, edits, current_band)
+        return _wall_delta(engine, dirty, current_band, cursor.band, next_cursor)
 
     displaced = label_boundary.displaced_key(engine)
     tab = table(engine)
@@ -1074,16 +1174,22 @@ def wall_changes(engine, cursor):
         changed = np.asarray(sorted(dirty), dtype=np.int64)
         for cell in _wall_skin(engine, tab, changed[~_vacant_mask(engine, changed)]).tolist():
             dirty[cell] = dirty.get(cell, 0) | VACANT
+    next_cursor = _WallCursor(journal, journal.epoch, removed, edits, current_band, displaced, wall,
+                              sources, occupancy, present)
+    return _wall_delta(engine, dirty, wall, cursor.cells, next_cursor)
+
+
+def _wall_delta(engine, dirty, wall, prior_wall, cursor):
     # Carry dependency cells may be outside the wall. Only send current rows or former rows to evict.
     cells = np.asarray(sorted(dirty), dtype=np.int64)
-    cells = cells[np.isin(cells, wall) | np.isin(cells, cursor.cells)]
+    if len(cells):
+        cells = cells[np.isin(cells, wall) | np.isin(cells, prior_wall)]
     kinds = np.asarray([dirty[c] for c in cells.tolist()], dtype=np.uint8)
     box = np.asarray([0, 0, 0, -1, -1, -1], dtype=np.int32)
     if len(cells):
         ijk = np.asarray(np.unravel_index(cells, engine.scene.shape))
         box[:3], box[3:] = ijk.min(axis=1), ijk.max(axis=1)
-    return cells, kinds, box, _WallCursor(journal, journal.epoch, removed, edits, current_band, displaced, wall,
-                                         sources, occupancy, present)
+    return cells, kinds, box, cursor
 
 
 def _wall_view_rows(engine):
@@ -1702,7 +1808,10 @@ def _material_token(engine):
     """
     from . import surgical_tissue_mechanics_v3 as mechanics
     # The builder selection is part of the token, so a reference build never reads a native one.
-    return (engine.state, rf.state(engine), engine.__dict__.get('_material_epoch', 0),
+    field = rf.state(engine)
+    epoch = (getattr(field.store, 'stamp', field.store.serial) if type(field) is MaterialField
+             else engine.__dict__.get('_material_epoch', 0))
+    return (engine.state, field, epoch,
             engine.occupancy(), mechanics.cut_transport(engine), reference_paths.use_reference(POLYTOPE_BUILDER))
 
 
@@ -1796,14 +1905,19 @@ def _gather(engine, a, b, reach, sources):
     tab = _table(engine, n)
     shape = np.asarray(frame.shape, dtype=np.int64)
     labels = engine.scene.labels.ravel()
+    background = _lattice_background(engine)
     if not reference_paths.use_reference(POLYTOPE_BUILDER):
         from . import surgical_material_native as native
-        built = native.polytopes(engine, a, b, reach, sources=sources)
-        if built is not None:
-            return built
+        if background is not None:
+            native.note_field_fallback('background-shift-polytope-map')
+        else:
+            built = native.polytopes(engine, a, b, reach, sources=sources)
+            if built is not None:
+                return built
     # A polytope lies within one lattice cube of its owner's sample: widen the owner cover by that.
     h = float(np.max(frame.spacing)) / n
-    cover = np.sort(np.asarray(engine.cells(a, b, reach + math.sqrt(3.) * h), dtype=np.int64))
+    bound = background.motion_bound_mm if background is not None else 0.
+    cover = np.sort(np.asarray(engine.cells(a, b, reach + math.sqrt(3.) * h + bound), dtype=np.int64))
     spatial, owners = rf._pairs(engine, cover)
     transport, patch, near = rf._cut_transport(engine, field, a, b, reach, edited_only=False)
     location = {}
@@ -1828,11 +1942,12 @@ def _gather(engine, a, b, reach, sources):
     corner0 = corner0[np.all((corner0 >= 0) & (corner0 + 1 < lattice), axis=1)]
     corner0 = np.unique(np.ravel_multi_index(corner0.T, lattice))
     corner0 = np.column_stack(np.unravel_index(corner0, lattice))
-    location = _location_arrays(location)
+    location = _location_arrays(location) if background is None else None
     if location is None:
         # Cubes whose mapped centre is farther than reach + half a cube diagonal (+ twice the
         # transport's motion bound, the largest relative motion inside a cube) cannot come within reach.
-        bound = float(transport.motion_bound_mm) if transport is not None and len(patch) else 0.
+        if transport is not None and len(patch):
+            bound = max(bound, float(transport.motion_bound_mm))
         centres = _map_lattice_points(engine, frame, corner0 + .5, transport, patch, None)
         slack = reach + .5 * math.sqrt(3.) * h + 2. * bound + 1e-9
         corner0 = corner0[rf.segment_distance_squared(centres, a, b) <= slack * slack]
@@ -1927,7 +2042,19 @@ def _map_lattice_points(engine, frame, points, transport, patch, location):
 
     ``location`` is None or ``_location_arrays``: owners drawn at another raster cell. See ``lattice_map``.
     """
-    return lattice_map(frame, points, transport, patch, location, polytope_law(engine))
+    return lattice_map(frame, points, transport, patch, location, polytope_law(engine),
+                       background=_lattice_background(engine, transport))
+
+
+def _lattice_background(engine, transport=None):
+    background = getattr(transport, 'background', None)
+    if background is not None:
+        return background
+    from . import surgical_tissue_mechanics_v3 as mechanics
+    if mechanics.background_shift_phase(engine.state.get(mechanics.FIELD, {})) is None:
+        return None
+    from .surgical_brain_shift import active_map
+    return mechanics.background_shift(engine, active_map(engine))
 
 
 # ``material-transport-native`` runs the lattice map in Python (``lattice_map_reference``) instead of the native
@@ -1944,9 +2071,9 @@ def _transport_kernel(name):
 
 
 def _plain_transport(transport):
-    """Whether the transport exposes the stock lattice-map inputs, including split tables."""
+    """Whether the legacy native lattice map can evaluate this transport's complete law."""
     from . import surgical_tissue_mechanics_v3 as mechanics
-    return type(transport) is mechanics.CutBoundaryTransport
+    return type(transport) is mechanics.CutBoundaryTransport and getattr(transport, 'background', None) is None
 
 
 _EMPTY_SPLIT = (np.empty(0, np.int64), np.empty((0, 0, 0, 0), np.int64), np.empty((0, 0), np.int64))
@@ -1959,7 +2086,7 @@ def _split_arrays(transport):
     return tuple(np.ascontiguousarray(array, dtype=np.int64) for array in transport._split)
 
 
-def lattice_map(frame, points, transport, patch, location, follow):
+def lattice_map(frame, points, transport, patch, location, follow, *, background=None):
     """The pia-clipped-v3 lattice map of ``points`` (M, 3) in sub-sample lattice coordinates, (M, 3) RAS.
 
     Row-independent by definition: the map of a lattice point is a function of that point, its owner and the
@@ -1969,6 +2096,11 @@ def lattice_map(frame, points, transport, patch, location, follow):
     """
     points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
     patch = np.unique(np.asarray(patch, dtype=np.int64)) if transport is not None else np.empty(0, np.int64)
+    if background is None:
+        background = getattr(transport, 'background', None)
+    if background is not None:
+        # MapContext and the legacy lattice kernel lack this declared law.
+        return lattice_map_reference(frame, points, transport, patch, location, follow, background=background)
     kernel = _transport_kernel('lattice_map') if transport is None or _plain_transport(transport) else None
     if kernel is None:
         from . import surgical_material_native as material_native
@@ -2001,7 +2133,7 @@ def affine_rows(x, affine):
     return out
 
 
-def transport_rows_reference(transport, owners, index):
+def transport_rows_reference(transport, owners, index, *, retained_only=False):
     """``CutBoundaryTransport.points_ras`` in the lattice map's row-independent arithmetic: (RAS, supported).
 
     The affine of ``affine_rows``, the owner lookup and closed-element test of ``points_ras``, the trilinear weights
@@ -2023,7 +2155,11 @@ def transport_rows_reference(transport, owners, index):
     t = (index[matched] - transport.element_low[elements]) / transport.cells_per_element
     inside = np.all((t >= 0.) & (t <= 1.), axis=1)
     if transport._split is not None:
-        elements = transport.piece_elements(elements, t)
+        if retained_only:
+            elements = mechanics.split_piece_rows(transport._split, elements, t, void='none')
+            inside &= elements >= 0
+        else:
+            elements = transport.piece_elements(elements, t)
     accepted = matched[inside]
     weights = mechanics._corner_weights(t[inside])
     corners = transport.corners[elements[inside]]
@@ -2068,7 +2204,7 @@ def follow_reference(shape, patch, owner, voxel):
     return rows, chosen, np.clip(voxel[rows], cube - .5, cube + .5)
 
 
-def lattice_map_reference(frame, points, transport, patch, location, follow):
+def lattice_map_reference(frame, points, transport, patch, location, follow, *, background=None):
     """Python reference of ``_material_cpp.lattice_map`` (see ``lattice_map``).
 
     A lattice point's voxel coordinates (x + 0.5) / n - 0.5 and owner (the cell of its nearest lattice sample);
@@ -2077,6 +2213,9 @@ def lattice_map_reference(frame, points, transport, patch, location, follow):
     pia-clipped-v3 (``follow``) a point owned outside the patch takes the displacement of its nearest patch
     neighbour (``follow_reference``) evaluated at the point clamped into that neighbour's cell, so the drawn
     surface and the collision polytopes do not tear at the patch edge.
+
+    Background shift revision 1 maps unbound points in the fixed source field. An owned point uses its
+    retained piece's composed map. Raster claims and neighbouring pieces do not supply displacement.
     """
     n = int(frame.n)
     shape = tuple(int(v) for v in frame.shape)
@@ -2084,6 +2223,19 @@ def lattice_map_reference(frame, points, transport, patch, location, follow):
     voxel = (points + .5) / n - .5
     nearest = np.clip(np.rint(points).astype(np.int64), 0, np.asarray(shape) * n - 1)
     owner = np.ravel_multi_index((nearest // n).T, shape)
+    if background is None:
+        background = getattr(transport, 'background', None)
+    if background is not None:
+        world = affine_rows(voxel, frame.affine)
+        unbound = np.ones(len(voxel), dtype=bool)
+        if transport is not None and len(patch):
+            moving = np.flatnonzero(np.isin(owner, patch))
+            mapped, support = transport_rows_reference(transport, owner[moving], voxel[moving], retained_only=True)
+            accepted = np.asarray(support, dtype=bool) & np.isfinite(mapped).all(axis=1)
+            world[moving[accepted]] = mapped[accepted]
+            unbound[moving[accepted]] = False
+        world[unbound] += background.displacement_mm(voxel[unbound])
+        return world
     shifted = voxel.copy()
     if location is not None and len(location[0]):
         keys, cells = location

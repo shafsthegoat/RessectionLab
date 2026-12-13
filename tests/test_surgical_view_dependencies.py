@@ -260,6 +260,53 @@ def field_package(tmp_path_factory):
     return path
 
 
+@pytest.mark.parametrize('native', [True, False], ids=['native', 'numpy'])
+def test_owned_field_saved_resume_and_verified_practice_replies_are_wire_json(field_package, tmp_path, monkeypatch,
+                                                                    native):
+    from contextlib import closing
+    from resectionlab import surgical_material_native as material, surgical_removal_field as removal
+    from resectionlab.imaging import load_case, read_case_artifacts, save_case
+    from resectionlab.surgical_scene import from_case
+
+    extension = material._qualified_module()
+    if native and extension is None:
+        pytest.skip('material extension not built')
+    if not native:
+        monkeypatch.setattr(material, '_qualified_module', lambda: None)
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    case = load_case(field_package)
+    mapping = read_case_artifacts(field_package)['surgical_toolbox']['mapping']
+    scene = from_case(case, mapping)
+    engine = SurgicalEngine(scene)
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'duration': .1, 'clockRevision': 1,
+                          'steppingRevision': 3, 'worldClockHz': 40,
+                          'removalField': removal.default_declaration()})
+    assert result['status'] == 'accepted', result.get('reason')
+    expected = removal.state(engine).json_view()
+    record = {'mapping': mapping, 'branchId': 'source', 'position': 1, 'parents': {'source': None},
+              'branches': {'source': engine.snapshot()}}
+    source = tmp_path / 'owned.ressectionlab'
+    save_case(case, source, artifacts={'surgical_toolbox': record})
+
+    for command in ('resumeSavedState', 'practice'):
+        with closing(BridgeSession(tmp_path / command)) as session:
+            identity = request(session, 'loadCase', path=str(source))['caseHash']
+            args = {}
+            if command == 'practice':
+                shown = request(session, 'surgicalRehearsal', caseHash=identity, command='inspect')
+                args = {'position': shown['position'], 'branchId': shown['branchId'],
+                        'expectedStateId': shown['view']['stateId'],
+                        'checkpointSeal': shown['practiceAdmission']['checkpointSeal']}
+            reply = request(session, 'surgicalRehearsal', caseHash=identity, command=command,
+                            practiceHistory='selected', **args)
+            wire_reply = json.loads(json.dumps(reply, separators=(',', ':'), allow_nan=False))
+            assert wire_reply['view']['cusaV4'][removal.PROPERTY] == expected
+            assert wire_reply['view']['stateId'] == engine.state_id
+            owned = removal.state(session.surgical_sessions[identity][1])
+            assert type(owned) is material.MaterialField
+            assert type(owned.store) is (extension.FieldStore if native else material._NumpyFieldStore)
+
+
 def test_a_practice_episode_declares_the_removal_field_and_steps_send_its_changed_rows(field_package, tmp_path):
     session = BridgeSession(tmp_path / 'field')
     case_hash = request(session, 'loadCase', path=str(field_package))['caseHash']

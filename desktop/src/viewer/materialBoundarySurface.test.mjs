@@ -67,9 +67,9 @@ const labelsOf = labels;
 const input = (v2 = false) => ({shape, n, spacingMm: 1, quantumMm: q, rows: rows(v2), labels, pialRegions: new Set([7]), outward: normal,
   law: v2 ? 'pia-clipped-v2' : 'pia-clipped-v1', pialDepth: (x, y, z) => piaDepth(x, y, z), pial});
 
-const patchPoint = (band, v) => {
+const patchPoint = (band, v, source = pial) => {
   const f = band.patch.face[v], out = [0, 0, 0];
-  for (let k = 0; k < 3; k++) { const i = pial.triangles[3 * f + k]; for (let a = 0; a < 3; a++) out[a] += band.patch.bary[3 * v + k] * pial.positions[3 * i + a]; }
+  for (let k = 0; k < 3; k++) { const i = source.triangles[3 * f + k]; for (let a = 0; a < 3; a++) out[a] += band.patch.bary[3 * v + k] * source.positions[3 * i + a]; }
   return out;
 };
 
@@ -108,6 +108,30 @@ test('the pia is the source mesh: carved triangles are hidden and replaced by a 
   assert.equal(inside, 0, 'no patch vertex deep inside the carve');
   // The planar pia against the engine's quantised lattice pia.
   assert.ok(band.stats.piaVsField.n > 50 && band.stats.piaVsField.max < .03, JSON.stringify(band.stats.piaVsField));
+
+  const hidden = new Set(band.hidden);
+  const exterior = new THREE.Vector3(...normal), ray = new THREE.Ray();
+  const corners = Array.from({length: 3}, () => new THREE.Vector3()), hit = new THREE.Vector3();
+  const firstHit = (indices, point, omit = () => false) => {
+    let depth = Infinity;
+    for (let i = 0; i < indices.length; i += 3) {
+      if (omit(i / 3)) continue;
+      for (let k = 0; k < 3; k++) corners[k].fromArray(point(indices[i + k]));
+      if (ray.intersectTriangle(...corners, true, hit)) depth = Math.min(depth, hit.distanceTo(ray.origin));
+    }
+    return depth;
+  };
+  const pointIn = (positions, v) => positions.subarray(3 * v, 3 * v + 3);
+  ray.direction.copy(exterior).negate();
+  for (const x of [7.75, 8, 8.25]) for (const y of [7.75, 8, 8.25]) {
+    ray.origin.set(x, y, carve[2]);
+    ray.origin.addScaledVector(exterior, 3 + piaDepth(x, y, carve[2]));
+    assert.ok(Math.abs(firstHit(pial.triangles, v => pointIn(pial.positions, v)) - 3) < 1e-4);
+    assert.equal(firstHit(pial.triangles, v => pointIn(pial.positions, v), face => hidden.has(face)), Infinity);
+    assert.equal(firstHit(band.patch.triangles, v => patchPoint(band, v)), Infinity);
+    const floor = firstHit(band.wall, v => pointIn(band.positions, v)) - 3;
+    assert.ok(floor > 1.2 && floor < 2.2, `floor ${floor} mm below the aperture`);
+  }
 });
 
 test('the weld: the wall with its strip is open only along the patch edge, which it shares vertex for vertex', () => {
@@ -138,6 +162,79 @@ test('the weld: the wall with its strip is open only along the patch edge, which
     const [a, b] = k.split(',').map(Number).map(v => [P[3 * v], P[3 * v + 1], P[3 * v + 2]]);
     assert.ok(patchEdges.some(([p, q]) => (close(a, p) && close(b, q)) || (close(a, q) && close(b, p))), 'a weld edge is not a patch edge');
   }
+});
+
+function sparseRim(cutBridgeLayer, sourceZ) {
+  const latticePiaZ = 5.02, words = [0, 0], pia = new Int8Array(n ** 3);
+  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let c = 0; c < n; c++) {
+    const k = (a * n + b) * n + c;
+    pia[k] = clamp(latticePiaZ - (5 + (c + .5) / n - .5));
+    const cut = b === 1 && (a === 0 || a === n - 1 || c === cutBridgeLayer);
+    if (pia[k] > 0 && !cut) words[k >>> 5] |= 1 << (k & 31);
+  }
+  const positions = [], normals = [], triangles = [], side = 9;
+  for (let a = 0; a < side; a++) for (let b = 0; b < side; b++) {
+    positions.push(3.8 + .3 * a, 3.8 + .3 * b, sourceZ);
+    normals.push(0, 0, 1);
+    if (a + 1 < side && b + 1 < side) {
+      const i = a * side + b;
+      triangles.push(i, i + side, i + side + 1, i, i + side + 1, i + 1);
+    }
+  }
+  return {shape, n, spacingMm: 1, quantumMm: q, labels, pialRegions: new Set([7]),
+    law: 'pia-clipped-v1', outward: [0, 0, 1], pialDepth: (_x, _y, z) => latticePiaZ - z,
+    rows: [[id(5, 5, 5), 7, words.map(w => w >>> 0), Buffer.from(pia).toString('base64')]],
+    pial: {positions: Float32Array.from(positions), normals: Float32Array.from(normals), triangles: Uint32Array.from(triangles)}};
+}
+
+for (const [rim, bridgeLayer, pialLoops, wallLoops] of [['split', 1, 2, 1], ['merged', 0, 1, 2]]) {
+  test(`a shifted pia with a ${rim} rim leaves the measured v1 wall and clipped openings exposed`, () => {
+    // The two sample columns are joined at exactly one depth. Shifting the source pia inward can therefore
+    // change how many apertures the source patch has while the lattice wall still has its original rim(s).
+    const base = sparseRim(bridgeLayer, 4.7);
+    const band = buildMaterialBand(base);
+    const measured = buildMaterialBand({...base, pial: undefined});
+    assert.equal(band.stats.pialLoops, pialLoops);
+    assert.equal(band.stats.wallLoops, wallLoops);
+    assert.ok(measured.wall.length > 0);
+    assert.ok(band.hidden.length > 0 && band.patch.triangles.length > 0);
+    assert.equal(band.stats.capTriangles, 0, 'no closure across an unmatched pial opening');
+    assert.equal(band.stats.weldTriangles, 0, 'no bridge across split or merged rims');
+    assert.deepEqual(band.wall, measured.wall);
+    assert.deepEqual(band.positions, measured.positions);
+    assert.deepEqual(band.vertexNodes, measured.vertexNodes);
+    assert.deepEqual(band.vertexWeights, measured.vertexWeights);
+    assert.deepEqual(band.carved, measured.carved);
+
+    const hidden = new Set(band.hidden), {pial} = base;
+    const contains = (x, y) => {
+      const p = new THREE.Vector3(x, y, 4.7);
+      const check = (indices, point, skip = () => false) => {
+        for (let i = 0; i < indices.length; i += 3) {
+          if (skip(i / 3)) continue;
+          const triangle = new THREE.Triangle(point(indices[i]), point(indices[i + 1]), point(indices[i + 2]));
+          if (triangle.containsPoint(p)) return true;
+        }
+        return false;
+      };
+      return check(pial.triangles, v => new THREE.Vector3().fromArray(pial.positions, 3 * v), f => hidden.has(f)) ||
+        check(band.patch.triangles, v => new THREE.Vector3().fromArray(patchPoint(band, v, pial)));
+    };
+    assert.equal(contains(4.625, 4.875), false);
+    assert.equal(contains(5.375, 4.875), false);
+    assert.equal(contains(5, 4.875), rim === 'split');
+    assert.equal(contains(5, 5.375), true);
+    const builder = new MaterialBandBuilder(base);
+    assertSameBand(band, builder.build(base.rows, base.quantumMm, base.law), 'shifted sparse rim');
+  });
+}
+
+test('a slightly shifted pia still welds a corresponding sparse v1 rim', () => {
+  const band = buildMaterialBand(sparseRim(1, 5.1));
+  assert.equal(band.stats.pialLoops, 1);
+  assert.equal(band.stats.wallLoops, 1);
+  assert.equal(band.stats.weldedLoops, 1);
+  assert.ok(band.stats.weldTriangles > 0);
 });
 
 test('the tetrahedra are the engine Kuhn split (corner c = 4i + 2j + k, all six around the 0-7 diagonal)', () => {
@@ -182,7 +279,8 @@ const surfaceCells = Int32Array.from({length: pial.positions.length / 3}, (_, i)
   return x >= 0 && y >= 0 && z >= 0 && x < 16 && y < 16 && z < 16 ? id(x,y,z) : -1;
 });
 function materialScene() {
-  const pia = {...pial, name: 'pial', layers: [regions[0].name], body: null, ownerCells: surfaceCells, cells: surfaceCells};
+  const pia = {...pial, name: 'pial', layers: [regions[0].name], body: null, ownerCells: surfaceCells, cells: surfaceCells,
+    sourceDigests: {positions: 'p', triangles: 't', ownerCells: 'o'}};
   const asset = {surfaces: new Map([['pial', pia]]), grid: {shape, affine}, outlines: {}, vessels: null, tracts: [],
     pialContactBound: true};
   const scene = new OperativeSourceScene(asset, [{name: regions[0].name, displayKind: 'grayMatter'}], normal,
@@ -197,6 +295,83 @@ function materialView(stateId) {
     materialBoundaryV1: {schema: 'resectionlab.material-boundary-view.v2', sceneId: 'coupon', shape, affine,
       wordBits: 32, subSamplesPerAxis: n, pialDistanceQuantumMm: q, materialBoundary: law, rows: rows(true), bandDigest: 'cut'}};
 }
+
+test('episode fields match a fresh cavity, pia and transported wall through removal, relocation and endpoint flush', async () => {
+  const {EpisodeFieldConsumer, episodeViewFields} = await import('../surgical-episode.ts');
+  const {FIELD_PIAL_POSITIONS, RECORD_FULL, RECORD_RANGES} = await import('../surgical-state-stream.ts');
+  const {prepareEpisodePia} = await import('./episodePialRows.ts');
+  const {prepareEpisodeWallPose, wallPoseInput} = await import('./materialBoundaryDisplay.ts');
+  const field = FIELD_PIAL_POSITIONS, consumer = new EpisodeFieldConsumer();
+  const row = (vertex, lift) => [vertex, pial.positions[3 * vertex], pial.positions[3 * vertex + 1], pial.positions[3 * vertex + 2] + lift];
+  const packed = rows => {
+    const bytes = Buffer.alloc(rows.length * 16);
+    rows.forEach(([id, ...xyz], i) => {
+      bytes.writeUInt32LE(id, i * 16);
+      xyz.forEach((value, axis) => bytes.writeFloatLE(value, i * 16 + (axis + 1) * 4));
+    });
+    return bytes;
+  };
+  const start = {schema: 'resectionlab.source-pial-boundary.v1', positionsSha256: 'p', trianglesSha256: 't', ownersSha256: 'o',
+    positionsByVertexLE: packed([row(3, .125), row(8, .125)]).toString('base64')};
+  const view = materialView('opening'), scene = materialScene();
+  const cut = (x, y) => ({schema: 'resectionlab.cut-boundary-transport.v1', sceneId: 'coupon', originIndex: [6,6,6],
+    elementCounts: [1,1,1], cellsPerElement: 4, motionBoundMm: 1,
+    owners: [[id(8,8,8), 0]], elements: [[0, Array.from({length: 8}, () => [x, y, 0]).flat()]]});
+  const steps = [
+    {rows: [row(3, .2), row(100, .125)], band: view.materialBoundaryV1.rows, transport: cut(.1, 0)},
+    {rows: [row(3, .25)], ranges: [0, 1], band: view.materialBoundaryV1.rows.slice(1), removed: [id(8, 8, 8)], transport: cut(.1, 0)},
+    {rows: [row(9, .5)], ranges: [2, 1], count: 3, moved: [[id(8, 8, 7), id(7, 8, 7)]], transport: cut(.2, .3)},
+    {rows: [row(3, .25), row(100, .125), row(9, .5)], count: 3,
+      band: carveRows({centre:[9,8,7.6],radius:1.6,box:[[6,4,4],[13,12,11]],law:'pia-clipped-v2'}),
+      transport: {...cut(.2, .3), originIndex:[7,6,6]}},
+    {rows: [row(100, 0)], ranges: [1, 1], count: 3, transport: {...cut(.25, .3), originIndex:[7,6,6]}, final: true},
+  ];
+  const compareMesh = (actual, expected) => {
+    assert.ok(actual && expected);
+    assert.deepEqual(actual.geometry.index.array, expected.geometry.index.array);
+    for (const [name, attribute] of Object.entries(expected.geometry.attributes)) {
+      const values = actual.geometry.getAttribute(name).array;
+      assert.equal(values.length, attribute.array.length, name);
+      assert.equal(values.findIndex((value, i) => !Object.is(value, attribute.array[i])), -1, name);
+    }
+  };
+  let current = view;
+  try {
+    for (const [i, step] of steps.entries()) {
+      const data = Uint32Array.from(new Uint32Array(packed(step.rows).buffer));
+      const revision = i + 1;
+      const record = {field, op: step.ranges ? RECORD_RANGES : RECORD_FULL, width: 4, rows: step.count ?? 2,
+        revision, base: i, ranges: step.ranges && Uint32Array.from(step.ranges), data};
+      const taken = consumer.take({revision, base: i, records: [record], final: !!step.final});
+      if (step.band) current = {...current, materialBoundaryV1: {...current.materialBoundaryV1, rows: step.band, bandDigest: `band-${i}`}};
+      current = {...current, stateId: `episode:test:${revision}`, removed: step.removed ?? current.removed,
+        moved: step.moved ?? current.moved, cutBoundaryTransportV1: step.transport,
+        episodeDisplay: {episodeId: 'test', revision, fieldRevisions: {materialBoundaryV1: revision}}};
+      const incremental = {...current, ...episodeViewFields(consumer.buffers, taken.changed, start, false, record)};
+      scene.update(incremental);
+      const fresh = materialScene();
+      try {
+        fresh.update({...current, ...episodeViewFields(consumer.buffers, taken.changed, start)});
+        assertSameBand(fresh.materialBandParts.result, scene.materialBandParts.result, `episode FIELD ${revision}`);
+        assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data, fresh.cavity.uniforms.uCavity.value.image.data);
+        for (const name of ['wall', 'patch']) compareMesh(scene.materialBandParts[name], fresh.materialBandParts[name]);
+        compareMesh(scene.pialSourceMesh, fresh.pialSourceMesh);
+        const pia = fresh.pialSourceMesh.geometry;
+        const prepared = prepareEpisodePia(incremental.sourcePialBoundaryV1,
+          {...pial, digests: {positions: 'p', triangles: 't', ownerCells: 'o'}});
+        assert.deepEqual(prepared.positions, pia.getAttribute('position').array);
+        assert.deepEqual(prepared.normals, pia.getAttribute('normal').array);
+        const {input,weld,transfer} = wallPoseInput(fresh.materialBandParts.result,{geometry:pia,triangles:pial.triangles});
+        const request = structuredClone({type:'band-pose',seq:revision,input,weld,packet:step.transport,
+          sceneId:'coupon',shape,affine,grid:null}, {transfer});
+        const wallPose = prepareEpisodeWallPose(request), wall = fresh.materialBandParts.wall.geometry;
+        assert.deepEqual(wallPose.motion, wall.getAttribute('cutWallMotion').array);
+        assert.deepEqual(wallPose.posedNormal, wall.getAttribute('cutWallNormal').array);
+        if (step.final) assert.equal(scene.pialAdmission.incremental, 1);
+      } finally { fresh.dispose(); }
+    }
+  } finally { scene.dispose(); }
+});
 
 test('wetting admission follows the displayed material topology, transport and shift', () => {
   const scene = materialScene(), original = materialView('initial'), material = original.materialBoundaryV1;
@@ -634,6 +809,78 @@ test('a band sent ahead of its state is held until the state is installed', () =
     assert.equal(scene.prefetchMaterialBand({...d, materialBoundaryV1: {...d.materialBoundaryV1, materialBoundary: 'pia-clipped-v1', bandDigest: 'x'}}), false);
   } finally { scene.dispose(); }
 });
+
+test('a pending episode band leaves the clip and cut mouth together, then catches up across skipped results', () => {
+  const initial=materialView('opening'),scene=materialScene(),fresh=materialScene();
+  const box=[[4,4,4],[12,12,11]];
+  const band=(revision,centre,radius)=>({...initial,stateId:`episode:test:${revision}`,
+    episodeDisplay:{episodeId:'test',revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{...initial.materialBoundaryV1,bandDigest:`sample-${revision}`,
+      rows:carveRows({centre,radius,box,law:'pia-clipped-v2'})}});
+  const a=band(1,[6,6,7],1.3),b=band(2,[7,7,7],1.6),c=band(3,[10,10,7],1.4);
+  try{
+    scene.update(a);
+    const start=scene.materialBandParts;
+    const texture=scene.cavity.uniforms.uCavity.value,contents=texture.image.data.slice();
+    const index=scene.pialSourceMesh.geometry.index.array.slice();
+    scene.pialWorker={requested:{}};
+    scene.update(b);
+    assert.ok(scene.fieldWallPending);
+    assert.equal(scene.materialBandParts.wall,start.wall);
+    assert.deepEqual(scene.pialSourceMesh.geometry.index.array,index);
+    assert.deepEqual(texture.image.data,contents);
+
+    scene.prefetchMaterialBand(c);
+    assert.equal(scene.materialBandParts.result.digest,a.materialBoundaryV1.bandDigest);
+    scene.pialWorker=undefined;
+    scene.update(c);
+    fresh.update(c);
+    assert.equal(scene.cavity.uniforms.uCavity.value,texture);
+    assert.deepEqual(texture.image.data,fresh.cavity.uniforms.uCavity.value.image.data);
+    assert.deepEqual(scene.pialSourceMesh.geometry.index.array,fresh.pialSourceMesh.geometry.index.array);
+    assertSameBand(fresh.materialBandParts.result,scene.materialBandParts.result,'after skipped result');
+    assert.equal(scene.fieldWallPending,false);
+  } finally {scene.dispose();fresh.dispose();}
+});
+
+test('preparing a cortical sample leaves the installed wall and clip intact until the sample is installed', () => {
+  const opening = materialView('opening'), scene = materialScene(), fresh = materialScene();
+  const sample = (revision, centre) => ({
+    ...opening, stateId: `episode:test:${revision}`,
+    episodeDisplay: {episodeId: 'test', revision, corticalRevision: revision, fieldRevisions: {materialBoundaryV1: revision}},
+    materialBoundaryV1: {...opening.materialBoundaryV1, bandDigest: `sample-${revision}`,
+      rows: carveRows({centre, radius: 1.6, box: [[4,4,4],[12,12,11]], law: 'pia-clipped-v2'})},
+  });
+  const meshes = scene => [scene.pialSourceMesh, scene.materialBandParts.patch, scene.materialBandParts.wall];
+  const drawn = scene => meshes(scene).map(mesh => ({
+    visible: mesh.visible, materialVisible: mesh.material.visible,
+    positions: mesh.geometry.attributes.position.array.slice(),
+    indices: mesh.geometry.index.array.slice(),
+  }));
+  const clip = scene => scene.cavity.uniforms.uCavity.value.image.data;
+  const a = sample(1, [6,6,7]), b = sample(2, [7,7,7]), c = sample(3, [9,9,7]);
+  try {
+    scene.update(a);
+    const previous = drawn(scene), previousClip = clip(scene).slice();
+    for (const next of [b, c]) {
+      assert.equal(scene.prepareCorticalBand(next), false);
+      assert.equal(scene.prepareCorticalBand(next), true);
+      assert.equal(scene.episodeWallStatus.wallRevision, 1);
+      assert.deepEqual(drawn(scene), previous);
+      assert.deepEqual(clip(scene), previousClip);
+    }
+    scene.update(c);
+    fresh.update({...c, episodeDisplay: undefined});
+    assert.equal(scene.episodeWallStatus.wallRevision, 3);
+    assert.deepEqual(drawn(scene), drawn(fresh));
+    assert.deepEqual(clip(scene), clip(fresh));
+    assert.notDeepEqual(clip(scene), previousClip);
+  } finally {
+    scene.dispose();
+    fresh.dispose();
+  }
+});
+
 test('label-boundary rows keep two independently clipped planes and give carried faces their source cell and bit',()=>{
   const bytes=values=>Buffer.from(Int8Array.from(values)).toString('base64');
   const shape=[2,1,1],n=2,labels=Uint16Array.of(11,11);

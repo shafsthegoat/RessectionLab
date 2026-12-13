@@ -502,32 +502,35 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     if(!engine.current||request===lastStructureFocusRequest.current)return;
     if(props.selectedStructure){const point=engine.current.focusStructure(props.selectedStructure,props.structureFocusPoint);if(point){lastStructureFocusRequest.current=request;onCursorChange(point);}}
   },[ready,graphicsGeneration,caseData,props.selectedStructure,props.structureFocusRequest,props.structureFocusPoint]);
-  // Source-resolution surfaces of a host rehearsal, read once per case version; the voxel drawing stays when unavailable.
+  // Host rehearsals require their registered source-resolution surfaces.
   const hostOperative=!!props.surgicalInteraction?.view?.operativeExposureV1&&!!geometrySource?.compartments.some(layer=>layer.provenance);
   const sourceCaseHash=hostOperative?geometrySource?.caseHash??null:null;
   const [sourceSurfaces,setSourceSurfaces]=useState<SourceSurfaceStatus|null>(null);
+  const [surfaceRebuild,setSurfaceRebuild]=useState<string|null>(null);
   useEffect(()=>{
     if(!sourceCaseHash){setSourceSurfaces(null);return;}
-    if(sourceSurfaces?.caseHash===sourceCaseHash)return;
     const api=window.resectionApi;let live=true;
     setSourceSurfaces({status:'loading',caseHash:sourceCaseHash});
     if(!api){setSourceSurfaces({status:'unavailable',caseHash:sourceCaseHash,code:'NO_API',reason:'no local engine'});return;}
-    loadOperativeSourceSurfaces(api,sourceCaseHash).then(result=>{if(live)setSourceSurfaces(result);},
-      cause=>{if(live)setSourceSurfaces({status:'unavailable',caseHash:sourceCaseHash,code:'SOURCE_SURFACES_INVALID',reason:cause instanceof Error?cause.message:String(cause)});});
+    const rebuild=surfaceRebuild===sourceCaseHash;
+    loadOperativeSourceSurfaces(api,sourceCaseHash,rebuild).then(result=>{if(live)setSourceSurfaces(result);},
+      cause=>{if(live)setSourceSurfaces({status:'unavailable',caseHash:sourceCaseHash,code:'SOURCE_SURFACES_INVALID',reason:String(cause),canRebuild:rebuild});});
     return()=>{live=false;};
-  },[sourceCaseHash]);
+  },[sourceCaseHash,surfaceRebuild]);
   const [sourceRefusal,setSourceRefusal]=useState<string|null>(null);
   useEffect(()=>{
     const renderer=engine.current,requested=props.surgicalInteraction??null;if(!renderer||!caseData)return;
     const matching=sourceSurfaces?.caseHash===sourceCaseHash?sourceSurfaces:null;
     const sourceOnly=!!sourceCaseHash&&!!requested?.practiceHud&&!requested.preview&&!requested.readOnly&&
       !requested.view?.planarBladeManeuver&&!props.engineInspection&&!props.selectedStructure&&!slabContextActive&&!inspectLesionOverlap;
-    renderer.setSourceSurfaces(matching?.status==='available'?matching.asset:null);
+    const refusal=renderer.setSourceSurfaces(matching?.status==='available'?matching.asset:null);
+    setSourceRefusal(refusal);
     if(!requested?.view){setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:null});setModelDisplayPending(false);setModelDisplayError(null);}
     else setModelDisplayPending(true);
-    // Wait for the verified replacement before requesting any source-covered work. A refusal
-    // runs the ordinary modeled admission and leaves the preceding exact frame in place.
-    if(sourceOnly&&(!matching||matching.status==='loading'))return;
+    if(sourceCaseHash&&(matching?.status!=='available'||refusal)){
+      setModelDisplayPending(false);
+      return;
+    }
     const admitted=renderer.installSurgicalState(caseData,requested?{...requested,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!requested.preview,onDisplayReady:view=>{
       if(engine.current!==renderer)return;setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:requested});setModelDisplayPending(false);setModelDisplayError(null);requested.onDisplayReady?.(view);
     },onDisplayError:(view,message)=>{if(engine.current!==renderer)return;setModelDisplayPending(false);setModelDisplayError(message);requested.onDisplayError?.(view,message);}}:null,sourceOnly);
@@ -535,10 +538,10 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     if(!admitted)setModelDisplayPending(false);
   },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,props.selectedStructure,
     settings.operativeView,sourceSurfaces,sourceCaseHash,slabContextActive,inspectLesionOverlap]);
-  const sourceNote=!sourceCaseHash||!sourceSurfaces?null:sourceSurfaces.status==='loading'?'Loading source surfaces':
-    sourceSurfaces.status==='unavailable'?`Source surfaces unavailable (${sourceSurfaces.reason}) · drawn from 1 mm engine cells`:
-    sourceRefusal?`Source surfaces unavailable (${sourceRefusal}) · drawn from 1 mm engine cells`:
-    `Source surfaces${sourceSurfaces.asset.vessels?' · UNKNOWN-kind vessels violet':''}${sourceSurfaces.asset.surfaces.has('arachnoid')?' · assumed arachnoid over sulci':''}`;
+  const sourceLoading=!!sourceCaseHash&&(sourceSurfaces?.caseHash!==sourceCaseHash||sourceSurfaces.status==='loading');
+  const sourceMissing=!!sourceCaseHash&&!sourceLoading&&(sourceSurfaces?.status==='unavailable'||!!sourceRefusal);
+  const sourceNote=!sourceMissing&&sourceSurfaces?.status==='available'?
+    `Source surfaces${sourceSurfaces.asset.vessels?' · UNKNOWN-kind vessels violet':''}${sourceSurfaces.asset.surfaces.has('arachnoid')?' · assumed arachnoid over sulci':''}`:null;
   const cutAppearanceNote=sourceSurfaces?.status==='available'&&!sourceRefusal&&settings.operativeView==='surgeon'&&
     !!surgicalView?.removed.length?CUT_TISSUE_APPEARANCE_NOTE:undefined;
   useEffect(()=>{engine.current?.setNavigationMode(navigationMode);},[ready,graphicsGeneration,caseData,navigationMode]);
@@ -1229,8 +1232,6 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               </span>}
             {exportStatus&&<span className="rl-viewer-preparing" role="status" aria-label="3D PNG export status">{exportStatus}</span>}
             {settings.operativeView==='surgeon'&&<span title={cutAppearanceNote}>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':'Operative field · illustrative material'}</span>}
-            {sourceCaseHash&&(sourceSurfaces?.status==='unavailable'||sourceRefusal)&&<span className="surgical-warning" role="status" aria-label="Source surfaces unavailable"
-              data-source-surfaces="unavailable">Source surfaces unavailable · drawn from 1 mm engine cells, not the operative scene. Restore operative-source-surfaces.npz beside the case or name its folder in RESSECTIONLAB_SOURCE_SURFACE_DIRS ({sourceSurfaces?.status==='unavailable'?sourceSurfaces.code:sourceRefusal}).</span>}
             {(rehearsalMode||passiveMode||modeled)&&<span className="rl-viewer-dot" />}
             {rehearsalMode
               ? `Research rehearsal · frame ${rehearsalState.frameIndex}/${rehearsalState.stepCount}`
@@ -1311,6 +1312,14 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               </span>
             )}
           </div>
+          {(sourceLoading||sourceMissing)&&<div role="status" data-source-surfaces={sourceLoading?'loading':'unavailable'}
+            style={{position:'absolute',inset:0,zIndex:10,display:'grid',placeContent:'center',gap:12,padding:24,background:'#111718',textAlign:'center'}}>
+            {sourceLoading?(surfaceRebuild===sourceCaseHash?'Rebuilding the patient’s operative surfaces…':'Loading the patient’s operative surfaces…'):
+              <span>{surfaceRebuild===sourceCaseHash?'The saved surfaces could not be rebuilt from the available study files.':
+                'The patient’s saved operative surfaces are unavailable.'}</span>}
+            {sourceMissing&&sourceSurfaces?.status==='unavailable'&&sourceSurfaces.canRebuild&&surfaceRebuild!==sourceCaseHash&&
+              <button onClick={()=>setSurfaceRebuild(sourceCaseHash)}>Rebuild surfaces from study</button>}
+          </div>}
           {sourceSectionActive&&<div className="rl-source-section-readout" role="status">
             <span>{props.generatedSignal?`Section of ${generatedSignalName}`:`Source ${signalName} section`} · {TITLES[activePlane]} · {'XYZ'[PLANE_AXES[activePlane][2]]} {currentCursor[PLANE_AXES[activePlane][2]].toFixed(1)} mm</span>
             <button aria-label="Exit source section" onClick={exitSourceSection}>Exit section</button>
