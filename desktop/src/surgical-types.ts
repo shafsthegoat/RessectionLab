@@ -237,7 +237,9 @@ export type MaterialSectionResponse={status:'unavailable'}|(Omit<MaterialSection
 export interface SurgicalApi {
   inspectMaterialSection?(input:MaterialSectionRequest):Promise<MaterialSectionResponse>;
 }
-export interface SurgicalApi {surgicalLiveLoop?(input:import('./surgical-live-loop').LiveLoopRequest):Promise<import('./surgical-live-loop').LiveLoopSummary|null>;
+/** The engine's answer to where a tool can work on the exposed cortex (desktop_bridge.sandbox_working_site): a registered pial site with the corridor's outward axis, or a named refusal. */
+export type WorkingSiteReply={status:'site';siteRasMm:number[];outwardRasUnit:number[];approachRasUnit:number[];normalRasUnit:number[];standoffRasMm:number[];standoffMm:number;distanceFromPointMm:number;veinEstimateVoxels:number;source:string}|{status:'refused';code:string;reason:string};
+export interface SurgicalApi {sandboxWorkingSite?(input:{caseHash:string;pointRasMm:number[];avoidRasMm?:number[];minSeparationMm?:number}):Promise<WorkingSiteReply>;surgicalLiveLoop?(input:import('./surgical-live-loop').LiveLoopRequest):Promise<import('./surgical-live-loop').LiveLoopSummary|null>;
   liveInput?(input:import('./surgical-live-loop').LiveInputRequest):Promise<unknown>;onEvent?(callback:(event:import('./surgical-live-loop').LiveEvent)=>void):()=>void;
   // Binary live state-stream frames (surgical-state-stream.ts), when the sidecar opened the stream pipe.
   onStream?(callback:(frame:import('./surgical-state-stream').StreamFrame)=>void):()=>void;

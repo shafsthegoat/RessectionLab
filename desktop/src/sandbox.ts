@@ -495,9 +495,19 @@ export function goalNote(event: {goal: string; status: string; outcomeClass: str
     return {text: sentence(`${plainReason(event.reason)}. Move the other instrument clear, then try again`), tone: 'refused'};
   if (!discrete) return event.outcomeClass === 'contact-stop' ? {text: 'Stopped at contact.', tone: 'effect'}
     : event.outcomeClass === 'contact-limit' ? {text: 'Contact limit reached.', tone: 'effect'} : null;
-  if (event.status !== 'done' && event.status !== 'accepted') return null;
+  if (event.status !== 'done' && event.status !== 'accepted') {
+    // A hold, grasp or extraction that ended short of its effect (a `partial` stroke stopped at a contact limit, a guard) says what it did not do,
+    // in the engine's words: G is never silent (docs/desktop-workflow.md, Sandbox).
+    const missed: Record<string, string> = {hold: 'Nothing was held', grasp: 'Nothing was grasped', extract: 'Nothing was extracted'};
+    if (!missed[event.goal]) return null;
+    // A closing stroke that stopped at the tissue (`partial`, a contact limit) may still have taken its hold: `noPurchase` is the hand's own flags after it.
+    if (event.status === 'partial' && !noPurchase && (event.goal === 'hold' || event.goal === 'grasp')) return {text: event.goal === 'hold' ? 'Hold taken.' : 'Grasp taken.', tone: 'effect'};
+    const why = event.reason ? plainReason(event.reason) : event.outcomeClass === 'contact-limit' ? 'the tool stopped at contact before the hold formed' : null;
+    return {text: sentence(missed[event.goal] + (why ? `: ${why}` : '')), tone: 'none'};
+  }
   if (event.goal === 'activate' && toolEffect === 'suction') return null;
-  const done: Record<string, string> = {hold: noPurchase ? 'Hold requested · nothing was held.' : 'Hold taken.', grasp: noPurchase ? 'Grasp requested · nothing was grasped.' : 'Grasp taken.',
+  const why = noPurchase && event.reason ? `: ${plainReason(event.reason)}.` : '.';
+  const done: Record<string, string> = {hold: noPurchase ? `Hold requested · nothing was held${why}` : 'Hold taken.', grasp: noPurchase ? `Grasp requested · nothing was grasped${why}` : 'Grasp taken.',
     release: 'Released.', extract: 'Extracted.', activate: 'Activated.', deactivate: 'Deactivated.', exchange: 'Instrument exchanged.', withdraw: 'Withdrawn.'};
   return {text: done[event.goal], tone: noPurchase ? 'none' : 'effect'};
 }
@@ -620,8 +630,8 @@ export function refusalSentence(slot: string, motion: MotionKind, reason: string
 // --- bringing a tool to the working point --------------------------------------------------------------------------------
 export type Vec3 = [number, number, number];
 export interface HandPose {position: Vec3; quaternion: [number, number, number, number]}
-export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'grip' | 'planned-opening';
-export const workingSourceText: Record<WorkingSource, string> = {grip: 'grip of the flap', pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site', 'planned-opening': 'planned opening on the scalp'};
+export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'grip' | 'planned-opening' | 'registered-site';
+export const workingSourceText: Record<WorkingSource, string> = {grip: 'grip of the flap', pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site', 'planned-opening': 'planned opening on the scalp', 'registered-site': 'registered cortex site'};
 export const bringLimits = {
   /** The stand-off: the tip stops this far short of the working point along its approach. */
   standoffMm: 4,
@@ -639,6 +649,8 @@ export const bringLimits = {
   /** The working point taken from another instrument's tip (the other hand, the prepared site) is shifted this far toward the hand's own
    * side, so the two tools do not meet at one point (a closing stroke there hit the other instrument: TOOL_COLLISION). */
   separationMm: 12,
+  /** On a start that answers the engine's working-site query, the site is at least this far from the other hand's tip. */
+  siteSeparationMm: 6,
 };
 const vec = (v: readonly number[]) => new Vector3(v[0], v[1], v[2]);
 const arr = (v: Vector3): Vec3 => [v.x, v.y, v.z];
@@ -928,6 +940,19 @@ export function planBring(slot: string, memory: WorkingPointMemory & {baseline?:
       deviationDeg: approach.deviationDeg};
   };
   return {ok: true, plan: build(list[0]), alternatives: list.slice(1).map(approach => () => build(approach))};
+}
+
+/** The engine's answer to "where can a tool work here" (desktop_bridge.sandbox_working_site): a registered pial site and the approach axis, the corridor's
+ * own outward axis (leaning away from the other hand's tip when it is in the opening). The tool comes in along that axis (the engine's own approach,
+ * tests/test_surgical_episode_tool_matrix.py `_approach`), stops `standoffMm` clear and takes a hold with the short closing stroke along it. No
+ * clearance search and no sideways offset: both landed outside what a narrow dural opening admits. */
+export interface EngineSite {siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]}
+export function siteBringPlan(slot: string, site: EngineSite, roll: readonly number[] | null | undefined, source: WorkingSource = 'registered-site'): BringPlan | null {
+  const axis = unit((site.approachRasUnit ?? site.outwardRasUnit ?? []).map(v => -v));
+  if (!axis || site.siteRasMm.length !== 3 || !site.siteRasMm.every(Number.isFinite)) return null;
+  const approach: Approach = {axis, quaternion: orientAlong(axis, roll ?? null), source: 'prepared'};
+  const point = [...site.siteRasMm] as Vec3;
+  return {source, approach: approach.source, point, standoff: standoffPose(point, approach), clear: null, marginFraction: null, deviationDeg: 0};
 }
 
 export type BringStage = 'switching-off' | 'placing' | 'moving';

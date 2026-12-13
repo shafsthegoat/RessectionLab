@@ -553,6 +553,36 @@ def test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_reques
         sidecar.close()
 
 
+def test_the_sandbox_working_site_query_answers_while_an_episode_runs_and_names_its_refusals(thermal, tmp_path):
+    from resectionlab.desktop_bridge import choose_working_site
+    # The choice: nearest to the point, a site clear of vessel estimates first, at least `separation` from the other tip.
+    sites = [{'site': np.array(p, float), 'veins': v} for p, v in (((0., 0., 0.), 0), ((1., 0., 0.), 3), ((5., 0., 0.), 0), ((9., 0., 0.), 0))]
+    point = np.array([.8, 0., 0.])
+    assert choose_working_site(sites, point, None, 0.)['site'].tolist() == [0., 0., 0.]
+    assert choose_working_site(sites, point, np.array([0., 0., 0.]), 6.)['site'].tolist() == [9., 0., 0.]
+    assert choose_working_site(sites, point, np.array([0., 0., 0.]), 20.) is None
+    package = tmp_path / 'parent.ressectionlab'
+    sidecar = Sidecar(tmp_path)
+    try:
+        identity = sidecar.call('loadCase', path=str(package))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected',
+                             steppingRevision=3, worldClockHz=40)
+        episode = sidecar.send('surgicalEpisode', caseHash=identity, expectedEpisodeId=reply['branchId'],
+                               expectedStateId=reply['view']['stateId'], practiceHistory='selected', stateStream=True)
+        sidecar.episode = episode
+        assert sidecar.wait(episode, ('started',))['event'] == 'started'
+        # A generated start has no registered pia: a named refusal, and the episode is not stopped by the query.
+        answer = sidecar.call('sandboxWorkingSite', caseHash=identity, pointRasMm=[0., 0., 0.])
+        assert answer['status'] == 'refused' and answer['code'] == 'NO_REGISTERED_PIA'
+        assert sidecar.call('sandboxWorkingSite', caseHash='sha256:none', pointRasMm=[0., 0., 0.])['code'] == 'NO_OPEN_SESSION'
+        bad = sidecar.wait(sidecar.send('sandboxWorkingSite', caseHash=identity, pointRasMm=[0., 0.]))
+        assert bad['event'] == 'error' and bad['error']['code'] == 'INVALID_ARGUMENT'
+        assert sidecar.call('episodeInput', episodeId=episode, command='cancelGoal', slot='right')['accepted'] is True
+        wait_for(lambda: any(e.get('kind') == 'rate' for e in sidecar.live(episode)))
+    finally:
+        sidecar.close()
+
+
 def test_a_practice_view_of_a_host_scene_publishes_the_patch_centre_by_rule(tmp_path, monkeypatch):
     from contextlib import closing
     monkeypatch.syspath_prepend(str(SCRIPTS))

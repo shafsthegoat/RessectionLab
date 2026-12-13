@@ -814,7 +814,7 @@ export default function App() {
     surgicalRehearsal:(input:import('./surgical-types').SurgicalRequest)=>api.surgicalRehearsal!({...input,...(surgicalBinding?{source:{collectionId:surgicalBinding.collectionId,snapshotId:surgicalBinding.document.snapshot_id,seriesId:native.series}}:{})}),
     inspectMaterialSection:api.inspectMaterialSection,
     cancel:(requestId:string)=>api.cancel(requestId),
-    ...(api.surgicalLiveLoop&&api.liveInput&&!surgicalBinding?{surgicalLiveLoop:api.surgicalLiveLoop,liveInput:api.liveInput,
+    ...(api.surgicalLiveLoop&&api.liveInput&&!surgicalBinding?{surgicalLiveLoop:api.surgicalLiveLoop,liveInput:api.liveInput,...(api.sandboxWorkingSite?{sandboxWorkingSite:api.sandboxWorkingSite}:{}),
       onEvent:(callback:(event:import('./surgical-live-loop').LiveEvent)=>void)=>api.onEvent(event=>callback(event as unknown as import('./surgical-live-loop').LiveEvent)),
       ...(api.onStream?{onStream:api.onStream}:{}),
       ...(api.surgicalEpisode&&api.episodeInput&&api.episodeFieldConsumed&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput,episodeFieldConsumed:api.episodeFieldConsumed}:{})}:{}),

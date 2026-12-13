@@ -146,6 +146,7 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   cancel: requestId => ipcRenderer.invoke('research:cancel', requestId),
   surgicalLiveLoop: args => ipcRenderer.invoke('research:surgicalLiveLoop', args || {}),
   liveInput: args => ipcRenderer.invoke('research:liveInput', args || {}),
+  sandboxWorkingSite: args => ipcRenderer.invoke('research:sandboxWorkingSite', args || {}),
   ...(typeof process !== 'undefined'&&process.argv?.includes('--rl-episode-stream') ? {
     surgicalEpisode:args=>ipcRenderer.invoke('research:surgicalEpisode',args||{}),
     episodeInput:args=>ipcRenderer.invoke('research:episodeInput',args||{}),

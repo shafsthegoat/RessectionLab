@@ -1,6 +1,6 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
-import {bodyNoun,bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs,workingSourceText} from './sandbox.ts';
-import type {BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
+import {bodyNoun,bringLimits,bringWithApproaches,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,siteBringPlan,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs,workingSourceText} from './sandbox.ts';
+import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
@@ -694,7 +694,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(!ownsEpisode(owner))return;
         liveDetail('surgical-episode-goal',{episodeId:owner.run.id,...event});
         const latest=owner.run.poses.newest,hand=latest?.slots[event.slot];
-        if((event.goal==='hold'||event.goal==='grasp')&&event.status==='done'&&event.outcomeClass==='accepted'){
+        if((event.goal==='hold'||event.goal==='grasp')&&(event.status==='done'&&event.outcomeClass==='accepted'||event.status==='partial')){
           if(!latest||latest.quantum<event.revision)holdOutcomes.set(event.slot,event);
           else reportGoal(event,!!hand&&!hand.held&&!hand.grip);
         }else reportGoal(event);
@@ -890,6 +890,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(status)next[slot]=status;else delete next[slot];
     return next;
   });
+  /** The longest a bring or tool-change step waits for the engine to end one goal (a 250 mm withdrawal takes well under half of it). */
+  const goalWaitMs=90000;
   /** One goal sent and waited for: resolves when the engine ends it (or refuses or cancels it, in the engine's own words). */
   function sendGoalAndWait(owner:EpisodeOwner,goal:EpisodeGoal,stale:()=>boolean=()=>false):Promise<GoalResult>{
     return new Promise(resolve=>{
@@ -897,7 +899,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(stale()||episode.current!==owner||owner.run.paused){resolve({ok:false,status:'cancelled',reason:null});return;}
       const entry=owner.run.once(goal);
       if(!entry){resolve({ok:false,status:'refused',reason:'the session is not taking input'});return;}
+      // A goal the engine never ends must not hold a hand: after `goalWaitMs` it is stopped and the sequence says so.
+      let settled=false;
+      const watchdog=setTimeout(()=>{if(settled)return;settled=true;owner.run.goals({[goal.slot]:null});resolve({ok:false,status:'cancelled',reason:'NO_ANSWER'});},goalWaitMs);
       owner.run.onGoalEnd(entry,event=>{
+        if(settled)return;
+        settled=true;clearTimeout(watchdog);
         if(!event){
           resolve({ok:false,status:entry.disposition??'refused',reason:entry.refusalReason??owner.run.effectOf(entry.seq)?.noEffectReason??null});
           return;
@@ -931,6 +938,26 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   /** Whether the lifecycle has moved (pause, reset, end) since a sequence began: it then stops where it is. */
   /** An intact start's planned opening on the displayed scalp: the working point of F while no pointer, tip or other hand defines one. */
   function plannedSite(){return plannedOpeningSite(current.current.plan,current.current.result?.view?.operativeExposureV1?.exteriorNormalRas,surfaceAhead);}
+  /** Where the engine says a tool can work: the registered pial site nearest the working point (the pointer's surface point, the hand's last tip, the other
+   * hand's tip at least `siteSeparationMm` away), approached parallel to the corridor's own outward axis. Null where the start answers a refusal (the intact
+   * head before the dura is open), so the rules of `planBring` apply there. */
+  async function engineSitePlan(owner:EpisodeOwner,slot:string,pointer:HandPose['position']|null,last:HandPose|null):Promise<BringPlan|null>{
+    const ask=current.current.api?.sandboxWorkingSite;
+    if(!ask)return null;
+    const mate=handNow(owner,mateOf(slot)),mine=handNow(owner,slot);
+    const target=workingPoint({pointer,last,other:mate?{inserted:mate.inserted,position:mate.position}:null,site:handMemory.current.site});
+    if(!target)return null;
+    const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:target.point,...(mate?.inserted?{avoidRasMm:[...mate.position],minSeparationMm:bringLimits.siteSeparationMm}:{})}).catch(()=>null);
+    liveDetail('surgical-episode-working-site',{slot,from:target.source,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels}:reply.code:null,at:performance.now()});
+    return reply?.status==='site'?siteBringPlan(slot,reply,mine?.quaternion??handMemory.current.site?.quaternion):null;
+  }
+  /** One tool sequence at a time: a request made while another hand is still moving says so on its card, never nothing. */
+  function refuseBusy(slot:EpisodeSlot,to:string){
+    if(!toolBusy.current.has(slot)&&!toolBusy.current.size)return false;
+    const other=[...toolBusy.current].find(name=>name!==slot);
+    setToolChange(slot,{stage:null,to,message:other?`The ${other} hand is still moving. Wait for it to finish, then try again.`:'This hand is still moving. Wait for it to finish.'});
+    return true;
+  }
   function staleSince(){const life=sandboxLifecycle(),epoch=life.epoch;return ()=>life.epoch!==epoch||life.working;}
   /** F: bring the hand's tool to a stand-off a few millimetres clear of the working point (pointer surface, the hand's last tip, the
    * other hand's tip, the prepared site), through `place` and `move` goals only, and say what happened on the hand's card. */
@@ -938,7 +965,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const owner=episode.current;
     if(!owner||owner.run.finished||owner.discarded){setToolChange(slot,{stage:null,to:'',message:'The session is not running.'});return false;}
     if(owner.run.paused){setToolChange(slot,{stage:null,to:'',message:'Resume the session first (K), then press F.'});return false;}
-    if(toolBusy.current.has(slot)||toolBusy.current.size||!sandboxLifecycle().bring(slot))return false;
+    if(refuseBusy(slot,''))return false;
+    if(!sandboxLifecycle().bring(slot)){setToolChange(slot,{stage:null,to:'',message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
     const stale=staleSince();
     toolBusy.current.add(slot);
     setToolChange(slot,{stage:null,to:'',message:null});
@@ -947,7 +975,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       // The grip of a flap the pointer is over (a grasping tool only) is the working point; the approach is chosen so the handle and shaft keep the
       // centre of the field clear from the camera (sandbox.ts rankApproaches), and the engine admits or refuses every sweep.
       const grip=gripNear(view,pointer,view?.catalog.find(t=>t.id===mine?.instrument)?.effect);
-      const planned=planBring(slot,{pointer,grip,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
+      const sited=grip?null:await engineSitePlan(owner,slot,pointer,lastWorked(slot));
+      const planned=sited?{ok:true as const,plan:sited,alternatives:[] as Array<()=>BringPlan>}:planBring(slot,{pointer,grip,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
         otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[slot],admitted:handMemory.current.admitted[slot],inserted:!!mine?.inserted,
         site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
@@ -983,7 +1012,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const owner=episode.current,names=current.current.result?.view.catalog??[];
     if(!owner||owner.run.finished||owner.discarded){setToolChange(slot,{stage:null,to:instrument,message:'The session is not running.'});return false;}
     if(owner.run.paused){setToolChange(slot,{stage:null,to:instrument,message:'Resume the session to change tools.'});return false;}
-    if(toolBusy.current.has(slot)||toolBusy.current.size||!sandboxLifecycle().exchange(slot))return false;
+    if(refuseBusy(slot,instrument))return false;
+    if(!sandboxLifecycle().exchange(slot)){setToolChange(slot,{stage:null,to:instrument,message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
     const stale=staleSince();
     toolBusy.current.add(slot);
     setToolChange(slot,{stage:null,to:instrument,message:null});
@@ -995,7 +1025,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       bring:async(name,working,progress)=>{
         const mate=handNow(owner,mateOf(name)),view=current.current.result?.view;
         // Where the old tool was working; else the rules of F (the hand's last tip, the other hand's tip, the prepared site).
-        const planned=planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
+        const sited=await engineSitePlan(owner,name,null,working??lastWorked(name));
+        const planned=sited?{ok:true as const,plan:sited,alternatives:[] as Array<()=>BringPlan>}:planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
           otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[name],admitted:handMemory.current.admitted[name],
           site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
         if(!planned.ok)return {ok:false,message:planned.message};

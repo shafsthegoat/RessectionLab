@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -280,4 +280,17 @@ test('the stand-off is clear of the tissue under a tip, not of the tip: it does 
   assert.deepEqual(planBring('left',{last:poseAt([0,0,-6]),baseline:rightBaseline,surface:()=>null}).plan.point,[0,0,-6],'with no measured surface the tip is the working point');
   assert.deepEqual(planBring('left',{pointer:[1,2,-3],baseline:rightBaseline,surface}).plan.point,[1,2,-3],'the pointer point is already a surface point');
   void again;
+});
+
+test('a site the engine answers is approached along the engine\'s own axis, with no tilt of the hand\'s and no sideways offset',()=>{
+  const site={siteRasMm:[7,15,96],outwardRasUnit:[0,0,1],approachRasUnit:unit([0,.27,1])};
+  const plan=siteBringPlan('left',site,[0,0,0,1]);
+  assert.deepEqual(plan.point,[7,15,96],'the working point is the registered site itself');
+  assert.equal(plan.source,'registered-site');
+  assert.ok(angle(shaftAxis(plan.standoff),unit([0,-.27,-1]))<1e-6,'the shaft points into the head along the approach axis');
+  assert.ok(Math.abs(dist(plan.standoff.position,plan.point)-bringLimits.standoffMm)<1e-9,'the stand-off is on that axis');
+  assert.ok(angle(plan.standoff.position.map((v,i)=>v-plan.point[i]),site.approachRasUnit)<1e-6);
+  assert.ok(angle(shaftAxis(siteBringPlan('left',{siteRasMm:[1,2,3],outwardRasUnit:[0,0,1]},null).standoff),[0,0,-1])<1e-6,'without an approach axis the outward axis is used');
+  assert.equal(siteBringPlan('left',{siteRasMm:[1,2],outwardRasUnit:[0,0,1]},null),null);
+  assert.equal(siteBringPlan('left',{siteRasMm:[1,2,3],outwardRasUnit:[0,0,0]},null),null);
 });

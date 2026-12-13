@@ -221,3 +221,13 @@ test('the Sandbox clock is monotonic across pause, leaving, an episode restart, 
   assert.equal(sandboxClock(5,10),0,'never negative');
   assert.equal(sandboxClock(null,10),null);assert.equal(sandboxClock(5,undefined),null);
 });
+
+test('G is never silent: a hold stroke stopped at the tissue says whether it held, and why not',()=>{
+  const partial=reason=>({goal:'hold',status:'partial',outcomeClass:'contact-limit',reason});
+  assert.equal(goalNote(partial('TUBE_CONTACT_LIMIT'),false).text,'Hold taken.','the stroke ended at a contact limit but the hand holds');
+  assert.equal(goalNote(partial('UNSUPPORTED_MATERIAL'),true).text,'Nothing was held: this tool does not act on this tissue here.');
+  assert.equal(goalNote({goal:'hold',status:'partial',outcomeClass:'contact-limit'},true).text,'Nothing was held: the tool stopped at contact before the hold formed.');
+  assert.equal(goalNote({goal:'grasp',status:'partial',outcomeClass:'contact-limit',reason:'X_CODE'},true).tone,'none');
+  assert.equal(goalNote({goal:'hold',status:'done',outcomeClass:'accepted',reason:'NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE'},true).text,'Hold requested · nothing was held: nothing was removed or aspirated.');
+  assert.equal(goalNote({goal:'move',status:'partial',outcomeClass:'contact-limit'}).text,'Contact limit reached.');
+});

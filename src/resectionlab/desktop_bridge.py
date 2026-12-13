@@ -64,7 +64,7 @@ MAX_AXIS_INSPECTION_METADATA_BYTES = 256 * 1024
 MAX_AXIS_INSPECTION_RESULT_BYTES = 2 * 1024 * 1024
 OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "surgicalLiveLoop", "liveInput", "surgicalLiveDebrief", "surgicalEpisode", "episodeInput", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "operativeSourceSurfaces", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
 from .surgical_bridge import OPERATIONS as SURGICAL_OPERATIONS
-OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS
+OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS | {'sandboxWorkingSite'}
 MAX_RUN_JSON_BYTES = 32 * 1024 * 1024
 TRANSFER_SUPERVISOR_SHA256 = "5491f528bada7a0ca569f0254c0659144b40bce95b4a6daa9552ae17c0bf43bd"
 RESEARCH_TOOLS = GENERIC_TOOLS + NATIVE_GENERIC_TOOLS
@@ -90,6 +90,123 @@ def _keys(args: dict, allowed: set[str]) -> None:
     extra = set(args) - allowed
     if extra:
         raise BridgeError("INVALID_ARGUMENT", "Unsupported argument(s): " + ", ".join(sorted(extra)))
+
+
+SANDBOX_SITE_REACH_MM = 12.
+SANDBOX_SITE_STANDOFF_MM = 4.
+# With another instrument standing in the opening, the approach leans away from its tip by this much (the engine tests' hold axis, `holdAxis`):
+# measured on the prepared start with the CUSA at its stand-off, parallel shafts 6 and 10 mm apart were refused TOOL_COLLISION, 10-25 degrees away admitted.
+SANDBOX_SITE_TILT_AWAY_DEG = 15.
+SANDBOX_SITE_SOURCE = ('registered pia within the dural opening (surgical_patch_centre.registered_sites on the open session\'s scene; '
+                       'rest positions, brain shift not applied: the tip stops at contact)')
+
+
+def _sandbox_point(value: Any, name: str) -> np.ndarray:
+    if not isinstance(value, (list, tuple)) or len(value) != 3 or not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value):
+        raise BridgeError("INVALID_ARGUMENT", f"{name} must be three finite numbers")
+    return np.asarray(value, float)
+
+
+def _approach_axis(site: np.ndarray, outward: np.ndarray, avoid: np.ndarray | None) -> np.ndarray:
+    """The outward axis, leaning ``SANDBOX_SITE_TILT_AWAY_DEG`` away from ``avoid`` when another instrument is in the opening."""
+    if avoid is None:
+        return outward
+    away = site - avoid
+    away = away - (away @ outward) * outward
+    if np.linalg.norm(away) < 1e-6:
+        return outward
+    axis = outward + np.tan(np.radians(SANDBOX_SITE_TILT_AWAY_DEG)) * away / np.linalg.norm(away)
+    return axis / np.linalg.norm(axis)
+
+
+def choose_working_site(candidates: list, point: np.ndarray, avoid: np.ndarray | None, separation: float) -> dict | None:
+    """The registered site nearest ``point`` that is at least ``separation`` from ``avoid``, a site with no vessel
+    estimate on its axis before one with. ``candidates``: dicts with ``site`` (RAS mm) and ``veins`` (voxel count)."""
+    usable = [c for c in candidates if avoid is None or np.linalg.norm(c['site'] - avoid) >= separation]
+    if not usable:
+        return None
+    return min(usable, key=lambda c: (c['veins'] > 0, float(np.linalg.norm(c['site'] - point))))
+
+
+def sandbox_working_site(session: Any, args: dict) -> dict:
+    """The Sandbox's one question to the engine: where can a tool work on the exposed cortex?
+
+    Read-only. It reads the open practice session's scene (labels, regions and the declared registered pia: immutable
+    for the life of a session) and one string of the dura body's state; it never touches the engine's writer, the
+    numerical worker or the episode mailbox, so a running episode is neither stopped nor slowed beyond this thread's
+    own work. The answer is the registered pial site (``surgical_patch_centre.registered_sites``) nearest ``pointRasMm``
+    within ``SANDBOX_SITE_REACH_MM`` and at least ``minSeparationMm`` from ``avoidRasMm``, with the corridor's own
+    outward axis, the approach axis (the outward axis, leaning ``SANDBOX_SITE_TILT_AWAY_DEG`` away from ``avoidRasMm``
+    when given) and the stand-off point on the approach axis. A refusal is named, never a guess: the caller keeps its own rule.
+    """
+    from . import surgical_patch_centre as centre
+    from . import surgical_pial_boundary as pial
+    from .surgical_exposure_geometry import PROPERTY as EXPOSURE
+    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm"})
+    identity = _string(args.get("caseHash"), "caseHash", maximum=128)
+    point = _sandbox_point(args.get("pointRasMm"), "pointRasMm")
+    avoid = _sandbox_point(args["avoidRasMm"], "avoidRasMm") if args.get("avoidRasMm") is not None else None
+    separation = float(args.get("minSeparationMm", 6. if avoid is not None else 0.))
+    if not math.isfinite(separation) or not 0. <= separation <= 100.:
+        raise BridgeError("INVALID_ARGUMENT", "minSeparationMm must be between 0 and 100")
+
+    def refused(code: str, reason: str) -> dict:
+        return {"status": "refused", "code": code, "reason": reason}
+
+    cached = getattr(session, "surgical_sessions", {}).get(identity)
+    if cached is None:
+        return refused("NO_OPEN_SESSION", "no practice session is open for this case")
+    engine = cached[1]
+    scene = engine.scene
+    exposure = scene.properties.get(EXPOSURE) or {}
+    dura = (exposure.get("bodies") or {}).get("dura") or {}
+    outward = dura.get("outward")
+    if pial.PROPERTY not in scene.properties or not dura.get("cells") or outward is None:
+        return refused("NO_REGISTERED_PIA", "this start declares no registered pia under a dural opening")
+    status = ((engine.state.get(EXPOSURE) or {}).get("bodies") or {}).get("dura", {}).get("status")
+    if status in ("attached", "incised", "closed", "seated"):
+        return refused("CORTEX_NOT_EXPOSED", f"the dura is {status}: the cortex is not exposed")
+    outward = np.asarray(outward, float)
+    outward /= np.linalg.norm(outward)
+    axes = np.asarray(scene.affine, float)[:3, :3]
+    e1 = np.cross(outward, [0., 0., 1.])
+    e1 = e1 / np.linalg.norm(e1) if np.linalg.norm(e1) > 1e-6 else axes[:, 0] / np.linalg.norm(axes[:, 0])
+    e2 = np.cross(outward, e1)
+    vessel_xyz = getattr(scene, "_sandbox_vessel_xyz", None)
+    if vessel_xyz is None:
+        vessel = [r["id"] for r in scene.regions if r.get("material") == "vessel"]
+        vessel_xyz = scene.points(np.flatnonzero(np.isin(scene.labels.ravel(), vessel))) if vessel else np.zeros((0, 3))
+        scene._sandbox_vessel_xyz = vessel_xyz
+    found, seen = [], set()
+    for radius in (0., 2., 4., 6., 8., 10., SANDBOX_SITE_REACH_MM):
+        for degrees in ((0,) if radius == 0. else range(0, 360, 30)):
+            direction = np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2
+            anchor = point + radius * direction
+            hit = next(centre.registered_sites(scene, {"corticalContactRasMm": anchor.tolist()}), None)
+            if hit is None:
+                continue
+            site = np.asarray(hit[0], float)
+            key = tuple(np.round(site, 1))
+            if key in seen or np.linalg.norm(site - point) > SANDBOX_SITE_REACH_MM:
+                continue
+            seen.add(key)
+            rel = vessel_xyz - site
+            height = rel @ outward
+            lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
+            found.append({"site": site, "normal": np.asarray(hit[1], float),
+                          "veins": int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.)))})
+    chosen = choose_working_site(found, point, avoid, separation)
+    if chosen is None:
+        return refused("NO_SITE_NEAR", f"no registered pia within {SANDBOX_SITE_REACH_MM:g} mm of the point"
+                       + (f" that is {separation:g} mm from the other instrument" if avoid is not None else ""))
+    site = chosen["site"]
+    approach = _approach_axis(site, outward, avoid)
+    return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": outward.tolist(), "approachRasUnit": approach.tolist(),
+            "normalRasUnit": chosen["normal"].tolist(),
+            "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
+            "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": chosen["veins"],
+            "source": SANDBOX_SITE_SOURCE}
 
 
 _BUDGET_JSON_MODULE = json
@@ -2207,6 +2324,17 @@ class BridgeRuntime:
                     self.emit({"id": request_id, "event": "result",
                                "result": {"episodeId": episode_id, "accepted": sequence is not False,
                                           "inputSeq": None if sequence is False else sequence}})
+                    return
+                if operation == "sandboxWorkingSite":
+                    # A read of the scene, answered on its own thread: no engine writer, no mailbox, no episode stop.
+                    def answer(session=self.session, args=copied_args, request_id=request_id):
+                        try:
+                            self.emit({"id": request_id, "event": "result", "result": sandbox_working_site(session, args)})
+                        except BridgeError as exc:
+                            self.emit({"id": request_id, "event": "error", "error": {"code": exc.code, "message": str(exc)}})
+                        except Exception as exc:  # a failed query is a refusal, never a stopped sidecar
+                            self.emit({"id": request_id, "event": "result", "result": {"status": "refused", "code": "QUERY_FAILED", "reason": str(exc)[:200]}})
+                    threading.Thread(target=answer, name="sandbox-working-site", daemon=True).start()
                     return
                 if operation == "surgicalLiveDebrief":
                     # The privileged summary of an operator-projected live loop, released once on explicit request
