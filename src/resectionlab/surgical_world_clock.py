@@ -316,8 +316,11 @@ def _shaft_recheck(engine, dt):
         return
     slots = engine.state['slots']
     plan = contacts = None
+    lazy = not reference_paths.use_reference('shaft-held-lazy')
     for position, (shaft_key, shaft_slot) in enumerate(slots.items()):
-        own_held = engine._shaft_held_cells(shaft_key)
+        # The hand's own held and compliant cells matter only against a shaft contact: asked at the first one
+        # (before any admission of this hand can change the state), never when its shafts touch nothing.
+        own_held = None if lazy else engine._shaft_held_cells(shaft_key)
         if plan is None:
             plan, contacts = _shaft_plan(engine, list(slots.items())[position:])
         rows = plan[shaft_key]
@@ -327,6 +330,10 @@ def _shaft_recheck(engine, dt):
             cells = contacts.get((shaft_key, index)) if contacts is not None else None
             if cells is None:
                 cells = engine.touched(a, b, radius)
+            if not len(cells):
+                continue
+            if own_held is None:
+                own_held = engine._shaft_held_cells(shaft_key)
             pressed = set(cells) - own_held
             if pressed:
                 world_state.release(engine)

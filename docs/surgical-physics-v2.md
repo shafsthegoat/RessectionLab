@@ -952,7 +952,45 @@ there (the earlier law tore through it, booking vessel injury), the bipolar and 
 start of December 12, same script): idle 4.7/5.1 against 4.4/4.9; a switched-off CUSA pushed onto the cortex
 14.3/139 (stopped at the limit) against 15.5/27.3 (traversing); resting on it 63.5/72.5 against 14.6/17.0 (the
 witnesses and the contact solve every tick); CUSA dwell in a 2 mm cavity 48.8/51.8 against 24.1/26.0, in a 6 mm cavity
-62.7/65.7 against 29.5/32.3. Performance work is separate.
+62.7/65.7 against 29.5/32.3.
+
+**Cost after the exact paths (December 13, late).** Unchanged law; every replaced path stays selectable through
+`RESECTIONLAB_REFERENCE_PATHS`:
+
+- `tube-cells-batch`: the tube's candidate cells are one array pass over each capsule's cover restricted to the
+  patch's cells (a cover no patch centre comes within its radius plus half a cell diagonal of, such as a long shaft,
+  is not asked), not Python sets of every covered voxel;
+- `tube-witness-reject`: cells, then sub-samples, whose position moved by their element's mean corner displacement is
+  farther from every capsule than its radius plus that element's corner spread (plus half a cell diagonal for a cell)
+  cannot be witnesses and are dropped before the transport;
+- `tube-witness-geometry-key`: witnesses are keyed on the tube geometry, position, axis and start cylinder they read,
+  so poses that differ only by quaternion noise share them; a start through the pose's own cylinder reads as no start
+  (the CUSA bore and closed-face laws give the same; the Frazier keeps its start);
+- `tube-witness-transport`: equal offsets in another array (a step's state clone) keep their transport, a transport
+  of the same patch build with equal corners keeps the answers, and the memo drops its least recently used answer;
+- `tube-compliant-memo`: the compliant cells are computed once per transport, pose, slot pose, tool and material, and
+  a cover query equal to one already asked (a travel below the margin's resolution, a start geometry equal to the
+  pose's) is not asked again;
+- `shaft-held-lazy`: the post-deformation shaft recheck asks a hand's held and compliant cells only at its first
+  shaft contact (the stationary-instrument check likewise only when a shaft touches something).
+
+Unpaced ticks on the start of December 13 (ms p50/p95, load average 1.2-1.7), the replaced paths against the new
+ones, and the start of December 12 under the same script for reference:
+
+| State | Replaced paths | New paths | Start of December 12 |
+| --- | --- | --- | --- |
+| Idle, CUSA inserted switched off at its stand-off | 21.0 / 21.3 | 9.1 / 9.2 | 8.1 / 8.4 |
+| Switched-off CUSA resting on the cortex | 58.3 / 63.8 | 32.5 / 34.9 | 14.6 / 17.2 (no contact law) |
+| Active CUSA dwell, 2 mm cavity | 47.7 / 50.6 | 33.5 / 35.4 | 23.8 / 25.3 |
+| Active CUSA dwell, 6 mm cavity | 61.5 / 64.5 | 39.7 / 42.5 | 29.2 / 31.7 |
+
+The 34 state ids of these runs (idle, push and rest, both dwells) are equal between the replaced and the new paths,
+the start's 12 recorded ids replay equal from source, and the tube, passive-contact, Frazier, world-clock and
+Sandbox episode suites (tool matrix, persistence, pause and reset) pass unchanged. What remains is law work, not
+repetition: an active CUSA is under revision 1's side-wall law, so each dwell tick computes its witnesses again
+where the goal's and the slot's quaternions differ by noise (about 1e-17; the geometry then differs in its last
+bits), its compliant cells, and the powered tip's limited pose (one more flat-tip contact gather); resting in contact
+is the patch's two contact solves (8.5 ms), the projection (4.2 ms) and the occupancy of the moving patch (5.2 ms).
 
 **Limits.** A vessel estimate is not compliant tissue: blunt contact on it is a refusal, and an energised bipolar
 closed at it finds nothing to coagulate (the earlier coagulation followed switched-off tips tearing vein-estimate cells;

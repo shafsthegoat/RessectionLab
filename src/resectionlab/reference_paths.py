@@ -46,7 +46,18 @@ row; ``hex-build-inputs`` rebuilds the Hex8 model key on every reader call, even
 same stamped owned field and patch inputs. ``hex-strain-batch-certificate`` measures every moving element (det and SVD) when the strain
 certificate of the whole batch fails instead of certifying element by element (surgical_tissue_mechanics_v4).
 ``tube-witness-rebuild`` builds the cut transport and the tube witnesses at every ask instead of once per
-transport, pose, tool and retained material (surgical_passive_contact).
+transport, pose, tool and retained material (surgical_passive_contact). ``tube-cells-batch`` gathers the tube's
+candidate cells as Python sets of every covered voxel instead of one array pass restricted to the patch's cells;
+``tube-witness-reject`` computes the retained points of the candidate cells even when every cell centre is beyond
+the reach of the tube's capsules plus half a cell diagonal and the transport's motion bound;
+``tube-compliant-memo`` computes the compliant cells at every ask instead of once per transport, pose, slot pose,
+tool and retained material. ``tube-witness-geometry-key`` keys the tube witnesses on the requested pose
+and start pose instead of the tube geometry, position, axis and start cylinder they produce (a start through the
+pose's own cylinder then reads as no start; the Frazier keeps its start). ``tube-witness-transport`` builds the cut
+transport again for equal offsets in another array and drops the witnesses of a transport of the same patch build
+with equal corners and motion bound. ``shaft-held-lazy`` asks each hand's held and compliant cells before the
+post-deformation shaft recheck of stepping revision 3 instead of at its first shaft contact (surgical_world_clock),
+and for a stationary instrument's shaft that touches nothing (surgical_clock).
 ``hex-background-shift-projection`` deduplicates float64 triplets of background lattice nodes instead of
 their packed integer keys (surgical_tissue_mechanics_v3).
 

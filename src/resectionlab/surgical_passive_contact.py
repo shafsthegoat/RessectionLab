@@ -749,6 +749,67 @@ def _frazier_cylinder_depth(points, cylinder, origin=None):
 
 def _tube_cells(engine, data, parts, margin, cylinder=None):
     """Retained, unheld soft cells of the patch within reach of the tube's capsules (and its distal cylinder)."""
+    from . import reference_paths
+    if reference_paths.use_reference('tube-cells-batch'):
+        return _tube_cells_reference(engine, data, parts, margin, cylinder)
+    queries = []
+    if cylinder is not None:
+        face, axis, radius, length = cylinder[:4]
+        queries.append((face - length * axis, face, radius + margin + .5))
+    for a, b, radius, _ in parts:
+        queries.append((np.asarray(a, float), np.asarray(b, float), radius + margin + .5))
+    patch = _patch_cell_array(data)
+    if not queries or not len(patch):
+        return []
+    centres = _patch_centres(engine, data)
+    half = .5 * float(np.linalg.norm(np.asarray(engine.scene.affine, float)[:3, :3], axis=0).sum())
+    found = []
+    for query in queries:
+        # The full-cell cover of a capsule holds only cells whose centre lies within its radius plus half a cell
+        # diagonal: a query no patch centre is that near covers no patch cell (a long shaft far from the patch).
+        if float(_segment_distance(centres, query[0], query[1])[0].min()) > query[2] + half + 1e-3:
+            continue
+        cover = np.asarray(engine.cells(*query), np.int64).ravel()
+        found.append(cover[_sorted_member(cover, patch)])
+    if not found:
+        return []
+    found = np.unique(np.concatenate(found))
+    if not len(found):
+        return []
+    removed = set(engine.state['removed'])
+    held = {c for hold in engine.state['holds'].values() for c in hold['cells']}
+    labels = engine.scene.labels.ravel()
+    return [c for c in found.tolist() if c not in removed and c not in held
+            and engine.by_label.get(int(labels[c]), {}).get('material') in _SOFT]
+
+
+_patch_cells_memo = None  # run-time memo (data, sorted patch cells); lower-case: not fingerprinted
+
+
+def _patch_cell_array(data):
+    """The patch's cells (``data['rows']``) as a sorted int64 array, once per patch build."""
+    global _patch_cells_memo
+    if _patch_cells_memo is None or _patch_cells_memo[0] is not data:
+        _patch_cells_memo = (data, np.sort(np.fromiter((int(c) for c in data['rows']), np.int64)))
+    return _patch_cells_memo[1]
+
+
+def _patch_centres(engine, data):
+    """RAS centres of ``_patch_cell_array(data)``, once per patch build."""
+    global _patch_cells_memo
+    _patch_cell_array(data)
+    if len(_patch_cells_memo) < 3:
+        _patch_cells_memo = _patch_cells_memo + (engine.scene.points(_patch_cells_memo[1]),)
+    return _patch_cells_memo[2]
+
+
+def _sorted_member(values, table):
+    """Membership of each value in the sorted array ``table``."""
+    at = np.searchsorted(table, values).clip(0, max(len(table) - 1, 0))
+    return table[at] == values
+
+
+def _tube_cells_reference(engine, data, parts, margin, cylinder=None):
     candidates = set()
     if cylinder is not None:
         face, axis, radius, length = cylinder[:4]
@@ -762,6 +823,59 @@ def _tube_cells(engine, data, parts, margin, cylinder=None):
                   and engine.by_label.get(int(labels[c]), {}).get('material') in _SOFT)
 
 
+def _reach_segments(parts, cylinder):
+    """(a, b, radius) of every capsule and of the distal cylinder (its axis segment from ``face - length axis``)."""
+    segments = [(np.asarray(a, float), np.asarray(b, float), float(radius)) for a, b, radius, _ in parts]
+    if cylinder is not None:
+        face, axis, radius, length = cylinder[:4]
+        segments.append((np.asarray(face, float) - length * np.asarray(axis, float), np.asarray(face, float), float(radius)))
+    return segments
+
+
+def _near_points(points, parts, cylinder, slack):
+    """Points within a segment's radius plus ``slack`` (per point) of any capsule or the distal cylinder's axis."""
+    near = np.zeros(len(points), bool)
+    for a, b, radius in _reach_segments(parts, cylinder):
+        near |= _segment_distance(points, a, b)[0] < radius + slack + 1e-3
+    return near
+
+
+def _owner_motion(transport, owners):
+    """(mean corner displacement, bound) per point of its owner's element: the transported position of a point
+    in its owner's element is its rest position plus a convex combination of the element's corner displacements,
+    so it lies within the bound (the largest corner's distance from the mean) of rest + mean. Points of an owner
+    the transport does not carry, and every point when blocks are split into pieces, take zero and the
+    transport's motion bound (its largest corner displacement)."""
+    shift = np.zeros((len(owners), 3))
+    spread = np.full(len(owners), float(transport.motion_bound_mm))
+    if transport._split is not None or not len(transport.owner_ids) or not len(owners):
+        return shift, spread
+    rows = np.searchsorted(transport.owner_ids, owners).clip(0, len(transport.owner_ids) - 1)
+    carried = transport.owner_ids[rows] == owners
+    corners = transport.corners[transport.owner_elements[rows[carried]]]
+    mean = corners.mean(axis=1)
+    shift[carried] = mean
+    spread[carried] = np.linalg.norm(corners - mean[:, None, :], axis=-1).max(axis=1)
+    return shift, spread
+
+
+def _within_reach(engine, transport, cells, parts, cylinder):
+    """An exact reject (``tube-witness-reject``): the cells, in order, whose retained points can reach the tube.
+
+    A positive depth of every depth law needs the point within the capsule radius of its segment (the cylinder:
+    of the segment from ``face - length axis`` to ``face``). A retained sub-sample lies within half a cell diagonal
+    of its cell's centre, and is moved by its owner's element (``_owner_motion``). A cell whose moved centre is
+    farther than radius + half diagonal + bound from every segment has no point that could be a witness, and
+    dropping it leaves every witness and its order unchanged; the points are then filtered the same way
+    (without the half diagonal).
+    """
+    half = .5 * float(np.linalg.norm(np.asarray(engine.scene.affine, float)[:3, :3], axis=0).sum())
+    owners = np.asarray(cells, np.int64)
+    shift, spread = _owner_motion(transport, owners)
+    keep = _near_points(engine.scene.points(owners) + shift, parts, cylinder, half + spread)
+    return [c for c, k in zip(cells, keep.tolist()) if k]
+
+
 def tube_witnesses(engine, slot, model, data, transport, position=None, quaternion=None, origin=None):
     """Witnesses of the tube's capsules in retained tissue of the patch, or (None, reason).
 
@@ -771,7 +885,100 @@ def tube_witnesses(engine, slot, model, data, transport, position=None, quaterni
     report, shaft recheck, the next tick's constraints) are answered once (read-only arrays).
     """
     global _witness_memo
-    position, quaternion, _ = _tube_pose(slot, position, quaternion)
+    position, quaternion, axis = _tube_pose(slot, position, quaternion)
+    from . import reference_paths
+    if reference_paths.use_reference('tube-witness-rebuild'):
+        return _tube_witnesses(engine, slot, model, data, transport, position, quaternion,
+                               *_witness_geometry(engine, slot, position, quaternion, origin))
+    if reference_paths.use_reference('tube-witness-geometry-key'):
+        # The geometry and the effective start pose are functions of the key (the requested start pose and the
+        # Frazier's recorded tube motion included).
+        key = (_witness_key(engine, slot, position, quaternion, origin), repr(slot.get('frazierTubeMotionV1')))
+        geometry = None
+    else:
+        # Keyed on what the depth laws read: the tube's geometry at the pose, its position and axis (the active
+        # face margin), and the start pose's cylinder. Poses that differ only below the resolution of that
+        # geometry (a quaternion component of 1e-17) share one answer.
+        origin, geometry = _witness_geometry(engine, slot, position, quaternion, origin)
+        start = None
+        if origin is not None:
+            from . import surgical_frazier_contact as frazier
+            start = _tube_geometry(engine, slot, origin['position'], origin['quaternion'])[1]
+            if not frazier.exact_tube(engine, slot) and _signature(start) == _signature(geometry[1]):
+                # A start through the same cylinder as the pose: the bore law (_cylinder_depth) keeps what is in
+                # the bore and the closed face (_closed_face_depth) measures its band from the face, exactly what
+                # no start gives. The Frazier's rim law reads the advance and keeps the start.
+                origin = start = None
+        key = ('geometry', _witness_base(engine, slot), _signature(geometry), np.asarray(position, float).tobytes(),
+               np.asarray(axis, float).tobytes(), _signature(start))
+    if _witness_memo is None or not _same_transport(_witness_memo, transport, data):
+        _witness_memo = (transport, {}, data)
+    elif _witness_memo[0] is not transport:
+        _witness_memo = (transport, _witness_memo[1], data)
+    entries = _witness_memo[1]
+    if key in entries:
+        return _memo_hit(entries, key)
+    _memo_room(entries)
+    if geometry is None:
+        origin, geometry = _witness_geometry(engine, slot, position, quaternion, origin)
+    result = _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry)
+    for group in (result[0], (result[0] or {}).get('opposite')):
+        for value in (group or {}).values():
+            if isinstance(value, np.ndarray):
+                value.flags.writeable = False
+    entries[key] = result
+    return result
+
+
+_MEMO_SIZE = 48
+
+
+def _memo_hit(entries, key):
+    """An answer of the witness memo, made the most recent (``tube-witness-transport``: least recently used out)."""
+    from . import reference_paths
+    if not reference_paths.use_reference('tube-witness-transport'):
+        entries[key] = entries.pop(key)
+    return entries[key]
+
+
+def _memo_room(entries):
+    """Room for one more answer: the least recently used goes (the reference path clears all beyond 16)."""
+    from . import reference_paths
+    if reference_paths.use_reference('tube-witness-transport'):
+        if len(entries) > 16:
+            entries.clear()
+        return
+    while len(entries) >= _MEMO_SIZE:
+        entries.pop(next(iter(entries)))
+
+
+def _signature(value):
+    """Exact bytes of a tube geometry (capsules and cylinder; arrays and floats), hashable."""
+    if value is None:
+        return None
+    if isinstance(value, (tuple, list)):
+        return tuple(_signature(v) for v in value)
+    if isinstance(value, str):
+        return value
+    return np.asarray(value, float).tobytes()
+
+
+def _same_transport(memo, transport, data):
+    """Whether the memo's answers hold for ``transport``: the same object, or (``tube-witness-transport``) one of
+    the same patch build whose corner displacements and motion bound are equal (what the witnesses, the tube cells
+    and the compliant cells read of it; the owner tables and pieces come from the patch build)."""
+    old = memo[0]
+    if old is transport:
+        return True
+    from . import reference_paths
+    if reference_paths.use_reference('tube-witness-transport') or len(memo) < 3 or memo[2] is not data:
+        return False
+    return (old.motion_bound_mm == transport.motion_bound_mm and (old._split is None) == (transport._split is None)
+            and np.array_equal(old.affine, transport.affine) and np.array_equal(old.corners, transport.corners))
+
+
+def _witness_geometry(engine, slot, position, quaternion, origin):
+    """(origin, geometry): the tube's geometry at the pose and the start pose its depth law reads."""
     geometry = _tube_geometry(engine, slot, position, quaternion)
     if geometry[1] is None or not geometry[1][4]:
         origin = None       # the start pose matters only for the open bore (wall crossing)
@@ -779,23 +986,7 @@ def tube_witnesses(engine, slot, model, data, transport, position=None, quaterni
         from . import surgical_frazier_contact as frazier
         if frazier.exact_tube(engine, slot):
             origin = frazier.witness_origin(slot, position, quaternion, origin)
-    from . import reference_paths
-    if reference_paths.use_reference('tube-witness-rebuild'):
-        return _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry)
-    key = _witness_key(engine, slot, position, quaternion, origin)
-    if _witness_memo is None or _witness_memo[0] is not transport:
-        _witness_memo = (transport, {})
-    entries = _witness_memo[1]
-    if key not in entries:
-        if len(entries) > 16:
-            entries.clear()
-        result = _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry)
-        for group in (result[0], (result[0] or {}).get('opposite')):
-            for value in (group or {}).values():
-                if isinstance(value, np.ndarray):
-                    value.flags.writeable = False
-        entries[key] = result
-    return entries[key]
+    return origin, geometry
 
 
 def _tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin, geometry):
@@ -806,7 +997,18 @@ def _tube_witnesses(engine, slot, model, data, transport, position, quaternion, 
     cells = _tube_cells(engine, data, parts, transport.motion_bound_mm, cylinder)
     if not cells:
         return None, 'clear'
+    from . import reference_paths
+    reject = not reference_paths.use_reference('tube-witness-reject')
+    if reject:
+        cells = _within_reach(engine, transport, cells, parts, cylinder)
+        if not cells:
+            return None, 'clear'
     owners, index, step = _retained_points(engine, cells)
+    if reject:
+        shift, spread = _owner_motion(transport, owners)
+        near = _near_points(index @ transport.affine[:3, :3].T + transport.affine[:3, 3] + shift, parts, cylinder,
+                            spread)
+        owners, index = owners[near], index[near]
     if exact_frazier:
         step *= float(np.min(engine.scene.spacing))
     selected, points, elements, weights = _transport_points(transport, owners, index)
@@ -880,25 +1082,36 @@ def _tube_transport(engine, model, data, offsets):
     from . import reference_paths
     shift = active_map(engine)
     memo = _transport_memo
-    if not reference_paths.use_reference('tube-witness-rebuild') and memo is not None and memo[0] is offsets and memo[1] is model and memo[2] is data and memo[3] is shift:
-        return memo[4]
+    if not reference_paths.use_reference('tube-witness-rebuild') and memo is not None and memo[1] is model and memo[2] is data and memo[3] is shift:
+        if memo[0] is offsets:
+            return memo[4]
+        if not reference_paths.use_reference('tube-witness-transport') and np.array_equal(memo[5], offsets):
+            # The same offsets in another array (a step's state clone): the same transport.
+            _transport_memo = (offsets,) + memo[1:]
+            return memo[4]
     transport = CutBoundaryTransport(engine.scene, model, data, np.asarray(offsets, float).reshape(-1, 3), shift)
-    _transport_memo = (offsets, model, data, shift, transport)
+    _transport_memo = (offsets, model, data, shift, transport, np.array(offsets, float, copy=True))
     return transport
 
 
 def _witness_key(engine, slot, position, quaternion, origin):
     """Everything besides the transport that the witnesses read: the pose, the tool, the retained material."""
-    from . import surgical_removal_field as rf
-    field = rf.state(engine)
-    material = (None if field is None else (field['removedSubSamples'], len(field['cells'])), len(engine.state['removed']))
-    holds = tuple((key, tuple(hold['cells'])) for key, hold in sorted(engine.state['holds'].items()))
+    instrument, active, inserted, revision, parameters, material, holds = _witness_base(engine, slot)
     pose = (tuple(float(x) for x in position), tuple(float(x) for x in quaternion))
     start = None if origin is None else (tuple(float(x) for x in origin['position']),
                                          tuple(float(x) for x in origin['quaternion']))
+    return (instrument, active, inserted, revision, parameters, pose, start, material, holds)
+
+
+def _witness_base(engine, slot):
+    """The tool and the retained material (the witness key without the pose)."""
+    from . import surgical_removal_field as rf
     from . import surgical_frazier_contact as frazier
+    field = rf.state(engine)
+    material = (None if field is None else (field['removedSubSamples'], len(field['cells'])), len(engine.state['removed']))
+    holds = tuple((key, tuple(hold['cells'])) for key, hold in sorted(engine.state['holds'].items()))
     return (slot['instrument'], bool(slot['active']), bool(slot['inserted']), frazier.revision(engine),
-            json.dumps(slot.get('parameters', {}), sort_keys=True), pose, start, material, holds)
+            json.dumps(slot.get('parameters', {}), sort_keys=True), material, holds)
 
 
 def _tube_rows(model, data, witness, size):
@@ -1076,6 +1289,29 @@ def tube_compliant_cells(engine, hand, position=None, quaternion=None):
     transport = _tube_transport(engine, model, data, _patch_offsets(engine.state[revision4.FIELD], model, data))
     position, quaternion, axis = _tube_pose(slot, position, quaternion)
     origin = slot if frazier.exact_tube(engine, slot) else None
+    from . import reference_paths
+    if reference_paths.use_reference('tube-compliant-memo'):
+        return _tube_compliant_cells(engine, slot, model, data, transport, position, quaternion, axis, origin)
+    # One answer per transport (patch, offsets, shift), pose, slot pose, tool and retained material: the
+    # refusals, the shaft recheck and the post-deformation recheck of one tick ask for the same set.
+    global _witness_memo
+    key = ('compliant', _witness_key(engine, slot, position, quaternion, origin),
+           tuple(float(x) for x in slot['position']), tuple(float(x) for x in slot['quaternion']),
+           tube_revision(engine))
+    if _witness_memo is None or not _same_transport(_witness_memo, transport, data):
+        _witness_memo = (transport, {}, data)
+    elif _witness_memo[0] is not transport:
+        _witness_memo = (transport, _witness_memo[1], data)
+    entries = _witness_memo[1]
+    if key in entries:
+        return _memo_hit(entries, key)
+    _memo_room(entries)
+    entries[key] = _tube_compliant_cells(engine, slot, model, data, transport, position, quaternion, axis, origin)
+    return entries[key]
+
+
+def _tube_compliant_cells(engine, slot, model, data, transport, position, quaternion, axis, origin):
+    from . import surgical_frazier_contact as frazier
     witness, _ = tube_witnesses(engine, slot, model, data, transport, position, quaternion, origin)
     tolerance = _TUBE_RESTING_TOLERANCE * witness['subSampleMm'] if witness is not None else 0.
     if witness is not None and witness['deepestMm'] > witness['limitMm'] + tolerance + _EPSILON_MM:
@@ -1095,10 +1331,22 @@ def tube_compliant_cells(engine, hand, position=None, quaternion=None):
         turn = (Rotation.from_quat(quaternion) * Rotation.from_quat(slot['quaternion']).inv()).magnitude()
         travel = float(np.linalg.norm(position - start)) + 40. * float(turn)
         if travel > 0.:
-            before = _tube_geometry(engine, slot, start, slot['quaternion'])
-            cells = sorted(set(cells)
-                           | set(_tube_cells(engine, data, parts, transport.motion_bound_mm + travel, cylinder))
-                           | set(_tube_cells(engine, data, before[0], transport.motion_bound_mm + travel, before[1])))
+            from . import reference_paths
+            reach = transport.motion_bound_mm + travel
+            if reference_paths.use_reference('tube-compliant-memo'):
+                before = _tube_geometry(engine, slot, start, slot['quaternion'])
+                cells = sorted(set(cells)
+                               | set(_tube_cells(engine, data, parts, reach, cylinder))
+                               | set(_tube_cells(engine, data, before[0], reach, before[1])))
+            else:
+                # The same gather is not asked twice: a travel below the resolution of the margin (quaternion
+                # noise) leaves the swept query equal to the one above, and a starting geometry equal to the
+                # pose's (the slot's own pose) leaves its query equal to the swept one.
+                swept = cells if reach == transport.motion_bound_mm else _tube_cells(engine, data, parts, reach, cylinder)
+                before = _tube_geometry(engine, slot, start, slot['quaternion'])
+                if _signature(before) != _signature((parts, cylinder)):
+                    swept = set(swept) | set(_tube_cells(engine, data, before[0], reach, before[1]))
+                cells = sorted(set(cells) | set(swept))
     if slot['active'] and cells and slot['instrument'] in TUBE_TOOLS and not frazier.exact_tube(engine, slot):
         centres = engine.scene.points(cells)
         reach = .5 * float(np.linalg.norm(engine.scene.spacing))
