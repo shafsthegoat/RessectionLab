@@ -155,6 +155,12 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
     reason = code.split(':', 1)[0]
     if not converting(engine) or reason not in BLUNT_CODES | MATERIAL_CODES:
         raise ValueError(code)
+    if reason in ('RETAINED_TISSUE_COLLISION', 'UNSUPPORTED_MATERIAL'):
+        # tubeContactRevision 2: a blunt switched-off tip indents the tissue the patch carries (its compliant cells
+        # never reach here) and is refused, as in guarded mode, on anything else; it never traverses tissue.
+        from .surgical_passive_contact import blunt_inactive
+        if blunt_inactive(engine, engine.state['slots'][key]):
+            raise ValueError(code)
     record = engine.state['injuryV1']
     settings = engine._injury
     slot = engine.state['slots'][key]
@@ -206,6 +212,33 @@ def admit(engine, code, cells, key, op, dt, params, *, active=False, travel_mm=0
     if newly_contused or torn:
         _refresh(engine, record)
     return contacted
+
+
+def load_dose(engine, key, cells, force_n, dt, code='TUBE_CONTACT_LOAD'):
+    """Contusion dose of a solved contact load (tissue mechanics ``tubeContactRevision`` 2), in injury mode only.
+
+    The dose path of ``admit`` for a blunt contact, with the solved reaction ``force_n`` (N) in place of the force
+    proxy and no travel: each retained, injurable cell takes ``dt * force_n``; a cell whose dose passes the
+    threshold is contused and stays in place. Nothing is lacerated or removed.
+    """
+    if not converting(engine):
+        return
+    record = engine.state['injuryV1']
+    threshold = engine._injury['contusionDoseThresholdNs']
+    dose = record['contusionDoseNs']
+    contused, lacerated, removed = set(record['contused']), set(record['lacerated']), set(engine.state['removed'])
+    newly = []
+    for cell in sorted({int(c) for c in cells} - removed):
+        if _material(engine, cell) not in INJURABLE:
+            continue
+        name = str(cell)
+        dose[name] = dose.get(name, 0.) + max(0., float(dt)) * max(0., float(force_n))
+        if dose[name] >= threshold - 1e-12 and cell not in contused and cell not in lacerated:
+            newly.append(cell)
+    if newly:
+        record['contused'] = sorted(contused.union(newly))
+        _event(engine, record, 'contusion', code, newly, key, mechanism='load')
+        _refresh(engine, record)
 
 
 def avulse(engine, code, key):

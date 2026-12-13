@@ -2825,9 +2825,12 @@ class SurgicalEngine:
             if pair_conflict(swept, other_envelopes):
                 raise ValueError('TOOL_COLLISION:' + other_key)
         if tool['effect'] not in ('suction', 'irrigate') and working_cells - held and op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
-            if any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in working_cells - held - special_contacts):
+            # tubeContactRevision 2: a blunt switched-off tip's compliant contact is not an effect on that material.
+            from .surgical_passive_contact import blunt_inactive
+            pressed = tube_contact if blunt_inactive(self, slot) else frozenset()
+            if any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in working_cells - held - special_contacts - pressed):
                 # Guarded mode raises before any further material lookup.
-                injury.admit(self, 'UNSUPPORTED_MATERIAL', [i for i in working_cells - held - special_contacts
+                injury.admit(self, 'UNSUPPORTED_MATERIAL', [i for i in working_cells - held - special_contacts - pressed
                              if self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']] if injured else (),
                              key, op, dt, params, active=active, travel_mm=tip_travel)
             if not active and key not in self.state['holds'] and working_cells - held - compliant - tube_contact:

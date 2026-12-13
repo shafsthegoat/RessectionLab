@@ -112,7 +112,7 @@ def episode(monkeypatch, plan=press_and_release, tube=True):
 
 def test_declaration_is_opt_in_and_validated():
     engine = SurgicalEngine(scene(extra={cusa.PROPERTY: {'schema': cusa.SCHEMA}}))
-    result = configure(engine, tube=False, tubeContactRevision=2)
+    result = configure(engine, tube=False, tubeContactRevision=3)
     assert result['status'] == 'rejected' and result['reasonCode'] == 'INVALID_TUBE_CONTACT_REVISION'
     plain = SurgicalEngine(scene(extra={cusa.PROPERTY: {'schema': cusa.SCHEMA}}))
     assert configure(plain, tube=False)['status'] == 'accepted'
@@ -384,3 +384,106 @@ def test_a_set_of_moving_hands_is_one_hand_when_it_holds_one():
     engine = SurgicalEngine(scene(extra={cusa.PROPERTY: {'schema': cusa.SCHEMA}}))
     assert _responsible_hand(engine, 'right', ()) == _responsible_hand(engine, {'right'}, ()) == 'right'
     assert _responsible_hand(engine, {'right', 'left'}, ()) == 'left'
+
+
+# --- tubeContactRevision 2: blunt switched-off instruments (generated slab, tissue at z >= 8) ---------------------------
+def blunt_engine(revision=2, *, injury=True, recentre=True, half_width=6., centre=(10., 10., 8.), stepping=2):
+    """The slab in injury mode (``surgicalInjuryV1`` 'injury'), Hex8 revision 4 with the removal field and cut transport;
+    ``revision`` None declares no tube law (the earlier behaviour: an inactive tip traverses tissue, booked as injury)."""
+    from resectionlab import surgical_injury as injury_mode
+    extra = {cusa.PROPERTY: {'schema': cusa.SCHEMA}}
+    if injury:
+        extra[injury_mode.PROPERTY] = injury_mode.default_profile()
+    engine = SurgicalEngine(scene(extra=extra))
+    tube = {} if revision is None else {'tubeContactRevision': revision}
+    if not recentre:
+        tube['recentre'] = False
+    result = engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': stepping,
+                          'worldClockHz': 20, 'removalField': rf.default_declaration(),
+                          'tissueMechanics': hex4.default_declaration(centre, half_width_mm=half_width,
+                                                                      cells_per_element=1, cutBoundaryRevision=1, **tube)})
+    assert result['status'] == 'accepted', result.get('reason')
+    return engine
+
+
+def push(engine, instrument, at=(10., 10.), depth=6., seconds=1.2):
+    """Exchange ``instrument`` in, place it above the slab and push it ``depth`` mm into the tissue (z = 8)."""
+    _run(engine, [{'slot': 'right', 'operation': 'exchange', 'instrument': instrument, 'duration': .1},
+                  {'slot': 'right', 'operation': 'place', 'duration': .1,
+                   'pose': {'position': [at[0], at[1], 2.], 'quaternion': Q}},
+                  {'slot': 'right', 'operation': 'move', 'duration': .5,
+                   'pose': {'position': [at[0], at[1], 5.], 'quaternion': Q}}])
+    before = (len(engine.state['removed']), len(engine.state['injuryV1']['lacerated']) if 'injuryV1' in engine.state else 0)
+    result = engine.step({'slot': 'right', 'operation': 'move', 'duration': seconds,
+                          'pose': {'position': [at[0], at[1], 8. + depth], 'quaternion': Q}})
+    return result, before
+
+
+@pytest.mark.parametrize('instrument', ['bipolar_forceps', 'brain_retractor', 'cusa', 'frazier_suction', 'cortical_probe'])
+def test_revision2_a_blunt_switched_off_tip_stops_at_contact_instead_of_traversing(instrument):
+    engine = blunt_engine()
+    assert engine.state[hex4.FIELD]['tubeContact']['schema'] == passive.TUBE_CONTACT_SCHEMA_2
+    result, (removed, lacerated) = push(engine, instrument)
+    assert result['status'] == 'partial' and result['reason'] == 'TUBE_CONTACT_LIMIT', (result['status'], result.get('reason'))
+    assert any(e['kind'] == 'tube_contact_limit' for e in result['events'])
+    assert len(engine.state['removed']) == removed and len(engine.state['injuryV1']['lacerated']) == lacerated == 0
+    tip = engine.state['slots']['right']['position'][2]
+    assert 6.5 < tip < 9.                                           # at the surface, not 6 mm inside
+    # Without the declaration the same push traverses the slab, and every cell it tears is booked and removed.
+    plain = blunt_engine(None)
+    result, (removed, _) = push(plain, instrument)
+    torn = plain.state['injuryV1']['lacerated']
+    if instrument == 'cusa':     # revision 1 behaviour of the generated (capsule) CUSA is the same refusal-free traversal
+        assert result['status'] in ('accepted', 'partial')
+    assert torn and set(torn) <= set(plain.state['removed'])
+
+
+def test_revision2_outside_the_patch_a_blunt_tip_is_refused_not_traversed():
+    """A fixed box (recentre off) far from the push: the tissue there is not carried, so the guarded refusal applies."""
+    engine = blunt_engine(recentre=False, half_width=3., centre=(16., 16., 8.))
+    result, (removed, _) = push(engine, 'bipolar_forceps', at=(4., 4.))
+    assert result['status'] == 'partial' and result['reason'].startswith('RETAINED_TISSUE_COLLISION'), result.get('reason')
+    assert len(engine.state['removed']) == removed and not engine.state['injuryV1']['lacerated']
+    assert engine.state['slots']['right']['position'][2] < 8.
+    plain = blunt_engine(1, recentre=False, half_width=3., centre=(16., 16., 8.))
+    result, _ = push(plain, 'bipolar_forceps', at=(4., 4.))
+    assert result['status'] == 'accepted' and plain.state['injuryV1']['lacerated']     # revision 1: traversal
+
+
+def test_revision2_a_sustained_push_books_contusion_dose_from_the_solved_load():
+    engine = blunt_engine()
+    result, _ = push(engine, 'brain_retractor', depth=3., seconds=3.)
+    assert result['reason'] == 'TUBE_CONTACT_LIMIT'
+    dose0 = dict(engine.state['injuryV1']['contusionDoseNs'])
+    forces = []
+    for _ in range(4):
+        _run(engine, [wait(.5)])
+        contact = engine.state[hex4.FIELD]['lastTick']['passiveContact']['right']
+        assert contact['status'] == 'tube-supported'
+        forces.append(contact['forceN'] + contact.get('opposingWall', {}).get('forceN', 0.))
+    record = engine.state['injuryV1']
+    dose = record['contusionDoseNs']
+    grown = {c: dose[c] - dose0.get(c, 0.) for c in dose if dose[c] > dose0.get(c, 0.)}
+    assert grown and all(f > 0. for f in forces)
+    # Each witness cell takes dt x the solved reaction per tick: over 2 s at most 2 s x the largest reaction.
+    assert max(grown.values()) <= 2. * max(forces) * (1. + 1e-6) + 1e-12 and max(grown.values()) > 0.
+    assert not record['lacerated'] and not engine.state['removed']
+
+
+def test_revision2_keeps_the_active_cusa_and_the_sharp_tools_laws():
+    """An active CUSA removes the same material under revisions 1 and 2; a switched-off scalpel is not covered."""
+    def cut(revision):
+        engine = blunt_engine(revision)
+        _run(engine, [{'slot': 'right', 'operation': 'exchange', 'instrument': 'cusa', 'duration': .1},
+                      {'slot': 'right', 'operation': 'place', 'duration': .1, 'pose': {'position': [10., 10., 2.], 'quaternion': Q}},
+                      {'slot': 'right', 'operation': 'move', 'duration': .5, 'pose': {'position': [10., 10., 7.5], 'quaternion': Q}},
+                      {'slot': 'right', 'operation': 'activate', 'duration': .1}])
+        engine.step({'slot': 'right', 'operation': 'move', 'duration': 1., 'pose': {'position': [10., 10., 10.], 'quaternion': Q}})
+        return sorted(engine.state['removed']), rf.state(engine)['removedSubSamples'], engine.state['slots']['right']['position']
+    assert cut(1) == cut(2)
+    engine = blunt_engine()
+    _run(engine, [{'slot': 'right', 'operation': 'exchange', 'instrument': 'scalpel', 'duration': .1}])
+    assert not passive.tube_slot(engine, {**engine.state['slots']['right'], 'inserted': True})
+    assert passive.tube_slot(engine, {**engine.state['slots']['right'], 'inserted': True, 'instrument': 'bipolar_forceps'})
+    assert not passive.tube_slot(engine, {**engine.state['slots']['right'], 'inserted': True, 'active': True,
+                                          'instrument': 'bipolar_forceps'})

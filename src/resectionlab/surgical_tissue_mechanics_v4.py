@@ -343,7 +343,7 @@ def initial_state(payload, origin, blocks):
         state['multiPatch'] = initial_multi_patch(blocks)
     if 'tubeContactRevision' in payload:
         from . import surgical_passive_contact as passive
-        state['tubeContact'] = passive.initial_tube_contact()
+        state['tubeContact'] = passive.initial_tube_contact(payload['tubeContactRevision'])
     return state
 
 
@@ -3198,6 +3198,8 @@ def _tick(engine, dt, *, active_hand=None, moved=None, arranged=False, primary=T
     if contact_status or contact:
         tick_report['passiveContact'] = {hand: {**contact_status.get(hand, {}), **contact.get(hand, {})}
                                          for hand in sorted(set(contact_status) | set(contact))}
+    if contact and state['declaration'].get('tubeContactRevision') == 2:
+        passive.book_tube_load_dose(engine, passive_pairs, contact, contact_status, dt)
     holds = {}
     for hand, hold in _patch_holds(engine, hands):
         if 'target' not in hold or not hold['cells']:
