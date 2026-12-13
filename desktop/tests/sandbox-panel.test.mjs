@@ -191,3 +191,26 @@ test('Rehearse is unchanged with the Sandbox off: the panel keeps its native con
   assert.ok(!named(tree,'SandboxControls'));
   assert.ok(named(tree,'PracticeControls'));
 });
+
+test('each hand card has a Bring button (F) that asks for the working point; the selected hand shows its depth line; a grip that took nothing says so',()=>{
+  const c=controller({bring:(slot,point)=>c.calls.push(['bring',slot,point]),handState:()=>null},{right:{instrument:'frazier_suction',inserted:true,active:true}});
+  c.view.catalog.push({id:'frazier_suction',name:'Frazier suction',category:'Fluid',effect:'suction',materials:[],radiusMm:1});
+  c.view.episodeDisplay={hands:{left:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null},right:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null}}};
+  c.view.physics={suctionTractionV1:{enabled:true,profile:{schema:'resectionlab.suction-traction.v2'}}};
+  const cue={cue:{state:'above',text:'3.0 mm above the surface',mm:3},tip:null,material:null};
+  const tree=controls(c,[false,0,cue]);
+  const bring=find(tree,'button','Bring right hand to the working point');
+  assert.ok(bring,'a Bring button on the right hand card');assert.ok(find(tree,'button','Bring left hand to the working point'));
+  assert.equal(bring.props.disabled,false);
+  const had=globalThis.document;globalThis.document={querySelector:()=>null,elementFromPoint:()=>null,querySelectorAll:()=>[]};const hadRaf=globalThis.requestAnimationFrame;globalThis.requestAnimationFrame=()=>0;
+  try{bring.props.onClick();}finally{if(had===undefined)delete globalThis.document;else globalThis.document=had;if(hadRaf===undefined)delete globalThis.requestAnimationFrame;else globalThis.requestAnimationFrame=hadRaf;}
+  assert.deepEqual(c.calls.at(-1),['bring','right',null],'no pointer over the field: the hand\'s own rules choose the point');
+  assert.equal(text(find(tree,'small','Right hand depth')),'3.0 mm above the surface','the selected hand shows its depth');
+  assert.equal(find(tree,'small','Left hand depth'),undefined,'the other hand shows none');
+  assert.equal(find(tree,'small','Right hand depth').props['data-depth-state'],'above');
+  assert.equal(text(find(tree,'small','Right hand holding')),'Suction on · nothing gripped');
+  assert.equal(find(tree,'small','Left hand holding'),undefined);
+  const busy=controller({bring(){},toolChanges:{right:{stage:'moving',to:'',message:null}}});
+  busy.view.slots.right.inserted=true;
+  assert.equal(text(find(controls(busy),'small','Right hand progress')),'Bringing it to the working point…','the bring says each step on the card');
+});

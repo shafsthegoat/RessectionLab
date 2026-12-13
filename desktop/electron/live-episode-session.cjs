@@ -17,7 +17,7 @@ const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37],
-  ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], Tab: ['Tab', 9], KeyX: ['x', 88], ShiftLeft: ['Shift', 16]};
+  ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], Tab: ['Tab', 9], KeyX: ['x', 88], ShiftLeft: ['Shift', 16], KeyF: ['f', 70], KeyK: ['k', 75]};
 
 // Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
 const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],stale:{},motion:{},
@@ -75,6 +75,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       h.exchanges.push({trusted:e.isTrusted,inputAt:e.timeStamp,instrument:e.target.value});
   },true);
   document.addEventListener('surgical-episode-goal',e=>h.goals.push({...e.detail,at:performance.now()}));
+  document.addEventListener('surgical-accepted-field',e=>{h.lastView=e.detail.view;});
   h.readRun=()=>{
     const run=globalThis.__resectionlabEpisode;
     if(!run)return null;
@@ -693,6 +694,8 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     const toolAt = await now();
     await press('Brain retractor');
     await wait(async () => (await pose('left'))?.instrument === 'brain_retractor', 'retractor exchanged into the left hand from the tray', 30000);
+    // The change ends with the app bringing the new tool to the working point; steering before that would replace its goals.
+    await wait(() => js(`!document.querySelector('[aria-label="Left hand progress"]')`), 'left tool change finished', 60000);
     const toolGoals = await goalsSince(toolAt);
     out.twoHands.retractorGoals = toolGoals;
     check('trayClickExchangedLeftHand', toolGoals.some(g => g.slot === 'left' && g.kind === 'exchange' && g.instrument === 'brain_retractor') && (await selectedHand()) === 'left hand', toolGoals);
@@ -747,6 +750,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     await watch('[aria-label="Right hand progress"]', 'rightProgress');
     await press('Bipolar forceps');
     await wait(async () => (await pose('right'))?.instrument === 'bipolar_forceps', 'bipolar exchanged into the right hand from the tray', 60000);
+    await wait(() => js(`!document.querySelector('[aria-label="Right hand progress"]')`), 'right tool change finished', 60000);
     const progress = await watched('rightProgress'), swapGoals = (await goalsSince(swapAt)).filter(g => g.slot === 'right').map(g => g.kind);
     out.twoHands.swap = {goals: swapGoals, progress, stillHeld: (await pose('left')).held};
     check('trayWithdrawsThenExchanges', JSON.stringify(swapGoals.filter(k => k === 'withdraw' || k === 'exchange')) === '["withdraw","exchange"]', out.twoHands.swap);
@@ -813,6 +817,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
       const graspAt = await now();
       await press('Tumor forceps');
       await wait(async () => (await pose('left'))?.instrument === 'tumor_forceps', 'tumor forceps exchanged into the left hand from the tray', 60000);
+      await wait(() => js(`!document.querySelector('[aria-label="Left hand progress"]')`), 'left tool change finished', 60000);
       await holdKey('KeyW', 2500);
       await delay(600);
       await holdKey('KeyG', 120);
@@ -995,6 +1000,179 @@ function solve3([e1, e2, e3], delta) {
 }
 
 class SessionOver extends Error {}
+
+
+// ---- Sandbox usability check (--sandbox --usability) -------------------------------------------------------------------------
+// The batch of December 13 (F, the two-hand sentences, the depth cue, the hold texts) on the production controls with trusted input
+// only: (1) the left hand from the tray to the retractor, F, advance to "touching", G; (2) the right hand to the membrane forceps with the
+// pointer over the dural flap, F, advance, G, X or G to release. Each step records what the cards and the cue said. Nothing is faked: a
+// hold that did not form is reported as it is.
+async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows, log, size}) {
+  const out = {steps: [], stills: [], size, error: null};
+  const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
+    windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1], ...(down && keyCodes[code][0].length === 1 ? {text: keyCodes[code][0]} : {})});
+  const holdKey = async (code, ms) => { await keyTo(code, true); await delay(ms); await keyTo(code, false); };
+  const mouse = (type, x, y, buttons = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1});
+  const now = () => js('performance.now()');
+  const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,text:s.querySelector('.sandbox-status')?.textContent??''}:null})()`);
+  const episode = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;const n=r.poses.newest;return {id:r.id,paused:r.paused,newest:n?{revision:n.quantum,simulatedS:n.simulatedS,right:n.slots.right,left:n.slots.left}:null}})()`);
+  const pose = async slot => (await episode())?.newest?.[slot];
+  const text = (label) => js(`(()=>{const e=document.querySelector('[aria-label=${q(label)}]');return e?e.textContent.trim():null})()`);
+  const card = slot => js(`(()=>{const n=l=>{const e=document.querySelector('[aria-label="'+l+'"]');return e?e.textContent.trim():null};
+    const cap=${q(slot[0].toUpperCase() + slot.slice(1))}+' hand';
+    return {holding:n(cap+' holding'),depth:n(cap+' depth'),depthState:document.querySelector('[aria-label="'+cap+' depth"]')?.dataset.depthState??null,
+      effect:n(cap+' last effect'),progress:n(cap+' progress'),stopped:n(cap+' tool change stopped'),keys:n('Keys of the selected tool'),
+      chip:document.querySelector('.sandbox-depth-chip')?.textContent??null,chipState:document.querySelector('.sandbox-depth-chip')?.dataset.depthState??null,
+      pad:document.querySelector('.practice-hold-status')?.textContent??null}})()`);
+  const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
+  const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass,reason:g.reason??null,at:g.at}))`);
+  const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),w:r.width,h:r.height,left:r.left,top:r.top}})()`);
+  const still = async name => { const row = await shot(name); out.stills.push(row); return row; };
+  const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const step = (name, row) => { out.steps.push({name, ...row}); log('usability', name, JSON.stringify(row).slice(0, 300)); return row; };
+  const selectHand = async slot => {
+    if ((await selectedHand()) === slot + ' hand') return;
+    await keyTo('Tab', true); await keyTo('Tab', false);
+    await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 10000);
+  };
+  // The tool-change sequence of a hand ends when its progress line is gone and the new tool is in place.
+  const changeDone = (slot, instrument) => wait(async () => {
+    const c = await card(slot);
+    return (await pose(slot))?.instrument === instrument && !c.progress;
+  }, slot + ' tool change finished', 90000);
+  // Advance with W until the cue says touching (or inside), recording what it said on the way.
+  const advanceToTouching = async slot => {
+    const seen = [], t0 = await now();
+    for (let i = 0; i < 60; i++) {
+      const c = await card(slot);
+      if (!seen.length || seen.at(-1).text !== c.depth) seen.push({t: Math.round(await now() - t0), text: c.depth, state: c.depthState, chip: c.chip});
+      if (c.depthState === 'touching' || c.depthState === 'inside') break;
+      await holdKey('KeyW', 450); await delay(150);
+    }
+    return seen;
+  };
+  const tipOver = async slot => { const p = await pose(slot); return p ? {position: p.position, inserted: p.inserted, contact: p.contact, held: p.held, grip: p.grip, active: p.active, instrument: p.instrument} : null; };
+  try {
+    await js('void(window.__episodeHarness.rightPoses=new Map())');
+    await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
+    await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
+    await delay(1500);
+    const start = await episode();
+    step('start', {left: await tipOver('left'), right: await tipOver('right'), cards: {left: await card('left'), right: await card('right')}});
+    await still('u01-start');
+
+    // (1) The left hand: Tab, tray -> Brain retractor (the new tool is brought to the working point by the change itself), then F again.
+    await selectHand('left');
+    const toolAt = await now();
+    await press('Brain retractor');
+    await wait(async () => (await pose('left'))?.instrument === 'brain_retractor', 'retractor exchanged', 90000);
+    const exchangedAt = await now();
+    const exchangeEnd = (await goalEnds(toolAt)).find(g => g.slot === 'left' && g.goal === 'exchange');
+    await changeDone('left', 'brain_retractor');
+    const brought = await tipOver('left');
+    step('tray-retractor', {exchangeEndedAt: exchangeEnd?.at ?? null, broughtAfterExchangeS: (await now() - (exchangeEnd?.at ?? exchangedAt)) / 1000, goals: (await goalEnds(toolAt)).map(g => `${g.slot}:${g.goal}:${g.status}`),
+      left: brought, rightTip: (await pose('right'))?.position, distToRightTip: brought?.position && (await pose('right'))?.position ? dist(brought.position, (await pose('right')).position) : null, card: await card('left')});
+    await still('u02-retractor-brought');
+    // F with the pointer outside the field: the hand's last tip / the other hand / the prepared site.
+    const fAt = await now();
+    await mouse('mouseMoved', 5, size[1] - 5);
+    await holdKey('KeyF', 80);
+    await delay(700);
+    await wait(async () => !(await card('left')).progress, 'bring finished', 60000);
+    step('F-left', {goals: (await goalEnds(fAt)).map(g => `${g.slot}:${g.goal}:${g.status}${g.reason ? ':' + g.reason : ''}`), left: await tipOver('left'), card: await card('left')});
+    // Advance to touching.
+    const seen = await advanceToTouching('left');
+    const beforeG = {cue: await card('left'), pose: await tipOver('left')};
+    step('advance-left', {cueTrace: seen, atTouch: beforeG});
+    await still('u03-left-touching');
+    const holdAt = await now();
+    await holdKey('KeyG', 120);
+    await wait(async () => (await goalEnds(holdAt)).some(g => g.slot === 'left' && (g.goal === 'hold' || g.goal === 'grasp')), 'hold goal ended', 30000).catch(() => {});
+    await delay(1200);
+    const afterHold = await pose('left');
+    step('G-left', {goals: await goalEnds(holdAt), held: afterHold?.held, grip: afterHold?.grip, cardAtG: beforeG.cue, cardAfter: await card('left')});
+    await still('u04-left-hold');
+    // Release if held, then withdraw the left hand so the right hand's tray change is not blocked by it.
+    if (afterHold?.held || afterHold?.grip) { await holdKey('KeyG', 120); await delay(800); }
+
+    // (2) The right hand: tray -> Membrane forceps, the pointer over the reflected dural flap, F, advance, G.
+    await selectHand('right');
+    const t2 = await now();
+    await press('Membrane forceps');
+    // The engine may refuse the CUSA's way out while the left blade is across it; the card says which hand to withdraw first. Follow it.
+    await wait(async () => (await pose('right'))?.instrument === 'membrane_forceps' || !!(await card('right')).stopped, 'right tool change finished or stopped', 90000).catch(() => {});
+    const stoppedCard = await card('right');
+    if (stoppedCard.stopped) {
+      step('tray-membrane-refused', {goals: (await goalEnds(t2)).map(g => `${g.slot}:${g.goal}:${g.status}${g.reason ? ':' + g.reason : ''}`), sentence: stoppedCard.stopped, card: stoppedCard});
+      await still('u04b-refusal');
+      await selectHand('left');
+      await press('Withdraw left hand');
+      await wait(async () => (await pose('left'))?.inserted === false, 'left withdrawn', 60000);
+      step('left-withdrawn', {left: await tipOver('left'), card: await card('left')});
+      await selectHand('right');
+      await press('Membrane forceps');
+    }
+    await wait(async () => (await pose('right'))?.instrument === 'membrane_forceps', 'membrane forceps exchanged', 90000).catch(e => step('tray-membrane', {error: String(e)}));
+    await changeDone('right', 'membrane_forceps').catch(() => {});
+    step('tray-membrane', {goals: (await goalEnds(t2)).map(g => `${g.slot}:${g.goal}:${g.status}${g.reason ? ':' + g.reason : ''}`), right: await tipOver('right'), card: await card('right')});
+    // Where the dural flap is on screen: the exposure body's centres through the field's camera.
+    const flap = await js(`(()=>{const v=window.__episodeHarness.lastView,body=v?.operativeExposureV1?.bodies?.dura;if(!body)return null;
+      const c=body.centersMm,n=c.length;if(!n)return {status:body.status,cells:0};const m=[0,1,2].map(i=>c.reduce((s,p)=>s+p[i],0)/n);
+      const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
+      const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
+      const f=norm(sub(pr.target,pr.position)),u0=pr.up,u=norm(sub(u0,f.map(x=>x*dot(u0,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
+      const rel=sub(m,pr.position),depth=dot(rel,f),scale=(rect.height/2)/Math.tan(pr.verticalFovDeg*Math.PI/360)/depth;
+      return {status:body.status,cells:n,heldBy:body.heldBy,centreMm:m,px:[rect.left+rect.width/2+dot(rel,r)*scale,rect.top+rect.height/2-dot(rel,u)*scale],rect:[rect.left,rect.top,rect.right,rect.bottom]}})()`);
+    // The pixels of the field whose picked surface point (the viewer's own probe) lies at a dural cell: the pointer goes over the flap itself.
+    const onFlap = flap?.cells ? await js(`(async()=>{const body=window.__episodeHarness.lastView.operativeExposureV1.bodies.dura,c=body.centersMm,el=document.querySelector('[data-accepted-tools][data-steer-projection]'),
+      rect=el.getBoundingClientRect(),out=[],N=12;
+      for(let j=1;j<N;j++){
+        for(let i=1;i<N;i++){const x=rect.left+rect.width*i/N,y=rect.top+rect.height*j/N;let hit=null;
+          document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:p=>{hit=p}}}));
+          if(!hit)continue;let best=1e9;for(const q of c){const d=Math.hypot(q[0]-hit[0],q[1]-hit[1],q[2]-hit[2]);if(d<best)best=d;}
+          if(best<2.2)out.push({x:Math.round(x),y:Math.round(y),mm:+best.toFixed(2),r:Math.hypot(x-(rect.left+rect.width/2),y-(rect.top+rect.height/2))});}
+        await new Promise(r=>setTimeout(r,30));   // let the app breathe between rows: the episode must not starve
+      }
+      return out.sort((a,b)=>a.r-b.r).slice(0,12)})()`) : [];
+    step('flap', {...(flap ?? {error: 'no dural body in the exposure'}), pixelsOnFlap: onFlap.length, firstPixels: onFlap.slice(0, 4)});
+    if (flap?.px) {
+      const pick = onFlap[0];
+      const x = pick ? pick.x : Math.round(Math.min(flap.rect[2] - 20, Math.max(flap.rect[0] + 20, flap.px[0]))), y = pick ? pick.y : Math.round(Math.min(flap.rect[3] - 20, Math.max(flap.rect[1] + 20, flap.px[1])));
+      step('flap-pointer', {pointer: [x, y], from: pick ? 'a pixel whose picked surface point lies at a dural cell' : 'the projection of the flap centre (no pixel picked a dural cell)'});
+      await mouse('mouseMoved', x, y); await delay(300);
+      const f2 = await now();
+      await holdKey('KeyF', 80);
+      await delay(700);
+      await wait(async () => !(await card('right')).progress, 'right bring finished', 60000);
+      step('F-right-flap', {pointer: [x, y], goals: (await goalEnds(f2)).map(g => `${g.slot}:${g.goal}:${g.status}${g.reason ? ':' + g.reason : ''}`), right: await tipOver('right'), card: await card('right')});
+      await still('u05-right-at-flap');
+      const seen2 = await advanceToTouching('right');
+      step('advance-right', {cueTrace: seen2, atTouch: {cue: await card('right'), pose: await tipOver('right')}});
+      const g2 = await now();
+      await holdKey('KeyG', 120);
+      await wait(async () => (await goalEnds(g2)).some(g => g.slot === 'right' && g.goal === 'grasp'), 'grasp goal ended', 30000).catch(() => {});
+      await delay(1500);
+      const held2 = await pose('right'), flapAfter = await js(`window.__episodeHarness.lastView?.operativeExposureV1?.bodies?.dura?.heldBy??null`);
+      step('G-right', {goals: await goalEnds(g2), held: held2?.held, grip: held2?.grip, duraHeldBy: flapAfter, card: await card('right')});
+      await still('u06-right-grasp');
+      if (held2?.held) {
+        const x2 = await now();
+        await holdKey('KeyX', 120); await delay(1500);
+        step('X-right', {goals: await goalEnds(x2), held: (await pose('right'))?.held, card: await card('right')});
+        await holdKey('KeyG', 120); await delay(1000);
+        step('G-release', {held: (await pose('right'))?.held, card: await card('right')});
+        await still('u07-right-released');
+      }
+    }
+    // (3) A refusal in words: withdraw the right hand while the left one is inserted across its way, when the engine says so.
+    const w = await now();
+    await selectHand('left');
+    step('final', {left: await tipOver('left'), right: await tipOver('right'), cards: {left: await card('left'), right: await card('right')}, ui: await ui()});
+    await still('u08-final');
+  } catch (error) { out.error = String(error.stack ?? error); log('usability', 'FAILED', out.error); }
+  out.passed = !out.error;
+  return out;
+}
 
 async function sandboxSession(ctx) {
   const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
@@ -1197,20 +1375,56 @@ async function sandboxSession(ctx) {
     const p = (await freshPose('right', 8000)).position;
     return {ok: norm3(lateralOf(sub3(target, p), axis)) <= tolMm * 1.5, errorMm: norm3(lateralOf(sub3(target, p), axis)), iterations: 12, cal};
   };
-  /** After a tool change the hand is outside the field and enters at the hand's speed limit: hold W until the tip is at the standoff (right) or touches tissue (left). */
+  // ---- F: bring to the working point (the app's own sequence of place and move goals) ----
+  const cap = slot => slot[0].toUpperCase() + slot.slice(1);
+  const depthStateOf = slot => js(`document.querySelector('[aria-label="${cap(slot)} hand depth"]')?.dataset.depthState??null`);
+  /** Press F for a hand (trusted key). With no pixel the pointer is parked outside the field, so the working point is the hand's last tip, the
+   * other hand's tip or the prepared site; with a pixel it is the surface under it. Resolves when the card has no progress line left. */
+  const bringAt = async (slot, px = null, budgetMs = 60000) => {
+    await takeHand(slot);
+    await releaseAll();
+    const at = px ?? {x: 5, y: size[1] - 5}, t0 = await now();
+    await mouse('mouseMoved', Math.round(at.x), Math.round(at.y)); await delay_(150);
+    await holdKey('KeyF', 60);
+    await delay_(600);
+    await wait(async () => !(await card(cap(slot), 'progress')), slot + ' brought to the working point', budgetMs);
+    const stopped = await card(cap(slot), 'tool change stopped');
+    const p = await freshPose(slot, 6000);
+    const row = {slot, pointer: px ? [Math.round(px.x), Math.round(px.y)] : null, ok: !stopped && !!p?.inserted, stopped, ms: (await now()) - t0, effect: await effectText(slot)};
+    out.brings = (out.brings ?? []).concat([row]);
+    return {...row, pose: p};
+  };
+  /** After a tool change the app brings the new tool to the working point itself; a hand still outside the field is brought by F. */
   const enterField = async (slot, budgetMs = 60000) => {
     const began = Date.now(), ref = siteState.A0;
-    let last = null;
+    let p = await freshPose(slot, 6000);
+    if (!p) return {ok: false, reason: 'no pose'};
+    let via = 'tool change';
+    if (!p.inserted) { const r = await bringAt(slot, null, budgetMs); p = r.pose ?? p; via = 'F'; if (!r.ok) return {ok: false, via, stopped: r.stopped, ms: Date.now() - began}; }
+    return {ok: !!p.inserted, via, depthMm: slot === 'right' && ref && p.position ? depthOf(p.position, ref) : null, ms: Date.now() - began};
+  };
+  /** Advance with W until the hand's depth cue says touching (or inside), as a surgeon would before taking a hold. */
+  const advanceToTouching = async (slot, maxMs = 30000) => {
+    const began = Date.now(), seen = [];
     for (;;) {
       guard();
-      const p = await freshPose(slot, 6000);
-      last = p;
-      if (!p) return {ok: false, reason: 'no pose'};
-      const depth = slot === 'right' && ref ? depthOf(p.position, ref) : null;
-      if (slot === 'right' && ref ? depth >= -1.5 : p.contact) return {ok: true, depthMm: depth, ms: Date.now() - began};
-      if (Date.now() - began > budgetMs) return {ok: false, overBudget: true, depthMm: depth, ms: Date.now() - began, settled: p.settled};
-      await holdKey('KeyW', depth === null ? 2000 : Math.min(4000, Math.max(300, Math.round((-depth - 1) / 5 * 1000))));
+      const state = await depthStateOf(slot), text = await card(cap(slot), 'depth');
+      if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
+      if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
+      if (Date.now() - began > maxMs) return {ok: false, state, trace: seen, ms: Date.now() - began};
+      await holdKey('KeyW', 450); await delay_(200);
     }
+  };
+  /** The pane pixel of a RAS point in the operative camera, and the camera's image axes (for placing the pointer). */
+  const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
+    const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
+    const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
+    return {position:pr.position,forward:f,up:u,right:r,fov:pr.verticalFovDeg,rect:[rect.left,rect.top,rect.right,rect.bottom]}})()`);
+  const pixelOf = (cam, point) => {
+    const rel = sub3(point, cam.position), depth = dot3(rel, cam.forward);
+    const scale = ((cam.rect[3] - cam.rect[1]) / 2) / Math.tan(cam.fov * Math.PI / 360) / depth;
+    const x = (cam.rect[0] + cam.rect[2]) / 2 + dot3(rel, cam.right) * scale, y = (cam.rect[1] + cam.rect[3]) / 2 - dot3(rel, cam.up) * scale;
+    return {x: Math.min(cam.rect[2] - 30, Math.max(cam.rect[0] + 30, x)), y: Math.min(cam.rect[3] - 30, Math.max(cam.rect[1] + 30, y))};
   };
   const effectText = slot => card(slot[0].toUpperCase() + slot.slice(1), 'last effect');
   /** One CUSA stroke: a nudge by drag, an advance with Space held from 0.6 s (the proven cut of the Sandbox check), a lateral sweep, a dwell, a back-out
@@ -1337,6 +1551,8 @@ async function sandboxSession(ctx) {
       const swapped = await trayExchange('right', cutterId.value);
       await takeHand('right');
       if (!swapped.skipped) out.cutterEntry = await enterField('right');
+      // One wheel-depth gesture (first cycle): a few notches in, the same out, with the pointer over the field.
+      if (out.cycles.at(-1)?.index === 0 && !out.wheelGesture) { await wheel(-100); await wheel(-100); await wheel(100); await wheel(100); out.wheelGesture = true; }
       return strokes(spec.siteA, 'A strokes');
     });
     record('b', true, null);
@@ -1361,16 +1577,15 @@ async function sandboxSession(ctx) {
           await takeHand('left');
           await trayExchange('left', tool);
           await handsNow('before reaching with the ' + tool);
-          const ref = siteState.A0, axisA = shaft(ref.quaternion);
-          // The cut is below the standoff along the cutter's shaft: take the other tool to a point a few millimetres into it.
-          row.approach = await approach('left', ref.position.map((v, i) => v + axisA[i] * 8), {tolMm: 3, budgetMs: 15000});
-          row.reach = row.approach.contact ? {contact: true, ms: row.approach.ms} : await reachContact('left', 5000);
+          // The tray change brought the tool to the working point; a hand still outside is brought by F. Then advance until the cue says touching.
+          row.entry = await enterField('left');
+          row.reach = await advanceToTouching('left', 30000);
           await handsNow('after reaching with the ' + tool);
           const at = await now();
           if (tool === 'frazier_suction') { await key('KeyG', true); frazierDown = true; grip.on = true; await delay_(spec.hold.holdMs); }
           else { await holdKey('KeyG', 120); try { await wait(async () => (await goalEnds(at)).some(g => g.slot === 'left' && g.goal === 'hold'), 'hold goal ended', 20000); } catch { /* reported below */ } await delay_(900); }
           const p = await pose('left');
-          Object.assign(row, {held: !!(p?.held || p?.grip), holding: await card('Left', 'holding'), effect: await effectText('left'), ends: (await goalEnds(at)).filter(g => g.slot === 'left')});
+          Object.assign(row, {cueAtG: row.reach?.state ?? null, held: !!(p?.held || p?.grip), holding: await card('Left', 'holding'), effect: await effectText('left'), ends: (await goalEnds(at)).filter(g => g.slot === 'left')});
         } catch (error) {
           if (error instanceof SessionOver) throw error;
           row.error = String(error.message ?? error).split('\n')[0].slice(0, 200);
@@ -1419,7 +1634,7 @@ async function sandboxSession(ctx) {
   const ensureInField = async () => {
     await takeHand('right');
     const p = await freshPose('right', 6000);
-    if (p && siteState.A0 && depthOf(p.position, siteState.A0) < -3) return enterField('right');
+    if (p && !p.inserted) return enterField('right');
     return null;
   };
   const stepF = async (spec, ref) => {
@@ -1427,19 +1642,17 @@ async function sandboxSession(ctx) {
     await phase('cut', 'f', async () => {
       await takeHand('right');
       result.entry = await ensureInField();
-      const back = await retreat(ref);
       const axis = shaft(ref.quaternion);
       const rad = spec.siteB.azimuthDeg * Math.PI / 180;
-      // The calibration gives the two lateral directions of the arrow keys; B is a seeded distance from A in that plane.
-      const moved = await moveLateralTo(cal => {
-        const e1 = lateralOf(cal.right, axis), n1 = norm3(e1) > 0 ? e1.map(v => v / norm3(e1)) : null;
-        const e2o = lateralOf(cal.up, axis), e2 = n1 ? e2o.map((v, i) => v - dot3(e2o, n1) * n1[i]) : e2o, n2 = norm3(e2) > 0 ? e2.map(v => v / norm3(e2)) : null;
-        return n1 && n2 ? ref.position.map((v, i) => v + spec.siteB.distanceMm * (Math.cos(rad) * n1[i] + Math.sin(rad) * n2[i])) : null;
-      }, 1.2);
+      // B is a seeded distance from A in the image plane: F with the pointer over the surface there brings the cutter to its stand-off.
+      const cam = await camera();
+      const siteB3 = ref.position.map((v, i) => v + spec.siteB.distanceMm * (Math.cos(rad) * cam.right[i] + Math.sin(rad) * cam.up[i]));
+      const brought = await bringAt('right', pixelOf(cam, siteB3));
       const p = (await pose('right')).position;
       result.reachedMm = norm3(lateralOf(sub3(p, ref.position), axis));
       result.requestedMm = spec.siteB.distanceMm;
-      result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, retreat: back};
+      const moved = {ok: brought.ok, errorMm: Math.abs(result.reachedMm - spec.siteB.distanceMm), reason: brought.stopped ?? undefined};
+      result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
       if (!moved.ok) return;
       const r = await strokes(spec.siteB.strokes, 'B strokes');
       result.gain = r.gain;
@@ -1454,9 +1667,12 @@ async function sandboxSession(ctx) {
     await phase('cut', 'g', async () => {
       await takeHand('right');
       result.entry = await ensureInField();
-      await retreat(ref);
-      const moved = await moveLateralTo(() => ref.position, 1.2);
-      result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason};
+      // Back to A: F with the pointer over A's own pixel.
+      const cam = await camera();
+      const brought = await bringAt('right', pixelOf(cam, ref.position));
+      const pa = (await pose('right'))?.position, errMm = pa ? norm3(lateralOf(sub3(pa, ref.position), shaft(ref.quaternion))) : null;
+      const moved = {ok: brought.ok && errMm !== null && errMm <= 3, errorMm: errMm, reason: brought.stopped ?? (errMm > 3 ? 'F brought it ' + errMm.toFixed(1) + ' mm from A' : undefined)};
+      result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
       views.back = await viewDigest('back-at-A');
       if (!moved.ok) return;
       const r = await strokes(spec.revisit, 'revisit strokes at A');
@@ -1465,6 +1681,37 @@ async function sandboxSession(ctx) {
       views.after = await viewDigest('after-cut-at-A');
     });
     record('g', !!result.move?.ok, result.move?.ok ? null : 'did not return to A: ' + (result.move?.reason ?? `error ${result.move?.errorMm?.toFixed?.(1)} mm`));
+    return result;
+  };
+  // Grasp and extract (first cycle): the left hand releases its hold, takes the tumor forceps through the tray (the app brings them to the working
+  // point), advances to touching, takes a grasp with G and, when it holds something, extracts with X. Nothing is faked: with nothing held X is not sent.
+  const stepX = async () => {
+    const result = {};
+    await phase('hold', 'x', async () => {
+      await takeHand('left');
+      const before = await pose('left');
+      if (before?.held || before?.grip) { await holdKey('KeyG', 120); await delay_(900); result.released = !(await pose('left'))?.held; }
+      await trayExchange('left', 'tumor_forceps');
+      await takeHand('left');
+      result.entry = await enterField('left');
+      result.reach = await advanceToTouching('left', 30000);
+      const at = await now();
+      await holdKey('KeyG', 120);
+      try { await wait(async () => (await goalEnds(at)).some(g => g.slot === 'left' && g.goal === 'grasp'), 'grasp goal ended', 20000); } catch { /* reported below */ }
+      await delay_(900);
+      const p = await pose('left');
+      result.held = !!(p?.held || p?.grip);
+      result.holding = await card('Left', 'holding');
+      result.effect = await effectText('left');
+      if (result.held) {
+        const x0 = await now();
+        await holdKey('KeyX', 120); await delay_(1500);
+        result.extract = {sent: (await goalEnds(x0)).filter(g => g.goal === 'extract'), heldAfter: !!(await pose('left'))?.held, effect: await effectText('left')};
+      } else result.extract = {sent: [], note: 'nothing was grasped, so X was not sent'};
+      await clearHand('left');
+    });
+    out.graspExtract = result;
+    record('x', true, null);
     return result;
   };
   const stepH = async spec => {
@@ -1481,12 +1728,14 @@ async function sandboxSession(ctx) {
     out.bipolar = result;
     return result;
   };
-  const stepI = async spec => {
+  const stepI = async (spec, cycleIndex = 1) => {
     const result = {};
     await phase('pause', 'i', async () => {
       await releaseAll();
       const t0 = await now();
-      await press('Pause');
+      // The first cycle pauses and resumes with the K key (trusted), the others with the buttons.
+      const viaKey = cycleIndex === 0;
+      if (viaKey) { await mouse('mouseMoved', 5, size[1] - 5); await holdKey('KeyK', 60); out.pauseKey = true; } else await press('Pause');
       await wait(async () => (await ui())?.run === 'paused' && (await episode())?.paused === true, 'engine paused event', 20000);
       result.pausedMs = (await now()) - t0;
       const p0 = await episode();
@@ -1504,7 +1753,7 @@ async function sandboxSession(ctx) {
       const p1 = await episode();
       result.frozen = !!p0?.newest && !!p1?.newest && p0.newest.simulatedS === p1.newest.simulatedS;
       const t1 = await now();
-      await press('Resume');
+      if (viaKey && !result.leftAndReturned) await holdKey('KeyK', 60); else await press('Resume');
       await wait(async () => (await ui())?.run === 'running' && (await episode())?.paused === false, 'engine resumed', 30000);
       result.resumedMs = (await now()) - t1;
     }, {excluded: true});
@@ -1588,34 +1837,47 @@ async function sandboxSession(ctx) {
             return null;
           }
         };
+        // The Resets of the session (live-scenario.resetPlan): two in a row at about 45 % and one more at about 85 % of the duration (one at 60 % under
+        // 180 s). A Reset waits for a safe point (never inside the A to B to A block) unless it is 15 % of the duration late.
+        const resets = async safe => {
+          if (!wanted('j')) return;
+          for (;;) {
+            const elapsed = (Date.now() - start.wall) / 1000;
+            if (!scenarioLib.resetsDue(durationS, elapsed, resetCount)) return;
+            if (!safe && !scenarioLib.resetOverdue(durationS, elapsed, resetCount)) return;
+            await run('j', () => stepJ('reset ' + (resetCount + 1)));
+            sinceStartOrReset = Date.now();
+            grip.on = false; await key('KeyG', false).catch(() => {});
+            // The prepared field is back and the cutter is at its standoff again: that pose is site A for what is left of the cycle.
+            siteState.A0 = await pose('right');
+            if (out.resets.length <= (out.resetsTaken ?? 0)) return;   // a Reset that failed is not retried in a loop
+            out.resetsTaken = out.resets.length;
+          }
+        };
+        await resets(true);
         await run('a', () => stepA(spec));
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
-        const ref = siteState.A0;
+        let ref = siteState.A0;
         await run('b', () => stepB(spec));
+        await resets(false);
+        ref = siteState.A0;
         formed = await run('c', () => stepC(spec));
         await run('d', () => stepD(spec, formed));
+        await resets(false);
+        ref = siteState.A0;
         await run('e', () => stepE(spec));
         views.leave = await viewDigest('leaving-A').catch(() => null);
         await run('f', () => stepF(spec, ref));
         await run('g', () => stepG(spec, ref, views));
-        // At least two Resets in five minutes: once A to B to A has run, a Reset is due when 150 s have passed since the start or the last one.
-        if (wanted('j') && scenarioLib.resetOverdue((Date.now() - sinceStartOrReset) / 1000)) {
-          await run('j', () => stepJ('reset ' + (resetCount + 1)));
-          sinceStartOrReset = Date.now();
-          grip.on = false; await key('KeyG', false).catch(() => {});
-          // The prepared field is back and the cutter is at its standoff again: that pose is site A for what is left of the cycle.
-          siteState.A0 = await pose('right');
-        }
+        await resets(true);
+        if (c === 0 && wanted('x')) await run('x', () => stepX());
         await run('h', () => stepH(spec));
-        await run('i', () => stepI(spec));
+        await run('i', () => stepI(spec, c));
+        await resets(true);
+        persist(out);
         persistenceCycles.push(views);
         out.cycles.at(-1).endedAt = await now();
         persist(out);
-        if (wanted('j') && scenarioLib.resetDue(c, (Date.now() - sinceStartOrReset) / 1000)) {
-          await run('j', () => stepJ('reset ' + (resetCount + 1)));
-          sinceStartOrReset = Date.now();
-          grip.on = false; await key('KeyG', false).catch(() => {});
-        }
       }
     } catch (error) {
       if (!(error instanceof SessionOver)) { out.error = String(error.stack ?? error); }
@@ -1661,7 +1923,7 @@ async function sandboxSession(ctx) {
         view: toDigest(resetViews.find(x => x.name === r.name)?.view) ?? {removed: [], holds: {}}}))}).filter(r => r.id === 'persistence-reset');
     out.persistence = scenarioLib.combinePersistence(rowsPerCycle, resetRows);
     out.steps = finalizeSteps(sessionEpisodes);
-    out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: Math.max(wanted('j') ? 1 : 0, Math.floor(durationS / 150)),
+    out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter};
     out.completed = !out.error && out.end.wallS >= durationS - 2;
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
@@ -1671,5 +1933,5 @@ async function sandboxSession(ctx) {
   return out;
 }
 
-module.exports = {sandbox,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
+module.exports = {sandbox,sandboxUsability,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
   sessionInputRows,sessionAccounting,arrowSolve,arrowFor,solve3};

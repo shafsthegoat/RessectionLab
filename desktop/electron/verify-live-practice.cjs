@@ -116,6 +116,9 @@ const sandboxMode = argv.includes('--sandbox');
 // evaluateSessionGates). --record writes one normal-speed MP4 of the window and is never a timed run. --steps runs only the named
 // programme steps of each cycle (a development aid: the gates then say what was not run).
 const sessionMode = argv.includes('--session');
+// --sandbox --usability: bring to the working point (F), the depth cue and the two-hand sentences on the production controls
+// (live-episode-session.cjs sandboxUsability); a short run with stills, not a gate block.
+const usabilityMode = argv.includes('--usability');
 const sessionRecord = argv.includes('--record');
 const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
 const cutRevisit = argv.includes('--cut-revisit');
@@ -151,7 +154,7 @@ assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
 assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= 1800), 'Use --duration between 30 and 1800 seconds');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
-assert(!sessionSteps || sessionSteps.every(id => 'abcdefghij'.includes(id)), 'Use --steps with letters a to j');
+assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijx'.includes(id)), 'Use --steps with letters a to j, or x (grasp and extract)');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
@@ -1867,6 +1870,9 @@ app.on('browser-window-created', (_, win) => {
           delete report.sandboxSession.rawTrace;
           if (rawTrace) fs.writeFileSync(path.join(output, 'session-trace.json'), JSON.stringify(rawTrace));
           persist();
+        } else if (usabilityMode) {
+          report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, until, wait, send, shot,
+            ipcRows: () => report.ipc, log: (...a) => console.log(...a), size: [width, height]});
         } else {
           report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, until, wait, send, byName, choose, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a)});
@@ -2332,6 +2338,9 @@ app.on('browser-window-created', (_, win) => {
         // The harness ran to its end. Whether the gates hold is the gate block's answer, not this run's exit code.
         report.manipulationChecks = {sessionCompleted: !report.sandboxSession.error && report.sandboxSession.completed === true,
           gatesEvaluated: Array.isArray(report.sandboxSession.gates) && report.sandboxSession.gates.length > 0};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode && usabilityMode) {
+        report.manipulationChecks = {usabilityCompleted: !report.sandboxUsability.error};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
       } else if (sandboxMode) {
         report.manipulationChecks = {...report.sandbox.checks, sessionCompleted: !report.sandbox.error};

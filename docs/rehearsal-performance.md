@@ -7135,7 +7135,7 @@ matching, the six-class input accounting, stale geometry) and the live-scenario 
 ```
 RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1 \
 desktop/node_modules/.bin/electron desktop/electron/verify-live-practice.cjs PACKAGE OUT \
-  --sandbox --session --stepping r3-40 --size 1440x900 --duration 300 [--seed N] [--record] [--steps b,c,...]
+  --sandbox --session --stepping r3-40 --size 1440x900 --duration 300 [--seed N] [--record] [--steps b,c,...,x]
 node desktop/scripts/summarize-live-practice.mjs --text OUT
 ```
 
@@ -7145,7 +7145,7 @@ dumps) and marks the run as recorded: its timings are never qualifying and it is
 cycle (a development aid; every step left out is reported as not reached).
 
 **Input.** Only trusted mouse and keyboard events on the production controls: tray clicks, Tab, Space, G, W/S, the arrows, drags, the Pause and Reset
-buttons and the Reset confirmation. Targets come from the poses the engine accepted: site A is the cutter's accepted tip, site B a seeded 6 to 10 mm away
+buttons and the Reset confirmation. Hands are placed with F (Bring to the working point), the keys K, X and F and one wheel gesture are driven too, and targets come from the poses the engine accepted: site A is the cutter's accepted tip, site B a seeded 6 to 10 mm away
 in the plane of the arrow keys, found by measuring what short arrow presses do. A pose counts as current once it has consumed the newest input sent, so an
 engine that is behind is waited for (at most 6 to 8 s per read), never trusted stale. The seeded programme (`sandboxProgramme`) varies stroke
 directions, depths and dwell and repeats in cycles until the duration ends:
@@ -7154,16 +7154,19 @@ directions, depths and dwell and repeats in cycles until the duration ends:
 | --- | --- | --- |
 | a | idle 8 to 12 s, nothing pressed | idle |
 | b | CUSA at A: 3 to 5 strokes, Space held, advance, lateral sweep, back out | cut |
-| c | Tab, left hand: the retractor and a G hold; if the card reports nothing held, the Frazier grip (G held); the one that formed is recorded, or that none did | hold, exchange |
+| c | Tab, left hand: the retractor (the tray change brings it to the working point; F if it is still outside), W until the depth cue says touching, then a G hold; if the card reports nothing held, the Frazier grip (G held, same approach); the one that formed is recorded, or that none did | hold, exchange |
 | d | right hand cuts again at A with the hold retained | hold-cut |
 | e | irrigation, then Frazier aspiration, by the tray (automatic withdraw then exchange), then the CUSA again | fluid, exchange |
 | f | to site B (6 to 10 mm along the band) and cut there | cut |
 | g | back to A and cut further | cut |
 | h | bipolar from the tray, Space once | bipolar, exchange |
 | i | Pause 3 s and Resume; once per session also leave to Anatomy and return | pause |
-| j | Reset by its button and confirmation: at the end of every second cycle, at the end of any cycle when the last start or Reset is 100 s old, and after step g once 150 s have passed (the A to B to A block always finishes first) | reset |
+| j | Reset by its button and confirmation, by the plan below | reset |
+| x | first cycle only, after step g: the left hand releases its hold, takes the tumor forceps through the tray, advances to touching, G grasps and, when it holds something, X extracts (with nothing held X is not sent and the row says so) | hold, exchange |
 
-A tool change leaves the new tool outside the field (45 to 140 mm behind the standoff); the session brings it back in with W at the hand's 5 mm/s, and withdraws the other hand first when it holds nothing, because an inserted tool can block the other hand's way out. A step that cuts (b, d, f, g) is recorded when it ends and judged again at the end of the session on the engine's own effect rows (a step with no engine-reported removal is a failure), because the removal the drawn frame shows can be seconds behind an engine that is behind. A full cycle takes about four minutes at the present pace of the product, so the two Resets in five minutes are met only when the product is faster; the programme row says how many Resets ran and how many were required (one per 150 s).
+A tool change ends with the app bringing the new tool to the working point (the stand-off where the old one was working; Bring, F). The session uses F, never its own arrow-key servo, for every hand placement: after a change a hand still outside the field is brought by F with the pointer parked outside the 3D field (the hand's last tip, the other hand's tip or the prepared site); site B is reached by F with the pointer over the surface at the seeded distance from A in the image plane, and the return to A by F with the pointer over A's pixel. Hold attempts advance with W until the hand's depth cue says touching (or inside), then G. Once per session the programme also drives the K key (Pause and Resume of the first cycle's step i), X (step x) and one wheel-depth gesture (step b of the first cycle). The other hand is withdrawn first when it holds nothing, because an inserted tool can block the other hand's way out (the card says so in words: *Withdraw the left hand first*). A step that cuts (b, d, f, g) is recorded when it ends and judged again at the end of the session on the engine's own effect rows (a step with no engine-reported removal is a failure), because the removal the drawn frame shows can be seconds behind an engine that is behind. A full cycle takes about four minutes at the present pace of the product, so the two Resets in five minutes are met only when the product is faster; the programme row says how many Resets ran and how many were required (one per 150 s).
+
+**Resets** (`live-scenario.resetPlan`, changed December 13). Every session of 180 s or more does two Resets in a row at about 45 % of the duration and one more at about 85 %; a session shorter than 180 s does one at 60 %. A Reset waits for a safe point of the programme (before step a, after g, after h and after i; never inside the A to B to A block) unless it is already 15 % of the duration late, when it is taken at the next step boundary. Fail-by-omission is unchanged: a planned Reset not taken is `N of M Resets` in the programme row. The rule replaces the earlier one (a Reset at the end of every second cycle and after 100 or 150 s).
 
 **Meters**, per 10 s window, per phase and for the early, middle and late third, all over running time (Pause, the visit to Anatomy and a Reset until the
 field runs again are left out): ticks per second and simulated over wall time from the accepted poses (counted between the first and last pose of a

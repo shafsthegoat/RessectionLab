@@ -463,7 +463,7 @@ const SESSION_STEPS = [
   {id: 'j', name: 'Reset through the button and its confirmation', phase: 'reset'}];
 const SESSION_PHASES = ['idle', 'cut', 'hold-cut', 'fluid', 'exchange', 'bipolar', 'pause', 'reset'];
 const SESSION_LIMITS = {ticksPerSecond: 39.6, simulatedOverWall: .99, fps: 30, p95Ms: 100, minMatched: 20, memorySlopeMiBPerMin: 10,
-  memoryMinSpanS: 120, minWindowSeconds: 2, resetClockS: 6, resetIntervalS: 100, resetOverdueS: 150};
+  memoryMinSpanS: 120, minWindowSeconds: 2, resetClockS: 6, resetShortS: 180};
 
 /** One seeded cycle of the programme. Directions, depths and dwell vary with the seed; the same seed gives the same programme. */
 function sandboxCycle(seed, index) {
@@ -487,14 +487,23 @@ function sandboxCycle(seed, index) {
 }
 function sandboxProgramme(seed, cycles = 8) { return Array.from({length: cycles}, (_, index) => sandboxCycle(seed, index)); }
 
-/** A Reset is due at the end of every second cycle, and whenever the last start or Reset is at least `intervalS` behind
- * (so a 5-minute session has at least two). */
-function resetDue(cycleIndex, secondsSinceStartOrReset, intervalS = SESSION_LIMITS.resetIntervalS) {
-  return cycleIndex % 2 === 1 || secondsSinceStartOrReset >= intervalS;
+/** When the Resets of a session fall, as fractions of its duration (December 13 rule): two in a row at about 45 % and one more at
+ * about 85 %; a session shorter than 180 s has one, at 60 %. */
+function resetPlan(durationS) {
+  return durationS < SESSION_LIMITS.resetShortS ? [0.6] : [0.45, 0.45, 0.85];
 }
-
-/** The extra Reset that keeps a 5-minute session at two: due once this much time has passed since the start or the last Reset. */
-const resetOverdue = (secondsSinceStartOrReset, limitS = SESSION_LIMITS.resetOverdueS) => secondsSinceStartOrReset >= limitS;
+/** How many planned Resets are due now: those whose time (fraction of the duration) has passed, less those already done. A Reset
+ * waits for a safe point of the programme (never inside the A to B to A block); `slack` is how much later than planned it may still be
+ * taken at any other step boundary rather than waiting for the next safe one. */
+function resetsDue(durationS, elapsedS, done) {
+  const plan = resetPlan(durationS);
+  return Math.max(0, plan.filter(f => elapsedS >= f * durationS).length - done);
+}
+/** Whether a planned Reset is so late that it is taken at the next step boundary, safe point or not. */
+const resetOverdue = (durationS, elapsedS, done, slack = 0.15) => {
+  const plan = resetPlan(durationS);
+  return plan.length > done && elapsedS >= (plan[done] + slack) * durationS;
+};
 
 const countsOf = list => {
   const out = new Map();
@@ -636,7 +645,7 @@ function sessionGateText(rows) {
   return rows.map(r => `${r.status.padEnd(12)} ${r.gate}: ${r.measured} [target ${r.target}]${r.note ? ` (${r.note})` : ''}`);
 }
 
-module.exports = {SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetDue, resetOverdue, evaluatePersistence, combinePersistence,
+module.exports = {SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, resetOverdue, evaluatePersistence, combinePersistence,
   evaluateSessionGates, sessionGateText, GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
   memoryBreakdown, deriveTargets, scenarioPlan, gestureSchedule,
   staleGeometry, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};

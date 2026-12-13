@@ -419,7 +419,7 @@ export interface ToolChangePort {
   /** Resolve true when the hand's newest pose satisfies `ready`, false after `ms`. */
   whenHand(slot: EpisodeSlot, ready: (hand: HandNow) => boolean, ms: number): Promise<boolean>;
   /** The other hand, for the sentence that says what blocks a motion. */
-  other?(slot: EpisodeSlot): {inserted: boolean} | undefined;
+  other?(slot: EpisodeSlot): {inserted: boolean; holding?: boolean} | undefined;
   /** Where the hand's tool was working, remembered before it is withdrawn (null: it was not in the field). */
   working?(slot: EpisodeSlot): HandPose | null;
   /** Bring the new tool to the working point after the exchange (the same sequence as F): to where the old tool was working when it
@@ -479,12 +479,17 @@ const motionWords: Record<MotionKind, string> = {withdraw: 'withdraw', exchange:
 /** One sentence for a hand's refusal and, when the engine's reason has one, the remedy. `TOOL_COLLISION:<hand>` is the engine's
  * pair guard (surgical_engine.py, swept shaft against the other instrument at its current pose): a geometry law, so the remedy is
  * to withdraw that other hand first. Everything else keeps the engine's words, cleaned up. */
-export function refusalSentence(slot: string, motion: MotionKind, reason: string | null | undefined, other?: {inserted: boolean}): string {
+export function refusalSentence(slot: string, motion: MotionKind, reason: string | null | undefined, other?: {inserted: boolean; holding?: boolean}): string {
   const text = (reason ?? '').trim().replace(/^QUANTUM_CONTROL_(?:REJECTED|REFUSED):(?:left|right):\s*/, '');
   const name = handWord(slot), mate = otherSlot(slot);
   const collision = /^TOOL_COLLISION:(left|right)$/.exec(text);
   if (collision) {
     const hit = collision[1];
+    // A hand that holds tissue cannot simply be withdrawn: it is released first (G), then withdrawn.
+    const first = other?.holding ? `Release the ${hit} hand's hold (choose it, press G), withdraw it` : `Withdraw the ${hit} hand first (choose it, then Withdraw)`;
+    if (other?.holding) return motion === 'withdraw'
+      ? `The ${name} instrument cannot be withdrawn: its path out crosses the ${hit} instrument, which holds tissue. ${first}, then the ${name} hand.`
+      : `The ${name} instrument cannot ${motion === 'exchange' ? 'be changed' : 'get there'}: its path crosses the ${hit} instrument, which holds tissue. ${first}, then try again.`;
     return motion === 'withdraw'
       ? `The ${name} instrument cannot be withdrawn: its path out crosses the ${hit} instrument. Withdraw the ${hit} hand first (choose it, then Withdraw), then the ${name} hand.`
       : `The ${name} instrument cannot ${motion === 'exchange' ? 'be changed' : 'get there'}: its path crosses the ${hit} instrument. Withdraw the ${hit} hand first (choose it, then Withdraw), or move it clear, then try again.`;
@@ -518,7 +523,7 @@ export const bringLimits = {
   reachedMm: 1.5,
   /** The working point taken from another instrument's tip (the other hand, the prepared site) is shifted this far toward the hand's own
    * side, so the two tools do not meet at one point (a closing stroke there hit the other instrument: TOOL_COLLISION). */
-  separationMm: 8,
+  separationMm: 12,
 };
 const vec = (v: readonly number[]) => new Vector3(v[0], v[1], v[2]);
 const arr = (v: Vector3): Vec3 => [v.x, v.y, v.z];
@@ -627,7 +632,7 @@ export interface BringPort {
  * the steering speed cap. Every sweep is admitted or refused by the engine's own guards; a refusal says in words what it was and
  * where the hand was left. */
 export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: BringPlan, progress: (stage: BringStage) => void,
-  other: () => {inserted: boolean} | undefined = () => undefined): Promise<{ok: boolean; message: string | null; reachedMm?: number}> {
+  other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined): Promise<{ok: boolean; message: string | null; reachedMm?: number}> {
   const name = handWord(slot), now = port.hand(slot);
   if (!now) return {ok: false, message: 'The hand state is not available yet.'};
   if (now.grip || now.held) return {ok: false, message: `The ${name} hand still holds tissue. Release it (press G) first, then press F.`};

@@ -189,6 +189,7 @@ test('TOOL_COLLISION:<hand> is the pair guard of the engine: the card says which
   const w=refusalSentence('left','withdraw','TOOL_COLLISION:right',{inserted:true});
   assert.equal(w,'The left instrument cannot be withdrawn: its path out crosses the right instrument. Withdraw the right hand first (choose it, then Withdraw), then the left hand.');
   assert.doesNotMatch(w,/could not withdraw: right/);
+  assert.equal(refusalSentence('right','withdraw','TOOL_COLLISION:left',{inserted:true,holding:true}),'The right instrument cannot be withdrawn: its path out crosses the left instrument, which holds tissue. Release the left hand\'s hold (choose it, press G), withdraw it, then the right hand.');
   assert.match(refusalSentence('right','exchange','TOOL_COLLISION:left'),/The right instrument cannot be changed: its path crosses the left instrument\. Withdraw the left hand first/);
   assert.match(refusalSentence('left','withdraw','RELEASE_BEFORE_WITHDRAWAL'),/still holds tissue\. Release it \(press G\) first, then withdraw/);
   assert.match(refusalSentence('left','place','OPERATIVE_EXTERIOR_REQUIRED: clear the full instrument above the entry surface',{inserted:true}),/the right instrument may be in the way\. Withdraw the right hand first, then press F/);

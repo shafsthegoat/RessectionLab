@@ -903,7 +903,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const planned=planBring(slot,{pointer,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,
         site:handMemory.current.site,baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
-      const result=await bringToStandoff(bringPort(owner),slot,planned.plan,stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted}:undefined;});
+      const result=await bringToStandoff(bringPort(owner),slot,planned.plan,stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
       if(result.ok)anchorHand(owner,slot,planned.plan.point);
       if(result.ok&&handNotes.current.take(slot,{text:`At the working point (${workingSourceText[planned.plan.source]}) · ${bringLimits.standoffMm} mm clear`,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
@@ -923,7 +923,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const port:ToolChangePort={
       hand:name=>handNow(owner,name),
       send:goal=>sendGoalAndWait(owner,goal),
-      other:name=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted}:undefined;},
+      other:name=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;},
       working:name=>{const hand=handNow(owner,name);return hand?.inserted?{position:hand.position,quaternion:hand.quaternion}:null;},
       bring:async(name,working,progress)=>{
         const mate=handNow(owner,mateOf(name)),view=current.current.result?.view;
@@ -931,7 +931,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         const planned=planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,
           site:handMemory.current.site,baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
         if(!planned.ok)return {ok:false,message:planned.message};
-        const brought=await bringToStandoff(bringPort(owner),name,planned.plan,progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted}:undefined;});
+        const brought=await bringToStandoff(bringPort(owner),name,planned.plan,progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
         if(brought.ok)anchorHand(owner,name,planned.plan.point);
         return brought;
       },

@@ -198,16 +198,30 @@ test('the session programme is deterministic per seed and stays inside its range
   assert(new Set(s.sandboxProgramme(3, 8).map(c => c.siteA[0].azimuthDeg)).size > 3);
 });
 
-test('a Reset is due at the end of every second cycle and whenever a start or Reset is about 100 s old', () => {
-  assert.equal(s.resetDue(0, 60), false);
-  assert.equal(s.resetDue(1, 20), true);
-  assert.equal(s.resetDue(2, 100), true);
-  assert.equal(s.resetDue(2, 99), false);
+test('the Reset plan: two in a row at about 45 % and one more at about 85 %; a session under 180 s has one at 60 %', () => {
+  assert.deepEqual(s.resetPlan(300), [0.45, 0.45, 0.85]);
+  assert.deepEqual(s.resetPlan(180), [0.45, 0.45, 0.85]);
+  assert.deepEqual(s.resetPlan(179), [0.6]);
+  assert.deepEqual(s.resetPlan(120), [0.6]);
 });
 
-test('an extra Reset is due 150 s after the start or the last Reset', () => {
-  assert.equal(s.resetOverdue(149), false);
-  assert.equal(s.resetOverdue(150), true);
+test('Resets come due as the session passes their time, and the two at 45 % are due together', () => {
+  assert.equal(s.resetsDue(300, 134, 0), 0);
+  assert.equal(s.resetsDue(300, 135, 0), 2, 'both of the pair');
+  assert.equal(s.resetsDue(300, 135, 1), 1);
+  assert.equal(s.resetsDue(300, 254, 2), 0);
+  assert.equal(s.resetsDue(300, 255, 2), 1);
+  assert.equal(s.resetsDue(300, 400, 3), 0, 'never more than planned');
+  assert.equal(s.resetsDue(120, 71, 0), 0);
+  assert.equal(s.resetsDue(120, 72, 0), 1);
+  assert.equal(s.resetsDue(120, 119, 1), 0);
+});
+
+test('a planned Reset that is 15 % of the duration late is taken at the next step boundary', () => {
+  assert.equal(s.resetOverdue(300, 179, 0), false);
+  assert.equal(s.resetOverdue(300, 180, 0), true);
+  assert.equal(s.resetOverdue(300, 200, 3), false, 'none left to take');
+  assert.equal(s.resetOverdue(120, 90, 0), true);
 });
 
 const view = (o = {}) => ({removed: [1, 2, 3], removedSubSamples: 30, holds: {left: [7, 8]}, fluidMm3: 1.5, clockS: 0, stateId: 'x', ...o});
