@@ -1,0 +1,208 @@
+// The Sandbox's tool tray, the keys of a hand, the last effect of a hand and the session clock (src/sandbox.ts): everything
+// that decides what a person sees at the hand, without the engine.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {adjacentTool,changeTool,effectNote,extractGoal,goalNote,HandNotes,handKeys,handKeysText,holdingText,plainReason,sandboxClock,
+  sandboxHotkey,SessionClock,takeGoal,toolChangeText,toolGroups} from '../src/sandbox.ts';
+
+const catalog=[
+  {id:'cranial_drill',name:'Cranial drill',category:'Bone',effect:'burr'},{id:'cusa',name:'CUSA / ultrasonic aspirator',category:'Removal',effect:'remove'},
+  {id:'brain_retractor',name:'Brain retractor',category:'Manipulation',effect:'retract'},{id:'scalpel',name:'Scalpel',category:'Cutting',effect:'incise'},
+  {id:'tumor_forceps',name:'Tumor forceps',category:'Manipulation',effect:'grasp'},{id:'frazier_suction',name:'Frazier suction',category:'Fluid',effect:'suction'},
+  {id:'bipolar_forceps',name:'Bipolar forceps',category:'Energy',effect:'coagulate'},{id:'odd',name:'Odd tool',category:'Experimental',effect:'x'},
+  {id:'needle_driver',name:'Needle driver',category:'Closure',effect:'approximate'},{id:'dissector',name:'Microsurgical dissector',category:'Separation',effect:'dissect'}];
+
+test('the tray groups the catalogue by its own categories in surgical order, and names no tool itself',()=>{
+  const groups=toolGroups(catalog);
+  assert.deepEqual(groups.map(g=>g.category),['Bone','Removal','Cutting','Separation','Manipulation','Fluid','Energy','Closure','Experimental']);
+  assert.deepEqual(groups.find(g=>g.category==='Manipulation').tools.map(t=>t.id),['brain_retractor','tumor_forceps']);
+  assert.equal(groups.find(g=>g.category==='Removal').tools[0].short,'CUSA');
+  assert.equal(groups.find(g=>g.category==='Removal').tools[0].name,'CUSA / ultrasonic aspirator');
+  assert.deepEqual(toolGroups([]),[]);
+  assert.deepEqual(toolGroups([{id:'a',name:'A',category:''}]).map(g=>g.category),['Other']);
+});
+
+test('the bracket keys step through the tray in order and wrap',()=>{
+  const groups=toolGroups(catalog),ids=groups.flatMap(g=>g.tools.map(t=>t.id));
+  assert.equal(adjacentTool(groups,ids[0],1),ids[1]);
+  assert.equal(adjacentTool(groups,ids[0],-1),ids.at(-1));
+  assert.equal(adjacentTool(groups,ids.at(-1),1),ids[0]);
+  assert.equal(adjacentTool(groups,'gone',1),ids[0]);
+  assert.equal(adjacentTool([],'x',1),null);
+});
+
+test('Tab takes the other hand from the field or the steering pad only, never from a control that owns it',()=>{
+  const key=(code,target,extra={})=>({code,ctrlKey:false,metaKey:false,altKey:false,repeat:false,target,...extra});
+  const el=(tag,attrs={})=>({tagName:tag,getAttribute:name=>attrs[name]??null});
+  assert.equal(sandboxHotkey(key('Tab',el('BODY'))),'hand');
+  assert.equal(sandboxHotkey(key('Tab',el('DIV',{role:'application'}))),'hand');
+  assert.equal(sandboxHotkey(key('Tab',el('DIV',{'data-operative-steering':''}))),'hand');
+  assert.equal(sandboxHotkey(key('Tab',el('BUTTON'))),null,'a focused button keeps ordinary keyboard navigation');
+  assert.equal(sandboxHotkey(key('Tab',el('SELECT'))),null);
+  assert.equal(sandboxHotkey(key('Tab',el('BODY'),{shiftKey:true})),null);
+  assert.equal(sandboxHotkey(key('Tab',el('BODY'),{repeat:true})),null);
+  assert.equal(sandboxHotkey(key('BracketRight',el('BODY'))),'toolNext');
+  assert.equal(sandboxHotkey(key('BracketLeft',el('DIV'))),'toolPrevious');
+  assert.equal(sandboxHotkey(key('KeyK',el('BODY'))),'pause');
+});
+
+test('G, X and Space follow what the catalogue says each tool is',()=>{
+  const tool=id=>catalog.find(t=>t.id===id);
+  const retractor=handKeys(tool('brain_retractor'),false),forceps=handKeys(tool('tumor_forceps'),false),frazier=handKeys(tool('frazier_suction'),true);
+  const frazierOff=handKeys(tool('frazier_suction'),false),cusa=handKeys(tool('cusa'),false),unknown=handKeys(undefined,false);
+  assert.equal(retractor.take.type,'hold');assert.equal(retractor.extract,false);
+  assert.equal(forceps.take.type,'grasp');assert.equal(forceps.extract,true);
+  assert.equal(frazier.take.type,'suction');assert.equal(frazier.take.momentary,true);
+  assert.equal(frazierOff.take,null,'suction grip needs the declared traction model');
+  assert.equal(cusa.take,null);assert.equal(cusa.extract,false);assert.equal(unknown.take,null);
+  assert.equal(cusa.apply,'removes tissue');assert.equal(handKeys(tool('bipolar_forceps'),false).apply,'coagulates');
+  // retractor hold: the goal names no path
+  const hold=takeGoal(retractor,'left',false,{});
+  assert.deepEqual(hold,{kind:'hold',slot:'left'});
+  assert.ok(!('path' in hold)&&!('pose' in hold));
+  assert.deepEqual(takeGoal(retractor,'left',true,{}),{kind:'release',slot:'left'},'G again releases');
+  // grasp takes the tool's own default jaw opening; X extracts only while held
+  assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5}),{kind:'grasp',slot:'right',parameters:{jawOpeningMm:2.5}});
+  assert.deepEqual(takeGoal(forceps,'right',true,{jawOpeningMm:2.5}),{kind:'release',slot:'right'});
+  assert.equal(extractGoal(forceps,'right',false),null);
+  assert.deepEqual(extractGoal(forceps,'right',true),{kind:'extract',slot:'right'});
+  assert.equal(extractGoal(retractor,'left',true),null,'a retractor does not extract');
+  assert.equal(takeGoal(frazier,'left',false,{}),null,'suction grip is a held key owned by LiveManipulation');
+  assert.equal(takeGoal(cusa,'left',false,{}),null);
+  assert.match(handKeysText(forceps,false),/Space \(hold\) grasps · G grasps tissue · X extracts/);
+  assert.match(handKeysText(retractor,true),/G releases/);
+  assert.match(handKeysText(frazier,false),/G \(hold\) grips tissue/);
+});
+
+test('a hand that holds something says so, from the engine pose flags',()=>{
+  const retractor=handKeys(catalog.find(t=>t.id==='brain_retractor'),false);
+  assert.equal(holdingText('Brain retractor',retractor,{grip:false,held:true}),'Holding · tissue held by the retractor (Brain retractor)');
+  assert.equal(holdingText('Brain retractor',retractor,{grip:false,held:false}),null);
+  assert.equal(holdingText('CUSA / ultrasonic aspirator',handKeys(catalog[1],false),{grip:true,held:false}),'Holding · tissue (CUSA)');
+  assert.equal(holdingText('x',retractor,undefined),null);
+});
+
+test('the last effect of a hand reads what physically happened, from the engine rows',()=>{
+  const row=over=>({inputSeq:1,slot:'right',revision:5,status:'accepted',operation:'apply',...over});
+  assert.equal(effectNote(row({removedSubSamples:12,removedCells:0}),{effect:'remove'}).text,'Removed tissue.');
+  assert.equal(effectNote(row({removedCells:3,aspiratedMm3:.4567}),{effect:'remove'}).text,'Removed tissue · aspirated 0.46 mm³.');
+  assert.equal(effectNote(row({aspiratedMm3:1.2}),{effect:'suction'}).text,'Aspirated 1.20 mm³.');
+  assert.deepEqual(effectNote(row({noEffectReason:'No compatible structure intersected by the working tip'}),{effect:'coagulate'}),
+    {text:'Nothing happened: No compatible structure intersected by the working tip.',tone:'none'});
+  assert.equal(effectNote(row({noEffectReason:'NO_TISSUE_IN_CUTTING_REGION'}),{effect:'remove'}).text,'Nothing happened: no tissue in the cutting region.');
+  assert.equal(effectNote(row({status:'refused',noEffectReason:'EPISODE_PAUSED',operation:undefined})).text,'Refused: the session is paused.');
+  assert.equal(effectNote(row({status:'refused',noEffectReason:'The hand must be withdrawn before an exchange',operation:'exchange'})).tone,'refused');
+  assert.equal(effectNote(row({operation:'move',movedMm:.4,contactStop:'Contact limit reached.'})).text,'Stopped at contact.');
+  assert.equal(effectNote(row({operation:'move',movedMm:.4})),null,'a plain move is not an effect worth saying');
+  assert.equal(effectNote(row({operation:'move',noEffectReason:'TARGET_ALREADY_REACHED'})),null);
+  assert.equal(effectNote(row({status:'cancelled'})),null);assert.equal(effectNote(row({status:'superseded'})),null);
+  assert.equal(effectNote(row({toolStateChanged:true}),{effect:'coagulate'}).text,'Coagulated tissue.');
+  assert.equal(effectNote(row({}),{effect:'coagulate'}).text,'Coagulated tissue.');
+  assert.equal(effectNote(row({}),{effect:'dissect'}).text,'Applied · nothing measurable changed.');
+});
+
+test('a discrete goal says what it did; a refusal carries the engine reason in plain words',()=>{
+  const done=goal=>goalNote({goal,status:'done',outcomeClass:'accepted'});
+  assert.equal(done('hold').text,'Hold taken.');assert.equal(done('grasp').text,'Grasp taken.');assert.equal(done('release').text,'Released.');
+  assert.equal(done('extract').text,'Extracted.');assert.equal(done('exchange').text,'Instrument exchanged.');
+  assert.equal(done('move'),null,'a steering goal that ended normally says nothing');
+  assert.equal(goalNote({goal:'hold',status:'done',outcomeClass:'accepted'},true).text,'Hold requested · nothing was held.');
+  assert.deepEqual(goalNote({goal:'grasp',status:'refused',outcomeClass:'refused-other',reason:'EPISODE_GOAL_INVALID: kind'}),{text:'Refused: kind.',tone:'refused'});
+  assert.equal(goalNote({goal:'exchange',status:'refused',outcomeClass:'refused-tool',reason:null}).text,'Refused: the instrument is not in the right state.');
+  assert.equal(goalNote({goal:'move',status:'cancelled',outcomeClass:null}),null);
+  assert.equal(goalNote({goal:'move',status:'done',outcomeClass:'contact-stop'}).text,'Stopped at contact.');
+  assert.equal(plainReason('TOOL_STATE_ALREADY_SET'),'the instrument was already in that state');
+  assert.equal(plainReason('SOME_NEW_CODE'),'some new code');
+  assert.equal(plainReason('EPISODE_X: the thing failed'),'the thing failed');
+  assert.equal(plainReason(null),'the engine gave no reason');
+});
+
+test('an effect shows for a few seconds and then fades to neutral; a repeat only refreshes it',()=>{
+  const notes=new HandNotes();
+  assert.equal(notes.take('right',{text:'Removed tissue.',tone:'effect'},1000),true);
+  assert.equal(notes.get('right',1000+HandNotes.fadeMs-1).text,'Removed tissue.');
+  assert.equal(notes.get('right',1000+HandNotes.fadeMs),null,'faded');
+  assert.equal(notes.get('left',1000),null,'the other hand is neutral');
+  assert.equal(notes.take('right',{text:'Removed tissue.',tone:'effect'},9000),true,'after a fade the same words are news again');
+  assert.equal(notes.take('right',{text:'Removed tissue.',tone:'effect'},10000),false,'a repeat while showing is not a change');
+  assert.equal(notes.get('right',10000+HandNotes.fadeMs-1).text,'Removed tissue.','and it refreshed the time');
+  assert.equal(notes.take('right',null,10500),false);
+  assert.equal(notes.nextFade(10000),HandNotes.fadeMs);
+  notes.clear();assert.equal(notes.get('right',10000),null);assert.equal(notes.nextFade(10000),null);
+});
+
+// --- the one-click tool change ------------------------------------------------------------------------------------------
+function fake(hand,results={}){
+  const calls=[],progress=[],state={...hand};
+  const port={hand:()=>({...state}),
+    async send(goal){calls.push(goal.kind);const r=results[goal.kind]??{ok:true,status:'done',reason:null};
+      if(r.ok&&goal.kind==='withdraw')state.inserted=false;if(r.ok&&goal.kind==='exchange')state.instrument=goal.instrument;
+      if(r.ok&&goal.kind==='deactivate')state.active=false;return r;},
+    async whenHand(_slot,ready){return ready({...state});}};
+  return {port,calls,progress,run:(to='bipolar_forceps')=>changeTool(port,'right',to,stage=>progress.push(stage),id=>id==='cusa'?'CUSA':id)};
+}
+const inserted={instrument:'cusa',inserted:true,active:false,grip:false,held:false};
+
+test('an inserted hand is withdrawn first and then exchanged, saying each step',async()=>{
+  const t=fake(inserted),result=await t.run();
+  assert.deepEqual(t.calls,['withdraw','exchange']);
+  assert.deepEqual(t.progress,['withdrawing','exchanging']);
+  assert.deepEqual(result,{ok:true,message:null});
+  assert.equal(toolChangeText.withdrawing,'Withdrawing…');assert.equal(toolChangeText.exchanging,'Exchanging…');
+});
+
+test('a withdrawn hand exchanges at once; an active one is switched off first; the same tool is nothing to do',async()=>{
+  let t=fake({...inserted,inserted:false});await t.run();assert.deepEqual(t.calls,['exchange']);
+  t=fake({...inserted,active:true});await t.run();assert.deepEqual(t.calls,['deactivate','withdraw','exchange']);assert.deepEqual(t.progress,['deactivating','withdrawing','exchanging']);
+  t=fake(inserted);assert.deepEqual(await t.run('cusa'),{ok:true,message:null});assert.deepEqual(t.calls,[]);
+  assert.equal((await changeTool({hand:()=>null},'left','cusa',()=>{})).ok,false);
+});
+
+test('a hand that holds tissue is not changed: it says what to do first and sends nothing',async()=>{
+  for(const held of [{held:true},{grip:true}]){
+    const t=fake({...inserted,...held}),result=await t.run();
+    assert.equal(result.ok,false);assert.match(result.message,/Release the held tissue first \(press G\)/);
+    assert.deepEqual(t.calls,[]);
+  }
+});
+
+test('an engine refusal is told in its own words and says where the hand was left',async()=>{
+  let t=fake(inserted,{withdraw:{ok:false,status:'refused',reason:'WITHDRAW_BLOCKED_BY_CONTACT'}}),r=await t.run();
+  assert.deepEqual(t.calls,['withdraw']);
+  assert.match(r.message,/right hand could not withdraw: withdraw blocked by contact\./);
+  assert.match(r.message,/partly withdrawn; choose the tool again/);
+  t=fake({...inserted,inserted:false},{exchange:{ok:false,status:'refused',reason:'Instrument is not in the catalogue'}});r=await t.run();
+  assert.match(r.message,/right hand could not exchange tools: Instrument is not in the catalogue\./);
+  assert.match(r.message,/withdrawn and still holds the CUSA/);
+  t=fake({...inserted,active:true},{deactivate:{ok:false,status:'refused',reason:null}});r=await t.run();
+  assert.deepEqual(t.calls,['deactivate']);assert.match(r.message,/could not switch off: the engine gave no reason\./);
+});
+
+test('a change stopped partway by Pause or Reset says so instead of failing silently',async()=>{
+  const t=fake(inserted,{withdraw:{ok:false,status:'cancelled',reason:null}}),r=await t.run();
+  assert.equal(r.ok,false);assert.match(r.message,/^Stopped while withdrawing\. The right hand is partly withdrawn/);
+  const u=fake({...inserted,inserted:false},{exchange:{ok:false,status:'replaced',reason:null}});
+  assert.match((await u.run()).message,/^Stopped while exchanging\./);
+  const stuck=fake(inserted);stuck.port.whenHand=async()=>false;
+  assert.match((await stuck.run()).message,/still reads as inserted/);
+});
+
+// --- the session clock --------------------------------------------------------------------------------------------------
+test('the Sandbox clock is monotonic across pause, leaving, an episode restart, and zero again only after a reset',()=>{
+  const clock=new SessionClock();
+  // The engine's cumulative clock is 3600 s at the prepared start; the first episode's own clock starts at 0.
+  assert.ok(Math.abs(clock.take({elapsedSeconds:3600.025,simulatedS:.025})-.025)<1e-9);
+  assert.ok(Math.abs(clock.take({elapsedSeconds:3612,simulatedS:11.975})-12)<1e-9);
+  assert.ok(Math.abs(clock.read(3612)-12)<1e-9,'the viewer chip reads the same seconds as the panel');
+  // pause: no ticks, the same poses; leaving and coming back keeps the episode (or restarts it on the same state)
+  assert.ok(Math.abs(clock.take({elapsedSeconds:3612,simulatedS:11.975})-12)<1e-9);
+  // the wall budget ended the episode and a new one starts on the same state: its own clock restarts at 0 but the session's goes on
+  assert.ok(Math.abs(clock.take({elapsedSeconds:3612.025,simulatedS:.025})-12.025)<1e-9,'a restarted episode continues the session clock');
+  assert.ok(Math.abs(clock.take({elapsedSeconds:3630,simulatedS:18})-30)<1e-9);
+  // a reset returns to the prepared start (the engine's clock is 3600 again) under a new episode
+  clock.reset();
+  assert.equal(clock.read(3600),null,'unknown until the first pose of the new episode');
+  assert.ok(Math.abs(clock.take({elapsedSeconds:3600.025,simulatedS:.025})-.025)<1e-9,'back to zero');
+  assert.equal(sandboxClock(5,10),0,'never negative');
+  assert.equal(sandboxClock(null,10),null);assert.equal(sandboxClock(5,undefined),null);
+});

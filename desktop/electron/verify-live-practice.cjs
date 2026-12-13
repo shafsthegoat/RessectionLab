@@ -1684,7 +1684,12 @@ app.on('browser-window-created', (_, win) => {
       report.gpu = app.getGPUFeatureStatus();
       await until("!!document.querySelector('.rl-viewer canvas') && !document.querySelector('.viewer-loading')", 300000);
       const enterAt = wall();
-      // --sandbox lands in the Sandbox at launch; everything else enters Rehearse from the rail.
+      // --sandbox lands in the Sandbox at launch; everything else enters Rehearse from the rail. The words shown while the
+      // prepared field opens are sampled, so a stretch with nothing to say would show.
+      if (sandboxMode) await js(`(()=>{const seen=window.__openingSeen=[];const t0=performance.now();window.__openingTimer=setInterval(()=>{
+        const e=document.querySelector('.sandbox-panel, .sandbox-empty');
+        const text=[...(e?.querySelectorAll('[role=status]')??[])].map(n=>n.textContent.trim()).join(' | ').slice(0,120);
+        if(seen.at(-1)?.text!==text)seen.push({atMs:Math.round(performance.now()-t0),text});},100);return true})()`);
       if (!sandboxMode) await press('Rehearse');
       // A prepared package resumes on entry. Other checkpoints and verified sources have explicit controls.
       const resumeLabel = 'Resume saved state for practice', verifiedLabel = 'Practice from this verified state';
@@ -1721,6 +1726,7 @@ app.on('browser-window-created', (_, win) => {
       if (!sandboxMode) await ready(resumed.stateId);
       else await until("document.querySelector('[aria-label=\"Sandbox controls\"]')?.dataset.sandboxRun==='running'", 300000);
       report.resume.clickToVisibleMs = wall() - resumeAt;
+      if (sandboxMode) report.sandboxOpening = await js('(()=>{clearInterval(window.__openingTimer);return window.__openingSeen})()');
       console.log('saved state', report.resume.position, 'admitted in', Math.round(report.resume.clickToVisibleMs), 'ms');
       persist();
       report.labels = await js(`({stepping:document.querySelector('[aria-label="Stepping law"]')?.textContent,

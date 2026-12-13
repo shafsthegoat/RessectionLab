@@ -41,14 +41,17 @@ test('hotkeys belong to the Sandbox only when no field owns the key',()=>{
 
 test('the status line follows the engine state and is honest about time',()=>{
   const status=(episode,over={})=>sandboxStatus({episode,intent:'run',pausing:false,resetting:false,ending:false,...over});
-  assert.deepEqual(status(null),{run:'starting',text:'Starting',clock:null});
+  assert.deepEqual(status(null),{run:'starting',text:'Starting…',clock:null});
   assert.equal(status({paused:false,behind:false,simulatedS:12.34}).text,'Running · real time');
   assert.equal(status({paused:false,behind:false,simulatedS:12.34}).clock,'12.3 s simulated');
   assert.equal(status({paused:false,behind:true,simulatedS:1}).text,'Running · slower than real time');
   assert.equal(status({paused:true,behind:false,simulatedS:3}).run,'paused');
   assert.equal(status({paused:false,behind:false,simulatedS:3},{pausing:true}).run,'pausing');
-  assert.equal(status({paused:false,behind:false,simulatedS:3},{pausing:true}).text,'Pausing');
-  assert.equal(status(null,{intent:'paused'}).text,'Paused · simulation stopped');
+  assert.equal(status({paused:false,behind:false,simulatedS:3},{pausing:true}).text,'Pausing…');
+  assert.equal(status(null,{intent:'paused'}).text,'Paused','a stopped episode reads simply Paused');
+  assert.equal(status(null,{intent:'paused',clockS:41.26}).clock,'41.3 s simulated','and keeps the session clock');
+  assert.equal(status({paused:true,behind:false,simulatedS:2},{clockS:41.26}).clock,'41.3 s simulated','the session clock wins over the episode clock');
+  assert.equal(status(null,{resetting:true}).text,'Resetting…');
   assert.equal(status({paused:false,behind:false,simulatedS:3},{resetting:true}).clock,null);
   assert.equal(status({paused:false,behind:false,simulatedS:null}).clock,null);
 });

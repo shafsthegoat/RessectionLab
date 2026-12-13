@@ -387,7 +387,7 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
       data-practice-active={practice} data-sandbox="">
       {!view||!practice?<>
         <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
-        {c.pending&&<p role="status">Opening the prepared field…</p>}
+        {!(!c.pending&&!view&&c.error)&&<p role="status">Opening the prepared field…</p>}
         {!c.pending&&!view&&c.error&&<section className="practice-entry"><p role="status">The prepared field could not be opened.</p>
           <button onClick={()=>void c.run('resumeSavedState',{retainBaseline:true})}>Try again</button></section>}
       </>:<>

@@ -152,7 +152,7 @@ export class EpisodeFieldConsumer {
 // --- goals ----------------------------------------------------------------------------------------------------------
 export interface EpisodePose {position:[number,number,number];quaternion:[number,number,number,number]}
 /** A goal (surgical_episode_loop.validate_goal); `pose` for place and move, `velocityMmPerSecond` for steer. */
-export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'release'|'activate'|'deactivate'|'withdraw'|'exchange';
+export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'release'|'activate'|'deactivate'|'withdraw'|'exchange'|'grasp'|'extract';
   slot:EpisodeSlot;pose?:EpisodePose;velocityMmPerSecond?:[number,number,number];apply?:boolean;parameters?:Record<string,number>;
   speedMmPerSecond?:number;angularDegPerSecond?:number;pivot?:[number,number,number]|null;seconds?:number;distanceMm?:number;instrument?:string}
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}

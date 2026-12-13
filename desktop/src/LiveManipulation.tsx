@@ -7,11 +7,14 @@ import type {SurgicalController} from './use-surgical';
 import {amount} from './SurgicalOutcomeSummary';
 import {aspirationParameterSpecs, suctionGripAvailable} from './cusa-research';
 import {episodeOutcomeText} from './surgical-episode';
+import type {EpisodeSlot} from './surgical-episode';
+import {extractGoal,handKeys,handKeysText,takeGoal} from './sandbox';
 
 type Drag = {surface: HTMLElement; id: number; x: number; y: number; tilt: boolean; lastDelta: [number, number]};
 type PlanarEndpoint = PlanarEndpointBinding & {surface: HTMLElement; id: number; origin: [number, number]; sample: [number, number] | null};
 type InputOwner = {controller: AbortController; kind: 'steer' | 'grip'; finishing: boolean; gripReleaseContext?: string};
 const gripKey = 'KeyG';
+const extractKey = 'KeyX';
 const gripRenewalMs = 250;
 const completedDragWindowMs = 750;
 const endpointDeliveryWindowMs = 120;
@@ -51,8 +54,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   const available = (!!c.liveLoopAvailable && view?.steppingModelV1?.revision === 2) ||
     (!!c.episodeAvailable && view?.steppingModelV1?.revision === 3);
   const canGrip = suctionGripAvailable(view, c.slot);
-  const latest = useRef({c, blocked, params, canGrip});
-  latest.current = {c, blocked, params, canGrip};
+  // Sandbox only (`armed` is set): the keys of the selected tool come from the catalogue (sandbox.ts handKeys). G takes and
+  // releases a retained hold (retractor hold, grasp) and X extracts; Frazier suction keeps its held-key grip.
+  const keys = armed === undefined ? null : handKeys(view?.catalog.find(t => t.id === slot?.instrument), canGrip);
+  const latest = useRef({c, blocked, params, canGrip, keys});
+  latest.current = {c, blocked, params, canGrip, keys};
   const active = heldDirections(live.current.keys);
   const hasMotion = (directions: ReturnType<typeof heldDirections>) =>
     directions.axial !== 0 || directions.planar.some(Boolean) || (directions.roll !== 0 && !live.current.pivot);
@@ -299,14 +305,27 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
 
   function keyDown(event: KeyboardEvent) {
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
-    const s = live.current, {c, params, canGrip} = latest.current;
+    const s = live.current, {c, params, canGrip, keys} = latest.current;
     const slot = c.view?.slots[c.slot];
+    const retained = !!keys?.take && !keys.take.momentary;
     if (!slot || !(steerKeys.has(event.code) || event.code.startsWith('Shift') ||
-      event.code === 'Escape' || event.code === 'KeyP' || (event.code === gripKey && canGrip))) return;
+      event.code === 'Escape' || event.code === 'KeyP' || (event.code === gripKey && (canGrip || retained)) ||
+      (event.code === extractKey && !!keys?.extract))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     s.planarEndpoint = null;
     if (event.code === 'Escape') { s.inputAt=event.timeStamp;stop(); return; }
+    if ((event.code === gripKey && retained) || event.code === extractKey) {
+      // A retained hold is a discrete goal of the hand (not a held gesture): G takes it, G again releases it, X extracts.
+      if (event.repeat) return;
+      const hands = c.view?.episodeDisplay?.hands[c.slot], held = !!hands && (hands.held || hands.grip);
+      const name = c.slot as EpisodeSlot;
+      const grasp = slot.parameters?.jawOpeningMm ?? params.jawOpeningMm;
+      const goal = event.code === gripKey ? takeGoal(keys!, name, held, grasp === undefined ? {} : {jawOpeningMm: grasp}) : extractGoal(keys!, name, held);
+      if (goal) c.runEpisodeControl(goal, event.timeStamp);
+      else if (event.code === extractKey) setStatus('Grasp tissue first (G), then X extracts it.');
+      return;
+    }
     if (event.repeat || s.keys.has(event.code)) return;
     s.completedDrag = null;
     if (event.code === 'KeyP') { togglePivot(); return; }
@@ -568,12 +587,14 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       {engaged&&slot.instrument==='frazier_suction'&&view?.steppingModelV1?.revision===3&&!canGrip&&
         <span>Suction grip requires a declared traction model in this checkpoint.</span>}
     </div>
+    {keys && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held)}</p>}
     {gripRunning && slot.active && <p role="status" className="practice-pose">{held ? liveHand ? 'Tissue held' : `Tissue held · ${heldCellCount} source cell${heldCellCount === 1 ? '' : 's'}` :
       liveHand&&gripOutcome ? `No purchase · ${gripOutcome}` : 'Vacuum on · awaiting tissue contact'}</p>}
     {requested && <p className="practice-pose">Requested tip {coordinates(requested.position)} mm RAS · gap {amount(gap!.mm, 2)} mm, {amount(gap!.deg, 1)}°
       {atRequestLimit && ' · request at limit'}{active.act && !gripRunning && ' · Apply held'}</p>}
     {pivot && <p className="practice-pose">Pivot {coordinates(pivot)} mm RAS</p>}
-    {engineStop && engineStop !== status && <p className="surgical-warning">{engineStop}</p>}
-    {status && !(gripRunning && slot.active && s.keys.has(gripKey)) && <p role="status" className="practice-hold-status">{status}</p>}
+    {armed === undefined && engineStop && engineStop !== status && <p className="surgical-warning">{engineStop}</p>}
+    {status && !(gripRunning && slot.active && s.keys.has(gripKey)) && (armed === undefined || s.owner || /unavailable|failed|Set a positive|Grasp tissue first/.test(status)) &&
+      <p role="status" className="practice-hold-status">{status}</p>}
   </section>;
 }

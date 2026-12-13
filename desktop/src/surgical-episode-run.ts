@@ -3,7 +3,7 @@
 // acknowledgements as `episodeInput` without waiting for answers, applies POSE and FIELD frames as they arrive and
 // hands the displayed view to the app. Nothing moves without a tick: the drawn hands are the newest POSE, the drawn
 // fields the newest applied FIELD message.
-import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
+import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type EpisodeInputEffect,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED} from './surgical-state-stream.ts';
@@ -19,7 +19,9 @@ export interface EpisodeApi {
 }
 export interface EpisodeSummary {status:string;reason:string|null;stateId:string;position:number;ticks:number;ticksPerSecond:number;simulatedOverWall:number;[key:string]:unknown}
 export interface EpisodeInputReceipt {episodeId:string;accepted:boolean;inputSeq:number|null}
-export interface EpisodeGoalEvent {revision:number;slot:string;goal:string;status:string;outcomeClass:string|null;inputSeq:number|null;setSeq:number|null;at:number}
+export interface EpisodeGoalEvent {revision:number;slot:string;goal:string;status:string;outcomeClass:string|null;inputSeq:number|null;setSeq:number|null;at:number;
+  /** The engine's own words for a refusal or a stop, when the goal event carries them. */
+  reason?:string|null}
 /** The engine's confirmation of a mailbox pause or resume (`paused`: the hands it released; `resumed`: no catch-up owed). */
 export interface EpisodeControlEvent {kind:'paused'|'resumed';revision:number;inputSeq:number|null;simulatedS:number|null;deactivated:string[]}
 export interface EpisodeRequestedView {revision:number;inputSeq:number;view?:Record<string,unknown>;error?:{code:string;message:string}}
@@ -78,14 +80,17 @@ export class EpisodeRun {
   private readonly onPose:(pose:AcceptedPose)=>void;
   private readonly onGoal:(event:EpisodeGoalEvent)=>void;
   private readonly onControl?:(event:EpisodeControlEvent)=>void;
+  private readonly onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;
+  /** The newest engine effect rows by mailbox sequence (a refusal's reason lives here). Bounded. */
+  private readonly effectsBySeq=new Map<number,EpisodeInputEffect>();
   private readonly measure:boolean;
   /** The engine's own pause state: set by its `paused` event, cleared by `resumed` (never by a local request). */
   paused=false;
   /** A discarded run applies nothing to the display: its remaining FIELD frames are only acknowledged until it ends. */
   discarded=false;
   constructor(options:{api:EpisodeApi;base:SurgicalView;onView:(view:SurgicalView,pose:AcceptedPose|null)=>void;onPose:(pose:AcceptedPose)=>void;
-    onGoal:(event:EpisodeGoalEvent)=>void;onControl?:(event:EpisodeControlEvent)=>void;id?:string;measure?:boolean}){
-    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onControl=options.onControl;
+    onGoal:(event:EpisodeGoalEvent)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
+    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onControl=options.onControl;this.onEffects=options.onEffects;
     this.id=options.id??'surgical-'+crypto.randomUUID();
     this.measure=options.measure??true;
     this.sender=new EpisodeGoalSender((command,entry)=>this.post(command,entry));
@@ -152,6 +157,8 @@ export class EpisodeRun {
     this.viewRequest=null;
     request.resolve(request.entry.refused?null:this.viewEvent);
   }
+  /** The engine's effect row of a mailbox command, if it has arrived. */
+  effectOf(seq:number|null){return seq===null?undefined:this.effectsBySeq.get(seq);}
   get pendingSlotGeometry(){return [...this.geometryDirty.keys()];}
   private needSlotGeometry(name:string,revision:number,exchange=false){
     if(exchange){delete this.slotGeometry[name];this.geometryIntent.delete(name);}
@@ -332,8 +339,16 @@ export class EpisodeRun {
       catch(cause){this.protocolError(cause);return;}
       this.schedule();
     }
-    else if(kind==='inputEffects'&&this.measure){
-      try{for(const effect of decodeEpisodeInputEffects(live))this.meter.effect(effect);}
+    else if(kind==='inputEffects'&&(this.measure||this.onEffects)){
+      try{
+        const effects=decodeEpisodeInputEffects(live);
+        if(this.measure)for(const effect of effects)this.meter.effect(effect);
+        for(const effect of effects){
+          this.effectsBySeq.set(effect.inputSeq,effect);
+          if(this.effectsBySeq.size>64)this.effectsBySeq.delete(this.effectsBySeq.keys().next().value!);
+        }
+        this.onEffects?.(effects,performance.now());
+      }
       catch(cause){this.protocolError(cause);}
     }
     else if(kind==='inputTiming'&&this.measure){
@@ -377,7 +392,8 @@ export class EpisodeRun {
       this.resolveView();
     }else if(kind==='goal'){
       const event:EpisodeGoalEvent={revision:Number(live.revision),slot:String(live.slot),goal:String(live.goal),status:String(live.status),
-        outcomeClass:typeof live.outcomeClass==='string'?live.outcomeClass:null,inputSeq:sequence(live.inputSeq),setSeq:sequence(live.setSeq),at:performance.now()};
+        outcomeClass:typeof live.outcomeClass==='string'?live.outcomeClass:null,inputSeq:sequence(live.inputSeq),setSeq:sequence(live.setSeq),at:performance.now(),
+        ...(typeof live.reason==='string'?{reason:live.reason}:{})};
       if(event.setSeq!==null){
         this.ended.add(event.setSeq);
         this.outcomeBySequence.set(event.setSeq,event);

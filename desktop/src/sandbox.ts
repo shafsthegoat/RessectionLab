@@ -1,7 +1,8 @@
 // Pure helpers of the Sandbox mode of Rehearse (docs/desktop-workflow.md "Sandbox"). The Sandbox is the Rehearse tab
 // with a `sandbox` flag: one useSurgical hook, one episode controller, one LiveManipulation, one viewer. Nothing here
 // touches React, the DOM or the bridge; the hook injects the port that does.
-import type {SurgicalResponse} from './surgical-types';
+import type {SurgicalResponse,SurgicalTool} from './surgical-types';
+import type {EpisodeGoal,EpisodeInputEffect,EpisodeSlot} from './surgical-episode';
 
 export type SandboxInputMode = 'operate' | 'navigate';
 
@@ -51,29 +52,64 @@ export function exchangeBlock(slot: {inserted: boolean; active: boolean} | undef
 }
 
 /** Sandbox hotkeys, acted on only when no field, select or button owns the key. Mouse and the steering keys stay with
- * LiveManipulation (arrows, W/S, Q/E, Space, G, P, Escape). */
+ * LiveManipulation (arrows, W/S, Q/E, Space, G, X, P, Escape). Tab takes the other hand and [ ] step through the tool tray;
+ * a focused button keeps Tab for ordinary keyboard navigation. */
 export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean;
-  target?: unknown}): 'mode' | 'pause' | null {
+  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'toolNext' | 'toolPrevious' | null {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return null;
-  const target = event.target as {tagName?: string; isContentEditable?: boolean} | null | undefined;
+  const target = event.target as {tagName?: string; isContentEditable?: boolean; getAttribute?: (name: string) => string | null} | null | undefined;
   const tag = target?.tagName?.toUpperCase();
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target?.isContentEditable) return null;
-  return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : null;
+  if (event.code === 'Tab') {
+    // Tab moves between hands from the field, the steering pad or the page itself; anywhere else it is keyboard navigation.
+    const steering = target?.getAttribute?.('role') === 'application' || target?.getAttribute?.('data-operative-steering') !== undefined &&
+      target?.getAttribute?.('data-operative-steering') !== null;
+    return !event.shiftKey && (!tag || tag === 'BODY' || steering) ? 'hand' : null;
+  }
+  return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'BracketRight' ? 'toolNext'
+    : event.code === 'BracketLeft' ? 'toolPrevious' : null;
 }
 
 export type SandboxRun = 'starting' | 'running' | 'pausing' | 'paused' | 'resetting' | 'ending';
 
-/** The status line: the state the engine reported plus the simulated clock; honest about a slower-than-real-time tick. */
+/** The status line: only whether the session is running or paused, the session clock and, when it is true, that the
+ * engine is slower than real time. What a hand just did is shown on its own card (HandNotes). */
 export function sandboxStatus(state: {episode: {paused?: boolean; behind: boolean; simulatedS?: number | null} | null; intent: 'run' | 'paused';
-  pausing: boolean; resetting: boolean; ending: boolean}): {run: SandboxRun; text: string; clock: string | null} {
+  pausing: boolean; resetting: boolean; ending: boolean; clockS?: number | null}): {run: SandboxRun; text: string; clock: string | null} {
   const e = state.episode;
-  const clock = e?.simulatedS != null && Number.isFinite(e.simulatedS) ? `${e.simulatedS.toFixed(1)} s simulated` : null;
-  if (state.ending) return {run: 'ending', text: 'Ending', clock};
-  if (state.resetting) return {run: 'resetting', text: 'Resetting', clock: null};
+  const seconds = state.clockS !== undefined ? state.clockS : e?.simulatedS;
+  const clock = seconds != null && Number.isFinite(seconds) ? sandboxClockText(seconds) : null;
+  if (state.ending) return {run: 'ending', text: 'Ending…', clock};
+  if (state.resetting) return {run: 'resetting', text: 'Resetting…', clock: null};
   if (e?.paused) return {run: 'paused', text: 'Paused', clock};
-  if (state.pausing) return {run: 'pausing', text: 'Pausing', clock};
-  if (!e) return state.intent === 'paused' ? {run: 'paused', text: 'Paused · simulation stopped', clock: null} : {run: 'starting', text: 'Starting', clock: null};
+  if (state.pausing) return {run: 'pausing', text: 'Pausing…', clock};
+  if (!e) return state.intent === 'paused' ? {run: 'paused', text: 'Paused', clock} : {run: 'starting', text: 'Starting…', clock};
   return {run: 'running', text: e.behind ? 'Running · slower than real time' : 'Running · real time', clock};
+}
+
+/** The Sandbox clock of one session. Its origin is the engine's cumulative clock at the prepared start: the first pose of the
+ * first episode gives it (`elapsedSeconds - simulatedS`). Later episodes of the same session (after a restart) read the same
+ * origin, so the clock only goes forward; `reset` is the one thing that returns it to the start. */
+export class SessionClock {
+  private origin: number | null = null;
+  take(pose: {elapsedSeconds: number; simulatedS: number}): number | null {
+    if (this.origin === null && Number.isFinite(pose.elapsedSeconds) && Number.isFinite(pose.simulatedS)) this.origin = pose.elapsedSeconds - pose.simulatedS;
+    return sandboxClock(pose.elapsedSeconds, this.origin);
+  }
+  /** The chip of the viewer: the engine's cumulative seconds as session seconds (null until the origin is known). */
+  read(elapsedSeconds: number | null | undefined): number | null { return sandboxClock(elapsedSeconds, this.origin); }
+  reset() { this.origin = null; }
+}
+
+/** Simulated seconds of the session as shown beside the status and in the viewer's chip (minutes and seconds). */
+export const sandboxClockText = (seconds: number) => `${seconds.toFixed(1)} s simulated`;
+
+/** The Sandbox clock: simulated seconds since the prepared start, from the engine's own cumulative clock (which survives an
+ * episode restart, a pause and a visit to another tab). `origin` is that clock at the prepared start: the first pose of the
+ * first episode after it was installed gives it as `elapsedSeconds - simulatedS`. */
+export function sandboxClock(elapsedS: number | null | undefined, origin: number | null | undefined): number | null {
+  if (typeof elapsedS !== 'number' || typeof origin !== 'number' || !Number.isFinite(elapsedS) || !Number.isFinite(origin)) return null;
+  return Math.max(0, elapsedS - origin);
 }
 
 /** The prepared start a Sandbox session returns to. Held from the first resume that asked to retain it. */
@@ -163,4 +199,198 @@ export function sandboxAutoStart(state: {visible: boolean; intent: 'run' | 'paus
   if (end && !end.clean) return {start: false, restarts: recent};
   if (end && end.at > 0 && recent.length >= 4) return {start: false, restarts: recent};
   return {start: true, restarts: recent};
+}
+
+// --- the tool tray ----------------------------------------------------------------------------------------------------
+export interface TrayTool {id: string; name: string; short: string}
+export interface ToolGroup {category: string; tools: TrayTool[]}
+/** The order a surgeon reaches for them; a category the catalogue adds that is not listed follows, in catalogue order. */
+const categoryOrder = ['Bone', 'Removal', 'Cutting', 'Separation', 'Manipulation', 'Fluid', 'Energy', 'Mapping', 'Hemostasis', 'Field materials', 'Closure'];
+/** The tray's groups, from the episode's own catalogue (its `category` field): nothing here names a tool. */
+export function toolGroups(catalog: readonly Pick<SurgicalTool, 'id' | 'name' | 'category'>[]): ToolGroup[] {
+  const groups = new Map<string, TrayTool[]>();
+  for (const tool of catalog) {
+    const category = tool.category || 'Other';
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category)!.push({id: tool.id, name: tool.name, short: tool.name.split(' / ')[0]});
+  }
+  const rank = (category: string) => { const i = categoryOrder.indexOf(category); return i < 0 ? categoryOrder.length : i; };
+  return [...groups.entries()].map(([category, tools], index) => ({category, tools, index}))
+    .sort((a, b) => rank(a.category) - rank(b.category) || a.index - b.index).map(({category, tools}) => ({category, tools}));
+}
+/** The tool next to `current` in tray order (wrapping), for the bracket keys. */
+export function adjacentTool(groups: readonly ToolGroup[], current: string, step: 1 | -1): string | null {
+  const ids = groups.flatMap(group => group.tools.map(tool => tool.id));
+  if (!ids.length) return null;
+  const at = ids.indexOf(current);
+  return ids[at < 0 ? (step > 0 ? 0 : ids.length - 1) : (at + step + ids.length) % ids.length];
+}
+
+// --- what the keys do for a tool, from the catalogue's own `effect` -------------------------------------------------------
+const applyVerbs: Record<string, string> = {remove: 'removes tissue', coagulate: 'coagulates', suction: 'aspirates', irrigate: 'irrigates',
+  incise: 'cuts', transect: 'cuts', sheet_cut: 'cuts membrane', dissect: 'dissects', elevate: 'elevates', retract: 'retracts', grasp: 'grasps',
+  probe: 'stimulates', kerf: 'cuts bone', burr: 'drills bone', apply_clip: 'applies a clip', place_dressing: 'places a dressing',
+  approximate: 'approximates tissue', fixate: 'fixes bone'};
+export interface HandKeys {
+  /** Space, held: what applying does for this tool. */
+  apply: string;
+  /** G: a hold the hand keeps until it is released. `momentary` (suction): held key, released with the key. */
+  take: null | {type: 'suction' | 'hold' | 'grasp'; momentary: boolean; noun: string};
+  /** X: pull what is grasped out (only for a grasping tool). */
+  extract: boolean;
+}
+export function handKeys(tool: Pick<SurgicalTool, 'effect' | 'id'> | undefined, suctionGrip: boolean): HandKeys {
+  const effect = tool?.effect ?? '';
+  const apply = applyVerbs[effect] ?? 'applies the tool';
+  if (effect === 'retract') return {apply, take: {type: 'hold', momentary: false, noun: 'tissue held by the retractor'}, extract: false};
+  if (effect === 'grasp') return {apply, take: {type: 'grasp', momentary: false, noun: 'grasped tissue'}, extract: true};
+  if (effect === 'suction' && suctionGrip) return {apply, take: {type: 'suction', momentary: true, noun: 'tissue held by suction'}, extract: false};
+  return {apply, take: null, extract: false};
+}
+/** The goal G sends for a hand: take (nothing held yet) or release (held). Suction is a momentary grip owned by LiveManipulation. */
+export function takeGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, parameters: Record<string, number>): EpisodeGoal | null {
+  const take = keys.take;
+  if (!take || take.momentary) return null;
+  if (held) return {kind: 'release', slot};
+  // A retractor hold is the goal itself: it names no path (the panel's path-carrying hold is refused by the engine).
+  return take.type === 'hold' ? {kind: 'hold', slot} : {kind: 'grasp', slot, parameters};
+}
+/** The goal X sends: pull out what the hand grasps. Nothing is sent when nothing is held. */
+export function extractGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean): EpisodeGoal | null {
+  return keys.extract && held ? {kind: 'extract', slot} : null;
+}
+/** The keys line of a hand card. */
+export function handKeysText(keys: HandKeys, held: boolean) {
+  return [`Space (hold) ${keys.apply}`,
+    keys.take ? keys.take.momentary ? 'G (hold) grips tissue' : held ? 'G releases' : `G ${keys.take.type === 'grasp' ? 'grasps' : 'holds'} tissue` : null,
+    keys.extract ? 'X extracts' : null].filter(Boolean).join(' · ');
+}
+/** What a hand holds, in words, or null. */
+export function holdingText(tool: string | undefined, keys: HandKeys, live: {grip: boolean; held: boolean} | undefined) {
+  if (!live || !(live.grip || live.held)) return null;
+  return `Holding · ${keys.take?.noun ?? 'tissue'}${tool ? ' (' + tool.split(' / ')[0] + ')' : ''}`;
+}
+
+// --- the engine's words, plain -------------------------------------------------------------------------------------------
+const reasonWords: Record<string, string> = {
+  EPISODE_PAUSED: 'the session is paused', NO_TISSUE_IN_CUTTING_REGION: 'no tissue in the cutting region',
+  CUTTING_CAPACITY_BELOW_SUB_SAMPLE: 'the cut was below the smallest removable amount',
+  NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE: 'nothing was removed or aspirated', TOOL_STATE_ALREADY_SET: 'the instrument was already in that state',
+  NO_GOAL_TO_CANCEL: 'nothing to stop'};
+/** Benign no-ops of steering that are not worth saying. */
+const quietReasons = new Set(['TARGET_ALREADY_REACHED', 'ZERO_STEERING_VELOCITY', 'NO_GOAL_TO_CANCEL', 'TOOL_STATE_ALREADY_SET']);
+/** An engine reason as a sentence a person can read: codes become words, `CODE: message` keeps its message. */
+export function plainReason(reason: string | null | undefined): string {
+  const text = (reason ?? '').trim();
+  if (!text) return 'the engine gave no reason';
+  const word = /^[A-Z][A-Z0-9_]+$/.test(text) ? text : /^([A-Z][A-Z0-9_]+):\s*(.+)$/.exec(text)?.[2];
+  if (word === text) return reasonWords[text] ?? text.toLowerCase().replace(/_/g, ' ');
+  return (word ?? text).replace(/\.$/, '');
+}
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1) + (/[.…]$/.test(text) ? '' : '.');
+
+export type NoteTone = 'effect' | 'none' | 'refused';
+export interface HandNote {text: string; tone: NoteTone; at: number}
+const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulate: 'Coagulated tissue', suction: 'Aspirated', irrigate: 'Irrigated',
+  incise: 'Cut tissue', transect: 'Cut tissue', sheet_cut: 'Cut membrane', dissect: 'Dissected', elevate: 'Elevated', retract: 'Retracted', grasp: 'Grasped',
+  probe: 'Stimulated', kerf: 'Cut bone', burr: 'Drilled bone', apply_clip: 'Applied a clip', place_dressing: 'Placed a dressing'};
+/** The last effect of a hand's engine effect row in plain words, or null when the row says nothing worth showing (a plain move). */
+export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool, 'effect'>): {text: string; tone: NoteTone} | null {
+  if (effect.status === 'superseded' || effect.status === 'cancelled') return null;
+  const reason = effect.noEffectReason ?? null;
+  if (effect.status === 'refused' || effect.status === 'rejected') {
+    if (reason && quietReasons.has(reason)) return null;
+    return {text: sentence('Refused: ' + plainReason(reason)), tone: 'refused'};
+  }
+  const parts: string[] = [];
+  if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) parts.push('Removed tissue');
+  if ((effect.aspiratedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'a' : 'A'}spirated ${effect.aspiratedMm3!.toFixed(2)} mm³`);
+  if (parts.length) return {text: sentence(parts.join(' · ')), tone: 'effect'};
+  if (effect.contactStop) return {text: 'Stopped at contact.', tone: 'effect'};
+  if (effect.operation === 'apply' || effect.operation === 'activate') {
+    if (reason && quietReasons.has(reason)) return null;
+    if (reason) return {text: sentence('Nothing happened: ' + plainReason(reason)), tone: 'none'};
+    if (effect.toolStateChanged || effect.materialChanged || effect.liquidChanged)
+      return {text: sentence(effect.operation === 'apply' ? appliedWords[tool?.effect ?? ''] ?? 'Applied' : 'Activated'), tone: 'effect'};
+    return {text: tool?.effect === 'coagulate' && effect.operation === 'apply' ? 'Coagulated tissue.' : effect.operation === 'apply' ? 'Applied · nothing measurable changed.' : 'Activated.', tone: 'effect'};
+  }
+  return null;
+}
+/** What a finished discrete goal did, in plain words, for the hand's card; null for steering goals that ended normally. */
+export function goalNote(event: {goal: string; status: string; outcomeClass: string | null; reason?: string | null}, noPurchase = false): {text: string; tone: NoteTone} | null {
+  const discrete = ['hold', 'release', 'grasp', 'extract', 'activate', 'deactivate', 'exchange', 'withdraw'].includes(event.goal);
+  if (event.status === 'cancelled' || event.status === 'replaced' || event.status === 'superseded') return null;
+  const refused = event.status === 'refused' || event.status === 'rejected' || (event.outcomeClass ?? '').startsWith('refused');
+  if (refused) return {text: sentence('Refused: ' + plainReason(event.reason ?? ({'refused-tool': 'the instrument is not in the right state', 'refused-workspace': 'outside the workspace',
+    'refused-guard': 'a guard stopped it', 'refused-other': 'the engine refused it'} as Record<string, string>)[event.outcomeClass ?? ''] ?? null)), tone: 'refused'};
+  if (!discrete) return event.outcomeClass === 'contact-stop' ? {text: 'Stopped at contact.', tone: 'effect'}
+    : event.outcomeClass === 'contact-limit' ? {text: 'Contact limit reached.', tone: 'effect'} : null;
+  if (event.status !== 'done' && event.status !== 'accepted') return null;
+  const done: Record<string, string> = {hold: noPurchase ? 'Hold requested · nothing was held.' : 'Hold taken.', grasp: noPurchase ? 'Grasp requested · nothing was grasped.' : 'Grasp taken.',
+    release: 'Released.', extract: 'Extracted.', activate: 'Activated.', deactivate: 'Deactivated.', exchange: 'Instrument exchanged.', withdraw: 'Withdrawn.'};
+  return {text: done[event.goal], tone: noPurchase ? 'none' : 'effect'};
+}
+
+/** The last thing each hand did, shown on its card and fading to neutral after `fadeMs`. Repeats of the same note refresh its
+ * time without being a change (`take` returns true only when the words changed). */
+export class HandNotes {
+  static readonly fadeMs = 6000;
+  private readonly notes = new Map<string, HandNote>();
+  take(slot: string, note: {text: string; tone: NoteTone} | null, now: number) {
+    if (!note) return false;
+    const before = this.notes.get(slot);
+    this.notes.set(slot, {...note, at: now});
+    return before?.text !== note.text || before?.tone !== note.tone || now - before.at >= HandNotes.fadeMs;
+  }
+  get(slot: string, now: number): HandNote | null {
+    const note = this.notes.get(slot);
+    return note && now - note.at < HandNotes.fadeMs ? note : null;
+  }
+  /** Milliseconds until the newest note of any hand fades, or null when none is showing. */
+  nextFade(now: number) {
+    const times = [...this.notes.values()].map(note => note.at + HandNotes.fadeMs - now).filter(ms => ms > 0);
+    return times.length ? Math.min(...times) : null;
+  }
+  clear() { this.notes.clear(); }
+}
+
+// --- changing a hand's tool: withdraw, then exchange ----------------------------------------------------------------------
+export interface HandNow {instrument: string; inserted: boolean; active: boolean; grip: boolean; held: boolean}
+export interface GoalResult {ok: boolean; /** the engine's status for the goal; `cancelled` when something stopped it first. */ status: string; reason: string | null}
+export interface ToolChangePort {
+  hand(slot: EpisodeSlot): HandNow | null;
+  /** Send one goal and resolve when the engine has ended it. */
+  send(goal: EpisodeGoal): Promise<GoalResult>;
+  /** Resolve true when the hand's newest pose satisfies `ready`, false after `ms`. */
+  whenHand(slot: EpisodeSlot, ready: (hand: HandNow) => boolean, ms: number): Promise<boolean>;
+}
+export type ToolChangeStage = 'deactivating' | 'withdrawing' | 'exchanging';
+export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…'};
+const handLabel = (slot: string) => slot === 'left' ? 'left' : 'right';
+/** The one-click sequence behind a tray button: switch off, withdraw if inserted, then exchange. Every stop is told in words: a
+ * refusal names the engine's reason, and a stop partway says where the hand was left. */
+export async function changeTool(port: ToolChangePort, slot: EpisodeSlot, to: string, progress: (stage: ToolChangeStage) => void,
+  toolName: (id: string) => string = id => id): Promise<{ok: boolean; message: string | null}> {
+  const now = port.hand(slot);
+  if (!now) return {ok: false, message: 'The hand state is not available yet.'};
+  if (now.instrument === to) return {ok: true, message: null};
+  if (now.grip || now.held) return {ok: false, message: 'Release the held tissue first (press G), then choose the tool.'};
+  const stopped = (result: GoalResult, doing: string, left: string) => result.status === 'cancelled' || result.status === 'replaced' || result.status === 'superseded'
+    ? `Stopped while ${doing}. ${left}` : `${sentence(`The ${handLabel(slot)} hand could not ${doing === 'exchanging' ? 'exchange tools' : doing === 'withdrawing' ? 'withdraw' : 'switch off'}: ${plainReason(result.reason)}`)} ${left}`;
+  if (now.active) {
+    progress('deactivating');
+    const off = await port.send({kind: 'deactivate', slot});
+    if (!off.ok) return {ok: false, message: stopped(off, 'switching off', `The ${handLabel(slot)} hand's tool is still on.`)};
+  }
+  if (port.hand(slot)?.inserted ?? now.inserted) {
+    progress('withdrawing');
+    const out = await port.send({kind: 'withdraw', slot});
+    if (!out.ok) return {ok: false, message: stopped(out, 'withdrawing', `The ${handLabel(slot)} hand is partly withdrawn; choose the tool again to continue.`)};
+    if (!await port.whenHand(slot, hand => !hand.inserted, 5000))
+      return {ok: false, message: `The withdrawal finished but the ${handLabel(slot)} hand still reads as inserted. Choose the tool again.`};
+  }
+  progress('exchanging');
+  const swapped = await port.send({kind: 'exchange', slot, instrument: to});
+  if (!swapped.ok) return {ok: false, message: stopped(swapped, 'exchanging', `The ${handLabel(slot)} hand is withdrawn and still holds the ${toolName(now.instrument)}.`)};
+  return {ok: true, message: null};
 }

@@ -1,6 +1,6 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
-import {matchesResetBaseline,sandboxAutoStart,sandboxBaselineOf,SandboxLifecycle,sandboxStatus} from './sandbox.ts';
-import type {SandboxBaseline,SandboxInputMode} from './sandbox.ts';
+import {changeTool,effectNote,goalNote,HandNotes,matchesResetBaseline,sandboxAutoStart,sandboxBaselineOf,SandboxLifecycle,SessionClock,sandboxStatus} from './sandbox.ts';
+import type {GoalResult,SandboxBaseline,SandboxInputMode,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
@@ -54,8 +54,10 @@ export interface EpisodeStatus {episodeId:string;message:string|null;behind:bool
   last:{slot:string;goal:string;status:string;outcomeClass:string|null}|null;
   /** The engine's own pause state (its `paused` and `resumed` events). */
   paused?:boolean;
-  /** The episode's simulated clock, refreshed about four times a second. */
+  /** The episode's simulated clock (since this episode started), refreshed about four times a second. */
   simulatedS?:number|null}
+/** One hand's tool change in progress or the words it stopped with (docs/desktop-workflow.md, "Sandbox"). */
+export interface ToolChangeStatus {stage:ToolChangeStage|null;to:string;message:string|null}
 /** `false`: ordinary Rehearse. Otherwise the Sandbox mode of Rehearse, `visible` when its tab is showing. */
 export type SandboxHook=false|'visible'|'away';
 const liveDetail=(name:string,detail:Record<string,unknown>)=>{if(typeof document!=='undefined')document.dispatchEvent(new CustomEvent(name,{detail}));};
@@ -128,6 +130,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const restarts=useRef<number[]>([]);
   const [sandboxMode,setSandboxMode]=useState<SandboxInputMode>('operate');
   const [pausing,setPausing]=useState(false),[resetting,setResetting]=useState(false),[ending,setEnding]=useState(false);
+  // Sandbox: what each hand last did (fades), the tool changes in progress, and the session clock (the engine's cumulative
+  // simulated clock minus its value at the prepared start, so it survives an episode restart and only a reset zeroes it).
+  const handNotes=useRef(new HandNotes());
+  const [,setNotesVersion]=useState(0);
+  const [toolChanges,setToolChanges]=useState<Record<string,ToolChangeStatus>>({});
+  const toolBusy=useRef(new Set<string>());
+  const sessionClock=useRef(new SessionClock());
+  const [clockS,setClockS]=useState<number|null>(null);
   const manualRequests=useRef(0);
   const live=useRef<LiveLoopRun|null>(null);
   const episode=useRef<EpisodeOwner|null>(null);
@@ -155,7 +165,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);handNotes.current.clear();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     episode.current?.run.stop(reason);
@@ -585,6 +595,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const reportGoal=(event:EpisodeGoalEvent,noPurchase=false)=>{
       const detail=episodeOutcomeText(event),message=noPurchase?'Accepted · No purchase.':detail;
       if(message)setEpisodeStatus(s=>s?{...s,message,last:{slot:event.slot,goal:event.goal,status:event.status,outcomeClass:event.outcomeClass}}:s);
+      // The Sandbox shows what a hand did on the hand's own card (a refusal in the engine's words), not on the status line.
+      if(current.current.sandbox!==false){
+        const reason=event.reason??owner.run.effectOf(event.setSeq)?.noEffectReason??null;
+        if(handNotes.current.take(event.slot,goalNote({...event,reason},noPurchase),performance.now()))setNotesVersion(n=>n+1);
+      }
     };
     let clockAt=0;
     owner.run=new EpisodeRun({api,base:r.view,measure,
@@ -594,11 +609,27 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         liveDetail('surgical-episode-control',{episodeId:owner.run.id,...event,at:performance.now()});
         setPausing(false);
         setEpisodeStatus(s=>s?{...s,paused:event.kind==='paused',simulatedS:event.simulatedS??s.simulatedS??null}:s);
+        // The clock is refreshed four times a second: a pause shows the exact seconds the engine stopped at (the chip reads the same).
+        const stopped=current.current.sandbox!==false?sessionClock.current.read(owner.run.poses.newest?.elapsedSeconds):null;
+        if(stopped!==null)setClockS(stopped);
+      },
+      onEffects:(effects,receivedAt)=>{
+        if(!ownsEpisode(owner)||current.current.sandbox===false)return;
+        let changed=false;
+        for(const effect of effects){
+          const hand=owner.run.poses.newest?.slots[effect.slot],tool=current.current.result?.view.catalog.find(t=>t.id===hand?.instrument);
+          if(handNotes.current.take(effect.slot,effectNote(effect,tool),receivedAt))changed=true;
+        }
+        if(changed)setNotesVersion(n=>n+1);
       },
       onPose:pose=>{
         if(!ownsEpisode(owner))return;
         const now=performance.now();
-        if(now-clockAt>=250){clockAt=now;setEpisodeStatus(s=>s?{...s,simulatedS:pose.simulatedS}:s);}
+        const clock=current.current.sandbox!==false?sessionClock.current.take(pose):null;
+        if(now-clockAt>=250){
+          clockAt=now;setEpisodeStatus(s=>s?{...s,simulatedS:pose.simulatedS}:s);
+          if(clock!==null)setClockS(clock);
+        }
         acceptedPoseEvent({id:owner.run.id,caseHash:source.caseHash},{...pose,stateId:`episode:${owner.run.id}:pose:${pose.quantum}`,
           seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,pollEpisodeFence:owner.run.log.started?.pollEpisodeFence===true,slotGeometryPending:owner.run.pendingSlotGeometry,
           slots:Object.fromEntries(Object.entries(pose.slots).map(([n,s])=>[n,{...s,gripHolds:s.held||s.grip}]))});
@@ -633,6 +664,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!ownsEpisode(owner))return;
     if(owner.endpoint||owner.run.finished)return;
     const episodeDisplay=view.episodeDisplay;
+    // The viewer's time chip reads the Sandbox clock, the same seconds as the panel.
+    if(current.current.sandbox!==false&&episodeDisplay&&queuedAt===undefined&&episodeDisplay.elapsedSeconds!==null)
+      episodeDisplay.elapsedSeconds=sessionClock.current.read(episodeDisplay.elapsedSeconds)??episodeDisplay.elapsedSeconds;
     const arrivedAt=performance.now();
     // The acknowledged geometry is owed as soon as the FIELD is applied, including for a queued view.
     if(queuedAt===undefined)liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view});
@@ -760,7 +794,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       setDesiredResult(next);
       const ok=await shown;
       if(installing.current?.response===next)installing.current=null;
-      if(ok){setPath([]);setSlot('right');}
+      if(ok){
+        setPath([]);setSlot('right');
+        // A reset is the one thing that zeroes the clock and clears the notes of the hands.
+        sessionClock.current.reset();setClockS(0);handNotes.current.clear();setToolChanges({});toolBusy.current.clear();setNotesVersion(n=>n+1);
+      }
       return ok;
     }catch(cause){
       if(token===generation.current)setError(String(cause));
@@ -792,6 +830,55 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function exchangeSandbox(slot:EpisodeSlot,instrument:string){
     sandboxLifecycle().exchange(slot);
     runEpisodeControl({kind:'exchange',slot,instrument});
+  }
+  const setToolChange=(slot:string,status:ToolChangeStatus|null)=>setToolChanges(all=>{
+    const next={...all};
+    if(status)next[slot]=status;else delete next[slot];
+    return next;
+  });
+  /** One goal sent and waited for: resolves when the engine ends it (or refuses or cancels it, in the engine's own words). */
+  function sendGoalAndWait(owner:EpisodeOwner,goal:EpisodeGoal):Promise<GoalResult>{
+    return new Promise(resolve=>{
+      const entry=owner.run.once(goal);
+      if(!entry){resolve({ok:false,status:'refused',reason:'the session is not taking input'});return;}
+      owner.run.onGoalEnd(entry,event=>{
+        if(!event){
+          resolve({ok:false,status:entry.disposition??'refused',reason:entry.refusalReason??owner.run.effectOf(entry.seq)?.noEffectReason??null});
+          return;
+        }
+        // The engine ends an exchange as `accepted`, a withdrawal as `done`; a refusal says so in its status or outcome class.
+        const ok=(event.status==='done'||event.status==='accepted')&&!(event.outcomeClass??'').startsWith('refused');
+        resolve({ok,status:event.status,reason:ok?null:event.reason??owner.run.effectOf(event.setSeq)?.noEffectReason??
+          (event.status==='cancelled'||event.status==='replaced'?null:event.outcomeClass)});
+      });
+    });
+  }
+  /** A tray button: withdraw the hand if it is inserted, then exchange its instrument, saying each step and every stop. */
+  async function chooseTool(slot:EpisodeSlot,instrument:string):Promise<boolean>{
+    const owner=episode.current,names=current.current.result?.view.catalog??[];
+    if(!owner||owner.run.finished||owner.discarded){setToolChange(slot,{stage:null,to:instrument,message:'The session is not running.'});return false;}
+    if(owner.run.paused){setToolChange(slot,{stage:null,to:instrument,message:'Resume the session to change tools.'});return false;}
+    if(toolBusy.current.has(slot)||toolBusy.current.size)return false;
+    toolBusy.current.add(slot);
+    sandboxLifecycle().exchange(slot);
+    setToolChange(slot,{stage:null,to:instrument,message:null});
+    const port:ToolChangePort={
+      hand:name=>{const hand=owner.run.poses.newest?.slots[name];return hand?{instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held}:null;},
+      send:goal=>sendGoalAndWait(owner,goal),
+      whenHand:(name,ready,ms)=>new Promise<boolean>(resolve=>{
+        const started=performance.now(),poll=()=>{
+          const hand=owner.run.poses.newest?.slots[name];
+          if(hand&&ready({instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held}))resolve(true);
+          else if(owner.run.finished||performance.now()-started>=ms)resolve(false);
+          else setTimeout(poll,40);
+        };
+        poll();
+      })};
+    try{
+      const result=await changeTool(port,slot,instrument,stage=>setToolChange(slot,{stage,to:instrument,message:null}),id=>names.find(t=>t.id===id)?.name??id);
+      setToolChange(slot,result.message?{stage:null,to:instrument,message:result.message}:null);
+      return result.ok;
+    }finally{toolBusy.current.delete(slot);}
   }
   /** A new Sandbox session starts running by itself. */
   function beginSandbox(){sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);}
@@ -947,7 +1034,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     runLiveLoop,liveInput,setLivePose,liveLoopAvailable:!!api?.surgicalLiveLoop&&!!api.liveInput&&!!api.onEvent,
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
     sandbox:{active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
-      status:sandboxStatus({episode:episodeStatus,intent:sandboxIntent.current,pausing,resetting,ending}),
+      status:sandboxStatus({episode:episodeStatus,intent:sandboxIntent.current,pausing,resetting,ending,clockS}),
+      chooseTool,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;

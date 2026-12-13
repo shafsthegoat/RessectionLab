@@ -175,6 +175,7 @@
 
 /* Sandbox: Rehearse's panel with the one-shot procedure controls out of the way. */
 .sandbox-controls{display:grid;gap:7px;min-width:0}
+.sandbox-top{position:sticky;top:46px;z-index:2;display:grid;gap:6px;padding:4px 0 6px;background:var(--panel,#0e1517)}
 .sandbox-status{font-size:11px;color:#c6e4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .sandbox-actions{display:flex;gap:5px}
 .sandbox-actions button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;min-width:0}
@@ -186,8 +187,6 @@
 .sandbox-hands{align-items:stretch}
 .sandbox-hand{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .sandbox-hand>button:first-child{flex:none}
-.sandbox-select{flex-direction:column;align-items:stretch;gap:2px;font-size:10px;color:#9ab0bc}
-.sandbox-select select{max-width:none;width:100%;padding:4px}
 .sandbox-reason{color:#e6c488;font-size:10px;line-height:1.35}
 .sandbox-hand>button:last-child{text-align:center;padding:4px 6px}
 .sandbox-panel .live-manipulation-pad{min-height:0}
@@ -196,3 +195,21 @@
 .sandbox-hand>button:first-child strong{text-transform:capitalize}
 .sandbox-hand>button:last-child{align-self:stretch;flex:none}
 .sandbox-hands{align-items:flex-start}
+
+/* Sandbox hand cards, tool tray and the last effect of a hand (docs/desktop-workflow.md, "Sandbox"). */
+.sandbox-holding{color:#b4e6da;font-size:10px;line-height:1.35}
+.sandbox-progress{color:#9ad9c9;font-size:10px;line-height:1.35}
+.sandbox-effect{font-size:10px;line-height:1.35;color:#c6e4df;border-left:2px solid #76d4bd;padding-left:5px}
+.sandbox-effect.is-none{color:#e6c488;border-left-color:#dcb77f}
+.sandbox-effect.is-refused{color:#f2b3a0;border-left-color:#d98b72}
+.sandbox-hand.is-selected>button:first-child{border-color:#76d4bd}
+.sandbox-tray{display:grid;gap:3px;min-width:0}
+.sandbox-tray-head{font-size:11px;color:#9ab0bc}
+.sandbox-tray-head strong{color:#d9ebee;font-weight:600}
+.sandbox-tray-scroll{display:grid;gap:3px;max-height:132px;overflow:auto;border:1px solid #27414a;border-radius:6px;padding:4px 5px;scrollbar-width:thin}
+.sandbox-tray-group{display:grid;grid-template-columns:76px minmax(0,1fr);align-items:start;gap:4px}
+.sandbox-tray-label{font-size:8.5px;letter-spacing:.02em;text-transform:uppercase;color:#7f98a4;padding-top:5px}
+.sandbox-tray-tools{display:flex;flex-wrap:wrap;gap:3px;min-width:0}
+.surgical-panel .sandbox-tool{padding:3px 6px;font-size:10.5px;line-height:1.3;border-radius:4px;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sandbox-change{color:#9ad9c9;font-size:10px}
+.live-keys{font-size:10px;line-height:1.4}

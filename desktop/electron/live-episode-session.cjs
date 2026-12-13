@@ -17,7 +17,7 @@ const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37],
-  ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40]};
+  ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], Tab: ['Tab', 9], KeyX: ['x', 88], ShiftLeft: ['Shift', 16]};
 
 // Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
 const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],stale:{},motion:{},
@@ -567,9 +567,10 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
 /** --sandbox of verify-live-practice.cjs: the Sandbox mode of Rehearse driven through its production controls with trusted
  * CDP input. The app was launched with `--sandbox` on a prepared start, so the idle episode is already running (the episode
  * harness `install` was put in the page before it started). Steps, in order: five seconds with no input; a trusted drag, a
- * held advance to contact and a held apply; Pause (clock frozen three seconds) and Resume; an exchange on the other hand;
- * Reset (the starting state id, the cut gone from the view); a second cut and Reset; Reset while paused; leaving the tab
- * and returning. Every result is a named check; nothing is inferred from a state the user could not see. */
+ * held advance to contact and a held apply; Pause (clock frozen three seconds) and Resume; two hands (Tab, the tool tray by
+ * trusted click, a retained retractor hold while the right hand cuts, a tray change that withdraws first, the card's reason
+ * for a tool that did nothing, the fade); leaving the tab and returning (the clock continues, the state is kept); Reset (the
+ * starting state id, clock zero, holds gone, the cut gone from the view); a second cut and Reset; Reset while paused. Every result is a named check; nothing is inferred from a state the user could not see. */
 async function sandbox({js, q, press, until, wait, send, byName, choose, hand, shot, ipcRows, log, idleSeconds = 5}) {
   const out = {steps: [], checks: {}, stills: [], error: null, idleSeconds};
   const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
@@ -668,32 +669,141 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     check('resumeRearmsSteering', await steering() === 'on');
     await still('05-resumed');
 
-    // 4. Exchange the other hand's instrument.
-    const exchanged = await (async () => {
-      const label = 'left hand instrument';
-      const sel = `(()=>{const e=${byName('Left hand instrument')};return e})()`;
-      const state = await js(`(()=>{const e=${sel};return e?{value:e.value,disabled:e.disabled,options:[...e.options].map(o=>o.value),
-        reason:document.querySelector('[aria-label="Left hand exchange blocked"]')?.textContent??null}:null})()`);
-      if (!state) return {error: 'missing selector'};
-      if (state.disabled) return {blocked: state.reason, state};
-      const target = state.options.find(v => v !== state.value);
-      const at = await now();
-      const sent = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?.log.sent.findLast(s=>s.at>=${at}&&s.slot==='left'&&s.goal?.kind==='exchange')?.goal.instrument??null})()`);
-      // One trusted ArrowDown on the focused selector (the select is controlled, so its value snaps back until the POSE changes).
-      await js(`${sel}.focus();null`);
-      await send('dispatchKeyEvent', {type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40});
-      await send('dispatchKeyEvent', {type: 'keyUp', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40});
+    // 4. Two hands in one session, with trusted input only: Tab takes the left hand, the retractor comes from the tray and a
+    // G hold is kept while the right hand cuts again; the right hand then changes to bipolar through the tray (the app
+    // withdraws it first), and Space with nothing at its tips says why nothing happened on the hand's card.
+    const handCard = (slot, what) => js(`(()=>{const e=document.querySelector('[aria-label="${slot} hand ${what}"]');return e?e.textContent.trim():null})()`);
+    const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
+    const pose = async slot => (await episode())?.newest?.[slot];
+    const goalsSince = at => js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?r.log.sent.filter(s=>s.at>=${at}&&s.command==='setGoal'&&s.slot).map(s=>({slot:s.slot,kind:s.goal.kind,instrument:s.goal.instrument??null,hasPath:!!(s.goal.path||s.goal.pose),refused:!!s.refused,refusal:s.refusalReason??null})):[]})()`);
+    const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass}))`);
+    const watch = (selector, key) => js(`(()=>{window.__watch??={};const seen=window.__watch[${q(key)}]=new Set();(window.__watchStop??={})[${q(key)}]?.();
+      const read=()=>{const e=document.querySelector(${q(selector)});if(e)seen.add(e.textContent.trim())};
+      const observer=new MutationObserver(read);observer.observe(document.body,{subtree:true,childList:true,characterData:true});
+      const timer=setInterval(read,25);window.__watchStop[${q(key)}]=()=>{observer.disconnect();clearInterval(timer)};return true})()`);
+    const watched = key => js(`(()=>{window.__watchStop?.[${q(key)}]?.();return [...(window.__watch?.[${q(key)}]??[])]})()`);
+    const holdKey = async (code, ms) => { await keyTo(code, true); await delay(ms); await keyTo(code, false); };
+    out.twoHands = {};
+    await keyTo('Tab', true); await keyTo('Tab', false);
+    await wait(async () => (await selectedHand()) === 'left hand', 'Tab selects the left hand', 10000);
+    check('tabTakesTheLeftHand', true, {selected: await selectedHand()});
+    check('tabLeavesNoGoalOnTheRightHand', !(await pose('right')).active, {right: (await pose('right'))});
+    const leftBefore = await pose('left');
+    out.twoHands.leftBefore = leftBefore.instrument;
+    const toolAt = await now();
+    await press('Brain retractor');
+    await wait(async () => (await pose('left'))?.instrument === 'brain_retractor', 'retractor exchanged into the left hand from the tray', 30000);
+    const toolGoals = await goalsSince(toolAt);
+    out.twoHands.retractorGoals = toolGoals;
+    check('trayClickExchangedLeftHand', toolGoals.some(g => g.slot === 'left' && g.kind === 'exchange' && g.instrument === 'brain_retractor') && (await selectedHand()) === 'left hand', toolGoals);
+    await wait(() => js(`document.querySelector('[aria-label="Left hand"]')?.textContent.includes('Brain retractor')`), 'left card names the retractor', 10000);
+    await still('06-tray-retractor');
+    // Bring the retractor into the field (a trusted drag, then a held advance) and take the hold with G.
+    {
+      const p = await field();
+      await mouse('mouseMoved', p.x, p.y); await mouse('mousePressed', p.x, p.y, 1);
+      for (const dx of [7, 7, 14]) { await mouse('mouseMoved', p.x + dx, p.y, 1); await delay(275); }
+      await mouse('mouseReleased', p.x + 14, p.y, 0);
       await delay(400);
-      let chosen = await sent(), trusted = !!chosen;
-      if (!chosen) { await choose('Left hand instrument', target); await delay(400); chosen = await sent(); }
-      if (!chosen) return {error: 'no exchange goal was sent', state};
-      await wait(() => js(`window.__episodeHarness.goals.some(g=>g.slot==='left'&&g.goal==='exchange'&&g.at>=${at}&&['done','accepted'].includes(g.status))`), 'exchange goal', 20000);
-      await wait(async () => (await episode())?.newest.left.instrument === chosen, 'exchanged instrument in the POSE', 20000);
-      return {from: state.value, to: chosen, trustedKeyboard: trusted};
-    })();
-    out.exchange = exchanged;
-    check('otherHandExchanged', !exchanged.error && !exchanged.blocked && exchanged.to !== exchanged.from, exchanged);
-    await still('06-exchanged');
+      // Advance until the retractor touches tissue (up to ten seconds), so the hold has something to take.
+      for (let i = 0; i < 8 && !(await pose('left')).contact; i++) await holdKey('KeyW', 1000);
+      // The blade lies across the field above the tissue. Tilt the shaft about its tip (Shift and an arrow), then advance along
+      // the new axis, which carries the tip into depth; try one tilt, then the other, until the blade meets tissue.
+      const tilted = {};
+      for (const tilt of ['ArrowUp', 'ArrowDown']) {
+        if ((await pose('left')).contact) break;
+        await keyTo('ShiftLeft', true); await holdKey(tilt, 2000); await keyTo('ShiftLeft', false);
+        tilted[tilt] = true;
+        for (let i = 0; i < 8 && !(await pose('left')).contact; i++) await holdKey('KeyW', 1000);
+        if (!(await pose('left')).contact) {
+          for (let i = 0; i < 8; i++) await holdKey('KeyS', 1000);
+          await keyTo('ShiftLeft', true); await holdKey(tilt === 'ArrowUp' ? 'ArrowDown' : 'ArrowUp', 2000); await keyTo('ShiftLeft', false);
+        }
+      }
+      out.twoHands.leftTilts = tilted;
+      await delay(800);
+      out.twoHands.leftContactBeforeHold = (await pose('left')).contact;
+    }
+    const holdAt = await now();
+    await holdKey('KeyG', 120);
+    await wait(async () => (await goalEnds(holdAt)).some(g => g.slot === 'left' && g.goal === 'hold'), 'hold goal ended', 20000);
+    await delay(1000);
+    const holdGoal = (await goalsSince(holdAt)).find(g => g.kind === 'hold'), holdEnd = (await goalEnds(holdAt)).find(g => g.goal === 'hold');
+    const leftHeld = await pose('left');
+    out.twoHands.hold = {sent: holdGoal, end: holdEnd, held: leftHeld.held, grip: leftHeld.grip, card: await handCard('Left', 'holding'), effect: await handCard('Left', 'last effect')};
+    check('holdGoalWithoutPath', !!holdGoal && !holdGoal.hasPath && !holdGoal.refused, out.twoHands.hold);
+    check('holdCardIsHonest', leftHeld.held ? /Holding/.test(out.twoHands.hold.card ?? '') : /nothing was held|Refused/.test(out.twoHands.hold.effect ?? ''), out.twoHands.hold);
+    await still('07-hold');
+    await keyTo('Tab', true); await keyTo('Tab', false);
+    await wait(async () => (await selectedHand()) === 'right hand', 'Tab selects the right hand again', 10000);
+    const withHold = await cut('cut-with-hold');
+    const leftAfter = await pose('left');
+    out.twoHands.cutWithHold = {removedSubSamples: withHold.removedSubSamples, effects: withHold.engineRemovalEffects, leftHeld: leftAfter.held, leftBefore: leftHeld.held};
+    check('rightCutsWhileLeftHolds', (withHold.engineRemovalEffects > 0 || withHold.removedSubSamples > 0 || withHold.removedCells > 0) && leftAfter.held === leftHeld.held, out.twoHands.cutWithHold);
+    out.twoHands.rightEffect = await handCard('Right', 'last effect');
+    await still('08-cut-with-hold');
+    // Right hand to bipolar through the tray: the app withdraws it first and says each step.
+    const swapAt = await now();
+    await watch('[aria-label="Right hand progress"]', 'rightProgress');
+    await press('Bipolar forceps');
+    await wait(async () => (await pose('right'))?.instrument === 'bipolar_forceps', 'bipolar exchanged into the right hand from the tray', 60000);
+    const progress = await watched('rightProgress'), swapGoals = (await goalsSince(swapAt)).filter(g => g.slot === 'right').map(g => g.kind);
+    out.twoHands.swap = {goals: swapGoals, progress, stillHeld: (await pose('left')).held};
+    check('trayWithdrawsThenExchanges', JSON.stringify(swapGoals.filter(k => k === 'withdraw' || k === 'exchange')) === '["withdraw","exchange"]', out.twoHands.swap);
+    check('trayShowsEachStep', progress.includes('Withdrawing…') && progress.includes('Exchanging…'), progress);
+    check('otherHandKeepsItsHoldDuringTheSwap', out.twoHands.swap.stillHeld === leftHeld.held, out.twoHands.swap);
+    await still('09-bipolar');
+    // Space with nothing between the tips: the card says why nothing happened, in the engine's words.
+    {
+      await delay(500);
+      const p = await field();
+      await mouse('mouseMoved', p.x, p.y); await mouse('mousePressed', p.x, p.y, 1);
+      for (const dx of [-7, -7, -14]) { await mouse('mouseMoved', p.x + dx, p.y, 1); await delay(275); }
+      await mouse('mouseReleased', p.x - 14, p.y, 0);
+      await holdKey('KeyW', 2500);
+      await keyTo('Space', true); await delay(1800);
+    }
+    out.twoHands.bipolarEffect = await handCard('Right', 'last effect');
+    out.twoHands.bipolarRows = await js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?[...r.effectsBySeq.values()].filter(e=>e.slot==='right').slice(-8):null})()`);
+    out.twoHands.bipolarPose = await pose('right');
+    await keyTo('Space', false);
+    check('noEffectReasonOnTheCard', /Nothing happened|Refused|Coagulated/.test(out.twoHands.bipolarEffect ?? ''), out.twoHands.bipolarEffect);
+    check('statusLineCarriesNoOutcomeWords', !/Accepted|Contact limit|Refused|Nothing happened/.test((await ui()).text), (await ui()).text);
+    await still('10-bipolar-space');
+    await delay(7000);
+    check('effectFadesToNeutral', (await handCard('Right', 'last effect')) === null, await handCard('Right', 'last effect'));
+
+    // 4b. Leave for Anatomy and come back: the clock continues from where it was, and the state is retained.
+    const clockSeconds = () => js(`(()=>{const v=document.querySelector('[aria-label="Sandbox controls"]')?.dataset.simSeconds;return v===undefined?null:Number(v)})()`);
+    const chip = () => js(`document.querySelector('.practice-hud summary span')?.textContent.trim()??null`);
+    const chipText = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+    await press('Pause');
+    await wait(async () => (await ui())?.run === 'paused', 'paused before leaving', 15000);
+    await delay(500);
+    const beforeLeave = {clock: await clockSeconds(), chip: await chip(), right: (await pose('right')).instrument, left: (await pose('left')), id: (await episode()).id};
+    out.leave = {before: beforeLeave};
+    check('chipAndPanelAgreeWhilePaused', beforeLeave.chip === chipText(beforeLeave.clock), beforeLeave);
+    check('clockIsSessionTimeNotEpisodeTime', beforeLeave.clock > 20, beforeLeave);
+    await press('3D workspace');
+    await delay(2500);
+    check('noSandboxControlsInAnatomy', !await js('!!document.querySelector("[aria-label=\\"Sandbox controls\\"]")'));
+    await press('Sandbox');
+    await wait(async () => (await ui())?.run === 'paused', 'back in the Sandbox, paused', 20000);
+    const returned = await ui();
+    out.leave.returned = returned.text;
+    check('returnedStateReadsSimplyPaused', /^Paused\b(?! ·.*stopped)/.test(returned.text) && !/simulation stopped/.test(returned.text), returned.text);
+    check('returnShowsResume', await exists('Resume'));
+    const clockReturned = await clockSeconds();
+    check('clockKeptAcrossLeaving', Math.abs(clockReturned - beforeLeave.clock) < 1.5, {before: beforeLeave.clock, after: clockReturned});
+    await press('Resume');
+    await wait(async () => (await ui())?.run === 'running', 'running after return', 20000);
+    await delay(2500);
+    const afterResume = {clock: await clockSeconds(), right: (await pose('right'))?.instrument, left: await pose('left'), chip: await chip()};
+    out.leave.after = afterResume;
+    check('clockContinuesAfterReturn', afterResume.clock > clockReturned && afterResume.clock - clockReturned < 8, {clockReturned, afterResume});
+    check('stateRetainedAcrossLeaving', afterResume.right === 'bipolar_forceps' && afterResume.left.instrument === 'brain_retractor' && afterResume.left.held === beforeLeave.left.held, {beforeLeave, afterResume});
+    check('chipAndPanelAgreeRunning', Math.abs(afterResume.clock - (Number(afterResume.chip.split(':')[0]) * 60 + Number(afterResume.chip.split(':')[1]))) < 2.5, afterResume);
+    await still('11-returned');
 
     // 5. Reset (state id of the start, cut gone, new episode), cut again, reset again.
     const startStateId = ipcRows().find(r => r.command === 'resumeSavedState')?.stateId;
@@ -715,32 +825,26 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
       check(name + 'CutGoneFromView', (r?.subSamples ?? 0) === (out.start.removal?.subSamples ?? 0) && (r?.cells ?? 0) === (out.start.removal?.cells ?? 0), row);
       check(name + 'InstrumentsAsAtStart', row.newest.left === out.start.left.instrument && row.newest.right === out.start.right.instrument, row);
       check(name + 'OperateRestored', row.mode === 'operate' && await steering() === 'on', row);
+      const clockNow = await js(`(()=>{const v=document.querySelector('[aria-label="Sandbox controls"]')?.dataset.simSeconds;return v===undefined?null:Number(v)})()`);
+      row.clock = clockNow; row.holds = {left: now_.newest.left.held || now_.newest.left.grip, right: now_.newest.right.held || now_.newest.right.grip};
+      row.holdingText = await js(`[...document.querySelectorAll('.sandbox-holding')].map(e=>e.textContent)`);
+      check(name + 'ClockBackToZero', clockNow !== null && clockNow < 6, row);
+      check(name + 'HoldsGone', !row.holds.left && !row.holds.right && !row.holdingText.length, row);
       return row;
     };
     await reset('reset1');
-    await still('07-reset-1');
+    await still('13-reset-1');
     const second = await cut('cut-2');
     check('cutAgainAfterReset', second.engineRemovalEffects > 0 || second.removedSubSamples > 0 || second.removedCells > 0, second);
-    await still('08-cut-2');
+    await still('14-cut-2');
     await reset('reset2');
-    await still('09-reset-2');
+    await still('15-reset-2');
 
-    // 6. Reset while paused, and leaving the tab pauses and keeps the session.
+    // 6. Reset while paused.
     await press('Pause');
     await wait(async () => (await ui())?.run === 'paused', 'paused before reset', 15000);
     await reset('resetWhilePaused', {paused: true});
-    const beforeLeave = await episode();
-    await press('3D workspace');
-    await wait(async () => (await episode())?.paused === true, 'pause on leaving the tab', 20000);
-    check('leavingTheTabPauses', (await episode()).paused === true && (await episode()).id === beforeLeave.id);
-    check('noSandboxControlsInAnatomy', !await js('!!document.querySelector("[aria-label=\\"Sandbox controls\\"]")'));
-    await press('Sandbox');
-    await wait(async () => (await ui())?.run === 'paused', 'back in the Sandbox, paused', 20000);
-    check('returnShowsPausedWithResume', await exists('Resume') && (await episode()).id === beforeLeave.id);
-    await press('Resume');
-    await wait(async () => (await ui())?.run === 'running', 'running after return', 20000);
-    await delay(1000);
-    await still('10-returned');
+    await still('12-reset-paused');
     const refused = ipcRows().filter(r => r.command === 'resetPractice' && !r.stateId).length;
     check('noRefusedResets', refused === 0, refused);
   } catch (error) { out.error = String(error.stack ?? error); check('sessionCompleted', false, out.error); }

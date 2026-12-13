@@ -7,12 +7,12 @@ import {mkdtemp,mkdir,rm} from 'node:fs/promises';
 import {createServer} from 'vite';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
-let server,cache,Panel,Controls;
+let server,cache,Panel,Controls,Tray;
 before(async()=>{
   const output=fileURLToPath(new URL('../../testcases/outputs/sandbox-20261213/m1a/',import.meta.url));await mkdir(output,{recursive:true});cache=await mkdtemp(path.join(output,'test-vite-'));
   server=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),cacheDir:cache,logLevel:'error',optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
   ({SurgicalPanel:Panel}=await server.ssrLoadModule('/src/SurgicalPanel.tsx'));
-  ({SandboxControls:Controls}=await server.ssrLoadModule('/src/SandboxControls.tsx'));
+  ({SandboxControls:Controls,ToolTray:Tray}=await server.ssrLoadModule('/src/SandboxControls.tsx'));
 });
 after(async()=>{await server?.close();if(cache)await rm(cache,{recursive:true,force:true});});
 function* walk(node,parents=[]){if(Array.isArray(node)){for(const child of node)yield*walk(child,parents);}else if(node?.props){yield {node,parents};yield*walk(node.props.children,[...parents,node]);}}
@@ -26,7 +26,8 @@ function controller(sandbox={},slots={}){
   const calls=[],hand={position:[0,0,-5],quaternion:[0,0,0,1],parameters:{},instrument:'cusa',inserted:false,active:false,grip:[]};
   const view={stateId:'accepted',steppingModelV1:{revision:3,worldClockHz:40},
     scene:{sceneId:'scene',shape:[2,2,2],resolutionMm:[1,1,1],affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],regions:[],approximations:[],environment:{target:{initialVolumeMm3:10}}},
-    catalog:[{id:'cusa',name:'CUSA',materials:[],radiusMm:1.5},{id:'bipolar_forceps',name:'Bipolar forceps',materials:[],radiusMm:1}],
+    catalog:[{id:'cusa',name:'CUSA / ultrasonic aspirator',category:'Removal',effect:'remove',materials:[],radiusMm:1.5},{id:'bipolar_forceps',name:'Bipolar forceps',category:'Energy',effect:'coagulate',materials:[],radiusMm:1},
+      {id:'brain_retractor',name:'Brain retractor',category:'Manipulation',effect:'retract',materials:[],radiusMm:3},{id:'tumor_forceps',name:'Tumor forceps',category:'Manipulation',effect:'grasp',materials:[],radiusMm:1.5}],
     slots:{left:{...hand,instrument:'bipolar_forceps',...slots.left},right:{...hand,...slots.right}},metrics:{elapsedSeconds:0,targetRemovedMm3:0,nonTargetRemovedMm3:0},
     removed:[],moved:[],cuts:[],contact:[],thermal:{},fluid:{},history:[],
     operativeExposureV1:undefined};
@@ -35,7 +36,8 @@ function controller(sandbox={},slots={}){
   return {view,result,calls,preview:null,slot:'right',pose:hand,path:[],parameters:{},pending:false,mode:'navigate',playbackVersion:0,error:null,
     episodeAvailable:true,episode:{episodeId:'episode',message:null,behind:false,last:null,paused:false,simulatedS:4.25},
     sandbox:{active:true,mode:'operate',baselineRetained:true,pausing:false,resetting:false,ending:false,intent:'run',
-      status:{run:'running',text:'Running · real time',clock:'4.2 s simulated'},
+      status:{run:'running',text:'Running · real time',clock:'4.2 s simulated'},clockS:4.25,toolChanges:{},handNote:()=>null,nextNoteFadeMs:()=>null,
+      chooseTool:(slot,id)=>calls.push(['tool',slot,id]),
       setMode:m=>calls.push('mode:'+m),exchange:(slot,id)=>calls.push(['exchange',slot,id]),pause:()=>calls.push('pause'),resume:()=>calls.push('resume'),
       reset:()=>calls.push('reset'),end:()=>calls.push('end'),leave:()=>calls.push('leave'),begin:()=>{},startIdle:()=>true,practiceResumed:()=>false,...sandbox},
     run:async()=>true,cancel(){},pauseFullCase(){},stopPlayback(){},startPlayback:()=>true,setMode(){},setPose(){},selectSlot:s=>calls.push('select:'+s),
@@ -49,6 +51,7 @@ function withHooks(states,fn){
 }
 const panel=(c,props={})=>withHooks([],()=>Panel({c,available:true,onFixture(){},...props}));
 const controls=(c,states=[])=>withHooks(states,()=>Controls({c,blocked:false,params:{}}));
+const trayOf=(c,props={})=>{const el=named(controls(c),'ToolTray');return Tray({...el.props,...props});};
 
 test('the Sandbox panel keeps hands, steering, exposure and view controls and drops the procedure controls',()=>{
   const c=controller(),tree=panel(c,{sandbox:true,preparedEntry:true});
@@ -87,6 +90,7 @@ test('status, Pause and Reset follow the engine state; Operate arms steering onl
   assert.equal(section.props['data-sandbox-run'],'running');
   assert.equal(section.props['data-sandbox-mode'],'operate');
   assert.match(text(nodes(tree).find(n=>n.props?.className==='sandbox-status')),/Running · real time · 4\.2 s simulated/);
+  assert.doesNotMatch(text(nodes(tree).find(n=>n.props?.className==='sandbox-status')),/Accepted|Contact limit|refused/i,'the status line carries no outcome words');
   assert.ok(find(tree,'button','Pause')&&!find(tree,'button','Resume'));
   assert.equal(named(tree,'LiveManipulation').props.armed,true);
   tree=controls(controller({status:{run:'paused',text:'Paused',clock:'4.2 s simulated'}}));
@@ -118,30 +122,72 @@ test('Reset asks first with the declared sentence and acts only on its own confi
   assert.equal(find(tree,'button','Reset').props.disabled,true,'no retained start, no reset');
 });
 
-test('each hand has its own instrument selector from the episode catalogue, a Withdraw button and the reason an exchange is blocked',()=>{
+test('each hand card shows its tool, its state, a Withdraw button and no native selector',()=>{
   const c=controller({},{left:{inserted:true,active:true},right:{}});
   const tree=controls(c);
-  const left=find(tree,'select','Left hand instrument'),right=find(tree,'select','Right hand instrument');
-  assert.deepEqual(left.props.children.map(o=>o.props.value),['cusa','bipolar_forceps']);
-  assert.equal(left.props.disabled,true);assert.equal(right.props.disabled,false);
-  assert.match(text(find(tree,'small','Left hand exchange blocked')),/deactivate it, withdraw it/);
-  assert.equal(find(tree,'small','Right hand exchange blocked'),undefined);
+  assert.ok(!nodes(tree).some(n=>n.type==='select'),'no native select in the Sandbox');
   assert.equal(find(tree,'button','Withdraw left hand').props.disabled,false);
   assert.equal(find(tree,'button','Withdraw right hand').props.disabled,true,'a withdrawn hand has nothing to withdraw');
-  right.props.onChange({target:{value:'bipolar_forceps'}});
-  assert.deepEqual(c.calls.at(-1),['exchange','right','bipolar_forceps']);
   find(tree,'button','Withdraw left hand').props.onClick();
   assert.deepEqual(c.calls.at(-1),['goal',{kind:'withdraw',slot:'left'}]);
 });
 
-test('while paused every exchange is blocked with its reason; a missing stream is stated, not hidden',()=>{
-  let tree=controls(controller({status:{run:'paused',text:'Paused',clock:null}}));
-  assert.equal(find(tree,'select','Right hand instrument').props.disabled,true);
-  assert.equal(text(find(tree,'small','Right hand exchange blocked')),'Paused.');
-  const c=controller();c.episodeAvailable=false;
+test('the tool tray lists the episode catalogue by category for the selected hand and one click changes the tool',()=>{
+  const c=controller();
+  const tray=trayOf(c);
+  assert.equal(tray.props['aria-label'],'Right hand tools');
+  const groups=nodes(tray).filter(n=>n.props?.role==='group'&&n.type==='div'&&n.props.className==='sandbox-tray-group').map(g=>g.props['aria-label']);
+  assert.deepEqual(groups,['Removal','Manipulation','Energy'],'groups follow the tray order of the catalogue categories');
+  const tools=nodes(tray).filter(n=>n.type==='button').map(b=>b.props['aria-label']);
+  assert.deepEqual(tools,['CUSA / ultrasonic aspirator','Brain retractor','Tumor forceps','Bipolar forceps']);
+  const current=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='CUSA / ultrasonic aspirator');
+  assert.equal(current.props['aria-pressed'],true);
+  assert.match(current.props.className,/is-current/);
+  assert.equal(nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='Bipolar forceps').props['aria-pressed'],false);
+  const bipolar=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='Bipolar forceps');
+  bipolar.props.onClick();
+  assert.deepEqual(c.calls.at(-1),['tool','right','bipolar_forceps']);
+  // the other hand's tray follows the selection
+  const left=controller();left.slot='left';
+  assert.equal(trayOf(left).props['aria-label'],'Left hand tools');
+});
+
+test('while paused or changing the tray says why it is off; a missing stream is stated, not hidden',()=>{
+  let c=controller({status:{run:'paused',text:'Paused',clock:null}});
+  let tray=trayOf(c);
+  let bipolar=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='Bipolar forceps');
+  assert.equal(bipolar.props.disabled,true);
+  assert.match(bipolar.props.title,/Resume to change tools/);
+  const current=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='CUSA / ultrasonic aspirator');
+  assert.equal(current.props.disabled,false,'the current tool stays readable');
+  c=controller({toolChanges:{right:{stage:'withdrawing',to:'bipolar_forceps',message:null}}});
+  let tree=controls(c);
+  assert.equal(text(find(tree,'small','Right hand progress')),'Withdrawing…');
+  assert.equal(named(tree,'ToolTray').props.disabled,true,'one change at a time');
+  assert.equal(named(tree,'LiveManipulation').props.armed,false,'a hand changing tool is not steered');
+  assert.equal(text(find(trayOf(c),'p','Right hand tool change')),'Withdrawing…');
+  tree=controls(controller({toolChanges:{right:{stage:null,to:'bipolar_forceps',message:'Release the held tissue first (press G), then choose the tool.'}}}));
+  assert.match(text(find(tree,'small','Right hand tool change stopped')),/Release the held tissue first/);
+  c=controller();c.episodeAvailable=false;
   tree=controls(c);
   assert.match(text(tree),/binary state stream/);
   assert.equal(find(tree,'button','Pause').props.disabled,true);
   const old=controller();old.view.steppingModelV1={revision:2};
   assert.match(text(controls(old)),/does not declare the persistent episode/);
+});
+
+test('a hand card shows what it holds and its last effect, and the effect text replaces nothing on the status line',()=>{
+  const c=controller({handNote:slot=>slot==='right'?{text:'Removed tissue.',tone:'effect',at:1}:null},{right:{instrument:'brain_retractor'}});
+  c.view.episodeDisplay={hands:{left:{grip:false,held:false},right:{grip:false,held:true,contact:false,contactLimited:false,outcomeClass:null}}};
+  const tree=controls(c);
+  assert.match(text(find(tree,'small','Right hand holding')),/Holding · tissue held by the retractor \(Brain retractor\)/);
+  assert.equal(find(tree,'small','Left hand holding'),undefined);
+  assert.equal(text(find(tree,'small','Right hand last effect')),'Removed tissue.');
+  assert.equal(find(tree,'small','Left hand last effect'),undefined);
+});
+
+test('Rehearse is unchanged with the Sandbox off: the panel keeps its native controls',()=>{
+  const c=controller(),tree=panel(c,{preparedEntry:true});
+  assert.ok(!named(tree,'SandboxControls'));
+  assert.ok(named(tree,'PracticeControls'));
 });
