@@ -56,5 +56,6 @@ test('the Sandbox panel is the Rehearse panel with a flag: one controller, one e
   assert.match(panel,/if\(sandbox\)\{/);
   assert.match(controls,/<LiveManipulation key=\{c\.slot\+':'\+\(view\.slots\[c\.slot\]\?\.instrument\?\?''\)\} c=\{c\} blocked=\{blocked\} params=\{params\} armed=\{steering\}\/>/);
   assert.equal((hook.match(/new EpisodeRun\(/g)??[]).length,1,'no second episode controller');
-  assert.match(hook,/run\('resumeSavedState',current\.current\.sandbox!==false\?\{retainBaseline:true\}:undefined\)/);
+  assert.match(hook,/if\(current\.current\.sandbox!==false\)void openForSandbox\(\);/);
+  assert.match(hook,/run\('resumeSavedState',\{retainBaseline:true\}\)/);
 });

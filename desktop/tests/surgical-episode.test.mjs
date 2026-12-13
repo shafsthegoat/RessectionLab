@@ -630,3 +630,20 @@ test('a new episode id ignores every frame and event of the episode a reset repl
     assert.deepEqual(f.views.at(-1).removed,[3]);
   }finally{await f.stop();}
 });
+
+test('D5: a pause discards the activation and motion queued behind a hand\'s safety transition, and keeps a queued deactivate',async()=>{
+  const f=episodeFixture(),move={kind:'move',slot:'right',pose:{position:[0,0,1],quaternion:[0,0,0,1]}};
+  try{
+    f.run.once({kind:'release',slot:'right'});
+    f.run.once({kind:'activate',slot:'right'});
+    f.run.once({kind:'deactivate',slot:'right'});
+    f.run.once(move);
+    assert.ok(f.run.pause());
+    f.goal(7,1,'release');await new Promise(setImmediate);f.pose(7,1,2,'cusa',[0,0,0]);
+    await new Promise(setImmediate);
+    const sent=f.posted.map(x=>x.goal?.kind??x.command);
+    assert.ok(!sent.includes('activate'),'no activation after the engine paused: '+sent);
+    assert.ok(!sent.includes('move'),'no motion either: '+sent);
+    assert.deepEqual(sent.filter(k=>k!=='pauseEpisode'),['release','deactivate'],'the safer transitions still go');
+  }finally{await f.stop();}
+});

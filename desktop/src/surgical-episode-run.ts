@@ -216,7 +216,17 @@ export class EpisodeRun {
    * with a `paused` event. The display follows that event, never this request. */
   pause(){
     if(this.finished||this.stopping)return null;
+    this.dropQueued();
     return this.sender.send({command:'pauseEpisode'});
+  }
+  /** What waits behind a hand's in-flight safety transition is not sent once the engine has paused: queued motion and a queued
+   * activation are discarded (a queued deactivate or release stays, it only makes the hand safer). */
+  private dropQueued(){
+    for(const transition of this.safety.values()){
+      this.discard(transition.after);
+      transition.after=undefined;
+      for(const [kind,queued] of transition.transitions)if(kind==='activate'){this.discard(queued);transition.transitions.delete(kind);}
+    }
   }
   resume(){
     if(this.finished||this.stopping)return null;

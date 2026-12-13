@@ -30,9 +30,23 @@ export function ToolTray({c,slot,disabled,reason}:{c:SurgicalController;slot:str
   </div>;
 }
 
+/** What stopped the session, in plain words, with the way on: Retry the step that failed, or leave the Sandbox. */
+export function SandboxFault({c,onLeave}:{c:SurgicalController;onLeave?:()=>void}) {
+  const fault=c.sandbox.fault;
+  if(!fault)return null;
+  return <section className="sandbox-fault" role="alert" aria-label="Sandbox problem">
+    <p><strong>{fault.message}</strong></p>
+    {c.error&&c.error!==fault.message&&<p className="surgical-note">{c.error}</p>}
+    <div className="sandbox-actions">
+      <button type="button" onClick={()=>void c.sandbox.retry()}>Retry</button>
+      {onLeave&&<button type="button" onClick={onLeave}>Leave Sandbox</button>}
+    </div>
+  </section>;
+}
+
 /** The Sandbox's own controls: status, Pause/Resume and Reset, Operate/Navigate, the two hands with their tool tray and the
  * steering pad. Everything else the panel shows (exposure label, tool settings, view controls) is the Rehearse panel's own. */
-export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked:boolean;params:Record<string,number>}) {
+export function SandboxControls({c,blocked,params,onLeave}:{c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void}) {
   const sandbox=c.sandbox,view=c.view,status=sandbox.status;
   const [confirming,setConfirming]=useState(false);
   const [,setTick]=useState(0);
@@ -119,6 +133,7 @@ export function SandboxControls({c,blocked,params}:{c:SurgicalController;blocked
     <p role="status" className="sandbox-status"><strong>{status.text}</strong>{status.clock&&<> · {status.clock}</>}
       <span className="surgical-note sandbox-model"> · Research model · uncalibrated</span></p>
     {unavailable&&<p role="alert" className="surgical-warning">{unavailable}</p>}
+    <SandboxFault c={c} onLeave={onLeave}/>
     <div className="sandbox-actions">
       <button type="button" onClick={togglePause} disabled={working||!!unavailable||status.run==='pausing'||(!paused&&!running&&status.run!=='starting')}
         aria-label={paused?'Resume':'Pause'} title={(paused?'Resume':'Pause')+' (K)'}>

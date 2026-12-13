@@ -2,8 +2,9 @@
 // retained baseline and, above all, the order of every transition: a hand input always ends before the engine is asked
 // to pause, reset or end, so no instrument stays energised and no steering goal outlives its state.
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {exchangeBlock,matchesResetBaseline,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld} from '../src/sandbox.ts';
+import {exchangeBlock,matchesResetBaseline,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
 
 const world=patch=>sandboxWorld({hasCase:true,viewingPrepared:false,studyBound:false,opening:false,notCached:false,savedPackage:false,...patch});
 
@@ -166,4 +167,85 @@ test('an episode that ends on its own (wall budget) restarts on the same state; 
   assert.equal(start({lastEnd:{at:5000,clean:true},restarts:recent}).start,false,'four restarts in ten seconds');
   assert.equal(start({lastEnd:{at:5000,clean:true},restarts:[50000,51000,52000,53000]}).start,true,'old restarts expire');
   assert.deepEqual(start({lastEnd:{at:5000,clean:true},restarts:[50000,99000]}).restarts,[99000]);
+});
+
+// --- milestone A: a stable lifecycle -----------------------------------------------------------------------------------
+test('D1: a failed open, a stopped episode and a wait that never ends are stated, not shown as "Starting…"',async()=>{
+  assert.equal(world({studyBound:true,openFailed:true}).kind,'failed','the open failed: no more "Opening…"');
+  assert.equal(world({studyBound:true,openFailed:true,opening:true}).kind,'opening','a retry in flight is opening again');
+  const status=sandboxStatus({episode:null,intent:'run',pausing:false,resetting:false,ending:false,fault:true});
+  assert.deepEqual([status.run,status.text],['failed','Stopped']);
+  assert.equal(start({fault:true}).start,false,'a fault is not restarted behind the message');
+  await assert.rejects(withinMs(new Promise(()=>{}),20,'The reset state did not appear in time.'),/did not appear in time/);
+  assert.equal(await withinMs(Promise.resolve(7),1000,'late'),7);
+  const panel=readFileSync(new URL('../src/SandboxControls.tsx',import.meta.url),'utf8');
+  assert.match(panel,/role="alert" aria-label="Sandbox problem"/);
+  assert.match(panel,/>Retry<\/button>/);assert.match(panel,/>Leave Sandbox<\/button>/);
+});
+
+test('D2: one owner holds the transition for the session; a second request is refused or coalesced, never concurrent',async()=>{
+  const p=port();let release;
+  p.discardAndStop=()=>new Promise(resolve=>{release=resolve;});
+  const lifecycle=new SandboxLifecycle(p);
+  const first=lifecycle.reset();
+  lifecycle.bind(port());   // a render rebinds the closures; it must not drop the transition
+  assert.equal(lifecycle.working,true);
+  p.calls.length=0;
+  assert.equal(lifecycle.resume(),false);assert.equal(lifecycle.exchange('left'),false);assert.equal(lifecycle.bring('left'),false);assert.equal(lifecycle.navigate(),false);
+  assert.equal(await lifecycle.end(),false);assert.equal(await lifecycle.reset(),false);
+  assert.equal(lifecycle.pause(),true,'a pause or leaving the tab meanwhile is coalesced');
+  assert.deepEqual(p.calls,[],'nothing reached the engine');
+  release();
+  assert.equal(await first,true);
+  assert.ok(!p.calls.includes('startIdle'),'the reset finishes paused: no idle episode behind the user\'s pause');
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8');
+  assert.doesNotMatch(hook,/lifecycle\.current=new SandboxLifecycle/,'not recreated in the render');
+  assert.match(hook,/lifecycle\.current\?\?=new SandboxLifecycle\(/);
+});
+
+test('D3: ending needs the episode stopped and the prepared start restored, and says why when it cannot',async()=>{
+  let p=port({resetOk:false}),lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.end(),false);
+  assert.equal(lifecycle.failure.step,'restore');
+  p=port();p.discardAndStop=async()=>false;lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.end(),false);
+  assert.equal(lifecycle.failure.step,'stop');assert.ok(!p.calls.includes('reset'),'nothing is restored under a running episode');
+  assert.equal(lifecycle.working,false,'Retry can run again');
+  p=port();lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.end(),true);assert.equal(lifecycle.failure,null);
+  const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+  const end=app.slice(app.indexOf('async function endSandboxForRehearse'),app.indexOf('async function leaveSandboxDiscarding'));
+  assert.ok(end.indexOf('if (why)')>0&&end.indexOf('if (why)')<end.indexOf('setSandbox(false)'),'Rehearse only after a successful end');
+  assert.match(app,/Leave anyway \(discard the Sandbox session\)/);
+  assert.match(app,/await api!\.sandboxReopen!\(/,'the case is loaded again');
+});
+
+test('D4: a reset that fails anywhere ends in a stated failure, with nothing left running and Retry possible',async()=>{
+  for(const [name,patch,step] of [['refused',{resetToBaseline:async()=>{throw new Error('PRACTICE_BASELINE_MISSING');}},'restore'],
+    ['display never installs',{resetToBaseline:async()=>{throw new Error('The reset state could not be displayed.');}},'restore'],
+    ['old episode would not stop',{discardAndStop:async()=>false},'stop'],
+    ['idle episode will not start',{startIdle:()=>false},'start']]){
+    const p={...port(),...patch},lifecycle=new SandboxLifecycle(p);
+    assert.equal(await lifecycle.reset(),false,name);
+    assert.equal(lifecycle.failure.step,step,name);
+    assert.equal(lifecycle.working,false,name+': not stuck');
+  }
+  const lifecycle=new SandboxLifecycle({...port(),resetToBaseline:async()=>{throw new Error('The reset returned no state.');}});
+  await lifecycle.reset();
+  assert.match(lifecycle.failure.message,/returned no state/,'the engine\'s words reach the panel');
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8');
+  assert.match(hook,/leaveEpisode\('Display failed\.'\);installing\.current\?\.settle\(false\)/,'a display that fails settles the waiting reset');
+  assert.match(hook,/setFault\(null\);installing\.current\?\.settle\(false\);installing\.current=null;lifecycle\.current=null;/,'a new source drops the session\'s transition');
+});
+
+test('D5: a pause, reset or end moves the epoch, so a bring or tool change begun before it sends nothing more',async()=>{
+  const lifecycle=new SandboxLifecycle(port());
+  const at=lifecycle.epoch;
+  lifecycle.navigate();lifecycle.exchange('left');assert.equal(lifecycle.epoch,at,'ending hand inputs does not end a sequence');
+  lifecycle.pause();assert.equal(lifecycle.epoch,at+1);
+  await lifecycle.reset();assert.equal(lifecycle.epoch,at+2);
+  await lifecycle.end();assert.equal(lifecycle.epoch,at+3);
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8');
+  assert.match(hook,/if\(stale\(\)\|\|episode\.current!==owner\|\|owner\.run\.paused\)\{resolve\(\{ok:false,status:'cancelled',reason:null\}\);return;\}/);
+  assert.match(hook,/if\(!fromLifecycle&&lifecycle\.current\?\.working\)return null;/,'no episode starts under a reset or end');
 });

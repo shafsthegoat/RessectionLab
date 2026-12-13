@@ -1,5 +1,5 @@
 import {PracticeControls} from './PracticeControls';
-import {SandboxControls} from './SandboxControls';
+import {SandboxControls,SandboxFault} from './SandboxControls';
 import {cusaPassiveConfigureAction,cutBoundarySetupIssue,fluidLawOption,integratedCentreUnknown,integratedLabels,integratedNextAction,integratedSetupIssue,integratedStatus,integratedStepping,localTissueConfigureAction,practiceConfigurations,practiceFieldTargets,practiceSolverReading,practiceStartIssue,practiceStartRequest,removalFieldOption,steppingChoices,supportsPassiveBluntContact} from './practice-input';
 import type {IntegratedItem,PracticeConfiguration,PracticeFluidLaw,SteppingChoice} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
@@ -298,7 +298,7 @@ function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onF
       <option value={3}>Revision 3 · local fluid transport</option></select></label>}</>;
 }
 
-export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor}:{preparedEntry?:boolean;sandbox?:boolean;studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
+export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor,onLeaveSandbox}:{onLeaveSandbox?:()=>void;preparedEntry?:boolean;sandbox?:boolean;studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
   const [importOptions,setImportOptions]=useState<SurgicalImportOptions>({frame:'RAS+',units:'mm',material:'unknown',resolution:1,topology:'solid',thicknessMm:1});
   const [importing,setImporting]=useState(false),[importError,setImportError]=useState<string|null>(null);
   const [search,setSearch]=useState(''),[duration,setDuration]=useState(1),[operation,setOperation]=useState('apply'),[playing,setPlaying]=useState(false),[playbackSpeed,setPlaybackSpeed]=useState(1);
@@ -387,14 +387,12 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
       data-practice-active={practice} data-sandbox="">
       {!view||!practice?<>
         <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
-        {!(!c.pending&&!view&&c.error)&&<p role="status">Opening the prepared field…</p>}
-        {!c.pending&&!view&&c.error&&<section className="practice-entry"><p role="status">The prepared field could not be opened.</p>
-          <button onClick={()=>void c.run('resumeSavedState',{retainBaseline:true})}>Try again</button></section>}
+        {c.sandbox.fault?<SandboxFault c={c} onLeave={onLeaveSandbox}/>:<p role="status">Opening the prepared field…</p>}
       </>:<>
         {r?.preparedViewOnlyReason?<>
           <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
           <p role="status" className="surgical-warning" aria-label="View-only opening"><strong>View only.</strong> {cusaAccessMessage(r.preparedViewOnlyReason)} Choose another corridor in Plan to use instruments.</p>
-        </>:<SandboxControls c={c} params={params} blocked={position<steps||c.pending||readOnly||!!c.preview||!!view.planarBladeManeuver}/>}
+        </>:<SandboxControls c={c} params={params} onLeave={onLeaveSandbox} blocked={position<steps||c.pending||readOnly||!!c.preview||!!view.planarBladeManeuver}/>}
         {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry/>}
         <details className="sandbox-tool-settings"><summary>Tool settings</summary>
           <fieldset disabled={c.pending||readOnly} className="surgical-controls">

@@ -12,6 +12,7 @@ export type SandboxInputMode = 'operate' | 'navigate';
 export type SandboxWorld =
   | {kind: 'ready'}
   | {kind: 'opening'; message: string}
+  | {kind: 'failed'; message: string}
   | {kind: 'empty'; reason: 'no-case' | 'not-cached' | 'no-prepared-start' | 'saved-package'; message: string; offersPlan: boolean};
 
 export interface SandboxWorldInput {
@@ -26,6 +27,8 @@ export interface SandboxWorldInput {
   notCached: boolean;
   /** The open case carries a saved practice branch (a package that is not a prepared start). */
   savedPackage: boolean;
+  /** The last attempt to open the prepared field failed (App: `preparedOpenError`): say so instead of waiting for it. */
+  openFailed?: boolean;
 }
 
 export function sandboxWorld(input: SandboxWorldInput): SandboxWorld {
@@ -35,6 +38,7 @@ export function sandboxWorld(input: SandboxWorldInput): SandboxWorld {
   if (input.studyBound) {
     if (input.notCached) return {kind: 'empty', reason: 'not-cached', offersPlan: true,
       message: 'This study has no prepared rehearsal start yet. Prepare it for rehearsal in Plan; the Sandbox opens it from there.'};
+    if (input.openFailed && !input.opening) return {kind: 'failed', message: 'The prepared field could not be opened.'};
     return {kind: 'opening', message: 'Opening the prepared field…'};
   }
   if (input.opening) return {kind: 'opening', message: 'Opening the prepared field…'};
@@ -72,17 +76,18 @@ export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: b
     : event.code === 'BracketLeft' ? 'toolPrevious' : null;
 }
 
-export type SandboxRun = 'starting' | 'running' | 'pausing' | 'paused' | 'resetting' | 'ending';
+export type SandboxRun = 'starting' | 'running' | 'pausing' | 'paused' | 'resetting' | 'ending' | 'failed';
 
 /** The status line: only whether the session is running or paused, the session clock and, when it is true, that the
  * engine is slower than real time. What a hand just did is shown on its own card (HandNotes). */
 export function sandboxStatus(state: {episode: {paused?: boolean; behind: boolean; simulatedS?: number | null} | null; intent: 'run' | 'paused';
-  pausing: boolean; resetting: boolean; ending: boolean; clockS?: number | null}): {run: SandboxRun; text: string; clock: string | null} {
+  pausing: boolean; resetting: boolean; ending: boolean; clockS?: number | null; fault?: boolean}): {run: SandboxRun; text: string; clock: string | null} {
   const e = state.episode;
   const seconds = state.clockS !== undefined ? state.clockS : e?.simulatedS;
   const clock = seconds != null && Number.isFinite(seconds) ? sandboxClockText(seconds) : null;
   if (state.ending) return {run: 'ending', text: 'Ending…', clock};
   if (state.resetting) return {run: 'resetting', text: 'Resetting…', clock: null};
+  if (state.fault) return {run: 'failed', text: 'Stopped', clock};
   if (e?.paused) return {run: 'paused', text: 'Paused', clock};
   if (state.pausing) return {run: 'pausing', text: 'Pausing…', clock};
   if (!e) return state.intent === 'paused' ? {run: 'paused', text: 'Paused', clock} : {run: 'starting', text: 'Starting…', clock};
@@ -143,62 +148,93 @@ export interface SandboxPort {
   /** Ask the engine to pause (mailbox `pauseEpisode`). False: nothing running to pause. */
   pauseEngine(): boolean;
   resumeEngine(): boolean;
-  /** Stop showing the episode and end it without inspecting the endpoint; resolves when the engine ended it. */
-  discardAndStop(reason: string): Promise<void>;
-  /** The bridge's `resetPractice` (a new episode id on the retained baseline), installed and shown. */
+  /** Stop showing the episode and end it without inspecting the endpoint; resolves when the engine ended it (false: it did not stop in time). */
+  discardAndStop(reason: string): Promise<boolean | void>;
+  /** The bridge's `resetPractice` (a new episode id on the retained baseline), installed and shown. Rejects with the reason it could not. */
   resetToBaseline(): Promise<boolean>;
   /** Start the idle episode on the accepted state. */
   startIdle(): boolean;
 }
 
-/** The order of every Sandbox transition. A hand input is ended before the engine is asked to pause, reset or end, so a
- * held key or drag can never outlive the state it was made for. Transitions never overlap. */
+/** What stopped a Sandbox session in the panel: the plain message and the step it belongs to (Retry repeats that step). */
+export interface SandboxFault {kind: 'open' | 'start' | 'reset'; message: string}
+/** How long the Sandbox waits for each step before it says so (the engine's own request limits are longer). */
+export const sandboxWaits = {openMs: 120000, startMs: 20000, installMs: 30000, resetMs: 120000};
+/** `work`, or a rejection with `message` once `ms` have passed. The work is not cancelled; its late answer is ignored by its owner. */
+export function withinMs<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })])
+    .finally(() => clearTimeout(timer));
+}
+
+/** The one owner of every Sandbox transition, held for the session (the hook keeps it in a ref, never per render). A hand input
+ * is ended before the engine is asked to pause, reset or end, so a held key or drag can never outlive the state it was made for.
+ * Reset and End run alone: a second one is refused; a pause or leaving the tab meanwhile is coalesced (the transition finishes
+ * paused); resume, exchange and bring are refused. */
 export class SandboxLifecycle {
-  private busy = false;
-  private readonly port: SandboxPort;
+  private transition: 'reset' | 'end' | null = null;
+  private wantPaused = false;
+  private port: SandboxPort;
+  /** Counts every pause, reset and end: a multi-goal sequence begun earlier (a tool change, a bring) is stale once it moves. */
+  epoch = 0;
+  /** Why the last reset or end stopped, and at which step; null after a success. */
+  failure: {step: 'stop' | 'restore' | 'start'; message: string} | null = null;
   constructor(port: SandboxPort) { this.port = port; }
-  get working() { return this.busy; }
+  /** The hook's closures are new each render; the owner stays. */
+  bind(port: SandboxPort) { this.port = port; }
+  get working() { return this.transition !== null; }
+  get busyReason() { return this.transition ? `The Sandbox is ${this.transition === 'reset' ? 'resetting' : 'ending'}; wait for it to finish.` : null; }
   pause(reason = 'Paused.') {
+    if (this.transition) { this.wantPaused = true; return true; }
+    this.epoch++;
     this.port.endHands(reason);
     return this.port.pauseEngine();
   }
   /** Navigate sends no tool input: every held input ends first. */
-  navigate() { this.port.endHands('Navigate mode.'); }
+  navigate() { if (this.transition) return false; this.port.endHands('Navigate mode.'); return true; }
   /** An exchange replaces the tool a held input was made for. */
-  exchange(slot: string) { this.port.endHands('Exchange ' + slot + '.'); }
+  exchange(slot: string) { if (this.transition) return false; this.port.endHands('Exchange ' + slot + '.'); return true; }
   /** Bringing a tool to the working point moves it by goals of its own: every held input ends first. */
-  bring(slot: string) { this.port.endHands('Bring ' + slot + ' to the working point.'); }
+  bring(slot: string) { if (this.transition) return false; this.port.endHands('Bring ' + slot + ' to the working point.'); return true; }
   /** Leaving the Sandbox tab pauses; the session and its state stay. */
   leave() { return this.pause('Left the Sandbox.'); }
-  resume() { return this.port.resumeEngine() || this.port.startIdle(); }
+  resume() { return !this.transition && (this.port.resumeEngine() || this.port.startIdle()); }
+  private begin(kind: 'reset' | 'end', reason: string) {
+    if (this.transition) return false;
+    this.transition = kind; this.wantPaused = false; this.failure = null; this.epoch++;
+    this.port.endHands(reason);
+    return true;
+  }
+  private fail(step: 'stop' | 'restore' | 'start', message: string) { this.failure = {step, message}; return false; }
+  private async restore(reason: string) {
+    if (await this.port.discardAndStop(reason) === false) return this.fail('stop', 'The episode did not stop within 30 seconds.');
+    if (!await this.port.resetToBaseline()) return this.fail('restore', 'The prepared start was not restored.');
+    return true;
+  }
   async reset(): Promise<boolean> {
-    if (this.busy) return false;
-    this.busy = true;
+    if (!this.begin('reset', 'Reset.')) return false;
     try {
-      this.port.endHands('Reset.');
-      await this.port.discardAndStop('Reset.');
-      if (!await this.port.resetToBaseline()) return false;
-      return this.port.startIdle();
-    } finally { this.busy = false; }
+      if (!await this.restore('Reset.')) return false;
+      // Paused or left meanwhile: the session sits on the prepared start, and Resume starts the idle episode.
+      return this.wantPaused || this.port.startIdle() || this.fail('start', 'The idle episode could not be started.');
+    } catch (cause) { return this.fail('restore', cause instanceof Error ? cause.message : String(cause)); }
+    finally { this.transition = null; }
   }
   /** Ending the session returns the baseline to the practice state, so nothing of the Sandbox is left in Rehearse. */
   async end(): Promise<boolean> {
-    if (this.busy) return false;
-    this.busy = true;
-    try {
-      this.port.endHands('Sandbox ended.');
-      await this.port.discardAndStop('Sandbox ended.');
-      return await this.port.resetToBaseline();
-    } finally { this.busy = false; }
+    if (!this.begin('end', 'Sandbox ended.')) return false;
+    try { return await this.restore('Sandbox ended.'); }
+    catch (cause) { return this.fail('restore', cause instanceof Error ? cause.message : String(cause)); }
+    finally { this.transition = null; }
   }
 }
 
 /** Whether the idle episode should be started now: the visible Sandbox with an episode to run and nothing in the way. A
  * failed episode, or four endings within ten seconds, is not restarted. Returns the restart history to keep. */
 export function sandboxAutoStart(state: {visible: boolean; intent: 'run' | 'paused'; running: boolean; resetting: boolean; ending: boolean;
-  baselineRetained: boolean; lastEnd: {at: number; clean: boolean} | null; restarts: readonly number[]; now: number}): {start: boolean; restarts: number[]} {
+  baselineRetained: boolean; lastEnd: {at: number; clean: boolean} | null; restarts: readonly number[]; now: number; fault?: boolean}): {start: boolean; restarts: number[]} {
   const recent = state.restarts.filter(at => state.now - at < 10000);
-  if (!state.visible || state.intent !== 'run' || state.running || state.resetting || state.ending || !state.baselineRetained) return {start: false, restarts: recent};
+  if (!state.visible || state.intent !== 'run' || state.running || state.resetting || state.ending || !state.baselineRetained || state.fault) return {start: false, restarts: recent};
   const end = state.lastEnd;
   if (end && !end.clean) return {start: false, restarts: recent};
   if (end && end.at > 0 && recent.length >= 4) return {start: false, restarts: recent};

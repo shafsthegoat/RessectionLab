@@ -183,6 +183,8 @@
 .sandbox-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 8px;border-left:3px solid #dcb77f;background:#352e23;color:#f1dcb5}
 .sandbox-confirm span{flex:1 1 100%}
 .sandbox-confirm button{flex:1;text-align:center}
+.sandbox-fault{display:grid;gap:5px;padding:6px 8px;border-left:3px solid #d98b86;background:#3a2626;color:#f3d6d3}
+.sandbox-fault p{margin:0}
 .sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
 .sandbox-hands{display:flex;flex-direction:column;gap:4px}
 .sandbox-hand{min-width:0;display:grid;gap:2px;padding:4px 6px 5px;border:1px solid #27414a;border-radius:6px}
