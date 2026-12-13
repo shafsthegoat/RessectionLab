@@ -41,6 +41,37 @@ study keeps eight synthetic targets separate from its healthy anatomy.
 [Reproduce the desktop checks](fresh-patient-reproduction.md#desktop-workflow-and-smoke-test) ·
 [Resume the versioned migration](data-rebuild.md#native-study-migration).
 
+## Sandbox (December 13, 2026)
+
+Branch `shaf/sandbox-mode`. **Sandbox** in the left rail is the free-operation mode of Rehearse: it opens the case's
+prepared field, starts the persistent episode with no goal so physics runs while idle, and gives direct mouse and
+keyboard control of both hands with Pause, Resume and Reset. No script, procedure setup, score or recording is
+required. It shares the engine, episode loop, renderer and controls with Rehearse; a fix to one reaches both.
+[How to use it](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) ·
+[pause, resume and reset contract](episode-stream-contract.md#pause-resume-and-reset). This replaces the paused
+two-patient and approach-comparison deliverables of [December 12](patient-to-surgery-gates.md); their replay and
+evidence safeguards stay. It is a research prototype: nothing here is clinical validation.
+
+**NOT QUALIFIED.** Target machine: Apple M2 Pro, 16 GB. Evidence is on the owner's drive under
+`qc/sandbox-20261213/` ([storage ledger](local-storage-ledger.md)).
+
+| Gate | Target | State | Evidence |
+| --- | --- | --- | --- |
+| Sandbox opens a prepared world and runs idle | from the rail, no setup | Works on EDEN2020 PTNT_9458 (prepared exposure, assumed, 0 opening actions). Launch to a running field 14 s at 1050 × 720; idle clock keeps real time | lead's hand-driven hidden sessions at both sizes, `0e2d19b3` |
+| Pause and Resume | simulated time frozen, tools de-energised, no catch-up | Works in the app and in 10 engine tests | `tests/test_surgical_episode_pause_reset.py` |
+| Reset | all mutable state from the retained start, no replay | Works: about 90 ms in the engine, about 2 s to a running field in the app; the same inputs after a reset give the same commit ids as a fresh start | same tests, real-fixture run in `m1b/` |
+| Every tool operation through the live writer | per instrument: real effect or a law refusal | NOT MET. At one cortical site only the CUSA changes tissue; `grasp` and `extract` have no live route | `tests/test_surgical_episode_tool_matrix.py` |
+| Persistence A → B → A, holds, fluid, injury | survive tool changes and revisits | NOT MEASURED | |
+| Physical time | at least 1x at 40 Hz | Idle 1.0x. FAIL while cutting (the panel reports slower than real time). Baseline before Sandbox: 37.7 ticks/s over a 60 s scripted session | `m0-baseline-cc88892b/` |
+| Completed frames | at least 30 FPS | Baseline 37.4 FPS in a 60 s scripted session under load. Sandbox sessions NOT MEASURED | same |
+| Input to visible physical response | p95 under 100 ms, every input accounted | FAIL at baseline: p50 88 ms, p95 558 ms, 26 unexplained inputs | same |
+| Free sessions | 5 min, then 10 min, both sizes | NOT RUN | |
+| Visual review by the lead and an independent reviewer | pixels and motion, both sizes | Lead only, on stills: the field and folds are intact and the tools are drawn; the cut is a small jagged pit. Independent review NOT DONE | `m1a/`, `m0-baseline-cc88892b/` |
+
+Known limits: the Sandbox needs the binary state stream, which only the unpackaged app provides; the world must be a
+prepared start (an intact, unopened head is not offered yet); tracts, function and vessel completeness are UNKNOWN on
+this patient and are labelled so.
+
 ## Real-time engine work (November 30, 2026)
 
 **Patient-to-surgery work paused December 12, 2026.** Preserve the branch for later work.

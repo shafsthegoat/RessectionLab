@@ -9,7 +9,7 @@ detailed guides and [current status](docs/current-status.md) for what works toda
 
 RessectionLab is a local-first research workbench for patient-specific
 neurosurgical planning and rehearsal: **Cases → Scans → Anatomy → Plan →
-Rehearse**. The Electron/React/TypeScript desktop (`desktop/`) talks to a Python
+Rehearse**, plus **Sandbox**, the free-operation mode of Rehearse on a prepared field. The Electron/React/TypeScript desktop (`desktop/`) talks to a Python
 engine (`src/resectionlab/`) through a sidecar, with an optional pybind11 C++
 backend. `SurgicalEngine` is authoritative for actions, tissue state, replay and
 save/reopen. Search and learned policies must share observations, actions,
@@ -55,6 +55,7 @@ constraints and evaluation. It is a research prototype, not a medical device.
 | Verification and warm open | `scripts/segmented_verify.py` and `scripts/bridge_warm_open.py`; see [verifying and reopening](docs/operative-rehearsal-resume.md#verifying-and-reopening-the-recording) |
 | Live tick profile | `scripts/live_tick_profile.py PACKAGE --out R.json` times the live loop by stage on a saved package and, with `--compare`, fails on any changed per-quantum state id. See the [record](docs/rehearsal-performance.md#live-tick-stage-profile-and-the-live-transaction-december-10) |
 | Live practice harness | `desktop/electron/verify-live-practice.cjs` (hidden, `--loop` for the live simulation loop, `--scenario --configuration integrated` for a scripted free-manipulation [session](docs/rehearsal-performance.md#scenario-mode-of-the-hidden-harness-december-10)), summarised by `desktop/scripts/summarize-live-practice.mjs`. See the [protocol](docs/rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30) |
+| Sandbox check | `desktop/electron/verify-live-practice.cjs PACKAGE OUT --sandbox --stepping r3-40 --size 1440x900` (hidden; needs a prepared start), `tests/test_surgical_episode_pause_reset.py`, `tests/test_surgical_episode_tool_matrix.py`. See [Sandbox](docs/desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) |
 | Packaging | [Electron packaging](docs/electron-packaging.md), [dependency notices](docs/dependency-notices.md), [dependency locks](docs/dependency-lock-separation.md) |
 | Reproducing reports | [Artifact reproducibility](docs/artifact-reproducibility.md), [rehearsal support scripts](scripts/rehearsal_support/README.md) |
 
@@ -105,6 +106,7 @@ constraints and evaluation. It is a research prototype, not a medical device.
 - [Native patient anatomy workbench](docs/patient-anatomy-workbench.md), [fresh patient reproduction](docs/fresh-patient-reproduction.md)
 - [Interactive patient planning](docs/interactive-patient-planning.md), [research planning](docs/research-planning.md), [neighboring paths panel](docs/neighboring-paths-panel.md)
 - [Rehearsal performance](docs/rehearsal-performance.md), [surgeon rehearsal](docs/surgeon-rehearsal.md), [operative demonstration](docs/operative-demonstration.md)
+- Sandbox (December 13): [open a prepared patient and operate](docs/desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate), [gates and limits](docs/current-status.md#sandbox-december-13-2026), [pause, resume and reset](docs/episode-stream-contract.md#pause-resume-and-reset)
 - Persistent episode in the app (December 12): [stream completed and desktop controls](docs/rehearsal-performance.md#the-episode-stream-completed-and-the-episode-in-the-desktop-controls-december-12), [episode stream contract](docs/episode-stream-contract.md)
 - [Real-time engine branch closed, December 12](docs/operative-rehearsal-resume.md#real-time-engine-branch-closed-december-12-2026): gates at the close, known defects, what is specified and not built; [native core plan](docs/native-core-plan.md) for moving state ownership into C++
 - [Operative rehearsal: paused state and how to resume](docs/operative-rehearsal-resume.md): where the real-head rehearsal stopped (runs 10 and 11 refused closure), the [exit gates of the real-time work](docs/operative-rehearsal-resume.md#exit-gates-for-the-engine-speed-and-real-time-work-set-november-30-2026), the engine-speed evidence and the frozen-state renderer workflow
