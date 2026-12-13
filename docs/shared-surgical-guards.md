@@ -38,6 +38,20 @@ Injury scenes always run the Python reference substep. The resident C++ simulato
 
 Constants and provenance: contusion threshold 0.05 N·s, laceration travel 1.5 mm, default force 1 N; reward weights per 1000 mm³ contused 1, lacerated 4, per vessel cell 0.05, per avulsion 0.5. All are assumed research values chosen to make unsafe motion visible. None comes from a measured tissue tolerance. Limits: whole-voxel injury with no oedema, swelling, delayed haemorrhage, delayed deficit or functional outcome. Contusion is a dose ledger, not a mechanical damage law.
 
+### Closed intracranial access and its footprint
+
+Before access is open (scalp and dura reflected to 90 degrees, bone parked), an intracranial or cutting tool whose tip is
+more than 0.5 mm below the dural plane is refused with `OPERATIVE_INTRACRANIAL_ACCESS_CLOSED`
+(`surgical_operative_exposure.closed_access_depth`, also the world clock's access check). On a curved head the scalp
+beyond the craniotomy lies below that plane, so a scene may bound the test to `accessDepthFootprintMm` (the host builder
+declares the bone-flap radius plus 2 mm). The footprint is centred on the dura's rest centre. The opt-in
+`accessFootprintRevision: 1`, declared in the operative exposure with `accessFootprintCenterMm`, centres it on the
+planned craniotomy axis instead (along the dural outward) with the same radius and depth rule. The intact host start
+declares it at the entry column the bone flap is cut around: on PTNT_9458 corridor 1 the dura's rest centre is 5.0 mm
+off that axis, so 168 of the 1,286 scalp seam edges outside the flap fell inside the old footprint and the scalpel was
+refused there. Scenes without the key are unchanged (the first 80 actions of the recorded glioma walkthrough, its scalp
+incision, replay with every id equal). The prepared-exposure start opens with access already open and does not declare it.
+
 ## Persistence and explicit missing evidence
 
 `snapshot().protectionContract` contains the exact annotation cells, source binding, provenance, review status, required identities, clearance, and `GuardConfig`. A content digest binds that contract into the engine state identity. `SurgicalEngine.restore(scene, record)` reconstructs and verifies it before replay; changing or omitting it cannot silently reproduce the saved guarded identity. The contract travels inside the native archive, so it does not depend on an external JSON/NPZ file remaining available.

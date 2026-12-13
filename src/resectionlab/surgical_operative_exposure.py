@@ -24,6 +24,8 @@ from .surgical_exposure_geometry import (
 from .surgical_motion import envelopes, pair_conflict, swept_envelopes
 
 PREPARED_PROPERTY = 'preparedExposureV1'
+# Opt-in revision of the closed-access depth footprint's centre (see ``closed_access_depth``).
+ACCESS_FOOTPRINT_REVISION = 'accessFootprintRevision'
 PREPARED_SCHEMA = 'resectionlab.prepared-exposure.v1'
 PREPARED_MODE = 'supported-bodies'
 PREPARED_PROVENANCE = 'assumed-research'
@@ -685,6 +687,12 @@ def initialize(engine):
     if footprint is not None and (type(footprint) not in (int, float) or not math.isfinite(footprint)
                                   or footprint <= 0):
         raise ValueError('OPERATIVE_EXPOSURE_INVALID_DECLARATION')
+    if ACCESS_FOOTPRINT_REVISION in config:
+        centre = config.get('accessFootprintCenterMm')
+        if (type(config[ACCESS_FOOTPRINT_REVISION]) is not int or config[ACCESS_FOOTPRINT_REVISION] != 1
+                or footprint is None or not isinstance(centre, (list, tuple)) or len(centre) != 3
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in centre)):
+            raise ValueError('OPERATIVE_EXPOSURE_INVALID_ACCESS_FOOTPRINT')
     seen = set()
     bodies = {}
     for name in BODIES:
@@ -1516,6 +1524,28 @@ def _guard_side_cutter_feed(engine, slot, p, q):
             raise ValueError('OPERATIVE_KERF_FEED_REQUIRES_CUTTING_DWELL')
 
 
+def closed_access_depth(engine, p):
+    """The closed-access depth test: below the dural plane, inside the craniotomy footprint, before access is open.
+
+    On a curved head the scalp beyond the craniotomy lies below the dural plane. A scene may bound the depth test to
+    the footprint of the craniotomy (``accessDepthFootprintMm``), where intact bone is the only barrier. The footprint
+    is centred on the dura's rest centre; ``accessFootprintRevision: 1`` (opt-in) centres it on the declared planned
+    craniotomy axis (``accessFootprintCenterMm`` along the dural outward), with the same radius and depth rule.
+    """
+    dura = _source(engine, 'dura')
+    outward = np.asarray(dura['outward'])
+    offset = p - dura['restCenterMm']
+    depth = offset @ outward
+    if depth < -0.5 and not _access(engine):
+        config = engine.scene.properties[PROPERTY]
+        footprint = config.get('accessDepthFootprintMm')
+        if footprint is not None and config.get(ACCESS_FOOTPRINT_REVISION) == 1:
+            offset = p - np.asarray(config['accessFootprintCenterMm'], dtype=float)
+            depth = offset @ outward
+        if footprint is None or np.linalg.norm(offset - depth * outward) <= footprint:
+            raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
+
+
 def check_motion(engine, key, op, p, q):
     p = np.asarray(p)
     slot = engine.state['slots'][key]
@@ -1538,17 +1568,7 @@ def check_motion(engine, key, op, p, q):
         'dissector',
         'scalpel',
     ):
-        dura = _source(engine, 'dura')
-        outward = np.asarray(dura['outward'])
-        offset = p - dura['restCenterMm']
-        depth = offset @ outward
-        if depth < -0.5 and not _access(engine):
-            # On a curved head the scalp beyond the craniotomy lies below the
-            # dural plane. A scene may bound the depth test to the footprint
-            # of the craniotomy, where intact bone is the only barrier.
-            footprint = engine.scene.properties[PROPERTY].get('accessDepthFootprintMm')
-            if footprint is None or np.linalg.norm(offset - depth * outward) <= footprint:
-                raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
+        closed_access_depth(engine, p)
     objs = [o for o in engine.state[PROPERTY]['objects'] if o['status'] != 'retrieved']
     if not objs:
         return

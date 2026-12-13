@@ -1060,17 +1060,10 @@ _access_tools = frozenset(('cusa', 'cortical_probe', 'brain_retractor', 'bipolar
 
 def _access_check(engine, key, p):
     """``surgical_operative_exposure.check_motion``'s closed-access depth test, without its object loop."""
-    from .surgical_operative_exposure import PROPERTY, _access, _source
+    from .surgical_operative_exposure import closed_access_depth
     if engine.state['slots'][key]['instrument'] not in _access_tools:
         return
-    dura = _source(engine, 'dura')
-    outward = np.asarray(dura['outward'])
-    offset = np.asarray(p) - dura['restCenterMm']
-    depth = offset @ outward
-    if depth < -0.5 and not _access(engine):
-        footprint = engine.scene.properties[PROPERTY].get('accessDepthFootprintMm')
-        if footprint is None or np.linalg.norm(offset - depth * outward) <= footprint:
-            raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
+    closed_access_depth(engine, np.asarray(p))
 
 
 def _free_flight(engine, key, op, poses, sweeps, dt, check):

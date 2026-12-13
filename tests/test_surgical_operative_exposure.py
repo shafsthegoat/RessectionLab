@@ -337,3 +337,45 @@ def test_unpowered_and_uncleared_kerf_stop_without_moving_source(scene):
         exposure.check_motion(engine, 'right', 'apply', center, q)
     assert engine.state[exposure.PROPERTY]['bodies']['bone']['status'] == 'attached'
     assert engine.state['removed'] == []
+
+
+def test_access_footprint_revision_centres_the_closed_access_footprint_on_the_planned_craniotomy(scene):
+    """``accessFootprintRevision: 1`` moves the closed-access footprint's axis only: same radius, same depth rule."""
+    import copy
+    from types import SimpleNamespace
+    from resectionlab import surgical_world_clock as world
+
+    engine = SurgicalEngine(scene)
+    config = copy.deepcopy(scene.properties[exposure.PROPERTY])
+    dura = config['bodies']['dura']
+    n, centre = np.asarray(dura['outward'], float), np.asarray(dura['restCenterMm'], float)
+    lateral = np.cross(n, [1., 0., 0.] if abs(n[0]) < .9 else [0., 1., 0.])
+    lateral /= np.linalg.norm(lateral)
+    craniotomy = centre + 5. * lateral
+    stub = SimpleNamespace(scene=SimpleNamespace(properties={**scene.properties, exposure.PROPERTY: config}),
+                           state=copy.deepcopy(engine.state))
+    stub.state['slots']['right']['instrument'] = 'scalpel'
+    config['accessDepthFootprintMm'] = 8.
+    beside = centre - 6. * lateral - 3. * n      # 6 mm from the dura's centre, 11 mm from the craniotomy axis
+    inside = craniotomy + 2. * lateral - 3. * n  # 7 mm from the dura's centre, 2 mm from the craniotomy axis
+    shallow = craniotomy + .4 * n                # above the dural plane: never refused by depth
+
+    def refused(point):
+        outcomes = []
+        for check in (lambda: exposure.closed_access_depth(stub, point), lambda: world._access_check(stub, 'right', point)):
+            try:
+                check()
+                outcomes.append(False)
+            except ValueError as error:
+                assert str(error) == 'OPERATIVE_INTRACRANIAL_ACCESS_CLOSED'
+                outcomes.append(True)
+        assert outcomes[0] == outcomes[1]   # the world clock's access check is the same test
+        return outcomes[0]
+    assert [refused(p) for p in (beside, inside, shallow)] == [True, True, False]
+    config.update(accessFootprintRevision=1, accessFootprintCenterMm=craniotomy.tolist())
+    assert [refused(p) for p in (beside, inside, shallow)] == [False, True, False]
+    # Open access lifts the test in both revisions.
+    stub.state[exposure.PROPERTY]['bodies']['scalp']['angleRad'] = math.pi / 2
+    stub.state[exposure.PROPERTY]['bodies']['dura']['angleRad'] = math.pi / 2
+    stub.state[exposure.PROPERTY]['bodies']['bone']['status'] = 'parked'
+    assert not refused(inside)
