@@ -646,7 +646,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(!ownsEpisode(owner))return;
         liveDetail('surgical-episode-goal',{episodeId:owner.run.id,...event});
         const latest=owner.run.poses.newest,hand=latest?.slots[event.slot];
-        if(event.goal==='hold'&&event.status==='done'&&event.outcomeClass==='accepted'){
+        if((event.goal==='hold'||event.goal==='grasp')&&event.status==='done'&&event.outcomeClass==='accepted'){
           if(!latest||latest.quantum<event.revision)holdOutcomes.set(event.slot,event);
           else reportGoal(event,!!hand&&!hand.held&&!hand.grip);
         }else reportGoal(event);

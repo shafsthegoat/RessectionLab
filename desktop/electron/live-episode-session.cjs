@@ -805,6 +805,35 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     check('chipAndPanelAgreeRunning', Math.abs(afterResume.clock - (Number(afterResume.chip.split(':')[0]) * 60 + Number(afterResume.chip.split(':')[1]))) < 2.5, afterResume);
     await still('11-returned');
 
+    // 4c. Grasp and extract, now that the engine accepts both goals: the left hand changes to the tumor forceps through the tray,
+    // G takes a grasp and X extracts what it holds (with nothing held X says so and sends nothing).
+    {
+      await keyTo('Tab', true); await keyTo('Tab', false);
+      await wait(async () => (await selectedHand()) === 'left hand', 'Tab selects the left hand for the grasp', 10000);
+      const graspAt = await now();
+      await press('Tumor forceps');
+      await wait(async () => (await pose('left'))?.instrument === 'tumor_forceps', 'tumor forceps exchanged into the left hand from the tray', 60000);
+      await holdKey('KeyW', 2500);
+      await delay(600);
+      await holdKey('KeyG', 120);
+      await wait(async () => (await goalEnds(graspAt)).some(g => g.slot === 'left' && g.goal === 'grasp'), 'grasp goal ended', 20000);
+      await delay(800);
+      const grasped = await pose('left'), graspSent = (await goalsSince(graspAt)).find(g => g.kind === 'grasp');
+      const graspEnd = (await goalEnds(graspAt)).find(g => g.goal === 'grasp');
+      const extractAt = await now();
+      await holdKey('KeyX', 120);
+      await delay(1500);
+      const extractSent = (await goalsSince(extractAt)).find(g => g.kind === 'extract');
+      out.twoHands.grasp = {sent: graspSent, end: graspEnd, held: grasped.held, card: await handCard('Left', 'holding'), effect: await handCard('Left', 'last effect'),
+        extractSent, extractEnd: (await goalEnds(extractAt)).find(g => g.goal === 'extract') ?? null, padMessage: await js(`document.querySelector('.practice-hold-status')?.textContent??null`)};
+      check('graspGoalAcceptedByTheEngine', !!graspSent && !graspSent.refused && !!graspEnd && graspEnd.status !== 'refused', out.twoHands.grasp);
+      check('extractOnlyWhileHeld', grasped.held ? !!extractSent && !extractSent.refused : !extractSent && /Grasp tissue first/.test(out.twoHands.grasp.padMessage ?? ''), out.twoHands.grasp);
+      check('graspCardIsHonest', grasped.held ? /Holding/.test(out.twoHands.grasp.card ?? '') : /nothing was grasped|Refused/.test(out.twoHands.grasp.effect ?? ''), out.twoHands.grasp);
+      await still('11b-grasp');
+      await keyTo('Tab', true); await keyTo('Tab', false);
+      await wait(async () => (await selectedHand()) === 'right hand', 'Tab back to the right hand', 10000);
+    }
+
     // 5. Reset (state id of the start, cut gone, new episode), cut again, reset again.
     const startStateId = ipcRows().find(r => r.command === 'resumeSavedState')?.stateId;
     const reset = async (name, {paused = false} = {}) => {
