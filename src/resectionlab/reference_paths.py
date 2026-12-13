@@ -97,6 +97,9 @@ separate steps instead of the fused native pass. ``material-cube-corner-reuse`` 
 individually when refreshing the moved geometry.
 ``episode-pial-sparse`` publishes the episode stream's pial positions as the view's sparse packet rows instead of
 the PialBand's stable rows (surgical_live_loop).
+``occupancy-rounded-key`` rebuilds the shifted occupancy owner (surgical_brain_shift.occupancy) whenever the
+displacement field differs instead of reusing the keyed owner while its rounded raster pairs, removed cells and
+every other key input are unchanged (surgical_engine._keyed_occupancy).
 ``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over
 every raster cell (surgical_removal_field.locations) instead of over the cells that can hold them.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every

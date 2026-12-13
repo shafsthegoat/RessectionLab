@@ -1263,14 +1263,35 @@ class SurgicalEngine:
             key = (tuple(removed_ids), change_key)
         else:
             key = _owned_digest({'removed': removed_ids, **changes})
-        if self._occupancy_cache is not None and self._occupancy_cache[0] == key:
-            return self._occupancy_cache[1]
+        previous = self._occupancy_cache
+        if previous is not None and previous[0] == key:
+            return previous[1]
         if self.__dict__.get('_brain_shift') is not None and self.state.get('brainShiftV1', {}).get('level'):
             # The settled scenario shift is the base raster; holds, local
             # displacement and exposure bodies compose on top of it.
             from .surgical_brain_shift import occupancy as shifted_occupancy
-            owner = shifted_occupancy(self)
+            soft_pairs = rounded = None
+            if (type(key) is tuple and type(key[1]) is tuple
+                    and not reference_paths.use_reference('occupancy-rounded-key')):
+                # The displacement reaches the shifted owner only through its rounded raster pairs. An idle tick
+                # after a cut relaxes the lattice by fractions of a cell: the field differs, the rounded pairs
+                # and every other input do not, so the owner built for them is the owner. The memo holds only
+                # while the owner it names is the keyed one, so every reset of the keyed cache also drops it.
+                from .surgical_brain_shift import shifted_raster
+                try:
+                    soft_pairs = shifted_raster(self, include_rods=False, local_only=True)
+                except ValueError:  # The owner raises it, in its own order with its other checks.
+                    soft_pairs = None
+                rounded = None if soft_pairs is None else (key[0], key[1][0], soft_pairs)
+                memo = self.__dict__.get('_occupancy_rounded')
+                if (rounded is not None and memo is not None and previous is not None and memo[1] is previous[1]
+                        and memo[0] == rounded):
+                    self._occupancy_cache = (key, memo[1])
+                    return memo[1]
+            owner = shifted_occupancy(self, soft_pairs=soft_pairs)
             self._occupancy_cache = (key, owner)
+            if rounded is not None:
+                self._occupancy_rounded = (rounded, owner)
             return owner
         from .surgical_occupancy import MaterialOccupancy, add_operative_destinations, reuse_operative_destinations
         removed = set(self.state['removed'])

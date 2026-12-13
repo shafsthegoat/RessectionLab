@@ -976,8 +976,11 @@ def _soft_claims(engine, labels, pairs, present, precedence, destinations, membe
         destinations[target] = max(memberships[target], key=lambda c: (precedence[int(labels[c])], c)) + 1
 
 
-def occupancy(engine):
-    """Shared occupancy with the scenario shift as its base; mirrors SurgicalEngine.occupancy."""
+def occupancy(engine, *, soft_pairs=None):
+    """Shared occupancy with the scenario shift as its base; mirrors SurgicalEngine.occupancy.
+
+    ``soft_pairs`` is ``shifted_raster(engine, include_rods=False, local_only=True)`` when the caller holds it.
+    """
     from . import surgical_vessel_rods as rods
     from . import surgical_operative_exposure as exposure
     shift = active_map(engine)
@@ -1006,7 +1009,8 @@ def occupancy(engine):
         moves.append((retained, np.ravel_multi_index(indices.T, scene.shape)))
     operative_pairs, moved_sources = _operative_pairs(engine, exposure, removed)
     cleared.update(moved_sources)
-    soft_pairs = shifted_raster(engine, include_rods=False, local_only=True)
+    if soft_pairs is None:
+        soft_pairs = shifted_raster(engine, include_rods=False, local_only=True)
     cleared.update(original for original, _ in soft_pairs)
 
     # The no-carry overlay depends on the actual rounded pairs and on whether
