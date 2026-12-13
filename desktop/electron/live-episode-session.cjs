@@ -1153,15 +1153,19 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
       const rel=sub(m,pr.position),depth=dot(rel,f),scale=(rect.height/2)/Math.tan(pr.verticalFovDeg*Math.PI/360)/depth;
       return {status:body.status,cells:n,heldBy:body.heldBy,centreMm:m,px:[rect.left+rect.width/2+dot(rel,r)*scale,rect.top+rect.height/2-dot(rel,u)*scale],rect:[rect.left,rect.top,rect.right,rect.bottom]}})()`);
     // The pixels of the field whose picked surface point (the viewer's own probe) lies at a dural cell: the pointer goes over the flap itself.
-    const onFlap = flap?.cells ? await js(`(async()=>{const body=window.__episodeHarness.lastView.operativeExposureV1.bodies.dura,c=body.centersMm,el=document.querySelector('[data-accepted-tools][data-steer-projection]'),
-      rect=el.getBoundingClientRect(),out=[],N=12;
-      for(let j=1;j<N;j++){
-        for(let i=1;i<N;i++){const x=rect.left+rect.width*i/N,y=rect.top+rect.height*j/N;let hit=null;
-          document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:p=>{hit=p}}}));
-          if(!hit)continue;let best=1e9;for(const q of c){const d=Math.hypot(q[0]-hit[0],q[1]-hit[1],q[2]-hit[2]);if(d<best)best=d;}
-          if(best<2.2)out.push({x:Math.round(x),y:Math.round(y),mm:+best.toFixed(2),r:Math.hypot(hit[0]-body.gripMm[0],hit[1]-body.gripMm[1],hit[2]-body.gripMm[2])});}
-        await new Promise(r=>setTimeout(r,30));   // let the app breathe between rows: the episode must not starve
-      }
+    // The pixels near the projection of the grip whose picked surface point (the viewer's own probe) lies at a dural cell: the pointer goes over the flap
+    // itself. A 7 x 7 neighbourhood, one probe per 25 ms, so the episode is never starved (a dense scan of the whole pane starved it).
+    const onFlap = flap?.cells ? await js(`(async()=>{const body=window.__episodeHarness.lastView.operativeExposureV1.bodies.dura,c=body.centersMm,g=body.gripMm,
+      el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect(),out=[];
+      const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
+      const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
+      const rel=sub(g,pr.position),depth=dot(rel,f),scale=(rect.height/2)/Math.tan(pr.verticalFovDeg*Math.PI/360)/depth;
+      const gx=rect.left+rect.width/2+dot(rel,r)*scale,gy=rect.top+rect.height/2-dot(rel,u)*scale;
+      for(let j=-3;j<=3;j++)for(let i=-3;i<=3;i++){const x=Math.min(rect.right-20,Math.max(rect.left+20,gx+i*18)),y=Math.min(rect.bottom-20,Math.max(rect.top+20,gy+j*18));let hit=null;
+        document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:p=>{hit=p}}}));
+        if(hit){let best=1e9;for(const q of c){const d=Math.hypot(q[0]-hit[0],q[1]-hit[1],q[2]-hit[2]);if(d<best)best=d;}
+          if(best<2.2)out.push({x:Math.round(x),y:Math.round(y),mm:+best.toFixed(2),r:Math.hypot(hit[0]-g[0],hit[1]-g[1],hit[2]-g[2])});}
+        await new Promise(r=>setTimeout(r,25));}
       return out.sort((a,b)=>a.r-b.r).slice(0,12)})()`) : [];
     const gripMm = await js(`window.__episodeHarness.lastView?.operativeExposureV1?.bodies?.dura?.gripMm??null`);
     step('flap', {...(flap ?? {error: 'no dural body in the exposure'}), gripMm, pixelsOnFlap: onFlap.length, firstPixels: onFlap.slice(0, 4)});
@@ -1205,7 +1209,12 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
     await selectHand('left');
     step('final', {left: await tipOver('left'), right: await tipOver('right'), cards: {left: await card('left'), right: await card('right')}, ui: await ui()});
     await still('u08-final');
-  } catch (error) { out.error = String(error.stack ?? error); log('usability', 'FAILED', out.error); }
+  } catch (error) {
+    out.error = String(error.stack ?? error); log('usability', 'FAILED', out.error);
+    // What the page saw up to the failure: the goals of both hands with their ends, and the renderer's long tasks.
+    out.debug = await js(`({goals:window.__episodeHarness.goals.map(g=>({at:Math.round(g.at),slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass,reason:g.reason??null})),
+      longTasks:(window.__episodeHarness.longTasks??[]).slice(-30).map(t=>({at:Math.round(t.at),ms:Math.round(t.ms)})),now:Math.round(performance.now())})`).catch(() => null);
+  }
   out.passed = !out.error;
   return out;
 }

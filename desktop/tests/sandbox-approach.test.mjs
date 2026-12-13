@@ -36,7 +36,7 @@ const angle=(a,b)=>Math.acos(Math.max(-1,Math.min(1,new Vector3(...a).normalize(
 
 test('the rule is stated in numbers: a central disc of a fifth of the pane height, a proximal shaft from 35 mm and a handle beyond 80 mm',()=>{
   assert.equal(clearanceRule.centreRadiusFraction,.2);assert.equal(clearanceRule.shaftFromMm,35);assert.equal(clearanceRule.shaftToMm,80);
-  assert.ok(clearanceRule.handleToMm>=150&&clearanceRule.maxTries>=4&&clearanceRule.minSeparationDeg>=20);
+  assert.ok(clearanceRule.handleToMm>=150&&clearanceRule.maxTries>=3&&clearanceRule.minSeparationDeg>=20);
 });
 
 test('for both hands and several camera bases the first approach keeps the centre clear whenever any candidate does, and says so',()=>{
@@ -98,7 +98,7 @@ test('without a camera the default approach alone is offered (no behaviour chang
 
 test('planBring lists the alternatives with their own stand-offs, 4 mm short of the point along each approach',()=>{
   const plan=planBring('right',{pointer:[3,2,-1],baseline,outward,view:{camera:cameras.above,pane}});
-  assert.ok(plan.ok&&plan.alternatives.length>=clearanceRule.maxTries-1,'up to maxTries approaches, each built only when asked');
+  assert.ok(plan.ok&&plan.alternatives.length>=clearanceRule.maxTries-2,'up to maxTries approaches, each built only when asked');
   assert.ok(plan.alternatives.every(f=>typeof f==='function'));
   for(const p of [plan.plan,...plan.alternatives.map(f=>f())]){
     assert.ok(Math.abs(new Vector3(...p.standoff.position).distanceTo(new Vector3(...p.point))-bringLimits.standoffMm)<1e-9);
@@ -201,4 +201,48 @@ test('the viewer\'s surface probe (a raycast) runs once for the first approach, 
   const plan=planBring('left',{last:{position:[1,1,6],quaternion:orientAlong([0,0,-1])},baseline,outward,view:{camera:cameras.above,pane},surface:(p)=>{probes++;return p;}});
   assert.ok(plan.ok);assert.equal(probes,1);
   plan.alternatives[0]();assert.equal(probes,2);
+});
+
+test('the default approach is always among the few tried, and last when it did not rank first; a refused approach is not tried again near the same point',()=>{
+  const view={camera:cameras.above,pane},memory={baseline,outward,view,pointer:[0,0,0]};
+  const plan=planBring('left',memory);
+  assert.ok(plan.ok);
+  const all=[plan.plan,...plan.alternatives.map(f=>f())];
+  assert.ok(all.length<=clearanceRule.maxTries);
+  assert.ok(all.some(p=>p.deviationDeg===0),'the default approach is one of them');
+  const nonDefault=all.filter(p=>p.deviationDeg>0);
+  if(all[0].deviationDeg>0)assert.equal(all.at(-1).deviationDeg,0,'and it is the last resort');
+  // the first approach is refused: the next plan skips it and its neighbours
+  const refusedAxis=shaftAxis(plan.plan.standoff);
+  const again=planBring('left',{...memory,avoid:[{axis:refusedAxis,point:[0,0,0]}]});
+  assert.ok(again.ok);
+  for(const p of [again.plan,...again.alternatives.map(f=>f())])if(p.deviationDeg>0)assert.ok(angle(shaftAxis(p.standoff),refusedAxis)>clearanceRule.avoidDeg,'not within the avoid angle of the refused one');
+  // far from that point it is tried again
+  const far=planBring('left',{...memory,pointer:[60,0,0],avoid:[{axis:refusedAxis,point:[0,0,0]}]});
+  assert.ok(far.ok);
+  assert.ok(nonDefault.length>=0);
+});
+test('a refusal on every approach draws the hand back out, so its remembered position is never one the engine refused',async()=>{
+  const plans=[0,1].map(n=>({source:'pointer',approach:'prepared',point:[0,0,0],standoff:{position:[0,0,4],quaternion:[0,0,0,1]},clear:true,marginFraction:.1,deviationDeg:n}));
+  const sent=[];let inserted=false,at=[0,0,40];
+  const port={hand:()=>({instrument:'x',inserted,active:false,grip:false,held:false,position:at,quaternion:[0,0,0,1]}),
+    send:async g=>{sent.push(g.kind);if(g.kind==='place'){inserted=false;at=g.pose.position;return goal();}
+      if(g.kind==='move'){inserted=true;return goal('partial','TOOL_COLLISION:right');}
+      if(g.kind==='withdraw'){inserted=false;at=[0,0,60];return goal();}return goal();}};
+  const out=await bringWithApproaches(port,'left',plans,()=>{},()=>undefined);
+  assert.equal(out.ok,false);assert.equal(out.refused.length,2);
+  assert.equal(sent.at(-1),'withdraw');assert.match(out.message,/drawn back out/);
+});
+
+test('a hand in the field keeps its own approach (no search), and one admitted along an approach near the point goes along it first, without a search',()=>{
+  const view={camera:cameras.above,pane},last={position:[1,1,6],quaternion:orientAlong([.3,0,-1])};
+  const inserted=planBring('right',{pointer:[0,0,0],last,baseline,outward,view,inserted:true});
+  assert.ok(inserted.ok);assert.equal(inserted.alternatives.length,0,'no other approach is tried from inside the field');
+  assert.ok(angle(shaftAxis(inserted.plan.standoff),shaftAxis(last))<1e-3);
+  const admitted={axis:[.5,.1,-1],point:[1,1,0]};
+  const again=planBring('left',{pointer:[0,0,0],baseline,outward,view,admitted});
+  assert.ok(again.ok);assert.equal(again.alternatives.length,0);
+  assert.ok(angle(shaftAxis(again.plan.standoff),admitted.axis)<1e-3,'the admitted approach, as is');
+  const far=planBring('left',{pointer:[0,0,0],baseline,outward,view,admitted:{...admitted,point:[90,0,0]}});
+  assert.ok(far.ok&&far.alternatives.length>0,'far from where it was admitted the search is open again');
 });

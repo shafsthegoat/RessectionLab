@@ -635,14 +635,17 @@ export const clearanceRule = {
   shaftHalfWidthMm: 2.5,
   handleHalfWidthMm: 9,
   centreRadiusFraction: 0.2,
-  tiltsDeg: [10, 20, 30, 40, 50, 60],
+  tiltsDeg: [10, 20, 30, 40, 50],
   azimuthStepDeg: 30,
   /** A candidate whose shaft lies within this of the other hand's shaft is skipped (the two shafts must not coincide). */
   minSeparationDeg: 20,
   /** Candidates whose handle falls on the side of the image away from the hand are ranked this many degrees worse. */
   wrongSideDeg: 15,
-  /** At most this many approaches are tried before the best admitted one is taken. */
-  maxTries: 6,
+  /** At most this many approaches are tried before the best admitted one is taken: the best ranked ones, and the default approach always last (the
+   * engine refused steeper ones on a start whose retained tissue stands in the way; every refused sweep costs a withdrawal). */
+  maxTries: 3,
+  /** An approach the engine refused is not tried again for a working point within this distance (mm) and axis within `avoidDeg` of it. */
+  avoidMm: 25, avoidDeg: 8,
 };
 export interface FieldView {
   camera: {position: number[]; target: number[]; up: number[]; verticalFovDeg?: number; fovDeg?: number};
@@ -669,7 +672,7 @@ export function shaftClearance(view: FieldView, point: readonly number[], axis: 
   }
   return {clear: margin >= 0, marginFraction: Number.isFinite(margin) ? margin / height : Infinity, handleDx};
 }
-export interface RankedApproach extends Approach {clear: boolean | null; marginFraction: number | null; deviationDeg: number}
+export interface RankedApproach extends Approach {clear: boolean | null; marginFraction: number | null; deviationDeg: number; isDefault?: boolean}
 const angleBetween = (a: readonly number[], b: readonly number[]) => Math.acos(Math.max(-1, Math.min(1, vec(a).normalize().dot(vec(b).normalize())))) * 180 / Math.PI;
 /** The approaches to try for a hand, best first: those that keep the centre clear (nearest the default approach first, the hand's own side
  * preferred), then the rest by how much of the centre they leave clear. Without a camera the default alone. `other` is the other hand's
@@ -678,7 +681,7 @@ export function rankApproaches(slot: string, memory: {last?: HandPose | null; ba
   point: readonly number[], view?: FieldView | null, other?: readonly number[] | null): RankedApproach[] {
   const base = approachFor(slot, memory);
   if (!base) return [];
-  const standard: RankedApproach = {...base, clear: null, marginFraction: null, deviationDeg: 0};
+  const standard: RankedApproach = {...base, clear: null, marginFraction: null, deviationDeg: 0, isDefault: true};
   if (!view || !microscopeBasis(view.camera) || !(view.pane.width > 0 && view.pane.height > 0)) return [standard];
   const prepared = memory.baseline ? shaftAxis(memory.baseline) : memory.outward ? unit(memory.outward.map(v => -v)) : base.axis;
   const root = vec(prepared ?? base.axis).normalize();
@@ -701,7 +704,7 @@ export function rankApproaches(slot: string, memory: {last?: HandPose | null; ba
   const clear = rows.filter(row => row.clearance.clear).sort((a, b) => a.key - b.key);
   const rest = rows.filter(row => !row.clearance.clear).sort((a, b) => b.clearance.marginFraction - a.clearance.marginFraction);
   return [...clear, ...rest].map(row => ({axis: row.axis, quaternion: row.index === 0 ? [...base.quaternion] as HandPose['quaternion'] : orientAlong(row.axis, roll),
-    source: base.source, clear: row.clearance.clear, marginFraction: row.clearance.marginFraction, deviationDeg: row.deviation}));
+    source: base.source, clear: row.clearance.clear, marginFraction: row.clearance.marginFraction, deviationDeg: row.deviation, isDefault: row.index === 0}));
 }
 
 /** The faint drawing of an instrument that lies between the camera and the selected hand's working point (G1, second part). The other hand's
@@ -762,17 +765,35 @@ export function planBring(slot: string, memory: WorkingPointMemory & {baseline?:
   /** The displayed surface ahead of a point along an axis (the viewer's read-only probe), or null. */ surface?: (from: Vec3, axis: Vec3) => Vec3 | null;
   /** The operative camera and pane, to keep the centre of the field clear. */ view?: FieldView | null;
   /** A grip chosen by the pointer: the working point is the grip, approached along the inward axis. */ grip?: GripTarget | null;
-  /** The other hand's shaft axis while it is in the field. */ otherAxis?: readonly number[] | null}):
+  /** The other hand's shaft axis while it is in the field. */ otherAxis?: readonly number[] | null;
+  /** Approaches the engine refused earlier in this session (their axis and working point): skipped near the same point. */ avoid?: ReadonlyArray<{axis: readonly number[]; point: readonly number[]}>;
+  /** The approach this hand was last admitted along (axis and working point): tried first near the same point, with no search. */ admitted?: {axis: readonly number[]; point: readonly number[]} | null;
+  /** The hand is already in the field: it keeps its own approach (a new aim from inside risks the tissue), so there is no search. */ inserted?: boolean}):
   {ok: true; plan: BringPlan; alternatives: Array<() => BringPlan>} | {ok: false; message: string} {
   const target = memory.grip ? {point: memory.grip.position, source: 'grip' as WorkingSource} : workingPoint(memory);
   if (!target) return {ok: false, message: `The ${handWord(slot)} hand has no working point yet. Point at the field and press F, or move the other hand into it first.`};
-  const ranked = rankApproaches(slot, {last: memory.last, baseline: memory.baseline, outward: memory.outward}, target.point, memory.view, memory.otherAxis);
+  const ranked0 = rankApproaches(slot, {last: memory.last, baseline: memory.baseline, outward: memory.outward}, target.point, memory.inserted ? null : memory.view, memory.otherAxis);
+  // A hand that was admitted along an approach near this point goes first along it again, without a search.
+  const near = memory.admitted && vec(memory.admitted.point).distanceTo(vec(target.point)) <= clearanceRule.avoidMm ? memory.admitted : null;
+  const roll0 = memory.last?.quaternion ?? memory.baseline?.quaternion ?? null;
+  const known: RankedApproach | null = near && ranked0.length ? (() => {
+    const axis = unit(near.axis);
+    const clearance = axis && memory.view ? shaftClearance(memory.view, target.point, axis) : null;
+    return axis ? {axis, quaternion: orientAlong(axis, roll0), source: ranked0[0].source, clear: clearance ? clearance.clear : null, marginFraction: clearance ? clearance.marginFraction : null,
+      deviationDeg: 0, isDefault: true} : null;
+  })() : null;
+  const ranked = known ? [known, ...ranked0.filter(r => !r.isDefault && angleBetween(r.axis, known.axis) > 1)] : ranked0;
   const approach = memory.grip && memory.grip.outward ? (() => {
     const axis = unit(memory.grip.outward.map(v => -v));
     return axis ? {axis, quaternion: orientAlong(axis, memory.baseline?.quaternion ?? memory.last?.quaternion ?? null), source: 'prepared' as const, clear: null, marginFraction: null, deviationDeg: 0} as RankedApproach : null;
   })() : null;
   // A grip is approached along the inward axis first (the engine test's approach), then the ranked alternatives.
-  const list: RankedApproach[] = approach ? [approach, ...ranked.filter(r => angleBetween(r.axis, approach.axis) > 1)] : ranked;
+  const avoided = (r: RankedApproach) => !r.isDefault && (memory.avoid ?? []).some(a => vec(a.point).distanceTo(vec(target.point)) <= clearanceRule.avoidMm && angleBetween(a.axis, r.axis) <= clearanceRule.avoidDeg);
+  const ordered = (approach ? [approach, ...ranked.filter(r => angleBetween(r.axis, approach.axis) > 1)] : ranked).filter(r => !avoided(r));
+  // The best ranked approaches, then the default one last, so a start that refuses the steeper ones still gets the approach that always worked.
+  const standardRow = ordered.find(r => r.isDefault) ?? ranked.find(r => r.isDefault);
+  const head = (memory.inserted || known ? ordered.slice(0, 1) : ordered).slice(0, clearanceRule.maxTries - 1);
+  const list: RankedApproach[] = approach ? ordered.slice(0, clearanceRule.maxTries) : (memory.inserted || known) ? head : standardRow && !head.includes(standardRow) ? [...head, standardRow] : head;
   if (!list.length) return {ok: false, message: `This prepared start declares no approach direction for the ${handWord(slot)} hand. Steer it in by hand.`};
   if (approach && memory.view) { const c = shaftClearance(memory.view, target.point, approach.axis); approach.clear = c.clear; approach.marginFraction = c.marginFraction; }
   // The viewer's surface probe is a raycast: only the approach tried first is probed now, the others when (and if) the engine refuses it.
@@ -790,7 +811,7 @@ export function planBring(slot: string, memory: WorkingPointMemory & {baseline?:
     return {source: target.source, approach: approach.source, point, standoff: standoffPose(point, approach), clear: approach.clear, marginFraction: approach.marginFraction,
       deviationDeg: approach.deviationDeg};
   };
-  return {ok: true, plan: build(list[0]), alternatives: list.slice(1, clearanceRule.maxTries).map(approach => () => build(approach))};
+  return {ok: true, plan: build(list[0]), alternatives: list.slice(1).map(approach => () => build(approach))};
 }
 
 export type BringStage = 'switching-off' | 'placing' | 'moving';
@@ -850,26 +871,32 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
  * field clear. A hand that holds tissue, a stopped goal and a missing hand state end the attempt at once. */
 export async function bringWithApproaches(port: BringPort, slot: EpisodeSlot, plans: ReadonlyArray<BringPlan | (() => BringPlan)>, progress: (stage: BringStage) => void,
   other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined):
-  Promise<{ok: boolean; message: string | null; note: string | null; plan: BringPlan | null; tried: number; reachedMm?: number}> {
+  Promise<{ok: boolean; message: string | null; note: string | null; plan: BringPlan | null; tried: number; reachedMm?: number; refused: BringPlan[]}> {
   let first: {message: string | null} | null = null;
+  const refused: BringPlan[] = [];
   const limit = Math.min(plans.length, clearanceRule.maxTries);
   for (let i = 0; i < limit; i++) {
     const plan = typeof plans[i] === 'function' ? (plans[i] as () => BringPlan)() : plans[i] as BringPlan;
     const result = await bringToStandoff(port, slot, plan, progress, other);
     if (result.ok) {
       const note = plan.clear === false ? 'No approach the engine admits keeps the centre of the field clear; this one leaves the most of it free.' : null;
-      return {ok: true, message: null, note, plan, tried: i + 1, reachedMm: result.reachedMm};
+      return {ok: true, message: null, note, plan, tried: i + 1, reachedMm: result.reachedMm, refused};
     }
     first ??= result;
-    if (!result.cause || result.cause === 'held' || result.cause === 'stopped' || result.cause === 'no-hand' || i + 1 >= limit)
-      return {ok: false, message: result.message, note: null, plan, tried: i + 1, reachedMm: result.reachedMm};
-    if (port.hand(slot)?.inserted) {
+    if (result.cause === 'refused' || result.cause === 'short') refused.push(plan);
+    const last = !result.cause || result.cause === 'held' || result.cause === 'stopped' || result.cause === 'no-hand' || i + 1 >= limit;
+    const noRetry = !result.cause || result.cause === 'held' || result.cause === 'stopped' || result.cause === 'no-hand';
+    // A refused sweep leaves the instrument outside the head or partly in the field: it is drawn back out (before another approach, and after the last
+    // one), so the hand's remembered position is never a place the engine would not let it go.
+    if (!noRetry && port.hand(slot)?.inserted) {
       const out = await port.send({kind: 'withdraw', slot});
-      if (!out.ok) return {ok: false, message: `${result.message} The ${handWord(slot)} instrument could not be drawn back to try another approach: ${plainReason(out.reason)}.`, note: null,
-        plan, tried: i + 1, reachedMm: result.reachedMm};
+      if (!out.ok) return {ok: false, message: `${result.message} The ${handWord(slot)} instrument could not be drawn back out: ${plainReason(out.reason)}.`, note: null,
+        plan, tried: i + 1, reachedMm: result.reachedMm, refused};
+      if (last) return {ok: false, message: `${first.message} The ${handWord(slot)} instrument was drawn back out; point at another place and press F.`, note: null, plan, tried: i + 1, reachedMm: result.reachedMm, refused};
     }
+    if (last) return {ok: false, message: result.message, note: null, plan, tried: i + 1, reachedMm: result.reachedMm, refused};
   }
-  return {ok: false, message: first?.message ?? 'The hand could not be brought to the working point.', note: null, plan: null, tried: limit};
+  return {ok: false, message: first?.message ?? 'The hand could not be brought to the working point.', note: null, plan: null, tried: limit, refused};
 }
 
 // --- depth: how far the tip is from the tissue ---------------------------------------------------------------------------

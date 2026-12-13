@@ -139,7 +139,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const toolBusy=useRef(new Set<string>());
   // Sandbox: where each hand last was in the field (its pose then) and the prepared start's site (the right hand's pose at the
   // baseline), the working-point memory of "bring to the working point" (F). Cleared by a reset and by a new source.
-  const handMemory=useRef<{last:Record<string,HandPose|null>;site:HandPose|null;anchor:Record<string,{point:HandPose['position'];near:HandPose['position']}|null>}>({last:{left:null,right:null},site:null,anchor:{left:null,right:null}});
+  const handMemory=useRef<{last:Record<string,HandPose|null>;site:HandPose|null;anchor:Record<string,{point:HandPose['position'];near:HandPose['position']}|null>;refused:Record<string,Array<{axis:number[];point:number[]}>>;admitted:Record<string,{axis:number[];point:number[]}|null>}>({last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}});
   const sessionClock=useRef(new SessionClock());
   const [clockS,setClockS]=useState<number|null>(null);
   const manualRequests=useRef(0);
@@ -169,7 +169,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);handNotes.current.clear();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);handNotes.current.clear();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     episode.current?.run.stop(reason);
@@ -818,7 +818,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(ok){
         setPath([]);setSlot('right');
         // A reset is the one thing that zeroes the clock and clears the notes of the hands.
-        sessionClock.current.reset();setClockS(0);handNotes.current.clear();setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null}};setNotesVersion(n=>n+1);
+        sessionClock.current.reset();setClockS(0);handNotes.current.clear();setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
       }
       return ok;
     }catch(cause){
@@ -909,12 +909,13 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       // centre of the field clear from the camera (sandbox.ts rankApproaches), and the engine admits or refuses every sweep.
       const grip=gripNear(view,pointer,view?.catalog.find(t=>t.id===mine?.instrument)?.effect);
       const planned=planBring(slot,{pointer,grip,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
-        otherAxis:mate?.inserted?shaftAxis(mate):null,
+        otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[slot],admitted:handMemory.current.admitted[slot],inserted:!!mine?.inserted,
         site:handMemory.current.site,baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
       const result=await bringWithApproaches(bringPort(owner),slot,[planned.plan,...planned.alternatives],stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
+      for(const p of result.refused)(handMemory.current.refused[slot]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
-      if(result.ok&&result.plan)anchorHand(owner,slot,result.plan.point);
+      if(result.ok&&result.plan){anchorHand(owner,slot,result.plan.point);handMemory.current.admitted[slot]={axis:shaftAxis(result.plan.standoff),point:result.plan.point};}
       const at=result.plan??planned.plan;
       if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:`At the working point · ${workingSourceText[at.source]} · ${bringLimits.standoffMm} mm clear`,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
@@ -939,11 +940,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         const mate=handNow(owner,mateOf(name)),view=current.current.result?.view;
         // Where the old tool was working; else the rules of F (the hand's last tip, the other hand's tip, the prepared site).
         const planned=planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
-          otherAxis:mate?.inserted?shaftAxis(mate):null,
+          otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[name],admitted:handMemory.current.admitted[name],
           site:handMemory.current.site,baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
         if(!planned.ok)return {ok:false,message:planned.message};
         const brought=await bringWithApproaches(bringPort(owner),name,[planned.plan,...planned.alternatives],progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
-        if(brought.ok&&brought.plan)anchorHand(owner,name,brought.plan.point);
+        for(const p of brought.refused)(handMemory.current.refused[name]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
+        if(brought.ok&&brought.plan){anchorHand(owner,name,brought.plan.point);handMemory.current.admitted[name]={axis:shaftAxis(brought.plan.standoff),point:brought.plan.point};}
         if(brought.ok&&brought.note&&handNotes.current.take(name,{text:brought.note,tone:'none'},performance.now()))setNotesVersion(n=>n+1);
         return brought;
       },

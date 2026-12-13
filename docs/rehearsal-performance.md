@@ -7150,19 +7150,25 @@ in the plane of the arrow keys, found by measuring what short arrow presses do. 
 engine that is behind is waited for (at most 6 to 8 s per read), never trusted stale. The seeded programme (`sandboxProgramme`) varies stroke
 directions, depths and dwell and repeats in cycles until the duration ends:
 
-| Step | What is driven | Booked under |
+| Step | What is driven (December 13, after the pace change) | Booked under |
 | --- | --- | --- |
-| a | idle 8 to 12 s, nothing pressed | idle |
-| b | CUSA at A: 3 to 5 strokes, Space held, advance, lateral sweep, back out | cut |
-| c | Tab, left hand: the retractor (the tray change brings it to the working point; F if it is still outside), W until the depth cue says touching, then a G hold; if the card reports nothing held, the Frazier grip (G held, same approach); the one that formed is recorded, or that none did | hold, exchange |
-| d | right hand cuts again at A with the hold retained | hold-cut |
+| a | idle 3 to 4 s, nothing pressed | idle |
+| b | CUSA at A: the tray change back to the cutter when needed, one wheel-depth gesture (every cycle), one stroke (Space held, advance, lateral sweep, back out) | cut |
+| c | Tab, left hand: the retractor (the tray change brings it to the working point; F if it is still outside), W held until the depth cue says touching, then a G hold; if nothing is held, the Frazier grip (G held, same approach) | hold, exchange |
+| d | right hand cuts again at A with the hold retained, **deeper than the cavity**: W held with Space off until the cue says touching at the cavity floor, then W and Space held a further 1 to 2 mm (1.8 to 2.4 s), a sweep and the back-out; judged on the engine's removal counters | hold-cut |
 | e | irrigation, then Frazier aspiration, by the tray (automatic withdraw then exchange), then the CUSA again | fluid, exchange |
-| f | to site B (6 to 10 mm along the band) and cut there | cut |
-| g | back to A and cut further | cut |
+| f | to site B (6 to 10 mm along the band) by F over its pixel and one stroke there | cut |
+| g | back to A by F over its pixel and a deeper cut as in d | cut |
 | h | bipolar from the tray, Space once | bipolar, exchange |
-| i | Pause 3 s and Resume; once per session also leave to Anatomy and return | pause |
+| i | Pause with the K key (every cycle), 2 s, Resume (K); once per session also leave to Anatomy and return (Resume by its button) | pause |
 | j | Reset by its button and confirmation, by the plan below | reset |
-| x | first cycle only, after step g: the left hand releases its hold, takes the tumor forceps through the tray, advances to touching, G grasps and, when it holds something, X extracts (with nothing held X is not sent and the row says so) | hold, exchange |
+| x | every cycle, after step g: the left hand releases its hold, takes the tumor forceps through the tray, advances to touching, G grasps and, when it holds something, X extracts. With nothing held X is not sent and the cycle records *not applicable* with the reason (the card's own words) | hold, exchange |
+
+**Pace** (`live-scenario.SESSION_PACE`, `cycleEstimateS`). A full cycle a to j, with its tray changes (about 6.7 s each on the product), views (3.4 s) and Reset, is sized for at most 150 s of wall time, so a 300 s session completes at least one full cycle with its Resets and a 600 s session three. The coverage is the table above; the dwell and stroke counts were cut (one stroke at A and at B, two for the 85 % back-out, idle 3 to 4 s, bipolar and fluid dwell about 1 s, the persistence view after the further cut only in the first cycle). The unit tests bound the expected cycle of 60 seeds at 150 s; a run reports the wall seconds of every cycle (`PACE` in the summary).
+
+**Deeper cuts** (`deepStroke`, `judgeDeepCut`). A cut at the depth of the cavity that is already there removes almost nothing (the m4h run, step d). The deeper stroke advances with W held (the cue read every 120 ms) until it says touching or inside, then cuts a further 1 to 2 mm with W and Space held (one more try when the engine reported nothing), and is judged on the engine's own removal counters, which the app dispatches as `surgical-episode-removal` in harness mode from the `inputEffects` rows, never on the drawn frame.
+
+**The end of the session and the replay.** The session pauses the last episode and stops it through its own run, so the terminal summary reaches the page before `live.json` is written. `live.json` carries `sandboxSession.ends` (every episode, with `summary.controlTrace` when `RESECTIONLAB_EPISODE_CONTROL_TRACE=1` and `summary.publicationProfile` when `RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1`), `episode.ends` (the last episode only, which starts from the prepared start: the field `scripts/live_tick_profile.py --recorded` reads, the same as the `--episode` session) and one `control-trace-N.json` per episode. Replay the last episode with `scripts/live_tick_profile.py START.ressectionlab --recorded OUT/live.json --mode stages --out PROFILE.json`; it compares every installed commit id with the app's.
 
 A tool change ends with the app bringing the new tool to the working point (the stand-off where the old one was working; Bring, F). The session uses F, never its own arrow-key servo, for every hand placement: after a change a hand still outside the field is brought by F with the pointer parked outside the 3D field (the hand's last tip, the other hand's tip or the prepared site); site B is reached by F with the pointer over the surface at the seeded distance from A in the image plane, and the return to A by F with the pointer over A's pixel. Hold attempts advance with W until the hand's depth cue says touching (or inside), then G. Once per session the programme also drives the K key (Pause and Resume of the first cycle's step i), X (step x) and one wheel-depth gesture (step b of the first cycle). The other hand is withdrawn first when it holds nothing, because an inserted tool can block the other hand's way out (the card says so in words: *Withdraw the left hand first*). A step that cuts (b, d, f, g) is recorded when it ends and judged again at the end of the session on the engine's own effect rows (a step with no engine-reported removal is a failure), because the removal the drawn frame shows can be seconds behind an engine that is behind. A full cycle takes about four minutes at the present pace of the product, so the two Resets in five minutes are met only when the product is faster; the programme row says how many Resets ran and how many were required (one per 150 s).
 
