@@ -170,11 +170,15 @@ function bindOperations() {
   // Sandbox (docs/desktop-workflow.md): free practice that is never saved, so its work never makes the workspace unsaved.
   handle('setSandboxActive', args=>{if(typeof args!=='boolean')throw new Error('Invalid Sandbox state');rehearsalUnsaved.suspended=args;return true;});
   // The current prepared case opened again, so the Sandbox can resume it afresh (and retain its start).
+  // Whether the workspace holds the user's own unsaved rehearsal work (the Sandbox entry asks in the app, not in a native dialog).
+  handle('rehearsalUnsaved', ()=>rehearsalUnsaved.dirty);
   handle('sandboxReopen', async args=>{
-    args=plainArgs(args,['caseHash']);
+    args=plainArgs(args,['caseHash','discardUnsaved']);
     const filename=casePaths.get(args.caseHash);
     if(!filename||args.caseHash!==currentCaseHash)throw new Error('The prepared field is not the open workspace');
-    if(!await allowNavigation())return null;
+    // The renderer asked in the app and the user chose to discard: stop the episode, then the work is gone.
+    if(args.discardUnsaved===true){await episodeIpc.withStopped('Workspace navigation.',async()=>{rehearsalUnsaved.saved();});}
+    else if(!await allowNavigation())return null;
     const source=await engine.request('loadCase',{path:filename},300000);
     rememberReplayMode(source);
     casePaths.set(source.caseHash,filename);

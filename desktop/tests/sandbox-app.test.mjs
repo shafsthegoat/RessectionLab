@@ -59,3 +59,18 @@ test('the Sandbox panel is the Rehearse panel with a flag: one controller, one e
   assert.match(hook,/if\(current\.current\.sandbox!==false\)void openForSandbox\(\);/);
   assert.match(hook,/run\('resumeSavedState',\{retainBaseline:true\}\)/);
 });
+
+test('entering the Sandbox from Rehearse asks in the app only for the user\'s own unsaved steps, never silently cancels',()=>{
+  // Rule 2/3: the question is asked before the Sandbox begins, from the main process's unsaved state; Keep changes nothing.
+  const enter=app.slice(app.indexOf('async function enterSandbox'),app.indexOf('async function restartSandboxEngine'));
+  assert.match(enter,/!discardUnsaved && surgical\.sandbox\.practiceResumed\(\) && payload && api\?\.sandboxReopen && await api\.rehearsalUnsaved\?\.\(\)/);
+  assert.ok(enter.indexOf('setDiscardRehearsalAsk(true)')<enter.indexOf('surgical.sandbox.begin()'),'asked before anything changes');
+  assert.match(app,/Opening the Sandbox returns this field to its prepared start\. Your unsaved rehearsal steps will be discarded\./);
+  assert.match(app,/Discard and open Sandbox/);assert.match(app,/Keep rehearsing/);
+  assert.match(app,/sandboxReopen\(\{caseHash: payload\.caseHash, \.\.\.\(discardUnsaved \? \{discardUnsaved: true\} : \{\}\)\}\)/);
+  // The main process: the Discard choice skips the native dialog; the automatic resume is not a change.
+  assert.match(main,/handle\('rehearsalUnsaved', \(\)=>rehearsalUnsaved\.dirty\)/);
+  assert.match(main,/if\(args\.discardUnsaved===true\)\{await episodeIpc\.withStopped\('Workspace navigation\.',async\(\)=>\{rehearsalUnsaved\.saved\(\);\}\);\}\s*else if\(!await allowNavigation\(\)\)return null;/);
+  assert.match(preload,/rehearsalUnsaved: \(\) => ipcRenderer\.invoke\('research:rehearsalUnsaved'\)/);
+  assert.match(read('../electron/rehearsal-unsaved.cjs'),/'inspect','resumeSavedState','preview'/);
+});

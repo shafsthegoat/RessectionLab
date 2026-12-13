@@ -69,6 +69,28 @@ test('Sandbox work never marks the workspace unsaved; Rehearse still does', asyn
   assert.equal(unsaved.dirty, false);
 });
 
+test('the automatic resume of a prepared field is not unsaved work; Rehearse steps are, and Sandbox work after an engine restart is not', async () => {
+  const { RehearsalUnsaved } = require('./rehearsal-unsaved.cjs');
+  let asked = 0;
+  const unsaved = new RehearsalUnsaved(async () => { asked++; return false; });   // "Keep working" would cancel silently
+  const resumed = {changed: true, outcome: {status: 'accepted'}, practiceEpisode: {episodeId: 'e1'}};
+  unsaved.changed({command: 'resumeSavedState'}, resumed);
+  assert.equal(unsaved.dirty, false, 'rule 1: resuming is not a change');
+  assert.equal(await unsaved.allowNavigation(), true, 'rule 2: Sandbox opens with no dialog');
+  assert.equal(asked, 0);
+  unsaved.suspended = true;                                    // Sandbox on, then the engine restarts and reopens the field
+  unsaved.changed({command: 'resumeSavedState', retainBaseline: true}, resumed);
+  unsaved.changed({command: 'step'}, resumed);
+  assert.equal(unsaved.dirty, false, 'rule 4: Sandbox work, also after a restart, never marks anything');
+  unsaved.suspended = false;                                   // Leave, then Rehearse resumes by itself again
+  unsaved.changed({command: 'resumeSavedState'}, resumed);
+  assert.equal(await unsaved.allowNavigation(), true);
+  unsaved.changed({command: 'step'}, resumed);                 // a real step of the user's own
+  assert.equal(unsaved.dirty, true, 'rule 3: an accepted rehearsal step is unsaved work');
+  assert.equal(await unsaved.allowNavigation(), false);
+  assert.equal(asked, 1);
+});
+
 // The engine is a child process that can die. A fake engine answers `ping` with its process id and exits on `die`.
 async function engineFixture(t, options = {}) {
   const { Sidecar } = require('./sidecar.cjs');

@@ -597,6 +597,7 @@ export default function App() {
   const [sandbox,setSandbox]=useState(false);
   const [preparedMissing,setPreparedMissing]=useState(false);
   const [endSandboxAsk,setEndSandboxAsk]=useState(false);
+  const [discardRehearsalAsk,setDiscardRehearsalAsk]=useState(false);
   // Why the Sandbox could not be opened or ended (the Sandbox stays and offers Retry and Leave).
   const [sandboxOpenError,setSandboxOpenError]=useState<string|null>(null),[endSandboxError,setEndSandboxError]=useState<string|null>(null);
   const sandboxLaunch=useRef(!!(typeof window!=='undefined'&&(window as unknown as {resectionApi?:{sandboxLaunch?:boolean}}).resectionApi?.sandboxLaunch));
@@ -817,6 +818,7 @@ export default function App() {
   // Leaving the Sandbox tab pauses the session; coming back shows it paused with Resume.
   const leaveSandbox = surgical.sandbox.leave;
   useEffect(()=>{if(sandbox&&workbenchTab!=="rehearsal")leaveSandbox();},[sandbox,workbenchTab]);
+  useEffect(()=>{if(workbenchTab!=='rehearsal')setDiscardRehearsalAsk(false);},[workbenchTab]);
   useEffect(()=>{void api?.setSandboxActive?.(sandbox);if(!sandbox){setEndSandboxAsk(false);setEndSandboxError(null);setSandboxOpenError(null);}},[sandbox,api]);
   const nativeReference=viewingStudyRecording&&study.patientFrameReady&&!study.original?study.volume:null;
   const recordingReferenceSettings=useMemo(()=>rehearsalPresentation(surgical.view?.scene.regions??[]),[surgical.view?.scene.sceneId]);
@@ -1689,27 +1691,31 @@ export default function App() {
   const sandboxWorldState = sandbox ? sandboxWorld({hasCase:!!payload,viewingPrepared,studyBound:!!study.binding,opening:openingPrepared,notCached:preparedMissing,openFailed:preparedOpenError,
     savedPackage:!!payload?.artifacts?.surgical_toolbox&&(hasSavedFullCaseBranch(payload.artifacts)||!!savedPracticeEpisode(payload.artifacts))}) : null;
   const sandboxBlocked = sandboxWorldState !== null && sandboxWorldState.kind !== 'ready';
-  async function enterSandbox() {
-    setEndSandboxAsk(false);
+  async function enterSandbox(discardUnsaved = false) {
+    setEndSandboxAsk(false); setDiscardRehearsalAsk(false);
     if (sandbox) { setWorkbenchTab('rehearsal'); setCasePanel(true); return; }
+    // Rehearse holds the user's own unsaved steps of this field: ask in the app before the Sandbox returns it to the prepared start.
+    if (!discardUnsaved && surgical.sandbox.practiceResumed() && payload && api?.sandboxReopen && await api.rehearsalUnsaved?.()) {
+      setWorkbenchTab('rehearsal'); setCasePanel(true); setDiscardRehearsalAsk(true); return;
+    }
     resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments');
     setPreparedMissing(false);
     surgical.sandbox.begin();
     setSandbox(true); setWorkbenchTab('rehearsal'); setCasePanel(true);
     // Rehearse already resumed this prepared field: the Sandbox needs a fresh resume that retains the prepared start.
-    if (surgical.sandbox.practiceResumed() && payload && api?.sandboxReopen) await reopenForSandbox();
+    if (surgical.sandbox.practiceResumed() && payload && api?.sandboxReopen) await reopenForSandbox(discardUnsaved);
   }
   /** Retry after the research engine stopped: restart it, then open the same prepared field again (resumed, its start retained). */
   async function restartSandboxEngine() {
     const failure = await retryAfterEngineExit({restart: () => api!.ping(), reopen: reopenForSandbox});
     if (failure) setSandboxOpenError(failure);
   }
-  async function reopenForSandbox() {
+  async function reopenForSandbox(discardUnsaved = false) {
     if (!payload || !api?.sandboxReopen) return;
     setSandboxOpenError(null);
     const generation = ++caseGeneration.current;
     try {
-      const reopened = await api.sandboxReopen({caseHash: payload.caseHash});
+      const reopened = await api.sandboxReopen({caseHash: payload.caseHash, ...(discardUnsaved ? {discardUnsaved: true} : {})});
       if (!reopened) { setSandbox(false); return; }
       if (await installCase(reopened, api, generation, undefined, undefined, !!study.binding)) setWorkbenchTab('rehearsal');
       else if (generation === caseGeneration.current) setSandboxOpenError('The prepared field could not be opened.');
@@ -1878,6 +1884,10 @@ export default function App() {
         {conditionalNotice&&<p className="poc-caution" role="status">{conditionalNotice}</p>}
         {alignmentUncertain&&<p className="poc-caution" role="status">Derived MRA alignment is reviewed for overlays with unresolved quantitative accuracy. Precise navigation and clinical vascular clearance are unsupported; skull CT is unavailable.</p>}
         {workbenchTab==='rehearsal'?<>
+          {!sandbox&&discardRehearsalAsk&&<section className="operative-inspector sandbox-end-ask" role="alert" aria-label="Open the Sandbox">
+            <p>Opening the Sandbox returns this field to its prepared start. Your unsaved rehearsal steps will be discarded.</p>
+            <div className="surgical-actions"><button className="primary-button" onClick={()=>void enterSandbox(true)}>Discard and open Sandbox</button>
+              <button onClick={()=>setDiscardRehearsalAsk(false)}>Keep rehearsing</button></div></section>}
           {sandbox&&endSandboxAsk&&sandboxSource&&<section className="operative-inspector sandbox-end-ask" role="alert" aria-label="End the Sandbox">
             <p>Rehearse and the Sandbox do not share a session. Ending the Sandbox returns its prepared start and discards everything done in it.</p>
             {endSandboxError&&<p role="alert" className="surgical-error">The Sandbox could not be ended: {endSandboxError}</p>}

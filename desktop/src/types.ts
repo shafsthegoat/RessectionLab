@@ -502,7 +502,9 @@ export interface ResectionApi extends TrainingApi {
   /** Sandbox work never marks the workspace unsaved: the main process stops asking "Unsaved rehearsal" while it is on. */
   setSandboxActive?(active:boolean):Promise<boolean>;
   /** Open the current prepared case again (a fresh resume), without the Rehearse state it held. */
-  sandboxReopen?(args:{caseHash:string}):Promise<CasePayload|null>;
+  sandboxReopen?(args:{caseHash:string;discardUnsaved?:boolean}):Promise<CasePayload|null>;
+  /** The workspace holds the user's own unsaved rehearsal work (an automatic resume of a prepared field is not). */
+  rehearsalUnsaved?():Promise<boolean>;
   compareBoundSurgicalReplays?(args:{collectionId:string;snapshotId:string;targetLayerId:string}):Promise<import("./RecordedStrategyComparison").RecordingComparison|null>;
   openBoundSurgicalReplay?(args:{collectionId:string;snapshotId:string;targetLayerId:string;approachId?:string}):Promise<CasePayload|null>;
   prepareSurgicalEnvironment?(args:import('./EnvironmentPreparationPanel').EnvironmentPreparation):Promise<CasePayload|null>;
