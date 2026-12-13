@@ -17,7 +17,7 @@ const object=(value:unknown):Record<string,unknown>=>value&&typeof value==='obje
 const readable=(value:string)=>value.replaceAll('_',' ').replaceAll('-',' ');
 const text=(value:unknown)=>typeof value==='string'&&value.trim()?value:undefined;
 const numericText=(value:number)=>value.toLocaleString('en-US',{maximumFractionDigits:3});
-const spacing=(value:unknown)=>Array.isArray(value)&&value.length===3&&value.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>0)?
+export const formatSpacingMm=(value:unknown)=>Array.isArray(value)&&value.length===3&&value.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>0)?
   value.map(numericText).join(' × ')+' mm':undefined;
 
 type CursorReading={sourceVoxel?:number[];sourceGridInspection?:boolean;known:boolean;occupied?:boolean|null;reason?:string;detail?:string;score?:number};
@@ -65,8 +65,8 @@ export function NativeLayerEvidence({layer,document,workspace}:{layer:Layer;docu
   const version=text(provenance.model_version)??text(provenance.version)??text(identity.version)??text(inferenceModel.version);
   const method=text(provenance.method)??text(provenance.kind);
   const acquisition=layer.acquisition_resolution??source?.acquisition_resolution;
-  const grid=spacing(layer.acquisition_grid_spacing_mm)??spacing(source?.grid_spacing_mm);
-  const output=spacing(layer.output_spacing_mm)??(layer.affine?spacing([0,1,2].map(column=>Math.hypot(
+  const grid=formatSpacingMm(layer.acquisition_grid_spacing_mm)??formatSpacingMm(source?.grid_spacing_mm);
+  const output=formatSpacingMm(layer.output_spacing_mm)??(layer.affine?formatSpacingMm([0,1,2].map(column=>Math.hypot(
     ...layer.affine!.slice(0,3).map(row=>row[column]),
   ))):undefined);
   const ontology=layer.label_ontology??provenance.label_ontology??layer.ontology;
@@ -89,7 +89,7 @@ export function NativeLayerEvidence({layer,document,workspace}:{layer:Layer;docu
       <div><dt>Role and review</dt><dd>{readable(layer.role)} · {layer.review_status}</dd></div>
       <div><dt>Method</dt><dd>{method?readable(method):'Unreported'}{modelName&&' · '+modelName}{version&&' · '+version}</dd></div>
       {evidenceUse&&<div><dt>Evidence use</dt><dd>{readable(evidenceUse)}</dd></div>}
-      <div><dt>Acquisition resolution</dt><dd>{spacing(acquisition)??text(acquisition)??'Unreported'}</dd></div>
+      <div><dt>Acquisition resolution</dt><dd>{formatSpacingMm(acquisition)??text(acquisition)??'Unreported'}</dd></div>
       {grid&&<div><dt>Source grid spacing</dt><dd>{grid}</dd></div>}
       {output&&<div><dt>Output grid spacing</dt><dd>{output}</dd></div>}
       {ontologyName&&<div><dt>Label meaning</dt><dd>{ontologyName}</dd></div>}
@@ -193,7 +193,7 @@ export function AcquisitionContributions({workspace:w,onInspect}:{workspace:Nati
       return <div className="alignment-notice" key={row.seriesId} data-acquisition-id={row.seriesId}>
       <strong>{row.label} · {row.modality}</strong><span>{row.disposition} · {readable(row.registration)}{row.qc&&' · QC '+readable(row.qc)}</span>
       <span>{row.layerCount?row.layerCount+' source labels · '+row.anatomicalRoles.join(', '):row.asset?'Original acquisition archived':row.modelInputs?.length?'Input intensity used in multimodal estimation':'Source intensity only'}</span>
-      {source?.data?.shape&&<span>Native grid · {source.data.shape.join(' × ')} voxels · {spacing(source.grid_spacing_mm)}</span>}
+      {source?.data?.shape&&<span>Native grid · {source.data.shape.join(' × ')} voxels · {formatSpacingMm(source.grid_spacing_mm)}</span>}
       {source?.coverage?.limitations?.map((issue,i)=><span key={i}>Coverage · {readable(issue.kind)}{issue.basis&&' · '+issue.basis}</span>)}
       {row.structures?.length? <ContributingStructures items={row.structures} document={doc} disabled={w.busy||!!w.draft} onInspect={onInspect}/>:null}
       {sample&&<span>Cursor · {sample.covered===null?sample.reason:sample.covered?

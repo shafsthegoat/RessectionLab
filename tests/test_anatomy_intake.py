@@ -25,6 +25,17 @@ def _study(tmp_path, patient="patient-a"):
     return c
 
 
+@pytest.mark.parametrize("stem,role", [
+    ("T1_3D_sag_Gd", "T1CE"), ("T1w_ax_gadolinium", "T1CE"),
+    ("T1_sag_no_Gd", None), ("T1_pre_post_Gd", None), ("T1_sag", "T1"),
+    ("3D_MC_HR", None), ("T2_sag_Gd", "T2"),
+])
+def test_review_sequence_hint_with_separate_contrast_marker(tmp_path, stem, role):
+    scan = _image(tmp_path / (stem + ".nii.gz"), np.ones((8, 8, 8), np.float32))
+    [item] = inspect_intake("nifti", [str(scan)])["items"]
+    assert item["suggestedRole"] == role
+
+
 def _item(path, kind="nifti", **selected):
     [discovered] = inspect_intake(kind, [str(path)])["items"]
     assert discovered["supported"]

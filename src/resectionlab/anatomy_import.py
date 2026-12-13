@@ -107,12 +107,19 @@ def _sequence_hints(value):
         "CT": r"ct|computed tomography",
     }
     hints = {role for role, pattern in patterns.items() if re.search(rf"\b(?:{pattern})\b", value)}
+    # Scan names can put the acquisition plane and sequence between T1 and
+    # the contrast marker. A negation or a combined pre/post series needs review.
+    gd_marker = "T1" in hints and re.search(r"\b(?:gd|gad|gadolinium)\b", value)
+    if gd_marker:
+        hints.add("T1CE")
     for specific, general in (
         ("CTA", "CT"), ("T1CE", "T1"), ("FLAIR", "T2"), ("TOF", "MRA"),
         ("SWI_MAGNITUDE", "SWI"), ("SWI_PHASE", "SWI"),
     ):
         if specific in hints:
             hints.discard(general)
+    if gd_marker and re.search(r"\b(?:pre|precontrast|noncontrast|non|no|without|wo|w o)\b", value):
+        hints.add("T1")
     return hints
 
 
