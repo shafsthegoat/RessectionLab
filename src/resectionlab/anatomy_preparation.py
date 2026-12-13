@@ -810,6 +810,9 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                                       "Choose another corridor in Plan.")
                         else:
                             reason = "The opening search could not establish a stable exposure from the available anatomy."
+                    elif name == "vessels" and str(error) == "VESSEL_LUMEN_SOURCE_PATHS_REQUIRED":
+                        reason = ("The selected angiography estimate could not support a vessel boundary in this "
+                                  "working field. Preparation stopped at this corridor.")
                     elif name == "start":
                         if str(error).startswith(("PATCH_CENTRE_UNKNOWN:", "STANDOFF_SURFACE_UNKNOWN:")):
                             reason = ("Preparation could not find a supported site on the registered cortical "
