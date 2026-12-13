@@ -540,6 +540,39 @@ def tube_slot(engine, slot):
     return slot['instrument'] in TUBE_TOOLS or blunt_inactive(engine, slot)
 
 
+def standing_contacts(engine, slot):
+    """Revision 2: the retained cells the working cover of a blunt switched-off slot touches at its own pose.
+
+    A motion is refused only on tissue it newly meets: what the tip already rests against (tissue moved onto it by
+    brain shift or another load, a released hold, a body the exposure law lets it touch) does not block it, so the
+    hand can always move off or back out. Empty for any other slot.
+    """
+    if not blunt_inactive(engine, slot):
+        return frozenset()
+    from . import surgical_cusa_flat_tip as flat_tip
+    position, quaternion = slot['position'], slot['quaternion']
+    if slot['instrument'] == 'cusa' and flat_tip.enabled(engine) and (
+            engine.parameters(slot).get('operativeToolProfileV1') == flat_tip.profile_index()):
+        return frozenset(int(c) for c in flat_tip.pose_contacts(engine, position, quaternion))
+    parts = _tube_geometry(engine, slot, position, quaternion)[0] if slot['instrument'] not in TUBE_TOOLS else [
+        part for part in flat_tip.contact_parts(engine, slot, position, quaternion) if part[3] != 'shaft']
+    cells = set()
+    for a, b, radius, _ in parts:
+        cells.update(int(c) for c in engine.touched(np.asarray(a, float), np.asarray(b, float), radius))
+    return frozenset(cells)
+
+
+def retracting(slot, position, quaternion):
+    """Revision 2: a pure translation back along the instrument's own axis (within about 8 degrees): the instrument
+    leaves through the space it came in by, so tissue it meets on the way out does not block it."""
+    if not np.allclose(slot['quaternion'], quaternion):
+        return False
+    move = np.asarray(position, float) - np.asarray(slot['position'], float)
+    length = float(np.linalg.norm(move))
+    axis = Rotation.from_quat(slot['quaternion']).apply([0., 0., 1.])
+    return length > 0. and float(move @ axis) <= -.99 * length
+
+
 def _closed_face(engine, slot):
     """Revision 2: a switched-off CUSA presses with its whole face (no aperture law while off)."""
     return slot['instrument'] == 'cusa' and not slot['active'] and tube_revision(engine) == 2

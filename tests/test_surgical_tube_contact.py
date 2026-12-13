@@ -507,3 +507,21 @@ def test_revision2_a_hand_beyond_the_limit_may_back_out_but_not_press_deeper():
     assert passive.tube_compliant_cells(engine, 'right', [deeper[0], deeper[1], deeper[2] - .3], Q)
     assert not passive.tube_compliant_cells(engine, 'right', [deeper[0], deeper[1], deeper[2] + .2], Q)
     assert engine.step({'slot': 'right', 'operation': 'withdraw', 'duration': 1.})['status'] == 'accepted'
+
+
+def test_revision2_tissue_already_touched_or_met_while_retracting_does_not_block_a_blunt_tip():
+    """Outside the patch (a fixed box far away) a switched-off tip is refused on tissue it newly meets, but what it
+    already rests against (here: placed 0.7 mm into it directly; in practice brain shift or a released hold) and what it
+    meets backing out along its own axis never block it, and nothing is booked."""
+    engine = blunt_engine(recentre=False, half_width=3., centre=(16., 16., 8.))
+    result, (removed, _) = push(engine, 'bipolar_forceps', at=(4., 4.))
+    assert result['reason'].startswith('RETAINED_TISSUE_COLLISION')
+    slot = engine.state['slots']['right']
+    slot['position'] = [4., 4., slot['position'][2] + .7]
+    assert passive.standing_contacts(engine, slot)
+    assert passive.retracting(slot, [4., 4., 2.], Q) and not passive.retracting(slot, [4., 4., 9.], Q)
+    deeper = engine.step({'slot': 'right', 'operation': 'move', 'duration': .5, 'pose': {'position': [4., 4., 12.], 'quaternion': Q}})
+    assert deeper['status'] == 'partial' and deeper['reason'].startswith('RETAINED_TISSUE_COLLISION')
+    back = engine.step({'slot': 'right', 'operation': 'move', 'duration': .5, 'pose': {'position': [4., 4., 2.], 'quaternion': Q}})
+    assert back['status'] == 'accepted', back.get('reason')
+    assert len(engine.state['removed']) == removed and not engine.state['injuryV1']['lacerated']

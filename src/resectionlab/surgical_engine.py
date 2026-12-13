@@ -2783,9 +2783,16 @@ class SurgicalEngine:
         compliant = vessel_rods.compliant_cells(self, working_cells) if vessel_rods.allows_tip_contact(self, key, op) else set()
         # tubeContactRevision (Hex8 revision 4): retained tissue the tube indents within the limit is compliant
         # contact carried by the patch solve, not a collision (an empty set without the declaration).
-        from .surgical_passive_contact import tube_compliant_cells
+        from .surgical_passive_contact import blunt_inactive, retracting, standing_contacts, tube_compliant_cells
         tube_contact = tube_compliant_cells(self, key, p, q)
         shaft_cells.difference_update(tube_contact)
+        # tubeContactRevision 2: a blunt switched-off tip is refused only on tissue it newly meets; its compliant
+        # contact, what it already rests against and what the exposure law lets it touch never block it (empty otherwise).
+        blunt_standing = frozenset()
+        if blunt_inactive(self, slot):
+            blunt_standing = set(tube_contact) | standing_contacts(self, slot) | special_contacts
+            if retracting(slot, p, q):     # backing out along its own axis: nothing it meets blocks it
+                blunt_standing |= working_cells | set(tip_cells)
         if compliant:
             special_contacts.update(compliant)
         if selective and active:
@@ -2826,15 +2833,14 @@ class SurgicalEngine:
                 raise ValueError('TOOL_COLLISION:' + other_key)
         if tool['effect'] not in ('suction', 'irrigate') and working_cells - held and op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
             # tubeContactRevision 2: a blunt switched-off tip's compliant contact is not an effect on that material.
-            from .surgical_passive_contact import blunt_inactive
-            pressed = tube_contact if blunt_inactive(self, slot) else frozenset()
+            pressed = blunt_standing
             if any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in working_cells - held - special_contacts - pressed):
                 # Guarded mode raises before any further material lookup.
                 injury.admit(self, 'UNSUPPORTED_MATERIAL', [i for i in working_cells - held - special_contacts - pressed
                              if self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']] if injured else (),
                              key, op, dt, params, active=active, travel_mm=tip_travel)
-            if not active and key not in self.state['holds'] and working_cells - held - compliant - tube_contact:
-                admit_passive_working(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant - tube_contact,
+            if not active and key not in self.state['holds'] and working_cells - held - compliant - tube_contact - blunt_standing:
+                admit_passive_working(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant - tube_contact - blunt_standing,
                                       key, op, dt, params, travel_mm=tip_travel)
         effect_cells = sorted(working_cells) if self.state.get('toolMechanicsRevision') in (1, 2) and tool['effect'] not in ('remove','suction','irrigate','probe') else tip_cells
         if 'vesselLumenV1' in self.state and tool['effect'] in ('transect', 'coagulate'):
@@ -2888,7 +2894,7 @@ class SurgicalEngine:
             if current_contacts - previous_contacts:
                 tip_pressed = admit_passive_working(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
                                                     key, op, dt, params, travel_mm=tip_travel)
-        tip_checks = [i for i in tip_cells if i not in compliant and i not in tube_contact
+        tip_checks = [i for i in tip_cells if i not in compliant and i not in tube_contact and i not in blunt_standing
                       and (not self._operative or i not in held)]
         if tip_checks and not frazier_tube and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
             if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
