@@ -104,6 +104,8 @@ every other key input are unchanged (surgical_engine._keyed_occupancy).
 instead of only its overridden, moved and shared cells (surgical_brain_shift.ShiftedOccupancy).
 ``cut-transport-sorted-cover`` intersects the cut transport's patch with a capsule cover by ``np.intersect1d``
 instead of searching the strictly increasing cover (surgical_removal_field._cut_transport).
+``cut-transport-reject`` builds the motion-widened capsule cover of every cut-transport query even when no patch
+cell centre lies within the reach plus a cell's half diagonal (surgical_removal_field._cut_transport).
 ``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over
 every raster cell (surgical_removal_field.locations) instead of over the cells that can hold them.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every

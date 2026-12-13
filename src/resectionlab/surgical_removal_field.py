@@ -964,7 +964,20 @@ def _cut_transport(engine, field, a, b, radius, *, edited_only=True):
         transport, patch = _cut_owner_patch(engine, field, edited_only)
     if not len(patch):
         return transport, patch, patch
-    cover = engine.cells(a, b, radius + transport.motion_bound_mm + 1e-6)
+    reach = radius + transport.motion_bound_mm + 1e-6
+    if not reference_paths.use_reference('cut-transport-reject'):
+        # A cell of the capsule's full-cell cover lies within the reach plus its half diagonal (box distance <=
+        # reach; ambiguous cells are decided against reach + eps). When no patch cell centre is that close, the
+        # intersection is empty and the cover (a new radius each tick, so never cached) is not built.
+        grid = engine.grid
+        memo = engine.__dict__.get('_cut_patch_centres')
+        if memo is None or memo[0] is not patch:
+            centres = grid.voxel_to_world(np.column_stack(np.unravel_index(patch, grid.shape)))
+            memo = engine.__dict__['_cut_patch_centres'] = (patch, centres)
+        from .geometry import point_segment_distances
+        if np.all(point_segment_distances(memo[1], a, b) > reach + grid._cell_radius_mm + 1e-3):
+            return transport, patch, np.empty(0, dtype=np.int64)
+    cover = engine.cells(a, b, reach)
     if (len(cover) > 1 and not reference_paths.use_reference('cut-transport-sorted-cover')
             and bool(np.all(cover[1:] > cover[:-1]))):
         # A capsule cover is strictly increasing: the sorted unique patch cells found in it are the intersection.
