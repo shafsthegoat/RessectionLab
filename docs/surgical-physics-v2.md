@@ -467,6 +467,56 @@ the young bucket, the buckets that receive aged-out young records, and the
 cadence bucket that prunes are rebound; the others keep identity and bytes.
 Snapshot and restore give new objects (a cache miss, never a wrong hit).
 
+#### On the real prepared field through the persistent episode (December 13)
+
+`tests/test_surgical_episode_persistence.py` drives the PTNT_9458 prepared start
+(`cusa-standoff.ressectionlab`, stepping revision 3) with EpisodeLoop goals only.
+The real-field cases are skipped without the package; a reduced generated-coupon case always runs.
+Site A is the registered pial site. Site B is registered pia in the dural opening,
+14.1 mm away. The 12 mm box (half width 6 mm, 2 cells per element) at B holds
+none of A's band. The start also declares `brainShiftV1`: a 5 mm sag along
+gravity that settles in six 10 s levels. So the cortex sinks while a user works,
+and every return is aimed at A's shifted position.
+
+The prepared start declares revision 4 **without** `persistenceRevision`, and
+`desktop/src/integrated-configuration.json` declares no `persistenceRevision`
+either. What a user leaves at A after working at B and idling 5 s:
+
+| state at A | as declared | with `persistenceRevision: 1` (counterfactual fork) |
+| --- | --- | --- |
+| removal-field sub-samples per cell, emptied and removed cells, material wall rows, injury cells | byte-equal | byte-equal |
+| posed position | moves only by brain-shift settling (1 level, 0.97 mm along gravity) | same |
+| a further cut | same depth: 7 new sub-samples (cavity kept); 2 mm deeper: 549 | same |
+| released retractor indentation (0.20 mm when released, max \|z\| 0.46) | **dropped** when the withdrawing tool drags the box away: 0 history, 0 displacement at A from then on | 133 elements dormant at leave; 7.1e-3 mm at leave, 4.05e-3 mm 16.9 s later (ratio 0.57 = exp(−16.9/30), the slow mode); 56 restored on return (max \|u\| 5.5e-3, \|z\| 1.3e-2 mm) |
+| retained retractor hold (other hand: CUSA, Frazier, CUSA, B, pause, idle) | kept, record unchanged; the box stays pinned on the hold and B is cut outside it; held deflection 1.377 mm max, mean 0.8774 → 0.8774 mm; a cut beside it removes 453 sub-samples with the hold, 535 released | — |
+| liquid | ledger closes at every check (in = out + held, 0 conservation violations); the 0.17 mm³ irrigant left in A's cavity spills within 2.6 s and is booked as `spilledQ` | — |
+
+**The deficiency (declared state).** Without persistence, mechanical history
+outside the box is discarded. `recentre` (`surgical_tissue_mechanics_v4.py`
+`recentre`) follows the load centroid, and an inserted tip near tissue counts
+toward it, so a tool withdrawing from A pulls the box outward. `_publish` then
+deletes the old box's displacements (the `del deformation[...]` loop) and
+rewrites `history` from the new box's rows alone, which drops corner offsets and
+both Prony memories. The user sees an indented or retracted surface snap back to
+rest as the tool leaves. Cavities, walls, injury and fluid are unaffected; they
+live in source-frame ledgers. The existing `persistenceRevision: 1` keeps that
+history, but declaring it changes the configuration digest and the scene and
+state ids of the prepared start, so it is a preparation decision.
+
+**Idle and growth.** 30 s with nothing pressed runs exactly 1,200 ticks (no rest: the shift settles until 60 s and
+the vessel and fluid fields change every second); removal, mechanics, injury, holds and slots rest; the run replays
+cold to the same ids. Five A → B → A revisits and a six-site walk keep the history store empty, add about 50
+recorded actions per revisit, and keep receipts under 0.7 kB. Peak RSS grows 1.11 → 1.17 GB and then stays flat. The
+dwell cost at A follows A's own cavity: 24 ms per tick at 2 mm deep, 100 ms at 6 mm. A fresh site costs
+40–70 ms per tick at every shift level. The live loop keeps one row per tick for the episode's life, about
+0.5 kB pickled, so about 1.3 MB per simulated minute.
+
+**Not covered there.** On this field an active Frazier takes no suction grip:
+the stock-aperture acquisition finds no owner on uncut cortex or in a CUSA cavity.
+So a suction grip cannot be carried across regions. The membrane-forceps hold on
+the dural flap is byte-equal through the other hand's tool exchanges, a pause and
+resume, and 10 s of idle.
+
 #### `fractureRevision: 1`, part 1: a divided bridge carries no force
 
 **Law.** Each Hex8 block is split into pieces, the 6-connected components of its
