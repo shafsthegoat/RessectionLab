@@ -44,6 +44,8 @@ same stamped owned field and patch inputs. ``hex-strain-batch-certificate`` meas
 certificate of the whole batch fails instead of certifying element by element (surgical_tissue_mechanics_v4).
 ``tube-witness-rebuild`` builds the cut transport and the tube witnesses at every ask instead of once per
 transport, pose, tool and retained material (surgical_passive_contact).
+``hex-background-shift-projection`` deduplicates float64 triplets of background lattice nodes instead of
+their packed integer keys (surgical_tissue_mechanics_v3).
 
 Fluid law revision 4 (surgical_fluid_container): ``fluid-container`` answers container queries cell by cell, joins
 components by union-find, rebuilds every flood on a container change and runs the Python flood instead of the

@@ -788,6 +788,12 @@ def _scenario_corner_offsets(shift, index, shape):
 
 
 BACKGROUND_SHIFT_REVISION = 1
+# Three 20-bit coordinates fit in an int64 key in lexicographic order.
+_BACKGROUND_NODE_SIDE = 1 << 20
+_BACKGROUND_NODE_BIAS = _BACKGROUND_NODE_SIDE // 2
+_BACKGROUND_NODE_SHAPE = (_BACKGROUND_NODE_SIDE,) * 3
+_BACKGROUND_NODE_STRIDES = np.array((_BACKGROUND_NODE_SIDE ** 2, _BACKGROUND_NODE_SIDE, 1), dtype=np.int64)
+_BACKGROUND_CORNER_KEYS = CORNERS @ _BACKGROUND_NODE_STRIDES
 
 
 def background_shift_phase(state):
@@ -796,6 +802,24 @@ def background_shift_phase(state):
     if declaration.get('revision') != 4 or declaration.get('backgroundShiftRevision') != BACKGROUND_SHIFT_REVISION:
         return None
     return tuple(int(i) % declaration['cellsPerElement'] for i in state['originIndex'])
+
+
+def _background_shift_nodes(low, reference):
+    # Leave room for the upper corner. Out-of-range and nonfinite queries keep
+    # the original floating-point node construction.
+    bias = _BACKGROUND_NODE_BIAS
+    if reference or not (-bias <= low.min() and low.max() < bias - 1):
+        nodes = low[:, None, :] + CORNERS
+        return np.unique(nodes.reshape(-1, 3), axis=0, return_inverse=True)
+
+    coordinates = low.astype(np.int64)
+    coordinates += bias
+    base = coordinates @ _BACKGROUND_NODE_STRIDES
+    keys = base[:, None] + _BACKGROUND_CORNER_KEYS
+    unique, rows = np.unique(keys.ravel(), return_inverse=True)
+    nodes = np.stack(np.unravel_index(unique, _BACKGROUND_NODE_SHAPE), axis=-1, dtype=float)
+    nodes -= bias
+    return nodes, rows
 
 
 class BackgroundShift:
@@ -809,18 +833,21 @@ class BackgroundShift:
         return float(getattr(self.shift, 'scale', 0.))
 
     def displacement_mm(self, index):
-        index = np.asarray(index, dtype=float).reshape(-1, 3)
-        result = np.zeros_like(index)
+        index = np.asarray(index, dtype=None if isinstance(index, np.ndarray) else float).reshape(-1, 3)
         if self.shift is None:
-            return result
+            return np.zeros_like(np.asarray(index, dtype=float))
+        result = np.empty_like(index, dtype=float)
         zero = np.asarray(self.phase) - .5
-        # Bound temporary space by query size, independent of the scene volume.
+        reference = reference_paths.use_reference('hex-background-shift-projection')
+        # Convert to double precision within each batch, including when the
+        # registered cortex supplies float32 coordinates.
         for start in range(0, len(index), 8192):
             batch = slice(start, start + 8192)
-            rel = (index[batch] - zero) / self.stride
+            rel = np.array(index[batch], dtype=float, copy=True)
+            rel -= zero
+            rel /= self.stride
             low = np.floor(rel)
-            nodes = low[:, None, :] + CORNERS
-            unique, rows = np.unique(nodes.reshape(-1, 3), axis=0, return_inverse=True)
+            unique, rows = _background_shift_nodes(low, reference)
             offsets = _scenario_corner_offsets(self.shift, zero + self.stride * unique, self.shape)
             result[batch] = np.einsum('nc,ncd->nd', _corner_weights(rel - low), offsets[rows.reshape(-1, 8)])
         return result

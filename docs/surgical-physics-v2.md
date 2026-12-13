@@ -1116,7 +1116,10 @@ local displacement. A void has no local contribution. The passive dissector
 uses that piece's local corner weights. The physical wall currently uses
 the Python map for this declaration. Native polytope mapping reports the
 `background-shift-polytope-map` fallback. Recordings without this declaration
-keep their original interpolation. The discrete scenario still evolves in
+keep their original interpolation. To check the batched projection against
+the original sort of lattice triplets, use
+`RESECTIONLAB_REFERENCE_PATHS=hex-background-shift-projection`.
+The discrete scenario still evolves in
 steps. This option does not establish boundary accuracy or real-time speed.
 
 ### Passive dissector indentation on registered pia

@@ -9,6 +9,7 @@ import pytest
 from scipy import sparse
 from scipy.spatial.transform import Rotation
 
+from resectionlab import reference_paths, surgical_brain_shift
 from resectionlab import surgical_mechanics_coupling as seam
 from resectionlab import surgical_tissue_mechanics_v3 as hex3
 from resectionlab import surgical_tissue_mechanics_v4 as hex4
@@ -534,6 +535,31 @@ def test_background_shift_revision_is_stored_and_exposed_by_the_cut_transport():
     transport = hex3.cut_transport(engine)
     assert transport.background.phase == tuple(origin % 2 for origin in mechanics['originIndex'])
     assert not transport.local_corners.any()
+
+
+def test_background_shift_projection_matches_reference_bits(monkeypatch):
+    rng = np.random.default_rng(546)
+    shape = (23, 31, 19)
+    cells = np.arange(0, math.prod(shape), 3)
+    shift = surgical_brain_shift.ShiftMap.__new__(surgical_brain_shift.ShiftMap)
+    shift.geometry = types.SimpleNamespace(cells=cells, amplitude=rng.random(len(cells)), affine=np.eye(4))
+    shift.geometry.affine[:3, :3] = [[.88, .13, -.2], [-.1, .94, .05], [.23, .02, .82]]
+    shift.factor = rng.choice((1., .75, .5, .25, 0.), len(cells))
+    shift.scale, shift.unit_vox = 1.3, np.array([.12, -.54, .78])
+
+    queries = rng.uniform(-2., np.asarray(shape) + 2., size=(384, 3)).astype(np.float32)
+    queries[:5] = [[-.5, .5, 2.5], [1.5, 2.5, 4.5], [-3., 6., 6.], [22.5, 30.5, 18.5], [-.5, .5, 2.5]]
+    # A wide input exercises the legacy path outside the packed key range.
+    wide = np.concatenate((queries[:8], [[-2.**23, 0., 0.]]))
+    for stride, phase in ((1, (0, 0, 0)), (4, (0, 1, 3))):
+        projection = hex3.BackgroundShift(shape, phase, stride, shift)
+        for query in (queries, np.asfortranarray(queries[::2]), wide):
+            monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+            actual = projection.displacement_mm(query)
+            monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'hex-background-shift-projection'}))
+            expected = projection.displacement_mm(query)
+            assert actual.any()
+            np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
 
 
 def test_shift_membership_revision_survives_save_reopen_and_replay(tmp_path):
