@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion, Vector3} from 'three';
-import {completedDragIsCurrent, defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
+import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
 import {checkedLiveEndpoint, liveState, LIVE_LOOP_SCHEMA, needsLiveEndpointInspection} from '../src/surgical-live-loop.ts';
 
 // A microscope looking down -S at a focus 160 mm below it, image up = +A, image right = +R.
@@ -132,4 +132,60 @@ test('a new live packet cannot replace an earlier request that has no GPU fence'
   const summary = {stateId:'final',quanta:[{quantum:4}],display:{status:'timeout',pending:{quantum:4,stateId:'final'}}};
   assert(needsLiveEndpointInspection('final',undefined,summary), 'decoding the endpoint does not certify its display');
   assert(!needsLiveEndpointInspection('final',4,summary), 'an actual GUI fence can precede a delayed mailbox acknowledgement');
+});
+
+// Interruptions that end a held steering input without the operator releasing it (Sandbox and Rehearse share them).
+function interruptRig({pointer=null}={}){
+  const surfaceA=new EventTarget(),surfaceB=new EventTarget(),win=new EventTarget(),doc=Object.assign(new EventTarget(),{hidden:false});
+  const control=new AbortController(),stops=[],forgot=[];let active=pointer;
+  bindSteeringInterrupts({surfaces:[surfaceA,surfaceB],window:win,document:doc,signal:control.signal,stop:()=>stops.push(1),
+    activePointer:()=>active,pointerEnded:id=>forgot.push(id)});
+  return {surfaceA,surfaceB,win,doc,control,stops,forgot,setPointer:id=>{active=id;}};
+}
+const pointerEvent=(type,pointerId)=>Object.assign(new Event(type),{pointerId});
+const focusOut=relatedTarget=>Object.assign(new Event('focusout'),{relatedTarget});
+
+test('window blur and a hidden document stop steering; a visible one does not',()=>{
+  const rig=interruptRig();
+  rig.win.dispatchEvent(new Event('blur'));
+  assert.equal(rig.stops.length,1,'window blur');
+  rig.doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(rig.stops.length,1,'a visible document is not an interruption');
+  rig.doc.hidden=true;
+  rig.doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(rig.stops.length,2,'hidden');
+});
+
+test('focus leaving the operative surfaces stops steering; moving between them does not',()=>{
+  const rig=interruptRig();
+  rig.surfaceA.dispatchEvent(focusOut(rig.surfaceB));
+  assert.equal(rig.stops.length,0,'focus moved to the other steering surface');
+  rig.surfaceA.dispatchEvent(focusOut(new EventTarget()));
+  assert.equal(rig.stops.length,1,'focus moved to another control');
+  rig.surfaceB.dispatchEvent(focusOut(null));
+  assert.equal(rig.stops.length,2,'focus left the window');
+});
+
+test('a cancelled or lost pointer stops the drag that owns it and forgets a pending endpoint of any pointer',()=>{
+  const rig=interruptRig({pointer:7});
+  rig.surfaceA.dispatchEvent(pointerEvent('pointercancel',3));
+  assert.equal(rig.stops.length,0,'another pointer');
+  assert.deepEqual(rig.forgot,[3]);
+  rig.surfaceA.dispatchEvent(pointerEvent('pointercancel',7));
+  assert.equal(rig.stops.length,1,'pointercancel');
+  rig.surfaceB.dispatchEvent(pointerEvent('lostpointercapture',7));
+  assert.equal(rig.stops.length,2,'lostpointercapture');
+  rig.setPointer(null);
+  rig.surfaceB.dispatchEvent(pointerEvent('lostpointercapture',7));
+  assert.equal(rig.stops.length,2,'no drag, nothing to stop');
+});
+
+test('disarming the surfaces (aborting the signal) removes every interruption listener',()=>{
+  const rig=interruptRig({pointer:1});
+  rig.control.abort();
+  rig.win.dispatchEvent(new Event('blur'));
+  rig.doc.hidden=true;rig.doc.dispatchEvent(new Event('visibilitychange'));
+  rig.surfaceA.dispatchEvent(focusOut(null));
+  rig.surfaceA.dispatchEvent(pointerEvent('pointercancel',1));
+  assert.equal(rig.stops.length,0);
 });

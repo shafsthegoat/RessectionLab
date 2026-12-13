@@ -211,7 +211,7 @@ export interface SurgicalResponse {
   practiceMetrics?:{originalTargetVolumeMm3:number|null;nonTargetBrainRemovedMm3:number|null};
   savedStateResume?:SavedStateResume;
 }
-export interface SurgicalRequest {checkpointSeal?:string;expectedEpisodeId?:string;guidedCueToken?:string;steppingRevision?:2|3;worldClockHz?:number;removalField?:true;fluidLawRevision?:2|3}
+export interface SurgicalRequest {retainBaseline?:true;checkpointSeal?:string;expectedEpisodeId?:string;guidedCueToken?:string;steppingRevision?:2|3;worldClockHz?:number;removalField?:true;fluidLawRevision?:2|3}
 export interface SurgicalInteraction {
   /** The episode endpoint has to complete a frame with all deferred geometry installed. */
   requireSettledGeometry?:boolean;

@@ -1,4 +1,6 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
+import {matchesResetBaseline,sandboxAutoStart,sandboxBaselineOf,SandboxLifecycle,sandboxStatus} from './sandbox.ts';
+import type {SandboxBaseline,SandboxInputMode} from './sandbox.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
@@ -20,7 +22,7 @@ import {FieldStreamDecoder,LIVE_STREAM_SCHEMA_CHECK,decodePose} from './surgical
 import type {AcceptedPose,FieldArrays,StreamFrame} from './surgical-state-stream';
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
 import {EpisodeRun} from './surgical-episode-run.ts';
-import type {EpisodeApi,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
+import type {EpisodeApi,EpisodeControlEvent,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
 import {episodeGeometryPending,episodeOutcomeText,goalOfAction,goalOfIntent,suctionGripTransition} from './surgical-episode.ts';
 import type {EpisodeGoal,EpisodeSlot} from './surgical-episode';
 import {SurgicalReplayPrefetch} from './surgical-replay-prefetch.ts';
@@ -42,12 +44,20 @@ type LiveLoopRun = {id:string;seq:number;caseHash:string;source:ViewerVolume;gen
 // A running persistent episode (stepping revision 3, surgical-episode-run.ts): the practice state it started from, and
 // the held gestures of LiveManipulation it serves (by the gesture's abort signal).
 type EpisodeOwner = {run:EpisodeRun;source:ViewerVolume;generation:number;origin:SurgicalResponse;ended:Promise<void>;
+  /** A reset or an ended Sandbox is replacing this episode's state: its endpoint is not inspected or shown. */
+  discarded?:boolean;
   // A removal view can replace an in-flight request. Other updates keep one queued successor.
   drawing?:SurgicalView; queued?:{view:SurgicalView;at:number};
   endpoint?:{response:SurgicalResponse;settle:(shown:boolean)=>void};
   gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void}>};
 export interface EpisodeStatus {episodeId:string;message:string|null;behind:boolean;
-  last:{slot:string;goal:string;status:string;outcomeClass:string|null}|null}
+  last:{slot:string;goal:string;status:string;outcomeClass:string|null}|null;
+  /** The engine's own pause state (its `paused` and `resumed` events). */
+  paused?:boolean;
+  /** The episode's simulated clock, refreshed about four times a second. */
+  simulatedS?:number|null}
+/** `false`: ordinary Rehearse. Otherwise the Sandbox mode of Rehearse, `visible` when its tab is showing. */
+export type SandboxHook=false|'visible'|'away';
 const liveDetail=(name:string,detail:Record<string,unknown>)=>{if(typeof document!=='undefined')document.dispatchEvent(new CustomEvent(name,{detail}));};
 
 export function validateMapping(regions:SurgicalRegion[]):string|null {
@@ -76,7 +86,7 @@ export async function viewFieldDigests(a:Record<string,unknown>,b:Record<string,
   return out;
 }
 
-export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false,initialPrepared=false){
+export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false,initialPrepared=false,sandbox:SandboxHook=false){
   const preparedSource=useRef<ViewerVolume|null>(null);
   const [result,setResult]=useState<SurgicalResponse|null>(null),[requestPending,setPending]=useState(false),[error,setError]=useState<string|null>(null);
   const [replayRequestPending,setReplayPending]=useState(false);
@@ -108,7 +118,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const [fullCaseVersion,setFullCaseVersion]=useState(0);
   const [playbackVersion,setPlaybackVersion]=useState(0);
   function pauseFullCase(){if(fullCaseComputation.current.scenario){fullCaseComputation.current.pause();setFullCaseVersion(n=>n+1);}}
-  const generation=useRef(0),busy=useRef(false),current=useRef({source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly});current.current={source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly};
+  const generation=useRef(0),busy=useRef(false),current=useRef({source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly,sandbox});current.current={source,api,result,slot,enabled,displayFailed,preview,approachPreview,recordingOnly,sandbox};
+  // Sandbox: whether an idle episode should be running (the user's intent), the prepared start a reset returns to,
+  // and the transitions in progress. The engine's own pause state is episodeStatus.paused (its events, never a guess).
+  const sandboxIntent=useRef<'run'|'paused'>('run');
+  const baseline=useRef<SandboxBaseline|null>(null);
+  const installing=useRef<{response:SurgicalResponse;settle:(shown:boolean)=>void}|null>(null);
+  const lastEnd=useRef<{at:number;clean:boolean;started:number}|null>(null);
+  const restarts=useRef<number[]>([]);
+  const [sandboxMode,setSandboxMode]=useState<SandboxInputMode>('operate');
+  const [pausing,setPausing]=useState(false),[resetting,setResetting]=useState(false),[ending,setEnding]=useState(false);
   const manualRequests=useRef(0);
   const live=useRef<LiveLoopRun|null>(null);
   const episode=useRef<EpisodeOwner|null>(null);
@@ -136,7 +155,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     episode.current?.run.stop(reason);
@@ -147,6 +166,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   useEffect(()=>{
     const endpoint=episode.current?.endpoint;
     if(endpoint&&result===endpoint.response)endpoint.settle(true);
+    if(installing.current&&result===installing.current.response)installing.current.settle(true);
   },[result]);
   // Hidden verification of the binary state stream (harness only, after its session): the held view, merged from
   // stream FIELD frames, against a full JSON reply of the same committed state, field by field. A full reply may
@@ -244,6 +264,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         throw Error('Practice episode does not match the selected parent checkpoint. Reopen the verified state.');
       if(command==='resumeSavedState'&&(!next||!matchesResumedState(next,declaredHz,declaredField,declaredLaw,declaredRevision)))
         throw Error('The resumed episode does not match the saved checkpoint or the requested stepping law.');
+      if(command==='resumeSavedState'&&extra.retainBaseline===true){
+        const kept=next?sandboxBaselineOf(next):null;
+        if(!kept)throw Error('The resumed episode cannot be retained as a Sandbox baseline.');
+        baseline.current=kept;
+      }
       if(command==='attachProtection'&&!next)return false;
       if(next){if(prefixCommand(command)){
         (command==='seekPrefixFrame'?checkedPrefixWireResponse:checkedPrefixResponse)(next);
@@ -561,10 +586,19 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const detail=episodeOutcomeText(event),message=noPurchase?'Accepted · No purchase.':detail;
       if(message)setEpisodeStatus(s=>s?{...s,message,last:{slot:event.slot,goal:event.goal,status:event.status,outcomeClass:event.outcomeClass}}:s);
     };
+    let clockAt=0;
     owner.run=new EpisodeRun({api,base:r.view,measure,
       onView:view=>showEpisodeView(owner,view),
+      onControl:event=>{
+        if(!ownsEpisode(owner))return;
+        liveDetail('surgical-episode-control',{episodeId:owner.run.id,...event,at:performance.now()});
+        setPausing(false);
+        setEpisodeStatus(s=>s?{...s,paused:event.kind==='paused',simulatedS:event.simulatedS??s.simulatedS??null}:s);
+      },
       onPose:pose=>{
         if(!ownsEpisode(owner))return;
+        const now=performance.now();
+        if(now-clockAt>=250){clockAt=now;setEpisodeStatus(s=>s?{...s,simulatedS:pose.simulatedS}:s);}
         acceptedPoseEvent({id:owner.run.id,caseHash:source.caseHash},{...pose,stateId:`episode:${owner.run.id}:pose:${pose.quantum}`,
           seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,pollEpisodeFence:owner.run.log.started?.pollEpisodeFence===true,slotGeometryPending:owner.run.pendingSlotGeometry,
           slots:Object.fromEntries(Object.entries(pose.slots).map(([n,s])=>[n,{...s,gripHolds:s.held||s.grip}]))});
@@ -587,7 +621,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         }else reportGoal(event);
       }});
     episode.current=owner;busy.current=true;responseSource.current=source;setError(null);
-    setEpisodeStatus({episodeId:owner.run.id,message:null,behind:false,last:null});
+    setEpisodeStatus({episodeId:owner.run.id,message:null,behind:false,last:null,paused:false,simulatedS:null});
+    lastEnd.current={at:0,clean:true,started:performance.now()};
     // The hidden harness reads the episode's own record (inputs, poses, applied fields, goal ends).
     if(measure)(globalThis as {__resectionlabEpisode?:EpisodeRun}).__resectionlabEpisode=owner.run;
     liveDetail('surgical-episode-start',{episodeId:owner.run.id,stateId:r.view.stateId,at:performance.now()});
@@ -664,11 +699,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   async function finishEpisode(owner:EpisodeOwner,summary:EpisodeSummary|null){
     const run=owner.run;
+    lastEnd.current={at:performance.now(),started:lastEnd.current?.started??0,clean:!!summary&&summary.status!=='failed'&&!run.failed};
     for(const gesture of [...owner.gestures.values()])gesture.end(summary?.reason??'Episode ended.');
     liveDetail('surgical-live-end',{loopId:run.id,at:performance.now(),reason:summary?.reason??run.failed,stateId:summary?.stateId??null});
     liveDetail('surgical-episode-end',{episodeId:run.id,at:performance.now(),summary,failure:run.failed});
     try{
-      if(!ownsEpisode(owner)||!current.current.api?.surgicalRehearsal)return;
+      if(owner.discarded||!ownsEpisode(owner)||!current.current.api?.surgicalRehearsal)return;
       // The endpoint the episode committed: an ordinary full view of it (fields the stream does not carry included).
       viewDeltas.current.clear();
       const full=await current.current.api.surgicalRehearsal({caseHash:owner.source.caseHash,command:'inspect',viewBase:'',practiceHistory:'selected'});
@@ -688,11 +724,111 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(episode.current===owner){episode.current=null;if(owner.generation===generation.current)busy.current=false;setEpisodeStatus(null);}
     }
   }
+  // --- Sandbox (docs/desktop-workflow.md): the same episode, started without a goal ------------------------------------
+  /** Start the episode with no goal: the simulated clock runs and physics evolves while the hands stay still. */
+  function startIdleEpisode(){return !!startEpisode();}
+  function endHands(reason:string){
+    for(const gesture of [...(episode.current?.gestures.values()??[])])gesture.end(reason);
+  }
+  async function discardAndStop(reason:string){
+    const owner=episode.current;
+    if(!owner)return;
+    owner.discarded=true;
+    owner.run.detach();
+    owner.endpoint?.settle(false);
+    owner.run.stop(reason);
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const stopped=await Promise.race([owner.ended.then(()=>true),new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),30000);})]);
+    clearTimeout(timer);
+    if(!stopped)setError('The episode did not stop within 30 seconds.');
+  }
+  /** The bridge's `resetPractice`: the retained prepared start under a new episode id, installed like a fresh resume. */
+  async function resetToBaseline():Promise<boolean>{
+    const c=current.current,r=c.result,api=c.api,base=baseline.current,source=c.source;
+    if(!source||!api?.surgicalRehearsal||!r?.practiceEpisode||!c.enabled){setError('The Sandbox has no open practice state to reset.');return false;}
+    if(!base){setError('PRACTICE_BASELINE_MISSING: this session retained no prepared start. Reopen the Sandbox.');return false;}
+    const token=generation.current,previous=r.practiceEpisode.episodeId;
+    busy.current=true;setError(null);
+    try{
+      viewDeltas.current.clear();
+      const reply=await api.surgicalRehearsal({caseHash:source.caseHash,command:'resetPractice',expectedEpisodeId:previous,practiceHistory:'selected'});
+      if(token!==generation.current||current.current.source!==source)return false;
+      if(!reply)throw Error('The reset returned no state.');
+      if(!matchesResetBaseline(base,previous,reply))throw Error('The reset state does not match the retained prepared start.');
+      const next=prepareLiveResult({source},reply);
+      const shown=new Promise<boolean>(settle=>{installing.current={response:next,settle};});
+      setDesiredResult(next);
+      const ok=await shown;
+      if(installing.current?.response===next)installing.current=null;
+      if(ok){setPath([]);setSlot('right');}
+      return ok;
+    }catch(cause){
+      if(token===generation.current)setError(String(cause));
+      return false;
+    }finally{if(token===generation.current)busy.current=false;}
+  }
+  const lifecycle=useRef<SandboxLifecycle|null>(null);
+  lifecycle.current=new SandboxLifecycle({endHands,
+    pauseEngine:()=>{const owner=episode.current;if(!owner||owner.run.finished||owner.discarded)return false;setPausing(true);return !!owner.run.pause();},
+    resumeEngine:()=>{const owner=episode.current;return !!owner&&!owner.run.finished&&!owner.discarded&&!!owner.run.resume();},
+    discardAndStop,resetToBaseline,startIdle:startIdleEpisode});
+  const sandboxLifecycle=()=>lifecycle.current!;
+  /** Pause: hand inputs end, then the engine pauses (cancels goals, deactivates transient tools). Idempotent. */
+  function pauseSandbox(){
+    sandboxIntent.current='paused';
+    return sandboxLifecycle().pause();
+  }
+  /** Leaving the Sandbox tab: the same pause; the session, its state and its baseline stay. */
+  function leaveSandbox(){
+    sandboxIntent.current='paused';
+    return sandboxLifecycle().leave();
+  }
+  /** Operate or Navigate. Navigate sends no tool input: held inputs end first, then LiveManipulation is disarmed. */
+  function setSandboxInputMode(mode:SandboxInputMode){
+    if(mode==='navigate')sandboxLifecycle().navigate();
+    setSandboxMode(mode);
+  }
+  /** An instrument exchange for a hand, from the episode's own catalogue (the engine refuses it while inserted, active or held). */
+  function exchangeSandbox(slot:EpisodeSlot,instrument:string){
+    sandboxLifecycle().exchange(slot);
+    runEpisodeControl({kind:'exchange',slot,instrument});
+  }
+  /** A new Sandbox session starts running by itself. */
+  function beginSandbox(){sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);}
+  function resumeSandbox(){
+    sandboxIntent.current='run';
+    setPausing(false);
+    return sandboxLifecycle().resume();
+  }
+  async function resetSandbox(){
+    if(sandboxLifecycle().working)return false;
+    sandboxIntent.current='run';
+    setResetting(true);setPausing(false);setSandboxMode('operate');
+    try{return await sandboxLifecycle().reset();}finally{setResetting(false);}
+  }
+  /** End the session: the prepared start returns to the practice state, so no Sandbox work is left behind. */
+  async function endSandbox(){
+    if(sandboxLifecycle().working)return false;
+    sandboxIntent.current='paused';
+    setEnding(true);setPausing(false);
+    try{return await sandboxLifecycle().end();}finally{setEnding(false);}
+  }
+  // The idle episode of a visible Sandbox runs by itself, and runs again after one ends on its own (the wall budget),
+  // on the same state. A failed episode, or four endings within ten seconds, is not restarted.
+  useEffect(()=>{
+    const decision=sandboxAutoStart({visible:sandbox==='visible',intent:sandboxIntent.current,running:!!episode.current,resetting,ending,
+      baselineRetained:!!baseline.current,lastEnd:lastEnd.current,restarts:restarts.current,now:performance.now()});
+    restarts.current=decision.restarts;
+    // A start after an earlier episode ended on its own (the wall budget) counts toward the restart limit.
+    if(decision.start&&startEpisode()&&(lastEnd.current?.at??0)>0)restarts.current.push(performance.now());
+  });
   /** The newest engine pose of a hand while an episode runs (POSE frames arrive faster than views). */
   function episodeHand(slot:string){
     const pose=episode.current?.run.poses.newest?.slots[slot];
     return pose?{position:[...pose.position],quaternion:[...pose.quaternion]} as SurgicalPose:null;
   }
+  /** Rehearse already resumed this prepared field without retaining a baseline: the Sandbox needs a fresh resume. */
+  const practiceResumed=()=>!!current.current.source&&preparedSource.current===current.current.source&&!baseline.current;
   function startPlayback(){
     const c=current.current;
     if(!c.enabled||!c.source||responseSource.current!==c.source||!c.result||busy.current||manualRequests.current||c.displayFailed||(c.result.verification?.readOnly&&!reconstructedPrefix(c.result))||desired.current.preview||desired.current.result!==c.result)return false;
@@ -727,7 +863,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   useEffect(()=>{if(enabled&&source&&api?.surgicalRehearsal){
     if(initialPrepared&&preparedSource.current!==source){
       setSlot('right');
-      void run('resumeSavedState').then(ok=>{if(ok)preparedSource.current=source;});
+      void run('resumeSavedState',current.current.sandbox!==false?{retainBaseline:true}:undefined).then(ok=>{if(ok)preparedSource.current=source;});
     }else void run(initialArchivePreview?'inspectArchive':'inspect');
   }else {stopPlayback();replayPendingLease.current=null;setReplayPending(false);generation.current++;requestQueue.current?.invalidate();busy.current=false;displayAdmission.current.invalidate();setResult(null);setPending(false);setDesiredPreview(null);setDesiredPreviewOutcome(null);setPreview(null);setPreviewOutcome(null);}},[source,enabled,api?.surgicalRehearsal,initialArchivePreview,initialPrepared]);
   const view=enabled&&acceptedResponseSource.current===source&&result?.caseHash===source?.caseHash?result?.view??null:null;
@@ -810,6 +946,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     playbackVersion,startPlayback,runPlayback,stopPlayback,showFlowTransfers,setShowFlowTransfers,setPlaybackDisplay,
     runLiveLoop,liveInput,setLivePose,liveLoopAvailable:!!api?.surgicalLiveLoop&&!!api.liveInput&&!!api.onEvent,
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
+    sandbox:{active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
+      status:sandboxStatus({episode:episodeStatus,intent:sandboxIntent.current,pausing,resetting,ending}),
+      startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;
       stopPlayback();

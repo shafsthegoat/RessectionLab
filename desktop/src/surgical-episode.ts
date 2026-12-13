@@ -156,7 +156,7 @@ export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'releas
   slot:EpisodeSlot;pose?:EpisodePose;velocityMmPerSecond?:[number,number,number];apply?:boolean;parameters?:Record<string,number>;
   speedMmPerSecond?:number;angularDegPerSecond?:number;pivot?:[number,number,number]|null;seconds?:number;distanceMm?:number;instrument?:string}
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}
-  |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string};
+  |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string}|{command:'pauseEpisode'}|{command:'resumeEpisode'};
 export interface SentCommand {seq:number|null;at:number;inputAt:number;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
   refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number}
 
@@ -207,6 +207,8 @@ export class EpisodeGoalSender {
     return held?.key===canonical(goal)?held.entry:null;
   }
   retire(entry:SentCommand){if(entry.slot&&this.held.get(entry.slot)?.entry===entry)this.held.delete(entry.slot);}
+  /** The engine cancelled every goal (pause): none is held any more, so the same goal asked again is sent again. */
+  clearHeld(){this.held.clear();}
   refused(entry:SentCommand){
     entry.refused=true;
     this.retire(entry);

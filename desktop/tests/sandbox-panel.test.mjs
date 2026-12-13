@@ -1,0 +1,147 @@
+// What the Sandbox panel shows and hides, rendered from the production components with a fake controller. The
+// Rehearse panel with the flag off is the one the other disclosure tests already pin.
+import test,{before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import * as React from 'react';
+import {mkdtemp,mkdir,rm} from 'node:fs/promises';
+import {createServer} from 'vite';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+let server,cache,Panel,Controls;
+before(async()=>{
+  const output=fileURLToPath(new URL('../../testcases/outputs/sandbox-20261213/m1a/',import.meta.url));await mkdir(output,{recursive:true});cache=await mkdtemp(path.join(output,'test-vite-'));
+  server=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),cacheDir:cache,logLevel:'error',optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
+  ({SurgicalPanel:Panel}=await server.ssrLoadModule('/src/SurgicalPanel.tsx'));
+  ({SandboxControls:Controls}=await server.ssrLoadModule('/src/SandboxControls.tsx'));
+});
+after(async()=>{await server?.close();if(cache)await rm(cache,{recursive:true,force:true});});
+function* walk(node,parents=[]){if(Array.isArray(node)){for(const child of node)yield*walk(child,parents);}else if(node?.props){yield {node,parents};yield*walk(node.props.children,[...parents,node]);}}
+const nodes=tree=>[...walk(tree)].map(x=>x.node);
+const text=node=>Array.isArray(node)?node.map(text).join(''):node?.props?text(node.props.children):typeof node==='string'||typeof node==='number'?String(node):'';
+const find=(tree,type,label)=>nodes(tree).find(n=>n.type===type&&(n.props['aria-label']===label||text(n)===label));
+const named=(tree,name)=>nodes(tree).find(n=>n.type?.name===name);
+const byText=(tree,type,label)=>nodes(tree).find(n=>n.type===type&&text(n).trim()===label);
+
+function controller(sandbox={},slots={}){
+  const calls=[],hand={position:[0,0,-5],quaternion:[0,0,0,1],parameters:{},instrument:'cusa',inserted:false,active:false,grip:[]};
+  const view={stateId:'accepted',steppingModelV1:{revision:3,worldClockHz:40},
+    scene:{sceneId:'scene',shape:[2,2,2],resolutionMm:[1,1,1],affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],regions:[],approximations:[],environment:{target:{initialVolumeMm3:10}}},
+    catalog:[{id:'cusa',name:'CUSA',materials:[],radiusMm:1.5},{id:'bipolar_forceps',name:'Bipolar forceps',materials:[],radiusMm:1}],
+    slots:{left:{...hand,instrument:'bipolar_forceps',...slots.left},right:{...hand,...slots.right}},metrics:{elapsedSeconds:0,targetRemovedMm3:0,nonTargetRemovedMm3:0},
+    removed:[],moved:[],cuts:[],contact:[],thermal:{},fluid:{},history:[],
+    operativeExposureV1:undefined};
+  const result={caseHash:'case',branchId:'episode',branches:[{id:'episode',steps:3}],position:3,view,outcome:null,
+    practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:3,stateId:'start',checkpointSeal:'seal'}}};
+  return {view,result,calls,preview:null,slot:'right',pose:hand,path:[],parameters:{},pending:false,mode:'navigate',playbackVersion:0,error:null,
+    episodeAvailable:true,episode:{episodeId:'episode',message:null,behind:false,last:null,paused:false,simulatedS:4.25},
+    sandbox:{active:true,mode:'operate',baselineRetained:true,pausing:false,resetting:false,ending:false,intent:'run',
+      status:{run:'running',text:'Running · real time',clock:'4.2 s simulated'},
+      setMode:m=>calls.push('mode:'+m),exchange:(slot,id)=>calls.push(['exchange',slot,id]),pause:()=>calls.push('pause'),resume:()=>calls.push('resume'),
+      reset:()=>calls.push('reset'),end:()=>calls.push('end'),leave:()=>calls.push('leave'),begin:()=>{},startIdle:()=>true,practiceResumed:()=>false,...sandbox},
+    run:async()=>true,cancel(){},pauseFullCase(){},stopPlayback(){},startPlayback:()=>true,setMode(){},setPose(){},selectSlot:s=>calls.push('select:'+s),
+    setParameters(){},clearPreview(){},action:()=>({}),create(){},runEpisodeControl:goal=>calls.push(['goal',goal]),setPlaybackDisplay(){},episodeHand:()=>null};
+}
+function withHooks(states,fn){
+  const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
+  const queue=[...states];
+  internals.H={useRef:value=>({current:value}),useState:value=>[queue.length?queue.shift():typeof value==='function'?value():value,()=>{}],useEffect:()=>{}};
+  try{return fn();}finally{internals.H=previous;}
+}
+const panel=(c,props={})=>withHooks([],()=>Panel({c,available:true,onFixture(){},...props}));
+const controls=(c,states=[])=>withHooks(states,()=>Controls({c,blocked:false,params:{}}));
+
+test('the Sandbox panel keeps hands, steering, exposure and view controls and drops the procedure controls',()=>{
+  const c=controller(),tree=panel(c,{sandbox:true,preparedEntry:true});
+  const root=find(tree,'section','Surgical instrument toolbox');
+  assert.equal(root.props['data-sandbox'],'');
+  assert.ok(named(tree,'SandboxControls'));
+  for(const label of ['Replay controls','Manual instrument actions','Current rehearsal state','Instrument practice'])
+    assert.equal(find(tree,'section',label),undefined,label);
+  const all=text(tree);
+  for(const gone of ['Place tool','Move tool','Apply tool','Activate tool','Observe interval','Release tool','Jog and commit','Practice from this verified state','Resume saved state','Stepping law','Saved state'])
+    assert.ok(!all.includes(gone),gone);
+  assert.ok(!named(tree,'ResectionAssessmentPanel')&&!named(tree,'WalkthroughCue')&&!named(tree,'CranialPracticeTask')&&!named(tree,'PracticeControls'));
+  assert.ok(nodes(tree).some(n=>n.type==='summary'&&text(n)==='Tool settings'),'collapsed tool settings');
+  assert.ok(nodes(tree).some(n=>n.type==='summary'&&text(n)==='Source and model details'),'collapsed source and model details');
+  assert.ok(nodes(tree).some(n=>n.type==='summary'&&text(n)==='Field and anatomy display'));
+  for(const detail of nodes(tree).filter(n=>n.type==='details'))assert.equal(detail.props.open,undefined,'every disclosure starts closed');
+});
+
+test('the Sandbox panel with the flag off is the Rehearse panel',()=>{
+  const c=controller(),tree=panel(c,{preparedEntry:true});
+  assert.ok(find(tree,'section','Replay controls')||nodes(tree).some(n=>n.props?.['aria-label']==='Replay controls'||n.type==='details'&&text(n.props.children?.[0])==='Replay details'));
+  assert.ok(!named(tree,'SandboxControls'));
+  assert.ok(named(tree,'PracticeControls'));
+});
+
+test('a missing prepared state shows the opening notice, never an invented panel',()=>{
+  const c=controller();c.view=null;c.result=null;c.pending=true;
+  const tree=panel(c,{sandbox:true});
+  assert.match(text(tree),/Opening the prepared field/);
+  assert.ok(!named(tree,'SandboxControls'));
+});
+
+test('status, Pause and Reset follow the engine state; Operate arms steering only while running',()=>{
+  let tree=controls(controller());
+  const section=find(tree,'section','Sandbox controls');
+  assert.equal(section.props['data-sandbox-run'],'running');
+  assert.equal(section.props['data-sandbox-mode'],'operate');
+  assert.match(text(nodes(tree).find(n=>n.props?.className==='sandbox-status')),/Running · real time · 4\.2 s simulated/);
+  assert.ok(find(tree,'button','Pause')&&!find(tree,'button','Resume'));
+  assert.equal(named(tree,'LiveManipulation').props.armed,true);
+  tree=controls(controller({status:{run:'paused',text:'Paused',clock:'4.2 s simulated'}}));
+  assert.ok(find(tree,'button','Resume')&&!find(tree,'button','Pause'));
+  assert.equal(named(tree,'LiveManipulation').props.armed,false,'a paused Sandbox sends no tool input');
+  tree=controls(controller({mode:'navigate'}));
+  assert.equal(named(tree,'LiveManipulation').props.armed,false,'Navigate sends no tool input');
+  assert.match(text(tree),/Navigate: drag orbits the camera/);
+  assert.equal(byText(tree,'button','Operate').props['aria-pressed'],false);
+  assert.equal(byText(tree,'button','Navigate').props['aria-pressed'],true);
+  tree=controls(controller({resetting:true,status:{run:'resetting',text:'Resetting',clock:null}}));
+  assert.equal(find(tree,'button','Reset').props.disabled,true);
+  assert.equal(named(tree,'LiveManipulation').props.armed,false);
+});
+
+test('Reset asks first with the declared sentence and acts only on its own confirmation',()=>{
+  const c=controller();
+  let tree=controls(c);
+  assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'&&text(n).includes('Reset discards')));
+  nodes(tree).find(n=>n.type==='button'&&n.props['aria-label']==='Reset').props.onClick();   // asks (state is not re-rendered here)
+  assert.deepEqual(c.calls,[],'the first click resets nothing');
+  tree=controls(c,[true]);
+  const ask=nodes(tree).find(n=>n.props?.role==='alert'&&text(n).includes('Reset discards'));
+  assert.ok(ask);
+  assert.match(text(ask),/Reset discards everything done in this Sandbox session\./);
+  nodes(ask).find(n=>n.type==='button'&&n.props['aria-label']==='Confirm reset').props.onClick();
+  assert.deepEqual(c.calls,['reset']);
+  tree=controls(controller({baselineRetained:false}));
+  assert.equal(find(tree,'button','Reset').props.disabled,true,'no retained start, no reset');
+});
+
+test('each hand has its own instrument selector from the episode catalogue, a Withdraw button and the reason an exchange is blocked',()=>{
+  const c=controller({},{left:{inserted:true,active:true},right:{}});
+  const tree=controls(c);
+  const left=find(tree,'select','Left hand instrument'),right=find(tree,'select','Right hand instrument');
+  assert.deepEqual(left.props.children.map(o=>o.props.value),['cusa','bipolar_forceps']);
+  assert.equal(left.props.disabled,true);assert.equal(right.props.disabled,false);
+  assert.match(text(find(tree,'small','Left hand exchange blocked')),/deactivate it, withdraw it/);
+  assert.equal(find(tree,'small','Right hand exchange blocked'),undefined);
+  assert.equal(find(tree,'button','Withdraw left hand').props.disabled,false);
+  assert.equal(find(tree,'button','Withdraw right hand').props.disabled,true,'a withdrawn hand has nothing to withdraw');
+  right.props.onChange({target:{value:'bipolar_forceps'}});
+  assert.deepEqual(c.calls.at(-1),['exchange','right','bipolar_forceps']);
+  find(tree,'button','Withdraw left hand').props.onClick();
+  assert.deepEqual(c.calls.at(-1),['goal',{kind:'withdraw',slot:'left'}]);
+});
+
+test('while paused every exchange is blocked with its reason; a missing stream is stated, not hidden',()=>{
+  let tree=controls(controller({status:{run:'paused',text:'Paused',clock:null}}));
+  assert.equal(find(tree,'select','Right hand instrument').props.disabled,true);
+  assert.equal(text(find(tree,'small','Right hand exchange blocked')),'Paused.');
+  const c=controller();c.episodeAvailable=false;
+  tree=controls(c);
+  assert.match(text(tree),/binary state stream/);
+  assert.equal(find(tree,'button','Pause').props.disabled,true);
+  const old=controller();old.view.steppingModelV1={revision:2};
+  assert.match(text(controls(old)),/does not declare the persistent episode/);
+});

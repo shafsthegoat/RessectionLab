@@ -48,3 +48,23 @@ test('diagnostics rotate during a long-running app session', async t => {
   assert.match(active, /fourth record/);
   assert.match(previous, /first record|second record|third record/);
 });
+
+test('Sandbox work never marks the workspace unsaved; Rehearse still does', async () => {
+  const { RehearsalUnsaved } = require('./rehearsal-unsaved.cjs');
+  let asked = 0;
+  const unsaved = new RehearsalUnsaved(async () => { asked++; return true; });
+  const commit = {changed: true, outcome: {status: 'accepted'}};
+  unsaved.suspended = true;                                   // the Sandbox is on
+  unsaved.changed({command: 'step'}, commit);
+  unsaved.changed({command: 'resumeSavedState'}, commit);
+  assert.equal(unsaved.dirty, false);
+  assert.equal(await unsaved.allowNavigation(), true);
+  assert.equal(asked, 0, 'no "Unsaved rehearsal" prompt');
+  unsaved.suspended = false;                                  // back to Rehearse
+  unsaved.changed({command: 'step'}, commit);
+  assert.equal(unsaved.dirty, true);
+  assert.equal(await unsaved.allowNavigation(), true);
+  assert.equal(asked, 1, 'an ordinary rehearsal edit still asks');
+  unsaved.installed();
+  assert.equal(unsaved.dirty, false);
+});

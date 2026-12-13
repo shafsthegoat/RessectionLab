@@ -160,6 +160,19 @@ function bindOperations() {
     rememberReplayMode(result);
     currentCasePath=filename;if(result?.caseHash)casePaths.set(result.caseHash,filename);await caseLibrary.remember(filename);return result;
   };
+  // Sandbox (docs/desktop-workflow.md): free practice that is never saved, so its work never makes the workspace unsaved.
+  handle('setSandboxActive', args=>{if(typeof args!=='boolean')throw new Error('Invalid Sandbox state');rehearsalUnsaved.suspended=args;return true;});
+  // The current prepared case opened again, so the Sandbox can resume it afresh (and retain its start).
+  handle('sandboxReopen', async args=>{
+    args=plainArgs(args,['caseHash']);
+    const filename=casePaths.get(args.caseHash);
+    if(!filename||args.caseHash!==currentCaseHash)throw new Error('The prepared field is not the open workspace');
+    if(!await allowNavigation())return null;
+    const source=await engine.request('loadCase',{path:filename},300000);
+    rememberReplayMode(source);
+    casePaths.set(source.caseHash,filename);
+    return source;
+  });
   handle('workspaceInstalled', args=>{args=plainArgs(args,['caseHash','caseId']);currentCaseHash=args.caseHash;currentCaseName=String(args.caseId||'research-case').replace(/[^a-zA-Z0-9._-]/g,'-');unsavedPracticeNames.clear();rehearsalUnsaved.installed();return true;});
   handle('openWorkspace',async()=>{
     const filename=pendingOpenPath||await pick('Open patient workspace',['rsworkspace','ressectionlab','rslab','json']);pendingOpenPath=null;
@@ -418,7 +431,7 @@ function bindOperations() {
     }});
   });
   handle('surgicalRehearsal', async args => {
-    args=plainArgs(args, ['viewBase','pialPositionRanges','steppingRevision','worldClockHz','removalField','fluidLawRevision','expectedEpisodeId','guidedCueToken','checkpointSeal','includeSequenceOutcome','practiceHistory','requestId','caseHash','command','expectedStateId','action','mapping','position','frameIndex','cacheOnly','timelineToken','viewFieldTokens','prefixToken','prefixFieldTokens','branchId','source','sceneIndex','acknowledgeResearchUnknowns','opponent','allowModeledBrainCorridor','scenario','maxActions','initialAccessRadiusMm','exploreExteriorFaces','cumulativeReentry','planningHorizon','beamWidth','policyInput','expectedComparisonSeal','constraints','candidateId','expectedPlanSeal','phase','offsetMm','contextVoxelShift']);
+    args=plainArgs(args, ['viewBase','pialPositionRanges','steppingRevision','retainBaseline','worldClockHz','removalField','fluidLawRevision','expectedEpisodeId','guidedCueToken','checkpointSeal','includeSequenceOutcome','practiceHistory','requestId','caseHash','command','expectedStateId','action','mapping','position','frameIndex','cacheOnly','timelineToken','viewFieldTokens','prefixToken','prefixFieldTokens','branchId','source','sceneIndex','acknowledgeResearchUnknowns','opponent','allowModeledBrainCorridor','scenario','maxActions','initialAccessRadiusMm','exploreExteriorFaces','cumulativeReentry','planningHorizon','beamWidth','policyInput','expectedComparisonSeal','constraints','candidateId','expectedPlanSeal','phase','offsetMm','contextVoxelShift']);
     if(studyReplaySources.has(args.caseHash)&&!['inspect','seek','seekFrame'].includes(args.command))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
     if(args.command==='attachProtection'){
       if(!currentCaseHash||args.caseHash!==currentCaseHash||typeof args.expectedStateId!=='string'||!args.expectedStateId||args.source)throw Error('Choose the accepted state in the current workspace before attaching protection');
@@ -580,6 +593,7 @@ async function createWindow() {
   } }));
   const additionalArguments=[];
   if(engine?.streamAvailable)additionalArguments.push('--rl-episode-stream');
+  if(process.argv.includes('--sandbox'))additionalArguments.push('--rl-sandbox');
   if(frozenManifest)additionalArguments.push('--rl-frozen-state='+encodeURIComponent(JSON.stringify({
     label:frozenManifest.label,position:frozenManifest.position,stateId:frozenManifest.stateId})));
   window = new BrowserWindow({ width: 1460, height: 980, minWidth: 1050, minHeight: 720, ...secondary?.options, title: 'RessectionLab', backgroundColor: '#080909', show: false,

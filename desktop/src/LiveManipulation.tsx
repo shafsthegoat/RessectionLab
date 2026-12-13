@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {completedDragIsCurrent, defaultPivot, heldDirections, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
+import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
 import type {CompletedDrag, PlanarEndpointBinding} from './live-manipulation';
 import {liveManipulationMaxSeconds, liveLoopQuantumSeconds} from './surgical-live-loop';
 import type {SurgicalPose} from './surgical-types';
@@ -32,8 +32,11 @@ function microscope(projectionJson: string | undefined, tip: number[]) {
   return mmPerPx > 0 ? {basis, mmPerPx} : null;
 }
 
-export function LiveManipulation({c, blocked, params}: {c: SurgicalController; blocked: boolean; params: Record<string, number>}) {
-  const [engaged, setEngaged] = useState(false);
+/** `armed` (Sandbox Operate mode): the selected hand's instrument is taken whenever it is true and put down when it is
+ * false, with no Take button. Without it the operator takes and puts down the instrument (Rehearse). */
+export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalController; blocked: boolean; params: Record<string, number>; armed?: boolean}) {
+  const [taken, setEngaged] = useState(false);
+  const engaged = armed ?? taken;
   const [pivot, setPivot] = useState<number[] | null>(null);
   const [requested, setRequested] = useState<SurgicalPose | null>(null);
   const [status, setStatus] = useState('');
@@ -367,10 +370,6 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     element.focus({preventScroll: true});
     s.last = 0;
     s.frame = requestAnimationFrame(tick);
-    const focusOut = (event: FocusEvent) => {
-      if (!surfaces.some(surface => event.relatedTarget === surface)) stop();
-    };
-    const visibility = () => { if (document.hidden) stop(); };
     const directlyOnSurface = (event: Event) => event.currentTarget === element ||
       event.target === viewport || (event.target instanceof HTMLCanvasElement && viewport?.contains(event.target));
     const endpointIsIdle = () => {
@@ -490,10 +489,6 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       else if (s.owner?.finishing) clearRequest();
       else release();
     };
-    const cancelPointer = (event: PointerEvent) => {
-      if (s.planarEndpoint?.id === event.pointerId) s.planarEndpoint = null;
-      if (s.drag?.id === event.pointerId) stop();
-    };
     const cancelEndpoint = () => { s.planarEndpoint = null; };
     const checkEndpointExcursion = (event: PointerEvent) => {
       const endpoint = s.planarEndpoint;
@@ -509,19 +504,14 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
       surface.addEventListener('pointermove', pointerMove, options);
       surface.addEventListener('pointerup', pointerUp, options);
       surface.addEventListener('gotpointercapture', cancelEndpoint, options);
-      surface.addEventListener('pointercancel', cancelPointer, options);
-      surface.addEventListener('lostpointercapture', cancelPointer, options);
       surface.addEventListener('keydown', keyDown, options);
       surface.addEventListener('keyup', keyUp, options);
-      surface.addEventListener('focusout', focusOut, options);
       surface.addEventListener('dblclick', doubleClick, options);
     }
     window.addEventListener('pointerdown', cancelEndpoint, options);
     window.addEventListener('pointermove', checkEndpointExcursion, options);
-    // Element blur crosses the window during capture. Let focusOut handle
-    // transitions between controls and use this listener only for window blur.
-    window.addEventListener('blur', stop, {signal: listen.signal});
-    document.addEventListener('visibilitychange', visibility, options);
+    bindSteeringInterrupts({surfaces, window, document, signal: listen.signal, stop, activePointer: () => s.drag?.id ?? null,
+      pointerEnded: id => { if (s.planarEndpoint?.id === id) s.planarEndpoint = null; }});
     return () => {
       cancelAnimationFrame(s.frame);
       listen.abort();
@@ -560,15 +550,15 @@ export function LiveManipulation({c, blocked, params}: {c: SurgicalController; b
     data-steer-running={s.owner ? 'on' : 'off'} data-steer-request={requested ? JSON.stringify(requested) : ''} data-steer-pivot={pivot ? JSON.stringify(pivot) : ''}
     data-steer-grip={gripRunning ? slot.active ? 'active' : 'requested' : 'off'}>
     <div className="practice-mode">
-      <button type="button" aria-pressed={engaged} disabled={(blocked || slot.active) && !engaged}
+      {armed === undefined && <button type="button" aria-pressed={engaged} disabled={(blocked || slot.active) && !engaged}
         title={engaged ? 'Stop steering and release momentary controls' : undefined}
         onClick={() => { if (engaged) stop(); else c.cancel(); setEngaged(!engaged); }}>
       {engaged ? 'Put down instrument' : 'Take instrument'}
-      </button>
+      </button>}
       <label className="surgical-note"><input type="checkbox" aria-label="Pivot behind the tip" checked={!!pivot}
         disabled={!engaged} onChange={togglePivot}/> Pivot</label>
     </div>
-    {slot.active && !gripRunning && <p className="surgical-warning">Deactivate the selected instrument before steering.</p>}
+    {slot.active && !gripRunning && armed === undefined && <p className="surgical-warning">Deactivate the selected instrument before steering.</p>}
     <div ref={pad} aria-label="Manipulation pad" aria-describedby="manipulation-pad-help" role="application" tabIndex={engaged ? 0 : -1}
       className={'practice-jog live-manipulation-pad' + (engaged ? '' : ' is-idle')}>
       <strong>{engaged ? 'Drag in the operative field or here' : 'Take the instrument to steer it'}</strong>

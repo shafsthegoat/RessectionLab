@@ -497,6 +497,12 @@ export interface ResectionApi extends TrainingApi {
   finishFrozenCusa?(args:{admissionId:string;accepted:boolean}):Promise<boolean>;
   cancelFrozenCusa?():Promise<boolean>;
   workspaceInstalled?(args:{caseHash:string;caseId:string}):Promise<boolean>;
+  /** Sandbox: the app was started with `--sandbox`; a prepared start opened at launch lands in the Sandbox. */
+  sandboxLaunch?:boolean;
+  /** Sandbox work never marks the workspace unsaved: the main process stops asking "Unsaved rehearsal" while it is on. */
+  setSandboxActive?(active:boolean):Promise<boolean>;
+  /** Open the current prepared case again (a fresh resume), without the Rehearse state it held. */
+  sandboxReopen?(args:{caseHash:string}):Promise<CasePayload|null>;
   compareBoundSurgicalReplays?(args:{collectionId:string;snapshotId:string;targetLayerId:string}):Promise<import("./RecordedStrategyComparison").RecordingComparison|null>;
   openBoundSurgicalReplay?(args:{collectionId:string;snapshotId:string;targetLayerId:string;approachId?:string}):Promise<CasePayload|null>;
   prepareSurgicalEnvironment?(args:import('./EnvironmentPreparationPanel').EnvironmentPreparation):Promise<CasePayload|null>;

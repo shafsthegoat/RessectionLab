@@ -533,3 +533,100 @@ test('a requested view can arrive before its acknowledgement and leaves the stre
   finish({status:'stopped',stateId:'s1'});
   await running;
 });
+
+// --- Sandbox: pause, resume and a detached run (docs/desktop-workflow.md, "Sandbox") ---------------------------------
+test('pause and resume are mailbox commands; the run follows the engine events, never its own request',async()=>{
+  const f=episodeFixture();
+  try{
+    const pausedBefore=f.run.paused;
+    f.event({kind:'started'});
+    const pause=f.run.pause(),resume=f.run.resume();
+    assert.ok(pause&&resume);
+    await new Promise(setImmediate);
+    assert.deepEqual(f.posted.map(x=>x.command),['pauseEpisode','resumeEpisode']);
+    assert.equal(f.posted[0].episodeId,'episode-t');
+    assert.deepEqual(Object.keys(f.posted[0]).sort(),['command','episodeId'],'a pause carries no payload');
+    assert.equal(pausedBefore,false);
+    assert.equal(f.run.paused,false,'a request alone does not pause the display state');
+    f.event({kind:'paused',revision:12,inputSeq:2,simSeconds:.3,deactivated:['right']});
+    assert.equal(f.run.paused,true);
+    f.event({kind:'resumed',revision:12,inputSeq:3});
+    assert.equal(f.run.paused,false);
+  }finally{await f.stop();}
+});
+
+test('the engine cancelled every goal on pause: the same goal asked again is sent again',async()=>{
+  const f=episodeFixture(),move={kind:'move',slot:'right',pose:{position:[0,0,1],quaternion:[0,0,0,1]}};
+  try{
+    f.event({kind:'started'});
+    f.run.goals({right:move});
+    f.run.goals({right:move});
+    await new Promise(setImmediate);
+    assert.equal(f.posted.filter(x=>x.command==='setGoal').length,1,'an unchanged goal is sent once');
+    f.event({kind:'paused',revision:3,inputSeq:2,simSeconds:.1,deactivated:[]});
+    f.event({kind:'resumed',revision:3,inputSeq:3});
+    f.run.goals({right:move});
+    await new Promise(setImmediate);
+    assert.equal(f.posted.filter(x=>x.command==='setGoal').length,2,'sent again after the pause');
+  }finally{await f.stop();}
+});
+
+test('a paused or resumed event reaches the owner with the engine clock and the hands it released',async()=>{
+  const seen=[];
+  const posted=[];let event,finish;
+  const api={surgicalEpisode:()=>new Promise(r=>{finish=r;}),episodeInput:async a=>{posted.push(a);return {episodeId:a.episodeId,accepted:true,inputSeq:posted.length};},
+    onEvent:cb=>{event=cb;return()=>{};},onStream:()=>()=>{}};
+  const run=new EpisodeRun({api,base:{stateId:'s0',removed:[],slots:{}},id:'episode-t',onView(){},onPose(){},onGoal(){},onControl:e=>seen.push(e)});
+  const done=run.run('case','s0','branch');
+  event({id:'episode-t',event:'live',live:{kind:'started'}});
+  event({id:'episode-t',event:'live',live:{kind:'paused',revision:9,inputSeq:4,simSeconds:.225,deactivated:['right','bogus',7]}});
+  event({id:'other',event:'live',live:{kind:'resumed',revision:9,inputSeq:5}});
+  event({id:'episode-t',event:'live',live:{kind:'resumed',revision:9,inputSeq:5}});
+  assert.deepEqual(seen,[{kind:'paused',revision:9,inputSeq:4,simulatedS:.225,deactivated:['right','bogus']},
+    {kind:'resumed',revision:9,inputSeq:5,simulatedS:null,deactivated:[]}],'another episode\'s event is not ours');
+  run.stop();finish({status:'stopped',stateId:'s1'});await done;
+});
+
+test('after pause and stop the run refuses new commands: nothing is sent to a finished episode',async()=>{
+  const f=episodeFixture();
+  f.event({kind:'started'});
+  await f.stop();
+  assert.equal(f.run.pause(),null);
+  assert.equal(f.run.resume(),null);
+});
+
+test('a detached run (a reset is installing another state) acknowledges FIELD frames and applies nothing',async()=>{
+  const f=episodeFixture();
+  try{
+    f.event({kind:'started'});
+    f.pose(1,0);
+    f.field(fieldFrame(1,0,[removedRecord(1,{full:[3]})]));
+    await new Promise(r=>setTimeout(r,0));
+    const shown=f.views.length;
+    assert.ok(shown>0);
+    f.run.detach();
+    f.field(fieldFrame(2,0,[removedRecord(2,{full:[3,4]})]));
+    f.pose(2,0);
+    await new Promise(r=>setTimeout(r,0));
+    assert.equal(f.views.length,shown,'no view after the detach');
+    assert.equal(f.run.discarded,true);
+  }finally{await f.stop();}
+});
+
+test('a new episode id ignores every frame and event of the episode a reset replaced',async()=>{
+  const f=episodeFixture();
+  try{
+    f.event({kind:'started'});
+    f.pose(1,0);
+    f.field(fieldFrame(1,0,[removedRecord(1,{full:[3]})]));
+    await new Promise(r=>setTimeout(r,0));
+    const poses=f.run.log.poses.length,views=f.views.length;
+    // frames and events that carry the previous episode's id (a reset installed a new one)
+    f.field({...poseFrame(2,0,[0,0,0]),loopId:'episode-old'});
+    f.field({...fieldFrame(2,0,[removedRecord(2,{full:[9]})]),loopId:'episode-old'});
+    await new Promise(r=>setTimeout(r,0));
+    assert.equal(f.run.log.poses.length,poses);
+    assert.equal(f.views.length,views);
+    assert.deepEqual(f.views.at(-1).removed,[3]);
+  }finally{await f.stop();}
+});

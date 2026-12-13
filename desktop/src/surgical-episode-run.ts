@@ -20,6 +20,8 @@ export interface EpisodeApi {
 export interface EpisodeSummary {status:string;reason:string|null;stateId:string;position:number;ticks:number;ticksPerSecond:number;simulatedOverWall:number;[key:string]:unknown}
 export interface EpisodeInputReceipt {episodeId:string;accepted:boolean;inputSeq:number|null}
 export interface EpisodeGoalEvent {revision:number;slot:string;goal:string;status:string;outcomeClass:string|null;inputSeq:number|null;setSeq:number|null;at:number}
+/** The engine's confirmation of a mailbox pause or resume (`paused`: the hands it released; `resumed`: no catch-up owed). */
+export interface EpisodeControlEvent {kind:'paused'|'resumed';revision:number;inputSeq:number|null;simulatedS:number|null;deactivated:string[]}
 export interface EpisodeRequestedView {revision:number;inputSeq:number;view?:Record<string,unknown>;error?:{code:string;message:string}}
 interface QueuedInput {command:EpisodeCommand;entry:SentCommand}
 interface SafetyTransition {entry:SentCommand;done:Promise<boolean>;settle:(ok:boolean)=>void;failed:boolean;
@@ -75,10 +77,15 @@ export class EpisodeRun {
   private readonly onView:(view:SurgicalView,pose:AcceptedPose|null)=>void;
   private readonly onPose:(pose:AcceptedPose)=>void;
   private readonly onGoal:(event:EpisodeGoalEvent)=>void;
+  private readonly onControl?:(event:EpisodeControlEvent)=>void;
   private readonly measure:boolean;
+  /** The engine's own pause state: set by its `paused` event, cleared by `resumed` (never by a local request). */
+  paused=false;
+  /** A discarded run applies nothing to the display: its remaining FIELD frames are only acknowledged until it ends. */
+  discarded=false;
   constructor(options:{api:EpisodeApi;base:SurgicalView;onView:(view:SurgicalView,pose:AcceptedPose|null)=>void;onPose:(pose:AcceptedPose)=>void;
-    onGoal:(event:EpisodeGoalEvent)=>void;id?:string;measure?:boolean}){
-    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;
+    onGoal:(event:EpisodeGoalEvent)=>void;onControl?:(event:EpisodeControlEvent)=>void;id?:string;measure?:boolean}){
+    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onControl=options.onControl;
     this.id=options.id??'surgical-'+crypto.randomUUID();
     this.measure=options.measure??true;
     this.sender=new EpisodeGoalSender((command,entry)=>this.post(command,entry));
@@ -197,6 +204,22 @@ export class EpisodeRun {
     if(!resolve)return;
     const event=entry.seq===null?null:this.outcomeBySequence.get(entry.seq);
     if(event||entry.refused||this.finished){this.waiting.delete(entry);resolve(event??null);}
+  }
+  /** Ask the engine to pause: it cancels every goal, deactivates every transiently active tool, commits, and answers
+   * with a `paused` event. The display follows that event, never this request. */
+  pause(){
+    if(this.finished||this.stopping)return null;
+    return this.sender.send({command:'pauseEpisode'});
+  }
+  resume(){
+    if(this.finished||this.stopping)return null;
+    return this.sender.send({command:'resumeEpisode'});
+  }
+  /** Stop showing this run (a reset or an ended session is installing another state): its frames are acknowledged and dropped. */
+  detach(){
+    this.discarded=true;
+    this.pendingField=null;
+    this.fieldsView={};
   }
   private protocolError(cause:unknown){
     this.failed=String(cause);
@@ -321,6 +344,15 @@ export class EpisodeRun {
           tickEndEpochMs:live.tickEndEpochMs,owedTicks:typeof live.owedTicks==='number'?live.owedTicks:null});
     }
     else if(kind==='rate'){if(this.measure)this.log.rates.push({...live,at:performance.now()});}
+    else if(kind==='paused'||kind==='resumed'){
+      const event:EpisodeControlEvent={kind,revision:Number(live.revision),inputSeq:sequence(live.inputSeq),
+        simulatedS:typeof live.simSeconds==='number'?live.simSeconds:null,
+        deactivated:Array.isArray(live.deactivated)?live.deactivated.filter((slot):slot is string=>typeof slot==='string'):[]};
+      this.paused=kind==='paused';
+      // The engine cancelled every goal on pause: none is still held, so the same goal asked again is sent again.
+      if(this.paused)this.sender.clearHeld();
+      this.onControl?.(event);
+    }
     else if(kind==='failed')this.failed=String(live.message??live.code??'Episode failed');
     else if(kind==='wallDigest'){
       if(typeof live.revision==='number'&&Number.isSafeInteger(live.revision)&&
@@ -372,6 +404,7 @@ export class EpisodeRun {
   }
   private frame(frame:StreamFrame){
     if(this.finished&&frame.kind!=='field')return;
+    if(this.discarded){if(frame.kind==='field')this.fieldConsumed(frame);return;}
     const at=performance.now();
     if(this.measure&&frame.kind!=='end')
       this.meter.publication(frame.kind,frame.seq,{publishedEpochMs:frame.publishedEpochMs,
@@ -422,7 +455,7 @@ export class EpisodeRun {
   }
   private flush(){
     // stdout and fd 3 are independent. A FIELD record may reach IPC before the metadata in started.
-    if(!this.log.started)return;
+    if(!this.log.started||this.discarded)return;
     const flushStarted=performance.now();
     const frame=this.pendingField;this.pendingField=null;
     let acknowledgement:number|undefined;

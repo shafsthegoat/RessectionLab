@@ -172,3 +172,24 @@
 .exposure-layers small { text-transform: capitalize; }
 .walkthrough-cue { display: grid; gap: 6px; border-left: 2px solid #77a99f; padding: 2px 0 4px 10px; }
 .walkthrough-cue small { text-transform: capitalize; color: #a0bbb7; }
+
+/* Sandbox: Rehearse's panel with the one-shot procedure controls out of the way. */
+.sandbox-controls{display:grid;gap:7px;min-width:0}
+.sandbox-status{font-size:11px;color:#c6e4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sandbox-actions{display:flex;gap:5px}
+.sandbox-actions button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;min-width:0}
+.sandbox-actions kbd{font:inherit;font-size:10px;color:#9ab0bc;border:1px solid #35505b;border-radius:3px;padding:0 4px}
+.sandbox-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 8px;border-left:3px solid #dcb77f;background:#352e23;color:#f1dcb5}
+.sandbox-confirm span{flex:1 1 100%}
+.sandbox-confirm button{flex:1;text-align:center}
+.sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
+.sandbox-hands{align-items:stretch}
+.sandbox-hand{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.sandbox-hand>button:first-child{flex:none}
+.sandbox-select{flex-direction:column;align-items:stretch;gap:2px;font-size:10px;color:#9ab0bc}
+.sandbox-select select{max-width:none;width:100%;padding:4px}
+.sandbox-reason{color:#e6c488;font-size:10px;line-height:1.35}
+.sandbox-hand>button:last-child{text-align:center;padding:4px 6px}
+.sandbox-panel .live-manipulation-pad{min-height:0}
+.sandbox-empty{display:grid;gap:8px;padding:16px}
+.sandbox-empty p{margin:0;line-height:1.5}
