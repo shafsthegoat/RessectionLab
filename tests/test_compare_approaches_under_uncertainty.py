@@ -535,6 +535,3 @@ def test_load_arm_package_refuses_mismatched_state_id(tmp_path, monkeypatch):
             'stateId': 'sha256:' + 'c' * 64,
             'position': 2,
         })
-
-
-
