@@ -478,9 +478,9 @@ none of A's band. The start also declares `brainShiftV1`: a 5 mm sag along
 gravity that settles in six 10 s levels. So the cortex sinks while a user works,
 and every return is aimed at A's shifted position.
 
-The prepared start declares revision 4 **without** `persistenceRevision`, and
-`desktop/src/integrated-configuration.json` declares no `persistenceRevision`
-either. What a user leaves at A after working at B and idling 5 s:
+The start of December 12 (configuration `50f924e2…`) declares revision 4 **without** `persistenceRevision`, as the
+integrated configuration then did (since the evening of December 13 the configuration declares it and the Sandbox start
+is prepared under it: see below). What a user leaves at A after working at B and idling 5 s on that start:
 
 | state at A | as declared | with `persistenceRevision: 1` (counterfactual fork) |
 | --- | --- | --- |
@@ -516,6 +516,36 @@ the stock-aperture acquisition finds no owner on uncut cortex or in a CUSA cavit
 So a suction grip cannot be carried across regions. The membrane-forceps hold on
 the dural flap is byte-equal through the other hand's tool exchanges, a pause and
 resume, and 10 s of idle.
+
+**The Sandbox start under persistence revision 1 and tube contact revision 2 (December 13, evening).** The integrated
+configuration now declares `persistenceRevision: 1` and `tubeContactRevision: 2` (digest `feeab3f6…`), and the
+PTNT_9458 corridor-1 start was prepared again by the same path (`rehearse_host_glioma.py prepared-start`, stepping
+revision 3 at 40 Hz): `testcases/outputs/sandbox-20261213/world/ptnt9458-corridor-1/` (local data; copy on the drive
+under `qc/sandbox-20261213/world/`), state `sha256:f3c6f54a…`, the same scene, declaration state, stand-off and site as
+the start of December 12. Its 12 recorded ids replay equal from source, it opens warm in 4.9 s (median of 3, exact cache
+hit), save and reopen give the same id and the same next action, 120 s of idle is accepted, and the app's prepared-field
+route recognises it (`prepared_exposure_assumed`). The tests find it through `tests/sandbox_start.py`
+(`RESECTIONLAB_SANDBOX_START` overrides; the start of December 12 when it is absent).
+
+On it P2 **holds on the start itself**: the retractor's indentation at A (0.047 mm released) goes dormant when the box
+follows the withdrawing tool (69 of A's elements in the store at leave, 4.8e-5 mm published near A), relaxes by the
+slow free-recovery mode while the hand works at B (ratio 0.49 over 17.7 s; `exp(-t/30)` gives 0.55) and re-enters the
+patch on return (77 history elements, max |z| 2.7e-4 mm). The magnitudes are smaller than on December 12 because the
+retractor no longer tears 0.5 mm into the cortex: it indents to the contact limit. The scripts changed with the law,
+not the persistence claims: on this field a vein estimate lies 1.5-5.5 mm above the registered pia at A, A2, H and the
+former B, so the retractor, the left hand's hold and B use the vein-free registered sites nearest them, and the
+switched-off CUSA is brought to 0.5 mm above A before it is switched on (resting on the cortex it would first aspirate
+the tissue pressed into its face band). Under persistence the box may move toward a retained hold, and dormant tissue
+keeps relaxing during idle (`tissueMechanicsV3` and `deformation` change every second while nothing is pressed).
+The other properties hold on this start: P1 cavity at A 599 sub-samples, at B 286, the same stroke on return removes
+16 and a deeper one 704; P3 the left retractor's hold record is unchanged through the CUSA at A, the Frazier, the CUSA
+at B, a pause and 5 s idle, its mean held deflection 0.442 → 0.449 mm (the box moved once toward the hold), and a cut
+beside it removes 39 sub-samples held and 58 released; the membrane-forceps hold on the dural flap is byte-equal; P4
+1,200 ticks in 30 s idle, 0 fluid conservation violations, cold replay equal; P5 the ledger closes; P6 the live loop's
+retained rows plateau at 1.32 MB (from 3,336 ticks on; `EpisodeLoop.rows` keeps the newest minute with exact running
+aggregates) and peak RSS stays at 964 MB over five revisits, while the CUSA's per-tick cost at A grows with its cavity
+(52 → 284 ms). A reset after a script that leaves 76 dormant elements restores the start's empty store and the same
+script gives the same 28 commit ids (`tests/test_surgical_episode_pause_reset.py`).
 
 #### `fractureRevision: 1`, part 1: a divided bridge carries no force
 
@@ -875,6 +905,59 @@ material. Under the declaration only the first 0.5 mm behind the face (the face 
 it; the side behind indents compliant tissue (`tube_limited_pose`), provided every retained cell the
 metal then overlaps is a patch cell and the depth is within the limit (with the resting tolerance).
 Otherwise the full stop of the tip law applies.
+
+##### Revision 2: switched-off blunt instruments stop at contact (`tubeContactRevision: 2`, December 13)
+
+**Why.** Under revision 1 a switched-off open CUSA tube cores into cortex (material that enters the bore from ahead
+is the aperture law's, and the annulus alone never reaches the limit), and no other instrument is covered. In the
+scene's injury mode (`surgicalInjuryV1` 'injury') an inactive retractor, bipolar, Frazier or CUSA pushed into cortex
+therefore kept moving, and each cell it travelled 1.5 mm through was booked torn and removed: on the PTNT_9458
+start a switched-off bipolar pushed 8 mm left 38 lacerated cells, a CUSA 44 (4 with revision 1).
+
+**Law.** Revision 2 keeps revision 1 and adds, for every inserted instrument that is **not switched on** and has no
+law of its own on tissue (every effect except remove, incise, transect, kerf, sheet_cut, dissect and elevate; the
+CUSA and Frazier included; `surgical_passive_contact.blunt_inactive`):
+
+- its working capsules (not its shaft) indent the patch through the same witnesses, limit (contacting radius less one
+  sub-sample; 0.29 mm for the retractor blade, 0 for the 0.25 mm bipolar tips, which therefore stop at first touch),
+  bisection stop (`TUBE_CONTACT_LIMIT`, event `tube_contact_limit`) and compliant cells; carried cells within the
+  swept reach of a substep are compliant;
+- a switched-off flat CUSA tip presses with its whole face: material ahead of the face or within the limit behind it at
+  the start of the motion is pressed axially, the open bore included; material deeper in the bore then stays the
+  aperture law's;
+- tissue the patch does not carry (outside the box, a vessel or membrane cell) that the tip **newly** meets is refused
+  as in guarded mode (`RETAINED_TISSUE_COLLISION`, or `UNSUPPORTED_MATERIAL` on a hold or grasp stroke), never
+  traversed. What it already rests against (moved onto it by brain shift, a released hold), what the exposure law lets
+  it touch, and anything met while it retracts along its own axis never block it;
+- from a pose beyond the limit (a released hold) a pure translation that does not move into the pressed tissue is
+  admitted (`relieving`), so the hand can always back out;
+- in injury mode each witness cell of a supported row takes `dt` x the solved reaction (both walls) as contusion dose,
+  the dose path of a blunt contact without its travel: nothing is lacerated or removed by the contact.
+
+Switched-on instruments, sharp ones and the dissector keep their laws; an active CUSA is as under revision 1. The
+shaft keeps the shaft guards. The state records `tubeContact.schema resectionlab.tube-contact.v2` with the added law
+text; states without the key, and revision 1, are unchanged (`tests/test_surgical_tube_contact.py`; 149 tests of the
+tube, Frazier, persistence, passive contact, injury, inactive CUSA, Hex8 and stepping-revision-3 suites pass
+unchanged).
+
+**On the real start** (`tests/test_surgical_episode_tool_matrix.py`, the start of December 13): pushed 8 mm at
+5 mm/s, a switched-off CUSA stops 0.96 mm below the registered pia at 3.2 mN, a bipolar 0.11 mm above it, a retractor
+and a Frazier at contact on a registered site with no vein estimate above it; none removes or lacerates a cell. Held at
+the limit for 4 s the CUSA's witness cells take dose equal to the sum of dt x the solved reaction (about 3.2 mN). An
+active CUSA cut from the stand-off removes the same 380 sub-samples with and without the key. At the registered work
+site itself the TOF vein estimate lies 1.5-5.5 mm above the pia: a 6 mm retractor blade or the Frazier dome is refused
+there (the earlier law tore through it, booking vessel injury), the bipolar and the 2 mm CUSA pass between its voxels.
+
+**Cost** (unpaced EpisodeLoop ticks on this Mac, load average 2-3.4; ms p50/p95; the start of December 13 against the
+start of December 12, same script): idle 4.7/5.1 against 4.4/4.9; a switched-off CUSA pushed onto the cortex
+14.3/139 (stopped at the limit) against 15.5/27.3 (traversing); resting on it 63.5/72.5 against 14.6/17.0 (the
+witnesses and the contact solve every tick); CUSA dwell in a 2 mm cavity 48.8/51.8 against 24.1/26.0, in a 6 mm cavity
+62.7/65.7 against 29.5/32.3. Performance work is separate.
+
+**Limits.** A vessel estimate is not compliant tissue: blunt contact on it is a refusal, and an energised bipolar
+closed at it finds nothing to coagulate (the earlier coagulation followed switched-off tips tearing vein-estimate cells;
+a contact law for vessel estimates is open). Contact with retained tissue the tip already rests against books no dose.
+The limit of a capsule thinner than a sub-sample is zero.
 
 ##### Tick cost with the tube in contact (December 11)
 

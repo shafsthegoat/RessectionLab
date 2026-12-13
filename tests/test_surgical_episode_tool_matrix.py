@@ -3,7 +3,8 @@ prepared field.
 
 Generated scene: the observed matrix, every instrument at one site (``SANDBOX_TOOL_MATRIX_OUT=1`` writes it).
 
-Real prepared field (PTNT_9458, corridor 1, the prepared start ``cusa-standoff.ressectionlab``; skipped when absent):
+Real prepared field (PTNT_9458, corridor 1, the prepared start ``cusa-standoff.ressectionlab`` named by
+``tests/sandbox_start.py``; skipped when absent):
 each instrument is exchanged in, placed outside and moved to a structure the law of that instrument works on, found
 from the engine's own data (the registered pial site, a vessel estimate on the cortex, the reflected dural flap's grip,
 the parked bone flap's grip, the retaining stay, the closure anchors, the cottonoid site, the retained scalp margin and
@@ -31,7 +32,9 @@ from resectionlab.surgical_tools import OPERATIVE_TOOLS
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / 'testcases/outputs/sandbox-20261213/m2'
-REAL_PKG = ROOT / 'testcases/outputs/patient-to-surgery-20261212/b6/corridor-1/start-final/cusa-standoff.ressectionlab'
+if os.environ.get('SANDBOX_TOOL_MATRIX_OUT', '1') != '1':   # a directory named instead of the M2 default
+    OUT_DIR = Path(os.environ['SANDBOX_TOOL_MATRIX_OUT'])
+from sandbox_start import SANDBOX_START as REAL_PKG   # the one home of the real start (RESECTIONLAB_SANDBOX_START)
 Q_GEN = [0., 0., 0., 1.]
 _COUNTER_KINDS = {'cusa_contact', 'removal', 'aspiration', 'irrigation', 'local_energy', 'bipolar_heat_input', 'bone_kerf',
                   'incision', 'sheet_opening', 'strand_transection', 'attachment_release', 'hold_created',
@@ -246,6 +249,11 @@ from resectionlab import surgical_removal_field as removal_field  # noqa: E402
 from resectionlab.surgical_exposure_geometry import PROPERTY as EXPOSURE, source_position  # noqa: E402
 
 needs_real = pytest.mark.skipif(not REAL_PKG.exists(), reason='real prepared package absent (optional local data)')
+# The start of December 13 declares tubeContactRevision 2 (a switched-off blunt tip stops at contact); December 12's not.
+from sandbox_start import declared_tissue_mechanics
+TUBE_START = declared_tissue_mechanics(REAL_PKG).get('tubeContactRevision') == 2
+needs_tube = pytest.mark.skipif(not TUBE_START, reason='the start declares no tubeContactRevision 2')
+needs_traversal = pytest.mark.skipif(TUBE_START, reason='the start declares tubeContactRevision 2')
 _QUIET = {'quantum', 'quanta', 'world_advance', 'move', 'quantum_control_stopped', 'brain_shift_settling',
           'tissue_reaction_estimate', 'contact_stop'}
 CUT = {'amplitude': 1., 'aspiration': .5}      # CUSA drive, as the pause and reset tests cut
@@ -318,8 +326,34 @@ def _real_targets():
         'cottonoid': np.asarray(cfg['cottonoidSiteMm'], float),
         'scalpMargin': outermost(scalp_margin, 20., 45.),                        # retained scalp at the incision
         'kerf': outermost(corridor, bodies['bone'].get('bladeCorridorReachMm', 0.) + 20., 30.),
+        'clearSite': clear_sites(engine, site, outward)[0],                     # registered pia with no vein estimate above
     }
     return targets
+
+
+def clear_sites(engine, site, outward):
+    """Registered pial sites 2-10 mm from the work site (every 30 degrees), those with the fewest vessel-estimate voxels
+    within 4.5 mm of their outward axis up to 40 mm above them first, then the nearest: on this field vein estimates lie 1.5-5.5 mm above the
+    registered pia at the work site, where a 6 mm retractor blade or the Frazier dome meets them before the cortex."""
+    from resectionlab import surgical_patch_centre as patch_centre
+    labels = engine.scene.labels.ravel()
+    vessel = [region['id'] for region in engine.scene.regions if region['material'] == 'vessel']
+    xyz = engine.scene.points(np.flatnonzero(np.isin(labels, vessel)))
+    e1 = np.cross(outward, [0., 0., 1.]); e1 /= np.linalg.norm(e1)
+    e2 = np.cross(outward, e1)
+    found_sites = []
+    for radius in (2., 4., 6., 8., 10.):
+        for degrees in range(0, 360, 30):
+            anchor = site + radius * (np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2)
+            found = next(patch_centre.registered_sites(engine.scene, {'corticalContactRasMm': anchor.tolist()}, engine=engine), None)
+            if found is None:
+                continue
+            point = np.asarray(found[0], float)
+            rel = xyz - point
+            height = rel @ outward
+            lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
+            found_sites.append(((int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.))), radius, degrees), point))
+    return [point for _, point in sorted(found_sites, key=lambda row: row[0])]
 
 
 def _pose(position, axis=None):
@@ -377,14 +411,19 @@ REAL_PLANS = {
         ('activate', {'kind': 'activate', 'parameters': CUT}),
         ('cut', {'kind': 'move', 'apply': True, 'parameters': CUT, **_stroke(t['site'], 2.), 'speedMmPerSecond': 1.})]
         + _leave()),
-    'bipolar_forceps': ('a vessel estimate on the cortex (electrodes closed)', 'EFFECT',
-                        lambda t: _approach(t['vein'], into=-.8) + _act(1., CLOSED) + _leave()),
+    # Under tube contact revision 2 a switched-off tip stops before it touches the vein: the electrodes are energised
+    # at the stand-off and close onto the vessel under their own law (the earlier start: switched off, through it).
+    'bipolar_forceps': ('a vessel estimate on the cortex (electrodes closed)', 'FAIL' if TUBE_START else 'EFFECT',
+                        lambda t: (_approach(t['vein'], into=-.8)[:2] + [('activate', {'kind': 'activate'})]
+                                   + _approach(t['vein'], into=-.8)[2:] + [('apply', {'kind': 'apply', 'seconds': 1., 'parameters': CLOSED})]
+                                   if TUBE_START else _approach(t['vein'], into=-.8) + _act(1., CLOSED)) + _leave()),
     'micro_scissors': ('a vessel estimate on the cortex (blades closing)', 'EFFECT',
                        lambda t: _approach(t['vein'], into=-.8) + [('activate', {'kind': 'activate'}),
                                                                    ('close', {'kind': 'apply', 'seconds': .5, 'parameters': CLOSED})] + _leave()),
-    'brain_retractor': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + [
-        ('hold', {'kind': 'hold', **_stroke(t['site'], 2.)}),
-        ('retract', {'kind': 'move', **_stroke(t['site'], 4.)}),
+    'brain_retractor': ('cortex at a registered pial site with no vein estimate above it', 'EFFECT',
+                        lambda t: _approach(t['clearSite']) + [
+        ('hold', {'kind': 'hold', **_stroke(t['clearSite'], 2.)}),
+        ('retract', {'kind': 'move', **_stroke(t['clearSite'], 4.)}),
         ('release', {'kind': 'release'})] + _leave()),
     'cortical_probe': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + _act(.5) + _leave()),
     'subcortical_probe': ('cortex at the registered pial site', 'EFFECT', lambda t: _approach(t['site']) + _act(.5) + _leave()),
@@ -392,21 +431,16 @@ REAL_PLANS = {
     'irrigation': ('2 mm above the registered pial site', 'EFFECT', lambda t: _approach(t['site'], into=-2.) + _act(2.) + _leave()),
     # Under fluid law revision 4 only carved open space holds liquid: on the uncut cortex irrigant spills. So the same
     # hand carves a 4 mm CUSA cavity, irrigates into it, and the Frazier mouth goes to the pool at its floor.
+    # On the tube start the switched-off Frazier dome is refused at the vein estimate above the work site, so the
+    # sequence runs at the vein-free registered site.
     'frazier_suction': ('the irrigant pool in a CUSA cavity at the site (CUSA, irrigation, then Frazier, one hand)', 'EFFECT',
-                        lambda t: [('exchange_cusa', {'kind': 'exchange', 'instrument': 'cusa'})] + _approach(t['site'])
-                        + [('activate', {'kind': 'activate', 'parameters': CUT}),
-                           ('cut', {'kind': 'move', 'apply': True, 'parameters': CUT, **_stroke(t['site'], 4.),
-                                    'speedMmPerSecond': 1.})] + _leave()
-                        + [('exchange_irrigation', {'kind': 'exchange', 'instrument': 'irrigation'})]
-                        + _approach(t['site'], into=-1.) + _act(1.) + _leave()
-                        + [('exchange_frazier', {'kind': 'exchange', 'instrument': 'frazier_suction'})]
-                        + _approach(t['site'], into=4.3) + _act(2., {'aspiration': .5}) + _leave()),
+                        lambda t: _frazier_plan(t, t['clearSite' if TUBE_START else 'site'])),
     'membrane_forceps': ('the reflected dural flap at its grip', 'EFFECT', lambda t: _approach(t['duraGrip'], into=0.) + [
         ('grasp', {'kind': 'grasp', **_stroke(t['duraGrip'], 1.), 'parameters': CLOSED}),
         ('release', {'kind': 'release'})] + _leave()),
     'scalpel': ('the retained scalp at the incision margin', 'EFFECT', lambda t: _approach(t['scalpMargin'], into=0.) + [
         ('activate', {'kind': 'activate'}), ('cut', {'kind': 'move', 'apply': True, **_stroke(t['scalpMargin'], 2.)})] + _leave()),
-    'dressing_forceps': ('the declared cottonoid site', 'EFFECT', lambda t: _approach(t['cottonoid'], into=0.) + [
+    'dressing_forceps': ('the declared cottonoid site', 'FAIL' if TUBE_START else 'EFFECT', lambda t: _approach(t['cottonoid'], into=0.) + [
         ('place_cottonoid', {'kind': 'apply', 'seconds': .1, 'parameters': CLOSED}),
         ('grasp', {'kind': 'grasp', 'parameters': CLOSED}),
         ('carry_out', {'kind': 'move', 'pose': _pose(t['cottonoid'] + t['outward'] * 45.), 'speedMmPerSecond': 15.}),
@@ -432,6 +466,16 @@ REAL_PLANS = {
     'needle_driver': ('the dural closure anchor', 'FAIL', lambda t: _approach(t['duraAnchor'], into=0.) + _act(.5, CLOSED) + _leave()),
     'fixation_driver': ('the bone flap closure anchor (flap parked)', 'FAIL', lambda t: _approach(t['boneAnchor'], into=0.) + _act(.5) + _leave()),
 }
+
+
+def _frazier_plan(t, site):
+    return ([('exchange_cusa', {'kind': 'exchange', 'instrument': 'cusa'})] + _approach(site)
+            + [('activate', {'kind': 'activate', 'parameters': CUT}),
+               ('cut', {'kind': 'move', 'apply': True, 'parameters': CUT, **_stroke(site, 4.), 'speedMmPerSecond': 1.})]
+            + _leave() + [('exchange_irrigation', {'kind': 'exchange', 'instrument': 'irrigation'})]
+            + _approach(site, into=-1.) + _act(1.) + _leave()
+            + [('exchange_frazier', {'kind': 'exchange', 'instrument': 'frazier_suction'})]
+            + _approach(site, into=4.3) + _act(2., {'aspiration': .5}) + _leave())
 
 
 def _run_real(instrument):
@@ -487,7 +531,11 @@ def _check(instrument, run):
         assert s(run, 'close')['state']['transectedEdges'] > b(run, 'close')['transectedEdges']
     elif instrument == 'brain_retractor':
         assert s(run, 'hold')['events'].get('coupled_hold_created') and s(run, 'hold')['state']['holds'] == ['right']
-        assert s(run, 'retract')['status'] == 'done' and s(run, 'release')['state']['holds'] == []
+        # Under tube contact revision 2 the blade presses the cortex up to the contact limit (the stroke ends there).
+        assert s(run, 'retract')['status'] == 'done' or s(run, 'retract')['reason'] == 'TUBE_CONTACT_LIMIT'
+        assert s(run, 'release')['state']['holds'] == []
+        if TUBE_START:
+            assert all(r['state']['lacerated'] == run['before']['lacerated'] for r in run['records'])
     elif instrument in ('cortical_probe', 'subcortical_probe'):
         assert s(run, 'apply')['events'].get('model-estimate')
         assert s(run, 'apply')['state']['observations'] > b(run, 'activate')['observations']
@@ -550,8 +598,18 @@ FAIL_REASONS = {
     'periosteal_elevator': 'The elevate law releases declared periosteal attachments; the prepared world declares no '
                            '`attachments` (MISSING_ATTACHMENT_PROPERTIES), and its stage is past elevation.',
     'tumor_forceps': 'No grasp: under passiveContactRevision 1 the Hex8 cortex is indented by the closing jaws, so no '
-                     'cell lies in the working tip (no_material_effect); then extraction is refused '
+                     'cell lies in the working tip (no_material_effect; under tubeContactRevision 2 the closing stroke is '
+                     'refused UNSUPPORTED_MATERIAL on the vein estimate above the site); then extraction is refused '
                      'GRASP_BEFORE_EXTRACTION. The preparation carries no tumour estimate (missingLayers: tumour_core).',
+    'bipolar_forceps': 'Under tubeContactRevision 2 the switched-off electrodes stop at the vein estimate (refused, '
+                       'not torn); energised at the stand-off and closed 0.8 mm above it they deliver energy '
+                       '(local_energy) but the coagulation law finds no vessel between them (0 vessel_coagulation; '
+                       'also 0 at 0-1 mm into it). The earlier EFFECT followed the switched-off tips tearing three '
+                       'vein-estimate cells on the approach. Needs a law for blunt contact on a vessel estimate.',
+    'dressing_forceps': 'Under tubeContactRevision 2 the switched-off forceps are refused RETAINED_TISSUE_COLLISION on the '
+                        'retained dura (assumed) on the way to the declared cottonoid site, which lies 8.5 mm below the '
+                        'registered work-site pia under the dural margin; the earlier law tore through the dura. The '
+                        'preparation should declare the cottonoid site on exposed cortex.',
     'dural_scissors': 'The operative dura law cuts only the authored dural seam, which the preparation delivers fully '
                       'cut and reflected (40/40 edges, status supported): no_material_effect on the flap or margin. It '
                       'needs a stage with the dura attached (the unopened host).',
@@ -566,6 +624,10 @@ FAIL_REASONS = {
                        'no_material_effect. It needs the replacement stage.',
 }
 
+if not TUBE_START:
+    FAIL_REASONS.pop('dressing_forceps')   # the earlier start: EFFECT rows
+    FAIL_REASONS.pop('bipolar_forceps')
+
 
 def _observed_failure(instrument, run):
     """What the FAIL instrument's act step did (pinned)."""
@@ -573,6 +635,18 @@ def _observed_failure(instrument, run):
     if instrument in ('dissector', 'periosteal_elevator'):
         assert s(run, 'activate')['status'] == 'refused'
         assert s(run, 'activate')['reason'].endswith('MISSING_ATTACHMENT_PROPERTIES')
+    elif instrument == 'bipolar_forceps':
+        assert s(run, 'onto')['status'] == 'done' and s(run, 'apply')['events'].get('local_energy')
+        assert not s(run, 'apply')['events'].get('vessel_coagulation')
+        assert all(r['state']['lacerated'] == run['before']['lacerated'] for r in run['records'][:4])
+    elif instrument == 'dressing_forceps':
+        assert s(run, 'onto')['status'] == 'partial' and s(run, 'onto')['reason'] == 'RETAINED_TISSUE_COLLISION'
+        assert not s(run, 'place_cottonoid')['events'].get('exposure_object_placed')
+        assert all(r['state']['lacerated'] == run['before']['lacerated'] for r in run['records'])
+    elif instrument == 'tumor_forceps' and TUBE_START:
+        assert s(run, 'grasp')['status'] == 'partial' and s(run, 'grasp')['reason'] == 'UNSUPPORTED_MATERIAL'
+        assert s(run, 'grasp')['state']['holds'] == [] and not s(run, 'grasp')['events'].get('grasp_created')
+        assert s(run, 'extract')['status'] == 'rejected' and s(run, 'extract')['reason'] == 'GRASP_BEFORE_EXTRACTION'
     elif instrument == 'tumor_forceps':
         assert s(run, 'grasp')['status'] == 'done' and not s(run, 'grasp')['events'].get('grasp_created')
         assert s(run, 'grasp')['events'].get('no_material_effect') and s(run, 'grasp')['state']['holds'] == []
@@ -686,6 +760,7 @@ def test_generated_inactive_push_stops_at_contact_and_removes_nothing():
 
 
 @needs_real
+@needs_traversal
 def test_real_inactive_push_books_every_traversed_cell_as_injury():
     """The real field declares surgicalInjuryV1 mode 'injury': an inactive push into cortex is not refused; every cell
     it travels through is booked (contusion dose, laceration beyond the travel distance), and what leaves occupancy is
@@ -702,12 +777,104 @@ def test_real_inactive_push_books_every_traversed_cell_as_injury():
     assert push['after']['removedSubSamples'] == push['before']['removedSubSamples']
 
 
+def _depth_below(point, engine):
+    t = _real_targets()
+    return float((np.asarray(point, float) - np.asarray(engine.state['slots']['right']['position'])) @ t['outward'])
+
+
+@needs_real
+@needs_tube
+@pytest.mark.parametrize('instrument,target', [('bipolar_forceps', 'site'), ('cusa', 'site'),
+                                               ('brain_retractor', 'clearSite'), ('frazier_suction', 'clearSite')])
+def test_real_switched_off_blunt_tip_stops_at_contact(instrument, target):
+    """Tube contact revision 2 on the real start: pushed 8 mm into cortex at 5 mm/s, a switched-off blunt tip stops at
+    the contact limit within about a millimetre of the registered pia; nothing is lacerated or removed."""
+    t = _real_targets()
+    engine = _real_start()[0].fork()
+    point = t[target]
+    rows = _drive(engine, instrument, _approach(point, into=-3.)[:2] + [
+        ('push', {'kind': 'move', 'pose': _pose(point - t['outward'] * 8.), 'speedMmPerSecond': 5.})])
+    push = rows[-1]
+    assert push['status'] == 'partial' and push['reason'] == 'TUBE_CONTACT_LIMIT', (push['status'], push['reason'])
+    for key in ('removed', 'removedSubSamples', 'lacerated', 'vesselInjured'):
+        assert push['after'][key] == rows[0]['before'][key], key
+    assert -.5 < _depth_below(point, engine) < 1.5
+    contact = engine.state['tissueMechanicsV3']['lastTick']['passiveContact']['right']
+    assert contact['status'] in ('tube-supported', 'tube-clear')
+
+
+@needs_real
+@needs_tube
+def test_real_switched_off_tip_at_a_vein_estimate_is_refused_not_traversed():
+    """The registered work site has vein-estimate voxels 1.5-5.5 mm above the pia, outside the patch: the 6 mm retractor
+    blade meets them first and is refused there (guarded refusal), where the earlier law tore through them."""
+    t = _real_targets()
+    engine = _real_start()[0].fork()
+    rows = _drive(engine, 'brain_retractor', _approach(t['site'], into=-3.)[:2] + [
+        ('push', {'kind': 'move', 'pose': _pose(t['site'] - t['outward'] * 8.), 'speedMmPerSecond': 5.})])
+    assert rows[-1]['status'] == 'partial' and rows[-1]['reason'] in ('UNSUPPORTED_MATERIAL', 'RETAINED_TISSUE_COLLISION')
+    assert rows[-1]['after']['vesselInjured'] == rows[0]['before']['vesselInjured']
+    assert rows[-1]['after']['removed'] == rows[0]['before']['removed'] and _depth_below(t['site'], engine) < -1.
+
+
+@needs_real
+@needs_tube
+def test_real_sustained_switched_off_push_books_dose_from_the_solved_load():
+    """A slow push to the limit, then 4 s resting there: the contusion dose grows by dt x the solved reaction per tick;
+    nothing is torn or removed."""
+    t = _real_targets()
+    engine = _real_start()[0].fork()
+    rows = _drive(engine, 'cusa', _approach(t['site'], into=-3.)[:2] + [
+        ('push', {'kind': 'move', 'pose': _pose(t['site'] - t['outward'] * 8.), 'speedMmPerSecond': .5})])
+    assert rows[-1]['reason'] == 'TUBE_CONTACT_LIMIT'
+    before = dict(engine.state['injuryV1']['contusionDoseNs'])
+    loop, forces = EpisodeLoop(engine), []
+    for _ in range(160):
+        loop.run(ticks=1)
+        row = engine.state['tissueMechanicsV3']['lastTick']['passiveContact']['right']
+        forces.append(row['forceN'] + row.get('opposingWall', {}).get('forceN', 0.))
+    loop.close()
+    dose = engine.state['injuryV1']['contusionDoseNs']
+    grown = max(dose[c] - before.get(c, 0.) for c in dose)
+    assert min(forces) > 0. and grown == pytest.approx(sum(forces) / 40., rel=1e-3)   # every tick dt x reaction
+    assert len(engine.state['injuryV1']['lacerated']) == rows[0]['before']['lacerated']
+    assert len(engine.state['removed']) == rows[0]['before']['removed']
+
+
+@needs_real
+@needs_tube
+def test_real_active_cusa_cuts_the_same_with_and_without_the_tube_key():
+    """Activated at the stand-off and cut 2 mm into the site: the same removal on the start and on a fork where only
+    tubeContactRevision is removed (revision 2 changes nothing for an active CUSA)."""
+    t = _real_targets()
+    start = _real_start()[0]
+    results = []
+    for engine in (start.fork(), _without_tube(start)):
+        rows = _drive(engine, 'cusa', _approach(t['site'])[:2] + [('activate', {'kind': 'activate', 'parameters': CUT}),
+            ('cut', {'kind': 'move', 'apply': True, 'parameters': CUT, **_stroke(t['site'], 2.), 'speedMmPerSecond': 1.})])
+        results.append((rows[-1]['status'], rows[-1]['reason'], sorted(engine.state['removed']),
+                        removal_field.state(engine)['removedSubSamples'], engine.state['slots']['right']['position']))
+    assert results[0] == results[1] and results[0][3] > 0
+
+
+def _without_tube(engine):
+    fork = engine.fork()
+    tm = fork.state['tissueMechanicsV3']
+    tm['declaration'].pop('tubeContactRevision')
+    tm.pop('tubeContact', None)
+    for key in [k for k in fork.__dict__ if k.startswith(('_tissue_v3', '_tissue_v4', '_cut_boundary_transport'))]:
+        del fork.__dict__[key]
+    return fork
+
+
 @needs_real
 def test_real_shaft_swung_into_the_bone_rim_is_refused():
     """With the tip held above the pia, swinging the shaft toward the retained skull ends at the shaft guard."""
     t = _real_targets()
     engine = _real_start()[0].fork()
-    tip = t['site'] + t['outward']
+    # Under tube contact revision 2 the tips swinging 1 mm above the work site meet its vein estimate first (refused
+    # there); above the vein-free site the swing reaches the shaft guard as before.
+    tip = t['clearSite' if TUBE_START else 'site'] + t['outward']
     rim = t['kerf'] + t['away'] * 6.
     axis = (rim - tip) / np.linalg.norm(rim - tip)
     rows = _drive(engine, 'bipolar_forceps', [

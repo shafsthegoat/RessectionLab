@@ -544,3 +544,59 @@ def test_a_save_after_a_reset_reopens_at_the_baseline(cutter, tmp_path):
         assert inspected['branchId'] == after['branchId'] and inspected['view']['stateId'] == reply['view']['stateId']
     finally:
         fresh.close()
+
+
+# --- P3 on the real Sandbox start (tests/sandbox_start.py; skipped when absent) -------------------------------------------
+from sandbox_start import SANDBOX_START, declared_tissue_mechanics  # noqa: E402
+
+needs_real_start = pytest.mark.skipif(not SANDBOX_START.exists(), reason='real prepared package absent (optional local data)')
+
+
+def _real_script():
+    """CUSA from the prepared stand-off: withdraw, onto A, cut 1.5 mm, leave; then onto B, 14 mm away (the box follows
+    the tool, so A's elements go dormant under persistence revision 1); then idle."""
+    import test_surgical_episode_tool_matrix as matrix
+    import test_surgical_episode_persistence as persistence
+    sites = persistence._sites()
+    goal = lambda kind, **rest: ('goal', {'kind': kind, 'slot': 'right', **rest})
+    steps = [goal('withdraw')]
+    for label, step in matrix._approach(sites['A']):
+        steps.append(goal(**{'kind': step['kind'], **{k: v for k, v in step.items() if k != 'kind'}}))
+    steps += [goal('activate', parameters=CUT),
+              goal('move', apply=True, parameters=CUT, **{**matrix._stroke(sites['A'], 1.5), 'speedMmPerSecond': 1.}),
+              goal('deactivate'), goal('withdraw')]
+    for label, step in matrix._approach(sites['B'], into=-1.):
+        steps.append(goal(**{'kind': step['kind'], **{k: v for k, v in step.items() if k != 'kind'}}))
+    return steps + [('settle',), ('wait', 80)]
+
+
+def _dormant(engine):
+    from resectionlab.core import semantic_digest
+    store = engine.state['tissueMechanicsV3'].get('persistence')
+    return None if store is None else (sum(len(b) for b in store['buckets'].values()), semantic_digest(store['buckets']))
+
+
+@needs_real_start
+def test_real_reset_restores_the_start_and_its_dormant_store_and_the_same_script_gives_the_same_ids(tmp_path):
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                        practiceHistory='selected', retainBaseline=True)
+        base_id = reply['view']['stateId']
+        base_store = _dormant(engine_of(session, identity))
+        script = _real_script()
+        first, summary = run_script(session, identity, reply, script, episode='real-1')
+        worked = engine_of(session, identity)
+        store = _dormant(worked)
+        if declared_tissue_mechanics(SANDBOX_START).get('persistenceRevision') == 1:
+            assert store[0] > 0 and store != base_store         # A's elements went dormant when the box followed the tool
+        after = reset(session, identity, reply['branchId'])
+        restored = engine_of(session, identity)
+        assert after['view']['stateId'] == base_id == restored.state_id and _dormant(restored) == base_store
+        assert not any(slot['active'] for slot in restored.state['slots'].values())
+        again, summary_again = run_script(session, identity, after, script, episode='real-2')
+        assert again.commit_ids() == first.commit_ids() and summary_again['stateId'] == summary['stateId']
+        assert _dormant(engine_of(session, identity)) == store
+    finally:
+        session.close()
