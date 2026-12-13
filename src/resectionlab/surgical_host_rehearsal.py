@@ -30,6 +30,11 @@ PROPERTY = 'hostRehearsalV1'
 SCHEMA = 'resectionlab.host-rehearsal.v1'
 PREPARED_PROPERTY = 'preparedExposureV1'
 PREPARED_SCHEMA = 'resectionlab.prepared-exposure.v1'
+# The opt-in intact start: the opening is authored by rule and nothing of it is performed.
+INTACT_STAGE = 'intact_opening_planned'
+INTACT_SCHEMA = 'resectionlab.intact-opening-plan.v1'
+INTACT_LABEL = 'Intact head · opening planned, not performed · 0 opening actions'
+PREPARED_STAGE = 'prepared_exposure_assumed'
 SCOPE = ('Rehearsal on a prepared head study. Tissue boundaries carry their source provenance, the dura and '
          'the epidural plane are assumed, and function, perfusion and vascular completeness are unknown. '
          'Not a patient plan.')
@@ -737,11 +742,16 @@ def fixation_anchors(bone_body, bone, shape, affine, centre, *, spacing_mm, bone
 def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., dural_margin_mm=7., half_width_mm=75.,
                          depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
                          operative_scenario=False, pilot_azimuth_deg=0., prepared_exposure=None,
-                         prepared_validator=None, prepared_attempts=None, prepared_check=lambda: None):
+                         prepared_validator=None, prepared_attempts=None, prepared_check=lambda: None,
+                         intact_opening=None):
     """Return the derived working-grid case, its region mapping and the operative landmarks.
 
     The study needs layers declaring scalp or skin, skull, cerebral cortex,
     white matter and a tumour; a missing one is named in the error.
+
+    ``intact_opening`` (opt-in, operative scenario only) is the rule record of a planned opening. The scene is the
+    ordinary attached one and the case is marked ``integrated_rehearsal.stage = intact_opening_planned`` with the
+    authored opening summarised as planned and not performed. Without it the case is unchanged.
     """
     from dataclasses import replace as dc_replace
     from .core import CaseData, SourceRef, thaw_json
@@ -755,6 +765,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         raise ValueError('HOST_REHEARSAL_INVALID_OPENING_RADII')
     if not math.isfinite(pilot_azimuth_deg) or abs(pilot_azimuth_deg) > 180.:
         raise ValueError('HOST_REHEARSAL_INVALID_PILOT_AZIMUTH')
+    if intact_opening is not None and (prepared_exposure is not None or not operative_scenario):
+        raise ValueError('HOST_REHEARSAL_INTACT_OPENING_REQUIRES_OPERATIVE_ATTACHED_SCENE')
     prepared_cfg = None
     scalp_geometry = {}
     if prepared_exposure is not None:
@@ -935,6 +947,38 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                              'subgaleal_plane_assumed', 'skull_estimate_gaps_filled',
                              'working_grid_resampled'}))
 
+    def _intact_block(exposure):
+        bodies = exposure['bodies']
+        bone = bodies['bone']
+        return {
+            'stage': INTACT_STAGE,
+            'label': INTACT_LABEL,
+            'sourceImageRole': 'acquired_baseline_intact_head',
+            'intact_head_access_supported': True,
+            'openingActions': 0,
+            'openingPlan': {
+                'schema': INTACT_SCHEMA, 'performed': False, 'provenance': 'assumed-research',
+                'rule': copy.deepcopy(dict(intact_opening)),
+                'boneRadiusMm': float(bone_radius_mm), 'duralMarginMm': float(dural_margin_mm),
+                'pilotAzimuthDeg': float(pilot_azimuth_deg), 'pilotCenterRasMm': bone['pilotCenterMm'],
+                'authored': {
+                    'bodies': {name: {'cells': len(body['cells']), 'seamEdges': len(body['seamEdges']),
+                                      'hingeEdges': len(body['hingeEdges'])} for name, body in sorted(bodies.items())},
+                    'burrHolePortCells': len(bone['portCells']),
+                    'kerfCells': len(bone['kerfCells']),
+                    'bladeCorridorCells': len(bone.get('bladeCorridorCells', ())),
+                    'fixationAnchorCells': list(bone.get('anchorCells', ())),
+                },
+            },
+            'assumptions': [
+                'Intact scan-derived head: scalp, bone and dura attached; 0 opening actions performed.',
+                'The opening (scalp incision, pilot burr-hole port, craniotome kerf, hinges, dural seam) is authored '
+                'by rule as a plan for the operator; nothing of it is performed.',
+                'Dura (assumed), epidural plane, subgaleal plane and skull-gap fills are model assumptions derived '
+                'from source anatomy.',
+            ],
+        }
+
     def _assemble_case_and_scene(exposure, prepared_block=None):
         props = {'tissuePhysicsV2': physics_profile(), 'cusaV3': host_cusa_profile(),
                  'operativeExposureV1': exposure, PROPERTY: copy.deepcopy(declaration_block)}
@@ -951,9 +995,11 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
             'surgical_properties': props,
             'data_case': {**dict(host.get('data_case') or {}), 'derived_from_case_hash': case.semantic_hash},
         }
+        if intact_opening is not None:
+            md['integrated_rehearsal'] = _intact_block(exposure)
         if prepared_block is not None:
             md['integrated_rehearsal'] = {
-                'stage': 'prepared_exposure_assumed',
+                'stage': PREPARED_STAGE,
                 'sourceImageRole': 'acquired_baseline_before_assumed_exposure',
                 'intact_head_access_supported': False,
                 'assumptions': [

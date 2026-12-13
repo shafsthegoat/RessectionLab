@@ -1004,6 +1004,135 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
     return summary
 
 
+# The intact start's hands: the scalpel for the incision, the Raney clip applier the assistant uses first.
+INTACT_HANDS = (('right', 'scalpel'), ('left', 'raney_clip_applier'))
+
+
+def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, check=lambda: None):
+    """Record the positioning and the sandbox opening declarations on an intact source; perform no opening.
+
+    The source is a bound case marked ``intact_opening_planned`` (``plan_opening_by_rule.py --intact-from-rule``).
+    The patch part of the configuration waits for the declaration state (after the dural opening), as in every run
+    from an intact head. Both hands end withdrawn with the opening instruments selected.
+    """
+    from hashlib import sha256
+    from shutil import copyfile
+    from time import perf_counter
+    from resectionlab.desktop_bridge import BridgeSession
+    from resectionlab.imaging import load_case
+    from resectionlab.surgical_host_rehearsal import INTACT_STAGE, PREPARED_PROPERTY
+    from resectionlab.surgical_pial_boundary import PROPERTY as PIAL_BOUNDARY
+    from resectionlab.surgical_source_surfaces import ASSET_NAME
+    from rehearse_glioma_walkthrough import DesktopEpisode, dump
+    from host_rehearsal_actions import hands, site_up_position
+    from host_rehearsal_frame import TableEpisode
+    from integrated_rehearsal import CONFIGURATION, opening_declarations, setup_blockers
+
+    check()
+    case = load_case(source)
+    marked = (case.metadata.get('integrated_rehearsal') or {})
+    properties = case.metadata['surgical_properties']
+    if marked.get('stage') != INTACT_STAGE or PREPARED_PROPERTY in properties:
+        raise ValueError('INTACT_START_REQUIRES_INTACT_OPENING_PLAN')
+    if PIAL_BOUNDARY not in properties:
+        raise ValueError('INTACT_START_REQUIRES_REGISTERED_PIA')
+    plan = json.loads(json.dumps(marked['openingPlan'], default=dict))
+    del case
+    configuration_bytes = CONFIGURATION.read_bytes()
+    configuration = json.loads(configuration_bytes)
+    if configuration.get('schema') != 'resectionlab.integrated-configuration.v1':
+        raise ValueError('INTEGRATED_CONFIGURATION_SCHEMA')
+    output.mkdir(parents=True, exist_ok=False)
+    companion = source.with_name(ASSET_NAME)
+    if companion.is_file():
+        copyfile(companion, output / ASSET_NAME)
+    with TemporaryDirectory(dir=output) as scratch, closing(BridgeSession(Path(scratch))) as bridge:
+        DesktopEpisode(bridge, source.absolute(), output, landmarks, False)
+    live = DirectEpisode(output / 'editable-start.ressectionlab', output, landmarks, check=check)
+    if live.scene.identity != landmarks['sceneId'] or live.case_hash != landmarks['caseHash']:
+        raise ValueError('Source geometry and landmarks differ')
+    if live.engine.actions:
+        raise ValueError('INTACT_START_REQUIRES_POSITION_ZERO')
+    begin = perf_counter()
+    live.phase = 'approach'
+    try:
+        live.step('Position the head with the selected craniotomy uppermost',
+                  {'slot': 'right', 'operation': 'position', 'duration': .1,
+                   'position': site_up_position(landmarks['outwardRasUnit'])})
+        stepping, removal_field, fluid = opening_declarations(configuration)
+        stepping['steppingRevision'] = stepping_revision
+        for item in (stepping, removal_field, fluid):
+            names = sorted(k for k in item if k not in ('slot', 'operation'))
+            live.step('Declare the model: ' + ', '.join(names), item)
+        # As the recorded host opening: both idle instruments are parked clear of the planned incision.
+        table = TableEpisode(live)
+        parked = dict(zip(('left', 'right'), hands(table)))
+        for side, tool in INTACT_HANDS:
+            parked[side].withdraw(f'Park the {side} instrument clear of the planned incision')
+            slot = live.engine.state['slots'][side]
+            if slot['instrument'] != tool:
+                live.step(f'Select {tool} for the {side} hand',
+                          {'slot': side, 'operation': 'exchange', 'duration': .1, 'instrument': tool})
+        check()
+        pending = setup_blockers(live.engine, landmarks)
+    except InterruptedError:
+        raise
+    except Exception:
+        live.save('last-accepted')
+        raise
+    live.save('intact-start')
+    state = live.engine.state
+    exposure = live.view['operativeExposureV1']['bodies']
+    summary = {
+        'schema': 'resectionlab.prepared-start.v1',
+        'kind': 'intact',
+        'stage': INTACT_STAGE,
+        'label': marked['label'],
+        'source': str(source),
+        'caseHash': live.case_hash,
+        'sceneId': live.scene.identity,
+        'position': len(live.engine.actions),
+        'stateId': live.engine.state_id,
+        'wallSeconds': perf_counter() - begin,
+        'configurationDigest': 'sha256:' + sha256(configuration_bytes).hexdigest(),
+        'openingActions': 0,
+        'openingPlan': plan,
+        'patchDeclaration': {'status': 'pending', 'rule': 'integrated_rehearsal.setup_blockers',
+                             'blockers': pending},
+        'bodies': {name: {key: body[key] for key in ('status', 'angleRad', 'cutCount', 'heldBy')}
+                   for name, body in exposure.items()},
+        'hands': {side: {key: state['slots'][side][key] for key in ('instrument', 'inserted', 'active', 'position')}
+                  for side in ('left', 'right')},
+        'effectiveDeclarations': intact_declarations(live.engine),
+    }
+    dump(output / 'prepared-start.json', summary)
+    return summary
+
+
+def intact_declarations(engine):
+    """The declarations an intact start holds (the patch part is absent until the declaration state)."""
+    from resectionlab import surgical_fluid_hydrostatic as fluid, surgical_removal_field as removal
+    from resectionlab import surgical_tissue_mechanics_v4 as hex8, surgical_world_clock as world
+
+    state = engine.state
+    clock = state[world.FIELD]
+    return {
+        'patientPosition': copy.deepcopy(state['patientPosition']),
+        'stepping': {'steppingRevision': clock['revision'], 'worldClockHz': clock['rateHz']},
+        'removalField': copy.deepcopy(removal.state(engine)['declaration']),
+        'fluidLawRevision': fluid.descriptor(engine)['revision'],
+        'tissueMechanics': copy.deepcopy(state[hex8.FIELD]['declaration']) if hex8.enabled(engine) else None,
+        'procedurePolicy': copy.deepcopy(engine._procedure_policy),
+        'closureReadiness': copy.deepcopy(state.get('closureReadinessV1')),
+    }
+
+
+def intact_start_command(args, output, landmarks):
+    summary = prepare_intact_start(args.source, output, landmarks)
+    print(json.dumps({k: summary[k] for k in ('sceneId', 'position', 'stateId', 'wallSeconds', 'stage')},
+                     default=str), flush=True)
+
+
 def replay_command(args, output, landmarks):
     from hashlib import sha256
     from time import perf_counter
@@ -1084,6 +1213,12 @@ def main():
     prep.add_argument('--landmarks', type=Path, required=True)
     prep.add_argument('--output', type=Path, required=True)
     prep.add_argument('--declare-models', choices=('sandbox',), default='sandbox')
+    intact = commands.add_parser('intact-start',
+                                 help='Record positioning and the sandbox opening declarations on an intact source '
+                                      '(opening planned, not performed); both hands withdrawn')
+    intact.add_argument('source', type=Path)
+    intact.add_argument('--landmarks', type=Path, required=True)
+    intact.add_argument('--output', type=Path, required=True)
     prep.add_argument('--stepping-revision', type=int, choices=(2, 3),
                       help='Override the sandbox stepping revision before either tool is inserted (same clock rate)')
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')
@@ -1112,6 +1247,9 @@ def main():
     landmarks = json.loads(args.landmarks.read_text())
     if args.command == 'prepared-start':
         prepared_start_command(args, output, landmarks)
+        return
+    if args.command == 'intact-start':
+        intact_start_command(args, output, landmarks)
         return
     if args.command == 'replay':
         if args.registered_site:

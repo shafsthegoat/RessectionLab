@@ -361,7 +361,7 @@ def pilot_bearings(case, roles, axis, radius):
     return sorted(rows, key=lambda row: (0. < row[2] < 180., row[0], row[1], abs(row[2]), row[2]))
 
 
-def evaluate(host, axis, radius, pilot):
+def evaluate(host, axis, radius, pilot, **grid):
     from host_rehearsal_actions import anatomical_course, check_pilot_sweep, kerf_radius
     from host_rehearsal_frame import TableFrame, TableScene
     from resectionlab.surgical_host_rehearsal import build_host_rehearsal
@@ -371,7 +371,7 @@ def evaluate(host, axis, radius, pilot):
     # clearance. The default grid only contains smaller flaps at that rest.
     half_width = max(75., math.ceil(2. * radius + 26. + 4.))
     built = build_host_rehearsal(host, outward=axis, bone_radius_mm=radius, operative_scenario=True,
-                                 pilot_azimuth_deg=pilot, half_width_mm=half_width)
+                                 pilot_azimuth_deg=pilot, half_width_mm=half_width, **grid)
     scene = built[1]
     table = TableScene(scene, TableFrame(scene))
     check_pilot_sweep(table)
@@ -490,6 +490,76 @@ def write_opening(directory, built, host, provenance):
     (directory / 'landmarks.json').write_text(json.dumps(landmarks, separators=(',', ':'), allow_nan=False) + '\n')
 
 
+def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: None,
+                        log=lambda message: print(message, flush=True)):
+    """Author the attached opening of a prepared rule's corridor on the intact head; perform nothing.
+
+    The axis, bone radius and dural margin are those the prepared rule chose, on the prepared start's working grid.
+    Pilot bearings are ranked as in the burr route and the first whose pilot sweep and guarded kerf course pass is
+    kept. The case is marked ``intact_opening_planned`` with the rule and ranks (``assumed-research``).
+    """
+    from host_rehearsal_actions import OPENING_RULE_SCHEMA
+    from resectionlab.imaging import load_case
+    from resectionlab.surgical_host_rehearsal import host_roles
+
+    if (directory / 'host-rehearsal.ressectionlab').exists():
+        raise ValueError(f'{directory} already holds a scene')
+    started = time.perf_counter()
+    host = load_case(host_path)
+    roles, _, provenance = host_roles(host, include_source_tracts=True)
+    prior = json.loads(Path(prepared_rule).read_text())
+    chosen = prior.get('chosen')
+    if not chosen or prior.get('hostCaseHash') != host.semantic_hash:
+        raise ValueError('--intact-from-rule requires a chosen opening from the same host')
+    axis = unit(chosen['outwardRasUnit'])
+    radius = float(chosen['boneRadiusMm'])
+    dural_margin = float(chosen.get('duralMarginMm', 7.))
+    # The prepared start's grid: half width and height above the entry both reach the raised flap.
+    reach = max(75., math.ceil(2. * radius + 30.))
+    rule_meta = {'schema': OPENING_RULE_SCHEMA, 'fromRule': str(prepared_rule),
+                 'fromRuleSchema': prior.get('schema'), 'corridorRank': int(chosen.get('corridorRank', 0)),
+                 'candidateRank': int(chosen.get('candidateRank', 0)), 'normalSource': chosen.get('normalSource'),
+                 'marginMm': (prior.get('rule') or {}).get('marginMm'), 'extentPercentile': EXTENT_PERCENTILE}
+    directory.mkdir(parents=True, exist_ok=True)
+    tried, built = [], None
+    record = {'schema': OPENING_RULE_SCHEMA, 'host': str(host_path), 'hostCaseHash': host.semantic_hash,
+              'intactOpening': True, 'fromRule': str(prepared_rule), 'rule': prior.get('rule'),
+              'tried': tried, 'chosen': None}
+    receipt = directory / 'opening-rule.json'
+    for slope, thickness, pilot in pilot_bearings(host, roles, axis, radius):
+        check()
+        row = {key: chosen[key] for key in ('corridorRank', 'tiltDeg', 'bearingDeg', 'outwardRasUnit',
+                                            'localCalvarialNormalRasUnit', 'projectedExtentMm') if key in chosen}
+        row.update(boneRadiusMm=radius, duralMarginMm=dural_margin, pilotAzimuthDeg=pilot,
+                   pilotSourceThicknessMm=thickness, pilotRimReliefMm=slope, pilotRank=len(tried))
+        try:
+            built, count = evaluate(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
+                                    intact_opening={**rule_meta, 'pilotRank': len(tried)})
+            row.update(status='feasible', kerfPoints=count, workingGridShape=list(built[1].shape),
+                       kerfCourseRadiusMm=built[2]['kerfCourseRadiusMm'])
+        except ValueError as error:
+            built = None
+            row.update(status='refused', reason=str(error))
+        tried.append(row)
+        log(json.dumps(row))
+        record['seconds'] = round(time.perf_counter() - started, 1)
+        receipt.write_text(json.dumps(record, indent=1) + '\n')
+        if built is not None:
+            record['chosen'] = row
+            break
+        if is_pilot_independent_refusal(row['reason']):
+            break
+    check()
+    if built is not None:
+        write_opening(directory, built, host, provenance)
+    record['seconds'] = round(time.perf_counter() - started, 1)
+    receipt.write_text(json.dumps(record, indent=1) + '\n')
+    if built is None:
+        raise ValueError('OPENING_BY_RULE_NO_FEASIBLE_KERF: every pilot bearing of the intact opening is refused '
+                         '(see opening-rule.json)')
+    return record
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('host', type=Path)
@@ -508,8 +578,13 @@ def main():
     parser.add_argument('--dural-margin-mm', type=float, default=7., help='Dural flap radial inset inside bone flap')
     parser.add_argument('--candidate-rule', type=Path,
                         help='With --prepared-exposure: keep the chosen axis from an existing opening-rule.json and try its radius ladder')
+    parser.add_argument('--intact-from-rule', type=Path,
+                        help='Author the attached (unopened) opening of a prepared opening-rule.json on the same host')
     args = parser.parse_args()
     try:
+        if args.intact_from_rule is not None:
+            plan_intact_opening(args.host, args.directory, args.intact_from_rule)
+            return
         plan_opening(args)
     except ValueError as error:
         parser.error(str(error))

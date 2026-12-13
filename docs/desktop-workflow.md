@@ -357,6 +357,21 @@ suction (`frazier_suction`) so intradural practice starts with suction in the le
 then stages the inserted CUSA.
 The approach planners continue to apply their evidence requirements.
 
+**Intact start (December 13).** `scripts/plan_opening_by_rule.py HOST OUT --intact-from-rule OPENING-RULE.json`
+keeps a prepared rule's corridor, bone radius, dural margin and working grid, but builds the ordinary attached
+scene: scalp, bone and dura in place, with the incision seam, pilot burr-hole port, kerf ring, hinges, dural seam and
+fixation anchors authored by rule. Pilot bearings are ranked as in the burr route. The case is marked
+`integrated_rehearsal.stage = intact_opening_planned`, with `label` (**Intact head · opening planned, not performed ·
+0 opening actions**), `openingActions: 0` and `openingPlan` (`performed: false`, `assumed-research`, the rule and
+its ranks). After the same surfaces, lumen and pia stages,
+`scripts/rehearse_host_glioma.py intact-start SOURCE --landmarks L --output OUT` records the position and the
+opening part of the sandbox set (stepping revision 3 at 40 Hz, removal field 2, fluid law 4). It parks both hands
+with the scalpel on the right and the Raney clip applier on the left, and saves `intact-start.ressectionlab` with
+`prepared-start.json` (`kind: intact`). The patch part waits for the declaration state after the dural opening. No
+procedure policy or closure readiness is declared. The scalp has no vascular port and the host scene has no periosteal
+attachments, because neither is supported by evidence; those tools have no effect there. What each opening tool does
+on the PTNT_9458 start is pinned in `tests/test_sandbox_intact_start.py`.
+
 In Rehearse, **Surgeon / Microscope** and **Frame operative opening** use the prepared dural footprint and
 the exterior normal for focus and angle. The microscope focuses the declared working column and looks through
 the footprint from the open side of the flap. With a tool inserted, it angles the view so the shaft enters from
