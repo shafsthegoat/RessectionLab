@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
+from uuid import uuid4
 from types import MappingProxyType
 import numpy as np
 from .core import CaseData, SourceRef, freeze_json, thaw_json, semantic_digest
@@ -1081,6 +1083,90 @@ def flush_pending_commit(session):
     return True
 
 
+class PracticeBaseline:
+    """The retained start of a practice episode: what ``resumeSavedState`` with ``retainBaseline`` installed.
+
+    ``engine`` is a private fork of the committed endpoint (never ticked, viewed or exposed); the ``record`` is the
+    practice child's own record without its (large, rebuildable) branch snapshot; ``label`` is the saved-state resume
+    label. ``resetPractice`` installs a fresh fork of the engine and the record under a new episode id, so the
+    session's committed state is replaced with no replay, package read or reopening. ``current`` is the practice
+    episode id the session now displays (the request must name it).
+    """
+
+    def __init__(self, entry, engine, record, base_scene, label):
+        self.entry = entry
+        self.engine = engine
+        self.base_scene = base_scene
+        self.label = dict(label)
+        self.state_id = engine.state_id
+        self.current = record['branchId']
+        self.source_id = record['branchId']
+        self.record = {**record, 'branches': {}, 'timeline': dict(record.get('timeline', {}))}
+        self.record['timeline'] = {self.source_id: list(record.get('timeline', {}).get(self.source_id, ()))}
+        self.record['branches'] = {self.source_id: _pending_branch(engine, self.state_id)}
+
+    def instantiate(self):
+        """``(engine, record, base_scene, label)``: an independent fork under a new practice episode id."""
+        old, new = self.source_id, 'practice-' + str(uuid4())
+        record = {**self.record}
+        if record.get('cranialPlanningRoots') is not None:
+            raise ValueError('PRACTICE_BASELINE_UNSUPPORTED: a cranial planning root is bound to the episode id')
+        for key in ('branches', 'timeline', 'parents', 'practiceEpisodes'):
+            if key in record:
+                record[key] = {new if name == old else name: value for name, value in record[key].items()}
+        record['branchId'] = new
+        record['practiceEpisodes'][new] = {**record['practiceEpisodes'][new], 'episodeId': new}
+        record['branches'][new] = _pending_branch(self.engine, self.state_id)
+        record['timeline'][new] = list(self.record['timeline'][old])
+        engine = self.engine.fork()
+        engine.__dict__.pop('_verified_writer', None)
+        return engine, record, self.base_scene, self.label
+
+
+def retain_practice_baseline(session, identity, entry, engine, record, base_scene, label):
+    """Keep one baseline for ``identity`` (replacing any earlier): an independent fork of ``engine`` and its records."""
+    fork = engine.fork()
+    fork.__dict__.pop('_verified_writer', None)
+    session.__dict__.setdefault('surgical_practice_baselines', {})[identity] = PracticeBaseline(
+        entry, fork, record, base_scene, label)
+
+
+def practice_baseline(session, identity, entry, expected_episode):
+    """The retained baseline of ``identity`` when it still belongs to this open case and to the displayed episode."""
+    baseline = session.__dict__.get('surgical_practice_baselines', {}).get(identity)
+    if baseline is None or baseline.entry is not entry:
+        raise ValueError('PRACTICE_BASELINE_MISSING: resume the saved state with retainBaseline to keep a baseline')
+    if baseline.current != expected_episode:
+        raise ValueError('EPISODE_STALE: the displayed practice episode changed. Refresh before resetting it.')
+    return baseline
+
+
+def quiesce_episode(session, identity, reason='reset'):
+    """Stop the live episode writer of ``identity`` (without saving) and wait until it is gone."""
+    runner = session.__dict__.get('surgical_episode_runners', {}).get(identity)
+    if runner is None or runner.finished.is_set():
+        return False
+    if runner.thread is threading.current_thread():
+        raise ValueError('EPISODE_RUNNING: a writer cannot reset its own episode')
+    runner.stop(reason)
+    if not runner.wait_finished(120.):
+        raise ValueError('EPISODE_NOT_STOPPED: the episode writer did not finish')
+    return True
+
+
+def forget_practice_derived(session, identity):
+    """Drop what is keyed to the replaced committed state: the live view base and lineage, the sole-writer identity,
+    the deferred archive commit and the engines kept for frame and material-section reads of this case."""
+    for name in ('surgical_live_view', 'surgical_live_lineage', 'surgical_live_quiet', 'surgical_live_grip',
+                 'surgical_step_identity', 'surgical_pending_commit'):
+        session.__dict__.pop(name, None)
+    for name in ('surgical_material_frames', 'surgical_frame_admissions'):
+        held = session.__dict__.get(name)
+        if held:
+            session.__dict__[name] = {key: value for key, value in held.items()
+                                      if not (isinstance(key, tuple) and key and key[0] == identity)}
+
+
 def flush_before(session, operation, args):
     """Flush a deferred practice commit unless this request is another step or preview of that episode."""
     pending = session.__dict__.get('surgical_pending_commit')
@@ -1200,6 +1286,14 @@ def _assembler(session, args, identity, record, engine, outcome, *, artifacts, c
 
 
 def dispatch(session, operation, args, request, progress):
+    if operation == 'surgicalRehearsal' and isinstance(args, dict) and args.get('command') == 'resetPractice':
+        # Check first, then end the one writer without saving and discard the deferred commit of the state it leaves.
+        identity = args.get('caseHash')
+        entry = getattr(session, 'cases', {}).get(identity)
+        if entry is not None and isinstance(args.get('expectedEpisodeId'), str):
+            practice_baseline(session, identity, entry, args['expectedEpisodeId'])
+            quiesce_episode(session, identity)
+            forget_practice_derived(session, identity)
     flush_before(session, operation, args)
     if operation == 'surgicalRehearsal' and isinstance(args, dict) and args.get('command') in ('step', 'preview'):
         # One interactive action: the compiled backend's files are checked at its entry and exit
@@ -1353,10 +1447,16 @@ def _dispatch(session, operation, args, request, progress):
                          'steppingRevision', 'worldClockHz', 'removalField', 'fluidLawRevision', 'fluidBoundaryRevision'}
     if args.get('command') == 'resumeSavedState':
         argument_keys = {'caseHash', 'command', 'expectedStateId', 'steppingRevision', 'worldClockHz', 'removalField',
-                         'fluidLawRevision', 'fluidBoundaryRevision'}
-    if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice', 'resumeSavedState'}:
+                         'fluidLawRevision', 'fluidBoundaryRevision', 'retainBaseline'}
+        if type(args.get('retainBaseline', False)) is not bool:
+            raise ValueError('INVALID_ARGUMENT: retainBaseline must be a boolean')
+    if args.get('command') == 'resetPractice':
+        argument_keys = {'caseHash', 'command', 'expectedEpisodeId'}
+        if type(args.get('expectedEpisodeId')) is not str:
+            raise ValueError('INVALID_ARGUMENT: resetPractice names the displayed practice episode')
+    if args.get('command') in (practice.MANUAL_COMMANDS - {'inspectArchive'}) | {'practice', 'resumeSavedState', 'resetPractice'}:
         argument_keys.add('practiceHistory')
-    if args.get('command') in {'step', 'practice', 'resumeSavedState', 'inspect'}:
+    if args.get('command') in {'step', 'practice', 'resumeSavedState', 'inspect', 'resetPractice'}:
         # The live view delta (surgical_view_delta): a client that sends it receives tokened replies.
         argument_keys.add('viewBase')
     if args.get('command') == 'step':
@@ -1466,8 +1566,9 @@ def _dispatch(session, operation, args, request, progress):
                         and not (args.get('command') == 'inspect' and args.get('branchId') is not None))
         artifacts = entry.artifacts if hot_frame or hot_practice or args.get('command') in PREFIX_COMMANDS else thaw_json(entry.artifacts)
     command = args.get('command', 'inspect')
-    resume_saved = command == 'resumeSavedState'
-    if command not in {'practice', 'resumeSavedState', 'create', 'inspect', 'inspectArchive', 'preview', 'step', 'recoverExit', 'undo', 'redo', 'seek', 'branch', 'selectBranch', 'reset', 'selectScene', 'plan', 'fullCase', 'attachProtection', 'reevaluateConsequences', 'generateApproaches', 'previewApproach', 'applyApproach', 'generateStrategies', 'previewStrategy', 'applyStrategy', 'analyzeStrategySensitivity',
+    resetting = command == 'resetPractice'
+    resume_saved = command in ('resumeSavedState', 'resetPractice')
+    if command not in {'practice', 'resumeSavedState', 'resetPractice', 'create', 'inspect', 'inspectArchive', 'preview', 'step', 'recoverExit', 'undo', 'redo', 'seek', 'branch', 'selectBranch', 'reset', 'selectScene', 'plan', 'fullCase', 'attachProtection', 'reevaluateConsequences', 'generateApproaches', 'previewApproach', 'applyApproach', 'generateStrategies', 'previewStrategy', 'applyStrategy', 'analyzeStrategySensitivity',
                        'suggestPreparation','generatePreparations','previewPreparation','applyPreparation','seekFrame', *PREFIX_COMMANDS}:
         raise ValueError('Unsupported surgical command')
     study_replay = artifacts.get('nativeStudyReplay')
@@ -1485,8 +1586,11 @@ def _dispatch(session, operation, args, request, progress):
     timing = getattr(request, 'rehearsal_timing', None)
     if timing is not None and raw is not None:
         timing.bind_source(raw.get('branchId'), raw.get('position'))
-    if command in {'practice', 'resumeSavedState'} and (entry is None or not raw):
+    if command in {'practice', 'resumeSavedState', 'resetPractice'} and (entry is None or not raw):
         raise ValueError('Open a verified case checkpoint to start a separate practice episode.')
+    baseline = None
+    if resetting:
+        baseline = practice_baseline(session, identity, entry, args['expectedEpisodeId'])
     # A resumed saved state starts a new episode whatever the saved branch was.
     practice_child = not resume_saved and raw is not None and (
         'practiceEpisodes' in raw or str(raw.get('branchId', '')).startswith('practice-'))
@@ -1667,6 +1771,8 @@ def _dispatch(session, operation, args, request, progress):
         record = {'environmentSchema': ENVIRONMENT_SCHEMA, 'physicsProfile': copy.deepcopy(scene.properties['tissuePhysicsV2']), 'mapping': scene.regions, 'branches': {'main': engine.snapshot()}, 'branchId': 'main', 'position': 0, 'parents': {'main': None}, 'timeline': {'main': []}}
     elif raw is None:
         return None
+    elif resetting:
+        engine, record, base_scene, resumed_label = baseline.instantiate()
     elif resume_saved:
         engine, record, base_scene = _resume_saved_engine(raw, scene_builder, resolve_branch_scene, request.check)
         resumed_label = {'schema': 'resectionlab.saved-state-resume.v1', 'replayVerified': False,
@@ -1722,6 +1828,7 @@ def _dispatch(session, operation, args, request, progress):
         record.setdefault('timeline', {})[record['branchId']] = timeline
         # A replay-verified admission replaces any earlier resumed (unverified) label.
         getattr(session, 'surgical_saved_state_resumes', {}).pop(identity, None)
+        getattr(session, 'surgical_practice_baselines', {}).pop(identity, None)
     if resume_saved:
         command = 'practice'  # The resumed engine starts a new practice child below.
     def owner_for_branch(branch_id, current_engine):
@@ -1915,7 +2022,12 @@ def _dispatch(session, operation, args, request, progress):
                            playback['position'], playback['frameIndex'])
             remember_frame(session, section_key, entry.artifacts, displayed)
         return result
-    if command == 'practice':
+    if command == 'practice' and resetting:
+        # The baseline's endpoint under a new episode id: the declarations are already in its recorded actions.
+        practice_child = True
+        session.__dict__.setdefault('surgical_saved_state_resumes', {})[identity] = {
+            **resumed_label, 'episodeId': record['branchId']}
+    elif command == 'practice':
         start_args = args
         if resume_saved:
             # The saved state is the parent checkpoint; it is sealed here, not by an earlier verified inspect.
@@ -1947,8 +2059,14 @@ def _dispatch(session, operation, args, request, progress):
         if resume_saved:
             session.__dict__.setdefault('surgical_saved_state_resumes', {})[identity] = {
                 **resumed_label, 'episodeId': record['branchId']}
+            if args.get('retainBaseline') is True:
+                # One baseline per case: an independent fork of the endpoint and the records that define it.
+                retain_practice_baseline(session, identity, entry, engine, record, base_scene, resumed_label)
+            else:
+                getattr(session, 'surgical_practice_baselines', {}).pop(identity, None)
         else:
             getattr(session, 'surgical_saved_state_resumes', {}).pop(identity, None)
+            getattr(session, 'surgical_practice_baselines', {}).pop(identity, None)
     elif command in ('suggestPreparation','generatePreparations'):
         if args.get('acknowledgeResearchUnknowns') is not True:
             raise ValueError('Acknowledge the intracerebral preparation costs, assumed mechanics and missing anatomy')
@@ -2499,7 +2617,7 @@ def _dispatch(session, operation, args, request, progress):
         if result['changed'] or not admitted_bundle:
             compact = {k: v for k, v in record.items() if k != 'timeline'}
             preserved = dict(entry.artifacts)
-            if command == 'practice':
+            if command == 'practice' and not resetting:
                 # A saved parent can be reopened from its original file. Keep
                 # unsaved siblings and editor changes as a complete prior scene.
                 prior_scenes = preserved.pop('surgical_prior_scenes', ())
@@ -2509,6 +2627,10 @@ def _dispatch(session, operation, args, request, progress):
             entry.artifacts = MappingProxyType({**preserved, ARTIFACT: freeze_json(compact)})
         cache[identity] = (None, engine, record, entry.artifacts, base_scene)
         session.surgical_sessions = dict(list(cache.items())[-4:])
+        if resetting:
+            # The baseline's snapshot is rebuilt at the next request that reads the archive, as after a commit.
+            baseline.current = record['branchId']
+            session.surgical_pending_commit = identity
         return result
     from .full_case_readiness import full_case_readiness
     result['fullCaseReadiness'] = {**full_case_readiness(engine), 'caseHash': identity}

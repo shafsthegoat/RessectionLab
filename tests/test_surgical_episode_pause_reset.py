@@ -33,24 +33,28 @@ def pose(x, y, z):
     return {'position': [x, y, z], 'quaternion': Q}
 
 
-# The right hand cuts: placed above the coupon, moved to its surface, activated and applying for 3 s (sub-samples are
+# The right hand cuts: placed above the coupon, moved to its surface, activated and applying for 8 s (cells or sub-samples are
 # removed); the left hand's suction takes a hold on the tissue. Then some idle ticks.
 CUTTING = [
     ('goal', {'kind': 'exchange', 'slot': 'right', 'instrument': 'cusa'}),
     ('goal', {'kind': 'place', 'slot': 'right', 'pose': pose(5., 6., -5.)}),
     ('goal', {'kind': 'move', 'slot': 'right', 'pose': pose(5., 6., 10.), 'speedMmPerSecond': 10.}),
     ('goal', {'kind': 'activate', 'slot': 'right', 'parameters': CUT}),
-    ('goal', {'kind': 'apply', 'slot': 'right', 'seconds': 3., 'parameters': CUT}),
+    ('goal', {'kind': 'move', 'slot': 'right', 'pose': pose(5., 6., 11.), 'apply': True, 'parameters': CUT,
+              'speedMmPerSecond': 2.}),
+    ('goal', {'kind': 'apply', 'slot': 'right', 'seconds': 8., 'parameters': CUT}),
     ('goal', {'kind': 'exchange', 'slot': 'left', 'instrument': 'frazier_suction'}),
     ('goal', {'kind': 'place', 'slot': 'left', 'pose': pose(10., 8., -3.)}),
     ('goal', {'kind': 'activate', 'slot': 'left', 'parameters': FRAZIER}),
     ('goal', {'kind': 'move', 'slot': 'left', 'pose': pose(10., 8., 10.), 'speedMmPerSecond': 5.}),
+    ('settle',),
     ('wait', 20),
 ]
 # What the state then differs by: more cutting at the same place and the hold pulled deeper.
 MORE = [
     ('goal', {'kind': 'apply', 'slot': 'right', 'seconds': 2., 'parameters': CUT}),
     ('goal', {'kind': 'move', 'slot': 'left', 'pose': pose(10., 8., 11.), 'speedMmPerSecond': 5.}),
+    ('settle',),
     ('wait', 10),
 ]
 
@@ -143,7 +147,10 @@ class Writer:
                     self.runner.post('stopEpisode')
                 return
             item = script[state['i']]
-            if item[0] == 'until':             # up to a tick of the run, whoever ran the ticks before it
+            if item[0] == 'settle':            # until every goal ended
+                if not loop.goals:
+                    state['i'] += 1
+            elif item[0] == 'until':             # up to a tick of the run, whoever ran the ticks before it
                 if loop.revision >= item[1]:
                     state['i'] += 1
             elif item[0] == 'wait':
@@ -174,6 +181,10 @@ class Writer:
             rows = [item for tag, item in self.log if tag == 'frame']
         return [data for k, data in rows if kind is None or k == kind]
 
+    def frame_rows(self):
+        with self.lock:
+            return [item for tag, item in self.log if tag == 'frame']
+
     def finish(self):
         self.thread.join(60)
         assert not self.thread.is_alive()
@@ -198,9 +209,11 @@ def view_digest(view):
 
 
 def removed_something(engine):
+    """Tissue is gone (cells or sub-samples) or the CUSA has aspirated some of it."""
     from resectionlab import surgical_removal_field as removal_field
     field = removal_field.state(engine)
-    return bool(engine.state['removed']) or (field is not None and field['removedSubSamples'] > 0)
+    return (bool(engine.state['removed']) or (field is not None and field['removedSubSamples'] > 0)
+            or any(value > 0 for value in engine.state['cusaV4']['progressMm3'].values()))
 
 
 # --- P1: pause and resume ---------------------------------------------------------------------------------------------
@@ -219,7 +232,7 @@ def test_pause_ends_goals_deactivates_the_cutter_keeps_the_hold_and_resume_does_
     for _, goal in (CUTTING[0], CUTTING[1], CUTTING[2], CUTTING[3]):
         do(goal)
     # The left hand takes a suction hold: it must outlive the pause.
-    for _, goal in CUTTING[5:9]:
+    for _, goal in CUTTING[6:10]:
         do(goal)
     assert 'left' in engine_state(runner)['holds'], writer.events('goal')[-3:]
     # The cutter applies, moving: a goal in flight with the tool active.
@@ -325,10 +338,10 @@ def test_a_pause_between_commit_boundaries_equals_the_explicit_cancel_and_deacti
     tick is the same tick, the final state id is equal (a state id hashes the state, not how its ticks were chunked into
     actions; only the commits between the pause and the end sit at other ticks). The ``resume`` adds nothing. A pause that is only resumed (no inputs between) is unpaced and takes no time."""
     open_session, child = cutter
-    head = CUTTING[:5] if active else CUTTING[:3]
+    head = CUTTING[:6] if active else CUTTING[:3]
     moving = ('goal', {'kind': 'move', 'slot': 'right', 'pose': pose(5., 6., 13. if active else 5.), 'apply': active,
                        **({'parameters': CUT} if active else {}), 'speedMmPerSecond': 1.})
-    tail = [('until', 330)]
+    tail = [('until', 700)]
     paused_script = [*head, moving, ('wait', 25), ('pause',), *tail]
     equivalent = [*head, moving, ('wait', 25),
                   ('raw', [('cancelGoal', {'slot': 'right'}),
@@ -380,3 +393,153 @@ def test_a_pause_while_idle_with_nothing_active_only_adds_a_commit_and_the_same_
     action = engine_b.actions[len(engine_b.actions) - len(ids_b) + common]
     assert action['operation'] == 'advance' and pause['stateBefore'] == ids_b[common - 1] == ids_a[common - 1]
     assert len(ids_b) in (len(ids_a) + 1, len(ids_a))
+
+
+# --- P3-P5: reset to the retained baseline ----------------------------------------------------------------------------
+def reset(session, identity, episode):
+    return request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice', expectedEpisodeId=episode,
+                   practiceHistory='selected')
+
+
+def reference_store(monkeypatch, on):
+    original = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference',
+                        lambda name: (on and name == 'material-field-store') or original(name))
+
+
+@pytest.mark.parametrize('mode', ['whole-cell', 'removal-field', 'removal-field-reference-store'])
+def test_reset_restores_the_baseline_and_the_same_script_gives_the_same_ids(cutter, monkeypatch, mode):
+    """P3 and P5: after cutting, a hold, more cutting and a hold pulled deeper, ``resetPractice`` gives the baseline's
+    state id and view, a new practice episode id, and the same script again gives the same commit ids (and twice in a row,
+    on both stores of the sub-cell removal field)."""
+    open_session, child = cutter
+    reference_store(monkeypatch, mode == 'removal-field-reference-store')
+    session, identity = open_session('s')
+    options = {} if mode == 'whole-cell' else {'removalField': True}
+    reply = child(session, identity, retainBaseline=True, **options)
+    base_id, v1 = reply['view']['stateId'], view_digest(reply['view'])
+    baseline_engine = session.surgical_practice_baselines[identity].engine
+    assert baseline_engine is not engine_of(session, identity) and baseline_engine.state_id == base_id
+    if mode != 'whole-cell':
+        from resectionlab import surgical_removal_field as removal_field
+        assert removal_field.state(baseline_engine) is not None
+
+    first, summary = run_script(session, identity, reply, CUTTING, episode='script-1')
+    ids, final = first.commit_ids(), summary['stateId']
+    cut = engine_of(session, identity)
+    assert removed_something(cut) and 'left' in cut.state['holds'] and final != base_id and len(ids) >= 6
+    # The baseline was not touched by the episode that ran on its fork.
+    assert baseline_engine.state_id == base_id and not baseline_engine.state['holds']
+
+    _, more = run_script(session, identity, reply, MORE, expected=final, episode='script-2')
+    assert more['stateId'] not in (base_id, final)
+
+    after = reset(session, identity, reply['branchId'])
+    assert after['branchId'] != reply['branchId'] and after['practiceEpisode']['episodeId'] == after['branchId']
+    assert after['view']['stateId'] == base_id and view_digest(after['view']) == v1
+    assert set(after) == set(reply)
+    restored = engine_of(session, identity)
+    assert restored is not baseline_engine and restored.state_id == base_id
+    assert not restored.state['holds'] and not any(slot['active'] for slot in restored.state['slots'].values())
+    assert not removed_something(restored) and restored.actions == baseline_engine.actions
+
+    again, summary = run_script(session, identity, after, CUTTING, episode='script-3')
+    assert again.commit_ids() == ids and summary['stateId'] == final
+    assert baseline_engine.state_id == base_id          # still the baseline for the next reset
+
+    # Twice in a row: each reset names the episode it replaces, and each gives a new id and the baseline again.
+    one = reset(session, identity, after['branchId'])
+    two = reset(session, identity, one['branchId'])
+    assert len({reply['branchId'], after['branchId'], one['branchId'], two['branchId']}) == 4
+    assert one['view']['stateId'] == two['view']['stateId'] == base_id and view_digest(two['view']) == v1
+    third, summary = run_script(session, identity, two, CUTTING, episode='script-4')
+    assert third.commit_ids() == ids and summary['stateId'] == final
+    # An old episode id is refused: nothing of it can be started or reset again.
+    with pytest.raises(ValueError, match='EPISODE_STALE'):
+        reset(session, identity, after['branchId'])
+    with pytest.raises(ValueError, match='EPISODE_STALE'):
+        EpisodeRunner('late', real_time=False).run(
+            session, {'caseHash': identity, 'expectedEpisodeId': reply['branchId'],
+                      'expectedStateId': summary['stateId']}, lambda payload: None)
+
+
+def test_reset_while_a_goal_is_active_and_fields_are_unacknowledged_ends_the_writer_cleanly(cutter):
+    open_session, child = cutter
+    session, identity = open_session('s')
+    reply = child(session, identity, retainBaseline=True, removalField=True)
+    base_id = reply['view']['stateId']
+    writer = Writer(session, identity, reply, episode='live-episode').start()
+    runner = writer.runner
+
+    def do(goal):
+        seq = runner.post('setGoal', goal=goal)
+        wait_for(lambda: writer.events('goal', setSeq=seq), 30)
+    for _, goal in CUTTING[:5]:
+        do(goal)
+    # A steering goal with no velocity, applying: it lasts until it is cancelled.
+    steer = runner.post('setGoal', goal={'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., 0.],
+                                         'apply': True, 'parameters': CUT})
+    wait_for(lambda: runner.loop.goals.get('right') is not None and runner.loop.goals['right'].input_seq == steer
+             and runner.loop.goals['right'].sampled >= 60 and writer.frames(stream.FIELD))
+    assert writer.thread.is_alive()
+    sent = len(writer.frames(stream.FIELD))                      # no acknowledgement was ever sent
+
+    result = reset(session, identity, reply['branchId'])
+    assert not writer.thread.is_alive()                          # the writer was joined before the state was replaced
+    summary = writer.finish()
+    assert summary['status'] == 'stopped' and summary['reason'] == 'reset' and summary['saves'] == []
+    assert result['view']['stateId'] == base_id and engine_of(session, identity).state_id == base_id
+    # Its goal ended as cancelled, its terminal frames went out (the final FIELD, then END), all with the old loop id.
+    assert writer.events('goal', status='cancelled')[-1]['goal'] == 'steer'
+    kinds = [kind for kind, data in writer.frame_rows()]
+    assert kinds[-1] == stream.END and stream.FIELD in kinds[-3:] and len(writer.frames(stream.FIELD)) >= sent
+    assert {stream.parse_header(data)[6] for kind, data in writer.frame_rows()} == {'live-episode'}
+    # The old practice episode id (the one its events and frames belong to) is stale for every later request.
+    assert result['branchId'] != reply['branchId']
+    with pytest.raises(ValueError, match='EPISODE_STALE'):
+        EpisodeRunner('late', real_time=False).run(
+            session, {'caseHash': identity, 'expectedEpisodeId': reply['branchId'], 'expectedStateId': base_id},
+            lambda payload: None)
+    # The new endpoint runs an episode from the baseline.
+    _, again = run_script(session, identity, result, [CUTTING[0], ('wait', 5)], episode='after-reset')
+    assert again['status'] == 'stopped' and again['startPosition'] == len(session.surgical_practice_baselines[identity].engine.actions)
+
+
+def test_reset_without_a_baseline_or_for_another_episode_is_refused_and_a_plain_resume_keeps_none(cutter, tmp_path):
+    open_session, child = cutter
+    session, identity = open_session('plain')
+    reply = child(session, identity)
+    assert identity not in session.__dict__.get('surgical_practice_baselines', {})
+    with pytest.raises(ValueError, match='PRACTICE_BASELINE_MISSING'):
+        reset(session, identity, reply['branchId'])
+    # The refusal changed nothing: the endpoint still runs.
+    _, summary = run_script(session, identity, reply, [CUTTING[0], ('wait', 5)], episode='still-runs')
+    assert summary['status'] == 'stopped'
+    with pytest.raises(ValueError, match='INVALID_ARGUMENT'):
+        child(session, identity, retainBaseline='yes')
+    # The reply of a resume with the argument is the reply of a resume without it (apart from the episode's own id), and
+    # the baseline it keeps names the displayed episode (a request for any other is stale).
+    other, other_identity = open_session('retaining')
+    retained = child(other, other_identity, retainBaseline=True)
+    assert view_digest(retained['view']) == view_digest(reply['view']) and set(retained) == set(reply)
+    assert other.surgical_practice_baselines[other_identity].current == retained['branchId']
+    with pytest.raises(ValueError, match='EPISODE_STALE'):
+        reset(other, other_identity, reply['branchId'])
+
+
+def test_a_save_after_a_reset_reopens_at_the_baseline(cutter, tmp_path):
+    open_session, child = cutter
+    session, identity = open_session('s')
+    reply = child(session, identity, retainBaseline=True)
+    run_script(session, identity, reply, CUTTING[:6], episode='cut')
+    after = reset(session, identity, reply['branchId'])
+    saved = tmp_path / 'after-reset.ressectionlab'
+    request(session, 'saveCase', caseHash=identity, path=str(saved))
+    assert session.__dict__.get('surgical_pending_commit') is None
+    fresh = BridgeSession(tmp_path / 'fresh')
+    try:
+        reopened = request(fresh, 'loadCase', path=str(saved))['caseHash']
+        inspected = request(fresh, 'surgicalRehearsal', caseHash=reopened, command='inspect', practiceHistory='selected')
+        assert inspected['branchId'] == after['branchId'] and inspected['view']['stateId'] == reply['view']['stateId']
+    finally:
+        fresh.close()

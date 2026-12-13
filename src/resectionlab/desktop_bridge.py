@@ -2225,7 +2225,9 @@ class BridgeRuntime:
                     self._live_loop.stop("Superseded by " + operation)
                 if self._episode is not None:
                     # The same for a persistent episode: it commits what ran and returns before this request runs.
-                    self._episode.stop("Superseded by " + operation)
+                    # A reset of the practice endpoint names its own reason (and saves nothing).
+                    resets = operation == "surgicalRehearsal" and args.get("command") == "resetPractice"
+                    self._episode.stop("reset" if resets else "Superseded by " + operation)
                 if operation == "cancel":
                     _keys(args, {"requestId"})
                     target_id = _string(args.get("requestId"), "requestId", maximum=128)
