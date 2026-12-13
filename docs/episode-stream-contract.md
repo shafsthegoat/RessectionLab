@@ -27,9 +27,10 @@ The existing u64 at binary header offset 24 gives the most recently applied mail
 
 ### 3. Checkpoints and history
 
-`started.checkpointPeriodSeconds` and the terminal result declare 2.0 simulated seconds. Goal changes alone have no commit event. Control ticks for activate, deactivate, hold and release, exchanges, transitions between idle and controlled runs, save and stop also make checkpoints. The state id in a commit remains canonical.
+`started.checkpointPeriodSeconds` and the terminal result declare 2.0 simulated seconds. Goal changes alone have no commit event. Control ticks for activate, deactivate, hold, grasp and release, exchanges and extractions, transitions between idle and controlled runs, save and stop also make checkpoints. The state id in a commit remains canonical.
 
-History entries can carry `goalRows` for provenance. Each row is `[tickIndexInRun, slot, kind, inputSeq, targets]`. Indices are zero-based within the action's recorded ticks. For each hand, a changed goal records only changed values of `pose`, `velocityMmPerSecond` and `parameters`, using one row at most per tick. Target values are carried forward across checkpoint boundaries. `end` rows carry `{status}` and an exchange has a row with `{instrument}` on its own action. A mailbox goal replaced before a tick has no history row. Cancellation after the last tick can still produce its goal event. Cold replay uses the recorded controls and reconstructs the checkpoint IDs. The verified cache retains the original history with its provenance.
+History entries can carry `goalRows` for provenance. Each row is `[tickIndexInRun, slot, kind, inputSeq, targets]`. Indices are zero-based within the action's recorded ticks. For each hand, a changed goal records only changed values of `pose`, `velocityMmPerSecond` and `parameters`, using one row at most per tick. Target values are carried forward across checkpoint boundaries. `end` rows carry `{status}`, an exchange has a row with `{instrument}` on its own action and an extraction a row with
+`{parameters}` (or `{}`) on its own action. A mailbox goal replaced before a tick has no history row. Cancellation after the last tick can still produce its goal event. Cold replay uses the recorded controls and reconstructs the checkpoint IDs. The verified cache retains the original history with its provenance.
 
 ### 4. Per-hand outcomes in POSE
 
@@ -156,6 +157,44 @@ The settled wall age uses the cortical sample revision. `episode-cortical-sample
 selects the earlier independent sampling for differential runs.
 
 `RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1` adds an opt-in terminal receipt for tick kind, accepted operations, refusals, mailbox time, synchronous phases, field ages and typed section bytes. The pial timings separate base motion, the current cut transport and binding, including table reads for newly encountered owners. Derived JSON samples carry their own worker build time and payload byte counts in the receipt. Those JSON bytes exclude the sidecar's outer event wrapper. The existing display counters still measure renderer delivery and GPU settlement separately.
+
+## Goal kinds and the order of input
+
+`setGoal` takes the kinds of `surgical_episode_loop.GOAL_KINDS`: `place`, `move`, `steer`, `apply`, `hold`, `grasp`,
+`release`, `withdraw`, `activate`, `deactivate`, `exchange` and `extract` (December 13: `grasp` and `extract` added).
+
+- `grasp {slot, parameters?, pose?}` is the engine's `grasp` (tumour, membrane and bone-flap forceps; dressing forceps
+  and the Raney clip applier on an operative scene). Without a pose it is one control in place, a checkpoint of its own
+  like `hold`. The engine closes the jaws only at `jawOpeningMm <= 0.5`, so send `parameters: {jawOpeningMm: 0}`.
+- `hold` and `grasp` may carry a `pose` (with `speedMmPerSecond`, `angularDegPerSecond`, `pivot` as for `move`): a closing
+  stroke steered toward the pose at the declared caps, one `hold` or `grasp` control per tick (each tick a checkpoint),
+  ending `done` at the pose or at the first tick on which the hand holds, or `partial` with the engine's contact reason.
+  This is the route of a practice hold or grasp, which sends a path: an inactive instrument stops at contact short of
+  the tissue it should take, so an in-place grasp there touches nothing (`no_material_effect`).
+- `extract {slot, parameters?}` is the engine's `extract` of the hand's grasped fragment, membrane or flap. It is not a
+  quantum control: like `exchange` it runs between ticks as its own recorded action (`operation: 'extract'`, one tick's
+  duration, ending on a world tick), when it reaches the head of its hand. Its `inputEffects` row and `goal` event are
+  those of an exchange (`operation: 'extract'`, revision of the next POSE; `status: 'rejected'` with the engine's reason,
+  for example `GRASP_BEFORE_EXTRACTION`, `MOVE_FRAGMENT_THROUGH_EXIT_BEFORE_EXTRACTION`, a null revision).
+- Refusals keep the engine's words: a grasp by an instrument without that operation ends `refused` with
+  `QUANTUM_CONTROL_REJECTED:<slot>: UNSUPPORTED_OPERATION_FOR_TOOL`; an extraction by one is rejected
+  `UNSUPPORTED_EXTRACTION` (or `UNSUPPORTED_OPERATION_FOR_TOOL` when the mechanics revision has no extraction path).
+
+**Order of input** (December 13). The goals of one hand keep their mailbox order and none is dropped before a tick
+sampled it. A newer goal takes the hand at once only from a goal that yields: one a tick already sampled and that is a
+pose target (`move`, `steer`), an open-ended `apply`, or a one-tick goal whose control ran; that goal ends `replaced`
+(a one-tick goal `done`), as before. Otherwise the newer goal waits in the hand's queue: behind a goal no tick has
+sampled, behind a `withdraw` or an `apply` for `seconds` until it ends, and behind every goal already waiting. The only
+coalescing is of a stale pose target: a `move` or `steer` that no tick sampled is replaced by a newer `move` or `steer`
+of the same hand, and only it gets the `superseded` row (`REPLACED_BEFORE_TICK`). A one-tick goal hands its ending tick
+to the next waiting goal, so a burst such as activate, move, move, deactivate, exchange runs as the activate's tick, the
+newest move (one tick, then it yields), the deactivate's tick and the exchange, each with its own `inputEffects` row,
+in that order. An exchange or extraction that waited is reported when it runs, between the goal events of the goals that
+ended before it. `cancelGoal` ends the hand's goal and every goal waiting behind it (each with its own `cancelled` goal
+event; the cancel's row names the running goal). `pauseEpisode` cancels waiting goals the same way. The removed
+`EPISODE_TRANSITION_PENDING` refusal (a goal posted behind a pending `deactivate` or `release`) is now a wait.
+`RESSECTIONLAB_REFERENCE_PATHS=episode-goal-replace` restores the earlier rule (the newest goal replaces any goal,
+sampled or not, with that refusal) for differential runs of recorded mailbox traces.
 
 ## Pause, resume and reset
 

@@ -25,6 +25,7 @@ rest model with deepcopy instead of using the engine's exact detached graph copi
 ``episode-field-coalescing`` sends every changed FIELD sample before the reader acknowledges the prior one.
 ``episode-first-cut-wall`` samples the material wall at its regular interval.
 ``episode-frame-fence`` makes the episode viewer poll submitted GPU fences on display refresh.
+``episode-goal-replace`` lets the newest goal of a hand replace any goal, sampled or not (surgical_episode_loop).
 
 Hex8 revision-4 coupling paths: ``membrane-block`` recomputes the arachnoid block
 (tangent with its eigen projection, internal force, in-situ support, outward side,

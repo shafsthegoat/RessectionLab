@@ -2435,6 +2435,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
               'slots': {name: {'instrument': slot['instrument'], 'parameters': dict(slot['parameters'])}
                         for name, slot in engine.state['slots'].items()}})
         reported = 0
+        reported_between = 0
         failure, reason = None, None
         started_wall = self.clock()
         view_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='episode-view')
@@ -2586,9 +2587,36 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
             if deliver:
                 emit(event)
 
+        def report_between(entry):
+            """An exchange or extraction the loop ran between ticks (at once, or when it reached its hand's turn)."""
+            goal, outcome = entry['goal'], entry['outcome']
+            seq, slot, kind, status = goal.input_seq, goal.goal['slot'], goal.goal['kind'], outcome['status']
+            if kind == 'exchange':
+                changed = entry['instrumentBefore'] != entry['instrumentAfter']
+                reason = outcome.get('reason') if status == 'rejected' else None if changed else 'TOOL_ALREADY_SELECTED'
+            else:
+                changed = status != 'rejected'
+                reason = outcome.get('reason') if status == 'rejected' else None
+            disposition(seq, slot, status, reason, entry['revision'] + 1 if status != 'rejected' else None,
+                        toolStateChanged=changed, operation=kind,
+                        outcomeClass=_goal_outcome(status, outcome.get('reason'))['outcomeClass'])
+            if seq in arrivals and status != 'rejected':
+                arrivals.pop(seq)
+                exchanges[seq] = (slot, entry['startedAt'], entry['endedAt'])
+            else:
+                arrivals.pop(seq, None)
+            emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': entry['revision'],
+                  'slot': slot, 'goal': kind, 'status': status, 'reason': outcome.get('reason'), 'inputSeq': seq,
+                  'setSeq': seq, **_goal_outcome(status, outcome.get('reason'))})
+
         def report_goals():
-            nonlocal reported
-            for goal in loop.ended[reported:]:
+            """Goal events (and between-tick runs) in the order they ended."""
+            nonlocal reported, reported_between
+            for entry in loop.between[reported_between:]:
+                if entry['endedIndex'] <= reported:
+                    report_between(entry)
+                    reported_between += 1
+            for index, goal in enumerate(loop.ended[reported:], reported + 1):
                 # inputSeq: the cancelGoal (or stopEpisode) that ended a cancelled goal, else the setGoal that created
                 # it; setSeq is always the creating setGoal (a goal that is cancelled would otherwise lose it).
                 if goal.input_seq in arrivals and goal.status in ('replaced', 'cancelled'):
@@ -2601,7 +2629,15 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                 emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
                       'slot': goal.goal['slot'], 'goal': goal.goal['kind'], 'status': goal.status, 'reason': goal.reason,
                       'inputSeq': ended_by, 'setSeq': goal.input_seq, **_goal_outcome(goal.status, goal.reason)})
+                for entry in loop.between[reported_between:]:
+                    if entry['endedIndex'] > index:
+                        break
+                    report_between(entry)
+                    reported_between += 1
             reported = len(loop.ended)
+            for entry in loop.between[reported_between:]:
+                report_between(entry)
+            reported_between = len(loop.between)
 
         def apply(seq, command, payload, received_at):
             nonlocal pending_view
@@ -2612,12 +2648,11 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
             if command == 'setGoal':
                 if received_at is not None:
                     arrivals[seq] = received_at
-                begin = self.clock() if received_at is not None else None
                 goal = payload['goal']
                 slot = goal['slot']
-                previous_tool = engine.state['slots'][slot]['instrument'] if goal['kind'] == 'exchange' else None
                 try:
-                    outcome = loop.set_goal(payload['goal'], seq)
+                    # An exchange or extraction that runs at once is reported with the goals (``report_between``).
+                    loop.set_goal(payload['goal'], seq)
                 except ValueError as error:
                     arrivals.pop(seq, None)
                     disposition(seq, slot, 'refused', str(error))
@@ -2625,23 +2660,8 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                           'slot': payload['goal']['slot'], 'goal': payload['goal']['kind'], 'status': 'refused',
                           'reason': str(error), 'inputSeq': seq, 'setSeq': seq, **_goal_outcome('refused', str(error))})
                     return
-                if outcome is not None:
-                    status = outcome['status']
-                    changed = previous_tool != engine.state['slots'][slot]['instrument']
-                    reason = outcome.get('reason') if status == 'rejected' else None if changed else 'TOOL_ALREADY_SELECTED'
-                    disposition(seq, slot, status, reason, loop.revision + 1 if status != 'rejected' else None,
-                                toolStateChanged=changed, operation='exchange',
-                                outcomeClass=_goal_outcome(status, outcome.get('reason'))['outcomeClass'])
-                    if begin is not None and status != 'rejected':
-                        exchanges[seq] = (slot, begin, self.clock())
-                    else:
-                        arrivals.pop(seq, None)
-                    emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'goal', 'revision': loop.revision,
-                          'slot': payload['goal']['slot'], 'goal': 'exchange', 'status': outcome['status'],
-                          'reason': outcome.get('reason'), 'inputSeq': seq, 'setSeq': seq,
-                          **_goal_outcome(outcome['status'], outcome.get('reason'))})
             elif command == 'cancelGoal':
-                cancelled = loop.cancel_goal(payload['slot'], seq)
+                cancelled = loop.cancel_goal(payload['slot'], seq)   # with every goal waiting behind it
                 disposition(seq, payload['slot'], 'cancelled' if cancelled else 'accepted',
                             'CANCELLED_GOAL' if cancelled else 'NO_GOAL_TO_CANCEL',
                             setSeq=cancelled.input_seq if cancelled else None)
@@ -2713,7 +2733,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
             nonlocal paused_at
             if paused_at is None:
                 paused_at = self.clock()
-                for slot in list(loop.goals):
+                for slot in loop.pending_slots():
                     loop.cancel_goal(slot, seq, 'EPISODE_PAUSED')
                 report_goals()
                 # Transient activation only: a hand that holds (a suction grip, a retractor, a grasp) keeps its hold.
@@ -2726,7 +2746,7 @@ The unpaced profiler can supply recorded mailbox entries at their original revis
                         break
                     loop.step()
                     report_goals()
-                for slot in list(loop.goals):   # a deactivate the engine would not finish ends with the pause
+                for slot in loop.pending_slots():   # a deactivate the engine would not finish ends with the pause
                     loop.cancel_goal(slot, seq, 'EPISODE_PAUSED')
                 report_goals()
                 loop.commit()
