@@ -2073,7 +2073,8 @@ struct Soft::Impl {
         return any;
     }
 
-    static constexpr double REST_MM = 1e-5;   // a quiet step moving no node farther than this returns the region to rest
+    static constexpr double REST_MM = 1e-5;
+    static constexpr double FLICKER_MM = 1e-4;   // S4: the largest travel of a two-state active-set flicker taken as rest   // a quiet step moving no node farther than this returns the region to rest
     void settle(Region& R, const SoftParameters& params, Vec3 gravity, double dt, const MaterialGrid* grid = nullptr) {
         const double start = now_ms();
         R.settleDue = false;
@@ -2834,7 +2835,17 @@ void Soft::after_hands(World& world, double dt) {
             if (quiet && !changed && R.report.converged && weighty) {
                 double travel = 0.;
                 for (double v : R.v) travel = std::max(travel, std::fabs(v) * dt);
-                if (travel <= Impl::REST_MM) {
+                // S4: a two-state flicker of the contact active set (rows at zero clearance alternating between two
+                // linearisations, a period-two cycle of the field) is rest as well: the step returned, within 1e-9 mm,
+                // to the solution of two ticks before (both kept in the state's history) and moved under FLICKER_MM.
+                bool cycle = false;
+                if (!impl_->wakeRows && travel <= Impl::FLICKER_MM && R.history.size() >= 3 && R.history[0].size() == R.history[2].size()) {
+                    double back = 0.;
+                    for (std::size_t i = 0; i < R.history[0].size(); ++i)
+                        back = std::max(back, std::fabs(R.history[0][i] - R.history[2][i]));
+                    cycle = back <= 1e-9;
+                }
+                if (travel <= Impl::REST_MM || cycle) {
                     for (auto& v : R.v) v = 0.;
                     R.atRest = true;
                 }
