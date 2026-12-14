@@ -1714,7 +1714,12 @@ async function sandboxSession(ctx) {
           // blade that meets the rim (UNSUPPORTED_MATERIAL), which a 12 mm offset toward the rim did on the December 13 start.
           if (siteState.A0?.position) {
             const cam = await camera();
-            row.holdPoint = await bringAt('left', pixelOf(cam, siteState.A0.position.map((v, i) => v - 6 * cam.right[i]))).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms})).catch(e => ({error: String(e.message ?? e).split('\n')[0]}));
+            // The native world's tools are solid against each other, so the retractor's shaft can block the other hand's way to A (December 14: at 6 mm
+            // the hold forms and the right hand's entries are often stopped at contact; at 8.5 and 11 mm the hold did not form in the first cycle). The offset
+            // stays 6 mm on both engines; the blocked entries are recorded, not hidden.
+            const holdOffsetMm = 6;
+            row.holdOffsetMm = holdOffsetMm;
+            row.holdPoint = await bringAt('left', pixelOf(cam, siteState.A0.position.map((v, i) => v - holdOffsetMm * cam.right[i]))).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms})).catch(e => ({error: String(e.message ?? e).split('\n')[0]}));
           }
           row.reach = await advanceToTouching('left', 12000);
           await handsNow('after reaching with the ' + tool);
@@ -1733,7 +1738,8 @@ async function sandboxSession(ctx) {
           row.poseAfter = p ? {held: p.held, grip: p.grip, contact: p.contact, placed: p.placed ?? null, at: await now()} : null;
         } catch (error) {
           if (error instanceof SessionOver) throw error;
-          row.error = String(error.message ?? error).split('\n')[0].slice(0, 200);
+          row.error = String(error.message ?? error).split('\n')[0].slice(0, 600);
+          if (ctx.shot) row.shot = await ctx.shot('session-c-error-' + tool).catch(() => null);
           row.held = false;
         }
         if (row.held) { formed = {tool, frazierDown}; break; }
@@ -1963,6 +1969,9 @@ async function sandboxSession(ctx) {
     const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
     return {...rounded, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
   };
+  // Physical footprint (macOS `footprint`, the owner's gate: app plus engine) of every process, at the start, every 30 s and at the end.
+  out.footprints = [];
+  const sampleFootprint = () => { try { out.footprints.push({at: Date.now(), ...processFootprints()}); } catch { /* the measure is optional */ } };
   const resetCycles = async count => {
     const spec = programme[0];
     out.resetCycles = [];
@@ -2016,7 +2025,9 @@ async function sandboxSession(ctx) {
     sinceStartOrReset = Date.now();
     await sampleMemory();
     await handsNow('session start');
-    const timer = setInterval(() => { sampleMemory().catch(() => {}); }, 5000);
+    sampleFootprint();
+    let ticks = 0;
+    const timer = setInterval(() => { sampleMemory().catch(() => {}); if (++ticks % 6 === 0) sampleFootprint(); }, 5000);
     try {
       if (ctx.resetCycles > 0) await resetCycles(ctx.resetCycles);
       else for (let c = 0; c < programme.length; c++) {
@@ -2091,6 +2102,7 @@ async function sandboxSession(ctx) {
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
     await sampleMemory().catch(() => {});
     out.environmentEnd = environment();
+    sampleFootprint();
     await harvest('end');
     // End the session cleanly (G4d): the last episode is stopped through its own run (not paused first: `live_tick_profile.py --recorded` refuses a trace that holds a pauseEpisode command), so its terminal summary (with the control trace and
     // the publication profile when RESECTIONLAB_EPISODE_CONTROL_TRACE / _PUBLICATION_PROFILE are set) reaches the page and live.json before the sidecar is shut down.

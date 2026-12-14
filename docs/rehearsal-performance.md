@@ -7172,7 +7172,7 @@ directions, depths and dwell and repeats in cycles until the duration ends:
 
 A tool change ends with the app bringing the new tool to the working point (the stand-off where the old one was working; Bring, F). The session uses F, never its own arrow-key servo, for every hand placement: after a change a hand still outside the field is brought by F with the pointer parked outside the 3D field (the hand's last tip, the other hand's tip or the prepared site); site B is reached by F with the pointer over the surface at the seeded distance from A in the image plane, and the return to A by F with the pointer over A's pixel. Hold attempts advance with W until the hand's depth cue says touching (or inside), then G. Once per session the programme also drives the K key (Pause and Resume of the first cycle's step i), X (step x) and one wheel-depth gesture (step b of the first cycle). The other hand is withdrawn first when it holds nothing, because an inserted tool can block the other hand's way out (the card says so in words: *Withdraw the left hand first*). A step that cuts (b, d, f, g) is recorded when it ends and judged again at the end of the session on the engine's own effect rows (a step with no engine-reported removal is a failure), because the removal the drawn frame shows can be seconds behind an engine that is behind. A full cycle takes about four minutes at the present pace of the product, so the two Resets in five minutes are met only when the product is faster; the programme row says how many Resets ran and how many were required (one per 150 s).
 
-**Resets** (`live-scenario.resetPlan`, changed December 13). Every session of 180 s or more does two Resets in a row at about 45 % of the duration and one more at about 85 %; a session shorter than 180 s does one at 60 %. A Reset is taken at the first step boundary after its time (before a, and after b, c, d, e, g, h and i), never between f and g (the A to B to A block). Fail-by-omission is unchanged: a planned Reset not taken is `N of M Resets` in the programme row. The rule replaces the earlier one (a Reset at the end of every second cycle and after 100 or 150 s).
+**Resets** (`live-scenario.resetPlan`, changed December 13). Every session of 180 s or more does two Resets in a row at about 45 % of the duration and one more at about 85 %; a session shorter than 180 s does one at 60 %. A Reset is taken at the first step boundary after its time (before a, and after g, h and i; December 14: no longer after b, c, d and e, which wiped the removal, hold and liquid that the revisit reads back), never between b and g (the cut, hold, fluid and A to B to A block). Fail-by-omission is unchanged: a planned Reset not taken is `N of M Resets` in the programme row. The rule replaces the earlier one (a Reset at the end of every second cycle and after 100 or 150 s).
 
 **The gate table and the view windows.** `node desktop/scripts/summarize-live-practice.mjs --text OUT` prints, per size, a compact gate table (gate, target, measured, PASS, FAIL or NOT MEASURED) that can be pasted into the status page, and under it, for each FAIL with a per-window measure (simulation rate, backlog, frames, input latency, input accounting, stale geometry), the three worst 10 s windows with their phase (`live-scenario.sessionGateTable`, `worstWindows`). The persistence views fork the engine and are asked only at step boundaries where the hand is idle; their windows are marked (`windows[].probe`, phase `probe`) and `sandboxSession.gatesWithoutProbe` recomputes every gate without them, which the table shows as one more column.
 
@@ -7515,6 +7515,83 @@ same programme (indicative, load 3.8–5.2) ran at 1.00x with flat backlogs; the
 dura flicker (two rows alternating each tick, 37 ms per tick), now taken as rest. What remains above 25 ms: the
 brain's cut ticks with a topology change (4–8 contact rounds, most of them 3-iteration predictor restarts, each with
 its own setup) and dura islands entering through anatomy rows.
+
+##### The session programme on the native world (N2, December 14)
+
+`--sandbox --session` now runs every step of the programme above (a to j and x) on the native world through the production controls
+(`RESECTIONLAB_SANDBOX_WORLD=native`; the episode summary says `engine: native`, and a run that fell back to Python is void). What it took, in the
+order of the programme: a hand holding with a retractor changes tool from the tray with no release and no withdrawal (the instrument stays a hold,
+the card says so, choosing it again takes it back); a move or withdrawal that the hand's force cap holds in one place for 1.5 s is stopped by the
+desktop and told as a refusal (without it the sequence waited for its 90 s watchdog and the tray change never finished); the irrigator's `flowMm3PerSecond`
+is the native family's `irrigationMlPerMin` (1 mm³/s = 0.06 mL/min; before it an irrigation Space was an honest `NOT_YET_NATIVE`); the persistence views
+(`removed`, `holds`, `fluid`, `cusaV4`, `nativeWorldV1`) read a copy of the native world made at a tick boundary, so *removal kept at A*, *hold kept*,
+*liquid ledger* and *cut adds removal* are measured on the engine that ran, and a Reset is judged by the world's baseline digest (identical after
+every one of the {13} Resets of this record) beside zero removal, no hold and the clock; the runner joins the outcomes and goal events of a frame a slow
+reader skipped to the next frame (a goal end lost this way left a tray change waiting for 90 s and counted as an unexplained input). Defects
+found on the way and fixed in the harness: the hold check read the pose before the pose that carries the hold (`poseAtLeast`), a goal that
+names a closing-stroke `pose` is not a path (`holdGoalWithoutPath` compared against `pose`, and failed on the Python engine too), a control behind the sticky hand
+band at 1050 × 720 (the tray's Brain retractor, the same on the Python engine) is scrolled to the first alignment at which it is clickable, and a Reset is no longer
+taken between b and f (it wiped what the revisit reads back). New options: `--reset-cycles N` (the same short cut, a Reset and a footprint reading of every
+process by cycle, cycle 0 a warm-up), `footprints` (macOS `footprint` of every process every 30 s in `live.json`).
+
+Two sessions, seed 20261203, 300 s, hidden, `RESECTIONLAB_NATIVE_RECORD_DIR` set, a build matching its sources without the stale-sources switch, the machine
+never quiet (the table says *indicative*): 1440 × 900 started at load 2.64 and ended at 5.51 (swap 2.65 GiB), 1050 × 720 started at 3.57 and ended at 7.22
+(swap 2.1 GiB). Both programmes ran a, b, c, d, e, f, h, i, j and x and failed g (the return to A by F stopped 4.5 mm from it, the bound is 3 mm: probably
+because the engine's site search keeps `siteSeparationMm` = 6 mm from the other hand's tip and the hold is taken 6 mm from A; not isolated), so the programme row is FAIL and every measurement inside its bound is
+NOT MEASURED. Recordings replay to their final digests (`native_tick_trace.py --replay`, all eight episodes); the longest episode of each size replays at
+whole-tick p50/p95 25.9/41.7 ms (idle 25.4/34.3: soft 13.6 ms and contact 8.6 ms of it, a retractor loaded on tissue) and 5,439 ticks at 1050 × 720 (idle 20.3/26.5).
+
+1440 × 900:
+
+| Gate | Target | Measured | Result | Without the view windows |
+|---|---|---|---|---|
+| Programme | every step, Resets, leave/return, full duration | a✓ b✓ c✓ d✓ e✓ f✓ g✗ h✓ i✓ j✓ x✓ · resets 2/3 · hold: brain_retractor | FAIL | FAIL |
+| Simulation rate | ≥ 39.6 ticks/s, ≥ 0.99× (session and every 10 s) | session 37.03 ticks/s, 0.93x; worst window 12.62 ticks/s, 0.32x | FAIL | FAIL |
+| Backlog | owed ticks not growing | owed ticks mean 216.6, p95 672, max 858; slope -69.73 ticks/min, last third − first third -243.65 | NOT MEASURED | NOT MEASURED |
+| Frames | ≥ 30 fenced fps (session and worst 10 s) | session 35.82 fps; worst window 23.1 fps | FAIL | FAIL |
+| Input latency | p95 < 100 ms, ≥ 20 matched | 79 matched inputs: p50 81.8, p95 568.1, max 771.4 ms | FAIL | FAIL |
+| Input accounting | no lost, no unexplained | 189 inputs: applied 79, superseded 2, cancelled 32, refused 1, no-effect-by-law 6, unexplained 69, lost 0 | FAIL | FAIL |
+| Stale geometry | zero frames | 2106 of 10396 frames | FAIL | FAIL |
+| Memory | ≤ 10 MiB/min per process, ≥ 120 s | 271.48 s: renderer 126.87 MiB/min (2178.75 → 2623.25); gpu 7.17 MiB/min (331.2 → 350.61); main 3.1 MiB/min (238.27 → 223.61); sidecar -19.02 MiB/min (685.36 → 405.22) | FAIL | FAIL |
+| Removal kept at A | count and cells not fewer | leaving A 16799 sub-samples / 611 cells; back at A 16884 / 611; the cells of A are all still removed | PASS | PASS |
+| Hold kept | same hold cells | left hand 1 cells leaving, 1 on return | PASS | PASS |
+| Liquid ledger | present at both ends | liquid 0.000 mm³ leaving A, 0.000 mm³ back at A | PASS | PASS |
+| Cut adds removal | count grows | no cut after the return to A | NOT MEASURED | NOT MEASURED |
+| Reset | baseline state, no removal, no holds, clock < 6 s | 2 resets | PASS | PASS |
+
+1050 × 720:
+
+| Gate | Target | Measured | Result | Without the view windows |
+|---|---|---|---|---|
+| Programme | every step, Resets, leave/return, full duration | a✓ b✓ c✓ d✓ e✓ f✓ g✗ h✓ i✓ j✓ x✓ · resets 2/3 · hold: brain_retractor | FAIL | FAIL |
+| Simulation rate | ≥ 39.6 ticks/s, ≥ 0.99× (session and every 10 s) | session 36.98 ticks/s, 0.92x; worst window 15.12 ticks/s, 0.38x | FAIL | FAIL |
+| Backlog | owed ticks not growing | owed ticks mean 253.83, p95 697, max 880; slope -90.83 ticks/min, last third − first third -335.58 | NOT MEASURED | NOT MEASURED |
+| Frames | ≥ 30 fenced fps (session and worst 10 s) | session 36.64 fps; worst window 15.3 fps | FAIL | FAIL |
+| Input latency | p95 < 100 ms, ≥ 20 matched | 78 matched inputs: p50 92.8, p95 483.9, max 3409.2 ms | FAIL | FAIL |
+| Input accounting | no lost, no unexplained | 193 inputs: applied 78, superseded 2, cancelled 38, refused 1, no-effect-by-law 4, unexplained 70, lost 0 | FAIL | FAIL |
+| Stale geometry | zero frames | 2150 of 10733 frames | FAIL | FAIL |
+| Memory | ≤ 10 MiB/min per process, ≥ 120 s | 274.87 s: renderer 48.4 MiB/min (1318.64 → 1427.41); gpu 1.7 MiB/min (293.11 → 305.81); main 2.02 MiB/min (167.91 → 152.75); sidecar 6.8 MiB/min (191.53 → 173.86) | FAIL | FAIL |
+| Removal kept at A | count and cells not fewer | leaving A 14370 sub-samples / 618 cells; back at A 14714 / 618; the cells of A are all still removed | PASS | PASS |
+| Hold kept | same hold cells | left hand 1 cells leaving, 1 on return | PASS | PASS |
+| Liquid ledger | present at both ends | liquid 0.000 mm³ leaving A, 0.000 mm³ back at A | PASS | PASS |
+| Cut adds removal | count grows | no cut after the return to A | NOT MEASURED | NOT MEASURED |
+| Reset | baseline state, no removal, no holds, clock < 6 s | 2 resets | PASS | PASS |
+
+**Footprint.** Physical footprint (`footprint`, app plus engine) peaks over the two sessions: 1440 × 900 sidecar 1,189 MiB, renderer 2,562, GPU 1,180, main 144,
+sum 4,610 MiB; 1050 × 720 sidecar 1,124, renderer 2,505, GPU 1,029, main 218, sum 4,284 MiB; the owner's bound is 8 GiB (met). Working-set peaks (the
+earlier tables' measure) were 2,688 and 1,674 MiB for the renderer. **Ten warmed resets** (`--reset-cycles 10`, 1440 × 900, load 3.68 at the start): after the warm-up
+reset the footprint sum was 4,139 MiB and after the tenth 4,078 MiB (−61 MiB; sidecar 711 → 691, GPU 1,123 → 1,120, main 112 → 105, renderer 2,186 → 2,155), but the
+series is a sawtooth in the renderer (1,792 to 2,200 MiB, a +300 MiB step at reset 6) and from reset 1 to reset 10 it grows 373 MiB (renderer +336, sidecar +41, slope
+5 MiB per reset). The 100 MiB bound is met against the warm-up and not shown against reset 1: renderer collections hide the engine's own growth, and a clean verdict
+needs a forced collection between readings. Every Reset returned 600 emptied cells, zero removed sub-samples, no hold and one baseline digest. **Reset-to-visible**: median
+1.08 s, but two of the ten took 5.9 s (resets 4 and 5, the world's running field itself 5.9 s later), so the 2 s bound fails at its maximum (the other eight: 0.99 to 1.11 s;
+the two long ones fell in a load of 4 to 6). **Native gate in the real session** (`RESECTIONLAB_NATIVE_TICK_TRACE=1`, 220 s, four episodes of the full programme: loaded,
+cutting, irrigating): Python calls on the tick thread 0, the tick thread's OS id belongs to no Python thread, `pythonEntries` 0, in every episode. The publisher thread made
+about 1.1 million Python calls per long episode (I/O and encoding, never the tick). **Why the programme still fails**: g (above); the world's tick with a loaded retractor is
+over its 25 ms budget (p50 about 26 ms), so the rate gate fails in every phase that has the hold, and the owed-tick backlog and stale frames follow it; 49 to 70 inputs of
+about 190 are unexplained (the meter's *engine reported an effect without a matching completed frame*, mostly the tray changes' place, withdraw and move goals while the
+engine was 10 to 20 s behind); the right hand's way to A is often stopped at contact by the retractor's shaft (the video `n2/runs/video/session.mp4`, the card says *Touching ·
+contact limit reached*). Recordings, videos and stills are under `testcases/outputs/sandbox-20261214/n2/` (and on the owner's drive when mounted).
 
 ### Tick cost on the recorded Sandbox session (December 13)
 

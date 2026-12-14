@@ -524,8 +524,14 @@ app.on('browser-window-created', (_, win) => {
       for (;;) {
         const p = await js(`(()=>{const e=${expr};let s=null;for(let p=e.parentElement;p;p=p.parentElement)
           if(p.tagName==='DETAILS'&&!p.open&&p.querySelector(':scope > summary')!==e)s=p.querySelector(':scope > summary');
-          const t=s??e;t.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});const r=t.getBoundingClientRect();
-          const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);return {x,y,expand:!!s,visible:t.contains(document.elementFromPoint(x,y))};})()`);
+          const t=s??e;let out=null;
+          // A sticky band can cover the centre of the view (the hand cards over the tool tray at 1050 x 720): the control is brought to the first
+          // alignment at which the point under its centre is the control itself, as a person scrolling the tray would.
+          for(const block of ['center','end','start','nearest']){
+            t.scrollIntoView({block,inline:'nearest',behavior:'instant'});const r=t.getBoundingClientRect();
+            const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);out={x,y,expand:!!s,visible:t.contains(document.elementFromPoint(x,y))};
+            if(out.visible)break;}
+          return out;})()`);
         assert(p.visible, 'Control is obscured: ' + expr);
         if (!p.expand) return p;
         await click(p);
@@ -1860,7 +1866,7 @@ app.on('browser-window-created', (_, win) => {
             })();
           }
           const slim = ({rawTrace, ...rest}) => rest;
-          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand,
+          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord,
             resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),

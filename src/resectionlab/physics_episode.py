@@ -26,6 +26,11 @@ world does not cover yet is not faked: a control it cannot run is an honest ``NO
 ``threading.setprofile_all_threads``) and put the Native gate's evidence in the summary: the tick thread's OS id,
 whether any Python thread has that id, the Python calls counted on it (zero by construction, reported as evidence),
 the publisher's and the mailbox threads' counts, and the runner's ``pythonEntries``.
+
+Persistence views (``requestView`` of ``removed``, ``holds``, ``fluid``, ``cusaV4`` or ``nativeWorldV1``) are the native world's: a snapshot
+taken at a tick boundary through the runner's mailbox is restored into a second world that is never ticked (``_Publication._native_view``).
+``RESECTIONLAB_NATIVE_VIEW_TRACE=1`` prints the stages and the delivery of each requested view to stderr and
+``RESECTIONLAB_NATIVE_POSE_TRACE=1`` the holds each published pose carried (development aids; nothing else changes).
 """
 from __future__ import annotations
 
@@ -78,6 +83,25 @@ def selected():
         print(f'{SELECTOR}=native ignored, the Python engine runs the Sandbox: {physics_world.unavailable_reason()}',
               file=sys.stderr, flush=True)
     return False
+
+
+# The desktop's tool parameter for an irrigator's flow (mm3/s, SurgicalPanel `flowMm3PerSecond`) and the native fluid family's
+# (physics/fluid.hpp: ``irrigationMlPerMin`` on the hand, else ``irrigation`` x the instrument's maximum): 1 mm3/s = 0.06 mL/min.
+MM3_PER_S_TO_ML_PER_MIN = 60. / 1000.
+
+
+def _native_goal(goal):
+    """A goal as the native world takes it: the tool parameters the desktop sends mapped to the names the families read.
+
+    Only the irrigator's flow is renamed (``flowMm3PerSecond`` becomes ``irrigationMlPerMin`` unless the goal names it); a
+    tool without an irrigation part ignores the parameter."""
+    parameters = goal.get('parameters')
+    if not isinstance(parameters, dict) or 'flowMm3PerSecond' not in parameters or 'irrigationMlPerMin' in parameters:
+        return goal
+    flow = parameters['flowMm3PerSecond']
+    if isinstance(flow, bool) or not isinstance(flow, (int, float)) or not flow >= 0.:
+        return goal
+    return {**goal, 'parameters': {**parameters, 'irrigationMlPerMin': float(flow) * MM3_PER_S_TO_ML_PER_MIN}}
 
 
 class NativeFields:
@@ -419,7 +443,7 @@ class NativeEpisodeRunner:
 
     def _native_command(self, command, payload):
         if command == 'setGoal':
-            return [{'command': 'setGoal', 'goal': payload['goal']}]
+            return [{'command': 'setGoal', 'goal': _native_goal(payload['goal'])}]
         if command == 'cancelGoal':
             return [{'command': 'cancelGoal', 'slot': payload['slot']}]
         if command == 'pauseEpisode':
@@ -935,7 +959,9 @@ class _Publication:
             if why and not removed:
                 row['noRemovalReason'] = why       # a tool with a native law that removed nothing says why
             if outcome['operation'] == 'apply' and not code and not removed and not holding:
-                if why is None:
+                if outcome.get('liquidChanged'):
+                    pass                        # irrigation or suction changed the liquid: an effect, not a missing law
+                elif why is None:
                     # A tool without a native law: an honest no-effect, never a silent one.
                     code = row['noEffectReason'] = NOT_YET_NATIVE
                 elif not row['movedMm']:

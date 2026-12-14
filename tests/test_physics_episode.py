@@ -612,3 +612,49 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
     assert slots['left']['placed'] and not slots['left']['held'] and not slots['right']['placed']
     slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right')], [{**tool, 'attached': True}])
     assert slots['left']['held'] and not slots['left']['placed']
+
+
+def test_the_irrigators_flow_is_the_native_families_flow_and_nothing_else_is_renamed():
+    from resectionlab.physics_episode import _native_goal
+    goal = {'kind': 'apply', 'slot': 'right', 'parameters': {'depthMm': 2., 'flowMm3PerSecond': 20.}}
+    mapped = _native_goal(goal)
+    assert mapped['parameters'] == {'depthMm': 2., 'flowMm3PerSecond': 20., 'irrigationMlPerMin': 1.2}
+    assert goal['parameters'] == {'depthMm': 2., 'flowMm3PerSecond': 20.}, 'the goal itself is not edited'
+    named = {'kind': 'apply', 'slot': 'right', 'parameters': {'flowMm3PerSecond': 20., 'irrigationMlPerMin': 3.}}
+    assert _native_goal(named) is named
+    for other in ({'kind': 'move', 'slot': 'left'}, {'kind': 'apply', 'slot': 'left', 'parameters': {'aspiration': .5}},
+                  {'kind': 'apply', 'slot': 'left', 'parameters': {'flowMm3PerSecond': -1.}}):
+        assert _native_goal(other) is other
+    from resectionlab import physics_world
+    physics_world.module().validate_goal(mapped)     # the native world takes the mapped goal
+
+
+@needs_real_start
+def test_irrigating_adds_liquid_to_the_ledger_a_view_reads(tmp_path):
+    """The irrigator's Space (an ``apply`` with the desktop's flow) reaches the fluid family on the real start: the liquid
+    ledger a view reports grows and the effect row says what was irrigated, not that the control is not native."""
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                        practiceHistory='selected', retainBaseline=True)
+        runner, thread, events, out = run_native(session, identity, reply)
+        at = runner._runner.frame()['hands'][1]
+        exchange = runner.post('setGoal', goal={'kind': 'exchange', 'slot': 'right', 'instrument': 'irrigation'})
+        wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == exchange for e in events), 30)
+        apply = runner.post('setGoal', goal={'kind': 'apply', 'slot': 'right', 'seconds': 1.,
+                                             'parameters': {'depthMm': 2., 'flowMm3PerSecond': 20.}})
+        wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == apply for e in events), 60)
+        seq = runner.post('requestView', fields=['fluid', 'nativeWorldV1'])
+        wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == seq for e in events), 60)
+        view = next(e for e in events if e['kind'] == 'view' and e['inputSeq'] == seq)['view']
+        rows = [row for e in events if e['kind'] == 'inputEffects' for row in e['effects'] if row['inputSeq'] == apply]
+        runner.post('stopEpisode')
+        thread.join(60)
+        ledger = view['nativeWorldV1']['fluidLedger']
+        assert at['instrument'] == 'cusa' and at['inserted']
+        assert ledger['addedMm3'] > 0 and view['fluid']['liquid']['volumeMm3'] > 0, (ledger, rows[:3])
+        assert any(row.get('irrigatedMm3', 0) > 0 and row.get('liquidChanged') for row in rows), rows[:3]
+        assert not any(row.get('noEffectReason') == 'NOT_YET_NATIVE' for row in rows)
+    finally:
+        session.close()
