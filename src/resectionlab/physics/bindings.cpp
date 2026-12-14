@@ -1656,7 +1656,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 const auto& t = c.timing();
                 py::dict d;
                 d["ms"] = t.ms; d["stiffMs"] = t.stiffMs; d["softMs"] = t.softMs; d["reactionMs"] = t.reactionMs;
-                d["followMs"] = t.followMs; d["syncMs"] = t.syncMs;
+                d["followMs"] = t.followMs; d["syncMs"] = t.syncMs; d["reusedRows"] = t.reusedRows;
                 d["stiffSamples"] = t.stiffSamples; d["substeps"] = t.substeps; d["softCandidates"] = t.softCandidates;
                 d["regionDeclares"] = t.regionDeclares;
                 d["planes"] = c.plane_count();

@@ -108,6 +108,10 @@ struct Soft::Impl {
         // came to rest with, unchanged since (``rowsReplaced`` false). Both archived (version 7).
         bool restHeld = false;
         bool rowsReplaced = false;           // rows other than the resting ones were set since the last tick
+        // S5 (archived, version 9): the region came to rest under rows made from the field before its last step; the
+        // next rows, made from the rest field itself, are taken as its resting rows once (they differ from those by
+        // the last step's travel, at most REST_MM), and from then on come back unchanged while nothing moves.
+        bool restAdopt = false;
         double settleMaxMm = 0.;             // the last settle: largest nodal displacement and fixed-point passes
         std::int32_t settlePasses = 0;
         double settleMs = 0.;                // derived (wall time of the last settle; not archived)
@@ -2933,6 +2937,11 @@ void Soft::set_contacts(int region, const std::vector<ContactRow>& rows) {
                           return a.rest.x == b.rest.x && a.rest.y == b.rest.y && a.rest.z == b.rest.z && a.normal.x == b.normal.x &&
                                  a.normal.y == b.normal.y && a.normal.z == b.normal.z && a.gap == b.gap && a.stiffness == b.stiffness;
                       });
+    if (R.atRest && R.restHeld && R.restAdopt) {
+        R.restAdopt = false;
+        R.contacts = rows;
+        return;
+    }
     if (!same) R.rowsReplaced = true;
     if (same && R.atRest && R.restHeld) return;
     R.contacts = rows;
@@ -2989,7 +2998,7 @@ void Soft::after_hands(World& world, double dt) {
             R.report.anatomyForceN = R.anatomyForceN;
         } else {
             R.atRest = false;
-            R.restHeld = false;
+            R.restHeld = R.restAdopt = false;
             const auto external = R.contacts.size();
             const bool weighty = (g.x != 0. || g.y != 0. || g.z != 0.) &&
                                  std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
@@ -3017,6 +3026,7 @@ void Soft::after_hands(World& world, double dt) {
                     R.atRest = true;
                     R.restHeld = impl_->rowsAct &&
                                  std::any_of(R.contacts.begin(), R.contacts.end(), [](const ContactRow& c) { return c.active; });
+                    R.restAdopt = R.restHeld;
                 }
             }
         }
@@ -3267,6 +3277,7 @@ void Soft::cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segm
 
 const RegionReport& Soft::report(int region) const { return region_at(impl_->regions, region).report; }
 Pool& Soft::pool() const { return *impl_->pool; }
+const std::vector<double>& Soft::field(int region) const { return region_at(impl_->regions, region).u; }
 const ExposureLedger& Soft::exposure(int region) const { return region_at(impl_->regions, region).exposure; }
 std::uint64_t Soft::unconverged_ticks(int region) const { return region_at(impl_->regions, region).unconverged; }
 
@@ -3406,6 +3417,7 @@ void Soft::save(Writer& w) const {
         w.boolean(R.atRest);
         w.boolean(R.restHeld);
         w.boolean(R.rowsReplaced);
+        w.boolean(R.restAdopt);
         w.f64(R.settleMaxMm);
         w.u32(static_cast<std::uint32_t>(R.settlePasses));
         w.u64(R.releasedTies.size());
@@ -3507,6 +3519,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.atRest = r.boolean();
             R.restHeld = version >= 7 && r.boolean();
             R.rowsReplaced = version >= 7 && r.boolean();
+            R.restAdopt = version >= 9 && r.boolean();
             R.settleMaxMm = r.f64();
             R.settlePasses = static_cast<std::int32_t>(r.u32());
             R.releasedTies.clear();
@@ -3517,7 +3530,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.submerged = R.in->immersionDensityKgPerM3 > 0.;
             R.immersed = 1.;
             R.atRest = false;
-            R.restHeld = R.rowsReplaced = false;
+            R.restHeld = R.rowsReplaced = R.restAdopt = false;
             R.settleMaxMm = 0.;
             R.settlePasses = 0;
         }

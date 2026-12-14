@@ -139,6 +139,7 @@ public:
     struct Timing {
         double ms = 0., stiffMs = 0., softMs = 0., reactionMs = 0.;
         double followMs = 0., syncMs = 0.;   // S5: the soft regions' box decision and their sync with the grid
+        std::int64_t reusedRows = 0;         // S5: rows reused unchanged from the last tick (no gather)
         std::int64_t stiffSamples = 0, substeps = 0, softCandidates = 0, regionDeclares = 0;
     };
     const Timing& timing() const { return timing_; }
@@ -227,12 +228,30 @@ private:
         std::vector<Vec3> centres;    // the cells' rest centres (RAS)
     };
     mutable std::map<std::pair<std::uint64_t, std::int32_t>, ScanCache> scans_;
+    // derived (not state): the last rows of each owner and region, reused while their inputs are unchanged (the tool's
+    // solids, the active elements, the grid, the region's displacements, the parameters) and the gather that made them
+    // was a fixed point of the kept planes (it kept every plane it was given, bit for bit): a recomputation then gives
+    // the same rows, so a restored world that recomputes them agrees (S5).
+    struct RowCache {
+        bool valid = false;
+        std::vector<ToolSolid> solids;
+        std::vector<std::int64_t> gids;
+        std::uint64_t gridRevision = 0;
+        std::vector<double> field;
+        std::vector<double> parameters;
+        std::vector<ContactRow> rows;
+        std::vector<RowSource> where;
+        std::int32_t merged = 0;
+        bool budgetHit = false;
+        std::int64_t candidates = 0;
+    };
+    mutable std::map<std::pair<std::uint64_t, std::int32_t>, RowCache> rowCache_;
     std::array<std::optional<Pose>, 2> targets_;   // this tick only (set_target)
     // derived per tick (not state)
     std::vector<std::vector<std::int64_t>> activeGids_;   // per region, sorted
     std::vector<std::vector<RowSource>> sources_;
     std::vector<std::array<std::size_t, 3>> ranges_;      // per region: [left begin, right begin, end)
-    Timing timing_;
+    mutable Timing timing_;   // diagnostics (the row gather counts its reuse)
 };
 
 }  // namespace resectionlab::physics

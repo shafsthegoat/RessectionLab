@@ -208,7 +208,7 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 8;   // 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 9;   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
@@ -277,6 +277,8 @@ public:
     void cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach,
                     std::vector<std::int64_t>& out) const;
     const RegionReport& report(int region) const;
+    // The region's nodal displacements in canonical order (S5: the contact family's row reuse compares them).
+    const std::vector<double>& field(int region) const;
     // The family's workers (execution only; S5: the contact family's row gather runs its fixed chunks on them).
     Pool& pool() const;
     const ExposureLedger& exposure(int region) const;

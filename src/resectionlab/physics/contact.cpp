@@ -374,6 +374,7 @@ void Contact::load(Reader& r, std::uint32_t version) {
 void Contact::restored(World&) {
     targets_ = {};
     scans_.clear();
+    rowCache_.clear();
     activeGids_.clear();
     sources_.clear();
     ranges_.clear();
@@ -674,6 +675,30 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     const auto same_solids = [&](const std::vector<ToolSolid>& a) {
         return a.size() == solids.size() && std::equal(solids.begin(), solids.end(), a.begin(), equal);
     };
+    // S5: the last rows of this owner, when nothing they depend on changed and they were a fixed point.
+    const std::vector<double> parameters{params_.rowMarginMm, params_.searchMarginMm, params_.penaltyCoefficient,
+                                         double(p2aRows_ ? 1024 : params_.rowBudget), params_.planeToleranceMm,
+                                         planes ? 1. : 0.};
+    auto& cache = rowCache_[{ownerKey, static_cast<std::int32_t>(region)}];
+    const auto& field = soft.field(region);
+    if (cache.valid && cache.gridRevision == grid.revision() && same_solids(cache.solids) &&
+        cache.gids == activeGids_[static_cast<std::size_t>(region)] && cache.parameters == parameters && cache.field == field) {
+        for (auto w : cache.where) {
+            w.slot = slot;
+            sources.push_back(w);
+        }
+        rows.insert(rows.end(), cache.rows.begin(), cache.rows.end());
+        c.rows += static_cast<std::int32_t>(cache.rows.size());
+        c.mergedRows += cache.merged;
+        c.budgetHit = c.budgetHit || cache.budgetHit;
+        c.candidates += cache.candidates;
+        timing_.reusedRows += static_cast<std::int64_t>(cache.rows.size());
+        return;
+    }
+    cache.valid = false;
+    const std::int32_t mergedBefore = c.mergedRows;
+    const bool budgetBefore = c.budgetHit;
+    const std::int64_t candidatesBefore = c.candidates;
     // The planes of a tool whose solids changed are not this tool's surface any more.
     std::vector<Plane> kept;
     if (planes) {
@@ -923,6 +948,25 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     c.rows += static_cast<std::int32_t>(mine.size());
     rows.insert(rows.end(), mine.begin(), mine.end());
     sources.insert(sources.end(), where.begin(), where.end());
+    // A fixed point: every plane given was kept unchanged and no other was made (or no planes at all).
+    const bool fixed = !planes || (planes->planes.size() == kept.size() &&
+                                   std::equal(kept.begin(), kept.end(), planes->planes.begin(), [](const Plane& x, const Plane& y) {
+                                       return x.cell == y.cell && x.sub == y.sub && x.normal.x == y.normal.x &&
+                                              x.normal.y == y.normal.y && x.normal.z == y.normal.z && x.offset == y.offset;
+                                   }));
+    if (fixed) {
+        cache.valid = true;
+        cache.solids = solids;
+        cache.gids = activeGids_[static_cast<std::size_t>(region)];
+        cache.gridRevision = grid.revision();
+        cache.field = field;
+        cache.parameters = parameters;
+        cache.rows = mine;
+        cache.where = where;
+        cache.merged = c.mergedRows - mergedBefore;
+        cache.budgetHit = c.budgetHit && !budgetBefore;
+        cache.candidates = c.candidates - candidatesBefore;
+    }
 }
 
 void Contact::prime(World& world) {
@@ -1156,6 +1200,8 @@ void Contact::after_hands(World& world, double dt) {
             for (const auto& p : grasp->placed()) live = live || (!p.attached && 2 + p.id == owner);
         it = live ? std::next(it) : scans_.erase(it);
     }
+    for (auto it = rowCache_.begin(); it != rowCache_.end();)
+        it = scans_.count(it->first) ? std::next(it) : rowCache_.erase(it);
     timing_.softMs = now_ms() - tSoft;
     targets_ = {};
     timing_.ms = now_ms() - t0;
