@@ -144,6 +144,10 @@ struct Outcome {
     std::string slot, operation, status, reasonCode;   // status: accepted, partial or refused
     double movedMm = 0.;
     std::int64_t inputSeq = -1;
+    // What the tool removed this tick (cutting.hpp): sub-samples, emptied cells, the law that acted, or why a driven
+    // law removed nothing.
+    std::int64_t removedSubSamples = 0, removedCells = 0;
+    std::string effect, effectReason;
 };
 
 // A goal that ended (done, partial, refused, replaced or cancelled).

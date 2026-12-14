@@ -76,7 +76,8 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
                 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
                 'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
     soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': NU,
-                         'prony': [list(p) for p in prony], 'cellsPerElement': cpe, 'slidingLabels': [2]}]}
+                         'prony': [list(p) for p in prony], 'cellsPerElement': cpe, 'slidingLabels': [2],
+                         'tensileTearStrain': 0.}]}   # elastic coupons: no failure law (unit P2b tears above it)
     return native.Scene(labels, affine, regions, list(tools), material, soft)
 
 

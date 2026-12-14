@@ -1,6 +1,7 @@
 #include "world.hpp"
 
 #include "contact.hpp"
+#include "cutting.hpp"
 #include "grid.hpp"
 #include "grasp.hpp"
 #include "rigid.hpp"
@@ -177,6 +178,8 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
         params.gravity = world->gravity();
         soft->set_parameters(params);
     }
+    // Cutting after the solve: it reads the solved forces at the end of a tick and cuts kerfs before the next one moves.
+    if (world->scene().material()) world->add_family(std::make_unique<Cutting>(world->scene_ptr()));
     world->add_family(std::make_unique<Rigid>(*world));
     return world;
 }

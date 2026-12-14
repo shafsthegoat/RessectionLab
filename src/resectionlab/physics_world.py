@@ -127,6 +127,8 @@ def _instrument_input(engine, name, tool):
                                      innerRadius=flat.inner_radius(engine), outerRadius=flat.outer_radius(engine),
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
+        if 'flatTube' in shape:
+            entry.update(ultrasonic_numbers(engine))
     return entry
 
 
@@ -138,8 +140,10 @@ def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     also carries the soft-tissue regions and the registered pial vertices (``soft_input``)."""
     native = _required()
     scene = engine.scene
+    cutting = cutting_properties(engine)
     regions = [{'id': int(region['id']), 'material': str(region['material']),
-                **{key: value for key, value in region.items() if key not in ('id', 'material')}}
+                **{key: value for key, value in region.items() if key not in ('id', 'material')},
+                **cutting.get(int(region['id']), {})}
                for region in scene.regions]
     instruments = [_instrument_input(engine, name, tool) for name, tool in engine.tools.items()]
     grid = material_input(engine, cache=cache) if material else None
@@ -149,6 +153,126 @@ def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     gravity = None if position is None else describe_position(position)['gravityRasMPerS2']
     return native.Scene(np.ascontiguousarray(scene.labels, dtype=np.uint16),
                         np.ascontiguousarray(scene.affine, dtype=np.float64), regions, instruments, grid, tissue, gravity)
+
+
+# --- unit P2b: the cutting family's parameters (physics/cutting.hpp) ---------------------------------------------------
+# Per tissue class: (value, provenance). Gc in N/mm (= kJ/m^2), wedge resistance and strengths in MPa. Evidence levels
+# follow manifests/physics-reference-cases-v1.json; anything not verified there is assumed-research. A class without
+# a value is never cut by that law (missing evidence is not zero resistance).
+ASSUMED = 'assumed-research'
+CUTTING_PARAMETERS = {
+    'bone': {
+        'cuttingToughnessNPerMm': (3.4, 'verified-from-source: work of fracture 3.4 kJ/m^2, male femoral cortical bone '
+                                        'at 35 y (Zioupos 1998, abstract; B2 grounding); femur is a proxy for skull'),
+        'wedgeResistanceMPa': (170., 'verified-from-source: fracture strength 170 MPa at 35 y (Zioupos 1998; B2 '
+                                     'grounding); used for the wedge resistance because bone hardness is NOT MEASURED'),
+    },
+    'scalp': {
+        'cuttingToughnessNPerMm': (17., 'verified-from-source: porcine dermis toughness 17 kJ/m^2 by trouser tear '
+                                        '(Comley 2010, abstract; B2 grounding); a tearing, not a blade-cutting, mode'),
+        'wedgeResistanceMPa': (22.5, 'verified-from-source: native scalp modulus 22.5 MPa (Zwirner 2020, A3)'),
+        'punctureStrengthMPa': (3.2, 'verified-from-source: native scalp UTS 3.2 MPa (Zwirner 2020, A3) used as the '
+                                     'puncture pressure'),
+    },
+    'dura': {
+        'cuttingToughnessNPerMm': (17., ASSUMED + ': dura cutting toughness NOT MEASURED; the dermis trouser-tear '
+                                        'value (Comley 2010) stands in for a collagenous membrane'),
+        'wedgeResistanceMPa': (70., 'verified-from-source: dura modulus 70 MPa (Zwirner 2019, A2a)'),
+        'punctureStrengthMPa': (7., 'verified-from-source: dura tensile strength 7 MPa (Zwirner 2019, A2a) used as the '
+                                    'puncture pressure'),
+    },
+    'brain': {
+        'cuttingToughnessNPerMm': (.01, ASSUMED + ': brain fracture or cutting energy NOT MEASURED (A1d); 10 J/m^2 '
+                                        'is the order of soft hydrogels'),
+        'wedgeResistanceMPa': (None, "the label's declared Hex8 Young's modulus (revision 4 law, sourced indentation "
+                                     'moduli)'),
+        'punctureStrengthMPa': (.01, ASSUMED + ': brain puncture pressure NOT MEASURED (A1d); 10 kPa, the order of '
+                                     'brain failure stress'),
+    },
+    'vessel': {
+        'cuttingToughnessNPerMm': (17., ASSUMED + ': vessel-wall cutting toughness NOT MEASURED; dermis trouser-tear '
+                                        'stand-in (Comley 2010)'),
+        'wedgeResistanceMPa': (1., ASSUMED + ': vessel-wall modulus not declared in the manifest'),
+        'punctureStrengthMPa': (1., ASSUMED + ': vessel-wall puncture pressure NOT MEASURED'),
+        'vesselWall': (1., 'material class vessel'),
+    },
+}
+CUTTING_PARAMETERS['tumour'] = CUTTING_PARAMETERS['brain']
+CUTTING_PARAMETERS['membrane'] = CUTTING_PARAMETERS['dura']
+ULTRASONIC_PROVENANCE = {
+    'ultrasonicBaseRateMm3PerSecond': 'cusaV4 baseRateMm3PerSecond, assumed-research',
+    'aspirationCapacityMm3PerSecond': 'cusaV4 aspirationCapacityMm3PerSecond, assumed-research',
+    'defaultAmplitude': 'cusaV4 defaultAmplitude, assumed-research',
+    'defaultAspiration': 'cusaV4 defaultAspiration, assumed-research',
+    'ultrasonicStrokeMm': 'removal declaration tipStrokeMm (sourced: up to 0.355 mm at 23 kHz, Integra CUSA Excel)',
+    'suctionDrawMm': 'removal declaration suctionDrawMm, assumed-research',
+    'fragmentationRelativeRate': 'cusaV4 relativeRate by tissue kind (assumed-research); spared kinds 0',
+}
+
+
+def cutting_class(region, brain_labels=()):
+    """The cutting parameter class of a scene region (Python only: the native law sees numbers)."""
+    material, name = str(region['material']), str(region.get('name', '')).lower()
+    if material == 'bone':
+        return 'bone'
+    if material == 'vessel':
+        return 'vessel'
+    if material in ('dura', 'membrane'):
+        return 'dura' if material == 'dura' or 'dura' in name else 'membrane'
+    if material == 'tumor':
+        return 'tumour'
+    if material in ('soft_tissue', 'brain'):
+        return 'brain' if int(region['id']) in brain_labels or material == 'brain' else 'scalp'
+    return None
+
+
+def cutting_properties(engine):
+    """{label: numbers} of the cutting family: the class parameters above, the brain wedge resistance from the declared
+    Hex8 modulus, and the CUSA tissue kind's relative rate and kind index where ``cusaV4`` is declared."""
+    from . import surgical_cusa_v4 as cusa
+    from . import surgical_tissue_mechanics_v4 as v4
+    scene = engine.scene
+    try:
+        brain = set(soft_input(engine)['regions'][0]['labels'])
+    except (IndexError, KeyError, AttributeError, ValueError):
+        brain = set()
+    mechanics = (getattr(engine, 'state', None) or {}).get(v4.FIELD) or {}
+    law = {**v4._LAW, **(mechanics.get('material') or {})}
+    profile = cusa.profile(engine) if cusa.PROPERTY in getattr(scene, 'properties', {}) else None
+    kinds = cusa.FRAGMENTABLE + cusa.SPARED
+    out = {}
+    for region in scene.regions:
+        label = int(region['id'])
+        cls = cutting_class(region, brain)
+        numbers = {}
+        for key, (value, _) in CUTTING_PARAMETERS.get(cls, {}).items():
+            if value is None and key == 'wedgeResistanceMPa':
+                value = float(law['youngsModulusPa'][v4.tissue_class(region)] * law['modulusScale']) * 1e-6
+            numbers[key] = float(value)
+        if profile is not None:
+            kind = cusa._region_kind(profile, region)
+            if kind is not None:
+                numbers['fragmentationKind'] = float(kinds.index(kind))
+                numbers['fragmentationRelativeRate'] = float(profile['relativeRate'].get(kind, 0.))
+        if numbers:
+            out[label] = numbers
+    return out
+
+
+def ultrasonic_numbers(engine):
+    """The ultrasonic face's numbers of the flat CUSA tube (cusaV4 profile and the removal declaration)."""
+    from . import surgical_cusa_flat_tip as flat
+    from . import surgical_cusa_v4 as cusa
+    if cusa.PROPERTY not in getattr(engine.scene, 'properties', {}):
+        return {}
+    profile = cusa.profile(engine)
+    declaration = flat.declaration(engine)
+    return {'ultrasonicBaseRateMm3PerSecond': float(profile['baseRateMm3PerSecond']),
+            'aspirationCapacityMm3PerSecond': float(profile['aspirationCapacityMm3PerSecond']),
+            'defaultAmplitude': float(profile['defaultAmplitude']),
+            'defaultAspiration': float(profile['defaultAspiration']),
+            'ultrasonicStrokeMm': float(declaration['tipStrokeMm']),
+            'suctionDrawMm': float(declaration['suctionDrawMm'])}
 
 
 SOFT_MATERIALS = ('soft_tissue', 'brain', 'tumor')     # the Python Hex8's soft classes (surgical_tissue_mechanics_v3)

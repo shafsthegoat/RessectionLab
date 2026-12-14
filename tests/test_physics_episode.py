@@ -422,11 +422,12 @@ def test_the_real_start_runs_on_the_native_world_and_leaves_the_practice_endpoin
         started = next(e for e in events if e['kind'] == 'started')
         assert started['engine'] == 'native' and 'cusa' in started['instruments']
         slot = started['slots']['right']
-        seq = runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(1., 2., 3.)})
+        # A pose clear of the head: a tool placed inside tissue displaces and may fail it (unit P2b), and moves.
+        seq = runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(1., 2., 300.)})
         wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events))
         view = runner.post('requestView', fields=['stateId', 'slots'])
         wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == view for e in events), 120)
-        assert next(e for e in events if e['kind'] == 'view')['view']['slots']['right']['position'] == [1., 2., 3.]
+        assert next(e for e in events if e['kind'] == 'view')['view']['slots']['right']['position'] == [1., 2., 300.]
         runner.post('stopEpisode')
         thread.join(60)
         summary = out['summary']

@@ -11,6 +11,7 @@
 #include <set>
 
 #include "contact.hpp"
+#include "cutting.hpp"
 #include "grid.hpp"
 #include "grasp.hpp"
 #include "rigid.hpp"
@@ -235,6 +236,10 @@ py::dict outcome_dict(const Outcome& o) {
     d["reasonCode"] = o.reasonCode.empty() ? py::object(py::none()) : py::object(py::str(o.reasonCode));
     d["movedMm"] = o.movedMm;
     d["inputSeq"] = seq_or_none(o.inputSeq);
+    d["removedSubSamples"] = o.removedSubSamples;
+    d["removedCells"] = o.removedCells;
+    d["effect"] = o.effect.empty() ? py::object(py::none()) : py::object(py::str(o.effect));
+    d["effectReason"] = o.effectReason.empty() ? py::object(py::none()) : py::object(py::str(o.effectReason));
     return d;
 }
 
@@ -1456,6 +1461,55 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 return d;
             }, py::arg("region") = 0);
         world_class.def_property_readonly("contact", [](World& w) { return w.find<Contact>(); },
+                                          py::return_value_policy::reference_internal);
+        // Unit P2b: the cutting family (cutting.hpp).
+        py::class_<Cutting>(m, "Cutting")
+            .def("hand", [](const Cutting& c, const std::string& slot) {
+                const auto& h = c.hand(parse_slot(slot));
+                py::dict d;
+                d["law"] = h.law.empty() ? py::object(py::none()) : py::object(py::str(h.law));
+                d["reason"] = h.reason.empty() ? py::object(py::none()) : py::object(py::str(h.reason));
+                d["removedSubSamples"] = h.removedSubSamples;
+                d["emptiedCells"] = h.emptiedCells;
+                d["edgeLengthMm"] = h.edgeLengthMm;
+                d["lineLoadNPerMm"] = h.lineLoadNPerMm;
+                d["requiredNPerMm"] = h.requiredNPerMm;
+                d["advanceMm"] = h.advanceMm;
+                d["capacityCarryMm3"] = h.capacityCarryMm3;
+                d["aspirationCarryMm3"] = h.aspirationCarryMm3;
+                return d;
+            }, py::arg("slot"))
+            .def("material", [](const Cutting& c, int label) {
+                if (label < 0 || label > 65535) throw py::value_error("PHYSICS_CUTTING_INVALID: label");
+                const auto& m = c.material(static_cast<std::uint16_t>(label));
+                py::dict d;
+                d["cuttingToughnessNPerMm"] = m.toughness; d["wedgeResistanceMPa"] = m.wedgeMPa;
+                d["punctureStrengthMPa"] = m.punctureMPa; d["fragmentationRelativeRate"] = m.fragmentation;
+                d["fragmentationKind"] = m.kind; d["edgeCuttable"] = m.edgeCuttable; d["punctures"] = m.punctures;
+                d["vesselWall"] = m.vessel;
+                return d;
+            })
+            .def("ledger", [](const Cutting& c) {
+                py::dict d, lac, label, flag, kind;
+                for (const auto& [cell, cause] : c.lacerated()) lac[py::int_(cell)] = cause;
+                for (const auto& [l, n] : c.removed_by_label()) label[py::int_(l)] = n;
+                for (unsigned f = 0; f < 7; ++f) flag[py::str(flag_name(static_cast<ToolFlag>(f)))] = c.removed_by_flag()[f];
+                for (const auto& [k, n] : c.removed_by_kind()) kind[py::int_(k)] = n;
+                d["lacerated"] = lac;
+                d["vesselCut"] = c.vessel_cut();
+                d["removedByLabel"] = label;
+                d["removedByFlag"] = flag;
+                d["removedByKind"] = kind;
+                return d;
+            })
+            .def("timing", [](const Cutting& c) {
+                const auto& t = c.timing();
+                py::dict d;
+                d["ms"] = t.ms; d["edgeMs"] = t.edgeMs; d["fragmentationMs"] = t.fragmentationMs;
+                d["failureMs"] = t.failureMs; d["candidates"] = t.candidates;
+                return d;
+            });
+        world_class.def_property_readonly("cutting", [](World& w) { return w.find<Cutting>(); },
                                           py::return_value_policy::reference_internal);
         m.def("tool_solids", [](const Scene& scene, const std::string& instrument, py::dict pose, double aperture) {
             const auto* entry = scene.instrument(instrument);
