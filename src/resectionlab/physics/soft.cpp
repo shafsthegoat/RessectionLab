@@ -71,7 +71,7 @@ struct Soft::Impl {
 
         // --- state ---
         std::vector<double> density;         // per slot, kg/m^3
-        bool declared = false;
+        bool declared = false, automatic = false;
         Vec3 centre, half;
         std::vector<Piece> pieces;           // canonical (gid, anchor)
         std::vector<std::int64_t> nodeLattice;
@@ -112,6 +112,8 @@ struct Soft::Impl {
         std::vector<std::int64_t> pubDefKeys;
         std::vector<std::array<double, 3>> pubDefRows;
         RegionReport report;
+        std::int64_t added = 0, removed = 0, dropped = 0;
+        double fringeMs = 0.;
         bool pendingTopologyChange = false;   // external sync since the previous step
         std::vector<M3> rot;   // scratch
         std::shared_ptr<softsolve::Solver> solver = std::make_shared<softsolve::Solver>();
@@ -327,6 +329,75 @@ struct Soft::Impl {
                 }
     }
 
+    Vec3 element_centre(const Region& R, std::int64_t gid) const {
+        const auto e = eijk(R, gid);
+        return scene->to_ras({(e[0] + .5) * R.s - .5, (e[1] + .5) * R.s - .5, (e[2] + .5) * R.s - .5});
+    }
+
+    static double distance(Vec3 x, const Capsule& tool) {
+        const auto d = tool.b - tool.a;
+        const double dd = physics::dot(d, d);
+        const double t = dd > 0. ? std::clamp(physics::dot(x - tool.a, d) / dd, 0., 1.) : 0.;
+        return norm(x - tool.a - d * t) - tool.radius;
+    }
+
+    // Conservative centre test: the farthest corner encloses the whole element, including on a sheared grid.
+    void cover(Region& R, const MaterialGrid& grid, const std::vector<Capsule>& tools) const {
+        candidates_of(R);
+        constexpr double margin = 3.;  // mm beyond every capsule, including the proximal shaft
+        const auto& inv = scene->inverse();
+        double radius = 0.;
+        for (int i : {-1, 1})
+            for (int j : {-1, 1})
+                for (int k : {-1, 1})
+                    radius = std::max(radius, norm(scene->to_ras(Vec3{.5*i, .5*j, .5*k} * R.s) - scene->to_ras({})));
+        for (const auto& tool : tools) {
+            const Vec3 a = scene->to_voxel(tool.a), b = scene->to_voxel(tool.b);
+            const double x[] = {a.x, a.y, a.z}, y[] = {b.x, b.y, b.z};
+            std::int64_t lo[3], hi[3];
+            for (int axis = 0; axis < 3; ++axis) {
+                const auto* v = inv.data() + 4 * axis;
+                const double pad = (tool.radius + margin + radius) * norm(Vec3{v[0], v[1], v[2]});
+                lo[axis] = std::max(0., std::floor((std::min(x[axis], y[axis]) + .5 - pad) / R.s));
+                hi[axis] = std::min(double(R.E[axis]), std::ceil((std::max(x[axis], y[axis]) + .5 + pad) / R.s));
+            }
+            for (auto i = lo[0]; i < hi[0]; ++i)
+                for (auto j = lo[1]; j < hi[1]; ++j)
+                    for (auto k = lo[2]; k < hi[2]; ++k) {
+                        const auto gid = gid_of(R, i, j, k);
+                        if (distance(element_centre(R, gid), tool) <= margin + radius) R.candidates.push_back(gid);
+                    }
+        }
+        auto& ids = R.candidates;
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        const auto& shape = scene->shape();
+        const auto empty = [&](std::int64_t gid) {
+            const auto e = eijk(R, gid);
+            for (auto i = e[0]*R.s; i < std::min(shape[0], (e[0]+1)*R.s); ++i)
+                for (auto j = e[1]*R.s; j < std::min(shape[1], (e[1]+1)*R.s); ++j)
+                    for (auto k = e[2]*R.s; k < std::min(shape[2], (e[2]+1)*R.s); ++k) {
+                        const auto cell = cell_of(i, j, k);
+                        if (R.slot[scene->labels()[cell]] >= 0 && grid.mask(cell)) return false;
+                    }
+            return true;
+        };
+        ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
+        if (ids.size() <= static_cast<std::size_t>(maxElements)) return;
+        R.dropped = static_cast<std::int64_t>(ids.size()) - maxElements;
+        std::vector<std::pair<double, std::int64_t>> ranked;
+        for (auto gid : ids) {
+            double nearest = std::numeric_limits<double>::infinity();
+            const auto x = element_centre(R, gid);
+            for (const auto& tool : tools) nearest = std::min(nearest, distance(x, tool));
+            ranked.emplace_back(nearest, gid);
+        }
+        std::nth_element(ranked.begin(), ranked.begin() + maxElements, ranked.end());
+        ids.resize(maxElements);
+        for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = ranked[i].second;
+        std::sort(ids.begin(), ids.end());
+    }
+
     template<class Pieces>
     static auto by_gid(Pieces& pieces, std::int64_t gid) {
         return std::equal_range(pieces.begin(), pieces.end(), gid, [](const auto& a, const auto& b) {
@@ -384,7 +455,7 @@ struct Soft::Impl {
         std::size_t next = 0;
         explicit Slots(std::size_t n) : used(n) {}
         int inherit(int slot) {
-            if (used[slot]) return -1;
+            if (slot < 0 || used[slot]) return -1;
             used[slot] = 1;
             return slot;
         }
@@ -409,13 +480,18 @@ struct Soft::Impl {
         return links;
     }
 
-    bool edit(Region& R, const MaterialGrid& grid, const std::vector<std::int64_t>& cells) {
-        std::vector<std::int64_t> dirty, around;
+    bool edit(Region& R, const MaterialGrid& grid, const std::vector<std::int64_t>& cells,
+              std::vector<std::int64_t> dirty = {}) {
+        const bool fringe = !dirty.empty();
+        std::vector<std::int64_t> around;
         for (auto cell : cells) {
             auto e = grid.index(cell);
             for (auto& x : e) x /= R.s;
             const auto gid = gid_of(R, e[0], e[1], e[2]);
             dirty.push_back(gid);
+        }
+        for (auto gid : dirty) {
+            const auto e = eijk(R, gid);
             around.push_back(gid);
             for (int a = 0; a < 3; ++a)
                 for (int d : {-1, 1}) {
@@ -438,13 +514,22 @@ struct Soft::Impl {
         std::vector<std::int64_t> changed;
         for (auto gid : dirty) {
             const auto range = by_gid(R.pieces, gid);
-            if (range.first == range.second) continue;
-            auto parts = split(R, gid, element_bits(R, grid, gid));
+            const bool entering = range.first == range.second;
+            if (entering && !fringe) continue;
+            std::vector<Piece> parts;
+            if (!fringe || std::binary_search(R.candidates.begin(), R.candidates.end(), gid))
+                parts = split(R, gid, element_bits(R, grid, gid));
             const auto first = static_cast<std::size_t>(range.first - R.pieces.begin());
             const auto end = static_cast<std::size_t>(range.second - R.pieces.begin());
             bool same = parts.size() == end - first, ordered = same;
             for (std::size_t j = 0; j < parts.size(); ++j) {
                 auto& p = parts[j];
+                if (entering) {
+                    measure(R, p);
+                    p.nodes.fill(-1);
+                    p.z.assign(R.ratios.size() * 24, 0.);
+                    continue;
+                }
                 auto parent = std::find_if(range.first, range.second, [&](const Piece& old) { return bit(old.bits, p.anchor); });
                 if (parent == range.second) invalid("new material in edit journal");
                 ordered = ordered && parent == range.first + j;
@@ -506,6 +591,7 @@ struct Soft::Impl {
             for (auto n : affected) sum_support(R, n);
             static_components(R);
         }
+        if (fringe) R.embValid = false;  // new publication keys may be needed
         if (R.embValid)
             for (auto gid : changed) embed_element(R, gid, true);
         return !changed.empty();
@@ -519,19 +605,22 @@ struct Soft::Impl {
         for (const auto& p : R.pieces) old.push_back(p.nodes);
         number_nodes(R, R.pieces, &R.nodeLattice, &R.nodeRep, nullptr, true);
         Slots slots(R.incident.size());
-        std::vector<std::int32_t> source, nodeSlot;
-        for (auto rep : R.nodeRep) {
-            const auto n = old[rep / 8][rep % 8];
-            source.push_back(n);
-            nodeSlot.push_back(slots.inherit(R.nodeSlot[n]));
-        }
+        // A newly admitted piece can be first at a shared node. Inherit from the first retained
+        // corner in canonical order, as install() does, and initialise genuinely new nodes at rest.
+        std::vector<std::int32_t> source(R.nodeRep.size(), -1), nodeSlot;
+        for (std::size_t p = 0; p < R.pieces.size(); ++p)
+            for (int c = 0; c < 8; ++c) {
+                auto& n = source[R.pieces[p].nodes[c]];
+                if (n < 0) n = old[p][c];
+            }
+        for (auto n : source) nodeSlot.push_back(slots.inherit(n < 0 ? -1 : R.nodeSlot[n]));
         for (auto& slot : nodeSlot)
             if (slot < 0) slot = slots.allocate();
         R.nodeSlot = std::move(nodeSlot);
         const auto gather_nodes = [&](std::vector<double>& x) {
             std::vector<double> y(3 * source.size());
             for (std::size_t n = 0; n < source.size(); ++n)
-                std::copy_n(&x[3 * source[n]], 3, &y[3 * n]);
+                if (source[n] >= 0) std::copy_n(&x[3 * source[n]], 3, &y[3 * n]);
             x.swap(y);
         };
         gather_nodes(R.u);
@@ -1131,6 +1220,12 @@ struct Soft::Impl {
         auto& rep = R.report;
         rep = RegionReport();
         rep.region = R.in->name;
+        rep.fringeAdded = R.added;
+        rep.fringeRemoved = R.removed;
+        rep.budgetDropped = R.dropped;
+        rep.fringeMs = R.fringeMs;
+        R.added = R.removed = R.dropped = 0;
+        R.fringeMs = 0.;
         const double tStep = now_ms();
         const std::size_t N = R.nodeLattice.size(), P = R.pieces.size(), B = R.ratios.size();
         rep.pieces = static_cast<std::int64_t>(P);
@@ -1264,6 +1359,7 @@ struct Soft::Impl {
                     }
             }
         }
+        const auto supported = anchored;
         for (std::size_t r = 0; r < R.contacts.size(); ++r)
             if (S.contactEmb[r].piece >= 0) {
                 const auto& piece = R.pieces[static_cast<std::size_t>(S.contactEmb[r].piece)];
@@ -1339,6 +1435,13 @@ struct Soft::Impl {
             values.ranks = &ranks;
             values.fixed = &S.fixed;
             values.reference = fullRebuild;
+            values.previous = &R.u;
+            for (std::size_t c = 0; c < anchored.size(); ++c) {
+                const auto& nodes = R.compNodes[c];
+                if (!supported[c] && anchored[c] && nodes.size() <= 64 &&
+                    std::all_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] == 0.; }))
+                    values.floating.push_back(&nodes);
+            }
             R.solver->setup(values, *pool, round > 0 && !fullRounds && !fullRebuild);
             rep.setupMs += now_ms() - tSetup;
             // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
@@ -1358,7 +1461,14 @@ struct Soft::Impl {
                         const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
                         un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
                     }
-                    const bool want = un + row.gap < 0.;
+                    // A floating fragment can satisfy a row at exactly zero force by translation.
+                    // Keep its current side of the kink within the roundoff of the eight 3D products,
+                    // or releasing it restores the old translation and toggles the row forever.
+                    const double gap = un + row.gap;
+                    if (!supported[R.component[piece.nodes[0]]] &&
+                        std::fabs(gap) <= 32 * std::numeric_limits<double>::epsilon() * (std::fabs(un) + std::fabs(row.gap)))
+                        continue;
+                    const bool want = gap < 0.;
                     if (want != static_cast<bool>(S.contactActive[c])) {
                         if (!commit) return true;
                         S.contactActive[c] = want;
@@ -1713,6 +1823,7 @@ void Soft::declare(int region, Vec3 centre, Vec3 half) {
         if (!std::isfinite(v)) invalid("active box");
     if (half.x < 0. || half.y < 0. || half.z < 0.) invalid("active box half widths");
     R.declared = true;
+    R.automatic = false;
     R.centre = centre;
     R.half = half;
     impl_->candidates_of(R);
@@ -1720,9 +1831,47 @@ void Soft::declare(int region, Vec3 centre, Vec3 half) {
     R.topoValid = false;
 }
 
+bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving) {
+    impl_->maxElements = params_.maxElements;
+    bool changed = false;
+    for (auto& R : impl_->regions) {
+        if (!moving && R.declared && !R.automatic) continue;  // honour a manual hold on a stationary field
+        const double start = now_ms();
+        const bool moved = norm(centre - R.centre) > 0.;
+        R.declared = R.automatic = true;
+        R.centre = centre;
+        R.half = half;
+        auto old = std::move(R.candidates);
+        impl_->cover(R, grid, tools);
+        if (old != R.candidates) {
+            std::vector<std::int64_t> dirty;
+            std::set_difference(R.candidates.begin(), R.candidates.end(), old.begin(), old.end(), std::back_inserter(dirty));
+            R.added = dirty.size();
+            std::set_difference(old.begin(), old.end(), R.candidates.begin(), R.candidates.end(), std::back_inserter(dirty));
+            R.removed = dirty.size() - R.added;
+            changed = true;
+            bool incremental = R.topoValid && !R.fullCheck && !impl_->fullRebuild;
+            if (incremental) {
+                const auto since = grid.changes_since(R.syncedRevision);
+                incremental = !since.overflow;
+                if (incremental) {
+                    if (impl_->edit(R, grid, since.cells, std::move(dirty))) R.pendingTopologyChange = true;
+                    R.syncedRevision = grid.revision();
+                }
+            }
+            if (!incremental) R.fullCheck = true;
+        } else if (moved && R.topoValid) {
+            for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) impl_->sum_support(R, n);
+        }
+        if (impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
+        R.fringeMs = now_ms() - start;
+    }
+    return changed;
+}
+
 void Soft::clear_active(int region) {
     auto& R = region_at(impl_->regions, region);
-    R.declared = false;
+    R.declared = R.automatic = false;
     R.candidates.clear();
     R.fullCheck = true;
     R.topoValid = false;
@@ -2013,6 +2162,7 @@ void Soft::save(Writer& w) const {
         w.u64(R.density.size());
         for (double d : R.density) w.f64(d);
         w.boolean(R.declared);
+        w.boolean(R.automatic);
         w.vec3(R.centre);
         w.vec3(R.half);
         w.u64(R.pieces.size());
@@ -2077,7 +2227,7 @@ void Soft::save(Writer& w) const {
 }
 
 void Soft::load(Reader& r, std::uint32_t version) {
-    if (version != 1 && version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
+    if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     params.gravity = r.vec3();
     params.tolerance = r.f64();
@@ -2093,6 +2243,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
         if (nd != R.density.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft density");
         for (auto& d : R.density) d = r.f64();
         R.declared = r.boolean();
+        R.automatic = version >= 3 && r.boolean();
         R.centre = r.vec3();
         R.half = r.vec3();
         const auto np = r.count(12);
@@ -2183,7 +2334,12 @@ void Soft::load(Reader& r, std::uint32_t version) {
         }
         for (auto n = r.count(8); n; --n) R.exposure.contused.push_back(r.i64());
         R.unconverged = r.u64();
-        impl_->candidates_of(R);
+        if (R.automatic) {
+            // Auto regions admit only populated elements and the grid can only lose material.
+            R.candidates.clear();
+            for (const auto& p : R.pieces)
+                if (R.candidates.empty() || R.candidates.back() != p.gid) R.candidates.push_back(p.gid);
+        } else impl_->candidates_of(R);
         R.topoValid = false;
         R.fullCheck = true;
         R.embValid = false;

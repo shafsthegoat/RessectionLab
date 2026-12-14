@@ -1294,6 +1294,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["iterations"] = r.iterations; d["totalIterations"] = r.totalIterations; d["residual"] = r.residual;
                 d["rounds"] = r.rounds; d["topologyChanged"] = r.topologyChanged; d["elements"] = r.elements;
                 d["roundIterations"] = r.roundIterations;
+                d["fringeAdded"] = r.fringeAdded; d["fringeRemoved"] = r.fringeRemoved;
+                d["budgetDropped"] = r.budgetDropped;
                 d["pieces"] = r.pieces; d["nodes"] = r.nodes; d["splitElements"] = r.splitElements;
                 d["heldNodes"] = r.heldNodes; d["fixedDofs"] = r.fixedDofs; d["maxDisplacementMm"] = r.maxDisplacementMm;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
@@ -1301,7 +1303,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["levels"] = r.levels; d["historyUsed"] = r.historyUsed; d["initialResidual"] = r.initialResidual;
                 py::dict ms;
                 ms["topology"] = r.topologyMs; ms["setup"] = r.setupMs; ms["project"] = r.projectMs; ms["cg"] = r.cgMs;
-                ms["step"] = r.stepMs;
+                ms["step"] = r.stepMs; ms["fringe"] = r.fringeMs;
                 d["ms"] = ms;
                 d["unconvergedTicks"] = s.unconverged_ticks(region_of(s, region));
                 return d;

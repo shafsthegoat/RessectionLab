@@ -9,7 +9,8 @@
 // its global id is (a * Ej + b) * Ek + c over the element lattice E = ceil(shape / s). Node (a, b, c) of the lattice
 // sits at voxel (a s - .5, b s - .5, c s - .5). The active set is the sorted global ids of the elements whose centre
 // lies in a declared RAS box (centre, half widths) and that hold retained sub-samples of the region's labels. It is
-// re-declared between ticks; state carries over by global ids.
+// re-declared between ticks; state carries over by global ids. Automatic regions also cover all posed
+// capsules plus a 3 mm margin. On overflow keep the nearest element centres, breaking ties by global id.
 //
 // PIECES. The retained region sub-samples of an element ((4 s)^3 of them, from the material grid) split into
 // face-connected components, one element copy (a piece) per component, ordered by anchor (the lowest local sample
@@ -125,6 +126,8 @@ struct RegionReport {
     std::int32_t rounds = 0;
     std::vector<std::int32_t> roundIterations;
     bool topologyChanged = false;
+    std::int64_t fringeAdded = 0, fringeRemoved = 0, budgetDropped = 0;
+    double fringeMs = 0.;
     std::int64_t elements = 0, pieces = 0, nodes = 0, splitElements = 0, heldNodes = 0, fixedDofs = 0;
     double maxDisplacementMm = 0.;
     std::vector<Reaction> holds, loads, dirichlet;
@@ -152,7 +155,7 @@ struct ElementStrain {
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 2;   // 2: the solver's recent solutions (warm start)
+    static constexpr std::uint32_t VERSION = 3;   // 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
@@ -178,6 +181,7 @@ public:
     // --- active set (between ticks; the topology is rebuilt on the next tick or query) ---
     void declare(int region, Vec3 centre, Vec3 half);
     void clear_active(int region);
+    bool follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving);
     std::vector<std::int64_t> active(int region) const;
 
     // --- loads and constraints ---

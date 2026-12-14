@@ -61,6 +61,8 @@ struct Values {
     const std::vector<M3>* nodeMatrix = nullptr;    // per node: anisotropic term (N/mm), symmetric
     const std::vector<Rank>* ranks = nullptr;
     const std::vector<std::uint8_t>* fixed = nullptr;   // per dof
+    const std::vector<double>* previous = nullptr;
+    std::vector<const std::vector<std::int32_t>*> floating;  // small unsupported components with contact
     bool reference = false;   // separate sparse products and row updates for differential tests
 };
 

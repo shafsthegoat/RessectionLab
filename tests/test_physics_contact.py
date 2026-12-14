@@ -588,3 +588,70 @@ def test_contact_rounds_match_full_solves_and_are_worker_independent(monkeypatch
         assert np.linalg.norm(actual - expected) <= 1e-6 * np.linalg.norm(expected)
     for workers, reverse, path in ((1, False, ''), (2, False, ''), (4, True, ''), (4, False, 'soft-full-rebuild')):
         assert run(path, workers, reverse)[0] == snapshot
+
+
+def _deep_press(world, point, outward):
+    assert world.hands()[1]['instrument'] == 'cusa' and not world.hands()[1]['active']
+    move(world, 'right', point - 25. * outward, speed=15., q=world.hands()[1]['quaternion'])
+    deepest, changes = 0., []
+    for i in range(79):
+        world.tick()
+        hand = world.contact.hand('right')
+        deepest = max(deepest, hand['deepestStiffMm'])
+        report = world.soft.report('brain')
+        assert not report['budgetDropped']
+        if i and report['fringeAdded'] + report['fringeRemoved']:
+            changes.append(report['ms']['fringe'])
+    depth = np.dot(point - hand['position'], outward)
+    print(f'[S1] travel {depth:.3f} mm, deepest stiff {deepest:.4f} mm, {len(changes)} changes, '
+          f'median fringe {np.median(changes):.2f} ms, load {os.getloadavg()[0]:.2f}')
+    assert changes and deepest <= .1
+    # The hand is a spring. Verify it reached the command with only its measured elastic offset.
+    assert depth > 24. and not hand['limited'] and not hand['stiff']
+    assert depth - np.dot(hand['offsetMm'], outward) == pytest.approx(25., abs=1e-6)
+
+
+def test_deep_cusa_on_prepared_start():
+    world = _world(*_start('prepared'))
+    _deep_press(world, *_site())
+
+
+def test_deep_cusa_on_soft_block():
+    from resectionlab import surgical_tool_profiles as profiles
+    tool = dict(id='cusa', toolShape=physics_world.tool_shape_input(profiles.PROFILE_INDEX['cusa']))
+    scene = scene_of((40, 40, 48), tools=[tool])
+    point, outward = np.array([20., 20., 47.875]), np.array([0., 0., 1.])
+    world = native.World(scene, hands(right=('cusa', point + 2. * outward)))
+    _deep_press(world, point, outward)
+
+
+def test_both_shafts_keep_the_nearest_elements_under_a_tight_budget():
+    scene = scene_of((32, 16, 32), tools=[dict(id='probe', toolShape=sphere(1.))])
+    world = native.World(scene, hands(left=('probe', (7., 7., 2.)), right=('probe', (25., 7., 2.))))
+    world.soft.set_parameters({'maxElements': 30})
+    world.tick()
+    # Each vertical axis runs from z=3 through the top. The centres on each axis are the 30 nearest.
+    expected = [(i * 10 + 4) * 18 + k for i in (4, 13) for k in range(2, 17)]
+    np.testing.assert_array_equal(world.soft.active('brain'), expected)
+    assert world.soft.report('brain')['budgetDropped'] > 0
+
+
+def test_moving_region_matches_rebuild_and_restore(monkeypatch):
+    scene = scene_of((24, 24, 28), tools=[dict(id='probe', toolShape=sphere(1.))], prony=PRONY)
+
+    def make(path):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        world = native.World(scene, hands(right=('probe', (12., 12., 28.25))))
+        world.contact.set_parameters({'regionHalfMm': (6., 6., 6.), 'recentreMm': 1.5})
+        move(world, 'right', (12., 12., 18.25))
+        return world
+
+    world, reference = make(''), make('soft-full-rebuild')
+    for i in range(27):
+        if i == 13:
+            snapshot = world.snapshot()
+            world = make('')
+            world.restore(snapshot)
+        world.tick()
+        reference.tick()
+        assert world.snapshot() == reference.snapshot(), i

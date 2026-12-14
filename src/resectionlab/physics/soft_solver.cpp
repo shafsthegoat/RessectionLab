@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <numeric>
+#include <limits>
 #include <utility>
 
 namespace resectionlab::physics::softsolve {
@@ -974,6 +975,68 @@ void Solver::apply(const std::vector<double>& x, std::vector<double>& y, Pool& p
     impl_->spmv(impl_->levels[0], nullptr, x, y, false, pool);
 }
 
+// A small detached, massless fragment may have only one contact normal supporting six rigid modes.
+// Solve its actual rows by rank-revealing QR of A^T, choosing the solution nearest the previous
+// displacement in the unconstrained directions. No spring is added. Check every original row below,
+// including any dependent row with an inconsistent load, against the ordinary component tolerance.
+static void solve_fragment(const Level& L, const std::vector<std::int32_t>& nodes, const std::vector<double>& previous,
+                           const std::vector<double>& b, std::vector<double>& x, std::vector<double>& residual) {
+    const std::size_t n = 3 * nodes.size();
+    std::vector<double> a(n * n), rhs(n), delta(n);
+    const auto dof = [&](std::size_t i) { return 3 * nodes[i / 3] + i % 3; };
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const auto row = nodes[i];
+        for (auto k = L.ptr[row]; k < L.ptr[row + 1]; ++k) {
+            const auto j = std::lower_bound(nodes.begin(), nodes.end(), L.col[k]) - nodes.begin();
+            for (int d = 0; d < 3; ++d)
+                std::copy_n(&L.val[9 * k + 3 * d], 3, &a[(3 * i + d) * n + 3 * j]);
+        }
+    }
+    const auto original = a;
+    for (std::size_t i = 0; i < n; ++i) {
+        rhs[i] = b[dof(i)];
+        for (std::size_t j = 0; j < n; ++j) rhs[i] -= a[i*n+j] * previous[dof(j)];
+    }
+    // Pivot on the longest residual row. Two orthogonalisation passes keep the basis orthogonal
+    // when a fragment is very thin or its retained material samples are nearly collinear.
+    double threshold = 0.;
+    for (std::size_t k = 0; k < n; ++k) {
+        std::size_t pivot = k;
+        double length = 0.;
+        for (std::size_t i = k; i < n; ++i) {
+            const auto* row = &a[i*n];
+            const double squared = std::inner_product(row, row + n, row, 0.);
+            if (squared > length) { pivot = i; length = squared; }
+        }
+        length = std::sqrt(length);
+        if (!k) threshold = length * n * std::numeric_limits<double>::epsilon();
+        if (!(length > threshold)) break;
+        auto* q = &a[k*n];
+        if (pivot != k) {
+            std::swap_ranges(q, q + n, &a[pivot*n]);
+            std::swap(rhs[k], rhs[pivot]);
+        }
+        rhs[k] /= length;
+        for (std::size_t j = 0; j < n; ++j) {
+            q[j] /= length;
+            delta[j] += rhs[k] * q[j];
+        }
+        for (std::size_t i = k + 1; i < n; ++i)
+            for (int pass = 0; pass < 2; ++pass) {
+                auto* row = &a[i*n];
+                const double c = std::inner_product(row, row + n, q, 0.);
+                for (std::size_t j = 0; j < n; ++j) row[j] -= c * q[j];
+                rhs[i] -= c * rhs[k];
+            }
+    }
+    for (std::size_t i = 0; i < n; ++i) x[dof(i)] = previous[dof(i)] + delta[i];
+    for (std::size_t i = 0; i < n; ++i) {
+        double r = b[dof(i)];
+        for (std::size_t j = 0; j < n; ++j) r -= original[i*n+j] * x[dof(j)];
+        residual[dof(i)] = r;
+    }
+}
+
 SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
                           Pool& pool, const std::function<bool()>& restart) {
@@ -1070,6 +1133,11 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     std::vector<std::int32_t> its(C, 0);
     std::vector<std::uint8_t> active(C, 0), broke(C, 0), present(C, 0);
     for (std::size_t n = 0; n < N; ++n) present[static_cast<std::size_t>(comp[n])] = 1;
+    std::vector<std::uint8_t> direct(C);
+    for (const auto* nodes : I.values.floating) {
+        solve_fragment(L0, *nodes, *I.values.previous, b, x, r);
+        direct[comp[nodes->front()]] = 1;
+    }
     comp_sums(r, r, rr);
     bool any = false;
     for (std::size_t c = 0; c < C; ++c) {
@@ -1078,7 +1146,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         if (!(normB[c] > 0.)) normB[c] = r0 > 0. ? r0 : 1.;
         res[c] = r0 / normB[c];
         out.initialResidual = std::max(out.initialResidual, res[c]);
-        active[c] = res[c] > tolerance;
+        active[c] = !direct[c] && res[c] > tolerance;
         any = any || active[c];
     }
     const auto precondition = [&]() {

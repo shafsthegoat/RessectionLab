@@ -535,32 +535,36 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
 void Contact::follow(World& world) {
     auto* soft = world.find<Soft>();
     if (!params_.autoRegion || !soft || !soft->region_count()) return;
-    int chosen = -1;
-    double farthest = 0.;
+    std::vector<Capsule> tools;
+    Vec3 tip;
+    double farthest = -1.;
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         const auto& h = world.hands().hand[static_cast<std::size_t>(slot)];
         const auto& c = hands_[static_cast<std::size_t>(slot)];
         if (!h.inserted || !c.tracking || c.instrument != h.instrument) continue;
+        const auto& shape = world.tool_shape(slot);
+        for (const auto& pose : {c.actual, h.pose()})
+            for (const auto& s : tool_solids(shape, pose, h.aperture(shape)))
+                tools.push_back({s.a, s.b, s.radius});
         const double moved = norm(h.position - c.actual.position);
-        if (moved > 0. && moved >= farthest) {
+        if (moved >= farthest) {
             farthest = moved;
-            chosen = slot;
+            tip = h.position;
         }
     }
-    if (chosen < 0) return;   // a static world keeps whatever box it has
-    const Vec3 tip = world.hands().hand[static_cast<std::size_t>(chosen)].position;
-    if (boxDeclared_ && std::fabs(tip.x - boxCentre_.x) <= params_.recentreMm &&
-        std::fabs(tip.y - boxCentre_.y) <= params_.recentreMm && std::fabs(tip.z - boxCentre_.z) <= params_.recentreMm)
-        return;
-    // Snap the centre to the first region's element lattice so the box is stable under small motions.
-    const double s = soft->region_input(0).cellsPerElement;
-    const Vec3 v = scene_->to_voxel(tip);
-    const Vec3 snapped{std::round((v.x + .5) / s) * s - .5, std::round((v.y + .5) / s) * s - .5,
-                       std::round((v.z + .5) / s) * s - .5};
-    boxCentre_ = scene_->to_ras(snapped);
-    boxDeclared_ = true;
-    for (std::size_t r = 0; r < soft->region_count(); ++r) soft->declare(static_cast<int>(r), boxCentre_, params_.regionHalfMm);
-    ++timing_.regionDeclares;
+    if (tools.empty()) return;
+    // Keep the snapped support box, extending it along both shafts even while the box stays still.
+    if (!boxDeclared_ || (farthest > 0. && (std::fabs(tip.x - boxCentre_.x) > params_.recentreMm ||
+        std::fabs(tip.y - boxCentre_.y) > params_.recentreMm || std::fabs(tip.z - boxCentre_.z) > params_.recentreMm))) {
+        const double s = soft->region_input(0).cellsPerElement;
+        const Vec3 v = scene_->to_voxel(tip);
+        const Vec3 snapped{std::round((v.x + .5) / s) * s - .5, std::round((v.y + .5) / s) * s - .5,
+                           std::round((v.z + .5) / s) * s - .5};
+        boxCentre_ = scene_->to_ras(snapped);
+        boxDeclared_ = true;
+    }
+    if (soft->follow(*world.find<MaterialGrid>(), boxCentre_, params_.regionHalfMm, tools, farthest > 0.))
+        ++timing_.regionDeclares;
 }
 
 void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows,
@@ -767,7 +771,7 @@ void Contact::after_hands(World& world, double) {
     activeGids_.clear();
     const bool tracking = hands_[0].tracking || hands_[1].tracking;
     if (soft && tracking) {
-        // Only with a tool in the field: a sync here takes the topology change out of the soft family's own report.
+        // A manual region also needs to see grid edits before the stiff/soft classification.
         soft->sync(world);
         for (std::size_t r = 0; r < soft->region_count(); ++r) activeGids_.push_back(soft->active(static_cast<int>(r)));
     }

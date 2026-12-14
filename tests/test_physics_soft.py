@@ -872,3 +872,14 @@ def test_last_round_contact_change_is_counted_as_unconverged():
     report = soft.report('brain')
     assert report['roundIterations'] == [0]  # zero RHS until the row activates
     assert not report['converged'] and report['unconvergedTicks'] == 1
+
+
+def test_massless_detached_piece_under_one_contact_keeps_its_free_modes():
+    world, soft = coupon((2, 2, 2))
+    declare_all(soft, (2, 2, 2))
+    # With no other support, the minimum-motion solution at the centroid is a rigid translation.
+    soft.set_contacts('brain', np.array([[1., 1., 1.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
+    world.tick()
+    r = soft.report('brain')
+    assert r['converged'] and r['residual'] <= 1e-8
+    assert np.max(np.abs(soft.nodes('brain')['u'] - [0., 0., -.1])) < 1e-9
