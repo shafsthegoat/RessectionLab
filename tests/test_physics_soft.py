@@ -215,6 +215,17 @@ def test_polar_rotation_of_an_inverted_gradient_matches_the_reference_reflection
 
 # --- analytic coupons ------------------------------------------------------------------------------------------------
 
+def test_external_sync_reports_topology_change_for_exactly_one_step():
+    world, soft = coupon()
+    declare_all(soft, (8, 8, 8))
+    soft.sync(world)
+    soft.sync(world)  # another family querying an already current topology
+    world.tick()
+    assert soft.report('brain')['topologyChanged']
+    world.tick()
+    assert not soft.report('brain')['topologyChanged']
+
+
 def test_patch_test_reproduces_a_linear_field_exactly():
     size = (8, 8, 8)
     world, soft = coupon(size)

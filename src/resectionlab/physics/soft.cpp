@@ -112,6 +112,7 @@ struct Soft::Impl {
         std::vector<std::int64_t> pubDefKeys;
         std::vector<std::array<double, 3>> pubDefRows;
         RegionReport report;
+        bool pendingTopologyChange = false;   // external sync since the previous step
         std::vector<M3> rot;   // scratch
         std::shared_ptr<softsolve::Solver> solver = std::make_shared<softsolve::Solver>();
         bool solverTopo = false;                    // the solver's topology matches the pieces
@@ -1776,7 +1777,7 @@ void Soft::sync(World& world) {
     if (!grid) invalid("the world has no material grid");
     impl_->maxElements = params_.maxElements;
     for (auto& R : impl_->regions) {
-        if (impl_->sync_region(R, *grid)) R.report.topologyChanged = true;
+        if (impl_->sync_region(R, *grid)) R.pendingTopologyChange = R.report.topologyChanged = true;
     }
 }
 
@@ -1787,7 +1788,8 @@ void Soft::after_hands(World& world, double dt) {
     for (auto& R : impl_->regions) {
         const bool changed = impl_->sync_region(R, *grid);
         impl_->step(R, dt, params_);
-        R.report.topologyChanged = changed;
+        R.report.topologyChanged = changed || R.pendingTopologyChange;
+        R.pendingTopologyChange = false;
     }
 }
 
@@ -1800,6 +1802,7 @@ void Soft::restored(World&) {
         R.pubDefKeys.clear();
         R.pubDefRows.clear();
         R.report = RegionReport();
+        R.pendingTopologyChange = false;
     }
 }
 
