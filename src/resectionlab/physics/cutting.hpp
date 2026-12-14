@@ -24,7 +24,9 @@
 //    sample at its rest position); a row costs c = Gc + H t per unit area, Gc the label's cutting toughness and H t
 //    the plastic work of forcing the wedge (thickness t) through a material with indentation hardness H. t is the
 //    declared wedge (edge radius rho, included angle theta) at the depth of material on the blade's flanks behind the
-//    row, t = 2 rho + 2 depth tan(theta / 2), at most the part's cover. A label without Gc is a wall (never cut).
+//    row, t = 2 rho + 2 depth tan(theta / 2), at most the part's cover. The grid stores the full track, so the
+//    effective thickness for pricing and clearance is the cover diameter (at least H per volume). The
+//    bevel thickness is reported separately. A label without Gc is a wall (never cut).
 //    Moving the edge by a planar displacement d (in-plane translation and rotation about the blade normal) sweeps the
 //    area dA = sum over rows of length x max(0, n . motion) and costs W = sum of c dA. The hand drives through its
 //    coupling spring (stiffness k, kr; force within the cap): from the command offset D the trial pose takes the
@@ -35,8 +37,8 @@
 //    the force along the motion; pressing an inclined edge sinks it only while the normal force exceeds c x depth /
 //    tan(alpha); motion out of the blade plane is left to the contact family (the flat of the blade cuts nothing).
 //    The trial advances in steps of at most half a sub-sample of edge motion (re-probing the material after each),
-//    at most ``MAX_ADVANCE_MM`` per tick; a retained cuttable sample inside a sharp capsule at a trial pose is cleared
-//    (the kerf is the blade's own body where the edge has passed). It runs inside the contact stage after the hands move
+//    at most ``MAX_ADVANCE_MM`` per tick; a retained sample inside a sharp capsule spends its own label's paid volume
+//    (paid area times the cover width). It runs inside the contact stage after the hands move
 //    (``edges``), from the cut front (state: the continuous pose up to which the cut is paid, kept while the tool stays
 //    within a sub-sample of it) toward this tick's command; on static material the contact sweep then takes the tool to
 //    the trial pose in the blade plane (``Contact::set_target``), so the hand feels the law's force without latency.
@@ -96,6 +98,8 @@ struct HandCut {
     bool frontValid = false;
     std::string frontInstrument;
     Pose front;
+    // Swept volume paid for per label, valid only while continuing the same front.
+    std::map<std::uint16_t, double> kerfMm3;
     // reports of the last tick (archived so a restored world reports identically)
     std::string law;              // the law that removed material: sharpEdge, fragmentation, puncture, tear, or ""
     std::string reason;           // why a driven law removed nothing (NO_TISSUE_IN_CUTTING_REGION, BELOW_CUTTING_LOAD)
@@ -112,7 +116,7 @@ struct HandCut {
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 2;
+    static constexpr std::uint32_t VERSION = 3;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }

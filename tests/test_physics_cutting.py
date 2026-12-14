@@ -69,7 +69,7 @@ def blade(edge=4.5, radius=.25, edge_radius=.01, stiffness=2., cap=10.):
                     distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.))
 
 
-def coupon_scene(numbers, *, size=(20, 10, 2), plate=2, margin=3, tools=(), soft=None, spacing=1.):
+def coupon_scene(numbers, *, size=(20, 10, 2), plate=2, margin=3, tools=(), soft=None, spacing=1., support=None):
     """Label 1 (the coupon, ``numbers``) of ``size`` mm on label 2 (a rigid plate with no cutting parameters, ``plate``
     cells thick). RAS = (voxel + .5 - margin) * spacing: the coupon spans [0, size] mm, its top at z = size[2]."""
     n = [int(round(s / spacing)) for s in size]
@@ -82,7 +82,7 @@ def coupon_scene(numbers, *, size=(20, 10, 2), plate=2, margin=3, tools=(), soft
     affine[3, 3] = 1.
     affine[:3, 3] = (.5 - margin) * spacing
     affine[2, 3] -= pz * spacing
-    regions = [{'id': 1, 'material': 'soft_tissue', **numbers}, {'id': 2, 'material': 'bone'}]
+    regions = [{'id': 1, 'material': 'soft_tissue', **numbers}, {'id': 2, 'material': 'bone', **(support or {})}]
     material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
                 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
                 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
@@ -241,6 +241,25 @@ def test_b2_two_interpretations_two_scalp_toughness_values():
         for name, _ in classes[2:]:   # the law's outcome is monotonic in the force
             depths = [table[how, name, f]['depth'] for f in B2_FORCES]
             assert depths == sorted(depths)
+
+
+@pytest.mark.parametrize('force', B2_FORCES)
+def test_b2_fixed_coupon_under_a_deformable_layer(force):
+    """A second 20 x 10 x 2 block, tied A3 tissue, overlies the fixed B2 bone. The blade can spend
+    the work of opening the layer only on that layer. As in the original draw, contact is frictionless."""
+    soft = {'regions': [dict(name='scalp', labels=[1], youngPa=[22.5e6], poissonRatio=.45, prony=[],
+                             cellsPerElement=2, tiedLabels=[2], tiedPenaltyRatio=100., tensileTearStrain=.183)]}
+    scene = coupon_scene(params('scalp'), soft=soft, support=params('bone'), tools=[scalpel_entry()])
+    world = native.World(scene, hands(right=('scalpel', (0., 5., 2.6), scalpel_pose(45))))
+    for i in range(int(20 * world.rate_hz)):
+        p = world.contact.hand('right')['position']
+        drive(world, 'right', ((i + 1) / world.rate_hz, 5., p[2] - force / K_DRIVE))
+        world.tick()
+    retained = occupancy(world, (26, 16, 10), (3, 3, 3), (23, 13, 5))
+    assert retained.any(axis=2).all()
+    assert world.cutting.ledger()['removedByLabel'].get(2, 0) == 0
+    if force == 5.:
+        assert world.cutting.ledger()['removedByLabel'].get(1, 0) > 0
 
 
 def test_b2_outcome_flips_only_through_the_material_parameters():

@@ -122,6 +122,11 @@ void HandCut::save(Writer& w) const {
     w.f64(workNmm);
     w.f64(wedgeMm);
     w.vec3(edgeForce);
+    w.u64(kerfMm3.size());
+    for (const auto& [label, volume] : kerfMm3) {
+        w.u32(label);
+        w.f64(volume);
+    }
 }
 
 void HandCut::load(Reader& r, std::uint32_t version) {
@@ -157,6 +162,14 @@ void HandCut::load(Reader& r, std::uint32_t version) {
         workNmm = r.f64();
         wedgeMm = r.f64();
         edgeForce = r.vec3();
+    }
+    if (version >= 3) {
+        for (auto n = r.count(12); n; --n) {
+            const auto label = r.u32();
+            const auto volume = r.f64();
+            if (label > 65535 || !(volume >= 0.)) invalid("kerf");
+            kerfMm3[static_cast<std::uint16_t>(label)] = volume;
+        }
     }
 }
 
@@ -216,7 +229,7 @@ void Cutting::save(Writer& w) const {
 }
 
 void Cutting::load(Reader& r, std::uint32_t version) {
-    if (version != 1 && version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: cutting version");
+    if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: cutting version");
     std::array<HandCut, 2> hands;
     for (auto& h : hands) h.load(r, version);
     std::map<std::int64_t, std::uint32_t> lacerated;
@@ -465,6 +478,8 @@ struct EdgeRow {
     double cost = 0.;         // N/mm (J/mm^2 x 1e3): Gc + H t
     double wedge = 0.;        // t (mm)
     bool wall = false;
+    std::uint16_t label = 0;
+    double width = 0.;  // mm opened per unit cut area
 };
 
 }  // namespace
@@ -544,7 +559,11 @@ std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vect
                     }
                 }
                 row.wedge = std::min(2. * rho + 2. * depth * halfTan, tmax);
-                row.cost = Gc + H * row.wedge;
+                // The grid represents the full cover even at a thin bevel. The penetration
+                // tolerance delays a centre crossing but does not shrink the swept volume.
+                row.width = tmax;
+                row.cost = Gc + H * row.width;
+                row.label = label;
             }
             rows.push_back(row);
         };
@@ -607,6 +626,8 @@ void Cutting::sharp_edges(World& world, int slot) {
     const Plane P = plane_of(T.quaternion);
     // Continue from the cut front while the tool is within a sub-sample of it (the lattice holds the tool at most one
     // sub-sample from the continuous front); out of the blade plane the tool's own pose holds.
+    std::map<std::uint16_t, double> paid;
+    const double sample = sp.x * sp.y * sp.z / GRID_SAMPLES;
     if (h.frontValid && h.frontInstrument == hand.instrument) {
         Vec3 delta = h.front.position - T.position;
         delta = delta - P.nb * dot(delta, P.nb);
@@ -614,6 +635,7 @@ void Cutting::sharp_edges(World& world, int slot) {
         for (const auto& cap : posed(shape, T, aperture)) reach = std::max({reach, norm(cap.a - T.position), norm(cap.b - T.position)});
         const double turn = angle_between(h.front.quaternion, T.quaternion);
         if (norm(delta) + reach * turn <= hs + 2. * tol) {
+            paid.swap(h.kerfMm3);
             T.position = T.position + delta;
             if (turn > 0.) T.quaternion = unit(h.front.quaternion);
         }
@@ -684,7 +706,9 @@ void Cutting::sharp_edges(World& world, int slot) {
     auto material = [&](Vec3 q) -> std::uint16_t {
         std::int64_t cell;
         int sub;
-        if (!lookup(grid, rest_of(q), &cell, &sub)) return 0;
+        // A moving neighbour cannot displace a static interface in the inverse map.
+        if ((!lookup(grid, q, &cell, &sub) || softCells.count(cell)) &&
+            !lookup(grid, rest_of(q), &cell, &sub)) return 0;
         if (cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub))) return 0;
         if (softCells.count(cell)) onSoft = true;
         return grid.label(cell);
@@ -752,6 +776,7 @@ void Cutting::sharp_edges(World& world, int slot) {
             if (gd > 0.) {
                 area += rows[j].length * gd;
                 work += rows[j].cost * rows[j].length * gd;
+                paid[rows[j].label] += rows[j].width * rows[j].length * gd;
             }
         }
         T.position = T.position + (P.e1 * d[0] + P.e2 * d[1]) * sigma;
@@ -767,6 +792,9 @@ void Cutting::sharp_edges(World& world, int slot) {
             if (done[n]) continue;
             for (const auto i : sharp)
                 if (capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr) < -tol) {
+                    auto& volume = paid[grid.label(points[n].cell)];
+                    if (volume < sample) break;
+                    volume -= sample;
                     done[n] = 1;
                     cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
                                    static_cast<std::uint64_t>(points[n].sub));
@@ -780,6 +808,7 @@ void Cutting::sharp_edges(World& world, int slot) {
     h.frontValid = true;
     h.frontInstrument = hand.instrument;
     h.front = T;
+    h.kerfMm3.swap(paid);
     // On static material the tool goes where the law cut to (in the blade plane); out of the plane it follows the
     // command as before. On soft-active tissue (or held by soft rows) the contact family's admittance moves the tool.
     if (!c.soft && !onSoft) {
@@ -868,6 +897,8 @@ void Cutting::closing_jaws(World& world, int slot) {
     const int steps = std::max(1, static_cast<int>(std::ceil(travel / (.5 * hs))));
     std::vector<std::uint8_t> done(points.size(), 0);
     std::vector<std::pair<std::int64_t, int>> taken;
+    std::map<std::uint16_t, double> paidVolume;
+    const double sample = sp.x * sp.y * sp.z / GRID_SAMPLES;
     double reached = before, area = 0., work = 0., engaged = 0., least = INF, wedge = 0., load = 0.;
     bool any = false;
     for (int s = 1; s <= steps; ++s) {
@@ -901,6 +932,7 @@ void Cutting::closing_jaws(World& world, int slot) {
                 if (gd > 0.) {
                     stepArea += row.length * gd;
                     cost += row.cost * row.length * gd;
+                    paidVolume[row.label] += row.width * row.length * gd;
                 }
             }
             if (rowsLength > 0.) paid += grip * travelled / rowsLength;   // the grip times this edge's travel
@@ -917,6 +949,9 @@ void Cutting::closing_jaws(World& world, int slot) {
             if (done[n] || !materials_[grid.label(points[n].cell)].edgeCuttable) continue;
             for (const auto i : moving)
                 if (capsule_clearance(c1[i].a, c1[i].b, c1[i].radius, points[n].p, nullptr) < 0.) {
+                    auto& volume = paidVolume[grid.label(points[n].cell)];
+                    if (volume < sample) break;
+                    volume -= sample;
                     done[n] = 1;
                     cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
                                    static_cast<std::uint64_t>(points[n].sub));
