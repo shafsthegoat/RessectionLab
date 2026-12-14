@@ -7,7 +7,7 @@ import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.
 import type {PialDepthIndex} from './pialDepthIndex.ts';
 
 type Point = [number,number,number];
-type Cell = {pia:Int8Array|null; front:Int8Array|null};
+type Cell = {pia:Int8Array|null; front:Int8Array|null; sampled:boolean};
 export type NativeUpdate = {
   reset:boolean;
   tiles: Map<number,MaterialBandResult|null>;
@@ -55,7 +55,7 @@ export class NativeFrontTiles {
           (front??=new Int8Array(64).fill(127))[k]=-127;
         }
       }
-      this.cells.set(cell,{pia,front});
+      this.cells.set(cell,{pia,front,sampled:!!row[4]});
     }else this.cells.delete(cell);
     if(!front&&!old?.front)return;
     this.affected.add(cell);
@@ -125,7 +125,9 @@ export class NativeFrontTiles {
       const p=this.restPia(cell),[x,y,z]=point(cell,this.base.shape);
       let front=row?.front?.slice()??null;
       for(let s=0;s<64;s++){
-        if(row&&p&&p[s]>0)continue;
+        // The grid samples the solid even outside its rest mask. Replacing
+        // these samples by a rounded inward probe stepped an oblique lip.
+        if(row?.sampled || row&&p&&p[s]>0)continue;
         const X=x*4+(s>>4),Y=y*4+((s>>2)&3),Z=z*4+(s&3);
         let outside=0;
         for(const [i,j,k] of this.rays){

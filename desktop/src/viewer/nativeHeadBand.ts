@@ -146,7 +146,18 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
       else {
         const near = column[k]<0 || (next>=0 && next-k<k-column[k]) ? next : column[k];
         const from = start+near*stride[z];
-        uncut[q] = uncut[from]; nodeOwner[q] = nodeOwner[from];
+        let distance = uncut[from];
+        // Extrapolate the signed distance across the label-to-sheet gap.
+        // Copying the nearest value makes the lip follow jumps in the label
+        // height. Use the one-sided derivative only where it is measured.
+        const step = Math.sign(near-k), behind = from + step*stride[z];
+        if (fronts.has(nodeOwner[from]) && Math.abs(distance)<half*.99 &&
+            near+step>=0 && near+step<nz && fronts.has(nodeOwner[behind]) && Math.abs(uncut[behind])<half*.99) {
+          const slope = distance-uncut[behind];
+          const projected = distance+Math.abs(near-k)*slope;
+          distance = Math.max(distance>0 ? quantumMm : -half, Math.min(half, projected));
+        }
+        uncut[q] = distance; nodeOwner[q] = nodeOwner[from];
       }
       pia[q] = Math.min(roof-height[k], height[k]-floor)*spacingMm;
     }

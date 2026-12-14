@@ -1040,7 +1040,14 @@ on every uncut byte and both clamps. The scale cancels in an edge's zero crossin
 normalised gradient. Scalp, bone and dura use the declared distance in millimetres at every
 sample, including fully retained cells beside a cut. Their sheet clips and wall march share the
 same field. Rows without a stored distance still have the occupancy fallback. An authored
-opening stays with its exposure. The [sphere](materialBoundarySurface.test.mjs) and
+opening stays with its exposure. A measured front outside the pial mask still
+locates the intersection. Only unsampled gaps use the inward walk. At the head
+sheets the one-sided slope continues the front across a label gap where both
+distances are within the clamp. A retained surface sample stops the opening.
+The wall copies the clipped source edge by face and barycentric weights.
+The [curved-sheet tests](nativeRim.test.mjs) bound separation at 0.00001 mm,
+cut distance error at 0.025 mm and sheet height error at 0.003 mm for a sphere
+and capsule sampled at 0.25 mm. The [sphere](materialBoundarySurface.test.mjs) and
 [bore](nativeHeadBand.test.mjs) checks require vertex errors below 0.05 mm on 1 mm grids.
 
 **Native cortical edits.** The [episode decoder](../surgical-episode.ts) keeps the checked keyed

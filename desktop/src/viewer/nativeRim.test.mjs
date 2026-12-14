@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {MaterialBandCore} from './materialBoundaryCore.ts';
+import {directedLoops} from './materialBoundarySurface.ts';
+
+const n=4, shape=[24,16,16], quantumMm=.125/127;
+const id=(x,y,z)=>(x*16+y)*16+z;
+const height=(x,y)=>8.18+.028*(x-8)**2-.014*(y-8)**2;
+const sheet={positions:[],normals:[],triangles:[]};
+for(let i=0;i<=56;i++)for(let j=0;j<=40;j++){
+  const x=i*.4,y=j*.4,v=i*41+j;
+  sheet.positions.push(x,y,height(x,y));
+  sheet.normals.push(-.056*(x-8),.028*(y-8),1);
+  if(i&&j)sheet.triangles.push(v-42,v-1,v,v-42,v,v-41);
+}
+const pial={positions:Float32Array.from(sheet.positions),normals:Float32Array.from(sheet.normals),triangles:Uint32Array.from(sheet.triangles)};
+const init={n,shape,spacingMm:1,labels:new Uint16Array(24*16*16).fill(7),pialRegions:[7],
+  regions:[{id:7,name:'brain',material:'soft_tissue'}],outward:[.33,-.26,1],pial};
+const request=rows=>({rows,quantumMm,uncutQuantumMm:.5/127,law:'pia-clipped-v2',nativeFront:true,digest:'rim'});
+const centreX=(x,len)=>Math.min(8+len,Math.max(8-len,x));
+const vector=([x,y,z],len)=>[centreX(x,len)-x,8.12-y,7.68-z];
+function removal(len,radius) {
+  const rows=[];
+  for(let x=3;x<=13;x++)for(let y=5;y<=11;y++)for(let z=5;z<=11;z++){
+    const front=new Int8Array(64),pia=new Int8Array(64),words=[0,0];
+    for(let s=0;s<64;s++){
+      const a=x+(s>>4)/4-.375,b=y+(s>>2&3)/4-.375,c=z+(s&3)/4-.375;
+      const d=Math.hypot(...vector([a,b,c],len))-radius;
+      front[s]=Math.max(-127,Math.min(127,Math.round(d*254))) || (d>0?1:-1);
+      pia[s]=Math.max(-127,Math.min(127,Math.round((height(a,b)-c)/quantumMm)));
+      if(pia[s]>0&&d>0)words[s>>5]|=1<<(s&31);
+    }
+    rows.push([id(x,y,z),7,words.map(w=>w>>>0),pia.every(v=>v===127)?null:Buffer.from(pia).toString('base64'),
+      front.every(v=>v===127)?null:Buffer.from(front).toString('base64')]);
+  }
+  return rows;
+}
+function patchPoint(patch,v){
+  const {positions,triangles}=pial;
+  return [0,1,2].map(a=>[0,1,2].reduce((s,k)=>s+patch.bary[3*v+k]*positions[3*triangles[3*patch.face[v]+k]+a],0));
+}
+const point=(p,v)=>Array.from(p.subarray(3*v,3*v+3));
+for(const [len,r] of [[0,1.84],[1.66,1.42]])test('native '+(len?'capsule':'sphere')+' intersects the curved sheet on a common rim',t=>{
+  const band=new MaterialBandCore(init).build(request(removal(len,r)));
+  const loops=directedLoops(band.patch.triangles,()=>true).map(loop=>loop.map(v=>patchPoint(band.patch,v)));
+  const residual=p=>Math.abs(Math.hypot(...vector(p,len))-r);
+  const sheetEdge=loops.sort((a,b)=>Math.max(...a.map(residual))-Math.max(...b.map(residual)))[0];
+  const walls=directedLoops(band.wall, v=>band.pialFace[v]>=0);
+  assert.equal(walls.length,1);
+  const wallEdge=walls[0].map(v=>point(band.positions,v));
+  assert.ok(sheetEdge.length>50);
+  assert.equal(wallEdge.length,sheetEdge.length);
+  const gap=Math.max(...sheetEdge.map(p=>Math.min(...wallEdge.map(q=>Math.hypot(...p.map((x,a)=>x-q[a]))))));
+  const all=sheetEdge.concat(wallEdge);
+  const front=Math.max(...all.map(residual)),surface=Math.max(...all.map(([x,y,z])=>Math.abs(height(x,y)-z)));
+  t.diagnostic(JSON.stringify({points:wallEdge.length,gap,front,surface}));
+  assert.ok(gap<1e-5 && front<.025 && surface<.003);
+  for(const p of all)if(p.every(x=>Math.abs((x+.375)*4-Math.round((x+.375)*4))<1e-5))assert.ok(residual(p)<1e-5);
+});
