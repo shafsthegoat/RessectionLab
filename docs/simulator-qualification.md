@@ -543,10 +543,11 @@ with their evidence, and the experimental dispersion. The dispersion sits beside
 Results go to `testcases/outputs/sandbox-20261214/q1/` (git-ignored); `--merge` assembles `results.json` and
 `results.md`. [`tests/test_physics_reference.py`](../tests/test_physics_reference.py) asserts today's status of the
 fast cases, so a regression or an improvement fails it. No law, default or tolerance was changed and nothing was tuned.
-The binary was built from the committed physics sources and did not change during the runs (one binary digest in
-`results.json`). Other implementers' uncommitted edits made the receipt stale: `physics/runner.cpp` and `runner.hpp`
-throughout, and later `bindings.cpp`, `contact.*` and `soft.cpp`. The numbers were therefore taken with
-`RESECTIONLAB_PHYSICS_STALE_SOURCES=1`, and `results.json` lists the files that differed. Every soft solve converged unless a row says otherwise.
+Every number below was taken on the build of the committed physics sources (binary `d9da6a23`). Other
+implementers rebuilt the extension during the runs. A5 and A1d were rerun on two later builds (`29513dc4`, `2985d5f2`)
+that held another implementer's uncommitted contact and soft edits, and their values were identical. The A5 rerun
+reports a stale receipt, so it was taken with `RESECTIONLAB_PHYSICS_STALE_SOURCES=1`. `results.json` lists the binary
+of each case's file. Every soft solve converged unless a row says otherwise.
 
 | Case | Role | Metric | Value | Gate | Status | Resolution | Change dt/2, h/2 | Reference evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
