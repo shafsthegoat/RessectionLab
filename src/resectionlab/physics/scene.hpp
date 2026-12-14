@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "math.hpp"
+#include "soft_input.hpp"
 
 namespace resectionlab::physics {
 
@@ -57,6 +58,7 @@ struct SceneInput {
     std::vector<LabelEntry> labelTable;       // sorted by label
     std::vector<InstrumentEntry> instruments; // in catalogue order
     std::optional<MaterialSceneInput> material;
+    std::optional<SoftSceneInput> soft;       // the soft-tissue regions and the registered pial vertices (unit U2)
 };
 
 class Scene {
@@ -74,6 +76,8 @@ public:
     const InstrumentEntry* instrument(const std::string& id) const;
     // The material grid's immutable inputs, or nullptr (validated by ``build``).
     const MaterialSceneInput* material() const { return material_ ? &*material_ : nullptr; }
+    // The soft-tissue family's immutable inputs (soft_input.hpp), or nullptr.
+    const SoftSceneInput* soft() const { return soft_ ? &*soft_ : nullptr; }
     const std::string& digest() const { return digest_; }
 
     Vec3 to_ras(Vec3 voxel) const;
@@ -88,6 +92,7 @@ private:
     std::vector<LabelEntry> label_table_;
     std::vector<InstrumentEntry> instruments_;
     std::optional<MaterialSceneInput> material_;
+    std::optional<SoftSceneInput> soft_;
     std::string digest_;
 };
 

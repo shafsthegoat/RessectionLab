@@ -1,0 +1,1881 @@
+#include "soft.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+#include "archive.hpp"
+
+namespace resectionlab::physics {
+
+namespace {
+
+[[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument("PHYSICS_SOFT_INVALID: " + what); }
+
+inline int popcount64(std::uint64_t v) { return __builtin_popcountll(v); }
+
+using hex8::M3;
+
+struct LabelCount {
+    std::int32_t slot = 0;
+    std::int64_t count = 0;
+};
+
+struct Piece {
+    std::int64_t gid = 0;
+    std::int32_t anchor = 0;
+    std::int64_t count = 0;
+    std::vector<std::uint64_t> bits;
+    std::vector<LabelCount> labels;   // retained samples per label slot, ascending slots
+    double stiffness = 1., mu = 0., kappa = 0., massKg = 0.;
+    std::array<std::int32_t, 8> nodes{};
+    std::vector<double> z;            // branches x 24
+};
+
+struct Embedding {
+    std::int32_t piece = -1;
+    double w[8] = {};
+};
+
+}  // namespace
+
+struct Soft::Impl {
+    struct Region {
+        const SoftRegionInput* in = nullptr;
+        int s = 2, m = 8, words = 8;
+        std::array<std::int64_t, 3> E{}, NL{};
+        hex8::Reference ref;
+        std::vector<std::int16_t> slot;      // label -> index in in->labels, -1
+        std::vector<std::uint8_t> sliding;   // label -> 1 when a sliding label
+        std::vector<double> muFull;          // per slot, N/mm^2
+        std::vector<double> ratios, taus;
+        std::array<Vec3, 3> normal{};
+        std::array<double, 3> area{}, height{};
+        double edgeMax = 0.;
+        std::vector<std::pair<std::int64_t, std::int32_t>> pialByElement;   // (gid, pial input index), sorted
+
+        // --- state ---
+        std::vector<double> density;         // per slot, kg/m^3
+        bool declared = false;
+        Vec3 centre, half;
+        std::vector<Piece> pieces;           // canonical (gid, anchor)
+        std::vector<std::int64_t> nodeLattice;
+        std::vector<std::int64_t> nodeRep;   // the lowest slot (piece * 8 + corner) of the node
+        std::vector<double> u, v;            // 3 per node
+        std::map<std::int64_t, PointLoad> loads;
+        std::map<std::int64_t, HoldSpring> holds;
+        std::map<std::int64_t, DirichletRow> dirichlet;
+        std::vector<ContactRow> contacts;
+        ExposureLedger exposure;
+        std::uint64_t unconverged = 0;
+
+        // --- derived ---
+        std::vector<std::int64_t> candidates;   // box elements, sorted
+        bool topoValid = false, fullCheck = true;
+        std::uint64_t syncedRevision = 0;
+        std::vector<Vec3> nodeRest;
+        std::vector<double> robin;              // per node, N/mm
+        std::vector<M3> slide;                  // per node
+        std::vector<double> nodeMassKg;
+        std::vector<std::int32_t> component;    // per node
+        std::vector<std::uint8_t> componentStatic;   // supported by far field or sliding
+        bool embValid = false;
+        std::vector<std::int32_t> pialIndex;    // into the scene's pial input
+        std::vector<Embedding> pialEmb;
+        std::vector<std::int64_t> defCell;      // ascending
+        std::vector<Embedding> defEmb;
+        // published (never state)
+        std::vector<std::int64_t> pubPialKeys;
+        std::vector<std::array<std::uint32_t, 4>> pubPialRows;
+        std::vector<std::int64_t> pubDefKeys;
+        std::vector<std::array<double, 3>> pubDefRows;
+        RegionReport report;
+        std::vector<M3> rot;   // scratch
+    };
+
+    std::shared_ptr<const Scene> scene;
+    std::vector<Region> regions;
+    bool publishedOnce = false;
+
+    // ---------------------------------------------------------------------------------------------- lattice helpers
+
+    static std::array<std::int64_t, 3> eijk(const Region& R, std::int64_t gid) {
+        const std::int64_t c = gid % R.E[2], b = (gid / R.E[2]) % R.E[1], a = gid / (R.E[2] * R.E[1]);
+        return {a, b, c};
+    }
+    static std::int64_t gid_of(const Region& R, std::int64_t a, std::int64_t b, std::int64_t c) {
+        return (a * R.E[1] + b) * R.E[2] + c;
+    }
+    static std::int64_t node_id(const Region& R, std::int64_t a, std::int64_t b, std::int64_t c) {
+        return (a * R.NL[1] + b) * R.NL[2] + c;
+    }
+    std::int64_t cell_of(std::int64_t i, std::int64_t j, std::int64_t k) const {
+        const auto& sh = scene->shape();
+        return (i * sh[1] + j) * sh[2] + k;
+    }
+    static int local(const Region& R, int x, int y, int z) { return (x * R.m + y) * R.m + z; }
+    static bool bit(const std::vector<std::uint64_t>& bits, int index) {
+        return (bits[static_cast<std::size_t>(index >> 6)] >> (index & 63)) & 1u;
+    }
+    static void set_bit(std::vector<std::uint64_t>& bits, int index) {
+        bits[static_cast<std::size_t>(index >> 6)] |= std::uint64_t(1) << (index & 63);
+    }
+
+    Vec3 node_rest(const Region& R, std::int64_t lattice) const {
+        const std::int64_t c = lattice % R.NL[2], b = (lattice / R.NL[2]) % R.NL[1], a = lattice / (R.NL[2] * R.NL[1]);
+        return scene->to_ras({double(a * R.s) - .5, double(b * R.s) - .5, double(c * R.s) - .5});
+    }
+
+    // Retained region sub-samples of element ``gid`` from the grid (bits of local samples).
+    std::vector<std::uint64_t> element_bits(const Region& R, const MaterialGrid& grid, std::int64_t gid) const {
+        std::vector<std::uint64_t> bits(static_cast<std::size_t>(R.words), 0);
+        const auto e = eijk(R, gid);
+        const auto& sh = scene->shape();
+        const auto& labels = scene->labels();
+        for (int ci = 0; ci < R.s; ++ci)
+            for (int cj = 0; cj < R.s; ++cj)
+                for (int ck = 0; ck < R.s; ++ck) {
+                    const std::int64_t i = e[0] * R.s + ci, j = e[1] * R.s + cj, k = e[2] * R.s + ck;
+                    if (i >= sh[0] || j >= sh[1] || k >= sh[2]) continue;
+                    const std::int64_t cell = cell_of(i, j, k);
+                    if (R.slot[labels[static_cast<std::size_t>(cell)]] < 0) continue;
+                    const std::uint64_t mask = grid.mask(cell);
+                    if (!mask) continue;
+                    for (int sub = 0; sub < 64; ++sub)
+                        if ((mask >> sub) & 1u) {
+                            const int a = sub >> 4, b = (sub >> 2) & 3, c = sub & 3;
+                            set_bit(bits, local(R, ci * 4 + a, cj * 4 + b, ck * 4 + c));
+                        }
+                }
+        return bits;
+    }
+
+    // The source cell of a local sample of element ``e``.
+    std::int64_t sample_cell(const Region& R, const std::array<std::int64_t, 3>& e, int x, int y, int z) const {
+        return cell_of(e[0] * R.s + x / 4, e[1] * R.s + y / 4, e[2] * R.s + z / 4);
+    }
+
+    // Face-connected components of ``bits`` in anchor order.
+    std::vector<Piece> split(const Region& R, std::int64_t gid, const std::vector<std::uint64_t>& bits) const {
+        std::vector<Piece> out;
+        const int total = R.m * R.m * R.m;
+        bool full = true;
+        for (int w = 0; w < R.words; ++w)
+            if (bits[static_cast<std::size_t>(w)] != ~std::uint64_t(0)) full = false;
+        if (full) {
+            Piece p;
+            p.gid = gid;
+            p.anchor = 0;
+            p.bits = bits;
+            out.push_back(std::move(p));
+            return out;
+        }
+        std::vector<std::uint64_t> seen(static_cast<std::size_t>(R.words), 0);
+        std::vector<int> stack;
+        for (int start = 0; start < total; ++start) {
+            if (!bit(bits, start) || bit(seen, start)) continue;
+            Piece p;
+            p.gid = gid;
+            p.anchor = start;
+            p.bits.assign(static_cast<std::size_t>(R.words), 0);
+            stack.assign(1, start);
+            set_bit(seen, start);
+            while (!stack.empty()) {
+                const int at = stack.back();
+                stack.pop_back();
+                set_bit(p.bits, at);
+                const int z = at % R.m, y = (at / R.m) % R.m, x = at / (R.m * R.m);
+                const int nb[6][3] = {{x - 1, y, z}, {x + 1, y, z}, {x, y - 1, z}, {x, y + 1, z}, {x, y, z - 1}, {x, y, z + 1}};
+                for (const auto& n : nb) {
+                    if (n[0] < 0 || n[1] < 0 || n[2] < 0 || n[0] >= R.m || n[1] >= R.m || n[2] >= R.m) continue;
+                    const int idx = local(R, n[0], n[1], n[2]);
+                    if (bit(bits, idx) && !bit(seen, idx)) {
+                        set_bit(seen, idx);
+                        stack.push_back(idx);
+                    }
+                }
+            }
+            out.push_back(std::move(p));
+        }
+        return out;
+    }
+
+    // Count, label statistics, stiffness fraction and moduli of a piece (from its bits and the scene labels).
+    void measure(const Region& R, Piece& p) const {
+        const auto e = eijk(R, p.gid);
+        const auto& labels = scene->labels();
+        std::vector<std::int64_t> per_slot(R.in->labels.size(), 0);
+        std::vector<double> area[3];
+        for (auto& a : area) a.assign(static_cast<std::size_t>(R.m), 0.);
+        p.count = 0;
+        for (int x = 0; x < R.m; ++x)
+            for (int y = 0; y < R.m; ++y)
+                for (int z = 0; z < R.m; ++z) {
+                    if (!bit(p.bits, local(R, x, y, z))) continue;
+                    ++p.count;
+                    area[0][static_cast<std::size_t>(x)] += 1.;
+                    area[1][static_cast<std::size_t>(y)] += 1.;
+                    area[2][static_cast<std::size_t>(z)] += 1.;
+                    const auto label = labels[static_cast<std::size_t>(sample_cell(R, e, x, y, z))];
+                    if (R.slot[label] < 0) invalid("a piece sample outside the region's labels");
+                    per_slot[static_cast<std::size_t>(R.slot[label])] += 1;
+                }
+        p.labels.clear();
+        double mu_sum = 0.;
+        for (std::size_t s = 0; s < per_slot.size(); ++s)
+            if (per_slot[s]) {
+                p.labels.push_back({static_cast<std::int32_t>(s), per_slot[s]});
+                mu_sum += R.muFull[s] * static_cast<double>(per_slot[s]);
+            }
+        const double mm = static_cast<double>(R.m) * R.m;
+        double stiffness = 1.;
+        for (int axis = 0; axis < 3; ++axis) {
+            double spans = 0., inverse = 0.;
+            for (int k = 0; k < R.m; ++k) {
+                const double fraction = area[axis][static_cast<std::size_t>(k)] / mm;
+                if (fraction > 0.) {
+                    spans += 1.;
+                    inverse += 1. / fraction;
+                }
+            }
+            const double value = spans / R.m * spans / inverse;
+            stiffness = std::min(stiffness, value);
+        }
+        p.stiffness = stiffness;
+        p.mu = (p.count ? mu_sum / static_cast<double>(p.count) : 0.) * stiffness;
+        p.kappa = hex8::lame_to_bulk(p.mu, R.in->poissonRatio);
+        mass(R, p);
+    }
+
+    void mass(const Region& R, Piece& p) const {
+        double rho = 0.;
+        for (const auto& lc : p.labels) rho += R.density[static_cast<std::size_t>(lc.slot)] * static_cast<double>(lc.count);
+        const double samples = static_cast<double>(R.m) * R.m * R.m;
+        p.massKg = rho / samples * R.ref.volume * 1e-9;   // (kg/m^3) x mm^3 x retained fraction
+    }
+
+    // Whether a sample of ``a`` on its face layer (axis, high side) faces a retained sample of ``b`` on its low side.
+    bool linked(const Region& R, const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b, int axis) const {
+        for (int i = 0; i < R.m; ++i)
+            for (int j = 0; j < R.m; ++j) {
+                int ca[3], cb[3];
+                const int o1 = axis == 0 ? 1 : 0, o2 = axis == 2 ? 1 : 2;
+                ca[axis] = R.m - 1; cb[axis] = 0;
+                ca[o1] = cb[o1] = i; ca[o2] = cb[o2] = j;
+                if (bit(a, local(R, ca[0], ca[1], ca[2])) && bit(b, local(R, cb[0], cb[1], cb[2]))) return true;
+            }
+        return false;
+    }
+
+    // --------------------------------------------------------------------------------------------- active set
+
+    void candidates_of(Region& R) const {
+        R.candidates.clear();
+        if (!R.declared) return;
+        // Element centres inside the RAS box: scan the voxel bounding box of the box's corners.
+        double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+        for (int c = 0; c < 8; ++c) {
+            const Vec3 p{R.centre.x + (c & 4 ? R.half.x : -R.half.x), R.centre.y + (c & 2 ? R.half.y : -R.half.y),
+                         R.centre.z + (c & 1 ? R.half.z : -R.half.z)};
+            const Vec3 v = scene->to_voxel(p);
+            const double q[3] = {(v.x + .5) / R.s, (v.y + .5) / R.s, (v.z + .5) / R.s};
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], q[a]);
+                hi[a] = std::max(hi[a], q[a]);
+            }
+        }
+        std::int64_t from[3], to[3];
+        for (int a = 0; a < 3; ++a) {
+            from[a] = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(lo[a])) - 1);
+            to[a] = std::min<std::int64_t>(R.E[a] - 1, static_cast<std::int64_t>(std::floor(hi[a])) + 1);
+        }
+        for (std::int64_t a = from[0]; a <= to[0]; ++a)
+            for (std::int64_t b = from[1]; b <= to[1]; ++b)
+                for (std::int64_t c = from[2]; c <= to[2]; ++c) {
+                    const Vec3 centre = scene->to_ras({(a + .5) * R.s - .5, (b + .5) * R.s - .5, (c + .5) * R.s - .5});
+                    if (std::fabs(centre.x - R.centre.x) <= R.half.x && std::fabs(centre.y - R.centre.y) <= R.half.y &&
+                        std::fabs(centre.z - R.centre.z) <= R.half.z)
+                        R.candidates.push_back(gid_of(R, a, b, c));
+                }
+    }
+
+    // Bring a region's topology up to date with the grid; true when it changed.
+    bool sync_region(Region& R, const MaterialGrid& grid) {
+        std::vector<std::int64_t> dirty;
+        bool all = R.fullCheck || !R.topoValid;
+        if (!all && grid.revision() != R.syncedRevision) {
+            const auto since = grid.changes_since(R.syncedRevision);
+            if (since.overflow) {
+                all = true;
+            } else {
+                for (auto cell : since.cells) {
+                    const auto ijk = grid.index(cell);
+                    const auto gid = gid_of(R, ijk[0] / R.s, ijk[1] / R.s, ijk[2] / R.s);
+                    if (std::binary_search(R.candidates.begin(), R.candidates.end(), gid)) dirty.push_back(gid);
+                }
+                std::sort(dirty.begin(), dirty.end());
+                dirty.erase(std::unique(dirty.begin(), dirty.end()), dirty.end());
+            }
+        }
+        R.syncedRevision = grid.revision();
+        R.fullCheck = false;
+        if (!all && dirty.empty()) {
+            if (!R.topoValid) derive(R, grid);
+            return false;
+        }
+        std::vector<Piece> next;
+        std::size_t old = 0;
+        for (auto gid : R.candidates) {
+            while (old < R.pieces.size() && R.pieces[old].gid < gid) ++old;
+            const std::size_t first = old;
+            while (old < R.pieces.size() && R.pieces[old].gid == gid) ++old;
+            const bool redo = all || std::binary_search(dirty.begin(), dirty.end(), gid);
+            if (!redo) {
+                for (std::size_t p = first; p < old; ++p) next.push_back(R.pieces[p]);
+                continue;
+            }
+            auto parts = split(R, gid, element_bits(R, grid, gid));
+            for (auto& p : parts) next.push_back(std::move(p));
+        }
+        // Unchanged topology: the same (gid, anchor, bits) sequence.
+        bool same = next.size() == R.pieces.size();
+        for (std::size_t p = 0; same && p < next.size(); ++p)
+            same = next[p].gid == R.pieces[p].gid && next[p].anchor == R.pieces[p].anchor && next[p].bits == R.pieces[p].bits;
+        if (same) {
+            if (!R.topoValid) derive(R, grid);
+            return false;
+        }
+        std::int64_t elements = 0;
+        for (std::size_t p = 0; p < next.size(); ++p)
+            if (!p || next[p].gid != next[p - 1].gid) ++elements;
+        if (elements > maxElements)
+            invalid("region " + R.in->name + ": " + std::to_string(elements) + " active elements exceed the budget");
+        install(R, grid, std::move(next));
+        return true;
+    }
+
+    std::int64_t maxElements = 8000;
+
+    // Replace the pieces, carrying u, v and the Prony memories by parent piece (the old piece that held the anchor).
+    void install(Region& R, const MaterialGrid& grid, std::vector<Piece> next) {
+        const std::size_t branches = R.ratios.size();
+        std::vector<std::int32_t> parent(next.size(), -1);
+        for (std::size_t p = 0; p < next.size(); ++p) {
+            const auto range = std::equal_range(R.pieces.begin(), R.pieces.end(), next[p].gid,
+                                                [](const auto& a, const auto& b) {
+                                                    if constexpr (std::is_same_v<std::decay_t<decltype(a)>, Piece>) return a.gid < b;
+                                                    else return a < b.gid;
+                                                });
+            for (auto it = range.first; it != range.second; ++it)
+                if (bit(it->bits, next[p].anchor)) {
+                    parent[p] = static_cast<std::int32_t>(it - R.pieces.begin());
+                    break;
+                }
+        }
+        for (std::size_t p = 0; p < next.size(); ++p) {
+            measure(R, next[p]);
+            if (parent[p] >= 0) next[p].z = R.pieces[static_cast<std::size_t>(parent[p])].z;
+            if (next[p].z.size() != branches * 24) next[p].z.assign(branches * 24, 0.);
+        }
+        std::vector<std::int64_t> lattice, rep;
+        std::vector<std::vector<std::int32_t>> members;
+        number_nodes(R, next, &lattice, &rep, &members);
+        std::vector<double> u(lattice.size() * 3, 0.), v(lattice.size() * 3, 0.);
+        for (std::size_t n = 0; n < members.size(); ++n)
+            for (auto slot : members[n]) {
+                const auto pp = parent[static_cast<std::size_t>(slot / 8)];
+                if (pp < 0) continue;
+                const auto old = R.pieces[static_cast<std::size_t>(pp)].nodes[static_cast<std::size_t>(slot % 8)];
+                for (int i = 0; i < 3; ++i) {
+                    u[3 * n + i] = R.u[3 * static_cast<std::size_t>(old) + i];
+                    v[3 * n + i] = R.v[3 * static_cast<std::size_t>(old) + i];
+                }
+                break;
+            }
+        R.pieces = std::move(next);
+        R.nodeLattice = std::move(lattice);
+        R.nodeRep = std::move(rep);
+        R.u = std::move(u);
+        R.v = std::move(v);
+        derive(R, grid);
+    }
+
+    // Nodes of a piece list: union of corner slots across linked faces; canonical order (lattice id, lowest slot).
+    void number_nodes(const Region& R, std::vector<Piece>& pieces, std::vector<std::int64_t>* lattice,
+                      std::vector<std::int64_t>* rep, std::vector<std::vector<std::int32_t>>* members) const {
+        const std::size_t slots = pieces.size() * 8;
+        std::vector<std::int32_t> up(slots);
+        std::iota(up.begin(), up.end(), 0);
+        const auto find = [&](std::int32_t x) {
+            while (up[static_cast<std::size_t>(x)] != x) {
+                up[static_cast<std::size_t>(x)] = up[static_cast<std::size_t>(up[static_cast<std::size_t>(x)])];
+                x = up[static_cast<std::size_t>(x)];
+            }
+            return x;
+        };
+        const auto unite = [&](std::int32_t a, std::int32_t b) {
+            a = find(a);
+            b = find(b);
+            if (a == b) return;
+            if (a < b) up[static_cast<std::size_t>(b)] = a;
+            else up[static_cast<std::size_t>(a)] = b;
+        };
+        const auto by_gid = [&](std::int64_t gid) {
+            return std::equal_range(pieces.begin(), pieces.end(), gid, [](const auto& a, const auto& b) {
+                if constexpr (std::is_same_v<std::decay_t<decltype(a)>, Piece>) return a.gid < b;
+                else return a < b.gid;
+            });
+        };
+        for (std::size_t p = 0; p < pieces.size(); ++p) {
+            const auto e = eijk(R, pieces[p].gid);
+            for (int axis = 0; axis < 3; ++axis) {
+                if (e[static_cast<std::size_t>(axis)] + 1 >= R.E[static_cast<std::size_t>(axis)]) continue;
+                auto n = e;
+                n[static_cast<std::size_t>(axis)] += 1;
+                const auto range = by_gid(gid_of(R, n[0], n[1], n[2]));
+                for (auto it = range.first; it != range.second; ++it) {
+                    if (!linked(R, pieces[p].bits, it->bits, axis)) continue;
+                    const auto q = static_cast<std::int32_t>(it - pieces.begin());
+                    for (int c = 0; c < 8; ++c) {
+                        if (hex8::CORNER[c][axis] != 1) continue;
+                        const int d = c - (axis == 0 ? 4 : axis == 1 ? 2 : 1);
+                        unite(static_cast<std::int32_t>(p * 8 + static_cast<std::size_t>(c)), q * 8 + d);
+                    }
+                }
+            }
+        }
+        // Nodes: distinct roots, ordered by (lattice id, root).
+        std::vector<std::pair<std::int64_t, std::int32_t>> keys;
+        std::vector<std::int32_t> root(slots);
+        for (std::size_t s = 0; s < slots; ++s) {
+            root[s] = find(static_cast<std::int32_t>(s));
+            if (root[s] == static_cast<std::int32_t>(s)) {
+                const auto e = eijk(R, pieces[s / 8].gid);
+                const int c = static_cast<int>(s % 8);
+                keys.emplace_back(node_id(R, e[0] + hex8::CORNER[c][0], e[1] + hex8::CORNER[c][1], e[2] + hex8::CORNER[c][2]),
+                                  static_cast<std::int32_t>(s));
+            }
+        }
+        std::sort(keys.begin(), keys.end());
+        std::vector<std::int32_t> index_of(slots, -1);
+        lattice->resize(keys.size());
+        rep->resize(keys.size());
+        members->assign(keys.size(), {});
+        for (std::size_t n = 0; n < keys.size(); ++n) {
+            (*lattice)[n] = keys[n].first;
+            (*rep)[n] = keys[n].second;
+            index_of[static_cast<std::size_t>(keys[n].second)] = static_cast<std::int32_t>(n);
+        }
+        for (std::size_t s = 0; s < slots; ++s) {
+            const auto n = index_of[static_cast<std::size_t>(root[s])];
+            pieces[s / 8].nodes[s % 8] = n;
+            (*members)[static_cast<std::size_t>(n)].push_back(static_cast<std::int32_t>(s));
+        }
+    }
+
+    // Supports, masses and components of the current topology.
+    void derive(Region& R, const MaterialGrid& grid) {
+        const std::size_t N = R.nodeLattice.size();
+        R.nodeRest.resize(N);
+        for (std::size_t n = 0; n < N; ++n) R.nodeRest[n] = node_rest(R, R.nodeLattice[n]);
+        R.robin.assign(N, 0.);
+        R.slide.assign(N, M3{});
+        R.nodeMassKg.assign(N, 0.);
+        std::vector<std::int64_t> gids;
+        for (const auto& p : R.pieces)
+            if (gids.empty() || gids.back() != p.gid) gids.push_back(p.gid);
+        std::map<std::int64_t, std::vector<std::uint64_t>> outside;   // inactive neighbours' bits
+        const auto& labels = scene->labels();
+        const auto& sh = scene->shape();
+        std::vector<double> muArea(N, 0.);
+        for (auto& p : R.pieces) {
+            const auto e = eijk(R, p.gid);
+            for (int c = 0; c < 8; ++c) R.nodeMassKg[static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)])] += p.massKg / 8.;
+            for (int axis = 0; axis < 3; ++axis)
+                for (int side = 0; side < 2; ++side) {
+                    auto n = e;
+                    n[static_cast<std::size_t>(axis)] += side ? 1 : -1;
+                    const bool inside = n[static_cast<std::size_t>(axis)] >= 0 && n[static_cast<std::size_t>(axis)] < R.E[static_cast<std::size_t>(axis)];
+                    // Far field: the neighbour is not active and holds facing region material.
+                    if (inside) {
+                        const auto ngid = gid_of(R, n[0], n[1], n[2]);
+                        if (!std::binary_search(gids.begin(), gids.end(), ngid)) {
+                            auto found = outside.find(ngid);
+                            if (found == outside.end()) found = outside.emplace(ngid, element_bits(R, grid, ngid)).first;
+                            const bool facing = side ? linked(R, p.bits, found->second, axis) : linked(R, found->second, p.bits, axis);
+                            if (facing)
+                                for (int c = 0; c < 8; ++c)
+                                    if (hex8::CORNER[c][axis] == side)
+                                        muArea[static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)])] += p.mu * R.area[static_cast<std::size_t>(axis)] / 4.;
+                        }
+                    }
+                    // Sliding: a retained face sample whose neighbouring source cell across the face is a sliding label.
+                    bool touch = false;
+                    const int layer = side ? R.m - 1 : 0;
+                    for (int i = 0; i < R.m && !touch; ++i)
+                        for (int j = 0; j < R.m && !touch; ++j) {
+                            int x[3];
+                            const int o1 = axis == 0 ? 1 : 0, o2 = axis == 2 ? 1 : 2;
+                            x[axis] = layer; x[o1] = i; x[o2] = j;
+                            if (!bit(p.bits, local(R, x[0], x[1], x[2]))) continue;
+                            std::int64_t cell[3] = {e[0] * R.s + x[0] / 4, e[1] * R.s + x[1] / 4, e[2] * R.s + x[2] / 4};
+                            cell[axis] += side ? 1 : -1;
+                            if (cell[axis] < 0 || cell[axis] >= sh[static_cast<std::size_t>(axis)]) continue;
+                            if (R.sliding[labels[static_cast<std::size_t>(cell_of(cell[0], cell[1], cell[2]))]]) touch = true;
+                        }
+                    if (touch) {
+                        const double k = R.in->slidingPenaltyRatio * p.mu * R.area[static_cast<std::size_t>(axis)] /
+                                         R.height[static_cast<std::size_t>(axis)] / 4.;
+                        const Vec3 nn = R.normal[static_cast<std::size_t>(axis)];
+                        const double nv[3] = {nn.x, nn.y, nn.z};
+                        for (int c = 0; c < 8; ++c)
+                            if (hex8::CORNER[c][axis] == side) {
+                                auto& s = R.slide[static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)])];
+                                for (int a = 0; a < 3; ++a)
+                                    for (int b = 0; b < 3; ++b) s[static_cast<std::size_t>(3 * a + b)] += k * nv[a] * nv[b];
+                            }
+                    }
+                }
+        }
+        for (std::size_t n = 0; n < N; ++n) {
+            if (!(muArea[n] > 0.)) continue;
+            const Vec3 d = R.nodeRest[n] - R.centre;
+            R.robin[n] = R.in->robinCoefficient * muArea[n] / std::max(norm(d), R.edgeMax);
+        }
+        // Components (union of the nodes of each piece).
+        std::vector<std::int32_t> up(N);
+        std::iota(up.begin(), up.end(), 0);
+        const auto find = [&](std::int32_t x) {
+            while (up[static_cast<std::size_t>(x)] != x) x = up[static_cast<std::size_t>(x)] = up[static_cast<std::size_t>(up[static_cast<std::size_t>(x)])];
+            return x;
+        };
+        for (const auto& p : R.pieces)
+            for (int c = 1; c < 8; ++c) {
+                auto a = find(p.nodes[0]), b = find(p.nodes[static_cast<std::size_t>(c)]);
+                if (a != b) up[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
+            }
+        R.component.assign(N, 0);
+        std::vector<std::int32_t> label(N, -1);
+        std::int32_t count = 0;
+        for (std::size_t n = 0; n < N; ++n) {
+            const auto r = find(static_cast<std::int32_t>(n));
+            if (label[static_cast<std::size_t>(r)] < 0) label[static_cast<std::size_t>(r)] = count++;
+            R.component[n] = label[static_cast<std::size_t>(r)];
+        }
+        R.componentStatic.assign(static_cast<std::size_t>(count), 0);
+        for (std::size_t n = 0; n < N; ++n) {
+            const auto& s = R.slide[n];
+            if (R.robin[n] > 0. || s[0] > 0. || s[4] > 0. || s[8] > 0.) R.componentStatic[static_cast<std::size_t>(R.component[n])] = 1;
+        }
+        R.topoValid = true;
+        R.embValid = false;
+    }
+
+    // ------------------------------------------------------------------------------------------------ embedding
+
+    // The piece holding rest point ``x`` (voxel ``vox``) and its corner weights, or piece -1.
+    Embedding embed(const Region& R, Vec3 rest) const {
+        const Vec3 vox = scene->to_voxel(rest);
+        return embed_voxel(R, vox);
+    }
+
+    // A point on an element face belongs to the element below it on that axis when the one above holds no piece.
+    Embedding embed_voxel(const Region& R, Vec3 vox) const {
+        Embedding out;
+        const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
+        std::int64_t base[3];
+        double frac[3];
+        for (int a = 0; a < 3; ++a) {
+            if (!std::isfinite(q[a])) return out;
+            base[a] = static_cast<std::int64_t>(std::floor(q[a]));
+            frac[a] = q[a] - static_cast<double>(base[a]);
+        }
+        for (int option = 0; option < 8; ++option) {
+            std::int64_t e[3];
+            double t[3];
+            bool ok = true;
+            for (int a = 0; a < 3 && ok; ++a) {
+                const bool back = (option >> a) & 1;
+                if (back && frac[a] != 0.) ok = false;
+                e[a] = base[a] - (back ? 1 : 0);
+                t[a] = back ? 1. : frac[a];
+                ok = ok && e[a] >= 0 && e[a] < R.E[static_cast<std::size_t>(a)];
+            }
+            if (!ok) continue;
+            out = embed_in(R, e, t);
+            if (out.piece >= 0) return out;
+        }
+        return out;
+    }
+
+    Embedding embed_in(const Region& R, const std::int64_t e[3], const double t[3]) const {
+        Embedding out;
+        const auto gid = gid_of(R, e[0], e[1], e[2]);
+        const auto range = std::equal_range(R.pieces.begin(), R.pieces.end(), gid, [](const auto& a, const auto& b) {
+            if constexpr (std::is_same_v<std::decay_t<decltype(a)>, Piece>) return a.gid < b;
+            else return a < b.gid;
+        });
+        if (range.first == range.second) return out;
+        int x[3];
+        for (int a = 0; a < 3; ++a) x[a] = std::min(R.m - 1, std::max(0, static_cast<int>(std::floor(t[a] * R.m))));
+        const int at = local(R, x[0], x[1], x[2]);
+        std::int32_t piece = -1;
+        for (auto it = range.first; it != range.second && piece < 0; ++it)
+            if (bit(it->bits, at)) piece = static_cast<std::int32_t>(it - R.pieces.begin());
+        if (piece < 0) {   // nearest retained sample of the element (ties: lowest local index)
+            double best = 1e300;
+            for (auto it = range.first; it != range.second; ++it)
+                for (int idx = 0; idx < R.m * R.m * R.m; ++idx) {
+                    if (!bit(it->bits, idx)) continue;
+                    const int zz = idx % R.m, yy = (idx / R.m) % R.m, xx = idx / (R.m * R.m);
+                    const double d = double(xx - x[0]) * (xx - x[0]) + double(yy - x[1]) * (yy - x[1]) + double(zz - x[2]) * (zz - x[2]);
+                    if (d < best) {
+                        best = d;
+                        piece = static_cast<std::int32_t>(it - R.pieces.begin());
+                    }
+                }
+        }
+        out.piece = piece;
+        hex8::corner_weights(t, out.w);
+        return out;
+    }
+
+    Vec3 displacement(const Region& R, const Embedding& e) const {
+        Vec3 d;
+        if (e.piece < 0) return d;
+        const auto& p = R.pieces[static_cast<std::size_t>(e.piece)];
+        for (int c = 0; c < 8; ++c) {
+            const auto n = static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)]);
+            d.x += e.w[c] * R.u[3 * n];
+            d.y += e.w[c] * R.u[3 * n + 1];
+            d.z += e.w[c] * R.u[3 * n + 2];
+        }
+        return d;
+    }
+
+    void embeddings(Region& R) {
+        if (R.embValid) return;
+        R.pialIndex.clear();
+        R.pialEmb.clear();
+        R.defCell.clear();
+        R.defEmb.clear();
+        const auto* soft = scene->soft();
+        const auto& labels = scene->labels();
+        const auto& sh = scene->shape();
+        std::size_t p = 0;
+        while (p < R.pieces.size()) {
+            const auto gid = R.pieces[p].gid;
+            std::size_t end = p;
+            while (end < R.pieces.size() && R.pieces[end].gid == gid) ++end;
+            const auto e = eijk(R, gid);
+            // Cells: the piece with most of the cell's samples (ties: the lower piece).
+            for (int ci = 0; ci < R.s; ++ci)
+                for (int cj = 0; cj < R.s; ++cj)
+                    for (int ck = 0; ck < R.s; ++ck) {
+                        const std::int64_t i = e[0] * R.s + ci, j = e[1] * R.s + cj, k = e[2] * R.s + ck;
+                        if (i >= sh[0] || j >= sh[1] || k >= sh[2]) continue;
+                        const auto cell = cell_of(i, j, k);
+                        if (R.slot[labels[static_cast<std::size_t>(cell)]] < 0) continue;
+                        std::int32_t best = -1;
+                        int most = 0;
+                        for (std::size_t q = p; q < end; ++q) {
+                            int count = 0;
+                            for (int a = 0; a < 4; ++a)
+                                for (int b = 0; b < 4; ++b)
+                                    for (int c = 0; c < 4; ++c)
+                                        count += bit(R.pieces[q].bits, local(R, ci * 4 + a, cj * 4 + b, ck * 4 + c));
+                            if (count > most) {
+                                most = count;
+                                best = static_cast<std::int32_t>(q);
+                            }
+                        }
+                        if (best < 0) continue;
+                        Embedding emb;
+                        emb.piece = best;
+                        const double t[3] = {(ci + .5) / R.s, (cj + .5) / R.s, (ck + .5) / R.s};
+                        hex8::corner_weights(t, emb.w);
+                        R.defCell.push_back(cell);
+                        R.defEmb.push_back(emb);
+                    }
+            if (soft) {
+                const auto range = std::equal_range(R.pialByElement.begin(), R.pialByElement.end(),
+                                                    std::make_pair(gid, std::int32_t(-1)),
+                                                    [](const auto& a, const auto& b) { return a.first < b.first; });
+                for (auto it = range.first; it != range.second; ++it) {
+                    const auto idx = static_cast<std::size_t>(it->second);
+                    const Vec3 vox{double(soft->pial.ijk[3 * idx]), double(soft->pial.ijk[3 * idx + 1]), double(soft->pial.ijk[3 * idx + 2])};
+                    const auto emb = embed_voxel(R, vox);
+                    if (emb.piece < 0) continue;
+                    R.pialIndex.push_back(it->second);
+                    R.pialEmb.push_back(emb);
+                }
+            }
+            p = end;
+        }
+        // Cells ascend by construction only within an element: sort (cell, embedding) pairs.
+        std::vector<std::size_t> order(R.defCell.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return R.defCell[a] < R.defCell[b]; });
+        std::vector<std::int64_t> cells(order.size());
+        std::vector<Embedding> embs(order.size());
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            cells[i] = R.defCell[order[i]];
+            embs[i] = R.defEmb[order[i]];
+        }
+        R.defCell = std::move(cells);
+        R.defEmb = std::move(embs);
+        std::vector<std::size_t> porder(R.pialIndex.size());
+        std::iota(porder.begin(), porder.end(), 0);
+        std::sort(porder.begin(), porder.end(), [&](std::size_t a, std::size_t b) { return R.pialIndex[a] < R.pialIndex[b]; });
+        std::vector<std::int32_t> pidx(porder.size());
+        std::vector<Embedding> pemb(porder.size());
+        for (std::size_t i = 0; i < porder.size(); ++i) {
+            pidx[i] = R.pialIndex[porder[i]];
+            pemb[i] = R.pialEmb[porder[i]];
+        }
+        R.pialIndex = std::move(pidx);
+        R.pialEmb = std::move(pemb);
+        R.embValid = true;
+    }
+
+    // ---------------------------------------------------------------------------------------------------- step
+
+    struct System {
+        std::vector<double> pmu, pkappa;            // per piece: effective shear and bulk moduli
+        std::vector<std::uint8_t> fixed;            // per dof
+        std::vector<double> diag;                   // per node: M / h^2 + far field (isotropic)
+        std::vector<Embedding> holdEmb, loadEmb, contactEmb;
+        std::vector<std::uint8_t> contactActive;
+    };
+
+    void gather(const Region& R, const Piece& p, const std::vector<double>& x, double out[24]) const {
+        for (int c = 0; c < 8; ++c) {
+            const auto n = static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)]);
+            out[3 * c] = x[3 * n];
+            out[3 * c + 1] = x[3 * n + 1];
+            out[3 * c + 2] = x[3 * n + 2];
+        }
+    }
+
+    void scatter(const Piece& p, const double in[24], std::vector<double>& y) const {
+        for (int c = 0; c < 8; ++c) {
+            const auto n = static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)]);
+            y[3 * n] += in[3 * c];
+            y[3 * n + 1] += in[3 * c + 1];
+            y[3 * n + 2] += in[3 * c + 2];
+        }
+    }
+
+    // y = A x (fixed dofs of x are taken as given).
+    void apply(const Region& R, const System& S, const std::vector<HoldSpring>& holds, const std::vector<double>& x,
+               std::vector<double>& y) const {
+        std::fill(y.begin(), y.end(), 0.);
+        double xl[24], yl[24];
+        for (std::size_t p = 0; p < R.pieces.size(); ++p) {
+            const auto& piece = R.pieces[p];
+            gather(R, piece, x, xl);
+            hex8::apply(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], xl, yl);
+            scatter(piece, yl, y);
+        }
+        const std::size_t N = R.nodeLattice.size();
+        for (std::size_t n = 0; n < N; ++n) {
+            const double d = S.diag[n];
+            const auto& s = R.slide[n];
+            const double a = x[3 * n], b = x[3 * n + 1], c = x[3 * n + 2];
+            y[3 * n] += d * a + s[0] * a + s[1] * b + s[2] * c;
+            y[3 * n + 1] += d * b + s[3] * a + s[4] * b + s[5] * c;
+            y[3 * n + 2] += d * c + s[6] * a + s[7] * b + s[8] * c;
+        }
+        for (std::size_t h = 0; h < holds.size(); ++h) {
+            const auto& e = S.holdEmb[h];
+            if (e.piece < 0) continue;
+            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            double ux = 0., uy = 0., uz = 0.;
+            for (int c = 0; c < 8; ++c) {
+                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                ux += e.w[c] * x[3 * n]; uy += e.w[c] * x[3 * n + 1]; uz += e.w[c] * x[3 * n + 2];
+            }
+            const double k = holds[h].stiffness;
+            for (int c = 0; c < 8; ++c) {
+                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                y[3 * n] += k * e.w[c] * ux; y[3 * n + 1] += k * e.w[c] * uy; y[3 * n + 2] += k * e.w[c] * uz;
+            }
+        }
+        for (std::size_t r = 0; r < R.contacts.size(); ++r) {
+            if (!S.contactActive[r]) continue;
+            const auto& e = S.contactEmb[r];
+            if (e.piece < 0) continue;
+            const auto& row = R.contacts[r];
+            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            double un = 0.;
+            for (int c = 0; c < 8; ++c) {
+                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                un += e.w[c] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
+            }
+            const double k = row.stiffness * un;
+            for (int c = 0; c < 8; ++c) {
+                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                y[3 * n] += k * e.w[c] * row.normal.x; y[3 * n + 1] += k * e.w[c] * row.normal.y; y[3 * n + 2] += k * e.w[c] * row.normal.z;
+            }
+        }
+    }
+
+    // The 3x3 block Jacobi preconditioner (inverted blocks; fixed dofs decoupled).
+    std::vector<M3> blocks(const Region& R, const System& S, const std::vector<HoldSpring>& holds) const {
+        const std::size_t N = R.nodeLattice.size();
+        std::vector<M3> b(N, M3{});
+        for (std::size_t p = 0; p < R.pieces.size(); ++p) {
+            const auto& piece = R.pieces[p];
+            const auto& r = R.rot[p];
+            for (int c = 0; c < 8; ++c) {
+                M3 local{};
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        local[static_cast<std::size_t>(3 * i + j)] =
+                            S.pmu[p] * R.ref.kdev[static_cast<std::size_t>(24 * (3 * c + i) + 3 * c + j)] +
+                            S.pkappa[p] * R.ref.volume * R.ref.div[static_cast<std::size_t>(3 * c + i)] * R.ref.div[static_cast<std::size_t>(3 * c + j)];
+                const M3 g = hex8::mul3(hex8::mul3(r, local), hex8::transpose3(r));
+                auto& t = b[static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)])];
+                for (int k = 0; k < 9; ++k) t[static_cast<std::size_t>(k)] += g[static_cast<std::size_t>(k)];
+            }
+        }
+        for (std::size_t n = 0; n < N; ++n) {
+            for (int k = 0; k < 9; ++k) b[n][static_cast<std::size_t>(k)] += R.slide[n][static_cast<std::size_t>(k)];
+            for (int i = 0; i < 3; ++i) b[n][static_cast<std::size_t>(4 * i)] += S.diag[n];
+        }
+        for (std::size_t h = 0; h < holds.size(); ++h) {
+            const auto& e = S.holdEmb[h];
+            if (e.piece < 0) continue;
+            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            for (int c = 0; c < 8; ++c)
+                for (int i = 0; i < 3; ++i)
+                    b[static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)])][static_cast<std::size_t>(4 * i)] += holds[h].stiffness * e.w[c] * e.w[c];
+        }
+        for (std::size_t r = 0; r < R.contacts.size(); ++r) {
+            if (!S.contactActive[r] || S.contactEmb[r].piece < 0) continue;
+            const auto& e = S.contactEmb[r];
+            const auto& row = R.contacts[r];
+            const double nv[3] = {row.normal.x, row.normal.y, row.normal.z};
+            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            for (int c = 0; c < 8; ++c)
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        b[static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)])][static_cast<std::size_t>(3 * i + j)] +=
+                            row.stiffness * e.w[c] * e.w[c] * nv[i] * nv[j];
+        }
+        for (std::size_t n = 0; n < N; ++n) {
+            auto& m = b[n];
+            for (int i = 0; i < 3; ++i)
+                if (S.fixed[3 * n + static_cast<std::size_t>(i)])
+                    for (int j = 0; j < 3; ++j) {
+                        m[static_cast<std::size_t>(3 * i + j)] = i == j ? 1. : 0.;
+                        m[static_cast<std::size_t>(3 * j + i)] = i == j ? 1. : 0.;
+                    }
+            const double d = hex8::det3(m);
+            if (std::fabs(d) > 0. && std::isfinite(d)) {
+                m = hex8::inverse3(m);
+            } else {
+                M3 inv{};
+                for (int i = 0; i < 3; ++i) {
+                    const double v = m[static_cast<std::size_t>(4 * i)];
+                    inv[static_cast<std::size_t>(4 * i)] = v != 0. ? 1. / v : 1.;
+                }
+                m = inv;
+            }
+        }
+        return b;
+    }
+
+    static double dot(const std::vector<double>& a, const std::vector<double>& b) {
+        double s = 0.;
+        for (std::size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
+        return s;
+    }
+
+    void step(Region& R, double dt, const SoftParameters& params) {
+        auto& rep = R.report;
+        rep = RegionReport();
+        rep.region = R.in->name;
+        const std::size_t N = R.nodeLattice.size(), P = R.pieces.size(), B = R.ratios.size();
+        rep.pieces = static_cast<std::int64_t>(P);
+        rep.nodes = static_cast<std::int64_t>(N);
+        for (std::size_t p = 0; p < P; ++p)
+            if (!p || R.pieces[p].gid != R.pieces[p - 1].gid) ++rep.elements;
+            else if (p && R.pieces[p].gid == R.pieces[p - 1].gid) ++rep.splitElements;
+        if (!P) {
+            rep.holds.clear();
+            for (auto& row : R.contacts) row.active = false;
+            rep.contactForces.assign(R.contacts.size(), 0.);
+            return;
+        }
+        rep.solved = true;
+        std::vector<double> gamma(B), branch(B);
+        double gsum = 0.;
+        for (std::size_t b = 0; b < B; ++b) {
+            gamma[b] = R.taus[b] / (R.taus[b] + dt);
+            gsum += gamma[b] * R.ratios[b];
+        }
+        System S;
+        S.pmu.resize(P);
+        S.pkappa.resize(P);
+        R.rot.resize(P);
+        double ul[24];
+        std::vector<double> rhs(3 * N, 0.);
+        for (std::size_t p = 0; p < P; ++p) {
+            const auto& piece = R.pieces[p];
+            gather(R, piece, R.u, ul);
+            R.rot[p] = hex8::rotation(R.ref, ul);
+            S.pmu[p] = piece.mu + gsum * piece.mu;
+            S.pkappa[p] = piece.kappa;
+            for (std::size_t b = 0; b < B; ++b) branch[b] = R.ratios[b] * piece.mu;
+            // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
+            const double zero[24] = {};
+            double f[24];
+            hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
+                                 branch.data(), piece.z.data(), f);
+            for (int k = 0; k < 24; ++k) f[k] = -f[k];
+            scatter(piece, f, rhs);
+        }
+        const double h2 = dt * dt;
+        S.diag.assign(N, 0.);
+        for (std::size_t n = 0; n < N; ++n) {
+            const double m = R.nodeMassKg[n] * 1e-3 / h2;   // N/mm
+            S.diag[n] = m + R.robin[n];
+            if (m > 0.) {
+                for (int i = 0; i < 3; ++i) rhs[3 * n + static_cast<std::size_t>(i)] += m * (R.u[3 * n + static_cast<std::size_t>(i)] + dt * R.v[3 * n + static_cast<std::size_t>(i)]);
+                rhs[3 * n] += R.nodeMassKg[n] * params.gravity.x;
+                rhs[3 * n + 1] += R.nodeMassKg[n] * params.gravity.y;
+                rhs[3 * n + 2] += R.nodeMassKg[n] * params.gravity.z;
+            }
+        }
+        // Loads, holds and contacts.
+        std::vector<PointLoad> loads;
+        for (const auto& [id, load] : R.loads) loads.push_back(load);
+        std::vector<HoldSpring> holds;
+        for (const auto& [id, hold] : R.holds) holds.push_back(hold);
+        for (const auto& load : loads) {
+            const auto e = embed(R, load.rest);
+            S.loadEmb.push_back(e);
+            if (e.piece < 0) continue;
+            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            for (int c = 0; c < 8; ++c) {
+                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                rhs[3 * n] += e.w[c] * load.force.x; rhs[3 * n + 1] += e.w[c] * load.force.y; rhs[3 * n + 2] += e.w[c] * load.force.z;
+            }
+        }
+        std::vector<std::uint8_t> anchored(static_cast<std::size_t>(R.componentStatic.size()), 0);
+        for (std::size_t c = 0; c < anchored.size(); ++c) anchored[c] = R.componentStatic[c];
+        for (const auto& hold : holds) {
+            const auto e = embed(R, hold.rest);
+            S.holdEmb.push_back(e);
+            if (e.piece < 0) continue;
+            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            anchored[static_cast<std::size_t>(R.component[static_cast<std::size_t>(piece.nodes[0])])] = 1;
+            const Vec3 pull = hold.target - hold.rest;
+            for (int c = 0; c < 8; ++c) {
+                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                rhs[3 * n] += hold.stiffness * e.w[c] * pull.x;
+                rhs[3 * n + 1] += hold.stiffness * e.w[c] * pull.y;
+                rhs[3 * n + 2] += hold.stiffness * e.w[c] * pull.z;
+            }
+        }
+        S.contactActive.assign(R.contacts.size(), 0);
+        for (std::size_t r = 0; r < R.contacts.size(); ++r) {
+            S.contactEmb.push_back(embed(R, R.contacts[r].rest));
+            S.contactActive[r] = R.contacts[r].active && S.contactEmb.back().piece >= 0;
+        }
+        // Fixed dofs: Dirichlet rows, then components without any support (held where they are).
+        S.fixed.assign(3 * N, 0);
+        std::vector<double> x(3 * N);
+        for (std::size_t i = 0; i < 3 * N; ++i) x[i] = R.u[i] + dt * R.v[i];   // warm start: the last increment
+        std::vector<std::vector<std::size_t>> dirichletDofs;
+        for (const auto& [id, row] : R.dirichlet) {
+            dirichletDofs.emplace_back();
+            for (std::size_t n = 0; n < N; ++n) {
+                const Vec3 d = R.nodeRest[n] - row.box.centre;
+                bool in = true;
+                for (int a = 0; a < 3 && in; ++a) {
+                    const double along = physics::dot(d, row.box.axes[static_cast<std::size_t>(a)]);
+                    const double h = a == 0 ? row.box.half.x : a == 1 ? row.box.half.y : row.box.half.z;
+                    in = std::fabs(along) <= h;
+                }
+                if (!in) continue;
+                anchored[static_cast<std::size_t>(R.component[n])] = 1;
+                const double value[3] = {row.displacement.x, row.displacement.y, row.displacement.z};
+                for (int i = 0; i < 3; ++i)
+                    if ((row.components >> i) & 1u) {
+                        S.fixed[3 * n + static_cast<std::size_t>(i)] = 1;
+                        x[3 * n + static_cast<std::size_t>(i)] = value[i];
+                        dirichletDofs.back().push_back(3 * n + static_cast<std::size_t>(i));
+                    }
+            }
+        }
+        for (std::size_t r = 0; r < R.contacts.size(); ++r)
+            if (S.contactEmb[r].piece >= 0) {
+                const auto& piece = R.pieces[static_cast<std::size_t>(S.contactEmb[r].piece)];
+                anchored[static_cast<std::size_t>(R.component[static_cast<std::size_t>(piece.nodes[0])])] = 1;
+            }
+        for (std::size_t n = 0; n < N; ++n) {
+            if (anchored[static_cast<std::size_t>(R.component[n])] || R.nodeMassKg[n] > 0.) continue;
+            ++rep.heldNodes;
+            for (int i = 0; i < 3; ++i) {
+                S.fixed[3 * n + static_cast<std::size_t>(i)] = 1;
+                x[3 * n + static_cast<std::size_t>(i)] = R.u[3 * n + static_cast<std::size_t>(i)];
+            }
+        }
+        for (auto f : S.fixed) rep.fixedDofs += f;
+        // Active-set rounds of the contact rows around one PCG solve each.
+        std::vector<double> y(3 * N), r(3 * N), z(3 * N), p(3 * N), q(3 * N);
+        for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
+            std::vector<double> b = rhs;
+            for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                if (!S.contactActive[c]) continue;
+                const auto& e = S.contactEmb[c];
+                const auto& row = R.contacts[c];
+                const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+                for (int k = 0; k < 8; ++k) {
+                    const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
+                    const double s = -row.stiffness * row.gap * e.w[k];
+                    b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
+                }
+            }
+            const auto pre = blocks(R, S, holds);
+            // Relative to the free part of b - A x_fixed (as the Python reference).
+            std::vector<double> xd(3 * N, 0.);
+            for (std::size_t i = 0; i < 3 * N; ++i)
+                if (S.fixed[i]) xd[i] = x[i];
+            apply(R, S, holds, xd, y);
+            double norm_b = 0.;
+            for (std::size_t i = 0; i < 3 * N; ++i)
+                if (!S.fixed[i]) norm_b += (b[i] - y[i]) * (b[i] - y[i]);
+            norm_b = std::sqrt(norm_b);
+            if (!(norm_b > 0.)) norm_b = 1.;
+            apply(R, S, holds, x, y);
+            for (std::size_t i = 0; i < 3 * N; ++i) r[i] = S.fixed[i] ? 0. : b[i] - y[i];
+            double res = std::sqrt(dot(r, r)) / norm_b;
+            int it = 0;
+            bool broke = false;
+            const auto precondition = [&](const std::vector<double>& in, std::vector<double>& out) {
+                for (std::size_t n = 0; n < N; ++n) {
+                    const auto& m = pre[n];
+                    const double a = in[3 * n], bb = in[3 * n + 1], c = in[3 * n + 2];
+                    out[3 * n] = m[0] * a + m[1] * bb + m[2] * c;
+                    out[3 * n + 1] = m[3] * a + m[4] * bb + m[5] * c;
+                    out[3 * n + 2] = m[6] * a + m[7] * bb + m[8] * c;
+                }
+                for (std::size_t i = 0; i < 3 * N; ++i)
+                    if (S.fixed[i]) out[i] = 0.;
+            };
+            if (res > params.tolerance) {
+                precondition(r, z);
+                p = z;
+                double rz = dot(r, z);
+                while (it < params.maxIterations) {
+                    apply(R, S, holds, p, q);
+                    for (std::size_t i = 0; i < 3 * N; ++i)
+                        if (S.fixed[i]) q[i] = 0.;
+                    const double curvature = dot(p, q);
+                    if (!std::isfinite(curvature) || curvature <= 0. || rz <= 0.) {
+                        broke = true;
+                        break;
+                    }
+                    const double alpha = rz / curvature;
+                    for (std::size_t i = 0; i < 3 * N; ++i) {
+                        x[i] += alpha * p[i];
+                        r[i] -= alpha * q[i];
+                    }
+                    ++it;
+                    res = std::sqrt(dot(r, r)) / norm_b;
+                    if (res <= params.tolerance) break;
+                    precondition(r, z);
+                    const double rz_new = dot(r, z);
+                    const double beta = rz_new / rz;
+                    for (std::size_t i = 0; i < 3 * N; ++i) p[i] = z[i] + beta * p[i];
+                    rz = rz_new;
+                }
+            }
+            rep.iterations = it;
+            rep.totalIterations += it;
+            rep.residual = res;
+            rep.converged = !broke && std::isfinite(res) && res <= params.tolerance;
+            rep.rounds = round + 1;
+            // Contact active set: activate penetrating rows, release rows that pull.
+            bool changed = false;
+            for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                const auto& e = S.contactEmb[c];
+                if (e.piece < 0) continue;
+                const auto& row = R.contacts[c];
+                const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+                double un = 0.;
+                for (int k = 0; k < 8; ++k) {
+                    const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
+                    un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
+                }
+                const bool want = un + row.gap < 0.;
+                if (want != static_cast<bool>(S.contactActive[c])) {
+                    S.contactActive[c] = want;
+                    changed = true;
+                }
+            }
+            if (!changed) break;
+        }
+        // Reactions.
+        apply(R, S, holds, x, y);
+        {
+            std::vector<double> b = rhs;
+            for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                if (!S.contactActive[c]) continue;
+                const auto& e = S.contactEmb[c];
+                const auto& row = R.contacts[c];
+                const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+                for (int k = 0; k < 8; ++k) {
+                    const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
+                    const double s = -row.stiffness * row.gap * e.w[k];
+                    b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
+                }
+            }
+            std::size_t index = 0;
+            for (const auto& [id, row] : R.dirichlet) {
+                Reaction reaction{id, {}};
+                for (auto dof : dirichletDofs[index]) {
+                    const double f = y[dof] - b[dof];
+                    if (dof % 3 == 0) reaction.force.x += f;
+                    else if (dof % 3 == 1) reaction.force.y += f;
+                    else reaction.force.z += f;
+                }
+                rep.dirichlet.push_back(reaction);
+                ++index;
+            }
+        }
+        for (std::size_t h = 0; h < holds.size(); ++h) {
+            Reaction reaction{holds[h].id, {}};
+            const auto& e = S.holdEmb[h];
+            if (e.piece >= 0) {
+                Vec3 d;
+                const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+                for (int c = 0; c < 8; ++c) {
+                    const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                    d.x += e.w[c] * x[3 * n]; d.y += e.w[c] * x[3 * n + 1]; d.z += e.w[c] * x[3 * n + 2];
+                }
+                reaction.force = (holds[h].target - (holds[h].rest + d)) * holds[h].stiffness;
+            }
+            rep.holds.push_back(reaction);
+        }
+        for (std::size_t l = 0; l < loads.size(); ++l)
+            rep.loads.push_back({loads[l].id, S.loadEmb[l].piece >= 0 ? loads[l].force : Vec3{}});
+        rep.contactForces.assign(R.contacts.size(), 0.);
+        for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+            R.contacts[c].active = S.contactActive[c] != 0;
+            if (!S.contactActive[c]) continue;
+            ++rep.activeContacts;
+            const auto& e = S.contactEmb[c];
+            const auto& row = R.contacts[c];
+            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            double un = 0.;
+            for (int k = 0; k < 8; ++k) {
+                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
+                un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
+            }
+            rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap));
+        }
+        if (!rep.converged) ++R.unconverged;
+        // Commit: velocity, memories (with the lagged rotations), displacement.
+        for (std::size_t i = 0; i < 3 * N; ++i) {
+            R.v[i] = (x[i] - R.u[i]) / dt;
+        }
+        for (std::size_t pi = 0; pi < P; ++pi) {
+            auto& piece = R.pieces[pi];
+            if (!B) continue;
+            gather(R, piece, x, ul);
+            hex8::prony_update(R.ref, R.rot[pi], ul, static_cast<int>(B), gamma.data(), piece.z.data());
+        }
+        R.u = std::move(x);
+        double peak = 0.;
+        for (std::size_t n = 0; n < N; ++n)
+            peak = std::max(peak, std::sqrt(R.u[3 * n] * R.u[3 * n] + R.u[3 * n + 1] * R.u[3 * n + 1] + R.u[3 * n + 2] * R.u[3 * n + 2]));
+        rep.maxDisplacementMm = peak;
+        exposure(R, dt);
+    }
+
+    // Peaks and the strain-seconds dose per cell (the revision 4 ledger), from the lagged rotations.
+    void exposure(Region& R, double dt) {
+        embeddings(R);
+        std::vector<double> measure(R.pieces.size(), 0.);
+        double ul[24];
+        for (std::size_t p = 0; p < R.pieces.size(); ++p) {
+            gather(R, R.pieces[p], R.u, ul);
+            bool moved = false;
+            for (double value : ul) moved |= value != 0.;
+            if (!moved) continue;
+            const auto e = hex8::strain(R.ref, R.rot[p], ul);
+            double lam[3];
+            hex8::sym_eigen(e, lam);
+            const double tensile = lam[2], compressive = std::max(-lam[0], 0.), shear = (lam[2] - lam[0]) / 2.;
+            R.exposure.peakTensile = std::max(R.exposure.peakTensile, tensile);
+            R.exposure.peakCompressive = std::max(R.exposure.peakCompressive, compressive);
+            R.exposure.peakShear = std::max(R.exposure.peakShear, shear);
+            measure[p] = std::max(compressive, shear);
+        }
+        const double threshold = R.in->contusionStrain;
+        for (std::size_t i = 0; i < R.defCell.size(); ++i) {
+            const double value = measure[static_cast<std::size_t>(R.defEmb[i].piece)];
+            if (!(value > threshold)) continue;
+            auto& dose = R.exposure.doseStrainSeconds[R.defCell[i]];
+            dose += dt * (value - threshold);
+            if (dose >= R.in->contusionDoseStrainSeconds &&
+                !std::binary_search(R.exposure.contused.begin(), R.exposure.contused.end(), R.defCell[i]))
+                R.exposure.contused.insert(std::upper_bound(R.exposure.contused.begin(), R.exposure.contused.end(), R.defCell[i]),
+                                           R.defCell[i]);
+        }
+    }
+};
+
+// ===================================================================================================== scene inputs
+
+void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_t>& labels,
+                      const std::vector<std::uint16_t>& declared) {
+    (void)labels;
+    const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
+    for (std::size_t r = 0; r < soft.regions.size(); ++r) {
+        const auto& g = soft.regions[r];
+        if (g.name.empty()) invalid("region without a name");
+        for (std::size_t q = 0; q < r; ++q)
+            if (soft.regions[q].name == g.name) invalid("duplicate region " + g.name);
+        if (g.labels.empty()) invalid("region " + g.name + " has no labels");
+        if (g.youngPa.size() != g.labels.size()) invalid("region " + g.name + ": one modulus per label");
+        for (std::size_t i = 0; i < g.labels.size(); ++i) {
+            if (!g.labels[i] || (i && g.labels[i - 1] >= g.labels[i]) || !known(g.labels[i]))
+                invalid("region " + g.name + ": labels must be distinct, ascending and declared");
+            if (!std::isfinite(g.youngPa[i]) || g.youngPa[i] <= 0.) invalid("region " + g.name + ": modulus");
+        }
+        for (std::size_t i = 0; i < g.slidingLabels.size(); ++i)
+            if (!g.slidingLabels[i] || (i && g.slidingLabels[i - 1] >= g.slidingLabels[i]) ||
+                std::binary_search(g.labels.begin(), g.labels.end(), g.slidingLabels[i]))
+                invalid("region " + g.name + ": sliding labels");
+        if (!(g.poissonRatio > -1.) || !(g.poissonRatio < .5)) invalid("region " + g.name + ": Poisson ratio");
+        for (const auto& [ratio, tau] : g.prony)
+            if (!std::isfinite(ratio) || ratio < 0. || !std::isfinite(tau) || tau <= 0.) invalid("region " + g.name + ": prony");
+        if (g.cellsPerElement != 1 && g.cellsPerElement != 2 && g.cellsPerElement != 4)
+            invalid("region " + g.name + ": cellsPerElement must be 1, 2 or 4");
+        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain})
+            if (!std::isfinite(v) || v < 0.) invalid("region " + g.name + ": law constants");
+    }
+    if (soft.pial.ijk.size() != soft.pial.vertices.size() * 3) invalid("pial: three coordinates per vertex");
+    for (std::size_t i = 0; i < soft.pial.vertices.size(); ++i) {
+        if (i && soft.pial.vertices[i - 1] >= soft.pial.vertices[i]) invalid("pial: vertices must ascend");
+        for (int a = 0; a < 3; ++a)
+            if (!std::isfinite(soft.pial.ijk[3 * i + static_cast<std::size_t>(a)])) invalid("pial: coordinates");
+    }
+}
+
+void write_soft_input(Writer& w, const SoftSceneInput& soft) {
+    const auto mark = w.begin("soft", 1);
+    w.u64(soft.regions.size());
+    for (const auto& g : soft.regions) {
+        w.str(g.name);
+        w.u64(g.labels.size());
+        for (std::size_t i = 0; i < g.labels.size(); ++i) {
+            w.u32(g.labels[i]);
+            w.f64(g.youngPa[i]);
+        }
+        w.f64(g.poissonRatio);
+        w.u64(g.prony.size());
+        for (const auto& [ratio, tau] : g.prony) {
+            w.f64(ratio);
+            w.f64(tau);
+        }
+        w.f64(g.robinCoefficient);
+        w.f64(g.slidingPenaltyRatio);
+        w.u64(g.slidingLabels.size());
+        for (auto l : g.slidingLabels) w.u32(l);
+        w.u32(static_cast<std::uint32_t>(g.cellsPerElement));
+        w.f64(g.contusionStrain);
+        w.f64(g.contusionDoseStrainSeconds);
+        w.f64(g.tensileTearStrain);
+        w.str(g.provenanceJson);
+    }
+    w.u64(soft.pial.vertices.size());
+    for (std::size_t i = 0; i < soft.pial.vertices.size(); ++i) {
+        w.u32(soft.pial.vertices[i]);
+        for (int a = 0; a < 3; ++a) {
+            std::uint32_t bits;
+            std::memcpy(&bits, &soft.pial.ijk[3 * i + static_cast<std::size_t>(a)], 4);
+            w.u32(bits);
+        }
+    }
+    w.end(mark);
+}
+
+// ============================================================================================================ Soft
+
+Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_(std::make_unique<Impl>()) {
+    const auto* input = scene_->soft();
+    if (!input) invalid("the scene has no soft-tissue input");
+    impl_->scene = scene_;
+    const auto& affine = scene_->affine();
+    for (const auto& g : input->regions) {
+        Impl::Region R;
+        R.in = &g;
+        R.s = g.cellsPerElement;
+        R.m = 4 * R.s;
+        R.words = std::max(1, R.m * R.m * R.m / 64);
+        for (int a = 0; a < 3; ++a) {
+            R.E[static_cast<std::size_t>(a)] = (scene_->shape()[static_cast<std::size_t>(a)] + R.s - 1) / R.s;
+            R.NL[static_cast<std::size_t>(a)] = R.E[static_cast<std::size_t>(a)] + 1;
+        }
+        M3 edges{};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) edges[static_cast<std::size_t>(3 * i + j)] = affine[static_cast<std::size_t>(4 * i + j)] * R.s;
+        R.ref = hex8::make_reference(edges);
+        Vec3 col[3];
+        for (int a = 0; a < 3; ++a) {
+            col[a] = {edges[static_cast<std::size_t>(a)], edges[static_cast<std::size_t>(3 + a)], edges[static_cast<std::size_t>(6 + a)]};
+            R.edgeMax = std::max(R.edgeMax, norm(col[a]));
+        }
+        for (int a = 0; a < 3; ++a) {
+            const Vec3 n = cross(col[(a + 1) % 3], col[(a + 2) % 3]);
+            R.area[static_cast<std::size_t>(a)] = norm(n);
+            R.normal[static_cast<std::size_t>(a)] = n * (1. / R.area[static_cast<std::size_t>(a)]);
+            R.height[static_cast<std::size_t>(a)] = R.ref.volume / R.area[static_cast<std::size_t>(a)];
+        }
+        R.slot.assign(65536, -1);
+        R.sliding.assign(65536, 0);
+        for (std::size_t i = 0; i < g.labels.size(); ++i) {
+            R.slot[g.labels[i]] = static_cast<std::int16_t>(i);
+            R.muFull.push_back(g.youngPa[i] / (2. * (1. + g.poissonRatio)) * 1e-6);
+        }
+        for (auto l : g.slidingLabels) R.sliding[l] = 1;
+        for (const auto& [ratio, tau] : g.prony) {
+            R.ratios.push_back(ratio);
+            R.taus.push_back(tau);
+        }
+        R.density.assign(g.labels.size(), 0.);
+        for (std::size_t v = 0; v < input->pial.vertices.size(); ++v) {
+            const Vec3 vox{double(input->pial.ijk[3 * v]), double(input->pial.ijk[3 * v + 1]), double(input->pial.ijk[3 * v + 2])};
+            const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
+            std::int64_t e[3];
+            bool ok = true;
+            for (int a = 0; a < 3; ++a) {
+                e[a] = static_cast<std::int64_t>(std::floor(q[a]));
+                ok &= e[a] >= 0 && e[a] < R.E[static_cast<std::size_t>(a)];
+            }
+            if (ok) R.pialByElement.emplace_back(Impl::gid_of(R, e[0], e[1], e[2]), static_cast<std::int32_t>(v));
+        }
+        std::sort(R.pialByElement.begin(), R.pialByElement.end());
+        impl_->regions.push_back(std::move(R));
+    }
+}
+
+Soft::~Soft() = default;
+
+std::size_t Soft::region_count() const { return impl_->regions.size(); }
+
+int Soft::region_index(const std::string& name) const {
+    for (std::size_t r = 0; r < impl_->regions.size(); ++r)
+        if (impl_->regions[r].in->name == name) return static_cast<int>(r);
+    return -1;
+}
+
+namespace {
+template <class Regions>
+auto& region_at(Regions& regions, int region) {
+    if (region < 0 || static_cast<std::size_t>(region) >= regions.size()) invalid("no region " + std::to_string(region));
+    return regions[static_cast<std::size_t>(region)];
+}
+}  // namespace
+
+const SoftRegionInput& Soft::region_input(int region) const { return *region_at(impl_->regions, region).in; }
+
+void Soft::set_parameters(const SoftParameters& p) {
+    for (double v : {p.gravity.x, p.gravity.y, p.gravity.z})
+        if (!std::isfinite(v)) invalid("gravity");
+    if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
+    if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
+    params_ = p;
+    impl_->maxElements = p.maxElements;
+}
+
+void Soft::set_density(int region, const std::vector<double>& density) {
+    auto& R = region_at(impl_->regions, region);
+    if (density.size() != R.in->labels.size()) invalid("one density per label");
+    for (double v : density)
+        if (!std::isfinite(v) || v < 0.) invalid("density");
+    R.density = density;
+    for (auto& p : R.pieces) impl_->mass(R, p);
+    R.topoValid = false;   // node masses are derived
+}
+
+const std::vector<double>& Soft::density(int region) const { return region_at(impl_->regions, region).density; }
+
+void Soft::declare(int region, Vec3 centre, Vec3 half) {
+    auto& R = region_at(impl_->regions, region);
+    for (double v : {centre.x, centre.y, centre.z, half.x, half.y, half.z})
+        if (!std::isfinite(v)) invalid("active box");
+    if (half.x < 0. || half.y < 0. || half.z < 0.) invalid("active box half widths");
+    R.declared = true;
+    R.centre = centre;
+    R.half = half;
+    impl_->candidates_of(R);
+    R.fullCheck = true;
+    R.topoValid = false;
+}
+
+void Soft::clear_active(int region) {
+    auto& R = region_at(impl_->regions, region);
+    R.declared = false;
+    R.candidates.clear();
+    R.fullCheck = true;
+    R.topoValid = false;
+}
+
+std::vector<std::int64_t> Soft::active(int region) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<std::int64_t> out;
+    for (const auto& p : R.pieces)
+        if (out.empty() || out.back() != p.gid) out.push_back(p.gid);
+    return out;
+}
+
+namespace {
+void check_vec(const Vec3& v, const char* what) {
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) invalid(what);
+}
+}  // namespace
+
+void Soft::set_load(int region, const PointLoad& load) {
+    auto& R = region_at(impl_->regions, region);
+    check_vec(load.rest, "load position");
+    check_vec(load.force, "load force");
+    if (R.holds.count(load.id) || R.dirichlet.count(load.id)) invalid("constraint id in use");
+    R.loads[load.id] = load;
+}
+
+void Soft::set_hold(int region, const HoldSpring& hold) {
+    auto& R = region_at(impl_->regions, region);
+    check_vec(hold.rest, "hold position");
+    check_vec(hold.target, "hold target");
+    if (!std::isfinite(hold.stiffness) || hold.stiffness < 0.) invalid("hold stiffness");
+    if (R.loads.count(hold.id) || R.dirichlet.count(hold.id)) invalid("constraint id in use");
+    R.holds[hold.id] = hold;
+}
+
+void Soft::set_dirichlet(int region, const DirichletRow& row) {
+    auto& R = region_at(impl_->regions, region);
+    check_vec(row.box.centre, "Dirichlet box");
+    check_vec(row.displacement, "Dirichlet displacement");
+    if (R.loads.count(row.id) || R.holds.count(row.id)) invalid("constraint id in use");
+    R.dirichlet[row.id] = row;
+}
+
+bool Soft::remove(int region, std::int64_t id) {
+    auto& R = region_at(impl_->regions, region);
+    return R.loads.erase(id) + R.holds.erase(id) + R.dirichlet.erase(id) > 0;
+}
+
+void Soft::set_contacts(int region, const std::vector<ContactRow>& rows) {
+    auto& R = region_at(impl_->regions, region);
+    for (const auto& row : rows) {
+        check_vec(row.rest, "contact position");
+        check_vec(row.normal, "contact normal");
+        if (!std::isfinite(row.gap) || !std::isfinite(row.stiffness) || row.stiffness < 0.) invalid("contact row");
+        if (std::fabs(norm(row.normal) - 1.) > 1e-9) invalid("contact normal must be a unit vector");
+    }
+    R.contacts = rows;
+}
+
+void Soft::sync(World& world) {
+    const auto* grid = world.find<MaterialGrid>();
+    if (!grid) invalid("the world has no material grid");
+    impl_->maxElements = params_.maxElements;
+    for (auto& R : impl_->regions) {
+        if (impl_->sync_region(R, *grid)) R.report.topologyChanged = true;
+    }
+}
+
+void Soft::after_hands(World& world, double dt) {
+    const auto* grid = world.find<MaterialGrid>();
+    if (!grid) return;
+    impl_->maxElements = params_.maxElements;
+    for (auto& R : impl_->regions) {
+        const bool changed = impl_->sync_region(R, *grid);
+        impl_->step(R, dt, params_);
+        R.report.topologyChanged = changed;
+    }
+}
+
+void Soft::restored(World&) {
+    for (auto& R : impl_->regions) {
+        R.fullCheck = true;
+        R.embValid = false;
+        R.pubPialKeys.clear();
+        R.pubPialRows.clear();
+        R.pubDefKeys.clear();
+        R.pubDefRows.clear();
+        R.report = RegionReport();
+    }
+}
+
+std::vector<Vec3> Soft::displacement_at(int region, const std::vector<Vec3>& rest) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<Vec3> out;
+    out.reserve(rest.size());
+    for (const auto& x : rest) out.push_back(impl_->displacement(R, impl_->embed(R, x)));
+    return out;
+}
+
+std::vector<Vec3> Soft::deformed(int region, const std::vector<Vec3>& rest) const {
+    auto out = displacement_at(region, rest);
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = rest[i] + out[i];
+    return out;
+}
+
+std::vector<Vec3> Soft::rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok, int iterations,
+                                double tolerance) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<Vec3> out(world.size());
+    if (ok) ok->assign(world.size(), 0);
+    for (std::size_t i = 0; i < world.size(); ++i) {
+        Vec3 x = world[i];
+        bool good = false;
+        for (int it = 0; it < iterations; ++it) {
+            const auto e = impl_->embed(R, x);
+            if (e.piece < 0) break;
+            const Vec3 next = world[i] - impl_->displacement(R, e);
+            const double step = norm(next - x);
+            x = next;
+            if (step <= tolerance) {
+                good = true;
+                break;
+            }
+        }
+        out[i] = x;
+        if (ok) (*ok)[i] = good;
+    }
+    return out;
+}
+
+std::vector<ElementStrain> Soft::strains(int region) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<ElementStrain> out;
+    double ul[24];
+    for (std::size_t p = 0; p < R.pieces.size(); ++p) {
+        impl_->gather(R, R.pieces[p], R.u, ul);
+        const auto rot = hex8::rotation(R.ref, ul);
+        ElementStrain s;
+        s.gid = R.pieces[p].gid;
+        s.anchor = R.pieces[p].anchor;
+        s.strain = hex8::strain(R.ref, rot, ul);
+        double lam[3];
+        hex8::sym_eigen(s.strain, lam);
+        s.tensile = lam[2];
+        s.compressive = std::max(-lam[0], 0.);
+        s.shear = (lam[2] - lam[0]) / 2.;
+        out.push_back(s);
+    }
+    return out;
+}
+
+const RegionReport& Soft::report(int region) const { return region_at(impl_->regions, region).report; }
+const ExposureLedger& Soft::exposure(int region) const { return region_at(impl_->regions, region).exposure; }
+std::uint64_t Soft::unconverged_ticks(int region) const { return region_at(impl_->regions, region).unconverged; }
+
+void Soft::nodes(int region, std::vector<std::int64_t>* lattice, std::vector<Vec3>* rest, std::vector<Vec3>* u,
+                 std::vector<Vec3>* v) const {
+    const auto& R = region_at(impl_->regions, region);
+    const std::size_t N = R.nodeLattice.size();
+    if (lattice) *lattice = R.nodeLattice;
+    if (rest) {
+        rest->resize(N);
+        for (std::size_t n = 0; n < N; ++n) (*rest)[n] = impl_->node_rest(R, R.nodeLattice[n]);
+    }
+    if (u) {
+        u->resize(N);
+        for (std::size_t n = 0; n < N; ++n) (*u)[n] = {R.u[3 * n], R.u[3 * n + 1], R.u[3 * n + 2]};
+    }
+    if (v) {
+        v->resize(N);
+        for (std::size_t n = 0; n < N; ++n) (*v)[n] = {R.v[3 * n], R.v[3 * n + 1], R.v[3 * n + 2]};
+    }
+}
+
+std::vector<Soft::PieceView> Soft::pieces(int region) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<PieceView> out;
+    for (const auto& p : R.pieces) {
+        PieceView view;
+        view.gid = p.gid;
+        view.anchor = p.anchor;
+        view.samples = static_cast<std::int32_t>(p.count);
+        view.stiffness = p.stiffness;
+        view.mu = p.mu;
+        view.kappa = p.kappa;
+        view.nodes = p.nodes;
+        out.push_back(view);
+    }
+    return out;
+}
+
+// --------------------------------------------------------------------------------------------------- publication
+
+void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) {
+    const auto* soft = scene_->soft();
+    if (impl_->regions.empty()) return;
+    const auto& inv = scene_->inverse();
+    // Union of the regions' rows (a later region's row wins on the same key; regions do not share labels).
+    std::map<std::int64_t, std::array<std::uint32_t, 4>> pial;
+    std::map<std::int64_t, std::array<double, 3>> deformation;
+    for (auto& R : impl_->regions) {
+        impl_->embeddings(R);
+        for (std::size_t i = 0; i < R.defCell.size(); ++i) {
+            const Vec3 d = impl_->displacement(R, R.defEmb[i]);
+            if (d.x != 0. || d.y != 0. || d.z != 0.) deformation[R.defCell[i]] = {d.x, d.y, d.z};
+        }
+        for (std::size_t i = 0; i < R.pialIndex.size(); ++i) {
+            const Vec3 d = impl_->displacement(R, R.pialEmb[i]);
+            const auto idx = static_cast<std::size_t>(R.pialIndex[i]);
+            const float* rest = &soft->pial.ijk[3 * idx];
+            const double moved[3] = {inv[0] * d.x + inv[1] * d.y + inv[2] * d.z, inv[4] * d.x + inv[5] * d.y + inv[6] * d.z,
+                                     inv[8] * d.x + inv[9] * d.y + inv[10] * d.z};
+            std::array<std::uint32_t, 4> row{soft->pial.vertices[idx], 0, 0, 0};
+            bool changed = false;
+            for (int a = 0; a < 3; ++a) {
+                const float value = static_cast<float>(static_cast<double>(rest[a]) + moved[a]);
+                changed |= value != rest[a];
+                std::memcpy(&row[static_cast<std::size_t>(a + 1)], &value, 4);
+            }
+            if (changed) pial[soft->pial.vertices[idx]] = row;
+        }
+    }
+    auto& R0 = impl_->regions.front();   // the publication memory lives with the first region
+    const auto emit = [&](const char* name, RowType type, std::uint32_t width, auto& current, auto& keys_held,
+                          auto& rows_held) {
+        std::vector<std::int64_t> keys, erased;
+        using Row = typename std::decay_t<decltype(current)>::mapped_type;
+        std::vector<Row> rows;
+        if (full) {
+            for (const auto& [k, row] : current) {
+                keys.push_back(k);
+                rows.push_back(row);
+            }
+            out.replace(name, type, width, keys.data(), rows.data(), keys.size(), revision);
+        } else {
+            std::size_t h = 0;
+            auto it = current.begin();
+            while (h < keys_held.size() || it != current.end()) {
+                if (it == current.end() || (h < keys_held.size() && keys_held[h] < it->first)) {
+                    erased.push_back(keys_held[h++]);
+                } else if (h < keys_held.size() && keys_held[h] == it->first) {
+                    if (std::memcmp(&rows_held[h], &it->second, sizeof(Row)) != 0) {
+                        keys.push_back(it->first);
+                        rows.push_back(it->second);
+                    }
+                    ++h;
+                    ++it;
+                } else {
+                    keys.push_back(it->first);
+                    rows.push_back(it->second);
+                    ++it;
+                }
+            }
+            if (!keys.empty()) out.upsert(name, type, width, keys.data(), rows.data(), keys.size(), revision);
+            if (!erased.empty()) out.erase(name, type, width, erased.data(), erased.size(), revision);
+        }
+        keys_held.clear();
+        rows_held.clear();
+        for (const auto& [k, row] : current) {
+            keys_held.push_back(k);
+            rows_held.push_back(row);
+        }
+    };
+    emit(FIELD_PIAL, RowType::U32, 4, pial, R0.pubPialKeys, R0.pubPialRows);
+    emit(FIELD_DEFORMATION, RowType::F64, 3, deformation, R0.pubDefKeys, R0.pubDefRows);
+}
+
+// ------------------------------------------------------------------------------------------------------ archive
+
+void Soft::save(Writer& w) const {
+    w.vec3(params_.gravity);
+    w.f64(params_.tolerance);
+    w.u32(static_cast<std::uint32_t>(params_.maxIterations));
+    w.u32(static_cast<std::uint32_t>(params_.contactRounds));
+    w.i64(params_.maxElements);
+    w.u64(impl_->regions.size());
+    for (const auto& R : impl_->regions) {
+        w.str(R.in->name);
+        w.u64(R.density.size());
+        for (double d : R.density) w.f64(d);
+        w.boolean(R.declared);
+        w.vec3(R.centre);
+        w.vec3(R.half);
+        w.u64(R.pieces.size());
+        for (const auto& p : R.pieces) {
+            w.i64(p.gid);
+            w.u32(static_cast<std::uint32_t>(p.anchor));
+            for (auto word : p.bits) w.u64(word);
+            for (double v : p.z) w.f64(v);
+        }
+        w.u64(R.nodeLattice.size());
+        for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) {
+            w.i64(R.nodeLattice[n]);
+            w.i64(R.nodeRep[n]);
+            for (int i = 0; i < 3; ++i) w.f64(R.u[3 * n + static_cast<std::size_t>(i)]);
+            for (int i = 0; i < 3; ++i) w.f64(R.v[3 * n + static_cast<std::size_t>(i)]);
+        }
+        w.u64(R.loads.size());
+        for (const auto& [id, l] : R.loads) {
+            w.i64(id);
+            w.vec3(l.rest);
+            w.vec3(l.force);
+        }
+        w.u64(R.holds.size());
+        for (const auto& [id, h] : R.holds) {
+            w.i64(id);
+            w.vec3(h.rest);
+            w.vec3(h.target);
+            w.f64(h.stiffness);
+        }
+        w.u64(R.dirichlet.size());
+        for (const auto& [id, d] : R.dirichlet) {
+            w.i64(id);
+            w.vec3(d.box.centre);
+            for (const auto& axis : d.box.axes) w.vec3(axis);
+            w.vec3(d.box.half);
+            w.u32(d.components);
+            w.vec3(d.displacement);
+        }
+        w.u64(R.contacts.size());
+        for (const auto& c : R.contacts) {
+            w.vec3(c.rest);
+            w.vec3(c.normal);
+            w.f64(c.gap);
+            w.f64(c.stiffness);
+            w.boolean(c.active);
+        }
+        w.f64(R.exposure.peakTensile);
+        w.f64(R.exposure.peakCompressive);
+        w.f64(R.exposure.peakShear);
+        w.u64(R.exposure.doseStrainSeconds.size());
+        for (const auto& [cell, dose] : R.exposure.doseStrainSeconds) {
+            w.i64(cell);
+            w.f64(dose);
+        }
+        w.u64(R.exposure.contused.size());
+        for (auto cell : R.exposure.contused) w.i64(cell);
+        w.u64(R.unconverged);
+    }
+}
+
+void Soft::load(Reader& r, std::uint32_t version) {
+    if (version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
+    SoftParameters params;
+    params.gravity = r.vec3();
+    params.tolerance = r.f64();
+    params.maxIterations = static_cast<std::int32_t>(r.u32());
+    params.contactRounds = static_cast<std::int32_t>(r.u32());
+    params.maxElements = r.i64();
+    if (r.u64() != impl_->regions.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft regions");
+    // Read everything into fresh regions first: the world restores all or nothing.
+    std::vector<Impl::Region> regions = impl_->regions;
+    for (auto& R : regions) {
+        if (r.str() != R.in->name) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft region name");
+        const auto nd = r.count(8);
+        if (nd != R.density.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft density");
+        for (auto& d : R.density) d = r.f64();
+        R.declared = r.boolean();
+        R.centre = r.vec3();
+        R.half = r.vec3();
+        const auto np = r.count(12);
+        const std::size_t B = R.ratios.size();
+        std::vector<Piece> pieces(np);
+        for (auto& p : pieces) {
+            p.gid = r.i64();
+            p.anchor = static_cast<std::int32_t>(r.u32());
+            p.bits.resize(static_cast<std::size_t>(R.words));
+            for (auto& word : p.bits) word = r.u64();
+            p.z.resize(B * 24);
+            for (auto& v : p.z) v = r.f64();
+            impl_->measure(R, p);
+        }
+        for (std::size_t p = 1; p < pieces.size(); ++p)
+            if (pieces[p - 1].gid > pieces[p].gid || (pieces[p - 1].gid == pieces[p].gid && pieces[p - 1].anchor >= pieces[p].anchor))
+                throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft piece order");
+        std::vector<std::int64_t> lattice, rep;
+        std::vector<std::vector<std::int32_t>> members;
+        impl_->number_nodes(R, pieces, &lattice, &rep, &members);
+        const auto nn = r.count(64);
+        if (nn != lattice.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft nodes");
+        R.u.assign(3 * nn, 0.);
+        R.v.assign(3 * nn, 0.);
+        for (std::size_t n = 0; n < nn; ++n) {
+            if (r.i64() != lattice[n] || r.i64() != rep[n]) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft node keys");
+            for (int i = 0; i < 3; ++i) R.u[3 * n + static_cast<std::size_t>(i)] = r.f64();
+            for (int i = 0; i < 3; ++i) R.v[3 * n + static_cast<std::size_t>(i)] = r.f64();
+        }
+        R.pieces = std::move(pieces);
+        R.nodeLattice = std::move(lattice);
+        R.nodeRep = std::move(rep);
+        R.loads.clear();
+        for (auto n = r.count(56); n; --n) {
+            PointLoad l;
+            l.id = r.i64();
+            l.rest = r.vec3();
+            l.force = r.vec3();
+            R.loads[l.id] = l;
+        }
+        R.holds.clear();
+        for (auto n = r.count(64); n; --n) {
+            HoldSpring h;
+            h.id = r.i64();
+            h.rest = r.vec3();
+            h.target = r.vec3();
+            h.stiffness = r.f64();
+            R.holds[h.id] = h;
+        }
+        R.dirichlet.clear();
+        for (auto n = r.count(140); n; --n) {
+            DirichletRow d;
+            d.id = r.i64();
+            d.box.centre = r.vec3();
+            for (auto& axis : d.box.axes) axis = r.vec3();
+            d.box.half = r.vec3();
+            d.components = r.u32();
+            d.displacement = r.vec3();
+            R.dirichlet[d.id] = d;
+        }
+        R.contacts.clear();
+        for (auto n = r.count(65); n; --n) {
+            ContactRow c;
+            c.rest = r.vec3();
+            c.normal = r.vec3();
+            c.gap = r.f64();
+            c.stiffness = r.f64();
+            c.active = r.boolean();
+            R.contacts.push_back(c);
+        }
+        R.exposure = ExposureLedger();
+        R.exposure.peakTensile = r.f64();
+        R.exposure.peakCompressive = r.f64();
+        R.exposure.peakShear = r.f64();
+        for (auto n = r.count(16); n; --n) {
+            const auto cell = r.i64();
+            R.exposure.doseStrainSeconds[cell] = r.f64();
+        }
+        for (auto n = r.count(8); n; --n) R.exposure.contused.push_back(r.i64());
+        R.unconverged = r.u64();
+        impl_->candidates_of(R);
+        R.topoValid = false;
+        R.fullCheck = true;
+        R.embValid = false;
+        R.rot.clear();
+    }
+    impl_->regions = std::move(regions);
+    params_ = params;
+    impl_->maxElements = params.maxElements;
+}
+
+}  // namespace resectionlab::physics

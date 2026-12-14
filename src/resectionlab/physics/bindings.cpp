@@ -11,6 +11,7 @@
 #include <set>
 
 #include "grid.hpp"
+#include "soft.hpp"
 #include "runner.hpp"
 
 namespace py = pybind11;
@@ -440,9 +441,54 @@ std::optional<MaterialSceneInput> parse_material(const py::object& value) {
     return m;
 }
 
+// The soft-tissue inputs (``physics_world.soft_input`` builds them from a Python engine): regions and pial vertices.
+std::optional<SoftSceneInput> parse_soft(const py::object& value) {
+    if (value.is_none()) return std::nullopt;
+    if (!py::isinstance<py::dict>(value)) throw py::value_error("PHYSICS_SCENE_INVALID: soft");
+    auto d = py::reinterpret_borrow<py::dict>(value);
+    SoftSceneInput soft;
+    for (auto item : py::reinterpret_borrow<py::list>(d["regions"])) {
+        auto r = py::reinterpret_borrow<py::dict>(item);
+        SoftRegionInput g;
+        g.name = r["name"].cast<std::string>();
+        for (auto l : r["labels"].cast<std::vector<long long>>()) {
+            if (l < 1 || l > 65535) throw py::value_error("PHYSICS_SCENE_INVALID: soft label");
+            g.labels.push_back(static_cast<std::uint16_t>(l));
+        }
+        g.youngPa = r["youngPa"].cast<std::vector<double>>();
+        if (r.contains("poissonRatio")) g.poissonRatio = r["poissonRatio"].cast<double>();
+        if (r.contains("prony"))
+            for (auto row : r["prony"].cast<std::vector<std::vector<double>>>()) {
+                if (row.size() != 2) throw py::value_error("PHYSICS_SCENE_INVALID: soft prony rows are [ratio, tau]");
+                g.prony.emplace_back(row[0], row[1]);
+            }
+        if (r.contains("robinCoefficient")) g.robinCoefficient = r["robinCoefficient"].cast<double>();
+        if (r.contains("slidingPenaltyRatio")) g.slidingPenaltyRatio = r["slidingPenaltyRatio"].cast<double>();
+        if (r.contains("slidingLabels"))
+            for (auto l : r["slidingLabels"].cast<std::vector<long long>>()) {
+                if (l < 1 || l > 65535) throw py::value_error("PHYSICS_SCENE_INVALID: soft sliding label");
+                g.slidingLabels.push_back(static_cast<std::uint16_t>(l));
+            }
+        if (r.contains("cellsPerElement")) g.cellsPerElement = r["cellsPerElement"].cast<std::int32_t>();
+        if (r.contains("contusionStrain")) g.contusionStrain = r["contusionStrain"].cast<double>();
+        if (r.contains("contusionDoseStrainSeconds")) g.contusionDoseStrainSeconds = r["contusionDoseStrainSeconds"].cast<double>();
+        if (r.contains("tensileTearStrain")) g.tensileTearStrain = r["tensileTearStrain"].cast<double>();
+        if (r.contains("provenanceJson")) g.provenanceJson = r["provenanceJson"].cast<std::string>();
+        soft.regions.push_back(std::move(g));
+    }
+    if (d.contains("pialVertices") && !d["pialVertices"].is_none()) {
+        auto v = py::array_t<std::uint32_t, py::array::c_style | py::array::forcecast>::ensure(d["pialVertices"]);
+        auto x = py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(d["pialIjk"]);
+        if (!v || !x || x.size() != 3 * v.size()) throw py::value_error("PHYSICS_SCENE_INVALID: soft pial vertices");
+        soft.pial.vertices.assign(v.data(), v.data() + v.size());
+        soft.pial.ijk.assign(x.data(), x.data() + x.size());
+    }
+    return soft;
+}
+
 std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast> labels,
                                   py::array_t<double, py::array::c_style | py::array::forcecast> affine,
-                                  py::list regions, py::list instruments, py::object material) {
+                                  py::list regions, py::list instruments, py::object material, py::object soft) {
     if (labels.ndim() != 3) throw py::value_error("PHYSICS_SCENE_INVALID: labels must be 3D");
     if (affine.ndim() != 2 || affine.shape(0) != 4 || affine.shape(1) != 4)
         throw py::value_error("PHYSICS_SCENE_INVALID: affine must be 4x4");
@@ -475,6 +521,7 @@ std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style 
         in.instruments.push_back(std::move(tool));
     }
     in.material = parse_material(material);
+    in.soft = parse_soft(soft);
     std::shared_ptr<const Scene> scene;
     {
         py::gil_scoped_release release;
@@ -568,7 +615,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
     py::class_<Scene, std::shared_ptr<Scene>>(m, "Scene")
         .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
-             py::arg("material") = py::none())
+             py::arg("material") = py::none(), py::arg("soft") = py::none())
         .def_property_readonly("has_material", [](const Scene& s) { return s.material() != nullptr; })
         .def_property_readonly("shape", [](const Scene& s) { return py::make_tuple(s.shape()[0], s.shape()[1], s.shape()[2]); })
         .def_property_readonly("affine", [](const Scene& s) { return matrix(s.affine()); })
@@ -814,6 +861,311 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 py::gil_scoped_release release;
                 w.publish(out, revision, full);
             }, py::arg("publication"), py::arg("revision"), py::arg("full") = false);
+    }
+
+    // --- unit U2: soft tissue (the family of a World, and the Hex8 kernel for the parity tests) ---
+    {
+        using Points = py::array_t<double, py::array::c_style | py::array::forcecast>;
+        const auto points_of = [](const Points& a) {
+            if (a.ndim() != 2 || a.shape(1) != 3) throw py::value_error("PHYSICS_SOFT_INVALID: points must be (n, 3)");
+            std::vector<Vec3> out(static_cast<std::size_t>(a.shape(0)));
+            for (std::size_t i = 0; i < out.size(); ++i) out[i] = {a.data()[3 * i], a.data()[3 * i + 1], a.data()[3 * i + 2]};
+            return out;
+        };
+        const auto points_array = [](const std::vector<Vec3>& v) {
+            py::array_t<double> a({static_cast<py::ssize_t>(v.size()), py::ssize_t(3)});
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                a.mutable_data()[3 * i] = v[i].x;
+                a.mutable_data()[3 * i + 1] = v[i].y;
+                a.mutable_data()[3 * i + 2] = v[i].z;
+            }
+            return a;
+        };
+        const auto vec_of = [](py::handle h, const char* what) {
+            py::array_t<double, py::array::c_style | py::array::forcecast> a;
+            try {
+                a = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(h);
+            } catch (const py::error_already_set&) {
+            }
+            if (!a || a.size() != 3 || py::isinstance<py::bool_>(h)) throw py::value_error(std::string("PHYSICS_SOFT_INVALID: ") + what);
+            return Vec3{a.data()[0], a.data()[1], a.data()[2]};
+        };
+        const auto region_of = [](const Soft& s, py::handle region) {
+            if (py::isinstance<py::str>(region)) {
+                const int index = s.region_index(region.cast<std::string>());
+                if (index < 0) throw py::value_error("PHYSICS_SOFT_INVALID: no region " + region.cast<std::string>());
+                return index;
+            }
+            return region.cast<int>();
+        };
+        const auto vec_tuple = [](const Vec3& v) { return py::make_tuple(v.x, v.y, v.z); };
+        py::class_<Soft>(m, "Soft")
+            .def_property_readonly("regions", [](const Soft& s) {
+                py::list out;
+                for (std::size_t r = 0; r < s.region_count(); ++r) out.append(s.region_input(static_cast<int>(r)).name);
+                return out;
+            })
+            .def("region_input", [region_of](const Soft& s, py::handle region) {
+                const auto& g = s.region_input(region_of(s, region));
+                py::dict d;
+                d["name"] = g.name;
+                d["labels"] = g.labels;
+                d["youngPa"] = g.youngPa;
+                d["poissonRatio"] = g.poissonRatio;
+                py::list prony;
+                for (const auto& [ratio, tau] : g.prony) prony.append(py::make_tuple(ratio, tau));
+                d["prony"] = prony;
+                d["robinCoefficient"] = g.robinCoefficient;
+                d["slidingPenaltyRatio"] = g.slidingPenaltyRatio;
+                d["slidingLabels"] = g.slidingLabels;
+                d["cellsPerElement"] = g.cellsPerElement;
+                d["contusionStrain"] = g.contusionStrain;
+                d["contusionDoseStrainSeconds"] = g.contusionDoseStrainSeconds;
+                d["tensileTearStrain"] = g.tensileTearStrain;
+                d["provenanceJson"] = g.provenanceJson;
+                return d;
+            }, py::arg("region"))
+            .def_property_readonly("parameters", [vec_tuple](const Soft& s) {
+                const auto& p = s.parameters();
+                py::dict d;
+                d["gravity"] = vec_tuple(p.gravity);
+                d["tolerance"] = p.tolerance;
+                d["maxIterations"] = p.maxIterations;
+                d["contactRounds"] = p.contactRounds;
+                d["maxElements"] = p.maxElements;
+                return d;
+            })
+            .def("set_parameters", [vec_of](Soft& s, py::dict d) {
+                SoftParameters p = s.parameters();
+                for (auto item : d) {
+                    const auto key = item.first.cast<std::string>();
+                    if (key == "gravity") p.gravity = vec_of(item.second, "gravity");
+                    else if (key == "tolerance") p.tolerance = item.second.cast<double>();
+                    else if (key == "maxIterations") p.maxIterations = item.second.cast<std::int32_t>();
+                    else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
+                    else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
+                    else throw py::value_error("PHYSICS_SOFT_INVALID: unknown parameter " + key);
+                }
+                s.set_parameters(p);
+            }, py::arg("parameters"))
+            .def("set_density", [region_of](Soft& s, py::handle region, std::vector<double> density) {
+                s.set_density(region_of(s, region), density);
+            }, py::arg("region"), py::arg("density"))
+            .def("density", [region_of](const Soft& s, py::handle region) { return s.density(region_of(s, region)); },
+                 py::arg("region"))
+            .def("declare", [region_of, vec_of](Soft& s, py::handle region, py::handle centre, py::handle half) {
+                s.declare(region_of(s, region), vec_of(centre, "centre"), vec_of(half, "half widths"));
+            }, py::arg("region"), py::arg("centre"), py::arg("half"))
+            .def("clear_active", [region_of](Soft& s, py::handle region) { s.clear_active(region_of(s, region)); },
+                 py::arg("region"))
+            .def("active", [region_of](const Soft& s, py::handle region) { return as_array(s.active(region_of(s, region))); },
+                 py::arg("region"))
+            .def("set_load", [region_of, vec_of](Soft& s, py::handle region, std::int64_t id, py::handle rest, py::handle force) {
+                s.set_load(region_of(s, region), PointLoad{id, vec_of(rest, "load position"), vec_of(force, "load force")});
+            }, py::arg("region"), py::arg("id"), py::arg("rest"), py::arg("force"))
+            .def("set_hold", [region_of, vec_of](Soft& s, py::handle region, std::int64_t id, py::handle rest, py::handle target,
+                                                 double stiffness) {
+                s.set_hold(region_of(s, region), HoldSpring{id, vec_of(rest, "hold position"), vec_of(target, "hold target"), stiffness});
+            }, py::arg("region"), py::arg("id"), py::arg("rest"), py::arg("target"), py::arg("stiffness"))
+            .def("set_dirichlet", [region_of, vec_of](Soft& s, py::handle region, std::int64_t id, py::handle centre,
+                                                      py::handle half, py::handle displacement, std::uint32_t components,
+                                                      py::object axes) {
+                DirichletRow row;
+                row.id = id;
+                row.box.centre = vec_of(centre, "Dirichlet centre");
+                row.box.half = vec_of(half, "Dirichlet half widths");
+                if (!axes.is_none()) {
+                    auto list = py::reinterpret_borrow<py::sequence>(axes);
+                    for (int a = 0; a < 3; ++a) row.box.axes[static_cast<std::size_t>(a)] = vec_of(list[static_cast<std::size_t>(a)], "Dirichlet axes");
+                }
+                row.components = components;
+                row.displacement = vec_of(displacement, "Dirichlet displacement");
+                s.set_dirichlet(region_of(s, region), row);
+            }, py::arg("region"), py::arg("id"), py::arg("centre"), py::arg("half"), py::arg("displacement"),
+               py::arg("components") = 7u, py::arg("axes") = py::none())
+            .def("remove", [region_of](Soft& s, py::handle region, std::int64_t id) { return s.remove(region_of(s, region), id); },
+                 py::arg("region"), py::arg("id"))
+            .def("set_contacts", [region_of, points_of](Soft& s, py::handle region, Points rest, Points normal,
+                                                        std::vector<double> gap, std::vector<double> stiffness) {
+                const auto r = points_of(rest), n = points_of(normal);
+                if (n.size() != r.size() || gap.size() != r.size() || stiffness.size() != r.size())
+                    throw py::value_error("PHYSICS_SOFT_INVALID: contact rows need equal lengths");
+                std::vector<ContactRow> rows(r.size());
+                for (std::size_t i = 0; i < rows.size(); ++i) rows[i] = ContactRow{r[i], n[i], gap[i], stiffness[i], false};
+                s.set_contacts(region_of(s, region), rows);
+            }, py::arg("region"), py::arg("rest"), py::arg("normal"), py::arg("gap"), py::arg("stiffness"))
+            .def("sync", [](Soft& s, World& w) {
+                py::gil_scoped_release release;
+                s.sync(w);
+            }, py::arg("world"))
+            .def("displacement_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
+                return points_array(s.displacement_at(region_of(s, region), points_of(rest)));
+            }, py::arg("region"), py::arg("rest"))
+            .def("deformed", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
+                return points_array(s.deformed(region_of(s, region), points_of(rest)));
+            }, py::arg("region"), py::arg("rest"))
+            .def("rest_of", [region_of, points_of, points_array](const Soft& s, py::handle region, Points world, int iterations,
+                                                                double tolerance) {
+                std::vector<std::uint8_t> ok;
+                const auto rest = s.rest_of(region_of(s, region), points_of(world), &ok, iterations, tolerance);
+                py::array_t<bool> good(static_cast<py::ssize_t>(ok.size()));
+                for (std::size_t i = 0; i < ok.size(); ++i) good.mutable_data()[i] = ok[i] != 0;
+                return py::make_tuple(points_array(rest), good);
+            }, py::arg("region"), py::arg("world"), py::arg("iterations") = 32, py::arg("tolerance") = 1e-9)
+            .def("strains", [region_of](const Soft& s, py::handle region) {
+                const auto rows = s.strains(region_of(s, region));
+                const auto n = static_cast<py::ssize_t>(rows.size());
+                py::array_t<std::int64_t> gid(n), anchor(n);
+                py::array_t<double> strain({n, py::ssize_t(3), py::ssize_t(3)}), tensile(n), compressive(n), shear(n);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    gid.mutable_data()[i] = rows[i].gid;
+                    anchor.mutable_data()[i] = rows[i].anchor;
+                    for (int k = 0; k < 9; ++k) strain.mutable_data()[9 * i + static_cast<std::size_t>(k)] = rows[i].strain[static_cast<std::size_t>(k)];
+                    tensile.mutable_data()[i] = rows[i].tensile;
+                    compressive.mutable_data()[i] = rows[i].compressive;
+                    shear.mutable_data()[i] = rows[i].shear;
+                }
+                py::dict d;
+                d["gid"] = gid; d["anchor"] = anchor; d["strain"] = strain;
+                d["tensile"] = tensile; d["compressive"] = compressive; d["shear"] = shear;
+                return d;
+            }, py::arg("region"))
+            .def("report", [region_of, vec_tuple](const Soft& s, py::handle region) {
+                const auto& r = s.report(region_of(s, region));
+                const auto reactions = [&](const std::vector<Reaction>& rows) {
+                    py::dict d;
+                    for (const auto& row : rows) d[py::int_(row.id)] = vec_tuple(row.force);
+                    return d;
+                };
+                py::dict d;
+                d["region"] = r.region; d["solved"] = r.solved; d["converged"] = r.converged;
+                d["iterations"] = r.iterations; d["totalIterations"] = r.totalIterations; d["residual"] = r.residual;
+                d["rounds"] = r.rounds; d["topologyChanged"] = r.topologyChanged; d["elements"] = r.elements;
+                d["pieces"] = r.pieces; d["nodes"] = r.nodes; d["splitElements"] = r.splitElements;
+                d["heldNodes"] = r.heldNodes; d["fixedDofs"] = r.fixedDofs; d["maxDisplacementMm"] = r.maxDisplacementMm;
+                d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
+                d["contactForces"] = r.contactForces; d["activeContacts"] = r.activeContacts;
+                d["unconvergedTicks"] = s.unconverged_ticks(region_of(s, region));
+                return d;
+            }, py::arg("region"))
+            .def("exposure", [region_of](const Soft& s, py::handle region) {
+                const auto& e = s.exposure(region_of(s, region));
+                py::dict dose;
+                for (const auto& [cell, value] : e.doseStrainSeconds) dose[py::int_(cell)] = value;
+                py::dict d;
+                d["peakTensile"] = e.peakTensile; d["peakCompressive"] = e.peakCompressive; d["peakShear"] = e.peakShear;
+                d["doseStrainSeconds"] = dose; d["contused"] = e.contused;
+                return d;
+            }, py::arg("region"))
+            .def("nodes", [region_of, points_array](const Soft& s, py::handle region) {
+                std::vector<std::int64_t> lattice;
+                std::vector<Vec3> rest, u, v;
+                s.nodes(region_of(s, region), &lattice, &rest, &u, &v);
+                py::dict d;
+                d["lattice"] = as_array(lattice); d["rest"] = points_array(rest); d["u"] = points_array(u); d["v"] = points_array(v);
+                return d;
+            }, py::arg("region"))
+            .def("pieces", [region_of](const Soft& s, py::handle region) {
+                const auto rows = s.pieces(region_of(s, region));
+                const auto n = static_cast<py::ssize_t>(rows.size());
+                py::array_t<std::int64_t> gid(n), anchor(n), samples(n);
+                py::array_t<std::int32_t> nodes({n, py::ssize_t(8)});
+                py::array_t<double> stiffness(n), mu(n), kappa(n);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    gid.mutable_data()[i] = rows[i].gid; anchor.mutable_data()[i] = rows[i].anchor;
+                    samples.mutable_data()[i] = rows[i].samples; stiffness.mutable_data()[i] = rows[i].stiffness;
+                    mu.mutable_data()[i] = rows[i].mu; kappa.mutable_data()[i] = rows[i].kappa;
+                    for (int c = 0; c < 8; ++c) nodes.mutable_data()[8 * i + static_cast<std::size_t>(c)] = rows[i].nodes[static_cast<std::size_t>(c)];
+                }
+                py::dict d;
+                d["gid"] = gid; d["anchor"] = anchor; d["samples"] = samples; d["stiffness"] = stiffness;
+                d["mu"] = mu; d["kappa"] = kappa; d["nodes"] = nodes;
+                return d;
+            }, py::arg("region"));
+
+        auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
+        world_class.def_property_readonly("soft", [](World& w) { return w.find<Soft>(); },
+                                          py::return_value_policy::reference_internal);
+
+        // The Hex8 kernel (hex8.hpp) on one element, for the parity tests against the Python reference.
+        using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;
+        const auto m3_of = [](const Array& a) {
+            if (a.size() != 9) throw py::value_error("PHYSICS_SOFT_INVALID: a 3x3 matrix");
+            hex8::M3 out{};
+            std::copy(a.data(), a.data() + 9, out.begin());
+            return out;
+        };
+        const auto m3_array = [](const hex8::M3& v) {
+            py::array_t<double> a({py::ssize_t(3), py::ssize_t(3)});
+            std::copy(v.begin(), v.end(), a.mutable_data());
+            return a;
+        };
+        const auto corners_of = [](const Array& a, const char* what) {
+            if (a.size() != 24) throw py::value_error(std::string("PHYSICS_SOFT_INVALID: (8, 3) ") + what);
+            std::array<double, 24> out{};
+            std::copy(a.data(), a.data() + 24, out.begin());
+            return out;
+        };
+        const auto corners_array = [](const double* v) {
+            py::array_t<double> a({py::ssize_t(8), py::ssize_t(3)});
+            std::copy(v, v + 24, a.mutable_data());
+            return a;
+        };
+        m.def("hex8_reference", [m3_of](Array edges) {
+            const auto ref = hex8::make_reference(m3_of(edges));
+            py::array_t<double> kdev({py::ssize_t(24), py::ssize_t(24)}), kvol({py::ssize_t(24), py::ssize_t(24)});
+            std::copy(ref.kdev.begin(), ref.kdev.end(), kdev.mutable_data());
+            for (int i = 0; i < 24; ++i)
+                for (int j = 0; j < 24; ++j)
+                    kvol.mutable_data()[24 * i + j] = ref.volume * ref.div[static_cast<std::size_t>(i)] * ref.div[static_cast<std::size_t>(j)];
+            py::dict d;
+            d["kdev"] = kdev; d["kvol"] = kvol; d["volume"] = ref.volume;
+            py::array_t<double> div({py::ssize_t(8), py::ssize_t(3)}), rest({py::ssize_t(8), py::ssize_t(3)});
+            std::copy(ref.div.begin(), ref.div.end(), div.mutable_data());
+            std::copy(ref.rest.begin(), ref.rest.end(), rest.mutable_data());
+            d["centre"] = div; d["rest"] = rest;
+            return d;
+        }, py::arg("edges"));
+        m.def("hex8_polar", [m3_of, m3_array](Array f) { return m3_array(hex8::polar(m3_of(f))); }, py::arg("f"));
+        m.def("hex8_rotation", [m3_of, m3_array, corners_of](Array edges, Array u) {
+            const auto ref = hex8::make_reference(m3_of(edges));
+            const auto ul = corners_of(u, "u");
+            return m3_array(hex8::rotation(ref, ul.data()));
+        }, py::arg("edges"), py::arg("u"));
+        m.def("hex8_apply", [m3_of, corners_of, corners_array](Array edges, Array rot, double mu, double kappa, Array x) {
+            const auto ref = hex8::make_reference(m3_of(edges));
+            const auto xl = corners_of(x, "x");
+            double y[24];
+            hex8::apply(ref, m3_of(rot), mu, kappa, xl.data(), y);
+            return corners_array(y);
+        }, py::arg("edges"), py::arg("rot"), py::arg("mu"), py::arg("kappa"), py::arg("x"));
+        m.def("hex8_force", [m3_of, corners_of, corners_array](Array edges, Array rot, double mu_eff, double kappa, Array u,
+                                                              std::vector<double> gamma, std::vector<double> mu_b, Array z) {
+            const auto ref = hex8::make_reference(m3_of(edges));
+            const auto ul = corners_of(u, "u");
+            if (gamma.size() != mu_b.size() || static_cast<std::size_t>(z.size()) != 24 * gamma.size())
+                throw py::value_error("PHYSICS_SOFT_INVALID: branches");
+            double f[24];
+            hex8::internal_force(ref, m3_of(rot), mu_eff, kappa, ul.data(), static_cast<int>(gamma.size()), gamma.data(),
+                                 mu_b.data(), z.data(), f);
+            return corners_array(f);
+        }, py::arg("edges"), py::arg("rot"), py::arg("mu_eff"), py::arg("kappa"), py::arg("u"), py::arg("gamma"),
+           py::arg("mu_b"), py::arg("z"));
+        m.def("hex8_prony", [m3_of, corners_of](Array edges, Array rot, Array u, std::vector<double> gamma, Array z) {
+            const auto ref = hex8::make_reference(m3_of(edges));
+            const auto ul = corners_of(u, "u");
+            if (static_cast<std::size_t>(z.size()) != 24 * gamma.size()) throw py::value_error("PHYSICS_SOFT_INVALID: branches");
+            std::vector<double> out(z.data(), z.data() + z.size());
+            hex8::prony_update(ref, m3_of(rot), ul.data(), static_cast<int>(gamma.size()), gamma.data(), out.data());
+            py::array_t<double> a({static_cast<py::ssize_t>(gamma.size()), py::ssize_t(8), py::ssize_t(3)});
+            std::copy(out.begin(), out.end(), a.mutable_data());
+            return a;
+        }, py::arg("edges"), py::arg("rot"), py::arg("u"), py::arg("gamma"), py::arg("z"));
+        m.def("hex8_strain", [m3_of, m3_array, corners_of](Array edges, Array rot, Array u) {
+            const auto ref = hex8::make_reference(m3_of(edges));
+            const auto ul = corners_of(u, "u");
+            return m3_array(hex8::strain(ref, m3_of(rot), ul.data()));
+        }, py::arg("edges"), py::arg("rot"), py::arg("u"));
     }
 
     py::class_<Runner>(m, "Runner")

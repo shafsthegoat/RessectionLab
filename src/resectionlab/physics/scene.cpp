@@ -135,6 +135,11 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         check_numbers(tool.numbers, "instrument " + tool.id);
     }
     if (in.material) check_material(*in.material, in.labels);
+    if (in.soft) {
+        std::vector<std::uint16_t> table;
+        for (const auto& entry : in.labelTable) table.push_back(entry.label);
+        check_soft_input(*in.soft, in.labels, table);
+    }
 
     std::shared_ptr<Scene> scene(new Scene());
     scene->shape_ = in.shape;
@@ -159,6 +164,7 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
     scene->label_table_ = std::move(in.labelTable);
     scene->instruments_ = std::move(in.instruments);
     scene->material_ = std::move(in.material);
+    scene->soft_ = std::move(in.soft);
 
     Writer w;
     const auto mark = w.begin("scene", SCENE_ARCHIVE_VERSION);
@@ -184,6 +190,7 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         write_numbers(w, tool.numbers);
     }
     if (scene->material_) write_material(w, *scene->material_);   // absent: the digest of a scene without a grid
+    if (scene->soft_) write_soft_input(w, *scene->soft_);         // absent: the digest of a scene without soft tissue
     w.end(mark);
     scene->digest_ = physics::digest(w.bytes());
     return scene;

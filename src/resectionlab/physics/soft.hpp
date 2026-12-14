@@ -1,0 +1,208 @@
+// Soft tissue of the resident world (unit U2): the retained Hex8 law (hex8.hpp) with Prony viscoelastic history on
+// sparse active regions, pieces by sub-cell connectivity, and one implicit solve per region per tick.
+//
+// REGIONS. ``Soft`` holds the scene's regions in order (``SoftSceneInput``), each its own system: its labels, material
+// table, element edge h = cellsPerElement source cells and solve. Bodies of very different stiffness (brain and scalp
+// or dura) are separate regions and never share a linear system. The scene's first region is the brain.
+//
+// LATTICE AND ACTIVE SET. Element (a, b, c) of a region covers source cells [a s, a s + s) x ... (s cellsPerElement);
+// its global id is (a * Ej + b) * Ek + c over the element lattice E = ceil(shape / s). Node (a, b, c) of the lattice
+// sits at voxel (a s - .5, b s - .5, c s - .5). The active set is the sorted global ids of the elements whose centre
+// lies in a declared RAS box (centre, half widths) and that hold retained sub-samples of the region's labels. It is
+// re-declared between ticks; state carries over by global ids.
+//
+// PIECES. The retained region sub-samples of an element ((4 s)^3 of them, from the material grid) split into
+// face-connected components, one element copy (a piece) per component, ordered by anchor (the lowest local sample
+// index (x * m + y) * m + z, m = 4 s). Two pieces of face-adjacent elements share the four nodes of their common face
+// only when at least one pair of facing sub-samples across that face is retained on both sides (the virtual-node
+// rule of revision 4's sub-cell force separation; edge or corner contact never links). A piece's shear modulus is its
+// mean full-tissue modulus times its stiffness fraction (revision 4: per axis, extent fraction times the harmonic
+// mean of the slab area fractions, minimum over the axes; equal to the volume fraction for a slab, never above it).
+// Topology follows the grid's edit journal: only the elements of edited cells are re-split; a new piece takes the
+// history of the old piece that held its anchor (edits only clear material, so that parent is unique).
+//
+// STEP. Unknowns per node: displacement u (mm) and velocity v (mm/s). Per tick, with the element rotations lagged
+// at u: (M / h^2 + K(R) + S) u' = f_rot + f_mem + f_ext + M / h^2 (u + h v) + M g + S t, solved by matrix-free
+// preconditioned conjugate gradients (3x3 block Jacobi), warm-started from u + h v (the last increment), to the
+// declared relative residual. Then v = (u' - u) / h, the Prony memories update, the exposure ledger accumulates.
+// Mass (per-label density, kg/m^3) and gravity (m/s^2, RAS) are parameters, both zero by default: the quasi-static
+// retained law. An unconverged step is accepted and flagged in the tick report (and counted in the state).
+//
+// SUPPORT. Far field: nodes of piece faces on the boundary of the active set where retained region material
+// continues get an isotropic spring k = c mu A / (4 r) (r from the declared centre, at least one element edge).
+// Sliding: piece faces whose sub-samples touch a sliding label across the element face get a normal-only penalty
+// k = ratio mu A / (4 height) n n^T on their four nodes. A connected component with no support at all (and no mass)
+// is held where it is and counted.
+//
+// LOADS AND CONSTRAINTS (state, by id): point loads at a rest point (shape functions of the piece holding it); holds,
+// penalty springs from a rest point to a moving world target; Dirichlet rows (nodes whose rest position lies in an
+// oriented box, a component mask, a prescribed displacement); unilateral contact rows (rest point X, unit direction
+// n, gap g, stiffness): n . u(X) >= -g, enforced by a penalty with an active set iterated within the tick. Every
+// constraint's reaction (the force it exerts on the tissue) is reported.
+//
+// PUBLICATION. ``sourcePialBoundaryV1`` keyed by vertex (U32 rows of 4: vertex id, then the f32 bits of the current
+// voxel position) for registered pial vertices embedded in active pieces whose position changed; ``deformation``
+// keyed by source cell (F64 rows of 3: the RAS displacement of the cell centre) for cells whose displacement changed.
+// A key whose value returns to rest is erased.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "grid.hpp"
+#include "hex8.hpp"
+#include "math.hpp"
+#include "soft_input.hpp"
+#include "world.hpp"
+
+namespace resectionlab::physics {
+
+constexpr const char* FIELD_PIAL = "sourcePialBoundaryV1";
+constexpr const char* FIELD_DEFORMATION = "deformation";
+
+struct SoftParameters {
+    Vec3 gravity;                  // m/s^2 in RAS+ (zero: no body force)
+    double tolerance = 1e-8;       // relative residual of the linear solve
+    std::int32_t maxIterations = 1000;
+    std::int32_t contactRounds = 8;
+    std::int64_t maxElements = 8000;   // per region
+};
+
+struct PointLoad {
+    std::int64_t id = 0;
+    Vec3 rest;                     // RAS mm, rest frame
+    Vec3 force;                    // N
+};
+
+struct HoldSpring {
+    std::int64_t id = 0;
+    Vec3 rest;                     // the held material point (rest frame)
+    Vec3 target;                   // where it is pulled (world RAS mm)
+    double stiffness = 0.;         // N/mm
+};
+
+struct DirichletRow {
+    std::int64_t id = 0;
+    OrientedBox box;               // rest frame: the nodes whose rest position lies inside
+    std::uint32_t components = 7;  // bit 0 x, 1 y, 2 z (RAS)
+    Vec3 displacement;             // mm
+};
+
+struct ContactRow {
+    Vec3 rest;                     // material point (rest frame)
+    Vec3 normal;                   // unit: the direction the obstacle pushes
+    double gap = 0.;               // mm: the point may move gap along -normal before contact
+    double stiffness = 0.;         // N/mm penalty
+    bool active = false;           // last tick's active flag (the warm start of the active set)
+};
+
+struct Reaction {
+    std::int64_t id = 0;
+    Vec3 force;                    // N, exerted on the tissue
+};
+
+// The report of a region's last tick (derived: not archived).
+struct RegionReport {
+    std::string region;
+    bool solved = false;
+    bool converged = true;
+    std::int32_t iterations = 0;   // PCG iterations of the last round
+    std::int32_t totalIterations = 0;
+    double residual = 0.;
+    std::int32_t rounds = 0;
+    bool topologyChanged = false;
+    std::int64_t elements = 0, pieces = 0, nodes = 0, splitElements = 0, heldNodes = 0, fixedDofs = 0;
+    double maxDisplacementMm = 0.;
+    std::vector<Reaction> holds, loads, dirichlet;
+    std::vector<double> contactForces;   // N along the normal, per contact row
+    std::int32_t activeContacts = 0;
+};
+
+struct ExposureLedger {
+    double peakTensile = 0., peakCompressive = 0., peakShear = 0.;
+    std::map<std::int64_t, double> doseStrainSeconds;   // source cell -> strain-seconds above the threshold
+    std::vector<std::int64_t> contused;                  // ascending cells whose dose reached the declared dose
+};
+
+struct ElementStrain {
+    std::int64_t gid = 0;
+    std::int32_t anchor = 0;
+    hex8::M3 strain{};
+    double tensile = 0., compressive = 0., shear = 0.;
+};
+
+class Soft : public Family {
+public:
+    static constexpr std::uint32_t VERSION = 1;
+
+    explicit Soft(std::shared_ptr<const Scene> scene);
+    ~Soft() override;
+
+    std::string name() const override { return "soft"; }
+    std::uint32_t version() const override { return VERSION; }
+    void save(Writer& w) const override;
+    void load(Reader& r, std::uint32_t version) override;
+    void after_hands(World& world, double dt) override;
+    void restored(World& world) override;
+    void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;
+
+    // --- regions and parameters ---
+    std::size_t region_count() const;
+    int region_index(const std::string& name) const;   // -1 when absent
+    const SoftRegionInput& region_input(int region) const;
+    const SoftParameters& parameters() const { return params_; }
+    void set_parameters(const SoftParameters& p);
+    // Density (kg/m^3) of each of the region's labels (parallel to its labels); all zero by default.
+    void set_density(int region, const std::vector<double>& density);
+    const std::vector<double>& density(int region) const;
+
+    // --- active set (between ticks; the topology is rebuilt on the next tick or query) ---
+    void declare(int region, Vec3 centre, Vec3 half);
+    void clear_active(int region);
+    std::vector<std::int64_t> active(int region) const;
+
+    // --- loads and constraints ---
+    void set_load(int region, const PointLoad& load);
+    void set_hold(int region, const HoldSpring& hold);
+    void set_dirichlet(int region, const DirichletRow& row);
+    bool remove(int region, std::int64_t id);   // a load, hold or Dirichlet row
+    void set_contacts(int region, const std::vector<ContactRow>& rows);
+
+    // --- queries (rest frame in, RAS mm out; bring the topology up to date with the grid first) ---
+    void sync(World& world);
+    std::vector<Vec3> displacement_at(int region, const std::vector<Vec3>& rest) const;   // zero outside
+    std::vector<Vec3> deformed(int region, const std::vector<Vec3>& rest) const;
+    // The rest point whose deformed position is ``world`` (fixed-point iteration, at most ``iterations``); returns
+    // false in ``ok`` where it does not converge to ``tolerance`` mm or leaves the active pieces.
+    std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,
+                              int iterations = 32, double tolerance = 1e-9) const;
+    std::vector<ElementStrain> strains(int region) const;
+    const RegionReport& report(int region) const;
+    const ExposureLedger& exposure(int region) const;
+    std::uint64_t unconverged_ticks(int region) const;
+
+    // Node and piece views (tests and diagnostics): rest positions, displacements and velocities of the nodes in
+    // canonical order; pieces as (gid, anchor, retained sub-samples, stiffness fraction).
+    void nodes(int region, std::vector<std::int64_t>* lattice, std::vector<Vec3>* rest, std::vector<Vec3>* u,
+               std::vector<Vec3>* v) const;
+    struct PieceView {
+        std::int64_t gid = 0;
+        std::int32_t anchor = 0, samples = 0;
+        double stiffness = 0., mu = 0., kappa = 0.;
+        std::array<std::int32_t, 8> nodes{};
+    };
+    std::vector<PieceView> pieces(int region) const;
+
+    struct Impl;
+
+private:
+    std::shared_ptr<const Scene> scene_;
+    SoftParameters params_;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace resectionlab::physics

@@ -1,6 +1,7 @@
 #include "world.hpp"
 
 #include "grid.hpp"
+#include "soft.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -148,6 +149,7 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
     auto world = std::make_unique<World>(std::move(scene), hands, rate_hz);
     // Families register here, in the order of the tick (the order is part of the archive layout).
     if (world->scene().material()) world->add_family(std::make_unique<MaterialGrid>(world->scene_ptr()));
+    if (world->scene().material() && world->scene().soft()) world->add_family(std::make_unique<Soft>(world->scene_ptr()));
     return world;
 }
 
