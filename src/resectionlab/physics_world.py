@@ -757,9 +757,13 @@ FLUID_PARAMETERS = {
     'entranceLossK': (1., 'declared entrance kinetic loss of E2 (manifest)'),
     'regionMarginMm': (8., ASSUMED + ': the tracked liquid region reaches 8 mm past every edit'),
     'retainedFilmMm': (.05, ASSUMED + ': a wetting film thinner than 50 um is held on its floor by surface tension and '
-                            'does not spread (film retention on tissue NOT MEASURED)'),
-    'frontCfl': (1., 'numerical: a front enters at most one dry cell per substep'),
+                            'does not spread, and a contact line advances onto a dry cell only from a film at least '
+                            'twice that thick (film retention and pinning on tissue NOT MEASURED)'),
+    'frontCfl': (1., 'numerical: a front enters at most one dry cell per substep; the substep follows the largest '
+                     'velocity of the implicit solve (h <= CFL L / v)'),
     'maxSubsteps': (16., 'numerical: substep bound per tick'),
+    'maxFallSweeps': (32., 'numerical: bound on the explicit fall-routing sweeps per substep (each moves a quantum at '
+                           'most one cell)'),
     'woundJoinMm': (2., ASSUMED + ': cut cells of one segment within 2 mm of an open wound widen it'),
     'clotHalfTimeS': (0., 'off: no sourced time law of clot formation in a surgical wound (NOT MEASURED)'),
     'electrodePowerW': (5., ASSUMED + ': delivered bipolar power; generator settings and tissue impedance NOT MEASURED'),

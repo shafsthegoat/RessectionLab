@@ -370,6 +370,46 @@ def test_a_later_cut_drains_the_cavity_and_substep_refinement_keeps_the_drain_ti
     assert all(abs(t - base) / base * 100. <= 5. for _, t, _ in rows)
 
 
+def test_a_resting_pool_costs_nothing_and_moves_again_when_its_support_changes():
+    """Rest is exact and state-defined: a pool at rest skips its ticks (no transport, its liquid unchanged), then drains
+    when a later cut opens its floor and re-levels when its liquid is carried into a rotated posture."""
+    shape = (30, 30, 30)
+    labels = bowl(notch_depth=0)
+    world = native.World(box_scene(labels))
+    fluid = world.fluid
+    fluid.declare([3, 26, 3, 26, 3, 29])
+    cells = [cell_of(shape, i, j, k) for i in range(7, 23) for j in range(7, 23) for k in range(4, 9)]
+    fluid.add(world, cells, [.9] * len(cells), 'irrigant')
+    assert run_until_rest(world) is not None
+    state, held = (fluid.quanta(), fluid.ledger()), fluid.ledger()['heldMm3']
+    skipped = []
+    for _ in range(20):
+        world.tick()
+        skipped.append(fluid.timing()['skipped'])
+    assert all(skipped) and (fluid.quanta(), fluid.ledger()) == state and fluid.at_rest
+    world.grid.clear_solid({'kind': 'capsule', 'a': [15., 15., -1.], 'b': [15., 15., 4.4], 'radius': .5}, None)
+    world.tick()
+    woke = not fluid.at_rest and not fluid.timing()['skipped']
+    for _ in range(40):
+        world.tick()
+    drained = held - fluid.ledger()['heldMm3']
+    assert woke and drained > .2 * held and fluid.ledger()['residualQuanta'] == 0
+    # The posture turns (gravity is the scene's): the resting liquid carried into the rotated posture re-levels.
+    tilt = math.radians(20.)
+    other = native.World(box_scene(labels, gravity=(-G * math.sin(tilt), 0., -G * math.cos(tilt))))
+    other.fluid.declare([3, 26, 3, 26, 3, 29])
+    c, mm3 = fluid.liquid()
+    other.fluid.add(other, list(c), list(mm3.sum(axis=1)), 'irrigant')
+    other.tick()
+    moved = other.fluid.timing()['movedQuanta'] > 0
+    ticks = run_until_rest(other)
+    heads = surface_heads(other, other.fluid)
+    print(f'[rest and wake] pool at rest: 20 ticks skipped, liquid unchanged; a later cut wakes it ({drained:.0f} of '
+          f'{held:.0f} mm^3 drained in 41 ticks); carried into a 20 deg posture it moves and re-levels within '
+          f'{heads.max() - heads.min():.2e} mm after {ticks} ticks: PASS')
+    assert moved and ticks is not None and heads.max() - heads.min() <= .25
+
+
 def test_snapshot_restore_and_replay_mid_flow_give_equal_digests():
     world, shape = e1_world()
     fluid = world.fluid

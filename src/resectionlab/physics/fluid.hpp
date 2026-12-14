@@ -24,14 +24,26 @@
 //    floor the wetted depth squared). A cell full of liquid under a cell holding liquid is saturated: its head is not
 //    its surface but the head the incompressible body gives it (no storage); every other cell stores S = capacity /
 //    (ceil - floor) mm^3 per mm of head. Each substep solves the backward-Euler system
-//    S/h (Phi' - Phi) + sum K (Phi' - Phi_n') = 0 (K lagged, upwind) by Jacobi-preconditioned conjugate gradients,
-//    then moves trunc(h K (Phi'_i - Phi'_j)) quanta across each face; a limiter shrinks fluxes until no cell is negative
-//    or over capacity (each face's integer applied to both sides: exact). STABILITY: backward Euler on the
-//    M-matrix is unconditionally stable and monotone; the substep is chosen for the front: the lagged upwind law lets
-//    liquid enter at most one dry cell per substep, so h = min(tick, CFL x L / v) with v the largest face velocity of
-//    the previous substep (|Q| / A) and CFL = ``frontCfl`` (declared 1), at most ``maxSubsteps`` per tick.
-//    A film thinner than ``retainedFilmMm`` on a cell's floor does not spread sideways (surface tension holds it;
-//    declared), so a drained surface comes to rest instead of creeping for ever.
+//    S/h (Phi' - Phi) + sum K (Phi' - Phi_n') = 0 (K lagged, upwind) by conjugate gradients preconditioned with an
+//    incomplete Cholesky factor (no fill: exact for the bipartite face graph), over the nodes a conducting face couples
+//    (a node without one is solved by a division), then moves trunc(h K (Phi'_i - Phi'_j)) quanta across each face; a
+//    limiter shrinks fluxes until no cell is negative or over capacity (each face's integer applied to both sides:
+//    exact). The system is the wet cells and their open in-region face neighbours, built once per active tick from the
+//    state and grown as liquid reaches new cells, so the cost follows the wet set, not the region.
+//    FALL ROUTING: liquid with a free surface (not fed down a column of wet cells by a saturated cell) over an air gap
+//    (the surface of the cell below lies under its floor) falls through the face along the axis nearest gravity by
+//    explicit upwind sweeps of the same flux, Q = K_f (Phi_upper - Phi_lower) (a downward exit from the region spills):
+//    each sweep visits those faces from the lowest up and moves min(V_upper, the room up to the upper floor,
+//    trunc(Q h_s / q)) quanta, so a quantum moves at most one cell per sweep and no cell goes negative or over capacity
+//    (conservative and monotone at any sweep length); n = ceil(max Q h / V_cell) sweeps per substep, at most
+//    ``maxFallSweeps``. Those faces are not in the implicit solve. STABILITY: backward Euler on the M-matrix is
+//    unconditionally stable and monotone; the substep follows the largest velocity of the solve's faces,
+//    h = min(tick, CFL x L / v) (the previous substep's v, CFL = ``frontCfl``, declared 1), at most ``maxSubsteps``:
+//    the lagged upwind law lets liquid enter at most one dry cell per substep, and the drain of a pool through an
+//    orifice needs it (falling liquid does not count: it is routed).
+//    A film thinner than ``retainedFilmMm`` on a cell's floor does not spread sideways, and a contact line advances
+//    sideways onto a dry cell only from a film at least twice that thick (surface tension holds it; declared), so a
+//    drained surface comes to rest instead of creeping for ever.
 //    A face to an open cell outside the region (the region boundary, or liquid running off the head) is a sink at
 //    that cell's floor: what crosses it is SPILLED. Rest is detected exactly: a substep that moves no quantum with no
 //    source, sink, edit or deformation is a fixed point, and the family skips ticks until one of those changes.
@@ -148,6 +160,7 @@ class Fluid : public Family {
 public:
     static constexpr std::uint32_t VERSION = 1;
     explicit Fluid(std::shared_ptr<const Scene> scene);
+    ~Fluid() override;
 
     std::string name() const override { return "fluid"; }
     std::uint32_t version() const override { return VERSION; }
@@ -192,8 +205,9 @@ public:
     bool at_rest() const { return rest_; }
 
     struct Timing {
-        double ms = 0., solveMs = 0., limiterMs = 0., sourcesMs = 0.;
-        std::int64_t nodes = 0, substeps = 0, iterations = 0, movedQuanta = 0, limiterPasses = 0;
+        double ms = 0., solveMs = 0., limiterMs = 0., sourcesMs = 0., assemblyMs = 0., fallMs = 0., deformMs = 0.;
+        std::int64_t nodes = 0, substeps = 0, iterations = 0, movedQuanta = 0, limiterPasses = 0, wet = 0;
+        std::int64_t coupled = 0, fallSweeps = 0, fallQuanta = 0;
         bool skipped = false;
     };
     const Timing& timing() const { return timing_; }
@@ -210,6 +224,7 @@ public:
 
 private:
     struct Geometry;
+    struct System;   // the tick's transport system (derived, rebuilt every active tick from the state)
     std::int64_t cap(const MaterialGrid& grid, std::int64_t cell) const;   // capacity with the grid in hand
     void build_segments();
     void update_region(World& world);
@@ -223,7 +238,14 @@ private:
         int slot = 0;
         Vec3 at;
     };
-    bool step(World& world, double h, std::vector<double>* velocity, std::vector<Sink>* sinks);
+    void mark(std::int64_t cell);   // a cell's liquid changed outside the transport step
+    void begin_system(World& world);
+    std::int32_t node(const MaterialGrid& grid, std::int64_t cell);
+    void expand(const MaterialGrid& grid, std::int32_t i);
+    void sync_system(const MaterialGrid& grid, const std::vector<Sink>& sinks);
+    void end_system();
+    bool fall(const MaterialGrid& grid, double h);
+    bool step(World& world, double h, double* velocity, std::vector<Sink>* sinks);
     void draw(World& world, const Sink& sink, bool* changed);   // a sink served directly (no transport)
     void sources(World& world, double h, bool* changed);
     bool drives_liquid(World& world, int slot) const;
@@ -255,14 +277,19 @@ private:
     std::map<std::int64_t, double> damage_;   // thermal damage Omega per heated cell
     std::set<std::int64_t> coagulated_;
     std::map<std::int32_t, double> pressureOverride_;
-    // The heads the last moving substep solved (mm): the next solve's starting point, kept in the state like the soft
-    // family's recent solutions (a restored world solves from the same start). Not updated by a substep that moved
-    // nothing, so rest is an exact fixed point.
-    std::map<std::int64_t, double> heads_;
+    // The heads the last moving substep of a tick solved for the cells holding liquid (mm): the next solve's starting
+    // point for saturated cells, kept in the state like the soft family's recent solutions (a restored world solves from
+    // the same start). Not updated by a tick that moved nothing, so rest is an exact fixed point.
+    std::vector<std::pair<std::int64_t, double>> heads_;   // ascending by cell
     double electricalJ_ = 0.;
     double velocity_ = 0.;   // the largest face velocity of the last substep (mm/s): the next tick's substep
 
     // derived (not state)
+    std::unique_ptr<System> sys_;
+    std::vector<std::int64_t> touched_;   // cells whose liquid changed outside the step since the last sync
+    std::uint64_t liquidEpoch_ = 0;       // counts changes of the liquid (the deformation pass's input)
+    bool deformValid_ = false;            // ``intrusion_`` is the deformation of the current inputs
+    std::uint64_t deformRevision_ = 0, deformEpoch_ = 0;
     std::map<std::int64_t, std::int64_t> intrusion_;   // capacity taken (quanta, < 0 gives room) by displaced tissue
     std::array<std::int64_t, 6> auto_{0, -1, 0, -1, 0, -1};
     std::uint64_t seenRevision_ = 0;
@@ -276,6 +303,7 @@ private:
     std::set<std::int64_t> dirty_;
     std::map<std::int64_t, double> publishedDamage_;
     bool woundsDirty_ = true;
+    std::array<double, LEDGER_WIDTH> publishedLedger_{};
 };
 
 }  // namespace resectionlab::physics
