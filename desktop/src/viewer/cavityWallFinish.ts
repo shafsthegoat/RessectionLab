@@ -553,7 +553,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           // the clear coat and the separate narrow wet lobe. Leave the
           // shallow, grazing lip illuminated and preserve recorded blood.
           float apertureLight=.24+.76*exp(-.82*max(vCavityDepth,0.));
-          float facing=smoothstep(.18,.9,open);
+          float facing=smoothstep(.18,.9,max(open,ndv));
           float diffuseGain=apertureLight*mix(1.,.44,facing);
           float glossGain=apertureLight*mix(.32,.008,facing);
           reflectedLight.directDiffuse*=diffuseGain;
@@ -569,6 +569,15 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           clearcoatSpecularDirect*=.35*specDepth;clearcoatSpecularIndirect*=.35*specDepth;
           #endif
         }`);
+    if(materialBoundary==='front'){
+      // Bound the final lamp return after Three has added sheen and clear
+      // coat. Dry facing floors show diffuse relief, with no white centre.
+      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
+        float floorFacing=smoothstep(.28,.84,dot(normal,normalize(vViewPosition)));
+        float wetFloor=clamp(vBlood,0.,1.)*(1.-liningCover);
+        outgoingLight=mix(outgoingLight,totalDiffuse,floorFacing*(1.-.22*wetFloor));
+        #include <opaque_fragment>`);
+    }
   };
   material.customProgramCacheKey = () => key + '/cavity-wall-finish-v12' + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;

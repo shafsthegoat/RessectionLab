@@ -266,7 +266,7 @@ function joinRims(parts:BandSurface[]){
   for(const part of parts){
     vertices+=part.owners.length;nodes+=part.nodes.owners.length;
     faces+=part.patch.face.length;hidden+=part.hidden.length;
-    for(const key of ['vertices','wallTriangles','patchTriangles','hiddenTriangles','weldTriangles','pialLoops','wallLoops','weldedLoops'] as const)
+    for(const key of ['vertices','wallTriangles','patchTriangles','hiddenTriangles','weldTriangles','pialLoops','wallLoops','weldedLoops','flippedLoops'] as const)
       result.stats[key]+=part.stats[key];
   }
   result.positions=new Float32Array(3*vertices);

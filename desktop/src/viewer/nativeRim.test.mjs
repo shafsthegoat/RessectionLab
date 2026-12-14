@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {MaterialBandCore} from './materialBoundaryCore.ts';
-import {directedLoops} from './materialBoundarySurface.ts';
+import {boundedRimWalk,directedLoops} from './materialBoundarySurface.ts';
 
 const n=4, shape=[24,16,16], quantumMm=.125/127;
 const id=(x,y,z)=>(x*16+y)*16+z;
@@ -88,4 +88,25 @@ test('a local rim edit reuses the distant opening and equals a full native build
       assert.deepEqual(delta[key],full[key],key);
     prior=local;
   }
+});
+
+test('a reflected native source still welds the cut to every clipped edge',()=>{
+  const triangles=pial.triangles.slice();
+  for(let i=0;i<triangles.length;i+=3)[triangles[i],triangles[i+1]]=[triangles[i+1],triangles[i]];
+  const band=new MaterialBandCore({...init,pial:{...pial,triangles}}).build(request(removal(0,1.84)));
+  assert.equal(band.weldReport[0].flipped,true);
+  assert.equal(band.stats.flippedLoops,1);
+  const loops=directedLoops(band.wall,v=>band.pialFace[v]>=0);
+  assert.equal(loops.length,1);
+  assert.equal(loops[0].length,band.weldReport[0].pial);
+});
+
+test('the bounded walk can backtrack at a notch but cannot span a missing edge',()=>{
+  // A greedy move to (1,0) has no successor. The alternate walk can
+  // advance along the other loop without exceeding 0.5 mm.
+  const d=[[0,.21,.24],[.01,1,.1],[1,1,.2]];
+  const walk=()=>boundedRimWalk(3,3,(i,j)=>d[i][j],.5**2);
+  assert.deepEqual([...walk()],[0,0,1,1,1,0]);
+  d[0][2]=.251;
+  assert.equal(walk(),null);
 });

@@ -105,7 +105,7 @@ test('binary material bands use the carved field to soften lighting while preser
   const shader = mode => {
     const material = new THREE.MeshStandardMaterial();
     const code = {uniforms: {}, vertexShader: '#include <begin_vertex>',
-      fragmentShader: '#include <clipping_planes_fragment>\n#include <color_fragment>\n#include <normal_fragment_maps>\n#include <lights_fragment_end>'};
+      fragmentShader: '#include <clipping_planes_fragment>\n#include <color_fragment>\n#include <normal_fragment_maps>\n#include <lights_fragment_end>\n#include <opaque_fragment>'};
     const marks = {uMarksOn: {value: true}, uMarks: {value: null}, uMarksOrigin: field.uCavityOrigin, sourceRest: true};
     cavityWallFinish(material, field, marks, undefined, mode);
     material.onBeforeCompile(code, null);
@@ -115,6 +115,8 @@ test('binary material bands use the carved field to soften lighting while preser
   assert.match(front.fragment, /float apertureLight=.*vCavityDepth/);
   assert.match(front.fragment, /specDepth\*=glossGain/);
   assert.match(front.fragment, /float facing=smoothstep.*open/);
+  assert.match(front.fragment, /outgoingLight=mix\(outgoingLight,totalDiffuse,floorFacing/);
+  assert.doesNotMatch(binary.fragment+distance.fragment,/floorFacing/);
   assert.doesNotMatch(front.fragment, /vec3 facet=cross|bandCarveAt/);
   assert.doesNotMatch(binary.fragment + distance.fragment, /apertureLight/);
   assert.doesNotMatch(binary.fragment, /vec3 facet=cross/);

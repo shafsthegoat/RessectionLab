@@ -121,6 +121,40 @@ const SNAP_MM = 1e-4;
 /** Corner c = 4i + 2j + k of a lattice cube, and the engine's six tetrahedra (`_TETRAHEDRA`, a Kuhn split). */
 export const TETRAHEDRA = [[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7], [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7]];
 
+/** Minimum total squared bridge length along two oriented, closed loops.
+ * Each move consumes one edge. The terminal pair must close both loops,
+ * and no edge can cross the distance limit. Bound the retry allocation
+ * on malformed or very long loops. The usual nearest walk is linear. */
+export function boundedRimWalk(m:number,k:number,distance2:(i:number,j:number)=>number,limit2:number) {
+  const width=k+1;
+  if((m+1)*width>4_000_000)return null;
+  const previous=new Uint8Array((m+1)*width);
+  const cost=new Float64Array(width).fill(Infinity);
+  for(let i=0;i<=m;i++){
+    let reachable=false;
+    for(let j=0;j<=k;j++){
+      const above=cost[j],left=j?cost[j-1]:Infinity;
+      const best=i||j?Math.min(above,left):0;
+      cost[j]=Infinity;
+      if(!Number.isFinite(best))continue;
+      const d=distance2(i%m,j%k);
+      if(!(d<=limit2))continue;
+      cost[j]=best+d;
+      previous[i*width+j]=above<left?1:0;
+      reachable=true;
+    }
+    if(!reachable)return null;
+  }
+  if(!Number.isFinite(cost[k]))return null;
+  const path=new Uint8Array(m+k);
+  for(let i=m,j=k;i||j;){
+    const up=previous[i*width+j];
+    path[i+j-1]=up;
+    if(up)i--;else j--;
+  }
+  return path;
+}
+
 export interface BandInput {
   shape: Shape3;
   n: number;
@@ -1637,8 +1671,11 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       const ring = [...wallLoops[best]].reverse();
       const ap = area(loop, patchPoint), aw = area(ring, wallPoint);
       if (ap[0] * aw[0] + ap[1] * aw[1] + ap[2] * aw[2] < 0) {
-        if (!input.sourceShell) continue;
-        loop.reverse(); // traverse the inner table in reverse only for the strip
+        if (!input.sourceShell && !input.nativeFront) continue;
+        // A reflected source affine or the inner table can reverse the
+        // sheet winding. Traverse its copy in the direction of the cut.
+        loop.reverse();
+        if (input.nativeFront) weldReport[weldReport.length - 1].flipped = true;
       }
       const rim = loop.map(v => patchPoint(v, [0, 0, 0]));
       const d2 = (p: number[], v: number) => (p[0] - VP[3 * v]) ** 2 + (p[1] - VP[3 * v + 1]) ** 2 + (p[2] - VP[3 * v + 2]) ** 2;
@@ -1655,7 +1692,20 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         if (advanceP) { strip.push(firstCopy + pi, wj, firstCopy + pn); i++; }
         else { strip.push(firstCopy + pi, wj, wn); j++; }
       }
-      if (i < m || j < k) continue;
+      if (i < m || j < k) {
+        if (!input.nativeFront) continue;
+        // Greedy nearest steps can jump to the far side of an indentation
+        // and then hit the bridge limit. Retry both walks as a pair.
+        const path = boundedRimWalk(m, k, (a,b) => d2(rim[a],ring[(start+b)%k]), maxBridge2);
+        if (!path) continue;
+        strip.length = 0;
+        i = j = 0;
+        for (const advanceP of path) {
+          const p = firstCopy + i % m, w = ring[(start + j) % k];
+          if (advanceP) strip.push(p, w, firstCopy + (++i) % m);
+          else strip.push(p, w, ring[(start + ++j) % k]);
+        }
+      }
       copyLoop(loop, rim);
       for (const v of strip) wallTris.push(v);
       weldTriangles += strip.length / 3;
@@ -1699,7 +1749,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     hidden: Uint32Array.from(hidden), weldReport, carved: {values: carved, size: [sx, sy, sz], origin: latticeOrigin, step: 1 / n},
     stats: {rows: rows.length, shellCells, latticePoints: points, vertices: vertexCount, wallTriangles: wallTris.length / 3,
       patchTriangles: patchTris.length / 3, hiddenTriangles: hidden.length, weldTriangles, pialLoops: piaLoops.length, wallLoops: wallLoops.length,
-      weldedLoops: welded, cappedLoops: 0, capTriangles: 0, flippedLoops: 0, depthQueries, carvedSamples,
+      weldedLoops: welded, cappedLoops: 0, capTriangles: 0, flippedLoops: weldReport.filter(w=>w.flipped).length, depthQueries, carvedSamples,
       piaVsField: {n: piaGap.length, p50: percentile(piaGap, .5), p95: percentile(piaGap, .95), max: piaGap.length ? Math.max(...piaGap) : null},
       ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0, march: tMarch - t1, compact: t5 - t4},
       ...(wc ? {reuse} : {})}};

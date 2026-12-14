@@ -1045,6 +1045,11 @@ locates the intersection. Only unsampled gaps use the inward walk. At the head
 sheets the one-sided slope continues the front across a label gap where both
 distances are within the clamp. A retained surface sample stops the opening.
 The wall copies the clipped source edge by face and barycentric weights.
+A reversed source winding reverses the copied loop. If the nearest-step walk gets stuck
+at an indentation, a native retry minimises total squared bridge length over monotone
+walks around the two loops. It requires both loops to close and every bridge to stay
+within 0.5 mm. The retry is limited to four million vertex pairs. An unmatched loop
+stays open.
 The [curved-sheet tests](nativeRim.test.mjs) bound separation at 0.00001 mm,
 cut distance error at 0.025 mm and sheet height error at 0.003 mm for a sphere
 and capsule sampled at 0.25 mm. The [sphere](materialBoundarySurface.test.mjs) and
@@ -1086,7 +1091,8 @@ The native front uses its interpolated field normals. At a shared rim the sheet 
 motion but the wall keeps its own normal, the negative gradient of the signed cut in the
 intersected tetrahedron. Inside the cortical opening the native finish reduces diffuse light
 with rest depth in mm and suppresses the coaxial highlight on a facing floor, including
-the clear coat and wet lobe. A recorded film retains more gloss than dry tissue. No lighting mode moves the geometry or changes the clip. The carved texture still provides
+the clear coat and wet lobe. The final facing-floor colour approaches the diffuse
+component after the clear coat and sheen have been added. A recorded film retains more gloss than dry tissue. No lighting mode moves the geometry or changes the clip. The carved texture still provides
 local obscurance and clips the deeper layers. The renderer links the wall material at opening, before the
 first cut. Both December 12 timing packages carry four removal
 samples per 1 mm cell axis, giving 0.25 mm sample spacing. PTNT_9458 corridor 1 supplies the
