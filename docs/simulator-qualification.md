@@ -266,7 +266,7 @@ B2 was run with the scalpel drawn along its plane (a) and with the literal wedge
 | --- | --- | --- | --- |
 | Bone | no through-cut at any force: PASS | no through-cut at any force: PASS | no through-cut at any force: PASS |
 | Scalp control, Gc 2.79 | through at 5 N: PASS | through at 5 N: PASS | not through: FAIL, about 15 N needed (a push over a 5.5 mm outline) |
-| Scalp control, Gc 17 | kerf 0.5 mm: FAIL, about 40 N needed | kerf 0.5 mm: FAIL, about 40 N needed | not through: FAIL, about 94 N needed |
+| Scalp control, Gc 17 | kerf under 0.25 mm (about 0.09 mm from the swept area): FAIL; at least about 40 N needed if depth scales with force | same as at 30°: FAIL | not through: FAIL, about 94 N needed |
 | Brain control | through | through | through at 5 N |
 
 In (b) the stroke runs across the blade's plane, so the wedge plows rather than cuts. Only the push cuts, and a stuck wedge
