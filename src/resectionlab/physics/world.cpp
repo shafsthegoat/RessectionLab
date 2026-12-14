@@ -51,13 +51,21 @@ std::vector<Capsule> World::posed_tool(int slot) const {
     return posed(shape, tool_pose(slot), hands_.hand.at(static_cast<std::size_t>(slot)).aperture(shape));
 }
 
-void World::add_family(std::unique_ptr<Family> family) {
+void World::add_family(std::unique_ptr<Family> family, bool optional) {
     if (!family) throw std::invalid_argument("PHYSICS_WORLD_INVALID: null family");
     for (const auto& existing : families_)
         if (existing->name() == family->name()) throw std::invalid_argument("PHYSICS_WORLD_INVALID: duplicate family");
     if (family->name() == "world" || family->name() == "clock" || family->name() == "hands")
         throw std::invalid_argument("PHYSICS_WORLD_INVALID: reserved family name");
+    std::string initial;
+    if (optional) {
+        Writer w;
+        family->save(w);
+        initial = w.take();
+    }
     families_.push_back(std::move(family));
+    initial_.push_back(std::move(initial));
+    optional_.push_back(optional);
 }
 
 void World::set_goal(const GoalSpec& goal, std::int64_t input_seq) {
@@ -121,10 +129,20 @@ std::string World::snapshot() const {
     w.end(mark);
     hands_.save(w);
     mark = w.begin("families", FAMILIES_SECTION_VERSION);
-    w.u64(families_.size());
-    for (const auto& family : families_) {
-        const auto inner = w.begin(family->name(), family->version());
-        family->save(w);
+    // An optional family still in its registration state is left out: the archive is the one written before it existed.
+    std::vector<std::size_t> written;
+    for (std::size_t i = 0; i < families_.size(); ++i) {
+        if (optional_[i]) {
+            Writer state;
+            families_[i]->save(state);
+            if (state.bytes() == initial_[i]) continue;
+        }
+        written.push_back(i);
+    }
+    w.u64(written.size());
+    for (const auto i : written) {
+        const auto inner = w.begin(families_[i]->name(), families_[i]->version());
+        families_[i]->save(w);
         w.end(inner);
     }
     w.end(mark);
@@ -150,12 +168,26 @@ void World::load(const std::string& bytes) {
     hands_.load(r);
     if (r.begin("families") != FAMILIES_SECTION_VERSION)
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: families version");
-    if (r.u64() != families_.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: families");
-    for (auto& family : families_) {
-        const auto version = r.begin(family->name());
-        family->load(r, version);
-        r.end();
+    const auto sections = r.u64();
+    if (sections > families_.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: families");
+    std::uint64_t read = 0;
+    for (std::size_t i = 0; i < families_.size(); ++i) {
+        auto& family = families_[i];
+        if (read < sections && r.peek_tag() == family->name()) {
+            const auto version = r.begin(family->name());
+            family->load(r, version);
+            r.end();
+            ++read;
+        } else if (optional_[i]) {
+            // Written before the family existed, or while it was in its registration state.
+            Reader initial(initial_[i]);
+            family->load(initial, family->version());
+            if (!initial.done()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: " + family->name());
+        } else {
+            throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: families");
+        }
     }
+    if (read != sections) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: families");
     r.end();
     if (!r.done()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: trailing bytes");
 }
@@ -187,7 +219,7 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
     }
     // Cutting after the solve: it reads the solved forces at the end of a tick and cuts kerfs before the next one moves.
     if (world->scene().material()) world->add_family(std::make_unique<Cutting>(world->scene_ptr()));
-    world->add_family(std::make_unique<Rigid>(*world));
+    world->add_family(std::make_unique<Rigid>(*world), true);
     return world;
 }
 

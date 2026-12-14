@@ -1,40 +1,48 @@
 // Material removal and separation as the outcome of force, tool geometry and material parameters (phase 2, unit P2b).
 //
-// ORDER. Registered after ``Soft``. At the end of a tick (``after_families``, after ``Contact`` read the solved row
-// forces) it records each sharp part's load (archived); the ultrasonic face and the failure laws act there on this
-// tick's pose and solve. At the start of the next tick (``before_hands``) the edge law clears the kerf from those loads
-// at the tool's actual pose, before the hands move: the contact sweep of that tick advances into the kerf and the soft
-// solve of that tick already sees it (one tick of latency, never more, and no overload of uncut tissue meanwhile).
+// ORDER. Registered after ``Soft``. After the hands move, the contact family calls ``edges`` before its sweep: the edge
+// law clears the kerf this tick's command can pay for from the tool's actual pose and hands the contact sweep the pose
+// it cut to (the soft solve of the tick already sees the kerf). At the end of a tick (``after_families``) the closing
+// jaws, the ultrasonic face and the failure laws act on this tick's pose and solve.
 //
 // PARAMETERS. Per label, from the scene's label table (numbers; the provenance of each stays with the Python builder,
-// ``physics_world.CUTTING_PARAMETERS``): ``cuttingToughnessNPerMm`` Gc, ``wedgeResistanceMPa`` sigma_w,
+// ``physics_world.CUTTING_PARAMETERS``): ``cuttingToughnessNPerMm`` Gc, ``wedgeResistanceMPa`` H (absent: 0),
 // ``punctureStrengthMPa``, ``fragmentationRelativeRate`` (0 or absent: the ultrasonic face never takes it),
 // ``fragmentationKind`` (an integer for the per-kind ledger) and ``vesselWall`` (1: a cut cell is booked as a cut
-// vessel). A label without Gc and sigma_w is never cut by an edge; without a puncture strength it never punctures.
+// vessel). A label without Gc is never cut by an edge; without a puncture strength it never punctures.
 // Per instrument (scene entry numbers): ``edgeRadiusMm`` and ``edgeIncludedAngleDeg`` of its sharp parts (defaults
 // 0.01 mm and 15 degrees: B2's fixture wedge, not from the literature), and for a tool with an
 // exact flat tube ``ultrasonicBaseRateMm3PerSecond``, ``aspirationCapacityMm3PerSecond``, ``ultrasonicStrokeMm``,
 // ``suctionDrawMm``, ``defaultAmplitude`` and ``defaultAspiration`` (the hand's ``amplitude``/``aspiration``
 // parameters override the last two). The tear strain is the soft region's ``tensileTearStrain``.
 //
-// 1. SHARP EDGE (parts whose form has the ``sharpEdge`` flag). The blade plane is the part's local X/Z plane (the T1
-//    profiles put every edge there; local Y is the thickness). The load direction D is the hand's coupling force when
-//    the tool touches static anatomy, else the sum of the tool's soft row forces; its projection on the blade plane is
-//    the advance direction a (a load into the blade's flat side cuts nothing). Engaged samples: retained material within
-//    the contact band of the part on its leading side (n . a > 0); the engaged edge length L is their extent across a
-//    in the blade plane plus one sub-sample. Available line load q = F_a / L, F_a the load along a (stiff: the coupling
-//    force; soft: the sum of row forces f n . a of the part's rows). Required line load per label
-//    q_req = Gc + sigma_w t, t the blade's thickness at its engaged depth: the wedge of edge radius rho and included
-//    angle theta one sub-sample h_s behind the edge, t = 2 rho + 2 h_s tan(theta / 2), at most the part's cover.
-//    Labels with q_req <= q are
-//    cut: every retained sample of those labels whose (current) position lies within the part's capsule advanced by s
-//    along a, plus the stiff tolerance, and ahead of the part's axis, is cleared (a kerf of the part's own thickness,
-//    conservative at the sub-sample spacing); s = (F_a - q_req L) / k (k the coupling stiffness: where the driver's
-//    spring would balance q_req L), at least the tolerance. The hand then feels q_req L: no plateau, no multiplier.
-//    Closing jaws (sharp parts that move with the aperture): when the aperture closes during a tick, each moving edge
-//    sweeps from its pose at the old aperture to the new one; the advance direction is that motion in the blade plane,
-//    the load the hand's grip (``gripForceN`` on the hand, else the instrument's ``gripForceCapN``, else 1 N), and the
-//    same law cuts what lies in the sweep.
+// 1. SHARP EDGE (parts whose form has the ``sharpEdge`` flag): one energy balance on the swept cut area for pushing,
+//    slicing and closing jaws. The blade plane is the part's local X/Z plane (normal: local Y, the thickness); the
+//    cutting edge is the line of each sharp capsule, cutting on both in-plane sides (the T1 profiles carry no spine).
+//    Edge rows: points along each edge (at most half a sub-sample apart) whose probe one capsule radius plus half a
+//    sub-sample out along the in-plane normal n lies in retained material (the grid's own lattice, a soft-active
+//    sample at its rest position); a row costs c = Gc + H t per unit area, Gc the label's cutting toughness and H t
+//    the plastic work of forcing the wedge (thickness t) through a material with indentation hardness H. t is the
+//    declared wedge (edge radius rho, included angle theta) at the depth of material on the blade's flanks behind the
+//    row, t = 2 rho + 2 depth tan(theta / 2), at most the part's cover. A label without Gc is a wall (never cut).
+//    Moving the edge by a planar displacement d (in-plane translation and rotation about the blade normal) sweeps the
+//    area dA = sum over rows of length x max(0, n . motion) and costs W = sum of c dA. The hand drives through its
+//    coupling spring (stiffness k, kr; force within the cap): from the command offset D the trial pose takes the
+//    displacement that minimises 1/2 |D - d|_K^2 + W(d) (the driver's balance against a rate-independent
+//    dissipation): the hand's force f = K (D - d) lies in the set of resistances sum lambda_j c_j l_j n_j
+//    (0 <= lambda <= 1), d = 0 when the material resists the whole drive, and f . d = W exactly. A push into the
+//    edge is the old line-load form (f = c L); a draw along the blade plane cuts to the depth where c x depth equals
+//    the force along the motion; pressing an inclined edge sinks it only while the normal force exceeds c x depth /
+//    tan(alpha); motion out of the blade plane is left to the contact family (the flat of the blade cuts nothing).
+//    The trial advances in steps of at most half a sub-sample of edge motion (re-probing the material after each),
+//    at most ``MAX_ADVANCE_MM`` per tick; a retained cuttable sample inside a sharp capsule at a trial pose is cleared
+//    (the kerf is the blade's own body where the edge has passed). It runs inside the contact stage after the hands move
+//    (``edges``), from the cut front (state: the continuous pose up to which the cut is paid, kept while the tool stays
+//    within a sub-sample of it) toward this tick's command; on static material the contact sweep then takes the tool to
+//    the trial pose in the blade plane (``Contact::set_target``), so the hand feels the law's force without latency.
+//    Closing jaws (sharp parts that move with the aperture): the aperture closes in steps of half a sub-sample of
+//    edge travel; a step is taken while its cost is at most the grip (``gripForceN`` on the hand, else the
+//    instrument's ``gripForceCapN``, else 1 N) times the edges' travel; the aperture the edges reached is state.
 // 2. ULTRASONIC FRAGMENTATION (an exact flat tube on a driven hand: active, or an ``apply`` control this tick). Zone
 //    ahead of the face: the rim Ri <= r <= Ro, -tol <= z <= s, and the aperture r < Ri, -tol <= z <= s + d, with
 //    s = stroke x amplitude, d = draw x aspiration. Capacity per tick C = base x amplitude x dt plus the carried
@@ -78,25 +86,33 @@ struct CutMaterial {
 };
 
 struct HandCut {
-    // state: the CUSA's carried remainders; each sharp part's load at the end of the last tick (N, the load on the
-    // anatomy) and whether it came from static anatomy (the coupling force) or from soft rows
+    // state: the CUSA's carried remainders; the aperture the closing edges reached; the edge law's running totals
     double capacityCarryMm3 = 0., aspirationCarryMm3 = 0.;
-    std::vector<Vec3> edgeLoads;
-    std::vector<std::uint8_t> edgeStiff;
-    std::string jawInstrument;    // the instrument whose aperture ``jawAperture`` is (closing jaws: law 1 on the grip)
+    std::string jawInstrument;    // the instrument whose aperture ``jawAperture`` is
     double jawAperture = 0.;
+    double areaTotalMm2 = 0., workTotalNmm = 0.;
+    // the cut front: the pose up to which the edge law has paid for the cut (continuous; the lattice clears a sample
+    // once the front holds it deeper than the contact tolerance), valid while the tool stays within a sub-sample of it
+    bool frontValid = false;
+    std::string frontInstrument;
+    Pose front;
     // reports of the last tick (archived so a restored world reports identically)
     std::string law;              // the law that removed material: sharpEdge, fragmentation, puncture, tear, or ""
     std::string reason;           // why a driven law removed nothing (NO_TISSUE_IN_CUTTING_REGION, BELOW_CUTTING_LOAD)
     std::int64_t removedSubSamples = 0, emptiedCells = 0;
-    double edgeLengthMm = 0., lineLoadNPerMm = 0., requiredNPerMm = 0., advanceMm = 0.;
+    double edgeLengthMm = 0.;     // the edge rows' length on material
+    double lineLoadNPerMm = 0.;   // the hand's force on the edge over that length
+    double requiredNPerMm = 0.;   // the cost per area of what was cut (W / dA), else the least cost of the rows
+    double advanceMm = 0.;        // the trial's largest edge travel
+    double areaMm2 = 0., workNmm = 0., wedgeMm = 0.;
+    Vec3 edgeForce;               // N: the hand's force spent on the edge (the material's resistance, reversed)
     void save(Writer& w) const;
-    void load(Reader& r);
+    void load(Reader& r, std::uint32_t version);
 };
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 1;
+    static constexpr std::uint32_t VERSION = 2;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }
@@ -104,6 +120,8 @@ public:
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void before_hands(World& world, double dt) override;
+    // The edge law for both hands on this tick's commands; the contact family calls it before its sweep.
+    void edges(World& world);
     void after_families(World& world, double dt) override;
     void restored(World& world) override;
     void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;
@@ -130,12 +148,14 @@ private:
         std::int64_t cell = 0;
         int sub = 0;
         Vec3 p;                       // current position (deformed for active soft samples)
+        bool soft = false;            // in an active soft region
     };
     // Retained samples of the cells within ``reach`` of the segments (current positions; soft-active cells deformed).
     std::vector<Point> gather(World& world, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach) const;
     void book(World& world, int slot, const std::vector<CellBits>& edits, std::uint32_t cause, int flag);
+    // The retained static sample at ``q`` on the grid's own lattice (rest frame): its cell and sub-sample, or false.
+    bool lookup(const MaterialGrid& grid, Vec3 q, std::int64_t* cell, int* sub) const;
     void sharp_edges(World& world, int slot);
-    void edge_loads(World& world, int slot);
     void closing_jaws(World& world, int slot);
     void fragmentation(World& world, int slot, double dt);
     void failure(World& world);

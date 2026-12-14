@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -139,6 +140,9 @@ public:
         std::uint64_t placedId = 0;   // a self-retained tool after exchange, slot is its last owner
     };
     const std::vector<RowSource>& row_sources(int region) const;
+    // This tick's target of a hand's tool in place of its command (the cutting family's edge law, set by ``edges``
+    // in this stage and consumed by this tick's sweep; not state: no snapshot is taken inside a tick).
+    void set_target(int slot, const Pose& target) { targets_.at(static_cast<std::size_t>(slot)) = target; }
 
 private:
     struct Sample {
@@ -176,6 +180,7 @@ private:
     bool boxDeclared_ = false;        // state: the box this family declared
     Vec3 boxCentre_;
     std::vector<bool> ownsRows_;      // state: per region, this family set the region's contact rows last tick
+    std::array<std::optional<Pose>, 2> targets_;   // this tick only (set_target)
     // derived per tick (not state)
     std::vector<std::vector<std::int64_t>> activeGids_;   // per region, sorted
     std::vector<std::vector<RowSource>> sources_;

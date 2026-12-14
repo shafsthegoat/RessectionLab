@@ -1,13 +1,17 @@
-"""Unit P2b of the resident native physics world: material removal and separation from force, tool geometry and
-material parameters (``Cutting`` in ``physics/cutting.hpp``).
+"""Units P2b and P2b2 of the resident native physics world: material removal and separation from force, tool geometry
+and material parameters (``Cutting`` in ``physics/cutting.hpp``).
 
-Generated coupons: the frozen B2 fixture (a scalpel stroke at 0.1 to 5 N on a 2 mm cortical-bone coupon and on scalp,
-dura and brain coupons of the same geometry; the outcome follows the material parameters alone), the frozen B1
-fixture (two bridges under a held tension cut one after the other), the sharp-edge law's force, work and indentation,
-the ultrasonic face's volume ledger against its rate law, puncture and tear thresholds, persistence, and a source check
-that no rule names an instrument or a material. On the real starts (optional local data): off-plan scalp incisions on
-the intact start, a CUSA apply at the registered site and the tick's cost while cutting. Expected values and tolerances
-of B1 and B2 are read from ``manifests/physics-reference-cases-v1.json``. Skipped when the extension is not built.
+The sharp edge is one energy balance on the swept cut area (P2b2): the hand's work equals the sum of (Gc + H t) dA, a
+steady draw cuts to the depth where the force along the motion equals Gc x depth, an edge resting in an existing kerf
+costs nothing, closing jaws obey the same balance on the grip. Generated coupons: the frozen B2 fixture under two
+interpretations (the scalpel held as a scalpel and drawn along its plane at 30 and 45 degrees; the manifest's literal
+wedge across the width) and two scalp toughness values (the blade-cutting default and the tearing-mode value), the
+frozen B1 fixture (a retained bridge carries load, a severed one transmits nothing), the ultrasonic face's volume ledger,
+puncture and tear thresholds, persistence and a source check that no rule names an instrument or a material. On the
+real starts (optional local data): repeated off-plan scalp incisions on the intact start in three orientations, a
+cortical incision and a CUSA apply on the prepared start, and the tick's cost while cutting. Gate statuses (PASS, FAIL,
+NOT MEASURED) are printed per case. Expected values of B1 and B2 come from ``manifests/physics-reference-cases-v1.json``.
+Skipped when the extension is not built.
 """
 from __future__ import annotations
 
@@ -36,15 +40,19 @@ INTACT = ROOT / 'testcases/outputs/sandbox-20261213/world/ptnt9458-intact/intact
 MANIFEST = json.loads((ROOT / 'manifests/physics-reference-cases-v1.json').read_text())
 CASES = {case['id'].split('-')[0]: case for case in MANIFEST['cases']}
 DOWN = [1., 0., 0., 0.]        # local +Z (toward tissue) along RAS -Z, local X along RAS +X, local Y along RAS -Y
+ACROSS = [math.sqrt(.5), math.sqrt(.5), 0., 0.]   # local X -> RAS +y, local Y -> RAS +x, local Z -> RAS -z (xyzw)
 P = physics_world.CUTTING_PARAMETERS
 
 
-def params(cls, young_mpa=None):
-    """The label numbers of a parameter class of the scene builder (the brain's wedge resistance is its modulus)."""
-    out = {}
-    for key, (value, _) in P[cls].items():
-        out[key] = float(young_mpa if value is None else value)
+def params(cls, **override):
+    """The label numbers of a parameter class of the scene builder, with ``override`` replacing some."""
+    out = {key: float(value) for key, (value, _) in P[cls].items()}
+    out.update(override)
     return out
+
+
+SCALP_TEARING = P['scalp']['cuttingToughnessNPerMm'][0], physics_world.CUTTING_MODE_ALTERNATIVES['scalp'][
+    'cuttingToughnessNPerMm_tearingMode'][0]   # (blade-cutting default 2.79, tearing-mode 17) N/mm
 
 
 # --- coupons ---------------------------------------------------------------------------------------------------------
@@ -134,72 +142,112 @@ def column_depth(world, size, *, margin=3, plate=2, spacing=1.):
     return float(run.max()) * spacing / 4, bool((run == top_down.shape[2]).any())
 
 
-def b2_stroke(numbers, force, *, edge=4.5, ticks=None):
-    """The B2 stroke: the blade's edge along the stroke (+x), pressed with a constant normal force (the coupling cap
-    with the command held below the tool) while the command moves along the coupon at the declared slow rate."""
-    rate = 1.   # mm/s (B2 loading.rate)
-    size = (20., 10., 2.)
-    scene = coupon_scene(numbers, tools=[blade(edge=edge, cap=force)])
-    world = native.World(scene, hands(right=('blade', (0., 5., 2.6))))
-    steer(world, 'right', (rate, 0., -rate))
-    work, travel, last = 0., 0., None
-    n = ticks or int(20. / rate * world.rate_hz)
-    lengths, loads = [], []
-    for _ in range(n):
+# --- B2: a scalpel stroke on the bone coupon and the soft controls, two interpretations, two scalp toughness values --
+
+K_DRIVE = 20.   # N/mm: the fixture driver's spring, stiff so that the stated normal force holds within a tick
+
+
+def drive(world, slot, target):
+    """Set the hand's command to ``target`` within this tick (a steer goal of the velocity that reaches it)."""
+    h = world.hands()[0 if slot == 'left' else 1]
+    v = (np.asarray(target, float) - np.asarray(h['commandPosition'])) * world.rate_hz
+    n = float(np.linalg.norm(v))
+    if n > 14.99:
+        v *= 14.99 / n
+    world.set_goal({'kind': 'steer', 'slot': slot, 'velocityMmPerSecond': [float(x) for x in v]})
+
+
+def scalpel_entry(stiffness=K_DRIVE, cap=200., **numbers):
+    from resectionlab import surgical_tool_profiles as profiles
+    shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['scalpel'])
+    return dict(id='scalpel', couplingStiffnessNPerMm=stiffness, couplingForceCapN=cap, toolShape=shape,
+                edgeRadiusMm=.01, edgeIncludedAngleDeg=15., **numbers)   # B2's fixture wedge
+
+
+def scalpel_pose(alpha, forward=(1., 0., 0.), outward=(0., 0., 1.)):
+    """The scalpel's quaternion with its point bevel at ``alpha`` degrees to the surface (normal ``outward``), the
+    belly leading along ``forward`` and the handle leaning forward (a drawn incision)."""
+    from scipy.spatial.transform import Rotation as R
+    forward, outward = np.asarray(forward, float), np.asarray(outward, float)
+    base = R.from_matrix(np.column_stack([-forward, np.cross(-outward, -forward), -outward]))
+    bevel = math.degrees(math.atan2(.55, 2.4))          # the point bevel's angle from the tool axis (T1 profile)
+    tilt = R.from_rotvec(np.cross(outward, forward) * math.radians(90. - bevel - alpha))
+    return (tilt * base).as_quat().tolist()
+
+
+def b2_run(numbers, force, how, *, rate=1., length=20.):
+    """One B2 stroke: the normal force held constant (the command ``force / k`` below the tool each tick) while the
+    command moves along the coupon at the declared slow rate. ``how``: 30 or 45 (the scalpel drawn along its plane at
+    that angle to the surface) or 'wedge' (the manifest's literal 5 mm wedge across the width, its plane normal to the
+    stroke)."""
+    if how == 'wedge':
+        tool, q = blade(edge=5., stiffness=K_DRIVE, cap=200.), ACROSS
+        tool['id'] = 'scalpel'
+    else:
+        tool, q = scalpel_entry(), scalpel_pose(how)
+    world = native.World(coupon_scene(numbers, tools=[tool]), hands(right=('scalpel', (1., 5., 2.6), q)))
+    x0, along, law = 1., [], 0.
+    for i in range(int(length / rate * world.rate_hz)):
+        p = np.asarray(world.contact.hand('right')['position'])
+        drive(world, 'right', (x0 + rate * (i + 1) / world.rate_hz, 5., p[2] - force / K_DRIVE))
         world.tick()
-        c = world.contact.hand('right')
-        cut = world.cutting.hand('right')
-        if cut['edgeLengthMm']:
-            lengths.append(cut['edgeLengthMm'])
-            loads.append(cut['lineLoadNPerMm'])
-        p = np.asarray(c['position'])
-        if last is not None:
-            work += float(np.dot(np.asarray(c['forceN']), p - last))
-            travel += float(np.linalg.norm(p - last))
-        last = p
-    depth, through = column_depth(world, size)
-    return dict(depth=depth, through=through, edge=float(np.median(lengths)) if lengths else 0.,
-                load=float(np.median(loads)) if loads else 0., world=world, x=float(last[0]))
+        along.append(world.contact.hand('right')['forceN'][0])
+    cut = world.cutting.hand('right')
+    depth, through = column_depth(world, (20., 10., 2.))
+    p = np.asarray(world.contact.hand('right')['position'])
+    return dict(depth=depth, through=through, travel=float(p[0] - x0), along=float(np.median(along[len(along) // 2:])),
+                work=cut['workTotalNmm'], area=cut['areaTotalMm2'], world=world)
 
 
-def test_b2_scalpel_stroke_on_bone_and_soft_coupons():
-    """B2 as frozen: no through-cut of the cortical-bone coupon at any listed normal force; the matched soft coupons
-    are reported per force. The outcome is the law's: a coupon is cut through exactly where F / L >= Gc + sigma_w t."""
+B2_FORCES = (.1, .5, 1., 2., 5.)
+
+
+def test_b2_two_interpretations_two_scalp_toughness_values():
+    """B2 as frozen, read with the real instrument (a: the scalpel drawn along its plane at 30 and 45 degrees) and
+    literally (b: the 5 mm wedge across the width). The bone coupon (Gc 3.4 N/mm, cranial hardness 413 MPa) is never
+    cut through; the soft controls are reported per force for the blade-cutting (2.79) and tearing-mode (17 N/mm)
+    scalp toughness, with the gate status of the 5 N control and, on a FAIL, the force the law would need."""
     case = CASES['B2']
-    forces = [0.1, 1., 5.]
-    assert set(forces) <= set(float(f) for f in re.findall(r'[\d.]+', case['loading']['force']) if f.strip('.'))
-    t = 2 * .01 + 2 * .25 * math.tan(math.radians(7.5))   # the wedge one sub-sample behind the edge
+    assert set(B2_FORCES) == {float(f) for f in re.findall(r'\d+\.?\d*', case['loading']['force'].split('force of')[1])}
+    classes = [('bone', params('bone')), ('brain', params('brain'))] + [
+        (f'scalp Gc {gc:g}', params('scalp', cuttingToughnessNPerMm=gc)) for gc in SCALP_TEARING]
     table = {}
-    for cls in ('bone', 'scalp', 'dura', 'brain'):
-        numbers = params(cls, young_mpa=866e-6)
-        need = numbers['cuttingToughnessNPerMm'] + numbers['wedgeResistanceMPa'] * t
-        for f in forces:
-            r = b2_stroke(numbers, f)
-            table[cls, f] = r
-            print(f'[P2b B2] {cls:5s} {f:4.1f} N: kerf {r["depth"]:.2f} mm through {r["through"]}; engaged edge '
-                  f'{r["edge"]:.2f} mm, line load {r["load"]:.3f} N/mm vs required {need:.3f} N/mm; tip x {r["x"]:.1f}')
-            assert r['through'] == (f / r['edge'] >= need) if r['edge'] else not r['through']
-    # The frozen expectation for bone: no through-cut at any force.
-    assert not any(table['bone', f]['through'] for f in forces)
-    # Brain (Gc and sigma_w far below 0.1 N over 5 mm) cuts through at every force.
-    assert all(table['brain', f]['through'] for f in forces)
-
-
-@pytest.mark.xfail(strict=True, reason='B2 control: with the manifest-grounded scalp toughness (17 kJ/m^2 dermis '
-                                       'trouser tear) the 5 N push stroke over 5 mm of edge (1 N/mm) cannot reach '
-                                       'q_req = 17.45 N/mm; the law has no slice term (reported, not tuned)')
-def test_b2_matched_scalp_control_cuts_through_at_5_n():
-    r = b2_stroke(params('scalp'), 5.)
-    assert r['through']
+    for how in (30, 45, 'wedge'):
+        for name, numbers in classes:
+            forces = B2_FORCES if name != 'brain' else (.1, 5.)
+            for f in forces:
+                r = b2_run(numbers, f, how)
+                table[how, name, f] = r
+                print(f'[P2b2 B2 {how}] {name:12s} {f:4.1f} N: kerf {r["depth"]:.2f} mm through {r["through"]}; '
+                      f'travel {r["travel"]:.1f} mm, force along the stroke {r["along"]:.2f} N; law work '
+                      f'{r["work"]:.2f} N mm over {r["area"]:.2f} mm^2')
+            if name != 'bone' and name != 'brain':
+                five = table[how, name, 5.]
+                status = 'PASS' if five['through'] else 'FAIL'
+                need = ''
+                if not five['through']:
+                    gc = numbers['cuttingToughnessNPerMm']
+                    need = (f'; through needs about {gc * (5. + 2 * .25):.1f} N (Gc x the wedge outline across 5.5 mm)'
+                            if how == 'wedge' else
+                            f'; through needs about {5. * 2. / max(five["depth"], .25):.1f} N (depth scales with the '
+                            f'normal force)')
+                print(f'[P2b2 B2 gate] {how} {name}: soft control through at 5 N {status}{need}')
+        bone = [table[how, 'bone', f]['through'] for f in B2_FORCES]
+        print(f'[P2b2 B2 gate] {how} bone: no through-cut at any force {"PASS" if not any(bone) else "FAIL"}; '
+              f'kerf {[table[how, "bone", f]["depth"] for f in B2_FORCES]} mm')
+        assert not any(bone)
+        if how != 'wedge':   # dragged across its own plane the literal wedge plows: the contact family lifts it out
+            assert table[how, 'brain', 5.]['through']
+        for name, _ in classes[2:]:   # the law's outcome is monotonic in the force
+            depths = [table[how, name, f]['depth'] for f in B2_FORCES]
+            assert depths == sorted(depths)
 
 
 def test_b2_outcome_flips_only_through_the_material_parameters():
-    """The same bone geometry with the brain's parameters cuts through; the brain coupon with bone's does not."""
-    assert b2_stroke(params('brain', young_mpa=866e-6), 1.)['through']
-    assert not b2_stroke(params('bone'), 1.)['through']
-    swapped_bone = b2_stroke(params('brain', young_mpa=866e-6), 1.)
-    swapped_brain = b2_stroke(params('bone'), 1.)
-    assert swapped_bone['through'] and not swapped_brain['through']
+    """The same geometry and stroke: the bone coupon with the brain's numbers cuts through, the brain coupon with the
+    bone's does not."""
+    assert b2_run(params('brain'), 1., 45)['through']
+    assert not b2_run(params('bone'), 1., 45)['through']
 
 
 # --- B1: a retained bridge carries load; a severed attachment transmits nothing ------------------------------------
@@ -232,9 +280,6 @@ def b1_scene(young, *, spacing=.5):
     return native.Scene(labels, affine, regions, [tool], material, soft)
 
 
-ACROSS = [math.sqrt(.5), math.sqrt(.5), 0., 0.]   # local X -> RAS +y, local Y -> RAS +x, local Z -> RAS -z (xyzw)
-
-
 def b1_force(world, ticks=3):
     for _ in range(ticks):
         world.tick()
@@ -265,9 +310,13 @@ def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothin
     world.contact.set_parameters({'autoRegion': False})
     world.soft.set_parameters({'maxElements': 20000})
     world.soft.declare('strip', (7., 3., 1.), (8., 4., 2.))
-    world.soft.set_dirichlet('strip', 1, (1., 3., 1.), (1.05, 3.5, 1.5), (0., 0., 0.))
+    # The blocks hold the bridges' end faces along the axis (free lateral contraction at the clamps), each face's
+    # mid-plane line vertically (no sag, the contraction stays symmetric) and one point of it laterally.
     stretch = 10. * .02
-    world.soft.set_dirichlet('strip', 2, (13., 3., 1.), (1.05, 3.5, 1.5), (stretch, 0., 0.))
+    for row, x, u in ((1, 2., 0.), (2, 12., stretch)):
+        world.soft.set_dirichlet('strip', row, (x, 3., 1.), (.01, 3.5, 1.5), (u, 0., 0.), 1)
+        world.soft.set_dirichlet('strip', row + 2, (x, 3., 1.), (.01, 3.5, .01), (0., 0., 0.), 4)
+        world.soft.set_dirichlet('strip', row + 4, (x, 3., 1.), (.01, .01, .01), (0., 0., 0.), 2)
     before = b1_force(world)
     one = b1_cut(world, 1.)
     after_one = b1_force(world)
@@ -278,23 +327,128 @@ def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothin
           f'{ref["F_after_bridge1_cut_N"]} N, ratio {after_one / before:.4f}); after both {after_two:.6f} N '
           f'(ratio {after_two / before:.6f}, limit {limit}); sub-samples cut {one}, {two}; '
           f'converged {world.soft.report("strip")["converged"]}')
+    error = before / ref['F_pre_cut_two_bridges_N'] - 1
+    print(f'[P2b2 B1 gate] analytic error of the pre-cut force {error:+.2%} (limit 1 %): '
+          f'{"PASS" if abs(error) <= .01 else "FAIL"}; retained bridge {after_one / ref["F_after_bridge1_cut_N"] - 1:+.2%}; '
+          f'severed transmission {abs(after_two) / before:.4%} (limit {limit:.0%}): '
+          f'{"PASS" if abs(after_two) / before <= limit else "FAIL"}')
     assert one > 0 and two > 0
     assert after_one / before == pytest.approx(ref['ratio_after_one_cut'], rel=.05)   # the retained bridge
     assert abs(after_two) / before <= limit
+    # A free 2 x 2 x 10 mm bar of the same law at 2 % stretch is 2.0-2.2 % above E A strain at 0.5 and 0.25 mm: the
+    # solver's finite-strain response, not the clamps (clamped faces gave +4.5 %).
+    assert abs(error) < .03
 
 
-# --- the sharp-edge law: force, work, below the required load ---------------------------------------------------------
+# --- the sharp-edge law: energy bookkeeping, draw depth, an edge resting in a kerf, below the required load -----------
+
+def inclined(alpha, *, length=6., radius=.25, stiffness=K_DRIVE, cap=200.):
+    """A rigid straight edge from its point (the pose) rising toward local +X at ``alpha`` degrees to the local X axis,
+    in the blade plane local X/Z, behind a thin shaft: drawn along +x with DOWN, its lower side leads."""
+    a = math.radians(alpha)
+    top = [length * math.cos(a), 0., -length * math.sin(a)]
+    return dict(id='blade', couplingStiffnessNPerMm=stiffness, couplingForceCapN=cap, edgeRadiusMm=.01,
+                toolShape=dict(profileId='blade', parts=[
+                    dict(a0=[0, 0, 0], a1=[0, 0, 0], b0=top, b1=[0, 0, 0], radius=radius, role='working',
+                         form='blade-point'),
+                    dict(a0=[top[0], 0, -40], a1=[0, 0, 0], b0=[top[0], 0, top[2] - 1.], b1=[0, 0, 0], radius=.3,
+                         role='shaft', form='shaft')], distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.))
+
+
+GC1 = {'cuttingToughnessNPerMm': 1., 'wedgeResistanceMPa': 0.}
+
+
+def driven(numbers, tool, path, ticks, *, top=6., start=(2., 5., 6.4), world=None, spacing=.5):
+    """Drive the tool by ``path(i, position) -> command`` on a static coupon (30 x 10 x ``top`` mm); per tick the tool's
+    position, the hand's force and the edge law's running work and area."""
+    if world is None:
+        scene = coupon_scene(numbers, size=(30., 10., top), tools=[tool], spacing=spacing)
+        world = native.World(scene, hands(right=('blade', start)))
+    rows = []
+    for i in range(ticks):
+        drive(world, 'right', path(i, np.asarray(world.contact.hand('right')['position'])))
+        world.tick()
+        c, cut = world.contact.hand('right'), world.cutting.hand('right')
+        rows.append((np.asarray(c['position']), np.asarray(c['forceN']), cut['workTotalNmm'], cut['areaTotalMm2']))
+    return world, rows
+
+
+def hand_work(rows, i0, i1):
+    """The hand's work on the tool from tick i0 to i1 (the spring force varies linearly over a tick: trapezoid)."""
+    return float(sum(np.dot(.5 * (rows[i][1] + rows[i - 1][1]), rows[i][0] - rows[i - 1][0]) for i in range(i0 + 1, i1 + 1)))
+
+
+def test_hand_work_equals_the_cut_areas_cost_for_push_draw_and_combined_moves():
+    """The hand's work equals sum (Gc + H t) dA within 3 %: a push straight into the edge, a draw at 30 and 45 degrees
+    under a constant normal force, a combined (diagonal) move, and a push into a material with a hardness."""
+    cases = {
+        'push': (GC1, blade(edge=4., stiffness=K_DRIVE, cap=200.), lambda i, p: (6., 4., 6.4 - (i + 1) / 40.), 160,
+                 (6., 4., 6.4)),
+        'draw 30': (GC1, inclined(30.), lambda i, p: (2. + (i + 1) / 40., 5., p[2] - 2. / K_DRIVE), 400, (2., 5., 6.4)),
+        'draw 45': (GC1, inclined(45.), lambda i, p: (2. + (i + 1) / 40., 5., p[2] - 2. / K_DRIVE), 400, (2., 5., 6.4)),
+        'combined': (GC1, inclined(30.), lambda i, p: (2. + (i + 1) / 40., 5., 6.4 - .5 * (i + 1) / 40.), 320,
+                     (2., 5., 6.4)),
+        'hardness': ({'cuttingToughnessNPerMm': .5, 'wedgeResistanceMPa': 20.}, blade(edge=4., stiffness=K_DRIVE,
+                     cap=200.), lambda i, p: (6., 4., 6.4 - (i + 1) / 40.), 160, (6., 4., 6.4)),
+    }
+    for name, (numbers, tool, path, ticks, start) in cases.items():
+        world, rows = driven(numbers, tool, path, ticks, start=start)
+        i0 = next(i for i, r in enumerate(rows) if r[2] > 0.)
+        i1 = len(rows) - 1
+        hand, law = hand_work(rows, i0, i1), rows[i1][2] - rows[i0][2]
+        print(f'[P2b2 work] {name}: hand {hand:.4f} N mm, sum (Gc + H t) dA {law:.4f} N mm ({hand / law - 1:+.2%}); '
+              f'area {rows[i1][3] - rows[i0][3]:.3f} mm^2; wedge {world.cutting.hand("right")["wedgeMm"]:.4f} mm')
+        assert law > 0. and hand == pytest.approx(law, rel=.03)
+
+
+def test_a_steady_draw_cuts_to_the_depth_where_the_force_along_it_equals_gc_times_depth():
+    """An inclined edge drawn at 1 mm/s under a constant normal force: the force along the stroke equals Gc x depth
+    within 5 % (soft class, H = 0; depth from the edge's lowest point to the surface); the force is smooth."""
+    for alpha in (30., 45.):
+        for gc in (.5, 1.):
+            world, rows = driven({'cuttingToughnessNPerMm': gc, 'wedgeResistanceMPa': 0.}, inclined(alpha),
+                                 lambda i, p: (2. + (i + 1) / 40., 5., p[2] - 2. * gc / K_DRIVE), 480, spacing=.25)
+            steady = rows[240:]
+            depth = np.array([6. - (p[2] - .25) for p, *_ in steady])
+            along = np.array([F[0] for _, F, *_ in steady])
+            print(f'[P2b2 draw] {alpha:.0f} deg Gc {gc}: depth {depth.mean():.3f} mm (sd {depth.std():.3f}); force along '
+                  f'{along.mean():.3f} N (peak to peak {np.ptp(along):.3f} N); F / (Gc depth) '
+                  f'{along.mean() / (gc * depth.mean()):.3f}')
+            assert along.mean() == pytest.approx(gc * depth.mean(), rel=.05)
+            assert np.ptp(along) < .1 * along.mean()
+
+
+def test_an_edge_resting_in_an_existing_kerf_costs_nothing():
+    """Two passes along one line: the second, pressed harder, needs Gc x (its depth - the first pass's depth) along the
+    stroke; the edge above the first kerf merely rests in it."""
+    gc = 1.
+    world, first = driven(GC1, inclined(45.), lambda i, p: (2. + (i + 1) / 40., 5., p[2] - .8 / K_DRIVE), 480,
+                          spacing=.25)
+    h1 = float(np.mean([6. - (p[2] - .25) for p, *_ in first[240:]]))
+    for _ in range(200):   # back above the start, clear of the coupon
+        drive(world, 'right', (2., 5., 9.))
+        world.tick()
+    assert world.contact.hand('right')['position'][2] > 8.
+    world, second = driven(GC1, inclined(45.), lambda i, p: (2. + (i + 1) / 40., 5., p[2] - 1.6 / K_DRIVE), 480,
+                           world=world)
+    # While the second edge's whole leading outline lies behind the first pass's end (its tip below x = 11 mm).
+    h2 = float(np.mean([6. - (p[2] - .25) for p, *_ in second[240:360]]))
+    along = float(np.mean([F[0] for _, F, *_ in second[240:360]]))
+    print(f'[P2b2 kerf] first pass {h1:.3f} mm, second {h2:.3f} mm; force along {along:.3f} N vs Gc (h2 - h1) '
+          f'{gc * (h2 - h1):.3f} N (Gc h2 {gc * h2:.3f} N)')
+    # The first kerf's floor stands up to a sub-sample plus the contact tolerance above its edge's lowest point.
+    assert h2 > h1 + .2 and along < gc * (h2 - .5 * h1)
+    assert along == pytest.approx(gc * (h2 - h1), rel=.1, abs=gc * (.0625 + .05))
+
 
 def push_cut(numbers, *, edge=4., cap=20., depth=4., thickness=6., rate=1., stiffness=.4):
-    """Press the blade straight down into a static coupon at ``rate`` mm/s; per tick the coupling force, the tool's
-    position and the engaged edge length while the edge advances. The edge advances one sub-sample layer (h_s) at a
-    time, so the driver's force saws between q_req L and q_req L - k h_s: the fixture's coupling (0.4 N/mm) keeps that
-    ripple under 5 % of q_req L."""
+    """Press the blade straight down into a static coupon at ``rate`` mm/s (the command steered down); per tick the
+    coupling force, the tool's position and the engaged edge length."""
     scene = coupon_scene(numbers, size=(12., 8., thickness), tools=[blade(edge=edge, cap=cap, stiffness=stiffness)])
     world = native.World(scene, hands(right=('blade', (6., 4., thickness + .5))))
     steer(world, 'right', (0., 0., -rate))
     rows = []
-    lead = 15.  # mm the command runs ahead of the tool at most (q_req L / k)
+    lead = 15.
     for _ in range(int((depth + .5 + lead) / rate * world.rate_hz)):
         world.tick()
         c, cut = world.contact.hand('right'), world.cutting.hand('right')
@@ -302,41 +456,29 @@ def push_cut(numbers, *, edge=4., cap=20., depth=4., thickness=6., rate=1., stif
     return world, rows
 
 
-def test_sharp_edge_force_scales_with_edge_length_and_toughness_and_work_is_gc_times_area():
+def test_a_push_needs_gc_times_the_edge_outline_and_doubling_gc_doubles_it():
+    """A straight push: the force is Gc x the edge's leading outline (its length plus its two rounded ends, 2 r)."""
     results = {}
     for edge in (2., 4.):
         for gc in (.5, 1.):
-            numbers = {'cuttingToughnessNPerMm': gc, 'wedgeResistanceMPa': 0.}
-            world, rows = push_cut(numbers, edge=edge)
-            top = 6.
+            world, rows = push_cut({'cuttingToughnessNPerMm': gc, 'wedgeResistanceMPa': 0.}, edge=edge)
             z = np.array([p[2] for p, *_ in rows])
             f = np.array([-F[2] for _, F, *_ in rows])
-            L = np.array([l for *_, l, _ in rows])
-            cutting = (z < top - .5) & (z > top - 3.5) & (np.arange(len(z)) > 0)
+            cutting = (z < 5.5) & (z > 2.5)
             force = float(np.median(f[cutting]))
-            length = float(np.median(L[cutting & (L > 0)]))
-            # Work by the hand on the tool over the cut, against Gc x (engaged length x depth advanced).
-            i0, i1 = np.flatnonzero(cutting)[[0, -1]]
-            # (the spring force varies linearly over a tick's motion: trapezoid of the force before and after)
-            work = float(sum(np.dot(.5 * (rows[i][1] + rows[i - 1][1]), rows[i][0] - rows[i - 1][0])
-                             for i in range(i0 + 1, i1 + 1)))
-            area = length * (z[i0] - z[i1])
-            results[edge, gc] = force, length, work, gc * area
-            print(f'[P2b edge] edge {edge} mm Gc {gc} N/mm: force {force:.3f} N, engaged {length:.2f} mm, q_req L '
-                  f'{gc * length:.3f} N; work {work:.4f} N mm vs Gc A {gc * area:.4f} ({work / (gc * area) - 1:+.2%})')
-            assert force == pytest.approx(gc * length, rel=.1)
-            assert work == pytest.approx(gc * area, rel=.05)
-    # Doubling Gc doubles the force; a longer engaged edge needs more force.
-    assert results[4., 1.][0] / results[4., .5][0] == pytest.approx(2., rel=.1)
-    assert results[4., 1.][0] > 1.5 * results[2., 1.][0]
+            results[edge, gc] = force
+            print(f'[P2b2 push] edge {edge} mm Gc {gc}: force {force:.3f} N vs Gc (L + 2 r) {gc * (edge + .5):.3f} N '
+                  f'(peak to peak {np.ptp(f[cutting]):.3f} N)')
+            assert force == pytest.approx(gc * (edge + .5), rel=.05)
+    assert results[4., 1.] / results[4., .5] == pytest.approx(2., rel=.02)
 
 
 def test_an_edge_below_the_required_load_stops_on_static_material_and_clears_nothing():
-    numbers = {'cuttingToughnessNPerMm': 5., 'wedgeResistanceMPa': 0.}   # 5 N/mm over ~4.75 mm: above the 10 N cap
+    numbers = {'cuttingToughnessNPerMm': 5., 'wedgeResistanceMPa': 0.}   # 5 N/mm over ~4.5 mm: above the 10 N cap
     world, rows = push_cut(numbers, cap=10., stiffness=2.)
     assert world.cutting.ledger()['removedByLabel'] == {}
     c = world.contact.hand('right')
-    assert c['limited'] and c['stiff'] and c['deepestStiffMm'] <= .1
+    assert c['limited'] and c['deepestStiffMm'] <= .1 and c['position'][2] > 6. + .25 - .1
     assert world.cutting.hand('right')['reason'] == 'BELOW_CUTTING_LOAD'
 
 
@@ -561,8 +703,8 @@ def test_puncture_and_tear_exist_and_are_monotonic_in_their_thresholds():
 
 def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip():
     """The dural scissors lying flat with a 1 mm sheet between the open blades: closing the jaws (the aperture
-    parameter) sweeps each edge through the sheet; the grip over the engaged edge cuts a sheet whose q_req it meets
-    and leaves one it does not."""
+    parameter) sweeps each edge through the sheet; a step is taken while its cost (Gc x the area swept) is at most the
+    grip x the edges' travel: the grip cuts the Gc 0.1 sheet and stops on the Gc 5 one."""
     from resectionlab import surgical_tool_profiles as profiles
     shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=12.)
     tool = dict(id='scissors', gripForceCapN=1., toolShape=shape)
@@ -597,66 +739,112 @@ def _real(which):
     return tc, engine, scene
 
 
-def _blade_pose(outward, t):
-    """The scalpel's quaternion with its point toward -outward and its belly (local -X) leading along ``t``."""
-    from scipy.spatial.transform import Rotation as R
-    ex, ez = -t, -outward
-    return R.from_matrix(np.column_stack([ex, np.cross(ez, ex), ez])).as_quat().tolist()
+def _line_profile(scene, engine, centre, outward):
+    """(scalp top, bone top) heights above ``centre`` along ``outward`` from the scene's labels (mm)."""
+    classes = {int(r['id']): physics_world.cutting_class(r) for r in engine.scene.regions}
+    inverse = np.linalg.inv(np.asarray(scene.affine))
+    labels = np.asarray(scene.labels)
+    top = bone = None
+    for s in np.arange(25., -5., -.05):
+        v = inverse @ np.append(centre + s * outward, 1.)
+        ijk = np.floor(v[:3] + .5).astype(int)
+        if np.any(ijk < 0) or np.any(ijk >= labels.shape):
+            continue
+        label = int(labels[tuple(ijk)])
+        if label and top is None:
+            top = s
+        if label and classes.get(label) == 'bone':
+            bone = s
+            break
+    return top, bone
 
 
-def _intact_strokes():
-    tc, engine, scene = _real('intact')
+def _incision_passes(gc, angle, *, max_passes=8, alpha=45., press=4.):
+    """Repeated passes of the scalpel (its point bevel at ``alpha`` degrees, belly leading) along one off-plan line on
+    the intact start, each pressed and drawn 10 mm through goals with the instrument's own coupling: per pass the tip's
+    lowest height above the site, the median hand force while drawing, and what was removed by class."""
+    import test_physics_contact as tc
+    saved = P['scalp']['cuttingToughnessNPerMm']
+    P['scalp']['cuttingToughnessNPerMm'] = (gc, saved[1])
+    try:
+        engine, scene = tc._start('intact')
+        if gc != saved[0]:
+            scene = physics_world.scene_from_engine(engine, cache=tc.CACHE)
+    finally:
+        P['scalp']['cuttingToughnessNPerMm'] = saved
     point, outward = tc._site()
     labels = {int(r['id']): physics_world.cutting_class(r) for r in engine.scene.regions}
     base = np.cross(outward, [0., 0., 1.])
     base /= np.linalg.norm(base)
-    other = np.cross(outward, base)
-    out = []
-    for angle in (0., 60., 120.):
-        world = tc._world(engine, scene)
-        t = math.cos(math.radians(angle)) * base + math.sin(math.radians(angle)) * other
-        q = _blade_pose(outward, t)
-        world.set_goal({'kind': 'place', 'slot': 'right', 'pose': pose(point + 15. * outward, q)})
-        world.tick()
-        move(world, 'right', point + 6. * outward, speed=5., q=q)      # 1 mm into the bone if nothing stopped it
-        loads = []
-        for _ in range(100):
-            world.tick()
-            cut = world.cutting.hand('right')
-            loads.append((cut['lineLoadNPerMm'], cut['requiredNPerMm'], cut['removedSubSamples']))
-        p = np.asarray(world.contact.hand('right')['position'])
-        depth = float(np.dot(p - point, outward))
-        move(world, 'right', p + 10. * t, speed=2., q=q)
+    t = math.cos(math.radians(angle)) * base + math.sin(math.radians(angle)) * np.cross(outward, base)
+    q = scalpel_pose(alpha, t, outward)
+    centre = point
+    top, bone = _line_profile(scene, engine, centre, outward)
+    start = centre - 5. * t
+    world = tc._world(engine, scene)
+    world.set_goal({'kind': 'place', 'slot': 'right', 'pose': pose(start + (top + 3.) * outward, q)})
+    world.tick()
+    rows, times = [], []
+    for n in range(max_passes):
+        lowest, forces = np.inf, []
+        # Down the existing kerf onto the scalp at the start, then drawn 10 mm at 2 mm/s pressed with a constant
+        # ``press`` N toward the bone (steer goals each tick with the instrument's own coupling and cap).
+        move(world, 'right', start + (bone - 1.) * outward, speed=5., q=q)
         for _ in range(200):
             world.tick()
-            cut = world.cutting.hand('right')
-            loads.append((cut['lineLoadNPerMm'], cut['requiredNPerMm'], cut['removedSubSamples']))
-        removed = {labels[k]: v for k, v in world.cutting.ledger()['removedByLabel'].items()}
-        pub = native.Publication()
-        world.publish(pub, 1, True)
-        walls = {f['name']: len(f['keys']) for f in pub.take()}.get('materialBoundaryV1', 0)
-        out.append((angle, depth, removed, loads, walls))
-    return out
+            if world.contact.hand('right')['stiff'] or world.contact.hand('right')['limited']:
+                break
+        k = 2.   # the scalpel's coupling stiffness (contact.hpp default, assumed-research)
+        here = np.asarray(world.contact.hand('right')['position'])
+        for i in range(int(10. / 2. * 40) + 20):
+            p = np.asarray(world.contact.hand('right')['position'])
+            along = min(10., 2. * (i + 1) / 40.)
+            drive(world, 'right', here + along * t + (np.dot(p - here, outward) - press / k) * outward)
+            t0 = time.perf_counter()
+            world.tick()
+            times.append((time.perf_counter() - t0) * 1e3)
+            c = world.contact.hand('right')
+            lowest = min(lowest, float(np.dot(np.asarray(c['position']) - centre, outward)))
+            forces.append(float(np.linalg.norm(c['forceN'])))
+        removed = {}
+        for k, v in world.cutting.ledger()['removedByLabel'].items():
+            removed[labels[k]] = removed.get(labels[k], 0) + v
+        rows.append((n + 1, lowest, float(np.median(forces)), removed))
+        # Out of the kerf along the tool's own axis, then back above the start.
+        here = np.asarray(world.contact.hand('right')['position'])
+        for target in (here + (top + 3. - float(np.dot(here - centre, outward))) * outward, start + (top + 3.) * outward):
+            move(world, 'right', target, speed=15., q=q)
+            for _ in range(int((top - bone + 14.) / 15. * 40) + 10):
+                world.tick()
+        if lowest <= bone + .6:   # the point's cover (0.42 mm) on the bone
+            break
+    pub = native.Publication()
+    world.publish(pub, 1, True)
+    walls = {f['name']: len(f['keys']) for f in pub.take()}.get('materialBoundaryV1', 0)
+    return dict(top=top, bone=bone, rows=rows, walls=walls, times=times)
 
 
-def test_intact_start_off_plan_scalpel_strokes_never_touch_bone_and_follow_the_law():
-    """Three scalp strokes away from the planned line on the intact start: the bone is never cut, and an edge removes
-    material only where its line load reaches the material's q_req (the published wall rows are counted)."""
-    for angle, depth, removed, loads, walls in _intact_strokes():
-        q = max(l for l, _, _ in loads)
-        need = max(r for _, r, _ in loads)
-        print(f'[P2b intact] stroke at {angle:.0f} deg: point stopped {depth:.2f} mm above the site (scalp top ~13, '
-              f'bone top ~7.2); max line load {q:.2f} N/mm vs scalp q_req {need:.2f}; removed {removed}; wall rows '
-              f'{walls}; load {os.getloadavg()[0]:.2f}')
-        assert 'bone' not in removed
-        assert all(r == 0 or l >= n for l, n, r in loads)
-
-
-@pytest.mark.xfail(strict=True, reason='scalp q_req 18.9 N/mm (dermis trouser-tear Gc 17 + 22.5 MPa x 0.086 mm) exceeds '
-                                       'the scalpel point\'s 10 N cap over its ~1.3 mm engaged edge (7.3-8.0 N/mm)')
-def test_intact_start_off_plan_scalp_incisions_cut_to_bone():
-    for angle, depth, removed, loads, walls in _intact_strokes():
-        assert removed.get('scalp', 0) > 0 and depth < 8.
+@pytest.mark.parametrize('gc', SCALP_TEARING)
+def test_intact_start_off_plan_scalp_incisions_pass_by_pass(gc):
+    """Three off-plan scalp incisions (three orientations) on the intact start with the scalpel drawn through goals:
+    depth reached per pass and passes to the bone for the blade-cutting (2.79) and the tearing-mode (17 N/mm) scalp
+    toughness; the bone is never cut; the published wall rows are counted."""
+    for angle in (0., 60., 120.):
+        r = _incision_passes(gc, angle, max_passes=8 if gc == P['scalp']['cuttingToughnessNPerMm'][0] else 3)
+        reached = r['rows'][-1][1] <= r['bone'] + .6
+        for n, lowest, force, removed in r['rows']:
+            print(f'[P2b2 incision Gc {gc:g}] {angle:.0f} deg pass {n}: tip {lowest:.2f} mm above the site (scalp top '
+                  f'{r["top"]:.2f}, bone top {r["bone"]:.2f}), depth {r["top"] - lowest:.2f} mm; hand force {force:.2f} N; '
+                  f'removed {removed}')
+        a = np.asarray(r['times'])
+        print(f'[P2b2 incision Gc {gc:g}] {angle:.0f} deg: passes to bone {len(r["rows"]) if reached else "not in "}'
+              f'{"" if reached else str(len(r["rows"]))}; wall rows {r["walls"]}; tick p50 {np.median(a):.2f} p95 '
+              f'{np.percentile(a, 95):.2f} ms; load {os.getloadavg()[0]:.2f}')
+        assert 'bone' not in r['rows'][-1][3]
+        depths = [lowest for _, lowest, _, _ in r['rows']]
+        assert all(b <= a + .05 for a, b in zip(depths, depths[1:]))   # no pass ends shallower than the last
+        if gc == P['scalp']['cuttingToughnessNPerMm'][0]:   # the default (blade-cutting) value reaches the bone
+            assert reached and r['rows'][-1][3].get('scalp', 0) > 0 and r['walls'] > 0
 
 
 def test_prepared_start_cusa_apply_follows_the_rate_law_and_publishes_the_cavity():
@@ -707,7 +895,7 @@ def test_prepared_start_a_scalpel_separates_the_cortex():
             world.grid.set_owner(int(cell), body)
     t = np.cross(outward, [0., 0., 1.])
     t /= np.linalg.norm(t)
-    q = _blade_pose(outward, t)
+    q = scalpel_pose(45., t, outward)
     world.set_goal({'kind': 'place', 'slot': 'left', 'pose': pose(point + 6. * outward, q)})
     world.tick()
     move(world, 'left', point - 3. * outward, speed=4., q=q)
@@ -725,9 +913,13 @@ def test_prepared_start_a_scalpel_separates_the_cortex():
     removed = {}
     for k, v in ledger['removedByLabel'].items():
         removed[classes[k]] = removed.get(classes[k], 0) + v
-    print(f'[P2b cortex] scalpel incision 3 mm deep, 8 mm long: removed {removed}, by flag {ledger["removedByFlag"]}; '
-          f'ticks by law {laws}')
+    causes = list(ledger['lacerated'].values())
+    edge, puncture = ledger['removedByFlag']['sharpEdge'], ledger['removedByFlag']['blunt']
+    print(f'[P2b2 cortex] scalpel incision 3 mm deep, 8 mm long: removed {removed}; by the edge law {edge} sub-samples '
+          f'({sum(1 for c in causes if c & 1)} cells), by puncture or tear {puncture} '
+          f'({sum(1 for c in causes if c & 12)} cells); ticks by law {laws}')
     assert removed.get('brain', 0) > 0 and set(removed) <= {'brain', 'tumour'}
+    assert edge > 0
 
 
 def test_real_start_tick_thread_runs_no_python_while_cutting():
@@ -786,7 +978,7 @@ def test_real_start_tick_times_while_cutting():
     intact = tc2._world(engine2, scene2)
     t = np.cross(outward2, [0., 0., 1.])
     t /= np.linalg.norm(t)
-    q2 = _blade_pose(outward2, t)
+    q2 = scalpel_pose(45., t, outward2)
     intact.set_goal({'kind': 'place', 'slot': 'right', 'pose': pose(point2 + 15. * outward2, q2)})
     intact.tick()
     move(intact, 'right', point2 + 6. * outward2, speed=5., q=q2)

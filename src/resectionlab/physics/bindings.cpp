@@ -1521,6 +1521,13 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["lineLoadNPerMm"] = h.lineLoadNPerMm;
                 d["requiredNPerMm"] = h.requiredNPerMm;
                 d["advanceMm"] = h.advanceMm;
+                d["areaMm2"] = h.areaMm2;
+                d["workNmm"] = h.workNmm;
+                d["wedgeMm"] = h.wedgeMm;
+                d["edgeForceN"] = std::vector<double>{h.edgeForce.x, h.edgeForce.y, h.edgeForce.z};
+                d["areaTotalMm2"] = h.areaTotalMm2;
+                d["workTotalNmm"] = h.workTotalNmm;
+                d["jawAperture"] = h.jawAperture;
                 d["capacityCarryMm3"] = h.capacityCarryMm3;
                 d["aspirationCarryMm3"] = h.aspirationCarryMm3;
                 return d;

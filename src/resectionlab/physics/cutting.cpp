@@ -5,6 +5,8 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "contact.hpp"
 #include "soft.hpp"
@@ -18,6 +20,8 @@ constexpr double INF = std::numeric_limits<double>::infinity();
 constexpr double DEFAULT_EDGE_RADIUS_MM = .01;        // B2's fixture wedge (not from the literature)
 constexpr double DEFAULT_INCLUDED_ANGLE_DEG = 15.;
 constexpr double MAX_ADVANCE_MM = 1.;   // one tick's kerf never runs further than the contact sweep's chunk
+constexpr double WALL_N_PER_MM = 1e6;   // an edge row on material without a cutting toughness: never cut
+constexpr int MAX_TRIAL_STEPS = 64;
 
 double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -43,6 +47,10 @@ double capsule_clearance(Vec3 a, Vec3 b, double radius, Vec3 p, Vec3* closest) {
     const Vec3 q = a + t * d;
     if (closest) *closest = q;
     return norm(p - q) - radius;
+}
+
+double angle_between(Quat a, Quat b) {
+    return 2. * std::acos(std::min(1., std::fabs(dot(unit(a), unit(b)))));
 }
 
 double point_segment(Vec3 p, Vec3 a, Vec3 b) {
@@ -94,13 +102,14 @@ Vec3 principal(const hex8::M3& m, double* value) {
 void HandCut::save(Writer& w) const {
     w.f64(capacityCarryMm3);
     w.f64(aspirationCarryMm3);
-    w.u64(edgeLoads.size());
-    for (std::size_t i = 0; i < edgeLoads.size(); ++i) {
-        w.vec3(edgeLoads[i]);
-        w.u8(edgeStiff[i]);
-    }
     w.str(jawInstrument);
     w.f64(jawAperture);
+    w.f64(areaTotalMm2);
+    w.f64(workTotalNmm);
+    w.boolean(frontValid);
+    w.str(frontInstrument);
+    w.vec3(front.position);
+    w.quat(front.quaternion);
     w.str(law);
     w.str(reason);
     w.i64(removedSubSamples);
@@ -109,19 +118,32 @@ void HandCut::save(Writer& w) const {
     w.f64(lineLoadNPerMm);
     w.f64(requiredNPerMm);
     w.f64(advanceMm);
+    w.f64(areaMm2);
+    w.f64(workNmm);
+    w.f64(wedgeMm);
+    w.vec3(edgeForce);
 }
 
-void HandCut::load(Reader& r) {
+void HandCut::load(Reader& r, std::uint32_t version) {
+    *this = HandCut();
     capacityCarryMm3 = r.f64();
     aspirationCarryMm3 = r.f64();
-    edgeLoads.assign(r.count(25), Vec3{});
-    edgeStiff.assign(edgeLoads.size(), 0);
-    for (std::size_t i = 0; i < edgeLoads.size(); ++i) {
-        edgeLoads[i] = r.vec3();
-        edgeStiff[i] = r.u8();
+    if (version == 1) {   // the push law's per-part loads: no longer state
+        for (auto n = r.count(25); n; --n) {
+            r.vec3();
+            r.u8();
+        }
     }
     jawInstrument = r.str();
     jawAperture = r.f64();
+    if (version >= 2) {
+        areaTotalMm2 = r.f64();
+        workTotalNmm = r.f64();
+        frontValid = r.boolean();
+        frontInstrument = r.str();
+        front.position = r.vec3();
+        front.quaternion = r.quat();
+    }
     law = r.str();
     reason = r.str();
     removedSubSamples = r.i64();
@@ -130,6 +152,12 @@ void HandCut::load(Reader& r) {
     lineLoadNPerMm = r.f64();
     requiredNPerMm = r.f64();
     advanceMm = r.f64();
+    if (version >= 2) {
+        areaMm2 = r.f64();
+        workNmm = r.f64();
+        wedgeMm = r.f64();
+        edgeForce = r.vec3();
+    }
 }
 
 Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
@@ -140,7 +168,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         const auto& p = entry.properties;
         m.toughness = number(p, "cuttingToughnessNPerMm", 0.);
         m.wedgeMPa = number(p, "wedgeResistanceMPa", 0.);
-        m.edgeCuttable = has(p, "cuttingToughnessNPerMm") && has(p, "wedgeResistanceMPa");
+        m.edgeCuttable = has(p, "cuttingToughnessNPerMm");
         m.punctureMPa = number(p, "punctureStrengthMPa", 0.);
         m.punctures = has(p, "punctureStrengthMPa");
         m.fragmentation = number(p, "fragmentationRelativeRate", 0.);
@@ -188,9 +216,9 @@ void Cutting::save(Writer& w) const {
 }
 
 void Cutting::load(Reader& r, std::uint32_t version) {
-    if (version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: cutting version");
+    if (version != 1 && version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: cutting version");
     std::array<HandCut, 2> hands;
-    for (auto& h : hands) h.load(r);
+    for (auto& h : hands) h.load(r, version);
     std::map<std::int64_t, std::uint32_t> lacerated;
     for (auto n = r.count(12); n; --n) {
         const auto cell = r.i64();
@@ -320,7 +348,7 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
                 softIndex[static_cast<std::size_t>(regionOf[n])].push_back(out.size());
                 softRest[static_cast<std::size_t>(regionOf[n])].push_back(p);
             }
-            out.push_back({cells[n], sub, p});
+            out.push_back({cells[n], sub, p, regionOf[n] >= 0});
         }
     }
     for (std::size_t r = 0; r < softIndex.size(); ++r) {
@@ -374,159 +402,415 @@ static std::vector<CellBits> edits_of(std::vector<std::pair<std::int64_t, int>> 
 }
 
 // --- 1. sharp edges -------------------------------------------------------------------------------------------------
-// End of a tick: each sharp part's load on the anatomy (the coupling force on static anatomy, else its soft rows).
-void Cutting::edge_loads(World& world, int slot) {
-    auto& h = hands_[static_cast<std::size_t>(slot)];
-    h.edgeLoads.clear();
-    h.edgeStiff.clear();
-    const auto* contact = world.find<Contact>();
-    auto* soft = world.find<Soft>();
-    if (!contact) return;
-    const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
-    const auto& c = contact->hand(slot);
-    if (!c.tracking || !hand.inserted || c.instrument != hand.instrument || !c.contact) return;
-    const auto& shape = world.tool_shape(slot);
-    bool any = false;
-    for (const auto& part : shape.parts) any |= tool_flag(part.form) == ToolFlag::SharpEdge;
-    if (!any) return;
-    const auto capsules = posed(shape, c.actual, hand.aperture(shape));
-    const auto& sp = scene_->spacing();
-    const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
-    struct Row { Vec3 world, force; };
-    std::vector<Row> rows;
-    if (soft && !c.stiff)
-        for (std::size_t r = 0; r < soft->region_count(); ++r) {
-            const auto& sources = contact->row_sources(static_cast<int>(r));
-            const auto& forces = soft->report(static_cast<int>(r)).contactForces;
-            if (forces.size() != sources.size()) continue;
-            for (std::size_t i = 0; i < sources.size(); ++i)
-                if (sources[i].slot == slot && forces[i] > 0.) rows.push_back({sources[i].world, sources[i].normal * forces[i]});
-        }
-    h.edgeLoads.assign(shape.parts.size(), Vec3{});
-    h.edgeStiff.assign(shape.parts.size(), 0);
-    for (std::size_t i = 0; i < shape.parts.size(); ++i) {
-        if (tool_flag(shape.parts[i].form) != ToolFlag::SharpEdge) continue;
-        if (c.stiff) {
-            h.edgeLoads[i] = c.force;
-            h.edgeStiff[i] = 1;
-            continue;
-        }
-        const auto& cap = capsules[i];
-        for (const auto& row : rows)
-            if (capsule_clearance(cap.a, cap.b, cap.radius, row.world, nullptr) < contact->parameters().rowMarginMm + hs)
-                h.edgeLoads[i] = h.edgeLoads[i] + row.force;
-    }
+namespace {
+
+// The blade plane of a pose: normal nb (local Y), in-plane axes e1 (local X) and e2 (local Z).
+struct Plane {
+    Vec3 nb, e1, e2;
+};
+Plane plane_of(const Quat& q) {
+    const Quat u = unit(q);
+    return {unit(rotate(u, {0., 1., 0.})), unit(rotate(u, {1., 0., 0.})), unit(rotate(u, {0., 0., 1.}))};
+}
+using G3 = std::array<double, 3>;   // planar generalized vector: (e1, e2, rotation about nb through the pose)
+G3 generalized(const Plane& P, Vec3 origin, Vec3 x, Vec3 n) {
+    return {dot(n, P.e1), dot(n, P.e2), dot(cross(x - origin, n), P.nb)};
+}
+Vec3 motion_of(const Plane& P, Vec3 origin, Vec3 x, const G3& d) {
+    return P.e1 * d[0] + P.e2 * d[1] + cross(P.nb, x - origin) * d[2];
+}
+double dot3(const G3& a, const G3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+Quat about(Vec3 axis, double angle) {
+    const double s = std::sin(.5 * angle);
+    return {axis.x * s, axis.y * s, axis.z * s, std::cos(.5 * angle)};
+}
+// The rotation vector taking q0 to q1 (world frame).
+Vec3 rotation_vector(Quat q0, Quat q1) {
+    Quat rel = qmul(unit(q1), Quat{-q0.x, -q0.y, -q0.z, q0.w});
+    if (rel.w < 0.) rel = -rel;
+    const Vec3 v{rel.x, rel.y, rel.z};
+    const double s = norm(v);
+    if (!(s > 1e-15)) return {};
+    return v * (2. * std::atan2(s, rel.w) / s);
 }
 
-// Start of a tick: the kerf of each loaded sharp part at the tool's actual pose.
+// The point of {sum lambda_j a_j : 0 <= lambda_j <= 1} nearest ``f0`` in the metric diag(1 / M) (cyclic coordinate
+// descent; the problem is convex). Returns the residual f0 - f; ``lambda`` holds the multipliers.
+G3 project(const G3& f0, const std::vector<G3>& a, const G3& M, std::vector<double>& lambda) {
+    G3 R = f0;
+    lambda.assign(a.size(), 0.);
+    std::vector<double> H(a.size());
+    for (std::size_t j = 0; j < a.size(); ++j) H[j] = a[j][0] * a[j][0] / M[0] + a[j][1] * a[j][1] / M[1] + a[j][2] * a[j][2] / M[2];
+    const double scale = std::sqrt(f0[0] * f0[0] / M[0] + f0[1] * f0[1] / M[1] + f0[2] * f0[2] / M[2]);
+    for (int sweep = 0; sweep < 400; ++sweep) {
+        double change = 0.;
+        for (std::size_t j = 0; j < a.size(); ++j) {
+            if (!(H[j] > 0.)) continue;
+            const double g = a[j][0] * R[0] / M[0] + a[j][1] * R[1] / M[1] + a[j][2] * R[2] / M[2];
+            const double next = std::clamp(lambda[j] + g / H[j], 0., 1.);
+            const double dl = next - lambda[j];
+            if (dl == 0.) continue;
+            lambda[j] = next;
+            for (int c = 0; c < 3; ++c) R[c] -= a[j][c] * dl;
+            change = std::max(change, std::fabs(dl) * std::sqrt(H[j]));
+        }
+        if (change <= 1e-12 * (1. + scale)) break;
+    }
+    return R;
+}
+
+struct EdgeRow {
+    Vec3 x, n;                // the edge point and the in-plane normal toward its material
+    double length = 0.;       // mm of edge
+    double cost = 0.;         // N/mm (J/mm^2 x 1e3): Gc + H t
+    double wedge = 0.;        // t (mm)
+    bool wall = false;
+};
+
+}  // namespace
+
+bool Cutting::lookup(const MaterialGrid& grid, Vec3 q, std::int64_t* cell, int* sub) const {
+    const Vec3 v = scene_->to_voxel(q);
+    const double c[3] = {v.x, v.y, v.z};
+    const auto& shape = scene_->shape();
+    std::int64_t ijk[3];
+    int s[3];
+    for (int ax = 0; ax < 3; ++ax) {
+        const double f = std::floor(c[ax] + .5);
+        if (!(f >= 0.) || f > static_cast<double>(shape[static_cast<std::size_t>(ax)] - 1)) return false;
+        ijk[ax] = static_cast<std::int64_t>(f);
+        s[ax] = std::clamp(static_cast<int>(std::floor((c[ax] - f + .5) * GRID_N)), 0, GRID_N - 1);
+    }
+    const auto at = grid.cell_of(ijk[0], ijk[1], ijk[2]);
+    if (!grid.label(at) || grid.owner(at) != 0) return false;
+    const int bit = (s[0] * GRID_N + s[1]) * GRID_N + s[2];
+    if (!(grid.mask(at) >> bit & 1u)) return false;
+    *cell = at;
+    *sub = bit;
+    return true;
+}
+
+namespace {
+
+// The edge rows of the sharp capsules ``caps[sharp]`` on the material around them. The cutting edge is the in-plane
+// outline of each sharp capsule: both flanks of its segment and its two rounded ends (the T1 profiles carry no spine).
+// ``material`` answers the label of the retained, not yet cleared sample whose lattice cell holds a point (0: none);
+// ``flank`` whether a point lies in retained static material (the wedge's flanks). A probe inside another sharp capsule
+// (a joint, the other blade) makes no row.
+template <class Material, class Flank, class Params>
+std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vector<std::size_t>& sharp, const Plane& P,
+                               double hs, double tol, double rho, double halfTan, Material material, Flank flank,
+                               Params params) {
+    auto materials_cuttable = [&](std::uint16_t label) {
+        double Gc, H;
+        return params(label, &Gc, &H);
+    };
+    std::vector<EdgeRow> rows;
+    for (const auto i : sharp) {
+        const auto& cap = caps[i];
+        const Vec3 t = cap.b - cap.a;
+        const Vec3 tp = t - P.nb * dot(t, P.nb);
+        const double len = norm(tp);
+        const double tmax = 2. * cap.radius;
+        auto add = [&](Vec3 axis, Vec3 nn, double length) {
+            const Vec3 probe = axis + nn * (cap.radius + .5 * hs);
+            for (const auto o : sharp)
+                if (o != i && capsule_clearance(caps[o].a, caps[o].b, caps[o].radius, probe, nullptr) < .5 * hs) return;
+            std::uint16_t label = material(probe);
+            if (!label) return;
+            // A wall stops the edge where the contact family stops the tool: at the outline plus its tolerance.
+            if (!materials_cuttable(label)) {
+                label = material(axis + nn * (cap.radius + tol));
+                if (!label || materials_cuttable(label)) return;
+            }
+            EdgeRow row;
+            row.x = axis + nn * cap.radius;
+            row.n = nn;
+            row.length = length;
+            double Gc = 0., H = 0.;
+            if (!params(label, &Gc, &H)) {
+                row.wall = true;
+                row.cost = WALL_N_PER_MM;
+            } else {
+                // The wedge at the depth of material on its flanks behind the row (static material only).
+                double depth = 0.;
+                if (H > 0.) {
+                    const double reach = rho < .5 * tmax ? (.5 * tmax - rho) / std::max(halfTan, 1e-9) : 0.;
+                    const double out = cap.radius + .5 * hs;
+                    for (double d = .5 * hs; d <= reach + .5 * hs; d += .5 * hs) {
+                        const Vec3 c = row.x - nn * d;
+                        if (!flank(c + P.nb * out) && !flank(c - P.nb * out)) break;
+                        depth = std::min(d, reach);
+                    }
+                }
+                row.wedge = std::min(2. * rho + 2. * depth * halfTan, tmax);
+                row.cost = Gc + H * row.wedge;
+            }
+            rows.push_back(row);
+        };
+        Vec3 along = P.e1;   // a point edge: its ends' fans span the whole plane
+        if (len > 1e-9) {
+            along = tp * (1. / len);
+            const Vec3 m = unit(cross(P.nb, along));
+            const int n = std::max(1, static_cast<int>(std::ceil(len / (.5 * hs))));
+            for (int k = 0; k < n; ++k) {
+                const Vec3 x = cap.a + t * ((k + .5) / n);
+                add(x, m, len / n);
+                add(x, m * -1., len / n);
+            }
+        }
+        // The rounded ends: a fan of in-plane normals over the half plane beyond each end.
+        const Vec3 m = unit(cross(P.nb, along));
+        const int fan = std::max(2, static_cast<int>(std::ceil(M_PI * cap.radius / (.5 * hs))));
+        for (const double end : {0., 1.}) {
+            const Vec3 x = end == 0. ? cap.a : cap.b;
+            const Vec3 outward = end == 0. ? along * -1. : along;
+            for (int k = 0; k < fan; ++k) {
+                const double th = -.5 * M_PI + M_PI * (k + .5) / fan;
+                add(x, outward * std::cos(th) + m * std::sin(th), M_PI * cap.radius / fan);
+            }
+        }
+    }
+    return rows;
+}
+
+}  // namespace
+
+// After the hands moved (called by the contact family before its sweep): the kerf the hand can pay for, from the tool's
+// actual pose toward this tick's command, and the pose the tool goes to.
 void Cutting::sharp_edges(World& world, int slot) {
     const auto* contact = world.find<Contact>();
     const auto& grid = *world.find<MaterialGrid>();
     auto& h = hands_[static_cast<std::size_t>(slot)];
-    if (!contact || h.edgeLoads.empty()) return;
     const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
+    if (!contact || !hand.inserted) return;
     const auto& c = contact->hand(slot);
+    if (!c.tracking || c.instrument != hand.instrument) return;
     const auto& shape = world.tool_shape(slot);
-    if (!c.tracking || !hand.inserted || c.instrument != hand.instrument || h.edgeLoads.size() != shape.parts.size()) {
-        h.edgeLoads.clear();
-        h.edgeStiff.clear();
-        return;
-    }
+    std::vector<std::size_t> sharp;
+    for (std::size_t i = 0; i < shape.parts.size(); ++i)
+        if (tool_flag(shape.parts[i].form) == ToolFlag::SharpEdge) sharp.push_back(i);
+    if (sharp.empty()) return;
     const auto* entry = scene_->instrument(hand.instrument);
     const Coupling k = coupling_of(entry);
     const double tol = contact->parameters().stiffToleranceMm;
     const auto& sp = scene_->spacing();
     const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
-    // The blade's thickness at its engaged depth: the wedge (edge radius, included angle) one sub-sample behind the
-    // edge, the depth over which the law resolves the engaged material; never more than the part's cover.
+    const double rho = edge_radius(entry);
     const double angle = entry ? number(entry->numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG)
                                : DEFAULT_INCLUDED_ANGLE_DEG;
-    const double wedge = 2. * edge_radius(entry) + 2. * hs * std::tan(.5 * angle * M_PI / 180.);
-    const Pose pose = c.actual;
-    const auto capsules = posed(shape, pose, hand.aperture(shape));
-    const Vec3 nb = unit(rotate(unit(pose.quaternion), {0., 1., 0.}));   // blade-plane normal (thickness)
-    for (std::size_t index = 0; index < shape.parts.size(); ++index) {
-        const Vec3 load = h.edgeLoads[index];
-        const double magnitude = norm(load);
-        if (!(magnitude > 0.)) continue;
-        const auto& cap = capsules[index];
-        const double t = std::min(wedge, 2. * cap.radius);
-        Vec3 a = load - nb * dot(load, nb);
-        if (norm(a) < 1e-6 * magnitude) continue;   // a load on the blade's flat side
-        a = unit(a);
-        const Vec3 across = unit(cross(nb, a));
-        const double Fa = dot(load, a);
-        if (!(Fa > 0.)) continue;
-        const double band = tol + hs;
-        const double reach = cap.radius + band + MAX_ADVANCE_MM;
-        const auto points = gather(world, {{cap.a, cap.b}}, reach);
-        timing_.candidates += static_cast<std::int64_t>(points.size());
-        double lo = INF, hi = -INF;
-        std::vector<std::size_t> engaged;
-        for (std::size_t n = 0; n < points.size(); ++n) {
-            Vec3 q;
-            const double cl = capsule_clearance(cap.a, cap.b, cap.radius, points[n].p, &q);
-            if (cl >= band) continue;
-            const Vec3 out = points[n].p - q;
-            if (dot(out, a) <= .25 * norm(out)) continue;   // not on the leading side
-            engaged.push_back(n);
-            const double x = dot(points[n].p, across);
-            lo = std::min(lo, x);
-            hi = std::max(hi, x);
+    const double halfTan = std::tan(.5 * angle * M_PI / 180.);
+    const double aperture = hand.aperture(shape);
+    const Pose command = hand.pose();
+    Pose T = c.actual;
+    T.quaternion = unit(T.quaternion);
+    const Plane P = plane_of(T.quaternion);
+    // Continue from the cut front while the tool is within a sub-sample of it (the lattice holds the tool at most one
+    // sub-sample from the continuous front); out of the blade plane the tool's own pose holds.
+    if (h.frontValid && h.frontInstrument == hand.instrument) {
+        Vec3 delta = h.front.position - T.position;
+        delta = delta - P.nb * dot(delta, P.nb);
+        double reach = 0.;
+        for (const auto& cap : posed(shape, T, aperture)) reach = std::max({reach, norm(cap.a - T.position), norm(cap.b - T.position)});
+        const double turn = angle_between(h.front.quaternion, T.quaternion);
+        if (norm(delta) + reach * turn <= hs + 2. * tol) {
+            T.position = T.position + delta;
+            if (turn > 0.) T.quaternion = unit(h.front.quaternion);
         }
-        if (engaged.empty()) continue;
-        const double L = hi - lo + hs;
-        const double q = Fa / L;
-        h.edgeLengthMm = std::max(h.edgeLengthMm, L);
-        h.lineLoadNPerMm = std::max(h.lineLoadNPerMm, q);
-        // Labels the available line load can cut, and the nearest engaged sample of them.
-        double required = INF, nearest = INF, cutRequired = 0.;
-        for (auto n : engaged) {
-            const auto& m = materials_[grid.label(points[n].cell)];
-            const double need = m.edgeCuttable ? m.toughness + m.wedgeMPa * t : INF;
-            required = std::min(required, need);
-            if (need <= q) {
-                cutRequired = std::max(cutRequired, need);
-                nearest = std::min(nearest, capsule_clearance(cap.a, cap.b, cap.radius, points[n].p, nullptr));
+    }
+    h.frontValid = false;
+    const G3 M{k.stiffness, k.stiffness, k.rotStiffness};
+    auto drive = [&](const Pose& at) {
+        const Vec3 D = command.position - at.position;
+        const Vec3 W = rotation_vector(at.quaternion, command.quaternion);
+        return G3{k.stiffness * dot(D, P.e1), k.stiffness * dot(D, P.e2), k.rotStiffness * dot(W, P.nb)};
+    };
+    G3 f0 = drive(T);
+    if (std::hypot(f0[0], f0[1]) < 1e-9 && std::fabs(f0[2]) < 1e-9) return;   // no drive in the blade plane
+    auto caps = posed(shape, T, aperture);
+    std::vector<std::pair<Vec3, Vec3>> segments;
+    double radius = 0.;
+    for (const auto i : sharp) {
+        segments.emplace_back(caps[i].a, caps[i].b);
+        radius = std::max(radius, caps[i].radius);
+    }
+    const auto points = gather(world, segments, radius + 2. * hs + MAX_ADVANCE_MM);
+    timing_.candidates += static_cast<std::int64_t>(points.size());
+    if (points.empty()) return;
+    // Soft-active samples by current position (a probe near one reads the lattice at its rest position).
+    std::vector<std::size_t> moved;
+    std::vector<Vec3> displacement(points.size());
+    for (std::size_t n = 0; n < points.size(); ++n) {
+        displacement[n] = points[n].p - grid.sample_centre(points[n].cell, points[n].sub);
+        if (norm(displacement[n]) > 1e-9) moved.push_back(n);
+    }
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> buckets;
+    auto key = [&](Vec3 q) {
+        const auto ix = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.x / hs)) + (1 << 20));
+        const auto iy = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.y / hs)) + (1 << 20));
+        const auto iz = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.z / hs)) + (1 << 20));
+        return (ix << 42) | (iy << 21) | iz;
+    };
+    for (const auto n : moved) buckets[key(points[n].p)].push_back(static_cast<std::uint32_t>(n));
+    std::unordered_set<std::uint64_t> cleared;   // cell * 64 + sub, this tick
+    std::unordered_set<std::int64_t> softCells;
+    for (const auto& pt : points)
+        if (pt.soft) softCells.insert(pt.cell);
+    bool onSoft = false;   // an edge row lies on soft-active tissue (the contact family's admittance moves the tool)
+    auto rest_of = [&](Vec3 q) {
+        if (moved.empty()) return q;
+        double best = 4. * hs * hs;
+        std::int64_t found = -1;
+        const auto base = key(q);
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dy = -2; dy <= 2; ++dy)
+                for (int dz = -2; dz <= 2; ++dz) {
+                    const auto kk = base + (static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)) << 42) +
+                                    (static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)) << 21) +
+                                    static_cast<std::uint64_t>(static_cast<std::int64_t>(dz));
+                    const auto it = buckets.find(kk);
+                    if (it == buckets.end()) continue;
+                    for (const auto n : it->second) {
+                        const Vec3 d = points[n].p - q;
+                        const double dd = dot(d, d);
+                        if (dd < best || (dd == best && static_cast<std::int64_t>(n) < found)) {
+                            best = dd;
+                            found = n;
+                        }
+                    }
+                }
+        return found < 0 ? q : q - displacement[static_cast<std::size_t>(found)];
+    };
+    auto material = [&](Vec3 q) -> std::uint16_t {
+        std::int64_t cell;
+        int sub;
+        if (!lookup(grid, rest_of(q), &cell, &sub)) return 0;
+        if (cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub))) return 0;
+        if (softCells.count(cell)) onSoft = true;
+        return grid.label(cell);
+    };
+    auto flank = [&](Vec3 q) {
+        std::int64_t cell;
+        int sub;
+        return lookup(grid, q, &cell, &sub) &&
+               !cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub));
+    };
+    auto params = [&](std::uint16_t label, double* Gc, double* H) {
+        const auto& m = materials_[label];
+        if (!m.edgeCuttable) return false;
+        *Gc = m.toughness;
+        *H = m.wedgeMPa;
+        return true;
+    };
+    // Points by their clearance from the sharp capsules at the start: a step only reaches those within the travel.
+    std::vector<std::pair<double, std::size_t>> order;
+    for (std::size_t n = 0; n < points.size(); ++n) {
+        if (!materials_[grid.label(points[n].cell)].edgeCuttable) continue;
+        double best = INF;
+        for (const auto i : sharp) best = std::min(best, capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr));
+        order.emplace_back(best, n);
+    }
+    std::sort(order.begin(), order.end());
+    double radiusMax = 0.;
+    for (const auto i : sharp) radiusMax = std::max(radiusMax, caps[i].radius);
+    double turned = 0.;
+    std::vector<std::uint8_t> done(points.size(), 0);
+    std::vector<std::pair<std::int64_t, int>> taken;
+    double travelled = 0., area = 0., work = 0., engaged = 0., least = INF, wedge = 0.;
+    G3 force{0., 0., 0.};
+    bool any = false;
+    std::vector<double> lambda;
+    for (int step = 0; step < MAX_TRIAL_STEPS; ++step) {
+        const auto rows = edge_rows(caps, sharp, P, hs, tol, rho, halfTan, material, flank, params);
+        force = {0., 0., 0.};
+        engaged = 0.;
+        if (rows.empty()) break;   // no material at the edge: the contact family moves the tool
+        any = true;
+        f0 = drive(T);
+        std::vector<G3> a(rows.size()), g(rows.size());
+        for (std::size_t j = 0; j < rows.size(); ++j) {
+            g[j] = generalized(P, T.position, rows[j].x, rows[j].n);
+            for (int q = 0; q < 3; ++q) a[j][q] = rows[j].cost * rows[j].length * g[j][q];
+            if (!rows[j].wall) {
+                engaged += rows[j].length;
+                least = std::min(least, rows[j].cost);
+                wedge = std::max(wedge, rows[j].wedge);
             }
         }
-        if (std::isfinite(required)) h.requiredNPerMm = std::max(h.requiredNPerMm, required);
-        if (!std::isfinite(nearest)) {
-            if (h.law.empty()) h.reason = BELOW_CUTTING_LOAD;
-            continue;
+        const G3 R = project(f0, a, M, lambda);
+        for (int q = 0; q < 3; ++q) force[q] = f0[q] - R[q];
+        const G3 d{R[0] / M[0], R[1] / M[1], R[2] / M[2]};
+        double mu = 0.;
+        for (const auto i : sharp)
+            mu = std::max({mu, norm(motion_of(P, T.position, caps[i].a, d)), norm(motion_of(P, T.position, caps[i].b, d))});
+        if (!(mu > 1e-6)) break;
+        const double sigma = std::min({1., .5 * hs / mu, (MAX_ADVANCE_MM - travelled) / mu});
+        if (!(sigma > 0.)) break;
+        for (std::size_t j = 0; j < rows.size(); ++j) {
+            if (rows[j].wall) continue;
+            const double gd = sigma * dot3(g[j], d);
+            if (gd > 0.) {
+                area += rows[j].length * gd;
+                work += rows[j].cost * rows[j].length * gd;
+            }
         }
-        // Advance: where the driver's spring balances q_req L, at least through the nearest cuttable engaged sample.
-        // On soft rows the admittance takes the tool toward the command once the tissue gives way: the kerf reaches
-        // as far as the command lies along a, so the tool is never driven into uncut tissue it already cut through.
-        double s = (Fa - cutRequired * L) / k.stiffness;
-        if (!h.edgeStiff[index]) s = std::max(s, dot(hand.position - pose.position, a));
-        s = std::clamp(std::max(s, nearest + tol), 0., MAX_ADVANCE_MM);
-        // The body the part sweeps over the advance, in steps of half a sub-sample (conservative at that spacing).
-        const int steps = std::max(1, static_cast<int>(std::ceil(s / (.5 * hs))));
-        std::vector<std::pair<std::int64_t, int>> taken;
-        for (const auto& pt : points) {
-            const auto& m = materials_[grid.label(pt.cell)];
-            if (!(m.edgeCuttable && m.toughness + m.wedgeMPa * t <= q)) continue;
-            Vec3 q0;
-            capsule_clearance(cap.a, cap.b, cap.radius, pt.p, &q0);
-            if (dot(pt.p - q0, a) <= -.5 * hs) continue;   // behind the edge's axis
-            for (int i = 1; i <= steps; ++i) {
-                const Vec3 da = a * (s * i / steps);
-                if (capsule_clearance(cap.a + da, cap.b + da, cap.radius, pt.p, nullptr) < tol) {
-                    taken.emplace_back(pt.cell, pt.sub);
+        T.position = T.position + (P.e1 * d[0] + P.e2 * d[1]) * sigma;
+        T.quaternion = unit(qmul(about(P.nb, sigma * d[2]), T.quaternion));
+        travelled += sigma * mu;
+        turned += std::fabs(sigma * d[2]);
+        caps = posed(shape, T, aperture);
+        // The kerf: retained cuttable samples the sharp capsules at the trial pose hold deeper than the contact
+        // tolerance (the samples that would stop the tool short of it; a shallower one the tool may rest on).
+        const double bound = travelled + turned * radiusMax;
+        for (const auto& [start, n] : order) {
+            if (start > bound) break;
+            if (done[n]) continue;
+            for (const auto i : sharp)
+                if (capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr) < -tol) {
+                    done[n] = 1;
+                    cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
+                                   static_cast<std::uint64_t>(points[n].sub));
+                    taken.emplace_back(points[n].cell, points[n].sub);
                     break;
                 }
-            }
         }
-        if (taken.empty()) continue;
-        h.advanceMm = std::max(h.advanceMm, s);
-        h.law = "sharpEdge";
-        h.reason.clear();
-        book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+        if (travelled >= MAX_ADVANCE_MM - 1e-12) break;
     }
+    if (!any) return;
+    h.frontValid = true;
+    h.frontInstrument = hand.instrument;
+    h.front = T;
+    // On static material the tool goes where the law cut to (in the blade plane); out of the plane it follows the
+    // command as before. On soft-active tissue (or held by soft rows) the contact family's admittance moves the tool.
+    if (!c.soft && !onSoft) {
+        Pose target = T;
+        target.position = T.position + P.nb * dot(command.position - T.position, P.nb);
+        Vec3 W = rotation_vector(T.quaternion, command.quaternion);
+        W = W - P.nb * dot(W, P.nb);
+        if (norm(W) > 1e-12) target.quaternion = unit(qmul(about(unit(W), norm(W)), T.quaternion));
+        world.find<Contact>()->set_target(slot, target);
+    }
+    h.edgeForce = P.e1 * force[0] + P.e2 * force[1];
+    h.edgeLengthMm = std::max(h.edgeLengthMm, engaged);
+    h.lineLoadNPerMm = std::max(h.lineLoadNPerMm, engaged > 0. ? norm(h.edgeForce) / engaged : 0.);
+    if (area > 0.) h.requiredNPerMm = work / area;
+    else if (std::isfinite(least)) h.requiredNPerMm = least;
+    h.advanceMm = std::max(h.advanceMm, travelled);
+    h.areaMm2 += area;
+    h.workNmm += work;
+    h.wedgeMm = std::max(h.wedgeMm, wedge);
+    h.areaTotalMm2 += area;
+    h.workTotalNmm += work;
+    if (taken.empty()) {
+        if (h.law.empty() && std::isfinite(least)) h.reason = BELOW_CUTTING_LOAD;
+        return;
+    }
+    h.law = "sharpEdge";
+    h.reason.clear();
+    book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
 }
 
-// Closing jaws: the sweep of each moving edge from the last aperture to this tick's, loaded by the grip.
+// Closing jaws: each moving edge sweeps from the aperture the edges reached toward the hand's, while the grip pays.
 void Cutting::closing_jaws(World& world, int slot) {
     const auto& grid = *world.find<MaterialGrid>();
     const auto* contact = world.find<Contact>();
@@ -538,70 +822,127 @@ void Cutting::closing_jaws(World& world, int slot) {
     h.jawInstrument = hand.inserted ? hand.instrument : std::string();
     h.jawAperture = now;
     if (!hand.inserted || !(now < before - 1e-9) || !contact) return;
+    std::vector<std::size_t> moving;
+    for (std::size_t i = 0; i < shape.parts.size(); ++i) {
+        const auto& part = shape.parts[i];
+        if (tool_flag(part.form) == ToolFlag::SharpEdge && (any_nonzero(part.a1) || any_nonzero(part.b1))) moving.push_back(i);
+    }
+    if (moving.empty()) return;
     const auto* entry = scene_->instrument(hand.instrument);
     const double grip = number(hand.parameters, "gripForceN", entry ? number(entry->numbers, "gripForceCapN", 1.) : 1.);
     const double tol = contact->parameters().stiffToleranceMm;
     const auto& sp = scene_->spacing();
     const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    const double rho = edge_radius(entry);
     const double angle = entry ? number(entry->numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG)
                                : DEFAULT_INCLUDED_ANGLE_DEG;
-    const double wedge = 2. * edge_radius(entry) + 2. * hs * std::tan(.5 * angle * M_PI / 180.);
+    const double halfTan = std::tan(.5 * angle * M_PI / 180.);
     const Pose pose = world.tool_pose(slot);
+    const Plane P = plane_of(pose.quaternion);
     const auto from = posed(shape, pose, before), to = posed(shape, pose, now);
-    const Vec3 nb = unit(rotate(unit(pose.quaternion), {0., 1., 0.}));
-    for (std::size_t index = 0; index < shape.parts.size(); ++index) {
-        const auto& part = shape.parts[index];
-        if (tool_flag(part.form) != ToolFlag::SharpEdge || (!any_nonzero(part.a1) && !any_nonzero(part.b1))) continue;
-        const auto& c0 = from[index];
-        const auto& c1 = to[index];
-        Vec3 motion = .5 * ((c1.a + c1.b) - (c0.a + c0.b));
-        motion = motion - nb * dot(motion, nb);
-        if (!(norm(motion) > 1e-9)) continue;
-        const Vec3 a = unit(motion);
-        const Vec3 across = unit(cross(nb, a));
-        const double travel = std::max(norm(c1.a - c0.a), norm(c1.b - c0.b));
-        const int steps = std::max(1, static_cast<int>(std::ceil(travel / (.5 * hs))));
-        const auto points = gather(world, {{c0.a, c0.b}, {c1.a, c1.b}}, c0.radius + travel + hs);
-        timing_.candidates += static_cast<std::int64_t>(points.size());
-        // The material in the edge's sweep: the engaged length and the cut set.
-        std::vector<std::size_t> swept;
-        double lo = INF, hi = -INF;
-        for (std::size_t n = 0; n < points.size(); ++n) {
-            for (int i = 0; i <= steps; ++i) {
-                const double f = static_cast<double>(i) / steps;
-                const Vec3 pa = c0.a + (c1.a - c0.a) * f, pb = c0.b + (c1.b - c0.b) * f;
-                if (capsule_clearance(pa, pb, c0.radius, points[n].p, nullptr) < tol) {
-                    swept.push_back(n);
-                    const double x = dot(points[n].p, across);
-                    lo = std::min(lo, x);
-                    hi = std::max(hi, x);
-                    break;
+    double travel = 0., radius = 0.;
+    std::vector<std::pair<Vec3, Vec3>> segments;
+    for (const auto i : moving) {
+        travel = std::max({travel, norm(to[i].a - from[i].a), norm(to[i].b - from[i].b)});
+        radius = std::max(radius, from[i].radius);
+        segments.emplace_back(from[i].a, from[i].b);
+        segments.emplace_back(to[i].a, to[i].b);
+    }
+    const auto points = gather(world, segments, radius + 2. * hs + travel);
+    timing_.candidates += static_cast<std::int64_t>(points.size());
+    std::unordered_set<std::uint64_t> cleared;
+    auto material = [&](Vec3 q) -> std::uint16_t {
+        std::int64_t cell;
+        int sub;
+        if (!lookup(grid, q, &cell, &sub)) return 0;
+        if (cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub))) return 0;
+        return grid.label(cell);
+    };
+    auto params = [&](std::uint16_t label, double* Gc, double* H) {
+        const auto& m = materials_[label];
+        if (!m.edgeCuttable) return false;
+        *Gc = m.toughness;
+        *H = m.wedgeMPa;
+        return true;
+    };
+    const int steps = std::max(1, static_cast<int>(std::ceil(travel / (.5 * hs))));
+    std::vector<std::uint8_t> done(points.size(), 0);
+    std::vector<std::pair<std::int64_t, int>> taken;
+    double reached = before, area = 0., work = 0., engaged = 0., least = INF, wedge = 0., load = 0.;
+    bool any = false;
+    for (int s = 1; s <= steps; ++s) {
+        const double a0 = before + (now - before) * (s - 1) / steps, a1 = before + (now - before) * s / steps;
+        const auto c0 = posed(shape, pose, a0), c1 = posed(shape, pose, a1);
+        double cost = 0., stepArea = 0., paid = 0.;
+        engaged = 0.;
+        bool wall = false;
+        for (const auto i : moving) {
+            const auto rows = edge_rows(c0, {i}, P, hs, tol, rho, halfTan, material, material, params);
+            // The same edge point at the next aperture (the part's motion is affine in the aperture).
+            const Vec3 da = c1[i].a - c0[i].a, db = c1[i].b - c0[i].b;
+            const Vec3 t = c0[i].b - c0[i].a;
+            const double tt = dot(t, t);
+            double travelled = 0., rowsLength = 0.;
+            for (const auto& row : rows) {
+                const double u = tt > 0. ? std::clamp(dot(row.x - c0[i].a, t) / tt, 0., 1.) : 0.;
+                Vec3 m = da * (1. - u) + db * u;
+                m = m - P.nb * dot(m, P.nb);
+                const double gd = dot(row.n, m);
+                any = true;
+                if (row.wall) {
+                    if (gd > 0.) wall = true;
+                    continue;
+                }
+                engaged += row.length;
+                least = std::min(least, row.cost);
+                wedge = std::max(wedge, row.wedge);
+                travelled += norm(m) * row.length;
+                rowsLength += row.length;
+                if (gd > 0.) {
+                    stepArea += row.length * gd;
+                    cost += row.cost * row.length * gd;
                 }
             }
+            if (rowsLength > 0.) paid += grip * travelled / rowsLength;   // the grip times this edge's travel
         }
-        if (swept.empty()) continue;
-        const double L = hi - lo + hs;
-        const double q = grip / L;
-        const double t = std::min(wedge, 2. * c0.radius);
-        h.edgeLengthMm = std::max(h.edgeLengthMm, L);
-        h.lineLoadNPerMm = std::max(h.lineLoadNPerMm, q);
-        std::vector<std::pair<std::int64_t, int>> taken;
-        double required = INF;
-        for (auto n : swept) {
-            const auto& m = materials_[grid.label(points[n].cell)];
-            const double need = m.edgeCuttable ? m.toughness + m.wedgeMPa * t : INF;
-            required = std::min(required, need);
-            if (need <= q) taken.emplace_back(points[n].cell, points[n].sub);
+        if (wall || cost > paid * (1. + 1e-12)) {
+            if (paid > 0.) load = std::max(load, grip);
+            break;
         }
-        if (std::isfinite(required)) h.requiredNPerMm = std::max(h.requiredNPerMm, required);
-        if (taken.empty()) {
-            if (h.law.empty()) h.reason = BELOW_CUTTING_LOAD;
-            continue;
+        area += stepArea;
+        work += cost;
+        if (paid > 0.) load = std::max(load, cost / paid * grip);
+        reached = a1;
+        for (std::size_t n = 0; n < points.size(); ++n) {
+            if (done[n] || !materials_[grid.label(points[n].cell)].edgeCuttable) continue;
+            for (const auto i : moving)
+                if (capsule_clearance(c1[i].a, c1[i].b, c1[i].radius, points[n].p, nullptr) < 0.) {
+                    done[n] = 1;
+                    cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
+                                   static_cast<std::uint64_t>(points[n].sub));
+                    taken.emplace_back(points[n].cell, points[n].sub);
+                    break;
+                }
         }
-        h.law = "sharpEdge";
-        h.reason.clear();
-        book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
     }
+    h.jawAperture = reached;
+    if (!any) return;
+    h.edgeLengthMm = std::max(h.edgeLengthMm, engaged);
+    h.lineLoadNPerMm = std::max(h.lineLoadNPerMm, engaged > 0. ? load / engaged : 0.);
+    if (area > 0.) h.requiredNPerMm = std::max(h.requiredNPerMm, work / area);
+    else if (std::isfinite(least)) h.requiredNPerMm = std::max(h.requiredNPerMm, least);
+    h.areaMm2 += area;
+    h.workNmm += work;
+    h.wedgeMm = std::max(h.wedgeMm, wedge);
+    h.areaTotalMm2 += area;
+    h.workTotalNmm += work;
+    if (taken.empty()) {
+        if (h.law.empty()) h.reason = BELOW_CUTTING_LOAD;
+        return;
+    }
+    h.law = "sharpEdge";
+    h.reason.clear();
+    book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
 }
 
 // --- 2. ultrasonic fragmentation ------------------------------------------------------------------------------------
@@ -784,7 +1125,7 @@ void Cutting::failure(World& world) {
 }
 
 // --- the tick -------------------------------------------------------------------------------------------------------
-void Cutting::before_hands(World& world, double) {
+void Cutting::before_hands(World&, double) {
     const double t0 = now_ms();
     timing_ = Timing();
     for (auto& h : hands_) {
@@ -792,11 +1133,18 @@ void Cutting::before_hands(World& world, double) {
         h.reason.clear();
         h.removedSubSamples = h.emptiedCells = 0;
         h.edgeLengthMm = h.lineLoadNPerMm = h.requiredNPerMm = h.advanceMm = 0.;
+        h.areaMm2 = h.workNmm = h.wedgeMm = 0.;
+        h.edgeForce = Vec3{};
     }
+    timing_.ms = now_ms() - t0;
+}
+
+void Cutting::edges(World& world) {
+    const double t0 = now_ms();
     if (!world.find<MaterialGrid>()) return;
     for (int slot = LEFT; slot <= RIGHT; ++slot) sharp_edges(world, slot);
-    timing_.edgeMs = now_ms() - t0;
-    timing_.ms = timing_.edgeMs;
+    timing_.edgeMs += now_ms() - t0;
+    timing_.ms += now_ms() - t0;
 }
 
 void Cutting::after_families(World& world, double dt) {
@@ -811,7 +1159,6 @@ void Cutting::after_families(World& world, double dt) {
     t = now_ms();
     failure(world);
     timing_.failureMs = now_ms() - t;
-    for (int slot = LEFT; slot <= RIGHT; ++slot) edge_loads(world, slot);
     // A tool with a law that removed nothing says why: nothing in its reach, or a load below what the material needs.
     const auto* contact = world.find<Contact>();
     for (int slot = LEFT; slot <= RIGHT; ++slot) {

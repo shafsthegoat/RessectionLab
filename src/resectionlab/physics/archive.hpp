@@ -124,6 +124,13 @@ public:
         return n;
     }
 
+    // The tag of the next section, without consuming it.
+    std::string peek_tag() {
+        const auto at = pos_;
+        std::string tag = str();
+        pos_ = at;
+        return tag;
+    }
     // Opens the section ``tag``; returns its version.
     std::uint32_t begin(const std::string& tag) {
         const auto found = str();

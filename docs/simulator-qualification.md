@@ -226,16 +226,71 @@ energy alone does not separate them. The expectation rests on the strength ratio
 (about 170 MPa to 3.2 MPa), contact stress and the owner's requirement, and not on a
 measured scalpel record.
 
-The native cutting family (unit P2b, `physics/cutting.hpp`) runs B1 and B2 with these per-class parameters,
-declared with their provenance in `physics_world.CUTTING_PARAMETERS`: bone Gc 3.4 N/mm (work of fracture,
-Zioupos 1998, verified, femoral proxy) and wedge resistance 170 MPa (fracture strength, verified, standing in for
-the unmeasured hardness); scalp Gc 17 N/mm (porcine dermis trouser tear, Comley 2010, verified, a tearing mode)
-and 22.5 MPa (A3 modulus, verified); dura Gc 17 N/mm (assumed-research stand-in) and 70 MPa (A2a, verified);
-brain Gc 0.01 N/mm and puncture 10 kPa (assumed-research, A1d NOT MEASURED) with the declared Hex8 modulus as
-wedge resistance; vessel wall Gc 17 N/mm, 1 MPa and 1 MPa puncture (assumed-research). The blade's thickness at its
-engaged depth uses B2's fixture wedge (10 µm edge radius, 15°). With these values B2's bone expectation holds and its
-soft-tissue control fails (q_req 18.9 N/mm against 1 N/mm at 5 N over 5 mm); B1's strip uses an idealized cut
-(Gc 0.1 N/mm), since B1 declares only E.
+The native cutting family (`physics/cutting.hpp`, units P2b and P2b2) cuts with a sharp edge by one energy balance on
+the swept cut area, so pushing, slicing and closing scissors follow from the same law. The cutting edge is the in-plane outline
+of each sharp capsule of the tool's profile (the blade plane is the part's local X/Z plane). Moving it by a planar displacement d
+sweeps the area dA of the outline that lies in retained material, and creating that area costs W = Σ (Gc + H t) dA. Gc is the
+label's cutting toughness (N/mm = kJ/m²). H t is the plastic work of forcing the declared wedge through a material with
+indentation hardness H. The wedge thickness t is set by edge radius and included angle at the depth of material on the blade's
+flanks, and is no thicker than the part's cover. The hand drives through its capped coupling spring. The tool takes the
+displacement that minimises ½|D − d|²_K + W(d), D being the command offset, so f · d = W exactly. A push therefore needs
+Gc × the outline's width. A draw cuts to the depth where the force along it equals Gc × depth, and an inclined edge sinks only
+while the normal force pays for it. An edge resting in an existing kerf costs nothing. Motion out of the blade plane is left to
+the contact family. On static material the tool goes where the law cut to; on soft-active tissue the contact admittance moves
+it. The law runs inside the contact stage after the hands move, so it has no tick of latency. Closing jaws take each aperture
+step while its cost is at most the grip × the edges' travel.
+
+Parameters (`physics_world.CUTTING_PARAMETERS`, owner decision of December 14 on the amendment below: Gc matched to the mode of
+the measurement):
+
+- Scalp Gc is 2.79 N/mm (blade cutting, Doran 2004, abstract only, species unverified). The 17 N/mm trouser-tear value stays in
+  `CUTTING_MODE_ALTERNATIVES`.
+- Bone Gc is 3.4 N/mm (work of fracture, femoral proxy) and H is 413 MPa (cranial nanoindentation, Wang 2022, 77 y mean; adult
+  means 398–450 MPa). This replaces the 170 MPa strength proxy.
+- Brain Gc is 0.001 N/mm (1 J/m², upper end of Terzano 2021's wire-cutting estimate).
+- Dura and vessel wall Gc stay 17 N/mm, assumed-research: no cutting-mode value exists.
+- H is 0 for every soft class by declaration: the opening of a cut in soft tissue is elastic, so the wedge does no plastic work.
+- The scalpel's wedge is 10 µm (assumed-research) and 25° (measured No. 16 blade). B2 keeps its fixture wedge of 10 µm and 15°.
+
+Results:
+
+- Energy bookkeeping: the hand's work equals Σ (Gc + H t) dA within 0.5 % for a push, draws at 30° and 45°, a combined move
+  and a push into a hard material.
+- Draw depth: a steady draw gives force = Gc × depth within 1–2.4 %.
+- Kerf: a second pass needs Gc × (h₂ − h₁) within 4.4 %.
+- Force ripple fell from 0.5 N per sub-sample layer (P2b) to 0.006–0.014 N peak to peak on draws.
+
+B2 was run with the scalpel drawn along its plane (a) and with the literal wedge across the width (b), at 0.1 to 5 N:
+
+| B2 case | (a) at 30° | (a) at 45° | (b) literal wedge |
+| --- | --- | --- | --- |
+| Bone | no through-cut at any force: PASS | no through-cut at any force: PASS | no through-cut at any force: PASS |
+| Scalp control, Gc 2.79 | through at 5 N: PASS | through at 5 N: PASS | not through: FAIL, about 15 N needed (a push over a 5.5 mm outline) |
+| Scalp control, Gc 17 | kerf 0.5 mm: FAIL, about 40 N needed | kerf 0.5 mm: FAIL, about 40 N needed | not through: FAIL, about 94 N needed |
+| Brain control | through | through | through at 5 N |
+
+In (b) the stroke runs across the blade's plane, so the wedge plows rather than cuts. Only the push cuts, and a stuck wedge
+holds the hand at its cap.
+
+B1, with free lateral contraction at the clamps: the retained bridge carries 1.842 N (+2.3 %) and the severed one 0.0 %
+(PASS). The pre-cut force is +2.36 % above analytic (FAIL against the 1 % gate). Clamped faces gave +4.5 %. A free bar of the
+same law is +2.0–2.2 % at 0.5 and 0.25 mm meshes, so the remainder is the solver's finite-strain response at 2 % stretch, not
+the boundary.
+
+On PTNT_9458's intact start, the scalpel was drawn 10 mm per pass, pressed with 4 N, under its own 10 N cap:
+
+- At Gc 2.79 it reaches the bone in 4 passes in all three orientations, at depths of 1.1–2.2, 2.6–3.5, 4.3–4.5 and 5.5–5.8 mm.
+  The hand force is 5.3–7.0 N and the bone is never cut.
+- At Gc 17 it cannot enter the scalp (entry needs about 17 × the 0.6 mm tip outline, about 10 N, against 4 N pressed). Only a
+  wound edge already open at 120° goes 1.5 mm.
+- A cortical incision on the prepared start separates 394 sub-samples by the edge law and 106 by puncture or tear.
+
+Limits:
+
+- A tool placed already embedded in static material is not separated from material the edge swept, so its first step clears
+  what it holds.
+- The literal wedge's plowing relies on frictionless contact.
+- No resolution study has been run.
 
 **Cutting-mode evidence (December 14 amendment).** The skin value above is a trouser tear (Mode III, tearing), not a blade or
 scissors cut. A literature pass added mode-matched evidence to B2, A3, A2b and A1d (`cuttingModeEvidenceDec14`; manifest

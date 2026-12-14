@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "cutting.hpp"
 #include "grasp.hpp"
 #include "soft.hpp"
 #include "tools.hpp"
@@ -300,6 +301,7 @@ void Contact::load(Reader& r, std::uint32_t version) {
 }
 
 void Contact::restored(World&) {
+    targets_ = {};
     activeGids_.clear();
     sources_.clear();
     ranges_.clear();
@@ -786,6 +788,8 @@ void Contact::after_hands(World& world, double dt) {
             c.movedTick = tick;
         }
     }
+    // The cutting family's edge law on this tick's commands: the kerf they pay for, and where the tool goes.
+    if (auto* cutting = world.find<Cutting>()) cutting->edges(world);
     follow(world);
     // The soft regions' active elements (after a re-declared box), for the stiff/soft classification.
     activeGids_.clear();
@@ -818,7 +822,9 @@ void Contact::after_hands(World& world, double dt) {
         // The admittance along the tissue's reaction (the last solve's): where the hand's spring balances it.
         Pose target = command;
         const double push = norm(c.softForce);
+        auto& edge = targets_[static_cast<std::size_t>(slot)];
         if (grasp && grasp->attached(slot)) target = grasp->attached(slot)->pose;
+        else if (edge && !placed[static_cast<std::size_t>(slot)]) target = *edge;   // where the edge law cut to
         else if (push > 0.) {
             const Vec3 d = c.softForce * (-1. / push);   // into the tissue
             const double K = c.stiffnessEstimate;
@@ -943,6 +949,7 @@ void Contact::after_hands(World& world, double dt) {
         for (const auto& c : hands_) timing_.softCandidates += c.candidates;
     }
     timing_.softMs = now_ms() - tSoft;
+    targets_ = {};
     timing_.ms = now_ms() - t0;
 }
 

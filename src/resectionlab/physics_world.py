@@ -113,6 +113,17 @@ def tool_shape_input(index, assembly=2, default_aperture=2.):
     return shape
 
 
+# The declared wedge of a sharp-edged instrument (cutting.hpp, law 1): edge radius and included angle. Measured blades
+# are 1-12 um at the edge and about 25 deg (manifest amendment ``cuttingModeEvidenceDec14``, bladeGeometry).
+BLADE_WEDGE = {
+    'edgeRadiusMm': (.01, 'assumed-research: 10 um, the B2 fixture edge radius; measured blades 1 um (Swann-Morton No. 16, '
+                                    'McCarthy 2010) to 12 um (No. 11 tip, thesis abstract); No. 10 and 15 NOT MEASURED'),
+    'edgeIncludedAngleDeg': (25., 'verified-from-source: wedge angle 25 deg of a Swann-Morton No. 16 blade (McCarthy '
+                                  '2010), the measured blade nearest the scalpel profile'),
+}
+SHARP_FORMS = ('blade-heel', 'blade-point', 'scissor-edge')
+
+
 def _instrument_input(engine, name, tool):
     entry = {'id': str(name), **tool}
     if getattr(engine, '_operative', False):
@@ -129,6 +140,8 @@ def _instrument_input(engine, name, tool):
         entry['toolShape'] = shape
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
+        if any(part['form'] in SHARP_FORMS for part in shape['parts']):
+            entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
     return entry
 
 
@@ -160,19 +173,26 @@ def scene_from_engine(engine, *, material=True, cache=None, soft=True):
 # follow manifests/physics-reference-cases-v1.json; anything not verified there is assumed-research. A class without
 # a value is never cut by that law (missing evidence is not zero resistance).
 ASSUMED = 'assumed-research'
+# The edge law's numbers per class (cutting.hpp, law 1): Gc in N/mm (= kJ/m^2) matched to the mode of the measurement
+# (blade or wire cutting, not tearing), and H, the indentation hardness of the wedge term H x t (MPa). For soft tissue the
+# opening of a cut is elastic and recoverable, so no plastic work is done on the flanks: H is 0 by declaration. Owner
+# decision of 2026-12-14 on the amendment ``cuttingModeEvidenceDec14``.
+SOFT_TISSUE_NO_PLASTIC_WEDGE = ('declared 0: the opening of a cut in soft tissue is elastic and recoverable, so the '
+                                'wedge does no plastic work on the flanks (the modulus is not a hardness)')
 CUTTING_PARAMETERS = {
     'bone': {
         'cuttingToughnessNPerMm': (3.4, 'verified-from-source: work of fracture 3.4 kJ/m^2, male femoral cortical bone '
                                         'at 35 y (Zioupos 1998, abstract; B2 grounding); femur is a proxy for skull'),
-        'wedgeResistanceMPa': (170., 'verified-from-source: fracture strength 170 MPa at 35 y (Zioupos 1998; B2 '
-                                     'grounding); used for the wedge resistance because bone hardness is NOT MEASURED; '
-                                     'a cranial indentation hardness (413-450 MPa, Wang 2022) is in CUTTING_MODE_ALTERNATIVES'),
+        'wedgeResistanceMPa': (413.3, 'verified-from-source: human cranial nanoindentation hardness HIT 413.329 +/- '
+                                      '96.639 MPa at 77 y (Wang 2022, Table 2; 450.403 +/- 74.097 MPa at 51 y; adult '
+                                      'means 398-450 MPa as read), the lower of the two adult means; one skull per age'),
     },
     'scalp': {
-        'cuttingToughnessNPerMm': (17., 'verified-from-source: porcine dermis toughness 17 kJ/m^2 by trouser tear '
-                                        '(Comley 2010, abstract; B2 grounding); a TEARING mode (Mode III), not blade cutting; '
-                                        'the blade-cutting value 2.79 kJ/m^2 (Doran 2004) is in CUTTING_MODE_ALTERNATIVES'),
-        'wedgeResistanceMPa': (22.5, 'verified-from-source: native scalp modulus 22.5 MPa (Zwirner 2020, A3)'),
+        'cuttingToughnessNPerMm': (2.79, 'verified-from-source (abstract only): skin resistance to fracture 2.79 +/- '
+                                         '0.55 kJ/m^2, 8 samples, single sharp blade cutting skin under tension (Doran, '
+                                         'McCormack, Macey 2004); species not stated (chicken skin per a secondary '
+                                         'description, unverified-secondary); blade-cutting mode, matched to the edge law'),
+        'wedgeResistanceMPa': (0., SOFT_TISSUE_NO_PLASTIC_WEDGE),
         'punctureStrengthMPa': (3.2, 'verified-from-source: native scalp UTS 3.2 MPa (Zwirner 2020, A3) used as the '
                                      'puncture pressure'),
     },
@@ -180,34 +200,35 @@ CUTTING_PARAMETERS = {
         'cuttingToughnessNPerMm': (17., ASSUMED + ': dura cutting toughness NOT MEASURED (none found, searched '
                                         '2026-12-14); the dermis trouser-tear value (Comley 2010, a tearing mode) stands '
                                         'in for a collagenous membrane'),
-        'wedgeResistanceMPa': (70., 'verified-from-source: dura modulus 70 MPa (Zwirner 2019, A2a)'),
+        'wedgeResistanceMPa': (0., SOFT_TISSUE_NO_PLASTIC_WEDGE),
         'punctureStrengthMPa': (7., 'verified-from-source: dura tensile strength 7 MPa (Zwirner 2019, A2a) used as the '
                                     'puncture pressure'),
     },
     'brain': {
-        'cuttingToughnessNPerMm': (.01, ASSUMED + ': brain fracture or cutting energy NOT MEASURED (A1d); 10 J/m^2 '
-                                        'is the order of soft hydrogels; porcine wire cutting gives 0.1-1 J/m^2 '
-                                        '(Terzano 2021, in CUTTING_MODE_ALTERNATIVES)'),
-        'wedgeResistanceMPa': (None, "the label's declared Hex8 Young's modulus (revision 4 law, sourced indentation "
-                                     'moduli)'),
+        'cuttingToughnessNPerMm': (.001, 'verified-from-source (preprint text; authors extrapolation): intrinsic '
+                                         'toughness 0.1-1 J/m^2 of porcine brain by wire cutting (Terzano 2021); 1 J/m^2, '
+                                         'the upper end of the estimate; wire, not blade, cutting'),
+        'wedgeResistanceMPa': (0., SOFT_TISSUE_NO_PLASTIC_WEDGE),
         'punctureStrengthMPa': (.01, ASSUMED + ': brain puncture pressure NOT MEASURED (A1d); 10 kPa, the order of '
                                      'brain failure stress'),
     },
     'vessel': {
         'cuttingToughnessNPerMm': (17., ASSUMED + ': vessel-wall cutting toughness NOT MEASURED (none found, searched '
                                         '2026-12-14); dermis trouser-tear stand-in (Comley 2010, a tearing mode)'),
-        'wedgeResistanceMPa': (1., ASSUMED + ': vessel-wall modulus not declared in the manifest'),
+        'wedgeResistanceMPa': (0., SOFT_TISSUE_NO_PLASTIC_WEDGE),
         'punctureStrengthMPa': (1., ASSUMED + ': vessel-wall puncture pressure NOT MEASURED'),
         'vesselWall': (1., 'material class vessel'),
     },
 }
 CUTTING_PARAMETERS['tumour'] = CUTTING_PARAMETERS['brain']
 CUTTING_PARAMETERS['membrane'] = CUTTING_PARAMETERS['dura']
-# Mode-matched alternatives (manifest amendment of 2026-12-14, ``cuttingModeEvidenceDec14``). Same (value, provenance)
-# form but NOT read by ``cutting_properties`` or the native law: the defaults above are unchanged and owned by the cutting
-# law. Gc in N/mm (= kJ/m^2), hardness in MPa. Dura and vessel have no verified cutting-mode value (NOT MEASURED).
+# The other values of the manifest amendment of 2026-12-14 (``cuttingModeEvidenceDec14``) and the values they replaced.
+# Same (value, provenance) form; NOT read by ``cutting_properties`` or the native law. Gc in N/mm (= kJ/m^2), hardness in MPa. Dura and vessel have no verified cutting-mode value (NOT MEASURED).
 CUTTING_MODE_ALTERNATIVES = {
     'scalp': {
+        'cuttingToughnessNPerMm_tearingMode': (17., 'verified-from-source: porcine dermis toughness 17 kJ/m^2 by trouser '
+                                                    'tear (Comley 2010, abstract; B2 grounding); a TEARING mode (Mode III), '
+                                                    'the edge law default until 2026-12-14'),
         'cuttingToughnessNPerMm_cuttingMode': (2.79, 'verified-from-source (abstract only): skin resistance to fracture '
                                                      '2.79 +/- 0.55 kJ/m^2, 8 samples, single sharp blade cutting skin under '
                                                      'tension (Doran, McCormack, Macey 2004); species, site and rate not read '
@@ -220,6 +241,8 @@ CUTTING_MODE_ALTERNATIVES = {
                                                       'low end of the range, apparent toughness is higher at speed'),
     },
     'bone': {
+        'wedgeResistanceMPa_strengthProxy': (170., 'verified-from-source: fracture strength 170 MPa at 35 y (Zioupos '
+                                                   '1998); the wedge term until 2026-12-14'),
         'wedgeResistanceMPa_indentationHardness': (413.3, 'verified-from-source: human cranial nanoindentation hardness HIT '
                                                           '450.403 +/- 74.097 MPa at 51 y and 413.329 +/- 96.639 MPa at 77 y, '
                                                           '20 mN, one skull per age (Wang 2022, Table 2); value is the 77 y '

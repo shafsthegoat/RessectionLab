@@ -68,7 +68,9 @@ class World {
 public:
     World(std::shared_ptr<const Scene> scene, const std::array<Hand, 2>& hands, double rate_hz = DEFAULT_RATE_HZ);
 
-    void add_family(std::unique_ptr<Family> family);
+    // ``optional``: a family registered after archives without it were written. Its section is left out of a snapshot
+    // while its state equals its state at registration, and an archive without the section restores that state.
+    void add_family(std::unique_ptr<Family> family, bool optional = false);
 
     // Commands (stage 1). They take effect at once; their outcomes and goal events join the next tick's result.
     void set_goal(const GoalSpec& goal, std::int64_t input_seq);
@@ -120,6 +122,8 @@ private:
     Clock clock_;
     Hands hands_;
     std::vector<std::unique_ptr<Family>> families_;
+    std::vector<std::string> initial_;   // per family: its state at registration (optional families only)
+    std::vector<bool> optional_;
     HandsOutput pending_;   // command results waiting for the next tick's result (not state)
 };
 
