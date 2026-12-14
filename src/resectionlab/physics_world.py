@@ -8,6 +8,7 @@ False and callers keep using the Python engine (``SurgicalEngine``). Build it wi
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 from importlib import import_module
 from importlib.util import find_spec
@@ -89,16 +90,179 @@ def _required():
     return native
 
 
-def scene_from_engine(engine):
-    """The native ``Scene`` of a Python engine: its labels, affine, label table and instrument catalogue (copies)."""
+def scene_from_engine(engine, *, material=True, cache=None):
+    """The native ``Scene`` of a Python engine: its labels, affine, label table and instrument catalogue (copies).
+
+    With ``material`` and a removal field in the engine, the scene also carries the material grid's inputs
+    (``material_input``; ``cache`` names a directory for its scene-static pia table)."""
     native = _required()
     scene = engine.scene
     regions = [{'id': int(region['id']), 'material': str(region['material']),
                 **{key: value for key, value in region.items() if key not in ('id', 'material')}}
                for region in scene.regions]
     instruments = [{'id': str(name), **tool} for name, tool in engine.tools.items()]
+    grid = material_input(engine, cache=cache) if material else None
     return native.Scene(np.ascontiguousarray(scene.labels, dtype=np.uint16),
-                        np.ascontiguousarray(scene.affine, dtype=np.float64), regions, instruments)
+                        np.ascontiguousarray(scene.affine, dtype=np.float64), regions, instruments, grid)
+
+
+MATERIAL_TABLE_RECIPE = 1
+MATERIAL_CACHE = 'RESECTIONLAB_PHYSICS_MATERIAL_CACHE'   # a directory for the scene-static pia table (optional)
+_material_tables = {}
+
+
+def _closest_batched(p, triangles):
+    """``surgical_material_boundary._closest_points_reference`` with one triangle set per point: the same
+    elementwise operations in the same order, so the same bits. p (m, 3), triangles (m, k, 3, 3) -> (m, k, 3)."""
+    a, b, c = triangles[:, :, 0, :], triangles[:, :, 1, :], triangles[:, :, 2, :]
+    p = p[:, None, :]
+    ab, ac, ap = b - a, c - a, p - a
+    d1, d2 = np.sum(ab * ap, -1), np.sum(ac * ap, -1)
+    bp = p - b
+    d3, d4 = np.sum(ab * bp, -1), np.sum(ac * bp, -1)
+    cp = p - c
+    d5, d6 = np.sum(ab * cp, -1), np.sum(ac * cp, -1)
+    va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
+    shape = a.shape
+    result, done = np.empty(shape), np.zeros(shape[:2], bool)
+
+    def put(mask, value):
+        nonlocal done
+        mask = mask & ~done
+        if mask.any():
+            result[mask] = np.broadcast_to(value, shape)[mask]
+            done |= mask
+    put((d1 <= 0) & (d2 <= 0), a)
+    put((d3 >= 0) & (d4 <= d3), b)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        v = np.where(d1 - d3 != 0, d1 / (d1 - d3), 0.)
+        put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + v[..., None] * ab)
+        put((d6 >= 0) & (d5 <= d6), c)
+        w = np.where(d2 - d6 != 0, d2 / (d2 - d6), 0.)
+        put((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + w[..., None] * ac)
+        w2 = np.where((d4 - d3) + (d5 - d6) != 0, (d4 - d3) / ((d4 - d3) + (d5 - d6)), 0.)
+        put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), b + w2[..., None] * (c - b))
+        denominator = va + vb + vc
+        safe = np.where(denominator != 0, denominator, 1.)
+        v2, w3 = vb / safe, vc / safe
+        put(np.ones(shape[:2], bool), a + ab * v2[..., None] + ac * w3[..., None])
+    return result
+
+
+def _far_status(tab, centres, candidates):
+    """``_Table._compute``'s status of cells whose candidate set is only their 16 nearest centroids (no centroid
+    within the clip reach): every such cell is farther than the clip limit, so it is UNKNOWN (untrusted nearest),
+    EXTERIOR (outside the pia: no material) or FAR (full)."""
+    from . import surgical_material_boundary as boundary
+    status = np.empty(len(centres), np.int64)
+    for start in range(0, len(centres), 20000):
+        points, chosen = centres[start:start + 20000], candidates[start:start + 20000]
+        closest = _closest_batched(points, tab.triangles[chosen])
+        difference = points[:, None, :] - closest
+        distances = np.sqrt(np.sum(difference * difference, axis=2))
+        rows = np.arange(len(points))
+        nearest = np.argmin(distances, axis=1)
+        best = distances[rows, nearest]
+        ties = distances <= best[:, None] + 1e-7
+        direction = np.einsum('mk,mkj->mj', ties.astype(float), tab.normals[chosen])
+        outward = np.einsum('mj,mj->m', difference[rows, nearest], direction)
+        trusted = ~np.any((distances <= best[:, None] + .02) & ~tab.surface.trusted[chosen], axis=1)
+        status[start:start + 20000] = np.where(~trusted, boundary.UNKNOWN,
+                                               np.where(outward > 0., boundary.EXTERIOR, boundary.FAR))
+    return status
+
+
+def _pia_rows(engine, tab):
+    """(cells, int8 values (m, 64)) of every labelled cell whose pia distance row is not all +127, as the engine's
+    per-scene table ``surgical_material_boundary._Table`` gives them. Cells whose candidate triangles include one
+    within the clip reach are evaluated by the table itself; the others (no centroid within reach, so no material
+    is clipped and only the side matters) by ``_far_status``, the same arithmetic batched."""
+    from . import surgical_material_boundary as boundary
+    labels = engine.scene.labels.ravel()
+    pial = np.flatnonzero(np.isin(labels, tab.regions))
+    if not len(pial):
+        return np.empty(0, np.int64), np.empty((0, 64), np.int8)
+    index = np.column_stack(np.unravel_index(pial, engine.scene.shape)).astype(float)
+    centres = index @ tab.affine[:3, :3].T + tab.affine[:3, 3]
+    reach = tab.half_diagonal + max(tab.h, tab.clamp) + tab.surface.extent
+    tree = tab.surface.tree
+    first, _ = tree.query(centres, k=1)
+    near = first <= reach
+    cells, values = [], []
+    if near.any():
+        _, _, rows = tab.info(pial[near].tolist())
+        keep = np.any(rows != 127, axis=1)
+        cells.append(pial[near][keep])
+        values.append(rows[keep])
+    if (~near).any():
+        _, nearest = tree.query(centres[~near], k=min(16, tree.n))
+        status = _far_status(tab, centres[~near], np.sort(np.atleast_2d(nearest), axis=1))
+        exterior = pial[~near][status == boundary.EXTERIOR]
+        cells.append(exterior)
+        values.append(np.full((len(exterior), 64), -127, np.int8))
+    cells, values = np.concatenate(cells), np.concatenate(values)
+    order = np.argsort(cells)
+    return cells[order].astype(np.int64), np.ascontiguousarray(values[order], dtype=np.int8)
+
+
+def material_input(engine, *, cache=None):
+    """The material grid's scene inputs of a Python engine with a removal field (None without one).
+
+    Rest material: the pia-clipped-v1 table (the engine's own per-scene ``_Table``), else full labelled cells.
+    Time zero: the field's partly taken cells, the engine's ``removed`` list (in its order) and the field's
+    sub-samples removed per label. Refused: another sub-sample count than 4 (by the native scene) and the
+    front laws pia-clipped-v2/-v3 and the label boundary, whose uncut distances the native grid does not hold.
+    """
+    import json
+    from . import surgical_material_boundary as boundary
+    from . import surgical_removal_field as rf
+
+    field = rf.state(engine)
+    if field is None:
+        return None
+    declaration = field['declaration']
+    law = declaration.get('materialBoundary')
+    if law not in (None, boundary.LAW) or declaration.get('labelBoundary') is not None:
+        raise ValueError(f'PHYSICS_MATERIAL_UNSUPPORTED: material boundary {law} is not held by the native grid')
+    n = int(declaration['subSamplesPerAxis'])
+    record = field.get('materialBoundaryV1') or {}
+    metadata = {'schema': boundary.VIEW_SCHEMA, 'sceneId': engine.scene.identity, 'wordBits': rf.WORD_BITS,
+                'bitOrder': rf.BIT_ORDER, 'pialDistanceEncoding': 'int8, value*q mm, positive inside material; clamp +-127',
+                'pialDigests': record.get('pialDigests'), 'declaration': copy.deepcopy(declaration)}
+    cells, values, quantum = np.empty(0, np.int64), np.empty((0, 64), np.int8), 0.
+    if law == boundary.LAW and n == 4:
+        tab = boundary.table(engine)
+        quantum = float(tab.quantum)
+        key = hashlib.sha256(json.dumps([MATERIAL_TABLE_RECIPE, engine.scene.identity, record.get('pialDigests'),
+                                         record.get('workingGridDigest'), law, n], sort_keys=True).encode()).hexdigest()
+        held = _material_tables.get(key)
+        folder = cache or os.environ.get(MATERIAL_CACHE)
+        path = Path(folder) / f'material-table-{key[:24]}.npz' if folder else None
+        if held is None and path is not None and path.exists():
+            with np.load(path) as stored:
+                held = stored['cells'], stored['values']
+        if held is None:
+            held = _pia_rows(engine, tab)
+            if path is not None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                partial = path.with_suffix('.partial.npz')
+                np.savez(partial, cells=held[0], values=held[1])
+                partial.replace(path)
+        _material_tables[key] = held
+        while len(_material_tables) > 2:
+            _material_tables.pop(next(iter(_material_tables)))
+        cells, values = held
+    start = sorted(int(c) for c in field['cells'])
+    masks = []
+    for cell in start:
+        words = [int(w) for w in field['cells'][str(cell)]]
+        masks.append(words[0] | (words[1] << 32) if len(words) == 2 else 0)
+    return {'subSamplesPerAxis': n, 'bandMm': float(declaration.get('bandMm', 2.)), 'pialDistanceQuantumMm': quantum,
+            'law': law or 'none', 'declarationJson': json.dumps(metadata, sort_keys=True),
+            'piaCells': cells, 'piaValues': values,
+            'startEmptied': np.asarray([int(c) for c in engine.state['removed']], np.int64),
+            'startCells': np.asarray(start, np.int64), 'startMasks': np.asarray(masks, np.uint64),
+            'startRemovedByLabel': {int(k): int(v) for k, v in field['removedByLabel'].items() if v}}
 
 
 def hands_from_engine(engine):

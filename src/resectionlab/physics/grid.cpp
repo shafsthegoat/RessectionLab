@@ -1,0 +1,636 @@
+#include "grid.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+namespace resectionlab::physics {
+
+namespace {
+
+[[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: material grid " + what); }
+
+int popcount(std::uint64_t v) { return __builtin_popcountll(v); }
+
+// --- shapes: RAS bounds, a cell-level cull and the sample test ---
+struct CapsuleShape {
+    Capsule c;
+    Vec3 d;
+    double dd;
+    explicit CapsuleShape(const Capsule& capsule) : c(capsule), d(capsule.b - capsule.a), dd(dot(d, d)) {
+        if (!std::isfinite(dd) || !std::isfinite(c.radius) || c.radius < 0. || !std::isfinite(c.a.x) ||
+            !std::isfinite(c.a.y) || !std::isfinite(c.a.z))
+            throw std::invalid_argument("MATERIAL_SOLID_INVALID: capsule");
+    }
+    double distance_squared(Vec3 p) const {
+        const Vec3 ap = p - c.a;
+        double t = dd > 0. ? dot(ap, d) / dd : 0.;
+        t = std::min(1., std::max(0., t));
+        const Vec3 q = p - (c.a + t * d);
+        return dot(q, q);
+    }
+    bool contains(Vec3 p) const { return distance_squared(p) <= c.radius * c.radius; }
+    bool may_meet(Vec3 centre, double reach) const {
+        const double r = c.radius + reach;
+        return distance_squared(centre) <= r * r;
+    }
+    void bounds(Vec3& lo, Vec3& hi) const {
+        lo = {std::min(c.a.x, c.b.x) - c.radius, std::min(c.a.y, c.b.y) - c.radius, std::min(c.a.z, c.b.z) - c.radius};
+        hi = {std::max(c.a.x, c.b.x) + c.radius, std::max(c.a.y, c.b.y) + c.radius, std::max(c.a.z, c.b.z) + c.radius};
+    }
+};
+
+struct BoxShape {
+    OrientedBox b;
+    explicit BoxShape(const OrientedBox& box) : b(box) {
+        const double h[3] = {b.half.x, b.half.y, b.half.z};
+        for (int i = 0; i < 3; ++i) {
+            if (std::isnan(h[i]) || h[i] < 0.) throw std::invalid_argument("MATERIAL_SOLID_INVALID: box half extent");
+            const Vec3& u = b.axes[i];
+            if (!std::isfinite(u.x) || !std::isfinite(u.y) || !std::isfinite(u.z) || std::fabs(norm(u) - 1.) > 1e-9)
+                throw std::invalid_argument("MATERIAL_SOLID_INVALID: box axes must be unit");
+        }
+        if (!std::isfinite(b.centre.x) || !std::isfinite(b.centre.y) || !std::isfinite(b.centre.z))
+            throw std::invalid_argument("MATERIAL_SOLID_INVALID: box centre");
+    }
+    double half(int i) const { return i == 0 ? b.half.x : i == 1 ? b.half.y : b.half.z; }
+    bool within(Vec3 p, double reach) const {
+        const Vec3 r = p - b.centre;
+        for (int i = 0; i < 3; ++i)
+            if (!(std::fabs(dot(r, b.axes[i])) <= half(i) + reach)) return false;
+        return true;
+    }
+    bool contains(Vec3 p) const { return within(p, 0.); }
+    bool may_meet(Vec3 centre, double reach) const { return within(centre, reach); }
+    void bounds(Vec3& lo, Vec3& hi) const {
+        double e[3] = {0., 0., 0.};
+        for (int i = 0; i < 3; ++i) {
+            const Vec3& u = b.axes[i];
+            const double comp[3] = {std::fabs(u.x), std::fabs(u.y), std::fabs(u.z)};
+            for (int k = 0; k < 3; ++k)
+                if (comp[k] > 0.) e[k] += comp[k] * half(i);   // an infinite half extent gives an infinite bound
+        }
+        lo = {b.centre.x - e[0], b.centre.y - e[1], b.centre.z - e[2]};
+        hi = {b.centre.x + e[0], b.centre.y + e[1], b.centre.z + e[2]};
+    }
+};
+
+void add_count(LabelCounts& counts, std::uint16_t label, std::uint64_t n) {
+    auto at = std::lower_bound(counts.begin(), counts.end(), label,
+                               [](const auto& entry, std::uint16_t value) { return entry.first < value; });
+    if (at != counts.end() && at->first == label) at->second += n;
+    else counts.insert(at, {label, n});
+}
+
+}  // namespace
+
+MaterialGrid::MaterialGrid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
+    if (!scene_ || !scene_->material()) throw std::invalid_argument("PHYSICS_WORLD_INVALID: material grid without input");
+    material_ = scene_->material();
+    ni_ = scene_->shape()[0];
+    nj_ = scene_->shape()[1];
+    nk_ = scene_->shape()[2];
+    cells_ = ni_ * nj_ * nk_;
+    const auto& m = *material_;
+    rest_.assign(m.piaCells.size(), 0);
+    for (std::size_t i = 0; i < m.piaCells.size(); ++i)
+        for (int s = 0; s < GRID_SAMPLES; ++s)
+            if (m.piaValues[i * GRID_SAMPLES + s] > 0) rest_[i] |= std::uint64_t(1) << s;
+
+    for (const auto& entry : scene_->label_table())
+        if (std::find(classes_.begin(), classes_.end(), entry.material) == classes_.end()) classes_.push_back(entry.material);
+    std::sort(classes_.begin(), classes_.end());
+    if (classes_.size() > 32) throw std::invalid_argument("PHYSICS_SCENE_INVALID: more than 32 material classes");
+    std::size_t labels = 1;
+    for (const auto& entry : scene_->label_table()) labels = std::max<std::size_t>(labels, entry.label + 1u);
+    for (const auto& entry : m.startRemovedByLabel) labels = std::max<std::size_t>(labels, entry.first + 1u);
+    class_of_label_.assign(labels, -1);
+    for (const auto& entry : scene_->label_table())
+        class_of_label_[entry.label] = static_cast<std::int16_t>(
+            std::find(classes_.begin(), classes_.end(), entry.material) - classes_.begin());
+
+    for (int s = 0; s < GRID_SAMPLES; ++s) {
+        const int a = s / 16, b = (s / 4) % 4, c = s % 4;
+        offsets_[s] = {(a + .5) / GRID_N - .5, (b + .5) / GRID_N - .5, (c + .5) / GRID_N - .5};
+    }
+    const auto& A = scene_->affine();
+    for (int sx = -1; sx <= 1; sx += 2)
+        for (int sy = -1; sy <= 1; sy += 2)
+            for (int sz = -1; sz <= 1; sz += 2) {
+                const double o = .5 - .5 / GRID_N;
+                const Vec3 v{A[0] * sx * o + A[1] * sy * o + A[2] * sz * o, A[4] * sx * o + A[5] * sy * o + A[6] * sz * o,
+                             A[8] * sx * o + A[9] * sy * o + A[10] * sz * o};
+                cell_reach_ = std::max(cell_reach_, norm(v));
+            }
+
+    // Band stencil, as surgical_material_boundary._band_of: offsets within ceil(band / spacing) cells per axis whose
+    // box distance norm(max(|d| - 1, 0) * spacing) is at most the band.
+    const Vec3& sp = scene_->spacing();
+    const double spacing[3] = {sp.x, sp.y, sp.z};
+    std::int64_t reach[3];
+    for (int i = 0; i < 3; ++i) reach[i] = static_cast<std::int64_t>(std::ceil(m.bandMm / spacing[i]));
+    for (std::int64_t di = -reach[0]; di <= reach[0]; ++di)
+        for (std::int64_t dj = -reach[1]; dj <= reach[1]; ++dj)
+            for (std::int64_t dk = -reach[2]; dk <= reach[2]; ++dk) {
+                const double gx = static_cast<double>(std::max<std::int64_t>(std::llabs(di) - 1, 0)) * spacing[0];
+                const double gy = static_cast<double>(std::max<std::int64_t>(std::llabs(dj) - 1, 0)) * spacing[1];
+                const double gz = static_cast<double>(std::max<std::int64_t>(std::llabs(dk) - 1, 0)) * spacing[2];
+                if (std::sqrt(gx * gx + gy * gy + gz * gz) <= m.bandMm) stencil_.push_back({di, dj, dk});
+            }
+
+    // Time zero: the start's partly taken cells, its emptied cells and its ledger.
+    for (std::size_t i = 0; i < m.startCells.size(); ++i) edits_[m.startCells[i]] = m.startMasks[i];
+    emptied_ = m.startEmptied;
+    for (std::size_t i = 0; i < emptied_.size(); ++i) {
+        emptied_at_[emptied_[i]] = static_cast<std::uint32_t>(i);
+        if (rest_mask(emptied_[i])) edits_[emptied_[i]] = 0;
+    }
+    removed_by_label_.assign(labels, 0);
+    for (const auto& [label, count] : m.startRemovedByLabel) removed_by_label_[label] = count;
+}
+
+std::array<std::int64_t, 3> MaterialGrid::index(std::int64_t cell) const {
+    return {cell / (nj_ * nk_), (cell / nk_) % nj_, cell % nk_};
+}
+
+std::uint64_t MaterialGrid::rest_mask(std::int64_t cell) const {
+    if (!label(cell)) return 0;
+    const auto& pia = material_->piaCells;
+    const auto at = std::lower_bound(pia.begin(), pia.end(), cell);
+    return at != pia.end() && *at == cell ? rest_[static_cast<std::size_t>(at - pia.begin())] : GRID_FULL;
+}
+
+std::uint64_t MaterialGrid::mask(std::int64_t cell) const {
+    const auto found = edits_.find(cell);
+    return found != edits_.end() ? found->second : rest_mask(cell);
+}
+
+double MaterialGrid::solid_fraction(std::int64_t cell) const {
+    return static_cast<double>(popcount(mask(cell))) / GRID_SAMPLES;
+}
+
+int MaterialGrid::material_class(std::int64_t cell) const {
+    const auto l = label(cell);
+    return l < class_of_label_.size() ? class_of_label_[l] : -1;
+}
+
+std::uint32_t MaterialGrid::classes_mask(const std::vector<std::string>& names) const {
+    std::uint32_t bits = 0;
+    for (const auto& name : names) {
+        const auto at = std::find(classes_.begin(), classes_.end(), name);
+        if (at == classes_.end()) throw std::invalid_argument("MATERIAL_CLASS_UNKNOWN: " + name);
+        bits |= 1u << (at - classes_.begin());
+    }
+    return bits;
+}
+
+Vec3 MaterialGrid::sample_centre(std::int64_t cell, int sub) const {
+    const auto ijk = index(cell);
+    const Vec3& o = offsets_[sub];
+    return scene_->to_ras({static_cast<double>(ijk[0]) + o.x, static_cast<double>(ijk[1]) + o.y,
+                           static_cast<double>(ijk[2]) + o.z});
+}
+
+std::array<std::int64_t, 6> MaterialGrid::index_box(Vec3 lo, Vec3 hi) const {
+    double vmin[3] = {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
+                      std::numeric_limits<double>::infinity()};
+    double vmax[3] = {-vmin[0], -vmin[1], -vmin[2]};
+    const std::int64_t n[3] = {ni_, nj_, nk_};
+    bool unbounded = !(std::isfinite(lo.x) && std::isfinite(lo.y) && std::isfinite(lo.z) && std::isfinite(hi.x) &&
+                       std::isfinite(hi.y) && std::isfinite(hi.z));
+    if (!unbounded) {
+        for (int corner = 0; corner < 8; ++corner) {
+            const Vec3 p{corner & 4 ? hi.x : lo.x, corner & 2 ? hi.y : lo.y, corner & 1 ? hi.z : lo.z};
+            const Vec3 v = scene_->to_voxel(p);
+            const double c[3] = {v.x, v.y, v.z};
+            for (int i = 0; i < 3; ++i) {
+                vmin[i] = std::min(vmin[i], c[i]);
+                vmax[i] = std::max(vmax[i], c[i]);
+            }
+        }
+    }
+    std::array<std::int64_t, 6> box{};
+    for (int i = 0; i < 3; ++i) {
+        // A cell's samples lie within 0.375 voxels of its centre; 0.5 keeps a margin.
+        const double a = unbounded ? 0. : std::max(0., std::ceil(vmin[i] - .5));
+        const double b = unbounded ? double(n[i] - 1) : std::min(double(n[i] - 1), std::floor(vmax[i] + .5));
+        box[i] = static_cast<std::int64_t>(a);
+        box[3 + i] = static_cast<std::int64_t>(b);
+    }
+    return box;
+}
+
+std::vector<std::int64_t> MaterialGrid::cells_with_material(std::array<std::int64_t, 3> lo,
+                                                            std::array<std::int64_t, 3> hi) const {
+    const std::int64_t n[3] = {ni_, nj_, nk_};
+    for (int i = 0; i < 3; ++i) {
+        lo[i] = std::max<std::int64_t>(lo[i], 0);
+        hi[i] = std::min<std::int64_t>(hi[i], n[i] - 1);
+    }
+    std::vector<std::int64_t> out;
+    for (std::int64_t i = lo[0]; i <= hi[0]; ++i)
+        for (std::int64_t j = lo[1]; j <= hi[1]; ++j)
+            for (std::int64_t k = lo[2]; k <= hi[2]; ++k) {
+                const auto cell = cell_of(i, j, k);
+                if (mask(cell)) out.push_back(cell);
+            }
+    return out;
+}
+
+template <class Shape>
+std::vector<CellBits> MaterialGrid::inside(const Shape& shape, std::uint32_t classes) const {
+    Vec3 lo, hi;
+    shape.bounds(lo, hi);
+    const auto box = index_box(lo, hi);
+    std::vector<CellBits> out;
+    for (std::int64_t i = box[0]; i <= box[3]; ++i)
+        for (std::int64_t j = box[1]; j <= box[4]; ++j)
+            for (std::int64_t k = box[2]; k <= box[5]; ++k) {
+                const auto cell = cell_of(i, j, k);
+                const auto m = mask(cell);
+                if (!m) continue;
+                const int cls = material_class(cell);
+                if (cls < 0 || !((classes >> cls) & 1u)) continue;
+                const Vec3 centre = scene_->to_ras({double(i), double(j), double(k)});
+                if (!shape.may_meet(centre, cell_reach_ + 1e-9)) continue;
+                std::uint64_t bits = 0;
+                for (std::uint64_t rest = m; rest; rest &= rest - 1) {
+                    const int s = __builtin_ctzll(rest);
+                    const Vec3& o = offsets_[s];
+                    if (shape.contains(scene_->to_ras({double(i) + o.x, double(j) + o.y, double(k) + o.z})))
+                        bits |= std::uint64_t(1) << s;
+                }
+                if (bits) out.push_back({cell, bits});
+            }
+    return out;
+}
+
+std::vector<CellBits> MaterialGrid::samples_inside(const Solid& solid, std::uint32_t classes) const {
+    switch (solid.kind) {
+        case SolidKind::Capsule: return inside(CapsuleShape(solid.capsule), classes);
+        case SolidKind::Box: return inside(BoxShape(solid.box), classes);
+    }
+    throw std::invalid_argument("MATERIAL_SOLID_INVALID: kind");
+}
+
+std::optional<NearestSample> MaterialGrid::nearest(Vec3 point, double radius, std::uint32_t classes) const {
+    if (!std::isfinite(radius) || radius < 0.) throw std::invalid_argument("MATERIAL_QUERY_INVALID: radius");
+    const auto box = index_box(point - Vec3{radius, radius, radius}, point + Vec3{radius, radius, radius});
+    std::optional<NearestSample> best;
+    double best_d2 = radius * radius;
+    for (std::int64_t i = box[0]; i <= box[3]; ++i)
+        for (std::int64_t j = box[1]; j <= box[4]; ++j)
+            for (std::int64_t k = box[2]; k <= box[5]; ++k) {
+                const auto cell = cell_of(i, j, k);
+                const auto m = mask(cell);
+                if (!m) continue;
+                const int cls = material_class(cell);
+                if (cls < 0 || !((classes >> cls) & 1u)) continue;
+                const Vec3 c = scene_->to_ras({double(i), double(j), double(k)}) - point;
+                const double reach = std::sqrt(best_d2) + cell_reach_ + 1e-9;
+                if (dot(c, c) > reach * reach) continue;
+                for (std::uint64_t rest = m; rest; rest &= rest - 1) {
+                    const int s = __builtin_ctzll(rest);
+                    const Vec3& o = offsets_[s];
+                    const Vec3 d = scene_->to_ras({double(i) + o.x, double(j) + o.y, double(k) + o.z}) - point;
+                    const double d2 = dot(d, d);
+                    if (d2 < best_d2 || (!best && d2 <= best_d2)) {
+                        best_d2 = d2;
+                        best = NearestSample{cell, s, 0.};
+                    }
+                }
+            }
+    if (best) best->distanceMm = std::sqrt(best_d2);
+    return best;
+}
+
+// --- edits ---
+
+void MaterialGrid::touch(std::int64_t cell) {
+    journal_.emplace_back(revision_, cell);
+    while (journal_.size() > journal_limit_) {
+        floor_ = std::max(floor_, journal_.front().first);
+        journal_.pop_front();
+    }
+}
+
+void MaterialGrid::set_journal_limit(std::size_t entries) {
+    journal_limit_ = std::max<std::size_t>(entries, 1);
+    while (journal_.size() > journal_limit_) {
+        floor_ = std::max(floor_, journal_.front().first);
+        journal_.pop_front();
+    }
+}
+
+LabelCounts MaterialGrid::apply(std::vector<CellBits> edits) {
+    std::sort(edits.begin(), edits.end(), [](const CellBits& a, const CellBits& b) { return a.cell < b.cell; });
+    LabelCounts counts;
+    bool begun = false;
+    for (std::size_t at = 0; at < edits.size();) {
+        const auto cell = edits[at].cell;
+        if (!valid(cell)) throw std::invalid_argument("MATERIAL_EDIT_INVALID: cell");
+        std::uint64_t bits = 0;
+        for (; at < edits.size() && edits[at].cell == cell; ++at) bits |= edits[at].bits;
+        const auto current = mask(cell);
+        const auto take = bits & current;
+        if (!take) continue;
+        if (!begun) {
+            begin_edit();
+            begun = true;
+        }
+        const auto next = current & ~take;
+        edits_[cell] = next;
+        const auto l = label(cell);
+        removed_by_label_[l] += static_cast<std::uint64_t>(popcount(take));
+        add_count(counts, l, static_cast<std::uint64_t>(popcount(take)));
+        if (!next) {
+            emptied_at_[cell] = static_cast<std::uint32_t>(emptied_.size());
+            emptied_.push_back(cell);
+        }
+        touch(cell);
+    }
+    return counts;
+}
+
+LabelCounts MaterialGrid::clear(std::int64_t cell, std::uint64_t bits) { return apply({CellBits{cell, bits}}); }
+
+LabelCounts MaterialGrid::clear_cells(const std::vector<CellBits>& edits) { return apply(edits); }
+
+LabelCounts MaterialGrid::clear_solid(const Solid& solid, std::uint32_t classes) {
+    return apply(samples_inside(solid, classes));
+}
+
+void MaterialGrid::set_owner(std::int64_t cell, std::uint32_t body) {
+    if (!valid(cell)) throw std::invalid_argument("MATERIAL_EDIT_INVALID: cell");
+    if (owner(cell) == body) return;
+    begin_edit();
+    if (body) owners_[cell] = body;
+    else owners_.erase(cell);
+    touch(cell);
+}
+
+std::uint32_t MaterialGrid::owner(std::int64_t cell) const {
+    const auto found = owners_.find(cell);
+    return found == owners_.end() ? 0u : found->second;
+}
+
+std::uint64_t MaterialGrid::removed_sub_samples() const {
+    std::uint64_t total = 0;
+    for (auto v : removed_by_label_) total += v;
+    return total;
+}
+
+std::vector<CellBits> MaterialGrid::edited() const {
+    std::vector<CellBits> out;
+    out.reserve(edits_.size());
+    for (const auto& [cell, bits] : edits_) out.push_back({cell, bits});
+    std::sort(out.begin(), out.end(), [](const CellBits& a, const CellBits& b) { return a.cell < b.cell; });
+    return out;
+}
+
+JournalSince MaterialGrid::changes_since(std::uint64_t revision) const {
+    JournalSince out;
+    if (revision < floor_ || revision > revision_) {
+        out.overflow = true;
+        return out;
+    }
+    for (auto it = journal_.rbegin(); it != journal_.rend() && it->first > revision; ++it) out.cells.push_back(it->second);
+    std::sort(out.cells.begin(), out.cells.end());
+    out.cells.erase(std::unique(out.cells.begin(), out.cells.end()), out.cells.end());
+    return out;
+}
+
+// --- archive ---
+
+void MaterialGrid::save(Writer& w) const {
+    const auto edits = edited();
+    w.u64(edits.size());
+    for (const auto& e : edits) {
+        w.i64(e.cell);
+        w.u64(e.bits);
+    }
+    w.u64(emptied_.size());
+    for (auto cell : emptied_) w.i64(cell);
+    std::uint64_t labels = 0;
+    for (auto v : removed_by_label_) labels += v != 0;
+    w.u64(labels);
+    for (std::size_t l = 0; l < removed_by_label_.size(); ++l)
+        if (removed_by_label_[l]) {
+            w.u32(static_cast<std::uint32_t>(l));
+            w.u64(removed_by_label_[l]);
+        }
+    std::vector<std::pair<std::int64_t, std::uint32_t>> owners(owners_.begin(), owners_.end());
+    std::sort(owners.begin(), owners.end());
+    w.u64(owners.size());
+    for (const auto& [cell, body] : owners) {
+        w.i64(cell);
+        w.u32(body);
+    }
+}
+
+void MaterialGrid::load(Reader& r, std::uint32_t version) {
+    if (version != VERSION) invalid("version");
+    std::unordered_map<std::int64_t, std::uint64_t> edits;
+    const auto n_edits = r.count(16);
+    std::int64_t previous = -1;
+    for (std::uint64_t i = 0; i < n_edits; ++i) {
+        const auto cell = r.i64();
+        const auto bits = r.u64();
+        if (!valid(cell) || cell <= previous) invalid("edited cells");
+        const auto rest = rest_mask(cell);
+        if ((bits & ~rest) || bits == rest) invalid("edited mask");
+        edits[cell] = bits;
+        previous = cell;
+    }
+    std::vector<std::int64_t> emptied(r.count(8));
+    std::unordered_map<std::int64_t, std::uint32_t> emptied_at;
+    for (std::size_t i = 0; i < emptied.size(); ++i) {
+        emptied[i] = r.i64();
+        const auto cell = emptied[i];
+        if (!valid(cell) || !emptied_at.emplace(cell, static_cast<std::uint32_t>(i)).second) invalid("emptied cells");
+        const auto found = edits.find(cell);
+        if ((found != edits.end() ? found->second : rest_mask(cell)) != 0) invalid("emptied cell with material");
+    }
+    for (const auto& [cell, bits] : edits)
+        if (!bits && !emptied_at.count(cell)) invalid("empty cell missing from the emptied list");
+    std::vector<std::uint64_t> by_label(removed_by_label_.size(), 0);
+    const auto n_labels = r.count(12);
+    std::int64_t last_label = -1;
+    for (std::uint64_t i = 0; i < n_labels; ++i) {
+        const auto l = r.u32();
+        const auto v = r.u64();
+        if (l >= by_label.size() || static_cast<std::int64_t>(l) <= last_label || !v) invalid("removed by label");
+        by_label[l] = v;
+        last_label = l;
+    }
+    std::unordered_map<std::int64_t, std::uint32_t> owners;
+    const auto n_owners = r.count(12);
+    previous = -1;
+    for (std::uint64_t i = 0; i < n_owners; ++i) {
+        const auto cell = r.i64();
+        const auto body = r.u32();
+        if (!valid(cell) || cell <= previous || !body) invalid("owners");
+        owners[cell] = body;
+        previous = cell;
+    }
+    edits_ = std::move(edits);
+    emptied_ = std::move(emptied);
+    emptied_at_ = std::move(emptied_at);
+    removed_by_label_ = std::move(by_label);
+    owners_ = std::move(owners);
+}
+
+void MaterialGrid::reset_derived() {
+    published_ = false;
+    published_revision_ = 0;
+    published_emptied_ = 0;
+    site_.clear();
+    in_band_.clear();
+    band_.clear();
+}
+
+void MaterialGrid::restored(World&) {
+    // Every reader's revision is now stale: the next change set of any earlier revision overflows.
+    ++revision_;
+    floor_ = revision_;
+    journal_.clear();
+    reset_derived();
+}
+
+// --- wall and publication ---
+
+void MaterialGrid::band_add_site(std::int64_t cell, std::vector<std::int64_t>* added) {
+    site_[static_cast<std::size_t>(cell)] = 1;
+    const auto ijk = index(cell);
+    for (const auto& d : stencil_) {
+        const std::int64_t i = ijk[0] + d[0], j = ijk[1] + d[1], k = ijk[2] + d[2];
+        if (i < 0 || j < 0 || k < 0 || i >= ni_ || j >= nj_ || k >= nk_) continue;
+        const auto near = cell_of(i, j, k);
+        if (!label(near) || in_band_[static_cast<std::size_t>(near)]) continue;
+        in_band_[static_cast<std::size_t>(near)] = 1;
+        added->push_back(near);
+    }
+}
+
+std::vector<std::int64_t> MaterialGrid::band() const {
+    std::vector<std::int64_t> sites;
+    sites.reserve(edits_.size() + emptied_.size());
+    for (const auto& entry : edits_) sites.push_back(entry.first);
+    sites.insert(sites.end(), emptied_.begin(), emptied_.end());
+    std::sort(sites.begin(), sites.end());
+    sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+    std::vector<std::int64_t> out;
+    out.reserve(sites.size() * stencil_.size() / 4 + 16);
+    for (auto cell : sites) {
+        const auto ijk = index(cell);
+        for (const auto& d : stencil_) {
+            const std::int64_t i = ijk[0] + d[0], j = ijk[1] + d[1], k = ijk[2] + d[2];
+            if (i < 0 || j < 0 || k < 0 || i >= ni_ || j >= nj_ || k >= nk_) continue;
+            const auto near = cell_of(i, j, k);
+            if (label(near)) out.push_back(near);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::uint32_t* out) const {
+    const auto& pia = material_->piaCells;
+    for (std::size_t row = 0; row < count; ++row) {
+        const auto cell = cells[row];
+        if (!valid(cell)) throw std::invalid_argument("MATERIAL_QUERY_INVALID: cell");
+        std::uint32_t* w = out + row * WALL_WIDTH;
+        const auto m = mask(cell);
+        w[0] = label(cell);
+        if (m == GRID_FULL) {
+            w[0] |= WALL_FULL;
+            w[1] = w[2] = 0;
+        } else {
+            w[1] = static_cast<std::uint32_t>(m);
+            w[2] = static_cast<std::uint32_t>(m >> 32);
+        }
+        const auto at = std::lower_bound(pia.begin(), pia.end(), cell);
+        if (at != pia.end() && *at == cell) {
+            const std::int8_t* v = material_->piaValues.data() + (at - pia.begin()) * GRID_SAMPLES;
+            for (int i = 0; i < 16; ++i)
+                w[3 + i] = std::uint32_t(std::uint8_t(v[4 * i])) | std::uint32_t(std::uint8_t(v[4 * i + 1])) << 8 |
+                           std::uint32_t(std::uint8_t(v[4 * i + 2])) << 16 |
+                           std::uint32_t(std::uint8_t(v[4 * i + 3])) << 24;
+        } else {
+            w[0] |= WALL_NO_PIA;
+            std::fill(w + 3, w + 19, WALL_NULL_WORD);
+        }
+        // pia-clipped-v1 keeps no uncut distance: the renderer reads the binary uncut field from the mask.
+        w[0] |= WALL_NO_UNCUT;
+        std::fill(w + 19, w + 35, WALL_NULL_WORD);
+    }
+}
+
+void MaterialGrid::publish_full(Publication& out, std::uint64_t revision) {
+    site_.assign(static_cast<std::size_t>(cells_), 0);
+    in_band_.assign(static_cast<std::size_t>(cells_), 0);
+    band_.clear();
+    for (const auto& entry : edits_) band_add_site(entry.first, &band_);
+    for (auto cell : emptied_)
+        if (!site_[static_cast<std::size_t>(cell)]) band_add_site(cell, &band_);
+    std::sort(band_.begin(), band_.end());
+    std::vector<std::uint32_t> rows(band_.size() * WALL_WIDTH);
+    wall_rows(band_.data(), band_.size(), rows.data());
+    out.replace(FIELD_WALL, RowType::U32, WALL_WIDTH, band_.data(), rows.data(), band_.size(), revision);
+
+    std::vector<std::int64_t> keys(emptied_.begin(), emptied_.end());
+    std::sort(keys.begin(), keys.end());
+    std::vector<std::int32_t> order(keys.size());
+    for (std::size_t i = 0; i < keys.size(); ++i) order[i] = static_cast<std::int32_t>(emptied_at_.at(keys[i]));
+    out.replace(FIELD_REMOVED, RowType::I32, 1, keys.data(), order.data(), keys.size(), revision);
+
+    published_ = true;
+    published_revision_ = revision_;
+    published_emptied_ = emptied_.size();
+}
+
+void MaterialGrid::publish(World&, Publication& out, std::uint64_t revision, bool full) {
+    if (full || !published_) return publish_full(out, revision);
+    if (revision_ == published_revision_) return;
+    const auto since = changes_since(published_revision_);
+    if (since.overflow) return publish_full(out, revision);
+
+    if (emptied_.size() > published_emptied_) {
+        std::vector<std::int64_t> keys(emptied_.begin() + static_cast<std::ptrdiff_t>(published_emptied_), emptied_.end());
+        std::sort(keys.begin(), keys.end());
+        std::vector<std::int32_t> order(keys.size());
+        for (std::size_t i = 0; i < keys.size(); ++i) order[i] = static_cast<std::int32_t>(emptied_at_.at(keys[i]));
+        out.upsert(FIELD_REMOVED, RowType::I32, 1, keys.data(), order.data(), keys.size(), revision);
+    }
+
+    // Edits only clear material, so the set of edit sites and with it the band only grow between restores; a
+    // restore republishes in full.
+    std::vector<std::int64_t> added;
+    for (auto cell : since.cells)
+        if (!site_[static_cast<std::size_t>(cell)] && edit_site(cell)) band_add_site(cell, &added);
+    std::sort(added.begin(), added.end());
+    std::vector<std::int64_t> dirty;
+    dirty.reserve(since.cells.size() + added.size());
+    for (auto cell : since.cells)
+        if (in_band_[static_cast<std::size_t>(cell)]) dirty.push_back(cell);
+    const auto middle = static_cast<std::ptrdiff_t>(dirty.size());
+    dirty.insert(dirty.end(), added.begin(), added.end());
+    std::inplace_merge(dirty.begin(), dirty.begin() + middle, dirty.end());
+    dirty.erase(std::unique(dirty.begin(), dirty.end()), dirty.end());
+    if (!dirty.empty()) {
+        std::vector<std::uint32_t> rows(dirty.size() * WALL_WIDTH);
+        wall_rows(dirty.data(), dirty.size(), rows.data());
+        out.upsert(FIELD_WALL, RowType::U32, WALL_WIDTH, dirty.data(), rows.data(), dirty.size(), revision);
+    }
+    if (!added.empty()) {
+        const auto old = static_cast<std::ptrdiff_t>(band_.size());
+        band_.insert(band_.end(), added.begin(), added.end());
+        std::inplace_merge(band_.begin(), band_.begin() + old, band_.end());
+    }
+    published_revision_ = revision_;
+    published_emptied_ = emptied_.size();
+}
+
+}  // namespace resectionlab::physics

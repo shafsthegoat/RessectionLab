@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <set>
 
+#include "grid.hpp"
 #include "runner.hpp"
 
 namespace py = pybind11;
@@ -403,9 +404,45 @@ NumericMap sorted_numbers(const py::dict& d, const std::set<std::string>& skip) 
     return map;
 }
 
+template <class T>
+std::vector<T> flat(const py::dict& d, const char* key, std::size_t width = 1) {
+    if (!d.contains(key)) return {};
+    auto a = py::array_t<T, py::array::c_style | py::array::forcecast>::ensure(d[key]);
+    if (!a || (a.size() % static_cast<py::ssize_t>(width)))
+        throw py::value_error(std::string("PHYSICS_SCENE_INVALID: material ") + key);
+    return std::vector<T>(a.data(), a.data() + a.size());
+}
+
+// The material grid's immutable inputs (``physics_world.material_input`` builds them from a Python engine).
+std::optional<MaterialSceneInput> parse_material(const py::object& value) {
+    if (value.is_none()) return std::nullopt;
+    if (!py::isinstance<py::dict>(value)) throw py::value_error("PHYSICS_SCENE_INVALID: material");
+    auto d = py::reinterpret_borrow<py::dict>(value);
+    MaterialSceneInput m;
+    m.subSamplesPerAxis = d["subSamplesPerAxis"].cast<std::int32_t>();
+    m.bandMm = d["bandMm"].cast<double>();
+    m.pialDistanceQuantumMm = d["pialDistanceQuantumMm"].cast<double>();
+    m.law = d["law"].cast<std::string>();
+    m.declarationJson = d.contains("declarationJson") ? d["declarationJson"].cast<std::string>() : std::string("{}");
+    m.piaCells = flat<std::int64_t>(d, "piaCells");
+    m.piaValues = flat<std::int8_t>(d, "piaValues", 64);
+    m.startEmptied = flat<std::int64_t>(d, "startEmptied");
+    m.startCells = flat<std::int64_t>(d, "startCells");
+    m.startMasks = flat<std::uint64_t>(d, "startMasks");
+    if (d.contains("startRemovedByLabel")) {
+        for (auto item : py::reinterpret_borrow<py::dict>(d["startRemovedByLabel"])) {
+            const auto label = item.first.cast<long long>();
+            if (label < 1 || label > 65535) throw py::value_error("PHYSICS_SCENE_INVALID: material label");
+            m.startRemovedByLabel.emplace_back(static_cast<std::uint16_t>(label), item.second.cast<std::uint64_t>());
+        }
+        std::sort(m.startRemovedByLabel.begin(), m.startRemovedByLabel.end());
+    }
+    return m;
+}
+
 std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast> labels,
                                   py::array_t<double, py::array::c_style | py::array::forcecast> affine,
-                                  py::list regions, py::list instruments) {
+                                  py::list regions, py::list instruments, py::object material) {
     if (labels.ndim() != 3) throw py::value_error("PHYSICS_SCENE_INVALID: labels must be 3D");
     if (affine.ndim() != 2 || affine.shape(0) != 4 || affine.shape(1) != 4)
         throw py::value_error("PHYSICS_SCENE_INVALID: affine must be 4x4");
@@ -437,6 +474,7 @@ std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style 
         tool.numbers = sorted_numbers(d, {"radiusMm"});
         in.instruments.push_back(std::move(tool));
     }
+    in.material = parse_material(material);
     std::shared_ptr<const Scene> scene;
     {
         py::gil_scoped_release release;
@@ -449,6 +487,66 @@ py::array_t<double> matrix(const std::array<double, 16>& m) {
     py::array_t<double> a({4, 4});
     std::copy(m.begin(), m.end(), a.mutable_data());
     return a;
+}
+
+// --- unit U1 helpers ---
+std::int64_t checked_cell(const MaterialGrid& g, std::int64_t cell) {
+    if (!g.valid(cell)) throw py::value_error("MATERIAL_QUERY_INVALID: cell " + std::to_string(cell));
+    return cell;
+}
+
+py::array_t<std::int64_t> as_array(const std::vector<std::int64_t>& v) {
+    py::array_t<std::int64_t> a(static_cast<py::ssize_t>(v.size()));
+    std::copy(v.begin(), v.end(), a.mutable_data());
+    return a;
+}
+
+py::tuple cell_bits(const std::vector<CellBits>& v) {
+    py::array_t<std::int64_t> cells(static_cast<py::ssize_t>(v.size()));
+    py::array_t<std::uint64_t> bits(static_cast<py::ssize_t>(v.size()));
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        cells.mutable_data()[i] = v[i].cell;
+        bits.mutable_data()[i] = v[i].bits;
+    }
+    return py::make_tuple(cells, bits);
+}
+
+py::dict label_counts(const LabelCounts& counts) {
+    py::dict d;
+    for (const auto& [label, n] : counts) d[py::int_(label)] = n;
+    return d;
+}
+
+std::uint32_t parse_classes(const MaterialGrid& g, const py::object& classes) {
+    if (classes.is_none()) return ~0u;
+    return g.classes_mask(classes.cast<std::vector<std::string>>());
+}
+
+Vec3 vec3_of(const py::dict& d, const char* key) {
+    if (!d.contains(key)) throw py::value_error(std::string("MATERIAL_SOLID_INVALID: ") + key);
+    const auto v = d[key].cast<std::array<double, 3>>();
+    return {v[0], v[1], v[2]};
+}
+
+// {'kind': 'capsule', 'a', 'b', 'radius'} or {'kind': 'box', 'centre', 'axes' (3 unit rows), 'half'} (RAS mm).
+Solid parse_solid(py::handle h) {
+    if (!py::isinstance<py::dict>(h)) throw py::value_error("MATERIAL_SOLID_INVALID: solid");
+    auto d = py::reinterpret_borrow<py::dict>(h);
+    const auto kind = d["kind"].cast<std::string>();
+    Solid s;
+    if (kind == "capsule") {
+        s.kind = SolidKind::Capsule;
+        s.capsule = {vec3_of(d, "a"), vec3_of(d, "b"), d["radius"].cast<double>()};
+    } else if (kind == "box") {
+        s.kind = SolidKind::Box;
+        s.box.centre = vec3_of(d, "centre");
+        s.box.half = vec3_of(d, "half");
+        const auto axes = d["axes"].cast<std::array<std::array<double, 3>, 3>>();
+        for (int i = 0; i < 3; ++i) s.box.axes[i] = {axes[i][0], axes[i][1], axes[i][2]};
+    } else {
+        throw py::value_error("MATERIAL_SOLID_INVALID: kind " + kind);
+    }
+    return s;
 }
 
 }  // namespace
@@ -469,7 +567,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
     });
 
     py::class_<Scene, std::shared_ptr<Scene>>(m, "Scene")
-        .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"))
+        .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
+             py::arg("material") = py::none())
+        .def_property_readonly("has_material", [](const Scene& s) { return s.material() != nullptr; })
         .def_property_readonly("shape", [](const Scene& s) { return py::make_tuple(s.shape()[0], s.shape()[1], s.shape()[2]); })
         .def_property_readonly("affine", [](const Scene& s) { return matrix(s.affine()); })
         .def_property_readonly("inverse", [](const Scene& s) { return matrix(s.inverse()); })
@@ -585,6 +685,136 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def_property_readonly("sim_seconds", [](const World& w) { return w.clock().seconds(); })
         .def_property_readonly("rate_hz", [](const World& w) { return w.clock().rateHz; })
         .def_property_readonly("scene_digest", [](const World& w) { return w.scene().digest(); });
+
+    // --- unit U1: the material grid of a World (tests and tools; the runner's world is reached through its fields) ---
+    py::class_<MaterialGrid>(m, "MaterialGrid")
+        .def_property_readonly("revision", &MaterialGrid::revision)
+        .def_property_readonly("material_classes", &MaterialGrid::material_classes)
+        .def("classes_mask", &MaterialGrid::classes_mask, py::arg("names"))
+        .def("mask", [](const MaterialGrid& g, py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> cells) {
+            py::array_t<std::uint64_t> out(cells.size());
+            for (py::ssize_t i = 0; i < cells.size(); ++i) out.mutable_data()[i] = g.mask(checked_cell(g, cells.data()[i]));
+            return out;
+        }, py::arg("cells"))
+        .def("rest_mask", [](const MaterialGrid& g, py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> cells) {
+            py::array_t<std::uint64_t> out(cells.size());
+            for (py::ssize_t i = 0; i < cells.size(); ++i)
+                out.mutable_data()[i] = g.rest_mask(checked_cell(g, cells.data()[i]));
+            return out;
+        }, py::arg("cells"))
+        .def("occupied", [](const MaterialGrid& g, std::int64_t cell, int sub) {
+            if (sub < 0 || sub >= GRID_SAMPLES) throw py::value_error("MATERIAL_QUERY_INVALID: sub-sample");
+            return g.occupied(checked_cell(g, cell), sub);
+        }, py::arg("cell"), py::arg("sub"))
+        .def("solid_fraction", [](const MaterialGrid& g, std::int64_t cell) { return g.solid_fraction(checked_cell(g, cell)); },
+             py::arg("cell"))
+        .def("material_class", [](const MaterialGrid& g, std::int64_t cell) { return g.material_class(checked_cell(g, cell)); },
+             py::arg("cell"))
+        .def("sample_centre", [](const MaterialGrid& g, std::int64_t cell, int sub) {
+            if (sub < 0 || sub >= GRID_SAMPLES) throw py::value_error("MATERIAL_QUERY_INVALID: sub-sample");
+            const Vec3 p = g.sample_centre(checked_cell(g, cell), sub);
+            return std::vector<double>{p.x, p.y, p.z};
+        }, py::arg("cell"), py::arg("sub"))
+        .def("cells_with_material", [](const MaterialGrid& g, std::array<std::int64_t, 3> lo, std::array<std::int64_t, 3> hi) {
+            return as_array(g.cells_with_material(lo, hi));
+        }, py::arg("lo"), py::arg("hi"))
+        .def("nearest", [](const MaterialGrid& g, std::array<double, 3> p, double radius, py::object classes) {
+            const auto found = g.nearest({p[0], p[1], p[2]}, radius, parse_classes(g, classes));
+            if (!found) return py::object(py::none());
+            return py::object(py::make_tuple(found->cell, found->sub, found->distanceMm));
+        }, py::arg("point"), py::arg("radius"), py::arg("classes") = py::none())
+        .def("samples_inside", [](const MaterialGrid& g, py::handle solid, py::object classes) {
+            const Solid s = parse_solid(solid);
+            const auto c = parse_classes(g, classes);
+            std::vector<CellBits> found;
+            {
+                py::gil_scoped_release release;
+                found = g.samples_inside(s, c);
+            }
+            return cell_bits(found);
+        }, py::arg("solid"), py::arg("classes") = py::none())
+        .def("clear", [](MaterialGrid& g, std::int64_t cell, std::uint64_t bits) {
+            return label_counts(g.clear(checked_cell(g, cell), bits));
+        }, py::arg("cell"), py::arg("bits"))
+        .def("clear_cells", [](MaterialGrid& g, py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> cells,
+                               py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast> bits) {
+            if (cells.size() != bits.size()) throw py::value_error("MATERIAL_EDIT_INVALID: one mask per cell");
+            std::vector<CellBits> edits(static_cast<std::size_t>(cells.size()));
+            for (py::ssize_t i = 0; i < cells.size(); ++i) edits[i] = {checked_cell(g, cells.data()[i]), bits.data()[i]};
+            return label_counts(g.clear_cells(edits));
+        }, py::arg("cells"), py::arg("bits"))
+        .def("clear_solid", [](MaterialGrid& g, py::handle solid, py::object classes) {
+            const Solid s = parse_solid(solid);
+            const auto c = parse_classes(g, classes);
+            LabelCounts counts;
+            {
+                py::gil_scoped_release release;
+                counts = g.clear_solid(s, c);
+            }
+            return label_counts(counts);
+        }, py::arg("solid"), py::arg("classes") = py::none())
+        .def("set_owner", [](MaterialGrid& g, std::int64_t cell, std::uint32_t body) { g.set_owner(checked_cell(g, cell), body); },
+             py::arg("cell"), py::arg("body"))
+        .def("owner", [](const MaterialGrid& g, std::int64_t cell) { return g.owner(checked_cell(g, cell)); }, py::arg("cell"))
+        .def("removed_cells", [](const MaterialGrid& g) { return as_array(g.emptied()); })
+        .def("removed_by_label", [](const MaterialGrid& g) {
+            py::dict d;
+            const auto& v = g.removed_by_label();
+            for (std::size_t l = 0; l < v.size(); ++l)
+                if (v[l]) d[py::int_(l)] = v[l];
+            return d;
+        })
+        .def_property_readonly("removed_sub_samples", &MaterialGrid::removed_sub_samples)
+        .def("edited", [](const MaterialGrid& g) { return cell_bits(g.edited()); })
+        .def("changes_since", [](const MaterialGrid& g, std::uint64_t revision) {
+            const auto since = g.changes_since(revision);
+            return py::make_tuple(as_array(since.cells), since.overflow);
+        }, py::arg("revision"))
+        .def("set_journal_limit", &MaterialGrid::set_journal_limit, py::arg("entries"))
+        .def("band", [](const MaterialGrid& g) { return as_array(g.band()); })
+        .def("wall_rows", [](const MaterialGrid& g, py::object cells) {
+            std::vector<std::int64_t> keys;
+            if (cells.is_none()) {
+                py::gil_scoped_release release;
+                keys = g.band();
+            } else {
+                auto a = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(cells);
+                if (!a) throw py::value_error("MATERIAL_QUERY_INVALID: cells");
+                keys.assign(a.data(), a.data() + a.size());
+                for (auto cell : keys) checked_cell(g, cell);
+            }
+            py::array_t<std::uint32_t> rows({static_cast<py::ssize_t>(keys.size()), static_cast<py::ssize_t>(WALL_WIDTH)});
+            {
+                py::gil_scoped_release release;
+                g.wall_rows(keys.data(), keys.size(), rows.mutable_data());
+            }
+            return py::make_tuple(as_array(keys), rows);
+        }, py::arg("cells") = py::none())
+        .def("wall_declaration", [](const MaterialGrid& g, const World& w) {
+            const auto& in = g.input();
+            py::dict d = py::module_::import("json").attr("loads")(in.declarationJson);
+            const auto& s = w.scene();
+            d["materialBoundary"] = in.law;
+            d["shape"] = std::vector<std::int64_t>{s.shape()[0], s.shape()[1], s.shape()[2]};
+            d["affine"] = py::module_::import("numpy").attr("asarray")(matrix(s.affine())).attr("tolist")();
+            d["subSamplesPerAxis"] = in.subSamplesPerAxis;
+            d["pialDistanceQuantumMm"] = in.pialDistanceQuantumMm;
+            d["bandMm"] = in.bandMm;
+            d["wallLayout"] = "material-mask-v1";
+            d["wallRowWords"] = WALL_WIDTH;
+            return d;
+        }, py::arg("world"));
+
+    {
+        auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
+        world_class
+            .def_property_readonly("grid", [](World& w) { return w.find<MaterialGrid>(); },
+                                   py::return_value_policy::reference_internal)
+            .def("publish", [](World& w, Publication& out, std::uint64_t revision, bool full) {
+                py::gil_scoped_release release;
+                w.publish(out, revision, full);
+            }, py::arg("publication"), py::arg("revision"), py::arg("full") = false);
+    }
 
     py::class_<Runner>(m, "Runner")
         .def(py::init([](const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz, bool real_time,

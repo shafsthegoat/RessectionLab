@@ -30,6 +30,73 @@ void check_numbers(const NumericMap& map, const std::string& owner) {
     }
 }
 
+void check_material(const MaterialSceneInput& m, const std::vector<std::uint16_t>& labels) {
+    const auto cells = static_cast<std::int64_t>(labels.size());
+    if (m.subSamplesPerAxis != 4)
+        invalid("material grid: subSamplesPerAxis " + std::to_string(m.subSamplesPerAxis) +
+                " is not supported (the native grid holds 4 per axis)");
+    if (!std::isfinite(m.bandMm) || m.bandMm < 0. || m.bandMm > 64.) invalid("material grid: bandMm");
+    if (!std::isfinite(m.pialDistanceQuantumMm) || m.pialDistanceQuantumMm < 0.)
+        invalid("material grid: pialDistanceQuantumMm");
+    if (m.piaValues.size() != m.piaCells.size() * 64) invalid("material grid: 64 pia values per pia cell");
+    std::vector<std::uint64_t> rest(m.piaCells.size(), 0);
+    for (std::size_t i = 0; i < m.piaCells.size(); ++i) {
+        const auto cell = m.piaCells[i];
+        if (cell < 0 || cell >= cells || (i && m.piaCells[i - 1] >= cell)) invalid("material grid: pia cells");
+        if (!labels[cell]) invalid("material grid: pia row of an unlabelled cell");
+        for (int s = 0; s < 64; ++s)
+            if (m.piaValues[i * 64 + s] > 0) rest[i] |= std::uint64_t(1) << s;
+    }
+    const auto rest_mask = [&](std::int64_t cell) -> std::uint64_t {
+        if (!labels[cell]) return 0;
+        const auto at = std::lower_bound(m.piaCells.begin(), m.piaCells.end(), cell);
+        return at != m.piaCells.end() && *at == cell ? rest[at - m.piaCells.begin()] : ~std::uint64_t(0);
+    };
+    if (m.startMasks.size() != m.startCells.size()) invalid("material grid: one start mask per start cell");
+    for (std::size_t i = 0; i < m.startCells.size(); ++i) {
+        const auto cell = m.startCells[i];
+        if (cell < 0 || cell >= cells || (i && m.startCells[i - 1] >= cell)) invalid("material grid: start cells");
+        const auto mask = m.startMasks[i];
+        if (!mask || (mask & ~rest_mask(cell))) invalid("material grid: start mask outside the rest material");
+    }
+    std::vector<std::int64_t> emptied(m.startEmptied);
+    std::sort(emptied.begin(), emptied.end());
+    for (std::size_t i = 0; i < emptied.size(); ++i) {
+        if (emptied[i] < 0 || emptied[i] >= cells || (i && emptied[i - 1] == emptied[i]))
+            invalid("material grid: start emptied cells");
+        if (std::binary_search(m.startCells.begin(), m.startCells.end(), emptied[i]))
+            invalid("material grid: an emptied cell with a start mask");
+    }
+    for (std::size_t i = 0; i < m.startRemovedByLabel.size(); ++i)
+        if (i && m.startRemovedByLabel[i - 1].first >= m.startRemovedByLabel[i].first)
+            invalid("material grid: start removed-by-label needs distinct sorted labels");
+}
+
+void write_material(Writer& w, const MaterialSceneInput& m) {
+    const auto mark = w.begin("material", 1);
+    w.u32(static_cast<std::uint32_t>(m.subSamplesPerAxis));
+    w.f64(m.bandMm);
+    w.f64(m.pialDistanceQuantumMm);
+    w.str(m.law);
+    w.str(m.declarationJson);
+    w.u64(m.piaCells.size());
+    for (auto cell : m.piaCells) w.i64(cell);
+    w.raw(m.piaValues.data(), m.piaValues.size());
+    w.u64(m.startEmptied.size());
+    for (auto cell : m.startEmptied) w.i64(cell);
+    w.u64(m.startCells.size());
+    for (std::size_t i = 0; i < m.startCells.size(); ++i) {
+        w.i64(m.startCells[i]);
+        w.u64(m.startMasks[i]);
+    }
+    w.u64(m.startRemovedByLabel.size());
+    for (const auto& [label, count] : m.startRemovedByLabel) {
+        w.u32(label);
+        w.u64(count);
+    }
+    w.end(mark);
+}
+
 }  // namespace
 
 std::shared_ptr<const Scene> Scene::build(SceneInput in) {
@@ -67,6 +134,7 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         if (!std::isfinite(tool.radiusMm) || tool.radiusMm <= 0) invalid("instrument radius " + tool.id);
         check_numbers(tool.numbers, "instrument " + tool.id);
     }
+    if (in.material) check_material(*in.material, in.labels);
 
     std::shared_ptr<Scene> scene(new Scene());
     scene->shape_ = in.shape;
@@ -90,6 +158,7 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
     scene->labels_ = std::move(in.labels);
     scene->label_table_ = std::move(in.labelTable);
     scene->instruments_ = std::move(in.instruments);
+    scene->material_ = std::move(in.material);
 
     Writer w;
     const auto mark = w.begin("scene", SCENE_ARCHIVE_VERSION);
@@ -114,6 +183,7 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         w.str(tool.effect);
         write_numbers(w, tool.numbers);
     }
+    if (scene->material_) write_material(w, *scene->material_);   // absent: the digest of a scene without a grid
     w.end(mark);
     scene->digest_ = physics::digest(w.bytes());
     return scene;

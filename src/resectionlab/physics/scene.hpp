@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,12 +33,30 @@ struct InstrumentEntry {
     NumericMap numbers;   // defaults and limits (shaftRadiusMm, workingLengthMm, ...)
 };
 
+// The immutable inputs of the material grid (grid.hpp), taken once from the prepared start: the material at rest
+// (the pia clip) and the material at time zero (what the start had already taken). Optional: a scene without them
+// has no grid family. Sub-sample s of a cell is s = (a*n + b)*n + c for offsets a, b, c along voxel axes i, j, k.
+struct MaterialSceneInput {
+    std::int32_t subSamplesPerAxis = 4;      // only 4 is supported (a cell's 64 sub-samples are one u64)
+    double bandMm = 2.;                       // the wall band of the display contract
+    double pialDistanceQuantumMm = 0.;        // mm per int8 step of the pia distance bytes
+    std::string law;                          // the material boundary law, 'pia-clipped-v1'
+    std::string declarationJson;              // opaque JSON the wall declaration carries (removal declaration, digests)
+    std::vector<std::int64_t> piaCells;       // ascending: the labelled cells whose pia distance row is not all +127
+    std::vector<std::int8_t> piaValues;       // 64 per pia cell; a sub-sample is material at rest exactly when > 0
+    std::vector<std::int64_t> startEmptied;   // cells empty at time zero, in the order they emptied (legacy removed)
+    std::vector<std::int64_t> startCells;     // ascending: cells partly taken at time zero
+    std::vector<std::uint64_t> startMasks;    // their retained sub-samples (a subset of the rest material)
+    std::vector<std::pair<std::uint16_t, std::uint64_t>> startRemovedByLabel;   // ascending labels, sub-samples
+};
+
 struct SceneInput {
     std::array<std::int64_t, 3> shape{0, 0, 0};
     std::array<double, 16> affine{};          // voxel (i, j, k, 1) -> RAS mm, row major
     std::vector<std::uint16_t> labels;        // C order, labels[(i * nj + j) * nk + k]
     std::vector<LabelEntry> labelTable;       // sorted by label
     std::vector<InstrumentEntry> instruments; // in catalogue order
+    std::optional<MaterialSceneInput> material;
 };
 
 class Scene {
@@ -53,6 +72,8 @@ public:
     const std::vector<LabelEntry>& label_table() const { return label_table_; }
     const std::vector<InstrumentEntry>& instruments() const { return instruments_; }
     const InstrumentEntry* instrument(const std::string& id) const;
+    // The material grid's immutable inputs, or nullptr (validated by ``build``).
+    const MaterialSceneInput* material() const { return material_ ? &*material_ : nullptr; }
     const std::string& digest() const { return digest_; }
 
     Vec3 to_ras(Vec3 voxel) const;
@@ -66,6 +87,7 @@ private:
     std::vector<std::uint16_t> labels_;
     std::vector<LabelEntry> label_table_;
     std::vector<InstrumentEntry> instruments_;
+    std::optional<MaterialSceneInput> material_;
     std::string digest_;
 };
 
