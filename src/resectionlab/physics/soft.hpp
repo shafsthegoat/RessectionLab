@@ -38,7 +38,8 @@
 // Sliding: piece faces whose sub-samples touch, across the element face, a cell of a sliding label that still holds
 // material and belongs to the static anatomy (grid owner 0) get a normal-only penalty k = ratio mu A / (4 height)
 // n n^T on their four nodes. Both carry the instantaneous modulus factor 1 + sum gamma_b r_b, as revision 4. A connected component with no support at all (and no mass)
-// is held where it is and counted.
+// is held where it is and counted. An unloaded massless fragment that can satisfy all its unilateral
+// rows by rigid translation is carried to clearance. Opposing contacts still require an elastic solve.
 //
 // LOADS AND CONSTRAINTS (state, by id): point loads at a rest point (shape functions of the piece holding it); holds,
 // penalty springs from a rest point to a moving world target; Dirichlet rows (nodes whose rest position lies in an
@@ -74,7 +75,7 @@ struct SoftParameters {
     Vec3 gravity;                  // m/s^2 in RAS+ (zero: no body force)
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
-    std::int32_t contactRounds = 8;
+    std::int32_t contactRounds = 24;  // at most six predictors, then settle the pressure set
     std::int64_t maxElements = 8000;   // per region
     // Execution only (never archived, never changes a result): worker threads of the solve, and a reversed task
     // order (tests of determinism).

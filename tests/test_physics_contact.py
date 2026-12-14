@@ -796,3 +796,42 @@ def test_automatic_box_leads_a_capped_traverse_and_keeps_a_trailing_layer():
             x = (w.soft.active('brain') // (14 * 12)) * 2 - 1
             changes.append((int(x.min()), int(x.max())))
     assert changes == [(7, 31), (13, 37), (19, 43), (25, 49)]  # six changes without anticipation
+
+
+def test_unloaded_fragment_follows_the_probe_by_rigid_translation():
+    world, centre = soft_world(size=(8, 8, 8), prony=())
+    place(world, 'right', centre - [0., 0., .25])
+    world.tick()
+    report = world.soft.report('brain')
+    assert report['converged'] and report['residual'] <= 1e-8
+    assert report['contactForces'] and not any(report['contactForces'])
+    u = world.soft.nodes('brain')['u']
+    assert report['heldNodes'] == len(u) and u[0, 2] <= -.24
+    assert np.max(np.ptp(u, axis=0)) < 1e-12
+
+
+@pytest.mark.skipif(os.environ.get('RESECTIONLAB_CONTACT_PERF') != '1', reason='set RESECTIONLAB_CONTACT_PERF=1')
+def test_prepared_insertion_including_install_and_failure_ticks():
+    world = _world(*_start('prepared'))
+    point, outward = _site()
+    move(world, 'right', point - 25. * outward, speed=15., q=world.hands()[1]['quaternion'])
+    rows, installs = [], []
+    for tick in range(1, 80):
+        start = time.perf_counter()
+        world.tick()
+        wall = (time.perf_counter() - start) * 1e3
+        r = world.soft.report('brain')
+        assert r['converged'] and r['residual'] <= 1e-8, tick
+        assert not r['budgetDropped']
+        ms = r['ms']
+        row = dict(wall=wall, soft=ms['fringe'] + ms['step'], **ms, rounds=r['rounds'], pcg=r['totalIterations'],
+                   late=int(r['lateInstall']), prepared=int(r['preparedGraph']))
+        rows.append(row)
+        if r['installed']:
+            installs.append(row)
+    assert installs
+    for name, sample in (('all', rows), ('install', installs)):
+        print(f'[S2] {name} {len(sample)} ticks, load {os.getloadavg()[0]:.2f}, '
+              f'late {sum(a["late"] for a in sample)}, prepared graphs {sum(a["prepared"] for a in sample)}')
+        for key in ('wall', 'soft', 'fringe', 'prepare', 'wait', 'topology', 'setup', 'project', 'cg', 'rounds', 'pcg'):
+            print(key, 'p50 p95 max', np.round(np.percentile([a[key] for a in sample], [50, 95, 100]), 3))

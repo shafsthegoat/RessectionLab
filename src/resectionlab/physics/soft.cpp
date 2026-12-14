@@ -1445,6 +1445,94 @@ struct Soft::Impl {
         }
     }
 
+    // A detached, unloaded, massless piece is held by the unsupported-body rule. An obstacle
+    // can carry it at zero force: project the rigid translation onto the contact half-spaces
+    // in row order. A squeeze with no feasible translation falls through to the elastic system.
+    // The clearance allowance is solely for roundoff in the 8 corner products.
+    static bool carry(const Region& R, const System& S, const std::vector<std::size_t>& rows, Vec3& shift) {
+        struct Plane { Vec3 n; double gap, pad; };
+        std::vector<Plane> planes;
+        for (auto c : rows) {
+            const auto& e = S.contactEmb[c];
+            const auto& row = R.contacts[c];
+            const auto& piece = R.pieces[e.piece];
+            double gap = row.gap, scale = std::fabs(gap);
+            for (int k = 0; k < 8; ++k) {
+                const auto i = 3 * piece.nodes[k];
+                const Vec3 u{R.u[i], R.u[i + 1], R.u[i + 2]};
+                gap += e.w[k] * physics::dot(u, row.normal);
+                scale += e.w[k] * norm(u);
+            }
+            // Honour an explicitly cold row's first activation (including a one-round budget).
+            if (!S.contactActive[c] && gap < 0.) return false;
+            planes.push_back({row.normal, gap, 64 * std::numeric_limits<double>::epsilon() * (1. + scale)});
+        }
+        for (int sweep = 0; sweep < 32; ++sweep) {
+            bool clear = true;
+            for (const auto& plane : planes) {
+                const double gap = plane.gap + physics::dot(shift, plane.n);
+                if (gap >= 0.) continue;
+                clear = false;
+                shift = shift + (plane.pad - gap) * plane.n;
+            }
+            if (clear) return true;
+        }
+        return false;
+    }
+
+    // A unit Newton step across a contact kink can overshoot far enough to oscillate
+    // between two pressure sets. Minimise the actual piecewise quadratic along that
+    // step. The current matrix contains k*g for active rows: replace that term with
+    // k*min(g,0) in the directional derivative. Only trial iterates are damped. The
+    // chosen set must still be solved, and every row checked, before accepting it.
+    bool damp(Region& R, const System& S, const std::vector<double>& b,
+              const std::vector<double>& from, std::vector<double>& x) const {
+        struct Crossing { double start, slope, k; bool active; };
+        std::vector<Crossing> crossings;
+        for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+            const auto& e = S.contactEmb[c];
+            if (e.piece < 0) continue;
+            const auto& row = R.contacts[c];
+            const auto& piece = R.pieces[e.piece];
+            const auto gap = [&](const auto& u) {
+                double normal = 0.;
+                for (int k = 0; k < 8; ++k) {
+                    const auto i = 3 * piece.nodes[k];
+                    normal += e.w[k] * (row.normal.x * u[i] + row.normal.y * u[i + 1] + row.normal.z * u[i + 2]);
+                }
+                return normal + row.gap;
+            };
+            const double g0 = gap(from), g1 = gap(x);
+            const bool active = S.contactActive[c] != 0;
+            if ((g0 < 0.) != active || (g1 < 0.) != active)
+                crossings.push_back({g0, g1 - g0, row.stiffness, active});
+        }
+        if (crossings.empty()) return false;
+        std::vector<double> d(x.size()), ad, ax;
+        for (std::size_t i = 0; i < d.size(); ++i) d[i] = x[i] - from[i];
+        R.solver->apply(d, ad, *pool);
+        R.solver->apply(x, ax, *pool);
+        for (std::size_t i = 0; i < ax.size(); ++i) ax[i] -= b[i];
+        const double curvature = dot(d, ad), end = dot(d, ax);
+        const auto derivative = [&](double alpha) {
+            double value = end + (alpha - 1.) * curvature;
+            for (const auto& row : crossings) {
+                const double gap = row.start + alpha * row.slope;
+                if ((gap < 0.) != row.active) value += (row.active ? -row.k : row.k) * gap * row.slope;
+            }
+            return value;
+        };
+        if (!(derivative(1.) > 0. && derivative(0.) < 0.)) return false;
+        double lo = 0., hi = 1.;
+        for (int pass = 0; pass < 48; ++pass) {
+            const double mid = (lo + hi) * .5;
+            if (derivative(mid) > 0.) hi = mid;
+            else lo = mid;
+        }
+        for (std::size_t i = 0; i < x.size(); ++i) x[i] = from[i] + hi * d[i];
+        return true;
+    }
+
     void step(Region& R, double dt, const SoftParameters& params) {
         auto& rep = R.report;
         rep = RegionReport();
@@ -1597,11 +1685,34 @@ struct Soft::Impl {
             }
         }
         const auto supported = anchored;
-        for (std::size_t r = 0; r < R.contacts.size(); ++r)
-            if (S.contactEmb[r].piece >= 0) {
-                const auto& piece = R.pieces[static_cast<std::size_t>(S.contactEmb[r].piece)];
-                anchored[static_cast<std::size_t>(R.component[static_cast<std::size_t>(piece.nodes[0])])] = 1;
+        std::vector<std::vector<std::size_t>> freeRows(anchored.size());
+        std::vector<std::uint8_t> loaded(anchored.size()), carried(anchored.size());
+        for (const auto& e : S.loadEmb)
+            if (e.piece >= 0) loaded[R.component[R.pieces[e.piece].nodes[0]]] = 1;
+        for (std::size_t r = 0; r < R.contacts.size(); ++r) {
+            const auto p = S.contactEmb[r].piece;
+            if (p < 0) continue;
+            const auto c = R.component[R.pieces[p].nodes[0]];
+            anchored[c] = 1;
+            if (!supported[c] && !loaded[c]) freeRows[c].push_back(r);
+        }
+        for (std::size_t c = 0; c < freeRows.size(); ++c) {
+            if (freeRows[c].empty()) continue;
+            const auto& nodes = R.compNodes[c];
+            Vec3 shift;
+            if (std::any_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] > 0.; }) ||
+                !carry(R, S, freeRows[c], shift)) continue;
+            carried[c] = 1;
+            for (auto r : freeRows[c]) S.contactActive[r] = 0;
+            for (auto n : nodes) {
+                ++rep.heldNodes;
+                const auto i = 3 * n;
+                x[i] = R.u[i] + shift.x;
+                x[i + 1] = R.u[i + 1] + shift.y;
+                x[i + 2] = R.u[i + 2] + shift.z;
+                S.fixed[i] = S.fixed[i + 1] = S.fixed[i + 2] = 1;
             }
+        }
         for (std::size_t n = 0; n < N; ++n) {
             if (anchored[static_cast<std::size_t>(R.component[n])] || R.nodeMassKg[n] > 0.) continue;
             ++rep.heldNodes;
@@ -1662,7 +1773,7 @@ struct Soft::Impl {
             values.previous = &R.u;
             for (std::size_t c = 0; c < anchored.size(); ++c) {
                 const auto& nodes = R.compNodes[c];
-                if (!supported[c] && anchored[c] && nodes.size() <= 64 &&
+                if (!supported[c] && !carried[c] && anchored[c] && nodes.size() <= 64 &&
                     std::all_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] == 0.; }))
                     values.floating.push_back(&nodes);
             }
@@ -1702,8 +1813,11 @@ struct Soft::Impl {
                 return changed;
             };
             std::function<bool()> restart;
-            if (!fullRounds && !R.contacts.empty() && round + 2 < params.contactRounds)
+            constexpr int predictors = 6;
+            if (!fullRounds && !R.contacts.empty() && round < predictors && round + 2 < params.contactRounds)
                 restart = [&] { return update(false); };
+            // Globalise the fully solved Newton steps after the predictor budget is spent.
+            const auto from = round >= predictors ? x : std::vector<double>{};
             const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool, restart);
             rep.iterations = result.iterations;
             rep.roundIterations.push_back(result.iterations);
@@ -1718,7 +1832,8 @@ struct Soft::Impl {
             rep.projectMs += result.projectMs;
             rep.cgMs += result.cgMs;
             rep.rounds = round + 1;
-            if (!update(true)) break;
+            const bool damped = !from.empty() && result.converged && update(false) && damp(R, S, b, from, x);
+            if (!update(true) && !damped) break;
             // A converged linear solve for a stale active set is not a converged contact step.
             rep.converged = false;
         }

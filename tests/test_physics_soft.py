@@ -883,3 +883,18 @@ def test_massless_detached_piece_under_one_contact_keeps_its_free_modes():
     r = soft.report('brain')
     assert r['converged'] and r['residual'] <= 1e-8
     assert np.max(np.abs(soft.nodes('brain')['u'] - [0., 0., -.1])) < 1e-9
+
+
+def test_opposing_contacts_on_a_free_piece_still_solve_for_compression():
+    world, soft = coupon((2, 2, 2))
+    declare_all(soft, (2, 2, 2))
+    # No rigid translation can clear both planes. On the second tick the rows are warm.
+    soft.set_contacts('brain', np.array([[1., 1., 0.], [1., 1., 2.]]),
+                      np.array([[0., 0., 1.], [0., 0., -1.]]), [-.1, -.1], [.05, .05])
+    for _ in range(2):
+        world.tick()
+        r = soft.report('brain')
+        assert r['converged'] and r['residual'] <= 1e-8
+        assert r['heldNodes'] == 0 and r['activeContacts'] == 2
+        a, b = r['contactForces']
+        assert a > 0. and a == pytest.approx(b, rel=1e-8)

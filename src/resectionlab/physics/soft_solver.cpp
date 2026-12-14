@@ -858,7 +858,9 @@ struct Solver::Impl {
     void bound(Level& L, Pool& pool) {
         // Keep the established iterates of shallower regions. On deep hierarchies the six-step
         // estimate missed the fine-grid spectral edge, including on a plain, uncut block.
-        if (!values.powerBounds && levels.size() >= 5) {
+        // Detached pieces can also stop coarsening above the dense threshold. On these
+        // fragmented meshes the power estimate can make the V-cycle indefinite.
+        if (!values.powerBounds && (levels.size() >= 5 || 3 * levels.back().N > COARSEST_DOFS)) {
             L.hi = 8.;
             L.lo = L.hi / (HI_FACTOR * LO_RATIO);
             return;
