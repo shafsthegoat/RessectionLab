@@ -491,7 +491,7 @@ class NativeEpisodeRunner:
         from . import surgical_removal_field as removal_field
         from .surgical_live_loop import MaterialWall
         receipt = physics_world.receipt() or {}
-        intervals = {stream.PIAL: 0.25, 'viewFields': VIEW_FIELD_INTERVAL_S}
+        intervals = {stream.PIAL: 1. / rate, 'viewFields': VIEW_FIELD_INTERVAL_S}
         # The wall's declaration is static (the Python episode's own MaterialWall describes it); its rows are the
         # native grid's, published from the world's edit journal.
         wall = MaterialWall(engine) if removal_field.material_boundary(engine) is not None else None
@@ -505,7 +505,7 @@ class NativeEpisodeRunner:
                 nativeCutFront=1, uncutDistanceQuantumMm=2. * wall.tab.h / 127.,
                 uncutDistanceEncoding='int8, value*q mm, positive in uncut material; clamp +-127; null = +127',
                 interpolation='linear on the six-tetrahedron split of each sub-sample lattice cube')
-            intervals['materialBoundaryV1'] = 0.25
+            intervals['materialBoundaryV1'] = 1. / rate
         return {**({'materialBoundary': wall} if wall is not None else {}), 'loop': LOOP_SCHEMA, 'rateHz': rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time,
                 'stateId': state_id, 'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,
                 'fieldIntervalsSeconds': intervals, 'pialRows': 'band', 'inputEffects': True,
@@ -585,6 +585,9 @@ class _Publication:
                     time.sleep(WAIT_S)
                 frame = runner.frame()
             if frame is not None and frame['serial'] > self.serial:
+                # Use acknowledgements that arrived during wait_serial for this tick's base.
+                # View requests still need the frame published before they can be served.
+                self._mail(acks_only=True)
                 self._on_frame(frame)
             self._mail()    # after the frame: a view request answers at the newest revision this thread has published
             if owner._stop is not None and (not runner.running if owner.real_time else self._stop_applied()):
@@ -624,11 +627,11 @@ class _Publication:
                                                       owner._stop_seq or self.input_seq, b''))
 
     # -- python mailbox ---------------------------------------------------------------------------------------------
-    def _mail(self):
+    def _mail(self, *, acks_only=False):
         owner = self.owner
         while True:
             with owner._lock:
-                if not owner._pymail:
+                if not owner._pymail or (acks_only and owner._pymail[0][1] != 'episodeAck'):
                     return
                 seq, command, payload, arrived = owner._pymail.popleft()
             if command == 'episodeAck':
@@ -664,6 +667,7 @@ class _Publication:
             self.timings.append({'revision': revision, 'control': frame['control'], 'skipped': skipped,
                                  'mailDepth': len(owner._pymail), 'pendingFields': len(self.publisher.sent.keys() -
                                                                                    {self.publisher.base[0]}),
+                                 'wakeupMs': (time.time() - owner._epoch_start - frame['tickEndWall']) * 1000.,
                                  'tickQueue': int(self.runner.revision > revision)})
         fields_changed = self._take_fields(revision)
         if owner._measure_latency:
@@ -678,6 +682,10 @@ class _Publication:
         self._report(frame)
         if not frame['control']:
             publisher = self.publisher
+            if owner._measure_latency:
+                self.timings[-1].update(waitingForAck=publisher.waiting_for_reader(revision) and
+                                        publisher.last_change > publisher.last_sent,
+                                        wallRevision=publisher.current.get(stream.WALL, (0,))[0])
             if publisher.due(revision) and revision != self.flushed_message:
                 self._send_fields(revision)
         elif fields_changed or self.flushed_message < revision + 1 and frame['paused']:
@@ -859,6 +867,10 @@ class _Publication:
             if held is None or not _equal(held[1], buffer):
                 changed = True
                 publisher.last_change = max(publisher.last_change, int(delta['revision']) or revision)
+                if field == stream.WALL:
+                    # A cut supersedes the outstanding FIELD. records() still
+                    # diffs the entire sample against the acknowledged base.
+                    publisher.last_tissue_change = publisher.last_change
         return changed
 
     def _send_fields(self, revision, *, final=False):
@@ -869,12 +881,14 @@ class _Publication:
         base, records = publisher.records(revision)
         revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
         payload = _field_payload(revision, base, records, revisions, final, sizes)
+        published_ms = time.time() * 1000. if owner._measure_latency else None
         data = stream.frame(stream.FIELD, owner.episode_id, revision, revision, self.input_seq, payload,
-                            published_epoch_ms=time.time() * 1000. if owner._measure_latency else None)
+                            published_epoch_ms=published_ms)
         if sizes is not None:
             if final:
                 self.timings.append({'revision': revision, 'final': True})
             self.timings[-1].update(fieldMs=(owner.clock() - started) * 1000., fieldBytes=len(data), base=base,
+                                    fieldPublishedEpochMs=published_ms,
                                     fields={stream.TYPED[r['field']][0]: _section_cost(r, sizes) for r in records})
         if self.emit_binary is not None:
             self.emit_binary(stream.FIELD, data)

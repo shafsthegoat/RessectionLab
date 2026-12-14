@@ -383,6 +383,27 @@ def _deliver(consumer, frames):
     return revision
 
 
+def test_native_cut_supersedes_an_unacknowledged_field_with_a_complete_sample():
+    publication = physics_world.module().Publication()
+    out, frames = _publication(NativeFields())
+    publication.replace('deformation', 'f64', np.array([4]), np.array([[1., 2., 3.]]), 1)
+    assert out.ingest(publication.take(), 1)
+    out._send_fields(1)
+    publication.replace('deformation', 'f64', np.array([4]), np.array([[4., 5., 6.]]), 2)
+    assert out.ingest(publication.take(), 2)
+    assert not out.publisher.due(2)
+    publication.replace('materialBoundaryV1', 'u32', np.array([7]), np.ones((1, 35), dtype='<u4'), 3)
+    assert out.ingest(publication.take(), 3)
+    assert out.publisher.due(3)
+    frames.clear()
+    out._send_fields(3)
+    reader = EpisodeConsumer()
+    assert _deliver(reader, frames) == 3
+    assert reader.buffers[stream.DEFORMATION_ROWS][1][1].tolist() == [[4., 5., 6.]]
+    assert reader.buffers[stream.WALL][1][0].tolist() == [7]
+    assert out.publisher.ack(3) and not out.publisher.ack(1)
+
+
 def test_a_synthetic_native_delta_round_trips_through_the_episode_consumer():
     native = physics_world.module()
     publication = native.Publication()

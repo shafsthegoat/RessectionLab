@@ -698,7 +698,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       episodeDisplay.elapsedSeconds=sessionClock.current.read(episodeDisplay.elapsedSeconds)??episodeDisplay.elapsedSeconds;
     const arrivedAt=performance.now();
     // The acknowledged geometry is owed as soon as the FIELD is applied, including for a queued view.
-    if(queuedAt===undefined)liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view});
+    const queued=owner.run.nativeFront&&!!owner.drawing;
+    if(queuedAt===undefined||owner.run.nativeFront)
+      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued});
+    // Finish the admitted native build even under an uninterrupted stream of
+    // cuts. Its one successor is always the newest complete consumer view.
+    if(queued){owner.queued={view,at:arrivedAt};return;}
     if(owner.drawing){
       const pending=owner.drawing.episodeDisplay?.fieldRevisions;
       const next=episodeDisplay?.fieldRevisions;
@@ -709,6 +714,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       owner.queued=undefined;
     }
     owner.drawing=view;
+    owner.run.admitDisplay(view);
     const next={...owner.origin,view} as SurgicalResponse;
     const handedAt=performance.now();
     if(queuedAt!==undefined)measureEpisodeField('view-queue',queuedAt,{episodeId:owner.run.id,revision:episodeDisplay?.revision});

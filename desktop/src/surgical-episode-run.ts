@@ -344,6 +344,7 @@ export class EpisodeRun {
       try{
         this.instruments=episodeInstruments(live,this.base.catalog??[]);
         const wall=episodeWall(live.materialBoundary);
+        this.nativeFront=live.engine==='native'&&!!wall?.nativeCutFront;
         if(wall){this.wallWidth=wall.wallRowWords;this.wall=new EpisodeMaterialWall(live.engine==='native' && wall.wallLayout==='material-mask-v1'
           ? {...wall,nativeBaselineRemoved:this.base.removed} : wall);}
       }
@@ -477,15 +478,23 @@ export class EpisodeRun {
       catch(cause){this.protocolError(cause);}
     },0);
   }
-  // Native fields can change every tick. Give an admitted sample a chance to reach a
-  // settled fence before requesting the next cumulative delta. POSE is independent.
+  // Native signed cuts acknowledge a validated base on consumption. The view
+  // remains pinned until its own geometry is ready, independently of newer bases.
+  nativeFront=false;
+  private admitted:SurgicalView|null=null;
+  admitDisplay(view:SurgicalView){
+    if(!this.nativeFront||this.finished||this.discarded||view.episodeDisplay?.episodeId!==this.id)return;
+    this.admitted=view;
+  }
   private pendingDisplayAck:number|null=null;
   awaitingDisplay(view:SurgicalView|null|undefined){
     const display=view?.episodeDisplay;
-    return display?.episodeId===this.id&&display.revision===this.pendingDisplayAck;
+    return display?.episodeId===this.id&&(this.nativeFront?this.admitted===view:display.revision===this.pendingDisplayAck);
   }
   displayReady(view:SurgicalView){
     if(!this.awaitingDisplay(view)||this.finished||this.discarded)return;
+    if(this.nativeFront)this.admitted=null;
+    if(this.pendingDisplayAck!==view.episodeDisplay!.revision)return;
     this.pendingDisplayAck=null;
     this.sender.ack(view.episodeDisplay!.revision);
   }
@@ -497,7 +506,7 @@ export class EpisodeRun {
     if(!this.log.started||this.discarded)return;
     const flushStarted=performance.now();
     const frame=this.pendingField;this.pendingField=null;
-    let acknowledgement:number|undefined;
+    let acknowledgement:number|undefined,cut=false;
     if(frame){
       try{
       const started=performance.now(),message=decodeEpisodeField(frame,this.wallWidth);
@@ -542,10 +551,14 @@ export class EpisodeRun {
           this.meter.appliedField(taken.revision,performance.now(),this.consumer.buffers.get(FIELD_MATERIAL_WALL)?.revision);
           if(corticalJsonChanged||taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
         }
+        cut=this.nativeFront&&(taken.changed.includes(FIELD_MATERIAL_WALL)||taken.changed.includes(FIELD_REMOVED));
         if(!this.finished&&!message.final)acknowledgement=taken.revision;
       }
       }finally{this.fieldConsumed(frame);}
     }
+    // Revision zero is the launch view. It has no geometry to settle, and
+    // pinning it would prevent the first actual sample from being installed.
+    if(this.nativeFront&&!this.consumer.revision)return;
     const captured=this.consumer.buffers.get(FIELD_MATERIAL_WALL);
     if(captured&&this.wall){
       const started=performance.now();
@@ -562,8 +575,10 @@ export class EpisodeRun {
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
       {slots:this.slotGeometry,pending:this.pendingSlotGeometry},
       this.log.started.coherentCortex===true?this.consumer.cortex?.revision??0:undefined) as unknown as SurgicalView;
-    const waitForDisplay=this.log.started.engine==='native';
-    if(waitForDisplay&&acknowledgement!==undefined)this.pendingDisplayAck=acknowledgement;
+    // Even a queued cut is a valid decoder base. Only motion keeps
+    // backpressure, so an idle hand cannot fill the display queue.
+    const waitForDisplay=this.log.started.engine==='native'&&!cut;
+    if(acknowledgement!==undefined)this.pendingDisplayAck=waitForDisplay?acknowledgement:null;
     this.onView(view,pose);
     if(!waitForDisplay&&acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});

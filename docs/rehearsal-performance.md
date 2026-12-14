@@ -7321,6 +7321,157 @@ vertices and the worst bore error was 0.01152 mm or less. Grid, world, cutting a
 tests gave 68 passes, one opt-in timing skip and one failure. In the blunt probe test no tear
 occurred at strain 0.6 in 60 ticks. The failure repeated after the shared rebuild.
 
+##### Native rim and FIELD pacing, V2 (December 14)
+
+The native wall and clipped sheet now keep the signed samples outside the rest mask, and
+a wall vertex carried by the source sheet keeps its own cut gradient. The lamp suppresses
+the facing floor's specular return after clear coat. The [band contract](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11)
+describes the locality limit. A change rebuilds its entire overlapping opening group.
+Disjoint pial welds and head clips stay resident. A changed rim still copies the combined
+rim arrays. The curved sphere and capsule tests gave maximum wall-to-sheet gaps of
+0.00000095 and 0.00000106 mm. Maximum analytic cut residuals were 0.012013 and 0.013650 mm
+and the sheet height error stayed below 0.00112 mm. The minimum normal component toward
+the removed side over 20,890 referenced vertices was 0.9623. These tests use smooth
+analytic solids. They do not establish that the live cutter supplies a smooth front.
+
+The serial wait wakes at publication. Its timeout serves the mailbox during idle periods.
+The old 250 ms metadata did not set a sampling timer. At 40 Hz the grid samples every
+25 ms of simulation time. In V1 the publisher waited for the previous settled-frame
+acknowledgement. Of the 75.2 ms large-run delay to application, 73.6 ms preceded
+publication. A trace of the V1 reader wait alone was unavailable. V2 sends a changed wall
+even with a FIELD outstanding and reads waiting acknowledgements before the next encode.
+See the [reader contract](episode-stream-contract.md#preparation-and-reader-backpressure).
+One admitted view finishes, and the newest complete successor replaces earlier queued
+views. A queued demand still marks a frame stale. A first trial acknowledged motion as
+well as cuts on admission, on an earlier native build with cutting stalls. Stale frames ranged from 40.7 to 47.7% in four loaded runs.
+The measured version acknowledges cuts on consumption and keeps motion-only backpressure.
+The native wall is ready before installation, and pial positions install in the same turn.
+
+Same warmed PTNT_9458 prepared start, seed 20261203, 60 s request, filtered a,b programme,
+r3-40 and hidden app as V1. All numbers are indicative under shared load. V1 and V2 used
+different native engines. V2 includes gravity and concurrent attachment work. A separate
+large V1-renderer run after gravity was added already showed a 6,780 ms cutting-family
+spike, p95 input 4,795 ms, and load 3.49→4.95 with swap 1,661→3,820 MiB. No stale-build
+override was used. The filtered session cannot pass the full evidence check.
+
+Medians of per-run medians for the slowest 5% of distinct matched inputs, in ms.
+The two FIELD columns cover removals only. A first covering FIELD can be followed
+by more changes before a settled frame. The stages need not sum.
+
+| Run | Input to intent | Send to mailbox | Wait for tick | Tick | Tick end to FIELD applied | Applied to frame start | CPU | Submit to fence | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| V1 1440 × 900 | 1.05 | 0.61 | 46.92 | 43.16 | 75.17 | 57.1 | 23.15 | 14.45 | 287.55 |
+| V1 1050 × 720 | 1.15 | 0.57 | 30.79 | 34.52 | 83.49 | 61.5 | 4.4 | 11.8 | 215.9 |
+| V2 1440 × 900 | 4.05 | 1.36 | 45.69 | 28.68 | 73.93 | 324.50 | 9.05 | 16.90 | 688.95 |
+| V2 1050 × 720 | 11.35 | 2.00 | 47.42 | 39.18 | 73.95 | 207.20 | 28.35 | 14.00 | 444.30 |
+
+First wall publication covering the removal, same slow inputs, in ms. Wake is measured
+from the runner epoch. Ingestion and encoding are inside tick end to publish. The next
+column includes IPC, coalescing, renderer scheduling and merging the first applied FIELD
+that covers the effect. No change to what qualifies as stale or settled in the meter.
+
+| V2 | Wake | Ingest | Encode | Tick end to publish | Publish to applied | Tick end to applied, all cuts p50 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 0.66 | 3.35 | 1.80 | 7.09 | 69.84 | 17.68 |
+| 1050 × 720 | 1.26 | 2.11 | 1.76 | 5.32 | 69.54 | 18.17 |
+
+Medians of per-run percentiles and counts. The first applied wall covering each removal
+starts the FIELD timer. The first non-stale fence covering that removal stops it.
+Percentiles use nearest rank. The lowest full 10 s window can include idle time.
+
+| Run | FIELD to fence p50 / p95 ms | Input p50 / p95 ms | Stale / fenced | Stale % | Cut FPS / worst 10 s | Tick Hz |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| V1 1440 × 900 | 51.6 / 120.8 | 65.0 / 232.3 | 142 / 1360 | 10.4 | 46.7 / 32.8 | 40 |
+| V1 1050 × 720 | 55.1 / 113.6 | 59.4 / 204.8 | 145 / 1395 | 10.4 | 48.0 / 32.7 | 40 |
+| V2 1440 × 900 | 117.4 / 630.0 | 76.3 / 388.2 | 582 / 1287 | 45.1 | 45.3 / 48.4 | 39.98 |
+| V2 1050 × 720 | 157.7 / 404.4 | 67.9 / 388.5 | 515 / 1294 | 39.8 | 45.8 / 46.3 | 40.00 |
+
+Native runner timings during the cut, p50 / p95 in ms, medians across runs. Worker
+and accepted-surface times are separate desktop measurements.
+
+| Stage | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Total tick | 15.646 / 36.194 | 13.915 / 37.337 |
+| Soft | 9.485 / 21.428 | 8.805 / 23.599 |
+| Contact | 3.150 / 8.732 | 3.054 / 8.249 |
+| Cutting | 0.816 / 5.120 | 0.109 / 4.961 |
+| Attach | 0.001 / 3.832 | 0.001 / 3.648 |
+| Native publish | 0.760 / 1.446 | 0.705 / 1.274 |
+| Grasp | 0.002 / 0.004 | 0.002 / 0.004 |
+| Hands | 0.003 / 0.005 | 0.003 / 0.005 |
+| Material grid | 0.001 / 0.002 | 0.001 / 0.002 |
+| Rigid | 0.001 / 0.002 | 0.001 / 0.002 |
+| Band worker | 14.700 / 35.500 | 17.300 / 42.600 |
+| Band installation | 2.000 / 4.300 | 2.400 / 4.900 |
+| Accepted surfaces | 11.300 / 17.800 | 11.000 / 16.100 |
+| Queued view wait | 12.600 / 26.900 | 12.200 / 32.000 |
+
+One-minute load and used swap in MiB at session start and end, by run. V1 load
+and swap are in the preceding table for that version.
+
+| V2 | 1 | 2 | 3 |
+| --- | ---: | ---: | ---: |
+| 1440 × 900 | 6.81→7.34, 4720→4947 | 6.33→6.49, 4047→4116 | 6.04→5.36, 4065→4992 |
+| 1050 × 720 | 6.32→5.52, 3803→3944 | 6.05→6.63, 4168→4080 | 4.97→5.28, 3479→4871 |
+
+All six runs used binary SHA-256 prefix `f5b20ff0`. All three repetitions of both a and b
+finished in each run. Matched inputs were 39/45, 36/42 and 37/45 at 1440 and 39/45, 35/42
+and 39/45 at 1050. The corresponding removal samples were 15, 15, 14 and 15, 14, 15.
+One unexplained input occurred in large run 3 and one in small run 2. No inputs were lost.
+Backlog grew in large run 2 only. The publisher skipped one frame in small run 1. All tick
+rows were present. One slow input in large run 3 was a move, excluded from the FIELD columns.
+Stale and fenced counts and the ratios are independent medians.
+
+**Result — failed.** None of the 2,442 cut-phase frames with a wall revision equal to
+the tick was held for acknowledgement. The publisher sent the first covering FIELD
+quickly. That did not translate into a faster settled frame. Input p95, FIELD p95 and
+staleness all regressed against V1. Large and small median FIELD messages were 282,248
+and 249,272 bytes. The band worker completed a median 147 and 126 jobs per cut phase.
+Individual views can install while a newer demand is outstanding. The strict first
+non-stale frame then waits through successive installations. The largest measured
+interval for slow removals is now applied FIELD to settled frame start. The next
+experiment should overlap preparation of the successor with the current frame and
+reduce repeated surface installation and IPC work. Preserve the stale-frame marker
+and measure the complete sequence again. The earlier multi-second cutting stalls
+did not recur in this six-run series. The largest tick was 154.2 ms.
+
+**Stills outside the timed runs.** I opened the V1 and V2 field crops at both sizes.
+Files are under `testcases/outputs/sandbox-20261214/v2/{1440x900,1050x720}/`.
+These use the third stroke, an additional 2.2 s withdrawal, the Inspect control and
+an oblique view. The head series uses the same [intact edits](../tests/fixtures/native-head-cuts.json)
+with reconstructed microscope angles and crops. The captures are not frame-registered.
+The native binary prefixes were `130ca4a8` for the large head and `f5b20ff0` for the
+small head and live stills.
+
+| Still | 1440 × 900 | 1050 × 720 |
+| --- | --- | --- |
+| `tip.png` | The shaft hides most of the floor. The exposed edges are jagged. | More wall is visible left of the tip, with a bright sliver and notches. Depth is unclear. |
+| `operative.png` | The joined lobes are dark after withdrawal. The lip is uneven and the floor hard to distinguish. | A narrower connection to the right opening and a dark base. Too small to judge depth. |
+| `inspect.png`, default light | The white domes have gone. Dark recessed lobes still look flat in the centre and the lower edge has teeth. | Three dark lobes with a thin bridge and an angular outline. The label overlaps the lower edge. |
+| `profile.png` | The wall stands out above the darker base. The near edge still has teeth. | The left wall and a pale strip are visible. The right lobe is partly outside the frame. |
+| `burr.png` | Round inner recess with a darker base. The outer skin-to-skull transition still scallops on the right. | Similar scalloping and softer focus at the bottom of the bore. |
+| `kerf.png` | Straight edges and dark recessed base. The ends remain square because this cut is a box. | The same box, with less distinct end walls. The capsule test exercises rounded ends separately. |
+| `incision.png` | A narrow darker slit with straight edges. No distinct floor. | The same narrow slit, no discernible depth. |
+| `dura.png` | Smooth inner ring and a dark pit, with a faint glint along one side. | Similar pit, with a stepped peripheral band outside the ring. |
+| `brain.png` | Smooth circular lip and recessed, matte centre. A small glint persists near the edge. | The lip is round and the central highlight has gone. Detail is low in the dark base. |
+
+The live CUSA rim still fails the visual goal. In the two Inspect captures the wall had
+281 and 291 sheet-bound vertices respectively, matching the clipped loops. For each vertex
+I inspected the four nodes of the rest-space Kuhn tetrahedron in the received rows. All
+four had a stored cut distance for only 18 and 4 vertices, and none did for 192 and 242.
+Most unavailable samples belonged to label 6 rows without an uncut distance. The fallback
+projects from labelled material on discrete inward rays. A common edge can still be jagged.
+A measured intersection there needs the per-tissue swept signed distance in the same rest
+frame through the entire label-to-sheet gap, on both sides of the sheet, independent of
+the retained mask of adjacent layers. The viewer cannot recover those samples exactly.
+
+The intact Python-engine field crops `python-before.png` and `python-after.png` were
+pixel-identical at both sizes (zero changed RGBA pixels). This comparison covers the
+intact view only. The desktop build and 2,277 desktop tests passed, including the
+existing Python band checks, reversed sheet and bounded bridge tests, as did the
+36 native episode and grid tests. The focused Python tests passed again on
+the timing binary `f5b20ff0`. Captures and tests used no stale-source override.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

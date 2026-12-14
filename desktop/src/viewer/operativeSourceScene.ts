@@ -1740,12 +1740,14 @@ export class OperativeSourceScene {
     const revision = view.episodeDisplay?.revision;
     const episodeId = view.episodeDisplay?.episodeId;
     this.pialEpisodeDisplay = view.episodeDisplay;
-    if(view.episodeDisplay?.corticalRevision!==undefined)this.cutWallShift=shift;
+    const nativeFront=!!view.episodeDisplay&&!!materialBoundaryOf(view)?.nativeCutFront;
+    if(view.episodeDisplay?.corticalRevision!==undefined||nativeFront)this.cutWallShift=shift;
     const stage = (name: string, from: number, family?: string) => {
       if (episodeId) measureEpisodeField(name, from, {episodeId, revision, family});
       return performance.now();
     };
-    this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1);
+    // Install a prepared native rim with its own sheet positions in the same turn.
+    this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1,nativeFront);
     let at = stage('shared-pia', started, 'sourcePialBoundaryV1');
     const exposure = view.operativeExposureV1;
     const last = this.admitted;
@@ -1903,7 +1905,7 @@ export class OperativeSourceScene {
     }
   }
 
-  private updateSharedPia(packet: EpisodePialPacket | undefined) {
+  private updateSharedPia(packet: EpisodePialPacket | undefined,nativeFront=false) {
     const mesh = this.pialMesh, rest = this.voxel.get('pial');
     if (!mesh || !rest || !this.asset.pialContactBound) return;
     const prior = this.pialBoundaryPacket;
@@ -1911,7 +1913,7 @@ export class OperativeSourceScene {
         packet.positionsSha256 === prior.positionsSha256 && packet.trianglesSha256 === prior.trianglesSha256 &&
         packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE)) return;
     const pristine = this.surfaces.get('pial')?.triangles;
-    if (this.pialEpisodeDisplay?.corticalRevision===undefined&&packet?.episodeRows && pristine &&
+    if (!nativeFront&&this.pialEpisodeDisplay?.corticalRevision===undefined&&packet?.episodeRows && pristine &&
       (this.episodePialPending || largeEpisodePialEdit(prior, packet)) &&
       this.queuePialWorker(packet, mesh, rest, pristine)) return;
     if (!packet?.episodeRows) this.stopPialWorker();
@@ -3061,7 +3063,7 @@ export class OperativeSourceScene {
     if (mb.rebuild && mb.rebuild.seq === null) mb.rebuild.seq = mb.seq;
     this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: view?.stateId ?? '', edited: edit ? edit.set.length + edit.drop.length : null,
       reference,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0,
-      cortical:view?.episodeDisplay?.corticalRevision!==undefined});
+      cortical:view?.episodeDisplay?.corticalRevision!==undefined||!!(nativeFront&&view?.episodeDisplay)});
     mb.backend.build({seq: mb.seq, request, edit, reference});
     mb.record?.requests.push({rows:material.rows, nativeFront, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
   }

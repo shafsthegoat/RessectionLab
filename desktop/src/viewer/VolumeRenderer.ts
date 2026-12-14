@@ -448,10 +448,10 @@ export class VolumeRenderer {
   private episodeGeometryDemand:EpisodeDisplay|null=null;
   private pendingCorticalState:{next:ViewerVolume;interaction:SurgicalInteraction;sourceOnly:boolean}|null=null;
   private readonly onEpisodeGeometryDemand=(event:Event)=>{
-    const {display,sceneId,view}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView}>).detail;
+    const {display,sceneId,view,queued}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView;queued?:boolean}>).detail;
     if(this.surgicalInteraction?.view?.scene.sceneId!==sceneId)return;
     this.episodeGeometryDemand=display;
-    if(display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view);
+    if(!queued&&display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view);
   };
   private restoreEpisodeUploads?:()=>void;
   private readonly onAcceptedField=(event:Event)=>{
@@ -1309,7 +1309,7 @@ export class VolumeRenderer {
         !interaction.preview&&!interaction.view.planarBladeManeuver&&!interaction.readOnly;
       const sourceChange=!!this.sourceScene&&this.sourceScene.asset!==this.sourceAsset;
       this.pendingCorticalState=null;
-      if(episode?.corticalRevision&&target&&interaction&&this.sourceScene&&!sourceChange&&
+      if(episode&&target&&(episode.corticalRevision||materialBoundaryOf(target)?.nativeCutFront)&&interaction&&this.sourceScene&&!sourceChange&&
         !this.sourceScene.prepareCorticalBand(target)){
         this.stopSourceMotion();
         this.pendingCorticalState={next,interaction,sourceOnly:allowSourceOnly};
@@ -3811,7 +3811,7 @@ export class VolumeRenderer {
     }
   }
 
-  private waitingForFront=false;
+
   private requestRender(slicesChanged=true): void {
     this.scanVolume?.invalidate?.();
     clearTimeout(this.refineTimer);this.refineTimer=undefined;
@@ -3826,15 +3826,6 @@ export class VolumeRenderer {
     if(this.frame)return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
-      // Let an arriving wall and the next pose share one submission. A
-      // missed worker deadline never stalls independent hand motion beyond
-      // one refresh. A ready model stage must commit before it can settle.
-      const field=this.surgicalInteraction?.view;
-      if(!this.waitingForFront&&!this.modelStage?.ready&&field?.episodeDisplay&&
-        this.sourceScene?.materialBandPending&&materialBoundaryOf(field)?.nativeCutFront){
-        this.waitingForFront=true;this.requestRender(false);return;
-      }
-      this.waitingForFront=false;
       this.controls.update();
       this.render();
     });
@@ -3957,7 +3948,12 @@ export class VolumeRenderer {
     this.gpuTimer?.end();
     this.queueAdmissionSlices();
     this.lastSubmittedSurgicalView=renderedView;
-    const settledGeometry=!episodeWaiting&&!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
+    // A newer queued FIELD still counts as stale for the latency meter.
+    // It cannot prevent the admitted geometry from releasing its own slot.
+    const ready=!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
+    const settledGeometry=!episodeWaiting&&ready;
+    const admittedReady=ready&&!!renderedView?.episodeDisplay&&!!materialBoundaryOf(renderedView)?.nativeCutFront&&
+      !wallStatus?.pending&&!this.sourceScene?.episodePialPending;
     const engineFrame=this.surgicalInteraction?.view&&!this.surgicalInteraction.preview?this.engineTrace.take(settledGeometry):null;
     if(engineFrame?.poseStateId?.startsWith('episode:')&&engineFrame.slots){
       const tip=new THREE.Vector3();
@@ -4045,7 +4041,7 @@ export class VolumeRenderer {
           this.publishedEpisodeWall=wallKey;
           this.canvas.dispatchEvent(new CustomEvent('surgical-episode-wall',{bubbles:true,detail:episodeWall}));
         }
-        this.finishSurgicalFrame(publication,serial,settledGeometry);
+        this.finishSurgicalFrame(publication,serial,settledGeometry||admittedReady);
       }
       else this.failSurgicalFrame(publication,'The GPU did not complete the requested image frame. Reopen the source before continuing.');
       if(this.disposed||this.graphicsLost)return;

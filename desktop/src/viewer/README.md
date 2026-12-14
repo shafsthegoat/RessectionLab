@@ -1067,8 +1067,11 @@ march, pial clipping, loop weld, tissue weights and cut transport still apply. T
 seam and an isolated edit, and check the clip through growth and reset.
 
 Each response replaces only its touched wall pieces. Pending updates accumulate by tile and clip cell
-until the corresponding view is installed. Only a matching native digest draws. A redraw waiting
-on the worker can share one refresh with the next pose. The modeled tumour retains its already
+until the corresponding view is installed. Only a matching native digest draws. A native
+sample prepares the wall before installation, then updates the pial positions and cut
+transport in the same turn as the wall. One active sample reaches its own fence. Later
+samples coalesce to the newest complete view. See the [FIELD acknowledgement rule](../../../docs/episode-stream-contract.md#preparation-and-reader-backpressure).
+The modeled tumour retains its already
 smoothed launch mesh. Colour, shadow and picking clip it in the same rest coordinates as the
 interior tissue, which the distance wall supplies. Neither the source label mask nor measurement
 ownership changes. Inspection combines the drawn pieces on demand.

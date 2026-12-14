@@ -458,6 +458,44 @@ test('native FIELD waits for its own settled display and a resend supersedes the
   }finally{await f.stop();}
 });
 
+test('native signed FIELD can advance the base before display without displacing the admitted view',async()=>{
+  const f=episodeFixture();
+  try{
+    f.event({kind:'started',engine:'native',materialBoundary:{wordBits:32,pialDistanceQuantumMm:.001,
+      subSamplesPerAxis:4,nativeCutFront:1,materialBoundary:'pia-clipped-v2',
+      declaration:{materialBoundary:'pia-clipped-v2'},wallLayout:'material-mask-v1',wallRowWords:35}});
+    const acks=()=>f.posted.filter(p=>p.command==='episodeAck').map(p=>p.revision);
+    const receive=async revision=>{
+      f.field(fieldFrame(revision,0,[removedRecord(revision,{full:[revision]})]));
+      await new Promise(r=>setTimeout(r,0));
+      return f.views.at(-1);
+    };
+    await new Promise(r=>setTimeout(r,0));
+    assert.equal(f.views.length,0);
+    const first=await receive(1);
+    assert.deepEqual(acks(),[1]);
+    f.run.admitDisplay(first);
+    await receive(2);
+    const latest=await receive(3);
+    assert(f.run.awaitingDisplay(first));
+    assert(!f.run.awaitingDisplay(latest));
+    f.run.displayReady(first);
+    f.run.admitDisplay(latest);
+    f.run.displayReady(first);
+    assert(f.run.awaitingDisplay(latest));
+    f.run.displayReady(latest);
+    assert.deepEqual(acks(),[1,2,3]);
+    f.field(fieldFrame(4,3,[]));
+    await new Promise(r=>setTimeout(r,0));
+    const motion=f.views.at(-1);
+    f.run.admitDisplay(motion);
+    f.run.displayReady(latest);
+    assert.deepEqual(acks(),[1,2,3]);
+    f.run.displayReady(motion);
+    assert.deepEqual(acks(),[1,2,3,4]);
+  }finally{await f.stop();}
+});
+
 test('first applied sample materializes empty sparse fields against a wet, displaced checkpoint',async()=>{
   for(const movedPublished of [false,true]){
     const f=episodeFixture({fluid:{3:1},deformation:{5:[1,2,3]},moved:[[1,2]]});

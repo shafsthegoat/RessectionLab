@@ -154,12 +154,29 @@ Before the pacing clock starts, the episode validates the scene source and prepa
 
 With a binary reader the writer coalesces FIELD work while a sent frame awaits acknowledgement. It can postpone an entire cortical sample until the acknowledgement or the 20-tick resend interval. A first cut can request the next cortical sample earlier than its usual cadence. The newest buffers are compared with the acknowledged base, and the resend remains cumulative. All accepted POSE revisions still travel, and each typed record retains its own content revision. The terminal FIELD samples the committed endpoint and precedes END even when the reader has already acknowledged all displayed values. `episode-field-coalescing` restores immediate sends on each field change.
 
-For `started.engine === "native"` the desktop releases the IPC buffer on consumption but sends the engine FIELD
-acknowledgement only at a settled display fence for that episode and revision. A cumulative resend or pause flush
-can replace the pending view. An obsolete fence cannot advance the base. POSE receipt and the physics clock continue.
+For a native episode with `nativeCutFront: 1`, the grid and pial rows are sampled on each
+native tick (1/rate seconds). The serial wait wakes on publication. Its 20 ms timeout services
+the mailbox while idle. The publisher reads pending acknowledgements before encoding the next
+sample. A changed wall is immediately due, even with another FIELD outstanding. Every send
+still includes all changes since its acknowledged base. Motion alone can coalesce while the
+reader is busy.
+
+The desktop releases IPC storage on consumption. It acknowledges a complete cut FIELD after
+merging the buffers, even if the view is queued. The acknowledgement names a retained decoder
+base. It says nothing about a GPU fence. A motion-only FIELD keeps its fence acknowledgement.
+The launch view at revision zero has no FIELD. Once admitted, one sample finishes
+through its own fence, and only the newest complete successor waits. Newer demand counts as
+stale immediately, but cannot displace an active build or prevent its fence from releasing
+the slot. The band is prepared before the new sample is installed. POSE remains independent.
+Older native streams without that declaration retain their settled-fence acknowledgement.
+
 With `RESSECTIONLAB_EPISODE_LATENCY=1` native rate events and the final summary include `nativeLatency` batches.
 `ticks` records every revision, end wall time (seconds relative to `epochMs`), total ms and per-family ms.
 `frames` records skipped ticks, queue depths, ingestion and encoding ms and FIELD section sizes and row counts.
+`wakeupMs` estimates tick end to publisher entry from the shared epoch. `waitingForAck` reports a
+changed sample held for the reader, and `wallRevision` identifies the latest ingested wall.
+`fieldPublishedEpochMs` repeats the FIELD timestamp, so a measurement can distinguish the first
+covering publication from the later one on a settled frame.
 The terminal batch drains the remainder. These observations never enter snapshots or the physics digest.
 
 
