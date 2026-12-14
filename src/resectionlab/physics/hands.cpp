@@ -579,7 +579,7 @@ void Hands::tick(double rate, const Scene& scene, HandsOutput& out) {
         auto& h = hand[slot];
         auto& control = *controls[slot];
         Outcome o;
-        if (scene.material() && (control.operation == "grasp" || control.operation == "release")) {
+        if (scene.material() && (control.operation == "hold" || control.operation == "grasp" || control.operation == "release")) {
             // Same pose and parameter update as a move. Grasp resolves the outcome at the actual pose.
             const auto op = control.operation;
             if (op == "grasp" && std::none_of(control.parameters.begin(), control.parameters.end(),

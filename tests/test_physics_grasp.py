@@ -154,3 +154,80 @@ def test_limits(mode):
     print(f'{mode} predicted {predicted:.8f} N measured {measured:.8f} N strain {g["tensileStrain"]:.6f}')
     assert g['reason'] == result['outcomes'][0]['reasonCode'] == reason
     assert not g['holding'] and measured == pytest.approx(predicted, rel=.1)
+
+
+def paddle(limit):
+    return dict(id='blade', holdingForceN=limit, toolShape=dict(profileId='flat', parts=[
+        dict(a0=[0, y, -5], b0=[0, y, 0], a1=[0, 0, 0], b1=[0, 0, 0],
+             radius=.54, role='working', form='paddle-strip') for y in (-1.5, -.5, .5, 1.5)],
+        distalCount=4, minAperture=0., maxAperture=0., defaultAperture=0.))
+
+
+def loaded(limit=5.):
+    scene = coupon(paddle(limit), dict(id='probe', toolShape=sphere(.8)), prony=[[.3, .1]])
+    w = native.World(scene, hands(right=('blade', [-.415, 12, 12]), left=('probe', [7, 12, 17])))
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.soft.declare('block', [3, 12, 14], [7, 6, 8])
+    move(w, 'right', [4.585, 12, 12], speed=5.)
+    for _ in range(41):
+        w.tick()
+    goal(w, 'hold')
+    return w
+
+
+def test_loaded_retraction_idle_other_hand_exchange_restore_and_release():
+    w = loaded()
+    for _ in range(40):
+        w.tick()
+    initial, = w.grasp.placed()
+    assert initial['position'][0] + .415 == pytest.approx(5., abs=.02)
+
+    def check(assigned):
+        p, = w.grasp.placed()
+        assert p['id'] == initial['id'] and p['attached'] is assigned and not p['yielded']
+        assert p['position'] == initial['position']
+        assert w.soft.displacement_at('block', np.array([[.125, 12., 14.]]))[0, 0] > 4.
+        assert p['reactionN'][0] < -.005
+        return np.linalg.norm(p['reactionN'])
+
+    forces = []
+    for _ in range(20 * 40):
+        w.tick()
+        forces.append(check(True))
+    spread = np.ptp(forces)/np.mean(forces)
+    assert spread < .01
+    goal(w, 'exchange', instrument='probe')
+    after = check(False)
+    snap = w.snapshot()
+    w.tick()
+    expected = w.digest()
+    w.restore(snap)
+    assert w.snapshot() == snap
+    w.tick()
+    assert w.digest() == expected
+    move(w, 'left', [7, 12, 13.5], speed=5.)
+    for _ in range(32):
+        w.tick()
+        beside = check(False)
+    assert w.contact.hand('left')['soft']
+    goal(w, 'exchange', instrument='blade')
+    back = check(True)
+    print(f'placed {np.mean(forces):.8f} N range {spread:.6%}, exchanged {after:.8f} N, '
+          f'beside {beside:.8f} N, back {back:.8f} N')
+    place(w, 'left', [7, 12, 18])
+    w.tick()
+    goal(w, 'release')
+    assert not w.grasp.placed()
+    for _ in range(100):
+        w.tick()
+    assert w.soft.report('block')['maxDisplacementMm'] < .001
+
+
+def test_arm_yields_along_reaction():
+    w = loaded(.005)
+    a, = w.grasp.placed()
+    assert np.linalg.norm(a['reactionN']) > a['holdingForceN']
+    w.tick()
+    b, = w.grasp.placed()
+    assert b['yielded']
+    assert np.dot(np.subtract(b['position'], a['position']), a['reactionN']) > 0.

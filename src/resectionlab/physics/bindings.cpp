@@ -1379,6 +1379,19 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["tensileStrain"] = g.strain; d["tearStrain"] = g.tearLimit;
                 return d;
             })
+            .def("placed", [vec_tuple](const Grasp& a) {
+                py::list out;
+                for (const auto& p : a.placed()) {
+                    py::dict d;
+                    d["id"] = p.id; d["instrument"] = p.instrument; d["owner"] = slot_name(p.owner);
+                    d["attached"] = p.attached; d["yielded"] = p.yielded; d["holdingForceN"] = p.limit;
+                    d["position"] = vec_tuple(p.pose.position); d["reactionN"] = vec_tuple(p.reaction);
+                    const auto q = p.pose.quaternion;
+                    d["quaternion"] = py::make_tuple(q.x, q.y, q.z, q.w);
+                    out.append(d);
+                }
+                return out;
+            })
             .def_property_readonly("tears", &Grasp::tears);
         world_class.def_property_readonly("grasp", [](World& w) { return w.find<Grasp>(); },
                                           py::return_value_policy::reference_internal);

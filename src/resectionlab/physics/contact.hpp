@@ -136,6 +136,7 @@ public:
         std::int64_t cell = 0;
         Vec3 world;                   // the sample's deformed position when the row was made
         Vec3 normal;                  // the row's normal
+        std::uint64_t placedId = 0;   // a self-retained tool after exchange, slot is its last owner
     };
     const std::vector<RowSource>& row_sources(int region) const;
 
@@ -167,7 +168,7 @@ private:
                std::int64_t* substeps, bool* stopped) const;
     void follow(World& world);
     void soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows, std::vector<RowSource>& sources,
-                   HandContact& c) const;
+                   HandContact& c, const std::vector<ToolSolid>& solids) const;
 
     std::shared_ptr<const Scene> scene_;
     ContactParameters params_;

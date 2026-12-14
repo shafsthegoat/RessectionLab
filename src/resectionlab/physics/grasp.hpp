@@ -28,16 +28,32 @@ struct Grip {
     bool holding() const { return !kind.empty(); }
 };
 
+// An arm carries a tool independently of either hand. The archived id survives handoff.
+// holdingForceN (5 N), armMobilityMmPerNs (100 mm/(N s)) and pickupRadiusMm (3 mm)
+// are assumed research instrument numbers. Overload yields along the reaction at up to the steering cap.
+struct PlacedTool {
+    std::uint64_t id = 0;
+    std::string instrument;
+    int owner = 0;
+    bool attached = true, yielded = false;
+    Pose pose;
+    double aperture = 0., limit = 0.;
+    Vec3 reaction;
+};
+
 class Grasp final : public Family {
 public:
     std::string name() const override { return "grasp"; }
-    std::uint32_t version() const override { return 1; }
+    std::uint32_t version() const override { return 2; }
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void before_hands(World&, double) override;
     void after_hands(World&, double) override;
     void after_families(World&, double) override;
     const Grip& hand(int slot) const { return grips_.at(slot); }
+    void prepare_contact(World&, double dt);
+    const auto& placed() const { return placed_; }
+    const PlacedTool* attached(int slot) const;
     std::uint64_t tears() const { return tears_; }
 
 private:
@@ -45,7 +61,8 @@ private:
     std::string close(World&, int slot, double previous);
     void constrain(World&, int slot, double dt);
     std::array<Grip, 2> grips_;
-    std::uint64_t tears_ = 0;
+    std::uint64_t tears_ = 0, nextId_ = 1;
+    std::vector<PlacedTool> placed_;
     std::array<double, 2> previous_{};  // scratch for this tick only
 };
 

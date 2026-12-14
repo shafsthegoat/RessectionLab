@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "grasp.hpp"
 #include "soft.hpp"
 #include "tools.hpp"
 
@@ -552,6 +553,11 @@ void Contact::follow(World& world) {
             tip = h.position;
         }
     }
+    if (const auto* grasp = world.find<Grasp>()) for (const auto& p : grasp->placed()) if (!p.attached) {
+        const auto& shape = scene_->instrument(p.instrument)->shape;
+        for (const auto& s : tool_solids(shape, p.pose, p.aperture)) tools.push_back({s.a, s.b, s.radius});
+        if (farthest < 0.) tip = p.pose.position;
+    }
     if (tools.empty()) return;
     // Keep the snapped support box, extending it along both shafts even while the box stays still.
     if (!boxDeclared_ || (farthest > 0. && (std::fabs(tip.x - boxCentre_.x) > params_.recentreMm ||
@@ -568,12 +574,9 @@ void Contact::follow(World& world) {
 }
 
 void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows,
-                        std::vector<RowSource>& sources, HandContact& c) const {
+                        std::vector<RowSource>& sources, HandContact& c, const std::vector<ToolSolid>& solids) const {
     const auto& grid = *world.find<MaterialGrid>();
     const auto& soft = *world.find<Soft>();
-    const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
-    const auto& shape = world.tool_shape(slot);
-    const auto solids = tool_solids(shape, c.actual, hand.aperture(shape));
     if (solids.empty() || activeGids_[static_cast<std::size_t>(region)].empty()) return;
     const auto& in = soft.region_input(region);
     double young = 0.;
@@ -739,12 +742,14 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     sources.insert(sources.end(), where.begin(), where.end());
 }
 
-void Contact::after_hands(World& world, double) {
+void Contact::after_hands(World& world, double dt) {
     const double t0 = now_ms();
     timing_ = Timing();
     auto* grid = world.find<MaterialGrid>();
     auto* soft = world.find<Soft>();
     if (!grid) return;
+    auto* grasp = world.find<Grasp>();
+    if (grasp) grasp->prepare_contact(world, dt);
     auto& hands = world.hands();
     const std::uint64_t tick = world.clock().ticks + 1;
     auto& outcomes = world.pending().outcomes;
@@ -769,7 +774,12 @@ void Contact::after_hands(World& world, double) {
     follow(world);
     // The soft regions' active elements (after a re-declared box), for the stiff/soft classification.
     activeGids_.clear();
-    const bool tracking = hands_[0].tracking || hands_[1].tracking;
+    std::vector<ToolSolid> parked;
+    if (grasp) for (const auto& p : grasp->placed()) if (!p.attached) {
+        const auto solids = tool_solids(scene_->instrument(p.instrument)->shape, p.pose, p.aperture);
+        parked.insert(parked.end(), solids.begin(), solids.end());
+    }
+    const bool tracking = hands_[0].tracking || hands_[1].tracking || !parked.empty();
     if (soft && tracking) {
         // A manual region also needs to see grid edits before the stiff/soft classification.
         soft->sync(world);
@@ -793,7 +803,8 @@ void Contact::after_hands(World& world, double) {
         // The admittance along the tissue's reaction (the last solve's): where the hand's spring balances it.
         Pose target = command;
         const double push = norm(c.softForce);
-        if (push > 0.) {
+        if (grasp && grasp->attached(slot)) target = grasp->attached(slot)->pose;
+        else if (push > 0.) {
             const Vec3 d = c.softForce * (-1. / push);   // into the tissue
             const double K = c.stiffnessEstimate;
             const double a0 = dot(c.actual.position, d), cc = dot(command.position, d);
@@ -811,6 +822,11 @@ void Contact::after_hands(World& world, double) {
         c.candidates = 0;
         const int other = 1 - slot;
         const auto* otherSolids = hands_[static_cast<std::size_t>(other)].tracking ? &posedSolids[static_cast<std::size_t>(other)] : nullptr;
+        auto obstacles = parked;
+        if (!parked.empty()) {
+            if (otherSolids) obstacles.insert(obstacles.end(), otherSolids->begin(), otherSolids->end());
+            otherSolids = &obstacles;
+        }
         // The sweep in chunks of at most SWEEP_CHUNK_MM of travel, each with the stiff samples its motion can reach:
         // a command held far ahead of a blocked tool does not gather the material of its whole offset.
         std::vector<Sample> stiff;
@@ -894,9 +910,16 @@ void Contact::after_hands(World& world, double) {
             for (int slot = LEFT; slot <= RIGHT; ++slot) {
                 ranges_[r][static_cast<std::size_t>(slot)] = rows.size();
                 auto& c = hands_[static_cast<std::size_t>(slot)];
-                if (c.tracking) soft_rows(world, slot, static_cast<int>(r), rows, sources_[r], c);
+                if (c.tracking) soft_rows(world, slot, static_cast<int>(r), rows, sources_[r], c, posedSolids[slot]);
             }
             ranges_[r][2] = rows.size();
+            if (grasp) for (const auto& p : grasp->placed()) if (!p.attached) {
+                const auto begin = rows.size();
+                HandContact extra;
+                soft_rows(world, p.owner, static_cast<int>(r), rows, sources_[r], extra,
+                          tool_solids(scene_->instrument(p.instrument)->shape, p.pose, p.aperture));
+                for (auto i = begin; i < rows.size(); ++i) sources_[r][i].placedId = p.id;
+            }
             if (!rows.empty() || ownsRows_[r]) {
                 soft->set_contacts(static_cast<int>(r), rows);
                 ownsRows_[r] = !rows.empty();
@@ -918,7 +941,7 @@ void Contact::after_families(World& world, double) {
         for (std::size_t r = 0; r < ranges_.size() && r < soft->region_count(); ++r) {
             if (ranges_[r][2] == 0) continue;
             const auto& report = soft->report(static_cast<int>(r));
-            if (report.contactForces.size() != ranges_[r][2]) continue;   // the rows were replaced by someone else
+            if (report.contactForces.size() != sources_[r].size()) continue;   // the rows were replaced by someone else
             for (int slot = LEFT; slot <= RIGHT; ++slot) {
                 const auto& c = hands_[static_cast<std::size_t>(slot)];
                 const auto end = slot == LEFT ? ranges_[r][1] : ranges_[r][2];
