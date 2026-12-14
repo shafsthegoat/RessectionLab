@@ -460,7 +460,7 @@ def test_drop_on_prepared_anatomy():
     # The prepared start's +k points up. Find a flat, retained, static patch on the upper envelope.
     up = scene.affine[:3, 2]
     np.testing.assert_allclose(up, -np.array(scene.gravityRasMPerS2)/G, atol=1e-10)
-    np.testing.assert_allclose(w.soft.parameters['gravity'], scene.gravityRasMPerS2)
+    assert 'gravity' not in w.soft.parameters   # the soft family reads World::gravity(), it holds no copy
     top = labels.shape[2]-1-np.argmax(labels[:, :, ::-1] != 0, axis=2)
     flat = (maximum_filter(top, size=3) == minimum_filter(top, size=3)) & (top < labels.shape[2]-1)
     full = np.iinfo(np.uint64).max

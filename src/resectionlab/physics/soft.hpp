@@ -30,11 +30,27 @@
 // at u: (M / h^2 + K(R) + S) u' = f_rot + f_mem + f_ext + M / h^2 (u + h v) + M g + S t, solved to the declared
 // relative residual by conjugate gradients with a piece-aware multigrid preconditioner (soft_solver.hpp), warm-started
 // from the Galerkin projection on u + h v and the last four solutions (kept in the state). Then v = (u' - u) / h, the Prony memories update, the exposure ledger accumulates.
-// Mass (per-label density, kg/m^3) and gravity (m/s^2, RAS) are parameters, both zero by default: the quasi-static
-// retained law. An unconverged step is accepted and flagged in the tick report (and counted in the state).
+// An unconverged step is accepted and flagged in the tick report (and counted in the state).
+//
+// WEIGHT (phase 3). Gravity is the world's one vector (``World::gravity()``, the scene's posture in RAS; never the
+// camera); the family holds no copy of its own. Density is per label, from the scene's label table
+// (``densityKgPerM3``; a label without one is massless and its region keeps the quasi-static law). Inertia is the full
+// lumped mass M = rho V. The body force is the EFFECTIVE weight: (rho - rho_fluid) V g while the region is
+// ``submerged`` in the fluid its input declares (``immersionDensityKgPerM3``: the brain floats in cerebrospinal
+// fluid), rho V g otherwise; a region starts submerged when it declares a fluid, and draining the field
+// (``set_submerged(region, false)``) puts the full weight on it at once, which is real brain shift. SETTLE: when a
+// region with weight becomes active (its first pieces after having none) it is first brought to static equilibrium
+// under its body force (no inertia, equilibrium moduli, components without support held; fixed-point passes on the
+// lagged rotations to 1e-6 of the largest displacement), velocities zero. The settled field is the state the tick
+// starts from, the state a snapshot carries and what is published and collided with. While nothing acts on a settled
+// region (no load, hold, Dirichlet or contact row, no topology change) the tick does not re-solve it. Elements added to
+// an active region later start at zero displacement and join through the dynamics (a transient of the order of the
+// settle displacement).
 //
 // SUPPORT. Far field: nodes of piece faces on the boundary of the active set where retained region material
 // continues get an isotropic spring k = c mu A / (4 r) (r from the declared centre, at least one element edge).
+// Tied (phase 3): piece faces touching, the same way, a retained static cell of a ``tiedLabels`` label get an isotropic
+// penalty k = tiedPenaltyRatio mu A / (4 height) I: an attached layer (scalp on bone, dura on the inner table).
 // Sliding: piece faces whose sub-samples touch, across the element face, a cell of a sliding label that still holds
 // material and belongs to the static anatomy (grid owner 0) get a normal-only penalty k = ratio mu A / (4 height)
 // n n^T on their four nodes. Both carry the instantaneous modulus factor 1 + sum gamma_b r_b, as revision 4. A connected component with no support at all (and no mass)
@@ -72,7 +88,6 @@ constexpr const char* FIELD_PIAL = "sourcePialBoundaryV1";
 constexpr const char* FIELD_DEFORMATION = "deformation";
 
 struct SoftParameters {
-    Vec3 gravity;                  // m/s^2 in RAS+ (zero: no body force)
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
     std::int32_t contactRounds = 24;  // at most six predictors, then settle the pressure set
@@ -133,6 +148,9 @@ struct RegionReport {
     bool installed = false, lateInstall = false, preparedGraph = false;
     std::int64_t elements = 0, pieces = 0, nodes = 0, splitElements = 0, heldNodes = 0, fixedDofs = 0;
     double maxDisplacementMm = 0.;
+    // The region's last settle (at activation or ``settle``): fixed-point passes, largest displacement, wall time.
+    std::int32_t settlePasses = 0;
+    double settleMaxMm = 0., settleMs = 0.;
     std::vector<Reaction> holds, loads, dirichlet;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;
@@ -158,7 +176,7 @@ struct ElementStrain {
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 4;   // 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 5;   // 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
@@ -181,6 +199,10 @@ public:
     // Density (kg/m^3) of each of the region's labels (parallel to its labels); all zero by default.
     void set_density(int region, const std::vector<double>& density);
     const std::vector<double>& density(int region) const;
+    // Immersion in the region's declared fluid (buoyancy) and an explicit settle under the body force.
+    void set_submerged(int region, bool submerged);
+    bool submerged(int region) const;
+    void settle(World& world, int region);
 
     // --- active set (between ticks; the topology is rebuilt on the next tick or query) ---
     void declare(int region, Vec3 centre, Vec3 half);

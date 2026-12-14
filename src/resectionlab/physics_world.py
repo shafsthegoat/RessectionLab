@@ -154,9 +154,10 @@ def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     native = _required()
     scene = engine.scene
     cutting = cutting_properties(engine)
+    density = density_properties(engine)
     regions = [{'id': int(region['id']), 'material': str(region['material']),
                 **{key: value for key, value in region.items() if key not in ('id', 'material')},
-                **cutting.get(int(region['id']), {})}
+                **cutting.get(int(region['id']), {}), **density.get(int(region['id']), {})}
                for region in scene.regions]
     instruments = [_instrument_input(engine, name, tool) for name, tool in engine.tools.items()]
     grid = material_input(engine, cache=cache) if material else None
@@ -260,6 +261,14 @@ ULTRASONIC_PROVENANCE = {
 }
 
 
+def _brain_labels(engine):
+    try:
+        return {label for region in soft_input(engine)['regions'] if region['name'] == 'brain'
+                for label in region['labels']}
+    except (IndexError, KeyError, AttributeError, ValueError):
+        return set()
+
+
 def cutting_class(region, brain_labels=()):
     """The cutting parameter class of a scene region (Python only: the native law sees numbers)."""
     material, name = str(region['material']), str(region.get('name', '')).lower()
@@ -282,10 +291,7 @@ def cutting_properties(engine):
     from . import surgical_cusa_v4 as cusa
     from . import surgical_tissue_mechanics_v4 as v4
     scene = engine.scene
-    try:
-        brain = set(soft_input(engine)['regions'][0]['labels'])
-    except (IndexError, KeyError, AttributeError, ValueError):
-        brain = set()
+    brain = _brain_labels(engine)
     mechanics = (getattr(engine, 'state', None) or {}).get(v4.FIELD) or {}
     law = {**v4._LAW, **(mechanics.get('material') or {})}
     profile = cusa.profile(engine) if cusa.PROPERTY in getattr(scene, 'properties', {}) else None
@@ -325,6 +331,45 @@ def ultrasonic_numbers(engine):
             'suctionDrawMm': float(declaration['suctionDrawMm'])}
 
 
+# --- unit P3a: weight (physics/soft.hpp WEIGHT, physics/rigid.hpp) ----------------------------------------------------
+# Density per cutting class, kg/m^3: (value, provenance). 'posture:tissue' and 'posture:fluid' read the start's posture
+# record (``patientPosition.tissueDensityKgPerM3`` and ``fluidDensityKgPerM3``, defaults 1040 and 1060 there); a start
+# without a posture has no gravity, and its labels get no density (no weight, no inertia: the quasi-static law).
+DENSITY_PARAMETERS = {
+    'brain': ('posture:tissue', 'patientPosition.tissueDensityKgPerM3 of the start (soft tissue, 1040 by default; '
+                                'surgical_position, unmeasured research posture)'),
+    'scalp': ('posture:tissue', 'patientPosition.tissueDensityKgPerM3 of the start (soft tissue)'),
+    'dura': ('posture:tissue', 'patientPosition.tissueDensityKgPerM3 of the start (soft tissue)'),
+    'vessel': ('posture:fluid', 'patientPosition.fluidDensityKgPerM3 of the start (blood-filled vessel, 1060 by default)'),
+    'bone': (1920., ASSUMED + ': cortical bone 1.92 g/cm^3 (ICRU Report 44 tissue composition, as recalled, not re-read); '
+                    'diploe gets the same value (its lower cancellous density NOT MEASURED here)'),
+}
+DENSITY_PARAMETERS['tumour'] = DENSITY_PARAMETERS['brain']
+DENSITY_PARAMETERS['membrane'] = DENSITY_PARAMETERS['dura']
+# The brain floats in cerebrospinal fluid: its region is immersed at the start (soft.hpp WEIGHT, buoyancy).
+CSF_DENSITY = (1000.59, 'verified-from-secondary: mean CSF density 1.00059 +/- 0.00020 g/ml at 37 C, 131 surgical '
+                        'patients (Lui, Polis, Cicutti 1998, Can J Anaesth 45:297, abstract as quoted by a search '
+                        'summary; 1.00054 g/ml in Schiffer 1999, Br J Anaesth 83:943); the brief\'s 1007 kg/m^3 is not '
+                        'supported by these measurements')
+
+
+def density_properties(engine):
+    """{label: {'densityKgPerM3': value}} from the start's posture and DENSITY_PARAMETERS ({} without a posture)."""
+    position = (getattr(engine, 'state', None) or {}).get('patientPosition')
+    if position is None:
+        return {}
+    brain = _brain_labels(engine)
+    posture = {'posture:tissue': float(position.get('tissueDensityKgPerM3', 1040.)),
+               'posture:fluid': float(position.get('fluidDensityKgPerM3', 1060.))}
+    out = {}
+    for region in engine.scene.regions:
+        entry = DENSITY_PARAMETERS.get(cutting_class(region, brain))
+        if entry is not None:
+            value = entry[0]
+            out[int(region['id'])] = {'densityKgPerM3': float(posture.get(value, value))}
+    return out
+
+
 SOFT_MATERIALS = ('soft_tissue', 'brain', 'tumor')     # the Python Hex8's soft classes (surgical_tissue_mechanics_v3)
 SLIDING_MATERIALS = ('bone', 'dura')
 
@@ -356,7 +401,8 @@ def soft_input(engine):
                      if region['material'] in SLIDING_MATERIALS
                      or (region['material'] == 'membrane' and 'dura' in str(region.get('name', '')).lower()))
     provenance = {**v4.PROVENANCE, 'slidingLabels': 'bone and dura labels (class bone or dura, or a membrane named dura)',
-                  'brainLabels': 'soft and tumour labels of the registered pial boundary regions'}
+                  'brainLabels': 'soft and tumour labels of the registered pial boundary regions',
+                  'immersionDensityKgPerM3': CSF_DENSITY[1]}
     regions = [{'name': 'brain', 'labels': soft, 'youngPa': young, 'poissonRatio': float(law['poissonRatio']),
                 'prony': [[float(r), float(t)] for r, t in law['prony']],
                 'robinCoefficient': float(law['robinCoefficient']),
@@ -365,6 +411,7 @@ def soft_input(engine):
                 'contusionStrain': float(law['contusionStrain']),
                 'contusionDoseStrainSeconds': float(law['contusionDoseStrainSeconds']),
                 'tensileTearStrain': float(law['tensileTearStrain']),
+                'immersionDensityKgPerM3': CSF_DENSITY[0],
                 'provenanceJson': json.dumps(provenance, sort_keys=True)}] if soft else []
     out = {'regions': regions}
     try:
@@ -375,6 +422,68 @@ def soft_input(engine):
         vertices = np.asarray(surface.motion_vertices, np.int64)
         out['pialVertices'] = vertices.astype(np.uint32)
         out['pialIjk'] = np.ascontiguousarray(surface.ijk[vertices], dtype=np.float32)
+    return out
+
+
+# --- unit P3a stage 2: scalp and dura as deformable layers (physics/soft.hpp, one region each) -------------------------
+# (value, provenance). Equilibrium moduli from the manifest's verified tension cases; everything else assumed-research.
+LAYER_PARAMETERS = {
+    'scalp': {
+        'youngPa': (22.5e6, 'verified-from-source: native scalp elastic modulus 22.5 +/- 5.1 MPa in uniaxial tension '
+                            '(Zwirner 2020, manifest case A3); no layer-resolved values (skin, subcutis, galea NOT '
+                            'MEASURED), so every scalp label takes it'),
+        'poissonRatio': (.45, ASSUMED + ': nearly incompressible soft tissue; scalp Poisson ratio NOT MEASURED'),
+        'prony': ([], ASSUMED + ': no viscoelastic term (elastic layer); scalp relaxation NOT MEASURED here'),
+        'tensileTearStrain': (.183, 'verified-from-source: strain at maximum force 18.3 +/- 3.4 % (Zwirner 2020, A3)'),
+        'cellsPerElement': (2, 'element edge of two source cells (the scalp is 4 to 8 cells thick on PTNT_9458)'),
+        'tiedLabels': ('bone', ASSUMED + ': tied to the pericranium and bone until the bone across is cut away or moves '
+                               'with a body (the subgaleal plane is not represented; elevation NOT MODELLED)'),
+    },
+    'dura': {
+        'youngPa': (70e6, 'verified-from-source: temporal dura elastic modulus 70 +/- 44 MPa in uniaxial tension '
+                          '(Zwirner 2019, manifest case A2a)'),
+        'poissonRatio': (.45, ASSUMED + ': dura Poisson ratio NOT MEASURED'),
+        'prony': ([], ASSUMED + ': no viscoelastic term (elastic layer); dura relaxation NOT MEASURED here'),
+        'tensileTearStrain': (.11, 'verified-from-source: strain at maximum force 11 +/- 3 % (Zwirner 2019, A2a; the '
+                                   'paper also quotes 15 %)'),
+        'cellsPerElement': (1, 'element edge of one source cell: the dura label is one cell thick (0.68 mm measured, '
+                               'A2a)'),
+        'tiedLabels': ('bone', ASSUMED + ': tied to the inner table everywhere it touches bone; the real attachment '
+                               '(firm at sutures, separable elsewhere) is UNKNOWN for this patient'),
+    },
+}
+LAYER_COMMON = {
+    'robinCoefficient': (1.5, 'the brain region\'s far-field constant (revision 4), assumed-research for a layer'),
+    'slidingPenaltyRatio': (100., 'the brain region\'s support penalty ratio, assumed-research'),
+    'tiedPenaltyRatio': (100., ASSUMED + ': the support penalty ratio of the sliding support, applied to all components'),
+    'contusionStrain': (1e9, 'not applicable: no contusion evidence for scalp or dura (NOT MEASURED); ledger off'),
+}
+
+
+def layer_regions(engine, brain=()):
+    """The scalp and dura soft regions (``LAYER_PARAMETERS``): scalp labels are the soft-tissue labels outside the
+    brain, dura the dura class (a membrane named dura). Neither is immersed: they carry their full weight in air."""
+    scene = engine.scene
+    by_class = {}
+    for region in scene.regions:
+        by_class.setdefault(cutting_class(region, brain), []).append(int(region['id']))
+    bone = sorted(by_class.get('bone', []))
+    out = []
+    for name, classes in (('scalp', ('scalp',)), ('dura', ('dura',))):
+        labels = sorted(label for cls in classes for label in by_class.get(cls, []))
+        if not labels:
+            continue
+        table = LAYER_PARAMETERS[name]
+        provenance = {key: text for key, (_, text) in {**table, **LAYER_COMMON}.items()}
+        out.append({'name': name, 'labels': labels, 'youngPa': [float(table['youngPa'][0])] * len(labels),
+                    'poissonRatio': float(table['poissonRatio'][0]), 'prony': list(table['prony'][0]),
+                    'robinCoefficient': LAYER_COMMON['robinCoefficient'][0],
+                    'slidingPenaltyRatio': LAYER_COMMON['slidingPenaltyRatio'][0], 'slidingLabels': [],
+                    'tiedPenaltyRatio': LAYER_COMMON['tiedPenaltyRatio'][0], 'tiedLabels': bone,
+                    'cellsPerElement': int(table['cellsPerElement'][0]),
+                    'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
+                    'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
+                    'provenanceJson': json.dumps(provenance, sort_keys=True)})
     return out
 
 

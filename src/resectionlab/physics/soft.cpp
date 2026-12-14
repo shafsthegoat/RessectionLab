@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -38,12 +39,12 @@ struct Piece {
     std::int64_t count = 0;
     std::vector<std::uint64_t> bits;
     std::vector<LabelCount> labels;   // retained samples per label slot, ascending slots
-    double stiffness = 1., mu = 0., kappa = 0., massKg = 0.;
+    double stiffness = 1., mu = 0., kappa = 0., massKg = 0., weightKg = 0.;   // weight: buoyant (effective) mass
     std::array<std::int32_t, 8> nodes{};
     // Runtime links use stable slots; nodes[] and the order of pieces stay dense and canonical for arithmetic.
     std::int32_t slot = -1;
     std::vector<std::pair<int, std::int32_t>> links;   // (positive axis, neighbour slot)
-    unsigned farFaces = 0, slidingFaces = 0;
+    unsigned farFaces = 0, slidingFaces = 0, tiedFaces = 0;
     std::vector<double> z;            // branches x 24
 };
 
@@ -76,6 +77,7 @@ struct Soft::Impl {
         hex8::Reference ref;
         std::vector<std::int16_t> slot;      // label -> index in in->labels, -1
         std::vector<std::uint8_t> sliding;   // label -> 1 when a sliding label
+        std::vector<std::uint8_t> tied;      // label -> 1 when a tied label
         std::vector<double> muFull;          // per slot, N/mm^2
         std::vector<double> ratios, taus;
         std::array<Vec3, 3> normal{};
@@ -88,6 +90,12 @@ struct Soft::Impl {
         Decision pending;
         // --- state ---
         std::vector<double> density;         // per slot, kg/m^3
+        bool submerged = false;              // immersed in the region's declared fluid (buoyancy)
+        bool settleDue = true;               // settle under the body force when the region next becomes active
+        bool atRest = false;                 // u is the settled equilibrium and nothing has acted since
+        double settleMaxMm = 0.;             // the last settle: largest nodal displacement and fixed-point passes
+        std::int32_t settlePasses = 0;
+        double settleMs = 0.;                // derived (wall time of the last settle; not archived)
         bool declared = false, automatic = false;
         Vec3 centre, half;
         std::vector<Piece> pieces;           // canonical (gid, anchor)
@@ -115,7 +123,7 @@ struct Soft::Impl {
         std::vector<Vec3> nodeRest;
         std::vector<double> robin;              // per node, N/mm
         std::vector<M3> slide;                  // per node
-        std::vector<double> nodeMassKg;
+        std::vector<double> nodeMassKg, nodeWeightKg;
         std::vector<std::int32_t> component;    // per node
         std::vector<std::uint8_t> componentStatic;   // supported by far field or sliding
         std::vector<std::vector<std::int32_t>> compPieces, compNodes;   // per component, ascending
@@ -187,6 +195,8 @@ struct Soft::Impl {
                     if (i >= sh[0] || j >= sh[1] || k >= sh[2]) continue;
                     const std::int64_t cell = cell_of(i, j, k);
                     if (R.slot[labels[static_cast<std::size_t>(cell)]] < 0) continue;
+                    // A cell owned by a body (a parked flap, a fallen fragment) is not where the grid holds it.
+                    if (grid.owner(cell)) continue;
                     const std::uint64_t mask = grid.mask(cell);
                     if (!mask) continue;
                     for (int sub = 0; sub < 64; ++sub)
@@ -300,6 +310,9 @@ struct Soft::Impl {
         for (const auto& lc : p.labels) rho += R.density[static_cast<std::size_t>(lc.slot)] * static_cast<double>(lc.count);
         const double samples = static_cast<double>(R.m) * R.m * R.m;
         p.massKg = rho / samples * R.ref.volume * 1e-9;   // (kg/m^3) x mm^3 x retained fraction
+        // Buoyancy: the body force of an immersed piece is its weight less the weight of the fluid it displaces.
+        const double fluid = R.submerged ? R.in->immersionDensityKgPerM3 * static_cast<double>(p.count) : 0.;
+        p.weightKg = (rho - fluid) / samples * R.ref.volume * 1e-9;
     }
 
     // Whether a sample of ``a`` on its face layer (axis, high side) faces a retained sample of ``b`` on its low side.
@@ -784,7 +797,7 @@ struct Soft::Impl {
         const auto& labels = scene->labels();
         const auto& sh = scene->shape();
         const auto e = eijk(R, p.gid);
-        p.farFaces = p.slidingFaces = 0;
+        p.farFaces = p.slidingFaces = p.tiedFaces = 0;
         for (int axis = 0; axis < 3; ++axis)
             for (int side = 0; side < 2; ++side) {
                 const unsigned face = 1u << (2 * axis + side);
@@ -800,10 +813,13 @@ struct Soft::Impl {
                     }
                 }
                 // Sliding: a retained face sample whose neighbouring source cell across the face is a sliding label.
-                bool touch = false;
+                // Tied: the same with a tied label.
+                bool touch = false, tie = false;
+                const bool wantSlide = !R.in->slidingLabels.empty(), wantTie = !R.in->tiedLabels.empty();
+                const auto done = [&] { return (touch || !wantSlide) && (tie || !wantTie); };
                 const int layer = side ? R.m - 1 : 0;
-                for (int i = 0; i < R.m && !touch; ++i)
-                    for (int j = 0; j < R.m && !touch; ++j) {
+                for (int i = 0; i < R.m && !done(); ++i)
+                    for (int j = 0; j < R.m && !done(); ++j) {
                         int x[3];
                         const int o1 = axis == 0 ? 1 : 0, o2 = axis == 2 ? 1 : 2;
                         x[axis] = layer; x[o1] = i; x[o2] = j;
@@ -814,20 +830,25 @@ struct Soft::Impl {
                         const auto across = cell_of(cell[0], cell[1], cell[2]);
                         // Only retained static anatomy supports: removed material and material owned by a
                         // body (an opened dura flap, a parked bone flap) do not.
-                        if (R.sliding[labels[static_cast<std::size_t>(across)]] && grid.mask(across) && !grid.owner(across))
-                            touch = true;
+                        const auto acrossLabel = labels[static_cast<std::size_t>(across)];
+                        if ((R.sliding[acrossLabel] || R.tied[acrossLabel]) && grid.mask(across) && !grid.owner(across)) {
+                            touch = touch || R.sliding[acrossLabel];
+                            tie = tie || R.tied[acrossLabel];
+                        }
                     }
                 if (touch) p.slidingFaces |= face;
+                if (tie) p.tiedFaces |= face;
             }
     }
 
     void sum_support(Region& R, std::size_t n) const {
         auto& s = R.slide[n];
         s = {};
-        double muArea = 0., massKg = 0.;
+        double muArea = 0., massKg = 0., weightKg = 0.;
         for (auto [slot, c] : R.incident[R.nodeSlot[n]]) {
             const auto& p = R.pieces[R.pieceIndex[slot]];
             massKg += p.massKg / 8.;
+            weightKg += p.weightKg / 8.;
             for (int a = 0; a < 3; ++a) {
                 const unsigned face = 1u << (2 * a + hex8::CORNER[c][a]);
                 if (p.farFaces & face) muArea += p.mu * R.area[a] / 4.;
@@ -838,9 +859,14 @@ struct Soft::Impl {
                     for (int i = 0; i < 3; ++i)
                         for (int j = 0; j < 3; ++j) s[3 * i + j] += k * nv[i] * nv[j];
                 }
+                if (p.tiedFaces & face) {
+                    const double k = R.in->tiedPenaltyRatio * p.mu * R.area[a] / R.height[a] / 4.;
+                    for (int i = 0; i < 3; ++i) s[4 * i] += k;
+                }
             }
         }
         R.nodeMassKg[n] = massKg;
+        R.nodeWeightKg[n] = weightKg;
         R.robin[n] = muArea > 0. ? R.in->robinCoefficient * muArea / std::max(norm(R.nodeRest[n] - R.centre), R.edgeMax) : 0.;
     }
 
@@ -850,6 +876,7 @@ struct Soft::Impl {
         R.robin.resize(N);
         R.slide.resize(N);
         R.nodeMassKg.resize(N);
+        R.nodeWeightKg.resize(N);
         R.incident.resize(std::max(N, R.incident.size()));
         for (auto& list : R.incident) list.clear();
         for (const auto& p : R.pieces)
@@ -934,6 +961,7 @@ struct Soft::Impl {
         next->half = R.pending.half;
         next->declared = next->automatic = true;
         next->density = R.density;
+        next->submerged = R.submerged;
         next->candidates = R.pending.ids;
         next->syncedRevision = grid.revision();
         std::set_symmetric_difference(R.candidates.begin(), R.candidates.end(), next->candidates.begin(),
@@ -1023,6 +1051,8 @@ struct Soft::Impl {
         T.contacts = std::move(R.contacts);
         T.exposure = std::move(R.exposure);
         T.unconverged = R.unconverged;
+        T.settleDue = R.settleDue;
+        T.atRest = false;
         T.pubPialKeys = std::move(R.pubPialKeys);
         T.pubPialRows = std::move(R.pubPialRows);
         T.pubDefKeys = std::move(R.pubDefKeys);
@@ -1055,9 +1085,10 @@ struct Soft::Impl {
                 edit(T, grid, since.cells);
                 T.syncedRevision = grid.revision();
             }
-            const bool newMass = T.density != R.density;
+            const bool newMass = T.density != R.density || T.submerged != R.submerged;
             if (newMass) {
                 T.density = R.density;
+                T.submerged = R.submerged;
                 for (auto& p : T.pieces) mass(T, p);
             }
             std::vector<std::uint8_t> affected(T.nodeLattice.size(), newMass);
@@ -1533,7 +1564,11 @@ struct Soft::Impl {
         return true;
     }
 
-    void step(Region& R, double dt, const SoftParameters& params) {
+    static constexpr double SETTLE_SECONDS = 1.;
+    // One tick (``statics`` false) or one iterate of the settle (``statics`` true: a proximal step of SETTLE_SECONDS
+    // about the last iterate, no viscous terms, the equilibrium moduli, components without support held, velocities
+    // zero, no Prony update or exposure).
+    void step(Region& R, double dt, const SoftParameters& params, Vec3 gravity, bool statics = false) {
         auto& rep = R.report;
         rep = RegionReport();
         rep.region = R.in->name;
@@ -1566,8 +1601,8 @@ struct Soft::Impl {
         // Exactly at rest with nothing applied: the step would return the same zeros (R = I, b = 0, x = 0, z = 0);
         // skip it.
         if (R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && R.contacts.empty() &&
-            ((params.gravity.x == 0. && params.gravity.y == 0. && params.gravity.z == 0.) ||
-             std::all_of(R.nodeMassKg.begin(), R.nodeMassKg.end(), [](double m) { return m == 0.; })) &&
+            ((gravity.x == 0. && gravity.y == 0. && gravity.z == 0.) ||
+             std::all_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double m) { return m == 0.; })) &&
             std::all_of(R.u.begin(), R.u.end(), [](double v) { return v == 0.; }) &&
             std::all_of(R.v.begin(), R.v.end(), [](double v) { return v == 0.; }) &&
             std::all_of(R.pieces.begin(), R.pieces.end(), [](const Piece& p) {
@@ -1579,7 +1614,7 @@ struct Soft::Impl {
         rep.solved = true;
         std::vector<double> gamma(B);
         double gsum = 0.;
-        for (std::size_t b = 0; b < B; ++b) {
+        for (std::size_t b = 0; b < B && !statics; ++b) {
             gamma[b] = R.taus[b] / (R.taus[b] + dt);
             gsum += gamma[b] * R.ratios[b];
         }
@@ -1613,13 +1648,17 @@ struct Soft::Impl {
         S.supportScale = 1. + gsum;
         S.diag.assign(N, 0.);
         for (std::size_t n = 0; n < N; ++n) {
-            const double m = R.nodeMassKg[n] * 1e-3 / h2;   // N/mm
+            // The settle keeps a proximal inertia term on a pseudo-time step of SETTLE_SECONDS about the last iterate
+            // (no velocity): it vanishes at the fixed point, and the operator stays the one the solver is built for.
+            const double m = R.nodeMassKg[n] * 1e-3 / (statics ? SETTLE_SECONDS * SETTLE_SECONDS : h2);   // N/mm
             S.diag[n] = m + S.supportScale * R.robin[n];
-            if (m > 0.) {
-                for (int i = 0; i < 3; ++i) rhs[3 * n + static_cast<std::size_t>(i)] += m * (R.u[3 * n + static_cast<std::size_t>(i)] + dt * R.v[3 * n + static_cast<std::size_t>(i)]);
-                rhs[3 * n] += R.nodeMassKg[n] * params.gravity.x;
-                rhs[3 * n + 1] += R.nodeMassKg[n] * params.gravity.y;
-                rhs[3 * n + 2] += R.nodeMassKg[n] * params.gravity.z;
+            if (m > 0.)
+                for (int i = 0; i < 3; ++i) rhs[3 * n + static_cast<std::size_t>(i)] += m * (R.u[3 * n + static_cast<std::size_t>(i)] + (statics ? 0. : dt * R.v[3 * n + static_cast<std::size_t>(i)]));
+            // The body force: the node's effective (buoyant) mass in the world's one gravity vector (kg m/s^2 = N).
+            if (R.nodeWeightKg[n] != 0.) {
+                rhs[3 * n] += R.nodeWeightKg[n] * gravity.x;
+                rhs[3 * n + 1] += R.nodeWeightKg[n] * gravity.y;
+                rhs[3 * n + 2] += R.nodeWeightKg[n] * gravity.z;
             }
         }
         // Loads, holds and contacts.
@@ -1714,7 +1753,7 @@ struct Soft::Impl {
             }
         }
         for (std::size_t n = 0; n < N; ++n) {
-            if (anchored[static_cast<std::size_t>(R.component[n])] || R.nodeMassKg[n] > 0.) continue;
+            if (anchored[static_cast<std::size_t>(R.component[n])] || (!statics && R.nodeMassKg[n] > 0.)) continue;
             ++rep.heldNodes;
             for (int i = 0; i < 3; ++i) {
                 S.fixed[3 * n + static_cast<std::size_t>(i)] = 1;
@@ -1900,9 +1939,9 @@ struct Soft::Impl {
         if (!rep.converged) ++R.unconverged;
         // Commit: velocity, memories (with the lagged rotations), displacement.
         for (std::size_t i = 0; i < 3 * N; ++i) {
-            R.v[i] = (x[i] - R.u[i]) / dt;
+            R.v[i] = statics ? 0. : (x[i] - R.u[i]) / dt;
         }
-        if (B)
+        if (B && !statics)
             pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 double local[24];
                 for (std::size_t pi = t * PIECE_CHUNK; pi < std::min(P, (t + 1) * PIECE_CHUNK); ++pi) {
@@ -1918,8 +1957,39 @@ struct Soft::Impl {
         for (std::size_t n = 0; n < N; ++n)
             peak = std::max(peak, std::sqrt(R.u[3 * n] * R.u[3 * n] + R.u[3 * n + 1] * R.u[3 * n + 1] + R.u[3 * n + 2] * R.u[3 * n + 2]));
         rep.maxDisplacementMm = peak;
-        exposure(R, dt);
+        if (!statics) exposure(R, dt);
+        else embeddings(R);
         rep.stepMs = now_ms() - tStep;
+    }
+
+    // Static equilibrium under the body force: fixed-point passes of the static step with the rotations lagged, until
+    // the largest change of a nodal displacement is at most 1e-6 of the largest displacement (or 1e-12 mm), at most
+    // SETTLE_PASSES. Velocities end at zero; the region is then at rest until something acts on it.
+    static constexpr int SETTLE_PASSES = 16;
+    void settle(Region& R, const SoftParameters& params, Vec3 gravity, double dt) {
+        const double start = now_ms();
+        R.settleDue = false;
+        R.settlePasses = 0;
+        R.settleMaxMm = 0.;
+        if (R.pieces.empty() || (gravity.x == 0. && gravity.y == 0. && gravity.z == 0.)) return;
+        // A region without weight has nothing to settle (its rest is the scan's geometry).
+        if (!R.topoValid || R.nodeWeightKg.size() != R.nodeLattice.size()) return;
+        if (std::all_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w == 0.; })) return;
+        for (int pass = 0; pass < SETTLE_PASSES; ++pass) {
+            const auto before = R.u;
+            step(R, dt, params, gravity, true);
+            ++R.settlePasses;
+            double change = 0., peak = 0.;
+            for (std::size_t i = 0; i < R.u.size(); ++i) {
+                change = std::max(change, std::fabs(R.u[i] - before[i]));
+                peak = std::max(peak, std::fabs(R.u[i]));
+            }
+            if (std::getenv("RESECTIONLAB_SETTLE_DEBUG")) std::fprintf(stderr, "settle pass %d change %.3e peak %.6e iters %d res %.2e\n", pass, change, peak, R.report.totalIterations, R.report.residual);
+            if (change <= std::max(1e-6 * peak, 1e-12)) break;
+        }
+        R.settleMaxMm = R.report.maxDisplacementMm;
+        R.atRest = true;
+        R.settleMs = now_ms() - start;
     }
 
     // Peaks and the strain-seconds dose per cell (the revision 4 ledger), from the lagged rotations.
@@ -1985,12 +2055,18 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
             if (!g.slidingLabels[i] || (i && g.slidingLabels[i - 1] >= g.slidingLabels[i]) ||
                 std::binary_search(g.labels.begin(), g.labels.end(), g.slidingLabels[i]))
                 invalid("region " + g.name + ": sliding labels");
+        for (std::size_t i = 0; i < g.tiedLabels.size(); ++i)
+            if (!g.tiedLabels[i] || (i && g.tiedLabels[i - 1] >= g.tiedLabels[i]) ||
+                std::binary_search(g.labels.begin(), g.labels.end(), g.tiedLabels[i]) ||
+                std::binary_search(g.slidingLabels.begin(), g.slidingLabels.end(), g.tiedLabels[i]))
+                invalid("region " + g.name + ": tied labels");
         if (!(g.poissonRatio > -1.) || !(g.poissonRatio < .5)) invalid("region " + g.name + ": Poisson ratio");
         for (const auto& [ratio, tau] : g.prony)
             if (!std::isfinite(ratio) || ratio < 0. || !std::isfinite(tau) || tau <= 0.) invalid("region " + g.name + ": prony");
         if (g.cellsPerElement != 1 && g.cellsPerElement != 2 && g.cellsPerElement != 4)
             invalid("region " + g.name + ": cellsPerElement must be 1, 2 or 4");
-        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain})
+        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.tiedPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain,
+                         g.immersionDensityKgPerM3})
             if (!std::isfinite(v) || v < 0.) invalid("region " + g.name + ": law constants");
     }
     if (soft.pial.ijk.size() != soft.pial.vertices.size() * 3) invalid("pial: three coordinates per vertex");
@@ -2002,7 +2078,10 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
 }
 
 void write_soft_input(Writer& w, const SoftSceneInput& soft) {
-    const auto mark = w.begin("soft", 1);
+    // Version 2 carries the gravity inputs (immersion fluid); a scene without them keeps its version 1 digest.
+    bool layered = false;
+    for (const auto& g : soft.regions) layered |= g.immersionDensityKgPerM3 != 0. || !g.tiedLabels.empty();
+    const auto mark = w.begin("soft", layered ? 2 : 1);
     w.u64(soft.regions.size());
     for (const auto& g : soft.regions) {
         w.str(g.name);
@@ -2026,6 +2105,12 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
         w.f64(g.contusionDoseStrainSeconds);
         w.f64(g.tensileTearStrain);
         w.str(g.provenanceJson);
+        if (layered) {
+            w.f64(g.immersionDensityKgPerM3);
+            w.f64(g.tiedPenaltyRatio);
+            w.u64(g.tiedLabels.size());
+            for (auto l : g.tiedLabels) w.u32(l);
+        }
     }
     w.u64(soft.pial.vertices.size());
     for (std::size_t i = 0; i < soft.pial.vertices.size(); ++i) {
@@ -2084,6 +2169,8 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         }
         R.slot.assign(65536, -1);
         R.sliding.assign(65536, 0);
+        R.tied.assign(65536, 0);
+        for (auto l : g.tiedLabels) R.tied[l] = 1;
         for (std::size_t i = 0; i < g.labels.size(); ++i) {
             R.slot[g.labels[i]] = static_cast<std::int16_t>(i);
             R.muFull.push_back(g.youngPa[i] / (2. * (1. + g.poissonRatio)) * 1e-6);
@@ -2093,7 +2180,18 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
             R.ratios.push_back(ratio);
             R.taus.push_back(tau);
         }
+        // Densities from the scene's label table (``densityKgPerM3``); a label without one is massless (the
+        // quasi-static law). The region starts immersed when it declares a fluid.
         R.density.assign(g.labels.size(), 0.);
+        for (std::size_t i = 0; i < g.labels.size(); ++i)
+            for (const auto& entry : scene_->label_table())
+                if (entry.label == g.labels[i])
+                    for (const auto& [key, value] : entry.properties)
+                        if (key == "densityKgPerM3") {
+                            if (!std::isfinite(value) || value < 0.) invalid("density of label " + std::to_string(entry.label));
+                            R.density[i] = value;
+                        }
+        R.submerged = g.immersionDensityKgPerM3 > 0.;
         for (std::size_t v = 0; v < input->pial.vertices.size(); ++v) {
             const Vec3 vox{double(input->pial.ijk[3 * v]), double(input->pial.ijk[3 * v + 1]), double(input->pial.ijk[3 * v + 2])};
             const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
@@ -2137,8 +2235,6 @@ auto& region_at(Regions& regions, int region) {
 const SoftRegionInput& Soft::region_input(int region) const { return *region_at(impl_->regions, region).in; }
 
 void Soft::set_parameters(const SoftParameters& p) {
-    for (double v : {p.gravity.x, p.gravity.y, p.gravity.z})
-        if (!std::isfinite(v)) invalid("gravity");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
@@ -2156,6 +2252,7 @@ void Soft::set_density(int region, const std::vector<double>& density) {
     for (double v : density)
         if (!std::isfinite(v) || v < 0.) invalid("density");
     R.density = density;
+    R.atRest = false;
     for (auto& p : R.pieces) impl_->mass(R, p);
     R.topoValid = false;   // node masses are derived
 }
@@ -2275,6 +2372,7 @@ void check_vec(const Vec3& v, const char* what) {
 
 void Soft::set_load(int region, const PointLoad& load) {
     auto& R = region_at(impl_->regions, region);
+    R.atRest = false;
     check_vec(load.rest, "load position");
     check_vec(load.force, "load force");
     if (R.holds.count(load.id) || R.dirichlet.count(load.id)) invalid("constraint id in use");
@@ -2283,6 +2381,7 @@ void Soft::set_load(int region, const PointLoad& load) {
 
 void Soft::set_hold(int region, const HoldSpring& hold) {
     auto& R = region_at(impl_->regions, region);
+    R.atRest = false;
     check_vec(hold.rest, "hold position");
     check_vec(hold.target, "hold target");
     if (!std::isfinite(hold.stiffness) || hold.stiffness < 0.) invalid("hold stiffness");
@@ -2292,6 +2391,7 @@ void Soft::set_hold(int region, const HoldSpring& hold) {
 
 void Soft::set_dirichlet(int region, const DirichletRow& row) {
     auto& R = region_at(impl_->regions, region);
+    R.atRest = false;
     check_vec(row.box.centre, "Dirichlet box");
     check_vec(row.displacement, "Dirichlet displacement");
     if (R.loads.count(row.id) || R.holds.count(row.id)) invalid("constraint id in use");
@@ -2300,6 +2400,7 @@ void Soft::set_dirichlet(int region, const DirichletRow& row) {
 
 bool Soft::remove(int region, std::int64_t id) {
     auto& R = region_at(impl_->regions, region);
+    R.atRest = false;
     return R.loads.erase(id) + R.holds.erase(id) + R.dirichlet.erase(id) > 0;
 }
 
@@ -2311,6 +2412,7 @@ void Soft::set_contacts(int region, const std::vector<ContactRow>& rows) {
         if (!std::isfinite(row.gap) || !std::isfinite(row.stiffness) || row.stiffness < 0.) invalid("contact row");
         if (std::fabs(norm(row.normal) - 1.) > 1e-9) invalid("contact normal must be a unit vector");
     }
+    if (!rows.empty() || !R.contacts.empty()) R.atRest = false;
     R.contacts = rows;
 }
 
@@ -2327,13 +2429,61 @@ void Soft::after_hands(World& world, double dt) {
     const auto* grid = world.find<MaterialGrid>();
     if (!grid) return;
     impl_->maxElements = params_.maxElements;
+    const Vec3 g = world.gravity();
     for (auto& R : impl_->regions) {
-        const bool changed = impl_->sync_region(R, *grid);
-        impl_->step(R, dt, params_);
-        R.report.topologyChanged = changed || R.pendingTopologyChange;
+        const bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
+        bool settled = false;
+        if (R.pieces.empty()) R.settleDue = true;
+        else if (R.settleDue) {
+            impl_->settle(R, params_, g, dt);
+            settled = R.atRest;   // the settle solved the changed topology
+        }
+        const bool quiet = R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && R.contacts.empty();
+        if (R.atRest && (settled || !changed) && quiet) {
+            // The settled equilibrium with nothing acting: the step would return it (to the solve's tolerance).
+            const double peak = R.report.maxDisplacementMm;
+            R.report = RegionReport();
+            R.report.region = R.in->name;
+            R.report.solved = true;
+            R.report.elements = R.elements;
+            R.report.pieces = static_cast<std::int64_t>(R.pieces.size());
+            R.report.nodes = static_cast<std::int64_t>(R.nodeLattice.size());
+            R.report.maxDisplacementMm = peak;
+        } else {
+            R.atRest = false;
+            impl_->step(R, dt, params_, g);
+        }
+        R.report.settlePasses = R.settlePasses;
+        R.report.settleMaxMm = R.settleMaxMm;
+        R.report.settleMs = R.settleMs;
+        R.report.topologyChanged = changed;
         R.pendingTopologyChange = false;
     }
 }
+
+void Soft::settle(World& world, int region) {
+    auto& R = region_at(impl_->regions, region);
+    const auto* grid = world.find<MaterialGrid>();
+    if (!grid) invalid("the world has no material grid");
+    impl_->maxElements = params_.maxElements;
+    if (impl_->sync_region(R, *grid)) R.pendingTopologyChange = true;
+    impl_->settle(R, params_, world.gravity(), 1. / world.clock().rateHz);
+    R.report.settlePasses = R.settlePasses;
+    R.report.settleMaxMm = R.settleMaxMm;
+    R.report.settleMs = R.settleMs;
+}
+
+void Soft::set_submerged(int region, bool submerged) {
+    auto& R = region_at(impl_->regions, region);
+    if (submerged && !(R.in->immersionDensityKgPerM3 > 0.)) invalid("region " + R.in->name + " declares no immersion fluid");
+    if (R.submerged == submerged) return;
+    R.submerged = submerged;
+    R.atRest = false;
+    for (auto& p : R.pieces) impl_->mass(R, p);
+    R.topoValid = false;   // node weights are derived
+}
+
+bool Soft::submerged(int region) const { return region_at(impl_->regions, region).submerged; }
 
 void Soft::restored(World&) {
     for (auto& R : impl_->regions) {
@@ -2536,7 +2686,6 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
 // ------------------------------------------------------------------------------------------------------ archive
 
 void Soft::save(Writer& w) const {
-    w.vec3(params_.gravity);
     w.f64(params_.tolerance);
     w.u32(static_cast<std::uint32_t>(params_.maxIterations));
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
@@ -2546,6 +2695,11 @@ void Soft::save(Writer& w) const {
         w.str(R.in->name);
         w.u64(R.density.size());
         for (double d : R.density) w.f64(d);
+        w.boolean(R.submerged);
+        w.boolean(R.settleDue);
+        w.boolean(R.atRest);
+        w.f64(R.settleMaxMm);
+        w.u32(static_cast<std::uint32_t>(R.settlePasses));
         w.boolean(R.declared);
         w.boolean(R.automatic);
         w.vec3(R.centre);
@@ -2621,7 +2775,7 @@ void Soft::save(Writer& w) const {
 void Soft::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
-    params.gravity = r.vec3();
+    if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
     params.contactRounds = static_cast<std::int32_t>(r.u32());
@@ -2634,6 +2788,19 @@ void Soft::load(Reader& r, std::uint32_t version) {
         const auto nd = r.count(8);
         if (nd != R.density.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft density");
         for (auto& d : R.density) d = r.f64();
+        if (version >= 5) {
+            R.submerged = r.boolean();
+            if (R.submerged && !(R.in->immersionDensityKgPerM3 > 0.)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft immersion");
+            R.settleDue = r.boolean();
+            R.atRest = r.boolean();
+            R.settleMaxMm = r.f64();
+            R.settlePasses = static_cast<std::int32_t>(r.u32());
+        } else {
+            R.submerged = R.in->immersionDensityKgPerM3 > 0.;
+            R.atRest = false;
+            R.settleMaxMm = 0.;
+            R.settlePasses = 0;
+        }
         R.declared = r.boolean();
         R.automatic = version >= 3 && r.boolean();
         R.centre = r.vec3();
@@ -2676,6 +2843,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
                 for (auto& value : h) value = r.f64();
         }
         R.pieces = std::move(pieces);
+        if (version < 5) R.settleDue = R.pieces.empty();
         R.nodeLattice = std::move(lattice);
         R.nodeRep = std::move(rep);
         R.loads.clear();

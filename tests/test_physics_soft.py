@@ -36,7 +36,7 @@ E_GREY = 866.
 # --- coupons ---------------------------------------------------------------------------------------------------------
 
 def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=.495, prony=(), margin=4,
-           extra_labels=None, sliding=(), pial=None):
+           extra_labels=None, sliding=(), pial=None, gravity=None):
     """A world whose label 1 fills a block of ``size`` cells (aligned to elements of 1, 2 and 4 cells) starting at
     ``margin``; RAS = (voxel + .5 - margin) * spacing, so the block spans [0, size * spacing] mm. Returns (world, soft)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -57,7 +57,7 @@ def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=
                          'slidingLabels': list(sliding)}]}
     if pial is not None:
         soft.update(pialVertices=np.arange(len(pial), dtype=np.uint32), pialIjk=pial)
-    scene = native.Scene(labels, affine, regions, [], material, soft)
+    scene = native.Scene(labels, affine, regions, [], material, soft, gravity)
     world = native.World(scene)
     return world, world.soft
 
@@ -603,14 +603,15 @@ def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
             assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
 
 
-def test_mass_and_gravity_are_parameters_off_by_default():
+def test_mass_is_off_without_a_declared_density_and_gravity_is_the_worlds():
     size = (8, 8, 8)
-    world, soft = coupon(size, nu=.495)
+    world, soft = coupon(size, nu=.495, gravity=(0., 0., -9.81))
     declare_all(soft, size)
     c, h = face_box(size, 2, 0)
     soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
-    assert soft.parameters['gravity'] == (0., 0., 0.) and soft.density('brain') == [0.]
-    soft.set_parameters({'gravity': [0., 0., -9.81]})
+    assert 'gravity' not in soft.parameters and soft.density('brain') == [0.]
+    with pytest.raises(ValueError, match='gravity'):
+        soft.set_parameters({'gravity': [0., 0., -9.81]})
     tick(world)
     assert soft.report('brain')['maxDisplacementMm'] == 0.                  # no mass: no weight
     soft.set_density('brain', [1040.])

@@ -22,10 +22,18 @@ struct SoftRegionInput {
     double robinCoefficient = 1.5;            // far-field support k = c mu A / r on retained cut faces of the region
     double slidingPenaltyRatio = 100.;        // frictionless normal support at faces against ``slidingLabels``
     std::vector<std::uint16_t> slidingLabels; // ascending, distinct (bone and dura)
+    // Tied support (phase 3): faces against these labels (static, retained) get an isotropic penalty
+    // k = tiedPenaltyRatio mu A / (4 height) I on their four nodes: the layer is attached there until the material
+    // across is cut away or moves with a body (a scalp to its pericranium, a dura to the inner table).
+    double tiedPenaltyRatio = 100.;
+    std::vector<std::uint16_t> tiedLabels;    // ascending, distinct, disjoint from labels and slidingLabels
     std::int32_t cellsPerElement = 2;         // 1, 2 or 4 source cells per element edge
     double contusionStrain = .21;             // exposure ledger threshold (max of compressive and shear strain)
     double contusionDoseStrainSeconds = .05;
     double tensileTearStrain = .34;
+    // Buoyancy (phase 3): the density of the fluid the region is immersed in at the start (kg/m^3; 0: in air). While
+    // the region is submerged its body force is (rho - rho_fluid) V g; its inertia is always rho V.
+    double immersionDensityKgPerM3 = 0.;
     std::string provenanceJson = "{}";        // the provenance labels of every number above (opaque JSON)
 };
 

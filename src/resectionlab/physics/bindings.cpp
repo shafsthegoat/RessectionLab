@@ -528,6 +528,13 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
         if (r.contains("contusionStrain")) g.contusionStrain = r["contusionStrain"].cast<double>();
         if (r.contains("contusionDoseStrainSeconds")) g.contusionDoseStrainSeconds = r["contusionDoseStrainSeconds"].cast<double>();
         if (r.contains("tensileTearStrain")) g.tensileTearStrain = r["tensileTearStrain"].cast<double>();
+        if (r.contains("immersionDensityKgPerM3")) g.immersionDensityKgPerM3 = r["immersionDensityKgPerM3"].cast<double>();
+        if (r.contains("tiedPenaltyRatio")) g.tiedPenaltyRatio = r["tiedPenaltyRatio"].cast<double>();
+        if (r.contains("tiedLabels"))
+            for (auto l : r["tiedLabels"].cast<std::vector<long long>>()) {
+                if (l < 1 || l > 65535) throw py::value_error("PHYSICS_SCENE_INVALID: soft tied label");
+                g.tiedLabels.push_back(static_cast<std::uint16_t>(l));
+            }
         if (r.contains("provenanceJson")) g.provenanceJson = r["provenanceJson"].cast<std::string>();
         soft.regions.push_back(std::move(g));
     }
@@ -1206,13 +1213,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["contusionStrain"] = g.contusionStrain;
                 d["contusionDoseStrainSeconds"] = g.contusionDoseStrainSeconds;
                 d["tensileTearStrain"] = g.tensileTearStrain;
+                d["immersionDensityKgPerM3"] = g.immersionDensityKgPerM3;
+                d["tiedPenaltyRatio"] = g.tiedPenaltyRatio;
+                d["tiedLabels"] = g.tiedLabels;
                 d["provenanceJson"] = g.provenanceJson;
                 return d;
             }, py::arg("region"))
             .def_property_readonly("parameters", [vec_tuple](const Soft& s) {
                 const auto& p = s.parameters();
                 py::dict d;
-                d["gravity"] = vec_tuple(p.gravity);
                 d["tolerance"] = p.tolerance;
                 d["maxIterations"] = p.maxIterations;
                 d["contactRounds"] = p.contactRounds;
@@ -1225,7 +1234,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 SoftParameters p = s.parameters();
                 for (auto item : d) {
                     const auto key = item.first.cast<std::string>();
-                    if (key == "gravity") p.gravity = vec_of(item.second, "gravity");
+                    if (key == "gravity")
+                        throw py::value_error("PHYSICS_SOFT_INVALID: gravity is the world's one vector (the scene posture)");
                     else if (key == "tolerance") p.tolerance = item.second.cast<double>();
                     else if (key == "maxIterations") p.maxIterations = item.second.cast<std::int32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
@@ -1240,6 +1250,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 s.set_density(region_of(s, region), density);
             }, py::arg("region"), py::arg("density"))
             .def("density", [region_of](const Soft& s, py::handle region) { return s.density(region_of(s, region)); },
+                 py::arg("region"))
+            .def("set_submerged", [region_of](Soft& s, py::handle region, bool submerged) {
+                s.set_submerged(region_of(s, region), submerged);
+            }, py::arg("region"), py::arg("submerged"))
+            .def("submerged", [region_of](const Soft& s, py::handle region) { return s.submerged(region_of(s, region)); },
                  py::arg("region"))
             .def("declare", [region_of, vec_of](Soft& s, py::handle region, py::handle centre, py::handle half) {
                 s.declare(region_of(s, region), vec_of(centre, "centre"), vec_of(half, "half widths"));
@@ -1286,6 +1301,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 py::gil_scoped_release release;
                 s.sync(w);
             }, py::arg("world"))
+            .def("settle", [region_of](Soft& s, World& w, py::handle region) {
+                const int index = region_of(s, region);
+                py::gil_scoped_release release;
+                s.settle(w, index);
+            }, py::arg("world"), py::arg("region"))
             .def("displacement_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
                 return points_array(s.displacement_at(region_of(s, region), points_of(rest)));
             }, py::arg("region"), py::arg("rest"))
@@ -1336,6 +1356,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["lateInstall"] = r.lateInstall; d["preparedGraph"] = r.preparedGraph;
                 d["pieces"] = r.pieces; d["nodes"] = r.nodes; d["splitElements"] = r.splitElements;
                 d["heldNodes"] = r.heldNodes; d["fixedDofs"] = r.fixedDofs; d["maxDisplacementMm"] = r.maxDisplacementMm;
+                d["settlePasses"] = r.settlePasses; d["settleMaxMm"] = r.settleMaxMm; d["settleMs"] = r.settleMs;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
                 d["contactForces"] = r.contactForces; d["activeContacts"] = r.activeContacts;
                 d["levels"] = r.levels; d["historyUsed"] = r.historyUsed; d["initialResidual"] = r.initialResidual;
