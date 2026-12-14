@@ -293,6 +293,11 @@ py::dict hand_dict(const HandView& v) {
     d["contactForceN"] = std::vector<double>{v.contactForce.x, v.contactForce.y, v.contactForce.z};
     d["contact"] = v.contact;
     d["limited"] = v.limited;
+    d["removedSubSamples"] = v.removedSubSamples;
+    d["removedCells"] = v.removedCells;
+    d["cutLaw"] = v.cutLaw.empty() ? py::object(py::none()) : py::object(py::str(v.cutLaw));
+    d["cutReason"] = v.cutReason.empty() ? py::object(py::none()) : py::object(py::str(v.cutReason));
+    d["cutEdgeMm"] = v.cutEdgeMm;
     return d;
 }
 

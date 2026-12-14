@@ -1,6 +1,7 @@
 #include "runner.hpp"
 
 #include "contact.hpp"
+#include "cutting.hpp"
 #include "grid.hpp"
 
 #include <algorithm>
@@ -88,6 +89,14 @@ HandView view_of(const World& world, int slot) {
             v.contact = c.contact;
             v.limited = c.limited;
         }
+    }
+    if (const auto* cutting = world.find<Cutting>()) {
+        const auto& c = cutting->hand(slot);
+        v.removedSubSamples = c.removedSubSamples;
+        v.removedCells = c.emptiedCells;
+        v.cutLaw = c.law;
+        v.cutReason = c.reason;
+        v.cutEdgeMm = c.edgeLengthMm;
     }
     v.inserted = hand.inserted;
     v.active = hand.active;

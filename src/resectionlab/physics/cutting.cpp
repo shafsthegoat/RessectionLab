@@ -99,6 +99,8 @@ void HandCut::save(Writer& w) const {
         w.vec3(edgeLoads[i]);
         w.u8(edgeStiff[i]);
     }
+    w.str(jawInstrument);
+    w.f64(jawAperture);
     w.str(law);
     w.str(reason);
     w.i64(removedSubSamples);
@@ -118,6 +120,8 @@ void HandCut::load(Reader& r) {
         edgeLoads[i] = r.vec3();
         edgeStiff[i] = r.u8();
     }
+    jawInstrument = r.str();
+    jawAperture = r.f64();
     law = r.str();
     reason = r.str();
     removedSubSamples = r.i64();
@@ -522,6 +526,84 @@ void Cutting::sharp_edges(World& world, int slot) {
     }
 }
 
+// Closing jaws: the sweep of each moving edge from the last aperture to this tick's, loaded by the grip.
+void Cutting::closing_jaws(World& world, int slot) {
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto* contact = world.find<Contact>();
+    auto& h = hands_[static_cast<std::size_t>(slot)];
+    const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
+    const auto& shape = world.tool_shape(slot);
+    const double now = hand.aperture(shape);
+    const double before = h.jawInstrument == hand.instrument ? h.jawAperture : now;
+    h.jawInstrument = hand.inserted ? hand.instrument : std::string();
+    h.jawAperture = now;
+    if (!hand.inserted || !(now < before - 1e-9) || !contact) return;
+    const auto* entry = scene_->instrument(hand.instrument);
+    const double grip = number(hand.parameters, "gripForceN", entry ? number(entry->numbers, "gripForceCapN", 1.) : 1.);
+    const double tol = contact->parameters().stiffToleranceMm;
+    const auto& sp = scene_->spacing();
+    const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    const double angle = entry ? number(entry->numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG)
+                               : DEFAULT_INCLUDED_ANGLE_DEG;
+    const double wedge = 2. * edge_radius(entry) + 2. * hs * std::tan(.5 * angle * M_PI / 180.);
+    const Pose pose = world.tool_pose(slot);
+    const auto from = posed(shape, pose, before), to = posed(shape, pose, now);
+    const Vec3 nb = unit(rotate(unit(pose.quaternion), {0., 1., 0.}));
+    for (std::size_t index = 0; index < shape.parts.size(); ++index) {
+        const auto& part = shape.parts[index];
+        if (tool_flag(part.form) != ToolFlag::SharpEdge || (!any_nonzero(part.a1) && !any_nonzero(part.b1))) continue;
+        const auto& c0 = from[index];
+        const auto& c1 = to[index];
+        Vec3 motion = .5 * ((c1.a + c1.b) - (c0.a + c0.b));
+        motion = motion - nb * dot(motion, nb);
+        if (!(norm(motion) > 1e-9)) continue;
+        const Vec3 a = unit(motion);
+        const Vec3 across = unit(cross(nb, a));
+        const double travel = std::max(norm(c1.a - c0.a), norm(c1.b - c0.b));
+        const int steps = std::max(1, static_cast<int>(std::ceil(travel / (.5 * hs))));
+        const auto points = gather(world, {{c0.a, c0.b}, {c1.a, c1.b}}, c0.radius + travel + hs);
+        timing_.candidates += static_cast<std::int64_t>(points.size());
+        // The material in the edge's sweep: the engaged length and the cut set.
+        std::vector<std::size_t> swept;
+        double lo = INF, hi = -INF;
+        for (std::size_t n = 0; n < points.size(); ++n) {
+            for (int i = 0; i <= steps; ++i) {
+                const double f = static_cast<double>(i) / steps;
+                const Vec3 pa = c0.a + (c1.a - c0.a) * f, pb = c0.b + (c1.b - c0.b) * f;
+                if (capsule_clearance(pa, pb, c0.radius, points[n].p, nullptr) < tol) {
+                    swept.push_back(n);
+                    const double x = dot(points[n].p, across);
+                    lo = std::min(lo, x);
+                    hi = std::max(hi, x);
+                    break;
+                }
+            }
+        }
+        if (swept.empty()) continue;
+        const double L = hi - lo + hs;
+        const double q = grip / L;
+        const double t = std::min(wedge, 2. * c0.radius);
+        h.edgeLengthMm = std::max(h.edgeLengthMm, L);
+        h.lineLoadNPerMm = std::max(h.lineLoadNPerMm, q);
+        std::vector<std::pair<std::int64_t, int>> taken;
+        double required = INF;
+        for (auto n : swept) {
+            const auto& m = materials_[grid.label(points[n].cell)];
+            const double need = m.edgeCuttable ? m.toughness + m.wedgeMPa * t : INF;
+            required = std::min(required, need);
+            if (need <= q) taken.emplace_back(points[n].cell, points[n].sub);
+        }
+        if (std::isfinite(required)) h.requiredNPerMm = std::max(h.requiredNPerMm, required);
+        if (taken.empty()) {
+            if (h.law.empty()) h.reason = BELOW_CUTTING_LOAD;
+            continue;
+        }
+        h.law = "sharpEdge";
+        h.reason.clear();
+        book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+    }
+}
+
 // --- 2. ultrasonic fragmentation ------------------------------------------------------------------------------------
 void Cutting::fragmentation(World& world, int slot, double dt) {
     const auto& grid = *world.find<MaterialGrid>();
@@ -721,12 +803,28 @@ void Cutting::after_families(World& world, double dt) {
     const double t0 = now_ms();
     if (!world.find<MaterialGrid>()) return;
     double t = now_ms();
+    for (int slot = LEFT; slot <= RIGHT; ++slot) closing_jaws(world, slot);
+    timing_.edgeMs += now_ms() - t;
+    t = now_ms();
     for (int slot = LEFT; slot <= RIGHT; ++slot) fragmentation(world, slot, dt);
     timing_.fragmentationMs = now_ms() - t;
     t = now_ms();
     failure(world);
     timing_.failureMs = now_ms() - t;
     for (int slot = LEFT; slot <= RIGHT; ++slot) edge_loads(world, slot);
+    // A tool with a law that removed nothing says why: nothing in its reach, or a load below what the material needs.
+    const auto* contact = world.find<Contact>();
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& h = hands_[static_cast<std::size_t>(slot)];
+        if (!h.law.empty() || !h.reason.empty()) continue;
+        const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
+        if (!hand.inserted) continue;
+        const auto& shape = world.tool_shape(slot);
+        const auto* entry = scene_->instrument(hand.instrument);
+        bool law = shape.flatTube && entry && number(entry->numbers, "ultrasonicBaseRateMm3PerSecond", 0.) > 0.;
+        for (const auto& part : shape.parts) law |= tool_flag(part.form) == ToolFlag::SharpEdge;
+        if (law) h.reason = contact && contact->hand(slot).contact ? BELOW_CUTTING_LOAD : NO_TISSUE_IN_CUTTING_REGION;
+    }
     // The hand's outcome of this tick carries what it removed.
     auto& outcomes = world.pending().outcomes;
     for (int slot = LEFT; slot <= RIGHT; ++slot) {

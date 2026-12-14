@@ -16,8 +16,10 @@ one engine or the other, never both, and no physical state is mirrored between t
 
 Tool contact is native (physics/contact.hpp): frames carry each tool's actual pose, its contact force and whether the
 hand's cap held it, mapped to the POSE contact bits and to ``contactStop`` (``CONTACT_FORCE_LIMIT``); the deformed
-cortex reaches the stream as the dense pial rows. What the native world does not cover yet (an active tool's effect,
-holds, grasps, extraction) is not faked: a control it cannot run is an honest ``NOT_YET_NATIVE`` outcome with that
+cortex reaches the stream as the dense pial rows. Cutting is native (physics/cutting.hpp): an outcome carries the
+sub-samples and cells its tool removed (``removedSubSamples``, ``removedCells``, ``materialChanged`` and the law), and
+an apply whose law removed nothing says why (``NO_TISSUE_IN_CUTTING_REGION``, ``BELOW_CUTTING_LOAD``). What the native
+world does not cover yet is not faked: a control it cannot run is an honest ``NOT_YET_NATIVE`` outcome with that
 ``noEffectReason``.
 
 ``RESECTIONLAB_NATIVE_TICK_TRACE=1`` makes the run count Python call events per thread (``sys.setprofile`` plus
@@ -730,9 +732,16 @@ class _Publication:
             self.sampled.add(native)
             status = _STATUS[outcome['status']]
             code = outcome['reasonCode']
+            removed = int(outcome.get('removedSubSamples') or 0)
             row = {'inputSeq': seq(native), 'slot': outcome['slot'], 'status': status, 'operation': outcome['operation'],
-                   'movedMm': float(outcome['movedMm']), 'removedSubSamples': 0, 'removedCells': 0,
+                   'movedMm': float(outcome['movedMm']), 'removedSubSamples': removed,
+                   'removedCells': int(outcome.get('removedCells') or 0),
                    'outcomeClass': _goal_outcome(status, code)['outcomeClass']}
+            if removed:
+                # The native cutting family's law removed material (physics/cutting.hpp): sharpEdge, fragmentation,
+                # puncture or tear.
+                row['materialChanged'] = True
+                row['removalLaw'] = outcome.get('effect')
             hand = next(h for h in frame['hands'] if h['slot'] == outcome['slot'])
             holding = hand.get('holding')
             if holding or outcome['operation'] in ('hold', 'grasp', 'release', 'extract') or hand.get('gripReason'):
@@ -743,9 +752,15 @@ class _Publication:
                     holding and outcome['operation'] in ('grasp', 'hold', 'activate'))
             if outcome['operation'] == 'exchange':
                 row['toolStateChanged'] = status == 'accepted'
-            if outcome['operation'] == 'apply' and not code and not holding:
-                # The tool's effect on tissue is not in the native world yet: an honest no-effect, never a silent one.
-                code = row['noEffectReason'] = NOT_YET_NATIVE
+            why = outcome.get('effectReason')
+            if why and not removed:
+                row['noRemovalReason'] = why       # a tool with a native law that removed nothing says why
+            if outcome['operation'] == 'apply' and not code and not removed and not holding:
+                if why is None:
+                    # A tool without a native law: an honest no-effect, never a silent one.
+                    code = row['noEffectReason'] = NOT_YET_NATIVE
+                elif not row['movedMm']:
+                    code = row['noEffectReason'] = why
             elif code == CONTACT_FORCE_LIMIT:
                 row['contactStop'] = code          # the hand's force cap held the tool: it moved less than asked
             elif code:

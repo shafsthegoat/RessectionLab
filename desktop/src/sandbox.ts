@@ -416,6 +416,7 @@ export function holdingText(_tool: string | undefined, keys: HandKeys, live: {gr
 // --- the engine's words, plain -------------------------------------------------------------------------------------------
 const reasonWords: Record<string, string> = {
   EPISODE_PAUSED: 'the session is paused', NO_TISSUE_IN_CUTTING_REGION: 'no tissue in the cutting region',
+  BELOW_CUTTING_LOAD: 'the tool did not press hard enough to cut this tissue',
   CUTTING_CAPACITY_BELOW_SUB_SAMPLE: 'the cut was below the smallest removable amount',
   NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE: 'nothing was removed or aspirated', TOOL_STATE_ALREADY_SET: 'the instrument was already in that state',
   NO_GOAL_TO_CANCEL: 'nothing to stop', GRASP_BEFORE_EXTRACTION: 'nothing is held that can be extracted (a held flap is released with G)',

@@ -31,7 +31,10 @@
 //    along a, plus the stiff tolerance, and ahead of the part's axis, is cleared (a kerf of the part's own thickness,
 //    conservative at the sub-sample spacing); s = (F_a - q_req L) / k (k the coupling stiffness: where the driver's
 //    spring would balance q_req L), at least the tolerance. The hand then feels q_req L: no plateau, no multiplier.
-//    Scissors: the jaw aperture moves the edges; a closing jaw's load is the grip, the same law.
+//    Closing jaws (sharp parts that move with the aperture): when the aperture closes during a tick, each moving edge
+//    sweeps from its pose at the old aperture to the new one; the advance direction is that motion in the blade plane,
+//    the load the hand's grip (``gripForceN`` on the hand, else the instrument's ``gripForceCapN``, else 1 N), and the
+//    same law cuts what lies in the sweep.
 // 2. ULTRASONIC FRAGMENTATION (an exact flat tube on a driven hand: active, or an ``apply`` control this tick). Zone
 //    ahead of the face: the rim Ri <= r <= Ro, -tol <= z <= s, and the aperture r < Ri, -tol <= z <= s + d, with
 //    s = stroke x amplitude, d = draw x aspiration. Capacity per tick C = base x amplitude x dt plus the carried
@@ -80,6 +83,8 @@ struct HandCut {
     double capacityCarryMm3 = 0., aspirationCarryMm3 = 0.;
     std::vector<Vec3> edgeLoads;
     std::vector<std::uint8_t> edgeStiff;
+    std::string jawInstrument;    // the instrument whose aperture ``jawAperture`` is (closing jaws: law 1 on the grip)
+    double jawAperture = 0.;
     // reports of the last tick (archived so a restored world reports identically)
     std::string law;              // the law that removed material: sharpEdge, fragmentation, puncture, tear, or ""
     std::string reason;           // why a driven law removed nothing (NO_TISSUE_IN_CUTTING_REGION, BELOW_CUTTING_LOAD)
@@ -131,6 +136,7 @@ private:
     void book(World& world, int slot, const std::vector<CellBits>& edits, std::uint32_t cause, int flag);
     void sharp_edges(World& world, int slot);
     void edge_loads(World& world, int slot);
+    void closing_jaws(World& world, int slot);
     void fragmentation(World& world, int slot, double dt);
     void failure(World& world);
 

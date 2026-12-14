@@ -508,3 +508,298 @@ def test_a_rate_zero_kind_in_the_path_stops_the_tube():
     print(f'[P2b CUSA spared] tip stopped at {depth[-1]:.3f} mm; removed by label {ledger["removedByLabel"]}')
     assert 3 not in ledger['removedByLabel'] and depth[-1] < 1.125 + .1   # the spared layer's first samples
     assert removed[-20:].sum() == 0 and world.cutting.hand('right')['reason'] == 'BELOW_CUTTING_LOAD'
+
+
+# --- failure under a blunt tool ---------------------------------------------------------------------------------------
+
+def probe(radius=1.):
+    """A sphere-ended blunt probe touching the pose position."""
+    return dict(id='probe', couplingForceCapN=.05, toolShape=dict(
+        profileId='probe', parts=[dict(a0=[0, 0, -60], a1=[0, 0, 0], b0=[0, 0, -radius], b1=[0, 0, 0], radius=radius,
+                                       role='working', form='probe-tip')],
+        distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.))
+
+
+def press(numbers, tear, ticks=60):
+    """Press the blunt probe down into the soft block; the reaction at the first rupture of each kind (N) and the
+    cells lacerated by puncture and by tear."""
+    world = native.World(soft_block(numbers, tools=[probe()], tear=tear), hands(right=('probe', (8., 8., 10.6))))
+    world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+    steer(world, 'right', (0., 0., -3.))
+    peak, first = 0., None
+    for _ in range(ticks):
+        world.tick()
+        if first is None:
+            peak = max(peak, float(np.linalg.norm(world.contact.hand('right')['softForceN'])))
+            if world.cutting.ledger()['lacerated']:
+                first = peak
+    causes = list(world.cutting.ledger()['lacerated'].values())
+    return world, first, sum(1 for c in causes if c & 4), sum(1 for c in causes if c & 8)
+
+
+def test_puncture_and_tear_exist_and_are_monotonic_in_their_thresholds():
+    """A blunt probe pressed into a 1 kPa block: the reaction at the first rupture rises with the puncture strength
+    (and with the tear strain), and a lower threshold never fails less."""
+    first, punctured = [], []
+    for strength in (5e-5, 1e-4, 2e-4):
+        world, f, p, _ = press({'punctureStrengthMPa': strength}, tear=0.)
+        first.append(f)
+        punctured.append(p)
+        print(f'[P2b puncture] strength {strength * 1e3:.3f} kPa: first rupture at {f} N; {p} cells punctured')
+    assert all(f is not None for f in first) and first == sorted(first) and first[0] < first[-1]
+    first, torn = [], []
+    for strain in (.15, .3, .6):
+        world, f, _, t = press({}, tear=strain)
+        first.append(f)
+        torn.append(t)
+        print(f'[P2b tear] tear strain {strain}: first rupture at {f} N; {t} cells torn; converged '
+              f'{world.soft.report("brain")["converged"]}')
+    assert all(f is not None for f in first) and first == sorted(first) and torn == sorted(torn, reverse=True)
+
+
+# --- closing jaws --------------------------------------------------------------------------------------------------------
+
+def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip():
+    """The dural scissors lying flat with a 1 mm sheet between the open blades: closing the jaws (the aperture
+    parameter) sweeps each edge through the sheet; the grip over the engaged edge cuts a sheet whose q_req it meets
+    and leaves one it does not."""
+    from resectionlab import surgical_tool_profiles as profiles
+    shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=12.)
+    tool = dict(id='scissors', gripForceCapN=1., toolShape=shape)
+    q = [math.sqrt(.5), 0., math.sqrt(.5), 0.]   # local Z (tips) -> RAS +x, local X (opening) -> RAS +z, local Y -> RAS -y
+    from scipy.spatial.transform import Rotation as R
+    np.testing.assert_allclose(R.from_quat(q).as_matrix(), [[0, 0, 1], [0, -1, 0], [1, 0, 0]], atol=1e-12)
+    out = {}
+    for gc in (.1, 5.):
+        scene = coupon_scene({'cuttingToughnessNPerMm': gc, 'wedgeResistanceMPa': 0.}, size=(20., 10., 1.), plate=0,
+                             tools=[tool])
+        start = hands(right=('scissors', (2., 5., .5), q))
+        start['right']['parameters'] = {'jawOpeningMm': 12.}
+        world = native.World(scene, start)
+        world.tick()
+        assert world.cutting.ledger()['removedByLabel'] == {}
+        world.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'jawOpeningMm': 0.}})
+        world.tick()
+        cut = world.cutting.hand('right')
+        out[gc] = cut, world.cutting.ledger()['removedByLabel'].get(1, 0)
+        print(f'[P2b scissors] Gc {gc} N/mm: removed {out[gc][1]} sub-samples; engaged {cut["edgeLengthMm"]:.2f} mm, '
+              f'line load {cut["lineLoadNPerMm"]:.3f} N/mm vs required {cut["requiredNPerMm"]:.3f}; law {cut["law"]}, '
+              f'reason {cut["reason"]}')
+    assert out[.1][1] > 0 and out[.1][0]['law'] == 'sharpEdge'
+    assert out[5.][1] == 0 and out[5.][0]['reason'] == 'BELOW_CUTTING_LOAD'
+
+
+# --- the real starts (optional local data) -------------------------------------------------------------------------------
+
+def _real(which):
+    import test_physics_contact as tc
+    engine, scene = tc._start(which)
+    return tc, engine, scene
+
+
+def _blade_pose(outward, t):
+    """The scalpel's quaternion with its point toward -outward and its belly (local -X) leading along ``t``."""
+    from scipy.spatial.transform import Rotation as R
+    ex, ez = -t, -outward
+    return R.from_matrix(np.column_stack([ex, np.cross(ez, ex), ez])).as_quat().tolist()
+
+
+def _intact_strokes():
+    tc, engine, scene = _real('intact')
+    point, outward = tc._site()
+    labels = {int(r['id']): physics_world.cutting_class(r) for r in engine.scene.regions}
+    base = np.cross(outward, [0., 0., 1.])
+    base /= np.linalg.norm(base)
+    other = np.cross(outward, base)
+    out = []
+    for angle in (0., 60., 120.):
+        world = tc._world(engine, scene)
+        t = math.cos(math.radians(angle)) * base + math.sin(math.radians(angle)) * other
+        q = _blade_pose(outward, t)
+        world.set_goal({'kind': 'place', 'slot': 'right', 'pose': pose(point + 15. * outward, q)})
+        world.tick()
+        move(world, 'right', point + 6. * outward, speed=5., q=q)      # 1 mm into the bone if nothing stopped it
+        loads = []
+        for _ in range(100):
+            world.tick()
+            cut = world.cutting.hand('right')
+            loads.append((cut['lineLoadNPerMm'], cut['requiredNPerMm'], cut['removedSubSamples']))
+        p = np.asarray(world.contact.hand('right')['position'])
+        depth = float(np.dot(p - point, outward))
+        move(world, 'right', p + 10. * t, speed=2., q=q)
+        for _ in range(200):
+            world.tick()
+            cut = world.cutting.hand('right')
+            loads.append((cut['lineLoadNPerMm'], cut['requiredNPerMm'], cut['removedSubSamples']))
+        removed = {labels[k]: v for k, v in world.cutting.ledger()['removedByLabel'].items()}
+        pub = native.Publication()
+        world.publish(pub, 1, True)
+        walls = {f['name']: len(f['keys']) for f in pub.take()}.get('materialBoundaryV1', 0)
+        out.append((angle, depth, removed, loads, walls))
+    return out
+
+
+def test_intact_start_off_plan_scalpel_strokes_never_touch_bone_and_follow_the_law():
+    """Three scalp strokes away from the planned line on the intact start: the bone is never cut, and an edge removes
+    material only where its line load reaches the material's q_req (the published wall rows are counted)."""
+    for angle, depth, removed, loads, walls in _intact_strokes():
+        q = max(l for l, _, _ in loads)
+        need = max(r for _, r, _ in loads)
+        print(f'[P2b intact] stroke at {angle:.0f} deg: point stopped {depth:.2f} mm above the site (scalp top ~13, '
+              f'bone top ~7.2); max line load {q:.2f} N/mm vs scalp q_req {need:.2f}; removed {removed}; wall rows '
+              f'{walls}; load {os.getloadavg()[0]:.2f}')
+        assert 'bone' not in removed
+        assert all(r == 0 or l >= n for l, n, r in loads)
+
+
+@pytest.mark.xfail(strict=True, reason='scalp q_req 18.9 N/mm (dermis trouser-tear Gc 17 + 22.5 MPa x 0.086 mm) exceeds '
+                                       'the scalpel point\'s 10 N cap over its ~1.3 mm engaged edge (7.3-8.0 N/mm)')
+def test_intact_start_off_plan_scalp_incisions_cut_to_bone():
+    for angle, depth, removed, loads, walls in _intact_strokes():
+        assert removed.get('scalp', 0) > 0 and depth < 8.
+
+
+def test_prepared_start_cusa_apply_follows_the_rate_law_and_publishes_the_cavity():
+    tc, engine, scene = _real('prepared')
+    point, outward = tc._site()
+    world = tc._world(engine, scene)
+    q = world.hands()[1]['quaternion']
+    move(world, 'right', point + .3 * outward, speed=5., q=q)
+    for _ in range(40):
+        world.tick()
+    entry = next(i for i in scene.instruments if i['id'] == 'cusa')
+    numbers = entry['numbers']
+    rates = {int(v['fragmentationKind']): v['fragmentationRelativeRate']
+             for v in physics_world.cutting_properties(engine).values() if 'fragmentationKind' in v}
+    world.set_goal({'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [float(v) for v in -4. * outward],
+                    'apply': True})
+    ticks, unconverged, pieces0 = 80, 0, world.soft.report('brain')['pieces']
+    for _ in range(ticks):
+        world.tick()
+        unconverged += not world.soft.report('brain')['converged']
+    ledger = world.cutting.ledger()
+    voxel = 1. / 64
+    used = sum(n * voxel / rates[k] for k, n in ledger['removedByKind'].items())
+    capacity = numbers['ultrasonicBaseRateMm3PerSecond'] * numbers['defaultAmplitude'] * ticks / world.rate_hz
+    pub = native.Publication()
+    world.publish(pub, 1, False)
+    fields = {f['name']: len(f['keys']) for f in pub.take()}
+    tip = float(np.dot(np.asarray(world.contact.hand('right')['position']) - point, outward))
+    print(f'[P2b CUSA real] capacity used {used:.3f} mm^3 vs base x amplitude x 2 s {capacity:.3f} mm^3 (kinds '
+          f'{ledger["removedByKind"]}); fragmented {ledger["removedByFlag"]["suction"]} sub-samples, failure '
+          f'{ledger["removedByFlag"]["blunt"]}; tip {tip:.2f} mm from the site; pieces {pieces0} -> '
+          f'{world.soft.report("brain")["pieces"]}; unconverged ticks {unconverged}; fields {fields}')
+    smallest = voxel / max(rates[k] for k in ledger['removedByKind'])
+    assert abs(used - capacity) <= ticks * voxel / min(rates[k] for k in ledger['removedByKind'])
+    assert used <= capacity + smallest
+    assert fields.get('materialBoundaryV1', 0) > 0 and fields.get('removed', 0) > 0 and fields.get('injuryV1', 0) > 0
+    assert world.soft.report('brain')['pieces'] != pieces0
+
+
+def test_prepared_start_a_scalpel_separates_the_cortex():
+    tc, engine, scene = _real('prepared')
+    point, outward = tc._site()
+    start = physics_world.hands_from_engine(engine)
+    start['left'] = dict(start['left'], instrument='scalpel', inserted=False, active=False, parameters={})
+    world = native.World(scene, start)
+    for body, cells in physics_world.moved_body_cells(engine).items():
+        for cell in cells:
+            world.grid.set_owner(int(cell), body)
+    t = np.cross(outward, [0., 0., 1.])
+    t /= np.linalg.norm(t)
+    q = _blade_pose(outward, t)
+    world.set_goal({'kind': 'place', 'slot': 'left', 'pose': pose(point + 6. * outward, q)})
+    world.tick()
+    move(world, 'left', point - 3. * outward, speed=4., q=q)
+    laws = {}
+    for _ in range(100):
+        world.tick()
+        laws[world.cutting.hand('left')['law']] = laws.get(world.cutting.hand('left')['law'], 0) + 1
+    move(world, 'left', np.asarray(world.contact.hand('left')['position']) + 8. * t, speed=2., q=q)
+    for _ in range(160):
+        world.tick()
+        laws[world.cutting.hand('left')['law']] = laws.get(world.cutting.hand('left')['law'], 0) + 1
+    ledger = world.cutting.ledger()
+    classes = {int(r['id']): physics_world.cutting_class(r, set(physics_world.soft_input(engine)['regions'][0]['labels']))
+               for r in engine.scene.regions}
+    removed = {}
+    for k, v in ledger['removedByLabel'].items():
+        removed[classes[k]] = removed.get(classes[k], 0) + v
+    print(f'[P2b cortex] scalpel incision 3 mm deep, 8 mm long: removed {removed}, by flag {ledger["removedByFlag"]}; '
+          f'ticks by law {laws}')
+    assert removed.get('brain', 0) > 0 and set(removed) <= {'brain', 'tumour'}
+
+
+def test_real_start_tick_thread_runs_no_python_while_cutting():
+    import threading
+    tc, engine, scene = _real('prepared')
+    point, outward = tc._site()
+    world = tc._world(engine, scene)
+    snapshot = world.snapshot()
+    main = threading.get_ident()
+    calls = []
+
+    def hook(frame, event, arg):
+        if threading.get_ident() != main:
+            calls.append(event)
+
+    threading.setprofile_all_threads(hook)
+    try:
+        with native.Runner(scene, physics_world.hands_from_engine(engine), 40., True, snapshot) as runner:
+            runner.post({'command': 'setGoal', 'goal': {'kind': 'steer', 'slot': 'right', 'apply': True,
+                                                        'velocityMmPerSecond': [float(v) for v in -4. * outward]}})
+            deadline, revision, removed = time.monotonic() + 3., 0, 0
+            while time.monotonic() < deadline:
+                frame = runner.wait_frame(revision, .2)
+                revision = frame['revision']
+                removed += {h['slot']: h for h in frame['hands']}['right']['removedSubSamples']
+            stats = runner.stats()
+            thread_id = runner.tick_thread_id
+    finally:
+        threading.setprofile_all_threads(None)
+        import sys
+        sys.setprofile(None)
+    assert calls == [] and stats['pythonEntries'] == 0
+    assert thread_id not in {t.native_id for t in threading.enumerate()}
+    assert removed > 0
+
+
+@pytest.mark.skipif(os.environ.get('RESECTIONLAB_CUTTING_PERF') != '1', reason='set RESECTIONLAB_CUTTING_PERF=1')
+def test_real_start_tick_times_while_cutting():
+    tc, engine, scene = _real('prepared')
+    point, outward = tc._site()
+    world = tc._world(engine, scene)
+    q = world.hands()[1]['quaternion']
+    move(world, 'right', point + .3 * outward, speed=5., q=q)
+    for _ in range(40):
+        world.tick()
+    world.set_goal({'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [float(v) for v in -2. * outward],
+                    'apply': True})
+    rows = {'CUSA cutting cortex (prepared start)': []}
+    for _ in range(120):
+        t0 = time.perf_counter()
+        world.tick()
+        rows['CUSA cutting cortex (prepared start)'].append(((time.perf_counter() - t0) * 1e3,
+                                                             world.cutting.timing()['ms'], world.contact.timing()['ms']))
+    tc2, engine2, scene2 = _real('intact')
+    point2, outward2 = tc2._site()
+    intact = tc2._world(engine2, scene2)
+    t = np.cross(outward2, [0., 0., 1.])
+    t /= np.linalg.norm(t)
+    q2 = _blade_pose(outward2, t)
+    intact.set_goal({'kind': 'place', 'slot': 'right', 'pose': pose(point2 + 15. * outward2, q2)})
+    intact.tick()
+    move(intact, 'right', point2 + 6. * outward2, speed=5., q=q2)
+    rows['scalpel on scalp (intact start)'] = []
+    for n in range(200):
+        if n == 100:
+            move(intact, 'right', np.asarray(intact.contact.hand('right')['position']) + 10. * t, speed=2., q=q2)
+        t0 = time.perf_counter()
+        intact.tick()
+        rows['scalpel on scalp (intact start)'].append(((time.perf_counter() - t0) * 1e3,
+                                                        intact.cutting.timing()['ms'], intact.contact.timing()['ms']))
+    for name, values in rows.items():
+        a = np.asarray(values[20:])
+        print(f'[P2b timing] {name}: tick p50 {np.median(a[:, 0]):.2f} p95 {np.percentile(a[:, 0], 95):.2f} ms; cutting '
+              f'p50 {np.median(a[:, 1]):.3f} p95 {np.percentile(a[:, 1], 95):.3f} ms; contact p50 {np.median(a[:, 2]):.2f} '
+              f'ms; {len(a)} ticks; load {os.getloadavg()[0]:.2f}')

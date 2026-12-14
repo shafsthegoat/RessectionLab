@@ -67,6 +67,11 @@ struct HandView {
     Quat commandQuaternion;
     Vec3 contactForce;
     bool contact = false, limited = false;
+    // Cutting (unit P2b): what the tool removed this tick, the law that acted (or why a driven law removed nothing) and
+    // the engaged edge length of a sharp part.
+    std::int64_t removedSubSamples = 0, removedCells = 0;
+    std::string cutLaw, cutReason;
+    double cutEdgeMm = 0.;
 };
 
 HandView view_of(const World& world, int slot);
