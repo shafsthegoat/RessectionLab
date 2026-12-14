@@ -61,7 +61,7 @@ void World::add_family(std::unique_ptr<Family> family) {
 }
 
 void World::set_goal(const GoalSpec& goal, std::int64_t input_seq) {
-    hands_.set_goal(goal, input_seq, clock_.rateHz, *scene_, pending_);
+    hands_.set_goal(goal, input_seq, clock_.rateHz, *this, pending_);
 }
 
 bool World::cancel_goal(int slot, std::int64_t input_seq, const std::string& reason) {
@@ -72,7 +72,7 @@ bool World::cancel_goal(int slot, std::int64_t input_seq, const std::string& rea
 TickResult World::tick() {
     const double dt = 1. / clock_.rateHz;
     for (auto& family : families_) family->before_hands(*this, dt);
-    hands_.tick(clock_.rateHz, *scene_, pending_);
+    hands_.tick(clock_.rateHz, *this, pending_);
     for (auto& family : families_) family->after_hands(*this, dt);
     for (auto& family : families_) family->after_families(*this, dt);
     hands_.end_finished(pending_);
@@ -171,7 +171,7 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
     // Families register here, in the order of the tick (the order is part of the archive layout).
     if (world->scene().material()) world->add_family(std::make_unique<MaterialGrid>(world->scene_ptr()));
     if (world->scene().material()) world->add_family(std::make_unique<Contact>(world->scene_ptr()));
-    if (world->scene().material()) world->add_family(std::make_unique<Grasp>());
+    if (world->scene().material()) world->add_family(std::make_unique<Grasp>(world->scene()));
     if (world->scene().material() && world->scene().soft()) world->add_family(std::make_unique<Soft>(world->scene_ptr()));
     if (auto* soft = world->find<Soft>()) {
         auto params = soft->parameters();

@@ -34,7 +34,8 @@ def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, grav
     if fold:
         labels[13:15, 11:17, 18:19] = 1
     if loose:
-        labels[14, 14, 20] = 2
+        labels[14, 14, 20] = 1 if loose == 'soft' else 2
+        labels[2, 2, 21] = 2  # the exterior extends past the free fragment
     affine = np.eye(4)
     affine[:3, 3] = -1.5
     regions = [dict(id=1, material='coupon', gripFriction=friction), dict(id=2, material='chip')]
@@ -275,3 +276,235 @@ def test_unsealed_mouth(p, q):
     goal(w, 'activate', parameters={'aspiration': .5})
     assert not grasp(w)['holding'] and grasp(w)['leakFraction'] > .1
     assert grasp(w)['reason'] == 'MOUTH_UNSEALED'
+
+
+def prepared():
+    engine, scene = _start('prepared')
+    w = _world(engine, scene)
+    point, outward = _site()
+    side = np.cross(outward, [0., 0., 1.])
+    return w, point, outward, side/np.linalg.norm(side), w.hands()[1]['quaternion']
+
+
+def test_pointer_selected_cortical_grasp():
+    w, point, outward, side, q = prepared()
+    # Pick a surface sample near a pointer offset, independent of the prepared grip sites.
+    cell, sub, _ = w.grid.nearest(point + 4*side + outward, 5., ['soft_tissue'])
+    target = np.asarray(w.grid.sample_centre(cell, sub))
+    assert np.linalg.norm(target - point) > 3.
+    goal(w, 'exchange', instrument='tumor_forceps')
+    place(w, 'right', target + .32*outward, q)
+    w.tick()
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    move(w, 'right', target + outward, q=q, speed=2.)
+    for _ in range(4):
+        w.tick()
+    g = grasp(w)
+    load = np.linalg.norm(g['reactionN'])
+    print('cortical grasp', target, g['samples'], load, 'N', w.soft.report('brain')['unconvergedTicks'], 'unconverged')
+    assert g['holding'] and g['material'] == 'soft_tissue' and load > 0.
+    assert len(w.soft.report('brain')['holds']) == g['samples']
+
+
+def real_hold():
+    from scipy.spatial.transform import Rotation
+    w, point, outward, side, q = prepared()
+    roll = (Rotation.from_quat(q) * Rotation.from_euler('z', 135, degrees=True)).as_quat()
+    goal(w, 'exchange', 'left', instrument='brain_retractor')
+    place(w, 'right', point + 6*side + 2*outward, q)
+    place(w, 'left', point + 1.5*outward, roll)
+    w.tick()
+    move(w, 'left', point - 1.5*outward, q=roll, speed=5.)
+    for _ in range(26):
+        w.tick()
+    goal(w, 'hold', 'left')
+    return w, point + 6*side - 2*outward, q
+
+
+def test_real_loaded_retraction_beside_inactive_tube():
+    w, target, q = real_hold()
+    initial, = w.grasp.placed()
+    assert np.linalg.norm(initial['reactionN']) > 0.
+    repeats = 3 if os.getenv('RESECTIONLAB_GRASP_PERF') == '1' else 1
+    snap = w.snapshot()
+    rows = []
+    for _ in range(repeats):
+        w.restore(snap)
+        for phase in ('idle', 'press'):
+            if phase == 'press':
+                move(w, 'right', target, q=q, speed=5.)
+            times = []
+            for _ in range(32):
+                start = time.perf_counter()
+                w.tick()
+                times.append(1000*(time.perf_counter()-start))
+                p, = w.grasp.placed()
+                assert p['id'] == initial['id'] and p['position'] == initial['position']
+                assert np.linalg.norm(p['reactionN']) > 0.
+            report = w.soft.report('brain')
+            rows.append(np.percentile(times, [50, 95]))
+            print(phase, rows[-1], 'ms p50/p95, load', os.getloadavg()[0], report['elements'], 'elements',
+                  report['unconvergedTicks'], 'unconverged, arm', np.linalg.norm(p['reactionN']),
+                  'N, tube', np.linalg.norm(w.contact.hand('right')['softForceN']), 'N')
+        assert w.contact.hand('right')['soft']
+    print('median idle/press', np.median(np.reshape(rows, (-1, 2, 2)), axis=0), 'ms load', os.getloadavg()[0])
+
+
+@pytest.mark.parametrize('kind', ['rigid', 'soft'])
+def test_between_ticks_extract_only_after_full_exit(kind):
+    p = np.array([12.5, 12.5, 18.5])
+    w = block(coupon(jaws(), loose=kind), p=p)
+    cell = int(np.ravel_multi_index((14, 14, 20), (28, 28, 24)))
+    if kind == 'rigid':
+        w.rigid.make_body_from_cells(4, [cell], {2: 1100.})
+    goal(w, 'grasp')
+    assert grasp(w)['holding']
+    assert goal(w, 'extract')['outcomes'][0]['reasonCode'] == 'INSIDE_EXTERIOR'
+    assert w.grid.mask(cell) and grasp(w)['holding']
+    move(w, 'right', p + [0, 0, 3.])
+    for _ in range(10):
+        w.tick()
+    assert grasp(w)['holding']
+    w.set_goal(dict(kind='extract', slot='right'), 8)
+    assert w.grid.mask(cell) == 0 and w.grid.owner(cell) == 0
+    result = w.tick()
+    o = result['outcomes'][0]
+    assert o['inputSeq'] == 8 and o['effect'] == 'extract' and o['status'] == 'accepted'
+    assert (o['removedSubSamples'], o['removedCells']) == (64, 1)
+    assert w.grasp.extracted == {(2 if kind == 'rigid' else 1): 64}
+    assert not grasp(w)['holding']
+    snap = w.snapshot()
+    w.restore(snap)
+    assert w.snapshot() == snap
+
+
+def test_attached_refuses_extraction():
+    w = block(coupon(jaws()))
+    goal(w, 'grasp')
+    result = goal(w, 'extract')
+    assert result['outcomes'][0]['reasonCode'] == 'STILL_ATTACHED'
+    assert grasp(w)['holding'] and w.grasp.extracted == {}
+
+
+def runner_inputs():
+    scene = coupon(jaws(), paddle(5.), dict(id='probe', toolShape=sphere(.8)))
+    initial = hands(right=('pair', CENTRE + [0, 0, .25]), left=('blade', [6, 12, 15.7]))
+    w = block(scene, p=CENTRE + [0, 0, .25], left=('blade', [6, 12, 15.7]))
+    return scene, initial, w.snapshot()
+
+
+def test_runner_pause_exchange_frames_pose_bits_replay_and_reset():
+    from types import SimpleNamespace
+    from resectionlab.physics_episode import _Publication
+    from resectionlab import surgical_state_stream as stream
+
+    scene, initial, baseline = runner_inputs()
+    r = native.Runner(scene, initial, 40., False, baseline)
+
+    def post(kind, slot, **fields):
+        return r.post(dict(command='setGoal', goal=dict(kind=kind, slot=slot, **fields)))
+
+    post('hold', 'left')
+    post('grasp', 'right')
+    r.step(1)
+    frame = r.frame()
+    left, right = frame['hands']
+    assert left['holding'] == 'placed' and right['holding'] == 'jaw' and right['heldMaterial'] == 'coupon'
+    assert np.linalg.norm(left['reactionN']) > 0 and np.linalg.norm(right['reactionN']) > 0
+    packets, events = [], []
+    owner = SimpleNamespace(episode_id='native-grip', _measure_latency=False, _lock=threading.Lock(),
+                            _pending_cancels={}, _seqmap={})
+    pub = _Publication.__new__(_Publication)
+    pub.__dict__.update(owner=owner, rate=40., emit_binary=lambda kind, packet: packets.append(packet),
+                        emit=events.append, stats=dict(poseBytes=0, poses=0), window=dict(bytes=0),
+                        sampled=set(), goal_ends=[])
+    pub._pose(frame, 2, 0)
+    pub._report(frame)
+    packet, = packets
+    slots = stream.decode_pose(packet[stream.parse_header(packet)[1]:])['slots']
+    assert slots['left']['held'] and slots['right']['grip']
+    effects = next(e['effects'] for e in events if e['kind'] == 'inputEffects')
+    assert [e['holding'] for e in effects] == ['placed', 'jaw']
+    assert all(e['toolStateChanged'] for e in effects)
+    post('exchange', 'left', instrument='probe')
+    r.step(2)
+    parked, = r.frame()['placed']
+    assert not parked['attached'] and parked['id'] == left['placedId'] and parked['capsules'].shape == (4, 7)
+    assert r.frame()['hands'][1]['holding'] == 'jaw'
+    r.post(dict(command='pause'))
+    assert r.step(2) == 0
+    frozen = r.snapshot()
+    assert r.step(10) == 0 and r.snapshot() == frozen
+    r.post(dict(command='resume'))
+    r.step(2)
+    post('exchange', 'left', instrument='blade')
+    r.step(2)
+    assert r.frame()['placed'][0]['attached']
+    assert r.frame()['hands'][1]['holding'] == 'jaw'
+    replay = native.Runner(scene, initial, 40., False, baseline)
+    for revision, seq, command in r.command_log():
+        replay.step(revision - replay.revision)
+        assert replay.post(command) == seq
+    replay.step(r.revision - replay.revision)
+    assert replay.digest() == r.digest()
+    r.post(dict(command='pause'))
+    r.post(dict(command='reset'))
+    r.step(1)
+    assert r.snapshot() == baseline and not r.frame()['placed']
+    assert not any(h['holding'] for h in r.frame()['hands'])
+
+
+def test_no_python_on_paced_grip_thread():
+    scene, initial, baseline = runner_inputs()
+    calls = []
+    main = threading.get_ident()
+
+    def hook(frame, event, arg):
+        if threading.get_ident() != main:
+            calls.append(event)
+
+    threading.setprofile_all_threads(hook)
+    try:
+        with native.Runner(scene, initial, 40., True, baseline) as r:
+            r.post(dict(command='setGoal', goal=dict(kind='grasp', slot='right', pose=pose(CENTRE - [0, 0, .5]))))
+            r.post(dict(command='setGoal', goal=dict(kind='hold', slot='left')))
+            frame = r.wait_frame(10, 3.)
+            assert frame['placed'] and frame['hands'][1]['holding'] == 'jaw'
+            assert r.tick_thread_id not in {t.native_id for t in threading.enumerate()}
+            assert r.stats()['pythonEntries'] == 0
+    finally:
+        threading.setprofile_all_threads(None)
+        sys.setprofile(None)
+    assert not calls
+
+
+def test_closure_needs_jaw_parts_and_release_needs_an_attachment():
+    w = block(coupon(jaws(), dict(id='probe', toolShape=sphere(.5))))
+    assert goal(w, 'release')['outcomes'][0]['reasonCode'] == 'NOT_HOLDING'
+    assert goal(w, 'grasp', parameters={'jawOpeningMm': 4.})['outcomes'][0]['reasonCode'] == 'JAWS_NOT_CLOSING'
+    goal(w, 'exchange', instrument='probe')
+    assert goal(w, 'grasp')['outcomes'][0]['reasonCode'] == 'UNSUPPORTED_OPERATION_FOR_TOOL'
+
+
+def test_stroke_places_at_target_and_exchange_before_snapshot_is_persistent():
+    w = block(coupon(paddle(5.), jaws()), tool='blade', p=CENTRE + [0, 0, 1.5])
+    target = CENTRE - [0, 0, .5]
+    goal(w, 'hold', pose=pose(target))
+    assert not w.grasp.placed()
+    for _ in range(5):
+        result = w.tick()
+    assert result['goalEvents'][0]['status'] == 'done'
+    assert grasp(w)['kind'] == 'placed'
+    initial, = w.grasp.placed()
+    assert np.linalg.norm(np.subtract(target, initial['position'])) < .03
+    w.set_goal(dict(kind='exchange', slot='right', instrument='pair'))
+    snap = w.snapshot()
+    assert not w.grasp.placed()[0]['attached']
+    w.tick()
+    expected = w.digest()
+    w.restore(snap)
+    w.tick()
+    assert w.digest() == expected
+    assert np.linalg.norm(w.grasp.placed()[0]['reactionN']) > 0
+    goal(w, 'release')
+    assert not w.grasp.placed()

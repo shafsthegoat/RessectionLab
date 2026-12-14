@@ -60,6 +60,21 @@ HandView view_of(const World& world, int slot) {
     const Pose tool = world.tool_pose(slot);
     v.aperture = hand.aperture(shape);
     if (shape.distalCount) v.distal.assign(shape, posed(shape, tool, v.aperture), shape.distalCount);
+    if (const auto* grasp = world.find<Grasp>()) {
+        const auto& g = grasp->hand(slot);
+        v.holding = g.kind;
+        v.gripReason = g.reason;
+        if (g.holding()) {
+            v.heldMaterial = g.material;
+            v.heldBody = g.body;
+            v.reaction = g.reaction;
+        }
+        if (const auto* p = grasp->attached(slot)) {
+            v.holding = "placed";
+            v.placedId = p->id;
+            v.reaction = p->reaction;
+        }
+    }
     v.slot = slot_name(slot);
     v.instrument = hand.instrument;
     v.position = tool.position;
@@ -86,6 +101,16 @@ HandView view_of(const World& world, int slot) {
     return v;
 }
 
+static void tools_of(const World& world, Frame& frame) {
+    for (int slot : {LEFT, RIGHT}) frame.hands[slot] = view_of(world, slot);
+    if (const auto* grasp = world.find<Grasp>()) for (const auto& p : grasp->placed()) {
+        const auto& shape = world.scene().instrument(p.instrument)->shape;
+        auto& view = frame.placed.emplace_back();
+        view.tool = p;
+        view.shape.assign(shape, posed(shape, p.pose, p.aperture), shape.parts.size());
+    }
+}
+
 Runner::Runner(std::unique_ptr<World> world, bool real_time) : world_(std::move(world)), real_time_(real_time) {
     if (!world_) throw std::invalid_argument("PHYSICS_RUNNER_INVALID: no world");
     rate_ = world_->clock().rateHz;
@@ -95,7 +120,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time) : world_(std::move(
     auto first = std::make_shared<Frame>();
     first->worldTicks = world_->clock().ticks;
     first->simSeconds = world_->clock().seconds();
-    for (int slot = LEFT; slot <= RIGHT; ++slot) first->hands[slot] = view_of(*world_, slot);
+    tools_of(*world_, *first);
     frame_ = std::move(first);
     publish_fields(0, true);
     if (real_time_) {
@@ -261,7 +286,7 @@ void Runner::run_tick() {
     frame->revision = revision;
     frame->worldTicks = result.ticks;
     frame->simSeconds = result.simSeconds;
-    for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(*world_, slot);
+    tools_of(*world_, *frame);
     frame->outcomes = std::move(result.outcomes);
     frame->events = std::move(result.events);
     frame->lastAppliedInputSeq = last_applied_;
@@ -296,7 +321,7 @@ void Runner::publish_control() {
     frame->control = true;
     frame->worldTicks = flushed.ticks;
     frame->simSeconds = flushed.simSeconds;
-    for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(*world_, slot);
+    tools_of(*world_, *frame);
     frame->outcomes = std::move(flushed.outcomes);
     frame->events = std::move(flushed.events);
     frame->lastAppliedInputSeq = last_applied_;

@@ -23,7 +23,7 @@
 #include <thread>
 #include <vector>
 
-#include "world.hpp"
+#include "grasp.hpp"
 
 namespace resectionlab::physics {
 
@@ -54,6 +54,10 @@ struct HandView {
     std::string goalKind, goalStatus;
     std::int64_t goalInputSeq = -1;
     std::uint64_t queued = 0;
+    std::string holding, heldMaterial, gripReason;
+    std::uint32_t heldBody = 0;
+    std::uint64_t placedId = 0;
+    Vec3 reaction;
     double aperture = 0.;
     ToolRows distal;
     // Contact (phase 2): ``position``/``quaternion`` are the tool's actual pose; the hand's command, the hand's force
@@ -68,6 +72,11 @@ struct HandView {
 HandView view_of(const World& world, int slot);
 
 // One published tick: immutable once published, shared by every reader.
+struct PlacedView {
+    PlacedTool tool;
+    ToolRows shape;
+};
+
 struct Frame {
     std::uint64_t revision = 0;   // runner ticks so far (monotonic across resets)
     std::uint64_t serial = 0;     // publication count: also advances for a control frame (no tick ran)
@@ -75,6 +84,7 @@ struct Frame {
     std::uint64_t worldTicks = 0; // the world clock (returns to the baseline's on reset)
     double simSeconds = 0.;
     std::array<HandView, 2> hands;
+    std::vector<PlacedView> placed;
     std::vector<Outcome> outcomes;
     std::vector<GoalEvent> events;
     std::int64_t lastAppliedInputSeq = 0;

@@ -682,11 +682,13 @@ class _Publication:
 
     def _pose(self, frame, applied, skipped):
         owner = self.owner
-        slots, controls = {}, {}
+        slots, controls, holds = {}, {}, {}
         for hand in frame['hands']:
             slots[hand['slot']] = {'instrument': hand['instrument'], 'position': hand['position'],
                                    'quaternion': hand['quaternion'], 'active': hand['active'],
-                                   'inserted': hand['inserted']}
+                                   'inserted': hand['inserted'], 'grip': hand.get('holding') == 'jaw'}
+            if hand.get('holding') in ('placed', 'suction'):
+                holds[hand['slot']] = hand['holding']
         for outcome in frame['outcomes']:
             controls[outcome['slot']] = {'status': _STATUS[outcome['status']], 'reasonCode': outcome['reasonCode']}
         for hand in frame['hands']:
@@ -694,7 +696,7 @@ class _Publication:
             if hand.get('contact') and not (controls.get(hand['slot']) or {}).get('reasonCode'):
                 controls[hand['slot']] = {'status': 'accepted', 'reasonCode': TOOL_CONTACT}
         shim = SimpleNamespace(state={'slots': slots, 'worldClockV2': {'ticks': frame['worldTicks']},
-                                      'holds': {}, 'elapsedSeconds': frame['simSeconds'], 'contact': None})
+                                      'holds': holds, 'elapsedSeconds': frame['simSeconds'], 'contact': None})
         meta = {'simulatedS': frame['simSeconds'], 'lagS': frame['behindTicks'] / self.rate, 'status': 'accepted',
                 'operation': None, 'stateId': None, 'controls': controls}
         if owner._measure_latency:
@@ -731,9 +733,17 @@ class _Publication:
             row = {'inputSeq': seq(native), 'slot': outcome['slot'], 'status': status, 'operation': outcome['operation'],
                    'movedMm': float(outcome['movedMm']), 'removedSubSamples': 0, 'removedCells': 0,
                    'outcomeClass': _goal_outcome(status, code)['outcomeClass']}
+            hand = next(h for h in frame['hands'] if h['slot'] == outcome['slot'])
+            holding = hand.get('holding')
+            if holding or outcome['operation'] in ('hold', 'grasp', 'release', 'extract') or hand.get('gripReason'):
+                row.update(holding=holding, reactionN=hand['reactionN'], heldMaterial=hand['heldMaterial'],
+                           heldBody=hand['heldBody'], placedId=hand['placedId'], gripReason=hand['gripReason'])
+                row['toolStateChanged'] = status == 'accepted' and bool(
+                    outcome['operation'] in ('release', 'extract') or
+                    holding and outcome['operation'] in ('grasp', 'hold', 'activate'))
             if outcome['operation'] == 'exchange':
                 row['toolStateChanged'] = status == 'accepted'
-            if outcome['operation'] == 'apply' and not code:
+            if outcome['operation'] == 'apply' and not code and not holding:
                 # The tool's effect on tissue is not in the native world yet: an honest no-effect, never a silent one.
                 code = row['noEffectReason'] = NOT_YET_NATIVE
             elif code == CONTACT_FORCE_LIMIT:
@@ -859,7 +869,8 @@ class _Publication:
                     slot = slots.get(hand['slot'])
                     if slot is not None:
                         slot.update(position=hand['position'], quaternion=hand['quaternion'],
-                                    instrument=hand['instrument'], active=hand['active'], inserted=hand['inserted'])
+                                    instrument=hand['instrument'], active=hand['active'], inserted=hand['inserted'],
+                                    holding=hand.get('holding'), reactionN=hand['reactionN'])
                 view['slots'] = slots
             if fields is not None:
                 view = {key: view[key] for key in ('stateId', *fields) if key in view}

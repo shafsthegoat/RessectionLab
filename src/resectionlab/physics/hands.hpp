@@ -148,6 +148,8 @@ struct Outcome {
     // law removed nothing.
     std::int64_t removedSubSamples = 0, removedCells = 0;
     std::string effect, effectReason;
+    // A between-ticks extraction precedes the next cutting report.
+    std::int64_t extractedSamples = 0, extractedCells = 0;
 };
 
 // A goal that ended (done, partial, refused, replaced or cancelled).
@@ -179,6 +181,8 @@ struct SteerResult {
 // surgical_live_loop.steer_pose: the pose one quantum asks for, moved toward the target within the caps.
 SteerResult steer_pose(const Pose& state, const SteerIntent& intent, double quantum);
 
+class World;
+
 class Hands {
 public:
     std::array<Hand, 2> hand;
@@ -192,12 +196,12 @@ public:
 
     // Commands, applied at a tick boundary. A goal for a hand runs at once, waits behind the current goal or
     // replaces an unsampled pose target (see surgical_episode_loop, *Order of input*).
-    void set_goal(const GoalSpec& spec, std::int64_t seq, double rate, const Scene& scene, HandsOutput& out);
+    void set_goal(const GoalSpec& spec, std::int64_t seq, double rate, World& world, HandsOutput& out);
     bool cancel_goal(int slot, std::int64_t seq, const std::string& reason, HandsOutput& out);
 
     // Stage 2 of the tick: every hand's goal gives at most one control (sampled left then right), then the controls
     // are applied left then right.
-    void tick(double rate, const Scene& scene, HandsOutput& out);
+    void tick(double rate, World& world, HandsOutput& out);
     // After the families: goals that finished leave their hand and the next waiting goal takes it.
     void end_finished(HandsOutput& out);
 
@@ -205,14 +209,14 @@ public:
     void load(Reader& r);
 
 private:
-    Goal* promote(int slot, const Scene& scene, HandsOutput& out);
+    Goal* promote(int slot, World& world, HandsOutput& out);
     void replace(int slot, HandsOutput& out);
     void take_next(int slot);
     void end(int slot, HandsOutput& out);
-    void run_between_ticks(int slot, const Scene& scene, HandsOutput& out);
+    void run_between_ticks(int slot, World& world, HandsOutput& out);
 };
 
 // Free flight of one control on a hand (no anatomy): the accepted pose, flags and parameters.
-Outcome apply_free(Hand& hand, int slot, const Control& control);
+Outcome apply_free(Hand& hand, int slot, const Control& control, bool material = false);
 
 }  // namespace resectionlab::physics

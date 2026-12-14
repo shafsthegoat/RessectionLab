@@ -236,9 +236,9 @@ py::dict outcome_dict(const Outcome& o) {
     d["reasonCode"] = o.reasonCode.empty() ? py::object(py::none()) : py::object(py::str(o.reasonCode));
     d["movedMm"] = o.movedMm;
     d["inputSeq"] = seq_or_none(o.inputSeq);
-    d["removedSubSamples"] = o.removedSubSamples;
-    d["removedCells"] = o.removedCells;
-    d["effect"] = o.effect.empty() ? py::object(py::none()) : py::object(py::str(o.effect));
+    d["removedSubSamples"] = o.extractedSamples ? o.extractedSamples : o.removedSubSamples;
+    d["removedCells"] = o.extractedSamples ? o.extractedCells : o.removedCells;
+    d["effect"] = o.extractedSamples ? py::object(py::str("extract")) : o.effect.empty() ? py::object(py::none()) : py::object(py::str(o.effect));
     d["effectReason"] = o.effectReason.empty() ? py::object(py::none()) : py::object(py::str(o.effectReason));
     return d;
 }
@@ -279,6 +279,10 @@ py::dict hand_dict(const HandView& v) {
     } else {
         d["goal"] = py::none();
     }
+    d["holding"] = v.holding.empty() ? py::object(py::none()) : py::object(py::str(v.holding));
+    d["heldMaterial"] = v.heldMaterial; d["heldBody"] = v.heldBody; d["placedId"] = v.placedId;
+    d["reactionN"] = std::vector<double>{v.reaction.x, v.reaction.y, v.reaction.z};
+    d["gripReason"] = v.gripReason;
     d["queued"] = v.queued;
     d["jawOpeningMm"] = v.aperture;
     d["capsules"] = tool_array(v.distal.capsules);
@@ -350,6 +354,18 @@ RowsArgument parse_rows(RowType type, const py::object& keys, const py::object& 
     return out;
 }
 
+py::dict placed_dict(const PlacedTool& p) {
+    py::dict d;
+    d["id"] = p.id; d["instrument"] = p.instrument; d["owner"] = slot_name(p.owner);
+    d["attached"] = p.attached; d["yielded"] = p.yielded; d["holdingForceN"] = p.limit;
+    d["position"] = py::make_tuple(p.pose.position.x, p.pose.position.y, p.pose.position.z);
+    d["reactionN"] = py::make_tuple(p.reaction.x, p.reaction.y, p.reaction.z);
+    const auto q = p.pose.quaternion;
+    d["quaternion"] = py::make_tuple(q.x, q.y, q.z, q.w);
+    d["jawOpeningMm"] = p.aperture;
+    return d;
+}
+
 py::object frame_dict(const std::shared_ptr<const Frame>& f) {
     if (!f) return py::none();
     py::dict d;
@@ -361,6 +377,14 @@ py::object frame_dict(const std::shared_ptr<const Frame>& f) {
     py::list hands;
     for (const auto& h : f->hands) hands.append(hand_dict(h));
     d["hands"] = hands;
+    py::list placed;
+    for (const auto& view : f->placed) {
+        auto entry = placed_dict(view.tool);
+        entry["capsules"] = tool_array(view.shape.capsules);
+        entry["partCodes"] = tool_array(view.shape.codes);
+        placed.append(entry);
+    }
+    d["placed"] = placed;
     py::list outcomes, events;
     for (const auto& o : f->outcomes) outcomes.append(outcome_dict(o));
     for (const auto& e : f->events) events.append(event_dict(e));
@@ -1380,21 +1404,18 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["flatPunchNPerMm"] = g.punch;
                 d["flatPunchRatio"] = g.punch > 0. ? g.stiffness/g.punch : 0.;
                 d["tensileStrain"] = g.strain; d["tearStrain"] = g.tearLimit;
+                if (const auto* p = a.attached(parse_slot(slot))) {
+                    d["holding"] = true; d["kind"] = "placed"; d["instrument"] = p->instrument;
+                    d["reactionN"] = vec_tuple(p->reaction); d["placedId"] = p->id;
+                }
                 return d;
             })
-            .def("placed", [vec_tuple](const Grasp& a) {
+            .def("placed", [](const Grasp& a) {
                 py::list out;
-                for (const auto& p : a.placed()) {
-                    py::dict d;
-                    d["id"] = p.id; d["instrument"] = p.instrument; d["owner"] = slot_name(p.owner);
-                    d["attached"] = p.attached; d["yielded"] = p.yielded; d["holdingForceN"] = p.limit;
-                    d["position"] = vec_tuple(p.pose.position); d["reactionN"] = vec_tuple(p.reaction);
-                    const auto q = p.pose.quaternion;
-                    d["quaternion"] = py::make_tuple(q.x, q.y, q.z, q.w);
-                    out.append(d);
-                }
+                for (const auto& p : a.placed()) out.append(placed_dict(p));
                 return out;
             })
+            .def_property_readonly("extracted", &Grasp::extracted)
             .def_property_readonly("tears", &Grasp::tears);
         world_class.def_property_readonly("grasp", [](World& w) { return w.find<Grasp>(); },
                                           py::return_value_policy::reference_internal);

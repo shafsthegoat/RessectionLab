@@ -1,5 +1,7 @@
 #include "hands.hpp"
 
+#include "grasp.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -401,13 +403,13 @@ void Hand::load(Reader& r) {
     for (auto& g : queue) g.load(r);
 }
 
-Outcome apply_free(Hand& hand, int slot, const Control& control) {
+Outcome apply_free(Hand& hand, int slot, const Control& control, bool material) {
     Outcome o;
     o.slot = slot_name(slot);
     o.operation = control.operation;
     o.status = "accepted";
     const auto& op = control.operation;
-    if (op == "hold" || op == "grasp" || op == "release" || op == "extract") {
+    if (!material && (op == "hold" || op == "grasp" || op == "release")) {
         o.status = "refused";
         o.reasonCode = NOT_YET_NATIVE;
         return o;
@@ -452,7 +454,7 @@ void Hands::end(int slot, HandsOutput& out) {
     take_next(slot);   // keep the hand busy while input waits
 }
 
-void Hands::run_between_ticks(int slot, const Scene& scene, HandsOutput& out) {
+void Hands::run_between_ticks(int slot, World& world, HandsOutput& out) {
     auto& h = hand[slot];
     Goal goal = std::move(*h.goal);
     h.goal.reset();
@@ -461,14 +463,19 @@ void Hands::run_between_ticks(int slot, const Scene& scene, HandsOutput& out) {
     o.operation = kind_name(goal.spec.kind);
     o.inputSeq = goal.inputSeq;
     goal.sampled += 1;
-    if (goal.spec.kind == GoalKind::Exchange && scene.instrument(goal.spec.instrument) != nullptr) {
+    if (goal.spec.kind == GoalKind::Exchange && world.scene().instrument(goal.spec.instrument) != nullptr) {
         // The new instrument starts inactive with its own (empty) parameters.
         h.instrument = goal.spec.instrument;
         h.active = false;
         h.parameters.clear();
+        if (auto* grasp = world.find<Grasp>()) grasp->exchanged(world, slot);
         goal.ticks += 1;
         goal.finish(GoalStatus::Done);
         o.status = "accepted";
+    } else if (goal.spec.kind == GoalKind::Extract && world.find<Grasp>()) {
+        o.reasonCode = world.find<Grasp>()->extract(world, slot, o);
+        o.status = o.reasonCode.empty() ? "accepted" : "refused";
+        goal.finish(o.reasonCode.empty() ? GoalStatus::Done : GoalStatus::Refused, o.reasonCode);
     } else {
         o.status = "refused";
         o.reasonCode = goal.spec.kind == GoalKind::Exchange ? "UNKNOWN_INSTRUMENT" : NOT_YET_NATIVE;
@@ -478,11 +485,11 @@ void Hands::run_between_ticks(int slot, const Scene& scene, HandsOutput& out) {
     out.events.push_back(event_of(slot, goal));
 }
 
-Goal* Hands::promote(int slot, const Scene& scene, HandsOutput& out) {
+Goal* Hands::promote(int slot, World& world, HandsOutput& out) {
     auto& h = hand[slot];
     while (true) {
         if (h.goal && between_ticks(h.goal->spec.kind)) {
-            run_between_ticks(slot, scene, out);
+            run_between_ticks(slot, world, out);
             take_next(slot);
             continue;
         }
@@ -495,7 +502,7 @@ Goal* Hands::promote(int slot, const Scene& scene, HandsOutput& out) {
     }
 }
 
-void Hands::set_goal(const GoalSpec& spec, std::int64_t seq, double rate, const Scene& scene, HandsOutput& out) {
+void Hands::set_goal(const GoalSpec& spec, std::int64_t seq, double rate, World& world, HandsOutput& out) {
     const int slot = spec.slot;
     auto& h = hand[slot];
     Goal fresh(spec, rate, seq);
@@ -516,7 +523,7 @@ void Hands::set_goal(const GoalSpec& spec, std::int64_t seq, double rate, const 
     }
     replace(slot, out);
     h.goal = std::move(fresh);
-    if (between_ticks(spec.kind)) run_between_ticks(slot, scene, out);
+    if (between_ticks(spec.kind)) run_between_ticks(slot, world, out);
 }
 
 bool Hands::cancel_goal(int slot, std::int64_t seq, const std::string& reason, HandsOutput& out) {
@@ -534,12 +541,13 @@ bool Hands::cancel_goal(int slot, std::int64_t seq, const std::string& reason, H
     return !ended.empty();
 }
 
-void Hands::tick(double rate, const Scene& scene, HandsOutput& out) {
+void Hands::tick(double rate, World& world, HandsOutput& out) {
+    const auto& scene = world.scene();
     std::array<std::optional<Control>, 2> controls;
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         auto& h = hand[slot];
         if (!h.goal && h.queue.empty()) continue;
-        Goal* goal = promote(slot, scene, out);
+        Goal* goal = promote(slot, world, out);
         while (goal) {
             goal->sampled += 1;
             auto control = goal->control(h, rate);
@@ -578,17 +586,15 @@ void Hands::tick(double rate, const Scene& scene, HandsOutput& out) {
         if (!controls[slot]) continue;
         auto& h = hand[slot];
         auto& control = *controls[slot];
-        Outcome o;
-        if (scene.material() && (control.operation == "hold" || control.operation == "grasp" || control.operation == "release")) {
-            // Same pose and parameter update as a move. Grasp resolves the outcome at the actual pose.
-            const auto op = control.operation;
-            if (op == "grasp" && std::none_of(control.parameters.begin(), control.parameters.end(),
-                [](const auto& p){ return p.first == "jawOpeningMm"; }))
-                control.parameters.emplace_back("jawOpeningMm", tool_shape(slot, scene).minAperture);
-            control.operation = "move";
-            o = apply_free(h, slot, control);
-            o.operation = op;
-        } else o = apply_free(h, slot, control);
+        const auto& shape = tool_shape(slot, scene);
+        // Grasp resolves the outcome at the tool's actual pose, after contact.
+        if (scene.material() && shape.maxAperture > 0. &&
+            (control.operation == "grasp" || control.operation == "release") &&
+            std::none_of(control.parameters.begin(), control.parameters.end(),
+                         [](const auto& p){ return p.first == "jawOpeningMm"; }))
+            control.parameters.emplace_back("jawOpeningMm", control.operation == "grasp" ?
+                                             shape.minAperture : shape.defaultAperture);
+        Outcome o = apply_free(h, slot, control, scene.material() != nullptr);
         o.inputSeq = h.goal ? h.goal->inputSeq : -1;
         if (o.status == "refused") {
             h.goal->finish(GoalStatus::Refused, o.reasonCode);

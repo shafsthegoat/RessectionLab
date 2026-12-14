@@ -7,6 +7,8 @@
 // Tensile failure uses each soft region's own threshold. A zero threshold disables that law.
 #pragma once
 
+#include <map>
+
 #include "grid.hpp"
 
 namespace resectionlab::physics {
@@ -46,14 +48,18 @@ struct PlacedTool {
 
 class Grasp final : public Family {
 public:
+    explicit Grasp(const Scene& scene) : scene_(scene) {}
     std::string name() const override { return "grasp"; }
-    std::uint32_t version() const override { return 3; }
+    std::uint32_t version() const override { return 4; }
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void before_hands(World&, double) override;
     void after_hands(World&, double) override;
     void after_families(World&, double) override;
     const Grip& hand(int slot) const { return grips_.at(slot); }
+    std::string extract(World&, int slot, Outcome&);
+    const auto& extracted() const { return extracted_; }
+    void exchanged(World&, int slot);
     void prepare_contact(World&, double dt);
     const auto& placed() const { return placed_; }
     const PlacedTool* attached(int slot) const;
@@ -64,9 +70,12 @@ private:
     std::string close(World&, int slot, double previous);
     void suction(World&, int slot);
     void constrain(World&, int slot, double dt);
+    bool pick_up(World&, int slot);
+    const Scene& scene_;
     std::array<Grip, 2> grips_;
     std::uint64_t tears_ = 0, nextId_ = 1;
     std::vector<PlacedTool> placed_;
+    std::map<std::uint16_t, std::uint64_t> extracted_;  // sub-samples by label
     std::array<double, 2> previous_{};  // scratch for this tick only
 };
 
