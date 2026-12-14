@@ -21,6 +21,9 @@ struct Grip {
     std::string kind, instrument, material, reason;
     Vec3 reaction, axis;             // force on tool in RAS N, closing direction in tool coordinates
     double thickness = 0., stiffness = 0., clamp = 0., friction = 0., tangential = 0.;
+    // Assumed research defaults: maxVacuumKPa 40, sealLeakFraction .1, sealGapMm .6 sample
+    // spacings, suctionStiffnessNPerMm EA/a. A broken seal requires cycling the drive.
+    double vacuumLimit = 0., leak = 0., punch = 0.;
     double strain = 0., tearLimit = 0.;
     std::uint32_t body = 0;
     Pose relative;
@@ -44,7 +47,7 @@ struct PlacedTool {
 class Grasp final : public Family {
 public:
     std::string name() const override { return "grasp"; }
-    std::uint32_t version() const override { return 2; }
+    std::uint32_t version() const override { return 3; }
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void before_hands(World&, double) override;
@@ -59,6 +62,7 @@ public:
 private:
     void release(World&, int slot, const std::string& reason);
     std::string close(World&, int slot, double previous);
+    void suction(World&, int slot);
     void constrain(World&, int slot, double dt);
     std::array<Grip, 2> grips_;
     std::uint64_t tears_ = 0, nextId_ = 1;

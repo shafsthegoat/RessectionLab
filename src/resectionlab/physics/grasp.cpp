@@ -302,6 +302,106 @@ void Grasp::prepare_contact(World& world, double dt) {
     }
 }
 
+// Neighbour in the 4^3 sub-lattice, across source-cell boundaries as necessary.
+bool neighbour(const MaterialGrid& grid, const Scene& scene, std::int64_t& cell, int& sub, int axis, int sign) {
+    const int stride = axis == 0 ? 16 : axis == 1 ? 4 : 1;
+    const int offset = (sub / stride) % GRID_N + sign;
+    sub += sign*stride;
+    if (offset < 0 || offset >= GRID_N) {
+        auto ijk = grid.index(cell);
+        ijk[axis] += sign;
+        if (ijk[axis] < 0 || ijk[axis] >= scene.shape()[axis]) return false;
+        cell = grid.cell_of(ijk[0], ijk[1], ijk[2]);
+        sub -= sign*stride*GRID_N;
+    }
+    return !grid.owner(cell) && grid.occupied(cell, sub);
+}
+
+void Grasp::suction(World& world, int slot) {
+    const auto& hand = world.hands().hand[slot];
+    const auto& shape = world.tool_shape(slot);
+    auto& g = grips_[slot];
+    if (!shape.suctionMouth || !hand.inserted || attached(slot) || !hand.active ||
+        std::none_of(shape.parts.begin(), shape.parts.end(), [](const auto& p){ return tool_flag(p.form) == ToolFlag::Suction; })) {
+        if (g.kind == "suction" || g.reason == "MOUTH_UNSEALED" || g.reason == "SEAL_BROKEN") release(world, slot, {});
+        return;
+    }
+    const double aspiration = std::min(1., number(hand.parameters, "aspiration", 0.));
+    const auto& scene = world.scene();
+    const auto& params = scene.instrument(hand.instrument)->numbers;
+    const auto pose = world.tool_pose(slot);
+    const auto mouth = posed(*shape.suctionMouth, pose);
+    const double a = mouth.innerRadius, area = M_PI*a*a;
+    const double limit = .001*number(params, "maxVacuumKPa", 40.)*aspiration*area;
+    if (limit <= 0.) {
+        release(world, slot, {});
+        return;
+    }
+    if (g.kind == "suction") {
+        g.vacuumLimit = limit;
+        return;
+    }
+    if (g.holding() || g.reason == "SEAL_BROKEN") return;
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto axis = unit(mouth.end-mouth.start);
+    const auto out = scene.to_voxel(mouth.end-axis) - scene.to_voxel(mouth.end);
+    const double steps[] = {out.x, out.y, out.z};
+    int face = 0;
+    for (int i : {1,2}) if (std::fabs(steps[i]) > std::fabs(steps[face])) face = i;
+    const auto sp = scene.spacing();
+    const double ds = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    const double gap = number(params, "sealGapMm", .6*ds);
+    const double rim = .5*(a+mouth.outerRadius);
+    const Vec3 u = unit(cross(axis, std::fabs(axis.x) < .8 ? Vec3{1,0,0} : Vec3{0,1,0}));
+    const Vec3 v = cross(axis, u);
+    // Count equally spaced arc samples on the exact rim. A retained face sample covers its own
+    // projected footprint (half a sub-sample diagonal), only within the declared axial gap.
+    constexpr int arcs = 64;
+    std::array<Vec3, arcs> ring;
+    std::array<bool, arcs> covered{};
+    for (int i = 0; i < arcs; ++i) {
+        const double t = 2*M_PI*i/arcs;
+        ring[i] = rim*(std::cos(t)*u + std::sin(t)*v);
+    }
+    Grip seal;
+    double young = 0., reduced = 0.;
+    for (const auto& s : candidates(world, mouth.end, mouth.outerRadius+gap+ds)) {
+        if (s.region < 0) continue;
+        const auto delta = s.position-mouth.end;
+        const double z = dot(delta, axis);
+        if (std::fabs(z) > gap) continue;
+        auto cell = s.cell;
+        int sub = s.sub;
+        if (neighbour(grid, scene, cell, sub, face, steps[face] > 0. ? 1 : -1)) continue;
+        const auto radial = delta-z*axis;
+        for (int i = 0; i < arcs; ++i) if (norm(radial-ring[i]) <= std::sqrt(.5)*ds) covered[i] = true;
+        if (norm(radial) > a) continue;
+        const auto& in = world.find<Soft>()->region_input(s.region);
+        const auto label = grid.label(s.cell);
+        const auto j = std::lower_bound(in.labels.begin(), in.labels.end(), label)-in.labels.begin();
+        const double E = in.youngPa[j]*1e-6;
+        young += E;
+        reduced += E/(1.-in.poissonRatio*in.poissonRatio);
+        if (seal.points.empty()) seal.material = grid.material_classes().at(grid.material_class(s.cell));
+        seal.points.push_back({s.cell, s.sub, s.region, local(pose, s.position)});
+    }
+    seal.leak = std::count(covered.begin(), covered.end(), false)/double(arcs);
+    if (seal.points.empty() || seal.leak > number(params, "sealLeakFraction", .1)) {
+        g = {};
+        g.reason = "MOUTH_UNSEALED";
+        g.leak = seal.leak;
+        return;
+    }
+    seal.kind = "suction";
+    seal.instrument = hand.instrument;
+    seal.vacuumLimit = limit;
+    seal.axis = unit(shape.suctionMouth->end-shape.suctionMouth->start);
+    // A compliant layer one aperture radius thick (EA/a). Independent half-space comparison.
+    seal.stiffness = number(params, "suctionStiffnessNPerMm", area*young/(a*seal.points.size()));
+    seal.punch = 2*a*reduced/seal.points.size();
+    g = std::move(seal);
+}
+
 void Grasp::after_hands(World& world, double dt) {
     for (int slot : {LEFT, RIGHT}) {
         auto& h = world.hands().hand[slot];
@@ -311,6 +411,7 @@ void Grasp::after_hands(World& world, double dt) {
         if (g.holding() && (!h.inserted || h.instrument != g.instrument || aperture > g.thickness))
             release(world, slot, {});
         if (o && o->operation == "release") {
+            if (g.kind == "suction") h.active = false;
             release(world, slot, {});
             finish(h, *o, {});
             continue;
@@ -337,6 +438,7 @@ void Grasp::after_hands(World& world, double dt) {
             finish(h, *o, {});
             continue;
         }
+        suction(world, slot);
         const bool grasp = o && o->operation == "grasp";
         if (!g.holding() && (grasp || (o && aperture < previous_[slot]))) {
             const auto reason = close(world, slot, previous_[slot]);
@@ -398,6 +500,8 @@ void Grasp::after_families(World& world, double) {
         if (torn) {
             ++tears_;  // The cutting family evaluates the same strains and makes the edit after us.
             reason = "GRIP_TEAR";
+        } else if (g.kind == "suction") {
+            if (norm(g.reaction) > g.vacuumLimit) reason = "SEAL_BROKEN";
         } else if (g.tangential > g.friction*g.clamp) reason = "GRIP_SLIP";
         else if (std::fabs(normal) > g.clamp) reason = "CLAMP_FORCE_LIMIT";
         if (!reason.empty()) {
@@ -422,6 +526,7 @@ void Grasp::save(Writer& w) const {
         w.str(g.kind); w.str(g.instrument); w.str(g.material); w.str(g.reason);
         w.vec3(g.reaction); w.vec3(g.axis);
         w.f64(g.thickness); w.f64(g.stiffness); w.f64(g.clamp); w.f64(g.friction); w.f64(g.tangential);
+        w.f64(g.vacuumLimit); w.f64(g.leak); w.f64(g.punch);
         w.f64(g.strain); w.f64(g.tearLimit);
         w.u32(g.body); w.vec3(g.relative.position); w.quat(g.relative.quaternion);
         w.u64(g.points.size());
@@ -444,6 +549,7 @@ void Grasp::load(Reader& r, std::uint32_t v) {
         g.kind = r.str(); g.instrument = r.str(); g.material = r.str(); g.reason = r.str();
         g.reaction = r.vec3(); g.axis = r.vec3();
         g.thickness = r.f64(); g.stiffness = r.f64(); g.clamp = r.f64(); g.friction = r.f64(); g.tangential = r.f64();
+        g.vacuumLimit = r.f64(); g.leak = r.f64(); g.punch = r.f64();
         g.strain = r.f64(); g.tearLimit = r.f64();
         g.body = r.u32(); g.relative = {r.vec3(), r.quat()};
         g.points.resize(r.count(44));

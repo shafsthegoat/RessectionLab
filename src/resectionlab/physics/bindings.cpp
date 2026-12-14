@@ -1376,6 +1376,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["reactionN"] = vec_tuple(g.reaction); d["samples"] = g.points.size();
                 d["thicknessMm"] = g.thickness; d["stiffnessNPerMm"] = g.stiffness;
                 d["clampN"] = g.clamp; d["friction"] = g.friction; d["tangentialN"] = g.tangential;
+                d["vacuumLimitN"] = g.vacuumLimit; d["leakFraction"] = g.leak;
+                d["flatPunchNPerMm"] = g.punch;
+                d["flatPunchRatio"] = g.punch > 0. ? g.stiffness/g.punch : 0.;
                 d["tensileStrain"] = g.strain; d["tearStrain"] = g.tearLimit;
                 return d;
             })

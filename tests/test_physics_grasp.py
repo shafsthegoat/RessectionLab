@@ -231,3 +231,47 @@ def test_arm_yields_along_reaction():
     b, = w.grasp.placed()
     assert b['yielded']
     assert np.dot(np.subtract(b['position'], a['position']), a['reactionN']) > 0.
+
+
+def nozzle():
+    from resectionlab import surgical_tool_profiles as profiles
+    return dict(id='tube', toolShape=physics_world.tool_shape_input(profiles.PROFILE_INDEX['frazier_suction']),
+                maxVacuumKPa=40., sealLeakFraction=.1)
+
+
+def test_suction_pressure_times_exact_lumen_area():
+    tool = nozzle()
+    radius = tool['toolShape']['suctionMouth']['innerRadius']
+    w = block(coupon(tool), tool='tube')
+    goal(w, 'activate', parameters={'aspiration': .02})
+    g = grasp(w)
+    assert g['kind'] == 'suction' and g['leakFraction'] <= .1
+    expected = .02 * .04 * np.pi * radius**2
+    assert g['vacuumLimitN'] == pytest.approx(expected)
+    assert g['flatPunchNPerMm'] == pytest.approx(2 * radius * .001 / (1 - .45**2))
+    assert g['flatPunchRatio'] == pytest.approx(np.pi * (1 - .45**2)/2)
+    move(w, 'right', CENTRE + [0, 0, 3.], speed=1.)
+    for i in range(120):
+        result = w.tick()
+        g = grasp(w)
+        if not g['holding']:
+            break
+        assert np.linalg.norm(g['reactionN']) <= expected
+        if i == 20:
+            assert w.soft.displacement_at('block', CENTRE[None])[0, 2] > .1
+    measured = np.linalg.norm(g['reactionN'])
+    print(f'seal predicted {expected:.8f} N measured {measured:.8f} N stiffness ratio {g["flatPunchRatio"]:.5f}')
+    assert g['reason'] == result['outcomes'][0]['reasonCode'] == 'SEAL_BROKEN'
+    assert measured == pytest.approx(expected, rel=.05)
+    w.tick()
+    assert not grasp(w)['holding']
+
+
+@pytest.mark.parametrize('p,q', [([.25, 12., 15.875], DOWN), (CENTRE, [np.cos(.3), 0., 0., np.sin(.3)])])
+def test_unsealed_mouth(p, q):
+    scene = coupon(nozzle())
+    w = block(scene, tool='tube', p=p, q=q)
+    w.soft.declare('block', p, [6., 6., 8.])
+    goal(w, 'activate', parameters={'aspiration': .5})
+    assert not grasp(w)['holding'] and grasp(w)['leakFraction'] > .1
+    assert grasp(w)['reason'] == 'MOUTH_UNSEALED'
