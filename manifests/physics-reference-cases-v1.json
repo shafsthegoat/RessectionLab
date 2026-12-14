@@ -4793,6 +4793,93 @@
      [10.0, 0.0, 0.0]
     ]
    }
+  },
+  {
+   "date": "2026-12-14",
+   "id": "wetFieldDec14",
+   "summary": "P5a wet-field parameters with evidence levels; E4a used for calibration of the seal strength only; E4b evaluated once after freeze.",
+   "unchanged": "No case, split, expectation, tolerance, reference or metric changed. No parameter fitted to E4b.",
+   "parameters": [
+    {
+     "name": "bloodDensityKgPerM3, bloodViscosityPaS",
+     "value": [
+      1060,
+      0.0035
+     ],
+     "evidence": "defined-fixture-no-source-number",
+     "use": "E2/E3 fixture constants reused for blood"
+    },
+    {
+     "name": "irrigantViscosityPaS, csfViscosityPaS",
+     "value": [
+      0.00069,
+      0.00069
+     ],
+     "evidence": "unverified-secondary",
+     "note": "water at 37 C from standard tables as recalled; not opened in this task"
+    },
+    {
+     "name": "irrigantDensityKgPerM3",
+     "value": 1005,
+     "evidence": "NOT MEASURED",
+     "note": "assumed-research"
+    },
+    {
+     "name": "csfDensityKgPerM3",
+     "value": 1000.59,
+     "evidence": "unverified-secondary",
+     "note": "Lui 1998 as quoted by a search summary (physics_world.CSF_DENSITY)"
+    },
+    {
+     "name": "arterialPressureMmHg, venousPressureMmHg",
+     "value": [
+      90,
+      10
+     ],
+     "evidence": "NOT MEASURED",
+     "note": "the start's vesselBleedingV1 parameters, themselves assumed-research; pial pressures not verified"
+    },
+    {
+     "name": "arrheniusFrequencyPerS, arrheniusActivationJPerMol",
+     "value": [
+      7.39e+39,
+      257700
+     ],
+     "evidence": "unverified-secondary",
+     "note": "recalled tissue-coagulation coefficients; source not opened"
+    },
+    {
+     "name": "sealStrengthNPerMm",
+     "value": 0.0508375,
+     "evidence": "calibrated on E4a",
+     "derivation": "290.5 mbar x 1.75 mm (Laplace P = S / r at the 3.5 mm mid calibre of the 1-6 mm, 35 N group)"
+    },
+    {
+     "name": "electrodePowerW, electrodeMaxGapMm, retainedFilmMm, regionMarginMm, woundJoinMm",
+     "value": [
+      5,
+      3,
+      0.05,
+      8,
+      2
+     ],
+     "evidence": "NOT MEASURED",
+     "note": "assumed-research declarations"
+    },
+    {
+     "name": "clotHalfTimeS",
+     "value": 0,
+     "evidence": "NOT MEASURED",
+     "note": "clotting off: no sourced law"
+    }
+   ],
+   "results": {
+    "E1": "PASS, residual 0",
+    "E2": "PASS analytic (0.000 %)",
+    "E3": "PASS analytic (0.000 %)",
+    "E4a": "calibrated, 217.9 mmHg",
+    "E4b": "FAIL: +138 %, -72 %, -74 % (dispersion not read; gate status per the case)"
+   }
   }
  ]
 }

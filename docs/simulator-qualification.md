@@ -466,6 +466,43 @@ suction are analytic references; a measured Frazier flow-versus-vacuum curve, co
 bleeding rate and neurosurgical sealing data were not found. The sealing references
 come from large-vessel surgical sealers.
 
+**E, wet field. P5a, December 14.** The [fluid family](../src/resectionlab/physics/fluid.hpp) is qualified by
+[its tests](../tests/test_physics_fluid.py); the parameters, with their evidence levels, are
+`physics_world.FLUID_PARAMETERS` and the manifest amendment `wetFieldDec14` (no case, split or tolerance changed).
+
+| Parameter | Value | Evidence |
+| --- | --- | --- |
+| Blood density, viscosity | 1060 kg/m³, 3.5 mPa s | E2/E3 fixture constants |
+| Irrigant density, viscosity | 1005 kg/m³, 0.69 mPa s | assumed-research; water at 37 °C unverified-secondary |
+| CSF density, viscosity | 1000.59 kg/m³, 0.69 mPa s | verified-from-secondary (Lui 1998); viscosity assumed |
+| Class pressures at heart level | arterial 90, venous 10 mmHg; UNKNOWN takes arterial | the start's `vesselBleedingV1` (assumed-research) |
+| Site height above the heart | the posture's estimate along gravity (PTNT_9458: 260 mm) | unmeasured research posture |
+| Conductance | square duct, A²/(28.45 μ L), wetted share c² + (1 − c²) f² | analytic duct law; lattice wetting declared |
+| Retained film, region margin, wound join | 0.05 mm, 8 mm, 2 mm | assumed-research |
+| Entrance loss K | 1.0 | E2 declaration |
+| Electrode power, gap, desiccation | 5 W, 3 mm, 100 °C | assumed-research; boiling analytic |
+| Arrhenius A, Ea | 7.39 × 10³⁹ s⁻¹, 2.577 × 10⁵ J/mol | unverified-secondary (recalled, not opened) |
+| Seal strength S (burst P = S φ / r) | 0.0508 N/mm | calibrated on E4a only |
+| Clot half time | off | NOT MEASURED |
+
+Stability: backward Euler on the head system is unconditionally stable and monotone; the substep is
+chosen for the front, h = min(1/40 s, L/v) with v the previous substep's largest face velocity (at most 16
+substeps per tick). Results (all on the built extension, load 2.7–3.2):
+
+| Case | Result | Gate |
+| --- | --- | --- |
+| E1 | 10.000000 in, 3.000000 aspirated, 2.000000 spilled, 5.000000 mL final at h = 25, 12.5 and 5 ms; residual 0 quanta, no negative cell; E1b gives 3 of 4 mL requested | PASS |
+| E2 | nine points 0.000 % for the law; bled volume within 0.19 % (the first point's quantum) | PASS (analytic); in vivo NOT MEASURED |
+| E3 | six points 0.000 %; drawn volume within 0.001 % | PASS (analytic); device NOT MEASURED |
+| Falling level (E3 law, 1 mm bore, 5 mmHg) | half 0.00 %, mouth top 0.24 %; the thin last film lags by 13 % (viscous drainage to the mouth) | PASS to the mouth top |
+| E4a calibration | 217.9 mmHg at 3.5 mm; within the calibration set 7–12 mm 80.3 against 81.1 ± 14.3 (1.0 %), > 12 mm (15 mm) 50.8 against 58.3 ± 8.8 (12.8 %) | calibrated |
+| E4b held out, run once | 2.5 mm 305.1 against 128 (+138 %), 4.5 mm 169.5 against 601 (−72 %), 6.5 mm 117.3 against 442 (−74 %) | **FAIL**; dispersion NOT READ |
+| Resolution | drain time ±2 % for h/2 and h/4; spatial refinement not run | partial |
+
+E4a and E4b disagree in trend (burst falls with calibre in E4a and rises from 2–3 to 4–5 mm in E4b), and
+both come from large-vessel sealers, not bipolar forceps on cortical vessels below 1 mm; a Laplace seal
+calibrated on one cannot meet the other. The held-out failure stands; nothing was refitted.
+
 The manifest also records the discrepancies found against the named references (the
 2020 scalp paper is about acellular scalp, with native tissue as its control) and the
 three weakest points of this specification.

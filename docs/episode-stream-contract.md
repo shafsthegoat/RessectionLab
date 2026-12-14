@@ -68,6 +68,18 @@ A `cancelled` row for a cancel command names the goal it ended (`setSeq`).
 `NO_GOAL_TO_CANCEL` records an empty hand's cancel request. A goal displaced
 before sampling has its own `superseded` row.
 
+### Native wet-field fields (P5a)
+
+On `started.engine === "native"` the fluid family publishes keyed F64 fields (changed rows only, FULL after a
+restore): `fluid` (FLUID_CELLS, id 5: liquid volume in mm³ per source cell; a deleted key is a dry cell),
+`fluidSpeciesV1` (width 3: blood, irrigant and CSF mm³ per cell), `woundsV1` (keyed by wound id, width 12:
+RAS x, y, z of the wound now, outflow mm³/s, opening mm², vessel pressure, back-pressure and tool contact pressure
+in mmHg, sealed 0/1, seal share, burst pressure in mmHg, class 0 UNKNOWN / 1 arterial / 2 venous),
+`fluidLedgerV1` (key 0, width 12: declared, irrigated, bled, aspirated, spilled and held mm³, held blood, irrigant
+and CSF mm³, residual mm³ (always 0), electrical J, coagulated cells) and `coagulationV1` (thermal damage Ω per
+cell; Ω ≥ 1 is coagulated, also bit 64 of `injuryV1`). Input effects of a hand whose suction or irrigation changed
+the liquid carry `aspiratedMm3` and `liquidChanged`.
+
 ### Latency stamps
 
 Set `RESSECTIONLAB_EPISODE_LATENCY=1` for the hidden episode capture. Each

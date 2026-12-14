@@ -55,6 +55,7 @@ const NumericMap& defaults() {
         {"irrigationMaxMlPerMin", 10.},
         {"maxSubsteps", 16.},
         {"regionMarginMm", 8.},
+        {"retainedFilmMm", .05},
         {"sealStrengthNPerMm", .0508375},
         {"venousPressureMmHg", 10.},
         {"woundJoinMm", 2.},
@@ -1163,6 +1164,7 @@ bool Fluid::step(World& world, double h, std::vector<double>* velocity, std::vec
             }
     }
     // Mobility and upwind wetted share (lagged heads): w = c^2 + (1 - c^2) f_up^2, c = |n . g^|.
+    const double film = number("retainedFilmMm");
     std::vector<double> kf(faces.size(), 0.);
     for (std::size_t f = 0; f < faces.size(); ++f) {
         const auto& face = faces[f];
@@ -1176,6 +1178,8 @@ bool Fluid::step(World& world, double h, std::vector<double>* velocity, std::vec
         }
         if (vol[up_cell] == 0) continue;
         const double c = geo.across[face.axis];
+        // A film thinner than the retained film is held on its floor by surface tension: it does not spread sideways.
+        if (c * c < .5 && fill[up_cell] * (ceil[up_cell] - floor[up_cell]) < film) continue;
         const double fu = fill[up_cell];
         const double w = c * c + (1. - c * c) * fu * fu;
         kf[f] = face.k * w * rho[up_cell] * geo.g / (SQUARE_DUCT * mu[up_cell]) * 1e-3;
@@ -1676,7 +1680,60 @@ void Fluid::annotate(World& world) {
     }
 }
 
-double Fluid::submerged_fraction(World&, int) const { return 0.; }
+// The share of a soft region's surface open to the tracked region that liquid covers: over the faces between the
+// region's retained cells and open in-region cells, weighted by their open sub-sample pairs, the liquid fill of the
+// open side (stage 5; the soft family's buoyancy would follow it through a fractional immersion setter).
+double Fluid::submerged_fraction(World& world, int soft_region) const {
+    const auto* soft = world.find<Soft>();
+    const auto* grid = world.find<MaterialGrid>();
+    if (!soft || !grid || soft_region < 0 || soft_region >= static_cast<int>(soft->region_count())) return 0.;
+    const auto& labels = soft->region_input(soft_region).labels;
+    std::array<std::int64_t, 6> box = declared_;
+    if (auto_[0] <= auto_[1]) {
+        std::array<std::int64_t, 6> grown = auto_;
+        for (int a = 0; a < 3; ++a) { grown[2 * a] -= pad_; grown[2 * a + 1] += pad_; }
+        if (box[0] > box[1]) box = grown;
+        else for (int a = 0; a < 3; ++a) {
+            box[2 * a] = std::min(box[2 * a], grown[2 * a]);
+            box[2 * a + 1] = std::max(box[2 * a + 1], grown[2 * a + 1]);
+        }
+    }
+    if (box[0] > box[1]) return 0.;
+    const Geometry& geo = *geo_;
+    for (int a = 0; a < 3; ++a) {
+        box[2 * a] = std::max<std::int64_t>(0, box[2 * a]);
+        box[2 * a + 1] = std::min<std::int64_t>(geo.shape[a] - 1, box[2 * a + 1]);
+    }
+    double faces = 0., covered = 0.;
+    for (auto i = box[0]; i <= box[1]; ++i)
+        for (auto j = box[2]; j <= box[3]; ++j)
+            for (auto k = box[4]; k <= box[5]; ++k) {
+                const auto cell = grid->cell_of(i, j, k);
+                const auto mask = grid->owner(cell) ? 0 : grid->mask(cell);
+                if (!mask || !std::binary_search(labels.begin(), labels.end(), grid->label(cell))) continue;
+                const std::array<std::int64_t, 3> ijk{i, j, k};
+                for (int ax = 0; ax < 3; ++ax)
+                    for (int sgn : {-1, 1}) {
+                        auto q3 = ijk;
+                        q3[ax] += sgn;
+                        if (q3[ax] < box[2 * ax] || q3[ax] > box[2 * ax + 1]) continue;
+                        const auto nb = cell + sgn * geo.stride[ax];
+                        const auto open = ~(grid->owner(nb) ? 0 : grid->mask(nb));
+                        const std::uint64_t mine = mask & geo.layer[ax][sgn > 0 ? 3 : 0];
+                        const std::uint64_t theirs = open & geo.layer[ax][sgn > 0 ? 0 : 3];
+                        const int shift = 3 * geo.subStride[ax];
+                        const int pairs = popcount(mine & (sgn > 0 ? theirs << shift : theirs >> shift));
+                        if (!pairs) continue;
+                        const auto capacity = cap(*grid, nb);
+                        const auto it = liquid_.find(nb);
+                        const double fill = it == liquid_.end() || !capacity ? 0.
+                                            : std::min(1., double(sum(it->second)) / double(capacity));
+                        faces += pairs;
+                        covered += pairs * fill;
+                    }
+            }
+    return faces > 0. ? covered / faces : 0.;
+}
 
 // --- publication --------------------------------------------------------------------------------------------------------
 void Fluid::publish(World&, Publication& out, std::uint64_t revision, bool full) {

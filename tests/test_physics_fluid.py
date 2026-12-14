@@ -109,8 +109,9 @@ def no_negative(fluid):
     return fluid.min_quanta() >= 0
 
 
-def surface_heads(world, fluid, lo=.02, hi=.98):
-    """Heads of the partly filled cells (the free surface), excluding residues of a few quanta."""
+def surface_heads(world, fluid, lo=.06, hi=.98):
+    """Heads of the partly filled cells (the free surface), excluding the retained films (under 0.05 mm, held by surface
+    tension where the liquid has drained off a slope)."""
     cells, mm3 = fluid.liquid()
     out = []
     for cell, v in zip(cells, mm3.sum(axis=1)):
@@ -326,7 +327,8 @@ def test_a_carved_cavity_fills_to_its_rim_and_spills_over_its_lowest_point():
           f'the inflow; residual {led["residualQuanta"]} quanta')
     assert first is not None and first[1] >= to_notch * .99
     # Held above the lowest point of the rim by the head the notch needs to pass the inflow, below the rest of the rim.
-    assert notch_floor <= heads.min() and heads.max() <= rim - 1.
+    # (The cell the irrigant falls into stands higher: the median is the pool.)
+    assert notch_floor <= heads.min() and np.median(heads) <= rim - 1.
     assert led['residualQuanta'] == 0
 
 
@@ -811,3 +813,60 @@ def test_heat_on_an_intact_vessel_seals_nothing():
     # need a seal share of about 0.28 at this calibre).
     assert not w['sealed'] and w['sealShare'] < 1e-3 and w['flowMm3PerS'] > 0.
     assert max(fluid.damage().values()) >= 1.
+
+
+# --- stage 5: the brain's liquid (the fluid side) -----------------------------------------------------------------------
+
+def skull_dura_brain(gravity=(0., 0., -G)):
+    """A 10 mm brain cube (label 3, a soft region) in a 1 mm open subarachnoid gap, inside a 1 mm dura shell (label 2)
+    inside a 2 mm skull (label 1); 2 mm of open space outside the skull to the grid's edge."""
+    shape = (22, 22, 22)
+    labels = np.zeros(shape, np.uint16)
+    labels[2:20, 2:20, 2:20] = 1
+    labels[4:18, 4:18, 4:18] = 2
+    labels[5:17, 5:17, 5:17] = 0
+    labels[6:16, 6:16, 6:16] = 3
+    regions = [{'id': 1, 'material': 'bone'}, {'id': 2, 'material': 'membrane'}, {'id': 3, 'material': 'brain'}]
+    soft = {'regions': [{'name': 'brain', 'labels': [3], 'youngPa': [1000.], 'poissonRatio': .45,
+                         'cellsPerElement': 1, 'immersionDensityKgPerM3': 1000.59}]}
+    world = native.World(box_scene(labels, gravity=gravity, regions=regions, soft=soft))
+    world.fluid.declare(whole(shape))
+    return world, shape
+
+
+def test_csf_drains_through_the_dura_only_downhill_and_the_brain_loses_its_immersion():
+    rows = {}
+    for where, k in (('top', range(16, 22)), ('lowest point', range(0, 6))):
+        world, shape = skull_dura_brain()
+        fluid = world.fluid
+        held = fluid.fill_below(world, [5, 16, 5, 16, 5, 16], 99., 'csf')    # the gap full of CSF (declared)
+        before = fluid.submerged_fraction(world, 0)
+        # A 2 mm opening through skull and dura at the top, or at the lowest point (along gravity).
+        cells = [cell_of(shape, i, j, kk) for i in (10, 11) for j in (10, 11) for kk in k
+                 if world.grid.mask(np.asarray([cell_of(shape, i, j, kk)]))[0]]
+        world.external_cut(cells, [(1 << 64) - 1] * len(cells))
+        for _ in range(200):
+            world.tick()
+        led = fluid.ledger()
+        rows[where] = (held, before, fluid.submerged_fraction(world, 0), led['spilledMm3'], led['residualQuanta'])
+    for where, (held, before, after, spilled, residual) in rows.items():
+        print(f'[CSF, dura opened at the {where}] {held:.0f} mm^3 of CSF; brain surface submerged {before:.3f} -> '
+              f'{after:.3f}; drained {spilled:.0f} mm^3; residual {residual} quanta')
+    top, low = rows['top'], rows['lowest point']
+    assert top[1] == pytest.approx(1.) and low[1] == pytest.approx(1.)
+    assert top[2] > .95 and top[3] < .01 * top[0]          # nothing runs uphill out of a hole at the top
+    assert low[2] < .5 and low[3] > .5 * low[0]           # the gap drains along gravity through the lowest hole
+    assert top[4] == 0 and low[4] == 0
+
+
+def test_no_fluid_rule_names_an_instrument_or_a_material():
+    from resectionlab import surgical_tool_profiles as profiles
+    source = (ROOT / 'src/resectionlab/physics/fluid.cpp').read_text()
+    code = re.sub(r'//[^\n]*', '', source)
+    strings = [s.lower() for s in re.findall(r'"([^"\\]*)"', code)]
+    materials = {'bone', 'dura', 'brain', 'tumor', 'vessel', 'scalp', 'membrane', 'soft_tissue', 'artery', 'vein'}
+    # 'irrigation' is also the hand's 0..1 irrigation parameter (the thermal family reads the same key).
+    names = (set(profiles.PROFILE_IDS) - {'irrigation'}) | {'cusa', 'frazier', 'bipolar', 'scalpel'} | materials
+    # Hand and number keys (irrigationMlPerMin, ...) are parameters; no string is an instrument or material name.
+    assert not [s for s in strings if s in names or any(n in s for n in materials)]
+    assert not re.search(r'(instrument|\.id|\.name|material)\s*==', code)

@@ -30,6 +30,8 @@
 //    M-matrix is unconditionally stable and monotone; the substep is chosen for the front: the lagged upwind law lets
 //    liquid enter at most one dry cell per substep, so h = min(tick, CFL x L / v) with v the largest face velocity of
 //    the previous substep (|Q| / A) and CFL = ``frontCfl`` (declared 1), at most ``maxSubsteps`` per tick.
+//    A film thinner than ``retainedFilmMm`` on a cell's floor does not spread sideways (surface tension holds it;
+//    declared), so a drained surface comes to rest instead of creeping for ever.
 //    A face to an open cell outside the region (the region boundary, or liquid running off the head) is a sink at
 //    that cell's floor: what crosses it is SPILLED. Rest is detected exactly: a substep that moves no quantum with no
 //    source, sink, edit or deformation is a fixed point, and the family skips ticks until one of those changes.
