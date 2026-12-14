@@ -278,7 +278,7 @@ type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:s
 export interface EpisodeInputEffect {
   inputSeq:number;slot:EpisodeSlot;revision:number|null;status:'accepted'|'partial'|'refused'|'rejected'|'superseded'|'cancelled';
   operation?:string;outcomeClass?:string|null;noEffectReason?:string|null;noRemovalReason?:string|null;contactStop?:string|null;
-  movedMm?:number;rotated?:boolean;toolStateChanged?:boolean;removedSubSamples?:number;removedCells?:number;aspiratedMm3?:number;
+  movedMm?:number;rotated?:boolean;toolStateChanged?:boolean;removedSubSamples?:number;removedCells?:number;aspiratedMm3?:number;irrigatedMm3?:number;
   liquidChanged?:boolean|null;materialChanged?:boolean|null;setSeq?:number|null;
 }
 const inputEffectStatuses=new Set(['accepted','partial','refused','rejected','superseded','cancelled']);
@@ -290,7 +290,7 @@ export function decodeEpisodeInputEffects(message:Record<string,unknown>):Episod
     if(!effect||!['left','right'].includes(effect.slot)||!Number.isSafeInteger(effect.inputSeq)||effect.inputSeq<1||
       !inputEffectStatuses.has(effect.status))
       throw Error('EPISODE_INVALID: input effect identity');
-    for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3']){
+    for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3','irrigatedMm3']){
       const value=effect[key];
       if(value!==undefined&&(!Number.isFinite(value)||value<0||
         (key==='removedSubSamples'||key==='removedCells')&&!Number.isSafeInteger(value)))
@@ -673,7 +673,7 @@ export interface EpisodeSlotGeometry {
 export interface EpisodeDisplay {episodeId:string;revision:number;poseRevision:number|null;elapsedSeconds:number|null;stale:(keyof typeof episodeStaleFields)[];
   corticalRevision?:number;
   fieldRevisions:Record<string,number>;slotGeometryPending:readonly string[];slotGeometryRevisions:Record<string,number>;
-  hands:Record<string,{grip:boolean;held:boolean;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
+  hands:Record<string,{grip:boolean;held:boolean;placed?:boolean;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
 const drawnEpisodeFields = ['sourcePialBoundaryV1','removed','moved','deformation','materialBoundaryV1',...corticalJsonFields];
 /** POSE may run ahead of the FIELD cadence. A received geometry revision must be installed before drawing tools. */
 export function episodeGeometryPending(installed:EpisodeDisplay|undefined,demand:EpisodeDisplay|null){
@@ -896,6 +896,6 @@ export function episodeView<V extends {stateId:string;slots:Record<string,{instr
       elapsedSeconds:pose&&Number.isFinite(pose.elapsedSeconds)?pose.elapsedSeconds:null,
       fieldRevisions:{...Object.fromEntries(stale.map(name=>[name,0])),...fieldRevisions},stale,
       slotGeometryPending:geometry?.pending??[],slotGeometryRevisions:Object.fromEntries(Object.keys(slots).map(name=>[name,geometry?.slots[name]?.revision??0])),
-      hands:Object.fromEntries(Object.entries(pose?.slots??{}).map(([name,slot])=>[name,{grip:slot.grip,held:slot.held,contact:slot.contact,
+      hands:Object.fromEntries(Object.entries(pose?.slots??{}).map(([name,slot])=>[name,{grip:slot.grip,held:slot.held,...(slot.placed?{placed:true}:{}),contact:slot.contact,
         contactLimited:slot.contactLimited===true,outcomeClass:slot.outcomeClass??null}]))}};
 }

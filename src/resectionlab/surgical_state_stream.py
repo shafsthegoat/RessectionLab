@@ -46,7 +46,7 @@ PIAL = 'sourcePialBoundaryV1'
 PIAL_FIELD = 'positionsByVertexLE'
 # Pose flags.
 FINAL, RELEASE_CHECKED, BEHIND, CONTACT = 1, 2, 4, 8
-SLOT_CONTACT, SLOT_CONTACT_STOP = 16, 32
+SLOT_CONTACT, SLOT_CONTACT_STOP, SLOT_PLACED = 16, 32, 64   # SLOT_PLACED: native episode, an instrument of this hand is left in the field
 
 # Operator-observable outcome classes (never the material or structure the engine met).
 ACCEPTED, CONTACT_STOP, CONTACT_LIMIT, CUTTING_DWELL, REFUSED_TOOL, REFUSED_WORKSPACE, REFUSED_GUARD, ENGINE_LIMIT, \
@@ -152,7 +152,7 @@ def pose_payload(engine, meta, flags=0):
         x, y, z = slot['position']
         qx, qy, qz, qw = slot['quaternion']
         bits = ((1 if slot.get('active') else 0) | (2 if slot.get('inserted') else 0) | (4 if slot.get('grip') else 0)
-                | (8 if name in holds else 0))
+                | (8 if name in holds else 0) | (SLOT_PLACED if slot.get('placed') else 0))
         # A gesture-loop POSE keeps its original zero-filled padding. Episode POSE always supplies controls.
         control = None if controls is None else controls.get(name)
         klass = ACCEPTED if controls is None else OTHER
@@ -188,6 +188,7 @@ def decode_pose(payload):
             'instrument': instrument.rstrip(b'\0').decode(), 'position': [x, y, z], 'quaternion': [qx, qy, qz, qw],
             'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8),
             'contact': bool(bits & SLOT_CONTACT), 'contactStop': bool(bits & SLOT_CONTACT_STOP),
+            'placed': bool(bits & SLOT_PLACED),
             'outcomeClass': None if slot_class == OTHER else CLASS_NAMES.get(slot_class)}
     return {'simulatedS': simulated, 'elapsedSeconds': elapsed, 'lagS': lag, 'committedEpochMs': committed,
             'startEpochMs': started,

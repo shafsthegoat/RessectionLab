@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {adjacentTool,changeTool,effectNote,extractGoal,goalNote,HandNotes,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
-  sandboxHotkey,SessionClock,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
+  sandboxHotkey,refusalSentence,SessionClock,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
 const catalog=[
   {id:'cranial_drill',name:'Cranial drill',category:'Bone',effect:'burr'},{id:'cusa',name:'CUSA / ultrasonic aspirator',category:'Removal',effect:'remove'},
@@ -241,4 +241,47 @@ test('a flap held through its exposure body is named from the stream field and t
   assert.equal(noteForBodyHold(nothing,null).text,nothing.text);
   const other={text:'Released.',tone:'effect'};
   assert.equal(noteForBodyHold(other,'the dural flap'),other);
+});
+
+// --- the native world keeps a placed instrument across a tool change ---------------------------------------------------------
+function nativeFake(hand){
+  const calls=[],remembered={},state={...hand,position:[10,2,60],quaternion:[0,0,0,1]};
+  const port={hand:()=>({...state}),keepsPlaced:true,
+    placedLeft:slot=>remembered[slot]??null,rememberPlaced:(slot,placed)=>{if(placed)remembered[slot]=placed;else delete remembered[slot];},
+    async send(goal){calls.push(goal.kind+(goal.instrument?':'+goal.instrument:''));
+      if(goal.kind==='exchange'){state.instrument=goal.instrument;state.inserted=false;state.held=false;state.placed=true;}
+      if(goal.kind==='place'){state.inserted=true;state.placed=false;state.held=true;}
+      return {ok:true,status:'done',reason:null};},
+    async whenHand(_slot,ready){return ready({...state});}};
+  return {port,calls,remembered,state};
+}
+test('a native hand that holds with a placed instrument changes tool without release or withdrawal and remembers what it left',async()=>{
+  const t=nativeFake({instrument:'brain_retractor',inserted:true,active:false,grip:false,held:true}),stages=[];
+  const result=await changeTool(t.port,'left','tumor_forceps',s=>stages.push(s),id=>id);
+  assert.deepEqual(result,{ok:true,message:null});
+  assert.deepEqual(t.calls,['exchange:tumor_forceps'],'no deactivate, no withdraw, no release');
+  assert.deepEqual(stages,['exchanging']);
+  assert.equal(t.remembered.left.instrument,'brain_retractor');
+  assert.deepEqual(t.remembered.left.pose.position,[10,2,60],'where it holds, for taking it back');
+});
+test('choosing the instrument a hand left in the field takes it back where it holds',async()=>{
+  const t=nativeFake({instrument:'tumor_forceps',inserted:true,active:false,grip:false,held:false,placed:true});
+  t.remembered.left={instrument:'brain_retractor',pose:{position:[10,2,60],quaternion:[0,0,0,1]}};
+  t.port.send=(send=>async goal=>{const r=await send(goal);if(goal.kind==='withdraw')t.state.inserted=false;return r;})(t.port.send);
+  const result=await changeTool(t.port,'left','brain_retractor',()=>{},id=>id);
+  assert.deepEqual(result,{ok:true,message:null});
+  assert.deepEqual(t.calls,['withdraw','exchange:brain_retractor','place'],'the forceps are withdrawn first, then the retractor is exchanged in and placed where it holds');
+  assert.equal(t.remembered.left,undefined,'taken back: nothing left in the field');
+});
+test('a jaw grip is still released first on the native world, and the Python engine never takes the placed route',async()=>{
+  const g=nativeFake({instrument:'tumor_forceps',inserted:true,active:false,grip:true,held:true});
+  assert.match((await changeTool(g.port,'left','cusa',()=>{})).message,/Release the held tissue first/);
+  assert.deepEqual(g.calls,[]);
+  const py=nativeFake({instrument:'brain_retractor',inserted:true,active:false,grip:false,held:true});
+  py.port.keepsPlaced=false;
+  assert.match((await changeTool(py.port,'left','cusa',()=>{})).message,/Release the held tissue first/);
+});
+test('a native force-capped stop is told as something in the way',()=>{
+  const text=refusalSentence('right','move','CONTACT_FORCE_LIMIT',{inserted:true,holding:true});
+  assert.match(text,/stopped against something in its way; the left instrument may be what it met/);
 });

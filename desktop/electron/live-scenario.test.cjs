@@ -263,6 +263,18 @@ test('persistence: every Reset must restore the baseline state, zero removal, no
   assert.equal(s.evaluatePersistence({resets: [good]}).find(r => r.id === 'persistence-reset').status, 'NOT MEASURED');
 });
 
+test('persistence on the native world: a Reset must come back to the session\'s baseline snapshot digest, measured from the world', () => {
+  const native = {digest: 'D1', baselineDigest: 'B'};
+  const baseline = {...view({removed: [], removedSubSamples: 0, holds: {}, fluidMm3: 0}), native};
+  const good = {name: 'reset 1', replyStateId: 'S', baselineStateId: 'S', clockS: .8, view: {...baseline, native: {digest: 'D9', baselineDigest: 'B'}}};
+  const row = reset => s.evaluatePersistence({baseline, resets: [reset]}).find(r => r.id === 'persistence-reset');
+  assert.equal(row(good).status, 'PASS');
+  const wrong = row({...good, view: {...good.view, native: {digest: 'D9', baselineDigest: 'C'}}});
+  assert.equal(wrong.status, 'FAIL');
+  assert.match(wrong.measured, /native baseline digest C is not the session's B/);
+  assert.equal(row({...good, view: {...good.view, native: null}}).status, 'FAIL', 'a native session whose Reset view carries no digest cannot pass');
+});
+
 test('persistence rows of several cycles combine: a failure anywhere fails, one pass with no failure passes', () => {
   const row = (status, measured = status) => ({id: 'p', gate: 'g', target: 't', status, measured});
   assert.equal(s.combinePersistence([[row('PASS')], [row('FAIL')]]).find(r => r.id === 'p').status, 'FAIL');

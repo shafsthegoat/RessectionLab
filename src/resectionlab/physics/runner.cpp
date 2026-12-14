@@ -364,6 +364,13 @@ void Runner::publish_control() {
 void Runner::publish(std::shared_ptr<Frame> frame) {
     {
         std::lock_guard<std::mutex> lock(frame_mu_);
+        // A reader that was slower than a tick never saw the frame this one replaces. Its outcomes and goal events (a
+        // goal's end, an input's effect) are facts a reader must not lose: they join the new frame, in order, so the
+        // stream a slow reader gets still holds every event once (a frame itself is only ever the newest state).
+        if (frame_ && frame_->serial > delivered_) {
+            frame->outcomes.insert(frame->outcomes.begin(), frame_->outcomes.begin(), frame_->outcomes.end());
+            frame->events.insert(frame->events.begin(), frame_->events.begin(), frame_->events.end());
+        }
         frame_ = std::move(frame);
     }
     frame_cv_.notify_all();
@@ -387,6 +394,7 @@ std::vector<FieldDelta> Runner::take_fields() {
 
 std::shared_ptr<const Frame> Runner::frame() const {
     std::lock_guard<std::mutex> lock(frame_mu_);
+    if (frame_) delivered_ = std::max(delivered_, frame_->serial);
     return frame_;
 }
 
@@ -395,6 +403,7 @@ std::shared_ptr<const Frame> Runner::wait_frame(std::uint64_t after_revision, do
     const auto timeout = std::chrono::duration_cast<clock::duration>(
         std::chrono::duration<double>(std::max(0., std::min(timeout_s, 86400.))));
     frame_cv_.wait_for(lock, timeout, [&] { return (frame_ && frame_->revision > after_revision) || stopped_; });
+    if (frame_) delivered_ = std::max(delivered_, frame_->serial);
     return frame_;
 }
 
@@ -403,6 +412,7 @@ std::shared_ptr<const Frame> Runner::wait_serial(std::uint64_t after_serial, dou
     const auto timeout = std::chrono::duration_cast<clock::duration>(
         std::chrono::duration<double>(std::max(0., std::min(timeout_s, 86400.))));
     frame_cv_.wait_for(lock, timeout, [&] { return (frame_ && frame_->serial > after_serial) || stopped_; });
+    if (frame_) delivered_ = std::max(delivered_, frame_->serial);
     return frame_;
 }
 

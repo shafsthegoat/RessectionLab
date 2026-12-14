@@ -574,6 +574,10 @@ function evaluatePersistence({baseline = null, leave = null, back = null, after 
       if (reset.view.removed.length !== baseline.removed.length || (reset.view.removedSubSamples ?? 0) !== (baseline.removedSubSamples ?? 0)) failures.push('removal not zero');
       if (!sameSet(sortedSet(reset.view.removed), sortedSet(baseline.removed))) failures.push('removed cells differ from the baseline');
     }
+    // The native world's own identity: the baseline snapshot of the new world is the one the session began with (its digest; the running
+    // state is a tick or more past it), measured from the world through requestView, not inferred from the committed engine's id.
+    if (baseline?.native?.baselineDigest && reset.view.native?.baselineDigest !== baseline.native.baselineDigest)
+      failures.push(`native baseline digest ${reset.view.native?.baselineDigest ?? '-'} is not the session's ${baseline.native.baselineDigest}`);
     if (Object.values(reset.view.holds ?? {}).some(cells => cells.length)) failures.push('a hold remains');
     if (!(reset.clockS < SESSION_LIMITS.resetClockS)) failures.push(`clock at ${reset.clockS}`);
     return {name: reset.name, failures};

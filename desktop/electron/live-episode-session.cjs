@@ -676,7 +676,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     const handCard = (slot, what) => js(`(()=>{const e=document.querySelector('[aria-label="${slot} hand ${what}"]');return e?e.textContent.trim():null})()`);
     const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
     const pose = async slot => (await episode())?.newest?.[slot];
-    const goalsSince = at => js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?r.log.sent.filter(s=>s.at>=${at}&&s.command==='setGoal'&&s.slot).map(s=>({slot:s.slot,kind:s.goal.kind,instrument:s.goal.instrument??null,hasPath:!!(s.goal.path||s.goal.pose),refused:!!s.refused,refusal:s.refusalReason??null})):[]})()`);
+    const goalsSince = at => js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?r.log.sent.filter(s=>s.at>=${at}&&s.command==='setGoal'&&s.slot).map(s=>({slot:s.slot,kind:s.goal.kind,instrument:s.goal.instrument??null,hasPath:!!s.goal.path,hasStroke:!!s.goal.pose,refused:!!s.refused,refusal:s.refusalReason??null})):[]})()`);
     const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass}))`);
     const watch = (selector, key) => js(`(()=>{window.__watch??={};const seen=window.__watch[${q(key)}]=new Set();(window.__watchStop??={})[${q(key)}]?.();
       const read=()=>{const e=document.querySelector(${q(selector)});if(e)seen.add(e.textContent.trim())};
@@ -934,7 +934,7 @@ function installSessionRecorder(latency = false) {
     if (h.clock?.valid) run.meter.rendererEpochOffset = h.clock.offset;
     const began = performance.now(), summary = run.meter.summary();
     const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
-      aspiratedMm3: e.aspiratedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
+      aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
     return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
       ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, cutDisplay: summary.cutDisplay, fields: l.fields,
         commands: summary.commandEvidence.map(({seq, inputAt, sentAt, kind, classificationEvidence, engineEffects}) =>
@@ -967,7 +967,7 @@ function installSessionRecorder(latency = false) {
       holds: Object.fromEntries(Object.entries(v.holds ?? {}).map(([key, hold]) => [key, hold?.cells ?? []])),
       fluidMm3: v.fluid ? Object.values(v.fluid).reduce((a, x) => a + number(x), 0) : null, fluidCells: v.fluid ? Object.keys(v.fluid).length : null,
       exposure: v.operativeExposureV1 ? Object.fromEntries(Object.entries(v.operativeExposureV1.bodies ?? {}).map(([k, b]) => [k, {heldBy: b.heldBy, status: b.status}])) : null,
-      viewKeys: Object.keys(v), at: performance.now()};
+      native: v.nativeWorldV1 ?? null, viewKeys: Object.keys(v), at: performance.now()};
   };
   return true;
 }
@@ -1290,6 +1290,17 @@ async function sandboxSession(ctx) {
       await delay_(60);
     }
   };
+  // A goal's end (a hold, a grasp) is told on the ordered event lane; the POSE lane can be behind it. The state a goal made is read from the first pose
+  // at or after the revision it ended at, never from whatever pose the page has when the event arrives.
+  const poseAtLeast = async (revision, maxMs = 8000) => {
+    const began = Date.now();
+    for (;;) {
+      const e = await episode();
+      if (Number.isFinite(revision) && (e?.newest?.revision ?? 0) >= revision) return true;
+      if (!Number.isFinite(revision) || Date.now() - began > maxMs) return false;
+      await delay_(50);
+    }
+  };
   const freshPose = async (slot, maxMs = 8000) => { const ok = await settled(maxMs); await delay_(150); const p = await pose(slot); return p && {...p, settled: ok}; };
   const removal = () => js('window.__episodeHarness.lastDrawnFrame?.removal??null');
   const handsNow = async label => {
@@ -1304,7 +1315,7 @@ async function sandboxSession(ctx) {
   const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
   const card = (slot, what) => js(`(()=>{const e=document.querySelector('[aria-label="${slot} hand ${what}"]');return e?e.textContent.trim():null})()`);
   const padFocused = () => js(`document.activeElement===document.querySelector('[aria-label="Manipulation pad"]')`);
-  const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass}))`);
+  const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass,revision:g.revision}))`);
   const until_ = () => start.wall + durationS * 1000;
   const start = {wall: 0, t: 0};
   const guard = () => { if (Date.now() >= until_()) throw new SessionOver('The requested duration ended.'); };
@@ -1619,11 +1630,12 @@ async function sandboxSession(ctx) {
   };
 
   // ---- the engine's view (requestView) ----
-  const viewDigest = async (label, fields = ['removed', 'holds', 'fluid', 'cusaV4']) => {
+  const viewDigest = async (label, fields = ['removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1']) => {
     const view = await phase('probe', null, () => js(`window.__sandboxSession.view(${q(fields)})`));
     const row = {label, at: await now(), ms: view.ms ?? null, error: view.error ?? null, stateId: view.stateId ?? null, revision: view.revision ?? null,
       removedCells: view.removed?.length ?? null, removedSubSamples: view.removedSubSamples ?? null, fluidMm3: view.fluidMm3 ?? null, fluidCells: view.fluidCells ?? null,
-      holds: Object.fromEntries(Object.entries(view.holds ?? {}).map(([k, v]) => [k, v.length])), viewKeys: view.viewKeys ?? null};
+      holds: Object.fromEntries(Object.entries(view.holds ?? {}).map(([k, v]) => [k, v.length])), viewKeys: view.viewKeys ?? null,
+      native: view.native ? {digest: view.native.digest, baselineDigest: view.native.baselineDigest, ticks: view.native.ticks, placed: view.native.placed?.length ?? 0, fluidLedger: view.native.fluidLedger} : null};
     out.persistenceViews.push(row);
     note('view', label, view.error ?? `${row.removedCells} cells, ${row.removedSubSamples} sub-samples, holds ${JSON.stringify(row.holds)}, liquid ${row.fluidMm3}, ${Math.round(row.ms)} ms`);
     return view.error ? null : {...view, removed: view.removed ?? [], clockS: (await ui())?.clock ?? null};
@@ -1709,8 +1721,16 @@ async function sandboxSession(ctx) {
           const at = await now();
           if (tool === 'frazier_suction') { await key('KeyG', true); frazierDown = true; grip.on = true; await delay_(spec.hold.holdMs); }
           else { await holdKey('KeyG', 120); try { await wait(async () => (await goalEnds(at)).some(g => g.slot === 'left' && g.goal === 'hold'), 'hold goal ended', 20000); } catch { /* reported below */ } await delay_(900); }
+          if (tool !== 'frazier_suction') {
+            const ended = (await goalEnds(at)).find(g => g.slot === 'left' && g.goal === 'hold');
+            row.endRevision = ended?.revision ?? null;
+            row.poseCaughtUp = await poseAtLeast(ended?.revision);
+            row.poseTrace = [];
+            for (let k = 0; k < 8; k++) { const e = await episode(), l = e?.newest?.left; row.poseTrace.push({revision: e?.newest?.revision, held: l?.held, grip: l?.grip, contact: l?.contact, placed: l?.placed ?? null}); await delay_(100); }
+          }
           const p = await pose('left');
           Object.assign(row, {cueAtG: row.reach?.state ?? null, held: !!(p?.held || p?.grip), holding: await card('Left', 'holding'), effect: await effectText('left'), ends: (await goalEnds(at)).filter(g => g.slot === 'left')});
+          row.poseAfter = p ? {held: p.held, grip: p.grip, contact: p.contact, placed: p.placed ?? null, at: await now()} : null;
         } catch (error) {
           if (error instanceof SessionOver) throw error;
           row.error = String(error.message ?? error).split('\n')[0].slice(0, 200);
@@ -1815,7 +1835,13 @@ async function sandboxSession(ctx) {
     await phase('hold', 'x', async () => {
       await takeHand('left');
       const before = await pose('left');
-      if (before?.held || before?.grip) { await holdKey('KeyG', 120); await delay_(900); result.released = !(await pose('left'))?.held; }
+      if (before?.held || before?.grip) {
+        const r0 = await now();
+        await holdKey('KeyG', 120);
+        try { await wait(async () => (await goalEnds(r0)).some(g => g.slot === 'left' && g.goal === 'release'), 'release goal ended', 20000); } catch { /* reported below */ }
+        await poseAtLeast((await goalEnds(r0)).find(g => g.slot === 'left' && g.goal === 'release')?.revision);
+        await delay_(300); result.released = !(await pose('left'))?.held;
+      }
       await trayExchange('left', 'tumor_forceps');
       await takeHand('left');
       result.entry = await enterField('left');
@@ -1823,7 +1849,8 @@ async function sandboxSession(ctx) {
       const at = await now();
       await holdKey('KeyG', 120);
       try { await wait(async () => (await goalEnds(at)).some(g => g.slot === 'left' && g.goal === 'grasp'), 'grasp goal ended', 20000); } catch { /* reported below */ }
-      await delay_(900);
+      await poseAtLeast((await goalEnds(at)).find(g => g.slot === 'left' && g.goal === 'grasp')?.revision);
+      await delay_(300);
       const p = await pose('left');
       result.held = !!(p?.held || p?.grip);
       result.holding = await card('Left', 'holding');
@@ -1920,6 +1947,49 @@ async function sandboxSession(ctx) {
     return result;
   };
 
+  // ---- ten warmed resets (--reset-cycles N): the same short scripted cut (step b) before each Reset, every process measured after each one ----
+  const footprintMiB = pid => {
+    try {
+      const text = execFileSync('/usr/bin/footprint', ['-p', String(pid)], {encoding: 'utf8', timeout: 30000});
+      const m = /Footprint:\s*([\d.]+)\s*(KB|MB|GB)/.exec(text);
+      return m ? Number(m[1]) * ({KB: 1 / 1024, MB: 1, GB: 1024}[m[2]]) : null;
+    } catch { return null; }
+  };
+  const processFootprints = () => {
+    const p = ctx.processes?.() ?? {app: [], sidecar: []}, byType = {};
+    const add = (type, pid) => { const v = footprintMiB(pid); if (v !== null) byType[type] = (byType[type] ?? 0) + v; };
+    for (const proc of p.app) add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
+    for (const pid of p.sidecar) add('sidecar', pid);
+    const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
+    return {...rounded, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
+  };
+  const resetCycles = async count => {
+    const spec = programme[0];
+    out.resetCycles = [];
+    await takeHand('right');
+    siteState.A0 = await pose('right');
+    for (let i = 0; i <= count; i++) {          // cycle 0 is the warm-up: its growth is not counted
+      guard();
+      const row = {cycle: i, warmUp: i === 0};
+      try {
+        await stepB(spec);
+        row.removedBefore = (await js('window.__episodeHarness.lastDrawnFrame?.removal??null'));
+        const r = await stepJ('reset ' + (i + 1));
+        siteState.A0 = await pose('right');
+        Object.assign(row, {resetToRunningMs: r.runningMs, resetToVisibleMs: r.settledMs});
+        const view = out.persistenceViews.at(-1);
+        row.afterReset = {removedCells: view?.removedCells ?? null, removedSubSamples: view?.removedSubSamples ?? null, holds: view?.holds ?? null,
+          baselineDigest: view?.native?.baselineDigest ?? null, digest: view?.native?.digest ?? null};
+      } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; await recoverState(); }
+      await delay_(2500);
+      row.footprint = processFootprints();
+      row.workingSet = appMetrics();
+      out.resetCycles.push(row);
+      note('reset-cycle', i, row.error ?? `visible ${Math.round(row.resetToVisibleMs)} ms, footprint ${row.footprint.sumMiB} MiB`);
+      persist(out);
+    }
+  };
+
   // ---- run ----
   let consecutiveErrors = 0;
   const recoverState = async () => { await releaseAll(); try { if ((await ui())?.run === 'paused') { await press('Resume'); await wait(async () => (await ui())?.run === 'running', 'running after recovery', 30000); } } catch { /* the next step reports it */ } };
@@ -1948,7 +2018,8 @@ async function sandboxSession(ctx) {
     await handsNow('session start');
     const timer = setInterval(() => { sampleMemory().catch(() => {}); }, 5000);
     try {
-      for (let c = 0; c < programme.length; c++) {
+      if (ctx.resetCycles > 0) await resetCycles(ctx.resetCycles);
+      else for (let c = 0; c < programme.length; c++) {
         const spec = programme[c];
         out.cycles.push({index: c, startedAt: await now()});
         const views = {};
@@ -1986,17 +2057,16 @@ async function sandboxSession(ctx) {
         await run('a', () => stepA(spec));
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
         let ref = siteState.A0;
+        // No Reset between b and f: what a, b, c, d and e did at A is what the revisit reads back (removal, hold, liquid), and a Reset taken there
+        // would leave the persistence rows nothing to measure. A due Reset waits for the end of the A to B to A block (December 14: it was after
+        // b, c, d and e as well).
         await run('b', () => stepB(spec));
-        await resets();
         ref = siteState.A0;
         formed = await run('c', () => stepC(spec));
-        await resets();
         ref = siteState.A0;
         await run('d', () => stepD(spec, formed));
-        await resets();
         ref = siteState.A0;
         await run('e', () => stepE(spec));
-        await resets();
         ref = siteState.A0;
         views.leave = await viewDigest('leaving-A').catch(() => null);
         await run('f', () => stepF(spec, ref));
@@ -2069,7 +2139,7 @@ async function sandboxSession(ctx) {
         native:native[e.episodeId] ?? e.latency?.native, tail:out.ends.find(end => end.episodeId === e.episodeId)?.summary?.nativeLatency}))};
     }
     // persistence
-    const toDigest = view => view && {removed: view.removed, removedSubSamples: view.removedSubSamples, holds: view.holds, fluidMm3: view.fluidMm3, clockS: view.clockS, stateId: view.stateId};
+    const toDigest = view => view && {removed: view.removed, removedSubSamples: view.removedSubSamples, holds: view.holds, fluidMm3: view.fluidMm3, clockS: view.clockS, stateId: view.stateId, native: view.native ? {digest: view.native.digest, baselineDigest: view.native.baselineDigest} : null};
     const rowsPerCycle = persistenceCycles.map(v => scenarioLib.evaluatePersistence({leave: v.leave && toDigest(v.leave), back: v.back && toDigest(v.back), after: v.after && toDigest(v.after)})
       .filter(row => row.id !== 'persistence-reset'));
     const resetRows = scenarioLib.evaluatePersistence({baseline: resetBaseline && toDigest(resetBaseline), resets: out.resets.map(r => ({name: r.name, replyStateId: r.replyStateId, baselineStateId: r.baselineStateId, clockS: r.clockS,

@@ -22,6 +22,8 @@ const PIAL='sourcePialBoundaryV1',PIAL_FIELD='positionsByVertexLE';
 export interface StreamFrame {loopId:string;kind:'pose'|'field'|'end';seq:number;quantum:number;inputSeq:number;bytes:Uint8Array;mainReceivedEpochMs?:number;publishedEpochMs?:number}
 export interface AcceptedSlotPose {instrument:string;position:[number,number,number];quaternion:[number,number,number,number];
   active:boolean;inserted:boolean;grip:boolean;held:boolean;
+  /** Native episodes: an instrument of this hand was left in the field (a placed hold survives the hand changing tool). */
+  placed?:boolean;
   // Gesture streams report state contact. Persistent episodes report the slot's control outcome.
   contact:boolean;contactLimited?:boolean;outcomeClass?:string|null}
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
@@ -65,7 +67,7 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
     slots[cstr(p.subarray(o,o+16))]={instrument:cstr(p.subarray(o+16,o+48)),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
       active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),
       contact:episode?!!(bits&16):contact,
-      ...(episode?{contactLimited:!!(bits&32),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{})};
+      ...(episode?{contactLimited:!!(bits&32),placed:!!(bits&64),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{})};
   }
   return {loopId:frame.loopId,poseSeq:h.seq,quantum:h.quantum,inputSeq:h.inputSeq,simulatedS:view.getFloat64(0,true),
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),

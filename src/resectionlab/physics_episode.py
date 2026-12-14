@@ -58,6 +58,7 @@ _STATUS = {'accepted': 'accepted', 'partial': 'partial', 'refused': 'rejected'}
 NOT_YET_NATIVE = 'NOT_YET_NATIVE'
 CONTACT_FORCE_LIMIT = 'CONTACT_FORCE_LIMIT'   # the hand's force or torque cap held the tool (physics/contact.hpp)
 TOOL_CONTACT = 'TOOL_CONTACT'                 # the tool touches anatomy or the other tool
+NATIVE_VIEW_FIELDS = frozenset(('removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1'))
 
 
 _warned = []
@@ -580,7 +581,8 @@ class NativeEpisodeRunner:
         emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', **started_event,
               'preparationMs': preparation_ms, 'continuesWorld': self.continued})
         view_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='native-episode-view')
-        out = _Publication(self, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate)
+        out = _Publication(self, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate,
+                           scene=scene, hands=hands)
         failure = None
         try:
             out.serve(started_wall)
@@ -664,8 +666,12 @@ class NativeEpisodeRunner:
 class _Publication:
     """The publisher thread's state: what it has sent, its acknowledgements and the terminal figures."""
 
-    def __init__(self, owner, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate):
+    def __init__(self, owner, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate, scene=None,
+                 hands=None):
         self.owner, self.engine, self.runner = owner, engine, runner
+        self.scene, self.hands = scene, hands
+        self.view_world = None         # a second native world the view thread restores snapshots into (never ticked)
+        self.baseline_digest = None
         self.emit, self.emit_binary, self.view_pool = emit, emit_binary, view_pool
         self.state_id, self.start_actions, self.rate = state_id, start_actions, rate
         self.publisher = FieldPublisher(coalesce=emit_binary is not None, moved=False)
@@ -849,12 +855,20 @@ class _Publication:
                                    'inserted': hand['inserted'], 'grip': hand.get('holding') == 'jaw'}
             if hand.get('holding') in ('placed', 'suction'):
                 holds[hand['slot']] = hand['holding']
+        for tool in frame.get('placed') or ():
+            # An instrument left in the field by this hand (the hand changed tool, or let go of it): the hand's own
+            # bit says so; the hold it carries stays a hold of the world, not of the hand that holds another tool now.
+            if not tool['attached'] and tool['owner'] in slots:
+                slots[tool['owner']]['placed'] = True
         for outcome in frame['outcomes']:
             controls[outcome['slot']] = {'status': _STATUS[outcome['status']], 'reasonCode': outcome['reasonCode']}
         for hand in frame['hands']:
             # A tool touching anatomy or the other tool with no control of its own this tick still shows contact.
             if hand.get('contact') and not (controls.get(hand['slot']) or {}).get('reasonCode'):
                 controls[hand['slot']] = {'status': 'accepted', 'reasonCode': TOOL_CONTACT}
+        if os.environ.get('RESECTIONLAB_NATIVE_POSE_TRACE') == '1' and (holds or frame.get('placed') or frame['revision'] % 40 == 0):
+            print(f'native pose {frame["revision"]}: holds {holds} placed {[(t["id"], t["attached"]) for t in frame.get("placed") or ()]} '
+                  f'holding {[(h["slot"], h.get("holding"), h.get("placedId")) for h in frame["hands"]]}', file=sys.stderr, flush=True)
         shim = SimpleNamespace(state={'slots': slots, 'worldClockV2': {'ticks': frame['worldTicks']},
                                       'holds': holds, 'elapsedSeconds': frame['simSeconds'], 'contact': None})
         meta = {'simulatedS': frame['simSeconds'], 'lagS': frame['behindTicks'] / self.rate, 'status': 'accepted',
@@ -905,6 +919,7 @@ class _Publication:
             if outcome.get('liquidChanged'):
                 # The native fluid family's suction or irrigation changed the liquid (physics/fluid.hpp).
                 row['aspiratedMm3'] = float(outcome.get('aspiratedMm3') or 0.)
+                row['irrigatedMm3'] = float(outcome.get('irrigatedMm3') or 0.)
                 row['liquidChanged'] = True
             hand = next(h for h in frame['hands'] if h['slot'] == outcome['slot'])
             holding = hand.get('holding')
@@ -1051,6 +1066,8 @@ class _Publication:
 
     def _build_view(self, seq, fields, revision, hands):
         owner = self.owner
+        if os.environ.get('RESECTIONLAB_NATIVE_VIEW_TRACE') == '1':
+            print(f'native view {seq} {fields}: start', file=sys.stderr, flush=True)
         event = {'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'view', 'revision': revision,
                  'inputSeq': seq}
         try:
@@ -1065,6 +1082,9 @@ class _Publication:
                                     instrument=hand['instrument'], active=hand['active'], inserted=hand['inserted'],
                                     holding=hand.get('holding'), reactionN=hand['reactionN'])
                 view['slots'] = slots
+            if fields is None or NATIVE_VIEW_FIELDS.intersection(fields):
+                # What the session changed is the native world's, never the committed engine's (which is as it was).
+                view.update(self._native_view())
             if fields is not None:
                 view = {key: view[key] for key in ('stateId', *fields) if key in view}
             event['view'] = view
@@ -1072,8 +1092,74 @@ class _Publication:
             event['error'] = {'code': 'EPISODE_VIEW_FAILED', 'message': str(error)[:500]}
         with owner._lock:
             deliver = owner._stop is None and seq == owner._view_seq
+        if os.environ.get('RESECTIONLAB_NATIVE_VIEW_TRACE') == '1':
+            print(f'native view {seq}: built, delivered={deliver} (newest {owner._view_seq}) error={event.get("error")}',
+                  file=sys.stderr, flush=True)
         if deliver:
             self.emit(event)
+
+    def _native_view(self):
+        """The persistence fields from the native world, read from a copy: the snapshot the runner takes at a tick
+        boundary is restored into a second world (built once, never ticked), so the tick thread is not touched. Fields
+        keep the Python view's shapes (``removed``: emptied cells, ``holds``: {hand: {cells}}, ``fluid``: {name:
+        {volumeMm3}}, ``cusaV4.removalFieldV1.removedSubSamples``) and add what only the native world has:
+        ``nativeWorldV1`` (digest, baseline digest, the placed instruments, the liquid ledger, clock)."""
+        native = physics_world.module()
+        trace = os.environ.get('RESECTIONLAB_NATIVE_VIEW_TRACE') == '1'
+        began = time.perf_counter()
+        marks = []
+        mark = lambda name: marks.append((name, round((time.perf_counter() - began) * 1e3, 1)))  # noqa: E731
+        data = self.runner.snapshot()      # at a tick boundary, through the runner's mailbox (one snapshot: the digest is read from the copy)
+        mark('snapshot')
+        if self.view_world is None:
+            self.view_world = native.World(self.scene, self.hands, self.rate)
+            mark('world')
+        world = self.view_world
+        if self.baseline_digest is None:
+            world.restore(self.runner.baseline())
+            self.baseline_digest = world.digest()
+            mark('baseline')
+        world.restore(data)
+        digest = world.digest()
+        mark('restore')
+        grid, fluid, grasp = world.grid, world.fluid, world.grasp
+        removed = [int(c) for c in grid.removed_cells()] if grid is not None else []
+        sub_samples = int(grid.removed_sub_samples) if grid is not None else 0
+        holds, placed = {}, []
+        for tool in grasp.placed() if grasp is not None else ():
+            placed.append({'id': int(tool['id']), 'instrument': tool['instrument'], 'owner': tool['owner'],
+                           'attached': bool(tool['attached']), 'holdingForceN': float(tool['holdingForceN']),
+                           'reactionN': [float(v) for v in tool['reactionN']]})
+        for slot in ('left', 'right'):
+            hand = grasp.hand(slot) if grasp is not None else None
+            if not hand or not hand['holding']:
+                continue
+            ids = [hand['placedId']] if hand.get('placedId') else list(range(int(hand['samples'])))
+            holds[slot] = {'cells': ids, 'kind': hand['kind'], 'instrument': hand['instrument'],
+                           'samples': int(hand['samples'])}
+        for tool in placed:
+            # A placed instrument stays a hold of the world after its hand changed tool: the hold is the instrument's.
+            if not tool['attached'] and tool['owner'] not in holds:
+                holds[tool['owner']] = {'cells': [tool['id']], 'kind': 'placed', 'instrument': tool['instrument'],
+                                        'samples': 0, 'leftInPlace': True}
+        ledger = fluid.ledger() if fluid is not None else None
+        liquid = {} if ledger is None else {'liquid': {'volumeMm3': float(ledger['heldMm3'])}}
+        view = {'removed': removed, 'holds': holds, 'fluid': liquid,
+                'cusaV4': {'removalFieldV1': {'removedSubSamples': sub_samples}}}
+        # ``view.stateId`` stays the display id (``episode:<id>:<revision>``: the desktop drops a view event without it);
+        # the world's own identity is ``nativeWorldV1.stateId`` / ``digest``.
+        view['nativeWorldV1'] = {'schema': 'resectionlab.native-world-view.v1', 'digest': digest,
+                                 'stateId': f'native:{digest}',
+                                 'baselineDigest': self.baseline_digest, 'ticks': int(world.ticks),
+                                 'simSeconds': float(world.sim_seconds), 'removedCells': len(removed),
+                                 'removedSubSamples': sub_samples, 'placed': placed,
+                                 'fluidLedger': None if ledger is None else {
+                                     key: ledger[key] for key in ('addedMm3', 'aspiratedMm3', 'spilledMm3', 'heldMm3',
+                                                                  'residualQuanta')}}
+        mark('read')
+        if trace:
+            print(f'native view: {marks}', file=sys.stderr, flush=True)
+        return view
 
     # -- rate window and summary -----------------------------------------------------------------------------------
     def _rate(self, frame, spent):

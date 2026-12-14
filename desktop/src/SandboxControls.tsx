@@ -216,7 +216,10 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
-      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
+      const holdingOwn=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
+      // An instrument this hand left in the field (native world): it stays a hold; choosing it in the tray takes it back.
+      const leftName=c.sandbox.placedInstrument?.(slot),leftTool=view.catalog.find(t=>t.id===leftName)?.name??null;
+      const holding=live?.placed?[holdingOwn,`${leftTool??'A placed instrument'} stays in the field holding tissue${leftTool?' · choose it in the tray to take it back':''}`].filter(Boolean).join(' · '):holdingOwn;
       const bodyHeld=heldWhat(view,slot),note=noteForBodyHold(sandbox.handNote(slot),bodyHeld&&bodyHeld!=='tissue'?bodyHeld:null),change=sandbox.toolChanges[slot];
       // The planned incision under a selected scalpel: where the tip is and how much of the line the engine says is cut (its own cut-edge count).
       const line=sandbox.incisionLine,body=view.operativeExposureV1?.bodies?.scalp,scalp=body?{cut:body.cutCount,edges:body.edgeCount}:null;

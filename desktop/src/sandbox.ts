@@ -483,6 +483,7 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
   const parts: string[] = [];
   if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) parts.push('Removed tissue');
   if ((effect.aspiratedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'a' : 'A'}spirated ${effect.aspiratedMm3!.toFixed(2)} mm³`);
+  if ((effect.irrigatedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'i' : 'I'}rrigated ${effect.irrigatedMm3!.toFixed(2)} mm³`);
   if (parts.length) return {text: sentence(parts.join(' · ')), tone: 'effect'};
   if (effect.contactStop) return {text: 'Stopped at contact.', tone: 'effect'};
   if (effect.operation === 'apply' || effect.operation === 'activate') {
@@ -557,16 +558,23 @@ export function noteForBodyHold(note: {text: string; tone: NoteTone} | null, hel
 }
 
 // --- changing a hand's tool: withdraw, then exchange ----------------------------------------------------------------------
-export interface HandNow {instrument: string; inserted: boolean; active: boolean; grip: boolean; held: boolean}
+export interface HandNow {instrument: string; inserted: boolean; active: boolean; grip: boolean; held: boolean; /** native: an instrument of this hand is left in the field */ placed?: boolean}
 export interface GoalResult {ok: boolean; /** the engine's status for the goal; `cancelled` when something stopped it first. */ status: string; reason: string | null}
 export interface ToolChangePort {
-  hand(slot: EpisodeSlot): (HandNow & {position?: readonly number[]}) | null;
+  hand(slot: EpisodeSlot): (HandNow & {position?: readonly number[]; quaternion?: readonly number[]}) | null;
   /** Send one goal and resolve when the engine has ended it. */
   send(goal: EpisodeGoal): Promise<GoalResult>;
   /** Resolve true when the hand's newest pose satisfies `ready`, false after `ms`. */
   whenHand(slot: EpisodeSlot, ready: (hand: HandNow) => boolean, ms: number): Promise<boolean>;
   /** The other hand, for the sentence that says what blocks a motion. */
   other?(slot: EpisodeSlot): {inserted: boolean; holding?: boolean} | undefined;
+  /** The native world keeps an instrument it holds with (a retractor on tissue) in the field when its hand changes tool: the change
+   * then needs no release and no withdrawal, and the instrument stays a hold of the world (a Python-engine episode refuses it). */
+  keepsPlaced?: boolean;
+  /** The instrument this hand left in the field and the pose it holds there (this client's memory of a change that left it). */
+  placedLeft?(slot: EpisodeSlot): {instrument: string; pose: HandPose} | null;
+  /** Remember (or, with null, forget) the instrument a hand left in the field. */
+  rememberPlaced?(slot: EpisodeSlot, placed: {instrument: string; pose: HandPose} | null): void;
   /** Where the hand's tool was working, remembered before it is withdrawn (null: it was not in the field). */
   working?(slot: EpisodeSlot): HandPose | null;
   /** Bring the new tool to the working point after the exchange (the same sequence as F): to where the old tool was working when it
@@ -580,15 +588,33 @@ const handLabel = (slot: string) => slot === 'left' ? 'left' : 'right';
  * hand was left. */
 export async function changeTool(port: ToolChangePort, slot: EpisodeSlot, to: string, progress: (stage: ToolChangeStage) => void,
   toolName: (id: string) => string = id => id): Promise<{ok: boolean; message: string | null}> {
-  const now = port.hand(slot) as (HandNow & {position?: readonly number[]}) | null;
+  const now = port.hand(slot) as (HandNow & {position?: readonly number[]; quaternion?: readonly number[]}) | null;
   if (!now) return {ok: false, message: 'The hand state is not available yet.'};
   if (now.instrument === to) return {ok: true, message: null};
-  if (now.grip || now.held) return {ok: false, message: 'Release the held tissue first (press G), then choose the tool.'};
+  const leaves = !!port.keepsPlaced && now.held && !now.grip;   // a placed hold: the instrument stays where it holds
+  if (now.grip || (now.held && !leaves)) return {ok: false, message: 'Release the held tissue first (press G), then choose the tool.'};
   const mate = port.other?.(slot);
   const stopped = (result: GoalResult, motion: MotionKind, doing: string, left: string) => result.status === 'cancelled' || result.status === 'replaced' || result.status === 'superseded'
     ? `Stopped while ${doing}. ${left}` : `${refusalSentence(slot, motion, result.reason, mate)} ${left}`;
   // Where the old tool was working, for the new one (null: it was withdrawn already).
   const working = now.inserted ? port.working?.(slot) ?? null : null;
+  // Choosing the instrument this hand left in the field takes it back: after the usual withdrawal the hand's tool changes to it and it is
+  // placed where it holds (the engine picks it up within its pickup radius of that pose).
+  const takeBack = !!port.keepsPlaced && !now.held ? port.placedLeft?.(slot) ?? null : null;
+  const taking = takeBack && takeBack.instrument === to ? takeBack : null;
+  if (leaves) {
+    // The instrument stays in the field holding what it holds; the hand changes tool without releasing or withdrawing it.
+    progress('exchanging');
+    const left = {instrument: now.instrument, pose: {position: [...(now.position ?? [0, 0, 0])] as Vec3, quaternion: [...(now.quaternion ?? [0, 0, 0, 1])] as HandPose['quaternion']}};
+    const swapped = await port.send({kind: 'exchange', slot, instrument: to});
+    if (!swapped.ok) return {ok: false, message: stopped(swapped, 'exchange', 'exchanging', `The ${handLabel(slot)} hand still holds the ${toolName(now.instrument)}.`)};
+    if (await port.whenHand(slot, hand => !!hand.placed, 1500)) port.rememberPlaced?.(slot, left);
+    if (port.bring) {
+      const brought = await port.bring(slot, working, progress);
+      return {ok: true, message: brought.ok ? null : `${brought.message ?? 'The new tool did not reach the working point.'} The ${toolName(to)} is in the ${handLabel(slot)} hand; press F to try again.`};
+    }
+    return {ok: true, message: null};
+  }
   if (now.active) {
     progress('deactivating');
     const off = await port.send({kind: 'deactivate', slot});
@@ -609,6 +635,11 @@ export async function changeTool(port: ToolChangePort, slot: EpisodeSlot, to: st
   progress('exchanging');
   const swapped = await port.send({kind: 'exchange', slot, instrument: to});
   if (!swapped.ok) return {ok: false, message: stopped(swapped, 'exchange', 'exchanging', `The ${handLabel(slot)} hand is withdrawn and still holds the ${toolName(now.instrument)}.`)};
+  if (taking) {
+    const placed = await port.send({kind: 'place', slot, pose: {position: [...taking.pose.position] as Vec3, quaternion: [...taking.pose.quaternion] as HandPose['quaternion']}});
+    if (placed.ok && await port.whenHand(slot, hand => !hand.placed, 1500)) port.rememberPlaced?.(slot, null);
+    return {ok: true, message: placed.ok ? null : `The ${toolName(to)} is in the ${handLabel(slot)} hand but did not reach the instrument left in the field (${plainReason(placed.reason)}).`};
+  }
   if (port.bring) {
     const brought = await port.bring(slot, working, progress);
     // The exchange succeeded either way; a failed bring says where the new tool is and that F tries again.
@@ -641,6 +672,8 @@ export function refusalSentence(slot: string, motion: MotionKind, reason: string
       ? `The ${name} instrument cannot be withdrawn: its path out crosses the ${hit} instrument. Withdraw the ${hit} hand first (choose it, then Withdraw), then the ${name} hand.`
       : `The ${name} instrument cannot ${motion === 'exchange' ? 'be changed' : 'get there'}: its path crosses the ${hit} instrument. Withdraw the ${hit} hand first (choose it, then Withdraw), or move it clear, then try again.`;
   }
+  // The native world has no sweep guard: a hand held at contact by its force cap is stopped after a moment (use-surgical `stallLimits`).
+  if (/^CONTACT_FORCE_LIMIT\b/.test(text)) return `The ${name} instrument stopped against something in its way${other?.inserted ? `; the ${mate} instrument may be what it met` : ''}. Steer it clear by hand${other?.inserted ? ` or move the ${mate} instrument away` : ''}, then press F.`;
   if (/^RELEASE_BEFORE_WITHDRAWAL\b/.test(text)) return `The ${name} hand still holds tissue. Release it (press G) first, then ${motionWords[motion]}.`;
   if (/^OPERATIVE_EXTERIOR_(REQUIRED|OCCUPIED)\b/.test(text))
     return `The ${name} instrument has no clear way in from outside the head${other?.inserted ? `; the ${mate} instrument may be in the way. Withdraw the ${mate} hand first` : '. Move it out with the Withdraw button first'}, then press F.`;

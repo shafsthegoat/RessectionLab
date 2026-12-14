@@ -184,6 +184,7 @@ private:
     mutable std::mutex frame_mu_;
     mutable std::condition_variable frame_cv_;
     std::shared_ptr<const Frame> frame_;
+    mutable std::uint64_t delivered_ = 0;   // the newest serial a reader has been handed (under frame_mu_)
     bool stopped_ = false;   // under frame_mu_
 
     std::mutex fields_mu_;

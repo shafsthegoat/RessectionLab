@@ -143,6 +143,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const [,setNotesVersion]=useState(0);
   const [toolChanges,setToolChanges]=useState<Record<string,ToolChangeStatus>>({});
   const toolBusy=useRef(new Set<string>());
+  // Native Sandbox: the instrument a hand left in the field when it changed tool (a placed hold stays) and the pose it holds there.
+  const placedLeft=useRef<Record<string,{instrument:string;pose:HandPose}>>({});
   // Sandbox: where each hand last was in the field (its pose then) and the prepared start's site (the right hand's pose at the
   // baseline), the working-point memory of "bring to the working point" (F). Cleared by a reset and by a new source.
   const handMemory=useRef<{last:Record<string,HandPose|null>;site:HandPose|null;anchor:Record<string,{point:HandPose['position'];near:HandPose['position']}|null>;refused:Record<string,Array<{axis:number[];point:number[]}>>;admitted:Record<string,{axis:number[];point:number[]}|null>}>({last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}});
@@ -175,7 +177,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();placedLeft.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     episode.current?.run.stop(reason);
@@ -843,7 +845,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(!ok)throw Error('The reset state could not be displayed.');
       setPath([]);setSlot('right');
       // A reset is the one thing that zeroes the clock and clears the notes of the hands.
-      sessionClock.current.reset();setClockS(0);handNotes.current.clear();setToolChanges({});toolBusy.current.clear();handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
+      sessionClock.current.reset();setClockS(0);handNotes.current.clear();setToolChanges({});toolBusy.current.clear();placedLeft.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
       return true;
     }finally{if(token===generation.current)busy.current=false;}
   }
@@ -881,6 +883,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   });
   /** The longest a bring or tool-change step waits for the engine to end one goal (a 250 mm withdrawal takes well under half of it). */
   const goalWaitMs=90000;
+  const stallLimits={ms:1500,movedMm:.2};
   /** One goal sent and waited for: resolves when the engine ends it (or refuses or cancels it, in the engine's own words). */
   function sendGoalAndWait(owner:EpisodeOwner,goal:EpisodeGoal,stale:()=>boolean=()=>false):Promise<GoalResult>{
     return new Promise(resolve=>{
@@ -889,11 +892,26 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const entry=owner.run.once(goal);
       if(!entry){resolve({ok:false,status:'refused',reason:'the session is not taking input'});return;}
       // A goal the engine never ends must not hold a hand: after `goalWaitMs` it is stopped and the sequence says so.
-      let settled=false;
-      const watchdog=setTimeout(()=>{if(settled)return;settled=true;owner.run.goals({[goal.slot]:null});resolve({ok:false,status:'cancelled',reason:'NO_ANSWER'});},goalWaitMs);
+      let settled=false,stallTimer:ReturnType<typeof setInterval>|undefined;
+      const watchdog=setTimeout(()=>{if(settled)return;settled=true;clearInterval(stallTimer);owner.run.goals({[goal.slot]:null});resolve({ok:false,status:'cancelled',reason:'NO_ANSWER'});},goalWaitMs);
+      // The native world has no guard that refuses a sweep: a hand whose force cap holds it keeps pushing for ever. A move that the cap has held
+      // in one place for `stallMs` is stopped here and told as a refusal, so the sequence goes on to its next approach or says what is in the way.
+      if(goal.kind==='move'&&owner.run.log.started?.engine==='native'){
+        let held:{at:number;position:readonly number[]}|null=null;
+        stallTimer=setInterval(()=>{
+          const hand=owner.run.poses.newest?.slots[goal.slot];
+          if(settled||!hand){clearInterval(stallTimer);return;}
+          const moved=held?Math.hypot(...hand.position.map((v,i)=>v-held!.position[i])):0;
+          if(!hand.contactLimited||!held||moved>stallLimits.movedMm){held=hand.contactLimited?{at:performance.now(),position:[...hand.position]}:null;return;}
+          if(performance.now()-held.at<stallLimits.ms)return;
+          settled=true;clearTimeout(watchdog);clearInterval(stallTimer);
+          owner.run.goals({[goal.slot]:null});
+          resolve({ok:false,status:'partial',reason:'CONTACT_FORCE_LIMIT'});
+        },100);
+      }
       owner.run.onGoalEnd(entry,event=>{
         if(settled)return;
-        settled=true;clearTimeout(watchdog);
+        settled=true;clearTimeout(watchdog);clearInterval(stallTimer);
         if(!event){
           resolve({ok:false,status:entry.disposition??'refused',reason:entry.refusalReason??owner.run.effectOf(entry.seq)?.noEffectReason??null});
           return;
@@ -908,7 +926,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   /** The newest accepted state of a hand (POSE frames), with its pose. */
   function handNow(owner:EpisodeOwner,name:string):(HandNow&HandPose&{contact:boolean;contactLimited:boolean})|null{
     const hand=owner.run.poses.newest?.slots[name];
-    return hand?{instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held,position:[...hand.position] as HandPose['position'],
+    return hand?{instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held,...(hand.placed?{placed:true}:{}),position:[...hand.position] as HandPose['position'],
       quaternion:[...hand.quaternion] as HandPose['quaternion'],contact:hand.contact,contactLimited:!!hand.contactLimited}:null;
   }
   const mateOf=(name:string)=>name==='left'?'right':'left';
@@ -1012,6 +1030,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     setToolChange(slot,{stage:null,to:instrument,message:null});
     const port:ToolChangePort={
       hand:name=>handNow(owner,name),
+      keepsPlaced:owner.run.log.started?.engine==='native',
+      placedLeft:name=>placedLeft.current[name]??null,
+      rememberPlaced:(name,placed)=>{if(placed)placedLeft.current[name]=placed;else delete placedLeft.current[name];setNotesVersion(n=>n+1);},
       send:goal=>sendGoalAndWait(owner,goal,stale),
       other:name=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;},
       working:name=>{const hand=handNow(owner,name);return hand?.inserted?{position:hand.position,quaternion:hand.quaternion}:null;},
@@ -1248,7 +1269,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
     sandbox:{incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
-      chooseTool,bring:bringHand,graspAtGrip,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),
+      chooseTool,bring:bringHand,graspAtGrip,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;

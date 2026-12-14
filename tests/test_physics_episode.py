@@ -5,6 +5,7 @@ prepared Sandbox start (tests/sandbox_start.py). Skipped without the extension (
 """
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -529,3 +530,85 @@ def test_scripted_start_setups_use_the_families_entry_points():
                                    'joulesPerCell': .1})
     with pytest.raises(ValueError, match='MATERIAL_EDIT_INVALID'):
         _scripted_setup(world, scene, {'kind': 'teleport'})
+
+
+def test_a_persistence_view_reads_the_native_world_not_the_committed_engine(thermal):
+    """requestView of the persistence fields on a native episode: the world's own removal, holds, liquid and identity.
+
+    The identity is the world's digest at a tick boundary; the baseline digest is the retained baseline's and does not
+    move while the world runs; the same fields of the committed engine's view are not what is returned."""
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner, thread, events, out = run_native(session, identity, reply)
+    fields = ['removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1']
+    first = runner.post('requestView', fields=fields)
+    wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == first for e in events))
+    one = next(e for e in events if e['kind'] == 'view' and e['inputSeq'] == first)
+    assert 'error' not in one, one.get('error')
+    view = one['view']
+    native = view['nativeWorldV1']
+    assert view['stateId'] == f'episode:native-a:{one["revision"]}' and native['stateId'] == 'native:' + native['digest']
+    assert native['schema'] == 'resectionlab.native-world-view.v1'
+    assert isinstance(view['removed'], list) and view['holds'] == {} and native['placed'] == []
+    assert view['cusaV4']['removalFieldV1']['removedSubSamples'] == native['removedSubSamples'] == 0
+    assert set(view['fluid']) <= {'liquid'}
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11., 10., -5.)})
+    wait_for(lambda: runner._runner.frame()['hands'][1]['position'][0] == 11.)
+    second = runner.post('requestView', fields=fields)
+    wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == second for e in events))
+    later = next(e for e in events if e['kind'] == 'view' and e['inputSeq'] == second)['view']['nativeWorldV1']
+    assert later['baselineDigest'] == native['baselineDigest'] and later['digest'] != native['digest']
+    assert later['ticks'] > native['ticks']
+    runner.post('stopEpisode')
+    thread.join(30)
+    assert committed_id(session, identity) == reply['view']['stateId']
+
+
+def test_the_pose_carries_a_bit_for_an_instrument_a_hand_left_in_the_field():
+    from types import SimpleNamespace
+    slots = {name: {'instrument': 'brain_retractor', 'position': [0., 0., 0.], 'quaternion': Q, 'active': False,
+                    'inserted': True, 'grip': False, **({'placed': True} if name == 'left' else {})}
+             for name in ('left', 'right')}
+    shim = SimpleNamespace(state={'slots': slots, 'worldClockV2': {'ticks': 1}, 'holds': {}, 'elapsedSeconds': 0.,
+                                  'contact': None})
+    meta = {'simulatedS': 0., 'lagS': 0., 'status': 'accepted', 'operation': None, 'stateId': None, 'controls': {}}
+    decoded = stream.decode_pose(stream.pose_payload(shim, meta))
+    assert decoded['slots']['left']['placed'] and not decoded['slots']['right']['placed']
+    assert not decoded['slots']['left']['held'] and not decoded['slots']['left']['grip']
+
+
+def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_left_instrument_has_its_own():
+    """``_Publication._pose`` maps the frame's hands to the slot bits: held (8) for a placed or suction hold, grip (4) for jaws,
+    placed (64) for an instrument a hand left in the field."""
+    frames = []
+    owner = SimpleNamespace(episode_id='e', _measure_latency=False, clock=time.perf_counter)
+    pub = _Publication.__new__(_Publication)
+    pub.owner, pub.rate = owner, 40.
+    pub.emit_binary = lambda kind, payload: frames.append((kind, payload))
+    pub.stats = {'poseBytes': 0, 'poses': 0}
+    pub.window = {'bytes': 0}
+
+    def hand(slot, holding=None, instrument='cusa'):
+        return {'slot': slot, 'instrument': instrument, 'position': [0., 0., 0.], 'quaternion': Q, 'active': False,
+                'inserted': True, 'holding': holding, 'contact': False}
+
+    def pose_bits(hands, placed=()):
+        frames.clear()
+        frame = {'hands': hands, 'placed': list(placed), 'outcomes': [], 'revision': 3, 'worldTicks': 3, 'simSeconds': .075,
+                 'behindTicks': 0, 'control': False}
+        pub._pose(frame, 1, 0)
+        kind, payload = frames[-1]
+        header = stream.parse_header(payload)
+        return stream.decode_pose(payload[header[1]:])['slots']
+
+    slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right', 'jaw')])
+    assert slots['left']['held'] and not slots['left']['grip'] and not slots['left']['placed']
+    assert slots['right']['grip'] and not slots['right']['held']
+    slots = pose_bits([hand('left', 'suction', 'frazier_suction'), hand('right')])
+    assert slots['left']['held'] and not slots['right']['held']
+    tool = {'id': 1, 'attached': False, 'owner': 'left', 'instrument': 'brain_retractor'}
+    slots = pose_bits([hand('left', None, 'tumor_forceps'), hand('right')], [tool])
+    assert slots['left']['placed'] and not slots['left']['held'] and not slots['right']['placed']
+    slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right')], [{**tool, 'attached': True}])
+    assert slots['left']['held'] and not slots['left']['placed']

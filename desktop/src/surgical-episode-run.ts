@@ -461,7 +461,7 @@ export class EpisodeRun {
       this.onPose(pose);
       this.advanceTransition('left');this.advanceTransition('right');
       // A hand whose instrument, activation or insertion changed needs a new view (the pose packet keeps them).
-      const hands=JSON.stringify(Object.entries(pose.slots).map(([n,s])=>[n,s.instrument,s.active,s.inserted,s.grip,s.held]));
+      const hands=JSON.stringify(Object.entries(pose.slots).map(([n,s])=>[n,s.instrument,s.active,s.inserted,s.grip,s.held,!!s.placed]));
       if(hands!==this.drawnHands){this.drawnHands=hands;this.schedule();}
       return;
     }
