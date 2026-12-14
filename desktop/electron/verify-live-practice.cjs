@@ -53,6 +53,10 @@ const output = path.resolve(argv[1]);
 const stepping = option('--stepping') ?? 'legacy';
 const [width, height] = (option('--size') ?? '1440x900').split('x').map(Number);
 const stills = argv.includes('--stills');
+// Sandbox only: a JSON list of {name, focus [R,A,S], fieldMm, angle, azimuth, waitMs}: after the episode settles, aim the
+// microscope at each point (production controls) and save the app and field stills, with frame rate, memory, the
+// episode's FIELD latency and the native records the view holds (unit D2 stills).
+const stillsPlan = option('--stills-plan') === undefined ? null : JSON.parse(fs.readFileSync(option('--stills-plan'), 'utf8'));
 const heldTicks = Number(option('--held-ticks') ?? 8);
 // --removal-field: the episode also declares the sub-cell removal field (revision 2 only), through the same control group.
 const removalField = argv.includes('--removal-field');
@@ -1883,6 +1887,32 @@ app.on('browser-window-created', (_, win) => {
             report.sandboxSession.controlTraceFiles = withTrace.map((e, i) => ({file: `control-trace-${i + 1}.json`, episodeId: e.episodeId, ticks: e.summary.controlTrace.ticks, status: e.summary.controlTrace.status}));
           }
           persist();
+        } else if (stillsPlan) {
+          const rows = report.sandboxStills = [];
+          await wait(() => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');const r=globalThis.__resectionlabEpisode;return s?.dataset.sandboxRun==='running'&&!!r&&!r.finished&&!!r.poses.newest})()`), 'Sandbox running', 300000);
+          await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")'), 'viewer settled', 180000);
+          const native = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r)return null;const f=r.fieldsView??{};
+            const body=f.fluidBodiesV2,w=f.vesselBleedingV1;
+            return {engine:r.log.started?.engine,revision:r.consumer?.revision,gravity:f.nativeWorldV1?.gravityRasUnit??null,
+              liquid:body?.bodies?.map(b=>({cells:b.cells.length,mm3:b.volumeMm3,level:b.levelMm,blood:b.bloodShare,settled:b.settled,inflow:b.bloodInflowCells?.length}))??null,
+              wounds:w?Object.values(w.wounds).map(x=>({id:x.id,rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):null,
+              bodies:f.rigidBodies?Array.from(f.rigidBodies.keys).map((id,i)=>({id,at:Array.from(f.rigidBodies.rows.slice(13*i,13*i+3))})):null,
+              detached:f.detachedCells?.keys.length??0,deformed:f.deformation?Object.keys(f.deformation).length:0,
+              coagulated:f.coagulationV1?Array.from(f.coagulationV1.rows).filter(o=>o>=1).length:0,
+              hotCells:f.temperatureV1?f.temperatureV1.keys.length:0,
+              latency:r.meter?.summary?.()?.fieldToFrame??null}})()`);
+          for (const item of stillsPlan) {
+            await delay(item.waitMs ?? 0);
+            if (item.focus) await aim(item);
+            const f0 = await js('window.__episodeHarness?.frames??0'), t0 = wall();
+            await delay(2000);
+            const fps = ((await js('window.__episodeHarness?.frames??0')) - f0) / ((wall() - t0) / 1000);
+            const row = await shot(item.name);
+            rows.push({...row, plan: item, fps, memory: liveRender.sampleMemory(app, sidecar.pids()), native: await native(),
+              load: os.loadavg()});
+            persist();
+          }
+          report.sandboxStillsEpisode = await js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?{engine:r.log.started?.engine,meter:r.meter?.summary?.()??null}:null})()`);
         } else if (usabilityMode) {
           report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, until, wait, send, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), size: [width, height]});
@@ -2352,6 +2382,10 @@ app.on('browser-window-created', (_, win) => {
         report.manipulationChecks = {sessionCompleted: !report.sandboxSession.error && report.sandboxSession.completed === true,
           gatesEvaluated: Array.isArray(report.sandboxSession.gates) && report.sandboxSession.gates.length > 0};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode && stillsPlan) {
+        report.manipulationChecks = {stillsTaken: (report.sandboxStills ?? []).length === stillsPlan.length,
+          nativeEngine: report.sandboxStills?.every(r => r.native?.engine === 'native') ?? false};
+        report.passed &&= report.manipulationChecks.stillsTaken;
       } else if (sandboxMode && usabilityMode) {
         report.manipulationChecks = {usabilityCompleted: !report.sandboxUsability.error};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);

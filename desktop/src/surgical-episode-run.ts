@@ -9,7 +9,7 @@ import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
-import {nativeBleedingRecord,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
+import {nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
 export interface EpisodeApi {
   surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true}):Promise<EpisodeSummary|null>;
@@ -519,10 +519,9 @@ export class EpisodeRun {
       wall:wall&&wall.keys&&wall.data instanceof Uint32Array?{keys:wall.keys,data:wall.data,width:wall.width,rows:wall.rows}:undefined});
     this.fieldsView.fluidBodiesV2=record??undefined;
     this.fieldsRevisions.fluidBodiesV2=revision;
-    if(sampled.has(FIELD_WOUNDS)||!('vesselBleedingV1' in this.fieldsView)){
-      this.fieldsView.vesselBleedingV1=nativeBleedingRecord(wounds,scene.shape,scene.affine,0);
-      this.fieldsRevisions.vesselBleedingV1=revision;
-    }
+    // The start view's own bleeding record (Python engine) does not describe this world: the native wounds are drawn
+    // as wall films and blood inflow, not by the scenario emitters (a glyph, not the engine's liquid).
+    if(!('vesselBleedingV1' in this.fieldsView)){this.fieldsView.vesselBleedingV1=undefined;this.fieldsRevisions.vesselBleedingV1=revision;}
   }
   private fieldConsumed(frame:StreamFrame){
     void this.api.episodeFieldConsumed?.({episodeId:this.id,revision:frame.seq}).catch(cause=>this.protocolError(cause));

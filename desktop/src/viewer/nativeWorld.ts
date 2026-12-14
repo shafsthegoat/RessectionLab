@@ -205,15 +205,22 @@ export class NativeDeformation {
     this.shape=shape;this.cells=new Map();for(const [key,v] of Object.entries(rows??{}))this.cells.set(Number(key),[v[0],v[1],v[2]]);
   }
   get empty(){return this.cells.size===0;}
-  /** The displacement at continuous voxel index p (cell centres at integers): trilinear over the eight centres. */
-  at(p:readonly number[],out:Vec3=[0,0,0]):Vec3{
+  /** The displacement at continuous voxel index p (cell centres at integers): trilinear over the eight centres. With
+   * `tissue`, only the centres of cells of the vertex's own tissue count (a cell of that tissue without a row is at
+   * rest), renormalised by their weights: air, kerf and other layers beside a sheet carry no displacement of its tissue
+   * and must not pull its surface back to rest. */
+  at(p:readonly number[],out:Vec3=[0,0,0],tissue?:(cell:number)=>boolean):Vec3{
     out[0]=out[1]=out[2]=0;if(!this.cells.size)return out;
     const [nx,ny,nz]=this.shape,f=[Math.floor(p[0]),Math.floor(p[1]),Math.floor(p[2])],t=[p[0]-f[0],p[1]-f[1],p[2]-f[2]];
+    let total=0;
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
       const i=f[0]+a,j=f[1]+b,k=f[2]+c;if(i<0||j<0||k<0||i>=nx||j>=ny||k>=nz)continue;
-      const d=this.cells.get((i*ny+j)*nz+k);if(!d)continue;
-      const w=(a?t[0]:1-t[0])*(b?t[1]:1-t[1])*(c?t[2]:1-t[2]);
+      const cell=(i*ny+j)*nz+k;
+      if(tissue&&!tissue(cell))continue;
+      const w=(a?t[0]:1-t[0])*(b?t[1]:1-t[1])*(c?t[2]:1-t[2]);total+=w;
+      const d=this.cells.get(cell);if(!d)continue;
       out[0]+=w*d[0];out[1]+=w*d[1];out[2]+=w*d[2];}
+    if(tissue&&total>0&&total<1){out[0]/=total;out[1]/=total;out[2]/=total;}
     return out;
   }
   /** Whether any displaced cell lies within one cell of the voxel box [lo, hi] (a sheet there must be posed). */
@@ -268,8 +275,10 @@ export function bindingCell(x:readonly number[],n:readonly number[],shape:readon
   const l=Math.hypot(n[0],n[1],n[2])||1,p=[0,1,2].map(a=>Math.round(x[a]-BIND_INSET*n[a]/l));
   return p.every((v,a)=>v>=0&&v<shape[a])?(p[0]*shape[1]+p[1])*shape[2]+p[2]:-1;
 }
+/** A tissue that never deforms (bone: it moves only with a body). */
+export const NO_TISSUE=(_cell:number)=>false;
 /** One vertex: its posed voxel position and normal (out), and whether it moved. */
-export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number[],out:number[],outN:number[]){
+export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number[],out:number[],outN:number[],tissue?:(cell:number)=>boolean){
   out[0]=x[0];out[1]=x[1];out[2]=x[2];outN[0]=n[0];outN[1]=n[1];outN[2]=n[2];
   if(inBox(pose.bodyBox,x[0],x[1],x[2])){
     const id=pose.cellBody.get(bindingCell(x,n,pose.shape)),b=id===undefined?undefined:pose.bodies.get(id);
@@ -277,15 +286,15 @@ export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number
       for(let r=0;r<3;r++){out[r]=m[3*r]*x[0]+m[3*r+1]*x[1]+m[3*r+2]*x[2]+b.t[r];outN[r]=q[3*r]*n[0]+q[3*r+1]*n[1]+q[3*r+2]*n[2];}
       const l=Math.hypot(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;return true;}
   }
-  if(!inBox(pose.deformBox,x[0],x[1],x[2]))return false;
-  const d=pose.deformation.at(x),Li=pose.Linv;
+  if(!inBox(pose.deformBox,x[0],x[1],x[2])||tissue===NO_TISSUE)return false;
+  const d=pose.deformation.at(x,[0,0,0],tissue),Li=pose.Linv;
   const dv=[0,1,2].map(r=>Li[3*r]*d[0]+Li[3*r+1]*d[1]+Li[3*r+2]*d[2]);
   if(!(Math.abs(dv[0])+Math.abs(dv[1])+Math.abs(dv[2])>0))return false;
   out[0]+=dv[0];out[1]+=dv[1];out[2]+=dv[2];
   // Normals follow the deformation: n' = J^-T n with J = I + grad u (central differences over half a cell).
   const h=.5,J=[1,0,0,0,1,0,0,0,1],p=[x[0],x[1],x[2]];
   for(let c=0;c<3;c++){
-    p[c]=x[c]+h;const a=pose.deformation.at(p,[0,0,0]);p[c]=x[c]-h;const b=pose.deformation.at(p,[0,0,0]);p[c]=x[c];
+    p[c]=x[c]+h;const a=pose.deformation.at(p,[0,0,0],tissue);p[c]=x[c]-h;const b=pose.deformation.at(p,[0,0,0],tissue);p[c]=x[c];
     for(let r=0;r<3;r++)J[3*r+c]+=(Li[3*r]*(a[0]-b[0])+Li[3*r+1]*(a[1]-b[1])+Li[3*r+2]*(a[2]-b[2]))/(2*h);
   }
   const Ji=inv3(J);
@@ -295,7 +304,8 @@ export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number
 }
 /** Pose a geometry in place from its rest attributes (created from its current positions on first use). Returns the
  * number of vertices away from rest. A geometry that never moved keeps no rest copy. */
-export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:NativePose|null,make:(array:Float32Array)=>import('three').BufferAttribute){
+export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:NativePose|null,make:(array:Float32Array)=>import('three').BufferAttribute,
+  tissue?:(cell:number)=>boolean){
   const position=geometry.getAttribute('position'),normal=geometry.getAttribute('normal');
   if(!position)return 0;
   let rest=geometry.getAttribute(REST_POSITION),restN=geometry.getAttribute(REST_NORMAL);
@@ -309,7 +319,7 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
   for(let v=0;v<position.count;v++){
     x[0]=R[3*v];x[1]=R[3*v+1];x[2]=R[3*v+2];
     if(RN){n[0]=RN[3*v];n[1]=RN[3*v+1];n[2]=RN[3*v+2];}
-    const m=pose?poseVertex(pose,x,n,o,on):false;
+    const m=pose?poseVertex(pose,x,n,o,on,tissue):false;
     if(m)moved++;
     P[3*v]=m?o[0]:x[0];P[3*v+1]=m?o[1]:x[1];P[3*v+2]=m?o[2]:x[2];
     if(N&&RN){N[3*v]=m?on[0]:n[0];N[3*v+1]=m?on[1]:n[1];N[3*v+2]=m?on[2]:n[2];}

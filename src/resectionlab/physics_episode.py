@@ -257,6 +257,11 @@ def _scripted_setup(world, scene, edit):
                             float(edit.get('stiffness', 1.)))
     elif kind == 'release':
         world.soft.remove(edit['region'], int(edit.get('id', 1)))
+    elif kind == 'declare':
+        world.soft.declare(edit['region'], edit['centre'], edit['half'])
+    elif kind == 'releaseTies':
+        # Ties of a soft layer to the bone under it released in an oriented box (an elevator under a flap).
+        world.soft.release_ties(edit['region'], edit['centre'], edit['half'], edit.get('axes'))
     else:
         raise ValueError(f'MATERIAL_EDIT_INVALID: unknown start edit {kind!r}')
 

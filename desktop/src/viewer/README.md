@@ -555,12 +555,13 @@ volume equals the ledger to 1e-6 mm³ and the level agrees with the exact sub-sa
 within 0.125 mm (half a sub-sample; measured 0.125, 0.005 and 0.002 mm), and the same volume stands at the same height
 above the centre whichever way gravity points.
 
-**Wounds and coagulation.** `woundsV1` rows become the scenario wounds (`vesselBleedingV1.wounds`) at the engine's
-current wound position (`positionRas`, carried by the tissue) with their outflow; a sealed wound has seal fraction 1
-and draws nothing. The cell holding an open wound is a blood inflow cell of its liquid body. On native cavity tiles the
-existing wall films apply: an open wound is an active site, and a sealed wound and every cell with thermal damage
-Ω ≥ 1 (`coagulationV1`) a stopped site with the bipolar code, which `cavityWallFinish` draws as the blanched,
-charred coagulated bed.
+**Wounds and coagulation.** A native wound is drawn by what the engine does with it: the cell holding an open wound
+(`woundsV1`, at its current position, carried by the tissue) is a blood inflow cell of its liquid body, and on native
+cavity tiles the existing wall films apply: an open wound is an active site at its outflow, and a sealed wound and
+every cell with thermal damage Ω ≥ 1 (`coagulationV1`) a stopped site with the bipolar code, which `cavityWallFinish`
+draws as the blanched, charred coagulated bed. The scenario wound emitters (a welling sphere and an arterial jet) are a
+glyph, not the engine's liquid, and are not drawn for a native episode: its view masks the start view's
+`vesselBleedingV1`.
 
 **Bodies.** A rigid body made from cells starts at identity orientation with its centre at the centroid of its
 retained sub-samples, so a rest point x sits at p + R(q)(x − c0). The renderer takes c0 as the equal-weight
@@ -573,12 +574,21 @@ vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and
 
 **Deforming sheets.** Every other vertex of those sheets, edges and walls moves by the `deformation` field
 (RAS displacement of displaced cell centres), interpolated trilinearly over the eight cell centres around its rest
-position; normals follow J⁻ᵀ n with J from central differences over half a cell. Rest positions and normals stay in
+position, counting only the cells of its own tissue (scalp for the skin and scalp walls, dura for the dura; a cell of
+that tissue without a row is at rest) that are not removed, renormalised by their weights: air, kerf and the next
+layer carry no displacement of the sheet's tissue (unweighted, a lifted flap's skin took half the lift and crumpled in
+the app). Bone sheets never deform; they move only with a body. Normals follow J⁻ᵀ n with J from central differences
+over half a cell. Rest positions and normals stay in
 the geometry's `nativeRestVoxel` and `nativeRestNormal` attributes, which the head band worker reads, so cuts are
 still built in rest space; a patch clipped from a posed sheet inherits them by its face and barycentric weights.
 Because the sheet edge and the wall rim share rest points and one map poses both, they stay welded under motion (the
 test: identical positions under a non-uniform field, each equal to the trilinear field within 1e-6 mm). No authored
 hinge or seam is read. The cortex keeps its pial rows.
+
+**Checking it in the app.** `desktop/electron/verify-live-practice.cjs PACKAGE OUT --sandbox --stepping r3-40 --size
+1440x900 --stills-plan PLAN.json` (hidden) waits for the native Sandbox to settle, aims the microscope at each planned
+point (`name`, `focus`, `fieldMm`, `angle`, `azimuth`, `waitMs`) and saves the app and field stills with the frame
+rate, renderer memory and the native records the view holds; the scenes come from `RESECTIONLAB_NATIVE_START_EDITS`.
 
 **Heat.** The ordinary view has no heat or char finish for bone; the Python engine's `thermal` display is the
 orange point markers of the teaching effects. `temperatureV1` is carried to the view and not drawn; tissue the

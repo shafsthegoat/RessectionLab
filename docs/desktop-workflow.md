@@ -178,6 +178,7 @@ For development only, `RESECTIONLAB_NATIVE_START_EDITS` accepts a JSON list of R
 - `{"kind": "heat", "a", "b", "radius", "joulesPerCell"}`: a heat pulse into each retained cell in the capsule (`World.heat_pulse`).
 - `{"kind": "ticks", "n"}`: advances the start world n ticks before the runner takes it (a freed island falls, a flap settles).
 - `{"kind": "hold", "region", "id", "rest", "target", "stiffness", "declareHalfMm"}` and `{"kind": "release", "region", "id"}`: a soft region's hold spring from a rest point to a target (`Soft.set_hold`, optionally declaring the region box first) and its removal (`Soft.remove`).
+- `{"kind": "declare", "region", "centre", "half"}` and `{"kind": "releaseTies", "region", "centre", "half", "axes"}`: declares a soft region's box (`Soft.declare`) and releases its ties to the bone in an oriented box, as an elevator under a flap (`Soft.release_ties`).
 
 What the renderer then draws for a native episode (unit D2): the liquid as level surfaces in the open space it occupies, coloured by its blood share, wounds bleeding at their current position and coagulated beds, rigid bodies moving with their pose, and scalp and dura sheets following the soft deformation ([viewer contract](../desktop/src/viewer/README.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2)).
 

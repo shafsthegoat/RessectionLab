@@ -228,3 +228,17 @@ test('native posing: a deformed sheet vertex equals the trilinear field at its r
   const n = edge.getAttribute('normal').array;
   assert.ok(Math.abs(Math.hypot(n[0], n[1], n[2]) - 1) < 1e-6 && Math.abs(n[2] - 1) > 1e-4);
 });
+
+test('native deformation: a sheet on its tissue\'s surface takes the full displacement, not a blend with the air beside it', () => {
+  // A lifted scalp flap: every scalp cell (k <= 5) is displaced by the same 4 mm lift, the air above (k >= 6) has no rows.
+  const rows = {};
+  for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) for (let k = 0; k <= 5; k++) rows[String((i * N + j) * N + k)] = [0, 0, 4];
+  const field = new NativeDeformation(rows, shape), scalp = c => c % N <= 5;
+  const surface = [4.3, 4.6, 5.5];                                   // the skin, half way between scalp and air centres
+  assert.deepEqual(field.at(surface), [0, 0, 2]);                    // unweighted: half the lift (the crumple seen in the app)
+  assert.deepEqual(field.at(surface, [0, 0, 0], scalp), [0, 0, 4]);   // its own tissue's cells only: the whole lift
+  // A scalp cell of the flap at rest (no row) still counts: it holds the surface back where the tissue is at rest.
+  delete rows[String((4 * N + 4) * N + 5)];
+  const partly = new NativeDeformation(rows, shape).at([4.5, 4.5, 5.5], [0, 0, 0], scalp);
+  assert.ok(Math.abs(partly[2] - 3) < 1e-12);   // three of its four scalp neighbours lifted
+});

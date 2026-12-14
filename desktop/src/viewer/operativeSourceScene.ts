@@ -53,7 +53,7 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {nativeBandEdits,hasBandRows,labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
-import {invertAffine, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
+import {invertAffine, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
@@ -1860,9 +1860,22 @@ export class OperativeSourceScene {
       rest.set(id, held.centre);
     }
     const pose: NativePose | null = deformation.empty && !cells.size ? null : nativePose(this.shape, this.affine, deformation, poses, cells, rest);
+    // Each sheet deforms with its own tissue's cells (scalp or dura; bone only moves with a body), never across a
+    // removed cell. The sheet edge and the wall rim of one tissue use the same rule, so they stay welded.
+    const kinds = new Map<number, string | undefined>(view.scene.regions.map(r => [r.id, headKind(r)]));
+    const removed = new Set(view.removed ?? []), owner = this.owner;
+    const tissue = (kind: string | undefined) => kind === 'bone' || !kind || !owner ? NO_TISSUE
+      : (cell: number) => kinds.get(owner[cell]) === kind && !removed.has(cell);
+    const sheetKind = (name: string) => name.endsWith(':skin') ? 'scalp' : name.endsWith(':dura') ? 'dura' : 'bone';
+    const meshKind = new Map<THREE.Mesh, string | undefined>([...sheets.map(m => [m, sheetKind(m.name)] as const),
+      ...this.headPatches.map(p => [p.patch, sheetKind(p.patch.name)] as const),
+      ...[...this.headWalls.values()].map(w => [w.piece.mesh, w.kind] as const)]);
+    const rules = new Map<string | undefined, (cell: number) => boolean>();
     let moved = 0;
     for (const mesh of meshes) {
-      const n = poseNativeGeometry(mesh.geometry, pose, array => new THREE.BufferAttribute(array, 3));
+      const kind = meshKind.get(mesh);
+      if (!rules.has(kind)) rules.set(kind, tissue(kind));
+      const n = poseNativeGeometry(mesh.geometry, pose, array => new THREE.BufferAttribute(array, 3), rules.get(kind));
       moved += n;
       if (n) mesh.frustumCulled = false;
     }
