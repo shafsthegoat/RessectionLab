@@ -90,11 +90,12 @@ def _required():
     return native
 
 
-def scene_from_engine(engine, *, material=True, cache=None):
+def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     """The native ``Scene`` of a Python engine: its labels, affine, label table and instrument catalogue (copies).
 
     With ``material`` and a removal field in the engine, the scene also carries the material grid's inputs
-    (``material_input``; ``cache`` names a directory for its scene-static pia table)."""
+    (``material_input``; ``cache`` names a directory for its scene-static pia table). With ``soft`` and the grid, it
+    also carries the soft-tissue regions and the registered pial vertices (``soft_input``)."""
     native = _required()
     scene = engine.scene
     regions = [{'id': int(region['id']), 'material': str(region['material']),
@@ -102,8 +103,62 @@ def scene_from_engine(engine, *, material=True, cache=None):
                for region in scene.regions]
     instruments = [{'id': str(name), **tool} for name, tool in engine.tools.items()]
     grid = material_input(engine, cache=cache) if material else None
+    tissue = soft_input(engine) if soft and grid is not None else None
     return native.Scene(np.ascontiguousarray(scene.labels, dtype=np.uint16),
-                        np.ascontiguousarray(scene.affine, dtype=np.float64), regions, instruments, grid)
+                        np.ascontiguousarray(scene.affine, dtype=np.float64), regions, instruments, grid, tissue)
+
+
+SOFT_MATERIALS = ('soft_tissue', 'brain', 'tumor')     # the Python Hex8's soft classes (surgical_tissue_mechanics_v3)
+SLIDING_MATERIALS = ('bone', 'dura')
+
+
+def soft_input(engine):
+    """The soft-tissue scene inputs of a Python engine: the brain region and the registered pial vertices.
+
+    Brain labels: the soft and tumour labels of the registered pial boundary's regions (``sourcePialBoundaryV1``),
+    so scalp and other extracranial soft tissue never join the brain's system; without that record, every soft
+    label. Moduli, Poisson ratio, Prony terms, support constants and strain thresholds: the start's declared Hex8
+    material (``tissueMechanicsV3.material``), else revision 4's law; grey, white and tumour by region name as revision
+    4 classifies them. Sliding labels: bone and dura (the material class, or a membrane named dura: the Python patch
+    tests the class only, so a dura labelled 'membrane' gets no sliding support there). Pial vertices: the motion
+    vertices of the registered pial surface with their float32 rest voxel coordinates.
+    """
+    from . import surgical_pial_boundary as pial
+    from . import surgical_tissue_mechanics_v4 as v4
+    scene = engine.scene
+    by_label = {int(region['id']): region for region in scene.regions}
+    record = engine.state.get('sourcePialBoundaryV1')
+    soft = sorted(label for label, region in by_label.items() if region['material'] in SOFT_MATERIALS)
+    if isinstance(record, dict) and record.get('regions'):
+        soft = sorted(set(soft) & {int(label) for label in record['regions']})
+    mechanics = engine.state.get(v4.FIELD) or {}
+    law = {**v4._LAW, **(mechanics.get('material') or {})}
+    declaration = mechanics.get('declaration') or {}
+    young = [float(law['youngsModulusPa'][v4.tissue_class(by_label[label])] * law['modulusScale']) for label in soft]
+    sliding = sorted(label for label, region in by_label.items()
+                     if region['material'] in SLIDING_MATERIALS
+                     or (region['material'] == 'membrane' and 'dura' in str(region.get('name', '')).lower()))
+    provenance = {**v4.PROVENANCE, 'slidingLabels': 'bone and dura labels (class bone or dura, or a membrane named dura)',
+                  'brainLabels': 'soft and tumour labels of the registered pial boundary regions'}
+    regions = [{'name': 'brain', 'labels': soft, 'youngPa': young, 'poissonRatio': float(law['poissonRatio']),
+                'prony': [[float(r), float(t)] for r, t in law['prony']],
+                'robinCoefficient': float(law['robinCoefficient']),
+                'slidingPenaltyRatio': float(law['slidingPenaltyRatio']), 'slidingLabels': sliding,
+                'cellsPerElement': int(declaration.get('cellsPerElement', 2)),
+                'contusionStrain': float(law['contusionStrain']),
+                'contusionDoseStrainSeconds': float(law['contusionDoseStrainSeconds']),
+                'tensileTearStrain': float(law['tensileTearStrain']),
+                'provenanceJson': json.dumps(provenance, sort_keys=True)}] if soft else []
+    out = {'regions': regions}
+    try:
+        surface = pial._surface(scene)
+    except (AttributeError, KeyError, ValueError):
+        surface = None
+    if surface is not None:
+        vertices = np.asarray(surface.motion_vertices, np.int64)
+        out['pialVertices'] = vertices.astype(np.uint32)
+        out['pialIjk'] = np.ascontiguousarray(surface.ijk[vertices], dtype=np.float32)
+    return out
 
 
 MATERIAL_TABLE_RECIPE = 1
@@ -263,6 +318,21 @@ def material_input(engine, *, cache=None):
             'startEmptied': np.asarray([int(c) for c in engine.state['removed']], np.int64),
             'startCells': np.asarray(start, np.int64), 'startMasks': np.asarray(masks, np.uint64),
             'startRemovedByLabel': {int(k): int(v) for k, v in field['removedByLabel'].items() if v}}
+
+
+def moved_body_cells(engine):
+    """{body id: ascending cells} of the operative exposure bodies the engine has moved off their rest pose (a folded
+    dura or scalp flap, a parked bone flap): material the native grid holds where it lay, owned by the body
+    (``MaterialGrid.set_owner``), so the soft tissue takes no support from it. Body ids are 1 + the body's index in
+    the scene's exposure declaration; {} without one."""
+    from . import surgical_exposure_geometry as exposure
+    declared = engine.scene.properties.get(exposure.PROPERTY, {}).get('bodies', {})
+    bodies = (engine.state.get(exposure.PROPERTY) or {}).get('bodies', {})
+    out = {}
+    for index, name in enumerate(declared):
+        if name in bodies and not exposure._at_rest(bodies[name]):
+            out[index + 1] = np.unique(np.asarray(declared[name].get('cells', ()), np.int64))
+    return out
 
 
 def hands_from_engine(engine):

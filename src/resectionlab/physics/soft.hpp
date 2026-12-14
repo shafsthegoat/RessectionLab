@@ -30,8 +30,9 @@
 //
 // SUPPORT. Far field: nodes of piece faces on the boundary of the active set where retained region material
 // continues get an isotropic spring k = c mu A / (4 r) (r from the declared centre, at least one element edge).
-// Sliding: piece faces whose sub-samples touch a sliding label across the element face get a normal-only penalty
-// k = ratio mu A / (4 height) n n^T on their four nodes. A connected component with no support at all (and no mass)
+// Sliding: piece faces whose sub-samples touch, across the element face, a cell of a sliding label that still holds
+// material and belongs to the static anatomy (grid owner 0) get a normal-only penalty k = ratio mu A / (4 height)
+// n n^T on their four nodes. Both carry the instantaneous modulus factor 1 + sum gamma_b r_b, as revision 4. A connected component with no support at all (and no mass)
 // is held where it is and counted.
 //
 // LOADS AND CONSTRAINTS (state, by id): point loads at a rest point (shape functions of the piece holding it); holds,
@@ -196,6 +197,8 @@ public:
         std::array<std::int32_t, 8> nodes{};
     };
     std::vector<PieceView> pieces(int region) const;
+    // Per node: the far-field spring (N/mm, equilibrium modulus) and the sliding penalty matrix (N/mm).
+    void supports(int region, std::vector<double>* robin, std::vector<hex8::M3>* slide) const;
 
     struct Impl;
 

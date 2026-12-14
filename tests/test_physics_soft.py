@@ -543,3 +543,168 @@ def test_publication_of_deformation_and_pial_rows():
     world.publish(pub, 3, False)
     fields = {d['name']: d for d in pub.take()}
     assert list(fields['sourcePialBoundaryV1']['deleted']) == [3, 10] and len(fields['sourcePialBoundaryV1']['keys']) == 0
+
+
+# --- the real prepared start (optional local data) ----------------------------------------------------------------
+
+_opened = {}
+CACHE = ROOT / 'testcases/outputs/physics-material-cache'   # git-ignored: the scene-static pia table
+
+
+def _start():
+    """(engine, scene, site point, outward unit vector, hold point, Frazier hold stiffness) of the prepared start."""
+    import tempfile
+    from sandbox_start import SANDBOX_START
+    if not Path(SANDBOX_START).exists():
+        pytest.skip(f'local Sandbox start absent: {SANDBOX_START}')
+    if 'start' not in _opened:
+        from resectionlab.desktop_bridge import BridgeSession, _Request
+        from resectionlab import surgical_tissue_mechanics_v4 as v4
+        from resectionlab.surgical_tool_profiles import frazier_suction_mouth
+        session = BridgeSession(Path(tempfile.mkdtemp()))
+        try:
+            ident = session.execute('loadCase', {'path': str(Path(SANDBOX_START).resolve())}, _Request('t'),
+                                    lambda *a, **k: None)['caseHash']
+            session.execute('surgicalRehearsal', {'caseHash': ident, 'command': 'resumeSavedState',
+                                                  'practiceHistory': 'selected'}, _Request('t'), lambda *a, **k: None)
+            engine = session.surgical_sessions[ident][1].fork()
+        finally:
+            session.close()
+        scene = physics_world.scene_from_engine(engine, cache=CACHE)
+        site = json.loads((Path(SANDBOX_START).parent / 'registered-site.json').read_text())
+        point = np.asarray(site['posedPiaRasMm'], float)
+        outward = np.asarray(site['cusaStandoffRasMm'], float) - point
+        outward /= np.linalg.norm(outward)
+        voxel = np.linalg.solve(engine.scene.affine, np.r_[point, 1.])[:3]
+        held = engine.scene.affine[:3, :3] @ np.rint(voxel) + engine.scene.affine[:3, 3]   # the site's cell centre
+        law = engine.state[v4.FIELD]['material']
+        k = v4.suction_hold_stiffness(law['youngsModulusPa']['grey'], law['poissonRatio'],
+                                      frazier_suction_mouth().inner_radius_mm)
+        _opened['start'] = engine, scene, point, outward, held, k
+    return _opened['start']
+
+
+def _start_world(engine, scene):
+    world = native.World(scene, physics_world.hands_from_engine(engine))
+    for body, cells in physics_world.moved_body_cells(engine).items():   # the opened dura and the parked bone flap
+        for cell in cells:
+            world.grid.set_owner(int(cell), body)
+    return world
+
+
+def _python_hold(engine, held, pull, k, ticks):
+    """The Python engine's revision-4 Hex8 patch of the start's declaration (same box, supports and law) with one
+    cell-centre hold spring: the reaction (N) per tick (v4.build, equilibrium_terms, CoupledSolver, update_memory)."""
+    from scipy import sparse
+    from resectionlab import surgical_tissue_mechanics_v4 as v4
+    law = engine.state[v4.FIELD]['material']
+    model, data = v4.build(engine)
+    voxel = np.rint(np.linalg.solve(engine.scene.affine, np.r_[held, 1.])[:3]).astype(int)
+    N = data['interpolation'][data['rows'][int(np.ravel_multi_index(tuple(voxel), engine.scene.shape))]].toarray().ravel()
+    u = np.zeros(3 * model.n)
+    z = np.zeros((len(law['prony']), len(model.elements), 8, 3))
+    stopped = np.repeat(data['floating'], 3)
+    out = []
+    for _ in range(ticks):
+        rot = model.rotations(u)
+        mu_eff, rhs, gammas = v4.equilibrium_terms(model, law, z, rot, DT)
+        scale = 1. + sum(g * r for g, (r, _) in zip(gammas, law['prony']))
+        robin = law['robinCoefficient'] * scale * data['robinMuArea'] / data['robinDistance']
+        extra = (sparse.diags(np.repeat(robin, 3)) + scale * data['sliding'] +
+                 sparse.kron(sparse.csr_matrix(np.outer(N, N)) * k, np.eye(3)))
+        u, _, _ = v4.CoupledSolver(model, extra).solve(rot, mu_eff, model.kappa, rhs + np.kron(N, k * pull), u,
+                                                        stopped=stopped, structural=stopped)
+        z = v4.update_memory(model, z, u, rot, gammas)
+        out.append(k * (pull - N @ u.reshape(-1, 3)))
+    return out, len(model.elements), int((data['robinMuArea'] > 0).sum()), int(data['sliding'].nnz // 9)
+
+
+def test_real_start_hold_pulled_two_millimetres_at_the_registered_site():
+    engine, scene, point, outward, held, k = _start()
+    world = _start_world(engine, scene)
+    soft = world.soft
+    assert soft.regions == ['brain']
+    region = soft.region_input('brain')
+    labels = {int(r['id']): r for r in engine.scene.regions}
+    assert all(labels[l]['material'] in ('soft_tissue', 'tumor') and 'scalp' not in labels[l]['name'].lower()
+               for l in region['labels'])
+    assert region['cellsPerElement'] == 2 and region['poissonRatio'] == .495 and region['prony'] == [(1., .3), (.5, 20.)]
+    soft.declare('brain', point, (6., 6., 6.))                  # the start's own Hex8 declaration
+    pull = 2. * outward
+    soft.set_hold('brain', 1, held, held + pull, k)
+    native_reactions = []
+    for _ in range(40):
+        world.tick()
+        report = soft.report('brain')
+        assert report['converged'] and report['heldNodes'] == 0
+        native_reactions.append(np.asarray(report['holds'][1]))
+    # Displacement decays away from the hold (into the brain).
+    depth = [np.linalg.norm(soft.displacement_at('brain', (held - outward * d)[None])[0]) for d in (0., 2., 4., 6.)]
+    assert all(a > b for a, b in zip(depth, depth[1:]))
+    python, elements, robin, sliding = _python_hold(engine, held, pull, k, 40)
+    first, last = (np.linalg.norm(native_reactions[i]) / np.linalg.norm(python[i]) - 1. for i in (0, 39))
+    print(f'[U2 real start] hold k {k:.4e} N/mm pulled 2 mm: native |R| {np.linalg.norm(native_reactions[0]):.4e} N at '
+          f'tick 1, {np.linalg.norm(native_reactions[39]):.4e} N at 1 s (elements {report["elements"]}, PCG '
+          f'{report["iterations"]}); Python patch {np.linalg.norm(python[0]):.4e} N, {np.linalg.norm(python[39]):.4e} N '
+          f'(elements {elements}, far-field nodes {robin}, sliding nodes {sliding}); relative difference {first:+.3f}, '
+          f'{last:+.3f}; displacement by depth 0/2/4/6 mm {[round(d, 4) for d in depth]}')
+    assert abs(first) < .25 and abs(last) < .25
+
+
+def test_real_start_bone_and_dura_faces_only_slide():
+    engine, scene, point, outward, held, k = _start()
+    world = _start_world(engine, scene)
+    soft = world.soft
+    soft.declare('brain', point - outward * 6., (12., 12., 12.))
+    soft.set_hold('brain', 1, held - outward * 4., held - outward * 4. + 2. * outward, 10 * k)
+    tick(world, 5)
+    assert soft.report('brain')['converged']
+    supports = soft.supports('brain')
+    u = soft.nodes('brain')['u']
+    rows = np.flatnonzero(np.abs(supports['sliding']).sum(axis=(1, 2)) > 0)
+    assert len(rows) > 20
+    ratios = []
+    for n in rows:
+        values, vectors = np.linalg.eigh(supports['sliding'][n])
+        constrained = vectors[:, values > 1e-2 * values[-1]]   # the face normals the node is held along
+        if np.linalg.norm(u[n]) > 1e-4:
+            ratios.append(np.linalg.norm(constrained.T @ u[n]) / np.linalg.norm(u[n]))
+    print(f'[U2 real start] sliding nodes {len(rows)}, moving {len(ratios)}: |n.u|/|u| median {np.median(ratios):.4f} '
+          f'max {np.max(ratios):.4f}')
+    assert len(ratios) > 5 and np.median(ratios) < .1           # a penalty (100 mu): normal motion is small, not zero
+
+
+@pytest.mark.skipif(os.environ.get('RESECTIONLAB_SOFT_PERF') != '1', reason='set RESECTIONLAB_SOFT_PERF=1 (slow)')
+@pytest.mark.parametrize('half', [12., 18., 23.])
+def test_real_start_tick_times(half):
+    """Tick time by active size: at rest, under a moving hold (2 mm over 0.5 s) and on the tick after a cut."""
+    engine, scene, point, outward, held, k = _start()
+    world = _start_world(engine, scene)
+    soft = world.soft
+    soft.set_parameters({'maxElements': 20000})
+    soft.declare('brain', point - outward * half * .6, (half, half, half))
+    world.tick()
+    elements = soft.report('brain')['elements']
+    rest = []
+    for _ in range(20):
+        t = time.perf_counter()
+        world.tick()
+        rest.append(time.perf_counter() - t)
+    moving, iterations = [], []
+    for i in range(30):
+        soft.set_hold('brain', 1, held, held + outward * 2. * min(1., (i + 1) / 20.), k)
+        t = time.perf_counter()
+        world.tick()
+        moving.append(time.perf_counter() - t)
+        iterations.append(soft.report('brain')['iterations'])
+        assert soft.report('brain')['converged']
+    world.grid.clear_solid({'kind': 'capsule', 'a': list(held + outward), 'b': list(held - outward * 3.),
+                            'radius': 1.}, None)
+    t = time.perf_counter()
+    world.tick()
+    cut = time.perf_counter() - t
+    report = soft.report('brain')
+    print(f'[U2 perf] elements {elements}: rest median {1e3 * np.median(rest):.3f} ms; moving hold median '
+          f'{1e3 * np.median(moving):.1f} ms (max {1e3 * max(moving):.1f}), PCG median {int(np.median(iterations))} '
+          f'max {max(iterations)}; tick after a cut {1e3 * cut:.1f} ms ({report["splitElements"]} split, PCG '
+          f'{report["iterations"]}); load {os.getloadavg()[0]:.2f}')

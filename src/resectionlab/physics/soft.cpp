@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <cstring>
 #include <limits>
 #include <numeric>
@@ -309,15 +310,27 @@ struct Soft::Impl {
     bool sync_region(Region& R, const MaterialGrid& grid) {
         std::vector<std::int64_t> dirty;
         bool all = R.fullCheck || !R.topoValid;
+        bool supports = false;   // an edit next to the active set (sliding material, far-field neighbours)
         if (!all && grid.revision() != R.syncedRevision) {
             const auto since = grid.changes_since(R.syncedRevision);
             if (since.overflow) {
                 all = true;
             } else {
+                std::int64_t lo[3] = {INT64_MAX, INT64_MAX, INT64_MAX}, hi[3] = {INT64_MIN, INT64_MIN, INT64_MIN};
+                for (const auto& p : R.pieces) {
+                    const auto e = eijk(R, p.gid);
+                    for (int a = 0; a < 3; ++a) {
+                        lo[a] = std::min(lo[a], e[static_cast<std::size_t>(a)] - 1);
+                        hi[a] = std::max(hi[a], e[static_cast<std::size_t>(a)] + 1);
+                    }
+                }
                 for (auto cell : since.cells) {
                     const auto ijk = grid.index(cell);
                     const auto gid = gid_of(R, ijk[0] / R.s, ijk[1] / R.s, ijk[2] / R.s);
                     if (std::binary_search(R.candidates.begin(), R.candidates.end(), gid)) dirty.push_back(gid);
+                    bool near = true;
+                    for (int a = 0; a < 3; ++a) near = near && ijk[static_cast<std::size_t>(a)] / R.s >= lo[a] && ijk[static_cast<std::size_t>(a)] / R.s <= hi[a];
+                    supports = supports || near;
                 }
                 std::sort(dirty.begin(), dirty.end());
                 dirty.erase(std::unique(dirty.begin(), dirty.end()), dirty.end());
@@ -326,7 +339,7 @@ struct Soft::Impl {
         R.syncedRevision = grid.revision();
         R.fullCheck = false;
         if (!all && dirty.empty()) {
-            if (!R.topoValid) derive(R, grid);
+            if (!R.topoValid || supports) derive(R, grid);
             return false;
         }
         std::vector<Piece> next;
@@ -348,7 +361,7 @@ struct Soft::Impl {
         for (std::size_t p = 0; same && p < next.size(); ++p)
             same = next[p].gid == R.pieces[p].gid && next[p].anchor == R.pieces[p].anchor && next[p].bits == R.pieces[p].bits;
         if (same) {
-            if (!R.topoValid) derive(R, grid);
+            if (!R.topoValid || supports || all) derive(R, grid);
             return false;
         }
         std::int64_t elements = 0;
@@ -527,7 +540,11 @@ struct Soft::Impl {
                             std::int64_t cell[3] = {e[0] * R.s + x[0] / 4, e[1] * R.s + x[1] / 4, e[2] * R.s + x[2] / 4};
                             cell[axis] += side ? 1 : -1;
                             if (cell[axis] < 0 || cell[axis] >= sh[static_cast<std::size_t>(axis)]) continue;
-                            if (R.sliding[labels[static_cast<std::size_t>(cell_of(cell[0], cell[1], cell[2]))]]) touch = true;
+                            const auto across = cell_of(cell[0], cell[1], cell[2]);
+                            // Only retained static anatomy supports: removed material and material owned by a
+                            // body (an opened dura flap, a parked bone flap) do not.
+                            if (R.sliding[labels[static_cast<std::size_t>(across)]] && grid.mask(across) && !grid.owner(across))
+                                touch = true;
                         }
                     if (touch) {
                         const double k = R.in->slidingPenaltyRatio * p.mu * R.area[static_cast<std::size_t>(axis)] /
@@ -756,6 +773,7 @@ struct Soft::Impl {
         std::vector<double> pmu, pkappa;            // per piece: effective shear and bulk moduli
         std::vector<std::uint8_t> fixed;            // per dof
         std::vector<double> diag;                   // per node: M / h^2 + far field (isotropic)
+        double supportScale = 1.;                   // 1 + sum gamma_b r_b: supports carry the instantaneous modulus
         std::vector<Embedding> holdEmb, loadEmb, contactEmb;
         std::vector<std::uint8_t> contactActive;
     };
@@ -798,12 +816,12 @@ struct Soft::Impl {
         }
         for (auto ni : nodes) {
             const auto n = static_cast<std::size_t>(ni);
-            const double d = S.diag[n];
+            const double d = S.diag[n], k = S.supportScale;
             const auto& s = R.slide[n];
             const double a = x[3 * n], b = x[3 * n + 1], c = x[3 * n + 2];
-            y[3 * n] += d * a + s[0] * a + s[1] * b + s[2] * c;
-            y[3 * n + 1] += d * b + s[3] * a + s[4] * b + s[5] * c;
-            y[3 * n + 2] += d * c + s[6] * a + s[7] * b + s[8] * c;
+            y[3 * n] += d * a + k * (s[0] * a + s[1] * b + s[2] * c);
+            y[3 * n + 1] += d * b + k * (s[3] * a + s[4] * b + s[5] * c);
+            y[3 * n + 2] += d * c + k * (s[6] * a + s[7] * b + s[8] * c);
         }
         for (std::size_t h = 0; h < holds.size(); ++h) {
             const auto& e = S.holdEmb[h];
@@ -861,7 +879,7 @@ struct Soft::Impl {
             }
         }
         for (std::size_t n = 0; n < N; ++n) {
-            for (int k = 0; k < 9; ++k) b[n][static_cast<std::size_t>(k)] += R.slide[n][static_cast<std::size_t>(k)];
+            for (int k = 0; k < 9; ++k) b[n][static_cast<std::size_t>(k)] += S.supportScale * R.slide[n][static_cast<std::size_t>(k)];
             for (int i = 0; i < 3; ++i) b[n][static_cast<std::size_t>(4 * i)] += S.diag[n];
         }
         for (std::size_t h = 0; h < holds.size(); ++h) {
@@ -929,6 +947,19 @@ struct Soft::Impl {
             rep.contactForces.assign(R.contacts.size(), 0.);
             return;
         }
+        // Exactly at rest with nothing applied: the step would return the same zeros (R = I, b = 0, x = 0, z = 0);
+        // skip it.
+        if (R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && R.contacts.empty() &&
+            ((params.gravity.x == 0. && params.gravity.y == 0. && params.gravity.z == 0.) ||
+             std::all_of(R.nodeMassKg.begin(), R.nodeMassKg.end(), [](double m) { return m == 0.; })) &&
+            std::all_of(R.u.begin(), R.u.end(), [](double v) { return v == 0.; }) &&
+            std::all_of(R.v.begin(), R.v.end(), [](double v) { return v == 0.; }) &&
+            std::all_of(R.pieces.begin(), R.pieces.end(), [](const Piece& p) {
+                return std::all_of(p.z.begin(), p.z.end(), [](double v) { return v == 0.; });
+            })) {
+            rep.solved = true;
+            return;
+        }
         rep.solved = true;
         std::vector<double> gamma(B), branch(B);
         double gsum = 0.;
@@ -958,10 +989,11 @@ struct Soft::Impl {
             scatter(piece, f, rhs);
         }
         const double h2 = dt * dt;
+        S.supportScale = 1. + gsum;
         S.diag.assign(N, 0.);
         for (std::size_t n = 0; n < N; ++n) {
             const double m = R.nodeMassKg[n] * 1e-3 / h2;   // N/mm
-            S.diag[n] = m + R.robin[n];
+            S.diag[n] = m + S.supportScale * R.robin[n];
             if (m > 0.) {
                 for (int i = 0; i < 3; ++i) rhs[3 * n + static_cast<std::size_t>(i)] += m * (R.u[3 * n + static_cast<std::size_t>(i)] + dt * R.v[3 * n + static_cast<std::size_t>(i)]);
                 rhs[3 * n] += R.nodeMassKg[n] * params.gravity.x;
@@ -1664,6 +1696,12 @@ std::vector<Soft::PieceView> Soft::pieces(int region) const {
         out.push_back(view);
     }
     return out;
+}
+
+void Soft::supports(int region, std::vector<double>* robin, std::vector<hex8::M3>* slide) const {
+    const auto& R = region_at(impl_->regions, region);
+    if (robin) *robin = R.robin;
+    if (slide) *slide = R.slide;
 }
 
 // --------------------------------------------------------------------------------------------------- publication

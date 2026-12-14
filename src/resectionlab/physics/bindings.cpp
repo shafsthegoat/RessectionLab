@@ -1081,6 +1081,19 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["gid"] = gid; d["anchor"] = anchor; d["samples"] = samples; d["stiffness"] = stiffness;
                 d["mu"] = mu; d["kappa"] = kappa; d["nodes"] = nodes;
                 return d;
+            }, py::arg("region"))
+            .def("supports", [region_of](const Soft& s, py::handle region) {
+                std::vector<double> robin;
+                std::vector<hex8::M3> slide;
+                s.supports(region_of(s, region), &robin, &slide);
+                py::array_t<double> r(static_cast<py::ssize_t>(robin.size()));
+                std::copy(robin.begin(), robin.end(), r.mutable_data());
+                py::array_t<double> m({static_cast<py::ssize_t>(slide.size()), py::ssize_t(3), py::ssize_t(3)});
+                for (std::size_t i = 0; i < slide.size(); ++i) std::copy(slide[i].begin(), slide[i].end(), m.mutable_data() + 9 * i);
+                py::dict d;
+                d["robin"] = r;
+                d["sliding"] = m;
+                return d;
             }, py::arg("region"));
 
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
