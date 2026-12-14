@@ -588,11 +588,16 @@ const ToolShape& shape_of(const Scene& scene, const std::string& name) {
 
 std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast> labels,
                                   py::array_t<double, py::array::c_style | py::array::forcecast> affine,
-                                  py::list regions, py::list instruments, py::object material, py::object soft) {
+                                  py::list regions, py::list instruments, py::object material, py::object soft,
+                                  py::object gravity) {
     if (labels.ndim() != 3) throw py::value_error("PHYSICS_SCENE_INVALID: labels must be 3D");
     if (affine.ndim() != 2 || affine.shape(0) != 4 || affine.shape(1) != 4)
         throw py::value_error("PHYSICS_SCENE_INVALID: affine must be 4x4");
     SceneInput in;
+    if (!gravity.is_none()) {
+        const auto g = gravity.cast<std::array<double, 3>>();
+        in.gravityRasMPerS2 = Vec3{g[0], g[1], g[2]};
+    }
     for (int i = 0; i < 3; ++i) in.shape[i] = labels.shape(i);
     std::copy(affine.data(), affine.data() + 16, in.affine.begin());
     in.labels.assign(labels.data(), labels.data() + labels.size());
@@ -721,7 +726,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
     py::class_<Scene, std::shared_ptr<Scene>>(m, "Scene")
         .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
-             py::arg("material") = py::none(), py::arg("soft") = py::none())
+             py::arg("material") = py::none(), py::arg("soft") = py::none(), py::arg("gravityRasMPerS2") = py::none())
+        .def_property_readonly("gravityKnown", &Scene::gravityKnown)
+        .def_property_readonly("gravityRasMPerS2", [](const Scene& s) { return xyz(s.gravity()); })
         .def_property_readonly("has_material", [](const Scene& s) { return s.material() != nullptr; })
         .def_property_readonly("shape", [](const Scene& s) { return py::make_tuple(s.shape()[0], s.shape()[1], s.shape()[2]); })
         .def_property_readonly("affine", [](const Scene& s) { return matrix(s.affine()); })

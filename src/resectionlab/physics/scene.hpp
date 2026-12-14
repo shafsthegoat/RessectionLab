@@ -54,6 +54,7 @@ struct MaterialSceneInput {
 };
 
 struct SceneInput {
+    std::optional<Vec3> gravityRasMPerS2;   // absent when the start has no posture
     std::array<std::int64_t, 3> shape{0, 0, 0};
     std::array<double, 16> affine{};          // voxel (i, j, k, 1) -> RAS mm, row major
     std::vector<std::uint16_t> labels;        // C order, labels[(i * nj + j) * nk + k]
@@ -82,6 +83,8 @@ public:
     const SoftSceneInput* soft() const { return soft_ ? &*soft_ : nullptr; }
     const std::string& digest() const { return digest_; }
 
+    bool gravityKnown() const { return gravity_.has_value(); }
+    Vec3 gravity() const { return gravity_.value_or(Vec3{}); }
     Vec3 to_ras(Vec3 voxel) const;
     Vec3 to_voxel(Vec3 ras) const;
 
@@ -90,6 +93,7 @@ private:
     std::array<std::int64_t, 3> shape_{};
     std::array<double, 16> affine_{}, inverse_{};
     Vec3 spacing_;
+    std::optional<Vec3> gravity_;
     std::vector<std::uint16_t> labels_;
     std::vector<LabelEntry> label_table_;
     std::vector<InstrumentEntry> instruments_;

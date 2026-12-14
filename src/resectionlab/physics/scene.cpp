@@ -144,6 +144,8 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
     }
 
     std::shared_ptr<Scene> scene(new Scene());
+    scene->gravity_ = in.gravityRasMPerS2;
+    if (!std::isfinite(norm(scene->gravity()))) invalid("gravity");
     scene->shape_ = in.shape;
     scene->affine_ = in.affine;
     // Inverse of [R t; 0 1] is [R^-1, -R^-1 t; 0 1], R^-1 the adjugate over the determinant.
@@ -195,6 +197,11 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         if (!tool.shape.parts.empty() || tool.shape.flatTube || tool.shape.suctionMouth) tool.shape.save(w);
     if (scene->material_) write_material(w, *scene->material_);   // absent: the digest of a scene without a grid
     if (scene->soft_) write_soft_input(w, *scene->soft_);         // absent: the digest of a scene without soft tissue
+    if (scene->gravityKnown()) {
+        const auto gravity = w.begin("gravityRasMPerS2", 1);
+        w.vec3(scene->gravity());
+        w.end(gravity);
+    }
     w.end(mark);
     scene->digest_ = physics::digest(w.bytes());
     return scene;

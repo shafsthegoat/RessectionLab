@@ -144,8 +144,11 @@ def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     instruments = [_instrument_input(engine, name, tool) for name, tool in engine.tools.items()]
     grid = material_input(engine, cache=cache) if material else None
     tissue = soft_input(engine) if soft and grid is not None else None
+    from .surgical_position import describe_position
+    position = engine.state.get('patientPosition')
+    gravity = None if position is None else describe_position(position)['gravityRasMPerS2']
     return native.Scene(np.ascontiguousarray(scene.labels, dtype=np.uint16),
-                        np.ascontiguousarray(scene.affine, dtype=np.float64), regions, instruments, grid, tissue)
+                        np.ascontiguousarray(scene.affine, dtype=np.float64), regions, instruments, grid, tissue, gravity)
 
 
 SOFT_MATERIALS = ('soft_tissue', 'brain', 'tumor')     # the Python Hex8's soft classes (surgical_tissue_mechanics_v3)

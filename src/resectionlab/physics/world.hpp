@@ -84,6 +84,7 @@ public:
 
     const Scene& scene() const { return *scene_; }
     const std::shared_ptr<const Scene>& scene_ptr() const { return scene_; }
+    Vec3 gravity() const { return scene_->gravity(); }
     const Clock& clock() const { return clock_; }
     const Hands& hands() const { return hands_; }
     Hands& hands() { return hands_; }
