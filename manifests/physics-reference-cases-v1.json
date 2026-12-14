@@ -4880,6 +4880,22 @@
     "E4a": "calibrated, 217.9 mmHg",
     "E4b": "FAIL: +138 %, -72 %, -74 % (dispersion not read; gate status per the case)"
    }
+  },
+ {
+  "date": "2026-12-14",
+  "id": "q1Dec14",
+  "summary": "Q1 reference qualification run (scripts/physics_reference.py): the A1a-A1c reference-curve formulas, marked 'check against the paper's Eq. (12) before using as a gate', were checked against the strain-energy function quoted in material.model.",
+  "unchanged": "No case, split, expectation, tolerance, metric, parameter or reference value changed; no point was regenerated.",
+  "a1DerivationCheck": {
+   "result": "confirmed; no correction",
+   "method": "For W = 2 mu / alpha^2 (l1^alpha + l2^alpha + l3^alpha - 3), incompressible: uniaxial stretches (l, l^-1/2, l^-1/2) give the nominal stress P = dW/dl = (2 mu / alpha)(l^(alpha-1) - l^(-alpha/2-1)); simple shear with principal stretches (l, 1/l, 1), l - 1/l = gamma, gives the shear stress tau = dW/dgamma = (2 mu / alpha)(l^alpha - l^-alpha) / (l + 1/l) with l + 1/l = sqrt(gamma^2 + 4) (Cauchy and nominal shear stress coincide in simple shear). Both the closed forms and central finite differences of W were evaluated at every point of allRegionsPoints of A1a, A1b and A1c with the simultaneous-fit parameters of Table 7.",
+   "maxDeviation_kPa": {
+    "A1a": 2.9e-06,
+    "A1b": 5e-07,
+    "A1c": 5e-07
+   },
+   "limit": "The paper's Eq. (12) itself was not reopened in this check; the check is against the W quoted in material.model, which states the one-term modified Ogden form of the paper."
   }
+ }
  ]
 }

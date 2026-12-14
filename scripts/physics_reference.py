@@ -43,6 +43,8 @@ MANIFEST = json.loads(MANIFEST_PATH.read_text())
 CASES = {case['id'].split('-')[0]: case for case in MANIFEST['cases']}
 OUT = ROOT / 'testcases/outputs/sandbox-20261214/q1'
 WORKERS = 2
+PROGRESS = False
+T0 = time.time()
 PASS, FAIL, NM, NR = 'PASS', 'FAIL', 'NOT MEASURED', 'NOT RUN'
 EMPTY_GRID = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
               'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
@@ -54,6 +56,17 @@ def native():
     if not physics_world.available():
         raise SystemExit(f'native physics world unavailable: {physics_world.unavailable_reason()}')
     return physics_world.module()
+
+
+def stale_sources():
+    """The physics source files that differ from the build receipt (numbers taken with
+    RESECTIONLAB_PHYSICS_STALE_SOURCES=1 come from the binary built before those edits)."""
+    from resectionlab import build_physics_native as recipe
+    receipt = physics_world.receipt() or {}
+    built = receipt.get('sources') or {}
+    binary = Path(physics_world.module().__file__).parent
+    now = recipe.source_digests(binary)
+    return sorted(k for k in set(built) | set(now) if built.get(k) != now.get(k))
 
 
 def gates():
@@ -325,6 +338,580 @@ def a1_calibration():
 
 
 # =====================================================================================================================
+# Group A2a, A3: tensile constituents (the soft family's dura and scalp layer regions)
+# =====================================================================================================================
+
+def layer_region(layer, label=1, **override):
+    """The scene builder's soft region of ``layer`` ('scalp' or 'dura', physics_world.LAYER_PARAMETERS) for one
+    label, with its cutting numbers (physics_world.CUTTING_PARAMETERS)."""
+    table, common = physics_world.LAYER_PARAMETERS[layer], physics_world.LAYER_COMMON
+    region = {'name': layer, 'labels': [label], 'youngPa': [float(table['youngPa'][0])],
+              'poissonRatio': float(table['poissonRatio'][0]), 'prony': list(table['prony'][0]),
+              'robinCoefficient': common['robinCoefficient'][0], 'slidingPenaltyRatio': common['slidingPenaltyRatio'][0],
+              'slidingLabels': [], 'cellsPerElement': 1, 'contusionStrain': common['contusionStrain'][0],
+              'contusionDoseStrainSeconds': 1., 'tensileTearStrain': float(table['tensileTearStrain'][0])}
+    region.update(override)
+    numbers = {k: float(v) for k, (v, _) in physics_world.CUTTING_PARAMETERS[layer].items()}
+    return region, numbers
+
+
+def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
+    """A rectangular gauge strip (the dog-bone's dimensions were not extracted) clamped at both ends; one clamp moved
+    at the manifest's 20 mm/min to ``stretch`` nominal strain. Strain as by DIC: the relative displacement of two
+    mid-gauge material points (L/4 and 3L/4 on the axis). Returns the curve and the failure ledger."""
+    nat = native()
+    n = [max(1, int(round(v / h))) for v in (length, width, thickness)]
+    dims = [c * h for c in n]
+    margin = 2
+    labels = np.zeros([c + 2 * margin for c in n], np.uint16)
+    labels[margin:margin + n[0], margin:margin + n[1], margin:margin + n[2]] = 1
+    affine = np.eye(4) * h
+    affine[3, 3] = 1.
+    affine[:3, 3] = (.5 - margin) * h
+    region, numbers = layer_region(layer)
+    scene = nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue', **numbers}], [], EMPTY_GRID,
+                      {'regions': [region]})
+    world = nat.World(scene, None, rate)
+    soft = world.soft
+    soft.set_parameters({'workers': WORKERS, 'maxElements': 40000})
+    centre = [d / 2 for d in dims]
+    soft.declare(layer, centre, [d / 2 + 1. for d in dims])
+    speed = float(re.search(r'crosshead ([\d.]+) mm/min', CASES['A2a']['loading']['rate'])[1]) / 60.
+    steps = int(round(stretch * dims[0] / speed * rate))
+    fixed = ([0., centre[1], centre[2]], [1e-6, dims[1] / 2 + 1e-6, dims[2] / 2 + 1e-6])
+    moving = ([dims[0], centre[1], centre[2]], fixed[1])
+    soft.set_dirichlet(layer, 1, *fixed, (0., 0., 0.))
+    gauge = np.array([[dims[0] / 4, centre[1], centre[2]], [3 * dims[0] / 4, centre[1], centre[2]]])
+    rows, bad, onset = [], 0, None
+    for i in range(1, steps + 1):
+        u = stretch * dims[0] * i / steps
+        soft.set_dirichlet(layer, 2, *moving, (u, 0., 0.))
+        world.tick()
+        r = soft.report(layer)
+        bad += not r['converged']
+        d = soft.displacement_at(layer, gauge)
+        dic = float((d[1][0] - d[0][0]) / (gauge[1][0] - gauge[0][0]))
+        rows.append((u / dims[0], dic, r['dirichlet'][2][0] / (dims[1] * dims[2])))
+        # A strip in pure tension has no out-of-plane motion; more than 5 % of its thickness marks a spurious state.
+        if onset is None and np.abs(np.asarray(soft.nodes(layer)['u'])[:, 2]).max() > .05 * dims[2]:
+            onset = u / dims[0]
+    ledger = world.cutting.ledger()
+    return {'rows': np.array(rows), 'dims': dims, 'elements': int(np.prod(n)), 'unconvergedTicks': bad,
+            'lacerated': len(ledger['lacerated']), 'region': region, 'numbers': numbers, 'steps': steps,
+            'outOfPlaneOnsetStrain': onset}
+
+
+def tensile_case(key, layer, fast=False):
+    case = CASES[key]
+    g = gates()
+    ref = case['reference']['values']
+    E_ref = ref['elasticModulus_MPa'][0]
+    S_key = 'tensileStrength_MPa' if 'tensileStrength_MPa' in ref else 'ultimateTensileStrength_MPa'
+    S_ref, eps_ref = ref[S_key][0], ref['strainAtMaxForce_percent'][0] / 100.
+    thickness = (float(re.search(r'thickness ([\d.]+)', case['geometry']['specimen'])[1])
+                 if 'thickness ' in case['geometry']['specimen'] and layer == 'dura' else 2.)
+    base_h = thickness / 2
+    t0 = time.time()
+
+    def measure(h, rate=40.):
+        r = strip_test(layer, h=h, rate=rate, thickness=thickness, stretch=2 * eps_ref)
+        rows = r['rows']
+        lin = (rows[:, 1] >= .01) & (rows[:, 1] <= .05)
+        modulus = float(np.polyfit(rows[lin, 1], rows[lin, 2], 1)[0])
+        stress_at_ref_strain = float(np.interp(eps_ref, rows[:, 1], rows[:, 2]))
+        return r, modulus, stress_at_ref_strain
+
+    r, modulus, stress_eps = measure(base_h)
+    onsets = {'baseline': r['outOfPlaneOnsetStrain']}
+    runs = {'baseline': modulus}
+    if not fast:
+        for name, (hh, rate) in {'dt/2': (base_h, 80.), 'h/2': (base_h / 2, 40.), 'both': (base_h / 2, 80.)}.items():
+            rr, runs[name], _ = measure(hh, rate)
+            onsets[name] = rr['outOfPlaneOnsetStrain']
+    e_mod = pct(modulus, E_ref)
+    failed = r['lacerated'] > 0
+    tear = r['region']['tensileTearStrain']
+    status_mod = PASS if abs(e_mod) <= g['peak'] else FAIL
+    strength_status = FAIL if not failed else (PASS if abs(pct(stress_eps, S_ref)) <= g['peak'] else FAIL)
+    status = FAIL if FAIL in (status_mod, strength_status) else PASS
+    reason = (f'calibration: modulus {modulus:.2f} MPa against {E_ref} MPa ({e_mod:+.1f} %, {status_mod}); '
+              f'strength: {"no failure" if not failed else "failure"} up to {2 * eps_ref:.0%} nominal strain '
+              f'(reference {S_ref} MPa at {eps_ref:.0%}; {strength_status}): the tear law acts only on elements under a '
+              f'tool\'s contact rows or held in a grasp, so a clamped strip never fails; the declared tear strain '
+              f'{tear} implies {modulus * tear:.2f} MPa if a tool were there ({pct(modulus * tear, S_ref):+.0f} %). '
+              f'SOLVER: a spurious out-of-plane state appears in pure tension from nominal strain '
+              f'{", ".join(f"{k} {v:.3f}" if v else f"{k} none" for k, v in onsets.items())} (step- and mesh-dependent): '
+              f'the curve beyond it is not a result')
+    rows = r['rows']
+    return record(key, metric='modulus (linear part, DIC strain 1-5 %) and tensile strength error', value=round(e_mod, 2),
+                  gate=f'<= {g["peak"]} % (modulus and strength)', status=status, reason=reason,
+                  response={'modulusMPa': round(modulus, 3), 'stressAtReferenceFailureStrainMPa': round(stress_eps, 3),
+                            'failed': failed, 'laceratedCells': r['lacerated'],
+                            'curve': {'nominalStrain': rows[::max(1, len(rows) // 20), 0].round(4).tolist(),
+                                      'dicStrain': rows[::max(1, len(rows) // 20), 1].round(4).tolist(),
+                                      'stressMPa': rows[::max(1, len(rows) // 20), 2].round(4).tolist()},
+                            'impliedStrengthAtTearStrainMPa': round(modulus * tear, 3),
+                            'outOfPlaneOnsetStrain': onsets},
+                  reference={'elasticModulus_MPa': ref['elasticModulus_MPa'], S_key: ref[S_key],
+                             'strainAtMaxForce_percent': ref['strainAtMaxForce_percent']},
+                  resolution={'element_mm': base_h, 'elements': r['elements'], 'dt_s': 1 / 40.,
+                              'specimen_mm': r['dims'], 'specimenNote': 'rectangular gauge strip (dog-bone not extracted); '
+                              + ('thickness from the manifest' if layer == 'dura' else 'thickness 2 mm fixture choice'),
+                              'unconvergedTicks': r['unconvergedTicks']},
+                  refinement=refinement('modulus (MPa)', runs) if not fast else None,
+                  parameters=[{'name': k, 'value': v[0], 'evidence': v[1]} for k, v in
+                              physics_world.LAYER_PARAMETERS[layer].items() if k in ('youngPa', 'poissonRatio',
+                                                                                      'tensileTearStrain')],
+                  dispersion=f'modulus SD {ref["elasticModulus_MPa"][1]} MPa, strength SD {ref[S_key][1]} MPa '
+                             f'({case["tolerance"].get("applies_to", "")})',
+                  seconds=round(time.time() - t0, 1), converged=r['unconvergedTicks'] == 0,
+                  diagnosis=None)
+
+
+# =====================================================================================================================
+# Force-depth fixtures (A2b, A1d, A5): a rigid probe driven at a constant rate through contact, puncture and tear
+# =====================================================================================================================
+
+def probe_tool(kind, radius, *, stiffness=20., cap=200.):
+    """A rigid probe on a stiff driver (20 N/mm, cap 200 N: B2's fixture driver) so that the command depth is
+    imposed: 'flat' a flat-ended closed cylinder, 'round' a sphere-ended capsule."""
+    import test_physics_contact as C
+    shape = C.punch(radius) if kind == 'flat' else C.sphere(radius)
+    return dict(id='probe', toolShape=shape, couplingStiffnessNPerMm=stiffness, couplingForceCapN=cap)
+
+
+def brain_region(labels, **override):
+    law, _ = brain_law()
+    region = {'name': 'brain', 'labels': list(labels), 'youngPa': [law['youngsModulusPa']['grey'] * law['modulusScale']] * len(labels),
+              'poissonRatio': law['poissonRatio'], 'prony': [list(x) for x in law['prony']],
+              'robinCoefficient': law['robinCoefficient'], 'slidingPenaltyRatio': law['slidingPenaltyRatio'],
+              'slidingLabels': [], 'cellsPerElement': 1, 'contusionStrain': law['contusionStrain'],
+              'contusionDoseStrainSeconds': law['contusionDoseStrainSeconds'],
+              'tensileTearStrain': law['tensileTearStrain']}
+    region.update(override)
+    return region
+
+
+def numbers_of(cls, **override):
+    out = {k: float(v) for k, (v, _) in physics_world.CUTTING_PARAMETERS[cls].items()}
+    out.update(override)
+    return out
+
+
+def column_scene(layers, *, lateral, h, tools, soft_regions, extra=None, more_labels=()):
+    """Layers top to bottom [(label, thickness mm, region dict for the label table)]; the top surface at z = 0, the
+    column centred on x = y = 0; RAS = voxel centre. ``extra(labels, h)`` may edit the label volume."""
+    nat = native()
+    counts = [max(1, int(round(t / h))) for _, t, _ in layers]
+    nxy = int(round(lateral / h))
+    margin = 3
+    nz = sum(counts)
+    labels = np.zeros((nxy + 2 * margin, nxy + 2 * margin, nz + 2 * margin), np.uint16)
+    k = margin + nz
+    tops = {}
+    for (label, _, _), c in zip(layers, counts):
+        labels[margin:margin + nxy, margin:margin + nxy, k - c:k] = label
+        tops[label] = (-(margin + nz - k) * h, -(margin + nz - k + c) * h)   # (top z, bottom z) in mm
+        k -= c
+    if extra is not None:
+        extra(labels, h, margin, nxy, nz)
+    affine = np.eye(4) * h
+    affine[3, 3] = 1.
+    affine[:3, 3] = [(.5 - margin - nxy / 2) * h, (.5 - margin - nxy / 2) * h, (.5 - margin - nz) * h]
+    table = []
+    seen = set()
+    for label, _, entry in layers:
+        if label not in seen:
+            table.append({'id': label, **entry})
+            seen.add(label)
+    table.extend(more_labels)
+    scene = nat.Scene(labels, affine, table, list(tools), EMPTY_GRID, {'regions': soft_regions})
+    return scene, tops, [c * h for c in counts]
+
+
+def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, region_half=None, declare=None,
+                pin=None, regions=()):
+    """Advance the probe's command straight down at ``speed`` mm/s from ``start`` mm above the surface to ``depth``
+    mm below it (then back out when ``retract``): per tick the tip depth, the hand force along the probe, the soft
+    reaction and the cutting family's law and laceration count."""
+    import test_physics_contact as C
+    nat = native()
+    world = nat.World(scene, C.hands(right=('probe', (0., 0., start))), rate)
+    world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000})
+    if region_half is None:
+        world.contact.set_parameters({'autoRegion': False})
+    else:
+        world.contact.set_parameters({'regionHalfMm': tuple(region_half)})
+    for name, centre, half in (declare or ()):
+        world.soft.declare(name, centre, half)
+    for name, row, centre, half, mask in (pin or ()):
+        world.soft.set_dirichlet(name, row, centre, half, (0., 0., 0.), mask)
+    legs = [(-speed, int(round((depth + start) / speed * rate)))]
+    if retract:
+        legs.append((speed, int(round((depth + start) / speed * rate))))
+    trace, bad = [], 0
+    for v, ticks in legs:
+        world.set_goal({'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., float(v)]})
+        for _ in range(ticks):
+            world.tick()
+            hand = world.contact.hand('right')
+            cut = world.cutting.hand('right')
+            for name in regions:
+                bad += not world.soft.report(name)['converged']
+            if PROGRESS and len(trace) % 40 == 0:
+                print(f'  [probe] tick {len(trace)} tip {-hand["position"][2]:.2f} mm force '
+                      f'{-hand["forceN"][2]:.4f} N elements '
+                      f'{[world.soft.report(n)["elements"] for n in regions]} {time.time() - T0:.1f} s',
+                      file=sys.stderr, flush=True)
+            trace.append((-hand['position'][2], max(-hand['forceN'][2], -hand['softForceN'][2]), -hand['softForceN'][2],
+                          len(world.cutting.ledger()['lacerated']), cut['law'] or '', hand['limited']))
+    return world, trace, bad
+
+
+def events(trace, tops):
+    """Contact, first rupture and the force there, per layer (by the tip depth at the event)."""
+    out = []
+    contact = next((i for i, r in enumerate(trace) if r[1] > 1e-6), None)
+    previous = 0
+    for i, r in enumerate(trace):
+        if r[3] > previous:
+            layer = next((lab for lab, (top, bottom) in tops.items() if -bottom >= r[0] - 1e-9 >= -top - 1e-9), None)
+            out.append({'tick': i, 'depthMm': round(r[0], 4), 'forceN': round(max(x[1] for x in trace[max(0, i - 2):i + 1]), 5),
+                        'law': r[4], 'cells': r[3] - previous, 'layer': layer})
+            previous = r[3]
+    return contact, out
+
+
+def a2b_case(fast=False):
+    case = CASES['A2b']
+    t0 = time.time()
+    thickness = float(re.search(r'thickness ([\d.]+)', CASES['A2a']['geometry']['specimen'])[1])
+    gauges = {'27G': .413 / 2, '25G': .514 / 2}       # outer radii (mm) of the named gauges (ISO 9626 nominal ODs)
+    speed = float(re.search(r'([\d.]+) mm/min', case['loading']['rate'])[1]) / 60.
+    opening, lateral = 10., 16.
+
+    def run(radius, h, rate=40., layer='dura'):
+        region, numbers = layer_region(layer, label=1, slidingLabels=[2])
+        support = {'material': 'bone'}
+
+        def hole(labels, hh, margin, nxy, nz):   # the perforated rigid support under the sheet, opening at the centre
+            c = margin + nxy / 2
+            i, j = np.meshgrid(np.arange(labels.shape[0]), np.arange(labels.shape[1]), indexing='ij')
+            open_ = ((i + .5 - c) ** 2 + (j + .5 - c) ** 2) * hh * hh <= (opening / 2) ** 2
+            under = labels[:, :, margin - 2:margin]
+            under[~open_] = 2
+            under[(i < margin) | (j < margin) | (i >= margin + nxy) | (j >= margin + nxy)] = 0
+            labels[:, :, margin - 2:margin] = under
+
+        scene, tops, dims = column_scene([(1, thickness, {'material': 'soft_tissue', **numbers})], lateral=lateral, h=h,
+                                         tools=[probe_tool('round', radius)], soft_regions=[region], extra=hole,
+                                         more_labels=[{'id': 2, 'material': 'bone'}])
+        half = round(lateral / h) * h / 2
+        rim = [(layer, 10 + i, c, hw, 7) for i, (c, hw) in enumerate((
+            ((-half, 0., -thickness / 2), (1e-6, half + 1e-6, thickness)), ((half, 0., -thickness / 2), (1e-6, half + 1e-6, thickness)),
+            ((0., -half, -thickness / 2), (half + 1e-6, 1e-6, thickness)), ((0., half, -thickness / 2), (half + 1e-6, 1e-6, thickness))))]
+        world, trace, bad = drive_probe(scene, speed=speed, depth=4., rate=rate, start=.5,
+                                        declare=[(layer, (0., 0., -thickness / 2), (half + .5, half + .5, thickness))],
+                                        pin=rim, regions=[layer])
+        contact, ev = events(trace, tops)
+        first = ev[0] if ev else None
+        peak = max(r[1] for r in trace[:first['tick'] + 1]) if first else max(r[1] for r in trace)
+        through = next((r[0] for r in trace if first and r[0] > first['depthMm'] and r[1] <= 1e-9), None)
+        return {'trace': trace, 'events': ev, 'first': first, 'peakBeforeRuptureN': peak, 'unconvergedTicks': bad,
+                'throughAtDepthMm': through, 'peakN': max(r[1] for r in trace),
+                'elements': world.soft.report(layer)['elements']}
+
+    rows = {}
+    for gauge, radius in gauges.items():
+        rows[gauge] = run(radius, thickness / 2)
+    base = rows['27G']
+    runs = {'baseline': base['peakN']}
+    first_cell = {'baseline': base['peakBeforeRuptureN']}
+    if not fast:
+        for name, (hh, rate) in {'dt/2': (thickness / 2, 80.), 'h/2': (thickness / 4, 40.)}.items():
+            r = run(gauges['27G'], hh, rate)
+            runs[name], first_cell[name] = r['peakN'], r['peakBeforeRuptureN']
+    swap = run(gauges['27G'], thickness / 2, layer='scalp')
+    ref = case['reference']['values']
+    summary = {g: {'peakBeforeFirstRuptureN': round(r['peakBeforeRuptureN'], 5), 'peakN': round(r['peakN'], 5),
+                   'throughAtDepthMm': r['throughAtDepthMm'],
+                   'firstRupture': r['first'], 'ruptures': len(r['events']), 'unconvergedTicks': r['unconvergedTicks'],
+                   'forceDepth': [[round(x[0], 3), round(x[1], 5)] for x in r['trace'][::2]]} for g, r in rows.items()}
+    return record('A2b', metric='maximum force until the tip is through the sheet (NOT GATED)', value=round(base['peakN'], 4),
+                  gate='<= 20 % per needle once per-needle means exist', status=NM,
+                  reason=(f'NOT GATED (manifest: not eligible until per-needle means and tip geometry are extracted; '
+                          f'porcine spinal, not human cranial). Blunt round tips of the 27G and 25G outer radii on a '
+                          f'{thickness} mm human-parameter dura (E 70 MPa, puncture 7 MPa, tear 0.11) pinned over a '
+                          f'{opening:g} mm opening (fixture choice; the opening was not read): maximum force until the tip is '
+                          f'through 27G {rows["27G"]["peakN"]:.3f} N (through at {rows["27G"]["throughAtDepthMm"]:.2f} mm), '
+                          f'25G {rows["25G"]["peakN"]:.3f} N (through at {rows["25G"]["throughAtDepthMm"]:.2f} mm); the first '
+                          f'single-cell puncture at {rows["27G"]["peakBeforeRuptureN"]:.3f} and {rows["25G"]["peakBeforeRuptureN"]:.3f} N, '
+                          f'and under h/2 at {first_cell.get("h/2")} N (the row pressure f / s^2 scales with the '
+                          f'sub-sample area, so the first-puncture force is mesh-dependent) '
+                          f'against the paper\'s per-needle maxima {ref["pencilPointNeedles_PDM_N"]} N (pencil point) '
+                          f'and {ref["cuttingNeedles_PDM_N"]} N (cutting); the same sheet with the scalp\'s parameters '
+                          f'{swap["peakN"]:.3f} N. MISSING: needle tip geometry (pencil-point and cutting '
+                          f'bevels are not in the tool set), per-needle means, porcine dura parameters, the opening'),
+                  response=summary, reference=ref,
+                  resolution={'element_mm': thickness / 2, 'elementsThroughThickness': 2, 'elements': base['elements'],
+                              'dt_s': 1 / 40., 'subSample_mm': thickness / 8, 'speed_mm_s': round(speed, 4),
+                              'note': 'the puncture law compares a row pressure f / s^2 with the strength, s the '
+                                      'sub-sample spacing: the puncture force depends on s'},
+                  refinement=refinement('maximum force until through (27G)', runs,
+                                        note=f'first single-cell puncture force {first_cell}') if not fast else None,
+                  parameters=[{'name': 'dura ' + k, 'value': v[0], 'evidence': v[1]} for k, v in
+                              physics_world.LAYER_PARAMETERS['dura'].items() if k in ('youngPa', 'tensileTearStrain')]
+                  + [{'name': 'dura punctureStrengthMPa', 'value': physics_world.CUTTING_PARAMETERS['dura']['punctureStrengthMPa'][0],
+                      'evidence': physics_world.CUTTING_PARAMETERS['dura']['punctureStrengthMPa'][1]}],
+                  dispersion='range over needle types wider than 20 %; per-needle SD not extracted',
+                  seconds=round(time.time() - t0, 1), converged=all(r['unconvergedTicks'] == 0 for r in rows.values()),
+                  swapScalpParameters={'peakN': round(swap['peakN'], 5), 'peakBeforeFirstRuptureN': round(swap['peakBeforeRuptureN'], 5),
+                                       'firstRupture': swap['first']})
+
+
+def piecewise_constant(trace, lo, hi):
+    """Within the tip depths (lo, hi]: the share of loaded ticks whose force equals the previous tick's to 1e-9 N, and
+    the number of distinct force values (a plateau constant would make the share near 1)."""
+    f = [r[1] for r in trace if lo < r[0] <= hi and r[1] > 1e-9]
+    if len(f) < 3:
+        return {'loadedTicks': len(f), 'repeatShare': None, 'distinct': len(set(np.round(f, 9)))}
+    repeats = sum(abs(a - b) <= 1e-9 for a, b in zip(f, f[1:]))
+    return {'loadedTicks': len(f), 'repeatShare': round(repeats / (len(f) - 1), 3),
+            'distinct': len(set(np.round(f, 9)))}
+
+
+def a1d_case(fast=False):
+    case = CASES['A1d']
+    geo = case['geometry']
+    block = [float(v) for v in re.findall(r'[\d.]+', geo['block_mm'])[:3]]
+    diameter = float(re.search(r'([\d.]+) mm diameter', geo['tool'])[1])
+    depth = float(geo['depth_mm'])
+    speeds = case['loading']['rate']
+    speeds = [float(v) for v in re.findall(r'([\d.]+)(?:,| and| mm/s)', speeds.split('insertion')[0])]
+    t0 = time.time()
+
+    def run(speed, *, h=.5, rate=40., scale=1., d=diameter, retract=True):
+        law, _ = brain_law()
+        region = brain_region([1], youngPa=[law['youngsModulusPa']['grey'] * scale])
+        scene, tops, dims = column_scene([(1, block[2], {'material': 'soft_tissue', **numbers_of('brain')})],
+                                         lateral=block[0], h=h, tools=[probe_tool('flat', d / 2)],
+                                         soft_regions=[region])
+        world, trace, bad = drive_probe(scene, speed=speed, depth=depth, rate=rate, start=.5, retract=retract,
+                                        region_half=(4., 4., 4.), regions=['brain'])
+        n_in = int(round((depth + .5) / speed * rate))
+        insertion, retraction = trace[:n_in], trace[n_in:]
+        contact, ev = events(insertion, tops)
+        first = ev[0] if ev else None
+        return {'peakInsertionN': max(r[1] for r in insertion),
+                'firstRupture': first, 'ruptures': len(ev),
+                'forceAtFirstRuptureN': first['forceN'] if first else None,
+                'retractionMinN': min((r[1] for r in retraction), default=None),
+                'retractionMaxAbsN': max((abs(r[1]) for r in retraction), default=None),
+                'plateau': piecewise_constant(insertion, 0., depth),
+                'unconvergedTicks': bad, 'elements': world.soft.report('brain')['elements'],
+                'curve': [[round(r[0], 3), round(r[1], 6)] for r in trace[::max(1, len(trace) // 80)]]}
+
+    by_speed = {v: run(v) for v in (speeds if not fast else [2.])}
+    mid = by_speed[2.]
+    sens = {'E x0.8': run(2., scale=.8, retract=False)['peakInsertionN'],
+            'E x1.2': run(2., scale=1.2, retract=False)['peakInsertionN'],
+            'diameter x2': run(2., d=2 * diameter, retract=False)['peakInsertionN']}
+    runs = {'baseline': mid['peakInsertionN']}
+    if not fast:
+        runs['dt/2'] = run(2., rate=80., retract=False)['peakInsertionN']
+        runs['h/2'] = run(2., h=.25, retract=False)['peakInsertionN']
+    monotonic = sens['E x0.8'] < mid['peakInsertionN'] < sens['E x1.2'] and sens['diameter x2'] > mid['peakInsertionN']
+    retraction_ok = all(r['retractionMaxAbsN'] is not None and r['retractionMaxAbsN'] <= r['peakInsertionN']
+                        for r in by_speed.values())
+    present = all(r['firstRupture'] is not None for r in by_speed.values())
+    return record('A1d', metric='force-depth of a flat 1 mm needle in a cortex block (qualitative; NOT GATED)',
+                  value=round(mid['peakInsertionN'], 6), gate='none (reference NOT MEASURED)', status=NM,
+                  reason=(f'reference NOT MEASURED (no human brain puncture force-depth with stated geometry). '
+                          f'Responses present and material-specific: {present and monotonic}; first rupture at '
+                          + ', '.join(f'{v:g} mm/s {r["forceAtFirstRuptureN"]} N / {r["firstRupture"]["depthMm"] if r["firstRupture"] else None} mm'
+                                      for v, r in by_speed.items())
+                          + '; peak ' + ', '.join(f'{v:g} mm/s {r["peakInsertionN"]:.5f} N' for v, r in by_speed.items())
+                          + '; '
+                          f'monotonic in E +/-20 % and diameter: {monotonic}; retraction force non-positive and '
+                          f'smaller than insertion: {retraction_ok} (frictionless, non-adhesive contact: the '
+                          f'retraction force is zero, the Casanova friction stress is not represented)'),
+                  response={'bySpeed': {f'{v:g} mm/s': r for v, r in by_speed.items()}, 'sensitivity': sens,
+                            'responsesPresentAndMaterialSpecific': bool(present and monotonic)},
+                  reference=case['reference'],
+                  resolution={'element_mm': .5, 'dt_s': 1 / 40., 'activeBoxHalf_mm': 4.,
+                              'manifestBaseline': 'tip element edge <= needle radius / 4 = 0.125 mm: NOT REACHED '
+                                                  '(0.5 mm baseline, 0.25 mm refined; 0.125 mm would need about '
+                                                  '260,000 elements in the box)'},
+                  refinement=refinement('peak insertion force at 2 mm/s', runs) if not fast else None,
+                  parameters=[{'name': 'brain punctureStrengthMPa', 'value': numbers_of('brain')['punctureStrengthMPa'],
+                               'evidence': physics_world.CUTTING_PARAMETERS['brain']['punctureStrengthMPa'][1]},
+                              {'name': 'brain youngPa (grey)', 'value': brain_law()[0]['youngsModulusPa']['grey'],
+                               'evidence': brain_law()[1]['youngsModulusPa.grey']}],
+                  dispersion='NOT MEASURED', seconds=round(time.time() - t0, 1),
+                  converged=all(r['unconvergedTicks'] == 0 for r in by_speed.values()))
+
+
+STACK_CLASS = {'scalp skin': 'scalp', 'subcutis': 'scalp', 'tabula externa': 'bone', 'diploe': 'diploe',
+               'tabula interna': 'bone', 'dura': 'dura', 'brain': 'brain'}
+
+
+def a5_layers():
+    out = []
+    for i, layer in enumerate(CASES['A5']['geometry']['layers_mm'], 1):
+        cls = next(c for k, c in STACK_CLASS.items() if k in layer['layer'])
+        out.append((i, float(layer['thickness']), cls, layer['layer']))
+    return out
+
+
+def a5_run(*, h=.5, lateral=20., depth=25., speed=1., rate=40., overrides=None, drop=(), retract=False):
+    """The layered stack under the frozen flat 2 mm probe. ``overrides`` {class: {param: value}} changes a class's soft
+    or cutting numbers (attribution and swap runs); ``drop`` removes layers by class."""
+    overrides = overrides or {}
+    layers = [l for l in a5_layers() if l[2] not in drop]
+    by_class = {}
+    for label, _, cls, _ in layers:
+        by_class.setdefault(cls, []).append(label)
+    bone = sorted(by_class.get('bone', []) + by_class.get('diploe', []))
+    regions = []
+    if 'scalp' in by_class:
+        r, _ = layer_region('scalp', tiedLabels=bone, tiedPenaltyRatio=physics_world.LAYER_COMMON['tiedPenaltyRatio'][0])
+        r.update(labels=by_class['scalp'], youngPa=[r['youngPa'][0]] * len(by_class['scalp']))
+        r.update({k: v for k, v in overrides.get('scalp', {}).items() if k in r})
+        if 'youngPa' in overrides.get('scalp', {}):
+            r['youngPa'] = [overrides['scalp']['youngPa']] * len(by_class['scalp'])
+        regions.append(r)
+    if 'dura' in by_class:
+        r, _ = layer_region('dura', label=by_class['dura'][0], tiedLabels=bone,
+                            tiedPenaltyRatio=physics_world.LAYER_COMMON['tiedPenaltyRatio'][0])
+        r.update({k: v for k, v in overrides.get('dura', {}).items() if k in r})
+        if 'youngPa' in overrides.get('dura', {}):
+            r['youngPa'] = [overrides['dura']['youngPa']]
+        regions.append(r)
+    if 'brain' in by_class:
+        regions.append(brain_region(by_class['brain'], slidingLabels=sorted(bone + by_class.get('dura', []))))
+    table = []
+    for label, t, cls, _ in layers:
+        numbers = numbers_of(cls, **{k: v for k, v in overrides.get(cls, {}).items()
+                                     if k in physics_world.CUTTING_PARAMETERS[cls]})
+        material = {'bone': 'bone', 'diploe': 'bone'}.get(cls, 'soft_tissue')
+        table.append((label, t, {'material': material, **numbers}))
+    scene, tops, dims = column_scene(table, lateral=lateral, h=h, tools=[probe_tool('flat', 1.)], soft_regions=regions)
+    world, trace, bad = drive_probe(scene, speed=speed, depth=depth, rate=rate, start=.5, retract=retract,
+                                    region_half=(4., 4., 4.), regions=[r['name'] for r in regions])
+    n_in = int(round((depth + .5) / speed * rate))
+    contact, ev = events(trace[:n_in], tops)
+    names = {label: cls for label, _, cls, _ in layers}
+    per_layer = {}
+    for label, (top, bottom) in tops.items():
+        seg = [r for r in trace[:n_in] if -top < r[0] <= -bottom]
+        per_layer[f'{label}:{names[label]}'] = {
+            'topMm': round(-top, 3), 'bottomMm': round(-bottom, 3), 'reached': bool(seg),
+            'peakN': round(max((r[1] for r in seg), default=0.), 5),
+            'ruptures': [e for e in ev if e['layer'] == label],
+            'driverCapped': any(r[5] for r in seg), 'plateau': piecewise_constant(trace[:n_in], -top, -bottom)}
+    stop = max(r[0] for r in trace[:n_in])
+    return {'perLayer': per_layer, 'events': ev, 'deepestTipMm': round(stop, 3), 'unconvergedTicks': bad, 'trace': trace,
+            'capped': any(r[5] for r in trace), 'curve': [[round(r[0], 3), round(r[1], 4)] for r in trace[::10]]}
+
+
+def a5_case(fast=False):
+    t0 = time.time()
+    # The frozen probe stops on the skull's outer table (about 6.7 mm); past it the driver only presses at its cap,
+    # at about 1 s per tick, so the insertion is run to 9 mm instead of the frozen 25 mm.
+    base = a5_run(depth=9.)
+    scalp_e = physics_world.LAYER_PARAMETERS['scalp']['youngPa'][0]
+    dura = physics_world.LAYER_PARAMETERS['dura']
+    variants = {}
+    if not fast:
+        variants['scalp E x0.8'] = a5_run(depth=9., overrides={'scalp': {'youngPa': .8 * scalp_e}})
+        variants['scalp E x1.2'] = a5_run(depth=9., overrides={'scalp': {'youngPa': 1.2 * scalp_e}})
+        variants['scalp removed'] = a5_run(depth=9., drop=('scalp',))
+        variants['scalp given the dura parameters'] = a5_run(depth=9., overrides={'scalp': {
+            'youngPa': dura['youngPa'][0], 'tensileTearStrain': dura['tensileTearStrain'][0],
+            **{k: v for k, (v, _) in physics_world.CUTTING_PARAMETERS['dura'].items()}}})
+
+    def scalp_signature(r):
+        """Mean and peak reaction while the tip is in the scalp (0.2 to 5 mm, past the first-contact punctures), the
+        scalp rupture count, the deepest tip and the bone reaction."""
+        seg = [x for x in r['trace'] if .2 < x[0] <= 5.]
+        scalp = [e for e in r['events'] if e['layer'] in (1, 2)]
+        return {'scalpMeanN': round(float(np.mean([x[1] for x in seg])), 4) if seg else None,
+                'scalpPeakN': round(max((x[1] for x in seg), default=0.), 4), 'scalpRuptures': len(scalp),
+                'deepestTipMm': r['deepestTipMm'],
+                'bonePeakN': next((x['peakN'] for k2, x in r['perLayer'].items() if k2.endswith(':bone')), None)}
+
+    attribution = {k: scalp_signature(v) for k, v in variants.items()}
+    attribution['baseline'] = scalp_signature(base)
+    scalp_plateau = [v['plateau'] for k, v in base['perLayer'].items() if 'scalp' in k]
+    reached = [k for k, v in base['perLayer'].items() if v['reached']]
+    a = attribution
+    specific = (not fast and a['scalp E x0.8']['scalpMeanN'] < a['baseline']['scalpMeanN'] < a['scalp E x1.2']['scalpMeanN']
+                and a['scalp removed']['scalpRuptures'] == 0
+                and a['scalp given the dura parameters']['deepestTipMm'] != a['baseline']['deepestTipMm']
+                and all(x['plateau']['repeatShare'] in (None, 0.) for x in base['perLayer'].values()))
+    return record('A5', metric='layered stack force-depth: events per layer (qualitative; NOT GATED)',
+                  value=base['deepestTipMm'], gate='none (reference NOT MEASURED)', status=NM,
+                  reason=(f'reference NOT MEASURED. The frozen non-rotating flat 2 mm probe at 1 mm/s reached '
+                          f'{reached}; deepest tip {base["deepestTipMm"]} mm; driver cap reached: {base["capped"]} '
+                          f'(insertion run to 9 mm, not the frozen 25 mm: the probe stops on the outer table and only presses at the '
+                          f'driver cap beyond it; a non-rotating probe has no failure law in bone: bone fails only by rotary cutting or '
+                          f'the bending rule of a bridge between emptied cells, so skull breakthrough, dura and brain '
+                          f'are NOT REACHED by this probe). Responses present and material-specific (scalp): '
+                          f'{specific} (mean scalp reaction moves with E +/-20 %, removing the scalp removes its '
+                          f'ruptures, the dura\'s parameters on the scalp stop the probe elsewhere, no repeated force '
+                          f'values within a layer). The first scalp puncture fires at first contact: a flat rim row\'s '
+                          f'pressure f / s^2 (s = 0.125 mm) reaches 3.2 MPa at about 0.05 N. Soft layers do not load each other (each region sees the others as static '
+                          f'support), so the stack is a sequence of constituents, not a coupled stack'),
+                  response={'baseline': {k: v for k, v in base.items() if k != 'trace'}, 'attribution': attribution,
+                            'scalpPlateau': scalp_plateau,
+                            'responsesPresentAndMaterialSpecific': bool(specific)},
+                  reference=CASES['A5']['reference'],
+                  resolution={'element_mm': .5, 'lateral_mm': 20., 'lateralNote': '20 x 20 mm instead of the '
+                              'manifest\'s 60 x 60 mm (cost); the active box (half 4 mm) ends in the Robin far field',
+                              'dt_s': 1 / 40., 'layersMm': [max(1, int(round(t / .5))) * .5 for _, t, _, _ in a5_layers()], 'meshNote': '0.34 mm cells (dura and interna two cells) were too slow for this run (over 10 min for 9 mm)'},
+                  refinement={'keyOutput': 'scalp first rupture force', 'status': NR,
+                              'note': 'not run: the qualitative stack has no gate; the constituent refinement is in '
+                                      'A2a, A3, A2b and A1d'},
+                  dispersion='NOT MEASURED', seconds=round(time.time() - t0, 1), converged=base['unconvergedTicks'] == 0)
+
+
+# =====================================================================================================================
+# Group A4: skull three-point bending (the bone is rigid until a bending-strength rule breaks it)
+# =====================================================================================================================
+
+def a4_cases(fast=False):
+    a4a, a4b = CASES['A4a'], CASES['A4b']
+    sigma, why = physics_world.CUTTING_PARAMETERS['bone']['bendingStrengthMPa']
+    out = [record('A4a', metric='maximum force and energy in three-point bending', value=None, gate='<= 20 %',
+                  status=NM, reason='reference values NOT MEASURED (Motherway 2009 numbers were not read); the '
+                                    'elastic bending response is NOT REPRESENTED (bone is rigid until a failure '
+                                    'rule removes it)',
+                  refinement={'keyOutput': 'none', 'status': 'NOT APPLICABLE', 'note': 'nothing to refine'},
+                  dispersion='NOT MEASURED', converged=None)]
+    geometry = a4b['geometry']
+    span = float(re.search(r'span ([\d.]+) mm', geometry['tool'])[1])
+    t = float(re.search(r'temporal median ([\d.]+) mm', geometry['specimen'])[1])
+    per_width = 2. * sigma * t * t / (3. * span)          # F = 2 sigma b t^2 / (3 S): sigma = M c / I at mid-span
+    ref = a4b['reference']['values']['Fmax_N_2.5mps_temporal']
+    out.append(record('A4b', metric='failure load of the bending-strength rule against the median Fmax',
+                      value=None, gate='<= 20 %', status=NM,
+                      reason=(f'NOT MEASURED: (1) the specimen width is not in the manifest, so the rule gives only '
+                              f'{per_width:.1f} N per mm of width (sigma {sigma} MPa, temporal t {t} mm, span {span} mm; '
+                              f'the 2.5 m/s temporal median {ref["median"]} N would need b = {ref["median"] / per_width:.1f} mm); '
+                              f'(2) the rule\'s bending strength is A4b\'s own 2.5 m/s median ("{why[:60]}..."), so A4b '
+                              f'is no longer independent of the parameter; (3) elastic bending is NOT REPRESENTED '
+                              f'(rigid bone)'),
+                      response={'ruleFailureLoadNPerMmWidth': round(per_width, 2)},
+                      reference={'Fmax_N_2.5mps_temporal': ref,
+                                 'bendingStrength_MPa': a4b['reference']['values']['bendingStrength_MPa_at_2.5_3.0_3.5mps']},
+                      refinement={'keyOutput': 'closed form', 'status': 'NOT APPLICABLE',
+                                  'note': 'the rule is evaluated in closed form for the specimen; no world run'},
+                      parameters=[{'name': 'bendingStrengthMPa', 'value': sigma, 'evidence': why}],
+                      dispersion=f'IQR {ref["IQR"]} N ({a4b["tolerance"]["note"]})', converged=None))
+    return out
+
+
+# =====================================================================================================================
 # Numerical verification: the contact family's analytic indentation (every force-depth result depends on it)
 # =====================================================================================================================
 
@@ -346,11 +933,12 @@ def indentation_block(fast=False):
         world.soft.set_parameters({'maxElements': 40000, 'workers': WORKERS})
         world.soft.declare('brain', centre, (half, half, half))
         C.place(world, 'right', centre - [0., 0., d])
-        previous, n = None, 0
+        previous, n, settled = None, 0, False
         for n in range(1, 61):
             world.tick()
             force = world.contact.hand('right')['softForceN'][2]
             if previous is not None and abs(force - previous) < 1e-3 * abs(force):
+                settled = True
                 break
             previous = force
         report = world.soft.report('brain')
@@ -358,7 +946,7 @@ def indentation_block(fast=False):
         analytic = (2. * a * C.e_star() * depth if kind == 'flat'
                     else 4. / 3. * C.e_star() * math.sqrt(a) * depth ** 1.5)
         return dict(kind=kind, h=h, d=d, forceN=force, analyticN=analytic, errorPercent=pct(force, analytic),
-                    ticks=n, elements=report['elements'], converged=bool(report['converged']),
+                    ticks=n, elements=report['elements'], converged=bool(report['converged']), settled=settled,
                     residual=report['residual'])
 
     hs = (2., 1.) if fast else (2., 1., .5)
@@ -386,7 +974,10 @@ def indentation_block(fast=False):
             'rows': [{k: (round(v, 5) if isinstance(v, float) else v) for k, v in r.items()} for r in rows],
             'refinementChanges': changes,
             'status': PASS if all(c['changePercent'] <= limit for c in changes) else FAIL,
-            'reason': 'refinement gate per pair of meshes (2 -> 1 mm, 1 -> 0.5 mm): ' + ', '.join(
+            'unsettled': [f'{r["kind"]} d {r["d"]} h {r["h"]}' for r in rows if not r['settled']],
+            'reason': 'force not settled to 0.1 % within 60 ticks (not a result): '
+                      + (', '.join(f'{r["kind"]} d {r["d"]} mm h {r["h"]} mm' for r in rows if not r['settled']) or 'none')
+                      + '; refinement gate per pair of meshes (2 -> 1 mm, 1 -> 0.5 mm): ' + ', '.join(
                 f'{to:g} mm {"PASS" if all(v) else "FAIL"}' for to, v in sorted(passing.items(), reverse=True)),
             'resolution': {'punchRadius_mm': a, 'activeBoxHalf_mm': half, 'dt_s': 1 / 40., 'penaltyCoefficient': 25.,
                            'solverTolerance': 1e-8, 'quasiStatic': 'elastic law without Prony: dt does not enter'},
@@ -446,6 +1037,231 @@ def c_cases(fast=False):
         if key == 'C4':
             out[-1]['response']['crossings'] = crossings
     return out
+
+
+# =====================================================================================================================
+# Group B: cutting (tests/test_physics_cutting.py)
+# =====================================================================================================================
+
+def b1_precut(strain, spacing, *, clamped=False):
+    """The B1 pre-cut force through the unit's fixture (two bridges, free lateral contraction at the clamps) at a
+    given stretch and mesh; ``clamped`` holds the end faces in every component."""
+    import test_physics_cutting as CUT
+    nat = native()
+    E = CASES['B1']['material']['E_Pa']
+    world = nat.World(CUT.b1_scene(E, spacing=spacing), CUT.hands(right=('blade', (7., 1., 30.), CUT.ACROSS)))
+    world.contact.set_parameters({'autoRegion': False})
+    world.soft.set_parameters({'maxElements': 60000, 'workers': WORKERS})
+    world.soft.declare('strip', (7., 3., 1.), (8., 4., 2.))
+    stretch = 10. * strain
+    for row, x, u in ((1, 2., 0.), (2, 12., stretch)):
+        if clamped:
+            world.soft.set_dirichlet('strip', row, (x, 3., 1.), (.01, 3.5, 1.5), (u, 0., 0.), 7)
+        else:
+            world.soft.set_dirichlet('strip', row, (x, 3., 1.), (.01, 3.5, 1.5), (u, 0., 0.), 1)
+            world.soft.set_dirichlet('strip', row + 2, (x, 3., 1.), (.01, 3.5, .01), (0., 0., 0.), 4)
+            world.soft.set_dirichlet('strip', row + 4, (x, 3., 1.), (.01, .01, .01), (0., 0., 0.), 2)
+    force = CUT.b1_force(world)
+    analytic = E * 1e-6 * 8. * strain          # E A strain, A = two 2 x 2 mm bridges
+    return force, analytic, world.soft.report('strip')['converged']
+
+
+def free_bar(strain, spacing):
+    """One 2 x 2 x 10 mm bridge alone (no end blocks) under B1's own face constraints: the analytic error."""
+    nat = native()
+    E = CASES['B1']['material']['E_Pa']
+    n = [int(round(v / spacing)) for v in (10., 2., 2.)]
+    margin = 2
+    labels = np.zeros([c + 2 * margin for c in n], np.uint16)
+    labels[margin:margin + n[0], margin:margin + n[1], margin:margin + n[2]] = 1
+    affine = np.eye(4) * spacing
+    affine[3, 3] = 1.
+    affine[:3, 3] = (.5 - margin) * spacing
+    soft = {'regions': [{'name': 'strip', 'labels': [1], 'youngPa': [E], 'poissonRatio': .495, 'prony': [],
+                         'cellsPerElement': 1, 'slidingLabels': [], 'tensileTearStrain': 0.}]}
+    world = nat.World(nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], EMPTY_GRID, soft))
+    s = world.soft
+    s.declare('strip', (5., 1., 1.), (6., 2., 2.))
+    for row, x, u in ((1, 0., 0.), (2, 10., 10. * strain)):
+        s.set_dirichlet('strip', row, (x, 1., 1.), (1e-6, 1.01, 1.01), (u, 0., 0.), 1)
+        s.set_dirichlet('strip', row + 2, (x, 1., 1.), (1e-6, 1.01, 1e-6), (0., 0., 0.), 4)
+        s.set_dirichlet('strip', row + 4, (x, 1., 1.), (1e-6, 1e-6, 1e-6), (0., 0., 0.), 2)
+    world.tick()
+    return pct(s.report('strip')['dirichlet'][2][0], E * 1e-6 * 4. * strain)
+
+
+def b_cases(fast=False):
+    import test_physics_cutting as CUT
+    out = []
+    case = CASES['B1']
+    t0 = time.time()
+    ok, text, why = unit(CUT.test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothing)
+    pre = floats(r'analytic error of the pre-cut force ([+-][\d.]+)%', text)
+    retained = floats(r'retained bridge ([+-][\d.]+)%', text)
+    severed = floats(r'severed transmission ([\d.]+)%', text)
+    study = {}
+    for strain in (.002, .01, .02):
+        for spacing in (.5, .25):
+            f, a, conv = b1_precut(strain, spacing)
+            study[f'strain {strain:g}, h {spacing:g} mm'] = {'errorPercent': round(pct(f, a), 3), 'converged': conv}
+    f, a, _ = b1_precut(.02, .5, clamped=True)
+    study['strain 0.02, h 0.5 mm, clamped faces'] = {'errorPercent': round(pct(f, a), 3)}
+    for strain in (.002, .02):
+        for spacing in (.5, .25):
+            study[f'one free bridge without the end blocks, B1 face constraints, strain {strain:g}, h {spacing:g} mm'] = {
+                'errorPercent': round(free_bar(strain, spacing), 4)}
+    status = PASS if (pre and abs(pre[0]) <= gates()['analytic'] and ok) else FAIL
+    runs = {'baseline': b1_precut(.02, .5)[0]}
+    if not fast:
+        runs['h/2'] = b1_precut(.02, .25)[0]
+        runs['dt/2'] = None
+    out.append(record('B1', metric='pre-cut force analytic error; severed transmission (<= 1 %)',
+                      value=pre[0] if pre else None, gate=f'<= {gates()["analytic"]} % analytic; severed <= 1 %',
+                      status=status,
+                      reason=(f'pre-cut {pre[0] if pre else None:+.2f} % (FAIL against 1 %); retained bridge '
+                              f'{retained[0] if retained else None:+.2f} %; severed transmission '
+                              f'{severed[0] if severed else None} % (PASS). Cause, by measurement (response.study): the error does not '
+                              f'scale with the strain (+2.34 % at 0.2 %, +2.36 % at 2 %) and falls slightly with h '
+                              f'(+2.14 % at 0.25 mm); one bridge without the end blocks under the same face '
+                              f'constraints is exact (0.000 %). The end blocks, part of the soft mesh, restrain the '
+                              f'bridges\' lateral contraction at the clamp planes: the FIXTURE, not the solver\'s '
+                              f'finite-strain response (that earlier diagnosis is not confirmed)'),
+                      response={'study': study, 'unitAssertionsHold': ok},
+                      reference=case['reference']['values'],
+                      resolution={'element_mm': .5, 'dt_s': 1 / 40., 'quasiStatic': 'elastic, no Prony: dt does not enter'},
+                      refinement=refinement('pre-cut force (N)', runs,
+                                            note='time: NOT APPLICABLE (rate-independent elastic solve, no Prony)')
+                      if not fast else None,
+                      parameters=[{'name': 'E_Pa', 'value': case['material']['E_Pa'], 'evidence': 'fixture (A3 modulus)'}],
+                      dispersion='none (analytic)', seconds=round(time.time() - t0, 1), converged=True))
+    # B2: the unit's two interpretations and two scalp toughness values (gate lines printed by the unit).
+    t0 = time.time()
+    ok, text, why = unit(CUT.test_b2_two_interpretations_two_scalp_toughness_values)
+    gates_b2 = re.findall(r'\[P2b2 B2 gate\] (\S+) (.+?): (.+?) (PASS|FAIL)', text)
+    rows = [{'interpretation': g[0], 'subject': g[1], 'check': g[2], 'status': g[3]} for g in gates_b2]
+    refine = {}
+    if not fast:
+        for name, kw in (('baseline', {}), ('dt/2', {'rate': 80.}), ('h/2', {'spacing': .5})):
+            refine[name] = b2_key(**kw)
+    common = dict(resolution={'cell_mm': 1., 'subSample_mm': .25, 'dt_s': 1 / 40.},
+                  parameters=[{'name': f'{c} {k}', 'value': v[0], 'evidence': v[1]} for c in ('bone', 'scalp')
+                              for k, v in physics_world.CUTTING_PARAMETERS[c].items()
+                              if k in ('cuttingToughnessNPerMm', 'wedgeResistanceMPa')],
+                  dispersion='scalp Gc 2.79 +/- 0.55 N/mm (Doran 2004, abstract)', converged=True)
+    for tag, hows, text in (('(a)', ('30', '45'), 'the scalpel drawn along its plane at 30 and 45 deg'),
+                            ('(b)', ('wedge',), 'the literal 5 mm wedge across the width')):
+        mine = [r for r in rows if r['interpretation'] in hows]
+        bone_ok = all(r['status'] == PASS for r in mine if r['subject'] == 'bone')
+        soft_ok = all(r['status'] == PASS for r in mine if r['subject'] == 'scalp Gc 2.79')
+        out.append(record('B2', id=f'B2 {tag}', metric=f'B2 {text}: bone never through at 0.1-5 N; scalp control '
+                                                      f'(Gc 2.79) through at 5 N', value=None,
+                          gate='bone never through; soft control through at 5 N',
+                          status=PASS if bone_ok and soft_ok else FAIL,
+                          reason='; '.join(f'{r["interpretation"]} {r["subject"]}: {r["status"]}' for r in mine)
+                          + ('' if tag == '(a)' else '. Dragged across its own plane the wedge plows: only a push cuts, '
+                             'about 15 N (Gc x the 5.5 mm outline) at Gc 2.79')
+                          + '. The tearing-mode Gc 17 control fails in every interpretation (sensitivity, not the default)',
+                          response={'gates': mine, 'unitAssertionsHold': ok,
+                                    'refinementRuns': refine if tag == '(a)' else None},
+                          refinement=({'keyOutput': '(a) 45 deg at 5 N: bone kerf depth and soft through-cut',
+                                       'runs': refine,
+                                       'status': PASS if len({(v['boneThrough'], v['softThrough'], v['boneKerfMm'], v['softKerfMm'])
+                                                              for v in refine.values()}) == 1 else FAIL,
+                                       'note': 'binary outcome and kerf depths compared across dt/2 and h/2'}
+                                      if refine and tag == '(a)' else
+                                      {'keyOutput': 'through-cut', 'status': NR,
+                                       'note': 'run for interpretation (a) only'} if tag == '(b)' else None),
+                          seconds=round(time.time() - t0, 1), **common))
+    return out
+
+
+def b2_key(*, rate=40., spacing=1.):
+    """B2 interpretation (a) at 45 deg and 5 N on the bone and on the scalp control (Gc 2.79) at a chosen rate and
+    cell size: the through-cut flags and kerf depths."""
+    import test_physics_cutting as CUT
+    nat = native()
+    out = {}
+    for name, numbers in (('bone', CUT.params('bone')), ('soft', CUT.params('scalp'))):
+        tool, q = CUT.scalpel_entry(), CUT.scalpel_pose(45)
+        world = nat.World(CUT.coupon_scene(numbers, tools=[tool], spacing=spacing), CUT.hands(right=('scalpel', (1., 5., 2.6), q)),
+                          rate)
+        for i in range(int(20. * world.rate_hz)):
+            p = np.asarray(world.contact.hand('right')['position'])
+            CUT.drive(world, 'right', (1. + (i + 1) / world.rate_hz, 5., p[2] - 5. / CUT.K_DRIVE))
+            world.tick()
+        size = (20., 10., 2.)
+        depth, through = CUT.column_depth(world, size, spacing=spacing,
+                                          plate=int(round(2 / spacing)), margin=3)
+        out[f'{name}Through'] = through
+        out[f'{name}KerfMm'] = round(depth, 3)
+    return out
+
+
+# =====================================================================================================================
+# Group D: bone drilling (tests/test_physics_bone.py)
+# =====================================================================================================================
+
+def d1_case(fast=False):
+    import test_physics_bone as BONE
+    case = CASES['D1']
+    lo, hi = case['tolerance']['mean_peak_axial_force_N']
+    t0 = time.time()
+    matrix = {}
+    plan = [('baseline', .25, 40)] + ([] if fast else [('dt/2', .25, 80), ('h/2', .125, 40), ('both', .125, 80)])
+    for name, mm, hz in plan:
+        trace = BONE.d1(mm, hz, 5.30)
+        peaks = trace[:, 1:4].max(axis=0)
+        matrix[name] = {'pitch_mm': mm, 'hz': hz, 'peakThrustN': round(float(peaks[0]), 4),
+                        'peakTorqueNmm': round(float(peaks[1]), 5), 'workJ': round(float(peaks[2]), 5),
+                        'breakouts': int((trace[:, 4] > 0).sum())}
+    peak = matrix['baseline']['peakThrustN']
+    reference = float(case['reference']['value'])
+    status = PASS if lo <= peak <= hi else FAIL
+    runs = {k: v['peakThrustN'] for k, v in matrix.items()}
+    return [record('D1', metric='peak axial (thrust) force against the mean maximum insertion force',
+                   value=round(pct(peak, reference), 1), gate=f'{lo}-{hi} N (+/- 20 % of {reference} N)', status=status,
+                   reason=f'peak {peak} N against {reference} N ({pct(peak, reference):+.1f} %); held out, run after the '
+                          f'D2 (bovine) calibration; no refit',
+                   response={'matrix': matrix}, reference=case['reference'],
+                   resolution={'gridPitch_mm': .25, 'subSamples': 4, 'hz': 40, 'feed_mm_s': 1.},
+                   refinement=refinement('peak thrust (N)', runs, note='work and torque in response.matrix; breakout '
+                                         'count is not resolved (changes with the pitch)') if not fast else None,
+                   parameters=[{'name': k, 'value': v[0], 'evidence': v[1]} for k, v in
+                               physics_world.CUTTING_PARAMETERS['bone'].items()
+                               if k in ('feedCoefficientMPa', 'chipExponent', 'specificCuttingEnergyJPerMm3')],
+                   dispersion=case['tolerance']['experimentalUncertainty'],
+                   seconds=round(time.time() - t0, 1), converged=True)]
+
+
+def d2_case(fast=False):
+    """D2 is the calibration source of the bone thrust law (bovine, approximate graph readings): the fitted law's error
+    at each reading, from the unit's reproduction of the fit (no world run)."""
+    import test_physics_bone as BONE
+    case = CASES['D2']
+    ok, text, why = unit(BONE.test_calibration_reproduction)
+    amendment = next(a for a in MANIFEST['amendments'] if 'D2 read' in a.get('summary', ''))
+    source = next(x for x in amendment['sources'] if 'approxThrustN_2.5mm' in x)
+    bone = physics_world.CUTTING_PARAMETERS['bone']
+    kf, p = bone['feedCoefficientMPa'][0], bone['chipExponent'][0]
+    errors = []
+    for diameter, key in ((2.5, 'approxThrustN_2.5mm'), (3.2, 'approxThrustN_3.2mm')):
+        for feed, measured in zip(source['feed_mm_s'], source[key]):
+            chip = feed / 30.             # 900 rpm, two teeth: h = v / (n z)
+            law = 2 * (diameter / 2) * .05 * kf * (chip / .05) ** p
+            errors.append(round(pct(law, measured), 1))
+    worst = max(abs(e) for e in errors)
+    return [record('D2', metric='thrust of the calibrated law at the 12 approximate readings (calibration)',
+                   value=worst, gate='<= 20 % (peak force)', status=PASS if worst <= gates()['peak'] else FAIL,
+                   reason=(f'calibration case: Kf {kf} MPa, p {p} fitted by least squares on the readings (unit '
+                           f'reproduction {"holds" if ok else "FAILS: " + str(why)}); errors by point {errors} %; '
+                           f'the law reverses the observed diameter trend'),
+                   response={'errorsPercent': errors}, reference={k: source[k] for k in
+                                                                ('feed_mm_s', 'approxThrustN_2.5mm', 'approxThrustN_3.2mm')},
+                   refinement={'keyOutput': 'closed form', 'status': 'NOT APPLICABLE',
+                               'note': 'a fit of the law to readings; the world run is D1'},
+                   parameters=[{'name': 'feedCoefficientMPa', 'value': kf, 'evidence': bone['feedCoefficientMPa'][1]},
+                               {'name': 'chipExponent', 'value': p, 'evidence': bone['chipExponent'][1]}],
+                   dispersion='readings off graphs, no error bars digitised', converged=None)]
 
 
 # =====================================================================================================================
@@ -584,8 +1400,17 @@ def runner(*keys, slow=False):
 runner('A1a')(lambda fast: [a1_case('A1a', fast)])
 runner('A1b')(lambda fast: [a1_case('A1b', fast)])
 runner('A1c')(lambda fast: [a1_case('A1c', fast)])
+runner('A2a')(lambda fast: [tensile_case('A2a', 'dura', fast)])
+runner('A3')(lambda fast: [tensile_case('A3', 'scalp', fast)])
+runner('A2b', slow=True)(lambda fast: [a2b_case(fast)])
+runner('A1d', slow=True)(lambda fast: [a1d_case(fast)])
+runner('A5', slow=True)(lambda fast: [a5_case(fast)])
+runner('A4a', 'A4b')(a4_cases)
 runner('IND', slow=True)(lambda fast: [indentation_block(fast)])
+runner('B1', 'B2', slow=True)(b_cases)
 runner('C1', 'C2', 'C3', 'C4')(c_cases)
+runner('D1', slow=True)(d1_case)
+runner('D2')(d2_case)
 runner('E1', 'E2', 'E3', 'E4a', 'E4b')(e_cases)
 
 
@@ -610,14 +1435,21 @@ def main(argv=None):
     parser.add_argument('--cases', help='comma-separated case keys (A1a, B1, C3, IND, ...)')
     parser.add_argument('--fast', action='store_true', help='no refinement runs; skip the slow cases')
     parser.add_argument('--out', default=str(OUT), help='output directory')
+    parser.add_argument('--merge', action='store_true',
+                        help='assemble results.json / results.md from the per-selection files in --out (newest wins)')
+    parser.add_argument('--progress', action='store_true', help='print probe progress to stderr')
     parser.add_argument('--calibration', action='store_true', help='also the labelled A1a calibration line')
     args = parser.parse_args(argv)
+    global PROGRESS
+    PROGRESS = args.progress
+    if args.merge:
+        return merge(Path(args.out))
     native()
     keys = set(args.cases.split(',')) if args.cases else None
     results = run(keys, args.fast)
     payload = {'schema': 'resectionlab.physics-reference-results.v1', 'manifest': str(MANIFEST_PATH.relative_to(ROOT)),
                'manifestFrozen': MANIFEST['frozen'], 'build': (physics_world.receipt() or {}).get('binarySha256'),
-               'staleSources': __import__('os').environ.get(physics_world.STALE_SOURCES) == '1',
+               'staleSources': stale_sources(),
                'fast': args.fast, 'gates': gates(), 'results': results}
     if args.calibration or (keys is None and not args.fast):
         payload['a1Calibration'] = a1_calibration()
@@ -630,6 +1462,27 @@ def main(argv=None):
     print(table)
     if 'a1Calibration' in payload:
         print(json.dumps(payload['a1Calibration'], indent=1))
+    return payload
+
+
+def merge(out):
+    """One table from the per-selection result files (each case's newest record; manifest order)."""
+    records, calibration, stale, builds = {}, None, set(), set()
+    for f in sorted(out.glob('results-*.json'), key=lambda f: f.stat().st_mtime):
+        payload = json.loads(f.read_text())
+        builds.add(payload.get('build'))
+        stale.update(payload.get('staleSources') or [])
+        for r in payload['results']:
+            records[r['id']] = {**r, 'file': f.name}
+        calibration = payload.get('a1Calibration') or calibration
+    results = [records[i] for k in RUNNERS for i in sorted(records) if i == k or i.startswith(k + ' ')]
+    payload = {'schema': 'resectionlab.physics-reference-results.v1', 'manifest': str(MANIFEST_PATH.relative_to(ROOT)),
+               'manifestFrozen': MANIFEST['frozen'], 'builds': sorted(b for b in builds if b),
+               'staleSources': sorted(stale), 'gates': gates(), 'results': results, 'a1Calibration': calibration}
+    (out / 'results.json').write_text(json.dumps(payload, indent=1, default=float))
+    table = markdown(results)
+    (out / 'results.md').write_text(table + '\n')
+    print(table)
     return payload
 
 
