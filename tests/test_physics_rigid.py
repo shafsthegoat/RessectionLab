@@ -515,3 +515,75 @@ def test_tick_cost():
         delta = np.median(samples[:, 1]-samples[:, 0])
         print(f'timing  {count}  world {total:.3f} us  empty {baseline:.3f} us  paired delta {delta:.3f} us  '
               f'load {os.getloadavg()[0]:.2f}')
+
+
+# --- S4: bounded work for wedged and resting voxel bodies ------------------------------------------------------------
+
+_MATERIAL = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
+             'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
+             'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
+             'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
+_BONE = [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920.}, {'id': 4, 'material': 'bone', 'densityKgPerM3': 1920.}]
+
+
+def _timed(world, ticks, before=None):
+    pub = native.Publication()
+    rows = []
+    for k in range(ticks):
+        if before:
+            before(k)
+        _, ms = world.tick_timed(pub, k + 1, False)
+        pub.take()
+        c = world.rigid.contacts()
+        rows.append((ms.get('rigid', 0.), c['stalls'], world.rigid.work()['passMax'], c['deepestMm']))
+    return rows
+
+
+def test_a_voxel_bar_wedged_in_its_slot_costs_bounded_work_keeps_its_overlap_and_sleeps():
+    """A 4 x 1 x 1 mm bone bar flush in a one-cell slot, twisted into both walls: position projections alternate
+    between the walls (the case that took 36 to 48 s per tick after a detachment on the intact start). The work budget
+    stops it where it stands: at most 128 re-scans per pass, no tick over 5 ms in the rigid family, the overlap no
+    larger than the twist made it, and the bar sleeps."""
+    labels = np.zeros((16, 16, 16), np.uint16)
+    labels[:, :, :6] = 2
+    labels[:, :7, 6:9] = 2
+    labels[:, 8:, 6:9] = 2
+    labels[6:10, 7, 6] = 4
+    world = native.World(native.Scene(labels, np.eye(4), _BONE, [], _MATERIAL, None, [0., 0., -G]))
+    cells = [int(np.ravel_multi_index((i, 7, 6), labels.shape)) for i in range(6, 10)]
+    world.rigid.make_body_from_cells(7, cells, {4: 1920.}, None, [0., 0., 0.], 0., .5)
+    start = time.perf_counter()
+    rows = _timed(world, 40, lambda k: k < 2 and world.rigid.load(7, (0., 0., 0.), (1e-5, 0., 2e-5)))
+    wall = time.perf_counter() - start
+    ms = np.asarray([r[0] for r in rows])
+    asleep = world.rigid.state(7)['asleep']
+    print(f'[S4 wedge] rigid ms max {ms.max():.3f} p50 {np.median(ms):.3f}; stalls {[r[1] for r in rows[:4]]}; pass max '
+          f'{max(r[2] for r in rows)}; deepest {max(r[3] for r in rows):.2e} mm; asleep {asleep}; wall {wall:.2f} s')
+    assert sum(r[1] for r in rows) > 0           # the budget engaged: this is the wedged case
+    assert max(r[2] for r in rows) <= 128 and ms.max() <= 5. and wall <= 10.
+    assert max(r[3] for r in rows) <= 5e-3 and asleep
+
+
+def test_ten_resting_bodies_cost_under_a_millisecond_while_material_is_cut_elsewhere():
+    """Ten one-cell fragments dropped on a floor rest and sleep; afterwards cuts elsewhere in the grid (every tick a
+    new edit) do not wake them or rebuild their support (only an edit inside a body's anatomy box re-checks it): the
+    rigid family's p95 is at most 1 ms."""
+    labels = np.zeros((32, 32, 16), np.uint16)
+    labels[:, :, :6] = 2
+    spots = [(4 + 3 * (n % 5), 6 + 4 * (n // 5)) for n in range(10)]
+    for i, j in spots:
+        labels[i, j, 8] = 4
+    world = native.World(native.Scene(labels, np.eye(4), _BONE, [], _MATERIAL, None, [0., 0., -G]))
+    for n, (i, j) in enumerate(spots):
+        world.rigid.make_body_from_cells(100 + n, [int(np.ravel_multi_index((i, j, 8), labels.shape))], {4: 1920.},
+                                         None, [0., 0., 0.], 0., .5)
+    settle = _timed(world, 20)
+    assert all(world.rigid.state(100 + n)['asleep'] for n in range(10))
+    cuts = lambda k: world.grid.clear_solid({'kind': 'box', 'centre': [28., 2. + .5 * k, 3.], 'axes': np.eye(3).tolist(),
+                                             'half': [.5, .25, .5]}, None)
+    rows = _timed(world, 40, cuts)
+    ms = np.asarray([r[0] for r in rows])
+    print(f'[S4 resting] settle rigid ms max {max(r[0] for r in settle):.3f}; ten asleep, cutting elsewhere: rigid ms '
+          f'p50 {np.median(ms):.4f} p95 {np.percentile(ms, 95):.4f} max {ms.max():.4f}')
+    assert all(world.rigid.state(100 + n)['asleep'] for n in range(10))
+    assert np.percentile(ms, 95) <= 1. and max(r[0] for r in settle) <= 5.

@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "archive.hpp"
+#include "attach.hpp"
 #include "pool.hpp"
 #include "soft_solver.hpp"
 
@@ -1987,6 +1988,61 @@ struct Soft::Impl {
     // SETTLE_PASSES. Velocities end at zero; the region is then at rest until something acts on it.
     static constexpr int SETTLE_PASSES = 32;
     static constexpr double SETTLE_FLOOR_MM = 1e-9;   // below the solve's noise on a stiff layer's micrometre sag
+    // ENTRY (attach.hpp): a component of the region with no far-field and no tied face, and with mass, has lost every
+    // support the detachment law knows unless a grasp holds it: hand it to the detachment family, which floods it with
+    // its own rules and makes a free one a rigid voxel body before it can enter a solve. True when any was taken (the
+    // region must then re-sync with the grid).
+    bool adopt_free(World& world, Region& R, int index) const {
+        auto* attach = world.find<Attach>();
+        if (!attach || R.pieces.empty()) return false;
+        bool any = false;
+        const auto& sh = scene->shape();
+        // Prescribed displacements and hold springs support a component as well (a clamped or held piece is no fragment).
+        std::vector<std::uint8_t> held(R.compPieces.size(), 0);
+        for (const auto& [id, row] : R.dirichlet)
+            for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) {
+                const Vec3 d = R.nodeRest[n] - row.box.centre;
+                bool in = true;
+                for (int a = 0; a < 3 && in; ++a) {
+                    const double along = physics::dot(d, row.box.axes[static_cast<std::size_t>(a)]);
+                    const double h = a == 0 ? row.box.half.x : a == 1 ? row.box.half.y : row.box.half.z;
+                    in = std::fabs(along) <= h;
+                }
+                if (in) held[static_cast<std::size_t>(R.component[n])] = 1;
+            }
+        for (const auto& [id, hold] : R.holds) {
+            const auto e = embed(R, hold.rest);
+            if (e.piece >= 0)
+                held[static_cast<std::size_t>(R.component[static_cast<std::size_t>(R.pieces[static_cast<std::size_t>(e.piece)].nodes[0])])] = 1;
+        }
+        for (std::size_t c = 0; c < R.compPieces.size(); ++c) {
+            const auto& members = R.compPieces[c];
+            bool supported = held[c] != 0;
+            double mass = 0.;
+            for (auto p : members) {
+                const auto& P = R.pieces[static_cast<std::size_t>(p)];
+                supported = supported || P.farFaces || P.tiedFaces;
+                mass += P.massKg;
+            }
+            if (supported || !(mass > 0.)) continue;
+            std::map<std::int64_t, std::uint64_t> bits;
+            for (auto p : members) {
+                const auto& P = R.pieces[static_cast<std::size_t>(p)];
+                const auto e = eijk(R, P.gid);
+                for (int x = 0; x < R.m; ++x)
+                    for (int y = 0; y < R.m; ++y)
+                        for (int z = 0; z < R.m; ++z) {
+                            if (!bit(P.bits, local(R, x, y, z))) continue;
+                            const std::int64_t i = e[0] * R.s + x / 4, j = e[1] * R.s + y / 4, k = e[2] * R.s + z / 4;
+                            if (i >= sh[0] || j >= sh[1] || k >= sh[2]) continue;
+                            bits[cell_of(i, j, k)] |= std::uint64_t(1) << (((x % 4) << 4) | ((y % 4) << 2) | (z % 4));
+                        }
+            }
+            any = attach->adopt(world, index, bits) || any;
+        }
+        return any;
+    }
+
     static constexpr double REST_MM = 1e-5;   // a quiet step moving no node farther than this returns the region to rest
     void settle(Region& R, const SoftParameters& params, Vec3 gravity, double dt, const MaterialGrid* grid = nullptr) {
         const double start = now_ms();
@@ -2672,7 +2728,10 @@ void Soft::after_hands(World& world, double dt) {
     impl_->maxElements = params_.maxElements;
     const Vec3 g = world.gravity();
     for (auto& R : impl_->regions) {
-        const bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
+        bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
+        // Pieces that came into the simulation (activation, growth, an edit) and have no support become fragments first.
+        if (changed && impl_->adopt_free(world, R, static_cast<int>(&R - impl_->regions.data())))
+            changed = impl_->sync_region(R, *grid) || changed;
         bool settled = false;
         if (R.pieces.empty()) R.settleDue = true;
         else if (R.settleDue) {
@@ -2728,6 +2787,7 @@ void Soft::settle(World& world, int region) {
     if (!grid) invalid("the world has no material grid");
     impl_->maxElements = params_.maxElements;
     if (impl_->sync_region(R, *grid)) R.pendingTopologyChange = true;
+    if (impl_->adopt_free(world, R, region) && impl_->sync_region(R, *grid)) R.pendingTopologyChange = true;
     impl_->settle(R, params_, world.gravity(), 1. / world.clock().rateHz, grid);
     R.report.settlePasses = R.settlePasses;
     R.report.settleMaxMm = R.settleMaxMm;

@@ -259,8 +259,62 @@ def _stats(values):
             'max': max(values) if values else None, 'mean': sum(values) / len(values) if values else None}
 
 
+def archive_sections(data):
+    """The sections of a physics world archive (world.hpp): {name: sha256 of the section's bytes}, families by name.
+
+    Lets a replay compare family by family, so a family the recording did not have (an optional family still in its
+    registration state is left out of an archive) is reported apart from the families it had."""
+    import hashlib
+    import struct
+    pos = 8 + 4   # magic, archive format
+
+    def u64(at):
+        return struct.unpack_from('<Q', data, at)[0]
+
+    def section(at):
+        n = u64(at)
+        tag = data[at + 8:at + 8 + n].decode()
+        at += 8 + n + 4
+        length = u64(at)
+        return tag, at + 8, at + 8 + length
+
+    out = {}
+    for _ in range(3):   # world, clock, hands
+        tag, body, end = section(pos)
+        out[tag] = hashlib.sha256(data[body:end]).hexdigest()
+        pos = end
+    tag, body, end = section(pos)
+    if tag != 'families':
+        raise ValueError('not a physics world archive: ' + tag)
+    count, at = u64(body), body + 8
+    for _ in range(count):
+        name, start, stop = section(at)
+        out['family:' + name] = hashlib.sha256(data[start:stop]).hexdigest()
+        at = stop
+    return out
+
+
+def expected_final(recording):
+    """The digest and sections a replay of ``recording`` must end on: the last rebaseline (``expected.json``, written by
+    ``--rebaseline`` when a declared change of the physics changes the session) or else the recorded final state."""
+    recording = Path(recording)
+    meta = json.loads((recording / 'recording.json').read_text())
+    expected = recording / 'expected.json'
+    if expected.exists():
+        entry = json.loads(expected.read_text())['baselines'][-1]
+        return entry['digest'], entry['sections'], 'rebaseline ' + entry['commit']
+    return meta['finalDigest'], archive_sections((recording / 'final.bin').read_bytes()), 'recorded'
+
+
+def compare_sections(expected, got):
+    """(matches, differing, extra): every expected section equal; ``extra`` are families the expectation lacks."""
+    differing = sorted(k for k in expected if got.get(k) != expected[k])
+    extra = sorted(k for k in got if k not in expected)
+    return not differing, differing, extra
+
+
 def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True):
-    """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest)."""
+    """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
     import pickle
     import time
     from resectionlab import physics_world
@@ -336,8 +390,22 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             row['soft'] = soft
             if world.contact is not None:
                 row['contact'] = world.contact.timing()
+            if world.attach is not None:
+                rep = world.attach.report()
+                row['attach'] = {k: rep[k] for k in ('freed', 'entering', 'adopted', 'shared', 'adoptMs', 'ms') if k in rep}
+                bodies = []
+                for d in world.attach.detachments():
+                    try:
+                        state = world.rigid.state(d['body'])
+                    except Exception:
+                        continue
+                    bodies.append({'body': d['body'], 'entered': d.get('entered', False), 'asleep': state['asleep'],
+                                   'position': state['position'], 'speed': sum(v * v for v in state['velocity']) ** .5})
+                if bodies:
+                    row['bodies'] = bodies
+                    row['rigidStalls'] = world.rigid.contacts()['stalls']
         ticks.append(row)
-    return ticks, world.digest(), meta['finalDigest']
+    return ticks, world.digest(), meta['finalDigest'], world.snapshot()
 
 
 def summarize_replay(ticks):
@@ -366,16 +434,47 @@ def summarize_replay(ticks):
     return out
 
 
-def run_replay(recording, workers, permute, restore_at, repeat):
+def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None):
     runs = []
+    digest_expected, sections_expected, source = expected_final(recording)
     for _ in range(max(1, repeat)):
-        ticks, digest, recorded = replay_once(recording, workers, permute, restore_at)
-        runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks)})
+        ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at)
+        sections = archive_sections(final)
+        ok, differing, extra = compare_sections(sections_expected, sections)
+        runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks), 'sections': sections,
+                     'sectionsMatch': ok, 'differing': differing, 'extra': extra})
     import os
     report = {'schema': 'resectionlab.native-replay.v1', 'recording': str(recording), 'workers': workers,
               'permute': permute, 'restoreAt': restore_at, 'repeat': len(runs), 'loadAverage': os.getloadavg(),
-              'recordedDigest': recorded, 'digests': [r['digest'] for r in runs],
-              'matches': all(r['digest'] == recorded for r in runs)}
+              'recordedDigest': recorded, 'expectedDigest': digest_expected, 'expectedSource': source,
+              'digests': [r['digest'] for r in runs],
+              # Every section the expectation holds is reproduced; families it lacks (an optional family added since,
+              # in its registration state when the session was recorded) are listed apart and do not fail it.
+              'matches': all(r['sectionsMatch'] for r in runs) and len({r['digest'] for r in runs}) == 1,
+              'exactDigest': all(r['digest'] == digest_expected for r in runs),
+              'differingSections': sorted({k for r in runs for k in r['differing']}),
+              'extraSections': sorted({k for r in runs for k in r['extra']})}
+    if rebaseline is not None:
+        import datetime
+        import subprocess
+        commit = subprocess.run(['git', 'rev-parse', '--short=8', 'HEAD'], cwd=ROOT, capture_output=True,
+                                text=True).stdout.strip()
+        dirty = bool(subprocess.run(['git', 'status', '--porcelain', '--', 'src/resectionlab/physics'], cwd=ROOT,
+                                    capture_output=True, text=True).stdout.strip())
+        if len({r['digest'] for r in runs}) != 1:
+            raise SystemExit('--rebaseline: the replays disagree; nothing written')
+        path = Path(recording) / 'expected.json'
+        book = json.loads(path.read_text()) if path.exists() else {
+            'schema': 'resectionlab.native-replay-expected.v1',
+            'baselines': [{'commit': 'recorded', 'digest': recorded, 'reason': 'the app session as recorded',
+                           'sections': archive_sections((Path(recording) / 'final.bin').read_bytes())}]}
+        book['baselines'].append({'commit': commit + ('+dirty' if dirty else ''), 'digest': runs[0]['digest'],
+                                  'date': datetime.datetime.now().isoformat(timespec='seconds'),
+                                  'reason': rebaseline, 'sections': runs[0]['sections'],
+                                  'previous': digest_expected})
+        path.write_text(json.dumps(book, indent=1))
+        report['rebaselined'] = book['baselines'][-1]['commit']
+        report['matches'] = True
     # Medians over runs of each phase/family statistic (the per-tick rows are those of the median-p95 run).
     import statistics
     phases = runs[0]['summary'].keys()
@@ -415,13 +514,18 @@ def main(argv=None):
     parser.add_argument('--restore-at', type=int, default=None,
                         help='--replay: snapshot after this tick and continue in a fresh world restored from it')
     parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
+    parser.add_argument('--rebaseline', metavar='REASON', default=None,
+                        help='--replay: a declared change of the physics changed the session; append the replayed final '
+                             'state (digest, sections, commit id, reason) to RECORDING/expected.json beside the recorded '
+                             'one, and require it from then on')
     args = parser.parse_args(argv)
     if args.replay:
-        report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat)
+        report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
-        print(json.dumps({k: report[k] for k in ('matches', 'digests', 'recordedDigest', 'loadAverage', 'median')},
-                         indent=1))
+        print(json.dumps({k: report[k] for k in ('matches', 'exactDigest', 'differingSections', 'extraSections',
+                                                 'digests', 'expectedDigest', 'expectedSource', 'loadAverage',
+                                                 'median') if k in report}, indent=1))
         return 0 if report['matches'] else 1
     if args.native:
         report = run_native(args.package, args.seconds)

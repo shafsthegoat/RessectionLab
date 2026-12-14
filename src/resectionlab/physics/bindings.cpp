@@ -1038,6 +1038,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
                                              py::arg("impulseNs")=xyz(j.impulseNs), py::arg("external")=j.external));
                 return py::dict(py::arg("deepestMm")=r.deepest(), py::arg("impulses")=impulses, py::arg("stalls")=r.stalls());
             })
+            .def("work", [](const Rigid& r) {
+                // The last tick's collision work (derived, not archived; S4 work budget).
+                const auto& k = r.work();
+                return py::dict(py::arg("iterations")=k.iterations, py::arg("drifts")=k.drifts,
+                                py::arg("pairTests")=k.pairTests, py::arg("passMax")=k.passMax,
+                                py::arg("impulses")=k.impulses, py::arg("corrections")=k.corrections,
+                                py::arg("culled")=k.culled);
+            })
             .def("remove", &Rigid::remove)
             .def("load", [vec](Rigid& r, std::uint32_t id, Triple f, Triple t) { r.load_body(id, vec(f), vec(t)); },
                  py::arg("id"), py::arg("forceN") = Triple{}, py::arg("torqueNm") = Triple{})
@@ -1097,6 +1105,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     d["body"] = x.body; d["tick"] = x.tick; d["group"] = x.group; d["soft"] = x.soft;
                     d["samples"] = x.samples; d["cells"] = x.cells; d["debris"] = x.debris; d["massKg"] = x.massKg;
                     d["velocity"] = py::make_tuple(x.velocity.x, x.velocity.y, x.velocity.z);
+                    d["entered"] = x.entered;
                     out.append(d);
                 }
                 return out;
@@ -1107,6 +1116,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["seeds"] = r.seeds; d["localComponents"] = r.localComponents; d["floods"] = r.floods;
                 d["floodedSamples"] = r.floodedSamples; d["freed"] = r.freed; d["debrisSamples"] = r.debrisSamples;
                 d["unweighted"] = r.unweighted; d["held"] = r.held; d["preexisting"] = r.preexisting; d["ms"] = r.ms;
+                d["entering"] = r.entering; d["adopted"] = r.adopted; d["shared"] = r.shared; d["adoptMs"] = r.adoptMs;
                 return d;
             });
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));

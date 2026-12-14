@@ -69,7 +69,10 @@
 // material and belongs to the static anatomy (grid owner 0) get a normal-only penalty k = ratio mu A / (4 height)
 // n n^T on their four nodes. Both carry the instantaneous modulus factor 1 + sum gamma_b r_b, as revision 4. A connected component with no support at all
 // is held where it is and counted; with mass it keeps its velocity (a piece cut free waits, as it was, for the
-// detachment family to make it a rigid body at the end of the tick: attach.hpp). An unloaded massless fragment that can satisfy all its unilateral
+// detachment family to make it a rigid body at the end of the tick: attach.hpp). On any change of a region's topology
+// (activation, growth, an edit) its components with mass and no far-field or tied face are first handed to the
+// detachment family (ENTRY, attach.hpp): a free one becomes a rigid voxel body before the step and never enters the
+// solve (an unsupported fleck the start left inside a newly active box, for example). An unloaded massless fragment that can satisfy all its unilateral
 // rows by rigid translation is carried to clearance. Opposing contacts still require an elastic solve.
 //
 // LOADS AND CONSTRAINTS (state, by id): point loads at a rest point (shape functions of the piece holding it); holds,

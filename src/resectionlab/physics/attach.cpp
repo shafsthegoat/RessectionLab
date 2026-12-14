@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -67,6 +68,11 @@ std::int32_t Attach::group(std::int64_t cell, const MaterialGrid& grid) const {
     return -1 - grid.material_class(cell);
 }
 
+void Attach::before_hands(World&, double) {
+    report_.entering = report_.adopted = report_.shared = 0;
+    report_.adoptMs = 0.;
+}
+
 void Attach::after_families(World& world, double) { check(world); }
 
 void Attach::restored(World& world) {
@@ -78,11 +84,197 @@ void Attach::restored(World& world) {
     }
 }
 
+std::set<std::pair<std::int64_t, int>> Attach::held_samples(World& world) const {
+    // Held samples (any grasp point) keep their component.
+    std::set<std::pair<std::int64_t, int>> held;
+    if (const auto* grasp = world.find<Grasp>())
+        for (int slot = LEFT; slot <= RIGHT; ++slot)
+            for (const auto& p : grasp->hand(slot).points) held.insert({p.cell, p.sub});
+    return held;
+}
+
+Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int64_t cell0, int sub0,
+                                const std::unordered_set<std::int64_t>* local, bool atStart,
+                                const std::set<std::pair<std::int64_t, int>>& held,
+                                std::unordered_map<std::int64_t, std::uint64_t>& seen) const {
+    const auto& shape = scene_->shape();
+    const bool restrict = local != nullptr;
+    const auto* softFamily = world.find<Soft>();
+    const auto static_mask = [&](std::int64_t cell) -> std::uint64_t {
+        if (grid.owner(cell)) return 0;
+        if (!atStart) return grid.mask(cell);
+        if (startEmptied_.count(cell)) return 0;
+        const auto it = startMasks_.find(cell);
+        return it != startMasks_.end() ? it->second : grid.rest_mask(cell);
+    };
+    const auto neighbour = [&](std::int64_t cell, int axis, int dir) -> std::int64_t {
+        auto ijk = grid.index(cell);
+        ijk[static_cast<std::size_t>(axis)] += dir;
+        if (ijk[static_cast<std::size_t>(axis)] < 0 || ijk[static_cast<std::size_t>(axis)] >= shape[static_cast<std::size_t>(axis)]) return -1;
+        return grid.cell_of(ijk[0], ijk[1], ijk[2]);
+    };
+    Component C;
+    C.group = group(cell0, grid);
+    const auto* softIn = scene_->soft();
+    const SoftRegionInput* region = C.group >= 0 && softIn ? &softIn->regions[static_cast<std::size_t>(C.group)] : nullptr;
+    const Vec3 origin = scene_->to_ras(Vec3{double(grid.index(cell0)[0]), double(grid.index(cell0)[1]), double(grid.index(cell0)[2])});
+    std::vector<std::pair<std::int64_t, int>> stack{{cell0, sub0}};
+    seen[cell0] |= std::uint64_t(1) << sub0;
+    std::unordered_map<std::int64_t, std::int32_t> groupOf;
+    const auto same = [&](std::int64_t cell) {
+        auto it = groupOf.find(cell);
+        if (it == groupOf.end()) it = groupOf.emplace(cell, group(cell, grid)).first;
+        return it->second == C.group;
+    };
+    while (!stack.empty()) {
+        const auto [cell, sub] = stack.back();
+        stack.pop_back();
+        auto& mine = C.bits[cell];
+        if (!mine && !restrict) {
+            const auto ijk = grid.index(cell);
+            if (norm(scene_->to_ras(Vec3{double(ijk[0]), double(ijk[1]), double(ijk[2])}) - origin) > params_.farMm) C.far = true;
+            // Material on the scene's boundary continues beyond it.
+            for (int a = 0; a < 3; ++a)
+                if (ijk[static_cast<std::size_t>(a)] == 0 || ijk[static_cast<std::size_t>(a)] == shape[static_cast<std::size_t>(a)] - 1) C.far = true;
+        }
+        mine |= std::uint64_t(1) << sub;
+        ++C.samples;
+        if (!restrict && C.samples > params_.farSamples) C.far = true;
+        if (C.far) break;
+        if (held.count({cell, sub})) C.holds = true;
+        for (int axis = 0; axis < 3; ++axis)
+            for (int dir : {-1, 1}) {
+                const auto s = step(sub, axis, dir);
+                const std::int64_t other = s.cellOffset ? neighbour(cell, axis, s.cellOffset) : cell;
+                if (other < 0) continue;
+                if (other != cell) {
+                    if (restrict && !local->count(other)) continue;
+                    const auto mask = static_mask(other);
+                    if (!((mask >> s.sub) & 1u)) continue;
+                    if (!same(other)) {
+                        // A face against a tied label's retained static cell attaches a layer.
+                        if (region && std::binary_search(region->tiedLabels.begin(), region->tiedLabels.end(), grid.label(other)) &&
+                            !(softFamily && softFamily->tie_released(C.group, cell)))
+                            C.tied = true;
+                        continue;
+                    }
+                } else if (!((static_mask(cell) >> s.sub) & 1u)) continue;
+                auto& seenBits = seen[other];
+                if ((seenBits >> s.sub) & 1u) continue;
+                seenBits |= std::uint64_t(1) << s.sub;
+                stack.push_back({other, s.sub});
+            }
+    }
+    return C;
+}
+
+void Attach::make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
+                       const std::optional<Vec3>& displacement) {
+    auto* rigid = world.find<Rigid>();
+    std::map<std::uint16_t, double> densities;
+    Vec3 first{};
+    double total = 0.;
+    for (auto c : cells) {
+        densities[grid.label(c)] = density_of_label_[grid.label(c)];
+        const auto mask = grid.mask(c);
+        for (int s = 0; s < GRID_SAMPLES; ++s)
+            if ((mask >> s) & 1u) {
+                const double m = density_of_label_[grid.label(c)];
+                first = first + m * grid.sample_centre(c, s);
+                total += m;
+            }
+    }
+    const Vec3 centroid = (1. / total) * first;
+    std::optional<Vec3> position;
+    if (displacement) position = centroid + *displacement;
+    while (rigid->bodies().count(nextId_) || nextId_ >= TOOL_OBSTACLE) nextId_ = nextId_ >= TOOL_OBSTACLE ? 1u << 20 : nextId_ + 1;
+    d.body = nextId_++;
+    // Rigid's mass integrates the voxel parts; the centre of mass equals the density-weighted sample centroid.
+    rigid->make_body_from_cells(d.body, cells, densities, position, d.velocity, 0., params_.friction);
+    d.cells = static_cast<std::int64_t>(cells.size());
+    d.massKg = rigid->body(d.body).mass;
+    ledger_.push_back(d);
+}
+
+void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells,
+                         std::int32_t group_, std::optional<Vec3>& displacement, Vec3& velocity) const {
+    const auto* soft = world.find<Soft>();
+    if (group_ < 0 || !soft) return;
+    // The density-weighted centroid of the cells (as make_body computes it) at its deformed position.
+    Vec3 first{};
+    double total = 0.;
+    for (auto c : cells) {
+        const auto mask = grid.mask(c);
+        for (int s = 0; s < GRID_SAMPLES; ++s)
+            if ((mask >> s) & 1u) {
+                first = first + density_of_label_[grid.label(c)] * grid.sample_centre(c, s);
+                total += density_of_label_[grid.label(c)];
+            }
+    }
+    const Vec3 centroid = (1. / total) * first;
+    displacement = soft->displacement_at(group_, {centroid})[0];
+    velocity = soft->velocity_at(group_, {centroid})[0];
+}
+
+bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_t, std::uint64_t>& bits) {
+    auto* grid = world.find<MaterialGrid>();
+    auto* rigid = world.find<Rigid>();
+    if (!grid || !rigid || bits.empty()) return false;
+    const double start = now_ms();
+    ++report_.entering;
+    const auto done = [&](bool made) {
+        report_.adoptMs += now_ms() - start;
+        return made;
+    };
+    // Whole cells only: a component sharing a cell with other retained material stays (nothing is cleared on entry).
+    std::vector<std::int64_t> cells;
+    for (const auto& [cell, b] : bits) {
+        if (!grid->valid(cell) || grid->owner(cell) || group(cell, *grid) != group_ || (grid->mask(cell) & b) != b)
+            return done(false);
+        if (grid->mask(cell) & ~b) {
+            ++report_.shared;
+            return done(false);
+        }
+        cells.push_back(cell);
+    }
+    // The detachment law's own flood decides: far field, a tied layer or a grasp keeps it.
+    std::unordered_map<std::int64_t, std::uint64_t> seen;
+    const auto& [cell0, mask0] = *bits.begin();
+    const auto C = flood(world, *grid, cell0, __builtin_ctzll(mask0), nullptr, false, held_samples(world), seen);
+    if (C.far || C.tied) return done(false);
+    if (C.holds || C.bits != bits) return done(false);   // held, or not the whole bond component: it stays
+    {
+        // Supported in the start's material: an edit freed it, and the check at the end of this tick takes it by the
+        // edit rules (debris, shared cells). ENTRY takes only what the start already left free.
+        std::unordered_map<std::int64_t, std::uint64_t> seenStart;
+        const auto before = flood(world, *grid, cell0, __builtin_ctzll(mask0), nullptr, true, held_samples(world), seenStart);
+        if (before.far || before.tied) return done(false);
+    }
+    for (auto c : cells)
+        if (!(density_of_label_[grid->label(c)] > 0.)) return done(false);
+    // Our own claims separate nothing else: a check that was current stays current.
+    const bool current = checkedValid_ && checked_ == grid->revision();
+    Detachment d;
+    d.tick = world.clock().ticks;
+    d.group = group_;
+    d.soft = group_ >= 0;
+    d.samples = C.samples;
+    d.entered = true;
+    std::optional<Vec3> displacement;
+    soft_motion(world, *grid, cells, group_, displacement, d.velocity);
+    make_body(world, *grid, d, cells, displacement);
+    if (current) checked_ = grid->revision();
+    ++report_.adopted;
+    return done(true);
+}
+
 void Attach::check(World& world) {
     auto* grid = world.find<MaterialGrid>();
     if (!grid) return;
     const double start = now_ms();
+    const auto entry = std::make_tuple(report_.entering, report_.adopted, report_.shared, report_.adoptMs);
     report_ = AttachReport();
+    std::tie(report_.entering, report_.adopted, report_.shared, report_.adoptMs) = entry;
     const auto& shape = scene_->shape();
     // --- the cells edited since the last check, and the deferred (held) components ---
     std::vector<std::int64_t> changed;
@@ -101,20 +293,13 @@ void Attach::check(World& world) {
     checkedValid_ = true;
     if (changed.empty()) return;
 
-    bool atStart = false;   // flood the start's material (time zero, static cells) instead of the current material
-    const auto static_mask = [&](std::int64_t cell) -> std::uint64_t {
-        if (grid->owner(cell)) return 0;
-        if (!atStart) return grid->mask(cell);
-        if (startEmptied_.count(cell)) return 0;
-        const auto it = startMasks_.find(cell);
-        return it != startMasks_.end() ? it->second : grid->rest_mask(cell);
-    };
     const auto neighbour = [&](std::int64_t cell, int axis, int dir) -> std::int64_t {
         auto ijk = grid->index(cell);
         ijk[static_cast<std::size_t>(axis)] += dir;
         if (ijk[static_cast<std::size_t>(axis)] < 0 || ijk[static_cast<std::size_t>(axis)] >= shape[static_cast<std::size_t>(axis)]) return -1;
         return grid->cell_of(ijk[0], ijk[1], ijk[2]);
     };
+    const auto static_mask = [&](std::int64_t cell) -> std::uint64_t { return grid->owner(cell) ? 0 : grid->mask(cell); };
     // --- seeds: retained static samples of the changed cells and their face neighbours ---
     std::set<std::int64_t> seedCells;
     for (auto cell : changed) {
@@ -139,75 +324,7 @@ void Attach::check(World& world) {
                     local.insert(grid->cell_of(i, j, k));
                 }
     }
-    // Held samples (any grasp point) keep their component.
-    std::set<std::pair<std::int64_t, int>> held;
-    if (const auto* grasp = world.find<Grasp>())
-        for (int slot = LEFT; slot <= RIGHT; ++slot)
-            for (const auto& p : grasp->hand(slot).points) held.insert({p.cell, p.sub});
-
-    struct Component {
-        std::int32_t group = 0;
-        std::map<std::int64_t, std::uint64_t> bits;   // ascending cells
-        std::int64_t samples = 0;
-        bool far = false, tied = false, holds = false;
-    };
-    const auto* softFamily = world.find<Soft>();
-    // Flood the bonded component of (cell, sub). ``inside``: restrict to the local box (no far-field test).
-    const auto flood = [&](std::int64_t cell0, int sub0, bool restrict, std::unordered_map<std::int64_t, std::uint64_t>& seen) {
-        Component C;
-        C.group = group(cell0, *grid);
-        const auto* softIn = scene_->soft();
-        const SoftRegionInput* region = C.group >= 0 && softIn ? &softIn->regions[static_cast<std::size_t>(C.group)] : nullptr;
-        const Vec3 origin = scene_->to_ras(Vec3{double(grid->index(cell0)[0]), double(grid->index(cell0)[1]), double(grid->index(cell0)[2])});
-        std::vector<std::pair<std::int64_t, int>> stack{{cell0, sub0}};
-        seen[cell0] |= std::uint64_t(1) << sub0;
-        std::unordered_map<std::int64_t, std::int32_t> groupOf;
-        const auto same = [&](std::int64_t cell) {
-            auto it = groupOf.find(cell);
-            if (it == groupOf.end()) it = groupOf.emplace(cell, group(cell, *grid)).first;
-            return it->second == C.group;
-        };
-        while (!stack.empty()) {
-            const auto [cell, sub] = stack.back();
-            stack.pop_back();
-            auto& mine = C.bits[cell];
-            if (!mine && !restrict) {
-                const auto ijk = grid->index(cell);
-                if (norm(scene_->to_ras(Vec3{double(ijk[0]), double(ijk[1]), double(ijk[2])}) - origin) > params_.farMm) C.far = true;
-                // Material on the scene's boundary continues beyond it.
-                for (int a = 0; a < 3; ++a)
-                    if (ijk[static_cast<std::size_t>(a)] == 0 || ijk[static_cast<std::size_t>(a)] == shape[static_cast<std::size_t>(a)] - 1) C.far = true;
-            }
-            mine |= std::uint64_t(1) << sub;
-            ++C.samples;
-            if (!restrict && C.samples > params_.farSamples) C.far = true;
-            if (C.far) break;
-            if (held.count({cell, sub})) C.holds = true;
-            for (int axis = 0; axis < 3; ++axis)
-                for (int dir : {-1, 1}) {
-                    const auto s = step(sub, axis, dir);
-                    const std::int64_t other = s.cellOffset ? neighbour(cell, axis, s.cellOffset) : cell;
-                    if (other < 0) continue;
-                    if (other != cell) {
-                        if (restrict && !local.count(other)) continue;
-                        const auto mask = static_mask(other);
-                        if (!((mask >> s.sub) & 1u)) continue;
-                        if (!same(other)) {
-                            // A face against a tied label's retained static cell attaches a layer.
-                            if (region && std::binary_search(region->tiedLabels.begin(), region->tiedLabels.end(), grid->label(other)) &&
-                                !(softFamily && softFamily->tie_released(C.group, cell)))
-                                C.tied = true;
-                            continue;
-                        }
-                    } else if (!((static_mask(cell) >> s.sub) & 1u)) continue;
-                    auto& seenBits = seen[other];
-                    if ((seenBits >> s.sub) & 1u) continue;
-                    seenBits |= std::uint64_t(1) << s.sub;
-                    stack.push_back({other, s.sub});
-                }
-        }
-        return C;
-    };
+    const auto held = held_samples(world);
 
     // --- local components of the seeds ---
     std::unordered_map<std::int64_t, std::uint64_t> seenLocal;
@@ -219,7 +336,7 @@ void Attach::check(World& world) {
             if (!((mask >> sub) & 1u)) continue;
             ++report_.seeds;
             if ((seenLocal[cell] >> sub) & 1u) continue;
-            flood(cell, sub, true, seenLocal);
+            flood(world, *grid, cell, sub, &local, false, held, seenLocal);
             starts.push_back({cell, sub});
         }
     }
@@ -233,7 +350,7 @@ void Attach::check(World& world) {
     for (const auto& [cell, sub] : starts) {
         if (perGroup[group(cell, *grid)] < 2) continue;
         if ((seenGlobal[cell] >> sub) & 1u) continue;
-        auto C = flood(cell, sub, false, seenGlobal);
+        auto C = flood(world, *grid, cell, sub, nullptr, false, held, seenGlobal);
         ++report_.floods;
         report_.floodedSamples += C.samples;
         if (C.far || C.tied) continue;
@@ -241,9 +358,7 @@ void Attach::check(World& world) {
             // Detached by the edits only if it was attached in the start's material: an island the start already had (a
             // segmentation fleck inside another tissue, a piece the prepared start had separated) stays anatomy.
             std::unordered_map<std::int64_t, std::uint64_t> seenStart;
-            atStart = true;
-            const auto before = flood(cell, sub, false, seenStart);
-            atStart = false;
+            const auto before = flood(world, *grid, cell, sub, nullptr, true, held, seenStart);
             if (!before.far && !before.tied) {
                 ++report_.preexisting;
                 continue;
@@ -280,34 +395,9 @@ void Attach::check(World& world) {
         if (!debris.empty()) grid->clear_cells(debris);
         report_.debrisSamples += d.debris;
         if (cells.empty()) continue;
-        std::map<std::uint16_t, double> densities;
-        Vec3 first{};
-        double total = 0.;
-        for (auto c : cells) {
-            densities[grid->label(c)] = density_of_label_[grid->label(c)];
-            const auto mask = grid->mask(c);
-            for (int s = 0; s < GRID_SAMPLES; ++s)
-                if ((mask >> s) & 1u) {
-                    const double m = density_of_label_[grid->label(c)];
-                    first = first + m * grid->sample_centre(c, s);
-                    total += m;
-                }
-        }
-        const Vec3 centroid = (1. / total) * first;
-        std::optional<Vec3> position;
-        if (d.soft && soft) {
-            const auto u = soft->displacement_at(C.group, {centroid});
-            const auto v = soft->velocity_at(C.group, {centroid});
-            position = centroid + u[0];
-            d.velocity = v[0];
-        }
-        while (rigid->bodies().count(nextId_) || nextId_ >= TOOL_OBSTACLE) nextId_ = nextId_ >= TOOL_OBSTACLE ? 1u << 20 : nextId_ + 1;
-        d.body = nextId_++;
-        // Rigid's mass integrates the voxel parts; the centre of mass equals the density-weighted sample centroid.
-        rigid->make_body_from_cells(d.body, cells, densities, position, d.velocity, 0., params_.friction);
-        d.cells = static_cast<std::int64_t>(cells.size());
-        d.massKg = rigid->body(d.body).mass;
-        ledger_.push_back(d);
+        std::optional<Vec3> displacement;
+        if (soft) soft_motion(world, *grid, cells, C.group, displacement, d.velocity);
+        make_body(world, *grid, d, cells, displacement);
         ++report_.freed;
     }
     checked_ = grid->revision();   // our own clears and claims separate nothing else
@@ -356,11 +446,12 @@ void Attach::save(Writer& w) const {
         w.i64(d.debris);
         w.f64(d.massKg);
         w.vec3(d.velocity);
+        w.boolean(d.entered);
     }
 }
 
 void Attach::load(Reader& r, std::uint32_t version) {
-    if (version != 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach version");
+    if (version != 1 && version != 2) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach version");
     nextId_ = r.u32();
     deferred_.resize(r.count(8));
     for (auto& c : deferred_) c = r.i64();
@@ -375,6 +466,7 @@ void Attach::load(Reader& r, std::uint32_t version) {
         d.debris = r.i64();
         d.massKg = r.f64();
         d.velocity = r.vec3();
+        d.entered = version >= 2 ? r.boolean() : false;
     }
 }
 

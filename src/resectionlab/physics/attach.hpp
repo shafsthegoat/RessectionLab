@@ -27,6 +27,14 @@
 // (debris, never a body). A label without a density cannot become a body: the component stays and is counted.
 // A soft piece still bonded to supported soft material keeps its soft degrees of freedom (it hangs: a flap).
 //
+// ENTRY (S4). The same law applies wherever a piece comes into the simulation, not only after edits: when a soft
+// region activates or grows (soft.hpp), its new components that have no far-field face and no tied face are handed to
+// ``adopt``, which floods them with the rules above and makes every free one that was already free in the start's
+// material (an island the start left: no exemption here) a rigid voxel body at its current position carrying its
+// velocity (zero for a piece just admitted); a piece an edit freed is left to the check above. Nothing is cleared: no debris threshold applies (a one-cell fleck is a one-cell body) and a component sharing a cell
+// with other retained material stays where it is (counted as ``shared``), as do held and unweighted ones. A free piece
+// therefore never enters a soft solve. Recorded in the ledger with ``entered``.
+//
 // STATE: the next body id, the deferred (held) seeds and the ledger of detachments (archived). The last checked grid
 // revision is derived: a restored world takes its archived state as checked.
 //
@@ -37,6 +45,8 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -64,21 +74,26 @@ struct Detachment {
     std::int64_t samples = 0, cells = 0, debris = 0;
     double massKg = 0.;
     Vec3 velocity;                       // at detachment (mm/s)
+    bool entered = false;                // made a body on entering a soft region (ENTRY), not separated by an edit
 };
 
 struct AttachReport {
     std::int64_t seeds = 0, localComponents = 0, floods = 0, floodedSamples = 0, freed = 0, debrisSamples = 0,
                  unweighted = 0, held = 0, preexisting = 0;
-    double ms = 0.;
+    // ENTRY: components handed over by the soft family this tick, made bodies, and left because they share a cell with
+    // other retained material (the rest left are held, supported after all or unweighted).
+    std::int64_t entering = 0, adopted = 0, shared = 0;
+    double ms = 0., adoptMs = 0.;
 };
 
 class Attach final : public Family {
 public:
     explicit Attach(std::shared_ptr<const Scene> scene);
     std::string name() const override { return "attach"; }
-    std::uint32_t version() const override { return 1; }
+    std::uint32_t version() const override { return 2; }   // 2: the ledger's ``entered``
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
+    void before_hands(World& world, double dt) override;
     void after_families(World& world, double dt) override;
     void restored(World& world) override;
     void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;
@@ -89,8 +104,30 @@ public:
     const AttachReport& report() const { return report_; }
     // Run the check now (between ticks; the tick runs it at the end of every tick).
     void check(World& world);
+    // ENTRY: a soft region's component (retained sub-samples by source cell, all of bond group ``group``) entering the
+    // simulation. Returns true when it was made a rigid body (its cells are then owned by the body), at the region's
+    // displacement and velocity at its centroid, as a piece an edit freed.
+    bool adopt(World& world, std::int32_t group, const std::map<std::int64_t, std::uint64_t>& bits);
 
 private:
+    struct Component {
+        std::int32_t group = 0;
+        std::map<std::int64_t, std::uint64_t> bits;   // ascending cells
+        std::int64_t samples = 0;
+        bool far = false, tied = false, holds = false;
+    };
+    // Flood the bonded component of (cell0, sub0) with the SUPPORT rules; ``local`` restricts it to those cells (no
+    // far-field test); ``atStart`` floods the start's material instead of the current one.
+    Component flood(World& world, const MaterialGrid& grid, std::int64_t cell0, int sub0,
+                    const std::unordered_set<std::int64_t>* local, bool atStart,
+                    const std::set<std::pair<std::int64_t, int>>& held,
+                    std::unordered_map<std::int64_t, std::uint64_t>& seen) const;
+    std::set<std::pair<std::int64_t, int>> held_samples(World& world) const;
+    // A rigid voxel body of ``cells`` (whole cells), its density-weighted centroid moved by the soft displacement there.
+    void make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
+                   const std::optional<Vec3>& displacement);
+    void soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells, std::int32_t group,
+                     std::optional<Vec3>& displacement, Vec3& velocity) const;
     std::int32_t group(std::int64_t cell, const MaterialGrid& grid) const;
     std::shared_ptr<const Scene> scene_;
     AttachParameters params_;

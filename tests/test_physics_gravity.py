@@ -324,12 +324,18 @@ def test_a_tied_layer_hangs_from_the_bone_in_any_posture():
         r = soft.report('scalp')
         assert r['settlePasses'] >= 1 and r['converged'] and r['heldNodes'] == 0
         assert 0. < r['settleMaxMm'] < 1e-3      # a 22.5 MPa layer under its own weight barely moves
-    # Untied, it rests on the bone below it through the anatomy rows (stage 4), within the penetration gate.
+    # Untied, nothing attaches it: S4 (ENTRY, attach.hpp) makes it a fragment when its region activates, a rigid voxel
+    # body of its 256 cells that rests on the bone within the penetration gate and sleeps (before S4 it rested on the
+    # bone as soft tissue through the anatomy rows).
     free, soft = tied_layer(tied=False)
     free.tick()
-    r = soft.report('scalp')
-    assert r['converged'] and r['anatomyActive'] > 0 and r['anatomyPenetrationMm'] <= .1
-    assert r['anatomyForceN'] == pytest.approx(RHO * 8 * 8 * 4 * 1e-9 * G, rel=1e-3)
+    (d,) = free.attach.detachments()
+    assert d['entered'] and d['cells'] == 256 and d['massKg'] == pytest.approx(RHO * 8 * 8 * 4 * 1e-9, rel=1e-12)
+    assert soft.report('scalp')['elements'] == 0
+    for _ in range(10):
+        free.tick()
+    s = free.rigid.state(d['body'])
+    assert s['asleep'] and free.rigid.contacts()['deepestMm'] <= .1 and abs(s['position'][2] - 4.) <= .1
 
 
 def _profile(scene, engine, centre, outward):
@@ -611,6 +617,97 @@ def test_a_soft_fragment_cut_free_falls_to_the_cavity_floor_and_rests():
     print(f'[P3a soft fragment] {d["massKg"] * 1e3:.4f} g, velocity at detachment {d["velocity"]} mm/s; dropped '
           f'{drop:.4f} mm onto the kerf floor (1 mm), asleep {s["asleep"]}, deepest {world.rigid.contacts()["deepestMm"]:.2e} mm')
     assert drop == pytest.approx(1., abs=.1) and world.rigid.contacts()['deepestMm'] <= .1
+
+
+def _cube_world(island):
+    """The 6 mm brain cube of the test above in its 1 mm kerf; ``island``: the kerf is already empty in the start's
+    labels (an island the start left unsupported), else the cube is whole with the block. Region not yet declared."""
+    labels = np.zeros((24, 24, 24), np.uint16)
+    labels[:, :, :20] = 1
+    if island:
+        labels[8:16, 8:16, 8:16] = 0
+        labels[9:15, 9:15, 9:15] = 1
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO}]
+    soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [2e3], 'poissonRatio': .45, 'cellsPerElement': 2}]}
+    return native.World(native.Scene(labels, np.eye(4), regions, [], MATERIAL, soft, [0., 0., -G]))
+
+
+def _cut_shell(world):
+    for axis in range(3):
+        for side in (8., 15.):
+            centre, half = [11.5, 11.5, 11.5], [4., 4., 4.]
+            centre[axis], half[axis] = side, .5
+            world.grid.clear_solid({'kind': 'box', 'centre': centre, 'axes': AXES, 'half': half}, None)
+
+
+def _fall(world, d, ticks=40):
+    zs, asleep = [], None
+    for n in range(ticks):
+        world.tick()
+        s = world.rigid.state(d['body'])
+        zs.append(s['position'][2])
+        if asleep is None and s['asleep']:
+            asleep = n
+    return np.asarray(zs), asleep
+
+
+def test_a_piece_the_start_left_free_becomes_a_fragment_when_its_region_activates_as_if_cut_free():
+    """ENTRY (attach.hpp): the same cube, once an island of the start and once cut free by the kerf, becomes the same
+    rigid body: on the region's activation tick for the island (it never enters the soft solve), after the cut for the
+    other. Both fall the 1 mm to the kerf floor, rest and sleep."""
+    island = _cube_world(True)
+    island.soft.declare('brain', (12., 12., 12.), (9., 9., 8.))
+    island.tick()
+    (a,) = _detached(island)
+    assert a['entered'] and a['soft'] and a['cells'] == 216 and a['samples'] == 216 * 64 and a['debris'] == 0
+    assert island.attach.report()['adopted'] == 1
+    # The island's elements are not among the region's pieces: it never entered the solve.
+    gid = np.asarray(island.soft.pieces('brain')['gid'])
+    a_, b_, c_ = gid // 144, gid // 12 % 12, gid % 12
+    assert len(gid) and not np.any((a_ >= 4) & (a_ <= 7) & (b_ >= 4) & (b_ <= 7) & (c_ >= 4) & (c_ <= 7))
+    assert island.grid.removed_sub_samples == 0
+    cut = _cube_world(False)
+    cut.soft.declare('brain', (12., 12., 12.), (9., 9., 8.))
+    cut.tick()
+    _cut_shell(cut)
+    cut.tick()
+    (b,) = _detached(cut)
+    assert not b['entered'] and b['cells'] == 216 and b['massKg'] == pytest.approx(a['massKg'], rel=1e-12)
+    za, sleep_a = _fall(island, a)
+    zb, sleep_b = _fall(cut, b)
+    print(f'[S4 entry] island: drop {11.5 - za[-1]:.6f} mm, asleep after {sleep_a} ticks; cut free: drop '
+          f'{11.5 - zb[-1]:.6f} mm (from {b["velocity"]} mm/s), asleep after {sleep_b} ticks; deepest '
+          f'{island.rigid.contacts()["deepestMm"]:.2e} / {cut.rigid.contacts()["deepestMm"]:.2e} mm')
+    assert 11.5 - za[-1] == pytest.approx(1., abs=.01) and za[-1] == pytest.approx(zb[-1], abs=1e-3)
+    assert sleep_a is not None and sleep_b is not None
+    # Rest is state: a restored copy of the island world continues identically.
+    snapshot = island.snapshot()
+    fresh = _cube_world(True)
+    fresh.restore(snapshot)
+    for w in (island, fresh):
+        w.tick()
+    assert fresh.digest() == island.digest()
+
+
+def test_a_one_cell_fleck_the_start_left_free_is_a_one_cell_body_never_debris():
+    """No size threshold deletes material on entry: an unsupported one-cell fleck becomes a one-cell body that falls
+    under the one gravity vector onto the floor, rests and sleeps; the soft region never solves it."""
+    labels = np.zeros((16, 16, 16), np.uint16)
+    labels[:, :, :6] = 1
+    labels[7, 7, 9] = 1                     # one cell, 3 mm above the floor
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO}]
+    soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [2e3], 'poissonRatio': .45, 'cellsPerElement': 1}]}
+    world = native.World(native.Scene(labels, np.eye(4), regions, [], MATERIAL, soft, [0., 0., -G]))
+    world.soft.declare('brain', (7., 7., 7.), (4., 4., 4.))
+    world.tick()
+    (d,) = _detached(world)
+    assert d['entered'] and d['cells'] == 1 and d['samples'] == 64 and d['debris'] == 0
+    assert d['massKg'] == pytest.approx(RHO * 1e-9, rel=1e-12) and world.grid.removed_sub_samples == 0
+    assert world.soft.report('brain')['maxDisplacementMm'] < 1.
+    z, asleep = _fall(world, d)
+    print(f'[S4 fleck] one-cell body fell {9. - z[-1]:.6f} mm, asleep after {asleep} ticks, deepest '
+          f'{world.rigid.contacts()["deepestMm"]:.2e} mm')
+    assert 9. - z[-1] == pytest.approx(3., abs=.01) and asleep is not None
 
 
 # --- stage 4: a flap hangs by its attachment ----------------------------------------------------------------------------

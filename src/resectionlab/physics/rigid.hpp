@@ -11,14 +11,25 @@
 // tool's position projections stop after 8 per collision pass (the tool may then overlap the body). A tool is in
 // contact within 1e-6 mm (the anatomy's skin stays 1e-8 mm), and any static obstacle (anatomy, plane, tool) within
 // 1e-7 s of conservative advance (a body rotating against it no longer shrinks its steps without end). A body taking more than 64 impulses from static
-// obstacles in one collision pass is brought to rest against them for the rest of the pass, and position projections
-// stop after 256 in one pass (a body wedged between obstacles keeps its overlap); both are counted in ``stalls``, as is
-// a pass that reaches 4096 collision iterations (it then drifts the rest of its interval: the tick never fails).
+// obstacles in one collision pass is brought to rest against them for the rest of the tick (S4), and position projections
+// stop after 256 in one pass (a body wedged between obstacles keeps its overlap); both are counted in ``stalls``.
+//
+// WORK BUDGET (S4). A collision pass (two per substep) does at most 32 re-scans before the bodies whose gaps limited
+// its last advance are stopped where they stand and at most 128 before every dynamic body is. A stopped body stands
+// still for the rest of the tick (velocity and spin zero, no gravity kick, no re-scan or position projection against
+// static obstacles; a moving body that strikes it frees it), so the fallback keeps the no-penetration guarantee and a
+// wedged body keeps its overlap (counted in ``stalls``; the tick never fails and never does unbounded work). A body rotating in multi-point contact
+// on a voxel staircase otherwise advances by ever smaller conservative steps. SLEEP: a dynamic body is quiet in a tick
+// when it ends it slower than 1e-6 mm/s, or when static obstacles pushed it and it moved less than 1e-3 mm over the
+// tick (centre plus rotation times its radius); quiet for 0.05 s it sleeps. A sleeping body wakes when an edit leaves
+// nothing within 1e-2 mm of it (the budget may stop a body micrometres above its support). Shape pairs whose gap is
+// provably beyond everything a pass compares it with are skipped (a face-axis bound on the box-box gap).
 #pragma once
 
 #include "grid.hpp"
 
 #include <map>
+#include <set>
 
 namespace resectionlab::physics {
 
@@ -90,6 +101,10 @@ public:
     // Resting-contact stalls of the last tick (a body brought to rest after 64 impulses from static obstacles in one
     // collision pass; derived, not archived).
     std::int64_t stalls() const { return stalls_; }
+    // Work of the last tick (derived, not archived): collision iterations (re-scans), drifts (conservative advances),
+    // shape-pair tests and the most iterations of one collision pass.
+    struct Work { std::int64_t iterations = 0, drifts = 0, pairTests = 0, passMax = 0, impulses = 0, corrections = 0, culled = 0; };
+    const Work& work() const { return work_; }
     void remove(std::uint32_t id);
     const RigidBody& body(std::uint32_t id) const { return bodies_.at(id); }
     void load_body(std::uint32_t id, Vec3 forceN, Vec3 torqueNm);
@@ -120,12 +135,17 @@ private:
     std::vector<RigidBody> tools_;                  // this tick's tool obstacles (derived from the hands, never archived)
     void tool_obstacles(World& world);
     RigidBody& anatomy(const RigidBody&, double seconds, const MaterialGrid&);
+    void anatomy_box(const RigidBody&, double seconds, std::array<std::int64_t,3>& lo, std::array<std::int64_t,3>& hi) const;
+    bool grid_supported(const RigidBody&, const MaterialGrid&);
+    std::map<std::uint32_t, std::uint64_t> supportedAt_;   // derived: grid revision of each sleeping body's support check
     std::map<std::uint32_t, Hinge> hinges_;
     void constrain(double duration, bool first = false);
     void align(double h);
     void collide(double seconds);
     double deepest_ = 0.;
     std::int64_t stalls_ = 0;
+    Work work_;
+    std::set<std::uint32_t> frozen_;   // bodies the work budget stopped for the rest of this tick (derived)
     std::vector<RigidImpulse> impulses_;
     World& world_;
     std::uint32_t steps_;

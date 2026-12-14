@@ -12,6 +12,9 @@ void require(bool ok, const char* why) {
 }
 bool finite(Vec3 v) { return std::isfinite(dot(v, v)); }
 Quat conjugate(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
+double dot4(Quat a, Quat b) { return a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w; }
+constexpr double REST_TICK_MM = 1e-3;
+constexpr double WAKE_BAND = 1e-2;      // S4: a sleeping body whose support is farther than this after an edit wakes   // S4: travel of a body in static contact over one tick below which it is quiet
 Vec3 mul(const Tensor& t, Vec3 v) { return {dot(t[0], v), dot(t[1], v), dot(t[2], v)}; }
 
 Tensor invert(const Tensor& t) {
@@ -199,6 +202,28 @@ Gap boxes(const OrientedBox& a, const OrientedBox& b) {
     auto p = norm(a.half) <= norm(b.half) ? a.centre : b.centre;
     p = face(a,face(b,p,best.normal),-1.*best.normal);
     best.point = .5*(p+face(b,p,best.normal));
+    return best;
+}
+
+// A lower bound of what ``boxes`` returns (the largest gap over its fifteen axes), from the six face axes alone, or
+// -inf for any other pair of shapes. A pair whose bound exceeds every threshold the collision pass compares the gap
+// with contributes nothing and is skipped (S4: the pass's result is the same, its work is not).
+double face_gap_bound(const Solid& a, const Solid& b) {
+    if (a.kind != SolidKind::Box || b.kind != SolidKind::Box) return -1e300;
+    const auto& A = a.box;
+    const auto& B = b.box;
+    const auto d = A.centre-B.centre;
+    const auto ha = halves(A), hb = halves(B);
+    double best = -1e300;
+    for (int k = 0; k < 3; ++k) {
+        double ra = 0., rb = 0.;
+        for (int i = 0; i < 3; ++i) {
+            rb += hb[i]*std::abs(dot(A.axes[k],B.axes[i]));
+            ra += ha[i]*std::abs(dot(B.axes[k],A.axes[i]));
+        }
+        best = std::max(best, std::abs(dot(A.axes[k],d))-ha[k]-rb);
+        best = std::max(best, std::abs(dot(B.axes[k],d))-hb[k]-ra);
+    }
     return best;
 }
 
@@ -471,19 +496,33 @@ void Rigid::make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cel
 
 // The centre sweeps a segment during a drift. Enclose it and the full rotational radius in voxel
 // coordinates. Cache only this exact query: a different path to a pose must never change the partition.
-RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid) {
+void Rigid::anatomy_box(const RigidBody& a, double h, std::array<std::int64_t,3>& lo,
+                        std::array<std::int64_t,3>& hi) const {
     const auto& scene = world_.scene();
     const auto x = scene.to_voxel(a.pose.position);
     const auto y = scene.to_voxel(a.pose.position+h*a.velocity);
     const auto& m = scene.inverse();
     const double start[]{x.x,x.y,x.z}, end[]{y.x,y.y,y.z};
-    Index lo, hi;
     for (int i = 0; i < 3; ++i) {
         const double r = (a.radius+skin)*norm(Vec3{m[4*i],m[4*i+1],m[4*i+2]})+.5;
         const double limit = scene.shape()[i];
         lo[i] = std::ceil(std::clamp(std::min(start[i],end[i])-r,-1.,limit));
         hi[i] = std::floor(std::clamp(std::max(start[i],end[i])+r,-1.,limit));
     }
+}
+
+bool Rigid::grid_supported(const RigidBody& b, const MaterialGrid& grid) {
+    const auto& floor = anatomy(b,0.,grid);
+    // Within WAKE_BAND: the work budget can stop a body a few micrometres above its support.
+    for (const auto& x : b.parts) for (const auto& y : floor.parts)
+        if (separation(posed_part(x,b.pose),y).distance <= WAKE_BAND) return true;
+    return false;
+}
+
+RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid) {
+    const auto& scene = world_.scene();
+    Index lo, hi;
+    anatomy_box(a, h, lo, hi);
     auto& cache = anatomy_[a.id];
     if (!cache.valid || cache.lo != lo || cache.hi != hi || cache.revision != grid.revision()) {
         std::vector<CellBits> samples;
@@ -647,28 +686,51 @@ void Rigid::collide(double remaining) {
     // in one call (the overlap then stays and is counted as a stall).
     constexpr int MAX_CORRECTIONS = 256;
     int corrections = 0;
+    // WORK BUDGET (S4). Conservative advancement of a body rotating in multi-point contact closes its gaps by a small
+    // fraction per step (the rotation bound exceeds the real closing speed), so its steps shrink toward MIN_STEP and a
+    // pass could take thousands of re-scans. After PASS_BUDGET collision iterations in one pass, the bodies whose gaps
+    // limited the last advance (or touched) are stopped where they are (velocity and spin zero for the rest of the pass,
+    // counted in ``stalls``); after PASS_LIMIT every dynamic body is stopped and the pass ends. A stopped body does not
+    // move, so the fallback never makes penetration; gravity gives it new velocity at the next kick.
+    constexpr int PASS_BUDGET = 32, PASS_LIMIT = 4 * PASS_BUDGET;
+    std::vector<std::uint32_t> blocked, lastBlocked;
+    bool fellBack = false;
+    const auto stop = [&](RigidBody& b) {
+        if (!dynamic(b) || b.asleep) return;
+        b.velocity = {};
+        b.momentum = {};
+        frozen_.insert(b.id);
+    };
     // The final pass at zero remaining time resolves impacts exactly on a substep boundary.
     for (int iteration = 0; ; ++iteration) {
-        // The tick must not fail: at the iteration limit the rest of the interval drifts without further collision
-        // work (counted as a stall; penetration may then remain and is reported by ``deepest``).
-        if (iteration >= 4096) {
+        ++work_.iterations;
+        work_.passMax = std::max<std::int64_t>(work_.passMax, iteration + 1);
+        // The tick must not fail and does no unbounded work.
+        if (iteration >= PASS_LIMIT) {
             ++stalls_;
-            if (remaining > 0.) {
-                for (auto& [id,b] : bodies_) drift(b,remaining);
-                align(remaining);
-            }
+            for (auto& [id,b] : bodies_) stop(b);
             break;
         }
+        if (iteration >= PASS_BUDGET && !lastBlocked.empty()) {
+            if (!fellBack) ++stalls_;
+            fellBack = true;
+            for (auto id : lastBlocked) stop(bodies_.at(id));
+        }
+        lastBlocked.clear();
+        blocked.clear();
         double step = remaining;
         bool changed = false;
         for (auto& entry : bodies_) {
             auto& a = entry.second;
             const auto id = a.id;
             if (!dynamic(a)) continue;
+            // A body the budget froze stands still for the rest of the tick: only moving bodies can still meet it.
+            const bool still = frozen_.count(id) != 0;
             const double spinA = rotation_speed(a);
             auto pair = [&](RigidBody& b) {
                 const auto other = b.id;
                 if (&b == &a || (dynamic(b) && other < id)) return;
+                if (still && (!dynamic(b) || frozen_.count(other))) return;
                 if (a.asleep && (b.asleep || b.motion == Motion::Static)) return;
                 const auto dv = a.velocity-b.velocity;
                 const auto dx = a.pose.position-b.pose.position;
@@ -680,23 +742,35 @@ void Rigid::collide(double remaining) {
                 const bool tool = other >= TOOL_OBSTACLE;
                 const double band = tool ? TOOL_BAND : skin;
                 auto visit = [&](Gap g) {
+                    ++work_.pairTests;
                     const double closing = -dot(dv,g.normal);
                     // Against a static obstacle an advance shorter than MIN_STEP is contact: a body rotating against
                     // it can otherwise shrink its conservative steps without end just above the band.
                     const bool stall = !dynamic(b) && closing+angular > 0 && g.distance/(closing+angular) < MIN_STEP;
                     if (g.distance > band && !stall) {
-                        if (closing+angular > 0) step = std::min(step,g.distance/(closing+angular));
+                        if (closing+angular > 0 && g.distance/(closing+angular) < remaining) {
+                            step = std::min(step,g.distance/(closing+angular));
+                            blocked.push_back(id);
+                            if (dynamic(b)) blocked.push_back(other);
+                        }
                         return;
                     }
+                    blocked.push_back(id);
+                    if (dynamic(b)) blocked.push_back(other);
                     deepest_ = std::max(deepest_,-g.distance);
                     const auto j = impact(a,b,g);
                     if (any_nonzero(j)) {
+                        ++work_.impulses;
+                        // Struck by a moving body: no longer standing still.
+                        frozen_.erase(id);
+                        if (dynamic(b)) frozen_.erase(other);
                         impulses_.push_back({id,other,g.point,.001*j,!dynamic(b)});
                         changed = true;
                         if (!dynamic(b) && ++staticHits[id] > STALL_IMPULSES) {
                             a.velocity = {};
                             a.momentum = {};
                             ++stalls_;
+                            frozen_.insert(id);   // S4: at rest against them for the rest of the tick
                         }
                     }
                     // In sustained rotating contact, bound additional surface travel before resampling.
@@ -706,6 +780,7 @@ void Rigid::collide(double remaining) {
                     if (g.distance < -skin && !changed && (!tool || toolCorrections < TOOL_CORRECTIONS) &&
                         corrections < MAX_CORRECTIONS) {
                         toolCorrections += tool;
+                        ++work_.corrections;
                         if (++corrections == MAX_CORRECTIONS) ++stalls_;
                         const double ma = 1./a.mass, mb = dynamic(b) ? 1./b.mass : 0.;
                         const auto correction = (-g.distance/(ma+mb))*g.normal;
@@ -714,6 +789,9 @@ void Rigid::collide(double remaining) {
                         changed = true;
                     }
                 };
+                // A shape pair whose gap provably exceeds the contact band, the stall test and the advance this pass
+                // can still make changes nothing: skip it (the bound is checked with a margin far above roundoff).
+                const double cull = std::max(band, (norm(dv)+angular)*std::max(remaining, MIN_STEP)) + 1e-9;
                 for (const auto& part : a.parts) {
                     const auto x = posed_part(part,a.pose);
                     if (b.plane) {
@@ -721,7 +799,11 @@ void Rigid::collide(double remaining) {
                         const auto p = support(x,-1.*n,0.);
                         visit({dot(p-b.pose.position,n),n,support(x,-1.*n,skin)});
                     }
-                    for (const auto& y : b.parts) visit(separation(x,posed_part(y,b.pose)));
+                    for (const auto& y : b.parts) {
+                        const auto posed = posed_part(y,b.pose);
+                        if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
+                        visit(separation(x,posed));
+                    }
                 }
             };
             for (auto& second : bodies_) pair(second.second);
@@ -731,13 +813,17 @@ void Rigid::collide(double remaining) {
                 if (grasp && grasp->hand(slot).body == id) continue;
                 pair(tool);
             }
-            if (grid && !a.asleep && !a.parts.empty()) pair(anatomy(a,remaining,*grid));
+            if (grid && !a.asleep && !still && !a.parts.empty()) pair(anatomy(a,remaining,*grid));
         }
+        std::sort(blocked.begin(), blocked.end());
+        blocked.erase(std::unique(blocked.begin(), blocked.end()), blocked.end());
+        lastBlocked.swap(blocked);
         if (changed) {
             constrain(0.);
             continue;
         }
         if (remaining == 0.) break;
+        ++work_.drifts;
         for (auto& [id,b] : bodies_) drift(b,step);
         align(step);
         remaining -= step;
@@ -786,6 +872,7 @@ void Rigid::after_hands(World& world, double dt) {
     impulses_.clear();
     deepest_ = 0.;
     stalls_ = 0;
+    work_ = Work();
     tools_.clear();
     if (bodies_.empty()) return;
     tool_obstacles(world);
@@ -794,14 +881,25 @@ void Rigid::after_hands(World& world, double dt) {
     for (auto& [id,b] : bodies_) {
         // An edit can take the support from under a sleeping fragment. Recheck on a cold cache
         // as well so restoring a snapshot between the edit and the next tick is equivalent.
+        // S4: only an edit inside the body's anatomy box can change the verdict, which is a function of the pose and
+        // the material there (established when the body fell asleep, or on a cold cache after a restore).
         if (b.asleep && b.gridSupport && grid) {
-            auto& cache = anatomy_[id];
-            if (!cache.valid || cache.revision != grid->revision()) {
-                const auto& floor = anatomy(b,0.,*grid);
-                bool supported = false;
-                for (const auto& x : b.parts) for (const auto& y : floor.parts)
-                    if (separation(posed_part(x,b.pose),y).distance <= skin) supported = true;
-                if (!supported) { b.asleep = false; b.quietSeconds = 0.; }
+            const auto it = supportedAt_.find(id);
+            bool check = it == supportedAt_.end();
+            if (!check && it->second != grid->revision()) {
+                const auto since = grid->changes_since(it->second);
+                Index lo, hi;
+                anatomy_box(b, 0., lo, hi);
+                check = since.overflow || std::any_of(since.cells.begin(), since.cells.end(), [&](std::int64_t cell) {
+                    const auto ijk = grid->index(cell);
+                    for (int i = 0; i < 3; ++i) if (ijk[i] < lo[i] || ijk[i] > hi[i]) return false;
+                    return true;
+                });
+                if (!check) it->second = grid->revision();
+            }
+            if (check) {
+                if (grid_supported(b, *grid)) supportedAt_[id] = grid->revision();
+                else { b.asleep = false; b.quietSeconds = 0.; supportedAt_.erase(id); }
             }
         }
         active |= b.motion != Motion::Static && !b.asleep;
@@ -818,26 +916,44 @@ void Rigid::after_hands(World& world, double dt) {
         j.speed = j.parent ? dot(a.omega()-body(j.parent).omega(),rotate(body(j.parent).pose.quaternion,j.axis))
                            : dot(a.omega(),j.axis);
     }
+    // REST (S4): the pose each awake body starts the tick from; a body that moved less than REST_TICK_MM over the tick
+    // (centre plus the arc of its farthest point) while static obstacles pushed it is quiet, as is one at rest by speed.
+    std::map<std::uint32_t, Pose> start;
+    for (const auto& [id,b] : bodies_) if (dynamic(b) && !b.asleep) start.emplace(id, b.pose);
+    frozen_.clear();
     const double h = dt/steps_;
     for (std::uint32_t i = 0; i < steps_; ++i) {
-        for (auto& [id,b] : bodies_) kick(b,world.gravity(),.5*h);
+        for (auto& [id,b] : bodies_) if (!frozen_.count(id)) kick(b,world.gravity(),.5*h);
         constrain(.5*h,i == 0);
         collide(h);
-        for (auto& [id,b] : bodies_) kick(b,world.gravity(),.5*h);
+        for (auto& [id,b] : bodies_) if (!frozen_.count(id)) kick(b,world.gravity(),.5*h);
         constrain(.5*h);
         collide(0.);
     }
     for (auto& [id,b] : bodies_) {
         if (dynamic(b) && !b.asleep) {
-            const bool stopped = norm(b.velocity)+norm(b.omega())*b.radius < 1e-6;
+            bool stopped = norm(b.velocity)+norm(b.omega())*b.radius < 1e-6;
+            if (!stopped && start.count(id)) {
+                const auto& p0 = start.at(id);
+                const double turn = 2.*std::acos(std::min(1., std::abs(dot4(p0.quaternion, b.pose.quaternion))));
+                stopped = norm(b.pose.position-p0.position)+turn*b.radius <= REST_TICK_MM &&
+                          std::any_of(impulses_.begin(), impulses_.end(),
+                                      [id=id](const auto& j) { return j.a == id && j.external; });
+            }
             const bool supported = stopped && std::any_of(impulses_.begin(), impulses_.end(),
                 [id=id](const auto& j) { return j.a == id || j.b == id; });
             b.quietSeconds = supported ? b.quietSeconds+dt : 0.;
             if (b.quietSeconds >= .05) {
                 b.gridSupport = std::any_of(impulses_.begin(),impulses_.end(),
                     [id=id](const auto& j) { return j.a == id && !j.b; });
-                b.asleep = true;
-                b.velocity = b.momentum = {};
+                supportedAt_.erase(id);
+                // A body resting on the grid sleeps only within WAKE_BAND of it (the check a later edit repeats).
+                if (b.gridSupport && grid && !grid_supported(b, *grid)) b.quietSeconds = 0.;
+                else {
+                    if (b.gridSupport && grid) supportedAt_[id] = grid->revision();
+                    b.asleep = true;
+                    b.velocity = b.momentum = {};
+                }
             }
         }
         b.force = b.torque = {};
@@ -917,6 +1033,7 @@ void Rigid::load(Reader& r, std::uint32_t v) {
     }
     bodies_.clear();
     anatomy_.clear();
+    supportedAt_.clear();
     const auto* grid = world_.find<MaterialGrid>();
     for (auto n = r.count(128); n; --n) {
         RigidBody b;
