@@ -432,7 +432,64 @@ struct Soft::Impl {
                         if (distance(element_centre(R, gid), tool) <= margin + radius) R.candidates.push_back(gid);
                     }
         };
-        for (const auto& tool : tools) include(tool);
+        // S5: the tools' elements are marked in a window of the element lattice (box and tool ranges), each tested once
+        // and emitted in gid order, instead of pushed per tool and sorted: the same sorted, unique candidates.
+        {
+            std::int64_t wlo[3], whi[3];   // half-open window
+            for (int a = 0; a < 3; ++a) {
+                wlo[a] = R.E[a];
+                whi[a] = 0;
+            }
+            for (auto gid : R.candidates) {
+                const auto e = eijk(R, gid);
+                for (int a = 0; a < 3; ++a) {
+                    wlo[a] = std::min(wlo[a], e[a]);
+                    whi[a] = std::max(whi[a], e[a] + 1);
+                }
+            }
+            std::vector<std::array<std::int64_t, 6>> ranges;
+            for (const auto& tool : tools) {
+                const Vec3 a = scene->to_voxel(tool.a), b = scene->to_voxel(tool.b);
+                const double x[] = {a.x, a.y, a.z}, y[] = {b.x, b.y, b.z};
+                std::array<std::int64_t, 6> rg{};
+                for (int axis = 0; axis < 3; ++axis) {
+                    const auto* v = inv.data() + 4 * axis;
+                    const double pad = (tool.radius + margin + radius) * norm(Vec3{v[0], v[1], v[2]});
+                    rg[axis] = static_cast<std::int64_t>(std::max(0., std::floor((std::min(x[axis], y[axis]) + .5 - pad) / R.s)));
+                    rg[3 + axis] = static_cast<std::int64_t>(std::min(double(R.E[axis]), std::ceil((std::max(x[axis], y[axis]) + .5 + pad) / R.s)));
+                    if (rg[3 + axis] > rg[axis]) {
+                        wlo[axis] = std::min(wlo[axis], rg[axis]);
+                        whi[axis] = std::max(whi[axis], rg[3 + axis]);
+                    }
+                }
+                ranges.push_back(rg);
+            }
+            if (wlo[0] < whi[0] && wlo[1] < whi[1] && wlo[2] < whi[2]) {
+                const std::int64_t W[3] = {whi[0] - wlo[0], whi[1] - wlo[1], whi[2] - wlo[2]};
+                std::vector<std::uint8_t> mark(static_cast<std::size_t>(W[0] * W[1] * W[2]), 0);
+                const auto at = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
+                    return static_cast<std::size_t>(((i - wlo[0]) * W[1] + (j - wlo[1])) * W[2] + (k - wlo[2]));
+                };
+                for (auto gid : R.candidates) {
+                    const auto e = eijk(R, gid);
+                    mark[at(e[0], e[1], e[2])] = 1;
+                }
+                for (std::size_t t = 0; t < tools.size(); ++t) {
+                    const auto& rg = ranges[t];
+                    for (auto i = rg[0]; i < rg[3]; ++i)
+                        for (auto j = rg[1]; j < rg[4]; ++j)
+                            for (auto k = rg[2]; k < rg[5]; ++k) {
+                                auto& m = mark[at(i, j, k)];
+                                if (!m && distance(element_centre(R, gid_of(R, i, j, k)), tools[t]) <= margin + radius) m = 1;
+                            }
+                }
+                R.candidates.clear();
+                for (auto i = wlo[0]; i < whi[0]; ++i)
+                    for (auto j = wlo[1]; j < whi[1]; ++j)
+                        for (auto k = wlo[2]; k < whi[2]; ++k)
+                            if (mark[at(i, j, k)]) R.candidates.push_back(gid_of(R, i, j, k));
+            }
+        }
         auto& ids = R.candidates;
         const auto& shape = scene->shape();
         if (R.emptyRevision != grid.revision()) {
