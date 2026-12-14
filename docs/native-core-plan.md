@@ -6,37 +6,51 @@ The Sandbox goal of December 14, 2026 requires zero Python inside the complete p
 4,671 functions per idle tick and 16,460 per cutting tick on the prepared PTNT_9458 start
 (`scripts/native_tick_trace.py`), and across the real tool matrix it executes 1,115 functions of 64 modules, about
 18,500 source lines. Moving stages one at a time inside that tick (the December 12 design below) reached 4 to 14 %
-native share and cannot reach zero, so the Sandbox gets one resident world instead:
+native share and cannot reach zero. About half of that code is also what the goal replaces: the voxel refusal contact,
+authored incision seams and hinge flaps, the current drill and kerf law, hydrostatic fluid and diameter-cubed
+bleeding. The owner's decision of December 14: do not port what will be replaced; keep what is worth retaining and
+build the replacements directly in C++, in the goal's order.
 
-* **One owner.** `resectionlab._physics_cpp` (`src/resectionlab/physics/`, built by
-  `python -m resectionlab.build_physics_native`) owns every mutable physical quantity and its own tick thread. Its
-  physics translation units include no Python header and reference no Python symbol (checked at build); only the
-  binding does. Python posts commands to a mailbox and reads published frames: I/O and thin bindings only.
-* **A versioned path, not a faster copy.** The world implements the laws of the Sandbox configuration
-  (`desktop/src/integrated-configuration.json` and the intact start's declarations) in its own deterministic
-  arithmetic. It does not reproduce the Python engine's state ids; the Python engine is unchanged, replays every old
-  recording, and is the reference each ported law is compared with (discrete outcomes exactly, continuous ones within
-  a declared tolerance, differences reviewed). A native recording is the baseline snapshot plus the command log with
-  the tick at which each command was applied; replay must give the same digest.
-* **One tick.** Commands drained at the tick boundary, hands left then right, then the families in a fixed order, then
-  the clock: exactly one period of 1/40 s, never shortened, skipped or rescaled. Pause freezes simulated time, Resume
-  re-anchors pacing, Reset restores the retained baseline snapshot.
-* **Publication.** After each tick the world publishes immutable frames and changed field ranges that the existing
-  stream writer encodes ([episode stream contract](episode-stream-contract.md)); the tick never waits on a reader.
+**One owner.** `resectionlab._physics_cpp` (`src/resectionlab/physics/`, built by
+`python -m resectionlab.build_physics_native`) owns every mutable physical quantity and its own tick thread. Its
+physics translation units include no Python header and reference no Python symbol (checked at build); only the
+binding does. Python posts commands to a mailbox and reads published frames: I/O and thin bindings only. The Python
+engine is unchanged, replays every old recording and stays the Sandbox's engine until the native world covers its
+tools; a Sandbox session runs on one or the other, never both, and no state is mirrored between them.
 
-| Unit | Laws ported (Python reference, executed lines) | State |
+**One tick.** Commands drained at the tick boundary, hands left then right, then the families in a fixed order, then
+the clock: exactly one period of 1/40 s, never shortened, skipped or rescaled. Pause freezes simulated time, Resume
+re-anchors pacing, Reset restores the retained baseline snapshot. A native recording is the baseline snapshot plus
+the command log with the tick at which each command was applied; replay must give the same digest.
+
+**One model.** Everything physical lives in one set of families that later phases extend rather than replace:
+
+| Family | Holds | Retained from the Python engine | Built new |
+| --- | --- | --- | --- |
+| Scene (immutable) | label grid in RAS+ millimetres, material table, registered pia, display embeddings, vessel centrelines, tool geometry, posture and the gravity vector | the prepared start as its only input | |
+| Hands and tools | goals, targets, tool bodies | goal vocabulary and steering caps | force-limited hand coupling, tool geometry as analytic solids (phases 2 and 3) |
+| Material grid | sub-cell occupancy of every source cell (4³ samples), ownership by body, the edit journal | the sub-cell field, the pia clip and the cavity-wall rows the renderer draws | cuts and removal by any tool's swept geometry under a material failure law (phase 2) |
+| Soft tissue | hexahedral elements over the active region, pieces by sub-cell connectivity, viscoelastic history | the Hex8 element, the declared moduli and Prony terms | contact loads, grasps, mass and gravity (phases 2 and 3) |
+| Rigid bodies | detached stiff components (bone flap, fragments), contact and impact | | phases 3 and 4 |
+| Structures | vessels and membranes embedded in the tissue | centrelines, lumen sections, arachnoid sheet | pressure network and wounds (phase 5) |
+| Fluid and heat | liquid in open space, heat in tissue and bone | the conserved integer ledger | transient transport, bleeding, calibrated bone work and heat (phases 4 and 5) |
+| Injury | dose ledgers per cell and vessel | the dose semantics | |
+
+**Order.** Real time, persistence and the architecture first; physical complexity after.
+
+| Unit | Content | State |
 | --- | --- | --- |
-| U0 foundation | scene, clock, hands and goal handling (`surgical_episode_loop.Goal`, `steer_pose`), tick thread, mailbox, pause/resume/reset, snapshot, digest, binding | in progress |
-| U1 contact | tool envelopes, occupancy, contact-limited motion, refusals, stationary instruments, injury booking (`surgical_engine` substep and effect paths, `surgical_world_clock`, `surgical_motion`, `surgical_occupancy`, `surgical_tool_profiles`; about 3,600) | not started |
-| U2 removal | sub-cell removal field, flat CUSA tip revision 3, pia-clipped material boundary, suction acquisition (`surgical_cusa_flat_tip`, `surgical_cusa_v4`, `surgical_removal_field`, `surgical_material_boundary`; about 2,000) | not started |
-| U3 mechanics | Hex8 revision 4 with persistence, tube and passive contact, pial boundary, holds and traction, coupling seam (`surgical_tissue_mechanics_v3/v4`, `surgical_passive_contact`, `surgical_pial_boundary`, `surgical_suction_traction`; about 4,500) | not started |
-| U4 vessels and membranes | rods, lumen, wounds, the current bleeding law, arachnoid (`surgical_vessel_*`, `surgical_vascular_graph`, `surgical_membranes`; about 1,800) | not started |
-| U5 fluid and shift | fluid law 4, irrigation, aspiration, debris, brain shift (`surgical_fluid_hydrostatic`, `surgical_fluid_container`, `surgical_brain_shift`, `surgical_effects`; about 2,900) | not started |
-| U6 exposure, bone, heat | scalp, bone and dura bodies, the current drill and kerf laws, bipolar heat (`surgical_operative_exposure`, `surgical_drilling_v2`, `surgical_bipolar_thermal`; about 1,300 plus the intact opening) | not started |
-| U7 the app on the native world | the bridge's episode on the runner, every published field, save and reopen, the tracing gate and the speed gates in the real app | not started |
+| U0 foundation | scene, clock, hands and goal handling, tick thread, mailbox, pause, resume, reset, snapshot, digest, binding | in progress |
+| U1 material grid | sub-cell occupancy with the pia clip, ownership, edit journal, wall and removed-cell rows equal to the Python field's for the same edits | not started |
+| U2 soft tissue | the retained Hex8 law and history on an active region with pieces; element and solve checked against the Python kernel; pial and deformation rows | not started |
+| U3 the app on the native world | the bridge's episode on the runner with the existing stream contract, Pause, Resume, Reset, the tracing gate and the speed gates measured in the real app at both sizes | not started |
+| Phase 2 | contact forces between tool solids and tissue, free cuts and CUSA removal by failure laws, grasps and holds anywhere, vessels and membranes, injury | not started |
+| Phase 3 | mass, inertia, one gravity vector, friction, impact, rigid bodies, hanging flaps, falling fragments | not started |
+| Phase 4 | kerfs, drilling, fracture, fragments, calibrated work and heat | not started |
+| Phase 5 | pressure-driven bleeding, transient fluid transport, coagulation, suction, irrigation | not started |
 
-Phases 2 to 5 of the goal then replace laws inside this world (free cuts and grasps, gravity and dynamics, bone,
-the wet field), each as a versioned declaration.
+Each unit is integrated into the app and benchmarked when it lands, and the Python code it supersedes for the Sandbox
+is retired once the native world is the Sandbox's engine.
 
 The sections below are the December 12 design for moving ownership stage by stage inside the Python tick. The
 material-field ownership built from it stays in use by the Python engine; its remaining units are not pursued.
