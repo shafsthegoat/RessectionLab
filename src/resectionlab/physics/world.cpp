@@ -2,6 +2,7 @@
 
 #include "contact.hpp"
 #include "grid.hpp"
+#include "rigid.hpp"
 #include "soft.hpp"
 
 #include <cmath>
@@ -174,6 +175,7 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
         params.gravity = world->gravity();
         soft->set_parameters(params);
     }
+    world->add_family(std::make_unique<Rigid>(*world));
     return world;
 }
 

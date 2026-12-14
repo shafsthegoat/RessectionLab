@@ -12,6 +12,7 @@
 
 #include "contact.hpp"
 #include "grid.hpp"
+#include "rigid.hpp"
 #include "pia_table.hpp"
 #include "soft.hpp"
 #include "runner.hpp"
@@ -864,6 +865,64 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def_property_readonly("sim_seconds", [](const World& w) { return w.clock().seconds(); })
         .def_property_readonly("rate_hz", [](const World& w) { return w.clock().rateHz; })
         .def_property_readonly("scene_digest", [](const World& w) { return w.scene().digest(); });
+
+    // --- R1: rigid bodies. Shapes in local coordinates, pose at the centre of mass. ---
+    {
+        using Triple = std::array<double, 3>;
+        const auto vec = [](Triple v) { return Vec3{v[0], v[1], v[2]}; };
+        py::class_<Rigid>(m, "Rigid")
+            .def("set_substep", &Rigid::set_substep)
+            .def("add", [vec](Rigid& r, std::uint32_t id, double mass, std::array<Triple,3> inertia,
+                              py::list parts, Triple position, std::array<double,4> quaternion, Triple velocity,
+                              Triple omega, double restitution, double friction, const std::string& motion) {
+                RigidBody b;
+                b.id = id;
+                b.mass = mass;
+                for (int i = 0; i < 3; ++i) b.inertia[i] = vec(inertia[i]);
+                if (motion == "static") b.motion = Motion::Static;
+                else if (motion == "kinematic") b.motion = Motion::Kinematic;
+                else if (motion != "dynamic") throw py::value_error("unknown motion");
+                b.pose = {vec(position), {quaternion[0], quaternion[1], quaternion[2], quaternion[3]}};
+                b.velocity = vec(velocity);
+                b.restitution = restitution;
+                b.friction = friction;
+                for (auto item : parts) {
+                    auto d = item.cast<py::dict>();
+                    if (d["kind"].cast<std::string>() == "sphere") {
+                        const auto c = vec3_of(d, "centre");
+                        Solid sphere;
+                        sphere.capsule = {c, c, d["radius"].cast<double>()};
+                        b.parts.push_back(sphere);
+                    } else b.parts.push_back(parse_solid(d));
+                }
+                r.add(std::move(b), vec(omega));
+            }, py::arg("id"), py::arg("mass"), py::arg("inertia"), py::arg("parts"),
+               py::arg("position") = Triple{}, py::arg("quaternion") = std::array<double,4>{0,0,0,1},
+               py::arg("velocity") = Triple{}, py::arg("omega") = Triple{}, py::arg("restitution") = 0.,
+               py::arg("friction") = 0., py::arg("motion") = "dynamic")
+            .def("remove", &Rigid::remove)
+            .def("load", [vec](Rigid& r, std::uint32_t id, Triple f, Triple t) { r.load_body(id, vec(f), vec(t)); },
+                 py::arg("id"), py::arg("forceN") = Triple{}, py::arg("torqueNm") = Triple{})
+            .def("target", [](Rigid& r, std::uint32_t id, py::dict pose) { r.target(id, tool_pose(pose)); })
+            .def("state", [](const Rigid& r, std::uint32_t id) {
+                const auto& b = r.body(id);
+                auto d = pose_dict(b.pose);
+                d["mass"] = b.mass;
+                py::list inertia;
+                for (auto row : b.inertia) inertia.append(xyz(row));
+                d["inertia"] = inertia;
+                d["velocity"] = xyz(b.velocity);
+                d["omega"] = xyz(b.omega());
+                d["momentumKgMS"] = xyz((.001*b.mass)*b.velocity);
+                d["angularMomentumKgM2S"] = xyz(1e-6*b.momentum);
+                d["kineticJ"] = b.kinetic_j();
+                d["asleep"] = b.asleep;
+                return d;
+            });
+        auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
+        world_class.def_property_readonly("rigid", [](World& w) { return w.find<Rigid>(); },
+                                          py::return_value_policy::reference_internal);
+    }
 
     // --- unit U1: the material grid of a World (tests and tools; the runner's world is reached through its fields) ---
     constexpr int contiguous = py::array::c_style | py::array::forcecast;
