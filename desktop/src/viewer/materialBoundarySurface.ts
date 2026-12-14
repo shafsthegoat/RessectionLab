@@ -1170,7 +1170,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const strict = (input.law ?? MATERIAL_BOUNDARY_LAW) === POLYTOPE_LAW;
   // An entry's calls (lattice edge ends, in call order) and triangles (indices into the calls), recorded as marched.
   const calls: number[] = [], callTris: number[] = [], ids = new Int32Array(64);
-  const call = (a: number, b: number) => { calls.push(a, b); return latticeVertex(a, b); };
+  const call = (a: number, b: number) => { if (wc) calls.push(a, b); return latticeVertex(a, b); };
   const march = (base: number) => {
     if (wc) {
       const held = wc.cubes.get(base);
@@ -1212,8 +1212,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         tri = [[ac, ad, bd], [ac, bd, bc]];
       }
       // The call index of each vertex of this tetrahedron (its calls are distinct edges).
-      const local = new Map<number, number>();
-      for (let k = first; k < calls.length / 2; k++) local.set(edgeVertex.get(edgeKey(Math.min(calls[2 * k], calls[2 * k + 1]), Math.max(calls[2 * k], calls[2 * k + 1]))), k);
+      const local = wc ? new Map<number, number>() : null;
+      if (local) for (let k = first; k < calls.length / 2; k++) local.set(edgeVertex.get(edgeKey(Math.min(calls[2 * k], calls[2 * k + 1]), Math.max(calls[2 * k], calls[2 * k + 1]))), k);
       // Orient out of the material: along (carved centroid - material centroid).
       let dx = 0, dy = 0, dz = 0;
       for (const i of out) { nodePosition(i, pa); dx += pa[0] / out.length; dy += pa[1] / out.length; dz += pa[2] / out.length; }
@@ -1223,8 +1223,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         const ux = VP[3 * q] - VP[3 * p], uy = VP[3 * q + 1] - VP[3 * p + 1], uz = VP[3 * q + 2] - VP[3 * p + 2];
         const wx = VP[3 * r] - VP[3 * p], wy = VP[3 * r + 1] - VP[3 * p + 1], wz = VP[3 * r + 2] - VP[3 * p + 2];
         const dot = (uy * wz - uz * wy) * dx + (uz * wx - ux * wz) * dy + (ux * wy - uy * wx) * dz;
-        if (dot >= 0) { raw.push(p, q, r); if (wc) callTris.push(local.get(p)!, local.get(q)!, local.get(r)!); }
-        else { raw.push(p, r, q); if (wc) callTris.push(local.get(p)!, local.get(r)!, local.get(q)!); }
+        if (dot >= 0) { raw.push(p, q, r); if (local) callTris.push(local.get(p)!, local.get(q)!, local.get(r)!); }
+        else { raw.push(p, r, q); if (local) callTris.push(local.get(p)!, local.get(r)!, local.get(q)!); }
       }
     }
   };

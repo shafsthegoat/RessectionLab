@@ -11,9 +11,11 @@ const waiting: Array<() => void> = [];
 channel.port1.onmessage = () => waiting.shift()?.();
 const yieldTask = () => new Promise<void>(resolve => { waiting.push(resolve); channel.port2.postMessage(0); });
 const post = ({seq, result, build, edits, oldestWaitMs}: MaterialBandPost) => {
+  const head = result.headCuts ?? [];
+  for(const cut of result.nativeUpdate?.head?.values()??[])if(cut)head.push(cut);
   const transfer = [result.positions, result.normals, result.owners, result.vertexNodes, result.vertexWeights, result.pialFace, result.pialBary, result.wall,
     result.nodes.positions, result.nodes.owners, result.patch.face, result.patch.bary, result.patch.triangles, result.patch.sourceFaces, result.hidden, result.carved.values, result.tint, result.tissue,
-    ...(result.headCuts ?? []).flatMap(c => [c.depth, c.total, c.opening.removed, ...Object.values(c.wall),
+    ...head.flatMap(c => [c.depth, c.total, c.opening.removed, ...Object.values(c.wall),
       ...c.patches.flatMap(p => [p.hidden, ...Object.values(p.patch)])]),
     ...(result.skin&&result.skinOwners&&result.wallOwners&&result.labelRestPositions?
       [result.skin,result.skinOwners,result.wallOwners,result.labelRestPositions]:[])]

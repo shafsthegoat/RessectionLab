@@ -2,6 +2,7 @@
  * source meshes supply only its two anatomical limits and the original faces at the rim.
  * Reuse the cortical band's tetrahedra, gradient normals, triangle subdivision and weld. */
 import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NORMAL_SIGMA, type BandBase, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
+import {cutRegions} from './nativeCutRegions.ts';
 import type {CutFaceKind} from './sourceCutFace.ts';
 
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
@@ -29,6 +30,36 @@ const inner = {scalp: 'skullOuter', bone: 'skullInner', dura: undefined} as cons
 /** Rasterize the actual sheet at fine sample columns. Keep its local indexed triangles as
  * well, with a reverse face map for hiding and replacing only the clipped source faces.
  * The prepared grid's outward axis is in voxel space (the RAS affine can be oblique). */
+// Cache the immutable source face lists in eight-cell bins. Avoid
+// scanning the full skin or both skull tables for every added row.
+const sheetBins=new WeakMap<Sheet,Map<number,number[]>>();
+function localFaces(sheet:Sheet,lattice:Lattice){
+  const {positions:p,triangles:t}=sheet;
+  const key=(x:number,y:number,z:number)=>(x*4096+y)*4096+z;
+  let bins=sheetBins.get(sheet);
+  if(!bins){
+    bins=new Map();sheetBins.set(sheet,bins);
+    const lo=[0,0,0],hi=[0,0,0];
+    for(let f=0;f<t.length;f+=3){
+      for(let a=0;a<3;a++){
+        const x=p[3*t[f]+a],y=p[3*t[f+1]+a],z=p[3*t[f+2]+a];
+        lo[a]=Math.floor(Math.min(x,y,z)/8);hi[a]=Math.floor(Math.max(x,y,z)/8);
+      }
+      for(let x=lo[0];x<=hi[0];x++)for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++){
+        const k=key(x,y,z);
+        let list=bins.get(k);
+        if(!list)bins.set(k,list=[]);
+        list.push(f);
+      }
+    }
+  }
+  const lo=lattice.size.map((_,a)=>Math.floor(lattice.coordinate(0,a)/8));
+  const hi=lattice.size.map((v,a)=>Math.floor(lattice.coordinate(v,a)/8));
+  const faces=new Set<number>();
+  for(let x=lo[0];x<=hi[0];x++)for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++)
+    for(const f of bins.get(key(x,y,z))??[])faces.add(f);
+  return Array.from(faces).sort((a,b)=>a-b);
+}
 function sheetSection(sheet: Sheet, lattice: Lattice, z: number, sign: number, centre: number) {
   const {positions: p, normals, triangles: t} = sheet, x = (z + 1) % 3, y = (z + 2) % 3;
   const nx = lattice.size[x], ny = lattice.size[y], n = lattice.n;
@@ -36,7 +67,7 @@ function sheetSection(sheet: Sheet, lattice: Lattice, z: number, sign: number, c
   const points: number[] = [], directions: number[] = [], triangles: number[] = [], faces: number[] = [];
   const remap = new Map<number, number>();
   const at = (i: number, a: number) => (p[i + a] + .5) * n - .5 - lattice.g0[a];
-  for (let f = 0; f < t.length; f += 3) {
+  for (const f of localFaces(sheet,lattice)) {
     const a = 3 * t[f], b = 3 * t[f + 1], c = 3 * t[f + 2];
     const ax = at(a,x), bx = at(b,x), cx = at(c,x);
     if (Math.max(ax,bx,cx) < 0 || Math.min(ax,bx,cx) >= nx) continue;
@@ -258,4 +289,59 @@ export function corticalRows(base: BandBase, rows: MaterialBoundaryRow[], bandMm
     }
   }
   return rows.filter(row=>near.has(row[0]));
+}
+
+/** One resident cut per overlapping set of sheet columns. A column owns the
+ * whole through-cut, even with a gap between label and registered sheet.
+ * Source faces and normals are immutable over the lifetime of the worker. */
+export class NativeHeadCuts {
+  private readonly layers = new Map<CutFaceKind,Set<number>>();
+  private readonly rows = new Map<number,MaterialBoundaryRow>();
+  private readonly baseline: Set<number>;
+  private readonly changed = new Set<number>();
+  private readonly axis:number;
+  private readonly base:BandBase;
+  private readonly source:HeadSource;
+  private readonly quantum:number;
+  private readonly held=new Map<string,number[]>();
+  constructor(base:BandBase, source:HeadSource, regions:{id:number;material:string;name:string}[], quantum:number) {
+    this.base=base;this.source=source;this.quantum=quantum;
+    this.baseline=new Set(source.baseline);
+    this.axis=[0,1,2].reduce((a,b)=>Math.abs(base.outward[a])>Math.abs(base.outward[b])?a:b);
+    for(const kind of ['scalp','bone','dura'] as const)
+      this.layers.set(kind,new Set(regions.filter(r=>headKind(r)===kind).map(r=>r.id)));
+  }
+  stage({set,drop}:{set:readonly MaterialBoundaryRow[];drop:readonly number[]}){
+    for(const c of drop)if(this.rows.delete(c))this.changed.add(c);
+    for(const row of set){
+      const [c,label,mask]=row;
+      if(this.baseline.has(c)||labelBoundaryRow(row))continue;
+      if((Array.isArray(mask)||row[4])&&Array.from(this.layers.values()).some(labels=>labels.has(label))){
+        this.rows.set(c,row);this.changed.add(c);
+      }else if(this.rows.delete(c))this.changed.add(c);
+    }
+  }
+  build(){
+    const delta=new Map<string,HeadCut|null>();
+    if(!this.changed.size)return delta;
+    const [,ny,nz]=this.base.shape,axis=this.axis;
+    const column=(c:number)=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz].filter((_,a)=>a!==axis);
+    const retired=new Set(this.held.keys());
+    for(const [kind,labels] of this.layers){
+      const cells=[];
+      for(const [c,row] of this.rows)if(labels.has(row[1]))cells.push(c);
+      for(const {keys} of cutRegions(cells,column,[4,4])){
+        const id=kind+'/'+keys[0],prior=this.held.get(id);
+        retired.delete(id);
+        if(prior&&prior.length===keys.length&&keys.every((c,i)=>prior[i]===c&&!this.changed.has(c)))continue;
+        const rows=keys.map(c=>this.rows.get(c)!);
+        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum):undefined;
+        if(result||prior)delta.set(id,result??null);
+        this.held.set(id,keys);
+      }
+    }
+    for(const key of retired){this.held.delete(key);delta.set(key,null);}
+    this.changed.clear();
+    return delta;
+  }
 }

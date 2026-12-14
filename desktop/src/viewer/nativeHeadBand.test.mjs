@@ -192,3 +192,29 @@ test('every signed wall and weld normal faces the bore or the round-ended kerf',
     }
   }
 });
+
+test('native head edit rebuilds only touched sheet openings through changes and reset',async()=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const twin={};
+  for(const [name,m] of Object.entries(source.sheets))twin[name]={
+    positions:Float32Array.from([...m.positions,...m.positions.map((v,i)=>i%3?v:v+16)]),
+    normals:Float32Array.from([...m.normals,...m.normals]),
+    triangles:Uint32Array.from([...m.triangles,...m.triangles.map(i=>i+m.positions.length/3)])};
+  const labels=new Uint16Array(28*12*14);labels.set(base.labels);labels.set(base.labels,16*12*14);
+  const init={...base,shape:[28,12,14],labels,regions,pial:null,pialRegions:[],head:{...source,sheets:twin,bandMm:2}};
+  const core=new MaterialBandCore(init),request=rows=>({rows,nativeFront:true,quantumMm:quantum,digest:'head'});
+  const distant=rows.map(([c,...rest])=>[c+16*12*14,...rest]);
+  const held=core.build(request(distant)).nativeUpdate.head;
+  assert.equal(held.size,3);
+  let previous=[];
+  for(const local of [rows,rows.filter(row=>row[0]%14!==7),rows,[]]){
+    const edit=core.apply({...request([]),set:local,drop:previous.map(row=>row[0])});
+    const full=new MaterialBandCore(init).build(request([...local,...distant]),{reference:true});
+    for(const [k,v] of edit.nativeUpdate.head){
+      assert.ok(Number(k.split('/')[1])<16*12*14);
+      if(v)held.set(k,v);else held.delete(k);
+    }
+    assert.deepEqual(held,full.nativeUpdate.head);
+    previous=local;
+  }
+});

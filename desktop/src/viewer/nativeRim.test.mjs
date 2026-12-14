@@ -68,3 +68,24 @@ for(const [len,r] of [[0,1.84],[1.66,1.42]])test('native '+(len?'capsule':'spher
   assert.ok(gap<1e-5 && front<.025 && surface<.003);
   for(const p of all)if(p.every(x=>Math.abs((x+.375)*4-Math.round((x+.375)*4))<1e-5))assert.ok(residual(p)<1e-5);
 });
+
+test('a local rim edit reuses the distant opening and equals a full native build',()=>{
+  const positions=Float32Array.from([...pial.positions,...pial.positions.map((x,i)=>i%3?x:x+24)]);
+  const normals=Float32Array.from([...pial.normals,...pial.normals]);
+  const triangles=Uint32Array.from([...pial.triangles,...pial.triangles.map(i=>i+pial.positions.length/3)]);
+  const scene={...init,pial:{positions,normals,triangles},shape:[48,16,16],labels:new Uint16Array(48*16*16).fill(7)};
+  const core=new MaterialBandCore(scene);
+  const distant=removal(0,1.42).map(([c,...fields])=>[c+24*256,...fields]);
+  const first=core.build(request(distant));
+  assert.equal(first.nativeUpdate.rebuiltRims,1);
+  let prior=[];
+  for(const local of [removal(0,1.31),removal(0,1.74),removal(1.66,1.42),[]]){
+    const delta=core.apply({...request([]),set:local,drop:prior.map(r=>r[0])});
+    const full=new MaterialBandCore(scene).build(request([...local,...distant]),{reference:true});
+    assert.equal(delta.nativeUpdate.rebuiltRims,local.length?1:0);
+    assert.equal(full.nativeUpdate.rebuiltRims,local.length?2:1);
+    for(const key of ['wall','positions','normals','owners','patch','hidden','nodes','vertexNodes','vertexWeights','pialFace','pialBary','tissue','tint'])
+      assert.deepEqual(delta[key],full[key],key);
+    prior=local;
+  }
+});

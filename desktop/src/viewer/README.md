@@ -132,7 +132,7 @@ including partially cleared cells. Cells outside the pia table use their full
 mask at rest. A cleared bit in one tissue cannot open a neighbouring layer.
 Python episodes retain the authored seam, flap, kerf and vacancy paths.
 
-[The native head band](nativeHeadBand.ts) uses one signed binary mask per
+[The native head band](nativeHeadBand.ts) uses one signed field per
 tissue. In the prepared grid, a sample outside that label takes the nearest
 sample of the same tissue along the dominant exterior axis, so an uncut
 surface sample stops the opening. Intersections with the source triangles
@@ -1068,9 +1068,14 @@ smoothed launch mesh. Colour, shadow and picking clip it in the same rest coordi
 interior tissue, which the distance wall supplies. Neither the source label mask nor measurement
 ownership changes. Inspection combines the drawn pieces on demand.
 
-Locality has limits. When a touched tile crosses the pia the worker rebuilds the common opening
-patch and weld, including the other open loops. The clip texture grows with padding and copies
-its prior extent on growth. The head fixture still takes the separate full sheet path. A new
+The [opening groups](nativeCutRegions.ts) join overlapping stencil boxes, in three dimensions
+for cortical tiles and in sheet columns per head tissue. A changed group rebuilds its complete
+closed loops, including any touching cuts. Distant clips and welds stay resident. Head clips
+query source triangles in eight-cell bins. The [cortical](nativeRim.test.mjs) and
+[head](nativeHeadBand.test.mjs) checks compare the held pieces with fresh full builds over
+growth and reset. Group discovery still visits all opening keys. A changed cortical opening
+reassembles the output arrays of all rim groups. The clip texture grows with padding and copies
+its prior extent on growth. A new
 transport or shift can require posing held pieces again. The complete FIELD buffer merge and
 individual-frame and input timings are covered in the
 [December 14 record](../../../docs/rehearsal-performance.md#native-cut-through-the-desktop-december-14).

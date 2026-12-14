@@ -2,7 +2,7 @@
 import {buildMaterialBand,labelBoundaryRow, MaterialBandBuilder, type BandBase, type BandEdit, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {PialDepthIndex} from './pialDepthIndex.ts';
-import {buildHeadCuts, corticalRows, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
+import {NativeHeadCuts, buildHeadCuts, corticalRows, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeFrontTiles, type NativeUpdate} from './nativeFrontTiles.ts';
 import type {Shape3} from './coordinates';
 
@@ -37,6 +37,7 @@ export class MaterialBandCore {
   constructor(init: MaterialBandInit) { this.init = init; this.regions = new Set(init.pialRegions); this.brain = brainLabelsOf(init.regions); }
   private builder?: MaterialBandBuilder;
   private native?: NativeFrontTiles;
+  private head?:NativeHeadCuts;
   private stagedNative=false;
   private nativeBuild?:MaterialBandBuilder['last'];
   private nativeTissue=new Map<number,MaterialBandCore['tissueHeld']>();
@@ -49,6 +50,11 @@ export class MaterialBandCore {
       this.tissueHeld=null;
       return part;
     });
+    if(this.head){
+      const start=performance.now();
+      result.nativeUpdate!.head=this.head.build();
+      result.stats.ms.total+=performance.now()-start;
+    }
     for(const [key,tile] of result.nativeUpdate!.tiles)if(!tile)this.nativeTissue.delete(key);
     this.nativeBuild={mode:result.nativeUpdate!.reset?'full':'local',cells:result.stats.rows,regionPoints:result.stats.latticePoints};
     return result;
@@ -65,10 +71,12 @@ export class MaterialBandCore {
   build(request: MaterialBandRequest, options: {reference?: boolean} = {}): MaterialBandResult {
     this.native=undefined;this.nativeTissue.clear();
     this.stagedNative=false;
-    if(request.nativeFront&&!this.init.head){
+    this.head=undefined;
+    if(request.nativeFront){
       const base=this.base();
       this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex);
-      this.native.stage({set:request.rows,drop:[]});
+      if(this.init.head)this.head=new NativeHeadCuts(base,this.init.head,this.init.regions,request.uncutQuantumMm??request.quantumMm);
+      this.stage({set:request.rows,drop:[],quantumMm:request.quantumMm,digest:request.digest});
       return this.finishNative(request.digest);
     }
     if (this.init.head) {
@@ -96,7 +104,7 @@ export class MaterialBandCore {
   }
   /** Stage row edits (lattice only) for the next `surfaceSteps`; edits staged before one surface are built together. */
   stage(edit: MaterialBandEdit) {
-    if(this.native){this.native.stage(edit);this.stagedNative=true;return;}
+    if(this.native){this.head?.stage(edit);this.native.stage(edit);this.stagedNative=true;return;}
     if (!this.builder) throw new Error('MATERIAL_BAND_NO_BASE: an edit needs a built band');
     this.builder.stage(edit);
   }

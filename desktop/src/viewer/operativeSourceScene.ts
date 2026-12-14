@@ -2815,7 +2815,7 @@ export class OperativeSourceScene {
     if(mb.patch)posePialPatch(mb.drawn.result,pial,mb.patch.geometry);
     if(mb.wall)posePialWeldInPlace(mb.wall.mesh.geometry,mb.drawn.result,pial);
   }
-  private readonly headPatches: {mesh: THREE.Mesh; geometry: THREE.BufferGeometry; original: THREE.BufferAttribute; patch: THREE.Mesh; sourceFaces: Uint32Array}[] = [];
+  private readonly headPatches: {key:string;hidden:Uint32Array;mesh: THREE.Mesh; geometry: THREE.BufferGeometry; original: THREE.BufferAttribute; patch: THREE.Mesh; sourceFaces: Uint32Array}[] = [];
   private readonly headInk = new Map<THREE.BufferGeometry, THREE.BufferAttribute>();
   private trimInk(kind: CutFaceKind, {axis,from,size,n,removed}: HeadCut['opening']) {
     for (const child of this.bodies.get(kind)?.lines.children ?? []) {
@@ -2831,11 +2831,11 @@ export class OperativeSourceScene {
       for (let k=0;k<t.length;k+=3) if (outside(t[k]) && outside(t[k+1]) && outside(t[k+2]))
         kept.push(t[k],t[k+1],t[k+2]);
       if (kept.length === t.length) continue;
-      this.headInk.set(g,g.index);
+      if(!this.headInk.has(g))this.headInk.set(g,g.index);
       g.setIndex(kept);
     }
   }
-  private readonly headWalls: Piece[] = [];
+  private readonly headWalls = new Map<string,{piece:Piece;kind:CutFaceKind;opening:HeadCut['opening']}>();
   private headPiece(sheet: HeadSheet) {
     const display = this.bodies.get(sheet === 'skin' ? 'scalp' : sheet === 'dura' ? 'dura' : 'bone');
     return (display?.displaced ? display.fixed : display?.intact)?.find(p => p.mesh.name.endsWith(':'+sheet));
@@ -2857,31 +2857,54 @@ export class OperativeSourceScene {
       geometry.setIndex(original);
     }
     this.headPatches.length = 0;
-    for (const piece of this.headWalls) {
+    for (const {piece} of this.headWalls.values()) {
       this.removePiece(piece,true);
       (piece.mesh.material as THREE.Material).dispose();
     }
-    this.headWalls.length = 0;
+    this.headWalls.clear();
   }
   private installHeadCuts(cuts: HeadCut[]) {
     this.clearHeadCuts();
-    for (const {kind, wall, patches, depth, total, rims, welded, opening} of cuts) {
-      this.trimInk(kind,opening);
+    this.updateHeadCuts(new Map(cuts.map(c=>[c.kind,c])));
+  }
+  private updateHeadCuts(delta:Map<string,HeadCut|null>) {
+    if(!delta.size)return;
+    // Several independent openings can share a source index. Restore only
+    // the changed patches. Keep the original for picks and the last reset.
+    for(let i=this.headPatches.length-1;i>=0;i--){
+      const {key,geometry,original,patch,hidden}=this.headPatches[i];
+      if(!delta.has(key))continue;
+      patch.removeFromParent();patch.geometry.dispose();
+      this.headPatches.splice(i,1);
+      if(!this.headPatches.some(p=>p.geometry===geometry))geometry.setIndex(original);
+      else hidePialTriangles(geometry.index!,original.array as Uint32Array,hidden,new Uint32Array());
+    }
+    for(const [key,cut] of delta){
+      const old=this.headWalls.get(key);
+      if(old){
+        this.removePiece(old.piece,true);
+        (old.piece.mesh.material as THREE.Material).dispose();
+        this.headWalls.delete(key);
+      }
+      if(!cut)continue;
+      const {kind,wall,patches,depth,total,rims,welded,opening}=cut;
       const layer = this.bodies.get(kind)?.intact[0]?.layer;
       if (!layer) continue;
       for (const {sheet,hidden,patch:part} of patches) {
-        const mesh = this.headPiece(sheet)?.mesh, original = mesh?.geometry.index;
+        const mesh = this.headPiece(sheet)?.mesh;
+        const held=this.headPatches.find(p=>p.mesh===mesh);
+        const original=held?.original??mesh?.geometry.index;
         if (!mesh || !original) continue;
         const triangles = original.array as Uint32Array;
         const patch = new THREE.Mesh(posePialPatch({patch:part},{geometry:mesh.geometry,triangles}),mesh.material);
         patch.name = 'source-native-patch:'+sheet;
         patch.castShadow = mesh.castShadow; patch.receiveShadow = mesh.receiveShadow;
         patch.customDepthMaterial = mesh.customDepthMaterial;
-        const index = new THREE.BufferAttribute(triangles.slice(),1);
+        const index = held ? mesh.geometry.index! : new THREE.BufferAttribute(triangles.slice(),1);
         hidePialTriangles(index,triangles,undefined,hidden);
         mesh.geometry.setIndex(index);
         mesh.add(patch);
-        this.headPatches.push({mesh,geometry:mesh.geometry,original,patch,sourceFaces:part.sourceFaces});
+        this.headPatches.push({key,hidden,mesh,geometry:mesh.geometry,original,patch,sourceFaces:part.sourceFaces});
       }
       const geometry = geometryOf(wall.positions,wall.normals,wall.wall);
       geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
@@ -2893,8 +2916,11 @@ export class OperativeSourceScene {
       piece.mesh.userData.rims = {rims,welded};
       piece.mesh.castShadow = false;
       piece.mesh.visible = this.visibility(layer);
-      this.headWalls.push(piece);
+      this.headWalls.set(key,{piece,kind,opening});
     }
+    for(const [g,index] of this.headInk)g.setIndex(index);
+    this.headInk.clear();
+    for(const {kind,opening} of this.headWalls.values())this.trimInk(kind,opening);
   }
   private dropMaterialBand() {
     this.clearHeadCuts();
@@ -2926,6 +2952,7 @@ export class OperativeSourceScene {
     const baseline = material.nativeBaselineRemoved;
     if (!baseline) return false;
     const edit=nativeBandEdits.get(material),mb=this.materialBand;
+    if(mb?.nativeFront&&mb.head&&material.nativeCutFront)return true;
     if(mb?.nativeFront&&mb.sentDigest===material.bandDigest)return false;
     const check=edit&&mb?.nativeFront&&mb.sentDigest===edit.base?edit.set:material.rows;
     const existing = new Set(baseline);
@@ -3001,11 +3028,11 @@ export class OperativeSourceScene {
     if (!prefetch && view?.episodeDisplay && mb.ahead.length) return;
     const {pialDistanceQuantumMm, bandDigest, materialBoundary} = material;
     if (bandDigest === mb.sentDigest) return;
-    const reference = mb.head || !!material.labelBoundary||materialBandReference();
+    const reference = mb.head&&!material.nativeCutFront || !!material.labelBoundary||materialBandReference();
     // Incremental protocol: edits go to the worker as they come (it merges those arriving during a build into the
     // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
     if (mb.inFlight && (reference || !mb.sentRows)) return;
-    const nativeFront=!!material.nativeCutFront&&!mb.head&&material.subSamplesPerAxis===4;
+    const nativeFront=!!material.nativeCutFront&&material.subSamplesPerAxis===4;
     if(nativeFront!==!!mb.nativeFront){mb.sentRows=null;mb.nativeFront=nativeFront;}
     const request: MaterialBandRequest = {nativeFront, get rows(){return material.rows;}, quantumMm: pialDistanceQuantumMm,
       uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
@@ -3050,7 +3077,7 @@ export class OperativeSourceScene {
       material.pialDistanceQuantumMm !== mb.target.material.pialDistanceQuantumMm || material.bandDigest === mb.sentDigest) return false;
     // Overlap native cortex work with modeled surface preparation. The ahead list
     // also prevents a temporary restore of the published view from undoing this edit.
-    if (material.nativeBaselineRemoved && (!view.episodeDisplay || mb.head || this.needsHeadBand(view, material))) return false;
+    if (material.nativeBaselineRemoved && (!view.episodeDisplay || mb.head!==this.needsHeadBand(view, material))) return false;
     mb.ahead.push(material.bandDigest);
     this.sendMaterialBand(material, view, true);
     return true;
@@ -3098,6 +3125,7 @@ export class OperativeSourceScene {
       const previous=prior.nativeUpdate;
       for(const [k,v] of previous.tiles)if(!update.tiles.has(k))update.tiles.set(k,v);
       for(const [k,v] of previous.clip)if(!update.clip.has(k))update.clip.set(k,v);
+      if(previous.head&&update.head)for(const [k,v] of previous.head)if(!update.head.has(k))update.head.set(k,v);
       update.reset=previous.reset;
       if(previous.rim&&!update.rim){update.rim=true;result={...prior,nativeUpdate:update,digest:result.digest,stats:result.stats};}
     }
@@ -3348,6 +3376,8 @@ export class OperativeSourceScene {
   }
   private installNativeTiles(mb:MaterialBandState,update:NonNullable<MaterialBandResult['nativeUpdate']>,spacing:number,layer:string,grid:BrainShiftGrid|null|undefined,transport?:CutBoundaryTransport){
     const held=mb.tiles??=new Map();
+    if(update.reset)this.clearHeadCuts();
+    if(update.head)this.updateHeadCuts(update.head);
     if(update.reset){
       for(const {piece} of held.values())this.removePiece(piece,true);
       held.clear();
