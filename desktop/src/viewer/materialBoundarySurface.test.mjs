@@ -939,9 +939,14 @@ test('label-boundary rows keep two independently clipped planes and give carried
   assert.ok(surface.carved.values.some(x=>x===1),'vacant material suppresses static rest occupancy');
 });
 
-test('native signed fronts reproduce a sphere within 0.05 mm and edits equal fresh builds', t=>{
+test('native signed fronts reproduce a sphere within 0.05 mm and edits equal fresh builds', async t=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
   const base={shape,n,spacingMm:1,labels:new Uint16Array(16**3).fill(7),pialRegions:new Set([7]),outward:[0,0,1]};
   const law='pia-clipped-v2', builder=new MaterialBandBuilder(base);
+  const init={...base,pial:null,pialRegions:[7],regions:[{id:7,name:'brain',material:'soft_tissue'}]};
+  const core=new MaterialBandCore(init),tiles=new Map();
+  const request=rows=>({rows,quantumMm:q,law,digest:'sphere',nativeFront:true});
+  core.build(request([]));
   let before=[], worst=0, samples=0;
   for(const r of [1.1,1.4,1.7,2]){
     const after=[];
@@ -958,6 +963,21 @@ test('native signed fronts reproduce a sphere within 0.05 mm and edits equal fre
     }
     const inc=builder.apply({...edits(before,after),quantumMm:q,law,nativeCortex:true});
     assertSameBand(buildMaterialBand({...base,rows:after,quantumMm:q,law}),inc,'native '+r);
+    const local=core.apply({...edits(before,after),quantumMm:q,law,digest:'change'});
+    const fresh=new MaterialBandCore(init).build(request(after));
+    for(const [k,tile] of local.nativeUpdate.tiles)if(tile)tiles.set(k,tile);else tiles.delete(k);
+    const expected=new Set(Array.from(inc.wall,v=>inc.positions.slice(3*v,3*v+3).join()));
+    const actual=new Set();
+    let indexCount=0;
+    for(const [k,tile] of tiles){
+      const other=fresh.nativeUpdate.tiles.get(k);
+      assert.deepEqual(BAND_ARRAYS(tile),BAND_ARRAYS(other));
+      assert.deepEqual(tile.tissue,other.tissue);
+      for(const v of tile.wall)actual.add(tile.positions.slice(3*v,3*v+3).join());
+      indexCount+=tile.wall.length;
+    }
+    assert.equal(indexCount,inc.wall.length);
+    assert.deepEqual(actual,expected);
     const p=inc.positions;
     for(const v of new Set(inc.wall)){
       worst=Math.max(worst,Math.abs(Math.hypot(p[3*v]-8,p[3*v+1]-8,p[3*v+2]-8)-r));
@@ -967,4 +987,54 @@ test('native signed fronts reproduce a sphere within 0.05 mm and edits equal fre
   }
   t.diagnostic(samples+' sphere vertices, worst error '+worst+' mm');
   assert.ok(samples>1000 && worst<.05);
+});
+
+test('native tiles keep distant chunks resident, weld across a seam and match fresh builds',async()=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const init={shape,n,spacingMm:1,labels,pialRegions:[7],regions:[{id:7,name:'brain',material:'soft_tissue'}],outward:normal,pial};
+  const request=rows=>({rows,quantumMm:q,law:'pia-clipped-v2',nativeFront:true,digest:'d'});
+  const core=new MaterialBandCore(init),first=rows(true);
+  let result=core.build(request(first)),before=first;
+  const held=new Map(result.nativeUpdate.tiles);
+  assert.ok(result.patch.triangles.length>0&&result.stats.weldTriangles>0);
+  const one=[id(2,2,2),7,[0,0],null,Buffer.from(new Int8Array(64).fill(-127)).toString('base64')];
+  const next=[one,...first];
+  for(const after of [next,first,first.slice(0,first.length/2),first,[]]){
+    const update=core.apply({...edits(before,after),quantumMm:q,law:'pia-clipped-v2',digest:'new'});
+    if(after===next){
+      assert.ok(update.nativeUpdate.tiles.size<=8);
+      assert.equal(update.nativeUpdate.rim,false);
+    }
+    if(update.nativeUpdate.rim)result=update;
+    for(const [k,t] of update.nativeUpdate.tiles)held.set(k,t);
+    const full=new MaterialBandCore(init).build(request(after));
+    assert.deepEqual(BAND_ARRAYS(result),BAND_ARRAYS(full));
+    for(const k of new Set([...held.keys(),...full.nativeUpdate.tiles.keys()])){
+      const a=held.get(k),b=full.nativeUpdate.tiles.get(k);
+      assert.equal(!!a,!!b);
+      if(a){assertSameBand(a,b,String(k));assert.deepEqual(a.tissue,b.tissue);}
+    }
+    before=after;
+  }
+});
+
+test('native rest clip is shared by lamp, colour and picks, including growth and reset',async()=>{
+  const {CavityClip,clipNativeSurface}=await import('./operativeSourceScene.ts');
+  const clip=new CavityClip(),g=new THREE.BufferGeometry(),mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
+  const rest=new THREE.Float32BufferAttribute([1,1,2,3,1,2,2,3,2],3);
+  g.setAttribute('position',rest);g.setAttribute('nativeCutRest',rest);
+  const release=clipNativeSurface(mesh,clip);
+  assert.ok(mesh.customDepthMaterial);
+  const ray=new THREE.Raycaster(new THREE.Vector3(2,2,5),new THREE.Vector3(0,0,-1));
+  assert.equal(ray.intersectObject(mesh).length,1);
+  clip.patchNative(new Map([[id(2,2,2),new Int8Array(64).fill(-1)]]),shape,true);
+  assert.equal(ray.intersectObject(mesh).length,0);
+  clip.patchNative(new Map([[id(15,15,15),new Int8Array(64).fill(1)]]),shape,false);
+  assert.equal(ray.intersectObject(mesh).length,0);
+  assert.equal(clip.removed([15,15,15]),false);
+  clip.patchNative(new Map([[id(2,2,2),null]]),shape,false);
+  assert.equal(ray.intersectObject(mesh).length,1);
+  clip.patchNative(new Map(),shape,true);
+  assert.equal(clip.field,null);
+  release();assert.equal(mesh.customDepthMaterial,undefined);
 });

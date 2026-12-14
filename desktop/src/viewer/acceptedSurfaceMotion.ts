@@ -3,13 +3,15 @@ import type {SurgicalView} from '../surgical-types';
 import type {Point3,Shape3} from './coordinates';
 import {sameArray,sameFieldEntries,sameSurgicalGrid} from './surgicalDisplayInputs.ts';
 
-const bucketSize=8;
+const bucketSize=4;
 const zero:Point3=[0,0,0];
 const coordinates=(i:number,[,ny,nz]:Shape3):Point3=>[Math.floor(i/(ny*nz)),Math.floor(i/nz)%ny,i%nz];
 const index=(x:number,y:number,z:number,[,ny,nz]:Shape3)=>(x*ny+y)*nz+z;
 const bucket=(x:number,y:number,z:number,shape:Shape3)=>
   (Math.floor(x/bucketSize)*(Math.ceil(shape[1]/bucketSize)+2)+Math.floor(y/bucketSize))*(Math.ceil(shape[2]/bucketSize)+2)+Math.floor(z/bucketSize);
 type Cell={shift:Point3;residual:Point3;ambiguous:boolean;vesselRegion?:number};
+
+const guards=new WeakMap<Uint16Array,{shape:string;labels:string;fixed:Map<number,number[]|null>}>();
 
 function attachedVesselSites(view:SurgicalView,owner:Uint16Array,soft:Set<number>){
   const brain=view.physics?.brain, assignment=brain?.assignment, schema='resectionlab.generated-glioma-materials.v1';
@@ -67,6 +69,44 @@ export class AcceptedSurfaceMotion {
     this.voxelToWorldLinear=new THREE.Matrix3().setFromMatrix4(voxelToWorld);
     const inverse=this.voxelToWorldLinear.clone().invert();
     const vector=new THREE.Vector3();
+    if(!destinations.size&&!attached.size&&!view.scene.regions.some(r=>r.material==='vessel'&&this.reportVesselMotion)){
+      // No raster transfer. The 27-cell rigid guard depends only on the
+      // source labels and the removal ledger. Cache the source-only part.
+      const [nx,ny,nz]=shape,labels=[...soft].join(',');
+      let guard=guards.get(owner);
+      if(!guard||guard.labels!==labels||guard.shape!==shape.join(',')){
+        guard={labels,shape:shape.join(','),fixed:new Map()};guards.set(owner,guard);
+      }
+      for(const key in view.deformation){
+        const id=+key;
+        if(cleared.has(id)||!owner[id])continue;
+        const delta=view.deformation[id];if(!delta.some(Boolean))continue;
+        const x=Math.floor(id/(ny*nz)),y=Math.floor(id/nz)%ny,z=id%nz;
+        let residual=zero;
+        if(soft.has(owner[id])){
+          vector.set(...delta).applyMatrix3(inverse);
+          if(Math.max(Math.abs(vector.x),Math.abs(vector.y),Math.abs(vector.z))<=.500001){
+            let nearby=guard.fixed.get(id);
+            if(nearby===undefined){
+              nearby=[];
+              for(let a=Math.max(0,x-1);a<=Math.min(nx-1,x+1);a++)
+                for(let b=Math.max(0,y-1);b<=Math.min(ny-1,y+1);b++)
+                  for(let c=Math.max(0,z-1);c<=Math.min(nz-1,z+1);c++){
+                    const i=(a*ny+b)*nz+c;
+                    if(owner[i]&&!soft.has(owner[i]))nearby.push(i);
+                  }
+              guard.fixed.set(id,nearby.length?nearby:null);
+            }
+            if(!nearby||nearby.every(i=>cleared.has(i)))residual=vector.toArray();
+          }
+        }
+        this.cells.set(id,{shift:zero,residual,ambiguous:false});
+        this.bounds.expandByPoint(vector.set(x,y,z));
+        for(let a=x-1;a<=x+1;a+=2)for(let b=y-1;b<=y+1;b+=2)for(let c=z-1;c<=z+1;c+=2)this.buckets.add(bucket(a,b,c,shape));
+      }
+      this.bounds.expandByScalar(1);
+      return;
+    }
     const targets=new Set([...incoming.keys(),...Object.keys(view.deformation??{}).map(id=>destinations.get(+id)??+id)]);
     const fixed=(source:number,vesselRegion?:number)=>!soft.has(owner[source])&&!attached.has(source)&&owner[source]!==vesselRegion;
     const fixedOwner=(i:number,vesselRegion?:number)=>(!cleared.has(i)&&owner[i]!==0&&fixed(i,vesselRegion))||
@@ -108,6 +148,35 @@ export class AcceptedSurfaceMotion {
     }
     this.bounds.expandByScalar(this.hasRasterTransport?2:1);
   }
+  /** Allocation-free version of the same C1 stencil for an unmoved
+   * raster. All reverse mappings are identity and only residuals vary. */
+  sampleRest(p:Point3,mask:Uint8Array,out:Point3,g:Float64Array){
+    const [x,y,z]=p,ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+    const tx=x-ix,ty=y-iy,tz=z-iz;
+    const hx=tx*tx*(3-2*tx),hy=ty*ty*(3-2*ty),hz=tz*tz*(3-2*tz);
+    const ax=6*tx*(1-tx),ay=6*ty*(1-ty),az=6*tz*(1-tz);
+    const [nx,ny,nz]=this.shape;
+    let mapped=false,affected=false;
+    out.fill(0);g.fill(0);
+    for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
+      if(ix+a<0||ix+a>=nx||iy+b<0||iy+b>=ny||iz+c<0||iz+c>=nz)continue;
+      const wx=a?hx:1-hx,wy=b?hy:1-hy,wz=c?hz:1-hz,w=wx*wy*wz;
+      if(!w)continue;
+      const id=((ix+a)*ny+iy+b)*nz+iz+c;
+      if(mask[id])mapped=true;
+      const cell=this.cells.get(id);if(!cell)continue;
+      affected=true;
+      for(let j=0;j<3;j++){
+        const d=cell.residual[j];
+        out[j]+=w*d;
+        g[3*j]+=d*(a?ax:-ax)*wy*wz;
+        g[3*j+1]+=d*wx*(b?ay:-ay)*wz;
+        g[3*j+2]+=d*wx*wy*(c?az:-az);
+      }
+    }
+    return affected&&!mapped;
+  }
+  get identityRaster(){return !this.hasRasterTransport;}
   /** C1 interpolation of accepted neighboring center remainders. At material
    * boundaries the MRI may be transported only when all contributing owners
    * have the same reverse mapping. Ambiguous triangles get no inferred signal. */
@@ -178,6 +247,10 @@ type SurfaceMotionEvidence={movedVertices:number;maxSubvoxelVertexOffsetMm:numbe
 type DisplayState={base:Attribute;normal?:Attribute;positions?:Attribute;normals?:Attribute;offset?:Attribute;unknown?:Attribute;
   bounds:THREE.Box3;sphere:THREE.Sphere;buckets:Map<number,number[]>;changed:number[];field:AcceptedSurfaceMotion|null;vesselMotion?:SurfaceMotionEvidence};
 const states=new WeakMap<THREE.BufferGeometry,DisplayState>();
+/** Same rest coordinates for a resident clip before and after the first motion. */
+export function acceptedRestPosition(geometry:THREE.BufferGeometry){
+  return states.get(geometry)?.base ?? geometry.getAttribute('position');
+}
 const attr=(geometry:THREE.BufferGeometry,name:string)=>geometry.getAttribute(name) as Attribute|undefined;
 
 export function acceptedVesselSurfaceMotion(geometry:THREE.BufferGeometry){
@@ -214,9 +287,12 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
   if(field){
     const n=new THREE.Vector3(),matrix=new THREE.Matrix3(),offset=new THREE.Vector3();
     let movedVertices=0,maxSubvoxelVertexOffsetMm=0;
+    const direct=field.identityRaster&&vesselRegion===undefined;
+    const p:Point3=[0,0,0],scratch={shift:[0,0,0] as Point3,gradient:new Float64Array(9),sourceShift:zero,ambiguous:false};
     for(const key of field.buckets)for(const i of state.buckets.get(key)??[]){
-      const p:Point3=[base.getX(i),base.getY(i),base.getZ(i)];
-      const {shift,gradient:g,sourceShift,ambiguous}=field.sample(p,mask,registered,vesselRegion);
+      p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);
+      if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient);
+      const {shift,gradient:g,sourceShift,ambiguous}=direct?scratch:field.sample(p,mask,registered,vesselRegion);
       const deform=moveGeometry&&(shift.some(Boolean)||g.some(Boolean));
       if(!deform&&!(registered&&(ambiguous||sourceShift.some(Boolean))))continue;
       if(deform){
@@ -243,7 +319,7 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
           state.unknown=new THREE.BufferAttribute(new Float32Array(base.count),1);
           geometry.setAttribute('corticalRestOffset',state.offset);geometry.setAttribute('corticalUnknown',state.unknown);
         }
-        state.offset.setXYZ(i,...sourceShift.map((v,j)=>-v-(deform?shift[j]:0)) as Point3);
+        state.offset.setXYZ(i,-sourceShift[0]-(deform?shift[0]:0),-sourceShift[1]-(deform?shift[1]:0),-sourceShift[2]-(deform?shift[2]:0));
         state.unknown!.setX(i,Number(ambiguous));
       }
       state.changed.push(i);

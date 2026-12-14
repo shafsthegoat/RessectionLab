@@ -690,3 +690,27 @@ test('D5: a pause discards the activation and motion queued behind a hand\'s saf
     assert.deepEqual(sent.filter(k=>k!=='pauseEpisode'),['release','deactivate'],'the safer transitions still go');
   }finally{await f.stop();}
 });
+
+test('native uncut MASK delta stays sparse and a late reader can still recover all rows',async()=>{
+  const {nativeBandEdits,materialBoundaryOf}=await import('../src/viewer/materialBoundarySurface.ts');
+  const meta=episodeWall({wordBits:32,pialDistanceQuantumMm:.001,uncutDistanceQuantumMm:.004,subSamplesPerAxis:4,
+    nativeCutFront:1,materialBoundary:'pia-clipped-v2',schema:'resectionlab.material-boundary-view.v2',
+    declaration:{materialBoundary:'pia-clipped-v2'},wallLayout:'material-mask-v1',wallRowWords:35});
+  const consumer=new EpisodeFieldConsumer(),wall=new EpisodeMaterialWall(meta);
+  const take=(revision,base,keys,deleted,rows)=>{
+    const data=new Uint32Array(35*keys.length);
+    keys.forEach((key,i)=>{data[i*35]=7|65536|131072;data[i*35+19]=key;});
+    consumer.take({revision,base,records:[{field:6,op:base?2:0,width:35,rows,base,revision,keys:Int32Array.from(keys),
+      deleted:Int32Array.from(deleted),data}]});
+    return wall.view(consumer.buffers.get(6),'wall-'+revision);
+  };
+  const a=take(1,0,[10,12],[],2),b=take(2,1,[13],[10],2);
+  const d=nativeBandEdits.get(b);
+  assert.equal(materialBoundaryOf({materialBoundaryV1:b}),b);
+  assert.deepEqual(d.drop,[10]);assert.deepEqual(d.set.map(r=>r[0]),[13]);
+  assert.equal(d.base,a.bandDigest);
+  const c=take(3,2,[14],[],3);
+  assert.deepEqual(c.rows.map(r=>r[0]),[12,13,14]);
+  assert.deepEqual(b.rows.map(r=>r[0]),[12,13]);
+  assert.equal(Buffer.from(b.rows[1][4],'base64')[0],13);
+});

@@ -1,4 +1,4 @@
-import {BufferAttribute, BufferGeometry, Vector3} from 'three';
+import {Box3, BufferAttribute, BufferGeometry, Vector3} from 'three';
 import {MeshBVH, type ShapecastCallbacks} from 'three-mesh-bvh';
 
 // Tolerance for equidistant triangles, in squared voxel units. Barycentric weights
@@ -28,6 +28,18 @@ export class PialDepthIndex {
     geometry.setIndex(new BufferAttribute(triangles, 1));
     // The index belongs to the source asset. BVH partitioning must leave it intact.
     this.tree = new MeshBVH(geometry, {indirect: true});
+  }
+
+  /** Candidate faces for a local rim, in pristine source order. */
+  inBox(lo:number[],hi:number[]){
+    const box=new Box3(new Vector3(...lo),new Vector3(...hi));
+    const faces:number[]=[],vertices=new Set<number>();
+    this.tree.shapecast({intersectsBounds:b=>b.intersectsBox(box),intersectsTriangle:(_,id)=>{
+      faces.push(id);
+      for(let i=0;i<3;i++)vertices.add(this.triangles[id*3+i]);
+      return false;
+    }});
+    return {vertices:Uint32Array.from(vertices).sort(),faces:Uint32Array.from(faces).sort()};
   }
 
   private readonly search: ShapecastCallbacks = {

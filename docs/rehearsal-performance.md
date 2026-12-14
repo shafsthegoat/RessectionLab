@@ -7243,6 +7243,84 @@ from 15.6 to 21.2 ms across all six. In the same-build pair large-3 and small-1 
 unexplained inputs, but p95 response remained 975 and 1,027 ms. The small session did not exercise the retractor.
 All steps a and b finished and all stops were clean. The filtered programme still fails the full evidence check.
 
+##### Native continuous cut, V1 (December 14)
+
+Same PTNT_9458 programme, harness and seed as A1 above. Each size ran three times with the rebuilt
+native engine, without a stale-source override. These are indicative cut intervals under shared load.
+The engine also includes the revised cutting law. A1 means the last prefetch runs above. V1 keeps
+a smoothed tumour boundary clipped at the actual cut, keeps unaffected wall pieces resident and
+installs only a matching digest. See the [viewer contract](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
+The worker still rebuilds the common weld when an opening changes. The head sheets use their full
+build. The filtered a,b programme cannot pass the complete session evidence check.
+
+Medians of per-run medians for the slowest 5% of matched inputs, in ms. The stages need not sum.
+
+| Run | Input to intent | Send to mailbox | Wait for tick | Tick | Tick end to FIELD applied | Applied to frame start | CPU | Submit to fence | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 1440 × 900 | 3.8 | 0.68 | 42.47 | 39.37 | 325.38 | 499.4 | 3.55 | 60.25 | 976.05 |
+| A1 1050 × 720 | 2 | 0.83 | 28.37 | 34.07 | 318.34 | 503.1 | 3.65 | 56 | 1069.5 |
+| V1 1440 × 900 | 1.05 | 0.61 | 46.92 | 43.16 | 75.17 | 57.1 | 23.15 | 14.45 | 287.55 |
+| V1 1050 × 720 | 1.15 | 0.57 | 30.79 | 34.52 | 83.49 | 61.5 | 4.4 | 11.8 | 215.9 |
+
+Medians over runs. FIELD to fence starts at the first applied wall revision covering each matched removal (15 per run, nearest-rank percentiles as in the meter). The fence must show the corresponding settled geometry. FPS covers completed cut frames and the lowest full 10 s window. Stale and fenced counts are separate medians. Renderer peak is the largest sampled process reading in each run before taking the median.
+
+| Run | FIELD to fence p50 / p95 ms | Input p50 / p95 ms | Stale / fenced | Stale % | FPS / worst 10 s | Renderer peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 1440 × 900 | 228.4 / 822.5 | 98.2 / 974.5 | 368 / 1191 | 30.5 | 40.7 / 32.8 | 2987 |
+| A1 1050 × 720 | 236.5 / 882.3 | 82.4 / 930.2 | 320 / 1163 | 27.5 | 39.3 / 32.5 | 2938 |
+| V1 1440 × 900 | 51.6 / 120.8 | 65.0 / 232.3 | 142 / 1360 | 10.4 | 46.7 / 32.8 | 2467 |
+| V1 1050 × 720 | 55.1 / 113.6 | 59.4 / 204.8 | 145 / 1395 | 10.4 | 48.0 / 32.7 | 2428 |
+
+One-minute system load and used swap in MiB at the start and end of each run. Each cell gives load followed by swap.
+
+| Run | 1 | 2 | 3 |
+| --- | ---: | ---: | ---: |
+| A1 1440 × 900 | 4.07→4.11, 1357→1357 | 9.68→7.14, 1357→1357 | 3.93→4.15, 1357→1357 |
+| A1 1050 × 720 | 4.73→4.67, 1357→1357 | 3.08→4.83, 1357→1357 | 3.68→4.34, 1357→1357 |
+| V1 1440 × 900 | 6.99→5.26, 1669→1669 | 4.70→4.01, 1669→1669 | 4.45→4.74, 1669→1669 |
+| V1 1050 × 720 | 4.51→4.62, 1669→1669 | 4.31→4.06, 1669→1669 | 3.62→4.36, 1669→1669 |
+
+All six runs finished a and b. Each matched 38 of 45 inputs, with one unexplained. The remaining
+six were cancellations or no effect by law. No publisher skips, missing tick rows or band jobs
+marked superseded were observed. The backlog grew in large runs 2 and 3 and small runs 1 and 3.
+One of the two slowest matches in small run 3 was a move, so only the other contributed to the
+two FIELD columns. Sampled simultaneous peaks across renderer, sidecar, GPU, main and utility
+were 4,012 and 3,907 MiB. These include working sets and RSS and cannot qualify physical footprint.
+
+Both sizes missed the 50/100 ms FIELD target, the 5% stale limit and the input p95 target.
+The longest remaining interval for slow inputs is waiting for the first covering FIELD.
+The publisher waits for the previous settled fence. At the large size 73.6 ms elapsed between
+effect and FIELD publication and 1.7 ms from publication to application. A separate cost is
+getting the next settled frame started. Band worker p50/p95 was 13.0/36.1 and 19.0/46.3 ms,
+and the accepted surface update 11.9/15.0 and 11.1/15.1 ms. These can overlap. Total tick p95
+was 34.3 and 31.3 ms. The median cut rate was 40 Hz at each size.
+
+Separate hidden captures used the same controls with a tip close-up during the third stroke,
+a further 2.2 s withdrawal and the Inspect cut key. They are outside the timing sample.
+Both sizes had a visible opening after withdrawal where A1 showed a pale spot. The tool and
+distance label hide much of the wall at the tip. The normal view shows two dark lobes at 1440
+and a split opening at 1050. At neither size can I reliably identify the floor. In Inspect cut,
+the wall and bright interior separate, but the lip is jagged and the highlights read as bulges.
+The 1050 image has a narrow bridge between two openings. This fails the visual goal.
+
+On the intact start with [D1 edits](../tests/fixtures/native-head-cuts.json) both oblique views
+show a round inner bore with distinct layers and a straight kerf with a dark base. The outer
+sheet intersection still scallops, especially on the right. The incision is a thin bright slit.
+The dural and brain views have a clearer wall than the former steps but a faceted lip and glossy
+floor. These oblique views differ in angle and crop from D1. Only the small head fixture ran
+after a concurrent soft-tissue rebuild (binary SHA-256 prefix `612a68c8`, all V1 timing runs,
+CUSA stills and large fixture `75fa14df`). No capture used a stale-source override.
+
+Local stills under `testcases/outputs/sandbox-20261214/v1/{1440x900,1050x720}/` are
+`tip.png`, `operative.png`, `inspect.png`, `burr.png`, `kerf.png`, `incision.png`, `dura.png`
+and `brain.png`. The paired intact Python views `python-before.png` and `python-after.png`
+differ only at four bottom-corner pixels of the pane at each size (maximum channel change 4
+of 255). That comparison covers the intact view. The desktop suite passed all 2,269 tests,
+including the existing band checks. The worst sphere vertex error was 0.01865 mm over 9,128
+vertices and the worst bore error was 0.01152 mm or less. Grid, world, cutting and episode
+tests gave 68 passes, one opt-in timing skip and one failure. In the blunt probe test no tear
+occurred at strain 0.6 in 60 ticks. The failure repeated after the shared rebuild.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

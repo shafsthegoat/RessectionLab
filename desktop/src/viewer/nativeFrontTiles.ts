@@ -1,0 +1,237 @@
+/** Persistent native cut. A cube belongs to the tile containing its low sample.
+ * Only cubes meeting the pia participate in the pial clip and weld. Keeping
+ * these together lets a rim cross a tile seam without splitting its loops. */
+import {bandSurface, decodeBase64, emptyBand, openingSteps, Lattice, type BandBase, type BandLattice, type BandSurface,
+  type MaterialBoundaryRow} from './materialBoundarySurface.ts';
+import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.ts';
+import type {PialDepthIndex} from './pialDepthIndex.ts';
+
+type Point = [number,number,number];
+type Cell = {pia:Int8Array|null; front:Int8Array|null};
+export type NativeUpdate = {
+  reset:boolean;
+  tiles: Map<number,MaterialBandResult|null>;
+  clip: Map<number,Int8Array|null>;
+  rim:boolean;
+};
+const SHIFT=1, SIDE=1<<SHIFT, N=4;
+const zeros=()=>[0,0,0] as Point;
+const point=(c:number,[,ny,nz]:readonly number[]):Point=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
+
+export class NativeFrontTiles {
+  private cells=new Map<number,Cell>();
+  private dirty=new Set<number>();
+  private projected=new Map<number,Int8Array>();
+  private exteriorPia=new Map<number,Int8Array>();
+  private rays:Point[]=[];
+  private affected=new Set<number>();
+  private clip=new Map<number,Int8Array|null>();
+  private boundary=new Map<number,number[]>();
+  private rim?:BandSurface;
+  private reset=true;
+  private base:BandBase;
+  private index?:PialDepthIndex;
+  private q:number;
+  constructor(base:BandBase,q:number,index?:PialDepthIndex){
+    this.base=base;this.index=index;this.q=q;
+    if(!base.pial)return;
+    const {total}=openingSteps(base.spacingMm,N),length=Math.hypot(...base.outward)||1;
+    const seen=new Set<string>();
+    for(let t=1;t<=total;t++){
+      const d=base.outward.map(v=>Math.round(-v*t/(2*length))) as Point;
+      if(!d.some(Boolean)||seen.has(d.join()))continue;
+      seen.add(d.join());this.rays.push(d);
+    }
+  }
+  private update(cell:number,row?:MaterialBoundaryRow){
+    const old=this.cells.get(cell),[,ny,nz]=this.base.shape;
+    let front:Int8Array|null=null,pia:Int8Array|null=null;
+    if(row&&this.base.brainLabels?.has(row[1])){
+      if(row[3])pia=decodeBase64(row[3]);
+      if(row[4])front=decodeBase64(row[4]);
+      else if(Array.isArray(row[2])){
+        // A pre-existing whole-cell removal can predate the distance archive.
+        for(let k=0;k<64;k++)if((!pia||pia[k]>0)&&!(row[2][k>>>5]&(1<<(k&31)))){
+          (front??=new Int8Array(64).fill(127))[k]=-127;
+        }
+      }
+      this.cells.set(cell,{pia,front});
+    }else this.cells.delete(cell);
+    if(!front&&!old?.front)return;
+    this.affected.add(cell);
+  }
+  private mark(cell:number,front:Int8Array|null){
+    const [,ny,nz]=this.base.shape;
+    const old=this.projected.get(cell);
+    if(front)this.projected.set(cell,front);else this.projected.delete(cell);
+    const [x,y,z]=point(cell,this.base.shape);
+    // A row can be republished for a mask change without any distance change.
+    // Ignore unchanged clamped samples when locating the gradient halo.
+    let xmin=4,ymin=4,zmin=4,xmax=-1,ymax=-1,zmax=-1;
+    for(let i=0;i<64;i++)if((front?.[i]??127)!==(old?.[i]??127)){
+      const a=i>>4,b=(i>>2)&3,c=i&3;
+      xmin=Math.min(xmin,a);xmax=Math.max(xmax,a);
+      ymin=Math.min(ymin,b);ymax=Math.max(ymax,b);
+      zmin=Math.min(zmin,c);zmax=Math.max(zmax,c);
+    }
+    if(xmax<0)return;
+    this.clip.set(cell,front);
+    // A crossing reads the far endpoint and the two-node Sobel stencil.
+    // At four nodes per cell this is a one-cell halo on either side.
+    for(let a=Math.max(0,4*x+xmin-3)>>(2+SHIFT);a<=(4*x+xmax+2)>>(2+SHIFT);a++)for(let b=Math.max(0,4*y+ymin-3)>>(2+SHIFT);b<=(4*y+ymax+2)>>(2+SHIFT);b++)
+      for(let c=Math.max(0,4*z+zmin-3)>>(2+SHIFT);c<=(4*z+zmax+2)>>(2+SHIFT);c++)this.dirty.add((a*ny+b)*nz+c);
+  }
+  stage(edit:Pick<MaterialBandEdit,'set'|'drop'>){
+    for(const c of edit.drop)this.update(c);
+    for(const row of edit.set)this.update(row[0],row);
+  }
+  private drawn(cell:number){return this.cells.has(cell)||this.base.brainLabels?.has(this.base.labels[cell]);}
+  private restPia(cell:number){
+    if(this.drawn(cell))return this.cells.get(cell)?.pia;
+    let p=this.exteriorPia.get(cell);
+    if(p)return p;
+    const [x,y,z]=point(cell,this.base.shape);
+    const centre=this.index?.depth(x,y,z,3);
+    p=new Int8Array(64);
+    if(centre==null||Math.abs(centre)>1.12)p.fill(centre!=null&&centre>0?127:-127);
+    else for(let k=0;k<64;k++){
+      const d=this.index?.depth(x+(k>>4)/4-.375,y+((k>>2)&3)/4-.375,z+(k&3)/4-.375,2)??centre;
+      p[k]=Math.round(Math.min(127,Math.max(-127,d*this.base.spacingMm/this.q)));
+    }
+    this.exteriorPia.set(cell,p);return p;
+  }
+  /** Extend a mouth across the undrawn gap between labelled tissue and
+   * registered pia. The first physical sample decides, on BOTH sides of
+   * the zero crossing. A retained overhang stops the ray. */
+  private project(){
+    const [nx,ny,nz]=this.base.shape;
+    const {exterior}=openingSteps(this.base.spacingMm,N);
+    const candidates=new Set(this.affected);
+    for(const cell of this.affected){
+      const [x,y,z]=point(cell,this.base.shape);
+      for(const [i,j,k] of this.rays){
+        for(let a=x-(i+3>>2);a<=x-(i>>2);a++)for(let b=y-(j+3>>2);b<=y-(j>>2);b++)
+          for(let c=z-(k+3>>2);c<=z-(k>>2);c++){
+            if(a<0||b<0||c<0||a>=nx||b>=ny||c>=nz)continue;
+            const id=(a*ny+b)*nz+c;
+            if(!this.drawn(id)||this.cells.get(id)?.pia)candidates.add(id);
+          }
+      }
+    }
+    this.affected.clear();
+    for(const cell of candidates){
+      const row=this.cells.get(cell);
+      if(!this.rays.length||this.drawn(cell)&&!row?.pia){this.mark(cell,row?.front??null);continue;}
+      const p=this.restPia(cell),[x,y,z]=point(cell,this.base.shape);
+      let front=row?.front?.slice()??null;
+      for(let s=0;s<64;s++){
+        if(row&&p&&p[s]>0)continue;
+        const X=x*4+(s>>4),Y=y*4+((s>>2)&3),Z=z*4+(s&3);
+        let outside=0;
+        for(const [i,j,k] of this.rays){
+          const a=X+i,b=Y+j,c=Z+k;
+          if(a<0||a>=nx*4||b<0||b>=ny*4||c<0||c>=nz*4)break;
+          const id=((a>>2)*ny+(b>>2))*nz+(c>>2),at=((a&3)*4+(b&3))*4+(c&3);
+          if((this.restPia(id)?.[at]??127)<=0){if(++outside>exterior)break;continue;}
+          if(!this.drawn(id))continue;
+          const d=this.cells.get(id)?.front?.[at]??127;
+          if(d<127||front)(front??=new Int8Array(64).fill(127))[s]=d;
+          break;
+        }
+      }
+      this.mark(cell,front);
+    }
+  }
+  private lattice(lo:Point,hi:Point):BandLattice{
+    const {shape}=this.base,[nx,ny,nz]=shape;
+    const g0=lo.map(v=>(v-1)*N),size=hi.map((v,a)=>(v-lo[a]+2)*N) as Point;
+    const lattice=new Lattice(g0,size,N),count=size[0]*size[1]*size[2];
+    const half=this.q*127,uncut=new Float32Array(count).fill(half),pia=new Float32Array(count).fill(-half);
+    const nodeOwner=new Int32Array(count).fill(-1),known=new Uint8Array(count).fill(1);
+    let carvedSamples=0;
+    for(let x=Math.max(0,lo[0]-1);x<Math.min(nx,hi[0]+1);x++)
+      for(let y=Math.max(0,lo[1]-1);y<Math.min(ny,hi[1]+1);y++)
+        for(let z=Math.max(0,lo[2]-1);z<Math.min(nz,hi[2]+1);z++){
+          const cell=(x*ny+y)*nz+z,row=this.cells.get(cell);
+          const inside=this.drawn(cell),d=this.projected.get(cell);
+          if(!inside&&!d)continue;
+          const p=inside?row?.pia:this.restPia(cell);
+          for(let a=0;a<N;a++)for(let b=0;b<N;b++){
+            let i=lattice.index(N*x-g0[0]+a,N*y-g0[1]+b,N*z-g0[2]);
+            for(let k=(a*N+b)*N,c=0;c<N;c++,k++,i++){
+              nodeOwner[i]=cell;
+              pia[i]=p?p[k]*this.q:half;
+              // Unlike binary occupancy, the distance is defined across the
+              // restriction, including samples outside the registered pia.
+              if(d){uncut[i]=d[k]*this.q;if(d[k]<=0&&pia[i]>0)carvedSamples++;}
+            }
+          }
+        }
+    return {lattice,half,pia,uncut,known,shade:uncut,nodeOwner,rowOf:new Map(),material:new Uint8Array(0),
+      carved:new Float32Array(0),depthQueries:0,carvedSamples,shellCells:0};
+  }
+  private surface(L:BandLattice,cubes:number[],rim:boolean){
+    L.cubes=Int32Array.from(cubes);
+    const {lattice}=L;
+    if(rim&&this.index)L.pialInBox=this.index.inBox(lattice.g0.map(v=>v/N-.5),lattice.g0.map((v,a)=>(v+lattice.size[a])/N-.5));
+    const now=performance.now();
+    return bandSurface({...this.base,pial:rim?this.base.pial:undefined,law:'pia-clipped-v2',quantumMm:this.q,rows:[]},L,now,now);
+  }
+  build(finish:(s:BandSurface,key:number)=>MaterialBandResult){
+    const start=performance.now(),{shape}=this.base,[,ny,nz]=shape;
+    this.project();
+    const tiles:NativeUpdate['tiles']=new Map(),clip=this.clip;
+    let rim=this.reset,points=0;
+    for(const key of this.dirty){
+      const lo=point(key,shape).map(v=>v*SIDE) as Point,hi=lo.map(v=>v+SIDE) as Point;
+      const L=this.lattice(lo,hi),{lattice,pia,uncut}=L;
+      points+=uncut.length;
+      const cubes:number[]=[],boundary:number[]=[];
+      const [,sy,sz]=lattice.size,dx=sy*sz,offsets=[1,sz,sz+1,dx,dx+1,dx+sz,dx+sz+1];
+      const limit=(SIDE+1)*N;
+      for(let x=N;x<limit;x++)for(let y=N;y<limit;y++)for(let z=N;z<limit;z++){
+        const i=lattice.index(x,y,z),sign=uncut[i]>0;
+        let j=0;
+        while(j<7&&(uncut[i+offsets[j]]>0)===sign)j++;
+        if(j===7)continue;
+        let inside=pia[i]>0,outside=!inside;
+        for(let k=0;k<7;k++)if(pia[i+offsets[k]]>0)inside=true;else outside=true;
+        if(!inside)continue;
+        if(!outside||!this.base.pial)cubes.push(i);
+        else boundary.push(lattice.g0[0]+x,lattice.g0[1]+y,lattice.g0[2]+z);
+      }
+      if(boundary.length||this.boundary.has(key)){
+        rim=true;
+        if(boundary.length)this.boundary.set(key,boundary);else this.boundary.delete(key);
+      }
+      tiles.set(key,cubes.length?finish(this.surface(L,cubes,false),key):null);
+    }
+    if(rim){
+      if(!this.boundary.size)this.rim=emptyBand(0);
+      else{
+        const lo=zeros().fill(Infinity),hi=zeros().fill(-Infinity);
+        for(const list of this.boundary.values())for(let i=0;i<list.length;i++){
+          const a=i%3,c=Math.floor(list[i]/N);
+          lo[a]=Math.min(lo[a],c-1);hi[a]=Math.max(hi[a],c+3);
+        }
+        const L=this.lattice(lo,hi),{lattice}=L,[x,y,z]=lattice.g0;
+        const cubes:number[]=[];
+        for(const list of this.boundary.values())for(let i=0;i<list.length;i+=3)cubes.push(lattice.index(list[i]-x,list[i+1]-y,list[i+2]-z));
+        cubes.sort((a,b)=>a-b);
+        points+=L.uncut.length;
+        this.rim=this.surface(L,cubes,true);
+      }
+    }
+    const result=finish(rim?this.rim!:emptyBand(0),-1);
+    result.nativeUpdate={reset:this.reset,tiles,clip,rim};
+    this.reset=false;this.dirty.clear();this.clip=new Map();
+    const stats=result.stats;
+    stats.rows=clip.size;stats.latticePoints=points;
+    for(const tile of tiles.values())if(tile){
+      stats.vertices+=tile.stats.vertices;stats.wallTriangles+=tile.stats.wallTriangles;
+      stats.ms.wall+=tile.stats.ms.wall;stats.ms.tissue=(stats.ms.tissue??0)+(tile.stats.ms.tissue??0);
+    }
+    stats.ms.total=performance.now()-start;
+    return result;
+  }
+}

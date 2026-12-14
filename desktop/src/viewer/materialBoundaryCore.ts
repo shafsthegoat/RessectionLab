@@ -3,6 +3,7 @@ import {buildMaterialBand,labelBoundaryRow, MaterialBandBuilder, type BandBase, 
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {PialDepthIndex} from './pialDepthIndex.ts';
 import {buildHeadCuts, corticalRows, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
+import {NativeFrontTiles, type NativeUpdate} from './nativeFrontTiles.ts';
 import type {Shape3} from './coordinates';
 
 export interface MaterialBandInit {
@@ -15,10 +16,10 @@ export interface MaterialBandInit {
   /** Rest registered pia in voxel coordinates (triangles indexed, the pristine source triangles). */
   pial: {positions: Float32Array; normals: Float32Array; triangles: Uint32Array} | null;
 }
-export interface MaterialBandRequest {uncutQuantumMm?: number; rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
+export interface MaterialBandRequest {nativeFront?:boolean; uncutQuantumMm?: number; rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
 /** Row edits against the rows of the core's last request (`MaterialBandBuilder`), for the band of `digest`. */
 export type MaterialBandEdit = BandEdit & {digest: string};
-export type MaterialBandResult = BandSurface & {headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
+export type MaterialBandResult = BandSurface & {nativeUpdate?:NativeUpdate; headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
 
 /** Labels the band surface draws: brain parenchyma, tumour and vessels. Scalp, bone and the dura have their own
  * layers (and the craniotomy removed them whole), so inside the band they are outside the drawn material. */
@@ -35,6 +36,23 @@ export class MaterialBandCore {
   private tissueField?: TissueClassField;
   constructor(init: MaterialBandInit) { this.init = init; this.regions = new Set(init.pialRegions); this.brain = brainLabelsOf(init.regions); }
   private builder?: MaterialBandBuilder;
+  private native?: NativeFrontTiles;
+  private stagedNative=false;
+  private nativeBuild?:MaterialBandBuilder['last'];
+  private nativeTissue=new Map<number,MaterialBandCore['tissueHeld']>();
+  private finishNative(digest:string){
+    this.stagedNative=false;
+    const result=this.native!.build((s,key)=>{
+      this.tissueHeld=this.nativeTissue.get(key)??null;
+      const part=this.finish(s,digest,true);
+      if(s.positions.length)this.nativeTissue.set(key,this.tissueHeld);
+      this.tissueHeld=null;
+      return part;
+    });
+    for(const [key,tile] of result.nativeUpdate!.tiles)if(!tile)this.nativeTissue.delete(key);
+    this.nativeBuild={mode:result.nativeUpdate!.reset?'full':'local',cells:result.stats.rows,regionPoints:result.stats.latticePoints};
+    return result;
+  }
   private base(): BandBase {
     const {pial} = this.init;
     if (pial && !this.depthIndex) this.depthIndex = new PialDepthIndex(pial.positions, pial.normals, pial.triangles);
@@ -45,6 +63,14 @@ export class MaterialBandCore {
   /** Build the band of all `request.rows`. `reference`: the full build (`buildMaterialBand`); otherwise the incremental
    * builder takes these rows as its new state. */
   build(request: MaterialBandRequest, options: {reference?: boolean} = {}): MaterialBandResult {
+    this.native=undefined;this.nativeTissue.clear();
+    this.stagedNative=false;
+    if(request.nativeFront&&!this.init.head){
+      const base=this.base();
+      this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex);
+      this.native.stage({set:request.rows,drop:[]});
+      return this.finishNative(request.digest);
+    }
     if (this.init.head) {
       const started = performance.now(), base = this.base();
       const rows = corticalRows(base,request.rows,this.init.head.bandMm);
@@ -64,22 +90,25 @@ export class MaterialBandCore {
   }
   /** Apply row edits to the rows of the last (non-reference) request and build. */
   apply(edit: MaterialBandEdit): MaterialBandResult {
+    if(this.native){this.stage(edit);return this.finishNative(edit.digest);}
     if (!this.builder) throw new Error('MATERIAL_BAND_NO_BASE: an edit needs a built band');
     return this.finish(this.builder.apply(edit), edit.digest, true);
   }
   /** Stage row edits (lattice only) for the next `surfaceSteps`; edits staged before one surface are built together. */
   stage(edit: MaterialBandEdit) {
+    if(this.native){this.native.stage(edit);this.stagedNative=true;return;}
     if (!this.builder) throw new Error('MATERIAL_BAND_NO_BASE: an edit needs a built band');
     this.builder.stage(edit);
   }
-  get hasStaged() { return !!this.builder?.hasStaged; }
+  get hasStaged() { return this.native?this.stagedNative:!!this.builder?.hasStaged; }
   /** The surface of the staged edits as phase steps (see `MaterialBandBuilder.surfaceSteps`), for `digest`. */
   *surfaceSteps(digest: string): Generator<void, MaterialBandResult> {
+    if(this.native)return this.finishNative(digest);
     const surface = yield* this.builder!.surfaceSteps();
     return this.finish(surface, digest, true);
   }
   /** What the last incremental build did (mode, cells rewritten, region points). */
-  get lastBuild() { return this.builder?.last ?? null; }
+  get lastBuild() { return this.native?this.nativeBuild!:this.builder?.last ?? null; }
   /** Tissue attributes of the last incremental build's wall vertices, by position and normal (bits): a vertex whose
    * both are unchanged reads the same field the same way, so its attributes are reused as they are. */
   private tissueHeld: {slot: Map<number, number>; keys: Int32Array; values: Float32Array} | null = null;

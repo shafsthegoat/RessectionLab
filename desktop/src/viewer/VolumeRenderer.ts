@@ -9,7 +9,8 @@ import {generatedTissueFinish} from './generatedTissueFinish';
 import {displayRemovalCells,maskCells,SCAN_SHADED_KINDS,scanTissueWindow} from './scanRemoval';
 import {MicroscopeOpticsPass,openingFromCells} from './microscopeOptics';
 import {OperativeExposureScene} from './operativeExposureScene';
-import {OperativeSourceScene,releaseTextureBoxUpload,setTextureBoxUpload,type PreparedSceneVessels,type TextureBoxUpload,type SourceRole} from './operativeSourceScene';
+import {materialBoundaryOf} from './materialBoundarySurface';
+import {clipNativeSurface,materialBoundaryEnabled,OperativeSourceScene,releaseTextureBoxUpload,setTextureBoxUpload,type PreparedSceneVessels,type TextureBoxUpload,type SourceRole} from './operativeSourceScene';
 import {SourceMotionPreparation} from './sourceMotionPreparation';
 import {analyticShift,type BrainShiftGrid} from './brainShiftField';
 import type {OperativeSourceAsset} from '../operative-source-surfaces';
@@ -103,7 +104,7 @@ import { validateDiagnosticLayer } from "./diagnosticLayer";
 import type { CheckedDiagnosticLayer, LoadedDiagnosticLayer } from "./diagnosticLayer";
 import { physicalBounds, placeInSourceFrame } from "./sceneGeometry";
 import { surfaceCameraDistance } from './surfaceCameraFit';
-import {AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
+import {acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
 import {deformOperativeVessel} from './operativeVesselSurface';
 import {installCorticalSignal,type CorticalSignal} from './cranialDepth';
 import { ScanVolumeRenderer } from './ScanVolumeRenderer';
@@ -1214,6 +1215,8 @@ export class VolumeRenderer {
     const mesh=this.surfaces.get(layer.name),geometry=this.surfaceGeometry.get(layer.name);
     this.surfaces.delete(layer.name);this.surfaceGeometry.delete(layer.name);if(!mesh||!geometry)return;
     this.anatomy.remove(mesh);const pair={mesh,...geometry},bytes=geometryBufferBytes([geometry.source,geometry.smooth])+layer.mask.byteLength;
+    const rim=this.nativeRims?.get(mesh);
+    if(rim){rim.release();this.nativeRims?.delete(mesh);retain=false;}
     if(!retain){this.disposeSurfacePair(pair);return;}
     const reference=modeledAnatomy(this.volume)?.surfaceReference;
     this.retiredSurfaces.push({layer:{name:layer.name,kind:layer.kind,mask:layer.surfaceMask??layer.mask},pair,bytes,partitionId:layer.cavity?this.modelIdentity(layer.cavity):reference?this.modelIdentity(reference):undefined});let total=this.retiredSurfaces.reduce((sum,e)=>sum+e.bytes,0);
@@ -1366,8 +1369,11 @@ export class VolumeRenderer {
           continue;
         }
         const needsSmoothing=smoothing&&this.surfaceGeometry.get(layer.name)?.smoothingPrepared===false;
+        const mesh=this.surfaces.get(layer.name),rim=mesh&&this.nativeRims?.get(mesh);
+        if(rim&&!sourceChange&&!needsSmoothing&&layer.kind==='tumor'&&rim.scene===this.sourceScene&&
+          rim.episode===episode?.episodeId&&materialBoundaryOf(target)?.nativeCutFront&&materialBoundaryEnabled())continue;
         let indices:Uint32Array|undefined,values:Uint8Array|undefined;
-        if(!oldVessel&&a?.surfaceReference===b?.surfaceReference&&old&&old.kind===layer.kind&&this.preparedSourceLayers.has(layer.name)){
+        if(!rim&&!oldVessel&&a?.surfaceReference===b?.surfaceReference&&old&&old.kind===layer.kind&&this.preparedSourceLayers.has(layer.name)){
           if(old.cavity===layer.cavity&&(old.surfaceMask??old.mask)===(layer.surfaceMask??layer.mask)&&!old.labelSet&&!layer.labelSet&&!needsSmoothing)continue;
           if(candidates&&!old.surfaceMask&&!layer.surfaceMask){const changed=candidates.filter(i=>old.mask[i]!==layer.mask[i]);if(!changed.length&&!needsSmoothing&&old.cavity===layer.cavity)continue;indices=Uint32Array.from(changed);values=Uint8Array.from(changed,i=>layer.mask[i]);stage.changedIndices+=changed.length;}
         }
@@ -2068,6 +2074,27 @@ export class VolumeRenderer {
 
   private exposure?:OperativeExposureScene;
   private sourceScene?:OperativeSourceScene;
+  // The launch mesh already has full smoothing. The band supplies the new interior
+  // surface, including the tissue mixture. Rebuilding a second, whole-cell wall
+  // here would hide it behind an independently smoothed tumour cap.
+  private nativeRims?:Map<THREE.Mesh,{scene:OperativeSourceScene;episode:string;release:()=>void}>;
+  private syncNativeRims(view?:SurgicalView|null){
+    const scene=this.sourceScene,episode=view?.episodeDisplay?.episodeId;
+    const active=!!episode&&!!scene&&materialBoundaryEnabled()&&materialBoundaryOf(view)?.nativeCutFront;
+    if(!active&&!this.nativeRims)return;
+    this.nativeRims??=new Map();
+    for(const [mesh,rim] of this.nativeRims)if(!active||rim.scene!==scene||rim.episode!==episode){
+      rim.release();this.nativeRims.delete(mesh);
+    }
+    if(!active||!scene||!episode)return;
+    for(const layer of this.volume.compartments){
+      if(layer.kind!=='tumor'||scene.replaced.has(layer.name))continue;
+      const mesh=this.surfaces.get(layer.name),pair=this.surfaceGeometry.get(layer.name);
+      if(!mesh||!pair||this.nativeRims.has(mesh))continue;
+      for(const geometry of [pair.source,pair.smooth])geometry.setAttribute('nativeCutRest',acceptedRestPosition(geometry));
+      this.nativeRims.set(mesh,{scene,episode,release:clipNativeSurface(mesh,scene.cavity)});
+    }
+  }
   private sourceAsset:OperativeSourceAsset|null=null;
   private omittedModelLayers?:Set<string>;
   private pendingFallbackFit?:{mode:'anatomy'|'instruments';preset?:'oblique'|'anterior'|'left'|'superior'};
@@ -2113,6 +2140,7 @@ export class VolumeRenderer {
   }
   private attachSourceScene(scene:OperativeSourceScene|undefined){
     if(scene!==this.sourceScene)this.stopSourceMotion(true);
+    this.syncNativeRims();
     this.sourceScene?.dispose();
     this.sourceScene=scene;
     if(!scene)return;
@@ -2472,6 +2500,7 @@ export class VolumeRenderer {
     if(this.exposure)this.exposure.setSourceSurfaces(!!this.sourceScene);
     const sourceStarted=performance.now();
     if(this.sourceScene&&incomingView)this.refreshSourceScene(prepared?.vessels);
+    this.syncNativeRims(incomingView);
     const sourceMs=performance.now()-sourceStarted;
     const frame=interaction?.recordedFrame,display=interaction?.preview?undefined:interaction?.playbackDisplay;
     const animationKey=frame?JSON.stringify([frame.branchId,frame.position,frame.frameIndex,incomingView?.stateId]):null;
@@ -3782,6 +3811,7 @@ export class VolumeRenderer {
     }
   }
 
+  private waitingForFront=false;
   private requestRender(slicesChanged=true): void {
     this.scanVolume?.invalidate?.();
     clearTimeout(this.refineTimer);this.refineTimer=undefined;
@@ -3796,6 +3826,15 @@ export class VolumeRenderer {
     if(this.frame)return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
+      // Let an arriving wall and the next pose share one submission. A
+      // missed worker deadline never stalls independent hand motion beyond
+      // one refresh. A ready model stage must commit before it can settle.
+      const field=this.surgicalInteraction?.view;
+      if(!this.waitingForFront&&!this.modelStage?.ready&&field?.episodeDisplay&&
+        this.sourceScene?.materialBandPending&&materialBoundaryOf(field)?.nativeCutFront){
+        this.waitingForFront=true;this.requestRender(false);return;
+      }
+      this.waitingForFront=false;
       this.controls.update();
       this.render();
     });
@@ -4036,6 +4075,7 @@ export class VolumeRenderer {
     this.clearModelStage();
     this.exposure?.clear();this.exposure?.group.removeFromParent();
     this.stopSourceMotion(true);
+    this.syncNativeRims();
     this.sourceScene?.dispose();this.sourceScene=undefined;
     this.resultInspection?.dispose();
     this.picking?.dispose();

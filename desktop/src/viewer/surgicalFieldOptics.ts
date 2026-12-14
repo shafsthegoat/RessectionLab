@@ -850,6 +850,9 @@ export class SurgicalFieldResources {
     const want=!!view&&!!floor&&!wetContact&&!poolDrawsBodies(this.pool)&&!(this.levelActive&&this.level?.drawn);
     if(this.coat&&!want){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();this.coat=undefined;}
     if(!want||this.coat)return;
+    // fluidCoat rejects every triangle without a positive ledger sample.
+    // A dry wall needs no CPU copy of its geometry.
+    if(!view?.fluid||!Object.values(view.fluid).some(v=>v>0))return;
     const resolved=resolveFloor(floor);
     const grid=new THREE.Matrix4().fromArray(view!.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
     this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,knownBloodFraction(view!))??undefined:undefined;

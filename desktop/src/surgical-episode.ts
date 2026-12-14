@@ -17,7 +17,7 @@
 import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
 import type {SurgicalTool} from './surgical-types';
-import type {MaterialBoundaryRow,MaterialBoundaryView} from './viewer/materialBoundarySurface';
+import {nativeBandEdits,type MaterialBoundaryRow,type MaterialBoundaryView} from './viewer/materialBoundarySurface.ts';
 import {applyViewPatch} from './surgical-view-delta.ts';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 
@@ -91,6 +91,8 @@ export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeF
 const cloneBuffer=(b:FieldBuffer):FieldBuffer=>({...b,data:b.data.slice(0,b.rows*b.width) as FieldBuffer['data'],
   keys:b.keys?b.keys.slice(0,b.rows):undefined});
 
+const wallRecords=new WeakMap<FieldBuffer,FieldRecord>();
+
 /** The consumer of an episode's FIELD stream (EpisodeConsumer.take): the newest message is applied to the buffers of
  * the base it names; those of every acknowledged base a later message may name are kept (copy on write per field). */
 export class EpisodeFieldConsumer {
@@ -119,6 +121,7 @@ export class EpisodeFieldConsumer {
       const current=this.buffers.get(rec.field);
       const after=current?.revision===rec.revision?current:applyRecord(
         before&&(rec.op===RECORD_RANGES?cloneBuffer(before):rec.op===RECORD_KEYED?{...before}:undefined),rec);
+      if(after&&after!==current&&rec.field===FIELD_MATERIAL_WALL&&rec.op===RECORD_KEYED)wallRecords.set(after,rec);
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
       measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
     }
@@ -763,7 +766,7 @@ export function episodeWall(value:unknown):EpisodeWall|undefined{
 
 /** Keyed wall rows on the binary lane. The wall's own revision identifies the captured geometry. */
 export class EpisodeMaterialWall {
-  private last:{buffer:FieldBuffer;rows:MaterialBoundaryRow[];digest:string;view:MaterialBoundaryView}|null=null;
+  private last:{buffer:FieldBuffer;rows?:MaterialBoundaryRow[];digest:string;view:MaterialBoundaryView}|null=null;
   private readonly meta:EpisodeWall;
   constructor(meta:EpisodeWall){this.meta=meta;}
   view(buffer:FieldBuffer,digest:string):MaterialBoundaryView{
@@ -777,6 +780,18 @@ export class EpisodeMaterialWall {
     const layout=wallLayout==='label-wall-v1',samples=n**3,words=samples/4,maskWords=Math.ceil(samples/32);
     if(buffer.field!==FIELD_MATERIAL_WALL||buffer.width!==width||!(buffer.data instanceof Uint32Array)||!buffer.keys)
       return fail('wall buffer');
+    const rec=wallRecords.get(buffer);
+    if(staticPacket.nativeCutFront&&!layout&&last&&rec&&rec.base===last.buffer.revision){
+      const meta=this.meta,deleted=new Set(rec.deleted),drop=Array.from(deleted);
+      const delta=new EpisodeMaterialWall(meta).view({field:buffer.field,width,revision:rec.revision,
+        rows:rec.keys!.length,data:rec.data!,keys:rec.keys!},digest);
+      let full:MaterialBoundaryRow[]|undefined;
+      const view={...staticPacket,subSamplesPerAxis:n,bandDigest:digest,
+        get rows(){return full??=new EpisodeMaterialWall(meta).view(buffer,digest).rows;}};
+      nativeBandEdits.set(view,{base:last.digest,rows:buffer.rows,set:delta.rows.filter(r=>!deleted.has(r[0])),drop});
+      this.last={buffer,digest,view};
+      return view;
+    }
     const rows:MaterialBoundaryRow[]=[];
     const {keys,data}=buffer;
     const bytes=new Uint8Array(samples);
@@ -790,7 +805,7 @@ export class EpisodeMaterialWall {
     let prior=0;
     for(let i=0;i<buffer.rows;i++){
       const key=keys[i],at=i*width,flags=data[at],label=flags&65535;
-      if(last?.buffer.keys){
+      if(last?.buffer.keys&&last.rows){
         while(prior<last.rows.length&&last.buffer.keys[prior]<key)prior++;
         if(prior<last.rows.length&&last.buffer.keys[prior]===key&&
           data.subarray(at,at+width).every((value,k)=>value===last.buffer.data[prior*width+k])){

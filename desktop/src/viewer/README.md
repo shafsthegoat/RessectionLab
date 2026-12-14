@@ -1043,6 +1043,31 @@ same field. Rows without a stored distance still have the occupancy fallback. An
 opening stays with its exposure. The [sphere](materialBoundarySurface.test.mjs) and
 [bore](nativeHeadBand.test.mjs) checks require vertex errors below 0.05 mm on 1 mm grids.
 
+**Native cortical edits.** The [episode decoder](../surgical-episode.ts) keeps the checked keyed
+FIELD 6 upserts and drops with their base digest. Only a worker holding that base uses the edits
+directly. A different base, recovery or an audit can still read the full canonical rows. A native
+cortical worker keeps [two-cell tiles](nativeFrontTiles.ts) in rest coordinates. The low sample owns
+each lattice cube. A changed sample invalidates the crossing stencil and its two-node gradient halo.
+A ray through the undrawn gap to the registered pia reads the first material sample, including the
+positive distances on the retained side. Retained tissue stops the ray. The existing six-tetrahedron
+march, pial clipping, loop weld, tissue weights and cut transport still apply. The
+[tile and clip tests](materialBoundarySurface.test.mjs) compare edits with fresh builds across a
+seam and an isolated edit, and check the clip through growth and reset.
+
+Each response replaces only its touched wall pieces. Pending updates accumulate by tile and clip cell
+until the corresponding view is installed. Only a matching native digest draws. A redraw waiting
+on the worker can share one refresh with the next pose. The modeled tumour retains its already
+smoothed launch mesh. Colour, shadow and picking clip it in the same rest coordinates as the
+interior tissue, which the distance wall supplies. Neither the source label mask nor measurement
+ownership changes. Inspection combines the drawn pieces on demand.
+
+Locality has limits. When a touched tile crosses the pia the worker rebuilds the common opening
+patch and weld, including the other open loops. The clip texture grows with padding and copies
+its prior extent on growth. The head fixture still takes the separate full sheet path. A new
+transport or shift can require posing held pieces again. The complete FIELD buffer merge and
+individual-frame and input timings are covered in the
+[December 14 record](../../../docs/rehearsal-performance.md#native-cut-through-the-desktop-december-14).
+
 The binary `pia-clipped-v1` material band uses the posed field gradients already computed from its
 0.25 mm samples for lighting. Python distance-row bands shade with the normals of their posed triangles.
 The native front uses its interpolated field normals. Inside the cortical opening the existing finish

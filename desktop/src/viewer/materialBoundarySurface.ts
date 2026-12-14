@@ -248,7 +248,7 @@ function linearAt(lattice: Lattice, values: Float32Array, known: Uint8Array, l: 
 }
 
 /** The lattice fields of the band box that the surface stages read. */
-interface BandLattice {
+export interface BandLattice {
   lattice: Lattice; rowOf: ReadonlyMap<number, MaterialBoundaryRow>; half: number;
   pia: Float32Array; uncut: Float32Array; known: Uint8Array; carved: Float32Array; material: Uint8Array; nodeOwner: Int32Array; shade: Float32Array;
   shellCells: number; carvedSamples: number; depthQueries: number;
@@ -969,7 +969,7 @@ export class MaterialBandBuilder {
 }
 
 /** The band of no rows. */
-function emptyBand(rowCount: number): BandSurface {
+export function emptyBand(rowCount: number): BandSurface {
   const emptyStats = () => ({rows: rowCount, shellCells: 0, latticePoints: 0, vertices: 0, wallTriangles: 0, patchTriangles: 0, hiddenTriangles: 0,
     weldTriangles: 0, pialLoops: 0, wallLoops: 0, weldedLoops: 0, cappedLoops: 0, capTriangles: 0, flippedLoops: 0, depthQueries: 0, carvedSamples: 0,
     piaVsField: {n: 0, p50: null, p95: null, max: null}, ms: {lattice: 0, wall: 0, pia: 0, weld: 0, total: 0}});
@@ -1051,12 +1051,15 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const nodeList: number[] = [];
   const wc = L.wallCache;
   const reuse = {cubes: [0, 0] as [number, number], edges: [0, 0] as [number, number], faces: [0, 0] as [number, number]};
-  const nodeTable = new IntTable(16);
+  // Native tiles can contain just one crossing. Size the scratch tables
+  // for the supplied cube list. They grow on demand without changing order.
+  const bits=L.cubes?Math.max(6,Math.min(16,Math.ceil(Math.log2(1+L.cubes.length*10)))):16;
+  const nodeTable = new IntTable(bits);
   const nodeId = (i: number) => { let id = nodeTable.get(i); if (id < 0) { id = nodeList.length; nodeList.push(i); nodeTable.set(i, id); } return id; };
   // Vertex records: up to 4 (lattice index, weight) pairs; rest position; phi_pia; shading normal.
   const VN: number[] = [], VW: number[] = [], VP: number[] = [], VS: number[] = [], VNor: number[] = [];
   // Lattice edges are keyed by their lower node and one of the seven monotone directions of the Kuhn split.
-  const edgeVertex = wc ? wc.vertexOf : new IntTable(16);
+  const edgeVertex = wc ? wc.vertexOf : new IntTable(bits);
   edgeVertex.clear();
   const edgeKey = (a: number, b: number) => {
     const d = b - a, s0 = sy * sz;
@@ -1756,14 +1759,19 @@ export function blur(values: Float32Array, size: readonly number[], sigma: numbe
 }
 
 /** Decode and check a view field; null when it is absent or not a known law. */
+/** Only the checked native stream decoder supplies these deltas. Keep the
+ * complete immutable row view available to replay, recovery and audits. */
+export const nativeBandEdits=new WeakMap<MaterialBoundaryView,{base:string;rows:number;set:MaterialBoundaryRow[];drop:number[]}>();
+export const hasBandRows=(field?:MaterialBoundaryView|null)=>!!field&&(nativeBandEdits.get(field)?.rows??field.rows.length)>0;
+
 export function materialBoundaryOf(view: unknown): MaterialBoundaryView | null {
   const field = (view as {materialBoundaryV1?: MaterialBoundaryView} | null)?.materialBoundaryV1;
-  if (!field || !isMaterialBoundaryLaw(field.materialBoundary) || field.wordBits !== 32 || !Array.isArray(field.rows)) return null;
+  if (!field || !isMaterialBoundaryLaw(field.materialBoundary) || field.wordBits !== 32 || (!nativeBandEdits.has(field)&&!Array.isArray(field.rows))) return null;
   const labelNet=field.schema===LABEL_VIEW_SCHEMA;
   if(labelNet){
     if(field.materialBoundary!==POLYTOPE_LAW||field.labelBoundary?.law!=='label-net-v1'||
       !field.rows.every(row=>Array.isArray(row)&&row.length===6&&labelBoundaryRow(row)))return null;
   }else if(field.labelBoundary||field.schema!==MATERIAL_BOUNDARY_VIEW_SCHEMAS[field.materialBoundary]||
-    field.rows.some(labelBoundaryRow))return null;
+    (!nativeBandEdits.has(field)&&field.rows.some(labelBoundaryRow)))return null;
   return field;
 }
