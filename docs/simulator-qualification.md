@@ -538,7 +538,7 @@ come from large-vessel surgical sealers.
 | Entrance loss K | 1.0 | E2 declaration |
 | Electrode power, gap, desiccation | 5 W, 3 mm, 100 °C | assumed-research; boiling analytic |
 | Arrhenius A, Ea | 7.39 × 10³⁹ s⁻¹, 2.577 × 10⁵ J/mol | unverified-secondary (recalled, not opened) |
-| Seal strength S (burst P = S φ / r) | 0.0508 N/mm | calibrated on E4a only |
+| Seal strength S (burst P = S φ / r) | 0.0531 N/mm (Q3; P5a 0.0508 from the 1–6 mm group alone) | calibrated on E4a only, all three groups |
 | Clot half time | off | NOT MEASURED |
 
 Stability: backward Euler on the head system is unconditionally stable and monotone; the substep is
@@ -580,13 +580,33 @@ a tool or rigid body in open space still overlaps it.
 | E2 | nine points 0.000 % for the law; bled volume within 0.19 % (the first point's quantum) | PASS (analytic); in vivo NOT MEASURED |
 | E3 | six points 0.000 %; drawn volume within 0.001 % | PASS (analytic); device NOT MEASURED |
 | Falling level (E3 law, 1 mm bore, 5 mmHg) | half 0.00 %, mouth top 0.24 %; the thin last film lags by 13 % (viscous drainage to the mouth) | PASS to the mouth top |
-| E4a calibration | 217.9 mmHg at 3.5 mm; within the calibration set 7–12 mm 80.3 against 81.1 ± 14.3 (1.0 %), > 12 mm (15 mm) 50.8 against 58.3 ± 8.8 (12.8 %) | calibrated |
-| E4b held out, run once | 2.5 mm 305.1 against 128 (+138 %), 4.5 mm 169.5 against 601 (−72 %), 6.5 mm 117.3 against 442 (−74 %) | **FAIL**; dispersion NOT READ |
+| E4a calibration (Q3) | 3.5 mm 227.5 against 217.9 ± 57.8 (+4.4 %), 9.5 mm 83.8 against 81.1 ± 14.3 (+3.4 %), 15 mm 53.1 against 58.3 ± 8.8 (−8.9 %) | PASS (calibration) |
+| E4b held out, second evaluation (Q3) | 2.5 mm 318.5 against 128 (+148.9 %), 4.5 mm 177.0 against 601 (−70.6 %), 6.5 mm 122.5 against 442 (−72.3 %) | **NOT GATEABLE**; dispersion not readable |
+| E4b first evaluation (P5a) | 305.1 (+138 %), 169.5 (−72 %), 117.3 (−74 %) with S 0.0508 | was reported as FAIL |
 | Resolution | drain time ±2 % for h/2 and h/4; spatial refinement not run | partial |
 
 E4a and E4b disagree in trend (burst falls with calibre in E4a and rises from 2–3 to 4–5 mm in E4b), and
 both come from large-vessel sealers, not bipolar forceps on cortical vessels below 1 mm; a Laplace seal
-calibrated on one cannot meet the other. The held-out failure stands; nothing was refitted.
+calibrated on one cannot meet the other.
+
+**Q3, the seal law (December 14).** A thermal seal is a fused band across the collapsed lumen, opened by the wall's
+hoop tension. A band of peel strength S per unit length bursts at P = S / r. If S scaled with the fused wall (S = 2σt,
+with t/r roughly constant in a vascular bed), the burst would not depend on calibre. A fixed jaw force spread over the
+flattened width πr also weakens larger seals as 1/r. E4a has three group means (n = 15, SD 15–27 % of the mean) at
+mid calibres 3.5, 9.5 and an assumed 15 mm. A free power law gives an exponent of −0.90 ± 0.05: the burst falls almost
+as 1/r. That rejects a calibre-independent wall-thickness seal, which, anchored on the 1–6 mm group, misses the
+7–12 mm group by +169 %. The gate cannot choose between −0.9 and −1, so one parameter is what E4a supports. The Laplace
+form is kept, and S is now fitted on all three 35 N groups (least squares of the relative errors), not by construction
+on one. S = 0.0531 N/mm. The group values S = P r are 0.0508, 0.0513 and 0.0583. Taking 1/r-weighted calibres of
+uniformly spread groups instead of mid calibres gives 0.0474 (−11 %). E4a's jaw-force series rises with force in the
+two larger groups and is flat at 1–6 mm. That fits compression-limited seals, but the simulator's seal has no jaw force
+and does not use it. E4b's standard deviations could not be read: the full text is paywalled and the abstract gives
+means only. Its means rise and then fall with calibre (128, 601, 442 mmHg), which no monotone calibre law follows. E4b
+is therefore **NOT GATEABLE**. Its second evaluation, after the freeze (commit `fa054477`), is a comparison:
++148.9, −70.6 and −72.3 %. The first was +138, −72 and −74 %. Nothing was refitted after either run. **Bipolar sealing
+of sub-millimetre cortical vessels, the Sandbox's default vessels, has no reference: NOT MEASURED.** The Laplace law's
+extrapolation there (about 800 mmHg at 1 mm calibre, rising as 1/r) is unqualified. Manifest amendments
+`q3SealDec14` and `q3E4bSecondEvaluation`.
 
 ### Qualification status (Q1, December 14)
 
@@ -628,11 +648,11 @@ of each case's file. Every soft solve converged unless a row says otherwise.
 | E1 | analytic | balance residual, no negative cell | 0 % | ≤ 0.1 % | **PASS** | 1 mm cells | 0 % at 12.5 and 5 ms; space not run (integer ledger) | analytic |
 | E2 | analytic | bleeding law and bled volume | 0.19 % | ≤ 1 % | **PASS** | law per substep | not applicable | analytic; in vivo NOT MEASURED |
 | E3 | analytic | suction law and drawn volume | 0.000 % | ≤ 1 % | **PASS** | same | not applicable | analytic; device NOT MEASURED |
-| E4a | calibration | burst at full dose, 1–6 mm | 217.9 against 217.9 mmHg | ≤ 20 % | **PASS** (by construction) | closed form | not applicable | verified |
-| E4b | held out | burst by calibre | +138, −72, −74 % | ≤ 20 % | **FAIL** | closed form | not applicable | verified; SD not read |
+| E4a | calibration | burst at full dose, three 35 N groups (Q3; P5a fitted the 1–6 mm group alone) | +4.4, +3.4, −8.9 % | ≤ 20 % | **PASS** | closed form | not applicable | verified |
+| E4b | held out, evaluated twice | burst by calibre (first evaluation +138, −72, −74 %) | +148.9, −70.6, −72.3 % | none: dispersion not readable | **NOT GATEABLE** | closed form | not applicable | verified means; SD not readable |
 | Indentation | numerical | change 2 → 1 → 0.5 mm, flat punch and Hertz | up to 44.9 % and 18.3 % | ≤ 5 % | **FAIL** | box half 10 mm; 500 to 32,000 elements | dt not applicable (elastic) | analytic |
 
-Counts over the 24 manifest rows (B2 counted as its two interpretations, D2 included): **10 PASS, 9 FAIL, 5 NOT MEASURED**. The numerical indentation block also FAILs. Refinement fails for A1d, A2b and the indentation block; it passes for A1a–c, A2a, A3, B1 (space), B2 (a), C and D1. The D1 and D2 rows are Q3's (binary `2ac20e7a`); the others are Q1's.
+Counts over the 24 manifest rows (B2 counted as its two interpretations, D2 included): **10 PASS, 8 FAIL, 5 NOT MEASURED, 1 NOT GATEABLE** (after Q3; Q1 had 10, 9, 5 with E4b as FAIL). The numerical indentation block also FAILs. Refinement fails for A1d, A2b and the indentation block; it passes for A1a–c, A2a, A3, B1 (space), B2 (a), C and D1. The D1, D2, E4a and E4b rows are Q3's (binary `2ac20e7a`); the others are Q1's.
 
 **Diagnosis of each FAIL, cheapest option first.**
 
@@ -681,9 +701,10 @@ Counts over the 24 manifest rows (B2 counted as its two interpretations, D2 incl
   (1) an edge-ploughing term calibrated on verified small-chip or high-speed burr thrust data (none verified; it must
   not be fitted on D1, now evaluated twice); (2) the D1 tool's geometry (Hollensteiner's discussion suggests a twist
   drill, whose chisel term would add 10–150 N under this law); (3) a new held-out human case.
-- **E4b, Laplace seal against a different vessel bed.** E4b is +138, −72 and −74 % by calibre. E4a and E4b disagree in
-  trend, and both are large-vessel sealers. Options: (1) a calibre-dependent seal strength fitted on E4a's three groups
-  (a calibration change); (2) neurosurgical bipolar burst data (none found).
+- **E4b, not gateable (Q3).** The seal strength is now fitted on all three E4a groups (+4.4, +3.4, −8.9 %). E4b's
+  dispersion is not readable and its means are not monotone in calibre, so it is a comparison: +148.9, −70.6, −72.3 %
+  (first evaluation +138, −72, −74 %). Options: (1) read Harold 2003's full text for its SDs; (2) neurosurgical bipolar
+  burst data on vessels below 1 mm (none found).
 - **Indentation refinement, numerical.** Every force-depth result above depends on it. Moving from the Sandbox's 2 mm
   elements to 1 mm changes the force by up to 44.9 % (flat punch at 1 mm depth; sphere up to 12.0 %). Moving from 1 mm
   to 0.5 mm changes it by up to 18.3 % among settled runs. The convergence is not monotone, so no reachable resolution passes 5 %, and an

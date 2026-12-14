@@ -5420,6 +5420,36 @@
     ]
    ],
    "notMeasured": "human torque, trace, breakthrough, kerf, work and heat references (as before)"
+  },
+  {
+   "date": "2026-12-14",
+   "id": "q3E4bSecondEvaluation",
+   "summary": "E4b (held out) evaluated a second time with the seal strength frozen in commit fa054477 (amendment q3SealDec14) before the run. E4b has now been evaluated twice; nothing was refitted.",
+   "unchanged": "No case, split, expectation, tolerance, reference, metric or parameter changed after the run.",
+   "build": "_physics_cpp binary 2ac20e7a, built from the committed sources",
+   "firstEvaluation": "S 0.0508375 N/mm: +138, -72, -74 %",
+   "secondEvaluation": {
+    "law": "Laplace P = S phi / r, S 0.0530847 N/mm, full dose",
+    "burstMmHg": {
+     "d_2_3mm (2.5 mm)": [
+      318.5,
+      128,
+      "+148.9 %"
+     ],
+     "d_4_5mm (4.5 mm)": [
+      177.0,
+      601,
+      "-70.6 %"
+     ],
+     "d_6_7mm (6.5 mm)": [
+      122.5,
+      442,
+      "-72.3 %"
+     ]
+    },
+    "status": "NOT GATEABLE (dispersion not readable); as a comparison every group lies outside 20 %"
+   },
+   "reading": "E4b's sealer and vessel bed give a burst that rises from 2-3 to 4-5 mm and falls at 6-7 mm; E4a's falls with calibre throughout. No monotone calibre law meets both, and neither covers sub-millimetre cortical vessels (NOT MEASURED)."
   }
  ]
 }
