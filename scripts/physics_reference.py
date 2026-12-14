@@ -1260,8 +1260,8 @@ def d2_case(fast=False):
     for diameter in (2.5, 3.2):
         for feed, measured in zip(BONE.D2_FEEDS, BONE.D2_READINGS[diameter]):
             sim = BONE.d2_world(diameter, float(feed))
-            sims[f'{diameter} mm, {feed:g} mm/s'] = round(sim, 2)
-            errors.append(round(pct(sim, measured), 1))
+            sims[f'{diameter} mm, {feed:g} mm/s'] = round(float(sim), 2)
+            errors.append(round(float(pct(sim, measured)), 1))
     worst = max(abs(e) for e in errors)
     misses = [k for k, e in zip(sims, errors) if abs(e) > gates()['peak']]
     return [record('D2', metric='maximum thrust of the calibrated law through the world at the 12 approximate readings '

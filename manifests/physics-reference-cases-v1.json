@@ -5068,6 +5068,358 @@
    "notMeasured": "Bipolar sealing of sub-millimetre cortical vessels (the Sandbox's default vessels) has no reference: both cases are large-vessel sealers on 1-15 mm arteries, and the Laplace extrapolation below 1 mm (about 800 mmHg at 1 mm calibre, rising as 1/r) is unqualified.",
    "frozenBefore": "E4b's second evaluation; E4b was evaluated once with S = 0.0508 N/mm (+138, -72, -74 %).",
    "note": "The C++ default (physics/fluid.cpp) was set to 0.0530847 in this working session; it entered commit 864c2a9f with another unit's change before this freeze commit."
+  },
+  {
+   "date": "2026-12-14",
+   "id": "q3D1SecondEvaluation",
+   "summary": "D1 (held out) evaluated a second time, with rotary revision 2 frozen in commit 95c519ea (amendment q3BoneDec14) before the run. D1 has now been evaluated twice; it stays held out and nothing was refitted.",
+   "unchanged": "No case, split, expectation, tolerance, reference, metric, fixture or parameter changed after the run.",
+   "build": "_physics_cpp binary 2ac20e7a, built from the committed sources (no stale source)",
+   "firstEvaluation": "rotary revision 1 (P4a): peak 11.504 N, +539.1 %, FAIL",
+   "secondEvaluation": {
+    "peakThrustN": 1.3759,
+    "errorPercent": -23.6,
+    "window_N": [
+     1.44,
+     2.16
+    ],
+    "status": "FAIL",
+    "peakAtDepthMm": 1.05,
+    "peakTorqueNmm": 0.33978,
+    "workJ": 3.80223,
+    "breakouts": {
+     "depthsMm": [
+      1.1,
+      4.35,
+      5.1
+     ],
+     "thrustN_beforeAfterNextTick": [
+      [
+       1.3677,
+       1.1539
+      ],
+      [
+       0.2735,
+       0.2308
+      ],
+      [
+       1.3338,
+       1.1202
+      ]
+     ],
+     "thrustZeroAfterMm": 6.225
+    },
+    "thicknessSweep": {
+     "4.07mm": 1.3717,
+     "5.30mm": 1.3759,
+     "6.55mm": 1.3759,
+     "note": "the experimental-uncertainty band of the case (total thickness mean +/- 1 SD) stays below the 1.44 N window"
+    },
+    "refinement": {
+     "layout": "pitch mm, Hz, peak N, peak N mm, work J, breakouts",
+     "runs": [
+      [
+       0.25,
+       40,
+       1.3759,
+       0.33978,
+       3.80223,
+       3
+      ],
+      [
+       0.25,
+       80,
+       1.3676,
+       0.33746,
+       3.80223,
+       3
+      ],
+      [
+       0.125,
+       40,
+       1.3773,
+       0.34037,
+       3.77944,
+       3
+      ],
+      [
+       0.125,
+       80,
+       1.3654,
+       0.33755,
+       3.78014,
+       3
+      ]
+     ],
+     "changePercent": {
+      "dt/2": 0.6,
+      "h/2": 0.1,
+      "both": 0.76
+     },
+     "status": "PASS; the breakout count is now resolved (3 at every resolution; revision 1 went from 3 to 9)"
+    },
+    "closedFormCheck": "full engagement of the 1 mm ball: Kf f_rev R pi/4 = 1169.1 x 0.0015 x 1 x 0.785 = 1.377 N",
+    "reading": "The frozen law gives 1.38 N against 1.8 +/- 0.5 N: inside the specimens' range (0.74-4.34 N) and their SD, 23.6 % below the mean, outside the owner's 20 % window. The law has no edge-ploughing term at the sub-micrometre chip load (0.75 um per tooth with the fixture's two flutes), where bone shows a size effect that would add thrust (Zawadzki 2022); no source verified here quantifies it, so the shortfall is not attributed further. If D1's tool is a twist drill with a chisel edge (Hollensteiner 2018 Discussion), revision 2 would add H x A, 10-150 N with D2's areas."
+   },
+   "traceLayout": "depth mm, thrust N, torque N mm at 40 Hz, every 0.125 mm (full traces in testcases/outputs/sandbox-20261214/q3/, git-ignored)",
+   "trace": [
+    [
+     0.125,
+     0.8634,
+     0.0907
+    ],
+    [
+     0.25,
+     1.0626,
+     0.1474
+    ],
+    [
+     0.375,
+     1.206,
+     0.2063
+    ],
+    [
+     0.5,
+     1.2745,
+     0.2447
+    ],
+    [
+     0.625,
+     1.3349,
+     0.2921
+    ],
+    [
+     0.75,
+     1.3548,
+     0.3163
+    ],
+    [
+     0.875,
+     1.3618,
+     0.3308
+    ],
+    [
+     1.0,
+     1.3628,
+     0.3357
+    ],
+    [
+     1.125,
+     1.1539,
+     0.3309
+    ],
+    [
+     1.25,
+     1.0784,
+     0.3247
+    ],
+    [
+     1.375,
+     0.672,
+     0.2631
+    ],
+    [
+     1.5,
+     0.5127,
+     0.2178
+    ],
+    [
+     1.625,
+     0.3979,
+     0.1707
+    ],
+    [
+     1.75,
+     0.3432,
+     0.14
+    ],
+    [
+     1.875,
+     0.3062,
+     0.1127
+    ],
+    [
+     2.0,
+     0.2789,
+     0.0826
+    ],
+    [
+     2.125,
+     0.2733,
+     0.0711
+    ],
+    [
+     2.25,
+     0.2726,
+     0.0671
+    ],
+    [
+     2.375,
+     0.2726,
+     0.0671
+    ],
+    [
+     2.5,
+     0.2726,
+     0.0671
+    ],
+    [
+     2.625,
+     0.2726,
+     0.0671
+    ],
+    [
+     2.75,
+     0.2726,
+     0.0671
+    ],
+    [
+     2.875,
+     0.2726,
+     0.0671
+    ],
+    [
+     3.0,
+     0.2726,
+     0.0671
+    ],
+    [
+     3.125,
+     0.2726,
+     0.0671
+    ],
+    [
+     3.25,
+     0.2726,
+     0.0671
+    ],
+    [
+     3.375,
+     0.2726,
+     0.0671
+    ],
+    [
+     3.5,
+     0.2726,
+     0.0671
+    ],
+    [
+     3.625,
+     0.2726,
+     0.0671
+    ],
+    [
+     3.75,
+     0.2726,
+     0.0671
+    ],
+    [
+     3.875,
+     0.2726,
+     0.0671
+    ],
+    [
+     4.0,
+     0.2726,
+     0.0671
+    ],
+    [
+     4.125,
+     0.2726,
+     0.0671
+    ],
+    [
+     4.25,
+     0.2726,
+     0.0671
+    ],
+    [
+     4.375,
+     0.2308,
+     0.0662
+    ],
+    [
+     4.5,
+     0.4182,
+     0.0696
+    ],
+    [
+     4.625,
+     0.9633,
+     0.1397
+    ],
+    [
+     4.75,
+     1.1226,
+     0.1851
+    ],
+    [
+     4.875,
+     1.2374,
+     0.2321
+    ],
+    [
+     5.0,
+     1.2921,
+     0.2629
+    ],
+    [
+     5.125,
+     1.1202,
+     0.2853
+    ],
+    [
+     5.25,
+     1.0299,
+     0.3082
+    ],
+    [
+     5.375,
+     0.5081,
+     0.2431
+    ],
+    [
+     5.5,
+     0.3002,
+     0.1883
+    ],
+    [
+     5.625,
+     0.1567,
+     0.1295
+    ],
+    [
+     5.75,
+     0.0883,
+     0.0911
+    ],
+    [
+     5.875,
+     0.0421,
+     0.057
+    ],
+    [
+     6.0,
+     0.008,
+     0.0194
+    ],
+    [
+     6.125,
+     0.001,
+     0.0049
+    ],
+    [
+     6.25,
+     0.0,
+     0.0
+    ],
+    [
+     6.375,
+     0.0,
+     0.0
+    ]
+   ],
+   "notMeasured": "human torque, trace, breakthrough, kerf, work and heat references (as before)"
   }
  ]
 }

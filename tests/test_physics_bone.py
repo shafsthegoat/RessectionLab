@@ -262,7 +262,7 @@ def d1(spacing, rate, thickness):
     return trace
 
 
-@pytest.mark.skipif(os.getenv('RESECTIONLAB_P4A_D1') != '1', reason='one frozen held-out evaluation')
+@pytest.mark.skipif(os.getenv('RESECTIONLAB_P4A_D1') != '1', reason='held out: evaluated twice (P4a revision 1, Q3 revision 2); run only on purpose')
 def test_d1_frozen_reference():
     OUT.mkdir(parents=True, exist_ok=True)
     metrics = []

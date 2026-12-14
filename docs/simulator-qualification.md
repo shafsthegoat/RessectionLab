@@ -202,7 +202,7 @@ more than the 20 % gate, so errors are reported beside the experimental dispersi
 | B2 scalpel on bone | 2 mm cortical coupon, one 20 mm stroke at 1 mm/s at 0.1–5 N: no through-cut; soft control cuts at 5 N | grounding values verified, outcome defined | none |
 | C1–C4 | free fall (49.03325 mm, 0.980665 m/s at 0.1 s), hinged-plate torque, 1-D collision (e 0, 0.5, 1), tunnelling at 0.1/1/5 m/s | analytic | none |
 | D1 parietal drilling | [Hollensteiner 2017/2018](https://doi.org/10.1016/j.jmbbm.2017.04.021): 2 mm head, 1 mm/s, 40,000 rpm, mean maximum axial insertion force 1.8 ± 0.5 N (target 1.44–2.16 N) | verified | held out |
-| D2 cortical drilling | bovine bone thrust and temperature ([Ein-Afshar 2020](https://doi.org/10.22038/abjs.2020.45014.2233)), Figures 3–4 | approximate graph readings, P4a | calibration (thrust) |
+| D2 cortical drilling | bovine bone thrust and temperature ([Ein-Afshar 2020](https://doi.org/10.22038/abjs.2020.45014.2233)), Figures 3–4; bits 2.5 mm (point 70°, helix 25°) and 3.2 mm (80°, 35°) | approximate graph readings, P4a, Q3 | calibration (thrust) |
 | E1 fluid balance | 10 mL in, 3 aspirated, 2 spilled leaves 5 mL; residual ≤ 0.015 mL of 15 mL handled | analytic | none |
 | E2, E3 flow | Hagen–Poiseuille plus entrance kinetic term for a vessel stump (bleeding) and a suction bore (Frazier) | analytic; measured response NOT MEASURED | none |
 | E4a, E4b sealing | burst pressure by calibre: [Kirschbaum 2016](https://doi.org/10.1016/j.jss.2015.09.031) (1–6 mm, 290.5 ± 77.1 mbar at 35 N) and [Harold 2003](https://doi.org/10.1007/s00464-002-8833-7) (128, 601, 442 mmHg at 2–3, 4–5, 6–7 mm) | verified (abstracts) | E4a calibration; E4b held out |
@@ -375,7 +375,7 @@ shaft or swept rotation at fixed position is represented.
 
 | Input | Value | Basis and limits |
 | --- | --- | --- |
-| Cortical Kf, p | 1282.46 MPa, 0.569765 | Equal-weight least squares on 12 approximate peak forces read from [D2 Fig. 3](https://pmc.ncbi.nlm.nih.gov/articles/PMC7547161/) at 900 rpm. RMS 71.03 N. The model reverses the observed diameter trend. |
+| Cortical Kf, p (revision 1) | 1282.46 MPa, 0.569765 | Equal-weight least squares on 12 approximate peak forces read from [D2 Fig. 3](https://pmc.ncbi.nlm.nih.gov/articles/PMC7547161/) at 900 rpm. RMS 71.03 N. The model reverses the observed diameter trend. Superseded by revision 2 (below); kept as `physics_world.ROTARY_REVISION_1`. |
 | Cortical u | 0.45421 J/mm³ | Mean of (2π torque / feed per revolution + thrust)/(1000 πR²) for two [bovine twist-bit speed groups](https://doi.org/10.1155/2020/8817422). Peak forces and torques may occur at different times. Steady work is unknown. |
 | Bending | 98 MPa | [A4b](https://doi.org/10.1038/s41598-021-90322-3) median at 2.5 m/s, IQR 115 MPa. Used as a strength proxy only. No bending curve fit or independent A4b qualification. |
 | Diploë and soft tissue | Explicit cancellous labels take 0.2 × cortical Kf, u and strength, same p. Soft labels take 10 MPa, 0.005 J/mm³ and p = 1. | Assumed. No inferred cancellous layer on a single-label skull. |
@@ -384,7 +384,56 @@ shaft or swept rotation at fixed position is represented.
 All transfers to operative tools and tissues are **assumed-research**. The bovine data sets differ
 sharply in peak loads. The 40,000 rpm regime extrapolates far beyond both experiments.
 
-**D1 FAIL.** The [parietal reference](https://pmc.ncbi.nlm.nih.gov/articles/PMC6105196/) is the
+**Q3, rotary revision 2 (December 14).** Revision 1 missed its own calibration (−55 to +117 % by reading) because
+one power law of chip load, proportional to diameter, cannot carry D2's two bits. The 2.5 mm bit holds about 150 N at
+zero feed and rises 70 % to 3 mm/s, while the 3.2 mm bit holds almost none and rises 335 %. D2's methods give the bits'
+points: 70° (2.5 mm) and 80° (3.2 mm), helix 25° and 35°, two flutes, used up to 20 times. Revision 2 is still one law,
+and drills and burrs differ only by geometry numbers. Each edge element's normal force, Kf × chip area, loads the hand
+only through its component along the feed. On a conical point (`pointAngleDeg`) that component is sin κ, so a twist
+drill's lips give Kf f_rev R sin κ. On a ball end it is cos θ, so a full plunge gives Kf f_rev R π/4. A drill point
+adds the indentation thrust H × `pointAreaMm2` of its chisel edge: a feed- and speed-independent pressure on the web's
+projected area, with H the label's `indentationHardnessMPa`. A burr has no chisel edge, so its area is 0. The
+instrument's `rotaryRevision` selects the law, and revision 1 replays recorded scenes unchanged. The work bookkeeping
+(hand F ds plus spindle (C − F) ds = 1000 u A ds), stall, power, feed limits and heat are unchanged.
+
+The law was chosen on D2 alone. Fitted separately, the bits' slopes against f_rev R sin κ give Kf 1088 and 1202 MPa,
+so one material coefficient scales with R sin κ. A free chip exponent gives 0.88 or 1.27 depending on the weighting:
+D2 resolves no size effect between 17 and 100 µm per tooth, so p = 1. The fit uses least squares of the relative
+errors, because the gate is relative.
+
+| Revision 2 input | Value | Basis and limits |
+| --- | --- | --- |
+| Cortical Kf, p | 1169.1 MPa (SE 93), 1 | D2 only, both bits; the reversed reading of the point angles gives 1254 MPa |
+| D2 bits' point thrust | 149.9 N (2.5 mm), 10.4 N (3.2 mm); 0.363 and 0.025 mm² at H | per-bit tool properties (web geometry not reported) |
+| Indentation hardness H | 413.3 MPa (diploë one fifth) | [Wang 2022](https://doi.org/10.1038/s41598-022-11216-6) human cranial HIT, verified; only H × A is identified by D2 |
+| Operative burrs | `pointAngleDeg` 0 (ball), `pointAreaMm2` 0 | geometry: no chisel edge |
+
+Through the world (each D2 bit as an instrument on a cortical block, maximum thrust within 0.8 % of the closed
+form) the errors by reading are −6.4, +2.8, +1.6, −1.3, +5.1 and −0.7 % for 2.5 mm, and −8.3, **+20.6**, −5.4, −18.7,
+−2.7 and +2.4 % for 3.2 mm. Eleven of twelve readings are within 20 %. The 3.2 mm bit at 1 mm/s cannot be met: that
+series rises 55, 75, 138, 210 N, a 2.8-fold rise over a 2-fold feed after 1 mm/s, which no law at most linear in feed
+follows. The paper also finds 0.5 and 1 mm/s not significantly different. The independent small-chip evidence:
+[Zawadzki 2022](https://doi.org/10.3390/ma15186414) (bovine orthogonal cutting, full text) finds the specific cutting
+force rising non-linearly below about 25 µm depth of cut, set by the edge radius. Liao, as quoted there (secondary),
+stays at 100–750 MPa down to 5 µm with a 1 µm edge. Plaskos 2003 and the Shaw–Oxford chisel term were seen only in
+search summaries (unverified-secondary). The frozen D1 fixture is a 2 mm ball with two flutes at 40,000 rpm, so the
+feed per tooth is 0.75 µm (0.25 µm with six flutes; at p = 1 the thrust does not depend on the count). That is two
+decades below D2 and inside the regime where bone shows a size effect revision 2 does not represent. Hollensteiner's
+Discussion attributes D1's maximum to "the drilling tip in combination with frictional forces of the flutes and
+helices of the drill bit". The tool may therefore be a twist drill. If it has a chisel edge, revision 2 adds H × A,
+10–150 N with D2's areas. The frozen spherical fixture was kept, and this was recorded before the second run.
+Manifest amendments `q3BoneDec14` (freeze, commit `95c519ea`) and `q3D1SecondEvaluation`.
+
+**D1, second evaluation (revision 2): FAIL.** Peak **1.376 N** at 1.05 mm, −23.6 % against 1.8 ± 0.5 N (required
+1.44–2.16 N). The value lies inside the specimens' SD and their 0.74–4.34 N range, but outside the owner's window. The
+closed form for full engagement is 1.377 N. At nominal thicknesses of 4.07 and 6.55 mm the peaks are 1.372 and
+1.376 N, so the case's whole uncertainty band misses the window. Peak torque is 0.340 N mm and work 3.80 J. Breakouts
+come at 1.10, 4.35 and 5.10 mm (thrust 1.368 → 1.154, 0.274 → 0.231, 1.334 → 1.120 N), and thrust reaches zero by
+6.23 mm. Refinement passes: peak change 0.60 % (dt/2), 0.10 % (h/2) and 0.76 % (both), and the breakout count is 3 at
+every resolution (revision 1 went from 3 to 9). D1 has now been evaluated twice. It stays held out, and nothing was
+refitted after either run. Binary `2ac20e7a`, built from the committed sources.
+
+**D1, first evaluation (revision 1): FAIL.** The [parietal reference](https://pmc.ncbi.nlm.nih.gov/articles/PMC6105196/) is the
 mean maximum insertion force from two autoclaved, frozen-stored bones thawed in saline. The fixed
 20 × 80 mm coupon uses outer, cancellous and inner layers of 1.26, 3.28 and 0.76 mm rounded to cells
 (sum 5.30 mm, independently reported total 5.31 mm). A stiff driver advances a 2 mm spherical proxy
@@ -405,7 +454,8 @@ count changes from three to nine and is unresolved. At 40 Hz the outer table's f
 0.850 mm precedes a drop from 11.504 to 10.106 N on the next tick. The diploë at 4.100 mm gives
 2.326 to 2.038 N and the inner table at 4.850 mm gives 9.284 to 8.889 N. The flanks remain engaged
 after local failure. Thrust reaches zero by 6.25 mm. Human torque, trace, breakthrough, kerf,
-work and heat references are NOT MEASURED. This comparison cannot establish fresh-patient accuracy.
+work and heat references are NOT MEASURED. This comparison cannot establish fresh-patient accuracy. The numbers in this
+paragraph and its table are revision 1's.
 
 **Heat.** The cutting family archives [sparse cell energies and doses](../src/resectionlab/physics/thermal.cpp)
 with the chips that produced them. Half the work enters the retained cell and its retained face
@@ -456,7 +506,12 @@ interaction test.
 | Irrigated kerf to release | 31.65 | 9.796 / 0.370 | 3.45 / 24.96 | 5.16 | 98.80 / 276.33 / 9.375 |
 | Dry open kerf | 28.05 | 9.796 / 0.370 | 4.72 / 26.04 | 5.39 | 125.07 / 847.85 / 41.425 |
 
-Ticks exclude publication. Closed cuts used 28.63 J drilling and 81.31 J total. At release there
+Ticks exclude publication. The table above is revision 1's. Under revision 2 the 4 mm burr reaches the drilling
+depth in 2.43 s (peak 7.57 N, 6.42 N mm; bone 134.2 °C dry, 112.5 °C irrigated). The side cutter carries only 0.41 N,
+so the test's kerf goal now follows the circle: revision 1's resistance had held the tool back against a goal 4.8 mm
+along the tangent, and that goal now carried the guard off the circle. The closed dry kerf releases the island in
+57.6 s (p95 15.8 ms; bone 1085 K s and 60.3 s at or above 47 °C dry, 304 K s irrigated), the open dry kerf runs 50.4 s,
+and the flap is lifted 11.6 mm. Revision 1's numbers: closed cuts used 28.63 J drilling and 81.31 J total. At release there
 were 5,025 wall rows, 1,804 removed cells (including exposure), 307 injury rows, 131 detached
 cells, one rigid body, 270 deformation rows and 9,439 dry or 2,605 irrigated temperature rows.
 Tool exchange took 2.81–2.82 s wall time, the next settling tick 6.00–6.02 s. The dry kerf p95
@@ -568,8 +623,8 @@ of each case's file. Every soft solve converged unless a row says otherwise.
 | C2 | analytic | hinge torque, released acceleration | 7.6e-9 % | ≤ 1 % | **PASS** | same | same | analytic |
 | C3 | analytic | collision velocity, momentum, energy | 2.5e-8 % | ≤ 1 % | **PASS** | same | same | analytic |
 | C4 | analytic | tunnelling at 0.1, 1, 5 m/s | 0 crossings, 0 mm | 0; ≤ 0.1 mm | **PASS** | same | same | analytic |
-| D1 | held out | peak thrust, 2 mm burr at 40,000 rpm | 11.50 N (+539 %) | 1.44–2.16 N | **FAIL** | 0.25 mm pitch, 40 Hz | 0.22, 0.48 % (work 4.55 %; breakouts 3 → 9) | verified |
-| D2 | calibration | chip law at 12 graph readings | −55 to +117 % | ≤ 20 % | **FAIL** | closed form | — | approximate graph readings |
+| D1 | held out, evaluated twice | peak thrust, 2 mm ball at 40,000 rpm (Q3 revision 2; first evaluation 11.50 N, +539 %) | 1.376 N (−23.6 %) | 1.44–2.16 N | **FAIL** | 0.25 mm pitch, 40 Hz | 0.60, 0.10 % (work 0.6 %; breakouts 3 → 3) | verified |
+| D2 | calibration | revision 2 through the world at 12 graph readings (revision 1: −55 to +117 %) | −18.7 to +20.6 % | ≤ 20 % | **FAIL** (one reading: 3.2 mm at 1 mm/s) | 0.5 mm cells, 40 Hz | not run (world = closed form within 0.8 %) | approximate graph readings |
 | E1 | analytic | balance residual, no negative cell | 0 % | ≤ 0.1 % | **PASS** | 1 mm cells | 0 % at 12.5 and 5 ms; space not run (integer ledger) | analytic |
 | E2 | analytic | bleeding law and bled volume | 0.19 % | ≤ 1 % | **PASS** | law per substep | not applicable | analytic; in vivo NOT MEASURED |
 | E3 | analytic | suction law and drawn volume | 0.000 % | ≤ 1 % | **PASS** | same | not applicable | analytic; device NOT MEASURED |
@@ -577,7 +632,7 @@ of each case's file. Every soft solve converged unless a row says otherwise.
 | E4b | held out | burst by calibre | +138, −72, −74 % | ≤ 20 % | **FAIL** | closed form | not applicable | verified; SD not read |
 | Indentation | numerical | change 2 → 1 → 0.5 mm, flat punch and Hertz | up to 44.9 % and 18.3 % | ≤ 5 % | **FAIL** | box half 10 mm; 500 to 32,000 elements | dt not applicable (elastic) | analytic |
 
-Counts over the 24 manifest rows (B2 counted as its two interpretations, D2 included): **10 PASS, 9 FAIL, 5 NOT MEASURED**. The numerical indentation block also FAILs. Refinement fails for A1d, A2b and the indentation block; it passes for A1a–c, A2a, A3, B1 (space), B2 (a), C and D1.
+Counts over the 24 manifest rows (B2 counted as its two interpretations, D2 included): **10 PASS, 9 FAIL, 5 NOT MEASURED**. The numerical indentation block also FAILs. Refinement fails for A1d, A2b and the indentation block; it passes for A1a–c, A2a, A3, B1 (space), B2 (a), C and D1. The D1 and D2 rows are Q3's (binary `2ac20e7a`); the others are Q1's.
 
 **Diagnosis of each FAIL, cheapest option first.**
 
@@ -617,14 +672,15 @@ Counts over the 24 manifest rows (B2 counted as its two interpretations, D2 incl
   that needs about 15 N, against 5 N available. Interpretation (a), the scalpel drawn along its plane, passes, and its
   outcome and kerf depths do not change under dt/2 or h/2. Options: (1) read B2 as (a), the instrument as used (a
   manifest decision); (2) a wedge-splitting law for edges moved across their plane.
-- **D1, +539 %, parameter transfer.** The thrust law was fitted on bovine twist-drill thrust at 900 rpm (D2) and
-  extrapolated to a 2 mm burr at 40,000 rpm on autoclaved human parietal bone. The peak is 11.50 N against 1.8 ± 0.5 N.
-  Refinement passes (thrust ≤ 0.55 %, work 4.55 %), but the breakout count (3 → 9 at h/2) is unresolved. Options: (1) a
-  chip-load law fitted on high-speed burr data (none verified); (2) a speed-dependent specific energy; (3) D1's own
-  thickness sweep as the uncertainty band. D1 must stay held out.
-- **D2, calibration fit.** The two-parameter chip law misses the 12 approximate readings by −55 to +117 % and reverses
-  their diameter trend. The law form cannot represent the calibration data, so D1's failure starts at calibration.
-  Option: a law with diameter or feed-dependent edge engagement, fitted on D2 only.
+- **D1 and D2, the bone thrust law (Q3).** First evaluation (revision 1, a chip-load power law fitted on D2 with no
+  point term): D2 −55 to +117 %, D1 11.50 N (+539 %). Second evaluation (revision 2, frozen on D2 in `95c519ea`: the
+  edge force projected on the feed by the tool's profile, plus a drill point's indentation thrust; p = 1): D2 is within
+  20 % at 11 of 12 readings (3.2 mm at 1 mm/s +20.6 %), and D1 is 1.376 N (−23.6 %, FAIL; the 4.07–6.55 mm thickness band
+  gives 1.372–1.376 N). Refinement passes and the breakout count is now resolved. D1's chip load (0.75 µm per tooth)
+  lies two decades below D2's, where a size effect exists (Zawadzki 2022) that the law does not represent. Options:
+  (1) an edge-ploughing term calibrated on verified small-chip or high-speed burr thrust data (none verified; it must
+  not be fitted on D1, now evaluated twice); (2) the D1 tool's geometry (Hollensteiner's discussion suggests a twist
+  drill, whose chisel term would add 10–150 N under this law); (3) a new held-out human case.
 - **E4b, Laplace seal against a different vessel bed.** E4b is +138, −72 and −74 % by calibre. E4a and E4b disagree in
   trend, and both are large-vessel sealers. Options: (1) a calibre-dependent seal strength fitted on E4a's three groups
   (a calibration change); (2) neurosurgical bipolar burst data (none found).
