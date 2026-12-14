@@ -413,7 +413,7 @@ def soft_input(engine):
                 'tensileTearStrain': float(law['tensileTearStrain']),
                 'immersionDensityKgPerM3': CSF_DENSITY[0],
                 'provenanceJson': json.dumps(provenance, sort_keys=True)}] if soft else []
-    out = {'regions': regions}
+    out = {'regions': regions + layer_regions(engine, set(soft))}
     try:
         surface = pial._surface(scene)
     except (AttributeError, KeyError, ValueError):

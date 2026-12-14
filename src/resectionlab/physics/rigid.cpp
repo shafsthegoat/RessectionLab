@@ -1,5 +1,7 @@
 #include "rigid.hpp"
 
+#include "grasp.hpp"
+
 #include <set>
 
 namespace resectionlab::physics {
@@ -632,9 +634,31 @@ void Rigid::align(double h) {
 
 void Rigid::collide(double remaining) {
     const auto* grid = world_.find<MaterialGrid>();
+    constexpr int TOOL_CORRECTIONS = 8;
+    constexpr double TOOL_BAND = 1e-6;       // mm
+    constexpr double MIN_STEP = 1e-7;        // s: a static obstacle closer than this advance is in contact
+    int toolCorrections = 0;
+    // A body ping-ponging between resting point contacts with static obstacles (anatomy, a plane, a tool) comes to
+    // rest against them: after STALL_IMPULSES such impulses in one call its velocity and spin are set to zero for the
+    // rest of the call (an inelastic resting contact; gravity gives it new velocity at the next kick).
+    constexpr int STALL_IMPULSES = 64;
+    std::map<std::uint32_t, int> staticHits;
+    // A body wedged between obstacles that push it opposite ways: position projections stop after MAX_CORRECTIONS
+    // in one call (the overlap then stays and is counted as a stall).
+    constexpr int MAX_CORRECTIONS = 256;
+    int corrections = 0;
     // The final pass at zero remaining time resolves impacts exactly on a substep boundary.
     for (int iteration = 0; ; ++iteration) {
-        require(iteration < 4096, "collision iteration limit");
+        // The tick must not fail: at the iteration limit the rest of the interval drifts without further collision
+        // work (counted as a stall; penetration may then remain and is reported by ``deepest``).
+        if (iteration >= 4096) {
+            ++stalls_;
+            if (remaining > 0.) {
+                for (auto& [id,b] : bodies_) drift(b,remaining);
+                align(remaining);
+            }
+            break;
+        }
         double step = remaining;
         bool changed = false;
         for (auto& entry : bodies_) {
@@ -651,9 +675,16 @@ void Rigid::collide(double remaining) {
                 const double reach = a.radius+b.radius+skin+remaining*norm(dv);
                 if (other && !b.plane && dot(dx,dx) > reach*reach) return;
                 const double angular = spinA+rotation_speed(b);
+                // A tool is in contact within TOOL_BAND: conservative advancement toward a capsule the body rotates
+                // against can otherwise shrink its steps without end just above the skin.
+                const bool tool = other >= TOOL_OBSTACLE;
+                const double band = tool ? TOOL_BAND : skin;
                 auto visit = [&](Gap g) {
                     const double closing = -dot(dv,g.normal);
-                    if (g.distance > skin) {
+                    // Against a static obstacle an advance shorter than MIN_STEP is contact: a body rotating against
+                    // it can otherwise shrink its conservative steps without end just above the band.
+                    const bool stall = !dynamic(b) && closing+angular > 0 && g.distance/(closing+angular) < MIN_STEP;
+                    if (g.distance > band && !stall) {
                         if (closing+angular > 0) step = std::min(step,g.distance/(closing+angular));
                         return;
                     }
@@ -662,10 +693,20 @@ void Rigid::collide(double remaining) {
                     if (any_nonzero(j)) {
                         impulses_.push_back({id,other,g.point,.001*j,!dynamic(b)});
                         changed = true;
+                        if (!dynamic(b) && ++staticHits[id] > STALL_IMPULSES) {
+                            a.velocity = {};
+                            a.momentum = {};
+                            ++stalls_;
+                        }
                     }
                     // In sustained rotating contact, bound additional surface travel before resampling.
                     if (angular > 0.) step = std::min(step,.005/(angular+std::max(0.,closing)));
-                    if (g.distance < -skin && !changed) {
+                    // A body squeezed between a tool and anatomy: the tool's projections stop after a bounded number
+                    // per pass (the anatomy's always apply), so the two never alternate without end.
+                    if (g.distance < -skin && !changed && (!tool || toolCorrections < TOOL_CORRECTIONS) &&
+                        corrections < MAX_CORRECTIONS) {
+                        toolCorrections += tool;
+                        if (++corrections == MAX_CORRECTIONS) ++stalls_;
                         const double ma = 1./a.mass, mb = dynamic(b) ? 1./b.mass : 0.;
                         const auto correction = (-g.distance/(ma+mb))*g.normal;
                         a.pose.position = a.pose.position + ma*correction;
@@ -684,6 +725,12 @@ void Rigid::collide(double remaining) {
                 }
             };
             for (auto& second : bodies_) pair(second.second);
+            for (auto& tool : tools_) {
+                const auto* grasp = world_.find<Grasp>();
+                const auto slot = static_cast<int>(tool.id - TOOL_OBSTACLE);
+                if (grasp && grasp->hand(slot).body == id) continue;
+                pair(tool);
+            }
             if (grid && !a.asleep && !a.parts.empty()) pair(anatomy(a,remaining,*grid));
         }
         if (changed) {
@@ -707,10 +754,41 @@ void Rigid::add_plane(std::uint32_t id, Vec3 point, Vec3 normal) {
     add(std::move(b));
 }
 
+void Rigid::tool_obstacles(World& world) {
+    tools_.clear();
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        RigidBody tool;
+        tool.id = TOOL_OBSTACLE + static_cast<std::uint32_t>(slot);
+        tool.motion = Motion::Static;
+        for (const auto& c : world.posed_tool(slot))
+            if (c.radius > 0.) {
+                Solid s;
+                s.kind = SolidKind::Capsule;
+                s.capsule = c;
+                tool.parts.push_back(s);
+            }
+        if (tool.parts.empty()) continue;
+        validate(tool);
+        // A body the tool reaches wakes (the static obstacle never wakes it in the pair loop).
+        for (auto& [id, b] : bodies_) {
+            if (!b.asleep || !dynamic(b)) continue;
+            bool near = false;
+            for (const auto& x : b.parts)
+                for (const auto& y : tool.parts)
+                    near = near || separation(posed_part(x, b.pose), y).distance <= 1e-3;
+            if (near) { b.asleep = false; b.quietSeconds = 0.; }
+        }
+        tools_.push_back(std::move(tool));
+    }
+}
+
 void Rigid::after_hands(World& world, double dt) {
     impulses_.clear();
     deepest_ = 0.;
+    stalls_ = 0;
+    tools_.clear();
     if (bodies_.empty()) return;
+    tool_obstacles(world);
     const auto* grid = world.find<MaterialGrid>();
     bool active = false;
     for (auto& [id,b] : bodies_) {

@@ -754,7 +754,7 @@ def test_real_start_hold_pulled_two_millimetres_at_the_registered_site():
     engine, scene, point, outward, held, k = _start()
     world = _start_world(engine, scene)
     soft = world.soft
-    assert soft.regions == ['brain']
+    assert soft.regions == ['brain', 'scalp', 'dura']   # the brain first; the P3a layers after it
     region = soft.region_input('brain')
     labels = {int(r['id']): r for r in engine.scene.regions}
     assert all(labels[l]['material'] in ('soft_tissue', 'tumor') and 'scalp' not in labels[l]['name'].lower()

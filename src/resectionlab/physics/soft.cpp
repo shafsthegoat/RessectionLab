@@ -3,11 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -84,6 +84,9 @@ struct Soft::Impl {
         std::array<double, 3> area{}, height{};
         double edgeMax = 0.;
         std::vector<std::pair<std::int64_t, std::int32_t>> pialByElement;   // (gid, pial input index), sorted
+        // State (archived with the region; kept here so a worker's prepared copy sees it): source cells of the region
+        // whose tied faces were released (elevated).
+        std::set<std::int64_t> releasedTies;
 
     };
     struct Region : Geometry {
@@ -96,6 +99,9 @@ struct Soft::Impl {
         double settleMaxMm = 0.;             // the last settle: largest nodal displacement and fixed-point passes
         std::int32_t settlePasses = 0;
         double settleMs = 0.;                // derived (wall time of the last settle; not archived)
+        double settleStalledMm = 0.;         // derived: the last pass's change when the settle stopped without progress
+        std::int32_t anatomyRows = 0, anatomyActive = 0;   // derived: this tick's rows against static anatomy
+        double anatomyPenetrationMm = 0., anatomyForceN = 0., anatomyMs = 0.;
         bool declared = false, automatic = false;
         Vec3 centre, half;
         std::vector<Piece> pieces;           // canonical (gid, anchor)
@@ -825,6 +831,7 @@ struct Soft::Impl {
                         x[axis] = layer; x[o1] = i; x[o2] = j;
                         if (!bit(p.bits, local(R, x[0], x[1], x[2]))) continue;
                         std::int64_t cell[3] = {e[0] * R.s + x[0] / 4, e[1] * R.s + x[1] / 4, e[2] * R.s + x[2] / 4};
+                        const bool released = !R.releasedTies.empty() && R.releasedTies.count(cell_of(cell[0], cell[1], cell[2]));
                         cell[axis] += side ? 1 : -1;
                         if (cell[axis] < 0 || cell[axis] >= sh[static_cast<std::size_t>(axis)]) continue;
                         const auto across = cell_of(cell[0], cell[1], cell[2]);
@@ -833,7 +840,7 @@ struct Soft::Impl {
                         const auto acrossLabel = labels[static_cast<std::size_t>(across)];
                         if ((R.sliding[acrossLabel] || R.tied[acrossLabel]) && grid.mask(across) && !grid.owner(across)) {
                             touch = touch || R.sliding[acrossLabel];
-                            tie = tie || R.tied[acrossLabel];
+                            tie = tie || (R.tied[acrossLabel] && !released);
                         }
                     }
                 if (touch) p.slidingFaces |= face;
@@ -1564,11 +1571,10 @@ struct Soft::Impl {
         return true;
     }
 
-    static constexpr double SETTLE_SECONDS = 1.;
-    // One tick (``statics`` false) or one iterate of the settle (``statics`` true: a proximal step of SETTLE_SECONDS
-    // about the last iterate, no viscous terms, the equilibrium moduli, components without support held, velocities
+    // One tick (``statics`` false) or one iterate of the settle (``statics`` true: a proximal step of ``settleH``
+    // seconds about the last iterate, no viscous terms, the equilibrium moduli, components without support held, velocities
     // zero, no Prony update or exposure).
-    void step(Region& R, double dt, const SoftParameters& params, Vec3 gravity, bool statics = false) {
+    void step(Region& R, double dt, const SoftParameters& params, Vec3 gravity, bool statics = false, double settleH = 0.) {
         auto& rep = R.report;
         rep = RegionReport();
         rep.region = R.in->name;
@@ -1648,9 +1654,11 @@ struct Soft::Impl {
         S.supportScale = 1. + gsum;
         S.diag.assign(N, 0.);
         for (std::size_t n = 0; n < N; ++n) {
-            // The settle keeps a proximal inertia term on a pseudo-time step of SETTLE_SECONDS about the last iterate
-            // (no velocity): it vanishes at the fixed point, and the operator stays the one the solver is built for.
-            const double m = R.nodeMassKg[n] * 1e-3 / (statics ? SETTLE_SECONDS * SETTLE_SECONDS : h2);   // N/mm
+            // The settle keeps a proximal inertia term about the last iterate (no velocity) on a pseudo-time that
+            // starts at one tick and grows fourfold per pass up to 1 s: it vanishes at the fixed point, keeps the
+            // operator the one the solver is built for, and bounds how far a piece held only by contact rows moves in
+            // the first passes (g dt^2) before its rows engage.
+            const double m = R.nodeMassKg[n] * 1e-3 / (statics ? settleH * settleH : h2);   // N/mm
             S.diag[n] = m + S.supportScale * R.robin[n];
             if (m > 0.)
                 for (int i = 0; i < 3; ++i) rhs[3 * n + static_cast<std::size_t>(i)] += m * (R.u[3 * n + static_cast<std::size_t>(i)] + (statics ? 0. : dt * R.v[3 * n + static_cast<std::size_t>(i)]));
@@ -1752,8 +1760,13 @@ struct Soft::Impl {
                 S.fixed[i] = S.fixed[i + 1] = S.fixed[i + 2] = 1;
             }
         }
+        // A component with no support at all is held where it is. With mass it also keeps its velocity: a piece just
+        // cut free waits, at the position and velocity it was cut at, for the detachment check at the end of the tick
+        // to hand it to the rigid family (attach.hpp); a piece the start already had free stays as anatomy.
+        std::vector<std::uint8_t> keepVelocity(N, 0);
         for (std::size_t n = 0; n < N; ++n) {
-            if (anchored[static_cast<std::size_t>(R.component[n])] || (!statics && R.nodeMassKg[n] > 0.)) continue;
+            if (anchored[static_cast<std::size_t>(R.component[n])]) continue;
+            keepVelocity[n] = !statics && R.nodeMassKg[n] > 0.;
             ++rep.heldNodes;
             for (int i = 0; i < 3; ++i) {
                 S.fixed[3 * n + static_cast<std::size_t>(i)] = 1;
@@ -1939,7 +1952,7 @@ struct Soft::Impl {
         if (!rep.converged) ++R.unconverged;
         // Commit: velocity, memories (with the lagged rotations), displacement.
         for (std::size_t i = 0; i < 3 * N; ++i) {
-            R.v[i] = statics ? 0. : (x[i] - R.u[i]) / dt;
+            if (!keepVelocity[i / 3]) R.v[i] = statics ? 0. : (x[i] - R.u[i]) / dt;
         }
         if (B && !statics)
             pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
@@ -1963,33 +1976,207 @@ struct Soft::Impl {
     }
 
     // Static equilibrium under the body force: fixed-point passes of the static step with the rotations lagged, until
-    // the largest change of a nodal displacement is at most 1e-6 of the largest displacement (or 1e-12 mm), at most
+    // the largest change of a nodal displacement is at most 1e-6 of the largest displacement (or 1e-9 mm), at most
     // SETTLE_PASSES. Velocities end at zero; the region is then at rest until something acts on it.
-    static constexpr int SETTLE_PASSES = 16;
-    void settle(Region& R, const SoftParameters& params, Vec3 gravity, double dt) {
+    static constexpr int SETTLE_PASSES = 32;
+    static constexpr double SETTLE_FLOOR_MM = 1e-9;   // below the solve's noise on a stiff layer's micrometre sag
+    static constexpr double REST_MM = 1e-5;   // a quiet step moving no node farther than this returns the region to rest
+    void settle(Region& R, const SoftParameters& params, Vec3 gravity, double dt, const MaterialGrid* grid = nullptr) {
         const double start = now_ms();
         R.settleDue = false;
         R.settlePasses = 0;
         R.settleMaxMm = 0.;
+        R.settleStalledMm = 0.;
+        double lastChange = std::numeric_limits<double>::infinity();
         if (R.pieces.empty() || (gravity.x == 0. && gravity.y == 0. && gravity.z == 0.)) return;
         // A region without weight has nothing to settle (its rest is the scan's geometry).
         if (!R.topoValid || R.nodeWeightKg.size() != R.nodeLattice.size()) return;
         if (std::all_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w == 0.; })) return;
         for (int pass = 0; pass < SETTLE_PASSES; ++pass) {
             const auto before = R.u;
-            step(R, dt, params, gravity, true);
+            const auto external = R.contacts.size();
+            if (grid && !R.submerged) anatomy_rows(R, *grid, dt);   // a region in air settles onto what is below it
+            step(R, dt, params, gravity, true, std::min(1., dt * std::pow(4., pass)));
+            finish_anatomy(R, external);
             ++R.settlePasses;
             double change = 0., peak = 0.;
             for (std::size_t i = 0; i < R.u.size(); ++i) {
                 change = std::max(change, std::fabs(R.u[i] - before[i]));
                 peak = std::max(peak, std::fabs(R.u[i]));
             }
-            if (std::getenv("RESECTIONLAB_SETTLE_DEBUG")) std::fprintf(stderr, "settle pass %d change %.3e peak %.6e iters %d res %.2e\n", pass, change, peak, R.report.totalIterations, R.report.residual);
-            if (change <= std::max(1e-6 * peak, 1e-12)) break;
+            if (change <= std::max(1e-6 * peak, SETTLE_FLOOR_MM)) break;
+            // No progress on the last pass (a contact row at zero clearance flickering between two linearisations):
+            // stop and report it; the flicker is the size of ``change``.
+            if (pass > 1 && change >= .99 * lastChange) {
+                R.settleStalledMm = change;
+                break;
+            }
+            lastChange = change;
         }
         R.settleMaxMm = R.report.maxDisplacementMm;
+        // The passes' solutions are near-duplicates; as a warm-start subspace they would let the Gram-Schmidt keep
+        // directions that are only roundoff (soft_solver.cpp drops below 1e-20 of the energy), which corrupts the
+        // projected residual. Keep the settled solution alone.
+        if (!R.history.empty()) R.history.resize(1);
         R.atRest = true;
         R.settleMs = now_ms() - start;
+    }
+
+    // ANATOMY ROWS (phase 3): a region with weight in air rests on what is below it. The retained corner sub-samples
+    // of its static cells that have static material of another label within one cell become unilateral rows against
+    // that material, taken at its rest position (sub-samples of the grid): at the sample's deformed position p, the
+    // nearest such sample q (within the cells around p, out to this tick's predicted travel) gives the normal
+    // (p - q) / |p - q| and the clearance |p - q| - s between the represented surfaces (each sub-sample a cube of side
+    // s, the spacing); a sample found inside that
+    // material takes the normal (X - q) / |X - q| toward its rest position X, so it is pushed back out the way it came; rows within ANATOMY_MARGIN_MM of contact are added to this tick's
+    // solve with the contact family's penalty (25 E_inst s). Not covered: a region against itself (a flap folded onto
+    // its own layer) and against another region's deformed tissue (taken at rest).
+    static constexpr double ANATOMY_MARGIN_MM = .5;
+    Vec3 velocity(const Region& R, const Embedding& e) const {
+        Vec3 v;
+        if (e.piece < 0) return v;
+        const auto& p = R.pieces[static_cast<std::size_t>(e.piece)];
+        for (int c = 0; c < 8; ++c) {
+            const auto n = static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)]);
+            v.x += e.w[c] * R.v[3 * n];
+            v.y += e.w[c] * R.v[3 * n + 1];
+            v.z += e.w[c] * R.v[3 * n + 2];
+        }
+        return v;
+    }
+
+    void anatomy_rows(Region& R, const MaterialGrid& grid, double dt) {
+        const double start = now_ms();
+        R.anatomyRows = R.anatomyActive = 0;
+        R.anatomyPenetrationMm = R.anatomyForceN = 0.;
+        const auto& sh = scene->shape();
+        const auto& labels = scene->labels();
+        const auto sp = scene->spacing();
+        const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+        double youngMax = 0.;
+        for (double E : R.in->youngPa) youngMax = std::max(youngMax, E);
+        double ratioSum = 0.;
+        for (double r : R.ratios) ratioSum += r;
+        const double k = 25. * youngMax * (1. + ratioSum) * 1e-6 * s;   // N/mm
+        const auto other = [&](std::int64_t cell) {
+            const auto label = labels[static_cast<std::size_t>(cell)];
+            return label && R.slot[label] < 0 && !grid.owner(cell) && grid.mask(cell) != 0;
+        };
+        const double cellMin = std::min({sp.x, sp.y, sp.z});
+        const auto around = [&](const std::array<std::int64_t, 3>& c, std::int64_t r, auto&& visit) {
+            for (std::int64_t di = -r; di <= r; ++di)
+                for (std::int64_t dj = -r; dj <= r; ++dj)
+                    for (std::int64_t dk = -r; dk <= r; ++dk) {
+                        const std::int64_t i = c[0] + di, j = c[1] + dj, kk = c[2] + dk;
+                        if (i < 0 || j < 0 || kk < 0 || i >= sh[0] || j >= sh[1] || kk >= sh[2]) continue;
+                        visit(cell_of(i, j, kk));
+                    }
+        };
+        std::vector<ContactRow> rows;
+        for (const auto& piece : R.pieces) {
+            const auto e = eijk(R, piece.gid);
+            for (int ci = 0; ci < R.s; ++ci)
+                for (int cj = 0; cj < R.s; ++cj)
+                    for (int ck = 0; ck < R.s; ++ck) {
+                        const std::array<std::int64_t, 3> c{e[0] * R.s + ci, e[1] * R.s + cj, e[2] * R.s + ck};
+                        if (c[0] >= sh[0] || c[1] >= sh[1] || c[2] >= sh[2]) continue;
+                        const auto cell = cell_of(c[0], c[1], c[2]);
+                        bool near = false;
+                        around(c, 1, [&](std::int64_t n) { near = near || other(n); });
+                        // A moved piece may have left its rest neighbourhood: test where it is now as well.
+                        for (int corner = 0; corner < 8; ++corner) {
+                            const int a = (corner & 4) ? 3 : 0, b = (corner & 2) ? 3 : 0, cc = (corner & 1) ? 3 : 0;
+                            const int x = ci * 4 + a, y = cj * 4 + b, z = ck * 4 + cc;
+                            if (!bit(piece.bits, local(R, x, y, z))) continue;
+                            const int sub = (a * 4 + b) * 4 + cc;
+                            const Vec3 X = grid.sample_centre(cell, sub);
+                            const auto emb = embed(R, X);
+                            if (emb.piece < 0) continue;
+                            const Vec3 u = displacement(R, emb);
+                            const Vec3 p = X + u;
+                            const Vec3 vox = scene->to_voxel(p);
+                            const std::array<std::int64_t, 3> at{static_cast<std::int64_t>(std::floor(vox.x + .5)),
+                                                                 static_cast<std::int64_t>(std::floor(vox.y + .5)),
+                                                                 static_cast<std::int64_t>(std::floor(vox.z + .5))};
+                            if (!near && norm(u) < s) continue;
+                            // The reach: the margin plus this tick's predicted travel (no tunnelling through thin
+                            // material in one tick), in whole cells around p.
+                            const double travel = norm(velocity(R, emb)) * dt;
+                            const auto reach = static_cast<std::int64_t>(std::ceil((ANATOMY_MARGIN_MM + travel) / cellMin));
+                            double best = std::numeric_limits<double>::infinity();
+                            Vec3 q;
+                            around(at, reach, [&](std::int64_t n) {
+                                if (!other(n)) return;
+                                const auto mask = grid.mask(n);
+                                for (int t = 0; t < GRID_SAMPLES; ++t)
+                                    if ((mask >> t) & 1u) {
+                                        const Vec3 y2 = grid.sample_centre(n, t);
+                                        const double d = norm(p - y2);
+                                        if (d < best) { best = d; q = y2; }
+                                    }
+                            });
+                            if (!(best - s < ANATOMY_MARGIN_MM + travel) || !(best > 0.)) continue;
+                            // Inside the other material (the sub-sample at p is retained there): push it back out the
+                            // way it came, toward its rest position; outside, away from the nearest sample.
+                            bool inside = false;
+                            {
+                                const std::array<std::int64_t, 3> c{static_cast<std::int64_t>(std::floor(vox.x + .5)),
+                                                                    static_cast<std::int64_t>(std::floor(vox.y + .5)),
+                                                                    static_cast<std::int64_t>(std::floor(vox.z + .5))};
+                                if (c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && c[0] < sh[0] && c[1] < sh[1] && c[2] < sh[2]) {
+                                    const auto there = cell_of(c[0], c[1], c[2]);
+                                    if (other(there)) {
+                                        const double f[3] = {vox.x + .5 - double(c[0]), vox.y + .5 - double(c[1]), vox.z + .5 - double(c[2])};
+                                        int idx[3];
+                                        for (int a2 = 0; a2 < 3; ++a2) idx[a2] = std::clamp(static_cast<int>(std::floor(f[a2] * GRID_N)), 0, GRID_N - 1);
+                                        inside = (grid.mask(there) >> ((idx[0] * GRID_N + idx[1]) * GRID_N + idx[2])) & 1u;
+                                    }
+                                }
+                            }
+                            Vec3 n = (1. / best) * (p - q);
+                            if (inside) {
+                                const double back = norm(X - q);
+                                if (!(back > 0.)) continue;
+                                n = (1. / back) * (X - q);
+                            }
+                            // Each sub-sample stands for a cube of side s: the represented surfaces are s apart.
+                            const double clearance = physics::dot(n, p - q) - s;
+                            ContactRow row;
+                            row.rest = X;
+                            row.normal = n;
+                            row.gap = clearance - physics::dot(row.normal, u);
+                            row.stiffness = k;
+                            row.active = clearance < 0.;
+                            rows.push_back(row);
+                        }
+                    }
+        }
+        R.anatomyRows = static_cast<std::int32_t>(rows.size());
+        R.contacts.insert(R.contacts.end(), rows.begin(), rows.end());
+        R.anatomyMs = now_ms() - start;
+    }
+
+    // After the solve: report the anatomy rows (count, active, deepest penetration at the solved displacement, total
+    // force) and drop them (they are rebuilt from the state every tick).
+    void finish_anatomy(Region& R, std::size_t external) {
+        auto& rep = R.report;
+        for (std::size_t c = external; c < R.contacts.size(); ++c) {
+            const auto& row = R.contacts[c];
+            const auto e = embed(R, row.rest);
+            const double clearance = row.gap + physics::dot(row.normal, displacement(R, e));
+            R.anatomyPenetrationMm = std::max(R.anatomyPenetrationMm, -clearance);
+            if (c < rep.contactForces.size()) {
+                R.anatomyForceN += rep.contactForces[c];
+                R.anatomyActive += rep.contactForces[c] > 0.;
+            }
+        }
+        R.contacts.resize(external);
+        if (rep.contactForces.size() > external) rep.contactForces.resize(external);
+        rep.anatomyRows = R.anatomyRows;
+        rep.anatomyActive = R.anatomyActive;
+        rep.anatomyPenetrationMm = R.anatomyPenetrationMm;
+        rep.anatomyForceN = R.anatomyForceN;
+        rep.anatomyMs = R.anatomyMs;
     }
 
     // Peaks and the strain-seconds dose per cell (the revision 4 ledger), from the lagged rotations.
@@ -2435,7 +2622,7 @@ void Soft::after_hands(World& world, double dt) {
         bool settled = false;
         if (R.pieces.empty()) R.settleDue = true;
         else if (R.settleDue) {
-            impl_->settle(R, params_, g, dt);
+            impl_->settle(R, params_, g, dt, grid);
             settled = R.atRest;   // the settle solved the changed topology
         }
         const bool quiet = R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && R.contacts.empty();
@@ -2449,13 +2636,33 @@ void Soft::after_hands(World& world, double dt) {
             R.report.pieces = static_cast<std::int64_t>(R.pieces.size());
             R.report.nodes = static_cast<std::int64_t>(R.nodeLattice.size());
             R.report.maxDisplacementMm = peak;
+            // At rest the anatomy rows carry what they carried at the settle.
+            R.report.anatomyRows = R.anatomyRows;
+            R.report.anatomyActive = R.anatomyActive;
+            R.report.anatomyPenetrationMm = R.anatomyPenetrationMm;
+            R.report.anatomyForceN = R.anatomyForceN;
         } else {
             R.atRest = false;
+            const auto external = R.contacts.size();
+            const bool weighty = (g.x != 0. || g.y != 0. || g.z != 0.) &&
+                                 std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
+            if (weighty && !R.submerged) impl_->anatomy_rows(R, *grid, dt);
             impl_->step(R, dt, params_, g);
+            impl_->finish_anatomy(R, external);
+            // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM.
+            if (quiet && !changed && R.report.converged && weighty) {
+                double travel = 0.;
+                for (double v : R.v) travel = std::max(travel, std::fabs(v) * dt);
+                if (travel <= Impl::REST_MM) {
+                    for (auto& v : R.v) v = 0.;
+                    R.atRest = true;
+                }
+            }
         }
         R.report.settlePasses = R.settlePasses;
         R.report.settleMaxMm = R.settleMaxMm;
         R.report.settleMs = R.settleMs;
+        R.report.settleStalledMm = R.settleStalledMm;
         R.report.topologyChanged = changed;
         R.pendingTopologyChange = false;
     }
@@ -2467,10 +2674,43 @@ void Soft::settle(World& world, int region) {
     if (!grid) invalid("the world has no material grid");
     impl_->maxElements = params_.maxElements;
     if (impl_->sync_region(R, *grid)) R.pendingTopologyChange = true;
-    impl_->settle(R, params_, world.gravity(), 1. / world.clock().rateHz);
+    impl_->settle(R, params_, world.gravity(), 1. / world.clock().rateHz, grid);
     R.report.settlePasses = R.settlePasses;
     R.report.settleMaxMm = R.settleMaxMm;
     R.report.settleMs = R.settleMs;
+    R.report.settleStalledMm = R.settleStalledMm;
+}
+
+void Soft::release_ties(int region, const OrientedBox& box) {
+    auto& R = region_at(impl_->regions, region);
+    const auto& sh = scene_->shape();
+    const auto& labels = scene_->labels();
+    const auto inside = [&](Vec3 p) {
+        const Vec3 d = p - box.centre;
+        const double h[3] = {box.half.x, box.half.y, box.half.z};
+        for (int a = 0; a < 3; ++a)
+            if (std::fabs(physics::dot(d, box.axes[static_cast<std::size_t>(a)])) > h[a]) return false;
+        return true;
+    };
+    const auto lo = scene_->to_voxel(box.centre);
+    const double reach = norm(box.half) / std::min({scene_->spacing().x, scene_->spacing().y, scene_->spacing().z}) + 1.;
+    bool changed = false;
+    for (std::int64_t i = std::max<std::int64_t>(0, std::int64_t(std::floor(lo.x - reach))); i <= std::min<std::int64_t>(sh[0] - 1, std::int64_t(std::ceil(lo.x + reach))); ++i)
+        for (std::int64_t j = std::max<std::int64_t>(0, std::int64_t(std::floor(lo.y - reach))); j <= std::min<std::int64_t>(sh[1] - 1, std::int64_t(std::ceil(lo.y + reach))); ++j)
+            for (std::int64_t k = std::max<std::int64_t>(0, std::int64_t(std::floor(lo.z - reach))); k <= std::min<std::int64_t>(sh[2] - 1, std::int64_t(std::ceil(lo.z + reach))); ++k) {
+                const auto cell = (i * sh[1] + j) * sh[2] + k;
+                if (R.slot[labels[static_cast<std::size_t>(cell)]] < 0) continue;
+                if (!inside(scene_->to_ras(Vec3{double(i), double(j), double(k)}))) continue;
+                changed |= R.releasedTies.insert(cell).second;
+            }
+    if (!changed) return;
+    R.atRest = false;
+    R.fullCheck = true;
+    R.topoValid = false;   // supports are derived
+}
+
+bool Soft::tie_released(int region, std::int64_t cell) const {
+    return region_at(impl_->regions, region).releasedTies.count(cell) != 0;
 }
 
 void Soft::set_submerged(int region, bool submerged) {
@@ -2506,6 +2746,27 @@ std::vector<Vec3> Soft::displacement_at(int region, const std::vector<Vec3>& res
     std::vector<Vec3> out;
     out.reserve(rest.size());
     for (const auto& x : rest) out.push_back(impl_->displacement(R, impl_->embed(R, x)));
+    return out;
+}
+
+std::vector<Vec3> Soft::velocity_at(int region, const std::vector<Vec3>& rest) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<Vec3> out;
+    out.reserve(rest.size());
+    for (const auto& x : rest) {
+        const auto e = impl_->embed(R, x);
+        Vec3 v;
+        if (e.piece >= 0) {
+            const auto& p = R.pieces[static_cast<std::size_t>(e.piece)];
+            for (int c = 0; c < 8; ++c) {
+                const auto n = static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)]);
+                v.x += e.w[c] * R.v[3 * n];
+                v.y += e.w[c] * R.v[3 * n + 1];
+                v.z += e.w[c] * R.v[3 * n + 2];
+            }
+        }
+        out.push_back(v);
+    }
     return out;
 }
 
@@ -2700,6 +2961,8 @@ void Soft::save(Writer& w) const {
         w.boolean(R.atRest);
         w.f64(R.settleMaxMm);
         w.u32(static_cast<std::uint32_t>(R.settlePasses));
+        w.u64(R.releasedTies.size());
+        for (auto cell : R.releasedTies) w.i64(cell);
         w.boolean(R.declared);
         w.boolean(R.automatic);
         w.vec3(R.centre);
@@ -2795,7 +3058,11 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.atRest = r.boolean();
             R.settleMaxMm = r.f64();
             R.settlePasses = static_cast<std::int32_t>(r.u32());
+            R.releasedTies.clear();
+            if (version >= 6)
+                for (auto n = r.count(8); n; --n) R.releasedTies.insert(r.i64());
         } else {
+            R.releasedTies.clear();
             R.submerged = R.in->immersionDensityKgPerM3 > 0.;
             R.atRest = false;
             R.settleMaxMm = 0.;

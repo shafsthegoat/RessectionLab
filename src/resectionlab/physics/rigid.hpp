@@ -1,6 +1,19 @@
 // Resident rigid bodies (R1). RAS+ mm, kg, s. Body-frame inertia in kg mm², world-frame angular momentum
 // in kg mm²/s. The public load and report interfaces use SI: 1 N = 1000 kg mm/s², 1 N m = 1e6 kg mm²/s².
 // Shapes are local to the centre of mass. A sphere is a capsule of zero segment length.
+//
+// TOOLS (phase 3, P3a). Each tick the posed capsules of both hands' tools (at the contact family's actual pose) are
+// static obstacles of every substep, with ids TOOL_OBSTACLE + slot: a tool pushes a body by the same non-penetration
+// projection and inelastic impulse as static anatomy and a body rests on a tool, but a moving tool imparts no
+// velocity of its own (the obstacle is taken at the tick's end pose with zero velocity: the simpler of the two
+// couplings, the hand feels no reaction from a free body). A hand's tool is no obstacle to the body that hand grips.
+// A sleeping body that a tool reaches wakes. A body squeezed between a tool and anatomy yields to the anatomy: the
+// tool's position projections stop after 8 per collision pass (the tool may then overlap the body). A tool is in
+// contact within 1e-6 mm (the anatomy's skin stays 1e-8 mm), and any static obstacle (anatomy, plane, tool) within
+// 1e-7 s of conservative advance (a body rotating against it no longer shrinks its steps without end). A body taking more than 64 impulses from static
+// obstacles in one collision pass is brought to rest against them for the rest of the pass, and position projections
+// stop after 256 in one pass (a body wedged between obstacles keeps its overlap); both are counted in ``stalls``, as is
+// a pass that reaches 4096 collision iterations (it then drifts the rest of its interval: the tick never fails).
 #pragma once
 
 #include "grid.hpp"
@@ -10,6 +23,7 @@
 namespace resectionlab::physics {
 
 using Tensor = std::array<Vec3, 3>;    // symmetric, row major
+constexpr std::uint32_t TOOL_OBSTACLE = 0xfffffff0u;   // + slot: the body id of a hand's tool in impulses
 enum class Motion : std::uint8_t { Dynamic, Static, Kinematic };
 
 struct RigidBody {
@@ -73,6 +87,9 @@ public:
     void add_plane(std::uint32_t id, Vec3 point, Vec3 normal);
     const std::vector<RigidImpulse>& impulses() const { return impulses_; }
     double deepest() const { return deepest_; }
+    // Resting-contact stalls of the last tick (a body brought to rest after 64 impulses from static obstacles in one
+    // collision pass; derived, not archived).
+    std::int64_t stalls() const { return stalls_; }
     void remove(std::uint32_t id);
     const RigidBody& body(std::uint32_t id) const { return bodies_.at(id); }
     void load_body(std::uint32_t id, Vec3 forceN, Vec3 torqueNm);
@@ -100,12 +117,15 @@ private:
         RigidBody body;
     };
     std::map<std::uint32_t, GridCache> anatomy_;   // derived, never archived
+    std::vector<RigidBody> tools_;                  // this tick's tool obstacles (derived from the hands, never archived)
+    void tool_obstacles(World& world);
     RigidBody& anatomy(const RigidBody&, double seconds, const MaterialGrid&);
     std::map<std::uint32_t, Hinge> hinges_;
     void constrain(double duration, bool first = false);
     void align(double h);
     void collide(double seconds);
     double deepest_ = 0.;
+    std::int64_t stalls_ = 0;
     std::vector<RigidImpulse> impulses_;
     World& world_;
     std::uint32_t steps_;

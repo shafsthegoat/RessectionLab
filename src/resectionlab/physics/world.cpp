@@ -1,5 +1,6 @@
 #include "world.hpp"
 
+#include "attach.hpp"
 #include "contact.hpp"
 #include "cutting.hpp"
 #include "grid.hpp"
@@ -215,6 +216,8 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
     // Cutting after the solve: it reads the solved forces at the end of a tick and cuts kerfs before the next one moves.
     if (world->scene().material()) world->add_family(std::make_unique<Cutting>(world->scene_ptr()));
     world->add_family(std::make_unique<Rigid>(*world), true);
+    // Detachment last: it reads this tick's edits and hands free material to the rigid family for the next tick.
+    if (world->scene().material()) world->add_family(std::make_unique<Attach>(world->scene_ptr()), true);
     return world;
 }
 

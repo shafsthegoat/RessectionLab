@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 G = 9.80665
 RHO = 1040.
 CSF = physics_world.CSF_DENSITY[0]
+AXES = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
 MATERIAL = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
             'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
             'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
@@ -268,3 +269,681 @@ def test_real_start_brain_settle_submerged_and_dry(package):
           f'({dry["settlePasses"]} passes, {dry["settleMs"]:.1f} ms); idle tick p50 {np.median(idle):.3f} ms; '
           f'load {load0:.2f} -> {os.getloadavg()[0]:.2f}')
     assert 0. < wet['settleMaxMm'] < 1. and dry['settleMaxMm'] > wet['settleMaxMm']
+
+
+# --- stage 2: scalp and dura as deformable layers -----------------------------------------------------------------------
+
+def test_layer_regions_carry_their_materials_and_provenance():
+    for name, table in physics_world.LAYER_PARAMETERS.items():
+        assert table['youngPa'][1].startswith('verified-from-source')
+        for key, (_, text) in {**table, **physics_world.LAYER_COMMON}.items():
+            assert text, (name, key)
+
+
+def tied_layer(tied=True, *, gravity=(0., 0., -G), size=(8, 8, 4)):
+    """A soft layer (label 1, 4 cells thick, 22.5 MPa) on a bone slab (label 2) below it: tied, or resting on it with
+    nothing attaching it."""
+    margin = 2
+    shape = (size[0] + 2 * margin, size[1] + 2 * margin, size[2] + 2 * margin + 2)
+    labels = np.zeros(shape, np.uint16)
+    labels[margin:margin + size[0], margin:margin + size[1], margin:margin + 2] = 2
+    labels[margin:margin + size[0], margin:margin + size[1], margin + 2:margin + 2 + size[2]] = 1
+    affine = np.eye(4)
+    affine[:3, 3] = .5 - margin
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO},
+               {'id': 2, 'material': 'bone', 'densityKgPerM3': 1920.}]
+    soft = {'regions': [{'name': 'scalp', 'labels': [1], 'youngPa': [22.5e6], 'poissonRatio': .45,
+                         'cellsPerElement': 2, 'tiedLabels': [2] if tied else []}]}
+    world = native.World(native.Scene(labels, affine, regions, [], MATERIAL, soft, list(gravity)))
+    centre = np.array([size[0] / 2., size[1] / 2., 2. + size[2] / 2.])
+    world.soft.declare('scalp', centre, centre + 1.)
+    return world, world.soft
+
+
+def test_a_tied_layer_hangs_from_the_bone_in_any_posture():
+    for g in ((0., 0., -G), (0., 0., G), (G, 0., 0.)):
+        world, soft = tied_layer(gravity=g)
+        world.tick()
+        r = soft.report('scalp')
+        assert r['settlePasses'] >= 1 and r['converged'] and r['heldNodes'] == 0
+        assert 0. < r['settleMaxMm'] < 1e-3      # a 22.5 MPa layer under its own weight barely moves
+    # Untied, it rests on the bone below it through the anatomy rows (stage 4), within the penetration gate.
+    free, soft = tied_layer(tied=False)
+    free.tick()
+    r = soft.report('scalp')
+    assert r['converged'] and r['anatomyActive'] > 0 and r['anatomyPenetrationMm'] <= .1
+    assert r['anatomyForceN'] == pytest.approx(RHO * 8 * 8 * 4 * 1e-9 * G, rel=1e-3)
+
+
+def _profile(scene, engine, centre, outward):
+    classes = {int(r['id']): physics_world.cutting_class(r) for r in engine.scene.regions}
+    inverse = np.linalg.inv(np.asarray(scene.affine))
+    labels = np.asarray(scene.labels)
+    top = bone = None
+    for s in np.arange(30., -5., -.05):
+        ijk = np.floor((inverse @ np.append(centre + s * outward, 1.))[:3] + .5).astype(int)
+        if np.any(ijk < 0) or np.any(ijk >= labels.shape):
+            continue
+        label = int(labels[tuple(ijk)])
+        if label and top is None:
+            top = s
+        if label and classes.get(label) == 'bone':
+            bone = s
+            break
+    return top, bone
+
+
+@pytest.mark.parametrize('package', _starts())
+def test_real_start_scalp_and_dura_layers_settle_and_an_incision_opens_under_gravity(package):
+    """On a real start: the scalp and dura regions around the registered site (element counts, settle, idle and
+    post-cut tick cost); a 10 mm full-thickness scalp kerf (0.5 mm wide, cleared with a grid solid above the bone) and
+    the gap that opens across it (no in-vivo prestress is represented: gravity and the cut's own release only)."""
+    engine, scene, _ = _real(package)
+    world = native.World(scene, physics_world.hands_from_engine(engine))
+    for owner, cells in physics_world.moved_body_cells(engine).items():
+        for cell in cells:
+            world.grid.set_owner(int(cell), owner)
+    world.contact.set_parameters({'autoRegion': False})
+    soft = world.soft
+    for name, labels in (('scalp', [1, 2, 3]), ('dura', [6])):
+        assert soft.region_input(name)['labels'] == labels and soft.region_input(name)['tiedLabels'] == [4, 5]
+    site = json.loads((Path(_starts()[0].values[0]).parent / 'registered-site.json').read_text())
+    point = np.asarray(site['posedPiaRasMm'], float)
+    outward = np.asarray(site['cusaStandoffRasMm'], float) - point
+    outward /= np.linalg.norm(outward)
+    top, bone = _profile(scene, engine, point, outward)
+    # Off the craniotomy: 25 mm sideways along the scalp, where the intact layers are.
+    side = np.cross(outward, [0., 0., 1.])
+    side /= np.linalg.norm(side)
+    centre = point + 25. * side
+    top, bone = _profile(scene, engine, centre, outward)
+    assert top is not None and bone is not None and top > bone
+    mid = centre + .5 * (top + bone) * outward
+    for name in ('scalp', 'dura', 'brain'):
+        soft.declare(name, mid, (12., 12., 12.))
+    load0 = os.getloadavg()[0]
+    t = time.perf_counter()
+    world.tick()
+    first = (time.perf_counter() - t) * 1e3
+    reports = {n: soft.report(n) for n in ('scalp', 'dura', 'brain')}
+    idle = []
+    for _ in range(20):
+        t = time.perf_counter()
+        world.tick()
+        idle.append((time.perf_counter() - t) * 1e3)
+    along = np.cross(outward, side)
+    probe = np.array([mid - .75 * side, mid + .75 * side])
+    before = soft.deformed('scalp', probe)
+    kerf = {'kind': 'box', 'centre': list(centre + .5 * (top + bone + .6) * outward),
+            'axes': [list(side), list(along), list(outward)], 'half': [.25, 5., .5 * (top - bone - .6) + 1.]}
+    world.grid.clear_solid(kerf, ['soft_tissue'])
+    cut = []
+    for _ in range(80):
+        t = time.perf_counter()
+        world.tick()
+        cut.append((time.perf_counter() - t) * 1e3)
+    after = soft.deformed('scalp', probe)
+    gap0 = float(np.dot(before[1] - before[0], side))
+    gap1 = float(np.dot(after[1] - after[0], side))
+    r = soft.report('scalp')
+    print(f'[P3a layers {Path(package).name}] scalp {top - bone:.1f} mm thick at 25 mm from the site; elements scalp '
+          f'{reports["scalp"]["elements"]} dura {reports["dura"]["elements"]} brain {reports["brain"]["elements"]}; '
+          f'settle max scalp {reports["scalp"]["settleMaxMm"]:.2e} dura {reports["dura"]["settleMaxMm"]:.2e} brain '
+          f'{reports["brain"]["settleMaxMm"]:.2e} mm; first tick {first:.1f} ms, idle p50 {np.median(idle):.3f} ms; '
+          f'kerf gap across {gap0:.4f} -> {gap1:.4f} mm (opening {gap1 - gap0:+.2e} mm), post-cut tick p50/p95 '
+          f'{np.median(cut):.2f}/{np.percentile(cut, 95):.2f} ms, scalp converged {r["converged"]}, pieces '
+          f'{r["pieces"]}; load {load0:.2f} -> {os.getloadavg()[0]:.2f}')
+    assert reports['scalp']['elements'] > 0 and reports['scalp']['settlePasses'] >= 1
+    assert r['converged']
+
+
+# --- stage 3: what is cut free falls ---------------------------------------------------------------------------------
+
+def plate(*, below=None, gravity=(0., 0., -G), tools=(), hands_spec=None):
+    """A bone plate 3 mm thick across the scene (label 2, cells k = 11..13) with, ``below``: nothing ('air') or a one-cell dura
+    layer (label 3, tied to the bone) on a brain block (label 1, k = 2..9) ('dura'). RAS = voxel (1 mm cells)."""
+    labels = np.zeros((24, 24, 24), np.uint16)
+    labels[:, :, 11:14] = 2                  # the plate continues beyond the scene (far field)
+    soft_regions = []
+    if below == 'dura':
+        labels[:, :, 2:10] = 1
+        labels[:, :, 10] = 3
+        soft_regions = [{'name': 'brain', 'labels': [1], 'youngPa': [2e3], 'poissonRatio': .45, 'cellsPerElement': 2,
+                         'slidingLabels': [2, 3]},
+                        {'name': 'dura', 'labels': [3], 'youngPa': [70e6], 'poissonRatio': .45, 'cellsPerElement': 1,
+                         'tiedLabels': [2]}]
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO},
+               {'id': 2, 'material': 'bone', 'densityKgPerM3': 1920.},
+               {'id': 3, 'material': 'membrane', 'densityKgPerM3': RHO}]
+    scene = native.Scene(labels, np.eye(4), regions, list(tools), MATERIAL,
+                         {'regions': soft_regions} if soft_regions else None, list(gravity))
+    return native.World(scene, hands_spec) if hands_spec else native.World(scene)
+
+
+def ring(world, *, bridge=False, classes=('bone',)):
+    """A closed 1 mm kerf around the 7 x 7 cell island i, j = 9..15 through the plate (or open by a 2 mm bridge)."""
+    sides = [((8., 12., 12.), (.5, 4.5, 2.)), ((12., 8., 12.), (4.5, .5, 2.)), ((12., 16., 12.), (4.5, .5, 2.))]
+    if bridge:
+        sides += [((16., 9.5, 12.), (.5, 2., 2.)), ((16., 14.5, 12.), (.5, 2., 2.))]   # j = 11, 12 stay
+    else:
+        sides += [((16., 12., 12.), (.5, 4.5, 2.))]
+    for centre, half in sides:
+        world.grid.clear_solid({'kind': 'box', 'centre': list(centre), 'axes': AXES, 'half': list(half)}, list(classes))
+
+
+ISLAND_KG = 1920. * 7 * 7 * 3 * 1e-9
+
+
+def _detached(world):
+    return world.attach.detachments()
+
+
+def test_a_bone_island_cut_free_falls_in_free_flight():
+    world = plate(below='air')
+    world.tick()
+    ring(world)
+    world.tick()                         # the check at the end of this tick frees the island
+    (d,) = _detached(world)
+    assert not d['soft'] and d['cells'] == 147 and d['massKg'] == pytest.approx(ISLAND_KG, rel=1e-12)
+    body = world.rigid.state(d['body'])
+    z0 = body['position'][2]
+    assert z0 == pytest.approx(12., abs=1e-9)
+    for n in range(1, 5):
+        world.tick()
+    fall = z0 - world.rigid.state(d['body'])['position'][2]
+    analytic = .5 * G * (4 / 40.) ** 2 * 1e3
+    print(f'[P3a island] free fall after 0.1 s {fall:.6f} mm (analytic {analytic:.6f}); report {world.attach.report()}')
+    assert fall == pytest.approx(analytic, rel=1e-2)
+    pub = native.Publication()
+    world.publish(pub, 1, True)
+    fields = {f['name']: f for f in pub.take()}
+    assert len(fields['detachedCells']['keys']) == 147 and d['body'] in list(fields['rigidBodies']['keys'])
+
+
+def test_a_bridged_island_stays_until_the_bridge_is_cleared():
+    world = plate(below='air')
+    world.tick()
+    ring(world, bridge=True)
+    world.tick()
+    assert _detached(world) == [] and world.attach.report()['floods'] >= 0
+    world.grid.clear_solid({'kind': 'box', 'centre': [16., 12., 12.], 'axes': AXES, 'half': [.5, 1.5, 2.]}, ['bone'])
+    world.tick()
+    (d,) = _detached(world)
+    assert d['cells'] == 147
+    for _ in range(4):
+        world.tick()
+    assert world.rigid.state(d['body'])['position'][2] < 12. - 40.
+
+
+def test_an_island_on_dura_rests_and_is_state():
+    world = plate(below='dura')
+    world.tick()
+    ring(world)
+    world.tick()
+    (d,) = _detached(world)
+    for _ in range(40):
+        world.tick()
+    s = world.rigid.state(d['body'])
+    print(f'[P3a island on dura] after 1 s: z {s["position"][2]:.6f} (start 12), asleep {s["asleep"]}, deepest '
+          f'{world.rigid.contacts()["deepestMm"]:.2e} mm')
+    assert abs(s['position'][2] - 12.) <= .1 and world.rigid.contacts()['deepestMm'] <= .1
+    snapshot = world.snapshot()
+    fresh = plate(below='dura')
+    fresh.restore(snapshot)
+    assert fresh.snapshot() == snapshot
+    for w in (world, fresh):
+        w.tick()
+    assert fresh.digest() == world.digest()
+
+
+def test_a_small_island_on_dura_is_grasped_lifted_and_falls_back_when_released():
+    import test_physics_grasp as tg
+    import test_physics_contact as tc
+    centre = np.array([12., 12., 12.])
+    world = plate(below='dura', tools=[tg.jaws()], hands_spec=tc.hands(right=('pair', centre + [0., 0., 8.])))
+    world.contact.set_parameters({'autoRegion': False})
+    world.tick()
+    # A 3 x 3 cell island (i, j = 11..13) in a 1 mm kerf (cells 10 and 14).
+    for c, h in (((10., 12., 12.), (.5, 2.5, 2.)), ((14., 12., 12.), (.5, 2.5, 2.)),
+                 ((12., 10., 12.), (2.5, .5, 2.)), ((12., 14., 12.), (2.5, .5, 2.))):
+        world.grid.clear_solid({'kind': 'box', 'centre': list(c), 'axes': AXES, 'half': list(h)}, ['bone'])
+    world.tick()
+    (d,) = _detached(world)
+    mass = 1920. * 27e-9
+    assert d['massKg'] == pytest.approx(mass, rel=1e-12)
+    tg.goal(world, 'activate', parameters={'jawOpeningMm': 4.})
+    tc.place(world, 'right', centre + [0., 0., .5])
+    for _ in range(4):
+        world.tick()
+    rest = world.rigid.state(d['body'])['position'][2]
+    tg.goal(world, 'grasp')
+    assert tg.grasp(world)['body'] == d['body'], tg.grasp(world)
+    tc.move(world, 'right', centre + [0., 0., 5.5], speed=10.)
+    for _ in range(40):
+        world.tick()
+    lifted = world.rigid.state(d['body'])['position'][2] - rest
+    reaction = tg.grasp(world)['reactionN']
+    print(f'[P3a island lift] lifted {lifted:.4f} mm; grip reaction {reaction} N (weight {mass * G:.3e} N)')
+    assert lifted == pytest.approx(5., abs=.05)
+    assert reaction[2] == pytest.approx(-mass * G, rel=.02)
+    tg.goal(world, 'release')
+    for _ in range(40):
+        world.tick()
+    back = world.rigid.state(d['body'])['position'][2]
+    print(f'[P3a island release] back at z {back:.4f} (rest {rest:.4f}), deepest {world.rigid.contacts()["deepestMm"]:.2e}')
+    assert back == pytest.approx(rest, abs=.1)
+
+
+def test_detachment_is_state_mid_fall():
+    def make():
+        w = plate(below='air')
+        w.tick()
+        ring(w)
+        w.tick()
+        w.tick()
+        return w
+
+    world = make()
+    snapshot = world.snapshot()
+    for _ in range(3):
+        world.tick()
+    fresh = plate(below='air')
+    fresh.restore(snapshot)
+    for _ in range(3):
+        fresh.tick()
+    assert fresh.snapshot() == world.snapshot()
+    world.restore(snapshot)
+    for _ in range(3):
+        world.tick()
+    assert fresh.digest() == world.digest()
+
+
+def test_a_soft_fragment_cut_free_falls_to_the_cavity_floor_and_rests():
+    """A 6 mm brain cube cut free on all sides inside a block (grid solids: a 1 mm kerf all round) falls onto the
+    kerf's floor as a rigid body carrying the soft region's velocity, and rests."""
+    labels = np.zeros((24, 24, 24), np.uint16)
+    labels[:, :, :20] = 1                   # the block continues beyond the scene (far field)
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO}]
+    soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [2e3], 'poissonRatio': .45, 'cellsPerElement': 2}]}
+    world = native.World(native.Scene(labels, np.eye(4), regions, [], MATERIAL, soft, [0., 0., -G]))
+    world.soft.declare('brain', (12., 12., 12.), (9., 9., 8.))
+    world.tick()
+    # The cube i, j, k = 9..14 (cells), with a 1 mm kerf on all six sides (cells 8 and 15).
+    outer = {'kind': 'box', 'centre': [11.5, 11.5, 11.5], 'axes': AXES, 'half': [4., 4., 4.]}
+    world.grid.clear_solid(outer, None)
+    world.tick()
+    assert _detached(world) == []          # the kerf cleared the cube with it: nothing is left to fall
+    # Again with the cube kept: clear only the shell.
+    world = native.World(native.Scene(labels, np.eye(4), regions, [], MATERIAL, soft, [0., 0., -G]))
+    world.soft.declare('brain', (12., 12., 12.), (9., 9., 8.))
+    world.tick()
+    for axis in range(3):
+        for side in (8., 15.):
+            centre = [11.5, 11.5, 11.5]
+            half = [4., 4., 4.]
+            centre[axis] = side
+            half[axis] = .5
+            world.grid.clear_solid({'kind': 'box', 'centre': centre, 'axes': AXES, 'half': half}, None)
+    world.tick()
+    (d,) = _detached(world)
+    assert d['soft'] and d['cells'] == 216
+    for _ in range(40):
+        world.tick()
+    s = world.rigid.state(d['body'])
+    drop = 11.5 - s['position'][2]
+    print(f'[P3a soft fragment] {d["massKg"] * 1e3:.4f} g, velocity at detachment {d["velocity"]} mm/s; dropped '
+          f'{drop:.4f} mm onto the kerf floor (1 mm), asleep {s["asleep"]}, deepest {world.rigid.contacts()["deepestMm"]:.2e} mm')
+    assert drop == pytest.approx(1., abs=.1) and world.rigid.contacts()['deepestMm'] <= .1
+
+
+# --- stage 4: a flap hangs by its attachment ----------------------------------------------------------------------------
+
+def _clamped_flap(gravity, young=22.5e6, size=(20, 10, 2)):
+    """A thin plate spanning [0, 20] x [0, 10] x [0, 2] mm clamped node by node on its x = 0 face (one Dirichlet row
+    per node, ids 100 + n)."""
+    world, soft = block(size, gravity=gravity, young=young, nu=.45)
+    soft.declare('brain', np.asarray(size) / 2., np.asarray(size) / 2. + 1.)
+    face_nodes = [(0., float(y), float(z)) for y in range(size[1] + 1) for z in range(size[2] + 1)]
+    for n, x in enumerate(face_nodes):
+        soft.set_dirichlet('brain', 100 + n, x, (1e-6, 1e-6, 1e-6), (0., 0., 0.))
+    world.tick()
+    return world, soft, face_nodes
+
+
+def test_hinge_torque_of_a_flap_held_horizontal_matches_r_x_m_g_through_the_soft_solve():
+    world, soft, nodes = _clamped_flap((0., 0., -G))
+    reactions = soft.report('brain')['dirichlet']
+    pivot = np.array([0., 5., 1.])
+    torque = np.zeros(3)
+    force = np.zeros(3)
+    for n, x in enumerate(nodes):
+        f = np.asarray(reactions[100 + n])
+        force += f
+        torque += np.cross(np.asarray(x) - pivot, f)
+    m = RHO * 20 * 10 * 2 * 1e-9
+    analytic = m * G * 10.   # N mm: r x m g with the centre of mass 10 mm from the hinge
+    err = abs(-torque[1] - analytic) / analytic
+    print(f'[P3a hinge] holding torque {-torque[1]:.6e} N mm vs r x m g {analytic:.6e} ({100 * err:.4f} %); vertical '
+          f'reaction {force[2]:.6e} N vs m g {m * G:.6e}; tip sag {soft.report("brain")["maxDisplacementMm"]:.2e} mm')
+    assert err < .05 and force[2] == pytest.approx(m * G, rel=1e-6)
+
+
+def test_the_flap_hangs_straight_when_gravity_lies_along_it():
+    world, soft, _ = _clamped_flap((G, 0., 0.))
+    u = soft.nodes('brain')['u']
+    assert np.abs(u[:, 0]).max() > 0.
+    lateral = np.abs(u[:, 1:].mean(axis=0)).max()
+    print(f'[P3a hang] along-flap stretch {np.abs(u[:, 0]).max():.3e} mm, mean lateral {lateral:.3e} mm')
+    assert lateral <= 1e-6 * np.abs(u[:, 0]).max()   # roundoff of the solve (tolerance 1e-8)
+
+
+def _floor_flap(gravity, young=2e5):
+    """A 2 mm flap (label 1, x = 2..21, y = 2..11, z = 4..5) clamped on its x = 1.5 face, 1 mm above a bone floor
+    (label 2, z = 2). RAS = voxel."""
+    labels = np.zeros((24, 14, 8), np.uint16)
+    labels[2:22, 2:12, 4:6] = 1
+    labels[2:24, 2:12, 2] = 2                # the floor reaches past the flap's free end
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO},
+               {'id': 2, 'material': 'bone', 'densityKgPerM3': 1920.}]
+    soft = {'regions': [{'name': 'flap', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': .45,
+                         'cellsPerElement': 1}]}
+    world = native.World(native.Scene(labels, np.eye(4), regions, [], MATERIAL, soft, list(gravity)))
+    world.soft.declare('flap', (11.5, 6.5, 4.5), (11., 6., 2.))
+    world.soft.set_dirichlet('flap', 1, (1.5, 6.5, 4.5), (1e-6, 6., 2.), (0., 0., 0.))
+    return world, world.soft
+
+
+def test_rotating_the_posture_changes_where_the_flap_rests():
+    tips = {}
+    for name, g in (('down', (0., 0., -G)), ('up', (0., 0., G))):
+        world, soft = _floor_flap(g)
+        for _ in range(120):
+            world.tick()
+        r = soft.report('flap')
+        tip = soft.deformed('flap', np.array([[21.5, 6.5, 4.5]]))[0]
+        tips[name] = (tip, r)
+        print(f'[P3a floor flap {name}] tip z {tip[2]:.4f} (rest 4.5, floor top 2.5), anatomy rows {r["anatomyRows"]} '
+              f'active {r["anatomyActive"]}, force {r["anatomyForceN"]:.3e} N, penetration {r["anatomyPenetrationMm"]:.3e} mm, '
+              f'converged {r["converged"]}')
+    down, rd = tips['down']
+    up, ru = tips['up']
+    assert rd['anatomyActive'] > 0 and rd['anatomyPenetrationMm'] <= .1 and 2.5 < down[2] < 3.6
+    assert ru['anatomyActive'] == 0 and up[2] > 5.5
+
+
+_SCENES = {}
+
+
+def scalp_plate(gravity, young=5e4, workers=4):
+    """A scalp layer (label 1, 4 cells thick, k = 5..8) tied to a bone plate (label 2, k = 2..4); both continue beyond
+    the scene. The flap: x = 6..17, y = 8..15 (cells), hinged on its x = 6 side, with a 2-cell tongue (y = 11, 12) out
+    to x = 20; everything else of the scalp in x = 6..21, y = 7..16 is cleared (the kerf, full thickness)."""
+    labels = np.zeros((26, 24, 12), np.uint16)
+    labels[:, :, 2:5] = 2
+    labels[:, :, 5:9] = 1
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO, 'gripFriction': .5},
+               {'id': 2, 'material': 'bone', 'densityKgPerM3': 1920.}]
+    soft = {'regions': [{'name': 'scalp', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': .45,
+                         'cellsPerElement': 1, 'tiedLabels': [2], 'tensileTearStrain': 0.}]}
+    import test_physics_grasp as tg
+    import test_physics_contact as tc
+    scene = native.Scene(labels, np.eye(4), regions, [tg.jaws()], MATERIAL, soft, list(gravity))
+    _SCENES['scalp_plate'] = scene
+    world = native.World(scene, tc.hands(right=('pair', (19.5, 11.5, 300.))))   # parked out of the way
+    world.contact.set_parameters({'autoRegion': False})
+    world.soft.set_parameters({'workers': workers, 'permuteTasks': workers == 4})
+    world.soft.declare('scalp', (13., 12., 6.5), (11., 10., 2.5))
+    world.tick()
+    flap = np.zeros(labels.shape, bool)
+    flap[6:18, 8:16, 5:9] = True
+    flap[18:21, 11:13, 5:9] = True
+    kerf = np.zeros(labels.shape, bool)
+    kerf[6:22, 7:17, 5:9] = True
+    kerf &= ~flap
+    cells = np.flatnonzero(kerf.ravel())
+    world.grid.clear_cells(cells, np.full(len(cells), np.iinfo(np.uint64).max, np.uint64))
+    world.soft.release_ties('scalp', (12., 12., 6.5), (6.5, 4.5, 2.5))    # elevated off the bone under the flap
+    world.soft.release_ties('scalp', (19.5, 11.5, 6.5), (1.5, 1., 2.5))
+    return world, world.soft, flap
+
+
+def test_a_three_sided_scalp_flap_lifted_by_forceps_folds_swings_back_and_rests_and_falls_when_cut_free():
+    import test_physics_grasp as tg
+    import test_physics_contact as tc
+    world, soft, flap = scalp_plate((0., 0., -G))
+    for _ in range(40):
+        world.tick()
+    r = soft.report('scalp')
+    print(f'[P3a scalp flap] resting on the bone: anatomy active {r["anatomyActive"]}, force {r["anatomyForceN"]:.3e} N, '
+          f'penetration {r["anatomyPenetrationMm"]:.3e} mm; pieces {r["pieces"]}; detached {_detached(world)}')
+    assert r['anatomyPenetrationMm'] <= .1 and _detached(world) == []
+    tip = np.array([[19.5, 11.5, 6.5]])
+    rest_tip = soft.deformed('scalp', tip)[0]
+    # Forceps (jaws closing across the tongue) at the tongue, closed, then lifted 6 mm.
+    q = [2 ** -.5, 2 ** -.5, 0., 0.]
+    tg.goal(world, 'activate', parameters={'jawOpeningMm': 4.})
+    tc.place(world, 'right', (19.5, 11.5, 6.), q)
+    world.tick()
+    tg.goal(world, 'grasp')
+    grip = tg.grasp(world)
+    print(f'[P3a scalp flap] grasp {grip["holding"]} ({grip.get("reason")}), points {len(grip.get("points", []))}')
+    assert grip['holding']
+    tc.move(world, 'right', (19.5, 11.5, 12.), speed=10., q=q)
+    for _ in range(40):
+        world.tick()
+    lifted = soft.deformed('scalp', tip)[0]
+    hinge = soft.deformed('scalp', np.array([[7., 11.5, 8.]]))[0]
+    print(f'[P3a scalp flap] lifted tip {lifted - rest_tip} mm; near the hinge {hinge - [7., 11.5, 8.]} mm; grip reaction '
+          f'{tg.grasp(world)["reactionN"]} N')
+    assert lifted[2] - rest_tip[2] > 3.
+    snapshot = world.snapshot()
+    tg.goal(world, 'release')
+    peak, ticks = lifted[2], 0
+    for ticks in range(1, 161):
+        world.tick()
+    back = soft.deformed('scalp', tip)[0]
+    r = soft.report('scalp')
+    print(f'[P3a scalp flap] released: tip back to z {back[2]:.4f} (rest {rest_tip[2]:.4f}) after {ticks} ticks; anatomy '
+          f'active {r["anatomyActive"]}, penetration {r["anatomyPenetrationMm"]:.3e} mm; converged {r["converged"]}')
+    assert abs(back[2] - rest_tip[2]) < .2 and r['anatomyPenetrationMm'] <= .1
+    # Persistence mid-swing: restore the lifted state and swing again identically.
+    fresh = scalp_plate((0., 0., -G))[0]
+    fresh.restore(snapshot)
+    world.restore(snapshot)
+    for w in (world, fresh):
+        tg.goal(w, 'release')
+        for _ in range(10):
+            w.tick()
+    assert fresh.digest() == world.digest()
+    # Cutting the fourth side: the flap is free and becomes a fragment resting on the bone.
+    cells = np.flatnonzero(flap.ravel() & (np.indices(flap.shape).reshape(3, -1)[0] == 6))
+    world.grid.clear_cells(cells, np.full(len(cells), np.iinfo(np.uint64).max, np.uint64))
+    world.tick()
+    (d,) = _detached(world)
+    assert d['soft']
+    for _ in range(40):
+        world.tick()
+    s = world.rigid.state(d['body'])
+    print(f'[P3a scalp flap] cut free: fragment {d["cells"]} cells, {d["massKg"] * 1e3:.4f} g, at z {s["position"][2]:.4f}, '
+          f'asleep {s["asleep"]}, deepest {world.rigid.contacts()["deepestMm"]:.2e} mm')
+    assert world.rigid.contacts()['deepestMm'] <= .1
+
+
+def test_in_a_prone_posture_the_released_flap_hangs_and_falls_when_cut_free():
+    world, soft, flap = scalp_plate((0., 0., G))
+    for _ in range(40):
+        world.tick()
+    tip = soft.deformed('scalp', np.array([[19.5, 11.5, 6.5]]))[0]
+    print(f'[P3a prone flap] tip hangs {tip[2] - 6.5:+.4e} mm (gravity +z)')
+    assert tip[2] > 6.5
+    cells = np.flatnonzero(flap.ravel() & (np.indices(flap.shape).reshape(3, -1)[0] == 6))
+    world.grid.clear_cells(cells, np.full(len(cells), np.iinfo(np.uint64).max, np.uint64))
+    world.tick()
+    (d,) = _detached(world)
+    z0 = world.rigid.state(d['body'])['position'][2]
+    v0 = d['velocity'][2]
+    for _ in range(4):
+        world.tick()
+    fall = world.rigid.state(d['body'])['position'][2] - z0
+    t = .1
+    analytic = v0 * t + .5 * G * 1e3 * t * t
+    print(f'[P3a prone flap] cut free: fell {fall:.4f} mm in 0.1 s (from v0 {v0:.3f} mm/s: {analytic:.4f})')
+    assert fall == pytest.approx(analytic, rel=1e-2)
+
+
+def _frame_quaternion(x_axis, z_axis):
+    """The (x, y, z, w) quaternion of the frame whose local x and z are the given RAS directions."""
+    from scipy.spatial.transform import Rotation
+    x = np.asarray(x_axis, float) / np.linalg.norm(x_axis)
+    z = np.asarray(z_axis, float) / np.linalg.norm(z_axis)
+    y = np.cross(z, x)
+    return Rotation.from_matrix(np.column_stack([x, y, z])).as_quat()
+
+
+def test_real_intact_start_three_sided_scalp_flap_lifted_and_released_rests_on_the_skull():
+    """On the intact start, 25 mm beside the registered site: a three-sided full-thickness scalp flap (8 x 12 mm, a
+    2 mm tongue at its free end; kerf cleared with grid solids, ties under it released as an elevator would), lifted
+    6 mm by the scene's forceps closing across the tongue and released: it swings back and rests on the skull. Reports
+    the resting penetration (gate 0.1 mm on represented surfaces) and the whole tick cost. The forceps' grip (1 N cap,
+    friction 0.5) slips on this 22.5 MPa, 9 mm layer: the lift is then made by a hold spring on the tongue."""
+    import sys
+    sys.path.insert(0, str(ROOT / 'tests'))
+    from test_physics_grid import INTACT
+    import test_physics_contact as tc
+    import test_physics_grasp as tg
+    engine, scene, _ = _real(INTACT)
+    world = native.World(scene, physics_world.hands_from_engine(engine))
+    world.contact.set_parameters({'autoRegion': False})
+    site = json.loads((Path(_starts()[0].values[0]).parent / 'registered-site.json').read_text())
+    point = np.asarray(site['posedPiaRasMm'], float)
+    outward = np.asarray(site['cusaStandoffRasMm'], float) - point
+    outward /= np.linalg.norm(outward)
+    side = np.cross(outward, [0., 0., 1.])
+    side /= np.linalg.norm(side)
+    along = np.cross(outward, side)
+    centre = point + 25. * side
+    top, bone = _profile(scene, engine, centre, outward)
+    base = centre + bone * outward
+    # Cells of the scalp labels around the flap, in the local frame (side s, along a, height h above the bone top).
+    labels = np.asarray(scene.labels)
+    affine = np.asarray(scene.affine)
+    scalp_labels = soft_labels = world.soft.region_input('scalp')['labels']
+    ijk0 = np.round(np.linalg.inv(affine) @ np.append(base, 1.))[:3].astype(int)
+    lo, hi = np.maximum(ijk0 - 24, 0), np.minimum(ijk0 + 24, np.array(labels.shape) - 1)
+    ii, jj, kk = np.meshgrid(*[np.arange(a, b + 1) for a, b in zip(lo, hi)], indexing='ij')
+    ijk = np.stack([ii.ravel(), jj.ravel(), kk.ravel()], 1)
+    ras = ijk @ affine[:3, :3].T + affine[:3, 3]
+    rel = ras - base
+    s, a, h = rel @ side, rel @ along, rel @ outward
+    is_scalp = np.isin(labels[ijk[:, 0], ijk[:, 1], ijk[:, 2]], scalp_labels) & (h > -4.) & (h < 20.)
+    flap = is_scalp & (np.abs(s) <= 4.) & (a >= 0.) & (a <= 12.)
+    tongue = is_scalp & (np.abs(s) <= 1.) & (a > 12.) & (a <= 15.)
+    kerf = is_scalp & (np.abs(s) <= 6.) & (a >= 0.) & (a <= 17.) & ~flap & ~tongue
+    cells = np.ravel_multi_index(ijk[kerf].T, labels.shape)
+    world.soft.declare('scalp', base + 7.5 * along + .5 * (top - bone) * outward, (14., 14., 10.))
+    world.tick()
+    world.grid.clear_cells(cells, np.full(len(cells), np.iinfo(np.uint64).max, np.uint64))
+    axes = [list(side), list(along), list(outward)]
+    world.soft.release_ties('scalp', base + 7.5 * along + .5 * (top - bone) * outward,
+                            (4.6, 7.6, .5 * (top - bone) + 2.), axes)
+    load0 = os.getloadavg()[0]
+    times = []
+
+    def run(n):
+        for _ in range(n):
+            t = time.perf_counter()
+            world.tick()
+            times.append((time.perf_counter() - t) * 1e3)
+
+    run(40)
+    tip = (base + 13.5 * along + .5 * (top - bone) * outward)[None]
+    rest_tip = world.soft.deformed('scalp', tip)[0]
+    r0 = world.soft.report('scalp')
+    # The forceps: jaws closing across the tongue (local x along the side), pointing into the scalp.
+    q = _frame_quaternion(side, -outward)
+    tg.goal(world, 'exchange', instrument='tumor_forceps')
+    tg.goal(world, 'activate', parameters={'jawOpeningMm': 4.})
+    grip_at = base + 13.5 * along + .5 * (top - bone) * outward
+    tc.place(world, 'right', grip_at, q)
+    run(1)
+    tg.goal(world, 'grasp')
+    g = tg.grasp(world)
+    print(f'[P3a real flap] flap {int(flap.sum())} + tongue {int(tongue.sum())} cells, kerf {len(cells)} cells; scalp '
+          f'{top - bone:.1f} mm; elements {r0["elements"]}; resting before lift: penetration '
+          f'{r0["anatomyPenetrationMm"]:.3e} mm, active {r0["anatomyActive"]}; grasp {g["holding"]} {g.get("reason")}')
+    assert g['holding']
+    tc.move(world, 'right', grip_at + 6. * outward, speed=10., q=q)
+    run(40)
+    g = tg.grasp(world)
+    slip = g.get('reason')
+    print(f'[P3a real flap] forceps after the 6 mm lift: holding {g["holding"]}, reason {slip}; the flap tip moved '
+          f'{np.dot(world.soft.deformed("scalp", tip)[0] - rest_tip, outward):.4f} mm')
+    if g['holding']:
+        tg.goal(world, 'release')
+    tc.move(world, 'right', grip_at + 30. * outward, speed=15., q=q)
+    run(60)
+    # The lift the forceps could not hold, by a hold spring on the tongue (200 N/mm) raised 6 mm over 1 s.
+    rest_point = tip[0]
+    n0 = len(times)
+    for i in range(40):
+        world.soft.set_hold('scalp', 9001, rest_point, rest_point + 6. * (i + 1) / 40. * outward, 200.)
+        run(1)
+    lift = times[n0:]
+    lifted = world.soft.deformed('scalp', tip)[0]
+    pull = np.asarray(world.soft.report('scalp')['holds'][9001])
+    world.soft.remove('scalp', 9001)
+    n1 = len(times)
+    run(160)
+    swing = times[n1:]
+    back = world.soft.deformed('scalp', tip)[0]
+    r = world.soft.report('scalp')
+    print(f'[P3a real flap] lifted {np.dot(lifted - rest_tip, outward):.3f} mm by the hold ({np.linalg.norm(pull):.2f} N); '
+          f'released: tip {np.dot(back - rest_tip, outward):+.4f} mm from its rest after 4 s; resting penetration '
+          f'{r["anatomyPenetrationMm"]:.3e} mm (active {r["anatomyActive"]}, force {r["anatomyForceN"]:.3e} N); converged '
+          f'{r["converged"]}; tick p50/p95 lift {np.median(lift):.2f}/{np.percentile(lift, 95):.2f} ms, swing '
+          f'{np.median(swing):.2f}/{np.percentile(swing, 95):.2f} ms, idle-before {np.median(times[:40]):.2f} ms; load '
+          f'{load0:.2f} -> {os.getloadavg()[0]:.2f}')
+    assert np.dot(lifted - rest_tip, outward) > 2.
+    assert abs(np.dot(back - rest_tip, outward)) < .2 and r['anatomyPenetrationMm'] <= .1
+
+
+def test_mid_swing_and_mid_fall_states_are_identical_across_workers_and_replay_from_the_command_log():
+    import test_physics_contact as tc
+
+    def swing(workers):
+        world, soft, flap = scalp_plate((0., 0., -G), workers=workers)
+        for _ in range(20):
+            world.tick()
+        tip = np.array([19.5, 11.5, 6.5])
+        for i in range(10):
+            soft.set_hold('scalp', 9001, tip, tip + [0., 0., 3. * (i + 1) / 10.], 5.)
+            world.tick()
+        soft.remove('scalp', 9001)
+        for _ in range(3):
+            world.tick()                                     # mid-swing
+        cells = np.flatnonzero(flap.ravel() & (np.indices(flap.shape).reshape(3, -1)[0] == 6))
+        world.grid.clear_cells(cells, np.full(len(cells), np.iinfo(np.uint64).max, np.uint64))
+        world.tick()
+        world.tick()                                         # mid-fall of the freed flap
+        return world
+
+    worlds = [swing(w) for w in (1, 2, 4)]
+    snapshot = worlds[0].snapshot()
+    assert all(w.snapshot() == snapshot for w in worlds[1:])
+    assert len(worlds[0].attach.detachments()) == 1
+    scene = _SCENES['scalp_plate']
+    hands = tc.hands(right=('pair', (19.5, 11.5, 300.)))
+    runner = native.Runner(scene, hands, 40., real_time=False, snapshot=snapshot)
+    runner.step(2)
+    runner.post({'command': 'setGoal', 'goal': {'kind': 'move', 'slot': 'right',
+                                                'pose': tc.pose((19.5, 11.5, 200.)), 'speedMmPerSecond': 10.}})
+    runner.step(8)
+    log, revision = runner.command_log(), runner.revision
+    replay = native.Runner(scene, hands, 40., real_time=False, snapshot=snapshot)
+    for rev, seq, command in log:
+        if command['command'] == 'stop':
+            continue
+        replay.step(rev - replay.revision)
+        replay.post(command)
+    replay.step(revision - replay.revision)
+    assert replay.digest() == runner.digest()

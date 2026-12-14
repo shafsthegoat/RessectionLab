@@ -15,6 +15,7 @@
 #include "grid.hpp"
 #include "grasp.hpp"
 #include "rigid.hpp"
+#include "attach.hpp"
 #include "pia_table.hpp"
 #include "soft.hpp"
 #include "runner.hpp"
@@ -971,7 +972,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 for (const auto& j : r.impulses())
                     impulses.append(py::dict(py::arg("a")=j.a, py::arg("b")=j.b, py::arg("point")=xyz(j.point),
                                              py::arg("impulseNs")=xyz(j.impulseNs), py::arg("external")=j.external));
-                return py::dict(py::arg("deepestMm")=r.deepest(), py::arg("impulses")=impulses);
+                return py::dict(py::arg("deepestMm")=r.deepest(), py::arg("impulses")=impulses, py::arg("stalls")=r.stalls());
             })
             .def("remove", &Rigid::remove)
             .def("load", [vec](Rigid& r, std::uint32_t id, Triple f, Triple t) { r.load_body(id, vec(f), vec(t)); },
@@ -996,6 +997,56 @@ PYBIND11_MODULE(_physics_cpp, m) {
             });
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
         world_class.def_property_readonly("rigid", [](World& w) { return w.find<Rigid>(); },
+                                          py::return_value_policy::reference_internal);
+    }
+
+    // --- unit P3a: detachment of material cut free (attach.hpp) ---
+    {
+        py::class_<Attach>(m, "Attach")
+            .def_property_readonly("parameters", [](const Attach& a) {
+                const auto& p = a.parameters();
+                py::dict d;
+                d["farSamples"] = p.farSamples; d["farMm"] = p.farMm; d["debrisSamples"] = p.debrisSamples;
+                d["friction"] = p.friction;
+                return d;
+            })
+            .def("set_parameters", [](Attach& a, py::dict d) {
+                auto p = a.parameters();
+                for (auto item : d) {
+                    const auto key = item.first.cast<std::string>();
+                    if (key == "farSamples") p.farSamples = item.second.cast<std::int64_t>();
+                    else if (key == "farMm") p.farMm = item.second.cast<double>();
+                    else if (key == "debrisSamples") p.debrisSamples = item.second.cast<std::int64_t>();
+                    else if (key == "friction") p.friction = item.second.cast<double>();
+                    else throw py::value_error("PHYSICS_ATTACH_INVALID: unknown parameter " + key);
+                }
+                a.set_parameters(p);
+            }, py::arg("parameters"))
+            .def("check", [](Attach& a, World& w) {
+                py::gil_scoped_release release;
+                a.check(w);
+            }, py::arg("world"))
+            .def("detachments", [](const Attach& a) {
+                py::list out;
+                for (const auto& x : a.detachments()) {
+                    py::dict d;
+                    d["body"] = x.body; d["tick"] = x.tick; d["group"] = x.group; d["soft"] = x.soft;
+                    d["samples"] = x.samples; d["cells"] = x.cells; d["debris"] = x.debris; d["massKg"] = x.massKg;
+                    d["velocity"] = py::make_tuple(x.velocity.x, x.velocity.y, x.velocity.z);
+                    out.append(d);
+                }
+                return out;
+            })
+            .def("report", [](const Attach& a) {
+                const auto& r = a.report();
+                py::dict d;
+                d["seeds"] = r.seeds; d["localComponents"] = r.localComponents; d["floods"] = r.floods;
+                d["floodedSamples"] = r.floodedSamples; d["freed"] = r.freed; d["debrisSamples"] = r.debrisSamples;
+                d["unweighted"] = r.unweighted; d["held"] = r.held; d["preexisting"] = r.preexisting; d["ms"] = r.ms;
+                return d;
+            });
+        auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
+        world_class.def_property_readonly("attach", [](World& w) { return w.find<Attach>(); },
                                           py::return_value_policy::reference_internal);
     }
 
@@ -1219,7 +1270,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["provenanceJson"] = g.provenanceJson;
                 return d;
             }, py::arg("region"))
-            .def_property_readonly("parameters", [vec_tuple](const Soft& s) {
+            .def_property_readonly("parameters", [](const Soft& s) {
                 const auto& p = s.parameters();
                 py::dict d;
                 d["tolerance"] = p.tolerance;
@@ -1230,7 +1281,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["permuteTasks"] = p.permuteTasks;
                 return d;
             })
-            .def("set_parameters", [vec_of](Soft& s, py::dict d) {
+            .def("set_parameters", [](Soft& s, py::dict d) {
                 SoftParameters p = s.parameters();
                 for (auto item : d) {
                     const auto key = item.first.cast<std::string>();
@@ -1286,6 +1337,17 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 s.set_dirichlet(region_of(s, region), row);
             }, py::arg("region"), py::arg("id"), py::arg("centre"), py::arg("half"), py::arg("displacement"),
                py::arg("components") = 7u, py::arg("axes") = py::none())
+            .def("release_ties", [region_of, vec_of](Soft& s, py::handle region, py::handle centre, py::handle half,
+                                                     py::object axes) {
+                OrientedBox box;
+                box.centre = vec_of(centre, "release centre");
+                box.half = vec_of(half, "release half widths");
+                if (!axes.is_none()) {
+                    auto list = py::reinterpret_borrow<py::sequence>(axes);
+                    for (int a = 0; a < 3; ++a) box.axes[static_cast<std::size_t>(a)] = vec_of(list[static_cast<std::size_t>(a)], "release axes");
+                }
+                s.release_ties(region_of(s, region), box);
+            }, py::arg("region"), py::arg("centre"), py::arg("half"), py::arg("axes") = py::none())
             .def("remove", [region_of](Soft& s, py::handle region, std::int64_t id) { return s.remove(region_of(s, region), id); },
                  py::arg("region"), py::arg("id"))
             .def("set_contacts", [region_of, points_of](Soft& s, py::handle region, Points rest, Points normal,
@@ -1306,6 +1368,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 py::gil_scoped_release release;
                 s.settle(w, index);
             }, py::arg("world"), py::arg("region"))
+            .def("velocity_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
+                return points_array(s.velocity_at(region_of(s, region), points_of(rest)));
+            }, py::arg("region"), py::arg("rest"))
             .def("displacement_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
                 return points_array(s.displacement_at(region_of(s, region), points_of(rest)));
             }, py::arg("region"), py::arg("rest"))
@@ -1356,7 +1421,10 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["lateInstall"] = r.lateInstall; d["preparedGraph"] = r.preparedGraph;
                 d["pieces"] = r.pieces; d["nodes"] = r.nodes; d["splitElements"] = r.splitElements;
                 d["heldNodes"] = r.heldNodes; d["fixedDofs"] = r.fixedDofs; d["maxDisplacementMm"] = r.maxDisplacementMm;
-                d["settlePasses"] = r.settlePasses; d["settleMaxMm"] = r.settleMaxMm; d["settleMs"] = r.settleMs;
+                d["settlePasses"] = r.settlePasses; d["settleMaxMm"] = r.settleMaxMm; d["settleMs"] = r.settleMs; d["settleStalledMm"] = r.settleStalledMm;
+                d["anatomyRows"] = r.anatomyRows; d["anatomyActive"] = r.anatomyActive;
+                d["anatomyPenetrationMm"] = r.anatomyPenetrationMm; d["anatomyForceN"] = r.anatomyForceN;
+                d["anatomyMs"] = r.anatomyMs;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
                 d["contactForces"] = r.contactForces; d["activeContacts"] = r.activeContacts;
                 d["levels"] = r.levels; d["historyUsed"] = r.historyUsed; d["initialResidual"] = r.initialResidual;

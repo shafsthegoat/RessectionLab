@@ -40,12 +40,26 @@
 // fluid), rho V g otherwise; a region starts submerged when it declares a fluid, and draining the field
 // (``set_submerged(region, false)``) puts the full weight on it at once, which is real brain shift. SETTLE: when a
 // region with weight becomes active (its first pieces after having none) it is first brought to static equilibrium
-// under its body force (no inertia, equilibrium moduli, components without support held; fixed-point passes on the
-// lagged rotations to 1e-6 of the largest displacement), velocities zero. The settled field is the state the tick
+// under its body force (proximal passes about the last iterate with no velocity on a pseudo-time growing from one
+// tick fourfold per pass to 1 s, equilibrium moduli,
+// components without support held, anatomy rows for a region in air; at most 32 passes on the lagged rotations, to
+// 1e-6 of the largest displacement or 1e-9 mm, or until a pass makes no progress on the last, reported as
+// ``settleStalledMm``), velocities zero. The settled field is the state the tick
 // starts from, the state a snapshot carries and what is published and collided with. While nothing acts on a settled
-// region (no load, hold, Dirichlet or contact row, no topology change) the tick does not re-solve it. Elements added to
+// region (no load, hold, Dirichlet or contact row, no topology change) the tick does not re-solve it; a region with
+// weight returns to rest (velocities zero) after a converged quiet step that moved no node farther than 1e-5 mm. Elements added to
 // an active region later start at zero displacement and join through the dynamics (a transient of the order of the
 // settle displacement).
+//
+// ANATOMY ROWS. A region with weight that is not submerged rests on what is below it: each tick the retained corner
+// sub-samples of its cells next to static material of other labels (and of any piece moved by more than a
+// sub-sample) give unilateral rows against that material at its rest position (sub-sample geometry, nearest-sample
+// normal; a sample found inside it is pushed back toward its own rest position; the search reaches this tick's
+// predicted travel), solved in the same system with the contact family's penalty. Not covered: a region against itself (a flap
+// folded onto its own layer) and against another region's deformed tissue (taken at rest).
+//
+// ELEVATION. ``release_ties(region, box)`` releases the tied faces of the region's cells whose centres lie in the box
+// (an elevator lifting a layer off its attachment; archived). A released face no longer ties.
 //
 // SUPPORT. Far field: nodes of piece faces on the boundary of the active set where retained region material
 // continues get an isotropic spring k = c mu A / (4 r) (r from the declared centre, at least one element edge).
@@ -53,8 +67,9 @@
 // penalty k = tiedPenaltyRatio mu A / (4 height) I: an attached layer (scalp on bone, dura on the inner table).
 // Sliding: piece faces whose sub-samples touch, across the element face, a cell of a sliding label that still holds
 // material and belongs to the static anatomy (grid owner 0) get a normal-only penalty k = ratio mu A / (4 height)
-// n n^T on their four nodes. Both carry the instantaneous modulus factor 1 + sum gamma_b r_b, as revision 4. A connected component with no support at all (and no mass)
-// is held where it is and counted. An unloaded massless fragment that can satisfy all its unilateral
+// n n^T on their four nodes. Both carry the instantaneous modulus factor 1 + sum gamma_b r_b, as revision 4. A connected component with no support at all
+// is held where it is and counted; with mass it keeps its velocity (a piece cut free waits, as it was, for the
+// detachment family to make it a rigid body at the end of the tick: attach.hpp). An unloaded massless fragment that can satisfy all its unilateral
 // rows by rigid translation is carried to clearance. Opposing contacts still require an elastic solve.
 //
 // LOADS AND CONSTRAINTS (state, by id): point loads at a rest point (shape functions of the piece holding it); holds,
@@ -151,6 +166,11 @@ struct RegionReport {
     // The region's last settle (at activation or ``settle``): fixed-point passes, largest displacement, wall time.
     std::int32_t settlePasses = 0;
     double settleMaxMm = 0., settleMs = 0.;
+    double settleStalledMm = 0.;   // > 0: the settle stopped without progress, oscillating by this much (contact flicker)
+    // Rows of a region in air against static anatomy (WEIGHT, ANATOMY ROWS): count, active, deepest penetration at the
+    // solved displacement (mm), total force (N) and build time (ms). The contact rows above exclude them.
+    std::int32_t anatomyRows = 0, anatomyActive = 0;
+    double anatomyPenetrationMm = 0., anatomyForceN = 0., anatomyMs = 0.;
     std::vector<Reaction> holds, loads, dirichlet;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;
@@ -176,7 +196,7 @@ struct ElementStrain {
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 5;   // 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 6;   // 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
@@ -201,6 +221,9 @@ public:
     const std::vector<double>& density(int region) const;
     // Immersion in the region's declared fluid (buoyancy) and an explicit settle under the body force.
     void set_submerged(int region, bool submerged);
+    // Elevation: release the tied faces of the region's cells whose centres lie in ``box`` (archived).
+    void release_ties(int region, const OrientedBox& box);
+    bool tie_released(int region, std::int64_t cell) const;
     bool submerged(int region) const;
     void settle(World& world, int region);
 
@@ -221,6 +244,7 @@ public:
     // --- queries (rest frame in, RAS mm out; bring the topology up to date with the grid first) ---
     void sync(World& world);
     std::vector<Vec3> displacement_at(int region, const std::vector<Vec3>& rest) const;   // zero outside
+    std::vector<Vec3> velocity_at(int region, const std::vector<Vec3>& rest) const;       // mm/s, zero outside
     std::vector<Vec3> deformed(int region, const std::vector<Vec3>& rest) const;
     // The rest point whose deformed position is ``world`` (fixed-point iteration, at most ``iterations``); returns
     // false in ``ok`` where it does not converge to ``tolerance`` mm or leaves the active pieces.
