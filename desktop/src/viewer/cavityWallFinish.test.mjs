@@ -111,7 +111,10 @@ test('binary material bands use the carved field to soften lighting while preser
     material.onBeforeCompile(code, null);
     return {path: material.customProgramCacheKey(), fragment: code.fragmentShader};
   };
-  const binary = shader('field'), distance = shader('facet');
+  const binary = shader('field'), distance = shader('facet'), front = shader('front');
+  assert.match(front.fragment, /float apertureLight=.*vCavityDepth.*open/);
+  assert.doesNotMatch(front.fragment, /vec3 facet=cross|bandCarveAt/);
+  assert.doesNotMatch(binary.fragment + distance.fragment, /apertureLight/);
   assert.doesNotMatch(binary.fragment, /vec3 facet=cross/);
   assert.match(distance.fragment, /vec3 facet=cross/);
   assert.match(binary.fragment, /float h=2\.\*uCavityStep/);
@@ -119,7 +122,7 @@ test('binary material bands use the carved field to soften lighting while preser
   assert.doesNotMatch(distance.fragment, /bandCarveAt/);
   assert.match(binary.fragment, /float height=.*\*\.5;/);
   assert.match(binary.fragment, /occ\+=wallTissueAt/);
-  for (const {fragment} of [binary, distance]) {
+  for (const {fragment} of [binary, distance, front]) {
     assert.deepEqual(fragment.match(/if\([^;\n]+\)discard;/g), ['if(vCavityKeep<0.)discard;']);
     assert.match(fragment, /wallMarkAt\(vWallRest\+offset\)/);
   }

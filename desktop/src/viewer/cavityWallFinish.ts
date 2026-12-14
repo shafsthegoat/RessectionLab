@@ -325,7 +325,7 @@ export const LINING_PALE = [.78, .70, .55] as const, LINING_TAN = [.62, .50, .35
 export const LINING_SOAKED = [.5, .2, .16] as const;
 
 export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: CavityFieldUniforms, marks?: WallMarkUniforms,
-  lining?: WallLiningFinishUniforms, materialBoundary?: 'facet'|'field') {
+  lining?: WallLiningFinishUniforms, materialBoundary?: 'facet'|'field'|'front') {
   if (material.userData.cavityWallFinish) return;
   material.userData.cavityWallFinish = true;
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
@@ -548,6 +548,15 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             wetSpec+=dot(directionalLights[i].color,LUM)*lampWhite*ndl*D*Vis*F;
           }
           #endif
+          ${materialBoundary === 'front' ? `// Occluded lamp and scattered light in a narrow opening.
+          // Depth is in rest mm along the exterior direction. A facing floor
+          // receives more direct light than the adjoining steep side wall.
+          float apertureLight=(.42+.58*exp(-.55*max(vCavityDepth,0.)))*mix(.68,1.,smoothstep(.05,.85,open));
+          reflectedLight.directDiffuse*=apertureLight;
+          reflectedLight.indirectDiffuse*=apertureLight;
+          reflectedLight.directSpecular*=apertureLight;
+          reflectedLight.indirectSpecular*=apertureLight;
+          specDepth*=apertureLight;` : ''}
           wetSpec*=wet*specDepth;
           float wl=dot(wetSpec,LUM);
           reflectedLight.directSpecular+=wetSpec/(1.+wl/${f(WET_LOBE_PEAK)});

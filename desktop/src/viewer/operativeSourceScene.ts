@@ -3117,7 +3117,7 @@ export class OperativeSourceScene {
     const layer = cortex?.name ?? 'cavity';
     // The v1 band already supplies posed gradients of its 0.25 mm binary field. Keep them for lighting.
     // A separate facet normal on every tetrahedron made the depth read as stripes.
-    const shading=mb.target.material.nativeCutFront || mb.target.material.materialBoundary==='pia-clipped-v1'?'field':'facet';
+    const shading = mb.target.material.nativeCutFront ? 'front' : mb.target.material.materialBoundary === 'pia-clipped-v1' ? 'field' : 'facet';
     if(mb.wallMaterial&&mb.wallMaterial.userData.bandShading!==shading){
       mb.wallMaterial.dispose();
       mb.wallMaterial=undefined;

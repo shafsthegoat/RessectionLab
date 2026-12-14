@@ -1044,8 +1044,11 @@ opening stays with its exposure. The [sphere](materialBoundarySurface.test.mjs) 
 [bore](nativeHeadBand.test.mjs) checks require vertex errors below 0.05 mm on 1 mm grids.
 
 The binary `pia-clipped-v1` material band uses the posed field gradients already computed from its
-0.25 mm samples for lighting. The distance-row bands shade with the normals of their posed triangles.
-Both use the same geometry and clip through a lighting change. The carved texture still provides
+0.25 mm samples for lighting. Python distance-row bands shade with the normals of their posed triangles.
+The native front uses its interpolated field normals. Inside the cortical opening the existing finish
+attenuates lamp, ambient and wet reflections with rest depth in mm and the wall normal's alignment
+with the opening direction. This leaves a brighter lip and separates a steep side from a facing floor
+at the same depth. No lighting mode moves the geometry or changes the clip. The carved texture still provides
 local obscurance and clips the deeper layers. The renderer links the wall material at opening, before the
 first cut. Both December 12 timing packages carry four removal
 samples per 1 mm cell axis, giving 0.25 mm sample spacing. PTNT_9458 corridor 1 supplies the
