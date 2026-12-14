@@ -1067,12 +1067,13 @@ PYBIND11_MODULE(_physics_cpp, m) {
             return label_counts(g.clear(checked_cell(g, cell), bits));
         }, py::arg("cell"), py::arg("bits"))
         .def("clear_cells", [](MaterialGrid& g, py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> cells,
-                               py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast> bits) {
+                               py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast> bits, py::object solid) {
             if (cells.size() != bits.size()) throw py::value_error("MATERIAL_EDIT_INVALID: one mask per cell");
             std::vector<CellBits> edits(static_cast<std::size_t>(cells.size()));
             for (py::ssize_t i = 0; i < cells.size(); ++i) edits[i] = {checked_cell(g, cells.data()[i]), bits.data()[i]};
-            return label_counts(g.clear_cells(edits));
-        }, py::arg("cells"), py::arg("bits"))
+            return label_counts(solid.is_none() ? g.clear_cells(edits) : g.clear_cells(edits, parse_solid(solid)));
+        }, py::arg("cells"), py::arg("bits"), py::arg("solid") = py::none())
+        .def_property_readonly("uncut_quantum", &MaterialGrid::uncut_quantum)
         .def("clear_solid", [](MaterialGrid& g, py::handle solid, py::object classes) {
             const Solid s = parse_solid(solid);
             const auto c = parse_classes(g, classes);

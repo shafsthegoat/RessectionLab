@@ -496,6 +496,15 @@ class NativeEpisodeRunner:
         # native grid's, published from the world's edit journal.
         wall = MaterialWall(engine) if removal_field.material_boundary(engine) is not None else None
         if wall is not None:
+            # The v1 rest pia stays byte-identical. The native grid samples the
+            # new front at v2's wider clamp, independently of the pia scale.
+            from . import surgical_material_boundary as boundary
+            wall.metadata.update(
+                schema=boundary.VIEW_SCHEMA_2, materialBoundary=boundary.LAW_2,
+                declaration={**wall.metadata['declaration'], 'materialBoundary': boundary.LAW_2},
+                nativeCutFront=1, uncutDistanceQuantumMm=2. * wall.tab.h / 127.,
+                uncutDistanceEncoding='int8, value*q mm, positive in uncut material; clamp +-127; null = +127',
+                interpolation='linear on the six-tetrahedron split of each sub-sample lattice cube')
             intervals['materialBoundaryV1'] = 0.25
         return {**({'materialBoundary': wall} if wall is not None else {}), 'loop': LOOP_SCHEMA, 'rateHz': rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time,
                 'stateId': state_id, 'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,

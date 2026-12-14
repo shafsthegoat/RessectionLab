@@ -190,13 +190,54 @@ def test_native_head_start_edits_round_trip_through_episode_field(monkeypatch):
             if field is not None:
                 publisher.current[field] = (1, fields.buffer(field), None)
     base, records = publisher.records(1)
-    assert consumer.take(physics_episode._field_payload(1, base, records, {}, False)) == 1
+    assert consumer.take(physics_episode._field_payload(1, base, records, {}, False, None)) == 1
     keys, rows = consumer.buffers[stream.WALL][1]
     assert keys.tolist() == [0, 1, 2] and rows.shape == (3, 35)
-    assert rows[:, 0].tolist() == [0x60001, 0x60002, 0x60003]
+    assert rows[:, 0].tolist() == [0x20001, 0x20002, 0x20003]
     assert rows[:, 1:3].tolist() == [[0x33333333] * 2, [0, 0], [0x33333333] * 2]
-    assert np.all(rows[:, 3:] == 0x7f7f7f7f)
+    assert np.all(rows[:, 3:19] == 0x7f7f7f7f)
+    front = rows[:, 19:].copy().view(np.int8)
+    assert (front[0] > 0).tolist() == _bools(0x3333333333333333).tolist()
+    assert (front[1] < 0).all() and np.array_equal(front[0], front[2])
     assert consumer.buffers[stream.REMOVED_CELLS][1][0].tolist() == [1]
+
+
+def test_continuous_front_sphere_capsule_union_archive_and_dirty_halo():
+    scene = _scene(_material(startEmptied=np.empty(0, np.int64), piaCells=np.empty(0, np.int64),
+                             piaValues=np.empty((0, 64), np.int8)))
+    world = native.World(scene)
+    grid, pub, fields = world.grid, native.Publication(), {}
+    baseline, initial = world.snapshot(), world.digest()
+    world.publish(pub, 0, True)
+    _apply(fields, pub.take())
+    cells = np.flatnonzero(_labels().ravel())
+    p = _centres(scene, cells)
+    q = grid.uncut_quantum
+    assert q == pytest.approx(.55 / 127.)
+    union = np.full(p.shape[:2], 127*q)
+    for step, (a, b, radius) in enumerate([([0., 6., 2.], [0., 6., 2.], 1.54),
+                                           ([.1, 6., 2.], [1.6, 8., 1.], .83)], 1):
+        solid = {'kind': 'capsule', 'a': a, 'b': b, 'radius': radius}
+        if step == 1:
+            grid.clear_solid(solid)
+        else:
+            ids, masks = grid.samples_inside(solid)
+            grid.clear_cells(ids, masks, solid)
+        d = np.subtract(b, a)
+        t = np.clip((p-a) @ d / max(d @ d, 1e-12), 0., 1.)
+        union = np.minimum(union, np.linalg.norm(p-a-t[..., None]*d, axis=-1) - radius)
+        _, rows = grid.wall_rows(cells)
+        front = rows[:, 19:].copy().view(np.int8)
+        assert np.max(np.abs(front*q - np.maximum(-127*q, union))) <= q + 1e-12
+        assert np.array_equal(front > 0, np.array([_bools(m) for m in grid.mask(cells)]))
+        world.publish(pub, step, False)
+        _apply(fields, pub.take())
+        assert fields['materialBoundaryV1'] == _wall_dict(grid)
+    final, digest, wall = world.snapshot(), world.digest(), _wall_dict(grid)
+    world.restore(baseline)
+    assert world.digest() == initial and not _wall_dict(grid)
+    world.restore(final)
+    assert world.digest() == digest and _wall_dict(grid) == wall
 
 
 def test_publication_is_journal_driven_and_restore_republishes():

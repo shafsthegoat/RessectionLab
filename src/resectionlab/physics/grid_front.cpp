@@ -1,0 +1,166 @@
+// Sample the removing tools in their working frame before the edit. Distances are
+// attached to the corresponding rest samples, just like the occupancy bits.
+#include "grid.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <set>
+
+#include "contact.hpp"
+#include "cutting.hpp"
+#include "soft.hpp"
+
+namespace resectionlab::physics {
+namespace {
+
+double parameter(const NumericMap& numbers, const char* key, double fallback = 0.) {
+    for (const auto& [k, v] : numbers)
+        if (k == key) return v;
+    return fallback;
+}
+
+double cylinder(double side, double end) {
+    const double x = std::max(0., side), y = std::max(0., end);
+    return std::sqrt(x * x + y * y) + std::min(0., std::max(side, end));
+}
+
+}  // namespace
+
+MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32_t cause,
+                                             const std::vector<CellBits>& edits) const {
+    const auto* soft = world.find<Soft>();
+    const auto* cutting = world.find<Cutting>();
+    const auto* contact = world.find<Contact>();
+    const auto& sp = scene_->spacing();
+    const double h = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    const double tol = contact ? contact->parameters().stiffToleranceMm : .05;
+    const double reach = 127. * uncut_quantum();
+    // Include the positive side and already cleared neighbours. The physical
+    // journal must still contain exactly the cells that lost material.
+    std::map<std::int64_t, std::uint64_t> taken;
+    std::set<std::int64_t> cells;
+    const auto radius = static_cast<int>(std::ceil(reach / (h * GRID_N)));
+    for (const auto& edit : edits) {
+        taken[edit.cell] |= edit.bits;
+        const auto ijk = index(edit.cell);
+        for (auto i = std::max<std::int64_t>(0, ijk[0] - radius); i <= ijk[0] + radius && i < ni_; ++i)
+            for (auto j = std::max<std::int64_t>(0, ijk[1] - radius); j <= ijk[1] + radius && j < nj_; ++j)
+                for (auto k = std::max<std::int64_t>(0, ijk[2] - radius); k <= ijk[2] + radius && k < nk_; ++k) {
+                    const auto c = cell_of(i, j, k);
+                    if (!label(c) || owner(c)) continue;
+                    const auto& m = cutting->material(label(c));
+                    if ((cause == CAUSE_FRAGMENTATION && !(m.fragmentation > 0.)) ||
+                        (cause == CAUSE_EDGE && !m.edgeCuttable) || (cause == CAUSE_PUNCTURE && !m.punctures)) continue;
+                    cells.insert(c);
+                }
+    }
+    Front out;
+    out.reserve(cells.size());
+    std::vector<Vec3> points;
+    points.reserve(cells.size() * GRID_SAMPLES);
+    for (const auto cell : cells) {
+        out.push_back({cell, {}});
+        std::vector<Vec3> row;
+        row.reserve(GRID_SAMPLES);
+        for (int s = 0; s < GRID_SAMPLES; ++s) row.push_back(sample_centre(cell, s));
+        if (soft && cause != CAUSE_TEAR)
+            for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
+                const auto& labels = soft->region_input(r).labels;
+                if (std::binary_search(labels.begin(), labels.end(), label(cell))) {
+                    row = soft->deformed(r, row);
+                    break;
+                }
+            }
+        points.insert(points.end(), row.begin(), row.end());
+    }
+    if (cause == CAUSE_TEAR) {
+        // Same principal-strain slabs as the failure law, restricted to the
+        // elements that actually tore. A tear has no instrument or hand.
+        for (auto& row : out) row.mm.fill(reach);
+        for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
+            const auto& in = soft->region_input(r);
+            if (!(in.tensileTearStrain > 0.)) continue;
+            const std::int64_t s = in.cellsPerElement, nj = (nj_ + s - 1) / s, nk = (nk_ + s - 1) / s;
+            for (const auto& e : soft->strains(r)) {
+                if (!(e.tensile > in.tensileTearStrain)) continue;
+                const auto i = e.gid / (nj * nk), j = (e.gid / nk) % nj, k = e.gid % nk;
+                const Vec3 centre = scene_->to_ras({i*s + .5*(s-1), j*s + .5*(s-1), k*s + .5*(s-1)});
+                double values[3];
+                hex8::M3 axes;
+                hex8::sym_eigen(e.strain, values, &axes);
+                const Vec3 normal{axes[2], axes[5], axes[8]};
+                for (auto& row : out) {
+                    const auto ijk = index(row.cell);
+                    if (!taken.count(row.cell) || ijk[0]/s != i || ijk[1]/s != j || ijk[2]/s != k ||
+                        !std::binary_search(in.labels.begin(), in.labels.end(), label(row.cell))) continue;
+                    for (int b = 0; b < GRID_SAMPLES; ++b)
+                        row.mm[b] = std::min(row.mm[b], std::fabs(dot(sample_centre(row.cell,b)-centre, normal)) - .5*h);
+                }
+            }
+        }
+        return out;
+    }
+    const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
+    const auto& shape = world.tool_shape(slot);
+    const auto pose = world.tool_pose(slot);
+    if (cause == CAUSE_FRAGMENTATION) {
+        const auto tube = posed(*shape.flatTube, pose);
+        const Vec3 axis = unit(tube.end - tube.start);
+        const auto& params = scene_->instrument(hand.instrument)->numbers;
+        const double amplitude = std::clamp(parameter(hand.parameters, "amplitude", parameter(params, "defaultAmplitude")), 0., 1.);
+        const double aspiration = std::clamp(parameter(hand.parameters, "aspiration", parameter(params, "defaultAspiration")), 0., 1.);
+        const double rim = parameter(params, "ultrasonicStrokeMm") * amplitude + .5*h;
+        const double mouth = rim + parameter(params, "suctionDrawMm") * aspiration;
+        double last = -std::numeric_limits<double>::infinity(), next = std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            const auto cell = out[i].cell; const auto bits = taken.find(cell) == taken.end() ? 0ULL : taken.at(cell);
+            const auto retained = mask(cell);
+            for (int s = 0; s < GRID_SAMPLES; ++s) {
+                const auto w = points[i * GRID_SAMPLES + s] - tube.end;
+                const double z = dot(w, axis), r = norm(w - z * axis);
+                if (bits >> s & 1u) last = std::max(last, z);
+                else if ((retained >> s & 1u) && z >= -tol && r <= tube.outerRadius && z <= (r < tube.innerRadius ? mouth : rim))
+                    next = std::min(next, z);
+            }
+        }
+        // The union extends back through the already opened track. A retained
+        // bit behind this face is protected by the sign rule in clear_cells.
+        const double end = std::isfinite(next) ? .5 * (last + next) : mouth;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const auto w = points[i] - tube.end;
+            const double z = dot(w, axis), r = norm(w - z * axis);
+            out[i / GRID_SAMPLES].mm[i % GRID_SAMPLES] =
+                std::min(cylinder(r - tube.outerRadius, z - std::min(rim, end)),
+                         cylinder(r - tube.innerRadius, z - std::min(mouth, end)));
+        }
+        return out;
+    }
+    std::vector<ToolSolid> solids;
+    if (cause == CAUSE_EDGE) {
+        const auto& cut = cutting->hand(slot);
+        const auto command = hand.pose();
+        const auto delta = command.position - pose.position;
+        const double travel = std::min(norm(delta), cut.advanceMm);
+        const int steps = std::max(1, int(std::ceil(travel / (.5*h))));
+        for (int step = 0; step <= steps; ++step) {
+            Pose at = pose;
+            at.position = at.position + delta * (travel * step / (steps * std::max(1e-12, norm(delta))));
+            const auto caps = posed(shape, at, cut.jawInstrument == hand.instrument ? cut.jawAperture : hand.aperture(shape));
+            for (std::size_t i = 0; i < caps.size(); ++i)
+                if (tool_flag(shape.parts[i].form) == ToolFlag::SharpEdge)
+                    solids.push_back({false, caps[i].a, caps[i].b, std::max(0., caps[i].radius - tol)});
+        }
+    } else {
+        solids = tool_solids(shape, pose, hand.aperture(shape));
+    }
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        double distance = reach;
+        for (const auto& solid : solids)
+            distance = std::min(distance, clearance(solid, points[i], nullptr) - (cause == CAUSE_PUNCTURE ? h : 0.));
+        out[i / GRID_SAMPLES].mm[i % GRID_SAMPLES] = distance;
+    }
+    return out;
+}
+
+}  // namespace resectionlab::physics

@@ -25,6 +25,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -90,7 +91,7 @@ struct JournalSince {
 
 class MaterialGrid : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 1;
+    static constexpr std::uint32_t VERSION = 2;
     static constexpr std::size_t DEFAULT_JOURNAL_LIMIT = 1u << 16;   // journal entries (cells) held
 
     explicit MaterialGrid(std::shared_ptr<const Scene> scene);
@@ -128,6 +129,14 @@ public:
     // --- edits (each call advances the revision once when it changes anything) ---
     LabelCounts clear(std::int64_t cell, std::uint64_t bits);
     LabelCounts clear_cells(const std::vector<CellBits>& edits);   // cells in any order; emptied in ascending order
+    // Signed millimetres at sample centres, positive outside the removing solid.
+    // A rate/force limited cut supplies the distances before mutating the grid.
+    struct FrontRow { std::int64_t cell; std::array<double, GRID_SAMPLES> mm; };
+    using Front = std::vector<FrontRow>;
+    LabelCounts clear_cells(const std::vector<CellBits>& edits, const Front& front);
+    LabelCounts clear_cells(const std::vector<CellBits>& edits, const Solid& solid, std::uint32_t classes = ~0u);
+    double uncut_quantum() const;
+    Front tool_front(World& world, int slot, std::uint32_t cause, const std::vector<CellBits>& edits) const;
     LabelCounts clear_solid(const Solid& solid, std::uint32_t classes = ~0u);
     void set_owner(std::int64_t cell, std::uint32_t body);
     std::uint32_t owner(std::int64_t cell) const;
@@ -155,6 +164,8 @@ public:
 private:
     template <class Shape>
     std::vector<CellBits> inside(const Shape& shape, std::uint32_t classes) const;
+    template <class Shape>
+    Front distances(const Shape& shape, std::uint32_t classes) const;
     std::array<std::int64_t, 6> index_box(Vec3 lo, Vec3 hi) const;   // inclusive cell index box of a RAS box
     bool edit_site(std::int64_t cell) const { return edits_.count(cell) || emptied_at_.count(cell); }
     void touch(std::int64_t cell);   // journal one changed cell at the current revision
@@ -176,6 +187,8 @@ private:
 
     // state
     std::unordered_map<std::int64_t, std::uint64_t> edits_;   // cells whose mask differs from rest
+    using Uncut = std::array<std::int8_t, GRID_SAMPLES>;
+    std::map<std::int64_t, Uncut> fronts_;   // canonical order for archive
     std::vector<std::int64_t> emptied_;
     std::unordered_map<std::int64_t, std::uint32_t> emptied_at_;   // derived: position in emptied_
     std::vector<std::uint64_t> removed_by_label_;
@@ -187,6 +200,8 @@ private:
     std::size_t journal_limit_ = DEFAULT_JOURNAL_LIMIT;
 
     // publication (not state): the band as published and what the reader has seen
+    // Distance-only edits dirty the wall, never mechanics or contact.
+    std::vector<std::int64_t> front_dirty_;
     bool published_ = false;
     std::uint64_t published_revision_ = 0;
     std::size_t published_emptied_ = 0;

@@ -354,7 +354,7 @@ void Cutting::book(World& world, int slot, const std::vector<CellBits>& edits, s
             if (at == vesselCut_.end() || *at != e.cell) vesselCut_.insert(at, e.cell);
         }
     }
-    grid.clear_cells(edits);
+    grid.clear_cells(edits, grid.tool_front(world, slot, cause, edits));
     if (slot >= 0) {
         auto& h = hands_[static_cast<std::size_t>(slot)];
         h.removedSubSamples += samples;

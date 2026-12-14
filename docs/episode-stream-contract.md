@@ -125,6 +125,18 @@ The whole cell is material at rest, and the two mask words alone identify retain
 without bit 16 means emptied). FIELD 6 supplies both the opening and the wall. The separate removed-cell
 set cannot describe partial cuts. The existing Python episode and the 35-word layout are unchanged.
 
+Native episodes declare view v2, `pia-clipped-v2`, with `nativeCutFront: 1`. The rest pia retains its
+v1 bytes and `pialDistanceQuantumMm`. Words 19–34 hold signed int8 distances in **independent**
+`uncutDistanceQuantumMm` units (twice the largest sub-sample spacing divided by 127). Bit 18 means
+no stored front, bytes +127. Use the mask fallback for an old opening with no front. Grid archive v2
+stores the sparse rows in cell order and reads v1 with an empty front. Distances decrease by minimum
+over cuts. At material samples retained bits stay positive and cleared bits negative, including tied
+samples at the capacity limit. Moving tools sample the deformed positions before removal. The face
+depth is limited by the stroke and suction draw and the midpoint of the last taken and first untaken
+samples. The edge sweep and failure fronts are geometric estimates constrained by the actual mask.
+The mask still decides occupancy, contact and accounting. This declaration makes no polytope contact
+claim. An edit can dirty neighbouring wall rows without changing their masks or physical journals.
+
 For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.
 
 A terminal `wallDigest {revision, bandDigest}` names the authoritative digest of the entire wall for that wall revision. `requestView` can also return the full material-boundary packet with its digest. During play, the FIELD record revision identifies the wall. `started.fieldIntervalsSeconds.materialBoundaryV1` declares the sampling interval. The label-wall reader uses the owner's dirty journal when available and takes a detached sample when the cursor is invalidated. No interpolated or partially rebuilt wall is published. The final worker flush includes the endpoint even when the last ordinary interval was skipped.
