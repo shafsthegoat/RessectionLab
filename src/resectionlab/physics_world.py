@@ -165,33 +165,37 @@ CUTTING_PARAMETERS = {
         'cuttingToughnessNPerMm': (3.4, 'verified-from-source: work of fracture 3.4 kJ/m^2, male femoral cortical bone '
                                         'at 35 y (Zioupos 1998, abstract; B2 grounding); femur is a proxy for skull'),
         'wedgeResistanceMPa': (170., 'verified-from-source: fracture strength 170 MPa at 35 y (Zioupos 1998; B2 '
-                                     'grounding); used for the wedge resistance because bone hardness is NOT MEASURED'),
+                                     'grounding); used for the wedge resistance because bone hardness is NOT MEASURED; '
+                                     'a cranial indentation hardness (413-450 MPa, Wang 2022) is in CUTTING_MODE_ALTERNATIVES'),
     },
     'scalp': {
         'cuttingToughnessNPerMm': (17., 'verified-from-source: porcine dermis toughness 17 kJ/m^2 by trouser tear '
-                                        '(Comley 2010, abstract; B2 grounding); a tearing, not a blade-cutting, mode'),
+                                        '(Comley 2010, abstract; B2 grounding); a TEARING mode (Mode III), not blade cutting; '
+                                        'the blade-cutting value 2.79 kJ/m^2 (Doran 2004) is in CUTTING_MODE_ALTERNATIVES'),
         'wedgeResistanceMPa': (22.5, 'verified-from-source: native scalp modulus 22.5 MPa (Zwirner 2020, A3)'),
         'punctureStrengthMPa': (3.2, 'verified-from-source: native scalp UTS 3.2 MPa (Zwirner 2020, A3) used as the '
                                      'puncture pressure'),
     },
     'dura': {
-        'cuttingToughnessNPerMm': (17., ASSUMED + ': dura cutting toughness NOT MEASURED; the dermis trouser-tear '
-                                        'value (Comley 2010) stands in for a collagenous membrane'),
+        'cuttingToughnessNPerMm': (17., ASSUMED + ': dura cutting toughness NOT MEASURED (none found, searched '
+                                        '2026-12-14); the dermis trouser-tear value (Comley 2010, a tearing mode) stands '
+                                        'in for a collagenous membrane'),
         'wedgeResistanceMPa': (70., 'verified-from-source: dura modulus 70 MPa (Zwirner 2019, A2a)'),
         'punctureStrengthMPa': (7., 'verified-from-source: dura tensile strength 7 MPa (Zwirner 2019, A2a) used as the '
                                     'puncture pressure'),
     },
     'brain': {
         'cuttingToughnessNPerMm': (.01, ASSUMED + ': brain fracture or cutting energy NOT MEASURED (A1d); 10 J/m^2 '
-                                        'is the order of soft hydrogels'),
+                                        'is the order of soft hydrogels; porcine wire cutting gives 0.1-1 J/m^2 '
+                                        '(Terzano 2021, in CUTTING_MODE_ALTERNATIVES)'),
         'wedgeResistanceMPa': (None, "the label's declared Hex8 Young's modulus (revision 4 law, sourced indentation "
                                      'moduli)'),
         'punctureStrengthMPa': (.01, ASSUMED + ': brain puncture pressure NOT MEASURED (A1d); 10 kPa, the order of '
                                      'brain failure stress'),
     },
     'vessel': {
-        'cuttingToughnessNPerMm': (17., ASSUMED + ': vessel-wall cutting toughness NOT MEASURED; dermis trouser-tear '
-                                        'stand-in (Comley 2010)'),
+        'cuttingToughnessNPerMm': (17., ASSUMED + ': vessel-wall cutting toughness NOT MEASURED (none found, searched '
+                                        '2026-12-14); dermis trouser-tear stand-in (Comley 2010, a tearing mode)'),
         'wedgeResistanceMPa': (1., ASSUMED + ': vessel-wall modulus not declared in the manifest'),
         'punctureStrengthMPa': (1., ASSUMED + ': vessel-wall puncture pressure NOT MEASURED'),
         'vesselWall': (1., 'material class vessel'),
@@ -199,6 +203,29 @@ CUTTING_PARAMETERS = {
 }
 CUTTING_PARAMETERS['tumour'] = CUTTING_PARAMETERS['brain']
 CUTTING_PARAMETERS['membrane'] = CUTTING_PARAMETERS['dura']
+# Mode-matched alternatives (manifest amendment of 2026-12-14, ``cuttingModeEvidenceDec14``). Same (value, provenance)
+# form but NOT read by ``cutting_properties`` or the native law: the defaults above are unchanged and owned by the cutting
+# law. Gc in N/mm (= kJ/m^2), hardness in MPa. Dura and vessel have no verified cutting-mode value (NOT MEASURED).
+CUTTING_MODE_ALTERNATIVES = {
+    'scalp': {
+        'cuttingToughnessNPerMm_cuttingMode': (2.79, 'verified-from-source (abstract only): skin resistance to fracture '
+                                                     '2.79 +/- 0.55 kJ/m^2, 8 samples, single sharp blade cutting skin under '
+                                                     'tension (Doran, McCormack, Macey 2004); species, site and rate not read '
+                                                     '(chicken skin per a secondary description, unverified-secondary)'),
+    },
+    'brain': {
+        'cuttingToughnessNPerMm_cuttingMode': (.0001, 'verified-from-source (preprint text; authors extrapolation): intrinsic '
+                                                      'toughness 0.1-1 J/m^2 (0.0001-0.001 N/mm) of porcine brain by wire '
+                                                      'cutting, 0.05-0.5 mm wires at 5 mm/s, 19 C (Terzano 2021); value is the '
+                                                      'low end of the range, apparent toughness is higher at speed'),
+    },
+    'bone': {
+        'wedgeResistanceMPa_indentationHardness': (413.3, 'verified-from-source: human cranial nanoindentation hardness HIT '
+                                                          '450.403 +/- 74.097 MPa at 51 y and 413.329 +/- 96.639 MPa at 77 y, '
+                                                          '20 mN, one skull per age (Wang 2022, Table 2); value is the 77 y '
+                                                          'mean, the lower of the two adult means'),
+    },
+}
 ULTRASONIC_PROVENANCE = {
     'ultrasonicBaseRateMm3PerSecond': 'cusaV4 baseRateMm3PerSecond, assumed-research',
     'aspirationCapacityMm3PerSecond': 'cusaV4 aspirationCapacityMm3PerSecond, assumed-research',

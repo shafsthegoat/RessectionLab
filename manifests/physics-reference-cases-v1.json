@@ -251,6 +251,80 @@
    "pmid": null,
    "opened": "n/a",
    "access": "owner-requirement"
+  },
+  "doran2004": {
+   "citation": "Doran CF, McCormack BAO, Macey A. A simplified model to determine the contribution of strain energy in the failure process of thin biological membranes during cutting. Strain 2004;40(4):173-179. Conference abstract read: Doran C, McCormack BA, Macey A. A Model of the Failure Process of Skin During Cutting. ASM Medical Devices 2004, session 10B.4.",
+   "url": "https://asm.confex.com/asm/md2004/techprogram/paper_2014.htm",
+   "opened": "conference abstract (open page) only; the Strain paper (publisher) was not opened",
+   "access": "abstract-only",
+   "note": "The abstract does not name the species, site, blade, rate or the dispersion statistic. The plus-minus sign between 2.79 and 0.55 did not survive text extraction of the page; a search summary of the same page shows it as a plus-minus."
+  },
+  "mccarthy2007part1": {
+   "citation": "McCarthy CT, Hussey M, Gilchrist MD. On the sharpness of straight edge blades in cutting soft solids: Part I - indentation experiments. Eng Fract Mech 2007;74(14):2205-2224.",
+   "doi": "10.1016/j.engfracmech.2006.10.015",
+   "opened": "full text (author version, University College Dublin repository PDF, northarmknives.com mirror); text extracted",
+   "access": "full-text-read",
+   "note": "Used only to learn how Doran et al. tested (it describes their specimen as chicken skin) and which blade was used (Swann-Morton No. 16)."
+  },
+  "mccarthy2010part2": {
+   "citation": "McCarthy CT, Ni Annaidh A, Gilchrist MD. On the sharpness of straight edge blades in cutting soft solids: Part II - analysis of blade geometry. Eng Fract Mech 2010;77(3):437-451.",
+   "doi": "10.1016/j.engfracmech.2009.10.003",
+   "opened": "full text (author version, University College Dublin repository PDF); text extracted",
+   "access": "full-text-read"
+  },
+  "pissarenko2020": {
+   "citation": "Pissarenko A, Yang W, Quan H, Poyer B, Williams A, Brown KA, Meyers MA. The toughness of porcine skin: quantitative measurements and microstructural characterization. J Mech Behav Biomed Mater 2020;109:103848.",
+   "doi": "10.1016/j.jmbbm.2020.103848",
+   "pmid": "32543412",
+   "opened": "full text (author-hosted PDF, meyersgroup.ucsd.edu) and PubMed abstract; text extracted",
+   "access": "full-text-read"
+  },
+  "terzano2021": {
+   "citation": "Terzano M, Spagnoli A, Dini D, Forte AE. Fluid-solid interaction in the rate-dependent failure of brain tissue and biomimicking gels. J Mech Behav Biomed Mater 2021;119:104530.",
+   "doi": "10.1016/j.jmbbm.2021.104530",
+   "arxiv": "2102.11268",
+   "opened": "arXiv preprint v1 full text (15 Feb 2021; the published text may differ); text extracted. Values in figures (3a, 3b, 3e) were not read.",
+   "access": "full-text-read (preprint)"
+  },
+  "wang2022skull": {
+   "citation": "Wang J-W, Yu K, Li M, Wu J, Wang J, Wan C-W, Xiao C-L, Xia B, Huang J. Application of nanoindentation technology in testing the mechanical properties of skull materials. Sci Rep 2022;12:8717.",
+   "doi": "10.1038/s41598-022-11216-6",
+   "pmid": "35610238",
+   "pmcid": "PMC9130296",
+   "opened": "open full text via Europe PMC; methods and Tables 2 and 3 read",
+   "access": "full-text-read"
+  },
+  "takeuchi2020dura": {
+   "citation": "Takeuchi M, Hayakawa S, Ichikawa A, Hasegawa A, Hasegawa Y, Fukuda T. Multilayered artificial dura-mater models for a minimally invasive brain surgery simulator. Appl Sci 2020;10(24):9000.",
+   "doi": "10.3390/app10249000",
+   "opened": "open full text (MDPI); methods and the microscissors results paragraph read; Fig. 11-13 not read",
+   "access": "full-text-read"
+  },
+  "smith2013ucf": {
+   "citation": "Smith K. Fracture toughness of a hyperelastic material during surgical cutting. Honors in the Major thesis, University of Central Florida, 2013 (advisor AP Gordon).",
+   "url": "https://stars.library.ucf.edu/honorstheses1990-2015/1543",
+   "opened": "repository abstract page only; the thesis PDF returned HTTP 403 and a redirect loop and was not opened",
+   "access": "abstract-only",
+   "note": "Undergraduate thesis, not peer reviewed. Its toughness value was not read."
+  },
+  "sorrells1973": {
+   "citation": "Sorrells JR, Berger RE. Some cutting experiments on human skin and synthetic materials. NBSIR 73-262, National Bureau of Standards, October 1973 (interim progress report for the Consumer Product Safety Commission).",
+   "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir73-262.pdf",
+   "opened": "full text (NIST open PDF); text extracted; the depth-versus-force data points are in Figures 7-17 and the fitted coefficients are in the appendix, neither of which was extracted",
+   "access": "full-text-read (figures and appendix not extracted)"
+  },
+  "niannaidh2012stab": {
+   "citation": "Ni Annaidh A, Cassidy M, Curtis M, Destrade M, Gilchrist MD. A combined experimental and numerical study of stab-penetration forces. Preprint submitted to Forensic Science International, 18 October 2012 (arXiv 2008.13757).",
+   "url": "https://www.arxiv.org/pdf/2008.13757",
+   "opened": "preprint full text; the penetration forces are plotted in figures and were not extracted",
+   "access": "full-text-read (figures not extracted)"
+  },
+  "pereira1997": {
+   "citation": "Pereira BP, Lucas PW, Swee-Hin T. Ranking the fracture toughness of thin mammalian soft tissues using the scissors cutting test. J Biomech 1997;30(1):91-94.",
+   "doi": "10.1016/s0021-9290(96)00101-7",
+   "pmid": "8970930",
+   "opened": "NOT opened: PubMed, Europe PMC, Crossref and Semantic Scholar carry no abstract, and the publisher, Scilit and HKU hub pages are blocked. Only its MeSH tags (pericardium, nails, cattle, humans) were read, which do not list skin.",
+   "access": "not-opened"
   }
  },
  "cases": [
@@ -1712,7 +1786,48 @@
    "limits": [
     "Rat, in vivo, friction stress: not a human puncture force; needle size not read.",
     "No published human brain needle-puncture force-depth curve with stated geometry was verified in this task."
-   ]
+   ],
+   "cuttingModeEvidenceDec14": {
+    "note": "Added 2026-12-14. Values unchanged; the puncture reference of A1d stays NOT MEASURED (split role none).",
+    "entries": [
+     {
+      "id": "cm-brain-wire-cutting-toughness-terzano2021",
+      "tissueClass": "brain",
+      "quantity": "intrinsic (quasi-static) fracture toughness from wire cutting, with an apparent toughness that rises with speed",
+      "value": {
+       "Gamma0_J_per_m2_range": [
+        0.1,
+        1.0
+       ],
+       "Gamma0_model_value_J_per_m2": 0.1,
+       "rate_exponent_apparent_toughness_vs_speed": 0.2,
+       "equals_N_per_mm_range": [
+        0.0001,
+        0.001
+       ]
+      },
+      "n": "not stated in the text; \"average of various tests\"; the paper reports high dispersion not shown",
+      "mode": "WIRE CUTTING (steel wire pushed into the specimen; steady-state force extrapolated to zero wire diameter, then to quasi-static speed by a power law); not blade or scissors cutting",
+      "species": "porcine brain, hemisphere without cerebellum, approx 30 x 30 x 50 mm",
+      "site": "both hemispheres, frontal lobe up",
+      "preparation": "storage and post-mortem time not stated in the text read; tests in a conditioned room at 19 C",
+      "rate": "wire diameters 0.05, 0.16, 0.25, 0.5 mm at 5 mm/s; the 0.16 mm wire also at 0.5 and 50 mm/s",
+      "source": "terzano2021",
+      "locator": "section 3.1 (Experimental) and Table 1",
+      "sourceQuote": "Due to the uncertainty in experimental data, we might assume that a value of Γo comprised between 0.1−1J m−2 is a reasonable approximation.",
+      "tableRow": "Table 1: Intrinsic toughness Γo J m−2 0.1 (brain) 1.1 (gelatine)",
+      "evidence": "verified-from-source (preprint text; the extrapolated value is an authors estimate, not a direct measurement)",
+      "comparison": "The simulator brain value (0.01 N/mm = 10 J/m^2) is 10-100 times the intrinsic range found; at 5 mm/s the apparent toughness is higher than the quasi-static value (power law exponent about 0.2; the numeric apparent value was in a figure and was not read).",
+      "limits": [
+       "Preprint v1; extrapolation relies on an assumed slope and an assumed quasi-static speed (1 mm/min).",
+       "Wire cutting, not blade cutting.",
+       "Porcine, not human, ex vivo.",
+       "No fracture toughness of human brain by cutting was found."
+      ]
+     }
+    ],
+    "brainBladeCutting": "NOT MEASURED: no blade or scissors cutting toughness of brain and no cutting force of a scalpel in brain was found."
+   }
   },
   {
    "id": "A2a-dura-uniaxial-tension-zwirner2019",
@@ -1918,7 +2033,36 @@
     "Porcine spinal dura-arachnoid, not human cranial dura.",
     "Needle tip geometry must be reproduced exactly; the paper names needles by brand and gauge only.",
     "A rat in vivo probe study (10.1007/s10856-015-5401-y: sharpened probes 11 +/- 3 mN, unsharpened 49 +/- 13 mN) was seen only in a search summary: unverified-secondary, not a reference."
-   ]
+   ],
+   "cuttingModeEvidenceDec14": {
+    "note": "Added 2026-12-14. Values unchanged. Dura cutting evidence.",
+    "entries": [
+     {
+      "id": "cm-dura-microscissors-force-takeuchi2020",
+      "tissueClass": "dura",
+      "quantity": "maximum force of a surgical microscissors cut through dura (a force, not a toughness)",
+      "value": {
+       "maxCuttingForce_N": 0.27
+      },
+      "n": "not stated for the cutting test (the tensile test was repeated five times per sample)",
+      "mode": "SCISSORS CUTTING (surgical microscissors pushed by a tensile tester; the friction of the microscissors without dura was subtracted)",
+      "species": "porcine dura mater, pigs 6-7 months old from a meat market",
+      "preparation": "measured within 24 h after slaughter",
+      "rate": "not stated for the cutting test (tensile stretching 50 mm/min)",
+      "scissorsGeometry": "not stated in the text read",
+      "source": "takeuchi2020dura",
+      "locator": "section 4.3",
+      "sourceQuote": "compared with the maximum force of the porcine dura-mater of 0.27 N",
+      "evidence": "verified-from-source",
+      "notMeasured": "Dura cutting or tearing toughness (kJ/m^2) and any human cranial dura cutting force: NOT MEASURED; none was found.",
+      "limits": [
+       "A force through unspecified scissors, not convertible to a toughness without the blade or jaw geometry and the cut length.",
+       "Porcine."
+      ]
+     }
+    ],
+    "duraCuttingToughness": "NOT MEASURED: no cutting or tearing toughness of cranial or spinal dura (human or porcine) was found; the dermis trouser-tear value used as a stand-in in the simulator has no dura source."
+   }
   },
   {
    "id": "A3-scalp-native-uniaxial-tension-zwirner2020",
@@ -2032,7 +2176,88 @@
     "Whole-thickness scalp in uniaxial tension; no puncture or incision force.",
     "Autopsy tissue, not living scalp with perfusion and pre-tension.",
     "The paper's subject is acellular scalp; the native group is a control of 34 samples."
-   ]
+   ],
+   "cuttingModeEvidenceDec14": {
+    "note": "Added 2026-12-14. Values unchanged. Cutting-mode skin toughness for the scalp class.",
+    "entries": [
+     {
+      "id": "cm-skin-blade-cutting-toughness-doran2004",
+      "tissueClass": "skin / scalp (nearest datum)",
+      "quantity": "resistance to fracture (cutting toughness) of skin",
+      "value": {
+       "mean_kJ_per_m2": 2.79,
+       "dispersion_kJ_per_m2": 0.55,
+       "dispersionStatistic": "not stated (SD or standard error)",
+       "equals_N_per_mm": 2.79
+      },
+      "n": "8 samples",
+      "mode": "BLADE CUTTING: a single sharp blade forced through skin held under tension; strain-energy model that minimises the energy lost in remote plastic flow (not trouser tear, not scissors)",
+      "species": "NOT STATED in the abstract. McCarthy 2007 Part I describes the Doran specimen as a thin strip of chicken skin (secondary description, unverified-secondary)",
+      "site": "not stated",
+      "preparation": "not stated",
+      "rate": "not stated",
+      "bladeGeometry": "not stated (\"a single sharp blade\"; McCarthy 2007 calls it a surgical blade)",
+      "source": "doran2004",
+      "locator": "conference abstract, results sentence",
+      "sourceQuote": "Based on results from eight samples, the resistance to fracture of skin was calculated to be 2.79 0.55 kJm-2, which is in good agreement with the literature.",
+      "secondarySpeciesQuote": {
+       "source": "mccarthy2007part1",
+       "locator": "section 5.3",
+       "sourceQuote": "The approach used was to transversely load a thin strip of chicken skin and then force a surgical blade through it."
+      },
+      "evidence": "verified-from-source for the number (abstract; plus-minus sign lost in extraction); unverified-secondary for the species",
+      "limits": [
+       "Abstract only: species, site, rate, blade and the dispersion statistic are not read.",
+       "Chicken skin (if the secondary description is right) is a thin avian membrane, not mammalian scalp.",
+       "Thin membrane under tension, not a thick layered scalp with galea."
+      ]
+     },
+     {
+      "id": "cm-skin-tear-comparators-pissarenko2020",
+      "tissueClass": "skin (tearing comparators, NOT cutting)",
+      "quantity": "fracture toughness by tearing",
+      "value": {
+       "JIIIc_trouser_Mode_III_kJ_per_m2": {
+        "mean": 20.6,
+        "dispersion": 2.15
+       },
+       "JIc_crack_opening_Mode_I_kJ_per_m2": {
+        "mean": 30.38,
+        "dispersion": 4.9
+       },
+       "longitudinal_Mode_III": 20.77,
+       "transverse_Mode_III": 20.42,
+       "longitudinal_Mode_I": 26.0,
+       "transverse_Mode_I": 33.68,
+       "pubmedAbstractRounded_kJ_per_m2": {
+        "JIIIc": 20.4,
+        "JIc": 30.4
+       }
+      },
+      "n": "trouser: 3 longitudinal + 3 transverse samples; crack opening: 3 longitudinal + 4 transverse samples (section 2.2.2-2.2.3), all from one piglet",
+      "mode": "TEARING: Mode III trouser test and Mode I crack-opening test on pre-notched specimens (25 mm pre-notch); not blade or scissors cutting",
+      "species": "porcine, juvenile (~9 weeks) piglets (two supplied); trouser and crack-opening samples all from one piglet",
+      "site": "skin, orientation parallel or perpendicular to the spine; depilated, subcutaneous fat removed",
+      "preparation": "removed within hours of sacrifice, stored at 4 C in mildly hydrated bags, tested within 2 days, no hydration control during the test",
+      "rate": "crosshead 0.3 mm/s stated in the general tensile-testing set-up (section 2.2.1); 0.01 mm/s for the single-edge-notch tests",
+      "source": "pissarenko2020",
+      "locator": "abstract (PubMed) and section 3",
+      "sourceQuote": "We obtain two distinct average toughness values of JIIIc≈20.4kJ/m2 and JIc=30.4kJ/m2, as a result of differences between these two modes of crack-tip loading and propagation, and collagen alignment.",
+      "evidence": "verified-from-source",
+      "interpretation": "The tearing values (17-30 kJ/m^2 including the Comley 2010 trouser-tear 17 already in this manifest) are 6-11 times the one blade-cutting value found (2.79). A cutting law should not take a tearing toughness as the price of a blade cut.",
+      "limits": [
+       "Tearing, not cutting.",
+       "Juvenile porcine skin, two animals.",
+       "The paper says skin toughness data are limited and vary with species and test method."
+      ]
+     }
+    ],
+    "scalpSpecific": "NOT MEASURED: no cutting or tearing toughness of human scalp or galea, and no scalpel force on human scalp, was found.",
+    "candidateNotExtracted": [
+     "cm-human-skin-edge-cutting-depth-sorrells1973 (human autopsy abdominal skin; figures not extracted)",
+     "Ni Annaidh stab-penetration forces on porcine and human skin (figure values not extracted; knives, not scalpels)"
+    ]
+   }
   },
   {
    "id": "A4a-skull-three-point-bending-motherway2009",
@@ -2473,7 +2698,8 @@
       "dermalJ_kJ_per_m2": 17,
       "test": "trouser tear",
       "evidence": "verified-from-source",
-      "where": "abstract"
+      "where": "abstract",
+      "mode": "Mode III TROUSER TEAR (tearing, not blade or scissors cutting); amended 2026-12-14 to mark the mode, value unchanged; see cuttingModeEvidenceDec14"
      }
     },
     "simulatorInputs": "the simulator must use declared bone strength and fracture parameters and the A3 scalp parameters; they are not given here",
@@ -2537,7 +2763,219 @@
     "Defined fixture, not a universal load claim: it does not say a scalpel can never cut bone.",
     "Grounding bone is male femur (a proxy), ages 35-92; skull and living bone not covered.",
     "No verified scalpel geometry, scalpel-bone or scalpel-scalp force data."
-   ]
+   ],
+   "cuttingModeEvidenceDec14": {
+    "note": "Added 2026-12-14. No expectation, tolerance or split of B2 was changed. These entries are grounding evidence by failure mode; none is a fixture input and none is a held-out force record.",
+    "entries": [
+     {
+      "id": "cm-skin-blade-cutting-toughness-doran2004",
+      "tissueClass": "skin / scalp (nearest datum)",
+      "quantity": "resistance to fracture (cutting toughness) of skin",
+      "value": {
+       "mean_kJ_per_m2": 2.79,
+       "dispersion_kJ_per_m2": 0.55,
+       "dispersionStatistic": "not stated (SD or standard error)",
+       "equals_N_per_mm": 2.79
+      },
+      "n": "8 samples",
+      "mode": "BLADE CUTTING: a single sharp blade forced through skin held under tension; strain-energy model that minimises the energy lost in remote plastic flow (not trouser tear, not scissors)",
+      "species": "NOT STATED in the abstract. McCarthy 2007 Part I describes the Doran specimen as a thin strip of chicken skin (secondary description, unverified-secondary)",
+      "site": "not stated",
+      "preparation": "not stated",
+      "rate": "not stated",
+      "bladeGeometry": "not stated (\"a single sharp blade\"; McCarthy 2007 calls it a surgical blade)",
+      "source": "doran2004",
+      "locator": "conference abstract, results sentence",
+      "sourceQuote": "Based on results from eight samples, the resistance to fracture of skin was calculated to be 2.79 0.55 kJm-2, which is in good agreement with the literature.",
+      "secondarySpeciesQuote": {
+       "source": "mccarthy2007part1",
+       "locator": "section 5.3",
+       "sourceQuote": "The approach used was to transversely load a thin strip of chicken skin and then force a surgical blade through it."
+      },
+      "evidence": "verified-from-source for the number (abstract; plus-minus sign lost in extraction); unverified-secondary for the species",
+      "limits": [
+       "Abstract only: species, site, rate, blade and the dispersion statistic are not read.",
+       "Chicken skin (if the secondary description is right) is a thin avian membrane, not mammalian scalp.",
+       "Thin membrane under tension, not a thick layered scalp with galea."
+      ]
+     },
+     {
+      "id": "cm-skin-tear-comparators-pissarenko2020",
+      "tissueClass": "skin (tearing comparators, NOT cutting)",
+      "quantity": "fracture toughness by tearing",
+      "value": {
+       "JIIIc_trouser_Mode_III_kJ_per_m2": {
+        "mean": 20.6,
+        "dispersion": 2.15
+       },
+       "JIc_crack_opening_Mode_I_kJ_per_m2": {
+        "mean": 30.38,
+        "dispersion": 4.9
+       },
+       "longitudinal_Mode_III": 20.77,
+       "transverse_Mode_III": 20.42,
+       "longitudinal_Mode_I": 26.0,
+       "transverse_Mode_I": 33.68,
+       "pubmedAbstractRounded_kJ_per_m2": {
+        "JIIIc": 20.4,
+        "JIc": 30.4
+       }
+      },
+      "n": "trouser: 3 longitudinal + 3 transverse samples; crack opening: 3 longitudinal + 4 transverse samples (section 2.2.2-2.2.3), all from one piglet",
+      "mode": "TEARING: Mode III trouser test and Mode I crack-opening test on pre-notched specimens (25 mm pre-notch); not blade or scissors cutting",
+      "species": "porcine, juvenile (~9 weeks) piglets (two supplied); trouser and crack-opening samples all from one piglet",
+      "site": "skin, orientation parallel or perpendicular to the spine; depilated, subcutaneous fat removed",
+      "preparation": "removed within hours of sacrifice, stored at 4 C in mildly hydrated bags, tested within 2 days, no hydration control during the test",
+      "rate": "crosshead 0.3 mm/s stated in the general tensile-testing set-up (section 2.2.1); 0.01 mm/s for the single-edge-notch tests",
+      "source": "pissarenko2020",
+      "locator": "abstract (PubMed) and section 3",
+      "sourceQuote": "We obtain two distinct average toughness values of JIIIc≈20.4kJ/m2 and JIc=30.4kJ/m2, as a result of differences between these two modes of crack-tip loading and propagation, and collagen alignment.",
+      "evidence": "verified-from-source",
+      "interpretation": "The tearing values (17-30 kJ/m^2 including the Comley 2010 trouser-tear 17 already in this manifest) are 6-11 times the one blade-cutting value found (2.79). A cutting law should not take a tearing toughness as the price of a blade cut.",
+      "limits": [
+       "Tearing, not cutting.",
+       "Juvenile porcine skin, two animals.",
+       "The paper says skin toughness data are limited and vary with species and test method."
+      ]
+     },
+     {
+      "id": "cm-blade-geometry-measured",
+      "tissueClass": "instrument",
+      "quantity": "surgical blade edge radius and wedge angle (measured)",
+      "value": {
+       "SwannMorton_No16_straight_edge_scalpel": {
+        "edgeRadius_um": 1,
+        "edgeRadiusNote": "approximate, from micrographs of blade sections",
+        "wedgeAngle_deg": 25,
+        "profile": "single wedge angle"
+       },
+       "CAMB_razor_CMK152_double_bevel": {
+        "wedgeAngleNearTip_deg": 32
+       },
+       "No11_scalpel_tipRadius_um": 12,
+       "No11_source_grade": "abstract of an undergraduate thesis"
+      },
+      "mode": "geometry measurement",
+      "species": "n/a",
+      "source": "mccarthy2010part2",
+      "locator": "sections 3.1 and 4.3.3",
+      "sourceQuote": "The blade geometry was obtained from micrographs taken from sections of the SM blade, as shown in Fig. 1(c). As can be seen, the blade tip is approximately round of 1 µm approximate radius and so was modelled using a using a semi-circular contact body. The blade angle was also measured directly from the micrographs.",
+      "sourceQuoteWedge": "all finite element modelling of blade geometry has been focused on the single wedge angle profile of the SM blade (25° wedge angle).",
+      "sourceQuoteBlade": "The finite element model is based on the experiments of a Swann-Morton No. 16 straight edged blade indenting the polyurethane substrate",
+      "secondary": {
+       "source": "smith2013ucf",
+       "locator": "abstract",
+       "sourceQuote": "The fracture toughness of the material is calculated by measuring the energy release rate of the material during required during cutting with Number 11 scalpel blade with a tip radius of 12 [micro]m .",
+       "evidence": "verified-from-source (abstract of a thesis; number not cross-checked)"
+      },
+      "evidence": "verified-from-source (No. 16 radius and wedge, No. 11 radius); NOT MEASURED for No. 10 and No. 15 and for the No. 11 wedge angle",
+      "comparison": "The B2 fixture (10 um edge radius, 15 deg) is inside the measured 1-12 um radius range but its 15 deg wedge is thinner than the measured 25 deg of the No. 16 blade; the fixture stays labelled as not from the literature.",
+      "limits": [
+       "No. 16 is a straight-edged blade, not the No. 10 or No. 15 of the owner question; the radius was read off a micrograph and given as approximate.",
+       "The 12 um No. 11 value comes from a thesis abstract.",
+       "Part II examined artificially blunted tips of 1-5 um radius, so the radius of a used blade differs from the virgin value."
+      ]
+     },
+     {
+      "id": "cm-cranial-bone-indentation-hardness-wang2022",
+      "tissueClass": "bone (human cranial)",
+      "quantity": "nanoindentation hardness HIT (reported in MPa; the paper calls it Brinell hardness HIT) and indentation modulus",
+      "value": {
+       "HIT_MPa_by_age": {
+        "51 y (n=46)": {
+         "mean": 450.403,
+         "sd": 74.097
+        },
+        "77 y (n=46)": {
+         "mean": 413.329,
+         "sd": 96.639
+        },
+        "0.047 y": {
+         "mean": 276.918,
+         "sd": 154.726
+        },
+        "3 y": {
+         "mean": 287.871,
+         "sd": 125.188
+        },
+        "8 y": {
+         "mean": 310.827,
+         "sd": 120.336
+        }
+       },
+       "HIT_MPa_by_layer_all_ages": {
+        "outer plate (n=90)": {
+         "mean": 354.629,
+         "sd": 123.636
+        },
+        "diploe (n=50)": {
+         "mean": 343.51,
+         "sd": 131.268
+        },
+        "inner plate (n=90)": {
+         "mean": 343.532,
+         "sd": 151.063
+        }
+       },
+       "HIT_MPa_by_location_all_ages": {
+        "left frontal (n=115)": {
+         "mean": 398.133,
+         "sd": 93.506
+        },
+        "coronal suture side (n=115)": {
+         "mean": 297.606,
+         "sd": 152.887
+        }
+       },
+       "E_GPa_51y": {
+        "mean": 13.855,
+        "sd": 2.591
+       }
+      },
+      "n": "5 cadaveric skulls (one each at 0.047, 3, 8, 51 and 77 years); n above is the number of indents",
+      "mode": "nanoindentation (not a scalpel-on-bone observation)",
+      "species": "human cadaveric skull (forensic autopsy), left frontal and coronal suture region",
+      "preparation": "thawed samples, embedded in epoxy resin, ground and polished to 4000 mesh; hydration during the test not stated",
+      "rate": "Anton-Paar NHT3, load 40 mN/min for 10 s to 20 mN maximum, unload 40 mN/min; Oliver-Pharr, Poisson ratio 0.3",
+      "source": "wang2022skull",
+      "locator": "Methods (nanoindentation) and Table 2 (HIT) and Table 3 (E)",
+      "sourceQuote": "The tip of the ram was loaded into the sample at 40 mN/min for 10 s at a maximum load of 20 mN and then loaded out at 40 mN/min. [...] calculate Brinell hardness (HIT in MPa) and modulus of elasticity (E in GPa).",
+      "tableRows": "Table 2: Ages(years) 51, n 46, Mean 450.403, SD 74.097; 77, n 46, Mean 413.329, SD 96.639. Locations LF n 115 Mean 398.133 SD 93.506.",
+      "evidence": "verified-from-source",
+      "interpretation": "Adult cranial indentation hardness is about 0.41-0.45 GPa, about 2.4-2.7 times the 170 MPa femoral fracture strength that the simulator now uses as the wedge resistance. The micro-scale (20 mN) indentation hardness is a material hardness, not a macroscopic wedge-penetration pressure.",
+      "limits": [
+       "One skull per age; the 51 and 77 year groups are single donors (male per the age table).",
+       "Microindentation at micrometre scale on polished, epoxy-embedded bone.",
+       "No scalpel-on-bone cut, scratch or force observation was found."
+      ]
+     },
+     {
+      "id": "cm-human-skin-edge-cutting-depth-sorrells1973",
+      "tissueClass": "skin (human, abdomen)",
+      "quantity": "depth of cut versus normal force of ground and sheared test edges",
+      "value": "NOT EXTRACTED: the percent depth of cut D* versus normal force data are plotted in Figures 7-17 and fitted by D* = a + gamma (1 - exp(-beta F)) with coefficients in the appendix; neither was read",
+      "mode": "tangential cutting by a loaded edge on autopsy skin (not a scalpel)",
+      "species": "human, excised at autopsy before embalming, abdomen, mean specimen age 55 years",
+      "preparation": "kept moist and refrigerated, mean delay about 2.5 days (many within 24 h), subdermal fat removed",
+      "rate": "1 inch/s (25.4 mm/s) for all runs; 1-10 inch/s showed no appreciable depth effect",
+      "edges": "ground edges 15 to 105 degrees, radius 0.000 to 0.008 inch (0 to 0.2 mm); sheared 90 degree edges",
+      "forceRange": "the report states: the present work covers a force range from 0 to 20 pounds (89 newtons); figure axis ticks 4.4, 8.9, 17.8, 35.6, 53.4, 71.2 and 89.0 N",
+      "source": "sorrells1973",
+      "locator": "sections II.A-II.C, III.A",
+      "sourceQuote": "Edges of this type, having edge angles of from 15\" to 105° and edge radii of from .000\" to .008\" were used in the tests.",
+      "sourceQuoteNote": "the report PDF text layer shows the degree sign of 15 degrees as a double quote",
+      "evidence": "verified-from-source for the protocol; the force-depth values are NOT MEASURED here (not extracted)",
+      "limits": [
+       "Toy-safety edge tests: forces up to 89 N are well above the 0.1-5 N scalpel fixture of B2.",
+       "Interim report; the author states the work is incomplete.",
+       "The report itself says sharpness cannot be defined by edge angle and radius alone."
+      ]
+     }
+    ],
+    "noScalpelForceRecord": "No measured scalpel force-versus-depth or force-per-cut-length record on skin, scalp, or bone with a stated blade, depth and speed was verified, so no B3 case was created. The Sorrells 1973 human skin depth-versus-force record is the nearest candidate and its data were not extracted.",
+    "noScalpelOnBoneObservation": "No scalpel-on-bone observation (cut, scratch, force) was found.",
+    "superseded": "The boneHardness line of this case (\"NOT MEASURED\") still stands for the scalpel fixture; an indentation hardness for human cranial bone is now available in cm-cranial-bone-indentation-hardness-wang2022."
+   }
   },
   {
    "id": "C1-free-fall",
@@ -3767,11 +4205,32 @@
   "scalpel on cortical bone or scalp force records and scalpel edge radius",
   "skull/cranial specific cutting energy; torque, breakthrough profile, kerf and heat of cranial drilling",
   "layered stack force-depth curve",
-  "in vivo cortical bleeding rate versus pressure and calibre; measured Frazier suction flow versus vacuum; neurosurgical bipolar sealing burst pressure on cortical vessels; standard deviations of Harold 2003"
+  "in vivo cortical bleeding rate versus pressure and calibre; measured Frazier suction flow versus vacuum; neurosurgical bipolar sealing burst pressure on cortical vessels; standard deviations of Harold 2003",
+  "cutting or tearing toughness of human scalp, galea or cranial dura; scalpel force on human scalp (searched 2026-12-14)",
+  "blade (not wire) cutting toughness of brain; any human brain cutting toughness (searched 2026-12-14)",
+  "edge radius and wedge angle of No. 10 and No. 15 scalpel blades, and the wedge angle of a No. 11 (searched 2026-12-14)",
+  "scalpel-on-bone observation of any kind (searched 2026-12-14)",
+  "Pereira 1997 scissors-cutting toughness values (paper not opened)"
  ],
  "threeWeakestPoints": [
   "1. Held-out is not independent for brain: the Budday Ogden parameters were fitted to all three loading modes of the same specimens, and the reference curve is that fit (not raw data); the NRMSE gate then tests the solver's reproduction of a model, with 30-45 % specimen scatter wider than the 20 % gate. Independent evidence (HBE dataset) is sealed in the repository and unopened here.",
   "2. Puncture, cutting and breakthrough are mostly NOT MEASURED: no human brain/dura/scalp force-depth reference, no scalpel-on-bone or scalpel-on-scalp record, no Motherway numbers, no skull modulus; A1d, A5, B2 are defined expectations and bone resistance to a scalpel rests on strength, not on fracture energy (bone 3.4 kJ/m^2 is below porcine dermis 17 kJ/m^2).",
   "3. Bone drilling has one thrust-force scalar from autoclaved, frozen-stored specimens of two parietal bones, no torque, breakthrough, kerf, work or heat, and no verified calibration data (D2 values unread) to keep it held out; sealing and bleeding references come from large-vessel laparoscopic sealers and from analytic tubes, not from cortical vessels."
+ ],
+ "amendments": [
+  {
+   "date": "2026-12-14",
+   "summary": "Cutting-mode evidence added by a literature pass: sources doran2004, mccarthy2007part1, mccarthy2010part2, pissarenko2020, terzano2021, wang2022skull, takeuchi2020dura, smith2013ucf, sorrells1973, niannaidh2012stab and pereira1997 (not opened); a cuttingModeEvidenceDec14 block on B2, A3, A2b and A1d; the mode of the Comley 2010 trouser-tear value marked in B2; five lines appended to notMeasured.",
+   "unchanged": "No expectation, tolerance, metric, gate, split, fixture value or reference value of any case was changed; no value was deleted. The Comley 2010 trouser-tear 17 kJ/m^2 is kept and its mode is now labelled.",
+   "noNewCase": "No B3 scalpel draw-cut case was added because no measured scalpel force-versus-depth record was verified.",
+   "headlines": {
+    "skinBladeCuttingToughness": "2.79 (dispersion 0.55, n = 8) kJ/m^2 = N/mm by blade cutting (Doran 2004, abstract only; species not stated) against 17-30 kJ/m^2 by tearing",
+    "brainWireCutting": "0.1-1 J/m^2 intrinsic, porcine, wire cutting (Terzano 2021), against the 10 J/m^2 stand-in",
+    "duraMicroscissors": "0.27 N maximum force, porcine (Takeuchi 2020); toughness NOT MEASURED",
+    "cranialBoneIndentationHardness": "HIT 450.403 +/- 74.097 MPa at 51 y and 413.329 +/- 96.639 MPa at 77 y (Wang 2022), against the 170 MPa strength proxy",
+    "bladeGeometry": "Swann-Morton No. 16: edge radius about 1 um, wedge angle 25 deg (McCarthy 2010); No. 11 tip radius 12 um (thesis abstract); No. 10 and No. 15 NOT MEASURED"
+   },
+   "status": "The frozen reference values stay frozen; this amendment only adds evidence and labels. Any use of these numbers as simulator parameters or held-out references is a separate, versioned decision."
+  }
  ]
 }

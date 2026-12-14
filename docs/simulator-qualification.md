@@ -237,6 +237,34 @@ engaged depth uses B2's fixture wedge (10 µm edge radius, 15°). With these val
 soft-tissue control fails (q_req 18.9 N/mm against 1 N/mm at 5 N over 5 mm); B1's strip uses an idealized cut
 (Gc 0.1 N/mm), since B1 declares only E.
 
+**Cutting-mode evidence (December 14 amendment).** The skin value above is a trouser tear (Mode III, tearing), not a blade or
+scissors cut. A literature pass added mode-matched evidence to B2, A3, A2b and A1d (`cuttingModeEvidenceDec14`; manifest
+`amendments`). Nothing frozen changed: no expectation, tolerance, split or value, and the trouser-tear value stays, now labelled
+with its mode. Units: 1 kJ/m² = 1 N/mm.
+
+| Quantity | Value | Mode | Species and method | Evidence |
+| --- | --- | --- | --- | --- |
+| Skin cutting toughness | 2.79 ± 0.55 kJ/m², 8 samples | blade cutting under tension (strain-energy model) | Doran 2004; species, site, rate and blade not stated in the abstract (chicken skin per a secondary description) | verified (abstract only); species unverified |
+| Skin tear toughness | 20.60 ± 2.15 (Mode III) and 30.38 ± 4.90 (Mode I) kJ/m² | tearing (trouser; crack opening) | Pissarenko 2020; juvenile porcine, 0.3 mm/s | verified (full text) |
+| Dermis tear toughness | 17 kJ/m² (existing value) | tearing (trouser) | Comley 2010, porcine | verified (abstract) |
+| Brain intrinsic toughness | 0.1 to 1 J/m² (model value 0.1) | wire cutting, extrapolated to quasi-static | Terzano 2021, porcine, wires 0.05–0.5 mm at 5 mm/s, 19 °C | verified (preprint; authors' estimate) |
+| Dura microscissors force | 0.27 N maximum | scissors cutting (force, not toughness) | Takeuchi 2020, porcine, within 24 h | verified (full text) |
+| Cranial bone indentation hardness | HIT 450.4 ± 74.1 MPa (51 y), 413.3 ± 96.6 MPa (77 y); 398.1 ± 93.5 MPa left frontal, all ages | nanoindentation, 20 mN | Wang 2022, 5 skulls, epoxy-embedded | verified (full text) |
+| Blade edge and wedge | No. 16: radius about 1 µm, wedge 25°; No. 11: radius 12 µm | micrograph; thesis abstract | McCarthy 2010; Smith 2013 | verified (No. 16), thesis-grade (No. 11) |
+
+Recommended cutting-mode toughness per class, with the weakness stated: scalp or skin 2.79 kJ/m² (mean ± 0.55; the only
+blade-cutting number found, one abstract, species unverified, thin membrane), against 17–30 kJ/m² by tearing, which prices a
+blade cut 6 to 11 times too high; brain 0.1–1 J/m² (porcine wire cutting, an extrapolation), 10 to 100 times below the
+simulator's 10 J/m² stand-in; dura and vessel NOT MEASURED, so any number there stays assumed-research. Bone fracture energy
+is not separated from skin by cutting values (2.79 against 3.4 kJ/m² work of fracture); the separation rests on the wedge
+resistance, where adult cranial indentation hardness is about 2.4–2.7 times the 170 MPa strength now used. The simulator's
+defaults are unchanged; the alternatives sit beside them in `physics_world.CUTTING_MODE_ALTERNATIVES`. No measured scalpel
+force-versus-depth record was verified, so there is no B3 case; the nearest candidate (human autopsy skin, edges loaded 0 to
+89 N, [Sorrells 1973](https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir73-262.pdf)) was not extracted. NOT MEASURED: scalp, galea
+and cranial dura toughness, blade cutting of brain, No. 10 and No. 15 blade geometry (the fixture's 10 µm and 15° stay
+labelled as not from the literature; the measured No. 16 wedge is 25°), and any scalpel-on-bone observation. Pereira 1997 (scissors
+cutting test) could not be opened.
+
 **C, gravity and impact.** All values are closed-form and exact. Under semi-implicit
 Euler the free-fall position error is dt/t, so dt = 1 ms sits at the 1 % gate at 0.1 s.
 At 5 m/s and dt = 1 ms the projectile moves five wall thicknesses per step.
