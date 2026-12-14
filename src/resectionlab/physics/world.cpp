@@ -1,0 +1,135 @@
+#include "world.hpp"
+
+#include <cmath>
+#include <stdexcept>
+
+namespace resectionlab::physics {
+
+namespace {
+constexpr char MAGIC[8] = {'R', 'L', 'P', 'H', 'Y', 'S', '\0', '\1'};
+constexpr std::uint32_t WORLD_SECTION_VERSION = 1;
+constexpr std::uint32_t CLOCK_SECTION_VERSION = 1;
+constexpr std::uint32_t FAMILIES_SECTION_VERSION = 1;
+}  // namespace
+
+World::World(std::shared_ptr<const Scene> scene, const std::array<Hand, 2>& hands, double rate_hz)
+    : scene_(std::move(scene)) {
+    if (!scene_) throw std::invalid_argument("PHYSICS_WORLD_INVALID: no scene");
+    if (!std::isfinite(rate_hz) || rate_hz <= 0. || rate_hz > 10000.)
+        throw std::invalid_argument("PHYSICS_WORLD_INVALID: rate");
+    clock_.rateHz = rate_hz;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        const auto& h = hands[slot];
+        if (!std::isfinite(h.position.x) || !std::isfinite(h.position.y) || !std::isfinite(h.position.z) ||
+            !(norm(h.quaternion) > 0.) || !std::isfinite(norm(h.quaternion)))
+            throw std::invalid_argument(std::string("PHYSICS_WORLD_INVALID: hand ") + slot_name(slot));
+        if (h.goal || !h.queue.empty()) throw std::invalid_argument("PHYSICS_WORLD_INVALID: initial goals");
+        hands_.hand[slot] = h;
+    }
+}
+
+void World::add_family(std::unique_ptr<Family> family) {
+    if (!family) throw std::invalid_argument("PHYSICS_WORLD_INVALID: null family");
+    for (const auto& existing : families_)
+        if (existing->name() == family->name()) throw std::invalid_argument("PHYSICS_WORLD_INVALID: duplicate family");
+    if (family->name() == "world" || family->name() == "clock" || family->name() == "hands")
+        throw std::invalid_argument("PHYSICS_WORLD_INVALID: reserved family name");
+    families_.push_back(std::move(family));
+}
+
+void World::set_goal(const GoalSpec& goal, std::int64_t input_seq) {
+    hands_.set_goal(goal, input_seq, clock_.rateHz, *scene_, pending_);
+}
+
+bool World::cancel_goal(int slot, std::int64_t input_seq, const std::string& reason) {
+    if (slot != LEFT && slot != RIGHT) throw std::invalid_argument("EPISODE_GOAL_INVALID: slot");
+    return hands_.cancel_goal(slot, input_seq, reason, pending_);
+}
+
+TickResult World::tick() {
+    const double dt = 1. / clock_.rateHz;
+    for (auto& family : families_) family->before_hands(*this, dt);
+    hands_.tick(clock_.rateHz, *scene_, pending_);
+    for (auto& family : families_) family->after_hands(*this, dt);
+    hands_.end_finished(pending_);
+    clock_.ticks += 1;
+    TickResult result;
+    result.ticks = clock_.ticks;
+    result.simSeconds = clock_.seconds();
+    result.outcomes = std::move(pending_.outcomes);
+    result.events = std::move(pending_.events);
+    pending_ = HandsOutput();
+    return result;
+}
+
+std::vector<Field> World::fields() const {
+    std::vector<Field> out;
+    for (const auto& family : families_) family->fields(*this, out);
+    return out;
+}
+
+std::string World::snapshot() const {
+    Writer w;
+    w.raw(MAGIC, sizeof MAGIC);
+    w.u32(ARCHIVE_FORMAT);
+    auto mark = w.begin("world", WORLD_SECTION_VERSION);
+    w.str(WORLD_SCHEMA);
+    w.str(scene_->digest());
+    w.f64(clock_.rateHz);
+    w.end(mark);
+    mark = w.begin("clock", CLOCK_SECTION_VERSION);
+    w.u64(clock_.ticks);
+    w.end(mark);
+    hands_.save(w);
+    mark = w.begin("families", FAMILIES_SECTION_VERSION);
+    w.u64(families_.size());
+    for (const auto& family : families_) {
+        const auto inner = w.begin(family->name(), family->version());
+        family->save(w);
+        w.end(inner);
+    }
+    w.end(mark);
+    return w.take();
+}
+
+void World::load(const std::string& bytes) {
+    Reader r(bytes);
+    char magic[sizeof MAGIC];
+    r.raw(magic, sizeof magic);
+    if (std::string(magic, sizeof magic) != std::string(MAGIC, sizeof MAGIC))
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: not a physics world archive");
+    if (r.u32() != ARCHIVE_FORMAT) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: archive format");
+    if (r.begin("world") != WORLD_SECTION_VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: world version");
+    if (r.str() != WORLD_SCHEMA) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: schema");
+    if (r.str() != scene_->digest()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: another scene");
+    const double rate = r.f64();
+    if (!(rate == clock_.rateHz)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: another tick rate");
+    r.end();
+    if (r.begin("clock") != CLOCK_SECTION_VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: clock version");
+    clock_.ticks = r.u64();
+    r.end();
+    hands_.load(r);
+    if (r.begin("families") != FAMILIES_SECTION_VERSION)
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: families version");
+    if (r.u64() != families_.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: families");
+    for (auto& family : families_) {
+        const auto version = r.begin(family->name());
+        family->load(r, version);
+        r.end();
+    }
+    r.end();
+    if (!r.done()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: trailing bytes");
+}
+
+void World::restore(const std::string& bytes) {
+    const std::string previous = snapshot();
+    try {
+        load(bytes);
+    } catch (...) {
+        load(previous);
+        throw;
+    }
+    pending_ = HandsOutput();
+}
+
+}  // namespace resectionlab::physics

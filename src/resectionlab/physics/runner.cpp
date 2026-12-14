@@ -1,0 +1,319 @@
+#include "runner.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+#if defined(__APPLE__)
+#include <pthread.h>
+#elif defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+namespace resectionlab::physics {
+
+namespace {
+
+std::uint64_t os_thread_id() {
+#if defined(__APPLE__)
+    std::uint64_t id = 0;
+    pthread_threadid_np(nullptr, &id);
+    return id;
+#elif defined(__linux__)
+    return static_cast<std::uint64_t>(::syscall(SYS_gettid));
+#else
+    return 0;
+#endif
+}
+
+double percentile(std::vector<double> values, double q) {
+    if (values.empty()) return 0.;
+    std::sort(values.begin(), values.end());
+    const double at = q * static_cast<double>(values.size() - 1);
+    const auto low = static_cast<std::size_t>(std::floor(at));
+    const auto high = std::min(low + 1, values.size() - 1);
+    return values[low] + (values[high] - values[low]) * (at - static_cast<double>(low));
+}
+
+}  // namespace
+
+const char* command_name(Command::Kind kind) {
+    switch (kind) {
+        case Command::Kind::SetGoal: return "setGoal";
+        case Command::Kind::CancelGoal: return "cancelGoal";
+        case Command::Kind::Pause: return "pause";
+        case Command::Kind::Resume: return "resume";
+        case Command::Kind::Reset: return "reset";
+        case Command::Kind::Stop: return "stop";
+    }
+    return "?";
+}
+
+HandView view_of(const Hand& hand, int slot) {
+    HandView v;
+    v.slot = slot_name(slot);
+    v.instrument = hand.instrument;
+    v.position = hand.position;
+    v.quaternion = hand.quaternion;
+    v.inserted = hand.inserted;
+    v.active = hand.active;
+    if (hand.goal) {
+        v.hasGoal = true;
+        v.goalKind = kind_name(hand.goal->spec.kind);
+        v.goalStatus = status_name(hand.goal->status);
+        v.goalInputSeq = hand.goal->inputSeq;
+    }
+    v.queued = hand.queue.size();
+    return v;
+}
+
+Runner::Runner(std::unique_ptr<World> world, bool real_time) : world_(std::move(world)), real_time_(real_time) {
+    if (!world_) throw std::invalid_argument("PHYSICS_RUNNER_INVALID: no world");
+    rate_ = world_->clock().rateHz;
+    baseline_ = world_->snapshot();
+    ring_.assign(TICK_MS_RING, 0.);
+    start_ = anchor_ = clock::now();
+    auto first = std::make_shared<Frame>();
+    first->worldTicks = world_->clock().ticks;
+    first->simSeconds = world_->clock().seconds();
+    for (int slot = LEFT; slot <= RIGHT; ++slot) first->hands[slot] = view_of(world_->hands().hand[slot], slot);
+    first->fields = world_->fields();
+    frame_ = std::move(first);
+    if (real_time_) {
+        running_ = true;
+        thread_ = std::thread(&Runner::loop, this);
+    }
+}
+
+Runner::~Runner() { stop(); }
+
+double Runner::since_start(clock::time_point t) const {
+    return std::chrono::duration<double>(t - start_).count();
+}
+
+std::int64_t Runner::post(Command command) {
+    std::lock_guard<std::mutex> lock(mail_mu_);
+    if (real_time_ && !running_) throw std::runtime_error("PHYSICS_RUNNER_STOPPED");
+    Item item;
+    item.seq = ++next_seq_;
+    item.command = std::move(command);
+    mail_.push_back(std::move(item));
+    mail_cv_.notify_one();
+    return mail_.back().seq;
+}
+
+void Runner::stop() {
+    if (!real_time_) return;
+    {
+        std::lock_guard<std::mutex> lock(mail_mu_);
+        if (running_) {
+            Item item;
+            item.seq = ++next_seq_;
+            item.command.kind = Command::Kind::Stop;
+            mail_.push_back(std::move(item));
+            mail_cv_.notify_one();
+        }
+    }
+    if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
+}
+
+std::uint64_t Runner::step(std::uint64_t n) {
+    if (real_time_) throw std::logic_error("PHYSICS_RUNNER_PACED: step() is for unpaced runners");
+    std::uint64_t ran = 0;
+    for (std::uint64_t i = 0; i < n; ++i) {
+        std::vector<Item> items;
+        {
+            std::lock_guard<std::mutex> lock(mail_mu_);
+            items.swap(mail_);
+        }
+        if (apply(items) || paused_) break;
+        run_tick();
+        ++ran;
+    }
+    return ran;
+}
+
+void Runner::loop() {
+    thread_id_ = os_thread_id();
+    const double rate = rate_;
+    for (;;) {
+        std::vector<Item> items;
+        {
+            std::unique_lock<std::mutex> lock(mail_mu_);
+            for (;;) {
+                if (!mail_.empty()) {
+                    items.swap(mail_);
+                    break;
+                }
+                if (paused_) {
+                    mail_cv_.wait(lock);
+                    continue;
+                }
+                // Tick n is due at anchor + n / rate (n counted from the anchor): owed ticks run back to back.
+                const double owed = static_cast<double>(revision_.load() - anchor_revision_) / rate;
+                const auto due = anchor_ + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(owed));
+                if (clock::now() >= due) break;
+                mail_cv_.wait_until(lock, due);
+            }
+        }
+        if (!items.empty()) {
+            if (apply(items)) break;
+            continue;   // re-check the mailbox, the pause and the due time before ticking
+        }
+        run_tick();
+    }
+    {
+        std::unique_lock<std::mutex> lock(mail_mu_);
+        running_ = false;
+        // Commands that arrived with or after the stop are not applied; snapshot requests are still answered.
+        for (auto& item : mail_)
+            if (item.snapshot) item.snapshot->set_value(world_->snapshot());
+        mail_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(frame_mu_);
+        stopped_ = true;
+    }
+    frame_cv_.notify_all();
+}
+
+bool Runner::apply(std::vector<Item>& items) {
+    bool stop = false;
+    for (auto& item : items) {
+        if (item.snapshot) {
+            item.snapshot->set_value(world_->snapshot());
+            continue;
+        }
+        if (stop) continue;   // nothing after a stop is applied (or logged)
+        const auto& c = item.command;
+        const auto now = clock::now();
+        bool reset = false;
+        switch (c.kind) {
+            case Command::Kind::SetGoal: world_->set_goal(c.goal, item.seq); break;
+            case Command::Kind::CancelGoal: world_->cancel_goal(c.slot, item.seq, c.reason); break;
+            case Command::Kind::Pause:
+                if (!paused_) {
+                    paused_ = true;
+                    pause_start_ = now;
+                }
+                break;
+            case Command::Kind::Resume:
+                if (paused_) {
+                    paused_ = false;
+                    const double paused_for = std::chrono::duration<double>(now - pause_start_).count();
+                    std::lock_guard<std::mutex> lock(log_mu_);
+                    stats_.pausedWallSeconds += paused_for;
+                }
+                // Re-anchor: the next tick is due now; neither the pause nor any earlier lag is owed.
+                anchor_ = now;
+                anchor_revision_ = revision_.load();
+                break;
+            case Command::Kind::Reset:
+                world_->restore(baseline_);
+                reset = true;
+                break;
+            case Command::Kind::Stop: stop = true; break;
+        }
+        last_applied_ = item.seq;
+        std::lock_guard<std::mutex> lock(log_mu_);
+        log_.push_back({revision_.load(), item.seq, c});
+        stats_.commands += 1;
+        stats_.resets += reset;
+    }
+    return stop;
+}
+
+void Runner::run_tick() {
+    const auto t0 = clock::now();
+    TickResult result = world_->tick();
+    const auto t1 = clock::now();
+    const std::uint64_t revision = revision_.load() + 1;
+    const double rate = rate_;
+    auto frame = std::make_shared<Frame>();
+    frame->revision = revision;
+    frame->worldTicks = result.ticks;
+    frame->simSeconds = result.simSeconds;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(world_->hands().hand[slot], slot);
+    frame->outcomes = std::move(result.outcomes);
+    frame->events = std::move(result.events);
+    frame->fields = world_->fields();
+    frame->lastAppliedInputSeq = last_applied_;
+    frame->tickMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (real_time_) {
+        const double wall = std::chrono::duration<double>(t1 - anchor_).count();
+        const double sim = static_cast<double>(revision - anchor_revision_) / rate;
+        frame->behindTicks = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor((wall - sim) * rate)));
+    }
+    frame->tickStartWall = since_start(t0);
+    frame->tickEndWall = since_start(t1);
+    frame->paused = paused_;
+    {
+        std::lock_guard<std::mutex> lock(log_mu_);
+        stats_.ticks = revision;
+        stats_.overruns += frame->tickMs > OVERRUN_MS;
+        stats_.maxBehindTicks = std::max(stats_.maxBehindTicks, frame->behindTicks);
+        ring_[ring_next_ % TICK_MS_RING] = frame->tickMs;
+        ++ring_next_;
+        stats_.tickMsMax = std::max(stats_.tickMsMax, frame->tickMs);
+        stats_.tickMsMean += (frame->tickMs - stats_.tickMsMean) / static_cast<double>(revision);
+    }
+    revision_ = revision;
+    publish(std::move(frame));
+}
+
+void Runner::publish(std::shared_ptr<const Frame> frame) {
+    {
+        std::lock_guard<std::mutex> lock(frame_mu_);
+        frame_ = std::move(frame);
+    }
+    frame_cv_.notify_all();
+}
+
+std::shared_ptr<const Frame> Runner::frame() const {
+    std::lock_guard<std::mutex> lock(frame_mu_);
+    return frame_;
+}
+
+std::shared_ptr<const Frame> Runner::wait_frame(std::uint64_t after_revision, double timeout_s) const {
+    std::unique_lock<std::mutex> lock(frame_mu_);
+    const auto timeout = std::chrono::duration_cast<clock::duration>(
+        std::chrono::duration<double>(std::max(0., std::min(timeout_s, 86400.))));
+    frame_cv_.wait_for(lock, timeout, [&] { return (frame_ && frame_->revision > after_revision) || stopped_; });
+    return frame_;
+}
+
+std::string Runner::snapshot() {
+    std::future<std::string> answer;
+    {
+        std::lock_guard<std::mutex> lock(mail_mu_);
+        if (!real_time_ || !running_) return world_->snapshot();
+        Item item;
+        item.snapshot = std::make_shared<std::promise<std::string>>();
+        answer = item.snapshot->get_future();
+        mail_.push_back(std::move(item));
+        mail_cv_.notify_one();
+    }
+    return answer.get();
+}
+
+std::vector<LoggedCommand> Runner::command_log() const {
+    std::lock_guard<std::mutex> lock(log_mu_);
+    return log_;
+}
+
+Stats Runner::stats() const {
+    std::lock_guard<std::mutex> lock(log_mu_);
+    Stats s = stats_;
+    const std::size_t n = std::min(ring_next_, TICK_MS_RING);
+    s.recentTickMs.reserve(n);
+    for (std::size_t i = ring_next_ - n; i < ring_next_; ++i) s.recentTickMs.push_back(ring_[i % TICK_MS_RING]);
+    s.tickMsP50 = percentile(s.recentTickMs, .5);
+    s.tickMsP95 = percentile(s.recentTickMs, .95);
+    s.wallSeconds = since_start(clock::now());
+    s.simSeconds = static_cast<double>(s.ticks) / rate_;
+    s.pythonEntries = 0;
+    return s;
+}
+
+}  // namespace resectionlab::physics

@@ -1,0 +1,612 @@
+#include "hands.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace resectionlab::physics {
+
+namespace {
+
+constexpr std::uint32_t HANDS_ARCHIVE_VERSION = 1;
+constexpr double PI = 3.141592653589793;
+
+const char* const KIND_NAMES[] = {"place", "move", "steer", "apply", "hold", "grasp", "release", "withdraw",
+                                  "activate", "deactivate", "exchange", "extract"};
+const char* const STATUS_NAMES[] = {"active", "withdrawn", "done", "partial", "refused", "replaced", "cancelled"};
+
+[[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument("EPISODE_GOAL_INVALID: " + what); }
+
+double checked(double value, const std::string& label, double low, double high) {
+    if (!std::isfinite(value) || !(low <= value && value <= high)) invalid(label);
+    return value;
+}
+
+bool finite(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+bool finite(Quat q) { return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w); }
+
+void write_numbers(Writer& w, const NumericMap& map) {
+    w.u64(map.size());
+    for (const auto& [key, value] : map) {
+        w.str(key);
+        w.f64(value);
+    }
+}
+
+NumericMap read_numbers(Reader& r) {
+    NumericMap map(r.count(16));
+    for (auto& entry : map) {
+        entry.first = r.str();
+        entry.second = r.f64();
+    }
+    return map;
+}
+
+void write_pose(Writer& w, const Pose& p) {
+    w.vec3(p.position);
+    w.quat(p.quaternion);
+}
+
+Pose read_pose(Reader& r) {
+    Pose p;
+    p.position = r.vec3();
+    p.quaternion = r.quat();
+    return p;
+}
+
+void merge(NumericMap& into, const NumericMap& from) {
+    for (const auto& [key, value] : from) {
+        auto at = std::lower_bound(into.begin(), into.end(), key,
+                                   [](const auto& entry, const std::string& k) { return entry.first < k; });
+        if (at != into.end() && at->first == key) at->second = value;
+        else into.insert(at, {key, value});
+    }
+}
+
+GoalEvent event_of(int slot, const Goal& goal) {
+    return {slot_name(slot), kind_name(goal.spec.kind), status_name(goal.status), goal.reason, goal.inputSeq,
+            goal.endSeq};
+}
+
+}  // namespace
+
+const char* slot_name(int slot) { return slot == LEFT ? "left" : "right"; }
+const char* kind_name(GoalKind kind) { return KIND_NAMES[static_cast<int>(kind)]; }
+const char* status_name(GoalStatus status) { return STATUS_NAMES[static_cast<int>(status)]; }
+
+bool one_tick(GoalKind k) {
+    return k == GoalKind::Place || k == GoalKind::Hold || k == GoalKind::Grasp || k == GoalKind::Release ||
+           k == GoalKind::Activate || k == GoalKind::Deactivate;
+}
+bool between_ticks(GoalKind k) { return k == GoalKind::Exchange || k == GoalKind::Extract; }
+bool pose_target(GoalKind k) { return k == GoalKind::Move || k == GoalKind::Steer; }
+bool stroke_kind(GoalKind k) { return k == GoalKind::Hold || k == GoalKind::Grasp; }
+
+bool GoalSpec::steering() const {
+    return kind == GoalKind::Move || kind == GoalKind::Steer || kind == GoalKind::Withdraw || stroke();
+}
+
+// --- validation (surgical_episode_loop.validate_goal) ------------------------------------------------------------
+GoalSpec validate_goal(const GoalInput& in) {
+    GoalSpec g;
+    int kind = -1;
+    for (int i = 0; i < 12; ++i)
+        if (in.kind == KIND_NAMES[i]) kind = i;
+    if (kind < 0) invalid("fields or kind");
+    g.kind = static_cast<GoalKind>(kind);
+    if (in.slot == "left") g.slot = LEFT;
+    else if (in.slot == "right") g.slot = RIGHT;
+    else invalid("slot");
+    if (in.parameters.size() > GOAL_PARAMETER_LIMIT) invalid("parameters");
+    for (std::size_t i = 0; i < in.parameters.size(); ++i) {
+        const auto& [key, value] = in.parameters[i];
+        if (!std::isfinite(value)) invalid("parameter " + key);
+        for (std::size_t j = 0; j < i; ++j)
+            if (in.parameters[j].first == key) invalid("parameters");
+    }
+    g.parameters = in.parameters;
+    const bool stroke = stroke_kind(g.kind) && in.hasPose;
+    if (g.kind == GoalKind::Place || g.kind == GoalKind::Move || stroke) {
+        // A zero orientation cannot be normalised (the Python reference would carry NaN into the pose).
+        if (!in.hasPose || !finite(in.pose.position) || !finite(in.pose.quaternion) ||
+            (in.pose.quaternion.x == 0. && in.pose.quaternion.y == 0. && in.pose.quaternion.z == 0. &&
+             in.pose.quaternion.w == 0.))
+            invalid("pose");
+        g.hasPose = true;
+        g.pose = in.pose;
+    } else if (in.hasPose) {
+        invalid("only place, move, hold and grasp take a pose");
+    }
+    if (g.kind == GoalKind::Move || g.kind == GoalKind::Steer || g.kind == GoalKind::Withdraw || stroke) {
+        g.speed = checked(in.hasSpeed ? in.speed : STEER_MAX_SPEED_MM_PER_S, "speed", 0., STEER_MAX_SPEED_MM_PER_S);
+        g.angular = checked(in.hasAngular ? in.angular : STEER_DEFAULT_ANGULAR_DEG_PER_S, "angular speed", 0.,
+                            STEER_MAX_ANGULAR_DEG_PER_S);
+    }
+    if (pose_target(g.kind)) g.apply = in.hasApply && in.apply;
+    if (g.kind == GoalKind::Move || stroke) {
+        if (in.hasPivot && !finite(in.pivot)) invalid("pivot");
+        g.hasPivot = in.hasPivot;
+        if (in.hasPivot) g.pivot = in.pivot;
+    }
+    if (g.kind == GoalKind::Steer) {
+        if (!in.hasVelocity || !finite(in.velocity)) invalid("velocity");
+        g.velocity = in.velocity;
+        if (norm(g.velocity) > g.speed + 1e-9) invalid("velocity above the speed cap");
+    }
+    if (g.kind == GoalKind::Apply && in.hasSeconds) {
+        g.hasSeconds = true;
+        g.seconds = checked(in.seconds, "seconds", 0., 3600.);
+    }
+    if (g.kind == GoalKind::Withdraw)
+        g.distance = checked(in.hasDistance ? in.distance : WITHDRAW_DISTANCE_MM, "distance", 0., 250.);
+    if (g.kind == GoalKind::Exchange) {
+        if (!in.hasInstrument) invalid("instrument");
+        g.instrument = in.instrument;
+    }
+    return g;
+}
+
+void GoalSpec::save(Writer& w) const {
+    w.u8(static_cast<std::uint8_t>(kind));
+    w.u8(static_cast<std::uint8_t>(slot));
+    write_numbers(w, parameters);
+    w.boolean(hasPose);
+    write_pose(w, pose);
+    w.f64(speed);
+    w.f64(angular);
+    w.boolean(apply);
+    w.boolean(hasPivot);
+    w.vec3(pivot);
+    w.vec3(velocity);
+    w.boolean(hasSeconds);
+    w.f64(seconds);
+    w.f64(distance);
+    w.str(instrument);
+}
+
+void GoalSpec::load(Reader& r) {
+    const auto k = r.u8();
+    if (k >= 12) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: goal kind");
+    kind = static_cast<GoalKind>(k);
+    const auto s = r.u8();
+    if (s > 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: goal slot");
+    slot = s;
+    parameters = read_numbers(r);
+    hasPose = r.boolean();
+    pose = read_pose(r);
+    speed = r.f64();
+    angular = r.f64();
+    apply = r.boolean();
+    hasPivot = r.boolean();
+    pivot = r.vec3();
+    velocity = r.vec3();
+    hasSeconds = r.boolean();
+    seconds = r.f64();
+    distance = r.f64();
+    instrument = r.str();
+}
+
+// --- steering (surgical_live_loop.steer_pose) --------------------------------------------------------------------
+SteerResult steer_pose(const Pose& state, const SteerIntent& intent, double quantum) {
+    SteerResult result;
+    result.pose = state;
+    if (intent.holdPosition) return result;
+    const Vec3 p0 = state.position;
+    const Quat q0 = unit(state.quaternion);
+    Vec3 delta = intent.target.position - p0;
+    const double length = norm(delta);
+    const double reach = intent.speed * quantum;
+    if (length > reach) delta = reach > 0 ? delta * (reach / length) : delta * 0.;
+    Vec3 p1 = p0 + delta;
+    const double turn = intent.angular * (PI / 180.) * quantum;
+    Turn turned;
+    if (!intent.hasPivot) {
+        turned = turn_toward(q0, intent.target.quaternion, turn);
+    } else {
+        const Vec3 pivot = intent.pivot;
+        const Vec3 current_lever = p0 - pivot;
+        Vec3 lever = p1 - pivot;
+        const double distance = std::hypot(lever.x, lever.y, lever.z);
+        Vec3 axis0 = rotate(q0, {0., 0., 1.});
+        if (std::min(distance, std::hypot(current_lever.x, current_lever.y, current_lever.z)) <
+                STEER_MIN_PIVOT_DISTANCE_MM ||
+            dot(lever, axis0) <= 0) {
+            result.blocked = true;
+            result.reason = TIP_BEYOND_PIVOT;
+            return result;
+        }
+        axis0 = unit(axis0);
+        const Vec3 current_axis = unit(current_lever);
+        if (std::atan2(norm(cross(axis0, current_axis)), dot(axis0, current_axis)) > STEER_ANGLE_EPS_RAD) {
+            p1 = p0;
+            turned = turn_toward(q0, qmul(arc(axis0, current_axis), q0), turn);
+        } else {
+            const double axial = dot(lever, axis0);
+            const double transverse = norm(lever - axis0 * axial);
+            if (std::atan2(transverse, axial) > turn) {
+                const double start_axial = dot(p0 - pivot, axis0);
+                // Shorten the lateral excursion until transverse / axial is tan(turn), keeping the direction.
+                const double limit = std::tan(turn);
+                const double fraction = limit * start_axial / (transverse - limit * (axial - start_axial));
+                p1 = p0 + fraction * delta;
+                lever = p1 - pivot;
+            }
+            turned = turn_toward(q0, qmul(arc(axis0, unit(lever)), q0), turn);
+        }
+    }
+    result.moved = norm(p1 - p0) > STEER_POSITION_EPS_MM || turned.angle > STEER_ANGLE_EPS_RAD;
+    if (result.moved) result.pose = {p1, turned.q};
+    return result;
+}
+
+// --- goals (surgical_episode_loop.Goal) --------------------------------------------------------------------------
+Goal::Goal(GoalSpec s, double rate, std::int64_t seq) : spec(std::move(s)), inputSeq(seq) {
+    if (spec.hasSeconds) {
+        hasLimit = true;
+        // Python round(): to nearest, ties to even (the default floating-point rounding mode).
+        limit = static_cast<std::uint64_t>(std::max(1., std::nearbyint(spec.seconds * rate)));
+    }
+}
+
+bool Goal::yields() const {
+    const auto k = spec.kind;
+    return sampled && (pose_target(k) || one_tick(k) || (k == GoalKind::Apply && !spec.hasSeconds));
+}
+
+std::optional<Control> Goal::control(const Hand& hand, double rate) {
+    noEffectReason.clear();
+    const double tick = 1. / rate;
+    const auto kind = spec.kind;
+    Control control;
+    control.operation = kind_name(kind);
+    control.parameters = spec.parameters;
+    if ((one_tick(kind) && !spec.hasPose) || kind == GoalKind::Place) {
+        if (ticks) {
+            finish(GoalStatus::Done);
+            return std::nullopt;
+        }
+        if (kind == GoalKind::Place) {
+            control.hasPath = true;
+            control.path = spec.pose;
+        }
+        return control;
+    }
+    if (kind == GoalKind::Apply) {
+        if (hasLimit && ticks >= limit) {
+            finish(GoalStatus::Done);
+            return std::nullopt;
+        }
+        return control;
+    }
+    if (kind == GoalKind::Withdraw) {
+        if (retracted >= spec.distance - 1e-9) {
+            if (ticks && status == GoalStatus::Withdrawn) {
+                finish(GoalStatus::Done);
+                return std::nullopt;
+            }
+            status = GoalStatus::Withdrawn;
+            control.operation = "withdraw";
+            control.parameters.clear();
+            return control;
+        }
+        const double step = std::min(spec.speed * tick, spec.distance - retracted);
+        retracted += step;
+        control.operation = "move";
+        control.parameters.clear();
+        control.hasPath = true;
+        control.path = {hand.position - rotate(unit(hand.quaternion), {0., 0., 1.}) * step, hand.quaternion};
+        return control;
+    }
+    if (kind == GoalKind::Steer) {
+        if (!any_nonzero(spec.velocity) && !spec.apply) {
+            noEffectReason = "ZERO_STEERING_VELOCITY";
+            return std::nullopt;
+        }
+        control.operation = spec.apply ? "apply" : "move";
+        control.hasPath = true;
+        control.path = {hand.position + spec.velocity * tick, hand.quaternion};
+        return control;
+    }
+    // move, or a hold or grasp stroke
+    SteerIntent intent;
+    intent.target = spec.pose;
+    intent.speed = spec.speed;
+    intent.angular = spec.angular;
+    intent.hasPivot = spec.hasPivot;
+    intent.pivot = spec.pivot;
+    const auto steered = steer_pose(hand.pose(), intent, tick);
+    if (steered.blocked) {
+        finish(GoalStatus::Refused, steered.reason);
+        return std::nullopt;
+    }
+    if (stroke_kind(kind)) {
+        if (!steered.moved && !ticks) return control;   // at the pose already: in place
+        // At the pose, or the jaws took hold (no holds exist before the contact unit): the stroke ends there.
+        if (!steered.moved) {
+            finish(GoalStatus::Done);
+            return std::nullopt;
+        }
+        control.hasPath = true;
+        control.path = steered.pose;
+        return control;
+    }
+    if (!steered.moved) {
+        noEffectReason = "TARGET_ALREADY_REACHED";
+        finish(GoalStatus::Done);
+        return std::nullopt;
+    }
+    control.operation = spec.apply ? "apply" : "move";
+    control.hasPath = true;
+    control.path = steered.pose;
+    return control;
+}
+
+void Goal::save(Writer& w) const {
+    spec.save(w);
+    w.i64(inputSeq);
+    w.i64(endSeq);
+    w.u64(ticks);
+    w.u64(sampled);
+    w.u8(static_cast<std::uint8_t>(status));
+    w.str(noEffectReason);
+    w.str(reason);
+    w.f64(retracted);
+    w.boolean(hasLimit);
+    w.u64(limit);
+}
+
+void Goal::load(Reader& r) {
+    spec.load(r);
+    inputSeq = r.i64();
+    endSeq = r.i64();
+    ticks = r.u64();
+    sampled = r.u64();
+    const auto s = r.u8();
+    if (s >= 7) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: goal status");
+    status = static_cast<GoalStatus>(s);
+    noEffectReason = r.str();
+    reason = r.str();
+    retracted = r.f64();
+    hasLimit = r.boolean();
+    limit = r.u64();
+}
+
+// --- hands -------------------------------------------------------------------------------------------------------
+void Hand::save(Writer& w) const {
+    w.str(instrument);
+    w.vec3(position);
+    w.quat(quaternion);
+    w.boolean(inserted);
+    w.boolean(active);
+    write_numbers(w, parameters);
+    w.boolean(goal.has_value());
+    if (goal) goal->save(w);
+    w.u64(queue.size());
+    for (const auto& g : queue) g.save(w);
+}
+
+void Hand::load(Reader& r) {
+    instrument = r.str();
+    position = r.vec3();
+    quaternion = r.quat();
+    inserted = r.boolean();
+    active = r.boolean();
+    parameters = read_numbers(r);
+    goal.reset();
+    if (r.boolean()) {
+        goal.emplace();
+        goal->load(r);
+    }
+    queue.assign(r.count(64), Goal());
+    for (auto& g : queue) g.load(r);
+}
+
+Outcome apply_free(Hand& hand, int slot, const Control& control) {
+    Outcome o;
+    o.slot = slot_name(slot);
+    o.operation = control.operation;
+    o.status = "accepted";
+    const auto& op = control.operation;
+    if (op == "hold" || op == "grasp" || op == "release" || op == "extract") {
+        o.status = "refused";
+        o.reasonCode = NOT_YET_NATIVE;
+        return o;
+    }
+    const Vec3 before = hand.position;
+    if (control.hasPath) {
+        hand.position = control.path.position;
+        hand.quaternion = op == "place" ? unit(control.path.quaternion) : control.path.quaternion;
+    }
+    if (op == "place") hand.inserted = true;
+    else if (op == "activate") hand.active = true;
+    else if (op == "deactivate") hand.active = false;
+    else if (op == "withdraw") hand.inserted = hand.active = false;
+    merge(hand.parameters, control.parameters);
+    o.movedMm = norm(hand.position - before);
+    return o;
+}
+
+void Hands::replace(int slot, HandsOutput& out) {
+    auto& h = hand[slot];
+    if (!h.goal) return;
+    Goal previous = std::move(*h.goal);
+    h.goal.reset();
+    previous.finish(one_tick(previous.spec.kind) && previous.ticks ? GoalStatus::Done : GoalStatus::Replaced);
+    out.events.push_back(event_of(slot, previous));
+}
+
+void Hands::take_next(int slot) {
+    auto& h = hand[slot];
+    if (!h.queue.empty()) {
+        h.goal = std::move(h.queue.front());
+        h.queue.erase(h.queue.begin());
+    }
+}
+
+void Hands::end(int slot, HandsOutput& out) {
+    auto& h = hand[slot];
+    if (h.goal) {
+        out.events.push_back(event_of(slot, *h.goal));
+        h.goal.reset();
+    }
+    take_next(slot);   // keep the hand busy while input waits
+}
+
+void Hands::run_between_ticks(int slot, const Scene& scene, HandsOutput& out) {
+    auto& h = hand[slot];
+    Goal goal = std::move(*h.goal);
+    h.goal.reset();
+    Outcome o;
+    o.slot = slot_name(slot);
+    o.operation = kind_name(goal.spec.kind);
+    o.inputSeq = goal.inputSeq;
+    goal.sampled += 1;
+    if (goal.spec.kind == GoalKind::Exchange && scene.instrument(goal.spec.instrument) != nullptr) {
+        // The new instrument starts inactive with its own (empty) parameters.
+        h.instrument = goal.spec.instrument;
+        h.active = false;
+        h.parameters.clear();
+        goal.ticks += 1;
+        goal.finish(GoalStatus::Done);
+        o.status = "accepted";
+    } else {
+        o.status = "refused";
+        o.reasonCode = goal.spec.kind == GoalKind::Exchange ? "UNKNOWN_INSTRUMENT" : NOT_YET_NATIVE;
+        goal.finish(GoalStatus::Refused, o.reasonCode);
+    }
+    out.outcomes.push_back(o);
+    out.events.push_back(event_of(slot, goal));
+}
+
+Goal* Hands::promote(int slot, const Scene& scene, HandsOutput& out) {
+    auto& h = hand[slot];
+    while (true) {
+        if (h.goal && between_ticks(h.goal->spec.kind)) {
+            run_between_ticks(slot, scene, out);
+            take_next(slot);
+            continue;
+        }
+        if (!h.queue.empty() && (!h.goal || h.goal->yields())) {
+            replace(slot, out);
+            take_next(slot);
+            continue;
+        }
+        return h.goal ? &*h.goal : nullptr;
+    }
+}
+
+void Hands::set_goal(const GoalSpec& spec, std::int64_t seq, double rate, const Scene& scene, HandsOutput& out) {
+    const int slot = spec.slot;
+    auto& h = hand[slot];
+    Goal fresh(spec, rate, seq);
+    Goal* tail = !h.queue.empty() ? &h.queue.back() : (h.goal ? &*h.goal : nullptr);
+    if (tail && !tail->sampled && pose_target(spec.kind) && pose_target(tail->spec.kind)) {
+        // A stale pose target that no tick sampled: the newer target takes its place.
+        if (!h.queue.empty()) {
+            tail->finish(GoalStatus::Replaced);
+            out.events.push_back(event_of(slot, *tail));
+            h.queue.pop_back();
+        } else {
+            replace(slot, out);
+        }
+    }
+    if (!h.queue.empty() || (h.goal && !h.goal->yields())) {
+        h.queue.push_back(std::move(fresh));   // waits its turn: an unsampled goal is never dropped
+        return;
+    }
+    replace(slot, out);
+    h.goal = std::move(fresh);
+    if (between_ticks(spec.kind)) run_between_ticks(slot, scene, out);
+}
+
+bool Hands::cancel_goal(int slot, std::int64_t seq, const std::string& reason, HandsOutput& out) {
+    auto& h = hand[slot];
+    std::vector<Goal> ended;
+    if (h.goal) ended.push_back(std::move(*h.goal));
+    h.goal.reset();
+    for (auto& g : h.queue) ended.push_back(std::move(g));
+    h.queue.clear();
+    for (auto& g : ended) {
+        g.finish(GoalStatus::Cancelled, reason);
+        g.endSeq = seq;
+        out.events.push_back(event_of(slot, g));
+    }
+    return !ended.empty();
+}
+
+void Hands::tick(double rate, const Scene& scene, HandsOutput& out) {
+    std::array<std::optional<Control>, 2> controls;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& h = hand[slot];
+        if (!h.goal && h.queue.empty()) continue;
+        Goal* goal = promote(slot, scene, out);
+        while (goal) {
+            goal->sampled += 1;
+            auto control = goal->control(h, rate);
+            if (!control) {
+                Outcome o;
+                o.slot = slot_name(slot);
+                o.operation = kind_name(goal->spec.kind);
+                o.inputSeq = goal->inputSeq;
+                if (goal->status == GoalStatus::Refused) {
+                    o.status = "refused";
+                    o.reasonCode = goal->reason == TIP_BEYOND_PIVOT ? "TIP_NOT_BEYOND_PIVOT" : goal->reason;
+                    out.outcomes.push_back(o);
+                } else if (!goal->noEffectReason.empty()) {
+                    o.status = "accepted";
+                    o.reasonCode = goal->noEffectReason;
+                    out.outcomes.push_back(o);
+                }
+            }
+            if (goal->status != GoalStatus::Active && goal->status != GoalStatus::Withdrawn) {
+                const auto kind = goal->spec.kind;
+                const auto ran = goal->ticks;
+                end(slot, out);
+                Goal* head = h.goal ? &*h.goal : nullptr;
+                if (!control && one_tick(kind) && ran && head && !between_ticks(head->spec.kind)) {
+                    // A one-tick goal whose control ran earlier ends here without one: the next goal takes this tick.
+                    goal = head;
+                    continue;
+                }
+            } else if (control) {
+                controls[slot] = std::move(control);
+            }
+            break;
+        }
+    }
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        if (!controls[slot]) continue;
+        auto& h = hand[slot];
+        Outcome o = apply_free(h, slot, *controls[slot]);
+        o.inputSeq = h.goal ? h.goal->inputSeq : -1;
+        if (o.status == "refused") {
+            h.goal->finish(GoalStatus::Refused, o.reasonCode);
+            end(slot, out);
+        } else if (h.goal) {
+            h.goal->ticks += 1;
+        }
+        out.outcomes.push_back(o);
+    }
+}
+
+void Hands::end_finished(HandsOutput& out) {
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        const auto& g = hand[slot].goal;
+        if (g && g->status != GoalStatus::Active && g->status != GoalStatus::Withdrawn) end(slot, out);
+    }
+}
+
+void Hands::save(Writer& w) const {
+    const auto mark = w.begin("hands", HANDS_ARCHIVE_VERSION);
+    for (const auto& h : hand) h.save(w);
+    w.end(mark);
+}
+
+void Hands::load(Reader& r) {
+    const auto version = r.begin("hands");
+    if (version != HANDS_ARCHIVE_VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: hands version");
+    for (auto& h : hand) h.load(r);
+    r.end();
+}
+
+}  // namespace resectionlab::physics

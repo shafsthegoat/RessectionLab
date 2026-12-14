@@ -1,0 +1,164 @@
+// The runner of a native physics world: a mailbox, the tick thread (a std::thread that never runs Python), pacing,
+// pause/resume/reset, the command log and frame publication.
+//
+// Pacing follows the declared catch-up policy of surgical_episode_loop (CATCH_UP_POLICY, run-owed-ticks): tick n is
+// due at anchor + n / rateHz on std::chrono::steady_clock; a tick is never shortened, skipped or rescaled; owed ticks
+// run back to back without sleeping; a pause freezes simulated time and its resume re-anchors pacing so nothing is
+// owed. Commands are applied only at tick boundaries, and each applied command is logged with the runner revision
+// (ticks run so far) at which it was applied: baseline snapshot + command log replays to the same state. ``reset``
+// restores the baseline snapshot taken when the runner started (no replay, no rebuild) and keeps running.
+//
+// Unpaced mode (``real_time`` false) has no thread: ``step(n)`` drains the mailbox and runs a tick n times on the
+// calling thread, with exactly the arithmetic of the paced thread.
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "world.hpp"
+
+namespace resectionlab::physics {
+
+constexpr double OVERRUN_MS = 25.;
+constexpr std::size_t TICK_MS_RING = 4096;
+
+struct Command {
+    enum class Kind : std::uint8_t { SetGoal, CancelGoal, Pause, Resume, Reset, Stop };
+    Kind kind = Kind::Pause;
+    GoalSpec goal;      // SetGoal
+    int slot = LEFT;    // CancelGoal
+    std::string reason; // CancelGoal
+};
+const char* command_name(Command::Kind kind);
+
+struct LoggedCommand {
+    std::uint64_t revision = 0;   // runner ticks before the command was applied
+    std::int64_t inputSeq = 0;
+    Command command;
+};
+
+struct HandView {
+    std::string slot, instrument;
+    Vec3 position;
+    Quat quaternion;
+    bool inserted = false, active = false;
+    bool hasGoal = false;
+    std::string goalKind, goalStatus;
+    std::int64_t goalInputSeq = -1;
+    std::uint64_t queued = 0;
+};
+
+HandView view_of(const Hand& hand, int slot);
+
+// One published tick: immutable once published, shared by every reader.
+struct Frame {
+    std::uint64_t revision = 0;   // runner ticks so far (monotonic across resets)
+    std::uint64_t worldTicks = 0; // the world clock (returns to the baseline's on reset)
+    double simSeconds = 0.;
+    std::array<HandView, 2> hands;
+    std::vector<Outcome> outcomes;
+    std::vector<GoalEvent> events;
+    std::vector<Field> fields;
+    std::int64_t lastAppliedInputSeq = 0;
+    double tickMs = 0.;
+    std::int64_t behindTicks = 0;
+    double tickStartWall = 0., tickEndWall = 0.;   // steady-clock seconds since the runner started
+    bool paused = false;
+};
+
+struct Stats {
+    std::uint64_t ticks = 0, overruns = 0, commands = 0, resets = 0;
+    std::int64_t maxBehindTicks = 0;
+    double pausedWallSeconds = 0., wallSeconds = 0., simSeconds = 0.;
+    double tickMsP50 = 0., tickMsP95 = 0., tickMsMax = 0., tickMsMean = 0.;
+    std::uint64_t pythonEntries = 0;   // calls into Python made by the tick thread: none exist; the gate asserts 0
+    std::vector<double> recentTickMs;  // the newest ticks' durations, oldest first (at most TICK_MS_RING)
+};
+
+class Runner {
+public:
+    Runner(std::unique_ptr<World> world, bool real_time);
+    ~Runner();
+    Runner(const Runner&) = delete;
+    Runner& operator=(const Runner&) = delete;
+
+    // Thread safe. Returns the command's input sequence (1, 2, ... per runner). Never blocks on a tick.
+    std::int64_t post(Command command);
+    // Unpaced only: drain + tick, n times (stops early while paused or after stop); returns ticks run.
+    std::uint64_t step(std::uint64_t n);
+    // Paced: stop the thread and wait for it. Idempotent; the destructor calls it.
+    void stop();
+
+    std::shared_ptr<const Frame> frame() const;
+    // Blocks until a frame newer than ``after_revision`` exists, the runner stopped, or the timeout passed.
+    std::shared_ptr<const Frame> wait_frame(std::uint64_t after_revision, double timeout_s) const;
+
+    // State of the world at a tick boundary (paced: taken by the tick thread between ticks).
+    std::string snapshot();
+    std::string digest() { return physics::digest(snapshot()); }
+    const std::string& baseline() const { return baseline_; }
+
+    std::vector<LoggedCommand> command_log() const;
+    Stats stats() const;
+    bool real_time() const { return real_time_; }
+    bool paused() const { return paused_.load(); }
+    bool running() const { return running_.load(); }
+    std::uint64_t revision() const { return revision_.load(); }
+    double rate_hz() const { return rate_; }
+    // The OS thread id of the tick thread (macOS pthread_threadid_np, Linux gettid), 0 before it started.
+    std::uint64_t tick_thread_id() const { return thread_id_.load(); }
+
+private:
+    using clock = std::chrono::steady_clock;
+    struct Item {
+        std::int64_t seq = 0;
+        Command command;
+        std::shared_ptr<std::promise<std::string>> snapshot;   // internal snapshot request (not logged)
+    };
+
+    void loop();
+    bool apply(std::vector<Item>& items);   // returns true on stop
+    void run_tick();
+    void publish(std::shared_ptr<const Frame> frame);
+    double since_start(clock::time_point t) const;
+
+    std::unique_ptr<World> world_;
+    const bool real_time_;
+    double rate_ = DEFAULT_RATE_HZ;   // constant: a restore refuses another rate
+    std::string baseline_;
+
+    mutable std::mutex mail_mu_;
+    std::condition_variable mail_cv_;
+    std::vector<Item> mail_;
+    std::int64_t next_seq_ = 0;
+
+    mutable std::mutex frame_mu_;
+    mutable std::condition_variable frame_cv_;
+    std::shared_ptr<const Frame> frame_;
+    bool stopped_ = false;   // under frame_mu_
+
+    mutable std::mutex log_mu_;   // command log and stats
+    std::vector<LoggedCommand> log_;
+    Stats stats_;
+    std::vector<double> ring_;
+    std::size_t ring_next_ = 0;
+
+    // Tick-thread state (or caller-thread state in unpaced mode).
+    clock::time_point start_, anchor_, pause_start_;
+    std::uint64_t anchor_revision_ = 0;
+    std::int64_t last_applied_ = 0;
+
+    std::atomic<bool> paused_{false}, running_{false};
+    std::atomic<std::uint64_t> revision_{0}, thread_id_{0};
+    std::thread thread_;
+};
+
+}  // namespace resectionlab::physics

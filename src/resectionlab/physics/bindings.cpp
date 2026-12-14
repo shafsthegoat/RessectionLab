@@ -1,0 +1,607 @@
+// The thin pybind11 binding of the native physics world (``resectionlab._physics_cpp``). The only translation unit
+// that includes Python: it converts plain dicts, lists and NumPy arrays into the C++ inputs and copies results back.
+// Every call that can block releases the GIL; nothing here accepts a Python callable, so the tick thread never has
+// anything to call back into.
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include <algorithm>
+#include <set>
+
+#include "runner.hpp"
+
+namespace py = pybind11;
+using namespace resectionlab::physics;
+
+namespace {
+
+[[noreturn]] void goal_invalid(const std::string& what) { throw py::value_error("EPISODE_GOAL_INVALID: " + what); }
+
+bool is_number(py::handle h) {
+    return Py_TYPE(h.ptr()) == &PyLong_Type || Py_TYPE(h.ptr()) == &PyFloat_Type;   // as type(v) in (int, float)
+}
+
+double number(py::handle h, const std::string& label) {
+    if (!is_number(h)) goal_invalid(label);
+    return h.cast<double>();
+}
+
+// Goal payloads take exactly int or float (as the Python validator); other inputs any float or int subclass
+// (NumPy scalars), never a bool.
+bool real(py::handle h, bool strict) {
+    if (strict) return is_number(h);
+    return !py::isinstance<py::bool_>(h) && (py::isinstance<py::float_>(h) || py::isinstance<py::int_>(h));
+}
+
+bool numbers(py::handle h, std::size_t n, double* out, bool strict = true) {
+    if (!py::isinstance<py::list>(h)) return false;
+    auto list = py::reinterpret_borrow<py::list>(h);
+    if (list.size() != n) return false;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!real(list[i], strict)) return false;
+        out[i] = list[i].cast<double>();
+    }
+    return true;
+}
+
+bool parse_pose(py::handle h, Pose& pose, bool strict = true) {
+    if (!py::isinstance<py::dict>(h)) return false;
+    auto d = py::reinterpret_borrow<py::dict>(h);
+    for (auto item : d) {
+        const auto key = py::str(item.first).cast<std::string>();
+        if (!py::isinstance<py::str>(item.first) || (key != "position" && key != "quaternion")) return false;
+    }
+    double p[3], q[4];
+    if (!d.contains("position") || !d.contains("quaternion") || !numbers(d["position"], 3, p, strict) ||
+        !numbers(d["quaternion"], 4, q, strict))
+        return false;
+    pose.position = {p[0], p[1], p[2]};
+    pose.quaternion = {q[0], q[1], q[2], q[3]};
+    return true;
+}
+
+py::dict pose_dict(const Pose& p) {
+    py::dict d;
+    d["position"] = std::vector<double>{p.position.x, p.position.y, p.position.z};
+    d["quaternion"] = std::vector<double>{p.quaternion.x, p.quaternion.y, p.quaternion.z, p.quaternion.w};
+    return d;
+}
+
+NumericMap parse_parameters(py::handle h, const std::string& label, bool goal) {
+    if (!py::isinstance<py::dict>(h)) {
+        if (goal) goal_invalid(label);
+        throw py::value_error("PHYSICS_INPUT_INVALID: " + label);
+    }
+    auto d = py::reinterpret_borrow<py::dict>(h);
+    if (goal && d.size() > GOAL_PARAMETER_LIMIT) goal_invalid(label);
+    NumericMap map;
+    for (auto item : d) {
+        const auto key = py::str(item.first).cast<std::string>();
+        map.emplace_back(key, number(item.second, "parameter " + key));
+    }
+    return map;
+}
+
+const std::set<std::string> GOAL_FIELDS = {"kind", "slot", "pose", "parameters", "apply", "speedMmPerSecond",
+    "angularDegPerSecond", "pivot", "velocityMmPerSecond", "seconds", "distanceMm", "instrument"};
+
+GoalSpec parse_goal(py::handle h) {
+    if (!py::isinstance<py::dict>(h)) goal_invalid("fields or kind");
+    auto d = py::reinterpret_borrow<py::dict>(h);
+    for (auto item : d)
+        if (!py::isinstance<py::str>(item.first) || !GOAL_FIELDS.count(item.first.cast<std::string>()))
+            goal_invalid("fields or kind");
+    GoalInput in;
+    if (!d.contains("kind") || !py::isinstance<py::str>(d["kind"])) goal_invalid("fields or kind");
+    in.kind = d["kind"].cast<std::string>();
+    if (d.contains("slot") && py::isinstance<py::str>(d["slot"])) in.slot = d["slot"].cast<std::string>();
+    if (d.contains("parameters")) in.parameters = parse_parameters(d["parameters"], "parameters", true);
+    const auto& k = in.kind;
+    const bool stroke = (k == "hold" || k == "grasp") && d.contains("pose");
+    if (k == "place" || k == "move" || stroke) {
+        if (!d.contains("pose") || !parse_pose(d["pose"], in.pose)) goal_invalid("pose");
+        in.hasPose = true;
+    } else if (d.contains("pose")) {
+        in.hasPose = true;   // refused by validate_goal
+    }
+    if (k == "move" || k == "steer" || k == "withdraw" || stroke) {
+        if ((in.hasSpeed = d.contains("speedMmPerSecond"))) in.speed = number(d["speedMmPerSecond"], "speed");
+        if ((in.hasAngular = d.contains("angularDegPerSecond")))
+            in.angular = number(d["angularDegPerSecond"], "angular speed");
+    }
+    if ((k == "move" || k == "steer") && d.contains("apply")) {
+        if (!py::isinstance<py::bool_>(d["apply"])) goal_invalid("apply");
+        in.hasApply = true;
+        in.apply = d["apply"].cast<bool>();
+    }
+    if ((k == "move" || stroke) && d.contains("pivot") && !d["pivot"].is_none()) {
+        double p[3];
+        if (!py::isinstance<py::list>(d["pivot"]) || py::len(d["pivot"]) != 3) goal_invalid("pivot");
+        if (!numbers(d["pivot"], 3, p)) goal_invalid("pivot");
+        in.hasPivot = true;
+        in.pivot = {p[0], p[1], p[2]};
+    }
+    if (k == "steer") {
+        double v[3];
+        if (!d.contains("velocityMmPerSecond") || !numbers(d["velocityMmPerSecond"], 3, v)) goal_invalid("velocity");
+        in.hasVelocity = true;
+        in.velocity = {v[0], v[1], v[2]};
+    }
+    if (k == "apply" && d.contains("seconds")) {
+        in.hasSeconds = true;
+        in.seconds = number(d["seconds"], "seconds");
+    }
+    if (k == "withdraw" && d.contains("distanceMm")) {
+        in.hasDistance = true;
+        in.distance = number(d["distanceMm"], "distance");
+    }
+    if (k == "exchange" && d.contains("instrument")) {
+        if (!py::isinstance<py::str>(d["instrument"])) goal_invalid("instrument");
+        in.hasInstrument = true;
+        in.instrument = d["instrument"].cast<std::string>();
+    }
+    try {
+        return validate_goal(in);
+    } catch (const std::invalid_argument& error) {
+        throw py::value_error(error.what());
+    }
+}
+
+py::dict numbers_dict(const NumericMap& map) {
+    py::dict d;
+    for (const auto& [key, value] : map) d[py::str(key)] = value;
+    return d;
+}
+
+py::dict goal_dict(const GoalSpec& g) {
+    py::dict d;
+    const auto kind = g.kind;
+    d["kind"] = kind_name(kind);
+    d["slot"] = slot_name(g.slot);
+    d["parameters"] = numbers_dict(g.parameters);
+    if (g.hasPose) d["pose"] = pose_dict(g.pose);
+    if (g.steering()) {
+        d["speedMmPerSecond"] = g.speed;
+        d["angularDegPerSecond"] = g.angular;
+    }
+    if (pose_target(kind)) d["apply"] = g.apply;
+    if (kind == GoalKind::Move || g.stroke())
+        d["pivot"] = g.hasPivot ? py::object(py::cast(std::vector<double>{g.pivot.x, g.pivot.y, g.pivot.z}))
+                                : py::object(py::none());
+    if (kind == GoalKind::Steer)
+        d["velocityMmPerSecond"] = std::vector<double>{g.velocity.x, g.velocity.y, g.velocity.z};
+    if (g.hasSeconds) d["seconds"] = g.seconds;
+    if (kind == GoalKind::Withdraw) d["distanceMm"] = g.distance;
+    if (kind == GoalKind::Exchange) d["instrument"] = g.instrument;
+    return d;
+}
+
+int parse_slot(const std::string& slot) {
+    if (slot == "left") return LEFT;
+    if (slot == "right") return RIGHT;
+    goal_invalid("slot");
+}
+
+Command parse_command(py::handle h) {
+    if (!py::isinstance<py::dict>(h)) throw py::value_error("PHYSICS_COMMAND_INVALID: a dict is required");
+    auto d = py::reinterpret_borrow<py::dict>(h);
+    if (!d.contains("command") || !py::isinstance<py::str>(d["command"]))
+        throw py::value_error("PHYSICS_COMMAND_INVALID: command");
+    const auto name = d["command"].cast<std::string>();
+    Command c;
+    if (name == "setGoal") {
+        c.kind = Command::Kind::SetGoal;
+        if (!d.contains("goal")) goal_invalid("fields or kind");
+        c.goal = parse_goal(d["goal"]);
+    } else if (name == "cancelGoal") {
+        c.kind = Command::Kind::CancelGoal;
+        if (!d.contains("slot") || !py::isinstance<py::str>(d["slot"])) goal_invalid("slot");
+        c.slot = parse_slot(d["slot"].cast<std::string>());
+        if (d.contains("reason") && !d["reason"].is_none()) c.reason = py::str(d["reason"]).cast<std::string>();
+    } else if (name == "pause") c.kind = Command::Kind::Pause;
+    else if (name == "resume") c.kind = Command::Kind::Resume;
+    else if (name == "reset") c.kind = Command::Kind::Reset;
+    else if (name == "stop") c.kind = Command::Kind::Stop;
+    else throw py::value_error("PHYSICS_COMMAND_INVALID: unknown command " + name);
+    return c;
+}
+
+py::dict command_dict(const Command& c) {
+    py::dict d;
+    d["command"] = command_name(c.kind);
+    if (c.kind == Command::Kind::SetGoal) d["goal"] = goal_dict(c.goal);
+    if (c.kind == Command::Kind::CancelGoal) {
+        d["slot"] = slot_name(c.slot);
+        if (!c.reason.empty()) d["reason"] = c.reason;
+    }
+    return d;
+}
+
+py::object seq_or_none(std::int64_t seq) { return seq < 0 ? py::object(py::none()) : py::object(py::int_(seq)); }
+
+py::dict outcome_dict(const Outcome& o) {
+    py::dict d;
+    d["slot"] = o.slot;
+    d["operation"] = o.operation;
+    d["status"] = o.status;
+    d["reasonCode"] = o.reasonCode.empty() ? py::object(py::none()) : py::object(py::str(o.reasonCode));
+    d["movedMm"] = o.movedMm;
+    d["inputSeq"] = seq_or_none(o.inputSeq);
+    return d;
+}
+
+py::dict event_dict(const GoalEvent& e) {
+    py::dict d;
+    d["slot"] = e.slot;
+    d["kind"] = e.kind;
+    d["status"] = e.status;
+    d["reason"] = e.reason.empty() ? py::object(py::none()) : py::object(py::str(e.reason));
+    d["inputSeq"] = seq_or_none(e.inputSeq);
+    d["endSeq"] = seq_or_none(e.endSeq);
+    return d;
+}
+
+py::dict hand_dict(const HandView& v) {
+    py::dict d;
+    d["slot"] = v.slot;
+    d["instrument"] = v.instrument;
+    d["position"] = std::vector<double>{v.position.x, v.position.y, v.position.z};
+    d["quaternion"] = std::vector<double>{v.quaternion.x, v.quaternion.y, v.quaternion.z, v.quaternion.w};
+    d["inserted"] = v.inserted;
+    d["active"] = v.active;
+    if (v.hasGoal) {
+        py::dict g;
+        g["kind"] = v.goalKind;
+        g["status"] = v.goalStatus;
+        g["inputSeq"] = seq_or_none(v.goalInputSeq);
+        d["goal"] = g;
+    } else {
+        d["goal"] = py::none();
+    }
+    d["queued"] = v.queued;
+    return d;
+}
+
+py::dict fields_dict(const std::vector<Field>& fields) {
+    py::dict d;
+    for (const auto& f : fields) {
+        py::array_t<double> a(f.shape);
+        std::copy(f.data.begin(), f.data.end(), a.mutable_data());
+        d[py::str(f.name)] = a;
+    }
+    return d;
+}
+
+py::object frame_dict(const std::shared_ptr<const Frame>& f) {
+    if (!f) return py::none();
+    py::dict d;
+    d["revision"] = f->revision;
+    d["worldTicks"] = f->worldTicks;
+    d["simSeconds"] = f->simSeconds;
+    py::list hands;
+    for (const auto& h : f->hands) hands.append(hand_dict(h));
+    d["hands"] = hands;
+    py::list outcomes, events;
+    for (const auto& o : f->outcomes) outcomes.append(outcome_dict(o));
+    for (const auto& e : f->events) events.append(event_dict(e));
+    d["outcomes"] = outcomes;
+    d["goalEvents"] = events;
+    d["fields"] = fields_dict(f->fields);
+    d["lastAppliedInputSeq"] = f->lastAppliedInputSeq;
+    d["tickMs"] = f->tickMs;
+    d["behindTicks"] = f->behindTicks;
+    d["tickStartWall"] = f->tickStartWall;
+    d["tickEndWall"] = f->tickEndWall;
+    d["paused"] = f->paused;
+    return d;
+}
+
+py::dict tick_dict(const TickResult& r) {
+    py::dict d;
+    d["ticks"] = r.ticks;
+    d["simSeconds"] = r.simSeconds;
+    py::list outcomes, events;
+    for (const auto& o : r.outcomes) outcomes.append(outcome_dict(o));
+    for (const auto& e : r.events) events.append(event_dict(e));
+    d["outcomes"] = outcomes;
+    d["goalEvents"] = events;
+    return d;
+}
+
+std::array<Hand, 2> parse_hands(py::object h) {
+    std::array<Hand, 2> hands;
+    if (h.is_none()) return hands;
+    if (!py::isinstance<py::dict>(h)) throw py::value_error("PHYSICS_INPUT_INVALID: hands");
+    auto d = py::reinterpret_borrow<py::dict>(h);
+    for (auto item : d) {
+        const auto slot_text = py::str(item.first).cast<std::string>();
+        if (slot_text != "left" && slot_text != "right") throw py::value_error("PHYSICS_INPUT_INVALID: hand slot");
+        auto& hand = hands[slot_text == "left" ? LEFT : RIGHT];
+        auto s = py::reinterpret_borrow<py::dict>(item.second);
+        if (s.contains("instrument")) hand.instrument = s["instrument"].cast<std::string>();
+        double p[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+        if (s.contains("position") && !numbers(s["position"], 3, p, false))
+            throw py::value_error("PHYSICS_INPUT_INVALID: hand position");
+        if (s.contains("quaternion") && !numbers(s["quaternion"], 4, q, false))
+            throw py::value_error("PHYSICS_INPUT_INVALID: hand quaternion");
+        hand.position = {p[0], p[1], p[2]};
+        hand.quaternion = {q[0], q[1], q[2], q[3]};
+        if (s.contains("inserted")) hand.inserted = s["inserted"].cast<bool>();
+        if (s.contains("active")) hand.active = s["active"].cast<bool>();
+        if (s.contains("parameters")) {
+            hand.parameters = parse_parameters(s["parameters"], "hand parameters", false);
+            std::sort(hand.parameters.begin(), hand.parameters.end());
+        }
+    }
+    return hands;
+}
+
+std::unique_ptr<World> make_world(const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz) {
+    return std::make_unique<World>(scene, parse_hands(hands), rate_hz);
+}
+
+NumericMap sorted_numbers(const py::dict& d, const std::set<std::string>& skip) {
+    NumericMap map;
+    for (auto item : d) {
+        if (!py::isinstance<py::str>(item.first)) continue;
+        const auto key = item.first.cast<std::string>();
+        if (skip.count(key) || !is_number(item.second)) continue;
+        map.emplace_back(key, item.second.cast<double>());
+    }
+    std::sort(map.begin(), map.end());
+    return map;
+}
+
+std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast> labels,
+                                  py::array_t<double, py::array::c_style | py::array::forcecast> affine,
+                                  py::list regions, py::list instruments) {
+    if (labels.ndim() != 3) throw py::value_error("PHYSICS_SCENE_INVALID: labels must be 3D");
+    if (affine.ndim() != 2 || affine.shape(0) != 4 || affine.shape(1) != 4)
+        throw py::value_error("PHYSICS_SCENE_INVALID: affine must be 4x4");
+    SceneInput in;
+    for (int i = 0; i < 3; ++i) in.shape[i] = labels.shape(i);
+    std::copy(affine.data(), affine.data() + 16, in.affine.begin());
+    in.labels.assign(labels.data(), labels.data() + labels.size());
+    for (auto r : regions) {
+        auto d = py::reinterpret_borrow<py::dict>(r);
+        LabelEntry entry;
+        const auto id = d["id"];
+        if (Py_TYPE(id.ptr()) != &PyLong_Type) throw py::value_error("PHYSICS_SCENE_INVALID: region id");
+        const auto value = id.cast<long long>();
+        if (value < 1 || value > 65535) throw py::value_error("PHYSICS_SCENE_INVALID: region id");
+        entry.label = static_cast<std::uint16_t>(value);
+        entry.material = d["material"].cast<std::string>();
+        entry.properties = sorted_numbers(d, {"id"});
+        in.labelTable.push_back(std::move(entry));
+    }
+    std::sort(in.labelTable.begin(), in.labelTable.end(),
+              [](const LabelEntry& a, const LabelEntry& b) { return a.label < b.label; });
+    for (auto t : instruments) {
+        auto d = py::reinterpret_borrow<py::dict>(t);
+        InstrumentEntry tool;
+        tool.id = d["id"].cast<std::string>();
+        tool.name = d.contains("name") ? d["name"].cast<std::string>() : tool.id;
+        tool.radiusMm = d.contains("radiusMm") ? d["radiusMm"].cast<double>() : 1.;
+        tool.effect = d.contains("effect") ? d["effect"].cast<std::string>() : std::string();
+        tool.numbers = sorted_numbers(d, {"radiusMm"});
+        in.instruments.push_back(std::move(tool));
+    }
+    std::shared_ptr<const Scene> scene;
+    {
+        py::gil_scoped_release release;
+        scene = Scene::build(std::move(in));
+    }
+    return std::const_pointer_cast<Scene>(scene);
+}
+
+py::array_t<double> matrix(const std::array<double, 16>& m) {
+    py::array_t<double> a({4, 4});
+    std::copy(m.begin(), m.end(), a.mutable_data());
+    return a;
+}
+
+}  // namespace
+
+PYBIND11_MODULE(_physics_cpp, m) {
+    m.doc() = "Resident native physics world (unit U0: world, clock, hands, tick thread, snapshot).";
+    m.attr("SCHEMA") = WORLD_SCHEMA;
+    m.attr("ARCHIVE_FORMAT") = ARCHIVE_FORMAT;
+    m.attr("DEFAULT_RATE_HZ") = DEFAULT_RATE_HZ;
+    m.attr("OVERRUN_MS") = OVERRUN_MS;
+
+    py::register_exception_translator([](std::exception_ptr p) {
+        try {
+            if (p) std::rethrow_exception(p);
+        } catch (const std::invalid_argument& e) {
+            PyErr_SetString(PyExc_ValueError, e.what());
+        }
+    });
+
+    py::class_<Scene, std::shared_ptr<Scene>>(m, "Scene")
+        .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"))
+        .def_property_readonly("shape", [](const Scene& s) { return py::make_tuple(s.shape()[0], s.shape()[1], s.shape()[2]); })
+        .def_property_readonly("affine", [](const Scene& s) { return matrix(s.affine()); })
+        .def_property_readonly("inverse", [](const Scene& s) { return matrix(s.inverse()); })
+        .def_property_readonly("spacing", [](const Scene& s) {
+            return std::vector<double>{s.spacing().x, s.spacing().y, s.spacing().z};
+        })
+        .def_property_readonly("labels", [](const Scene& s) {
+            py::array_t<std::uint16_t> a({s.shape()[0], s.shape()[1], s.shape()[2]});
+            std::copy(s.labels().begin(), s.labels().end(), a.mutable_data());
+            return a;
+        })
+        .def_property_readonly("label_table", [](const Scene& s) {
+            py::list out;
+            for (const auto& e : s.label_table()) {
+                py::dict d;
+                d["label"] = e.label;
+                d["material"] = e.material;
+                d["properties"] = numbers_dict(e.properties);
+                out.append(d);
+            }
+            return out;
+        })
+        .def_property_readonly("instruments", [](const Scene& s) {
+            py::list out;
+            for (const auto& t : s.instruments()) {
+                py::dict d;
+                d["id"] = t.id;
+                d["name"] = t.name;
+                d["radiusMm"] = t.radiusMm;
+                d["effect"] = t.effect;
+                d["numbers"] = numbers_dict(t.numbers);
+                out.append(d);
+            }
+            return out;
+        })
+        .def_property_readonly("digest", &Scene::digest);
+
+    py::class_<World>(m, "World")
+        .def(py::init(&make_world), py::arg("scene"), py::arg("hands") = py::none(),
+             py::arg("rate_hz") = DEFAULT_RATE_HZ)
+        .def("set_goal", [](World& w, py::handle goal, std::int64_t seq) { w.set_goal(parse_goal(goal), seq); },
+             py::arg("goal"), py::arg("input_seq") = -1)
+        .def("cancel_goal", [](World& w, const std::string& slot, std::int64_t seq, const std::string& reason) {
+                 return w.cancel_goal(parse_slot(slot), seq, reason);
+             }, py::arg("slot"), py::arg("input_seq") = -1, py::arg("reason") = "")
+        .def("tick", [](World& w) {
+            TickResult r;
+            {
+                py::gil_scoped_release release;
+                r = w.tick();
+            }
+            return tick_dict(r);
+        })
+        .def("hands", [](const World& w) {
+            py::list out;
+            for (int slot = LEFT; slot <= RIGHT; ++slot) {
+                const auto& h = w.hands().hand[slot];
+                auto d = hand_dict(view_of(h, slot));
+                d["parameters"] = numbers_dict(h.parameters);
+                d["queue"] = [&] {
+                    py::list q;
+                    for (const auto& g : h.queue) q.append(py::make_tuple(kind_name(g.spec.kind), seq_or_none(g.inputSeq)));
+                    return q;
+                }();
+                out.append(d);
+            }
+            return out;
+        })
+        .def("snapshot", [](const World& w) {
+            std::string bytes;
+            {
+                py::gil_scoped_release release;
+                bytes = w.snapshot();
+            }
+            return py::bytes(bytes);
+        })
+        .def("restore", [](World& w, py::bytes data) {
+            std::string bytes = data;
+            py::gil_scoped_release release;
+            w.restore(bytes);
+        })
+        .def("digest", [](const World& w) {
+            py::gil_scoped_release release;
+            return w.digest();
+        })
+        .def_property_readonly("ticks", [](const World& w) { return w.clock().ticks; })
+        .def_property_readonly("sim_seconds", [](const World& w) { return w.clock().seconds(); })
+        .def_property_readonly("rate_hz", [](const World& w) { return w.clock().rateHz; })
+        .def_property_readonly("scene_digest", [](const World& w) { return w.scene().digest(); });
+
+    py::class_<Runner>(m, "Runner")
+        .def(py::init([](const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz, bool real_time,
+                         py::object snapshot) {
+                 auto world = make_world(scene, hands, rate_hz);
+                 if (!snapshot.is_none()) world->restore(snapshot.cast<std::string>());
+                 return std::make_unique<Runner>(std::move(world), real_time);
+             }), py::arg("scene"), py::arg("hands") = py::none(), py::arg("rate_hz") = DEFAULT_RATE_HZ,
+             py::arg("real_time") = true, py::arg("snapshot") = py::none())
+        .def("post", [](Runner& r, py::handle command) {
+            Command c = parse_command(command);
+            py::gil_scoped_release release;
+            return r.post(std::move(c));
+        })
+        .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
+        .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
+        .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })
+        .def("wait_frame", [](const Runner& r, std::uint64_t after, double timeout_s) {
+            std::shared_ptr<const Frame> f;
+            {
+                py::gil_scoped_release release;
+                f = r.wait_frame(after, timeout_s);
+            }
+            return frame_dict(f);
+        }, py::arg("after_revision"), py::arg("timeout_s") = 1.)
+        .def("snapshot", [](Runner& r) {
+            std::string bytes;
+            {
+                py::gil_scoped_release release;
+                bytes = r.snapshot();
+            }
+            return py::bytes(bytes);
+        })
+        .def("digest", &Runner::digest, py::call_guard<py::gil_scoped_release>())
+        .def("baseline", [](const Runner& r) { return py::bytes(r.baseline()); })
+        .def("command_log", [](const Runner& r) {
+            py::list out;
+            for (const auto& entry : r.command_log())
+                out.append(py::make_tuple(entry.revision, entry.inputSeq, command_dict(entry.command)));
+            return out;
+        })
+        .def("stats", [](const Runner& r) {
+            const Stats s = r.stats();
+            py::dict d;
+            d["ticks"] = s.ticks;
+            d["overruns"] = s.overruns;
+            d["commands"] = s.commands;
+            d["resets"] = s.resets;
+            d["maxBehindTicks"] = s.maxBehindTicks;
+            d["pausedWallSeconds"] = s.pausedWallSeconds;
+            d["wallSeconds"] = s.wallSeconds;
+            d["simSeconds"] = s.simSeconds;
+            d["tickMs"] = py::dict(py::arg("p50") = s.tickMsP50, py::arg("p95") = s.tickMsP95,
+                                   py::arg("max") = s.tickMsMax, py::arg("mean") = s.tickMsMean);
+            d["recentTickMs"] = s.recentTickMs;
+            d["pythonEntries"] = s.pythonEntries;
+            d["overrunMs"] = OVERRUN_MS;
+            return d;
+        })
+        .def_property_readonly("real_time", &Runner::real_time)
+        .def_property_readonly("paused", &Runner::paused)
+        .def_property_readonly("running", &Runner::running)
+        .def_property_readonly("revision", &Runner::revision)
+        .def_property_readonly("rate_hz", &Runner::rate_hz)
+        .def_property_readonly("tick_thread_id", &Runner::tick_thread_id)
+        .def("__enter__", [](Runner& r) -> Runner& { return r; }, py::return_value_policy::reference)
+        .def("__exit__", [](Runner& r, py::args) {
+            py::gil_scoped_release release;
+            r.stop();
+        });
+
+    m.def("validate_goal", [](py::handle goal) { return goal_dict(parse_goal(goal)); }, py::arg("goal"));
+    m.def("steer_pose", [](py::handle state, py::handle intent, double quantum) {
+        Pose s;
+        if (!parse_pose(state, s, false)) throw py::value_error("PHYSICS_INPUT_INVALID: state");
+        if (!py::isinstance<py::dict>(intent)) throw py::value_error("PHYSICS_INPUT_INVALID: intent");
+        auto d = py::reinterpret_borrow<py::dict>(intent);
+        SteerIntent in;
+        in.holdPosition = d.contains("holdPosition") && d["holdPosition"].cast<bool>();
+        if (!in.holdPosition) {
+            if (!d.contains("target") || !parse_pose(d["target"], in.target, false))
+                throw py::value_error("PHYSICS_INPUT_INVALID: target");
+            in.speed = d["speedMmPerSecond"].cast<double>();
+            in.angular = d["angularDegPerSecond"].cast<double>();
+            if (d.contains("pivot") && !d["pivot"].is_none()) {
+                double p[3];
+                if (!numbers(d["pivot"], 3, p, false)) throw py::value_error("PHYSICS_INPUT_INVALID: pivot");
+                in.hasPivot = true;
+                in.pivot = {p[0], p[1], p[2]};
+            }
+        }
+        const auto r = steer_pose(s, in, quantum);
+        return py::make_tuple(r.blocked ? py::object(py::none()) : py::object(pose_dict(r.pose)), r.moved,
+                              r.blocked ? py::object(py::str(r.reason)) : py::object(py::none()));
+    }, py::arg("state"), py::arg("intent"), py::arg("quantum"));
+}

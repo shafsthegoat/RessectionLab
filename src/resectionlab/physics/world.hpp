@@ -1,0 +1,98 @@
+// The native physics world: the shared immutable scene, the clock, the hands and the registered families.
+//
+// ``World::tick`` advances exactly one period of 1 / rateHz simulated seconds in a fixed staged order:
+//   (1) commands, applied by the caller (``set_goal``/``cancel_goal``) at the tick boundary before ``tick``;
+//   (2) hands, left then right (``Family::before_hands`` runs just before, ``Family::after_hands`` just after);
+//   (3) families in registration order;
+//   (4) the clock.
+// No variable dt, no skipped stage. The world never touches Python and never reads a wall clock.
+//
+// Registering a family (later units): derive from ``Family``, give it a stable ``name()`` and ``version()``, implement
+// ``save``/``load`` of all its mutable state (the archive section around it is written by the world), and add it
+// with ``World::add_family`` before the first tick (the family list is part of the archive layout, so a snapshot only
+// restores into a world with the same families in the same order). Publish arrays through ``fields``.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "archive.hpp"
+#include "hands.hpp"
+#include "scene.hpp"
+
+namespace resectionlab::physics {
+
+constexpr const char* WORLD_SCHEMA = "resectionlab.physics-world.v1";
+constexpr std::uint32_t ARCHIVE_FORMAT = 1;
+constexpr double DEFAULT_RATE_HZ = 40.;
+
+class World;
+
+// A published array (copied into each frame). ``shape`` is C order; ``data`` holds the product of ``shape`` values.
+struct Field {
+    std::string name;
+    std::vector<std::int64_t> shape;
+    std::vector<double> data;
+};
+
+class Family {
+public:
+    virtual ~Family() = default;
+    virtual std::string name() const = 0;
+    virtual std::uint32_t version() const = 0;
+    virtual void save(Writer& w) const = 0;
+    virtual void load(Reader& r, std::uint32_t version) = 0;
+    virtual void before_hands(World&, double /*dt*/) {}
+    virtual void after_hands(World&, double /*dt*/) {}
+    virtual void fields(const World&, std::vector<Field>& /*out*/) const {}
+};
+
+struct Clock {
+    std::uint64_t ticks = 0;
+    double rateHz = DEFAULT_RATE_HZ;
+    double seconds() const { return static_cast<double>(ticks) / rateHz; }
+};
+
+struct TickResult {
+    std::uint64_t ticks = 0;      // the clock after the tick
+    double simSeconds = 0.;
+    std::vector<Outcome> outcomes;
+    std::vector<GoalEvent> events;
+};
+
+class World {
+public:
+    World(std::shared_ptr<const Scene> scene, const std::array<Hand, 2>& hands, double rate_hz = DEFAULT_RATE_HZ);
+
+    void add_family(std::unique_ptr<Family> family);
+
+    // Commands (stage 1). They take effect at once; their outcomes and goal events join the next tick's result.
+    void set_goal(const GoalSpec& goal, std::int64_t input_seq);
+    bool cancel_goal(int slot, std::int64_t input_seq, const std::string& reason);
+
+    TickResult tick();
+
+    std::string snapshot() const;
+    void restore(const std::string& bytes);   // all or nothing: a refused archive leaves the world as it was
+    std::string digest() const { return physics::digest(snapshot()); }
+
+    const Scene& scene() const { return *scene_; }
+    const std::shared_ptr<const Scene>& scene_ptr() const { return scene_; }
+    const Clock& clock() const { return clock_; }
+    const Hands& hands() const { return hands_; }
+    Hands& hands() { return hands_; }
+    std::vector<Field> fields() const;
+
+private:
+    void load(const std::string& bytes);
+
+    std::shared_ptr<const Scene> scene_;
+    Clock clock_;
+    Hands hands_;
+    std::vector<std::unique_ptr<Family>> families_;
+    HandsOutput pending_;   // command results waiting for the next tick's result (not state)
+};
+
+}  // namespace resectionlab::physics
