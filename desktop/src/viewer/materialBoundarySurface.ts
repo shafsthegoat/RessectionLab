@@ -79,6 +79,36 @@ export const NORMAL_SIGMA = 1.0;
 /** How far (mm) a never-material sample above the cut looks down the exterior direction for carved material: the
  * uncut field is extended above the pia so its zero set crosses the pia instead of running along it. */
 export const OPENING_REACH_MM = 1.0;
+/** Opening rule (v1, v2): a never-material sample above the cut opens the registered pia when, walking down the exterior
+ * direction, it meets a carved sample before any drawn material. Samples inside the pia that the engine does not count
+ * as material (labels outside the drawn set: the assumed dura, unlabelled cells) are walked through and opened with it,
+ * at most `OPENING_UNDRAWN_MM` of them: a retained drawn sample (an overhang, a fold) stops the walk, so the pia stays
+ * over it. Without the walk the undrawn layer left a roof of positive uncut field under the pia over a cut. */
+export const OPENING_UNDRAWN_MM = 3.0;
+/** Half-sample steps of the opening walk: the exterior reach (samples outside the pia) and the whole walk. */
+export function openingSteps(spacingMm: number, n: number) {
+  return {exterior: Math.ceil(OPENING_REACH_MM / spacingMm * n * 2), total: Math.ceil((OPENING_REACH_MM + OPENING_UNDRAWN_MM) / spacingMm * n * 2)};
+}
+/** The opening walk of one start node `i` (known, never material, outside the pia): `nodeAt(t)` is the lattice index
+ * `t` half-sample steps down the exterior direction (-1 outside the box). On reaching a carved sample the start and the
+ * undrawn samples passed take its negative uncut value and the opened mark .999. */
+export function openFrom(L: {known: Uint8Array; material: Uint8Array; carved: Float32Array; pia: Float32Array; uncut: Float32Array},
+  i: number, nodeAt: (t: number) => number, steps: {exterior: number; total: number}) {
+  let outside = 0, passed: number[] | null = null;
+  for (let t = 0; t < steps.total; t++) {
+    const j = nodeAt(t);
+    if (j < 0 || !L.known[j]) return;
+    if (L.carved[j] === 1) {
+      const u = Math.min(L.uncut[j], -1e-6);
+      L.carved[i] = .999; L.uncut[i] = u;
+      if (passed) for (const k of passed) { L.carved[k] = .999; L.uncut[k] = Math.min(L.uncut[k], u); }
+      return;
+    }
+    if (L.material[j]) return;
+    if (L.pia[j] > 0) { if (L.carved[j] !== .999 && L.material[j] === 0) (passed ??= []).push(j); }
+    else if (++outside > steps.exterior) return;
+  }
+}
 /** Subdivision levels of a clipped pial triangle (edges 0.4–0.9 mm become 0.1–0.23 mm, under one sub-sample). */
 export const PIAL_CLIP_LEVELS = 2;
 /** |phi_pia| (mm) under which a wall vertex is snapped onto the restriction (no sliver triangles at the rim). */
@@ -455,19 +485,15 @@ export function bandLattice(input: BandInput): BandLattice | null {
   // Above the pia over a cut the uncut field takes the value of the first carved sample down the exterior direction
   // (constant extension), so its zero set crosses the pia transversally at the rim.
   const o = input.outward, ol = Math.hypot(o[0], o[1], o[2]) || 1, du = [o[0] / ol / 2, o[1] / ol / 2, o[2] / ol / 2];
-  const steps = Math.ceil(OPENING_REACH_MM / spacingMm * n * 2);
+  const steps = openingSteps(spacingMm, n), openL = {known, material, carved, pia, uncut};
   // v3 draws the engine's own fields: its stored uncut distance already crosses the pia, and is not extended.
   if (!polytope) for (let x = 0; x < sx; x++) for (let y = 0; y < sy; y++) for (let z = 0; z < sz; z++) {
     const i = lattice.index(x, y, z);
     if (!known[i] || material[i] || carved[i] || pia[i] > 0) continue;
-    for (let t = 1; t <= steps; t++) {
-      const qx = Math.round(x - t * du[0]), qy = Math.round(y - t * du[1]), qz = Math.round(z - t * du[2]);
-      if (qx < 0 || qy < 0 || qz < 0 || qx >= sx || qy >= sy || qz >= sz) break;
-      const j = lattice.index(qx, qy, qz);
-      if (!known[j]) break;
-      if (carved[j] === 1) { carved[i] = .999; uncut[i] = Math.min(uncut[j], -1e-6); break; }
-      if (material[j]) break;
-    }
+    openFrom(openL, i, t => {
+      const qx = Math.round(x - (t + 1) * du[0]), qy = Math.round(y - (t + 1) * du[1]), qz = Math.round(z - (t + 1) * du[2]);
+      return qx < 0 || qy < 0 || qz < 0 || qx >= sx || qy >= sy || qz >= sz ? -1 : lattice.index(qx, qy, qz);
+    }, steps);
   }
   // Shading field: the binary v1 field blurred; a v2 distance field as it is.
   const shade = new Float32Array(points);
@@ -701,23 +727,23 @@ export class MaterialBandBuilder {
   /** The exterior step of the opening extension and the reach of a ray along each axis (lattice nodes). */
   private extension() {
     const o = this.base.outward, ol = Math.hypot(o[0], o[1], o[2]) || 1, du = [o[0] / ol / 2, o[1] / ol / 2, o[2] / ol / 2];
-    const steps = Math.ceil(OPENING_REACH_MM / this.base.spacingMm * this.base.n * 2);
-    return {du, steps, reach: du.map(d => Math.ceil(steps * Math.abs(d)) + 1)};
+    const steps = openingSteps(this.base.spacingMm, this.base.n);
+    return {du, steps, reach: du.map(d => Math.ceil(steps.total * Math.abs(d)) + 1)};
   }
 
   /** The opening extension over the region [r0, r1) of the box (the same loop as `bandLattice`). */
   private extend(L: BandLattice, r0: readonly number[], r1: readonly number[]) {
     if (this.law === POLYTOPE_LAW) return;
     const {du, steps} = this.extension(), [, sy, sz] = L.lattice.size, lattice = L.lattice;
-    const {known, material, carved, pia, uncut} = L;
+    const {known, material, carved, pia} = L, total = steps.total;
     // Reuse the same rounded ray on each scan line. Round the actual coordinate (including its
     // integer origin) to preserve the reference's tie behaviour at half-sample boundaries.
     const ray = L.lattice.size.map((size, axis) => {
-      const offsets = new Int32Array((r1[axis] - r0[axis]) * steps);
+      const offsets = new Int32Array((r1[axis] - r0[axis]) * total);
       const stride = [sy * sz, sz, 1][axis];
-      for (let v = r0[axis]; v < r1[axis]; v++) for (let t = 0; t < steps; t++) {
+      for (let v = r0[axis]; v < r1[axis]; v++) for (let t = 0; t < total; t++) {
         const sample = Math.round(v - (t + 1) * du[axis]);
-        offsets[(v - r0[axis]) * steps + t] = sample < 0 || sample >= size ? -1 : sample * stride;
+        offsets[(v - r0[axis]) * total + t] = sample < 0 || sample >= size ? -1 : sample * stride;
       }
       return offsets;
     });
@@ -725,15 +751,8 @@ export class MaterialBandBuilder {
     for (let x = r0[0]; x < r1[0]; x++) for (let y = r0[1]; y < r1[1]; y++) for (let z = r0[2]; z < r1[2]; z++) {
       const i = lattice.index(x, y, z);
       if (!known[i] || material[i] || carved[i] || pia[i] > 0) continue;
-      const a = (x - r0[0]) * steps, b = (y - r0[1]) * steps, c = (z - r0[2]) * steps;
-      for (let t = 0; t < steps; t++) {
-        const qx = rayX[a + t], qy = rayY[b + t], qz = rayZ[c + t];
-        if (qx < 0 || qy < 0 || qz < 0) break;
-        const j = qx + qy + qz;
-        if (!known[j]) break;
-        if (carved[j] === 1) { carved[i] = .999; uncut[i] = Math.min(uncut[j], -1e-6); break; }
-        if (material[j]) break;
-      }
+      const a = (x - r0[0]) * total, b = (y - r0[1]) * total, c = (z - r0[2]) * total;
+      openFrom(L, i, t => { const qx = rayX[a + t], qy = rayY[b + t], qz = rayZ[c + t]; return qx < 0 || qy < 0 || qz < 0 ? -1 : qx + qy + qz; }, steps);
     }
   }
 
