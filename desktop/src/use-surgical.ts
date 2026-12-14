@@ -703,7 +703,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const pending=owner.drawing.episodeDisplay?.fieldRevisions;
       const next=episodeDisplay?.fieldRevisions;
       const cut=['materialBoundaryV1','removed'].some(field=>(next?.[field]??0)>(pending?.[field]??0));
-      if(!cut){owner.queued={view,at:arrivedAt};return;}
+      // A cumulative resend or pause flush can supersede the sample awaiting its fence.
+      const supersedes=owner.run.awaitingDisplay(view)&&!owner.run.awaitingDisplay(owner.drawing);
+      if(!cut&&!supersedes){owner.queued={view,at:arrivedAt};return;}
       owner.queued=undefined;
     }
     owner.drawing=view;
@@ -1197,6 +1199,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const next=desired.current.result!;acceptedResponseSource.current=displaySourceObject;setResult(next);setPreview(null);setPreviewOutcome(null);
     const owner=episode.current;
     if(owner&&owner.drawing===reported){
+      owner.run.displayReady(reported);
       const queued=owner.queued;
       owner.drawing=owner.queued=undefined;
       if(queued)showEpisodeView(owner,queued.view,queued.at);
@@ -1260,7 +1263,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     clearPreview,setPlanningOverlay,
     create:(mapping?:SurgicalRegion[])=>{const issue=mapping?validateMapping(mapping):null;if(issue){setError(issue);return Promise.resolve(false);}return run('create',mapping?{mapping}:{});},
     cancel:()=>{clearPreview();setPath([]);const t=result?.view.slots[slot];if(t){setRawPose({position:t.position,quaternion:t.quaternion});setParameters({...t.parameters});}},
-    interaction:{materialSection,requireSettledGeometry:!!desiredView&&episode.current?.endpoint?.response.view===desiredView,
+    interaction:{materialSection,requireSettledGeometry:!!desiredView&&(episode.current?.endpoint?.response.view===desiredView||
+        !!episode.current?.run.awaitingDisplay(desiredView)),
       practiceHud:!recordingOnly&&desiredResult?.practiceEpisode&&!activePreview?{episodeId:desiredResult.practiceEpisode.episodeId,...desiredResult.practiceMetrics}:undefined,planningOverlay:planningOverlayForView(planningOverlay,result,desiredView)??recordedOverlay,playbackDisplay:!activePreview&&desiredResult?.playback?{...playbackDisplay,playing:playbackDisplay.playing&&replayLane.current!.active,startSeconds:desiredResult.playback.frames[Math.max(0,desiredResult.playback.frameIndex-1)].observedTimeSeconds,endSeconds:desiredResult.playback.observedTimeSeconds}:undefined,view:desiredView,preview:activePreview,recordedFrame:!activePreview&&desiredResult?.playback?{branchId:desiredResult.playback.branchId,position:desiredResult.playback.position,frameIndex:desiredResult.playback.frameIndex}:undefined,flowDisplay:!activePreview&&showFlowTransfers?desiredResult?.playback?.flowDisplay:undefined,outcome:activePreview?desiredPreviewOutcome:desiredResult?.outcome??null,readOnly,effectiveActivation:desiredResult?.playback?.effectiveActivation,pose:viewportMode==='steer'?livePose!:pose,path,parameters,selectedSlot:slot,mode:viewportMode,onPose:setPose,onStroke,onDisplayReady,onDisplayError} as SurgicalInteraction};
 }
 export type SurgicalController=ReturnType<typeof useSurgical>;

@@ -7199,6 +7199,29 @@ p95 input-to-visible response under 100 ms over at least 20 matched inputs; no u
 counts as PASS only when the programme ran in full (every step, the Resets it needs, the leave and return, the revisit, the whole duration); otherwise it
 is NOT MEASURED. A step that ran and failed makes the programme row FAIL, a session that ended early is never PASS, and nothing measured is never PASS.
 
+#### Native cut through the desktop (December 14)
+
+With `RESSECTIONLAB_EPISODE_LATENCY=1`, `session-trace.json` includes input hops, receipts, FIELD application, renderer and band
+work, native tick families and publisher queue, encode, row and byte counts. For PTNT_9458, seed 20261203, `--steps a,b --duration 60`,
+three idle and CUSA cycles exhaust the programme after about 40 s. No blunt plunge or recording. These shared-machine runs
+under `sandbox-20261214/a1/` are indicative only. Use the median of three runs, with raw tick samples in cut intervals.
+For the slowest 5% of matched cut inputs (two removals per run) the baseline medians in ms were as follows.
+Stage medians need not add. Clock alignment between processes makes short hops approximate.
+
+| Input to intent | Send to mailbox | Wait for tick | Tick | Tick end to first covering FIELD applied | Applied to settled frame start | CPU | Submit to fence | Total |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4.3 | 5.5 | 23.0 | 32.0 | 18.7 | 3,121 | 3.3 | 12.0 | 3,214 |
+
+Intent to send and sampled tick to effect took zero additional time. One baseline trace missed the final 41 tick rows at stop,
+corrected by harvesting rates again at END. During one removal revision 461 was applied after 68 ms and superseded until
+revision 593 settled. Waiting for a settled native FIELD fence before acknowledging it cut median application-to-fence
+time from 2,305 to 347 ms. The independent POSE lane kept running.
+
+| 1440 × 900 | Load range | Tick p95 ms | FPS / worst window | Input p50 / p95 ms | Stale / fenced |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Baseline | 1.88–5.10 | 31.7 | 31.4 / 27.4 | 98 / 3,043 | 640 / 943 |
+| Settled FIELD acknowledgement | 3.66–4.09 | 29.2 | 39.8 / 32.9 | 87 / 1,552 | 435 / 1,169 |
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

@@ -2429,6 +2429,8 @@ export class VolumeRenderer {
     this.surgicalInteraction=interaction;
     if(this.surgicalEffectsView!==incomingView)this.updateCorticalSignalAppearance();
     const motionStarted=performance.now(),motionApplied=this.updateAcceptedSurfaces(incomingView??undefined),motionMs=performance.now()-motionStarted;
+    const traceInstall=fieldScope&&globalThis.document?.documentElement.dataset.episodeLatency!==undefined;
+    if(traceInstall)measureEpisodeField('accepted-surfaces',motionStarted,fieldScope);
     const prepared=sourceMotion&&sourceMotion.scene===this.sourceScene&&sourceMotion.ordinary===this.ordinaryOpaqueMicroscope()?sourceMotion:undefined;
     const scenarioStarted=performance.now();
     this.updateScenarios(incomingView??undefined,prepared?.shift);
@@ -2551,6 +2553,7 @@ export class VolumeRenderer {
     }
     this.updateFieldAppearance();
     const effectMs=performance.now()-effectStarted;
+    if(traceInstall)measureEpisodeField('field-effects',effectStarted,fieldScope);
     if(interaction.planningOverlay!==this.planningOverlaySource){
       if(this.planningGroup){disposeObject(this.planningGroup);this.surgicalGroup.remove(this.planningGroup);}
       this.planningOverlaySource=interaction.planningOverlay;

@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -110,7 +111,7 @@ struct Stats {
 
 class Runner {
 public:
-    Runner(std::unique_ptr<World> world, bool real_time);
+    Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false);
     ~Runner();
     Runner(const Runner&) = delete;
     Runner& operator=(const Runner&) = delete;
@@ -139,6 +140,9 @@ public:
 
     std::vector<LoggedCommand> command_log() const;
     Stats stats() const;
+    // Independent of the newest-frame mailbox, so even a tick missed by a slow reader is timed.
+    using TickTiming = std::map<std::string, double>;
+    std::vector<TickTiming> take_timings();
     bool real_time() const { return real_time_; }
     bool paused() const { return paused_.load(); }
     bool running() const { return running_.load(); }
@@ -185,6 +189,8 @@ private:
     mutable std::mutex log_mu_;   // command log and stats
     std::vector<LoggedCommand> log_;
     Stats stats_;
+    const bool measure_latency_;
+    std::vector<TickTiming> timings_;
     std::vector<double> ring_;
     std::size_t ring_next_ = 0;
 

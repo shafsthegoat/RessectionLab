@@ -120,7 +120,8 @@ static void tools_of(const World& world, Frame& frame) {
     }
 }
 
-Runner::Runner(std::unique_ptr<World> world, bool real_time) : world_(std::move(world)), real_time_(real_time) {
+Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency)
+    : world_(std::move(world)), real_time_(real_time), measure_latency_(measure_latency) {
     if (!world_) throw std::invalid_argument("PHYSICS_RUNNER_INVALID: no world");
     rate_ = world_->clock().rateHz;
     baseline_ = world_->snapshot();
@@ -286,7 +287,15 @@ bool Runner::apply(std::vector<Item>& items) {
 
 void Runner::run_tick() {
     const auto t0 = clock::now();
-    TickResult result = world_->tick();
+    TickTiming timing;
+    auto previous = t0;
+    World::StageObserver completed;
+    if (measure_latency_) completed = [&](const Family* family) {
+        const auto now = clock::now();
+        timing[family ? family->name() : "hands"] += std::chrono::duration<double, std::milli>(now - previous).count();
+        previous = now;
+    };
+    TickResult result = world_->tick(completed);
     const std::uint64_t revision = revision_.load() + 1;
     publish_fields(revision, false);
     const auto t1 = clock::now();
@@ -311,6 +320,13 @@ void Runner::run_tick() {
     frame->serial = ++serial_;
     {
         std::lock_guard<std::mutex> lock(log_mu_);
+        if (measure_latency_) {
+            timing["revision"] = static_cast<double>(revision);
+            timing["tickMs"] = frame->tickMs;
+            timing["endWall"] = frame->tickEndWall;
+            timing["publish"] = std::chrono::duration<double, std::milli>(t1 - previous).count();
+            timings_.push_back(std::move(timing));
+        }
         stats_.ticks = revision;
         stats_.overruns += frame->tickMs > OVERRUN_MS;
         stats_.maxBehindTicks = std::max(stats_.maxBehindTicks, frame->behindTicks);
@@ -402,6 +418,13 @@ std::string Runner::snapshot() {
 std::vector<LoggedCommand> Runner::command_log() const {
     std::lock_guard<std::mutex> lock(log_mu_);
     return log_;
+}
+
+std::vector<Runner::TickTiming> Runner::take_timings() {
+    std::vector<TickTiming> rows;
+    std::lock_guard<std::mutex> lock(log_mu_);
+    rows.swap(timings_);
+    return rows;
 }
 
 Stats Runner::stats() const {

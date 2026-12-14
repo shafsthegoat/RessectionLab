@@ -438,14 +438,14 @@ class NativeEpisodeRunner:
         started_wall = self.clock()
         with self._lock:
             try:
-                runner = native.Runner(scene, hands, rate, self.real_time, baseline)
+                runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             except ValueError:
                 if snapshot is None:
                     raise
                 snapshot = None          # an archive this world does not accept: a fresh world, never a half restore
                 carried.pop(identity, None)
                 baseline, start_edits = _edited_start(native, scene, hands, rate, owned)
-                runner = native.Runner(scene, hands, rate, self.real_time, baseline)
+                runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             self.continued = snapshot is not None
             self._runner = runner
             self.publisher = threading.current_thread()
@@ -484,6 +484,7 @@ class NativeEpisodeRunner:
         if failure is not None:
             emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'failed', **summary['failure']})
         out.finish(summary)
+        summary.update(out._latency())
         return summary
 
     def _started_event(self, engine, state_id, start_actions, rate):
@@ -553,6 +554,15 @@ class _Publication:
         self.paused_seconds = 0.
         self.input_seq = 0
         self.last_tick_wall = 0.
+        self.timings = []
+
+    def _latency(self):
+        """Drain by rate window, including ticks coalesced before the publisher saw them."""
+        if not self.owner._measure_latency:
+            return {}
+        frames, self.timings = self.timings, []
+        return {'nativeLatency': {'epochMs': self.owner._epoch_start * 1000., 'ticks': self.runner.take_timings(),
+                                  'frames': frames}}
 
     # -- loop -------------------------------------------------------------------------------------------------------
     def serve(self, started_wall):
@@ -641,7 +651,14 @@ class _Publication:
         applied = owner.applied_sequence(frame['lastAppliedInputSeq'])
         self.input_seq = applied
         revision = frame['revision']
+        if owner._measure_latency:
+            self.timings.append({'revision': revision, 'control': frame['control'], 'skipped': skipped,
+                                 'mailDepth': len(owner._pymail), 'pendingFields': len(self.publisher.sent.keys() -
+                                                                                   {self.publisher.base[0]}),
+                                 'tickQueue': int(self.runner.revision > revision)})
         fields_changed = self._take_fields(revision)
+        if owner._measure_latency:
+            self.timings[-1]['ingestMs'] = (owner.clock() - started) * 1000.
         if not frame['control']:
             self.revision = revision
             self.last_tick_wall = frame['tickEndWall']
@@ -684,6 +701,8 @@ class _Publication:
 
     def _pose(self, frame, applied, skipped):
         owner = self.owner
+        if owner._measure_latency:
+            started = owner.clock()
         slots, controls, holds = {}, {}, {}
         for hand in frame['hands']:
             slots[hand['slot']] = {'instrument': hand['instrument'], 'position': hand['position'],
@@ -708,6 +727,8 @@ class _Publication:
         payload = stream.frame(stream.POSE, owner.episode_id, frame['revision'], frame['revision'], applied,
                                stream.pose_payload(shim, meta, flags=flags),
                                published_epoch_ms=time.time() * 1000. if owner._measure_latency else None)
+        if owner._measure_latency:
+            self.timings[-1]['poseMs'] = (owner.clock() - started) * 1000.
         if self.emit_binary is not None:
             self.emit_binary(stream.POSE, payload)
         self.stats['poseBytes'] += len(payload)
@@ -833,11 +854,19 @@ class _Publication:
 
     def _send_fields(self, revision, *, final=False):
         owner, publisher = self.owner, self.publisher
+        if owner._measure_latency:
+            started = owner.clock()
+        sizes = {} if owner._measure_latency else None
         base, records = publisher.records(revision)
         revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
-        payload = _field_payload(revision, base, records, revisions, final)
+        payload = _field_payload(revision, base, records, revisions, final, sizes)
         data = stream.frame(stream.FIELD, owner.episode_id, revision, revision, self.input_seq, payload,
                             published_epoch_ms=time.time() * 1000. if owner._measure_latency else None)
+        if sizes is not None:
+            if final:
+                self.timings.append({'revision': revision, 'final': True})
+            self.timings[-1].update(fieldMs=(owner.clock() - started) * 1000., fieldBytes=len(data), base=base,
+                                    fields={stream.TYPED[r['field']][0]: _section_cost(r, sizes) for r in records})
         if self.emit_binary is not None:
             self.emit_binary(stream.FIELD, data)
         self.stats['fieldBytes'] += len(data)
@@ -914,7 +943,7 @@ class _Publication:
                        'simulatedOverWall': (frame['simSeconds'] - window['sim']) / seconds,
                        'behindTicks': frame['behindTicks'], 'tickMs': _percentiles(window['tick']),
                        'publishMs': _percentiles(window['publish']), 'bytesPerSecond': window['bytes'] / seconds,
-                       'rateHz': self.rate})
+                       'rateHz': self.rate, **self._latency()})
             window.update(t=now, rows=0, sim=frame['simSeconds'], tick=[], publish=[], bytes=0)
 
     def summary(self, failure, started_wall, preparation_ms):
@@ -958,6 +987,17 @@ class _Publication:
         return summary
 
 
+def _section_cost(record, sizes):
+    field = record['field']
+    if record['op'] == stream.FULL:
+        buffer = record['buffer']
+        rows = len(buffer[0] if isinstance(buffer, tuple) else buffer)
+    else:
+        rows = len(record.get('data', ()))
+    return {'bytes': sizes[stream.TYPED[field][0]], 'rows': rows, 'deleted': len(record.get('deleted', ())),
+            'revision': record['revision'], 'op': record['op']}
+
+
 def _equal(a, b):
     if not isinstance(a, tuple) or not isinstance(b, tuple):
         return isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.shape == b.shape and a.tobytes() == b.tobytes()
@@ -965,6 +1005,6 @@ def _equal(a, b):
             and a[1].tobytes() == b[1].tobytes())
 
 
-def _field_payload(revision, base, records, revisions, final):
+def _field_payload(revision, base, records, revisions, final, sizes):
     from .surgical_live_loop import episode_field_payload
-    return episode_field_payload(revision, base, records, field_revisions=revisions, final=final)
+    return episode_field_payload(revision, base, records, field_revisions=revisions, final=final, record_bytes=sizes)

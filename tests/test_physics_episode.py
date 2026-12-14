@@ -256,6 +256,32 @@ def test_pause_freezes_simulated_time_refuses_goals_and_resume_owes_no_catch_up(
     assert len(stops) == 1
 
 
+def test_latency_batches_cover_every_tick_and_every_encoded_frame(thermal, monkeypatch):
+    monkeypatch.setenv('RESSECTIONLAB_EPISODE_LATENCY', '1')
+    open_session, child = thermal
+    session, identity = open_session('s')
+    frames = []
+    runner, thread, events, out = run_native(session, identity, child(session), frames=frames)
+    seq = runner.post('setGoal', goal={'kind': 'steer', 'slot': 'left', 'velocityMmPerSecond': [0., 0., 3.]})
+    wait_for(lambda: any(e['kind'] == 'rate' for e in events))
+    runner.post('stopEpisode')
+    thread.join(30)
+    summary = out['summary']
+    batches = [e['nativeLatency'] for e in events if e['kind'] == 'rate'] + [summary['nativeLatency']]
+    ticks = [tick for batch in batches for tick in batch['ticks']]
+    assert [t['revision'] for t in ticks] == list(range(1, summary['ticks'] + 1))
+    for tick in ticks:
+        assert tick['hands'] >= 0 and tick['publish'] >= 0
+        assert sum(t for k, t in tick.items() if k not in ('revision', 'tickMs', 'endWall')) == pytest.approx(tick['tickMs'])
+    timing = next(e for e in events if e['kind'] == 'inputTiming' and e['inputSeq'] == seq)
+    assert timing['tickEndEpochMs'] == pytest.approx(
+        batches[0]['epochMs'] + 1000 * ticks[timing['revision'] - 1]['endWall'], rel=0, abs=.001)
+    rows = [r for batch in batches for r in batch['frames']]
+    assert sum('poseMs' in r for r in rows) == summary['poses']
+    assert sum(r.get('fieldBytes', 0) for r in rows) == sum(len(b) for k, b in frames if k == stream.FIELD)
+    assert rows[-1]['final']
+
+
 def test_stop_ends_with_a_terminal_field_and_end_frame_and_refuses_later_input(thermal):
     open_session, child = thermal
     session, identity = open_session('s')

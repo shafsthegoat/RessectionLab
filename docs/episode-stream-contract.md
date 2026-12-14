@@ -141,6 +141,15 @@ Before the pacing clock starts, the episode validates the scene source and prepa
 
 With a binary reader the writer coalesces FIELD work while a sent frame awaits acknowledgement. It can postpone an entire cortical sample until the acknowledgement or the 20-tick resend interval. A first cut can request the next cortical sample earlier than its usual cadence. The newest buffers are compared with the acknowledged base, and the resend remains cumulative. All accepted POSE revisions still travel, and each typed record retains its own content revision. The terminal FIELD samples the committed endpoint and precedes END even when the reader has already acknowledged all displayed values. `episode-field-coalescing` restores immediate sends on each field change.
 
+For `started.engine === "native"` the desktop releases the IPC buffer on consumption but sends the engine FIELD
+acknowledgement only at a settled display fence for that episode and revision. A cumulative resend or pause flush
+can replace the pending view. An obsolete fence cannot advance the base. POSE receipt and the physics clock continue.
+With `RESSECTIONLAB_EPISODE_LATENCY=1` native rate events and the final summary include `nativeLatency` batches.
+`ticks` records every revision, end wall time (seconds relative to `epochMs`), total ms and per-family ms.
+`frames` records skipped ticks, queue depths, ingestion and encoding ms and FIELD section sizes and row counts.
+The terminal batch drains the remainder. These observations never enter snapshots or the physics digest.
+
+
 ### Coherent cortical samples
 
 When `started.coherentCortex` is true, FIELD metadata can include

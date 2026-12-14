@@ -1655,12 +1655,13 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
     py::class_<Runner>(m, "Runner")
         .def(py::init([](const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz, bool real_time,
-                         py::object snapshot) {
+                         py::object snapshot, bool measure_latency) {
                  auto world = make_world(scene, hands, rate_hz);
                  if (!snapshot.is_none()) world->restore(snapshot.cast<std::string>());
-                 return std::make_unique<Runner>(std::move(world), real_time);
+                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency);
              }), py::arg("scene"), py::arg("hands") = py::none(), py::arg("rate_hz") = DEFAULT_RATE_HZ,
-             py::arg("real_time") = true, py::arg("snapshot") = py::none())
+             py::arg("real_time") = true, py::arg("snapshot") = py::none(), py::arg("measure_latency") = false)
+        .def("take_timings", &Runner::take_timings)
         .def("post", [](Runner& r, py::handle command) {
             Command c = parse_command(command);
             py::gil_scoped_release release;

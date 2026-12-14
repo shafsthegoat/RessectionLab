@@ -477,6 +477,18 @@ export class EpisodeRun {
       catch(cause){this.protocolError(cause);}
     },0);
   }
+  // Native fields can change every tick. Give an admitted sample a chance to reach a
+  // settled fence before requesting the next cumulative delta. POSE is independent.
+  private pendingDisplayAck:number|null=null;
+  awaitingDisplay(view:SurgicalView|null|undefined){
+    const display=view?.episodeDisplay;
+    return display?.episodeId===this.id&&display.revision===this.pendingDisplayAck;
+  }
+  displayReady(view:SurgicalView){
+    if(!this.awaitingDisplay(view)||this.finished||this.discarded)return;
+    this.pendingDisplayAck=null;
+    this.sender.ack(view.episodeDisplay!.revision);
+  }
   private fieldConsumed(frame:StreamFrame){
     void this.api.episodeFieldConsumed?.({episodeId:this.id,revision:frame.seq}).catch(cause=>this.protocolError(cause));
   }
@@ -550,8 +562,10 @@ export class EpisodeRun {
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
       {slots:this.slotGeometry,pending:this.pendingSlotGeometry},
       this.log.started.coherentCortex===true?this.consumer.cortex?.revision??0:undefined) as unknown as SurgicalView;
+    const waitForDisplay=this.log.started.engine==='native';
+    if(waitForDisplay&&acknowledgement!==undefined)this.pendingDisplayAck=acknowledgement;
     this.onView(view,pose);
-    if(acknowledgement!==undefined)this.sender.ack(acknowledgement);
+    if(!waitForDisplay&&acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
     if(frame)measureEpisodeField('field-flush',flushStarted,{episodeId:this.id,revision:frame.seq,bytes:frame.bytes.byteLength});
   }

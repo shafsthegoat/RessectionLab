@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -73,7 +74,9 @@ public:
     void set_goal(const GoalSpec& goal, std::int64_t input_seq);
     bool cancel_goal(int slot, std::int64_t input_seq, const std::string& reason);
 
-    TickResult tick();
+    // Optional runner observer after each hook (nullptr for the hands). No timing enters the state.
+    using StageObserver = std::function<void(const Family*)>;
+    TickResult tick(const StageObserver& completed = {});
     // The outcomes and goal events of commands applied since the last tick, handed out without ticking (a paused
     // runner reports a pause's cancellations at once). The clock does not move.
     TickResult flush();

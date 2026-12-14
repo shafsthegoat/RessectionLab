@@ -435,6 +435,29 @@ function episodeFixture(baseExtra={}){
     stop:()=>{finish({status:'stopped',stateId:'s1'});return done;}};
 }
 
+test('native FIELD waits for its own settled display and a resend supersedes the pending acknowledgement',async()=>{
+  const f=episodeFixture();
+  try{
+    f.event({kind:'started',engine:'native'});
+    const acks=()=>f.posted.filter(p=>p.command==='episodeAck').map(p=>p.revision);
+    const send=async revision=>{
+      f.field(fieldFrame(revision,0,[removedRecord(revision,{full:[revision]})]));
+      await new Promise(r=>setTimeout(r,0));
+      return f.views.at(-1);
+    };
+    const first=await send(1);
+    assert(f.run.awaitingDisplay(first));
+    const latest=await send(21);
+    f.run.displayReady(first);
+    f.run.displayReady({...latest,episodeDisplay:{...latest.episodeDisplay,episodeId:'other'}});
+    assert.deepEqual(acks(),[]);
+    f.run.displayReady(latest);
+    f.run.displayReady(latest);
+    assert.deepEqual(acks(),[21]);
+    assert.equal(f.run.awaitingDisplay(latest),false);
+  }finally{await f.stop();}
+});
+
 test('first applied sample materializes empty sparse fields against a wet, displaced checkpoint',async()=>{
   for(const movedPublished of [false,true]){
     const f=episodeFixture({fluid:{3:1},deformation:{5:[1,2,3]},moved:[[1,2]]});

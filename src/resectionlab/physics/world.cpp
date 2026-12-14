@@ -69,12 +69,19 @@ bool World::cancel_goal(int slot, std::int64_t input_seq, const std::string& rea
     return hands_.cancel_goal(slot, input_seq, reason, pending_);
 }
 
-TickResult World::tick() {
+TickResult World::tick(const StageObserver& completed) {
     const double dt = 1. / clock_.rateHz;
-    for (auto& family : families_) family->before_hands(*this, dt);
+    auto stage = [&](auto hook) {
+        for (auto& family : families_) {
+            (family.get()->*hook)(*this, dt);
+            if (completed) completed(family.get());
+        }
+    };
+    stage(&Family::before_hands);
     hands_.tick(clock_.rateHz, *this, pending_);
-    for (auto& family : families_) family->after_hands(*this, dt);
-    for (auto& family : families_) family->after_families(*this, dt);
+    if (completed) completed(nullptr);
+    stage(&Family::after_hands);
+    stage(&Family::after_families);
     hands_.end_finished(pending_);
     clock_.ticks += 1;
     TickResult result;
