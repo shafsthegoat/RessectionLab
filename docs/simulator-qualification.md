@@ -174,3 +174,73 @@ records pass. This preserves eight removals, release, relaxation and whole
 source costs on the declared larger mesh; actual larger-domain public actions
 and collisions are not re-admitted. Every exterior DOF remains counted, the
 live caps are unchanged, and physical/physiological RL gates remain open.
+
+## Sandbox reference cases A to E (frozen December 14, 2026)
+
+The [frozen manifest](../manifests/physics-reference-cases-v1.json)
+(`resectionlab.physics-reference-cases.v1`) fixes the fixtures, units, parameters,
+loading and tolerances of the independent reference cases for the Sandbox physics
+before any physics is tuned. It holds data only. Each case carries its split
+(`calibration`, `held-out` or none), an empty `resolutionStudy` for the simulator to
+fill (baseline, dt/2, h/2), the exact table or page and, for every verified number, a
+quoted sentence. Gates are the owner's: response NRMSE and peak/work error ≤ 20 %,
+resolution change ≤ 5 %, analytic error ≤ 1 %, fluid residual ≤ 0.1 %. Missing evidence
+is NOT MEASURED, never zero. Mean ± SD is not a population range: most references scatter
+more than the 20 % gate, so errors are reported beside the experimental dispersion.
+
+| Case | Fixture and reference | Evidence | Split |
+| --- | --- | --- | --- |
+| A1a–c brain | 5 mm cubes, 2 mm/min, bonded; compression, tension, shear of [Budday 2017](https://doi.org/10.1016/j.actbio.2016.10.036) (Table 7 Ogden fit per region, e.g. corona radiata μ 0.66 kPa, α −24.3); curves regenerated from the fit | verified (full text) | A1a calibration; A1b, A1c held out |
+| A1d brain needle | blunt 1 mm needle at 0.2, 2, 10 mm/s; reference NOT MEASURED (rat friction stress only) | fixture | none |
+| A2a dura tension | [Zwirner 2019](https://doi.org/10.1038/s41598-019-52836-9): E 70 ± 44 MPa, strength 7 ± 4 MPa, strain 11 ± 3 %, 20 mm/min | verified | calibration |
+| A2b dura puncture | porcine spinal dura, spinal needles at 200 mm/min, maxima 0.23–1.0 N by needle ([Utsumi 2021](https://doi.org/10.1371/journal.pone.0247346)) | verified, weak (species) | held out |
+| A3 scalp tension | native scalp, control group of [Zwirner 2020](https://doi.org/10.1038/s41598-020-75875-z): E 22.5 ± 5.1 MPa, UTS 3.2 ± 1.0 MPa, strain 18.3 ± 3.4 % | verified | calibration |
+| A4a skull bending | [Motherway 2009](https://doi.org/10.1016/j.jbiomech.2009.05.030), 0.5/1/2.5 m/s, 63 specimens; values NOT READ | design only | calibration (planned) |
+| A4b skull bending | [Zwirner 2021](https://doi.org/10.1038/s41598-021-90322-3), 2.5–3.5 m/s; Fmax medians 716 N and 1264 N | verified | held out |
+| A5 layered stack | 1.71 mm skin, 5.0 mm subcutis/galea, 5.31 mm parietal bone, 0.68 mm dura, brain; 2 mm probe at 1 mm/s; reference NOT MEASURED | thicknesses verified, response not | none |
+| B1 bridge | two 4 mm² bridges, E 22.5 MPa, 2 % strain: 3.6 N, one cut 1.8 N, both cut ≤ 0.036 N | analytic | none |
+| B2 scalpel on bone | 2 mm cortical coupon, one 20 mm stroke at 1 mm/s at 0.1–5 N: no through-cut; soft control cuts at 5 N | grounding values verified, outcome defined | none |
+| C1–C4 | free fall (49.03325 mm, 0.980665 m/s at 0.1 s), hinged-plate torque, 1-D collision (e 0, 0.5, 1), tunnelling at 0.1/1/5 m/s | analytic | none |
+| D1 parietal drilling | [Hollensteiner 2017/2018](https://doi.org/10.1016/j.jmbbm.2017.04.021): 2 mm head, 1 mm/s, 40,000 rpm, mean maximum axial insertion force 1.8 ± 0.5 N (target 1.44–2.16 N) | verified | held out |
+| D2 cortical drilling | bovine bone thrust and temperature ([Ein-Afshar 2020](https://doi.org/10.22038/abjs.2020.45014.2233)); values NOT READ | design only | calibration (planned) |
+| E1 fluid balance | 10 mL in, 3 aspirated, 2 spilled leaves 5 mL; residual ≤ 0.015 mL of 15 mL handled | analytic | none |
+| E2, E3 flow | Hagen–Poiseuille plus entrance kinetic term for a vessel stump (bleeding) and a suction bore (Frazier) | analytic; measured response NOT MEASURED | none |
+| E4a, E4b sealing | burst pressure by calibre: [Kirschbaum 2016](https://doi.org/10.1016/j.jss.2015.09.031) (1–6 mm, 290.5 ± 77.1 mbar at 35 N) and [Harold 2003](https://doi.org/10.1007/s00464-002-8833-7) (128, 601, 442 mmHg at 2–3, 4–5, 6–7 mm) | verified (abstracts) | E4a calibration; E4b held out |
+
+**A, scalp, skull, dura, brain.** The constituent tensile, compression and shear
+responses are established for ex vivo tissue at quasi-static rates (the brain at room
+temperature, 2 mm/min, aged donors). The brain reference curve is the paper's Ogden
+fit, not raw data, and the paper fitted all three modes to the same specimens, so
+held-out here means a loading mode or region not used to tune the solver; independent
+brain evidence stays the sealed HBE specimen in
+[the measurements record](tissue-mechanics-measurements.md). No human brain, cranial
+dura or scalp needle or blade force-depth data were verified, no skull bending number
+was read (Motherway), and the stack response is NOT MEASURED, so contact, puncture and
+breakthrough are checked as ordered, layer-attributable events and never as a force
+multiplier.
+
+**B, cutting.** The bridge case is analytic with a fixture constant. The scalpel
+coupon is a defined fixture: bone work of fracture (3.4 kJ/m², male femur, Zioupos
+1998) is below porcine dermis toughness (17 kJ/m², Comley and Fleck 2010), so fracture
+energy alone does not separate them. The expectation rests on the strength ratio
+(about 170 MPa to 3.2 MPa), contact stress and the owner's requirement, and not on a
+measured scalpel record.
+
+**C, gravity and impact.** All values are closed-form and exact. Under semi-implicit
+Euler the free-fall position error is dt/t, so dt = 1 ms sits at the 1 % gate at 0.1 s.
+At 5 m/s and dt = 1 ms the projectile moves five wall thicknesses per step.
+
+**D, bone.** Only the maximum axial insertion force is published (1.8 ± 0.5 N, range
+0.74–4.34 N; two autoclaved, frozen-stored parietal bones, the same human data in 2017
+and 2018). Torque, breakthrough, kerf, work and heat are NOT MEASURED, and no verified
+human cranial cutting-energy or temperature data exist here. D1 stays held out until a
+calibration source (D2) is read.
+
+**E, fluid.** Conservation is exact but cannot qualify bleeding. Pressure-flow and
+suction are analytic references; a measured Frazier flow-versus-vacuum curve, cortical
+bleeding rate and neurosurgical sealing data were not found. The sealing references
+come from large-vessel surgical sealers.
+
+The manifest also records the discrepancies found against the named references (the
+2020 scalp paper is about acellular scalp, with native tissue as its control) and the
+three weakest points of this specification.
