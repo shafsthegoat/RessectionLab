@@ -372,8 +372,37 @@ opening part of the sandbox set (stepping revision 3 at 40 Hz, removal field 2, 
 with the scalpel on the right and the Raney clip applier on the left, and saves `intact-start.ressectionlab` with
 `prepared-start.json` (`kind: intact`). The patch part waits for the declaration state after the dural opening. No
 procedure policy or closure readiness is declared. The scalp has no vascular port and the host scene has no periosteal
-attachments, because neither is supported by evidence; those tools have no effect there. What each opening tool does
-on the PTNT_9458 start is pinned in `tests/test_sandbox_intact_start.py`.
+attachments, because neither is supported by evidence; those tools have no effect there. The exposure declares
+`accessFootprintRevision: 1`, so the closed-access depth footprint is centred on the planned craniotomy axis rather than
+the dura's rest centre ([shared guards](shared-surgical-guards.md#closed-intracranial-access-and-its-footprint)).
+
+`openingPlan` also publishes what a free hand aims each opening tool at, in RAS millimetres, read from the authored
+cells (`targetsSchema: resectionlab.opening-targets.v1`). The receipt carries the same plan with `patientId` and
+`startFile`. The keys are:
+
+- `incisionLine`: the surface polyline over the scalp seam, from the hinge. Each vertex has a `thicknessMm` and a
+  `tipDepthMm`, with `axisRas`, `corridorHalfWidthMm` and `depthRangeMm` for the whole line.
+- `burrPorts`: the centre, axis, radius, depth and burr radius of each port.
+- `kerfCourse`: the ring with its depth, and `guardedPathRasMm`, the guarded cutter's planned course.
+- `duralSeam`: the polyline over the dural seam.
+- `flapGrip`, `duraGrip` and `boneGrip`. The sheet grips give the point, the hinge, the grip path every 5 degrees to
+  the reflected angle, and the retaining-stay point (`stayTool: raney_clip_applier`). `boneGrip` gives the rest and
+  park centres.
+
+The scalpel's incision law divides a seam edge only where the blade plane crosses it within the blade's capsule. A tip
+must therefore stay within 0.5 mm of the line (the 1 mm grid), with the flat along it and the shaft along the axis.
+Below the scalp the blade meets bone. A blade turned across the line divides nothing, which is why a tip held with the
+parked roll found *No compatible structure* on much of the line. A blade turning at depth sweeps 84 sin(angle/4) mm
+round its point and meets bone, so it should turn while shallow. This acceptance is the law at the grid's resolution
+and was not widened by authoring. Aiming the blade from `incisionLine` is the desktop's part.
+
+What each opening tool does with free hands from these targets (EpisodeLoop goals only) is pinned in
+`tests/test_sandbox_intact_start.py`. The scalpel incises the whole line (1,286 of 1,286 edges, 199 s simulated). The
+scalp cannot yet be reflected: on this curved head the fold swings the flap's far rim, 9 to 18 mm below the hinge,
+outward into the retained scalp across the incision between 2 and 10 degrees (`OPERATIVE_CARRIED_BODY_COLLISION`).
+Every later tool is refused by the layer still in its way. The patch part is declared at the declaration state
+(`integrated_rehearsal.setup_blockers` empty): the desktop ends the episode, steps the configure actions of
+`integratedNextAction`, and starts a new episode.
 
 In Rehearse, **Surgeon / Microscope** and **Frame operative opening** use the prepared dural footprint and
 the exterior normal for focus and angle. The microscope focuses the declared working column and looks through

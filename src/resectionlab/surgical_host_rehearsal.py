@@ -739,6 +739,136 @@ def fixation_anchors(bone_body, bone, shape, affine, centre, *, spacing_mm, bone
     return [best[-1][1], best[1][1]]
 
 
+# The scalpel's long blade (tool profile ``scalpel_long_blade``): the point capsule's radius. A tip this far above the
+# bone face clears it; the deepest seam edge of a column is crossed within it from up to twice this above the face.
+_BLADE_POINT_RADIUS_MM = .42
+# A sheet is reflected for access at 90 degrees or more; the plan folds it to 100 (as the recorded host opening).
+REFLECTED_DEG = 100.
+
+
+def _r(values, places=2):
+    return [round(float(v), places) for v in values]
+
+
+def opening_targets(exposure, shape, affine, centre_ras, guarded_kerf=None):
+    """What a free hand aims each opening tool at, in RAS millimetres, read from the authored cells (no new anatomy).
+
+    The working grid's +k is the outward normal, so each authored seam or ring is a set of columns. A polyline vertex is
+    the column's outer face on the planned line, ordered around the planned craniotomy axis from the hinge (an open
+    line) or from the burr-hole port (the closed kerf ring); ``thicknessMm`` is the authored layer's thickness along
+    the inward axis at the vertex. Grips are the authored grip cells.
+    """
+    affine = np.asarray(affine, dtype=float)
+    spacing = float(np.linalg.norm(affine[:3, 0]))
+    inward = -affine[:3, 2] / spacing
+    centre = np.asarray(centre_ras, dtype=float)
+    bodies = exposure['bodies']
+
+    def ras(ijk):
+        return affine[:3, :3] @ np.asarray(ijk, dtype=float).T + affine[:3, 3:4]
+
+    def ring(ijk_of_columns, start_ras):
+        """Columns {(i, j): (top_k, bottom_k)} ordered around the axis, from the bearing of ``start_ras``."""
+        keys = list(ijk_of_columns)
+        tops = ras([[i, j, ijk_of_columns[(i, j)][0] + .5] for i, j in keys]).T
+        lateral = tops - centre - np.outer((tops - centre) @ -inward, -inward)
+        basis = affine[:3, :2] / spacing
+        angle = np.arctan2(lateral @ basis[:, 1], lateral @ basis[:, 0])
+        s0 = np.asarray(start_ras, dtype=float) - centre
+        start = math.atan2(s0 @ basis[:, 1], s0 @ basis[:, 0])
+        order = np.argsort((angle - start) % (2. * math.pi), kind='stable')
+        thickness = [(ijk_of_columns[keys[k]][0] - ijk_of_columns[keys[k]][1] + 1) * spacing for k in order]
+        return tops[order], thickness
+
+    def seam_columns(name):
+        edges = np.asarray(bodies[name]['seamEdges'], dtype=np.int64)
+        ijk = np.stack(np.unravel_index(edges.ravel(), shape), axis=1).reshape(-1, 2, 3).astype(float)
+        mid = ijk.mean(axis=1)
+        columns = {}
+        for (i, j, k), (a, b) in zip(mid, ijk):
+            key = (float(i), float(j))
+            low = min(a[2], b[2])
+            top, bottom = columns.get(key, (-np.inf, np.inf))
+            columns[key] = (max(top, max(a[2], b[2])), min(bottom, low))
+        return columns
+
+    def line(name, start):
+        tops, thickness = ring(seam_columns(name), start)
+        return {'pointsRasMm': [_r(p) for p in tops], 'thicknessMm': _r(thickness, 1)}
+
+    scalp, bone, dura = bodies['scalp'], bodies['bone'], bodies['dura']
+    incision = line('scalp', scalp['hingeOriginMm'])
+    incision.update(
+        closed=False, axisRas=_r(inward, 6), corridorHalfWidthMm=round(.5 * spacing, 2),
+        tipDepthMm=_r([max(0., t - 1.55 * _BLADE_POINT_RADIUS_MM) for t in incision['thicknessMm']], 2),
+        depthRangeMm=[0., round(max(incision['thicknessMm']), 1)],
+        bladeFlat='along the line (the cutting edge in the plane of the line and the inward axis)',
+        rule=('A seam edge is divided where the blade plane crosses it within the blade capsule: the tip within '
+              'corridorHalfWidthMm of the line, the flat along it, the shaft along axisRas; deeper than thicknessMm '
+              'the blade meets bone.'))
+    port = np.stack(np.unravel_index(np.asarray(bone['portCells'], dtype=np.int64), shape), axis=1)
+    ports = []
+    if len(port):
+        # The port is authored around the pilot column (a capsule clipped by the flap), so its axis is that column.
+        i, j, _ = np.rint(np.linalg.solve(affine[:3, :3], np.asarray(bone['pilotCenterMm']) - affine[:3, 3]))
+        column = port[(port[:, 0] == i) & (port[:, 1] == j)]
+        top, bottom = column[:, 2].max() + .5, column[:, 2].min() - .5
+        ports.append({'centerRasMm': _r(ras([[i, j, top]])[:, 0]), 'axisRas': _r(inward, 6),
+                      'radiusMm': PORT_RADIUS_MM, 'burrRadiusMm': 2., 'depthMm': round((top - bottom) * spacing, 1),
+                      'pilotCenterRasMm': _r(bone['pilotCenterMm']),
+                      'rule': ('The burr removes only port cells it touches: its axis within radiusMm - burrRadiusMm '
+                               'of the centre, advanced along axisRas in contact-limited steps to depthMm.')})
+    kerf = np.stack(np.unravel_index(np.asarray(bone['kerfCells'], dtype=np.int64), shape), axis=1)
+    columns = {}
+    for i, j, k in kerf:
+        top, bottom = columns.get((float(i), float(j)), (-np.inf, np.inf))
+        columns[(float(i), float(j))] = (max(top, k), min(bottom, k))
+    kerf_points, kerf_depth = ring(columns, ports[0]['centerRasMm'] if ports else bone['restCenterMm'])
+    dural = line('dura', dura['hingeOriginMm'])
+    dural.update(closed=False, axisRas=_r(inward, 6), corridorHalfWidthMm=round(.5 * spacing, 2))
+
+    from types import SimpleNamespace
+    from .surgical_exposure_geometry import site_trajectory
+    stub = SimpleNamespace(properties={'operativeExposureV1': exposure}, shape=shape, affine=affine,
+                           points=lambda ids: ras(np.stack(np.unravel_index(np.asarray(ids, dtype=np.int64), shape),
+                                                           axis=1)).T)
+
+    def grip(name):
+        body = bodies[name]
+        point = ras([np.unravel_index(int(body['gripCell']), shape)])[:, 0]
+        row = {'pointRasMm': _r(point), 'outwardRas': _r(body['outward'], 6)}
+        if name == 'bone':
+            row.update(restCenterRasMm=_r(body['restCenterMm']), parkCenterRasMm=_r(body['parkCenterMm']),
+                       parkToleranceMm=1.2)
+            return row
+        # The grip's path as the sheet folds about its hinge, and where the retaining stay is set (the first
+        # anchor cell, at the reflected angle) while the sheet is held there.
+        angles = [float(a) for a in range(0, int(REFLECTED_DEG) + 1, 5)]
+        row.update(hingeOriginRasMm=_r(body['hingeOriginMm']), hingeAxisRas=_r(body['hingeAxis'], 6),
+                   reflectDeg=REFLECTED_DEG, accessDeg=90.,
+                   pathRasMm=[_r(site_trajectory(stub, name, body['gripCell'], math.radians(a))) for a in angles],
+                   pathDeg=angles,
+                   stayRasMm=_r(site_trajectory(stub, name, body['anchorCells'][0], math.radians(REFLECTED_DEG))),
+                   stayTool='raney_clip_applier')
+        return row
+    return {
+        'targetsSchema': 'resectionlab.opening-targets.v1', 'targetsFrame': 'RAS+ millimetres',
+        'craniotomyCenterRasMm': _r(centre),
+        'incisionLine': incision,
+        'burrPorts': ports,
+        'kerfCourse': {'pointsRasMm': [_r(p) for p in kerf_points], 'depthMm': _r(kerf_depth, 1), 'closed': True,
+                       'axisRas': _r(inward, 6), 'corridorCells': len(bone.get('bladeCorridorCells', ())),
+                       'corridorReachMm': bone.get('bladeCorridorReachMm'),
+                       **({'guardedPathRasMm': [_r(p) for p in guarded_kerf],
+                           'guardedRule': ('The guarded cutter tip, from the burr-hole port round the flap, with the '
+                                           'foot under the inner table: shaft along axisRas, the foot trailing (tool '
+                                           '+x against the direction of travel), fed with the cutter running.')}
+                          if guarded_kerf is not None else {})},
+        'duralSeam': dural,
+        'flapGrip': grip('scalp'), 'boneGrip': grip('bone'), 'duraGrip': grip('dura'),
+    }
+
+
 def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., dural_margin_mm=7., half_width_mm=75.,
                          depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
                          operative_scenario=False, pilot_azimuth_deg=0., prepared_exposure=None,
@@ -911,6 +1041,11 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         # Beyond the craniotomy the curved scalp lies below the dural plane; the
         # access-depth test applies within the bone opening only.
         exposure['accessDepthFootprintMm'] = bone_radius_mm + 2.
+        if intact_opening is not None:
+            # The intact opening's footprint is centred on the planned craniotomy axis (the entry column the bone
+            # flap is cut around), not the dura's rest centre: the scalp seam outside the flap stays outside it.
+            exposure['accessFootprintRevision'] = 1
+            exposure['accessFootprintCenterMm'] = entry_point.tolist()
         exposure['exterior'] = {'normalRas': outward_unit.tolist(),
                                 'pointRasMm': (entry_point + outward_unit * 4.).tolist()}
         return exposure, members, bone_body
@@ -958,9 +1093,11 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
             'openingActions': 0,
             'openingPlan': {
                 'schema': INTACT_SCHEMA, 'performed': False, 'provenance': 'assumed-research',
-                'rule': copy.deepcopy(dict(intact_opening)),
+                'rule': {k: copy.deepcopy(v) for k, v in dict(intact_opening).items() if k != 'guardedKerfCourseRasMm'},
                 'boneRadiusMm': float(bone_radius_mm), 'duralMarginMm': float(dural_margin_mm),
                 'pilotAzimuthDeg': float(pilot_azimuth_deg), 'pilotCenterRasMm': bone['pilotCenterMm'],
+                **opening_targets(exposure, shape, affine, entry_point,
+                                  guarded_kerf=dict(intact_opening).get('guardedKerfCourseRasMm')),
                 'authored': {
                     'bodies': {name: {'cells': len(body['cells']), 'seamEdges': len(body['seamEdges']),
                                       'hingeEdges': len(body['hingeEdges'])} for name, body in sorted(bodies.items())},

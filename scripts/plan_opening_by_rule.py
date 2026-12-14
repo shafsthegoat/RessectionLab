@@ -373,11 +373,12 @@ def evaluate(host, axis, radius, pilot, **grid):
     built = build_host_rehearsal(host, outward=axis, bone_radius_mm=radius, operative_scenario=True,
                                  pilot_azimuth_deg=pilot, half_width_mm=half_width, **grid)
     scene = built[1]
-    table = TableScene(scene, TableFrame(scene))
+    frame = TableFrame(scene)
+    table = TableScene(scene, frame)
     check_pilot_sweep(table)
     course = anatomical_course(table, kerf_radius(built[2]))
     built[2]['kerfCourseRadiusMm'] = math.hypot(*course[-1][:2])
-    return built, len(course)
+    return built, len(course), [frame.ras_point(point) for point in course]
 
 
 def settle_opening_candidate(engine, outward):
@@ -533,8 +534,13 @@ def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: No
         row.update(boneRadiusMm=radius, duralMarginMm=dural_margin, pilotAzimuthDeg=pilot,
                    pilotSourceThicknessMm=thickness, pilotRimReliefMm=slope, pilotRank=len(tried))
         try:
-            built, count = evaluate(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
-                                    intact_opening={**rule_meta, 'pilotRank': len(tried)})
+            built, count, course = evaluate(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
+                                            intact_opening={**rule_meta, 'pilotRank': len(tried)})
+            # The same build again, now publishing the guarded kerf course the first build planned (the course
+            # needs the scene; the case's metadata is fixed when it is built).
+            built, count, _ = evaluate(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
+                                       intact_opening={**rule_meta, 'pilotRank': len(tried),
+                                                       'guardedKerfCourseRasMm': course})
             row.update(status='feasible', kerfPoints=count, workingGridShape=list(built[1].shape),
                        kerfCourseRadiusMm=built[2]['kerfCourseRadiusMm'])
         except ValueError as error:

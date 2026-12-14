@@ -7,19 +7,17 @@ the opening authored by rule and recorded as planned, not performed.
 1. Admission: the bridge resumes it as it resumes the prepared start (``resumeSavedState`` with ``retainBaseline``),
    the persistent episode idles 120 simulated seconds with no refusal, pauses, and ``resetPractice`` returns the
    start's id; the same idle gives the same ids again.
-2. The opening with live tools, through ``EpisodeLoop`` goals only (the commands the desktop sends). The host
-   opening's own motions (``scripts/host_rehearsal_actions.py``) are driven through ``GoalLive``, which turns every
-   motion into goals (``exchange``, ``place``, ``move`` with or without ``apply``, ``grasp``, ``release``,
-   ``withdraw``); they are not engine actions. Each step is pinned in ``STEPS`` as EFFECT (state family and counter)
-   or as the exact refusal. ``SANDBOX_INTACT_OUT`` names a file for the step record (wall time per step).
+2. The opening with free hands: ``FreeHands`` aims every instrument from the start's published ``openingPlan`` targets
+   (RAS: incision line with tip depths, burr port, guarded kerf course, dural seam, grips, stays, bone park) and sends
+   EpisodeLoop goals only (exchange, place, move with or without apply, apply, grasp, release, withdraw), the commands
+   the desktop sends. Each step is pinned in ``STEPS`` as EFFECT (state family and counter) or as the exact refusal
+   with its cause. ``SANDBOX_INTACT_OUT`` names a file for the step record (wall and simulated seconds per step).
 """
-import copy
 import json
 import math
 import os
 import sys
 import tempfile
-import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -29,7 +27,6 @@ import pytest
 
 from resectionlab.desktop_bridge import BridgeSession, _Request
 from resectionlab.surgical_episode_loop import EpisodeLoop
-from resectionlab.surgical_live_loop import STEER_MAX_SPEED_MM_PER_S
 
 ROOT = Path(__file__).resolve().parents[1]
 INTACT = Path(os.environ.get('RESECTIONLAB_SANDBOX_INTACT_START', ROOT / 'testcases/outputs/sandbox-20261213/world/'
@@ -68,6 +65,16 @@ def test_the_intact_start_is_marked_resumes_idles_pauses_and_resets_to_the_same_
     assert receipt['hands']['right']['instrument'] == 'scalpel'
     assert not any(receipt['hands'][side]['inserted'] or receipt['hands'][side]['active'] for side in ('left', 'right'))
     assert set(receipt['bodies']) == {'scalp', 'bone', 'dura'}
+    assert receipt['startFile'] == INTACT.name and receipt['patientId'] == 'EDEN2020-PTNT_9458'
+    plan = receipt['openingPlan']
+    assert plan['targetsSchema'] == 'resectionlab.opening-targets.v1'
+    line = plan['incisionLine']
+    assert len(line['pointsRasMm']) == len(line['tipDepthMm']) == len(line['thicknessMm']) > 100
+    assert line['corridorHalfWidthMm'] == .5 and line['depthRangeMm'][1] >= max(line['tipDepthMm'])
+    assert len(plan['burrPorts']) == 1 and plan['burrPorts'][0]['radiusMm'] > plan['burrPorts'][0]['burrRadiusMm']
+    assert len(plan['kerfCourse']['guardedPathRasMm']) > 100 and plan['duralSeam']['pointsRasMm']
+    assert plan['flapGrip']['stayTool'] == plan['duraGrip']['stayTool'] == 'raney_clip_applier'
+    assert plan['boneGrip']['parkToleranceMm'] == 1.2
     assert all(body['status'] == 'attached' and not body['cutCount'] for body in receipt['bodies'].values())
 
     session = BridgeSession(tmp_path)
@@ -75,6 +82,9 @@ def test_the_intact_start_is_marked_resumes_idles_pauses_and_resets_to_the_same_
         identity, reply = _resume(session)
         metadata = session.cases[identity].case.metadata['integrated_rehearsal']
         assert metadata['stage'] == STAGE and metadata['label'] == LABEL
+        assert set(plan) <= set(metadata['openingPlan'])
+        exposure = session.surgical_sessions[identity][1].scene.properties['operativeExposureV1']
+        assert exposure['accessFootprintRevision'] == 1 and exposure['accessDepthFootprintMm'] == 26.
         base = reply['view']['stateId']
         assert base == receipt['stateId']
 
@@ -107,140 +117,424 @@ def test_the_intact_start_is_marked_resumes_idles_pauses_and_resets_to_the_same_
         session.close()
 
 
-# --- 2. the opening through goals -------------------------------------------------------------------------------------
+# --- 2. the opening with free hands ----------------------------------------------------------------------------------
 class GoalRefused(ValueError):
     pass
 
 
-class GoalLive:
-    """The host opening's ``live`` (RAS, as ``DirectEpisode``) whose every motion is sent as EpisodeLoop goals.
+def _unit(v):
+    v = np.asarray(v, dtype=float)
+    return v / np.linalg.norm(v)
 
-    ``step`` returns an outcome in the engine's shape: ``accepted`` when every goal ended done, ``partial`` with the
-    engine's reason when one ended at contact, and raises ``GoalRefused`` (a ValueError, as a refused action does in
-    the scripts) when one was refused. Events are those of the ticks the goals ran.
+
+def _orient(axis, flat):
+    """The pose quaternion whose shaft (+z, toward the tip) is ``axis`` and whose flat (+x) is ``flat``."""
+    from scipy.spatial.transform import Rotation
+    z = _unit(axis)
+    x = _unit(np.asarray(flat, dtype=float) - (np.asarray(flat, dtype=float) @ z) * z)
+    return Rotation.from_matrix(np.column_stack([x, np.cross(z, x), z])).as_quat().tolist()
+
+
+class FreeHands:
+    """Both hands of a user, as EpisodeLoop goals only, aimed from the start's published ``openingPlan`` (RAS).
+
+    Every motion is one a hand can make from the published targets: bring an instrument to a stand-off above a target
+    along its axis, advance to depth, move along a polyline with apply held at hand speed, grasp at contact, release,
+    withdraw. Nothing reads the engine's authored cells; what the hand sees of progress is the view (cut seam edges,
+    body status, removed cells).
     """
 
-    def __init__(self, engine, scene, landmarks):
-        self.engine, self.scene, self.landmarks = engine, scene, landmarks
+    def __init__(self, engine, plan):
+        self.engine, self.plan = engine, plan
         self.loop = EpisodeLoop(engine)
-        self.phase, self.rows, self.attempts, self._view = 'approach', [], [], None
-        self.check = lambda: None
-        self.opening_declarations = None
-        self._events = []
-        self.kinds = Counter()
-        # The engine's own tick (a fork may have copied an observed tick of its parent).
+        self.events = []
+        self.log = []
+        # Where each hand rests between steps: its parked pose in the start.
+        self.parked = {side: {'position': list(engine.state['slots'][side]['position']),
+                              'quaternion': list(engine.state['slots'][side]['quaternion'])} for side in ('left', 'right')}
         engine.__dict__.pop('tick_uncommitted', None)
         tick = engine.tick_uncommitted
 
         def observed(action, **options):
             result = tick(action, **options)
-            self._events.extend(result.get('events', ()))
+            self.events.extend(result.get('events', ()))
             return result
         engine.tick_uncommitted = observed
 
-    @property
-    def view(self):
-        if self._view is None:
-            self._view = self.engine.view(include_history=False, _omit_fields=('displayFieldPoolsV1',))
-        return self._view
-
-    @property
-    def last(self):
-        return {'position': len(self.engine.actions), 'view': self.view}
-
-    def save(self, name):
-        self.loop.commit()
-
-    def command(self, name, **arguments):
-        if name != 'preview':
-            raise ValueError('Only preview is available')
-        return self.engine.preview(arguments['action'], include_view=False)
-
-    def _run(self, goal, ticks=6000):
+    # One goal, run until it ends: (status, reason).
+    def goal(self, goal, ticks=12000):
         slot = goal['slot']
-        ended = len(self.loop.ended)
-        between = len(self.loop.between)
+        ended, between = len(self.loop.ended), len(self.loop.between)
         self.loop.set_goal(goal)
         if goal['kind'] in ('exchange', 'extract'):
             row = self.loop.between[between] if len(self.loop.between) > between else None
             outcome = row['outcome'] if row else {'status': 'rejected', 'reason': 'EXCHANGE_NOT_RUN'}
-            self._events.extend(outcome.get('events', ()))
-            return 'done' if outcome['status'] != 'rejected' else 'refused', outcome.get('reason')
+            return ('done' if outcome['status'] != 'rejected' else 'refused'), outcome.get('reason')
         self.loop.run(until=lambda: slot not in self.loop.goals and slot not in self.loop.queued, ticks=ticks)
         if slot in self.loop.goals or slot in self.loop.queued:
             self.loop.cancel_goal(slot, reason='GOAL_TICK_BUDGET')
             return 'refused', 'GOAL_TICK_BUDGET'
         mine = [g for g in self.loop.ended[ended:] if g.goal['slot'] == slot]
-        last = mine[-1] if mine else None
-        return (last.status, last.reason) if last else ('done', None)
+        result = (mine[-1].status, mine[-1].reason) if mine else ('done', None)
+        self.log.append((goal['kind'], slot, result[0], result[1], mine[-1].ticks if mine else None))
+        return result
 
-    def _goals(self, action):
-        slot, op = action['slot'], action['operation']
-        parameters = dict(action.get('parameters') or {})
-        state = self.engine.state['slots'][slot]
-        poses = list(action.get('path') or ([action['pose']] if 'pose' in action else []))
-        duration = float(action.get('duration', .1))
-        if op == 'exchange':
-            return [{'kind': 'exchange', 'slot': slot, 'instrument': action['instrument']}]
-        if op in ('activate', 'deactivate', 'release'):
-            return [{'kind': op, 'slot': slot, **({'parameters': parameters} if parameters else {})}]
-        if op == 'place':
-            return [{'kind': 'place', 'slot': slot, 'pose': poses[-1], **({'parameters': parameters} if parameters else {})}]
-        if op in ('grasp', 'hold'):
-            return [{'kind': op, 'slot': slot, 'pose': pose, **({'parameters': parameters} if parameters else {})}
-                    for pose in poses] or [{'kind': op, 'slot': slot}]
-        if op in ('move', 'apply', 'withdraw'):
-            travel = sum(math.dist(a['position'], b['position']) for a, b in zip(
-                [{'position': state['position']}, *poses], poses))
-            speed = min(STEER_MAX_SPEED_MM_PER_S, max(.25, travel / max(duration, 1e-3)))
-            goals = [{'kind': 'move', 'slot': slot, 'pose': pose, 'apply': op == 'apply', 'speedMmPerSecond': speed,
-                      'angularDegPerSecond': 60., **({'parameters': parameters} if parameters else {})}
-                     for pose in poses]
-            if op == 'apply' and travel < 1e-6:
-                goals = [{'kind': 'apply', 'slot': slot, 'seconds': duration,
-                          **({'parameters': parameters} if parameters else {})}]
-            if op == 'withdraw':
-                goals.append({'kind': 'withdraw', 'slot': slot, 'distanceMm': 0.})
-            return goals
-        if op == 'inspect':
-            return []
-        raise GoalRefused(f'NOT_A_LIVE_COMMAND: {op}')
+    def must(self, goal, label, allowed=('done',)):
+        status, reason = self.goal(goal)
+        if status not in allowed:
+            raise GoalRefused(f'{label}: {reason or status}')
+        return status, reason
 
-    def step(self, label, action, *, allowed_partial=()):
-        self._events = []
-        self._view = None
-        status, reason, ran = 'accepted', None, 0
-        goals = self._goals(action)
-        for goal in goals:
-            ended, why = self._run(goal)
-            if ended == 'refused':
-                self._view = None
-                self.attempts.append({'label': label, 'action': action, 'status': 'rejected', 'reason': why})
-                raise GoalRefused(f'{label}: {why}')
-            ran += 1
-            if ended == 'partial':
-                status, reason = 'partial', why
-                break
-        self.loop.commit()
-        self._view = None
-        outcome = {'status': status, 'reason': reason, 'reasonCode': (reason or '').partition(':')[0] or None,
-                   'completedFraction': ran / max(1, len(goals)) if status == 'partial' else 1.,
-                   'events': list(self._events), 'stateId': self.engine.state_id}
-        self.rows.append({'label': label, 'status': status, 'reason': reason})
-        self.kinds.update(f"{label[:40]}|{e.get('kind')}" for e in self._events if e.get('kind') != 'quantum')
-        if status == 'partial' and (outcome['reasonCode'] or reason) not in allowed_partial \
-                and reason not in allowed_partial and not isinstance(allowed_partial, _Any):
-            raise GoalRefused(f'{label}: unexpected partial: {reason}')
-        return outcome
+    def slot(self, side):
+        return self.engine.state['slots'][side]
+
+    def pose(self, side):
+        return np.asarray(self.slot(side)['position'], dtype=float), list(self.slot(side)['quaternion'])
+
+    def exchange(self, side, tool):
+        if self.slot(side)['instrument'] != tool:
+            self.must({'kind': 'exchange', 'slot': side, 'instrument': tool}, f'select {tool}')
+
+    def bring(self, side, tool, point, axis, flat, *, parameters=None, standoff=4., exterior=30.):
+        """Select, place on the approach line ``exterior`` mm behind the stand-off, move to the stand-off."""
+        self.exchange(side, tool)
+        q = _orient(axis, flat)
+        stand = np.asarray(point, dtype=float) - _unit(axis) * standoff
+        self.must({'kind': 'place', 'slot': side, 'pose': {'position': (stand - _unit(axis) * exterior).tolist(),
+                                                           'quaternion': q},
+                   **({'parameters': dict(parameters)} if parameters else {})}, f'place {tool}')
+        self.must({'kind': 'move', 'slot': side, 'pose': {'position': stand.tolist(), 'quaternion': q},
+                   'speedMmPerSecond': 10.}, f'bring {tool} to the stand-off')
+        return q
+
+    def move(self, side, point, q, *, apply=False, speed=5., turn=60., parameters=None):
+        return self.goal({'kind': 'move', 'slot': side, 'pose': {'position': np.asarray(point, float).tolist(),
+                                                                 'quaternion': list(q)},
+                          'apply': apply, 'speedMmPerSecond': speed, 'angularDegPerSecond': turn,
+                          **({'parameters': dict(parameters)} if parameters else {})})
+
+    def shaft(self, side):
+        from scipy.spatial.transform import Rotation
+        return _unit(Rotation.from_quat(self.slot(side)['quaternion']).apply([0., 0., 1.]))
+
+    def lift_out(self, side, mm, *, apply=True):
+        """Back out along the shaft by ``mm`` (a cutting instrument keeps cutting on its way out of its own track)."""
+        p, q = self.pose(side)
+        return self.move(side, p - self.shaft(side) * mm, q, apply=apply, speed=5.)
+
+    def withdraw(self, side, label='withdraw'):
+        if self.slot(side)['active']:
+            self.must({'kind': 'deactivate', 'slot': side}, label + ': deactivate')
+        if self.slot(side)['inserted']:
+            self.must({'kind': 'withdraw', 'slot': side}, label)
+        self.goal({'kind': 'place', 'slot': side, 'pose': dict(self.parked[side])})   # back to its parked place
+
+    def body(self, name):
+        return self.engine.state['operativeExposureV1']['bodies'][name]
 
 
-class _Any:
-    def __contains__(self, item):
-        return True
+def _tangents(points, axis, reach=3):
+    points, n = np.asarray(points, dtype=float), _unit(axis)
+    last = len(points) - 1
+    ahead = points[np.minimum(np.arange(len(points)) + reach, last)] - points[np.maximum(np.arange(len(points)) - reach, 0)]
+    ahead -= np.outer(ahead @ n, n)
+    return ahead / np.linalg.norm(ahead, axis=1)[:, None]
+
+
+def scalpel_incision(hands):
+    """One stroke along the published incision line with apply held, the flat along the line. Between vertices the
+    blade travels (and turns) 0.3 mm shallower than the shallower vertex depth; at each vertex it dips straight down
+    to that vertex's published tip depth and rises again without turning (a turning blade sweeps 84 sin(angle / 4) mm
+    round its point per tick). A blade that meets something backs 1 mm out along its own track and goes on. Then any
+    stretch the view still shows attached is plunged vertex by vertex. The blade comes out with apply held."""
+    line = hands.plan['incisionLine']
+    points, depth, axis = np.asarray(line['pointsRasMm']), np.asarray(line['tipDepthMm']), _unit(line['axisRas'])
+    tangents = _tangents(points, axis)
+    stops = 0
+
+    def stroke(point, q, speed=5., turn=8.):
+        nonlocal stops
+        status, _ = hands.move('right', point, q, apply=True, speed=speed, turn=turn)
+        if status == 'partial':
+            stops += 1
+            here, now = hands.pose('right')
+            hands.move('right', here - hands.shaft('right') * 1., now, apply=True, speed=speed)
+            hands.move('right', point - axis * 1., q, apply=True, speed=speed, turn=turn)
+
+    q = hands.bring('right', 'scalpel', points[0], axis, tangents[0])
+    stroke(points[0] + axis * depth[0], q, 3.)
+    for k in range(len(points) - 1):
+        travel = min(depth[k], depth[k + 1]) - .3
+        stroke(points[k] + axis * travel, q)
+        q = _orient(axis, tangents[k + 1])
+        stroke(points[k + 1] + axis * travel, q)
+        stroke(points[k + 1] + axis * depth[k + 1], q)
+    hands.lift_out('right', depth[-1] + 4.)
+    hands.withdraw('right', 'withdraw the scalpel')
+    passes = 0
+    for _ in range(2):
+        source = hands.engine.scene.properties['operativeExposureV1']['bodies']['scalp']['seamEdges']
+        cut = set(hands.body('scalp')['cut'])   # the view draws the cut stretch of the line
+        if len(cut) == len(source):
+            break
+        passes += 1
+        uncut = hands.engine.scene.points(np.asarray([source[i] for i in range(len(source)) if i not in cut]).ravel())
+        uncut = uncut.reshape(-1, 2, 3).mean(axis=1)
+        lateral = points - np.outer(points @ axis, axis)
+        marks = sorted({int(np.argmin(np.linalg.norm(lateral - (u - (u @ axis) * axis), axis=1))) for u in uncut})
+        for k in marks:
+            # Where the line turns a corner the flat can lie along the bridge left there: angle it across (45 deg).
+            flat = np.cos(math.pi / 4) * tangents[k] + np.sin(math.pi / 4) * np.cross(axis, tangents[k])
+            q = hands.bring('right', 'scalpel', points[k], axis, flat)
+            stroke(points[k] + axis * depth[k], q, 3.)
+            hands.lift_out('right', depth[k] + 4.)
+            hands.withdraw('right', 'withdraw the scalpel')
+    return {'stops': stops, 'secondPasses': passes, 'cut': len(hands.body('scalp')['cut']),
+            'status': hands.body('scalp')['status']}
+
+
+def _hinge_turn(grip):
+    """The rotation about the hinge axis that carries the grip along its published path (sign from the path)."""
+    from scipy.spatial.transform import Rotation
+    axis, origin = _unit(grip['hingeAxisRas']), np.asarray(grip['hingeOriginRasMm'])
+    a, b = np.asarray(grip['pathRasMm'][0]) - origin, np.asarray(grip['pathRasMm'][1]) - origin
+    sign = 1. if np.cross(a, b) @ axis > 0 else -1.
+    return lambda deg: Rotation.from_rotvec(axis * sign * math.radians(deg))
+
+
+def reflect_sheet(hands, name, grip_key, *, cap_deg=70.):
+    """Grasp the sheet at its published grip, carry the grip along its published path to the reflected angle, set the
+    retaining stay at the published point with the other hand's clip applier, release, withdraw both."""
+    from scipy.spatial.transform import Rotation
+    grip = hands.plan[grip_key]
+    down = -_unit(grip['outwardRas'])
+    point = np.asarray(grip['pointRasMm'])
+    q = hands.bring('right', 'membrane_forceps', point, down, grip['hingeAxisRas'],
+                    parameters={'jawOpeningMm': 0., 'forceN': 1.2})
+    status, reason = hands.goal({'kind': 'grasp', 'slot': 'right', 'pose': {'position': point.tolist(),
+                                                                            'quaternion': q}})
+    if hands.body(name)['heldBy'] != 'right':
+        raise GoalRefused(f'grasp {name}: {reason or status}')
+    offset = hands.pose('right')[0] - point
+    turn = _hinge_turn(grip)
+    for deg, target in zip(grip['pathDeg'][1:], grip['pathRasMm'][1:]):
+        turned = (turn(min(deg, cap_deg)) * Rotation.from_quat(q)).as_quat().tolist()
+        # The held grip is the hand less its offset at the grasp (the law's gripOffsetMm, not turned).
+        status, reason = hands.move('right', np.asarray(target) + offset, turned, speed=10.)
+        if status != 'done':
+            raise GoalRefused(f'reflect {name} to {deg:g} degrees: {reason or status}')
+    stay = np.asarray(grip['stayRasMm'])
+    stay_axis = -_unit(turn(grip['reflectDeg']).apply(grip['outwardRas']))
+    flat = np.cross(stay_axis, grip['hingeAxisRas'])
+    sq = hands.bring('left', grip['stayTool'], stay, stay_axis, flat, parameters={'jawOpeningMm': 0.}, standoff=3.)
+    status, reason = hands.move('left', stay + stay_axis * 1., sq, apply=True, speed=2.)
+    placed = any(o['kind'] == 'retaining-stay' and o['body'] == name
+                 for o in hands.engine.state['operativeExposureV1']['objects'])
+    if not placed:
+        raise GoalRefused(f'retaining stay on {name}: {reason or status}')
+    hands.lift_out('left', 4., apply=False)
+    hands.withdraw('left', 'withdraw the clip applier')
+    hands.must({'kind': 'release', 'slot': 'right'}, f'release the supported {name}')
+    hands.lift_out('right', 4., apply=False)
+    hands.withdraw('right', 'withdraw the forceps')
+    return {'angleDeg': round(math.degrees(hands.body(name)['angleRad']), 1), 'status': hands.body(name)['status']}
+
+
+def reflect_scalp(hands):
+    return reflect_sheet(hands, 'scalp', 'flapGrip')
+
+
+def reflect_dura(hands):
+    return reflect_sheet(hands, 'dura', 'duraGrip', cap_deg=0.)
+
+
+def _perpendicular(axis):
+    a = _unit(axis)
+    return _unit(np.cross(a, [1., 0., 0.] if abs(a[0]) < .9 else [0., 1., 0.]))
+
+
+# The stops of a running bone cutter in stock: hold it running there and go on. Any other stop ends the advance.
+CUTTING_IN_PROGRESS = ('BONE_CUTTING_IN_PROGRESS', 'OPERATIVE_KERF_FEED_REQUIRES_CUTTING_DWELL')
+
+
+def _advance_cutting(hands, side, target, q, *, speed, dwell=.5, attempts=400):
+    """Advance with apply held toward ``target``; where the cutter stops in stock, hold it running there, go on."""
+    for _ in range(attempts):
+        status, reason = hands.move(side, target, q, apply=True, speed=speed)
+        if status == 'done':
+            return 'done', None
+        if status != 'partial' or (reason or '').partition(':')[0] not in CUTTING_IN_PROGRESS:
+            return status, reason
+        stuck = hands.goal({'kind': 'apply', 'slot': side, 'seconds': dwell})
+        if stuck[0] == 'refused':
+            return stuck
+    return 'partial', 'NO_PROGRESS'
+
+
+BURR = {'rpm': 60000., 'forceN': 7., 'duty': .8}
+ROUTER = {'rpm': 80000., 'forceN': 20., 'duty': 1.}
+
+
+def burr_hole(hands):
+    """The cranial drill on the published port's axis, from just above the outer table to the port's depth."""
+    port = hands.plan['burrPorts'][0]
+    centre, axis = np.asarray(port['centerRasMm']), _unit(port['axisRas'])
+    end = centre + axis * (port['depthMm'] + .5 - port['burrRadiusMm'])
+    q = hands.bring('right', 'cranial_drill', centre - axis * 1.3, axis, _perpendicular(axis), parameters=BURR)
+    hands.must({'kind': 'activate', 'slot': 'right', 'parameters': BURR}, 'start the drill')
+    status, reason = _advance_cutting(hands, 'right', end, q, speed=.5)
+    hands.must({'kind': 'deactivate', 'slot': 'right'}, 'stop the drill')
+    hands.lift_out('right', port['depthMm'] + 6., apply=False)
+    hands.withdraw('right', 'withdraw the drill')
+    if status != 'done':
+        raise GoalRefused(f'burr hole: {reason or status}')
+    return {'removedCells': len(hands.engine.state['removed'])}
+
+
+def kerf(hands):
+    """The guarded craniotome down the burr hole to the published guarded course's first point, then along it."""
+    course = hands.plan['kerfCourse']
+    path, axis = np.asarray(course['guardedPathRasMm']), _unit(course['axisRas'])
+    back = lambda k: path[max(k - 1, 0)] - path[min(k + 1, len(path) - 1)]   # the foot trails: +x against travel
+    q = hands.bring('right', 'craniotome', path[0], axis, back(0), parameters=ROUTER, standoff=20.)
+    hands.must({'kind': 'activate', 'slot': 'right', 'parameters': ROUTER}, 'start the craniotome')
+    status, reason = _advance_cutting(hands, 'right', path[0], q, speed=1.)
+    if status != 'done':
+        raise GoalRefused(f'seat the guarded cutter: {reason or status}')
+    stalls = 0
+    for k in range(1, len(path), 4):
+        q = _orient(axis, back(k))
+        status, reason = _advance_cutting(hands, 'right', path[k], q, speed=.3, dwell=1.5, attempts=40)
+        if status != 'done':
+            stalls += 1
+            if stalls > 8:
+                raise GoalRefused(f'kerf at {k} of {len(path)}: {reason or status}')
+    status, reason = _advance_cutting(hands, 'right', path[-1], q, speed=.3, dwell=1.5, attempts=40)
+    hands.must({'kind': 'deactivate', 'slot': 'right'}, 'stop the craniotome')
+    hands.lift_out('right', 20., apply=False)
+    hands.withdraw('right', 'withdraw the craniotome')
+    return {'bone': hands.body('bone')['status'], 'stalls': stalls}
+
+
+def park_bone(hands):
+    """The bone flap holder closes on the published grip, lifts, carries the flap by park - rest and releases."""
+    grip = hands.plan['boneGrip']
+    out, point = _unit(grip['outwardRas']), np.asarray(grip['pointRasMm'])
+    params = {'jawOpeningMm': 0., 'forceN': 1.5}
+    q = hands.bring('left', 'bone_flap_holder', point, -out, _perpendicular(out), parameters=params)
+    for push in (0., .0625, .125, .25, .375, .5):
+        hands.move('left', point - out * push, q, apply=True, speed=1.)
+        hands.goal({'kind': 'grasp', 'slot': 'left'})
+        if hands.body('bone')['heldBy'] == 'left':
+            break
+    else:
+        raise GoalRefused('bone flap holder: no purchase at the published grip')
+    here = hands.pose('left')[0]
+    shift = np.asarray(grip['parkCenterRasMm']) - np.asarray(grip['restCenterRasMm'])
+    lift = max(0., shift @ out) + 10.
+    for target, speed in ((here + out * lift, 5.), (here + shift + out * (lift - shift @ out), 10.),
+                          (here + shift, 2.)):
+        status, reason = hands.move('left', target, q, speed=speed)
+        if status != 'done':
+            raise GoalRefused(f'carry the bone flap: {reason or status}')
+    hands.must({'kind': 'release', 'slot': 'left'}, 'release the parked bone flap')
+    hands.lift_out('left', 6., apply=False)
+    hands.withdraw('left', 'withdraw the bone flap holder')
+    return {'bone': hands.body('bone')['status']}
+
+
+def dural_opening(hands):
+    """Closed dural scissors along the published dural seam, dipping to each vertex's deepest dura."""
+    line = hands.plan['duralSeam']
+    points, axis = np.asarray(line['pointsRasMm']), _unit(line['axisRas'])
+    depth = np.asarray(line['thicknessMm']) - .5
+    tangents = _tangents(points, axis)
+    closed = {'jawOpeningMm': 0.}
+    q = hands.bring('right', 'dural_scissors', points[0], axis, tangents[0], parameters=closed)
+    stops = 0
+    for k in range(len(points)):
+        if k:
+            q = _orient(axis, tangents[k])
+            status, _ = hands.move('right', points[k] + axis * .2, q, apply=True, speed=3., turn=20.)
+        status, _ = hands.move('right', points[k] + axis * depth[k], q, apply=True, speed=2.)
+        stops += status == 'partial'
+        hands.move('right', points[k] + axis * .2, q, apply=True, speed=2.)
+    hands.lift_out('right', 6., apply=False)
+    hands.withdraw('right', 'withdraw the dural scissors')
+    for _ in range(2):
+        source = hands.engine.scene.properties['operativeExposureV1']['bodies']['dura']['seamEdges']
+        cut = set(hands.body('dura')['cut'])
+        if len(cut) == len(source):
+            break
+        uncut = hands.engine.scene.points(np.asarray([source[i] for i in range(len(source)) if i not in cut]).ravel())
+        uncut = uncut.reshape(-1, 2, 3).mean(axis=1)
+        lateral = points - np.outer(points @ axis, axis)
+        for k in sorted({int(np.argmin(np.linalg.norm(lateral - (u - (u @ axis) * axis), axis=1))) for u in uncut}):
+            flat = np.cos(math.pi / 4) * tangents[k] + np.sin(math.pi / 4) * np.cross(axis, tangents[k])
+            q = hands.bring('right', 'dural_scissors', points[k], axis, flat, parameters=closed)
+            hands.move('right', points[k] + axis * depth[k], q, apply=True, speed=2.)
+            hands.lift_out('right', 6., apply=False)
+            hands.withdraw('right', 'withdraw the dural scissors')
+    return {'stops': stops, 'cut': len(hands.body('dura')['cut']), 'dura': hands.body('dura')['status']}
+
+
+def declare_patch(hands):
+    """At the declaration state (dura open, both hands withdrawn, no holds, lattice quiescent) the desktop ends the
+    episode and steps the integrated set's patch part (configure actions, as practice-input.ts integratedNextAction
+    builds them); a new episode then starts on the configured state."""
+    _scripts()
+    from integrated_rehearsal import patch_centre, patch_declarations, setup_blockers
+    landmarks = json.loads((INTACT.parent / 'landmarks.json').read_text())
+    hands.loop.commit()
+    blockers = setup_blockers(hands.engine, landmarks)
+    if blockers:
+        raise GoalRefused('NOT_A_DECLARATION_STATE: ' + ', '.join(blockers))
+    hands.loop.close()
+    centre, rule = patch_centre(hands.engine, landmarks)
+    actions, notes = patch_declarations(hands.engine, centre)
+    for action in actions:
+        outcome = hands.engine.step(action)
+        if outcome['status'] != 'accepted':
+            raise GoalRefused(f"configure {sorted(k for k in action if k not in ('slot', 'operation'))}: "
+                              f"{outcome.get('reason')}")
+    hands.loop = EpisodeLoop(hands.engine)
+    hands.patch = {'centre': [round(float(v), 2) for v in centre], 'rule': rule}
+    return {'declared': [next(k for k in a if k not in ('slot', 'operation', 'duration')) for a in actions],
+            'notes': [n['item'] for n in notes], 'centre': hands.patch['centre']}
+
+
+def cusa_cut(hands):
+    """The CUSA brought down the outward axis onto the declared patch centre, switched on, a stroke into cortex."""
+    patch = getattr(hands, 'patch', None)
+    if patch is None:   # not declared: the patch centre by the same rule
+        _scripts()
+        from integrated_rehearsal import patch_centre
+        landmarks = json.loads((INTACT.parent / 'landmarks.json').read_text())
+        patch = {'centre': patch_centre(hands.engine, landmarks)[0]}
+    centre = np.asarray(patch['centre'])
+    out = -_unit(hands.plan['incisionLine']['axisRas'])
+    before = len(hands.engine.state['removed'])
+    off = {'amplitude': 0., 'aspiration': 0.}
+    q = hands.bring('right', 'cusa', centre + out * 1., -out, _perpendicular(out), parameters=off, standoff=10.)
+    hands.move('right', centre + out * 1., q, speed=2.)
+    on = {'amplitude': 1., 'aspiration': .5}
+    hands.must({'kind': 'activate', 'slot': 'right', 'parameters': on}, 'switch the CUSA on')
+    status, reason = hands.move('right', centre - out * 1.5, q, apply=True, speed=.5, parameters=on)
+    hands.withdraw('right', 'withdraw the CUSA')
+    names = {region['id']: region['name'] for region in hands.engine.scene.regions}
+    removed = Counter(names[int(hands.engine.scene.labels.flat[cell])] for cell in hands.engine.state['removed'][before:])
+    cortex = {k: v for k, v in removed.items() if k not in COVERING_LAYERS}
+    if not cortex:
+        raise GoalRefused(f'CUSA: no cortex reached ({reason or status}); removed {dict(removed)}')
+    return {'removedCells': dict(cortex), 'stroke': status}
+
+
+# The layers over the cortex (scalp, its galea, skull, dura): what the CUSA removes there is not a cortical cut.
+COVERING_LAYERS = ('Scalp skin', 'Subcutaneous tissue and galea', 'Skull cortical bone', 'Diploe', 'Dura (assumed)')
 
 
 def _family(engine):
-    """The state families the opening steps change: exposure bodies and objects, removed cells, cuts, events."""
+    """The state families the opening steps change: exposure bodies and objects, removed cells, cuts."""
     view = engine.view(include_history=False, _omit_fields=('displayFieldPoolsV1',))
     bodies = {name: {k: body.get(k) for k in ('status', 'cutCount', 'heldBy')} | {'angle': round(body['angleRad'], 3)}
               for name, body in view['operativeExposureV1']['bodies'].items()}
@@ -248,146 +542,79 @@ def _family(engine):
     names = {region['id']: region['name'] for region in engine.scene.regions}
     removed = Counter(names.get(int(label), 'empty') for label in engine.scene.labels.ravel()[engine.state['removed']])
     return {'bodies': bodies, 'objects': dict(objects), 'removed': dict(removed),
-            'cuts': len(engine.state.get('cuts', ())), 'separated': len(engine.state.get('separatedAttachments', ()))}
+            'declared': sorted(k for k in ('tissueMechanicsV4', 'embeddedVesselsV1', 'membranesV1') if k in engine.state)}
 
 
-def _held(engine, slot):
-    from resectionlab.surgical_episode_loop import _holding
-    return _holding(engine, slot)
+def _settle(hands):
+    """After a step that stopped: release what is held (a sheet within 2 degrees of its bed is seated), switch off,
+    come out along the shaft and withdraw both hands."""
+    for side in ('right', 'left'):
+        slot = hands.slot(side)
+        if slot['active']:
+            hands.goal({'kind': 'deactivate', 'slot': side})
+        if side in hands.engine.state['holds'] or any(b['heldBy'] == side for b in
+                                                      hands.engine.state['operativeExposureV1']['bodies'].values()):
+            hands.goal({'kind': 'release', 'slot': side})
+        if hands.slot(side)['inserted']:
+            hands.lift_out(side, 8., apply=False)
+            hands.goal({'kind': 'withdraw', 'slot': side})
+        hands.goal({'kind': 'place', 'slot': side, 'pose': dict(hands.parked[side])})
+
+
+# The opening, in order, each from the published targets only.
+OPENING = [('scalpel incision along the published line', scalpel_incision),
+           ('scalp reflected on a retaining stay', reflect_scalp),
+           ('cranial drill at the published burr-hole port', burr_hole),
+           ('craniotome along the published guarded kerf course', kerf),
+           ('bone flap holder lifts and parks the flap', park_bone),
+           ('dural scissors along the published dural seam', dural_opening),
+           ('membrane forceps reflect the dura on a stay', reflect_dura),
+           ('tissue patch declared at the declaration state', declare_patch),
+           ('CUSA cut on the exposed cortex', cusa_cut)]
 
 
 def _opening():
-    """Run the opening once on a fork of the resumed start (cached for the step tests)."""
+    """Run the opening once on a fork of the resumed start (cached). A step that stops leaves the sequence where it
+    is (hands settled); each later step is then probed from that furthest state on its own fork."""
     if 'opening' in _CACHE:
         return _CACHE['opening']
-    _scripts()
-    from host_rehearsal_actions import (_burr, _incise_dura, _kerf, _park_bone, _reflect_dura, _reflect_scalp,
-                                        chained, column_top, enter_scalp, hands, incise_scalp)
-    from glioma_walkthrough_actions import seam_course
-    from host_rehearsal_frame import TableEpisode
-    landmarks = json.loads((INTACT.parent / 'landmarks.json').read_text())
+    from resectionlab.core import thaw_json
     session = BridgeSession(Path(tempfile.mkdtemp()))
     try:
         identity, _ = _resume(session)
+        plan = thaw_json(session.cases[identity].case.metadata['integrated_rehearsal']['openingPlan'])
         engine = session.surgical_sessions[identity][1].fork()
     finally:
         session.close()
-    steps = []
-
-    class Hands:
-        """The live, table frame and hands of one engine (the sequence, or a fork of its furthest state)."""
-
-        def __init__(self, engine):
-            self.engine = engine
-            self.live = GoalLive(engine, engine.scene, landmarks)
-            self.table = TableEpisode(self.live)
-            self.left, self.right = hands(self.table)
-
-    main = Hands(engine)
-    course = chained(seam_course(main.table.scene, 'scalp'))
-
-    def record(name, tool, run, at):
-        engine, live = at.engine, at.live
-        before = _family(engine)
-        started = time.perf_counter()
-        row = {'step': name, 'tool': tool, 'from': 'sequence' if at is main else 'fork of the furthest state'}
+    main, steps, blocked = FreeHands(engine, plan), [], False
+    for name, run in OPENING:
+        hands = main
+        if blocked:
+            main.loop.commit()
+            hands = FreeHands(main.engine.fork(), plan)
+        before, clock, started = _family(hands.engine), hands.engine.state['elapsedSeconds'], time.perf_counter()
+        row = {'step': name, 'from': 'sequence' if hands is main else 'fork of the furthest state'}
         try:
-            run(at)
-            row['outcome'] = 'EFFECT'
+            row.update(outcome='EFFECT', result=run(hands))
         except GoalRefused as error:
             row.update(outcome='REFUSED', reason=str(error))
-        except ValueError as error:   # the motion's own check (a law outcome the script refuses to continue on)
-            row.update(outcome='STOPPED', reason=str(error))
+            if hands is main:
+                _settle(hands)
+        hands.loop.commit()
         row['wallSeconds'] = round(time.perf_counter() - started, 1)
-        if row['outcome'] != 'EFFECT' and at is main:
-            # A stopped step leaves its hands as they are; park them (goals) so the next step starts withdrawn.
-            for hand in (at.left, at.right):
-                if engine.state['slots'][hand.side]['active']:
-                    live.step('Deactivate after the stopped step', {'slot': hand.side, 'operation': 'deactivate'})
-                if hand.side in engine.state['holds'] or _held(engine, hand.side):
-                    live.step('Release after the stopped step', {'slot': hand.side, 'operation': 'release'})
-                if engine.state['slots'][hand.side]['inserted']:
-                    try:
-                        hand.withdraw('Withdraw after the stopped step')
-                    except GoalRefused:   # the route is blocked: retract along the shaft instead
-                        row.setdefault('recovery', []).append(
-                            live._run({'kind': 'withdraw', 'slot': hand.side, 'distanceMm': 50.}))
-                        live.loop.commit()
-        after = _family(engine)
+        row['simSeconds'] = round(hands.engine.state['elapsedSeconds'] - clock, 2)
+        after = _family(hands.engine)
         row['changed'] = {k: [before[k], after[k]] for k in after if before[k] != after[k]}
-        if row['outcome'] == 'EFFECT' and not row['changed']:
-            row['outcome'] = 'NO_EFFECT'
-        row['stateId'] = engine.state_id
-        row['events'] = dict(live.kinds)
-        live.kinds.clear()
+        row['injury'] = dict(Counter(e['kind'] for e in hands.events if e.get('kind') in ('contusion', 'laceration')))
+        row['stateId'] = hands.engine.state_id
+        hands.events.clear()
         steps.append(row)
-        print(json.dumps({k: row[k] for k in ('step', 'outcome', 'wallSeconds')} | {'reason': row.get('reason')}),
+        print(json.dumps({k: row.get(k) for k in ('step', 'outcome', 'reason', 'wallSeconds', 'simSeconds')}),
               flush=True)
-        return row
-
-    def incision(at):
-        at.live.scalp_angle = enter_scalp(at.right, course)
-        incise_scalp(at.right, course, at.live.scalp_angle)
-
-    def clip_on_scalp_edge(at):
-        # The incised edge at the skin surface, where a Raney clip closes on the scalp.
-        x, y, _ = course[len(course) // 8]
-        top = column_top(at.table.scene, x, y)
-        at.left.prepare('raney_clip_applier', [x, y, top + 8.], parameters={'jawOpeningMm': 0.})
-        at.left.action('Clip the incised scalp edge', 'apply', .35, at=[x, y, top - .5],
-                       parameters={'jawOpeningMm': 0.})
-        at.left.withdraw('Withdraw the clip applier')
-
-    def elevate(at):
-        point = np.asarray(course[len(course) // 3])
-        at.right.prepare('periosteal_elevator', point + [0., 0., 8.])
-        at.right.action('Elevate the pericranium at the incision', 'apply', .5, at=point.tolist())
-        at.right.withdraw('Withdraw the elevator')
-
-    def cusa(at):
-        from resectionlab.surgical_patch_centre import registered_sites
-        site = next(iter(registered_sites(at.engine.scene, landmarks, engine=at.engine)), None)
-        if site is None:
-            raise GoalRefused('CUSA: no registered pia site inside the dural opening')
-        point = at.table.frame.point(site[0])
-        at.right.prepare('cusa', [point[0], point[1], point[2] + 12.], parameters={'amplitude': 0., 'aspiration': 0.})
-        at.right.action('Descend to the cortex', 'move', 1., at=[point[0], point[1], point[2] + 1.])
-        at.right.action('Activate CUSA', 'activate', parameters={'amplitude': 1., 'aspiration': .5})
-        at.right.action('CUSA stroke into the cortex', 'apply', 1., at=[point[0], point[1], point[2] - 1.],
-                        parameters={'amplitude': 1., 'aspiration': .5})
-        at.right.action('Deactivate CUSA', 'deactivate')
-
-    def law(function):
-        return lambda at: function(at.table, landmarks, at.left, at.right)
-
-    plan = [('scalpel incision along the authored line', 'scalpel', incision),
-            ('clip applier on the scalp edge', 'raney_clip_applier', clip_on_scalp_edge),
-            ('periosteal elevation', 'periosteal_elevator', elevate),
-            ('scalp reflected on a retaining stay', 'membrane_forceps', law(_reflect_scalp)),
-            ('cranial drill at the burr-hole port', 'cranial_drill', law(_burr)),
-            ('craniotome kerf from the port', 'craniotome', law(_kerf)),
-            ('bone flap holder lifts and parks the flap', 'bone_flap_holder', law(_park_bone)),
-            ('dural scissors along the seam', 'dural_scissors', law(_incise_dura)),
-            ('membrane forceps reflect the dura', 'membrane_forceps', law(_reflect_dura)),
-            ('CUSA cut on the exposed cortex', 'cusa', cusa)]
-    budget = float(os.environ.get('SANDBOX_INTACT_BUDGET_S', '3600'))
-    started = time.perf_counter()
-    blocked = False
-    for name, tool, run in plan:
-        if time.perf_counter() - started > budget:
-            steps.append({'step': name, 'tool': tool, 'outcome': 'NOT_RUN', 'reason': 'wall budget spent'})
-            continue
-        at = main
-        if blocked:
-            # An earlier stage did not finish: probe this tool from the furthest state reached, hands withdrawn.
-            main.live.loop.commit()
-            at = Hands(main.engine.fork())
-        row = record(name, tool, run, at)
-        if at is not main:
-            at.live.loop.close()
-        blocked = blocked or (row['outcome'] != 'EFFECT' and tool in ('scalpel', 'membrane_forceps', 'cranial_drill',
-                                                                       'craniotome', 'bone_flap_holder', 'dural_scissors'))
-    main.live.loop.close()
+        if hands is not main:
+            hands.loop.close()
+        blocked = blocked or row['outcome'] != 'EFFECT'
+    main.loop.close()
     _CACHE['opening'] = steps
     out = os.environ.get('SANDBOX_INTACT_OUT')
     if out:
@@ -396,36 +623,40 @@ def _opening():
     return steps
 
 
-# The pinned classes on PTNT_9458 corridor 1 (December 13): (outcome, reason fragment, family that changed).
-# The scalpel cuts 664 of the scalp's 1286 seam edges and is then stopped by the closed-access depth guard: its
-# footprint (``accessDepthFootprintMm`` 26 mm) is centred on the dura's rest centre, 5.0 mm from the craniotomy centre,
-# so 168 seam edges outside the bone flap lie inside it, below the dural plane (a law to revise, not the preparation).
-# Every later tool is probed from that furthest state; their refusals are the stage guards of an unfinished incision.
+# The pinned steps on PTNT_9458 corridor 1 (December 13), free hands from the published targets:
+# (outcome, reason fragment, family that changed, cause). Wall and simulated seconds are in SANDBOX_INTACT_OUT.
 STEPS = {
-    'scalpel incision along the authored line': ('REFUSED', 'OPERATIVE_INTRACRANIAL_ACCESS_CLOSED', 'bodies'),
-    # No scalp vascular port: the host declares no scalp vessel evidence, so none is authored (nothing invented).
-    'clip applier on the scalp edge': ('NO_EFFECT', '', None),
-    # No periosteal attachments are authored on host scenes.
-    'periosteal elevation': ('REFUSED', 'MISSING_ATTACHMENT_PROPERTIES', None),
-    'scalp reflected on a retaining stay': ('REFUSED', 'OPERATIVE_BODY_STILL_ATTACHED', None),
-    # The burr plunges through the attached scalp (cells removed) and stops at bone: the scalp is not reflected.
-    'cranial drill at the burr-hole port': ('REFUSED', 'OPERATIVE_SKULL_COVERED', 'removed'),
-    'craniotome kerf from the port': ('REFUSED', 'OPERATIVE_SKULL_COVERED', None),
-    'bone flap holder lifts and parks the flap': ('STOPPED', 'OPERATIVE_BODY_STILL_ATTACHED', None),
-    'dural scissors along the seam': ('STOPPED', 'no clear depth', None),
-    'membrane forceps reflect the dura': ('REFUSED', 'UNSUPPORTED_MATERIAL', None),
-    'CUSA cut on the exposed cortex': ('REFUSED', 'UNSUPPORTED_MATERIAL', None),
+    'scalpel incision along the published line': ('EFFECT', '', 'bodies', 'scalp incised, every seam edge cut'),
+    # The scalp's fold sweeps its far rim, 9-18 mm below the hinge on this curved head, outward into the retained
+    # scalp across the incision between 2 and 10 degrees: no grip path avoids it (the flap's pose is one angle).
+    'scalp reflected on a retaining stay': ('REFUSED', 'OPERATIVE_CARRIED_BODY_COLLISION', None,
+                                            'authored structure: the scalp fold meets retained scalp'),
+    # Probed from the incised state with the scalp attached: each stops at the layer still in its way. Injury mode is
+    # declared, so an instrument pushed through attached scalp lacerates it on the way (the drill's materials are bone).
+    'cranial drill at the published burr-hole port': ('REFUSED', 'OPERATIVE_SKULL_COVERED', 'removed', 'stage'),
+    'craniotome along the published guarded kerf course': ('REFUSED', 'SHAFT_COLLISION', 'removed',
+                                                           'stage: no burr hole to seat the guard in'),
+    'bone flap holder lifts and parks the flap': ('REFUSED', 'no purchase', None, 'stage: the flap is attached'),
+    'dural scissors along the published dural seam': ('REFUSED', 'UNSUPPORTED_MATERIAL', 'removed',
+                                                      'stage: scalp and bone over the dura'),
+    'membrane forceps reflect the dura on a stay': ('REFUSED', 'UNSUPPORTED_MATERIAL', 'removed',
+                                                    'stage: scalp and bone over the dura'),
+    'tissue patch declared at the declaration state': ('REFUSED', 'NOT_A_DECLARATION_STATE: dura not open', None,
+                                                       'stage'),
+    'CUSA cut on the exposed cortex': ('REFUSED', 'no cortex reached', 'removed',
+                                       'stage: the CUSA aspirates attached scalp and stops at bone'),
 }
 
 
 @needs_intact
-def test_the_opening_through_live_goals_is_pinned_step_by_step():
+def test_the_opening_with_free_hands_from_the_published_targets_is_pinned_step_by_step():
     steps = _opening()
     assert [row['step'] for row in steps] == list(STEPS)
     for row in steps:
-        outcome, reason, family = STEPS[row['step']]
-        assert row['outcome'] == outcome and reason in row.get('reason', ''), row
+        outcome, reason, family, _ = STEPS[row['step']]
+        assert row['outcome'] == outcome and reason in (row.get('reason') or ''), row
         if family is not None:
             assert family in row['changed'], row
     incision = steps[0]['changed']['bodies'][1]['scalp']
-    assert incision['status'] == 'attached' and incision['cutCount'] > 600
+    assert incision['status'] == 'incised' and incision['cutCount'] == 1286
+    assert not steps[0]['injury']   # the blade only ever cut its own line

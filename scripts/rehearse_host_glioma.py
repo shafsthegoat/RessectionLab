@@ -1037,6 +1037,8 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
     if PIAL_BOUNDARY not in properties:
         raise ValueError('INTACT_START_REQUIRES_REGISTERED_PIA')
     plan = json.loads(json.dumps(marked['openingPlan'], default=dict))
+    # The source study the host rehearsal was derived from (its derived case id less the rehearsal suffix).
+    patient = case.case_id.split('-OPERATIVE-REHEARSAL')[0]
     del case
     configuration_bytes = CONFIGURATION.read_bytes()
     configuration = json.loads(configuration_bytes)
@@ -1088,6 +1090,8 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
         'kind': 'intact',
         'stage': INTACT_STAGE,
         'label': marked['label'],
+        'patientId': patient,
+        'startFile': 'intact-start.ressectionlab',
         'source': str(source),
         'caseHash': live.case_hash,
         'sceneId': live.scene.identity,
