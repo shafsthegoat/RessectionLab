@@ -57,7 +57,7 @@ const NumericMap& defaults() {
         {"maxSubsteps", 16.},
         {"regionMarginMm", 8.},
         {"retainedFilmMm", .05},
-        {"sealStrengthNPerMm", .0508375},
+        {"sealStrengthNPerMm", .0530847},   // Q3: E4a, three groups (physics_world.SEAL_STRENGTH_N_PER_MM)
         {"venousPressureMmHg", 10.},
         {"woundJoinMm", 2.},
     };
@@ -340,10 +340,12 @@ void Fluid::save(Writer& w) const {
         w.i64(cell);
         w.f64(x);
     }
+    w.u64(coupled_.size());
+    for (auto c : coupled_) w.u8(c);
 }
 
 void Fluid::load(Reader& r, std::uint32_t version) {
-    if (version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid version");
+    if (version != VERSION && version != 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid version");
     for (auto& v : declared_) v = r.i64();
     liquid_.clear();
     for (auto n = r.count(32); n; --n) {
@@ -384,9 +386,17 @@ void Fluid::load(Reader& r, std::uint32_t version) {
         heads_.push_back({cell, r.f64()});
     }
     std::sort(heads_.begin(), heads_.end());
+    coupled_.clear();
+    if (version >= 2)
+        for (auto n = r.count(1); n; --n) {
+            const auto c = r.u8();
+            if (c > 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid coupling");
+            coupled_.push_back(c);
+        }
 }
 
 void Fluid::restored(World&) {
+    coupledEpoch_ = coupledRevision_ = ~std::uint64_t(0);
     regionValid_ = false;
     rest_ = false;
     published_ = false;
@@ -824,8 +834,33 @@ void Fluid::after_families(World& world, double dt) {
     velocity_ = vmax;
     rest_ = !moved && !sourcing;
     restRevision_ = world.find<MaterialGrid>()->revision();
+    const double c0 = now_ms();
+    couple_immersion(world);
+    timing_.coupleMs = now_ms() - c0;
     annotate(world);
     timing_.ms = now_ms() - t0;
+}
+
+void Fluid::couple_immersion(World& world) {
+    auto* soft = world.find<Soft>();
+    const auto* grid = world.find<MaterialGrid>();
+    if (!soft || !grid) return;
+    if (liquidEpoch_ == coupledEpoch_ && grid->revision() == coupledRevision_) return;
+    coupledEpoch_ = liquidEpoch_;
+    coupledRevision_ = grid->revision();
+    if (coupled_.size() != soft->region_count()) coupled_.resize(soft->region_count(), 0);
+    const bool csf = ledger_.declared[CSF] > 0;
+    for (std::size_t r = 0; r < soft->region_count(); ++r) {
+        if (!(soft->region_input(static_cast<int>(r)).immersionDensityKgPerM3 > 0.)) continue;
+        if (!csf && !coupled_[r]) continue;   // never couples: no scan
+        const double f = submerged_fraction(world, static_cast<int>(r));
+        // Only CSF the start declared (a labelled CSF space) is the region's own fluid: irrigant in a cavity of a start
+        // without one does not take the declared buoyancy away.
+        if (f > 0. && csf) coupled_[r] = 1;
+        if (!coupled_[r]) continue;
+        const double now = soft->submerged_fraction(static_cast<int>(r));
+        if ((f == 0.) != (now == 0.) || std::fabs(f - now) >= 1e-3) soft->set_submerged_fraction(static_cast<int>(r), f);
+    }
 }
 
 // A driven hand whose tool has an irrigation part with a flow, or a suction mouth with a vacuum.

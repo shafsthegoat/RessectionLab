@@ -101,6 +101,7 @@ struct Soft::Impl {
         // --- state ---
         std::vector<double> density;         // per slot, kg/m^3
         bool submerged = false;              // immersed in the region's declared fluid (buoyancy)
+        double immersed = 1.;                // S5: the immersed share of the fluid's buoyancy (archived, version 8)
         bool settleDue = true;               // settle under the body force when the region next becomes active
         bool atRest = false;                 // u is the settled equilibrium and nothing has acted since
         // S5: the region rests under acting contact rows (``contacts``, with the solve's active flags): the rows it
@@ -343,7 +344,7 @@ struct Soft::Impl {
         const double samples = static_cast<double>(R.m) * R.m * R.m;
         p.massKg = rho / samples * R.ref.volume * 1e-9;   // (kg/m^3) x mm^3 x retained fraction
         // Buoyancy: the body force of an immersed piece is its weight less the weight of the fluid it displaces.
-        const double fluid = R.submerged ? R.in->immersionDensityKgPerM3 * static_cast<double>(p.count) : 0.;
+        const double fluid = R.submerged ? R.immersed * R.in->immersionDensityKgPerM3 * static_cast<double>(p.count) : 0.;
         p.weightKg = (rho - fluid) / samples * R.ref.volume * 1e-9;
     }
 
@@ -1017,6 +1018,7 @@ struct Soft::Impl {
         next->declared = next->automatic = true;
         next->density = R.density;
         next->submerged = R.submerged;
+        next->immersed = R.immersed;
         next->candidates = R.pending.ids;
         next->syncedRevision = grid.revision();
         std::set_symmetric_difference(R.candidates.begin(), R.candidates.end(), next->candidates.begin(),
@@ -1140,10 +1142,11 @@ struct Soft::Impl {
                 edit(T, grid, since.cells);
                 T.syncedRevision = grid.revision();
             }
-            const bool newMass = T.density != R.density || T.submerged != R.submerged;
+            const bool newMass = T.density != R.density || T.submerged != R.submerged || T.immersed != R.immersed;
             if (newMass) {
                 T.density = R.density;
                 T.submerged = R.submerged;
+                T.immersed = R.immersed;
                 for (auto& p : T.pieces) mass(T, p);
             }
             std::vector<std::uint8_t> affected(T.nodeLattice.size(), newMass);
@@ -2133,6 +2136,9 @@ struct Soft::Impl {
         return any;
     }
 
+    // A region rests on what is below it unless its fluid carries it whole (S5: a partly drained brain bears on its dura).
+    static bool bears(const Region& R) { return !R.submerged || R.immersed < 1.; }
+
     static constexpr double REST_MM = 1e-5;
     static constexpr double FLICKER_MM = 1e-4;   // S4: the largest travel of a two-state active-set flicker taken as rest   // a quiet step moving no node farther than this returns the region to rest
     void settle(Region& R, const SoftParameters& params, Vec3 gravity, double dt, const MaterialGrid* grid = nullptr) {
@@ -2159,7 +2165,7 @@ struct Soft::Impl {
         for (int pass = 0; pass < SETTLE_PASSES; ++pass) {
             const auto before = R.u;
             const auto external = R.contacts.size();
-            if (grid && !R.submerged) anatomy_rows(R, *grid, dt);   // a region in air settles onto what is below it
+            if (grid && bears(R)) anatomy_rows(R, *grid, dt);   // a region in air settles onto what is below it
             step(R, dt, params, gravity, true, std::min(1., dt * std::pow(4., pass)));
             finish_anatomy(R, external);
             ++R.settlePasses;
@@ -2930,7 +2936,7 @@ void Soft::after_hands(World& world, double dt) {
             const auto external = R.contacts.size();
             const bool weighty = (g.x != 0. || g.y != 0. || g.z != 0.) &&
                                  std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
-            if (weighty && !R.submerged) impl_->anatomy_rows(R, *grid, dt);
+            if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
             impl_->step(R, dt, params_, g);
             impl_->finish_anatomy(R, external);
             // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
@@ -3035,8 +3041,9 @@ bool Soft::tie_released(int region, std::int64_t cell) const {
 void Soft::set_submerged(int region, bool submerged) {
     auto& R = region_at(impl_->regions, region);
     if (submerged && !(R.in->immersionDensityKgPerM3 > 0.)) invalid("region " + R.in->name + " declares no immersion fluid");
-    if (R.submerged == submerged) return;
+    if (R.submerged == submerged && (!submerged || R.immersed == 1.)) return;
     R.submerged = submerged;
+    R.immersed = 1.;
     R.atRest = false;
     R.restHeld = false;
     for (auto& p : R.pieces) impl_->mass(R, p);
@@ -3044,6 +3051,25 @@ void Soft::set_submerged(int region, bool submerged) {
 }
 
 bool Soft::submerged(int region) const { return region_at(impl_->regions, region).submerged; }
+
+void Soft::set_submerged_fraction(int region, double fraction) {
+    auto& R = region_at(impl_->regions, region);
+    if (!std::isfinite(fraction)) invalid("immersed fraction");
+    fraction = std::clamp(fraction, 0., 1.);
+    if (fraction > 0. && !(R.in->immersionDensityKgPerM3 > 0.)) invalid("region " + R.in->name + " declares no immersion fluid");
+    if (R.submerged == (fraction > 0.) && (!R.submerged || R.immersed == fraction)) return;
+    R.immersed = fraction > 0. ? fraction : 1.;
+    R.submerged = fraction > 0.;
+    R.atRest = false;      // the dynamic step carries the changed body force (no settle jump)
+    R.restHeld = false;
+    for (auto& p : R.pieces) impl_->mass(R, p);
+    R.topoValid = false;   // node weights are derived
+}
+
+double Soft::submerged_fraction(int region) const {
+    const auto& R = region_at(impl_->regions, region);
+    return R.submerged ? R.immersed : 0.;
+}
 
 void Soft::restored(World&) {
     for (auto& R : impl_->regions) {
@@ -3318,6 +3344,7 @@ void Soft::save(Writer& w) const {
         w.u64(R.density.size());
         for (double d : R.density) w.f64(d);
         w.boolean(R.submerged);
+        w.f64(R.immersed);
         w.boolean(R.settleDue);
         w.boolean(R.atRest);
         w.boolean(R.restHeld);
@@ -3417,6 +3444,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
         if (version >= 5) {
             R.submerged = r.boolean();
             if (R.submerged && !(R.in->immersionDensityKgPerM3 > 0.)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft immersion");
+            R.immersed = version >= 8 ? r.f64() : 1.;
+            if (!(R.immersed > 0. && R.immersed <= 1.)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft immersed fraction");
             R.settleDue = r.boolean();
             R.atRest = r.boolean();
             R.restHeld = version >= 7 && r.boolean();
@@ -3429,6 +3458,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
         } else {
             R.releasedTies.clear();
             R.submerged = R.in->immersionDensityKgPerM3 > 0.;
+            R.immersed = 1.;
             R.atRest = false;
             R.restHeld = R.rowsReplaced = false;
             R.settleMaxMm = 0.;

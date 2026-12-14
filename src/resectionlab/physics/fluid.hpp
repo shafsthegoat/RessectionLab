@@ -77,7 +77,11 @@
 //    P = S / r of the vessel radius); a seal holds while the vessel pressure is below that, else it bursts and the
 //    wound bleeds until more dose raises phi above its value at the burst. Heat on an intact vessel seals nothing.
 // 5. THE BRAIN'S LIQUID. ``submerged_fraction`` reports, for a soft region, the share of its surface faces open to the
-//    tracked region that liquid covers.
+//    tracked region that liquid covers. S5, the brain follows its fluid: after a tick that changed the liquid or the
+//    grid, every soft region that declares an immersion fluid takes that share as its immersed fraction
+//    (``Soft::set_submerged_fraction``: body force (rho - f rho_fluid) V g, through the dynamic step) once its
+//    surroundings have held liquid and the start declared CSF (``coupled``, state); a start with no labelled CSF space
+//    never couples (irrigant in its cavity included) and keeps its declared buoyancy. The share is followed to 1e-3 (and exactly to and from zero), so it changes smoothly as it drains.
 //
 // LEDGER (state): per species, quanta added (by source: declared, irrigation, bleeding), aspirated and spilled; held =
 // added - aspirated - spilled exactly. Publication (tick thread, changed rows): ``fluid`` keyed by cell (F64 width 1,
@@ -158,7 +162,7 @@ struct FluidHand {
 
 class Fluid : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 1;
+    static constexpr std::uint32_t VERSION = 2;   // 2: the soft regions coupled to their liquid (S5)
     explicit Fluid(std::shared_ptr<const Scene> scene);
     ~Fluid() override;
 
@@ -206,6 +210,7 @@ public:
 
     struct Timing {
         double ms = 0., solveMs = 0., limiterMs = 0., sourcesMs = 0., assemblyMs = 0., fallMs = 0., deformMs = 0.;
+        double coupleMs = 0.;   // S5: the soft regions' immersion from their liquid
         std::int64_t nodes = 0, substeps = 0, iterations = 0, movedQuanta = 0, limiterPasses = 0, wet = 0;
         std::int64_t coupled = 0, fallSweeps = 0, fallQuanta = 0;
         bool skipped = false;
@@ -283,11 +288,14 @@ private:
     std::vector<std::pair<std::int64_t, double>> heads_;   // ascending by cell
     double electricalJ_ = 0.;
     double velocity_ = 0.;   // the largest face velocity of the last substep (mm/s): the next tick's substep
+    std::vector<std::uint8_t> coupled_;   // per soft region: its surroundings have held liquid (S5)
 
     // derived (not state)
     std::unique_ptr<System> sys_;
     std::vector<std::int64_t> touched_;   // cells whose liquid changed outside the step since the last sync
     std::uint64_t liquidEpoch_ = 0;       // counts changes of the liquid (the deformation pass's input)
+    std::uint64_t coupledEpoch_ = ~std::uint64_t(0), coupledRevision_ = ~std::uint64_t(0);   // the last coupling's inputs
+    void couple_immersion(World& world);
     bool deformValid_ = false;            // ``intrusion_`` is the deformation of the current inputs
     std::uint64_t deformRevision_ = 0, deformEpoch_ = 0;
     std::map<std::int64_t, std::int64_t> intrusion_;   // capacity taken (quanta, < 0 gives room) by displaced tissue

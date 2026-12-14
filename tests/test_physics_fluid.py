@@ -899,6 +899,68 @@ def test_csf_drains_through_the_dura_only_downhill_and_the_brain_loses_its_immer
     assert top[4] == 0 and low[4] == 0
 
 
+def heavy_brain(gravity=(0., 0., -G)):
+    """``skull_dura_brain`` with a brain of density 1040 kg/m^3 (CSF 1000.59) whose lower half is the active soft region
+    (its upper face continues into retained brain: far-field support), its gap full of declared CSF."""
+    shape = (22, 22, 22)
+    labels = np.zeros(shape, np.uint16)
+    labels[2:20, 2:20, 2:20] = 1
+    labels[4:18, 4:18, 4:18] = 2
+    labels[5:17, 5:17, 5:17] = 0
+    labels[6:16, 6:16, 6:16] = 3
+    regions = [{'id': 1, 'material': 'bone'}, {'id': 2, 'material': 'membrane'},
+               {'id': 3, 'material': 'brain', 'densityKgPerM3': 1040.}]
+    soft = {'regions': [{'name': 'brain', 'labels': [3], 'youngPa': [1000.], 'poissonRatio': .45,
+                         'cellsPerElement': 1, 'immersionDensityKgPerM3': 1000.59}]}
+    world = native.World(box_scene(labels, gravity=gravity, regions=regions, soft=soft))
+    world.fluid.declare(whole(shape))
+    world.soft.declare('brain', (10.5, 10.5, 8.), (5.5, 5.5, 2.5))
+    held = world.fluid.fill_below(world, [5, 16, 5, 16, 5, 16], 99., 'csf')
+    world.tick()
+    return world, shape, held
+
+
+def test_the_brain_follows_its_fluid_drained_at_the_lowest_point_and_not_through_the_top():
+    """S5: a soft region with an immersion fluid takes the liquid's submerged share as its immersed fraction once its
+    surroundings have held liquid: a dura opened at the lowest point drains the gap and the brain, bearing its weight,
+    moves along gravity; opened at the top nothing drains and the brain stays where it was. Mid-drain snapshots restore
+    to the same digest."""
+    rows = {}
+    for where, k in (('top', range(16, 22)), ('lowest point', range(0, 6))):
+        world, shape, held = heavy_brain()
+        assert world.soft.submerged_fraction('brain') == pytest.approx(1.)
+        before = world.soft.nodes('brain')['u'][:, 2].mean()
+        cells = [cell_of(shape, i, j, kk) for i in (10, 11) for j in (10, 11) for kk in k
+                 if world.grid.mask(np.asarray([cell_of(shape, i, j, kk)]))[0]]
+        world.external_cut(cells, [(1 << 64) - 1] * len(cells))
+        fractions = []
+        for t in range(200):
+            world.tick()
+            fractions.append(world.soft.submerged_fraction('brain'))
+        after = world.soft.nodes('brain')['u'][:, 2].mean()
+        rows[where] = (held, before, after, fractions, world.fluid.submerged_fraction(world, 0), world.digest())
+    for where, (held, before, after, fractions, share, _) in rows.items():
+        print(f'[brain shift, dura opened at the {where}] {held:.0f} mm^3 CSF; immersed fraction 1 -> {fractions[-1]:.3f} '
+              f'(liquid share {share:.3f}); brain mean displacement along z {before:.6f} -> {after:.6f} mm')
+    top, low = rows['top'], rows['lowest point']
+    assert top[3][-1] > .95 and abs(top[2] - top[1]) <= 1e-6
+    assert low[3][-1] < .5 and low[2] < low[1] - 1e-3                  # the drained brain moves along gravity (-z)
+    assert all(b <= a + 1e-3 for a, b in zip(low[3], low[3][1:]))      # the share follows the falling level
+    # A restore mid-drain continues to the same state.
+    world, shape, held = heavy_brain()
+    cells = [cell_of(shape, i, j, kk) for i in (10, 11) for j in (10, 11) for kk in range(0, 6)
+             if world.grid.mask(np.asarray([cell_of(shape, i, j, kk)]))[0]]
+    world.external_cut(cells, [(1 << 64) - 1] * len(cells))
+    for _ in range(61):
+        world.tick()
+    twin, _, _ = heavy_brain()
+    twin.restore(world.snapshot())
+    for _ in range(139):
+        world.tick()
+        twin.tick()
+    assert twin.digest() == world.digest() == low[5]
+
+
 def test_no_fluid_rule_names_an_instrument_or_a_material():
     from resectionlab import surgical_tool_profiles as profiles
     source = (ROOT / 'src/resectionlab/physics/fluid.cpp').read_text()

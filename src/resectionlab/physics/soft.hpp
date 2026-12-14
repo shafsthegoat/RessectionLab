@@ -208,7 +208,7 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 7;   // 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 8;   // 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
@@ -236,6 +236,10 @@ public:
     const std::vector<double>& density(int region) const;
     // Immersion in the region's declared fluid (buoyancy) and an explicit settle under the body force.
     void set_submerged(int region, bool submerged);
+    // S5: fractional immersion (the wet field's submerged share, 0..1; 0 = in air): body force (rho - fraction rho_fluid)
+    // V g, applied through the dynamic step (no settle jump). ``set_submerged(r, true)`` is fraction 1.
+    void set_submerged_fraction(int region, double fraction);
+    double submerged_fraction(int region) const;
     // Elevation: release the tied faces of the region's cells whose centres lie in ``box`` (archived).
     void release_ties(int region, const OrientedBox& box);
     bool tie_released(int region, std::int64_t cell) const;

@@ -1382,6 +1382,12 @@ PYBIND11_MODULE(_physics_cpp, m) {
             }, py::arg("region"), py::arg("submerged"))
             .def("submerged", [region_of](const Soft& s, py::handle region) { return s.submerged(region_of(s, region)); },
                  py::arg("region"))
+            .def("set_submerged_fraction", [region_of](Soft& s, py::handle region, double fraction) {
+                s.set_submerged_fraction(region_of(s, region), fraction);
+            }, py::arg("region"), py::arg("fraction"))
+            .def("submerged_fraction", [region_of](const Soft& s, py::handle region) {
+                return s.submerged_fraction(region_of(s, region));
+            }, py::arg("region"))
             .def("declare", [region_of, vec_of](Soft& s, py::handle region, py::handle centre, py::handle half) {
                 s.declare(region_of(s, region), vec_of(centre, "centre"), vec_of(half, "half widths"));
             }, py::arg("region"), py::arg("centre"), py::arg("half"))
@@ -1907,7 +1913,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["movedQuanta"] = t.movedQuanta; d["skipped"] = t.skipped;
                 d["limiterPasses"] = t.limiterPasses; d["assemblyMs"] = t.assemblyMs; d["wet"] = t.wet;
                 d["coupled"] = t.coupled; d["fallSweeps"] = t.fallSweeps; d["fallQuanta"] = t.fallQuanta;
-                d["fallMs"] = t.fallMs; d["deformMs"] = t.deformMs;
+                d["fallMs"] = t.fallMs; d["deformMs"] = t.deformMs; d["coupleMs"] = t.coupleMs;
                 return d;
             });
         world_class.def_property_readonly("fluid", [](World& w) { return w.find<Fluid>(); },
