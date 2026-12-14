@@ -705,3 +705,78 @@ def test_prepared_press_matches_full_solves_from_each_tick_state(monkeypatch):
         expected = reference.soft.nodes('brain')['u']
         actual = world.soft.nodes('brain')['u']
         assert np.linalg.norm(actual - expected) <= 1e-6 * np.linalg.norm(expected), i
+
+
+def test_region_deadline_is_state_even_with_a_cut_and_a_delayed_worker(monkeypatch):
+    scene = scene_of((24, 24, 28), tools=[dict(id='probe', toolShape=sphere(1.))], prony=PRONY)
+
+    def make(workers=4, reverse=False, delay=0, path=''):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        monkeypatch.setenv('RESECTIONLAB_SOFT_PREPARE_DELAY_MS', str(delay))
+        w = native.World(scene, hands(right=('probe', (12., 12., 28.25))))
+        w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
+        w.soft.set_parameters({'workers': workers, 'permuteTasks': reverse})
+        move(w, 'right', (12., 12., 18.25), speed=15.)
+        return w
+
+    worlds = [make(), make(1), make(2), make(reverse=True), make(delay=500), make(path='soft-full-rebuild')]
+    decision = due = 0
+    for tick in range(1, 28):
+        for w in worlds:
+            if decision and tick == decision + 2:
+                w.grid.clear_solid({'kind': 'capsule', 'a': [10., 10., 26.], 'b': [10., 10., 28.], 'radius': .6}, None)
+            w.tick()
+        ref = worlds[0]
+        r = ref.soft.report('brain')
+        assert all(w.digest() == ref.digest() for w in worlds[1:]), tick
+        if not decision and r['installTick']:
+            decision, due = tick, r['installTick']
+            assert due == decision + 4
+        if decision and tick < due:
+            assert all(not w.soft.report('brain')['installed'] for w in worlds)
+            if tick == decision + 2:
+                assert r['topologyChanged']  # material edits have no delay
+            restored = make()
+            restored.restore(ref.snapshot())
+            assert restored.snapshot() == ref.snapshot()
+            worlds.append(restored)
+        if tick == due:
+            assert all(w.soft.report('brain')['installed'] for w in worlds)
+            assert worlds[4].soft.report('brain')['lateInstall']
+            assert worlds[4].soft.report('brain')['ms']['wait'] > 0.
+            assert r['preparedGraph']
+            worlds.pop(4)
+        # With a 15 mm/s goal the shaft may cross an element boundary during preparation.
+        # Its entire axis through the coupon must remain inside the installed domain.
+        z = ref.contact.hand('right')['position'][2]
+        active = set(ref.soft.active('brain'))
+        for k in range(int(z / 2) + 1, 15):
+            assert all((i * 14 + j) * 16 + k in active for i in (6, 7) for j in (6, 7))
+    assert 0 < decision < due < tick
+
+
+def test_immediate_and_prepared_graph_solve_the_same_loaded_region(monkeypatch):
+    # Move above the block so the old region carries no intervening load. Apply a hold
+    # only once both paths have installed the same set and have the same material history.
+    scene = scene_of((32, 24, 20), tools=[dict(id='probe', toolShape=sphere(.5))])
+    worlds = []
+    for path in ('', 'soft-immediate-region'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        w = native.World(scene, hands(right=('probe', (10., 12., 23.))))
+        w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
+        move(w, 'right', (18., 12., 23.))
+        worlds.append(w)
+    different = False
+    for _ in range(36):
+        for w in worlds:
+            w.tick()
+        different |= not np.array_equal(*(w.soft.active('brain') for w in worlds))
+    assert different
+    np.testing.assert_array_equal(*(w.soft.active('brain') for w in worlds))
+    for w in worlds:
+        w.soft.set_hold('brain', 1, [18., 12., 19.], [18., 12., 19.5], .01)
+        w.tick()
+        r = w.soft.report('brain')
+        assert r['converged'] and r['maxDisplacementMm'] > .1
+    u, ref = (w.soft.nodes('brain')['u'] for w in worlds)
+    assert np.linalg.norm(u - ref) <= 1e-6 * np.linalg.norm(ref)

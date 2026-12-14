@@ -1326,6 +1326,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["roundIterations"] = r.roundIterations;
                 d["fringeAdded"] = r.fringeAdded; d["fringeRemoved"] = r.fringeRemoved;
                 d["budgetDropped"] = r.budgetDropped;
+                d["installTick"] = r.installTick; d["installed"] = r.installed;
+                d["lateInstall"] = r.lateInstall; d["preparedGraph"] = r.preparedGraph;
                 d["pieces"] = r.pieces; d["nodes"] = r.nodes; d["splitElements"] = r.splitElements;
                 d["heldNodes"] = r.heldNodes; d["fixedDofs"] = r.fixedDofs; d["maxDisplacementMm"] = r.maxDisplacementMm;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
@@ -1334,6 +1336,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 py::dict ms;
                 ms["topology"] = r.topologyMs; ms["setup"] = r.setupMs; ms["project"] = r.projectMs; ms["cg"] = r.cgMs;
                 ms["step"] = r.stepMs; ms["fringe"] = r.fringeMs;
+                ms["prepare"] = r.prepareMs; ms["wait"] = r.waitMs;
                 d["ms"] = ms;
                 d["unconvergedTicks"] = s.unconverged_ticks(region_of(s, region));
                 return d;

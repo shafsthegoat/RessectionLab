@@ -10,7 +10,7 @@
 // sits at voxel (a s - .5, b s - .5, c s - .5). The active set is the sorted global ids of the elements whose centre
 // lies in a declared RAS box (centre, half widths) and that hold retained sub-samples of the region's labels. It is
 // re-declared between ticks; state carries over by global ids. Automatic regions also cover all posed
-// capsules plus a 3 mm margin. On overflow keep the nearest element centres, breaking ties by global id.
+// capsules plus two preparation intervals of travel (3 mm at 40 Hz). On overflow keep the nearest element centres, breaking ties by global id.
 //
 // PIECES. The retained region sub-samples of an element ((4 s)^3 of them, from the material grid) split into
 // face-connected components, one element copy (a piece) per component, ordered by anchor (the lowest local sample
@@ -127,7 +127,9 @@ struct RegionReport {
     std::vector<std::int32_t> roundIterations;
     bool topologyChanged = false;
     std::int64_t fringeAdded = 0, fringeRemoved = 0, budgetDropped = 0;
-    double fringeMs = 0.;
+    double fringeMs = 0., prepareMs = 0., waitMs = 0.;
+    std::uint64_t installTick = 0;
+    bool installed = false, lateInstall = false, preparedGraph = false;
     std::int64_t elements = 0, pieces = 0, nodes = 0, splitElements = 0, heldNodes = 0, fixedDofs = 0;
     double maxDisplacementMm = 0.;
     std::vector<Reaction> holds, loads, dirichlet;
@@ -155,7 +157,7 @@ struct ElementStrain {
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 3;   // 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 4;   // 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
@@ -164,6 +166,7 @@ public:
     std::uint32_t version() const override { return VERSION; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
+    void before_hands(World& world, double dt) override;
     void after_hands(World& world, double dt) override;
     void restored(World& world) override;
     void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;

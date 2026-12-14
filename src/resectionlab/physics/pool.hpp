@@ -12,6 +12,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <future>
 #include <mutex>
 #include <thread>
 #include <type_traits>
@@ -22,9 +24,44 @@ namespace resectionlab::physics {
 class Pool {
 public:
     explicit Pool(int workers = 1) { set_workers(workers); }
-    ~Pool() { stop(); }
+    ~Pool() {
+        stop();
+        {
+            std::lock_guard<std::mutex> lock(backgroundMutex_);
+            closing_ = true;
+        }
+        available_.notify_one();
+        if (background_.joinable()) background_.join();
+    }
     Pool(const Pool&) = delete;
     Pool& operator=(const Pool&) = delete;
+
+    // A serial preparation lane, separate from the synchronous run() barrier. Tasks own their inputs,
+    // never call run() on this pool and cannot starve a solve (even with a single solve worker).
+    template<class F>
+    auto prepare(F f) {
+        using Result = std::invoke_result_t<F>;
+        std::packaged_task<Result()> task(std::move(f));
+        auto result = task.get_future();
+        {
+            std::lock_guard<std::mutex> lock(backgroundMutex_);
+            if (!background_.joinable()) background_ = std::thread([this] {
+                std::unique_lock<std::mutex> lock(backgroundMutex_);
+                for (;;) {
+                    available_.wait(lock, [&] { return closing_ || !queue_.empty(); });
+                    if (queue_.empty()) return;
+                    auto next = std::move(queue_.front());
+                    queue_.pop_front();
+                    lock.unlock();
+                    next();
+                    lock.lock();
+                }
+            });
+            queue_.emplace_back(std::move(task));
+        }
+        available_.notify_one();
+        return result.share();
+    }
 
     int workers() const { return workers_; }
     void set_workers(int workers) {
@@ -119,6 +156,12 @@ private:
         for (auto& t : threads_) t.join();
         threads_.clear();
     }
+
+    std::thread background_;
+    std::mutex backgroundMutex_;
+    std::condition_variable available_;
+    std::deque<std::packaged_task<void()>> queue_;
+    bool closing_ = false;
 
     int workers_ = 0;
     bool permuted_ = false;
