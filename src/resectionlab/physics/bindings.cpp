@@ -900,6 +900,18 @@ PYBIND11_MODULE(_physics_cpp, m) {
                py::arg("position") = Triple{}, py::arg("quaternion") = std::array<double,4>{0,0,0,1},
                py::arg("velocity") = Triple{}, py::arg("omega") = Triple{}, py::arg("restitution") = 0.,
                py::arg("friction") = 0., py::arg("motion") = "dynamic")
+            .def("add_hinge", [vec](Rigid& r, std::uint32_t id, std::uint32_t child, Triple pivot, Triple axis,
+                                    std::uint32_t parent, double lower, double upper, double friction) {
+                r.add_hinge(id,child,vec(pivot),vec(axis),parent,lower,upper,friction);
+            }, py::arg("id"), py::arg("child"), py::arg("pivot"), py::arg("axis"), py::arg("parent") = 0,
+               py::arg("lower") = -1e30, py::arg("upper") = 1e30, py::arg("frictionNm") = 0.)
+            .def("remove_hinge", &Rigid::remove_hinge)
+            .def("hinge", [](const Rigid& r, std::uint32_t id) {
+                const auto& j = r.hinge(id);
+                return py::dict(py::arg("angle")=j.angle, py::arg("speed")=j.speed,
+                                py::arg("initialAlpha")=j.initialAlpha, py::arg("forceN")=xyz(j.forceN),
+                                py::arg("torqueNm")=xyz(j.torqueNm));
+            })
             .def("plane", [vec](Rigid& r, std::uint32_t id, Triple point, Triple normal) {
                 r.add_plane(id, vec(point), vec(normal));
             })

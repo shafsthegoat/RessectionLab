@@ -347,7 +347,14 @@ void Rigid::add(RigidBody b, Vec3 w) {
     bodies_.emplace(b.id, std::move(b));
 }
 
-void Rigid::remove(std::uint32_t id) { require(bodies_.erase(id), "unknown body"); }
+void Rigid::remove(std::uint32_t id) {
+    require(bodies_.erase(id), "unknown body");
+    for (auto it = hinges_.begin(); it != hinges_.end();) {
+        if (it->second.child == id || it->second.parent == id) it = hinges_.erase(it);
+        else ++it;
+    }
+    for (auto& [key,b] : bodies_) { b.asleep = false; b.quietSeconds = 0.; }
+}
 
 void Rigid::load_body(std::uint32_t id, Vec3 force, Vec3 torque) {
     auto& b = bodies_.at(id);
@@ -363,6 +370,111 @@ void Rigid::target(std::uint32_t id, Pose p) {
     check_pose(p);
     p.quaternion = unit(p.quaternion);
     b.target = p;
+}
+
+void Rigid::add_hinge(std::uint32_t id, std::uint32_t child, Vec3 pivot, Vec3 axis, std::uint32_t parent,
+                      double lower, double upper, double frictionNm) {
+    require(id && !hinges_.count(id) && child != parent && dynamic(body(child)), "hinge bodies");
+    require(finite(axis) && any_nonzero(axis) && finite(pivot) && lower <= 0 && upper >= 0 &&
+            std::isfinite(lower) && std::isfinite(upper) && frictionNm >= 0 && std::isfinite(frictionNm), "hinge");
+    const auto a = body(child).pose, b = parent ? body(parent).pose : Pose{};
+    Hinge j;
+    j.child = child; j.parent = parent;
+    j.anchor = rotate(conjugate(a.quaternion),pivot-a.position);
+    j.pivot = rotate(conjugate(b.quaternion),pivot-b.position);
+    j.axis = rotate(conjugate(b.quaternion),unit(axis));
+    j.initial = qmul(conjugate(b.quaternion),a.quaternion);
+    j.lower = lower; j.upper = upper;
+    j.frictionNm = frictionNm;
+    hinges_.emplace(id,j);
+    bodies_.at(child).asleep = false;
+}
+
+void Rigid::remove_hinge(std::uint32_t id) {
+    bodies_.at(hinges_.at(id).child).asleep = false;
+    hinges_.erase(id);
+}
+
+namespace {
+// Solve both right-hand sides of the 6x6 effective inverse mass at the pivot. The first solution
+// locks the joint. The second adds unit relative angular speed along the hinge. Their combination
+// imposes zero axial torque for a free hinge, or the friction/limit impulse for a constrained one.
+void solve_joint(RigidBody& a, RigidBody& b, Hinge& j, double duration, double rate) {
+    const auto n = rotate(b.pose.quaternion,j.axis);
+    const auto p = b.pose.position + rotate(b.pose.quaternion,j.pivot);
+    const auto v = speed(a,p)-speed(b,p), w = a.omega()-b.omega();
+    const double rhs[]{-v.x,-v.y,-v.z,-w.x,-w.y,-w.z};
+    const double unitSpeed[]{0,0,0,n.x,n.y,n.z};
+    double m[6][8]{};
+    const Vec3 basis[]{{1,0,0},{0,1,0},{0,0,1}};
+    for (int k = 0; k < 6; ++k) {
+        const auto linear = k < 3 ? basis[k] : Vec3{};
+        const auto angular = k < 3 ? Vec3{} : basis[k-3];
+        Vec3 dv{}, dw{};
+        for (auto* body : {&a,&b}) if (dynamic(*body)) {
+            const auto r = p-body->pose.position;
+            const auto spin = body->apply_inverse(angular+cross(r,linear));
+            dv = dv + (1./body->mass)*linear + cross(spin,r);
+            dw = dw + spin;
+        }
+        m[0][k] = dv.x; m[1][k] = dv.y; m[2][k] = dv.z;
+        m[3][k] = dw.x; m[4][k] = dw.y; m[5][k] = dw.z;
+        m[k][6] = rhs[k]; m[k][7] = unitSpeed[k];
+    }
+    for (int i = 0; i < 6; ++i) {
+        require(m[i][i] > 0., "singular hinge");
+        const double inv = 1./m[i][i];
+        for (int k = i; k < 8; ++k) m[i][k] *= inv;
+        for (int row = 0; row < 6; ++row) if (row != i) {
+            const double scale = m[row][i];
+            for (int k = i; k < 8; ++k) m[row][k] -= scale*m[i][k];
+        }
+    }
+    const double locked = dot(n, Vec3{m[3][6],m[4][6],m[5][6]});
+    const double inertia = dot(n, Vec3{m[3][7],m[4][7],m[5][7]});
+    const double limit = duration*j.frictionNm*1e6;
+    double omega = (std::clamp(locked,-limit,limit)-locked)/inertia;
+    if ((omega < 0 && j.angle <= j.lower) || (omega > 0 && j.angle >= j.upper)) omega = 0.;
+    auto component = [&](int i) { return m[i][6]+omega*m[i][7]; };
+    const Vec3 f{component(0),component(1),component(2)}, t{component(3),component(4),component(5)};
+    apply(a,p,f);
+    apply(b,p,-1.*f);
+    a.momentum = a.momentum+t;
+    if (dynamic(b)) b.momentum = b.momentum-t;
+    j.forceN = j.forceN + (.001*rate)*f;
+    j.torqueNm = j.torqueNm + (1e-6*rate)*t;
+}
+}  // namespace
+
+void Rigid::constrain(double duration, bool first) {
+    if (hinges_.empty()) return;
+    RigidBody ground;
+    ground.motion = Motion::Static;
+    for (auto& [id,j] : hinges_) {
+        auto& a = bodies_.at(j.child);
+        auto& b = j.parent ? bodies_.at(j.parent) : ground;
+        solve_joint(a,b,j,duration,world_.clock().rateHz);
+        const double speed = dot(a.omega()-b.omega(),rotate(b.pose.quaternion,j.axis));
+        if (first) j.initialAlpha = (speed-j.speed)/duration;
+        j.speed = speed;
+    }
+}
+
+// Keep the two anchors coincident after finite rotation, sharing the position correction by
+// inverse mass. The swing is fixed by the parent, the twist is measured from attachment.
+void Rigid::align(double h) {
+    for (auto& [id,j] : hinges_) {
+        auto& a = bodies_.at(j.child);
+        auto* b = j.parent ? &bodies_.at(j.parent) : nullptr;
+        const auto pose = b ? b->pose : Pose{};
+        j.angle = std::clamp(j.angle+h*j.speed,j.lower,j.upper);
+        a.pose.quaternion = unit(qmul(pose.quaternion,qmul(exponential(j.angle*j.axis),j.initial)));
+        const auto pivot = pose.position+rotate(pose.quaternion,j.pivot);
+        const auto delta = pivot-(a.pose.position+rotate(a.pose.quaternion,j.anchor));
+        const double fraction = b && dynamic(*b) ? a.mass/(a.mass+b->mass) : 0.;
+        a.pose.position = a.pose.position+(1.-fraction)*delta;
+        if (fraction) b->pose.position = b->pose.position-fraction*delta;
+    }
 }
 
 void Rigid::collide(double remaining) {
@@ -418,9 +530,13 @@ void Rigid::collide(double remaining) {
                 }
             }
         }
-        if (changed) continue;
+        if (changed) {
+            constrain(0.);
+            continue;
+        }
         if (remaining == 0.) break;
         for (auto& [id,b] : bodies_) drift(b,step);
+        align(step);
         remaining -= step;
     }
 }
@@ -444,11 +560,19 @@ void Rigid::after_hands(World& world, double dt) {
         b.velocity = (1./dt)*(p.position-b.pose.position);
         b.set_omega((1./dt)*logarithm(qmul(p.quaternion, conjugate(b.pose.quaternion))));
     }
+    for (auto& [id,j] : hinges_) {
+        j.forceN = j.torqueNm = {};
+        const auto& a = body(j.child);
+        j.speed = j.parent ? dot(a.omega()-body(j.parent).omega(),rotate(body(j.parent).pose.quaternion,j.axis))
+                           : dot(a.omega(),j.axis);
+    }
     const double h = dt/steps_;
     for (std::uint32_t i = 0; i < steps_; ++i) {
         for (auto& [id,b] : bodies_) kick(b,world.gravity(),.5*h);
+        constrain(.5*h,i == 0);
         collide(h);
         for (auto& [id,b] : bodies_) kick(b,world.gravity(),.5*h);
+        constrain(.5*h);
         collide(0.);
     }
     for (auto& [id,b] : bodies_) {
@@ -478,6 +602,14 @@ void Rigid::save(Writer& w) const {
     w.u64(impulses_.size());
     for (const auto& j : impulses_) {
         w.u32(j.a); w.u32(j.b); w.vec3(j.point); w.vec3(j.impulseNs); w.boolean(j.external);
+    }
+    w.u64(hinges_.size());
+    for (const auto& [id,j] : hinges_) {
+        w.u32(id); w.u32(j.child); w.u32(j.parent);
+        w.vec3(j.anchor); w.vec3(j.pivot); w.vec3(j.axis); w.quat(j.initial);
+        w.f64(j.lower); w.f64(j.upper); w.f64(j.frictionNm);
+        w.f64(j.angle); w.f64(j.speed); w.f64(j.initialAlpha);
+        w.vec3(j.forceN); w.vec3(j.torqueNm);
     }
     w.u64(bodies_.size());
     for (const auto& [id,b] : bodies_) {
@@ -514,6 +646,18 @@ void Rigid::load(Reader& r, std::uint32_t v) {
     deepest_ = r.f64();
     impulses_.resize(r.count(57));
     for (auto& j : impulses_) j = {r.u32(),r.u32(),r.vec3(),r.vec3(),r.boolean()};
+    hinges_.clear();
+    for (auto n = r.count(212); n; --n) {
+        const auto id = r.u32();
+        Hinge j;
+        j.child = r.u32(); j.parent = r.u32();
+        j.anchor = r.vec3(); j.pivot = r.vec3(); j.axis = r.vec3(); j.initial = r.quat();
+        j.lower = r.f64(); j.upper = r.f64(); j.frictionNm = r.f64();
+        j.angle = r.f64(); j.speed = r.f64(); j.initialAlpha = r.f64();
+        j.forceN = r.vec3(); j.torqueNm = r.vec3();
+        require(id && j.lower <= j.angle && j.angle <= j.upper && j.frictionNm >= 0 &&
+                std::abs(norm(j.axis)-1.) < 1e-10 && hinges_.emplace(id,j).second, "archived hinge");
+    }
     bodies_.clear();
     for (auto n = r.count(128); n; --n) {
         RigidBody b;
@@ -541,6 +685,9 @@ void Rigid::load(Reader& r, std::uint32_t v) {
         validate(b);
         require(bodies_.emplace(b.id, std::move(b)).second, "duplicate archived id");
     }
+    for (const auto& [id,j] : hinges_)
+        require(j.child != j.parent && bodies_.count(j.child) && dynamic(body(j.child)) &&
+                (!j.parent || bodies_.count(j.parent)), "archived hinge bodies");
 }
 
 void Rigid::publish(World&, Publication& out, std::uint64_t rev, bool full) {

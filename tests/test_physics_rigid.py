@@ -270,3 +270,73 @@ def test_elastic_box_bookkeeping():
         residual = max(residual, np.linalg.norm(m-momentum-wall))
     print(f'elastic box  {internal} internal impacts  peak KE drift {drift:.3g}%  peak residual {residual:.3g} N s')
     assert internal and drift < C3['tolerance']['energy_percent_max'] and residual < 1e-12
+
+
+def plate(point, dt, **hinge):
+    w = world([0, 0, -C2['loading']['g_m_per_s2']])
+    w.rigid.set_substep(dt)
+    mass, length, width = map(float, re.findall(r'[\d.]+', C2['geometry']['plate']))
+    theta = np.deg2rad(point['theta_deg'])
+    centre = C2['geometry']['centreOfMass_mm_from_hinge']*np.array([np.cos(theta), 0, -np.sin(theta)])
+    inertia = mass/12*np.diag([width**2, length**2, width**2+length**2])
+    w.rigid.add(1, mass, inertia, [box([length/2, width/2, 0])], position=centre,
+                quaternion=[0, np.sin(theta/2), 0, np.cos(theta/2)])
+    w.rigid.add_hinge(1, 1, [0, 0, 0], [0, 1, 0], **hinge)
+    return w
+
+
+@pytest.mark.parametrize('dt', C1['loading']['dtSweep_s'])
+def test_hinged_plate(dt):
+    tol = C2['tolerance']
+    errors = []
+    for point in C2['reference']['points']:
+        held = plate(point, dt, lower=0., upper=0.)
+        released = plate(point, dt)
+        held.tick()
+        released.tick()
+        torque = -held.rigid.hinge(1)['torqueNm'][1]
+        alpha = released.rigid.hinge(1)['initialAlpha']
+        want_t = point['torque_Nm']
+        want_a = point['alpha_rad_per_s2_released_from_rest']
+        if abs(want_t) <= tol['torque_abs_max_Nm_at_zero_torque']:
+            zero = abs(torque-want_t), abs(alpha-want_a)
+            assert zero[0] <= tol['torque_abs_max_Nm_at_zero_torque']
+            assert zero[1]*C2['material']['I_about_hinge_kg_m2'] <= tol['torque_abs_max_Nm_at_zero_torque']
+        else:
+            errors.append([percent(torque, want_t), percent(alpha, want_a)])
+    t, a = np.max(errors, axis=0)
+    print(f'C2 {dt*1000:g} ms  torque {t:.3g}%  acceleration {a:.3g}%  vertical {zero[0]:.3g} N m, {zero[1]:.3g} rad/s²')
+    assert t <= tol['torque_percent_max'] and a <= tol['alpha_percent_max']
+
+
+def test_hinge_limit_friction_release_and_restore():
+    point = C2['reference']['points'][0]
+    dt = C1['loading']['dtSweep_s'][0]
+    held = plate(point, dt, frictionNm=2*point['torque_Nm'])
+    held.tick()
+    assert held.rigid.hinge(1)['angle'] == pytest.approx(0., abs=1e-14)
+    w = plate(point, dt, upper=.2)
+    w.tick()
+    copy = plate(point, dt)
+    copy.restore(w.snapshot())
+    for _ in range(10):
+        w.tick()
+        copy.tick()
+        assert w.snapshot() == copy.snapshot()
+    assert w.rigid.hinge(1)['angle'] == pytest.approx(.2)
+    assert np.linalg.norm(w.rigid.state(1)['position']) == pytest.approx(C2['geometry']['centreOfMass_mm_from_hinge'])
+    w.rigid.remove_hinge(1)
+    w.tick()
+    assert w.rigid.state(1)['velocity'][2] == pytest.approx(-1000*G/w.rate_hz)
+
+
+def test_two_body_hinge_shares_load():
+    w = world()
+    sphere(w, 1, position=[-2, 0, 0])
+    sphere(w, 2, position=[2, 0, 0])
+    w.rigid.add_hinge(1, 1, [0, 0, 0], [0, 1, 0], parent=2)
+    w.rigid.load(1, forceN=[-1, 0, 0])
+    w.tick()
+    assert w.rigid.hinge(1)['forceN'][0] == pytest.approx(.5)
+    for i in (1, 2):
+        assert w.rigid.state(i)['velocity'][0] == pytest.approx(-500/w.rate_hz)

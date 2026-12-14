@@ -39,11 +39,20 @@ struct RigidImpulse {
     bool external;
 };
 
+struct Hinge {
+    std::uint32_t child = 0, parent = 0;   // parent 0 is the world
+    Vec3 anchor, pivot, axis;              // anchor in child frame, pivot and axis in parent frame
+    Quat initial;
+    double lower = 0., upper = 0., frictionNm = 0.;
+    double angle = 0., speed = 0., initialAlpha = 0.;
+    Vec3 forceN, torqueNm;                 // tick mean on child, torque about the pivot
+};
+
 class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
     std::string name() const override { return "rigid"; }
-    std::uint32_t version() const override { return 2; }
+    std::uint32_t version() const override { return 3; }
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void after_hands(World&, double dt) override;
@@ -51,6 +60,10 @@ public:
 
     void set_substep(double seconds);
     void add(RigidBody body, Vec3 angularVelocity = {});
+    void add_hinge(std::uint32_t id, std::uint32_t child, Vec3 pivot, Vec3 axis, std::uint32_t parent = 0,
+                   double lower = -1e30, double upper = 1e30, double frictionNm = 0.);
+    void remove_hinge(std::uint32_t id);
+    const Hinge& hinge(std::uint32_t id) const { return hinges_.at(id); }
     void add_plane(std::uint32_t id, Vec3 point, Vec3 normal);
     const std::vector<RigidImpulse>& impulses() const { return impulses_; }
     double deepest() const { return deepest_; }
@@ -60,6 +73,9 @@ public:
     void target(std::uint32_t id, Pose pose);
 
 private:
+    std::map<std::uint32_t, Hinge> hinges_;
+    void constrain(double duration, bool first = false);
+    void align(double h);
     void collide(double seconds);
     double deepest_ = 0.;
     std::vector<RigidImpulse> impulses_;
