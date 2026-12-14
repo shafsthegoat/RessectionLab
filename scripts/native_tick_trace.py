@@ -2,6 +2,7 @@
 """The Native gate's instrument: Python executed inside the complete physics tick, by call tracing.
 
   native_tick_trace.py PACKAGE --out OUT.json [--scenario idle|cut] [--ticks 80] [--top 40]
+  native_tick_trace.py PACKAGE --out OUT.json --native [--seconds 6]
 
 The gate (docs/current-status.md, Sandbox): zero Python calls and callbacks inside the complete physics tick on
 every participating thread; a Python caller waiting on one native call is allowed. Sampling is not evidence, so
@@ -18,6 +19,13 @@ the tick itself (``tick_uncommitted``) and every commit it makes. Counted per ti
 A tick passes when ``pythonCalls`` and ``otherThreadPythonCalls`` are zero. The report lists calls per tick by
 tick kind (median, maximum), the modules and functions that made them, and the share of ticks that pass. Tracing
 slows the tick several-fold: it reports no timing. Measure speed with ``scripts/live_tick_profile.py``.
+
+``--native`` is the same gate on the resident native world in the real process (``physics_episode.py``): a
+``NativeEpisodeRunner`` runs the package for ``--seconds`` with goals on both hands, a pause and a resume, counting
+Python call events per thread. It reports the tick thread's OS id, whether any Python thread has that id, the Python
+calls counted on it, the publisher's and the mailbox threads' counts (I/O, reported separately) and the runner's
+``pythonEntries``; it exits 0 only when the tick thread's count is zero. It reports no timing beyond the tick
+percentiles of the traced run.
 
 Scenarios run on a fork of the package's saved state, as ``tests/test_surgical_episode_tool_matrix.py`` opens it:
 ``idle`` advances with empty hands; ``cut`` (a prepared start with ``registered-site.json`` beside it) activates
@@ -169,6 +177,62 @@ def run(package, scenario, ticks, top):
                          for (m, fn), c in trace.c_functions.most_common(top)]}
 
 
+def run_native(package, seconds):
+    """The Native gate in the real process: a ``NativeEpisodeRunner`` on the package for ``seconds`` with goals on both
+    hands, tracing every Python call event per thread (``RESECTIONLAB_NATIVE_TICK_TRACE=1``). The tick thread is a C++
+    thread with no Python thread state: its OS id is reported with whether any Python thread has it and the Python calls
+    counted on it, beside the publisher's and the mailbox threads' counts and the runner's own ``pythonEntries``."""
+    import os
+    import time
+    os.environ['RESECTIONLAB_NATIVE_TICK_TRACE'] = '1'
+    from resectionlab import physics_world
+    from resectionlab.desktop_bridge import BridgeSession, _Request
+    from resectionlab.physics_episode import NativeEpisodeRunner
+    if not physics_world.available():
+        raise SystemExit('the native physics world is not available: ' + str(physics_world.unavailable_reason()))
+    session = BridgeSession(Path(tempfile.mkdtemp()))
+    request = lambda op, **a: session.execute(op, a, _Request('native-trace'), lambda *x, **k: None)  # noqa: E731
+    try:
+        ident = request('loadCase', path=str(Path(package).resolve()))['caseHash']
+        reply = request('surgicalRehearsal', caseHash=ident, command='resumeSavedState', practiceHistory='selected')
+        before = session.surgical_sessions[ident][1].state_id
+        engine = session.surgical_sessions[ident][1]
+        quat = list(engine.state['slots']['right']['quaternion'])
+        left, right = (engine.state['slots'][name]['position'] for name in ('left', 'right'))
+        runner = NativeEpisodeRunner('native-trace', real_time=True)
+        events, out = [], {}
+        args = {'caseHash': ident, 'expectedEpisodeId': reply['branchId'], 'expectedStateId': reply['view']['stateId']}
+        import threading
+        thread = threading.Thread(target=lambda: out.update(summary=runner.run(
+            session, args, events.append, lambda kind, data: None)), name='native-trace-publisher')
+        thread.start()
+        while not any(e['kind'] == 'started' for e in events) and thread.is_alive():
+            time.sleep(.02)
+        goal = lambda **g: runner.post('setGoal', goal=g)  # noqa: E731
+        step = [right[0] + 3., right[1] + 3., right[2] - 3.]
+        goal(kind='activate', slot='right', parameters={'amplitude': 1., 'aspiration': .5})
+        goal(kind='move', slot='right', pose={'position': step, 'quaternion': quat}, speedMmPerSecond=5.)
+        goal(kind='steer', slot='left', velocityMmPerSecond=[0., 0., 2.])
+        time.sleep(seconds / 2.)
+        goal(kind='deactivate', slot='right')
+        runner.post('pauseEpisode')
+        time.sleep(.25)
+        runner.post('resumeEpisode')
+        time.sleep(seconds / 2.)
+        runner.post('stopEpisode', reason='Trace complete.')
+        thread.join(120)
+        summary = out.get('summary')
+        if summary is None or 'nativeGate' not in summary:
+            raise SystemExit('the native episode returned no gate evidence')
+        gate = summary['nativeGate']
+        return {'schema': 'resectionlab.native-tick-trace.v2', 'package': str(package), 'mode': 'native',
+                'seconds': seconds, 'ticks': summary['ticks'], 'tickMs': summary['tickMs'],
+                'committedPracticeEndpointUnchanged': session.surgical_sessions[ident][1].state_id == before,
+                'gate': 'PASS' if gate['passes'] and not gate['tickThreadPythonCalls'] else 'FAIL', **gate}
+    finally:
+        session.close()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('package', type=Path)
@@ -176,7 +240,18 @@ def main(argv=None):
     parser.add_argument('--scenario', choices=('idle', 'cut'), default='idle')
     parser.add_argument('--ticks', type=int, default=80, help='idle ticks (each idle phase)')
     parser.add_argument('--top', type=int, default=40)
+    parser.add_argument('--native', action='store_true',
+                        help='trace a native-world episode in this process (the Native gate on the resident world)')
+    parser.add_argument('--seconds', type=float, default=6., help='--native: how long the episode runs')
     args = parser.parse_args(argv)
+    if args.native:
+        report = run_native(args.package, args.seconds)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=1))
+        print(json.dumps({k: report[k] for k in ('gate', 'ticks', 'tickThreadId', 'tickThreadIsPythonThread',
+                                                 'tickThreadPythonCalls', 'pythonEntries', 'publisherPythonCalls',
+                                                 'mailboxPythonCalls', 'committedPracticeEndpointUnchanged')}, indent=1))
+        return 0 if report['gate'] == 'PASS' else 1
     report = run(args.package, args.scenario, args.ticks, args.top)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=1))
