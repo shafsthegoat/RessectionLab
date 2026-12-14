@@ -2,9 +2,11 @@
 import {buildMaterialBand,labelBoundaryRow, MaterialBandBuilder, type BandBase, type BandEdit, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {PialDepthIndex} from './pialDepthIndex.ts';
+import {buildHeadCuts, corticalRows, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import type {Shape3} from './coordinates';
 
 export interface MaterialBandInit {
+  head?: HeadSource & {bandMm:number};
   shape: Shape3; n: number; spacingMm: number;
   labels: Uint16Array;
   pialRegions: number[];
@@ -16,7 +18,7 @@ export interface MaterialBandInit {
 export interface MaterialBandRequest {rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
 /** Row edits against the rows of the core's last request (`MaterialBandBuilder`), for the band of `digest`. */
 export type MaterialBandEdit = BandEdit & {digest: string};
-export type MaterialBandResult = BandSurface & {digest: string; tint: Float32Array; tissue: Float32Array};
+export type MaterialBandResult = BandSurface & {headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
 
 /** Labels the band surface draws: brain parenchyma, tumour and vessels. Scalp, bone and the dura have their own
  * layers (and the craniotomy removed them whole), so inside the band they are outside the drawn material. */
@@ -43,6 +45,15 @@ export class MaterialBandCore {
   /** Build the band of all `request.rows`. `reference`: the full build (`buildMaterialBand`); otherwise the incremental
    * builder takes these rows as its new state. */
   build(request: MaterialBandRequest, options: {reference?: boolean} = {}): MaterialBandResult {
+    if (this.init.head) {
+      const started = performance.now(), base = this.base();
+      const rows = corticalRows(base,request.rows,this.init.head.bandMm);
+      const surface = buildMaterialBand({...base, rows, quantumMm: request.quantumMm, law:request.law});
+      const headCuts = buildHeadCuts(base,this.init.head,this.init.regions,request.rows,request.quantumMm);
+      surface.stats.ms.total = performance.now() - started;
+      surface.stats.rows = request.rows.length;
+      return {...this.finish(surface, request.digest), headCuts};
+    }
     let surface: BandSurface;
     const reference=options.reference||labelBoundaryRow(request.rows[0]);
     if (reference) {

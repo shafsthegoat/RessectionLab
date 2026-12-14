@@ -124,6 +124,33 @@ worker time for a 1-million-vertex cortex.
 
 ### Source-resolution surfaces
 
+**Native static cuts.** Only an episode with `started.engine === 'native'` and
+`material-mask-v1` carries the baseline removal set into the viewer. Keep the
+authored exposure for that baseline. New scalp (skin, subcutaneous tissue and
+galea), skull (cortical bone and diploe) and dural cuts come from FIELD 6,
+including partially cleared cells. Cells outside the pia table use their full
+mask at rest. A cleared bit in one tissue cannot open a neighbouring layer.
+Python episodes retain the authored seam, flap, kerf and vacancy paths.
+
+[The native head band](nativeHeadBand.ts) uses one signed binary mask per
+tissue. In the prepared grid, a sample outside that label takes the nearest
+sample of the same tissue along the dominant exterior axis, so an uncut
+surface sample stops the opening. Intersections with the source triangles
+bound the wall between skin and skull or between the two skull tables. Dura
+uses the displayed sheet and its assumed thickness. Interpolation uses the
+local material fraction while preserving each sample's sign, including a
+one-sample gap. The existing tetrahedral march, shading normals, source-face
+subdivision and weld use this field for both the wall and the sheet edge.
+The wall uses the existing layered cut-face
+finishes. The opening footprint also trims the planned ink crossing a cut.
+The cortical band still uses its own pia. Its local rows follow the grid's
+cell-box stencil around lost brain samples, keeping distant head edits out
+of the cortical clip texture. Head cuts rebuild in the band worker and
+install with the corresponding cortical surface. This is a
+static display model for the operative field, without fragment or flap
+dynamics. [The synthetic check](nativeHeadBand.test.mjs) requires the shared
+rim to agree within 0.00001 mm on tilted source sheets.
+
 An attached scalp opens along successive severed skin attachments. A cut
 confined to the galea leaves the surface intact. The exposed banks use the
 source skin and the skin-to-base thickness. Seeking backwards or placing

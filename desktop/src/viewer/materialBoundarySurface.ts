@@ -43,6 +43,8 @@ export type MaterialBoundaryRow = LegacyMaterialBoundaryRow|LabelBoundaryRow;
 const LABEL_VIEW_SCHEMA='resectionlab.material-boundary-view.v3';
 export const labelBoundaryRow=(row:MaterialBoundaryRow|undefined):row is LabelBoundaryRow=>typeof row?.[2]==='boolean';
 export interface MaterialBoundaryView {
+  /** Native episode only. Already absent at the authored start, so the exposure still owns these openings. */
+  nativeBaselineRemoved?: readonly number[];
   schema: string; materialBoundary: string; sceneId: string; shape: Shape3; affine: number[][];
   subSamplesPerAxis: number; wordBits: number; pialDistanceQuantumMm: number; bandMm: number; bandDigest: string;
   rows: MaterialBoundaryRow[];
@@ -143,6 +145,8 @@ export interface BandInput {
   /** Labels drawn by this surface (brain parenchyma, tumour, vessels). Other labelled cells (scalp, bone, dura:
    * drawn by their own layers) are outside it. Default: every non-zero label. */
   brainLabels?: ReadonlySet<number>;
+  /** Static native sheets may be wound independently of the material (both skull tables face out). */
+  sourceShell?: boolean;
   /** The registered rest pial mesh (voxel coordinates) to clip and weld; absent: the wall alone. */
   pial?: {positions: Float32Array; normals: Float32Array; triangles: Uint32Array};
 }
@@ -207,7 +211,7 @@ const percentile = (values: number[], q: number) => {
 };
 
 /** The sub-sample lattice of the band box: nodes at sub-sample centres, (g + .5)/n - .5 for global index g. */
-class Lattice {
+export class Lattice {
   readonly g0: readonly number[];
   readonly size: readonly [number, number, number];
   readonly n: number;
@@ -1140,7 +1144,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     marchCube(base);
   };
   const marchCube = (base: number) => {
-    let negative = 0, all = true, inside = !strict;
+    let negative = 0, all = true, inside = !strict && !input.sourceShell;
     for (let c = 0; c < 8; c++) {
       const i = base + offsets[c];
       if (!known[i]) { all = false; break; }
@@ -1577,7 +1581,10 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       // The strip walks the pial loop forward and the wall loop backward (both are boundaries of one oriented surface).
       const ring = [...wallLoops[best]].reverse();
       const ap = area(loop, patchPoint), aw = area(ring, wallPoint);
-      if (ap[0] * aw[0] + ap[1] * aw[1] + ap[2] * aw[2] < 0) continue;
+      if (ap[0] * aw[0] + ap[1] * aw[1] + ap[2] * aw[2] < 0) {
+        if (!input.sourceShell) continue;
+        loop.reverse(); // traverse the inner table in reverse only for the strip
+      }
       const rim = loop.map(v => patchPoint(v, [0, 0, 0]));
       const d2 = (p: number[], v: number) => (p[0] - VP[3 * v]) ** 2 + (p[1] - VP[3 * v + 1]) ** 2 + (p[2] - VP[3 * v + 2]) ** 2;
       let start = 0, near = Infinity;
@@ -1616,8 +1623,17 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const pialFace = new Int32Array(vertexCount).fill(-1), pialBary = new Float32Array(3 * vertexCount);
   for (let e = 0; e < extraFace.length; e++) { pialFace[firstExtra + e] = extraFace[e]; pialBary.set(extraBary.slice(3 * e, 3 * e + 3), 3 * (firstExtra + e)); }
   const owners = new Int32Array(vertexCount);
-  for (let v = 0; v < vertexCount; v++)
-    owners[v] = (Math.floor(VP[3 * v] + .5) * ny + Math.floor(VP[3 * v + 1] + .5)) * nz + Math.floor(VP[3 * v + 2] + .5);
+  for (let v = 0; v < vertexCount; v++) {
+    if (input.sourceShell) {
+      // Pick the retained side, including when the registered sheet lies outside
+      // the label. The strip's copies have no lattice nodes of their own.
+      owners[v] = -1;
+      for (let k = 0; k < 4; k++) {
+        const i = VN[4 * v + k];
+        if (i >= 0 && uncut[i] > 0 && nodeOwner[i] >= 0) { owners[v] = nodeOwner[i]; break; }
+      }
+    } else owners[v] = (Math.floor(VP[3 * v] + .5) * ny + Math.floor(VP[3 * v + 1] + .5)) * nz + Math.floor(VP[3 * v + 2] + .5);
+  }
   const latticeOrigin = [0, 1, 2].map(a => lattice.coordinate(0, a)) as [number, number, number];
   const t5 = clock();
   return {positions: Float32Array.from(VP), normals: Float32Array.from(VNor), owners, vertexNodes, vertexWeights, pialFace, pialBary,
@@ -1680,7 +1696,7 @@ function blurKernel(sigma: number) {
   for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
   return {kernel, radius};
 }
-function blur(values: Float32Array, size: readonly number[], sigma: number) {
+export function blur(values: Float32Array, size: readonly number[], sigma: number) {
   const radius = Math.ceil(3 * sigma), kernel: number[] = [];
   let sum = 0;
   for (let i = -radius; i <= radius; i++) { const w = Math.exp(-(i * i) / (2 * sigma * sigma)); kernel.push(w); sum += w; }

@@ -52,6 +52,7 @@ import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP} from './removalFieldWall.ts
 import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWallGeometry.ts';
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
+import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
@@ -917,7 +918,7 @@ type BandPoseTarget = {result:MaterialBandResult;packet:SurgicalView['cutBoundar
   grid:BrainShiftGrid|null|undefined;pia?:SourcePialBoundaryView;moved?:SurgicalView['moved']};
 const sameBandPose = (a: BandPoseTarget | undefined, b: BandPoseTarget) => !!a &&
   a.result === b.result && a.packet === b.packet && a.grid === b.grid && a.pia === b.pia && a.moved === b.moved;
-type MaterialBandState = {backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number;
+type MaterialBandState = {head: boolean; backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number;
   /** The newest job whose result was applied (results of older jobs are dropped). */
   appliedSeq: number; record?: MaterialBandRecord;
   /** Band digests sent ahead of their state's install, oldest first (`prefetchMaterialBand`), and the newest result
@@ -1693,7 +1694,12 @@ export class OperativeSourceScene {
     const boneChanged = !sameRemoved && (last?.owner !== this.owner || !this.owner ||
       [...removed].some(cell => !held.has(cell) && this.boneRegions.has(this.owner![cell])) ||
       [...held].some(cell => !removed.has(cell) && this.boneRegions.has(this.owner![cell])));
-    if (!exposureSame || boneChanged || last?.boneCells !== boneCells) this.updateBoneRemoval(removed, boneCells);
+    if (!exposureSame || boneChanged || last?.boneCells !== boneCells) {
+      // The legacy kerf owns the authored start only. A new native hole, even a whole
+      // cell, must have just one wall and one opening in each table.
+      const baseline = (view as {materialBoundaryV1?:MaterialBoundaryView}).materialBoundaryV1?.nativeBaselineRemoved;
+      this.updateBoneRemoval(baseline ? new Set(baseline) : removed, boneCells);
+    }
     at = stage('exposure-and-bone', at, 'removed');
     this.updateCavity(view, removed);
     at = stage('cavity-update', at, 'materialBoundaryV1');
@@ -2692,7 +2698,89 @@ export class OperativeSourceScene {
     if(mb.patch)posePialPatch(mb.drawn.result,pial,mb.patch.geometry);
     if(mb.wall)posePialWeldInPlace(mb.wall.mesh.geometry,mb.drawn.result,pial);
   }
+  private readonly headPatches: {mesh: THREE.Mesh; geometry: THREE.BufferGeometry; original: THREE.BufferAttribute; patch: THREE.Mesh; sourceFaces: Uint32Array}[] = [];
+  private readonly headInk = new Map<THREE.BufferGeometry, THREE.BufferAttribute>();
+  private trimInk(kind: CutFaceKind, {axis,from,size,n,removed}: HeadCut['opening']) {
+    for (const child of this.bodies.get(kind)?.lines.children ?? []) {
+      const g = (child as THREE.Mesh).geometry;
+      if (!g.index) continue;
+      const p = rasToVoxel(g.getAttribute('position').array as Float32Array, this.affine);
+      const outside = (v:number) => {
+        const i = Math.floor((p[3*v+(axis+1)%3] - from[0] + .5)*n);
+        const j = Math.floor((p[3*v+(axis+2)%3] - from[1] + .5)*n);
+        return i<0 || j<0 || i>=size[0] || j>=size[1] || !removed[i*size[1]+j];
+      };
+      const t = g.index.array, kept: number[] = [];
+      for (let k=0;k<t.length;k+=3) if (outside(t[k]) && outside(t[k+1]) && outside(t[k+2]))
+        kept.push(t[k],t[k+1],t[k+2]);
+      if (kept.length === t.length) continue;
+      this.headInk.set(g,g.index);
+      g.setIndex(kept);
+    }
+  }
+  private readonly headWalls: Piece[] = [];
+  private headPiece(sheet: HeadSheet) {
+    const display = this.bodies.get(sheet === 'skin' ? 'scalp' : sheet === 'dura' ? 'dura' : 'bone');
+    return (display?.displaced ? display.fixed : display?.intact)?.find(p => p.mesh.name.endsWith(':'+sheet));
+  }
+  private headSource(baseline: readonly number[]): HeadSource {
+    const sheets: HeadSource['sheets'] = {};
+    for (const name of ['skin', 'skullOuter', 'skullInner', 'dura'] as const) {
+      const g = this.headPiece(name)?.mesh.geometry;
+      if (g?.index) sheets[name] = {positions:g.getAttribute('position').array as Float32Array,
+        normals:g.getAttribute('normal').array as Float32Array, triangles:g.index.array as Uint32Array};
+    }
+    return {sheets, baseline, duraThicknessMm:this.duraThicknessMm};
+  }
+  private clearHeadCuts() {
+    for (const [g,index] of this.headInk) g.setIndex(index);
+    this.headInk.clear();
+    for (const {geometry,original,patch} of this.headPatches) {
+      patch.removeFromParent(); patch.geometry.dispose();
+      geometry.setIndex(original);
+    }
+    this.headPatches.length = 0;
+    for (const piece of this.headWalls) {
+      this.removePiece(piece,true);
+      (piece.mesh.material as THREE.Material).dispose();
+    }
+    this.headWalls.length = 0;
+  }
+  private installHeadCuts(cuts: HeadCut[]) {
+    this.clearHeadCuts();
+    for (const {kind, wall, patches, depth, total, rims, welded, opening} of cuts) {
+      this.trimInk(kind,opening);
+      const layer = this.bodies.get(kind)?.intact[0]?.layer;
+      if (!layer) continue;
+      for (const {sheet,hidden,patch:part} of patches) {
+        const mesh = this.headPiece(sheet)?.mesh, original = mesh?.geometry.index;
+        if (!mesh || !original) continue;
+        const triangles = original.array as Uint32Array;
+        const patch = new THREE.Mesh(posePialPatch({patch:part},{geometry:mesh.geometry,triangles}),mesh.material);
+        patch.name = 'source-native-patch:'+sheet;
+        patch.castShadow = mesh.castShadow; patch.receiveShadow = mesh.receiveShadow;
+        patch.customDepthMaterial = mesh.customDepthMaterial;
+        const index = new THREE.BufferAttribute(triangles.slice(),1);
+        hidePialTriangles(index,triangles,undefined,hidden);
+        mesh.geometry.setIndex(index);
+        mesh.add(patch);
+        this.headPatches.push({mesh,geometry:mesh.geometry,original,patch,sourceFaces:part.sourceFaces});
+      }
+      const geometry = geometryOf(wall.positions,wall.normals,wall.wall);
+      geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
+      geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
+      const piece = this.piece(geometry, layer, kind==='scalp'?'extracranial':kind==='bone'?'diploe':'dura',
+        'wall',wall.owners,'head');
+      cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind);
+      piece.mesh.name = 'source-native-wall:'+kind;
+      piece.mesh.userData.rims = {rims,welded};
+      piece.mesh.castShadow = false;
+      piece.mesh.visible = this.visibility(layer);
+      this.headWalls.push(piece);
+    }
+  }
   private dropMaterialBand() {
+    this.clearHeadCuts();
     const mb = this.materialBand!;
     if (mb.wall) this.removePiece(mb.wall, true);
     mb.wallMaterial?.dispose();
@@ -2715,15 +2803,24 @@ export class OperativeSourceScene {
     const wall = this.cavityWalls.indexOf(piece); if (wall >= 0) this.cavityWalls.splice(wall, 1);
   }
   private ensureMaterialBand(view: SurgicalView, material: MaterialBoundaryView, owner: Uint16Array) {
+    let head = false;
+    const baseline = material.nativeBaselineRemoved;
+    if (baseline) {
+      const existing = new Set(baseline);
+      const labels = new Set(view.scene.regions.filter(headKind).map(r=>r.id));
+      head = material.rows.some(([c,label,mask])=>Array.isArray(mask) && labels.has(label) && !existing.has(c));
+    }
+    if (this.materialBand && this.materialBand.head !== head) this.dropMaterialBand();
     if (!this.materialBand) {
       const pia = this.voxel.get('pial'), triangles = this.surfaces.get('pial')?.triangles;
       const init: MaterialBandInit = {shape: this.shape, n: material.subSamplesPerAxis, spacingMm: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1,
         labels: owner, pialRegions: [...this.brainRegions], regions: view.scene.regions.map(r => ({id: r.id, name: r.name, material: r.material})),
         outward: [...this.outwardVoxel] as [number, number, number], pial: pia && triangles ? {positions: pia.positions, normals: pia.normals, triangles} : null};
+      if (head) init.head = {...this.headSource(baseline!), bandMm:material.bandMm};
       const backend = materialBandBackend(init,
         (seq, result, build, merge) => { if (this.materialBand?.backend === backend) this.applyMaterialBand(seq, result, build, merge); },
         (seq, cause) => { if (this.materialBand?.backend === backend) this.failMaterialBand(seq, cause); });
-      this.materialBand = {backend, owner, seq: 0, inFlight: 0, appliedSeq: 0, ahead: [], target: null, sentDigest: null, record: materialBandRecorder(init)};
+      this.materialBand = {head, backend, owner, seq: 0, inFlight: 0, appliedSeq: 0, ahead: [], target: null, sentDigest: null, record: materialBandRecorder(init)};
     }
     return this.materialBand;
   }
@@ -2780,7 +2877,7 @@ export class OperativeSourceScene {
     if (!prefetch && view?.episodeDisplay && mb.ahead.length) return;
     const {rows, pialDistanceQuantumMm, bandDigest, materialBoundary} = material;
     if (bandDigest === mb.sentDigest) return;
-    const reference = !!material.labelBoundary||materialBandReference();
+    const reference = mb.head || !!material.labelBoundary||materialBandReference();
     // Incremental protocol: edits go to the worker as they come (it merges those arriving during a build into the
     // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
     if (mb.inFlight && (reference || !mb.sentRows)) return;
@@ -2812,7 +2909,7 @@ export class OperativeSourceScene {
     const mb = this.materialBand;
     if (!mb?.target || !mb.sentRows || mb.owner !== this.owner || materialBandReference()) return false;
     const material = materialBoundaryOf(view);
-    if (!material?.rows.length || material.labelBoundary || material.materialBoundary !== mb.target.material.materialBoundary ||
+    if (!material?.rows.length || material.nativeBaselineRemoved || material.labelBoundary || material.materialBoundary !== mb.target.material.materialBoundary ||
       material.pialDistanceQuantumMm !== mb.target.material.pialDistanceQuantumMm || material.bandDigest === mb.sentDigest) return false;
     mb.ahead.push(material.bandDigest);
     this.sendMaterialBand(material, view, true);
@@ -3059,7 +3156,8 @@ export class OperativeSourceScene {
     // The wall, clipped pia and cavity texture become visible together. The worker's dirty
     // region is relative to its immediately preceding result, which may have been coalesced.
     stageAt = performance.now();
-    const cavityUpload = this.cavity.set(result.carved, .5, !materialBandReference() && !mb.target.material.labelBoundary,
+    if (result.headCuts) this.installHeadCuts(result.headCuts);
+    const cavityUpload = this.cavity.set(result.headCuts && !result.carved.values.length ? null : result.carved, .5, !materialBandReference() && !mb.target.material.labelBoundary,
       mb.drawnClipSeq === mb.resultBaseSeq && this.cavity.field === drawn?.result.carved ? result.carvedRegion : undefined);
     const cavityAt = performance.now();
     const index = pial?.geometry.index;
@@ -3775,6 +3873,7 @@ export class OperativeSourceScene {
   /** Pickable meshes (visible surfaces, not lines). */
   get picks() {
     const meshes = this.pieces.map(p => p.mesh).filter(mesh => mesh.visible);
+    for (const {mesh,patch} of this.headPatches) if (mesh.visible && patch.visible) meshes.push(patch);
     const patch = this.materialBand?.patch;
     if (patch?.visible && this.pialMesh?.visible) meshes.push(patch);
     return meshes;
@@ -3794,6 +3893,11 @@ export class OperativeSourceScene {
       if (!barycoord) return null;
       // Resolve the original pial face at the clicked position, including its retained-owner and clip checks.
       return this.resolve({...hit, object: pial, faceIndex: sourceFace, face: {...hit.face, a, b, c}, barycoord}, centre);
+    }
+    for (const {mesh,original,patch,sourceFaces} of this.headPatches) {
+      if (hit.object !== patch || hit.faceIndex == null || !hit.face) continue;
+      const f = sourceFaces[hit.faceIndex], t = original.array;
+      return this.resolve({...hit,object:mesh,faceIndex:f,face:{...hit.face,a:t[3*f],b:t[3*f+1],c:t[3*f+2]}},centre);
     }
     const mesh = hit.object as THREE.Mesh, cells = mesh.userData.sourceCells as Int32Array | undefined;
     if (!cells || !hit.face) return null;

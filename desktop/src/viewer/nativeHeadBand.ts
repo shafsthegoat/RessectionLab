@@ -1,0 +1,242 @@
+/** Static native cuts. The mask is a volume, including partial cuts and undercuts. The
+ * source meshes supply only its two anatomical limits and the original faces at the rim.
+ * Reuse the cortical band's tetrahedra, gradient normals, triangle subdivision and weld. */
+import {bandSurface, blur, Lattice, NORMAL_SIGMA, type BandBase, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
+import type {CutFaceKind} from './sourceCutFace.ts';
+
+export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
+type Sheet = NonNullable<BandBase['pial']>;
+export type HeadSource = {sheets: Partial<Record<HeadSheet, Sheet>>; duraThicknessMm: number; baseline: readonly number[]};
+export interface HeadCut {
+  kind: CutFaceKind;
+  wall: Pick<BandSurface, 'positions' | 'normals' | 'wall' | 'owners'>;
+  depth: Float32Array; total: Float32Array;
+  patches: {sheet: HeadSheet; patch: BandSurface['patch']; hidden: Uint32Array}[];
+  rims: number; welded: number;
+  /** Outer-surface footprint for trimming the existing planning ink. */
+  opening: {axis:number; from:number[]; size:number[]; n:number; removed:Uint8Array};
+}
+
+export function headKind(region: {material: string; name: string}): CutFaceKind | undefined {
+  if (region.material === 'bone') return 'bone';
+  if (/dura/i.test(region.name)) return 'dura';
+  if (/scalp|galea|subcutaneous|head tissue|skin|muscle|fat|fascia/i.test(region.name)) return 'scalp';
+}
+
+const outer = {scalp: 'skin', bone: 'skullOuter', dura: 'dura'} as const;
+const inner = {scalp: 'skullOuter', bone: 'skullInner', dura: undefined} as const;
+
+/** Rasterize the actual sheet at fine sample columns. Keep its local indexed triangles as
+ * well, with a reverse face map for hiding and replacing only the clipped source faces.
+ * The prepared grid's outward axis is in voxel space (the RAS affine can be oblique). */
+function sheetSection(sheet: Sheet, lattice: Lattice, z: number, sign: number, centre: number) {
+  const {positions: p, normals, triangles: t} = sheet, x = (z + 1) % 3, y = (z + 2) % 3;
+  const nx = lattice.size[x], ny = lattice.size[y], n = lattice.n;
+  const height = new Float32Array(nx * ny).fill(NaN);
+  const points: number[] = [], directions: number[] = [], triangles: number[] = [], faces: number[] = [];
+  const remap = new Map<number, number>();
+  const at = (i: number, a: number) => (p[i + a] + .5) * n - .5 - lattice.g0[a];
+  for (let f = 0; f < t.length; f += 3) {
+    const a = 3 * t[f], b = 3 * t[f + 1], c = 3 * t[f + 2];
+    const ax = at(a,x), bx = at(b,x), cx = at(c,x);
+    if (Math.max(ax,bx,cx) < 0 || Math.min(ax,bx,cx) >= nx) continue;
+    const ay = at(a,y), by = at(b,y), cy = at(c,y);
+    if (Math.max(ay,by,cy) < 0 || Math.min(ay,by,cy) >= ny) continue;
+    const az = sign * p[a+z], bz = sign * p[b+z], cz = sign * p[c+z];
+    if (Math.min(at(a,z),at(b,z),at(c,z)) >= lattice.size[z] || Math.max(at(a,z),at(b,z),at(c,z)) < 0) continue;
+    faces.push(f / 3);
+    for (const i of [a,b,c]) {
+      if (!remap.has(i)) {
+        remap.set(i, points.length / 3);
+        points.push(p[i], p[i+1], p[i+2]);
+        directions.push(normals[i], normals[i+1], normals[i+2]);
+      }
+      triangles.push(remap.get(i)!);
+    }
+    const det = (bx-ax)*(cy-ay) - (by-ay)*(cx-ax);
+    if (Math.abs(det) < 1e-10) continue;
+    for (let i = Math.max(0, Math.ceil(Math.min(ax,bx,cx))); i <= Math.min(nx-1, Math.max(ax,bx,cx)); i++)
+      for (let j = Math.max(0, Math.ceil(Math.min(ay,by,cy))); j <= Math.min(ny-1, Math.max(ay,by,cy)); j++) {
+        const u = ((i-ax)*(cy-ay) - (j-ay)*(cx-ax))/det, v = ((j-ay)*(bx-ax) - (i-ax)*(by-ay))/det;
+        if (u < -1e-8 || v < -1e-8 || u+v > 1+1e-8) continue;
+        const h = az + u*(bz-az) + v*(cz-az), k = i*ny+j;
+        if (!Number.isFinite(height[k]) || Math.abs(h-centre) < Math.abs(height[k]-centre)) height[k] = h;
+      }
+  }
+  return {height, points, directions, triangles, faces};
+}
+
+/** A scalp cut ends at bone without cutting it. Only the bone band clips both tables. */
+function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: MaterialBoundaryRow[],
+  labels: Set<number>, quantumMm: number): HeadCut | undefined {
+  const topSheet = source.sheets[outer[kind]], lower = inner[kind], bottomSheet = lower && source.sheets[lower];
+  if (!topSheet) return;
+  const {shape, n, spacingMm, outward} = base, [, sy, sz] = shape;
+  const z = [0,1,2].reduce((a,b) => Math.abs(outward[a]) > Math.abs(outward[b]) ? a : b);
+  const x = (z+1)%3, y = (z+2)%3, sign = Math.sign(outward[z]) || 1;
+  const lo = [...shape], hi = [0,0,0], masks = new Map<number, number[]>();
+  for (const [cell,,mask] of rows) {
+    if (!Array.isArray(mask)) continue;
+    masks.set(cell, mask);
+    const q = [Math.floor(cell/(sy*sz)), Math.floor(cell/sz)%sy, cell%sz];
+    for (let a=0; a<3; a++) { lo[a] = Math.min(lo[a], q[a]); hi[a] = Math.max(hi[a], q[a]); }
+  }
+  const centre = sign*(hi[z]+lo[z])/2;
+  // Include empty space between the label and its registered sheet, particularly the assumed dura.
+  const margin = [2,2,2]; margin[z] = Math.ceil(5 / spacingMm);
+  const low = lo.map((v,a) => v-margin[a]);
+  const lattice = new Lattice(low.map(c => c*n), hi.map((v,a) => (v+margin[a]+1-low[a])*n) as [number,number,number], n);
+  const top = sheetSection(topSheet, lattice, z, sign, centre);
+  const bottom = bottomSheet && sheetSection(bottomSheet, lattice, z, sign, centre);
+  const both = kind === 'bone' && bottom;
+  const pial: Sheet = {positions: Float32Array.from(both ? top.points.concat(both.points) : top.points),
+    normals: Float32Array.from(both ? top.directions.concat(both.directions) : top.directions),
+    triangles: Uint32Array.from(both ? top.triangles.concat(both.triangles.map(v=>v+top.points.length/3)) : top.triangles)};
+  const nx = lattice.size[x], ny = lattice.size[y], nz = lattice.size[z], count = nx*ny*nz;
+  const half = .5*spacingMm/n, uncut = new Float32Array(count).fill(half), pia = new Float32Array(count).fill(-1);
+  const known = new Uint8Array(count).fill(1), nodeOwner = new Int32Array(count).fill(-1);
+  const stride = [lattice.size[1]*lattice.size[2], lattice.size[2], 1];
+  const cellStride = [sy*sz,sz,1], bitStride = [n*n,n,1];
+  const column = new Int32Array(nz), height = new Float32Array(nz);
+  for (let k=0;k<nz;k++) height[k] = sign*lattice.coordinate(k,z);
+  const removed = new Uint8Array(nx*ny);
+  let carvedSamples = 0;
+  for (let i=0;i<nx;i++) for (let j=0;j<ny;j++) {
+    const a = low[x]+Math.floor(i/n), b = low[y]+Math.floor(j/n);
+    if (a<0 || b<0 || a>=shape[x] || b>=shape[y]) continue;
+    const start = i*stride[x]+j*stride[y], offset = a*cellStride[x]+b*cellStride[y];
+    const bit = (i%n)*bitStride[x]+(j%n)*bitStride[y];
+    let first = -1, last = -1;
+    for (let k=0;k<nz;k+=n) {
+      const c = low[z]+k/n, cell = offset+c*cellStride[z];
+      if (c<0 || c>=shape[z] || !labels.has(base.labels[cell])) continue;
+      const mask = masks.get(cell);
+      for (let l=0;l<n;l++) {
+        const q = start+(k+l)*stride[z], s = bit+l*bitStride[z];
+        nodeOwner[q] = cell;
+        if (mask && !(mask[s>>>5] & (1 << (s&31)))) { uncut[q] = -half; carvedSamples++; }
+      }
+      if (first<0) first = k;
+      last = k+n-1;
+    }
+    if (first<0) continue;
+    const ij = i*ny+j;
+    let roof = top.height[ij], floor = bottom?.height[ij] ?? NaN;
+    if (!Number.isFinite(roof)) roof = Math.max(height[first],height[last])+.5/n;
+    if (kind==='dura') floor = roof - source.duraThicknessMm/spacingMm;
+    if (!(floor<roof)) floor = Math.min(height[first],height[last])-.5/n;
+    top.height[ij] = roof;
+    if (bottom) bottom.height[ij] = floor;
+    // A missing sample outside the anatomical label inherits the closest sample of this
+    // tissue along the column, on either side. A retained sample always stops the walk.
+    let prev = -1;
+    for (let k=0;k<nz;k++) {
+      if (nodeOwner[start+k*stride[z]]>=0) prev = k;
+      column[k] = prev;
+    }
+    let next = -1;
+    for (let k=nz-1;k>=0;k--) {
+      const q = start+k*stride[z];
+      if (nodeOwner[q]>=0) next = k;
+      else {
+        const near = column[k]<0 || (next>=0 && next-k<k-column[k]) ? next : column[k];
+        const from = start+near*stride[z];
+        uncut[q] = uncut[from]; nodeOwner[q] = nodeOwner[from];
+      }
+      pia[q] = Math.min(roof-height[k], height[k]-floor)*spacingMm;
+    }
+    const atRoof = Math.round((sign*roof+.5)*n-.5-lattice.g0[z]);
+    if (atRoof>=0 && atRoof<nz && uncut[start+atRoof*stride[z]]<0) removed[ij] = 1;
+  }
+  const shade = uncut.slice();
+  blur(shade, lattice.size, NORMAL_SIGMA);
+  // A binary row locates the front between opposite signs. Use the local material
+  // fraction for interpolation, preserving every sample classification, even in a
+  // one-sample slot. Both the clipped faces and the march see exactly this field.
+  for (let i=0;i<count;i++) uncut[i] = uncut[i]<0 ? Math.min(-.08*half,shade[i]) : Math.max(.08*half,shade[i]);
+  const now = performance.now();
+  const result = bandSurface({...base, rows, quantumMm, pial, sourceShell:true}, {lattice, uncut, known, pia, nodeOwner, shade, half,
+    carvedSamples, material: new Uint8Array(0), carved: new Float32Array(0), rowOf: new Map(), shellCells:0, depthQueries:0}, now, now);
+  const {positions, normals, wall, owners, patch, hidden} = result;
+  const depth = new Float32Array(owners.length), total = new Float32Array(owners.length);
+  for (let v=0;v<owners.length;v++) {
+    const i = Math.round((positions[3*v+x]+.5)*n-.5-lattice.g0[x]), j = Math.round((positions[3*v+y]+.5)*n-.5-lattice.g0[y]);
+    const ij = i*ny+j, roof = top.height[ij], floor = bottom?.height[ij];
+    total[v] = floor!==undefined && floor<roof ? (roof-floor)*spacingMm : source.duraThicknessMm;
+    depth[v] = Number.isFinite(roof) ? Math.max(0, Math.min(total[v], (roof-sign*positions[3*v+z])*spacingMm)) : 0;
+  }
+  // Each side uses its original material and its own source face numbers.
+  const patches: HeadCut['patches'] = [];
+  function add(sheet: HeadSheet, faces: number[], offset: number) {
+    const on = (f:number) => f>=offset && f<offset+faces.length;
+    const faceId = (f:number) => faces[f-offset];
+    const hide = hidden.filter(on).map(faceId);
+    if (!hide.length) return;
+    const triangles: number[] = [], face: number[] = [], bary: number[] = [], sourceFaces: number[] = [];
+    const vertices = new Map<number,number>();
+    patch.sourceFaces.forEach((f,t)=>{
+      if (!on(f)) return;
+      sourceFaces.push(faceId(f));
+      for (let k=0;k<3;k++) {
+        const v = patch.triangles[3*t+k];
+        if (!vertices.has(v)) {
+          vertices.set(v,face.length); face.push(faceId(patch.face[v]));
+          bary.push(patch.bary[3*v],patch.bary[3*v+1],patch.bary[3*v+2]);
+        }
+        triangles.push(vertices.get(v)!);
+      }
+    });
+    patches.push({sheet, hidden: hide, patch:{triangles:Uint32Array.from(triangles), face:Int32Array.from(face),
+      bary:Float32Array.from(bary), sourceFaces:Uint32Array.from(sourceFaces)}});
+  }
+  add(outer[kind],top.faces,0);
+  if (both) add('skullInner',both.faces,top.faces.length);
+  const opening = {axis:z, from:[low[x],low[y]], size:[nx,ny], n, removed};
+  return {kind, opening, wall:{positions,normals,wall,owners}, depth,total,patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops};
+}
+
+export function buildHeadCuts(base: BandBase, source: HeadSource, regions: {id:number; material:string; name:string}[],
+  rows: MaterialBoundaryRow[], quantumMm:number) {
+  const baseline = new Set(source.baseline), cuts: HeadCut[] = [];
+  for (const kind of ['scalp','bone','dura'] as const) {
+    const labels = new Set(regions.filter(r=>headKind(r)===kind).map(r=>r.id));
+    const edited = rows.filter(([cell,label,mask])=>labels.has(label) && Array.isArray(mask) && !baseline.has(cell));
+    if (!edited.length) continue;
+    const cut = cutLayer(base,source,kind,edited,labels,quantumMm);
+    if (cut) cuts.push(cut);
+  }
+  return cuts;
+}
+
+/** Keep the cortical builder's box local when a distant scalp cut shares its FIELD.
+ * Only a lost, originally positive sample seeds a cortical band (zero mask bits above
+ * the pia are present at rest). Keep neighbouring rows of every label for the opening walk. */
+export function corticalRows(base: BandBase, rows: MaterialBoundaryRow[], bandMm: number) {
+  // Match MaterialGrid's cell-box stencil. A unit column of the oblique affine can
+  // measure 0.9999999999999999 in JS. An extra ring would move the clip texture.
+  const [nx,ny,nz] = base.shape, radius = bandMm/base.spacingMm;
+  const reach = Math.ceil(radius - 1e-9);
+  const offsets: number[][] = [];
+  const gap = (i: number) => Math.max(0, Math.abs(i) - 1);
+  for (let i=-reach; i<=reach; i++) for (let j=-reach; j<=reach; j++) for (let k=-reach; k<=reach; k++)
+    if (Math.hypot(gap(i),gap(j),gap(k)) <= radius + 1e-9) offsets.push([i,j,k]);
+  const near = new Set<number>();
+  for (const [cell,label,mask,pia] of rows) {
+    if (!base.brainLabels?.has(label) || !Array.isArray(mask)) continue;
+    if (pia) {
+      const bytes = atob(pia);
+      let lost = false;
+      for (let i=0;i<bytes.length;i++) {
+        const q = bytes.charCodeAt(i);
+        if (q>0 && q<128 && !(mask[i>>>5] & (1<<(i&31)))) { lost = true; break; }
+      }
+      if (!lost) continue;
+    }
+    const x = Math.floor(cell/(ny*nz)), y = Math.floor(cell/nz)%ny, z = cell%nz;
+    for (const [i,j,k] of offsets) {
+      if (x+i<0 || x+i>=nx || y+j<0 || y+j>=ny || z+k<0 || z+k>=nz) continue;
+      near.add(cell+(i*ny+j)*nz+k);
+    }
+  }
+  return rows.filter(row=>near.has(row[0]));
+}

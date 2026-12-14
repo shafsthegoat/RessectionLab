@@ -13,6 +13,8 @@ const yieldTask = () => new Promise<void>(resolve => { waiting.push(resolve); ch
 const post = ({seq, result, build, edits, oldestWaitMs}: MaterialBandPost) => {
   const transfer = [result.positions, result.normals, result.owners, result.vertexNodes, result.vertexWeights, result.pialFace, result.pialBary, result.wall,
     result.nodes.positions, result.nodes.owners, result.patch.face, result.patch.bary, result.patch.triangles, result.patch.sourceFaces, result.hidden, result.carved.values, result.tint, result.tissue,
+    ...(result.headCuts ?? []).flatMap(c => [c.depth, c.total, c.opening.removed, ...Object.values(c.wall),
+      ...c.patches.flatMap(p => [p.hidden, ...Object.values(p.patch)])]),
     ...(result.skin&&result.skinOwners&&result.wallOwners&&result.labelRestPositions?
       [result.skin,result.skinOwners,result.wallOwners,result.labelRestPositions]:[])]
     .map(a => a.buffer as ArrayBuffer);

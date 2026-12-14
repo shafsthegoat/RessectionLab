@@ -344,7 +344,8 @@ export class EpisodeRun {
       try{
         this.instruments=episodeInstruments(live,this.base.catalog??[]);
         const wall=episodeWall(live.materialBoundary);
-        if(wall){this.wallWidth=wall.wallRowWords;this.wall=new EpisodeMaterialWall(wall);}
+        if(wall){this.wallWidth=wall.wallRowWords;this.wall=new EpisodeMaterialWall(live.engine==='native' && wall.wallLayout==='material-mask-v1'
+          ? {...wall,nativeBaselineRemoved:this.base.removed} : wall);}
       }
       catch(cause){this.protocolError(cause);return;}
       this.schedule();
