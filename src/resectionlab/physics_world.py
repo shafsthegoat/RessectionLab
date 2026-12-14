@@ -12,12 +12,14 @@ import hashlib
 from importlib import import_module
 from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 import threading
 
 import numpy as np
 
 MODULE = 'resectionlab._physics_cpp'
+STALE_SOURCES = 'RESECTIONLAB_PHYSICS_STALE_SOURCES'   # '1': accept a build older than the sources (development)
 _lock = threading.Lock()
 _state = {}
 
@@ -40,9 +42,12 @@ def _load():
     if (build.get('schema') != recipe.SCHEMA or build.get('module') != MODULE or build.get('binaryName') != binary.name
             or build.get('binarySha256') != _digest(binary) or build.get('flags') != list(recipe.FLAGS)
             or build.get('recipeSha256') != _digest(recipe.__file__)
-            or build.get('sources') != recipe.source_digests(binary.parent)
             or build.get('physicsObjectsPythonSymbols') != 0):
         return None, 'binary does not match its build receipt'
+    if build.get('sources') != recipe.source_digests(binary.parent) and os.environ.get(STALE_SOURCES) != '1':
+        # Development only: several implementers edit physics/ in one checkout, so the sources can be ahead of the
+        # last build while another process still wants the built world. Never set in the app or in a gate run.
+        return None, 'sources changed since the build'
     try:
         return import_module(MODULE), None
     except ImportError as error:
