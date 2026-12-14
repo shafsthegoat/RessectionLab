@@ -13,6 +13,7 @@ import hashlib
 from importlib import import_module
 from importlib.util import find_spec
 import json
+import math
 import os
 from pathlib import Path
 import threading
@@ -185,8 +186,9 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
     from .surgical_position import describe_position
     position = engine.state.get('patientPosition')
     gravity = None if position is None else describe_position(position)['gravityRasMPerS2']
+    fluid = fluid_input(engine) if grid is not None else None
     return (np.ascontiguousarray(scene.labels, dtype=np.uint16), np.ascontiguousarray(scene.affine, dtype=np.float64),
-            regions, instruments, grid, tissue, gravity)
+            regions, instruments, grid, tissue, gravity, fluid)
 
 
 # --- unit P2b: the cutting family's parameters (physics/cutting.hpp) ---------------------------------------------------
@@ -729,3 +731,85 @@ def hands_from_engine(engine):
                        'parameters': {str(k): float(v) for k, v in (state.get('parameters') or {}).items()
                                       if type(v) in (int, float)}}
     return hands
+
+
+# --- unit P5a: the wet field's parameters (physics/fluid.hpp) ----------------------------------------------------------
+# (value, provenance). Evidence levels follow manifests/physics-reference-cases-v1.json (amendment ``wetFieldDec14``).
+# The class pressures and the heart-to-site height come from the start when it declares them (its vesselBleedingV1
+# parameters and patientPosition), keeping their own provenance; the values here are the declared fallbacks.
+FLUID_PARAMETERS = {
+    'bloodDensityKgPerM3': (1060., 'fixture constant of E2/E3 (manifest), not verified in this task'),
+    'bloodViscosityPaS': (.0035, 'fixture constant of E2/E3 (manifest; Newtonian, outside the Pries 1994 microvessel '
+                                 'regime)'),
+    'irrigantDensityKgPerM3': (1005., ASSUMED + ': 0.9 % saline about 1.005 g/mL, not verified in this task'),
+    'irrigantViscosityPaS': (.00069, 'unverified-secondary: water at 37 C about 0.69 mPa s (standard property tables, '
+                                     'recalled, not re-read); isotonic saline taken equal'),
+    'csfDensityKgPerM3': (CSF_DENSITY[0], CSF_DENSITY[1]),
+    'csfViscosityPaS': (.00069, ASSUMED + ': cerebrospinal fluid taken as water at 37 C; NOT MEASURED here'),
+    'arterialPressureMmHg': (90., ASSUMED + ': mean arterial pressure at heart level (the start\'s vesselBleedingV1 '
+                                  'meanArterialPressureMmHg when it has one); pial arterial pressure NOT MEASURED'),
+    'venousPressureMmHg': (10., ASSUMED + ': cortical venous pressure at heart level (the start\'s vesselBleedingV1 '
+                                'corticalVenousPressureMmHg when it has one)'),
+    'heartToSiteXMm': (0., 'posture: the site above the heart along gravity (patientPosition '
+                           'siteHeightAboveHeartEstimateMm, unmeasured research posture); 0 without a posture'),
+    'heartToSiteYMm': (0., 'posture (as heartToSiteXMm)'),
+    'heartToSiteZMm': (0., 'posture (as heartToSiteXMm)'),
+    'entranceLossK': (1., 'declared entrance kinetic loss of E2 (manifest)'),
+    'regionMarginMm': (8., ASSUMED + ': the tracked liquid region reaches 8 mm past every edit'),
+    'frontCfl': (1., 'numerical: a front enters at most one dry cell per substep'),
+    'maxSubsteps': (16., 'numerical: substep bound per tick'),
+    'woundJoinMm': (2., ASSUMED + ': cut cells of one segment within 2 mm of an open wound widen it'),
+    'clotHalfTimeS': (0., 'off: no sourced time law of clot formation in a surgical wound (NOT MEASURED)'),
+    'electrodePowerW': (5., ASSUMED + ': delivered bipolar power; generator settings and tissue impedance NOT MEASURED'),
+    'electrodeMaxGapMm': (3., ASSUMED + ': electrode tips this close with tissue between them pass current'),
+    'desiccationC': (100., 'analytic: water boils at 100 C at 1 atm; dried tissue takes no current (declared)'),
+    'arrheniusFrequencyPerS': (7.39e39, 'unverified-secondary: tissue coagulation rate coefficient widely quoted for '
+                                        'protein denaturation (recalled, source not opened in this task)'),
+    'arrheniusActivationJPerMol': (2.577e5, 'unverified-secondary: activation energy paired with '
+                                            'arrheniusFrequencyPerS (recalled, not opened)'),
+    'sealStrengthNPerMm': (290.5e2 * 1e-6 * 1.75, 'calibrated on E4a only (Kirschbaum 2016, 1-6 mm, 35 N: 290.5 mbar at '
+                                                  'the 3.5 mm mid calibre, Laplace P = S / r); E4b held out'),
+    'irrigationMaxMlPerMin': (10., ASSUMED + ': full irrigation flow of an instrument without its own number'),
+}
+VESSEL_KINDS = {'artery': 1, 'vein': 2, 'sinus': 2}
+
+
+def fluid_input(engine):
+    """The wet field's scene inputs (``FluidSceneInput``): the start's vessel segments (vesselBleedingV1: connected
+    vessel-label components with a class and a nominal calibre), its vessel labels and their class by region name,
+    and FLUID_PARAMETERS with the start's own class pressures and posture height where it declares them."""
+    scene = engine.scene
+    numbers = {key: float(value) for key, (value, _) in FLUID_PARAMETERS.items()}
+    provenance = {key: text for key, (_, text) in FLUID_PARAMETERS.items()}
+    profile = scene.properties.get('vesselBleedingV1') or {}
+    params = profile.get('parameters') or {}
+    for mine, theirs in (('arterialPressureMmHg', 'meanArterialPressureMmHg'),
+                         ('venousPressureMmHg', 'corticalVenousPressureMmHg')):
+        if theirs in params:
+            numbers[mine] = float(params[theirs])
+            provenance[mine] = f'start vesselBleedingV1.{theirs} ({(profile.get("sources") or {}).get(theirs, ASSUMED)})'
+    position = engine.state.get('patientPosition')
+    if position is not None:
+        from .surgical_position import describe_position
+        described = describe_position(position)
+        g = np.asarray(described['gravityRasMPerS2'], float)
+        up = -g / np.linalg.norm(g)
+        height = float(described['siteHeightAboveHeartEstimateMm'])
+        for axis, value in zip('XYZ', up * height):
+            numbers[f'heartToSite{axis}Mm'] = float(value)
+    spacing = np.linalg.norm(np.asarray(scene.affine, float)[:3, :3], axis=0)
+    voxel = float(abs(np.linalg.det(np.asarray(scene.affine, float)[:3, :3])))
+    segments = []
+    for row in profile.get('segments') or ():
+        cells = np.unique(np.concatenate([np.arange(start, start + count, dtype=np.int64)
+                                          for start, count in row['runs']]))
+        calibre = float((row.get('calibreMm') or {}).get('medialMedian') or spacing.min())
+        segments.append({'id': str(row['id']), 'kind': VESSEL_KINDS.get(row.get('kind'), 0), 'calibreMm': calibre,
+                         'lengthMm': max(calibre, len(cells) * voxel / (math.pi * calibre ** 2 / 4.)), 'cells': cells})
+    labels = {}
+    for region in scene.regions:
+        if region.get('material') == 'vessel':
+            name = str(region.get('name', '')).lower()
+            labels[int(region['id'])] = next((k for word, k in VESSEL_KINDS.items() if word in name), 0)
+    return {'segments': segments, 'vesselLabels': labels, 'numbers': numbers,
+            'provenanceJson': json.dumps(provenance, sort_keys=True)}

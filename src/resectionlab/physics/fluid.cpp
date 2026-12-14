@@ -621,6 +621,23 @@ void Fluid::add_damage(const std::vector<std::int64_t>& cells, double omega) {
     rest_ = false;
 }
 
+// The surface of the liquid standing over a cell: up its column while the column is full (its own surface when not).
+double Fluid::surface_over(World& world, std::int64_t cell) const {
+    const auto* grid = world.find<MaterialGrid>();
+    const Geometry& geo = *geo_;
+    for (int guard = 0; guard < 4096; ++guard) {
+        const auto here = liquid_.find(cell);
+        if (here == liquid_.end() || double(sum(here->second)) < .999 * double(cap(*grid, cell))) break;
+        auto u = grid->index(cell);
+        u[geo.upAxis] += geo.upSign;
+        if (u[geo.upAxis] < 0 || u[geo.upAxis] >= geo.shape[geo.upAxis]) break;
+        const auto above = grid->cell_of(u[0], u[1], u[2]);
+        if (!liquid_.count(above)) break;
+        cell = above;
+    }
+    return head(world, cell);
+}
+
 // --- vessels ------------------------------------------------------------------------------------------------------------
 double Fluid::vessel_pressure(const World&, std::int32_t segment, Vec3) const {
     const auto over = pressureOverride_.find(segment);
@@ -872,22 +889,11 @@ void Fluid::suction(World& world, int slot, double h, std::vector<Sink>* sinks) 
         bool ok = true;
         for (int a = 0; a < 3; ++a) ok &= q[a] >= 0 && q[a] < geo.shape[a];
         if (!ok) continue;
-        auto cell = grid->cell_of(q[0], q[1], q[2]);
+        const auto cell = grid->cell_of(q[0], q[1], q[2]);
         const auto it = liquid_.find(cell);
         if (it == liquid_.end()) continue;
         if (!sum(mix)) mix = it->second;
-        // The pool's surface over the mouth: up the column while it is full of liquid.
-        for (int guard = 0; guard < 4096; ++guard) {
-            const auto here = liquid_.find(cell);
-            if (here == liquid_.end() || double(sum(here->second)) < .999 * double(capacity(world, cell))) break;
-            auto u = grid->index(cell);
-            u[geo.upAxis] += geo.upSign;
-            if (u[geo.upAxis] < 0 || u[geo.upAxis] >= geo.shape[geo.upAxis]) break;
-            const auto above = grid->cell_of(u[0], u[1], u[2]);
-            if (!liquid_.count(above)) break;
-            cell = above;
-        }
-        surface = std::max(surface, head(world, cell));
+        surface = std::max(surface, surface_over(world, cell));
     }
     double share = 0.;
     if (std::isfinite(surface)) {
@@ -964,7 +970,7 @@ void Fluid::bleeding(World& world, double h, bool* changed) {
         w.vesselPa = vessel_pressure(world, w.segment, w.position);
         const auto cell = open_cell_near(world, w.position);
         double depth = 0.;
-        if (cell >= 0 && liquid_.count(cell)) depth = std::max(0., head(world, cell) + dot(geo.down, w.position));
+        if (cell >= 0 && liquid_.count(cell)) depth = std::max(0., surface_over(world, cell) + dot(geo.down, w.position));
         double contact_pa = 0.;
         if (contact) {
             for (int slot = LEFT; slot <= RIGHT; ++slot) {

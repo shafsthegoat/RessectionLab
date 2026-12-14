@@ -527,3 +527,287 @@ def test_irrigation_fills_at_its_set_flow_exactly():
     assert led['residualQuanta'] == 0 and led['heldMm3'] == led['addedMm3']
     print(f'[irrigation] 12 mL/min for 3 s: {led["irrigated"]["irrigant"]:.6f} mm^3 (set 600 mm^3), residual '
           f'{led["residualQuanta"]} quanta: PASS')
+
+
+# --- stage 3: bleeding -------------------------------------------------------------------------------------------------
+
+def bipolar(name='bipolar', gap=1.5, radius=.3):
+    """Two fixed electrode arms whose tips (local z = 0) stand ``gap`` mm apart along local x."""
+    return dict(id=name, toolShape=dict(profileId=name, parts=[
+        dict(a0=[-gap / 2, 0, -20], a1=[0, 0, 0], b0=[-gap / 2, 0, 0], b1=[0, 0, 0], radius=radius, role='working',
+             form='electrode'),
+        dict(a0=[gap / 2, 0, -20], a1=[0, 0, 0], b0=[gap / 2, 0, 0], b1=[0, 0, 0], radius=radius, role='working',
+             form='electrode')], distalCount=2, minAperture=0., maxAperture=0., defaultAperture=0.))
+
+
+VESSEL_ROW = [(i, 8, 7) for i in range(2, 15)]
+
+
+def vessel_world(*, kind=1, calibre=.5, length=2., numbers=None, gravity=(0., 0., -G), tools=(), hand=None,
+                 soft=None, labels_vessel_kind=None):
+    """Tissue (label 1) under an open cavity 24 mm deep from z = 7.5 mm, with a vessel row (label 2, a vessel wall) along x at
+    z = 7 mm just under the cavity floor; one segment of ``calibre`` and ``length`` of class ``kind``."""
+    shape = (16, 16, 32)
+    labels = np.ones(shape, np.uint16)
+    labels[1:15, 1:15, 8:32] = 0
+    for i, j, k in VESSEL_ROW:
+        labels[i, j, k] = 2
+    cells = sorted(cell_of(shape, *v) for v in VESSEL_ROW)
+    fluid = {'segments': [{'id': 'segment', 'kind': kind, 'calibreMm': calibre, 'lengthMm': length,
+                           'cells': np.asarray(cells, np.int64)}],
+             'numbers': dict(numbers or {})}
+    if labels_vessel_kind is not None:
+        fluid = {'vesselLabels': {2: labels_vessel_kind}, 'numbers': dict(numbers or {})}
+    regions = [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'vessel', 'vesselWall': 1.}]
+    scene = box_scene(labels, gravity=gravity, tools=tools, fluid=fluid, regions=regions, soft=soft)
+    world = native.World(scene, hand)
+    world.fluid.declare(whole(shape))
+    return world, shape
+
+
+def cut(world, shape, at=(8, 8, 7), bits=(1 << 64) - 1):
+    world.external_cut([cell_of(shape, *at)], [bits])
+
+
+def first_tick_flow(world):
+    world.fluid.set_substeps(1)
+    world.tick()
+    w = world.fluid.wounds()[0]
+    return w['outflowMm3'] * 40., w
+
+
+def test_e2_bleeding_reproduces_the_analytic_pressure_flow_law():
+    case = CASES['E2']
+    rows = []
+    for point in case['reference']['points']:
+        world, shape = vessel_world(calibre=2. * point['radius_mm'], length=point['length_mm'])
+        cut(world, shape)
+        world.fluid.set_vessel_pressure(0, point['dP_mmHg'])
+        flow, w = first_tick_flow(world)
+        ref = point['Q_mm3_per_s']
+        rows.append((point, w['flowMm3PerS'], flow, abs(w['flowMm3PerS'] - ref) / ref * 100.,
+                     abs(flow - ref) / ref * 100.))
+        assert w['openingMm2'] == pytest.approx(math.pi * point['radius_mm'] ** 2)
+    for point, q, flow, err, flow_err in rows:
+        print(f'[E2 r {point["radius_mm"]} mm, {point["dP_mmHg"]} mmHg] law {q:.6f} mm^3/s, bled {flow:.6f} mm^3/s, '
+              f'reference {point["Q_mm3_per_s"]:.6f}: error {err:.4f} % (bled {flow_err:.3f} %; analytic, in vivo '
+              f'bleeding NOT MEASURED): {status(err <= 1. and flow_err <= 1.)}')
+    assert all(err <= 1. and flow_err <= 1. for *_, err, flow_err in rows)
+
+
+def test_bleeding_rises_with_pressure_and_opening_and_stops_at_the_back_pressure():
+    flows = []
+    for mmhg in (5., 20., 80.):
+        world, shape = vessel_world()
+        cut(world, shape)
+        world.fluid.set_vessel_pressure(0, mmhg)
+        flows.append(first_tick_flow(world)[0])
+    nick, whole_cut = [], []
+    for bits, out in ((1, nick), ((1 << 64) - 1, whole_cut)):
+        world, shape = vessel_world()
+        cut(world, shape, bits=bits)
+        world.fluid.set_vessel_pressure(0, 20.)
+        flow, w = first_tick_flow(world)
+        out.append((flow, w['openingMm2']))
+    # Back-pressure equal to the vessel pressure: 20 mm of irrigant (1.478 mmHg) over a wound at 1.4 mmHg.
+    world, shape = vessel_world()
+    cut(world, shape)
+    fluid = world.fluid
+    fluid.fill_below(world, [1, 14, 1, 14, 0, 31], 7.5 + 20., 'irrigant')
+    fluid.set_vessel_pressure(0, 1.4)
+    held = fluid.ledger()['heldMm3']
+    flow, w = first_tick_flow(world)
+    print(f'[bleeding response] 5/20/80 mmHg: {flows[0]:.3f}/{flows[1]:.3f}/{flows[2]:.3f} mm^3/s; nick '
+          f'{nick[0][1]:.4f} mm^2 {nick[0][0]:.3f} mm^3/s, transection {whole_cut[0][1]:.4f} mm^2 '
+          f'{whole_cut[0][0]:.3f} mm^3/s; under 20 mm of irrigant back-pressure {w["backMmHg"]:.3f} mmHg against '
+          f'{w["vesselMmHg"]:.3f} mmHg: {flow:.4f} mm^3/s')
+    assert flows == sorted(flows) and flows[0] > 0.
+    assert nick[0][1] < whole_cut[0][1] and 0. < nick[0][0] < whole_cut[0][0]
+    assert w['backMmHg'] >= w['vesselMmHg'] and flow == 0. and fluid.ledger()['bled']['blood'] == 0.
+    assert fluid.ledger()['residualQuanta'] == 0 and held > 0
+
+
+def test_a_venous_wound_under_20_mm_of_liquid_stops_while_an_arterial_one_bleeds():
+    # The site 115 mm above the heart along gravity: the declared class pressures (arterial 90, venous 10 mmHg) less
+    # rho_blood g h.
+    numbers = {'heartToSiteZMm': 115.}
+    rows = []
+    for kind, name in ((2, 'venous'), (1, 'arterial')):
+        world, shape = vessel_world(kind=kind, numbers=numbers)
+        cut(world, shape)
+        fluid = world.fluid
+        dry, _ = first_tick_flow(world)
+        world2, shape = vessel_world(kind=kind, numbers=numbers)
+        cut(world2, shape)
+        world2.fluid.fill_below(world2, [1, 14, 1, 14, 0, 31], 7.5 + 20., 'irrigant')
+        wet, w = first_tick_flow(world2)
+        rows.append((name, w['vesselMmHg'], w['backMmHg'], dry, wet))
+    for name, p, back, dry, wet in rows:
+        print(f'[tamponade, site 115 mm above the heart] {name} wound at {p:.3f} mmHg: {dry:.3f} mm^3/s dry, '
+              f'{wet:.3f} mm^3/s under 20 mm of irrigant ({back:.3f} mmHg)')
+    (_, pv, bv, dv, wv), (_, pa, ba, da, wa) = rows
+    assert dv > 0. and wv == 0. and bv >= pv
+    assert da > 0. and wa > 0. and wa < da
+
+
+def test_the_wound_moves_with_the_tissue_and_blood_enters_where_it_is():
+    soft = {'regions': [{'name': 'tissue', 'labels': [1, 2], 'youngPa': [2000., 2000.], 'poissonRatio': .45,
+                         'cellsPerElement': 1}]}
+    world, shape = vessel_world(soft=soft)
+    cut(world, shape, bits=1 << 63)            # a nick: the cell keeps its wall
+    fluid, s = world.fluid, world.soft
+    s.declare('tissue', (8., 8., 4.), (7., 7., 4.))
+    s.set_dirichlet('tissue', 1, (8., 8., .5), (7., 7., .5), (0., 0., 0.))
+    s.set_dirichlet('tissue', 2, (1., 8., 4.), (.5, 7., 4.), (-2., 0., 0.))   # retract the -x face 2 mm
+    fluid.set_vessel_pressure(0, 20.)
+    for _ in range(8):
+        world.tick()
+    w = fluid.wounds()[0]
+    u = s.displacement_at('tissue', np.asarray([w['rest']]))[0]
+    moved = np.asarray(w['position']) - np.asarray(w['rest'])
+    print(f'[moving wound] rest {np.round(w["rest"], 3).tolist()}, now {np.round(w["position"], 3).tolist()} '
+          f'(tissue displacement there {np.round(u, 3).tolist()} mm)')
+    assert np.linalg.norm(u) > .05 and np.allclose(moved, u, atol=1e-9)
+
+
+def test_the_blood_ledger_equals_the_integrated_wound_outflow():
+    world, shape = vessel_world()
+    cut(world, shape)
+    cut(world, shape, at=(4, 8, 7))
+    fluid = world.fluid
+    fluid.set_vessel_pressure(0, 60.)
+    for _ in range(40):
+        world.tick()
+    total = sum(w['outflowQuanta'] for w in fluid.wounds())
+    led = fluid.ledger()
+    assert len(fluid.wounds()) == 2 and total > 0
+    assert round(led['bled']['blood'] / fluid.quantum_mm3) == total and led['residualQuanta'] == 0
+    print(f'[blood ledger] two wounds bled {total} quanta = {led["bled"]["blood"]:.6f} mm^3 in 1 s; held '
+          f'{led["heldMm3"]:.6f}, spilled {led["spilledMm3"]:.6f} mm^3; residual 0: PASS')
+
+
+# --- stage 4: coagulation ----------------------------------------------------------------------------------------------
+
+def bipolar_world(power=5., **kw):
+    hand = hands(right=('bipolar', (8., 8., 7.6)), parameters={'right': {'electrodePowerW': power}})
+    return vessel_world(tools=[bipolar()], hand=hand, **kw)
+
+
+def test_electrical_heat_is_booked_within_one_percent():
+    world, shape = bipolar_world(power=2.)
+    heat0 = world.cutting.heat()['workJ']
+    delivered = 0.
+    for _ in range(4):
+        world.tick()
+        delivered += world.fluid.hand('right')['electricalJ']
+    led = world.fluid.ledger()
+    heat = world.cutting.heat()
+    expected = 2. * 4 / 40.
+    print(f'[electrical heat] 2 W for 0.1 s: delivered {delivered:.6f} J (expected {expected:.6f}), booked '
+          f'{led["electricalJ"]:.6f} J, conducted-field work {heat["workJ"] - heat0:.6f} J, peak {heat["peakC"]:.1f} C')
+    assert abs(delivered - expected) / expected <= .01 and abs(led['electricalJ'] - delivered) <= 1e-12
+    assert abs((heat['workJ'] - heat0) - delivered) / delivered <= .01
+    balance = heat['storedJ'] + heat['cooledJ'] + heat['conductedOutJ'] + heat['chipsJ']
+    assert abs(balance - heat['workJ']) / heat['workJ'] <= .01
+
+
+def test_a_bleeding_wound_stops_when_coagulated_and_the_ledger_stops_growing():
+    world, shape = bipolar_world(power=0.)
+    cut(world, shape, bits=1 << 63)
+    fluid = world.fluid
+    fluid.set_vessel_pressure(0, 60.)
+    for _ in range(10):
+        world.tick()
+    bleeding = fluid.wounds()[0]['flowMm3PerS']
+    set_parameter(world, 'right', 'electrodePowerW', 5.)
+    for n in range(80):
+        world.tick()
+        if fluid.wounds()[0]['sealed']:
+            break
+    w = fluid.wounds()[0]
+    set_parameter(world, 'right', 'electrodePowerW', 0.)
+    bled = fluid.ledger()['bled']['blood']
+    for _ in range(20):
+        world.tick()
+    print(f'[coagulation] bleeding {bleeding:.3f} mm^3/s, sealed after {n + 1} ticks at 5 W: seal share '
+          f'{w["sealShare"]:.4f}, burst {w["burstMmHg"]:.1f} mmHg against {w["vesselMmHg"]:.1f} mmHg; coagulated '
+          f'cells {int(fluid.ledger()["electricalJ"] > 0)}+, bled {bled:.4f} mm^3 then {fluid.ledger()["bled"]["blood"]:.4f}')
+    assert bleeding > 0. and w['sealed'] and fluid.wounds()[0]['flowMm3PerS'] == 0.
+    assert fluid.ledger()['bled']['blood'] == bled
+    assert any(cause & 64 for cause in world.cutting.ledger()['lacerated'].values())
+
+
+def test_an_under_dosed_seal_bursts_at_the_predicted_pressure():
+    world, shape = vessel_world()
+    cut(world, shape, bits=1 << 63)
+    fluid = world.fluid
+    cells = fluid.wounds() or None
+    fluid.set_vessel_pressure(0, 100.)
+    world.tick()
+    wound = fluid.wounds()[0]
+    fluid.add_damage(wound['cells'], .2)
+    phi = 1. - math.exp(-.2)
+    predicted = fluid.number('sealStrengthNPerMm') * phi / .25 * 1e6 / MMHG
+    burst_at = None
+    for mmhg in np.arange(100., 400., 2.):
+        fluid.set_vessel_pressure(0, float(mmhg))
+        world.tick()
+        w = fluid.wounds()[0]
+        if burst_at is None and w['bursts']:
+            burst_at = float(mmhg)
+            break
+        assert w['sealed']
+    print(f'[burst] seal share {phi:.4f}: predicted burst {predicted:.2f} mmHg, burst at {burst_at:.1f} mmHg (2 mmHg '
+          f'steps); the wound bleeds again: {fluid.wounds()[0]["flowMm3PerS"]:.3f} mm^3/s')
+    assert predicted <= burst_at < predicted + 2.
+    world.tick()
+    assert fluid.wounds()[0]['flowMm3PerS'] > 0.
+
+
+def full_dose_burst_mmhg(calibre):
+    world, shape = vessel_world(calibre=calibre)
+    cut(world, shape, bits=1 << 63)
+    world.fluid.set_vessel_pressure(0, 1.)
+    world.tick()
+    world.fluid.add_damage(world.fluid.wounds()[0]['cells'], 50.)
+    world.tick()
+    return world.fluid.wounds()[0]['burstMmHg']
+
+
+def test_e4a_calibration_and_the_held_out_e4b():
+    e4a, e4b = CASES['E4a'], CASES['E4b']
+    mbar = .750062
+    calib = full_dose_burst_mmhg(3.5)
+    target = e4a['reference']['values']['d_1_6mm']['35N'][0] * mbar
+    print(f'[E4a calibration] seal strength {calib * MMHG * 1.75e-6:.6f} N/mm: 1-6 mm (3.5 mm) at full dose '
+          f'{calib:.1f} mmHg against {target:.1f} mmHg (35 N mean): {status(abs(calib - target) / target <= .2)}')
+    for group, d in (('d_7_12mm', 9.5), ('d_gt12mm', 15.)):
+        ref = e4a['reference']['values'][group]['35N']
+        sim = full_dose_burst_mmhg(d)
+        print(f'[E4a within calibration set] {group} ({d} mm): {sim:.1f} mmHg against {ref[0] * mbar:.1f} +/- '
+              f'{ref[1] * mbar:.1f} mmHg: error {abs(sim - ref[0] * mbar) / (ref[0] * mbar) * 100:.1f} %')
+    assert abs(calib - target) / target <= .01
+    for group, d in (('d_2_3mm', 2.5), ('d_4_5mm', 4.5), ('d_6_7mm', 6.5)):
+        ref = e4b['reference']['values'][group]
+        sim = full_dose_burst_mmhg(d)
+        err = abs(sim - ref) / ref * 100.
+        print(f'[E4b held out, run once] {group} ({d} mm): {sim:.1f} mmHg against {ref} mmHg: error {err:.1f} % '
+              f'(gate 20; dispersion NOT READ, the manifest cannot gate it): {status(err <= 20.)}')
+
+
+def test_heat_on_an_intact_vessel_seals_nothing():
+    world, shape = bipolar_world(power=5.)
+    world.hands()   # the bipolar stands over (8, 8, 7): heat an intact stretch first
+    for _ in range(20):
+        world.tick()
+    set_parameter(world, 'right', 'electrodePowerW', 0.)
+    cut(world, shape, at=(13, 8, 7), bits=1 << 63)
+    fluid = world.fluid
+    fluid.set_vessel_pressure(0, 60.)
+    for _ in range(5):
+        world.tick()
+    w = fluid.wounds()[0]
+    # Heat conducted along the vessel reaches the wound's cells only as a trace: no seal (the 60 mmHg vessel would
+    # need a seal share of about 0.28 at this calibre).
+    assert not w['sealed'] and w['sealShare'] < 1e-3 and w['flowMm3PerS'] > 0.
+    assert max(fluid.damage().values()) >= 1.

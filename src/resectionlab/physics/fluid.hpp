@@ -178,6 +178,7 @@ public:
     double quantum_mm3() const { return quantum_mm3_; }
     std::int64_t capacity(const World& world, std::int64_t cell) const;   // quanta, rest geometry (no deformation)
     double head(const World& world, std::int64_t cell) const;   // the cell's surface (its floor when dry), mm
+    double surface_over(World& world, std::int64_t cell) const;   // the surface of the liquid standing over it, mm
     const std::vector<Segment>& segments() const { return segments_; }
     const std::vector<Wound>& wounds() const { return wounds_; }
     const std::map<std::int64_t, double>& damage() const { return damage_; }

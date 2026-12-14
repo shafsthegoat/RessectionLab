@@ -818,6 +818,10 @@ class _Publication:
                 # puncture or tear.
                 row['materialChanged'] = True
                 row['removalLaw'] = outcome.get('effect')
+            if outcome.get('liquidChanged'):
+                # The native fluid family's suction or irrigation changed the liquid (physics/fluid.hpp).
+                row['aspiratedMm3'] = float(outcome.get('aspiratedMm3') or 0.)
+                row['liquidChanged'] = True
             hand = next(h for h in frame['hands'] if h['slot'] == outcome['slot'])
             holding = hand.get('holding')
             if holding or outcome['operation'] in ('hold', 'grasp', 'release', 'extract') or hand.get('gripReason'):
