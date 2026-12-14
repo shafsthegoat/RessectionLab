@@ -77,6 +77,20 @@ public:
     const RigidBody& body(std::uint32_t id) const { return bodies_.at(id); }
     void load_body(std::uint32_t id, Vec3 forceN, Vec3 torqueNm);
     void target(std::uint32_t id, Pose pose);
+    const auto& bodies() const { return bodies_; }
+    bool linked(std::uint32_t id) const {
+        for (const auto& [key, joint] : hinges_)
+            if (joint.child == id || joint.parent == id) return true;
+        return false;
+    }
+    // The grip owns a free body's kinematic target until release. Preserve its release velocity.
+    void set_gripped(std::uint32_t id, bool held) {
+        auto& b = bodies_.at(id);
+        b.motion = held ? Motion::Kinematic : Motion::Dynamic;
+        b.target.reset();
+        b.asleep = false;
+        b.quietSeconds = 0.;
+    }
 
 private:
     struct GridCache {

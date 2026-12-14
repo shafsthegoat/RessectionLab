@@ -12,6 +12,7 @@
 
 #include "contact.hpp"
 #include "grid.hpp"
+#include "grasp.hpp"
 #include "rigid.hpp"
 #include "pia_table.hpp"
 #include "soft.hpp"
@@ -1358,6 +1359,23 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
         world_class.def_property_readonly("soft", [](World& w) { return w.find<Soft>(); },
+                                          py::return_value_policy::reference_internal);
+
+        // P2c: resident material attachments and their last load, including the breaking tick.
+        py::class_<Grasp>(m, "Grasp")
+            .def("hand", [vec_tuple](const Grasp& a, const std::string& slot) {
+                const auto& g = a.hand(parse_slot(slot));
+                py::dict d;
+                d["holding"] = g.holding(); d["kind"] = g.kind; d["instrument"] = g.instrument;
+                d["material"] = g.material; d["body"] = g.body; d["reason"] = g.reason;
+                d["reactionN"] = vec_tuple(g.reaction); d["samples"] = g.points.size();
+                d["thicknessMm"] = g.thickness; d["stiffnessNPerMm"] = g.stiffness;
+                d["clampN"] = g.clamp; d["friction"] = g.friction; d["tangentialN"] = g.tangential;
+                d["tensileStrain"] = g.strain; d["tearStrain"] = g.tearLimit;
+                return d;
+            })
+            .def_property_readonly("tears", &Grasp::tears);
+        world_class.def_property_readonly("grasp", [](World& w) { return w.find<Grasp>(); },
                                           py::return_value_policy::reference_internal);
 
         // --- unit P2a: contact between tools and anatomy, and the hand as a force-limited driver ---

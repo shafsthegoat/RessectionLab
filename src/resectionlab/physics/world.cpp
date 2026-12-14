@@ -2,6 +2,7 @@
 
 #include "contact.hpp"
 #include "grid.hpp"
+#include "grasp.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
 
@@ -169,6 +170,7 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
     // Families register here, in the order of the tick (the order is part of the archive layout).
     if (world->scene().material()) world->add_family(std::make_unique<MaterialGrid>(world->scene_ptr()));
     if (world->scene().material()) world->add_family(std::make_unique<Contact>(world->scene_ptr()));
+    if (world->scene().material()) world->add_family(std::make_unique<Grasp>());
     if (world->scene().material() && world->scene().soft()) world->add_family(std::make_unique<Soft>(world->scene_ptr()));
     if (auto* soft = world->find<Soft>()) {
         auto params = soft->parameters();

@@ -321,7 +321,7 @@ std::optional<Control> Goal::control(const Hand& hand, double rate) {
     }
     if (stroke_kind(kind)) {
         if (!steered.moved && !ticks) return control;   // at the pose already: in place
-        // At the pose, or the jaws took hold (no holds exist before the contact unit): the stroke ends there.
+        // At the pose, or the jaws took hold: the stroke ends there.
         if (!steered.moved) {
             finish(GoalStatus::Done);
             return std::nullopt;
@@ -577,7 +577,18 @@ void Hands::tick(double rate, const Scene& scene, HandsOutput& out) {
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         if (!controls[slot]) continue;
         auto& h = hand[slot];
-        Outcome o = apply_free(h, slot, *controls[slot]);
+        auto& control = *controls[slot];
+        Outcome o;
+        if (scene.material() && (control.operation == "grasp" || control.operation == "release")) {
+            // Same pose and parameter update as a move. Grasp resolves the outcome at the actual pose.
+            const auto op = control.operation;
+            if (op == "grasp" && std::none_of(control.parameters.begin(), control.parameters.end(),
+                [](const auto& p){ return p.first == "jawOpeningMm"; }))
+                control.parameters.emplace_back("jawOpeningMm", tool_shape(slot, scene).minAperture);
+            control.operation = "move";
+            o = apply_free(h, slot, control);
+            o.operation = op;
+        } else o = apply_free(h, slot, control);
         o.inputSeq = h.goal ? h.goal->inputSeq : -1;
         if (o.status == "refused") {
             h.goal->finish(GoalStatus::Refused, o.reasonCode);

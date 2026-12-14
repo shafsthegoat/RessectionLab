@@ -1,0 +1,52 @@
+// Phase 2c. Attachments live in the world, never in a goal. Contact has already placed the tool when
+// these constraints are submitted. The soft and rigid families solve them in that same tick.
+//
+// Research assumptions (scene instrument numbers, N and mm): gripForceCapN 1, gripStiffnessNPerMm
+// 0.1 across the whole patch. gripForceN on the hand can reduce that cap. Per-label gripFriction
+// defaults to 0.5. The weakest interface sets the Coulomb limit. Slip releases without creep.
+// Tensile failure uses each soft region's own threshold. A zero threshold disables that law.
+#pragma once
+
+#include "grid.hpp"
+
+namespace resectionlab::physics {
+
+struct GripPoint {
+    std::int64_t cell;
+    int sub, region;                 // -1 region: fixed anatomy or a body
+    Vec3 local;                      // material point in the tool's frame at acquisition
+};
+
+struct Grip {
+    std::string kind, instrument, material, reason;
+    Vec3 reaction, axis;             // force on tool in RAS N, closing direction in tool coordinates
+    double thickness = 0., stiffness = 0., clamp = 0., friction = 0., tangential = 0.;
+    double strain = 0., tearLimit = 0.;
+    std::uint32_t body = 0;
+    Pose relative;
+    std::vector<GripPoint> points;
+    bool holding() const { return !kind.empty(); }
+};
+
+class Grasp final : public Family {
+public:
+    std::string name() const override { return "grasp"; }
+    std::uint32_t version() const override { return 1; }
+    void save(Writer&) const override;
+    void load(Reader&, std::uint32_t) override;
+    void before_hands(World&, double) override;
+    void after_hands(World&, double) override;
+    void after_families(World&, double) override;
+    const Grip& hand(int slot) const { return grips_.at(slot); }
+    std::uint64_t tears() const { return tears_; }
+
+private:
+    void release(World&, int slot, const std::string& reason);
+    std::string close(World&, int slot, double previous);
+    void constrain(World&, int slot, double dt);
+    std::array<Grip, 2> grips_;
+    std::uint64_t tears_ = 0;
+    std::array<double, 2> previous_{};  // scratch for this tick only
+};
+
+}  // namespace resectionlab::physics
