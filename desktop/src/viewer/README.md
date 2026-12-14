@@ -264,7 +264,11 @@ count and pick:
   1 mm boxes in the engine; near them the field blends to the whole-cell display field (σ 0.7 cell,
   `WHOLE_CELL_SIGMA`), so they keep today's look and its up-to-half-cell departure. The open space over
   the cut is the sub-sample cross-section carried out along the exterior normal (`OPENING_REACH`), not
-  whole cells. The source surfaces are clipped by the same signed distance (`fieldClipVolume`, value
+  whole cells. Opening rule (`openFrom`, v1 and v2, full and incremental builds alike): a never-material sample above the cut opens
+  the registered pia when walking down the exterior direction it meets a carved sample before any drawn (retained, brain-label) sample;
+  samples inside the pia that the engine does not count as material (the assumed dura, unlabelled cells; at most
+  `OPENING_UNDRAWN_MM` of them) are walked through and opened with it, while a retained drawn sample (an overhang) stops the walk so the
+  pia stays over it. The source surfaces are clipped by the same signed distance (`fieldClipVolume`, value
   0.5 + φ/12). Inside the existing 2.5-cell pia probe band, the wall ends at the signed distance to the
   nearest registered pial triangle, evaluated in voxel rest coordinates (`pialDepthIndex.ts`). The same source
   triangles supply the pial surface. The wall worker reuses one triangle index. Open or ambiguous nearest
