@@ -174,6 +174,7 @@ class NativeEpisodeRunner:
         self.publisher = None
         self.fields = NativeFields()
         self._arrivals = {}
+        self.continued = False              # the world began from the snapshot the previous episode of this practice ended with
         self.wall = None                    # the MaterialWall that describes the published wall rows (None: no wall)
         self._epoch_start = time.time()
 
@@ -369,8 +370,25 @@ class NativeEpisodeRunner:
         if trace is not None:
             trace.install()
         started_wall = self.clock()
+        # A Sandbox visit that ends (leaving the tab, a pause that the app ends the episode for) continues in the next
+        # episode of the same practice episode: the world's snapshot is kept in the session, keyed by the practice
+        # episode and the committed state it started from. A Reset is a new practice episode, so it starts fresh.
+        carried = session.__dict__.setdefault('native_sandbox_worlds', {})
+        held = carried.get(identity)
+        snapshot = None
+        if held is not None and (held['episodeId'], held['stateId'], held['scene'], held['rate']) == (
+                episode, state_id, scene.digest, rate):
+            snapshot = held['snapshot']
+        else:
+            carried.pop(identity, None)
         with self._lock:
-            runner = native.Runner(scene, hands, rate, self.real_time)
+            try:
+                runner = native.Runner(scene, hands, rate, self.real_time, snapshot)
+            except ValueError:
+                snapshot = None          # an archive this world does not accept: a fresh world, never a half restore
+                carried.pop(identity, None)
+                runner = native.Runner(scene, hands, rate, self.real_time)
+            self.continued = snapshot is not None
             self._runner = runner
             self.publisher = threading.current_thread()
             self._epoch_start = time.time() - runner.stats()['wallSeconds']
@@ -380,7 +398,7 @@ class NativeEpisodeRunner:
             if self._stop is not None:
                 self._post_stop(self._stop_seq, self._stop)
         emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', **started_event,
-              'preparationMs': preparation_ms})
+              'preparationMs': preparation_ms, 'continuesWorld': self.continued})
         view_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='native-episode-view')
         out = _Publication(self, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate)
         failure = None
@@ -396,6 +414,9 @@ class NativeEpisodeRunner:
             runner.stop()
             view_pool.shutdown(wait=True, cancel_futures=True)
         out.drain()
+        if failure is None:
+            carried[identity] = {'episodeId': episode, 'stateId': state_id, 'scene': scene.digest, 'rate': rate,
+                                 'snapshot': runner.snapshot()}
         summary = out.summary(failure, started_wall, preparation_ms)
         if trace is not None:
             trace.remove()
@@ -818,6 +839,7 @@ class _Publication:
         tick = {**_percentiles(recent.tolist()), 'p99': float(np.percentile(recent, 99)) if recent.size else None}
         frame = self.frame
         summary = {'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'engine': ENGINE,
+                   'continuedWorld': owner.continued,
                    'reason': owner._stop, 'status': 'failed' if failure is not None else 'stopped',
                    'catchUp': CATCH_UP_POLICY, 'rateHz': self.rate, 'ticks': stats['ticks'], 'wallSeconds': wall,
                    'pausedSeconds': paused, 'simulatedSeconds': stats['simSeconds'],

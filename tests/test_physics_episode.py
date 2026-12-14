@@ -91,8 +91,9 @@ def test_started_carries_every_key_the_python_episode_sends_but_the_material_wal
     # Deliberately omitted: the material wall (and the coherent cortex that rides with it) are fields the native world
     # does not publish yet. Added: which engine ran and the build it ran on.
     assert set(py_started) - set(native_started) <= {'materialBoundary', 'coherentCortex'}
-    assert set(native_started) - set(py_started) == {'engine', 'nativeBuild', 'preparationMs'}
+    assert set(native_started) - set(py_started) == {'engine', 'nativeBuild', 'preparationMs', 'continuesWorld'}
     assert native_started['engine'] == 'native' and native_started['nativeBuild']['binarySha256']
+    assert native_started['continuesWorld'] is False
     for key in ('rateHz', 'catchUp', 'checkpointPeriodSeconds', 'inputEffects', 'fieldRecords', 'slots', 'stateId',
                 'position', 'loop', 'pollEpisodeFence'):
         assert native_started[key] == py_started[key], key
@@ -190,6 +191,35 @@ def test_an_apply_with_no_tissue_physics_is_an_honest_no_effect_not_a_silent_one
     rows = [row for e in events if e['kind'] == 'inputEffects' for row in e['effects'] if row['inputSeq'] == seq]
     assert rows and rows[0]['operation'] == 'apply' and rows[0]['noEffectReason'] == 'NOT_YET_NATIVE'
     assert rows[0]['removedSubSamples'] == 0 and rows[0]['removedCells'] == 0
+
+
+def test_a_later_episode_of_the_same_practice_continues_the_world_and_a_reset_starts_fresh(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session, steppingRevision=3, worldClockHz=40, retainBaseline=True)
+    runner, thread, events, out = run_native(session, identity, reply, episode='native-1')
+    start_hands = runner._runner.frame()['hands']
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11., 10., -5.)})
+    wait_for(lambda: runner._runner.frame()['hands'][1]['position'][0] == 11.)
+    runner.post('stopEpisode')
+    thread.join(30)
+    assert out['summary']['continuedWorld'] is False
+    # Leaving the Sandbox ends the episode; the next one of the same practice episode continues where the hands were,
+    # and the committed Python endpoint is the one it started from.
+    again, thread2, events2, out2 = run_native(session, identity, reply, episode='native-2')
+    assert next(e for e in events2 if e['kind'] == 'started')['continuesWorld'] is True
+    assert again._runner.frame()['hands'][1]['position'][0] == 11. and again._runner.frame()['worldTicks'] >= 1
+    again.post('stopEpisode')
+    thread2.join(30)
+    assert out2['summary']['continuedWorld'] is True and committed_id(session, identity) == reply['view']['stateId']
+    # A Reset is a new practice episode (a new episode id): a fresh world from the prepared start.
+    after = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
+                    expectedEpisodeId=reply['branchId'], practiceHistory='selected')
+    third, thread3, events3, out3 = run_native(session, identity, after, episode='native-3')
+    assert next(e for e in events3 if e['kind'] == 'started')['continuesWorld'] is False
+    assert third._runner.frame()['hands'][1]['position'] == start_hands[1]['position']
+    third.post('stopEpisode')
+    thread3.join(30)
 
 
 def test_pause_freezes_simulated_time_refuses_goals_and_resume_owes_no_catch_up(thermal):
