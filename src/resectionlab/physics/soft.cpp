@@ -360,7 +360,8 @@ struct Soft::Impl {
     }
 
     // Conservative centre test: the farthest corner encloses the whole element, including on a sheared grid.
-    void cover(Region& R, const MaterialGrid& grid, const std::vector<Capsule>& tools) const {
+    void cover(Region& R, const MaterialGrid& grid, const std::vector<Capsule>& tools,
+               const std::vector<Capsule>& ahead, const std::vector<std::int64_t>& old) const {
         candidates_of(R);
         const auto& inv = scene->inverse();
         double radius = 0.;
@@ -368,7 +369,7 @@ struct Soft::Impl {
             for (int j : {-1, 1})
                 for (int k : {-1, 1})
                     radius = std::max(radius, norm(scene->to_ras(Vec3{.5*i, .5*j, .5*k} * R.s) - scene->to_ras({})));
-        for (const auto& tool : tools) {
+        const auto include = [&](const Capsule& tool) {
             const Vec3 a = scene->to_voxel(tool.a), b = scene->to_voxel(tool.b);
             const double x[] = {a.x, a.y, a.z}, y[] = {b.x, b.y, b.z};
             std::int64_t lo[3], hi[3];
@@ -384,10 +385,9 @@ struct Soft::Impl {
                         const auto gid = gid_of(R, i, j, k);
                         if (distance(element_centre(R, gid), tool) <= margin + radius) R.candidates.push_back(gid);
                     }
-        }
+        };
+        for (const auto& tool : tools) include(tool);
         auto& ids = R.candidates;
-        std::sort(ids.begin(), ids.end());
-        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
         const auto& shape = scene->shape();
         const auto empty = [&](std::int64_t gid) {
             const auto e = eijk(R, gid);
@@ -399,7 +399,34 @@ struct Soft::Impl {
                     }
             return true;
         };
-        ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
+        const auto compact = [&] {
+            std::sort(ids.begin(), ids.end());
+            ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+            ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
+        };
+        compact();
+        if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return;
+        // Hysteresis: keep old elements within one more edge of the shafts or support box.
+        // Refill ahead only on a change, so the prediction itself does not chase the tool.
+        std::vector<std::int64_t> trailing;
+        std::set_difference(old.begin(), old.end(), ids.begin(), ids.end(), std::back_inserter(trailing));
+        for (auto gid : trailing) {
+            const auto x = element_centre(R, gid);
+            const auto d = x - R.centre;
+            if ((std::fabs(d.x) <= R.half.x + R.edgeMax && std::fabs(d.y) <= R.half.y + R.edgeMax &&
+                 std::fabs(d.z) <= R.half.z + R.edgeMax) ||
+                std::any_of(tools.begin(), tools.end(), [&](const auto& tool) {
+                    return distance(x, tool) <= margin + radius + R.edgeMax;
+                })) ids.push_back(gid);
+        }
+        if (!trailing.empty()) {
+            compact();
+            if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return;
+        }
+        if (!ahead.empty()) {
+            for (const auto& tool : ahead) include(tool);
+            compact();
+        }
         if (ids.size() <= static_cast<std::size_t>(maxElements)) return;
         R.dropped = static_cast<std::int64_t>(ids.size()) - maxElements;
         std::vector<std::pair<double, std::int64_t>> ranked;
@@ -2062,13 +2089,16 @@ void Soft::before_hands(World& world, double dt) {
     }
 }
 
-bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving) {
+bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving,
+                  const std::vector<Capsule>& ahead, bool placed) {
     impl_->maxElements = params_.maxElements;
     bool changed = false;
     for (auto& R : impl_->regions) {
         if (!moving && R.declared && !R.automatic) continue;
         const double start = now_ms();
-        const bool initial = !R.automatic;
+        // Placement or exchange can jump arbitrarily far and has no previous moving cover.
+        if (placed) R.pending = {};
+        const bool initial = !R.automatic || placed;
         if (!initial && R.elements <= params_.maxElements && impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
         if (!R.pending.due) {
             const auto oldCentre = R.centre, oldHalf = R.half;
@@ -2076,7 +2106,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
             R.centre = centre;
             R.half = half;
             auto old = std::move(R.candidates);
-            impl_->cover(R, grid, tools);
+            impl_->cover(R, grid, tools, ahead, old);
             if (old != R.candidates) {
                 changed = true;
                 if (initial || impl_->immediate || R.elements > params_.maxElements) {

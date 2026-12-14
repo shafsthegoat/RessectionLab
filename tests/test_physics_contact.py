@@ -780,3 +780,19 @@ def test_immediate_and_prepared_graph_solve_the_same_loaded_region(monkeypatch):
         assert r['converged'] and r['maxDisplacementMm'] > .1
     u, ref = (w.soft.nodes('brain')['u'] for w in worlds)
     assert np.linalg.norm(u - ref) <= 1e-6 * np.linalg.norm(ref)
+
+
+def test_automatic_box_leads_a_capped_traverse_and_keeps_a_trailing_layer():
+    scene = scene_of((56, 24, 20), tools=[dict(id='probe', toolShape=sphere(.5))])
+    w = native.World(scene, hands(right=('probe', (14., 12., 23.))))
+    move(w, 'right', (39., 12., 23.), speed=15.)
+    changes = []
+    for tick in range(1, 80):
+        w.tick()
+        r = w.soft.report('brain')
+        if r['installed']:
+            # The block begins one 2 mm element inside the grid. The snapped box is 24 mm
+            # wide, biased 2 mm forward. Its trailing layer stays until the next change.
+            x = (w.soft.active('brain') // (14 * 12)) * 2 - 1
+            changes.append((int(x.min()), int(x.max())))
+    assert changes == [(7, 31), (13, 37), (19, 43), (25, 49)]  # six changes without anticipation

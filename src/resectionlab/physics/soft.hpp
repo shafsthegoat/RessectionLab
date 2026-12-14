@@ -184,7 +184,8 @@ public:
     // --- active set (between ticks; the topology is rebuilt on the next tick or query) ---
     void declare(int region, Vec3 centre, Vec3 half);
     void clear_active(int region);
-    bool follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving);
+    bool follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving,
+                const std::vector<Capsule>& ahead = {}, bool placed = false);
     std::vector<std::int64_t> active(int region) const;
 
     // --- loads and constraints ---

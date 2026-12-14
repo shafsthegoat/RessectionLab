@@ -536,8 +536,10 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
 void Contact::follow(World& world) {
     auto* soft = world.find<Soft>();
     if (!params_.autoRegion || !soft || !soft->region_count()) return;
-    std::vector<Capsule> tools;
-    Vec3 tip;
+    constexpr double lookAheadTicks = 8.;
+    std::vector<Capsule> tools, ahead;
+    Vec3 tip, lead;
+    bool placed = false;
     double farthest = -1.;
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         const auto& h = world.hands().hand[static_cast<std::size_t>(slot)];
@@ -547,10 +549,23 @@ void Contact::follow(World& world) {
         for (const auto& pose : {c.actual, h.pose()})
             for (const auto& s : tool_solids(shape, pose, h.aperture(shape)))
                 tools.push_back({s.a, s.b, s.radius});
+        // The previous command is the actual pose plus its archived elastic offset.
+        // A stationary spring deflection is not a velocity.
+        const auto delta = h.position - (c.actual.position + c.offset);
+        const double travel = norm(delta);
+        const double cap = 15. / world.clock().rateHz;
+        const auto advance = travel > 0. ? delta * (lookAheadTicks * std::min(1., cap / travel)) : Vec3{};
+        if (travel > 0.)
+            for (const auto& s : tool_solids(shape, h.pose(), h.aperture(shape)))
+                ahead.push_back({s.a + advance, s.b + advance, s.radius});
+        placed |= c.movedTick == world.clock().ticks + 1;
         const double moved = norm(h.position - c.actual.position);
         if (moved >= farthest) {
             farthest = moved;
             tip = h.position;
+            // Keep the extrapolated centre inside the recenter band even if the hand stops.
+            lead = norm(advance) > .5 * params_.recentreMm
+                ? advance * (.5 * params_.recentreMm / norm(advance)) : advance;
         }
     }
     if (const auto* grasp = world.find<Grasp>()) for (const auto& p : grasp->placed()) if (!p.attached) {
@@ -563,13 +578,13 @@ void Contact::follow(World& world) {
     if (!boxDeclared_ || (farthest > 0. && (std::fabs(tip.x - boxCentre_.x) > params_.recentreMm ||
         std::fabs(tip.y - boxCentre_.y) > params_.recentreMm || std::fabs(tip.z - boxCentre_.z) > params_.recentreMm))) {
         const double s = soft->region_input(0).cellsPerElement;
-        const Vec3 v = scene_->to_voxel(tip);
+        const Vec3 v = scene_->to_voxel(tip + lead);
         const Vec3 snapped{std::round((v.x + .5) / s) * s - .5, std::round((v.y + .5) / s) * s - .5,
                            std::round((v.z + .5) / s) * s - .5};
         boxCentre_ = scene_->to_ras(snapped);
         boxDeclared_ = true;
     }
-    if (soft->follow(*world.find<MaterialGrid>(), boxCentre_, params_.regionHalfMm, tools, farthest > 0.))
+    if (soft->follow(*world.find<MaterialGrid>(), boxCentre_, params_.regionHalfMm, tools, farthest > 0., ahead, placed))
         ++timing_.regionDeclares;
 }
 
