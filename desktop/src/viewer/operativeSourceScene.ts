@@ -2802,21 +2802,24 @@ export class OperativeSourceScene {
     const at = this.pieces.indexOf(piece); if (at >= 0) this.pieces.splice(at, 1);
     const wall = this.cavityWalls.indexOf(piece); if (wall >= 0) this.cavityWalls.splice(wall, 1);
   }
-  private ensureMaterialBand(view: SurgicalView, material: MaterialBoundaryView, owner: Uint16Array) {
-    let head = false;
+  /** A new cut through scalp, skull or dura needs a different worker and source sheets.
+   * The prepared opening alone does not. Use the same test at receipt and at install. */
+  private needsHeadBand(view: SurgicalView, material: MaterialBoundaryView) {
     const baseline = material.nativeBaselineRemoved;
-    if (baseline) {
-      const existing = new Set(baseline);
-      const labels = new Set(view.scene.regions.filter(headKind).map(r=>r.id));
-      head = material.rows.some(([c,label,mask])=>Array.isArray(mask) && labels.has(label) && !existing.has(c));
-    }
+    if (!baseline) return false;
+    const existing = new Set(baseline);
+    const labels = new Set(view.scene.regions.filter(headKind).map(r => r.id));
+    return material.rows.some(([c, label, mask]) => Array.isArray(mask) && labels.has(label) && !existing.has(c));
+  }
+  private ensureMaterialBand(view: SurgicalView, material: MaterialBoundaryView, owner: Uint16Array) {
+    const head = this.needsHeadBand(view, material);
     if (this.materialBand && this.materialBand.head !== head) this.dropMaterialBand();
     if (!this.materialBand) {
       const pia = this.voxel.get('pial'), triangles = this.surfaces.get('pial')?.triangles;
       const init: MaterialBandInit = {shape: this.shape, n: material.subSamplesPerAxis, spacingMm: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1,
         labels: owner, pialRegions: [...this.brainRegions], regions: view.scene.regions.map(r => ({id: r.id, name: r.name, material: r.material})),
         outward: [...this.outwardVoxel] as [number, number, number], pial: pia && triangles ? {positions: pia.positions, normals: pia.normals, triangles} : null};
-      if (head) init.head = {...this.headSource(baseline!), bandMm:material.bandMm};
+      if (head) init.head = {...this.headSource(material.nativeBaselineRemoved!), bandMm:material.bandMm};
       const backend = materialBandBackend(init,
         (seq, result, build, merge) => { if (this.materialBand?.backend === backend) this.applyMaterialBand(seq, result, build, merge); },
         (seq, cause) => { if (this.materialBand?.backend === backend) this.failMaterialBand(seq, cause); });
@@ -2911,8 +2914,11 @@ export class OperativeSourceScene {
     const mb = this.materialBand;
     if (!mb?.target || !mb.sentRows || mb.owner !== this.owner || materialBandReference()) return false;
     const material = materialBoundaryOf(view);
-    if (!material?.rows.length || material.nativeBaselineRemoved || material.labelBoundary || material.materialBoundary !== mb.target.material.materialBoundary ||
+    if (!material?.rows.length || material.labelBoundary || material.materialBoundary !== mb.target.material.materialBoundary ||
       material.pialDistanceQuantumMm !== mb.target.material.pialDistanceQuantumMm || material.bandDigest === mb.sentDigest) return false;
+    // Overlap native cortex work with modeled surface preparation. The ahead list
+    // also prevents a temporary restore of the published view from undoing this edit.
+    if (material.nativeBaselineRemoved && (!view.episodeDisplay || mb.head || this.needsHeadBand(view, material))) return false;
     mb.ahead.push(material.bandDigest);
     this.sendMaterialBand(material, view, true);
     return true;

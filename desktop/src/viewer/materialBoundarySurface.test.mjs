@@ -798,6 +798,27 @@ test('the carved samples outside the reported region equal those of the previous
   }
 });
 
+test('native cortex prefetch survives a restore of the published view and draws only with its own state', () => {
+  const scene = materialScene(), fresh = materialScene(), base = materialView('a');
+  const view = revision => ({...base, stateId: 'v' + revision,
+    episodeDisplay: {episodeId: 'native', revision, fieldRevisions: {materialBoundaryV1: revision}},
+    materialBoundaryV1: {...base.materialBoundaryV1, nativeBaselineRemoved: [], bandDigest: 'b' + revision,
+      rows: base.materialBoundaryV1.rows.slice(revision)}});
+  const a = view(1), b = view(2), c = view(3);
+  try {
+    scene.update(a);
+    assert.equal(scene.prefetchMaterialBand(b), true);
+    scene.update(a);
+    assert.equal(scene.materialBandParts.result.digest, 'b1');
+    assert.equal(scene.prefetchMaterialBand(c), true);
+    assert.equal(scene.materialBandParts.result.digest, 'b1');
+    scene.update(c);
+    fresh.update(c);
+    assert.equal(scene.materialBandParts.result.digest, 'b3');
+    assertSameBand(fresh.materialBandParts.result, scene.materialBandParts.result, 'native prefetch');
+  } finally { scene.dispose(); fresh.dispose(); }
+});
+
 // A live state's band is sent on receipt (`prefetchMaterialBand`); its result is drawn only once that state is
 // installed, so no frame shows a band ahead of the state's other fields.
 test('a band sent ahead of its state is held until the state is installed', () => {

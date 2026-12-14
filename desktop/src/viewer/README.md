@@ -1022,6 +1022,11 @@ comparison. The registered pia and the installed patch and weld retain the previ
 while the next sample prepares. The episode counts fenced frames that showed stale tissue
 while acknowledged geometry was pending.
 
+A native cortical band starts on FIELD receipt while the modeled surfaces prepare. The worker holds the
+result until the corresponding view installs. Restoring the published view during preparation cannot send
+the worker back to an older row set. A new scalp, skull or dura cut changes the worker inputs and still
+waits for the head layers at installation. The prepared opening alone does not trigger a head rebuild.
+
 A native cortical edit carries its own flag because the material worker may already serve the prepared opening.
 When the binary band changes size, every row and shell sample stays in the same lattice as the reference.
 Only carved cells and samples within reach of their opening rays can differ from the positive clamp.

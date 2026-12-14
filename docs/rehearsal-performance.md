@@ -7217,17 +7217,31 @@ corrected by harvesting rates again at END. During one removal revision 461 was 
 revision 593 settled. Waiting for a settled native FIELD fence before acknowledging it cut median application-to-fence
 time from 2,305 to 347 ms. The independent POSE lane kept running.
 
-| 1440 × 900 | Load range | Tick p95 ms | FPS / worst window | Input p50 / p95 ms | Stale / fenced |
+| Change (1440 × 900 unless noted) | Load range | Tick p95 ms | FPS / worst window | Input p50 / p95 ms | Stale / fenced |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Baseline | 1.88–5.10 | 31.7 | 31.4 / 27.4 | 98 / 3,043 | 640 / 943 |
 | Settled FIELD acknowledgement | 3.66–4.09 | 29.2 | 39.8 / 32.9 | 87 / 1,552 | 435 / 1,169 |
-| Bounded binary lattice fill | 4.42–8.43 | 29.9 | 40.2 / 34.2 | 81 / 1,063 | 391 / 1176 |
+| Bounded binary lattice fill | 4.42–8.43 | 29.9 | 40.2 / 34.2 | 81 / 1,063 | 391 / 1,176 |
+| Native cortical prefetch, 1440 × 900 | 3.93–9.68 | 44.5 | 40.7 / 32.8 | 98 / 975 | 368 / 1,191 |
+| Native cortical prefetch, 1050 × 720 | 3.08–4.83 | 31.9 | 39.3 / 32.5 | 82 / 930 | 320 / 1,163 |
 
 A change of lattice size rebuilt over 6.2 million nodes. Bounding the binary extension and blur by the carved cells
 and their reach reduced median resize lattice time from 656 to 80 ms and the whole resize job from 759 to 185 ms.
 The first experiment set a flag at worker creation and missed an existing worker (623 ms lattice, input p95 6,284 ms,
 load 3.12–5.59). Carrying the flag on each edit worked. Timings include simultaneous changes to native cutting code
 in the shared checkout. No stale build override was used.
+
+On edits that also remeshed the tumour rim, the first send per band digest moved from 323 to 4.8 ms after FIELD flush
+began. The worker prepared it while the modeled surface was pending and held it for the matching install.
+No duplicate band jobs appeared in the final six runs. The next large display cost was whole-rim smoothing,
+156 and 146 ms at the two sizes, despite typically remeshing one chunk. POSE and FIELD encoding p95 stayed below 2 ms.
+
+At 1440 × 900 and 1050 × 720 the cut ran at 35.04 and 39.96 Hz (0.88× and 1.00×), with 38 matched, one unexplained
+and zero lost of 45 inputs at each size, and zero skipped publisher frames. Two large runs accumulated backlog.
+Swap was 1,357 MiB throughout. The cutting family p95 varied from 5.4 to 57 ms across the large runs and soft tissue
+from 15.6 to 21.2 ms across all six. In the same-build pair large-3 and small-1 both ran at 39.96 Hz with zero
+unexplained inputs, but p95 response remained 975 and 1,027 ms. The small session did not exercise the retractor.
+All steps a and b finished and all stops were clean. The filtered programme still fails the full evidence check.
 
 ### Tick cost on the recorded Sandbox session (December 13)
 

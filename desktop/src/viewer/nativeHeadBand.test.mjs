@@ -123,7 +123,9 @@ test('only native views replace the sheet and wall together and reset restores t
     scene.update(view);
     assert.equal(get('source-native-wall:scalp'),undefined);
     assert.equal(skin.geometry.index,pristine);
-    scene.update({...view,stateId:'b',materialBoundaryV1:{...view.materialBoundaryV1,bandDigest:'b',nativeBaselineRemoved:[]}});
+    const head={...view,stateId:'b',materialBoundaryV1:{...view.materialBoundaryV1,bandDigest:'b',nativeBaselineRemoved:[]}};
+    assert.equal(scene.prefetchMaterialBand(head),false);
+    scene.update(head);
     assert.notEqual(skin.geometry.index,pristine);
     for(const kind of ['scalp','bone','dura'])
       assert.equal(get('source-native-wall:'+kind)?.material.userData.cutFace,kind);
