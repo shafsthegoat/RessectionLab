@@ -86,6 +86,7 @@ void element_matrix(const hex8::Reference& ref, const M3& r, double mu, double k
 struct Dense {
     std::vector<std::int32_t> dofs;
     std::vector<double> L;
+    std::vector<std::size_t> first;
 };
 
 }  // namespace
@@ -147,7 +148,38 @@ struct Solver::Impl {
 
     // ------------------------------------------------------------------------------------------------ topology
 
-    static void pattern(Level& L) {
+    // A block row sees at most 27 lattice sites. Its relative block indices depend only on
+    // the occupied octants, even after global re-numbering. Share these stencils across
+    // all regions and all multigrid levels. A split site with two distinct virtual nodes
+    // must instead use the original sorted row.
+    struct Stencil {
+        int count = 0;
+        std::uint8_t slot[8][8]{};
+    };
+    static const auto& stencils() {
+        static const auto table = [] {
+            std::array<Stencil, 256> all{};
+            const auto offset = [](int a, int b) {
+                const auto& x = hex8::CORNER[a];
+                const auto& y = hex8::CORNER[b];
+                return 13 + 9 * (y[0] - x[0]) + 3 * (y[1] - x[1]) + y[2] - x[2];
+            };
+            for (int mask = 1; mask < 256; ++mask) {
+                auto& row = all[mask];
+                int col[27]{};
+                for (int a = 0; a < 8; ++a)
+                    if (mask & (1 << a))
+                        for (int b = 0; b < 8; ++b) col[offset(a, b)] = 1;
+                for (auto& x : col) if (x) x = row.count++;
+                for (int a = 0; a < 8; ++a)
+                    for (int b = 0; b < 8; ++b) row.slot[a][b] = col[offset(a, b)];
+            }
+            return all;
+        }();
+        return table;
+    }
+
+    static void pattern(Level& L, bool reference) {
         const std::size_t P = L.pieces.size(), N = L.N;
         std::vector<std::int32_t> count(N + 1, 0);
         for (const auto& pc : L.pieces)
@@ -156,31 +188,56 @@ struct Solver::Impl {
         for (std::size_t n = 0; n < N; ++n) L.mPtr[n + 1] = L.mPtr[n] + count[n + 1];
         L.mPiece.assign(static_cast<std::size_t>(L.mPtr[N]), 0);
         std::vector<std::int32_t> fill(L.mPtr.begin(), L.mPtr.end() - 1);
+        std::vector<std::uint8_t> corners(L.mPiece.size()), masks(N);
         for (std::size_t p = 0; p < P; ++p)
-            for (auto n : L.pieces[p]) L.mPiece[static_cast<std::size_t>(fill[static_cast<std::size_t>(n)]++)] = static_cast<std::int32_t>(p);
+            for (int a = 0; a < 8; ++a) {
+                const auto n = L.pieces[p][a];
+                const auto i = fill[n]++;
+                L.mPiece[i] = static_cast<std::int32_t>(p);
+                corners[i] = a;
+                masks[n] |= 1 << a;
+            }
         L.ptr.assign(N + 1, 0);
         L.col.clear();
+        L.slot.resize(64 * P);
+        L.diagSlot.resize(N);
         std::vector<std::int32_t> row;
+        const auto& patterns = stencils();
         for (std::size_t n = 0; n < N; ++n) {
-            row.clear();
-            for (auto k = L.mPtr[n]; k < L.mPtr[n + 1]; ++k)
-                for (auto m : L.pieces[static_cast<std::size_t>(L.mPiece[static_cast<std::size_t>(k)])]) row.push_back(m);
-            std::sort(row.begin(), row.end());
-            row.erase(std::unique(row.begin(), row.end()), row.end());
-            L.col.insert(L.col.end(), row.begin(), row.end());
+            const auto& shape = patterns[masks[n]];
+            std::int32_t cols[27];
+            std::fill_n(cols, shape.count, -1);
+            bool simple = !reference;
+            for (auto k = L.mPtr[n]; simple && k < L.mPtr[n + 1]; ++k) {
+                const auto p = L.mPiece[k];
+                const int a = corners[k];
+                for (int b = 0; b < 8; ++b) {
+                    const int i = shape.slot[a][b], m = L.pieces[p][b];
+                    if (cols[i] != -1 && cols[i] != m) { simple = false; break; }
+                    cols[i] = m;
+                    L.slot[64 * p + 8 * a + b] = L.ptr[n] + i;
+                    if (a == b) L.diagSlot[n] = L.ptr[n] + i;
+                }
+            }
+            if (simple) L.col.insert(L.col.end(), cols, cols + shape.count);
+            else {
+                row.clear();
+                for (auto k = L.mPtr[n]; k < L.mPtr[n + 1]; ++k)
+                    for (auto m : L.pieces[L.mPiece[k]]) row.push_back(m);
+                std::sort(row.begin(), row.end());
+                row.erase(std::unique(row.begin(), row.end()), row.end());
+                const auto find = [&](int m) {
+                    return L.ptr[n] + static_cast<int>(std::lower_bound(row.begin(), row.end(), m) - row.begin());
+                };
+                for (auto k = L.mPtr[n]; k < L.mPtr[n + 1]; ++k) {
+                    const auto p = L.mPiece[k];
+                    for (int b = 0; b < 8; ++b) L.slot[64 * p + 8 * corners[k] + b] = find(L.pieces[p][b]);
+                }
+                L.diagSlot[n] = find(static_cast<int>(n));
+                L.col.insert(L.col.end(), row.begin(), row.end());
+            }
             L.ptr[n + 1] = static_cast<std::int32_t>(L.col.size());
         }
-        const auto find = [&](std::int32_t n, std::int32_t m) {
-            const auto first = L.col.begin() + L.ptr[static_cast<std::size_t>(n)], last = L.col.begin() + L.ptr[static_cast<std::size_t>(n) + 1];
-            return static_cast<std::int32_t>(std::lower_bound(first, last, m) - L.col.begin());
-        };
-        L.slot.assign(P * 64, 0);
-        for (std::size_t p = 0; p < P; ++p)
-            for (int a = 0; a < 8; ++a)
-                for (int b = 0; b < 8; ++b)
-                    L.slot[64 * p + static_cast<std::size_t>(8 * a + b)] = find(L.pieces[p][static_cast<std::size_t>(a)], L.pieces[p][static_cast<std::size_t>(b)]);
-        L.diagSlot.assign(N, 0);
-        for (std::size_t n = 0; n < N; ++n) L.diagSlot[n] = find(static_cast<std::int32_t>(n), static_cast<std::int32_t>(n));
         L.val.assign(L.col.size() * 9, 0.);
         L.dinv.assign(N, M3{});
         // Colours: elements of one colour share no node, so their pieces scatter without conflict; the pieces of one
@@ -515,7 +572,7 @@ struct Solver::Impl {
             for (std::size_t i = 0; i < n; ++i) y[i] = L.b[static_cast<std::size_t>(D.dofs[i])];
             for (std::size_t i = 0; i < n; ++i) {
                 double t = y[i];
-                for (std::size_t k = 0; k < i; ++k) t -= D.L[i * n + k] * y[k];
+                for (std::size_t k = D.first[i]; k < i; ++k) t -= D.L[i * n + k] * y[k];
                 y[i] = t / D.L[i * n + i];
             }
             for (std::size_t i = n; i-- > 0;) {
@@ -846,7 +903,7 @@ struct Solver::Impl {
             for (int i = 0; i < 3; ++i) dofs[static_cast<std::size_t>(L.comp[n])].push_back(static_cast<std::int32_t>(3 * n + static_cast<std::size_t>(i)));
         L.dense.clear();
         for (auto& d : dofs)
-            if (!d.empty()) L.dense.push_back({std::move(d), {}});
+            if (!d.empty()) L.dense.push_back({std::move(d), {}, {}});
         std::vector<std::int32_t> local(3 * L.N, -1);
         for (const auto& D : L.dense)
             for (std::size_t i = 0; i < D.dofs.size(); ++i) local[static_cast<std::size_t>(D.dofs[i])] = static_cast<std::int32_t>(i);
@@ -854,9 +911,14 @@ struct Solver::Impl {
             auto& D = L.dense[c];
             const std::size_t n = D.dofs.size();
             D.L.assign(n * n, 0.);
+            D.first.assign(n, 0);
             for (std::size_t i = 0; i < n; ++i) {
                 const auto dof = static_cast<std::size_t>(D.dofs[i]);
                 const auto node = dof / 3, ci = dof % 3;
+                // With this ordering Cholesky never fills before the first structural entry
+                // of a row. Fragmentation can stop coarsening while the main body is large.
+                // Omit only leading structural zeros, preserving every other subtraction.
+                if (!values.reference) D.first[i] = local[3 * L.col[L.ptr[node]]];
                 for (auto k = L.ptr[node]; k < L.ptr[node + 1]; ++k) {
                     const auto m = static_cast<std::size_t>(L.col[static_cast<std::size_t>(k)]);
                     for (std::size_t cj = 0; cj < 3; ++cj) {
@@ -874,13 +936,14 @@ struct Solver::Impl {
                 }
             for (std::size_t j = 0; j < n; ++j) {
                 double s = D.L[j * n + j];
-                for (std::size_t k = 0; k < j; ++k) s -= D.L[j * n + k] * D.L[j * n + k];
+                for (std::size_t k = D.first[j]; k < j; ++k) s -= D.L[j * n + k] * D.L[j * n + k];
                 if (!(s > 0.)) s = std::fabs(D.L[j * n + j]) > 0. ? std::fabs(D.L[j * n + j]) * 1e-12 : 1.;
                 const double d = std::sqrt(s);
                 D.L[j * n + j] = d;
                 for (std::size_t i = j + 1; i < n; ++i) {
+                    if (D.first[i] > j) continue;
                     double t = D.L[i * n + j];
-                    for (std::size_t k = 0; k < j; ++k) t -= D.L[i * n + k] * D.L[j * n + k];
+                    for (std::size_t k = std::max(D.first[i], D.first[j]); k < j; ++k) t -= D.L[i * n + k] * D.L[j * n + k];
                     D.L[i * n + j] = t / d;
                 }
             }
@@ -897,7 +960,7 @@ bool Solver::ready() const { return impl_->ready; }
 
 void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::int32_t, 8>> pieces,
                       std::vector<std::array<std::int64_t, 3>> elements, std::vector<std::array<std::int64_t, 3>> nodes,
-                      std::vector<std::int32_t> component, std::int32_t components, Pool& pool) {
+                      std::vector<std::int32_t> component, std::int32_t components, Pool& pool, bool reference) {
     (void)pool;
     auto& I = *impl_;
     I.ref = ref;
@@ -928,7 +991,7 @@ void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::in
     L0.pos = std::move(nodes);
     L0.comp = std::move(component);
     L0.ncomp = components;
-    Impl::pattern(L0);
+    Impl::pattern(L0, reference);
     // Coarsen while it pays: stop at a small problem, a weak reduction, or the level limit.
     while (I.levels.size() < static_cast<std::size_t>(MAX_LEVELS) && 3 * I.levels.back().N > COARSEST_DOFS) {
         Level C = Impl::coarsen(I.levels.back());
@@ -937,7 +1000,7 @@ void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::in
             I.levels.back().pieceC.clear();
             break;
         }
-        Impl::pattern(C);
+        Impl::pattern(C, reference);
         I.levels.push_back(std::move(C));
     }
     I.ready = !I.levels.front().pieces.empty();   // push_back may have invalidated L0

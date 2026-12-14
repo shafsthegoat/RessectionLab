@@ -103,6 +103,7 @@ struct Soft::Impl {
         std::vector<std::vector<double>> history;   // the last solutions (newest first), 3 per node: the warm start
 
         // --- derived ---
+        std::vector<std::int64_t> supportDirty;  // newly exposed or covered faces during preparation
         std::vector<std::int64_t> candidates;   // box elements, sorted
         bool topoValid = false, fullCheck = true;
         std::int64_t elements = 0;
@@ -141,7 +142,6 @@ struct Soft::Impl {
     std::shared_ptr<const Scene> scene;
     std::vector<Region> regions;
     bool publishedOnce = false;
-    std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
     static constexpr std::size_t HISTORY = 4;
     static constexpr std::size_t PIECE_CHUNK = 64;   // pieces per task (fixed: never derived from the worker count)
 
@@ -464,6 +464,8 @@ struct Soft::Impl {
 
     std::int64_t maxElements = 8000;
     bool fullRebuild = false, fullRounds = false, powerBounds = false;
+    // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
+    std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
 
     // Slots belong to the resident topology, never the archive or floating point reductions. Clearing material
     // cannot join two old pieces or two old nodes. The first surviving child inherits its parent's slot.
@@ -907,6 +909,8 @@ struct Soft::Impl {
         next->density = R.density;
         next->candidates = R.pending.ids;
         next->syncedRevision = grid.revision();
+        std::set_symmetric_difference(R.candidates.begin(), R.candidates.end(), next->candidates.begin(),
+                                      next->candidates.end(), std::back_inserter(next->supportDirty));
         next->pieces.reserve(next->candidates.size());
         for (auto gid : next->candidates) {
             const auto [first, last] = by_gid(R.pieces, gid);
@@ -921,6 +925,21 @@ struct Soft::Impl {
             const double start = now_ms();
             if (delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
             auto& T = *next;
+            // Only the entering pieces and the one-face ring of the symmetric difference
+            // can have new support faces. The edit journal repairs all intervening grid changes.
+            auto& dirty = T.supportDirty;
+            const auto count = dirty.size();
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto e = eijk(T, dirty[i]);
+                for (int axis = 0; axis < 3; ++axis)
+                    for (int side : {-1, 1}) {
+                        auto a = e;
+                        a[axis] += side;
+                        if (a[axis] >= 0 && a[axis] < T.E[axis]) dirty.push_back(gid_of(T, a[0], a[1], a[2]));
+                    }
+            }
+            std::sort(dirty.begin(), dirty.end());
+            dirty.erase(std::unique(dirty.begin(), dirty.end()), dirty.end());
             auto input = std::move(T.pieces);
             T.pieces.reserve(input.size());
             for (auto& p : input) {
@@ -1009,12 +1028,22 @@ struct Soft::Impl {
                 edit(T, grid, since.cells);
                 T.syncedRevision = grid.revision();
             }
-            T.density = R.density;
-            for (auto& p : T.pieces) {
-                mass(T, p);
-                support_faces(T, grid, p);
+            const bool newMass = T.density != R.density;
+            if (newMass) {
+                T.density = R.density;
+                for (auto& p : T.pieces) mass(T, p);
             }
-            for (std::size_t n = 0; n < T.nodeLattice.size(); ++n) sum_support(T, n);
+            std::vector<std::uint8_t> affected(T.nodeLattice.size(), newMass);
+            for (auto gid : T.supportDirty) {
+                const auto [first, last] = by_gid(T.pieces, gid);
+                for (auto it = first; it != last; ++it) {
+                    support_faces(T, grid, *it);
+                    for (auto n : it->nodes) affected[n] = 1;
+                }
+            }
+            T.supportDirty.clear();
+            for (std::size_t n = 0; n < affected.size(); ++n)
+                if (affected[n]) sum_support(T, n);
             static_components(T);
             transfer(T, R);
             T.pendingTopologyChange = true;
@@ -1370,7 +1399,7 @@ struct Soft::Impl {
         return s;
     }
 
-    static void solver_topology(Region& R, Pool& workers) {
+    void solver_topology(Region& R, Pool& workers) const {
         const auto P = R.pieces.size(), N = R.nodeLattice.size();
         if (!R.solverTopo) {
             std::vector<std::array<std::int32_t, 8>> pn(P);
@@ -1384,7 +1413,7 @@ struct Soft::Impl {
                 np[n] = {id / (R.NL[1] * R.NL[2]), (id / R.NL[2]) % R.NL[1], id % R.NL[2]};
             }
             R.solver->topology(R.ref, std::move(pn), std::move(pe), std::move(np), R.component,
-                               static_cast<std::int32_t>(R.compNodes.size()), workers);
+                               static_cast<std::int32_t>(R.compNodes.size()), workers, fullRebuild);
             R.solverTopo = true;
         }
     }

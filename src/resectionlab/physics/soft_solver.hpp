@@ -89,7 +89,7 @@ public:
     // connected components. Builds the block pattern and the hierarchy's topology.
     void topology(const hex8::Reference& ref, std::vector<std::array<std::int32_t, 8>> pieces,
                   std::vector<std::array<std::int64_t, 3>> elements, std::vector<std::array<std::int64_t, 3>> nodes,
-                  std::vector<std::int32_t> component, std::int32_t components, Pool& pool);
+                  std::vector<std::int32_t> component, std::int32_t components, Pool& pool, bool reference = false);
     bool ready() const;
 
     // Assemble the operator and the preconditioner for ``values`` (kept by pointer until the next setup).
