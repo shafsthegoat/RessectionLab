@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
+import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
 import type {CompletedDrag, PlanarEndpointBinding} from './live-manipulation';
 import {liveManipulationMaxSeconds, liveLoopQuantumSeconds} from './surgical-live-loop';
 import type {SurgicalPose} from './surgical-types';
@@ -8,6 +8,7 @@ import {amount} from './SurgicalOutcomeSummary';
 import {aspirationParameterSpecs, suctionGripAvailable} from './cusa-research';
 import {episodeOutcomeText} from './surgical-episode';
 import type {EpisodeSlot} from './surgical-episode';
+import {followLine, lineCaptured, lineLimits, lineSteering, projectOnLine} from './sandbox-line.ts';
 import {extractGoal,gripLimits,gripNear,handKeys,handKeysText,heldWhat,takeGoal} from './sandbox';
 
 type Drag = {surface: HTMLElement; id: number; x: number; y: number; tilt: boolean; lastDelta: [number, number]};
@@ -48,7 +49,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   const live = useRef({request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
     drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
     owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
-    gesture: 0, inputAt: undefined as number|undefined, rebase: false, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
+    gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
   const view = c.view, slot = view?.slots[c.slot];
   // Revision 2: the gesture loops of the sidecar; revision 3: goals of the persistent episode (use-surgical routes them).
   const available = (!!c.liveLoopAvailable && view?.steppingModelV1?.revision === 2) ||
@@ -80,6 +81,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   function clearRequest() {
     const s = live.current;
     s.request = null;
+    s.lineDepth = null;
     if (!s.ghost) return;
     s.ghost = null;
     setRequested(null);
@@ -132,7 +134,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     // Sandbox: a held Space closes the jaws, electrodes or blades of the tools that act closed (sandbox.ts handKeys).
     const parameters = c.action(grip ? 'activate' : apply ? 'apply' : 'move',
       vacuum===undefined ? apply && keys ? {...params,...keys.closing} : params : {...params,aspiration:vacuum},liveLoopQuantumSeconds).parameters ?? {};
-    const intent = steerIntent(c.slot, s.request, s.pivot, apply, parameters, s.gesture, kind);
+    // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
+    const here = accepted(), onLine = !!c.sandbox.incisionLine && c.view?.slots[c.slot]?.instrument === 'scalpel' && !!here &&
+      !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
+    const intent = steerIntent(c.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
     if (finish) intent.finishGesture = true;
     const key = JSON.stringify(intent);
     if (s.owner) {
@@ -230,6 +235,16 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         s.request = steerTarget(s.rebase ? pose : s.request ?? pose, pose, {dragPx: s.dragPx,
           tilt: !!s.drag?.tilt || s.keys.has('ShiftLeft') || s.keys.has('ShiftRight'), wheel: s.wheel,
           planar: dirs.planar, axial: dirs.axial, roll: dirs.roll, seconds}, m.basis, m.mmPerPx, s.pivot);
+        // A scalpel on the planned incision is steered the way a hand follows a marked line (sandbox-line.ts followLine): the request is projected onto the line.
+        const line = c.sandbox.incisionLine;
+        if (line && !s.pivot && c.view?.slots[c.slot]?.instrument === 'scalpel') {
+          // Depth is the hand's own: where it was plus what W, S or the wheel asked for, held within the leash of the accepted depth.
+          const here = projectOnLine(line, pose.position).depthMm;
+          const asked = (s.lineDepth == null || s.rebase ? here : s.lineDepth) + dirs.axial * steerLimits.speedMmPerSecond * seconds + s.wheel * steerLimits.wheelMmPerNotch;
+          const depth = Math.max(here - steerLimits.leashMm, Math.min(here + steerLimits.leashMm, asked));
+          const followed = followLine(line, s.request, pose, lineSteering.free, depth, dirs.planar.some(Boolean) || movedByPointer);
+          if (followed) { s.request = leash(followed, pose); s.lineDepth = depth; } else s.lineDepth = null;
+        } else s.lineDepth = null;
       } else clearRequest();
       s.dragPx = [0, 0];
       s.wheel = 0;
@@ -305,6 +320,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   }
 
   function keyDown(event: KeyboardEvent) {
+    if (event.target === event.currentTarget) lineSteering.free = event.altKey;
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
     const s = live.current, {c, params, canGrip, keys} = latest.current;
     const slot = c.view?.slots[c.slot];
@@ -364,6 +380,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
 
   function keyUp(event: KeyboardEvent) {
     const s = live.current;
+    if (event.target === event.currentTarget) lineSteering.free = event.altKey;
     if (event.target !== event.currentTarget || !s.keys.delete(event.code)) return;
     event.preventDefault();
     event.stopImmediatePropagation();

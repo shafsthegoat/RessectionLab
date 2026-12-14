@@ -630,8 +630,10 @@ export function refusalSentence(slot: string, motion: MotionKind, reason: string
 // --- bringing a tool to the working point --------------------------------------------------------------------------------
 export type Vec3 = [number, number, number];
 export interface HandPose {position: Vec3; quaternion: [number, number, number, number]}
-export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'grip' | 'planned-opening' | 'registered-site';
-export const workingSourceText: Record<WorkingSource, string> = {grip: 'grip of the flap', pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site', 'planned-opening': 'planned opening on the scalp', 'registered-site': 'registered cortex site'};
+export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'grip' | 'planned-opening' | 'registered-site' |
+  'planned-incision' | 'burr-port' | 'kerf-course' | 'dural-seam' | 'flap-grip' | 'bone-grip' | 'dura-grip';
+export const workingSourceText: Record<WorkingSource, string> = {grip: 'grip of the flap', pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site', 'planned-opening': 'planned opening on the scalp', 'registered-site': 'registered cortex site',
+  'planned-incision': 'planned incision', 'burr-port': 'burr port', 'kerf-course': 'start of the kerf course', 'dural-seam': 'start of the dural seam', 'flap-grip': 'grip of the scalp flap', 'bone-grip': 'grip of the bone flap', 'dura-grip': 'grip of the dural flap'};
 export const bringLimits = {
   /** The stand-off: the tip stops this far short of the working point along its approach. */
   standoffMm: 4,
@@ -1080,7 +1082,7 @@ export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds
 
 // --- the compact hand card (G2) ------------------------------------------------------------------------------------------------------
 export interface HandCardInput {slot: string; tool: string; inserted: boolean; active: boolean; holding: string | null; progress: string | null; stopped: string | null;
-  depth: string | null; depthState?: string; effect: {text: string; tone: NoteTone} | null; selected: boolean}
+  depth: string | null; depthState?: string; /** The planned line under the tip and how much of it the engine says is cut. */ line?: string | null; effect: {text: string; tone: NoteTone} | null; selected: boolean}
 export interface HandCardModel {
   /** Always the first thing on the card: "Left hand". */
   title: string;
@@ -1088,7 +1090,7 @@ export interface HandCardModel {
   /** "Inserted · inactive", "Withdrawn". */
   state: string;
   /** The lines below the header, in order, at most `handCardLines`: what the hand holds, its progress or why it stopped, the depth cue, the last effect. */
-  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'depth' | 'effect'; text: string; tone?: NoteTone}>;
+  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'effect'; text: string; tone?: NoteTone}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export const handCardLines = 3;
@@ -1097,6 +1099,7 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   if (input.holding) lines.push({kind: 'holding', text: input.holding});
   if (input.progress) lines.push({kind: 'progress', text: input.progress});
   else if (input.stopped) lines.push({kind: 'stopped', text: input.stopped});
+  if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
   if (!input.progress && !input.stopped && input.effect) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool,

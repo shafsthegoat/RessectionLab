@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {MousePointer2,Move3d,Pause,Play,RotateCcw} from 'lucide-react';
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
+import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
 import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
@@ -180,7 +181,11 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
       const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot)??sandbox.exposureHold?.(slot),!!hand.active);
       const note=sandbox.handNote(slot),change=sandbox.toolChanges[slot];
-      const model=handCardModel({slot,tool:tool?.name??hand.instrument,inserted:hand.inserted,active:!!hand.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
+      // The planned incision under a selected scalpel: where the tip is and how much of the line the engine says is cut (its own cut-edge count).
+      const line=sandbox.incisionLine,body=view.operativeExposureV1?.bodies?.scalp,scalp=sandbox.lineCut??(body?{cut:body.cutCount,edges:body.edgeCount}:null);
+      const onLine=!!line&&tool?.id==='scalpel'&&hand.inserted&&!!lineCaptured(line,(c.episodeHand(slot)??hand).position,lineSteering.free);
+      const lineText=line&&tool?.id==='scalpel'?lineCardText(onLine,incisionProgress(line,scalp?.cut,scalp?.edges)):null;
+      const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:tool?.name??hand.instrument,inserted:hand.inserted,active:!!hand.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depth.cue.text:null,effect:note,selected:c.slot===slot});
       return <div key={slot} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
@@ -201,6 +206,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         {model.lines.map(line=>line.kind==='holding'?<small key="holding" className="sandbox-holding" aria-label={`${handName(slot)} holding`}>{line.text}</small>
           :line.kind==='progress'?<small key="progress" className="sandbox-progress" aria-label={`${handName(slot)} progress`}>{line.text}</small>
           :line.kind==='stopped'?<small key="stopped" className="sandbox-reason" role="alert" aria-label={`${handName(slot)} tool change stopped`} title={line.text}>{line.text}</small>
+          :line.kind==='line'?<small key="line" className="sandbox-line" role="status" aria-label={`${handName(slot)} planned incision`} data-on-line={onLine?'on':'off'}>{line.text}</small>
           :line.kind==='depth'?<small key="depth" className="sandbox-depth" role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={line.text}>{line.text}</small>)}
       </div>;

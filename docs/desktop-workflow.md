@@ -396,6 +396,27 @@ parked roll found *No compatible structure* on much of the line. A blade turning
 round its point and meets bone, so it should turn while shallow. This acceptance is the law at the grid's resolution
 and was not widened by authoring. Aiming the blade from `incisionLine` is the desktop's part.
 
+**Aiming from the controls (December 13, `desktop/src/sandbox-line.ts`).** The plan only guides the user's hand; every request is an ordinary
+`place`/`move`/`apply` goal that the engine admits or refuses, and the progress shown is the engine's own count of cut scalp seam edges (asked of the engine
+every 1.5 s while a scalpel is in the field, because the episode stream does not yet carry exposure bodies).
+- **F** with the scalpel selected takes the blade to a 4 mm stand-off above the nearest point of the line to the pointer (the line's start without a pointer
+  point), the shaft along the published axis and the flat along the line's tangent. With the drill it goes to the burr port's axis (1.3 mm outside the table),
+  with the craniotome to the start of the guarded kerf course (20 mm out), with the dural scissors to the seam's start and with the flap holder or membrane
+  forceps to the published grip when nothing is pointed at. Only the bring target; a step the stage still blocks is refused in words as before.
+- **On the line.** While the scalpel's tip is within 4 mm of the line (measured across the axis) and no more than 8 mm above the skin, steering follows the
+  line: a drag or the arrow keys move the tip along it (the request is projected onto the line, so it stays inside the ±0.5 mm corridor and a drag across the
+  line does not slide it), W/S or the wheel set the depth along the axis (the hand's own depth: a drag across a tilted image plane does not change it) up to
+  the published tip depth at that point and never beyond `depthRangeMm`, and the blade's flat turns to the local tangent (at 8°/s) while the tip is at least
+  0.3 mm shallower than the tip depth. Moving along the line the depth is held 0.3 mm shallower than the tip depth, as the engine test's stroke does; standing
+  still W reaches the full tip depth. **Hold Space while moving to cut.** **S out beyond 8 mm above the skin, or hold Alt (Option), returns to free steering.**
+  Pivot and tilt are ignored on the line.
+- **The card** of the selected scalpel shows *On the planned incision · 53 of 172 mm cut* (or *Planned incision · …* off the line): the length is the engine's
+  cut-edge share of the line's 172 mm. The 3D scalp does not yet change as it is cut, because the episode view keeps the start field for exposure bodies
+  (`episodeDisplay.stale`); that is an engine-stream gap, not a desktop one.
+- **Measured** (hidden app, trusted input; `testcases/outputs/sandbox-20261213/b8/`): pointer on the line, F, W to about 4 mm, Space held with the arrow keys
+  following the line 59 mm: 395–397 of 1,286 edges cut (about a third of the line) in 15 s simulated, tip 0.0–0.3 mm from the line, flat within 11° of the
+  tangent. Reset returns the count to 0.
+
 What each opening tool does with free hands from these targets (EpisodeLoop goals only) is pinned in
 `tests/test_sandbox_intact_start.py`. The scalpel incises the whole line (1,286 of 1,286 edges, 199 s simulated). The
 scalp cannot yet be reflected: on this curved head the fold swings the flap's far rim, 9 to 18 mm below the hinge,

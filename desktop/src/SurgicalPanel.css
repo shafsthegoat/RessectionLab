@@ -221,6 +221,8 @@
 .sandbox-hand-actions{display:flex;gap:4px;flex:none}
 .sandbox-hand-actions>button{min-width:0;text-align:center;padding:2px 7px;font-size:10.5px;line-height:1.3;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:4px;height:auto}
 .sandbox-hand-actions kbd{font-size:9px;opacity:.7}
+.sandbox-line{font-size:10px;line-height:1.35;color:#9fd4a4}
+.sandbox-line[data-on-line="on"]{color:#b8f0b0;font-weight:600}
 .sandbox-depth{font-size:10px;line-height:1.35;color:#c6e4df}
 .sandbox-depth[data-depth-state="touching"]{color:#e6c488}
 .sandbox-depth[data-depth-state="inside"]{color:#f2b3a0}
