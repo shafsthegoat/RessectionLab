@@ -335,11 +335,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if ((event.code === gripKey && retained) || event.code === extractKey) {
       // A retained hold is a discrete goal of the hand (not a held gesture): G takes it, G again releases it, X extracts.
       if (event.repeat) return;
-      const hands = c.view?.episodeDisplay?.hands[c.slot], held = (!!hands && (hands.held || hands.grip)) || !!(heldWhat(c.view, c.slot) ?? c.sandbox.exposureHold?.(c.slot));
+      const hands = c.view?.episodeDisplay?.hands[c.slot], held = (!!hands && (hands.held || hands.grip)) || !!(heldWhat(c.view, c.slot));
       const name = c.slot as EpisodeSlot;
       const grasp = slot.parameters?.jawOpeningMm ?? params.jawOpeningMm;
       // Over the grip of an exposure body (the dural flap) the closing stroke aims at the grip, as the engine test does; elsewhere it is the plain stroke.
-      const tool = c.view?.catalog.find(t => t.id === slot.instrument), what = heldWhat(c.view, c.slot) ?? c.sandbox.exposureHold?.(c.slot);
+      const tool = c.view?.catalog.find(t => t.id === slot.instrument), what = heldWhat(c.view, c.slot);
       const grip = event.code === gripKey ? gripNear(c.view, slot.position, tool?.effect, gripLimits.reachMm) : null;
       if (event.code === gripKey && grip && !held && keys!.take?.type === 'grasp') {
         // The grip of a flap: the open jaws are carried onto it, then closed (use-surgical graspAtGrip).
@@ -588,7 +588,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   const gripRunning = s.owner?.kind === 'grip';
   const heldCellCount = view?.holds?.[c.slot]?.cells.length ?? 0;
   const liveHand=view?.episodeDisplay?.hands[c.slot];
-  const held=(liveHand?liveHand.held||liveHand.grip:heldCellCount>0)||(keys!==null&&!!(heldWhat(view,c.slot)??c.sandbox.exposureHold?.(c.slot)));
+  const held=(liveHand?liveHand.held||liveHand.grip:heldCellCount>0)||(keys!==null&&!!(heldWhat(view,c.slot)));
   const outcomeClass=liveHand?.outcomeClass??(c.episode?.last?.slot===c.slot&&['activate','move'].includes(c.episode.last.goal)
     ?c.episode.last.outcomeClass:null);
   const gripOutcome=outcomeClass?episodeOutcomeText({goal:'move',status:'done',outcomeClass}):null;
@@ -614,7 +614,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       {engaged&&slot.instrument==='frazier_suction'&&view?.steppingModelV1?.revision===3&&!canGrip&&
         <span>Suction grip requires a declared traction model in this checkpoint.</span>}
     </div>
-    {keys && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held, slot.active, heldWhat(view, c.slot) ?? c.sandbox.exposureHold?.(c.slot), gripNear(view, slot.position, view?.catalog.find(t => t.id === slot.instrument)?.effect, gripLimits.reachMm)?.noun ?? null)}</p>}
+    {keys && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held, slot.active, heldWhat(view, c.slot), gripNear(view, slot.position, view?.catalog.find(t => t.id === slot.instrument)?.effect, gripLimits.reachMm)?.noun ?? null)}</p>}
     {gripRunning && slot.active && <p role="status" className="practice-pose">{held ? liveHand ? 'Tissue held' : `Tissue held · ${heldCellCount} source cell${heldCellCount === 1 ? '' : 's'}` :
       liveHand&&gripOutcome ? `No purchase · ${gripOutcome}` : 'Vacuum on · awaiting tissue contact'}</p>}
     {requested && <p className="practice-pose">Requested tip {coordinates(requested.position)} mm RAS · gap {amount(gap!.mm, 2)} mm, {amount(gap!.deg, 1)}°

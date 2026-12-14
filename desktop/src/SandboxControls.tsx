@@ -3,7 +3,7 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw} from 'lucide-react';
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
@@ -179,10 +179,10 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
-      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot)??sandbox.exposureHold?.(slot),!!hand.active);
-      const note=sandbox.handNote(slot),change=sandbox.toolChanges[slot];
+      const holding=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
+      const bodyHeld=heldWhat(view,slot),note=noteForBodyHold(sandbox.handNote(slot),bodyHeld&&bodyHeld!=='tissue'?bodyHeld:null),change=sandbox.toolChanges[slot];
       // The planned incision under a selected scalpel: where the tip is and how much of the line the engine says is cut (its own cut-edge count).
-      const line=sandbox.incisionLine,body=view.operativeExposureV1?.bodies?.scalp,scalp=sandbox.lineCut??(body?{cut:body.cutCount,edges:body.edgeCount}:null);
+      const line=sandbox.incisionLine,body=view.operativeExposureV1?.bodies?.scalp,scalp=body?{cut:body.cutCount,edges:body.edgeCount}:null;
       const onLine=!!line&&tool?.id==='scalpel'&&hand.inserted&&!!lineCaptured(line,(c.episodeHand(slot)??hand).position,lineSteering.free);
       const lineText=line&&tool?.id==='scalpel'?lineCardText(onLine,incisionProgress(line,scalp?.cut,scalp?.edges)):null;
       const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:tool?.name??hand.instrument,inserted:hand.inserted,active:!!hand.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,

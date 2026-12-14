@@ -535,6 +535,14 @@ export class HandNotes {
   clear() { this.notes.clear(); }
 }
 
+/** A flap held through its exposure body is not in the hand's grip flags, so the closing stroke's note reads "nothing was grasped" until the stream's
+ * exposure field names the holder; once it does, the note says what happened. */
+export function noteForBodyHold(note: {text: string; tone: NoteTone} | null, heldBody: string | null): {text: string; tone: NoteTone} | null {
+  if (!note || !heldBody) return note;
+  const grasp = /^Grasp requested · nothing was grasped/.test(note.text), hold = /^Hold requested · nothing was held/.test(note.text);
+  return grasp || hold ? {text: grasp ? 'Grasp taken.' : 'Hold taken.', tone: 'effect'} : note;
+}
+
 // --- changing a hand's tool: withdraw, then exchange ----------------------------------------------------------------------
 export interface HandNow {instrument: string; inserted: boolean; active: boolean; grip: boolean; held: boolean}
 export interface GoalResult {ok: boolean; /** the engine's status for the goal; `cancelled` when something stopped it first. */ status: string; reason: string | null}
@@ -1069,8 +1077,6 @@ export function depthCue(input: {inserted: boolean; contact: boolean; contactLim
 const bodyWords: Record<string, string> = {dura: 'the dural flap', bone: 'the bone flap', scalp: 'the scalp flap'};
 const objectWords: Record<string, string> = {'raney-clip': 'a Raney clip', 'retaining-stay': 'a retaining stay', cottonoid: 'a cottonoid', hemostat: 'a hemostat',
   'bone-anchor': 'a bone anchor', suture: 'a suture'};
-/** The words for an exposure body ("the dural flap"), or null for one that has none. */
-export const bodyNoun = (name: string): string | null => bodyWords[name] ?? null;
 /** What the hand holds, from the exposure bodies and objects it holds (named) or else the engine's held cells ("tissue"). */
 export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds'> | undefined | null, slot: string): string | null {
   const exposure = view?.operativeExposureV1;

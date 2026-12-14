@@ -668,7 +668,7 @@ export function episodeGeometryPending(installed:EpisodeDisplay|undefined,demand
   return drawnEpisodeFields.some(field=>(demand.fieldRevisions[field]??0)>(revisions[field]??0));
 }
 const episodeJsonFields=new Set(['displayFieldPoolsV1','fluidBodiesV2','vesselBleedingV1','vesselLumenV1','sources','vesselWounds',
-  'fragments','thermal','bipolarThermalV1','cuts','cutEdges','transectedEdges','flapComponents','separatedAttachments','cutBoundaryTransportV1']);
+  'fragments','thermal','bipolarThermalV1','cuts','cutEdges','transectedEdges','flapComponents','separatedAttachments','cutBoundaryTransportV1','operativeExposureV1']);
 
 /** The ordered JSON lane edits each field independently. Its revisions are never binary FIELD bases. */
 export class EpisodeViewFields {

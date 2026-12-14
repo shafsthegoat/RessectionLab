@@ -1131,6 +1131,7 @@ FIELD_RESEND_TICKS = 20
 PIAL_PUBLISH_INTERVAL_S = 0.25
 VIEW_FIELD_INTERVAL_S = 0.25
 _SLOW_VIEW_FIELDS = {'vesselLumenV1': 1.5}
+EXPOSURE_FIELD = 'operativeExposureV1'
 _FIELD_RING = 64
 
 
@@ -1931,6 +1932,12 @@ class EpisodeViewFields:
         for name in _VIEW_CUT_AND_THERMAL:
             sample(name, delta.DEPENDS[name], lambda: copy.deepcopy(state.get(name)),
                    present=name != 'bipolarThermalV1' or name in state)
+        if engine._operative:
+            # The exposure bodies (scalp, bone, dura; status, pose, cut seam edges, removed cells, holder, stay): exactly
+            # the full view's operativeExposureV1, so the displayed view draws them as it draws a committed step. It
+            # depends on every state key the builder may read except the ones named independent (surgical_view_delta).
+            free = delta.independent_of(EXPOSURE_FIELD, engine)
+            sample(EXPOSURE_FIELD, [key for key in state if key not in free], engine._operative_exposure_view)
         if cut_transport and 'tissueMechanicsV3' in state:
             def transport():
                 value = cut_boundary_transport_view(engine)

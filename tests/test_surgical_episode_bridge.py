@@ -1263,3 +1263,46 @@ def test_scene_edit_in_foreign_hook_discards_tentative_episode_ticks(thermal):
     assert events[-1]['kind'] == 'failed'
     full = request(session, 'surgicalRehearsal', caseHash=identity, command='inspect', practiceHistory='selected')
     assert full['view']['stateId'] == initial_id
+
+
+def test_exposure_bodies_are_an_ordered_view_field_equal_to_the_full_view():
+    """`operativeExposureV1` rides the viewField lane: a full value first, then patches, equal to the full view's field."""
+    import math
+    from scripts.generated_glioma_walkthrough_case import build_glioma_case
+    from resectionlab.surgical_live_loop import EpisodeViewFields
+
+    engine = SurgicalEngine(build_glioma_case()[1])
+    fields, consumer, events = EpisodeViewFields('exposure-field'), EpisodeConsumer(), []
+
+    def emit(event):
+        event = json.loads(json.dumps(event, allow_nan=False))
+        events.append(event)
+        consumer.take_view_field(event)
+
+    def full(current):
+        return json.loads(json.dumps(current.view(include_history=False)['operativeExposureV1'], allow_nan=False))
+
+    fields.sample(engine, 1, emit)
+    exposure = [event for event in events if event['name'] == 'operativeExposureV1']
+    assert len(exposure) == 1 and 'value' in exposure[0]
+    assert consumer.view_fields['operativeExposureV1'] == full(engine)
+    fields.sample(engine, 2, emit)          # nothing changed: nothing is sent
+    assert len([event for event in events if event['name'] == 'operativeExposureV1']) == 1
+
+    cut = engine.fork()                      # an incision under way: some seam edges cut, the scalp incised
+    scalp = cut.state['operativeExposureV1']['bodies']['scalp']
+    scalp.update(status='incised', cut=list(range(12)))
+    fields.sample(cut, 3, emit)
+    cutting = [event for event in events if event['name'] == 'operativeExposureV1'][-1]
+    assert 'patch' in cutting and len(json.dumps(cutting)) < 4000     # the cut edges, not the whole field again
+    wanted = full(cut)
+    assert consumer.view_fields['operativeExposureV1'] == wanted
+    assert wanted['bodies']['scalp']['cutCount'] == 12 and len(wanted['bodies']['scalp']['seamEdges']) == 12
+
+    reflected = cut.fork()                   # a reflected, held flap: pose and holder change
+    body = reflected.state['operativeExposureV1']['bodies']['dura']
+    body.update(status='reflected', angleRad=math.radians(70), heldBy='left')
+    fields.sample(reflected, 4, emit)
+    assert consumer.view_fields['operativeExposureV1'] == full(reflected)
+    assert consumer.view_fields['operativeExposureV1']['bodies']['dura']['heldBy'] == 'left'
+    assert consumer.view_revisions['operativeExposureV1'] == 4

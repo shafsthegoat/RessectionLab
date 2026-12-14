@@ -310,6 +310,26 @@ test('the ordered JSON lane applies per-field patches and removes absent start-v
   assert.throws(()=>viewFields.take({name:'cuts',revision:7,patch:[]}),/patch base/);
 });
 
+test('the exposure bodies of the stream replace the start view\'s and a patch leaves the untouched bodies the same objects',()=>{
+  const body=(status,cut)=>({status,cutCount:cut,edgeCount:4,seamEdges:Array.from({length:cut},(_,i)=>[i,i+1]),heldBy:null,centersMm:[[0,0,0],[1,0,0]]});
+  const start={bodies:{scalp:body('attached',0),dura:body('attached',0)}};
+  const viewFields=new EpisodeViewFields();
+  const base={slots:{},stateId:'s0',operativeExposureV1:start};
+  const first=episodeView(base,viewFields.fields,null,'ep',1);
+  assert.equal(first.operativeExposureV1,start);
+  assert.ok(first.episodeDisplay.stale.includes('operativeExposureV1'));
+  assert.equal(viewFields.take({name:'operativeExposureV1',revision:2,value:start}),true);
+  const before=viewFields.fields.operativeExposureV1;
+  assert.equal(viewFields.take({name:'operativeExposureV1',revision:3,patch:[[['bodies','scalp'],body('incised',2)],[['bodies','dura','heldBy'],'left']]}),true);
+  const after=episodeView(base,viewFields.fields,null,'ep',3,undefined,viewFields.revisions);
+  assert.equal(after.episodeDisplay.stale.includes('operativeExposureV1'),false);
+  assert.deepEqual([after.operativeExposureV1.bodies.scalp.status,after.operativeExposureV1.bodies.scalp.cutCount,after.operativeExposureV1.bodies.dura.heldBy],['incised',2,'left']);
+  assert.notEqual(after.operativeExposureV1,before);
+  assert.equal(before.bodies.scalp.status,'attached');
+  assert.equal(after.operativeExposureV1.bodies.dura.centersMm,before.bodies.dura.centersMm);
+  assert.equal(after.episodeDisplay.fieldRevisions.operativeExposureV1,3);
+});
+
 test('started catalogue separates the initial overrides from the defaults on exchange',()=>{
   const tool=id=>({name:id,id,radiusMm:1,parameterLimits:{power:[0,10]},defaultParameters:{power:1}});
   const instruments=episodeInstruments({instruments:{cusa:tool('cusa'),bipolar:tool('bipolar')},

@@ -2,7 +2,7 @@
 // that decides what a person sees at the hand, without the engine.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {adjacentTool,changeTool,effectNote,extractGoal,goalNote,HandNotes,handKeys,handKeysText,holdingText,plainReason,sandboxClock,
+import {adjacentTool,changeTool,effectNote,extractGoal,goalNote,HandNotes,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
   sandboxHotkey,SessionClock,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
 const catalog=[
@@ -230,4 +230,15 @@ test('G is never silent: a hold stroke stopped at the tissue says whether it hel
   assert.equal(goalNote({goal:'grasp',status:'partial',outcomeClass:'contact-limit',reason:'X_CODE'},true).tone,'none');
   assert.equal(goalNote({goal:'hold',status:'done',outcomeClass:'accepted',reason:'NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE'},true).text,'Hold requested · nothing was held: nothing was removed or aspirated.');
   assert.equal(goalNote({goal:'move',status:'partial',outcomeClass:'contact-limit'}).text,'Contact limit reached.');
+});
+
+test('a flap held through its exposure body is named from the stream field and the grasp note says it was taken',()=>{
+  const view={holds:{},operativeExposureV1:{bodies:{dura:{heldBy:'right'},scalp:{heldBy:null}},objects:[]}};
+  assert.equal(heldWhat(view,'right'),'the dural flap');
+  assert.equal(heldWhat(view,'left'),null);
+  const nothing=goalNote({goal:'grasp',status:'done',outcomeClass:'accepted'},true);
+  assert.equal(noteForBodyHold(nothing,heldWhat(view,'right')).text,'Grasp taken.');
+  assert.equal(noteForBodyHold(nothing,null).text,nothing.text);
+  const other={text:'Released.',tone:'effect'};
+  assert.equal(noteForBodyHold(other,'the dural flap'),other);
 });
