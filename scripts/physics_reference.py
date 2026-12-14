@@ -732,9 +732,10 @@ def a1d_case(fast=False):
                                       for v, r in by_speed.items())
                           + '; peak ' + ', '.join(f'{v:g} mm/s {r["peakInsertionN"]:.5f} N' for v, r in by_speed.items())
                           + '; '
-                          f'monotonic in E +/-20 % and diameter: {monotonic}; retraction force non-positive and '
-                          f'smaller than insertion: {retraction_ok} (frictionless, non-adhesive contact: the '
-                          f'retraction force is zero, the Casanova friction stress is not represented)'),
+                          f'monotonic in E +/-20 % and diameter: {monotonic}; on retraction the push decays to zero and '
+                          f'the largest pull is ' + ', '.join(f'{v:g} mm/s {-min(0., r["retractionMinN"] or 0.):.5f} N'
+                                                            for v, r in by_speed.items())
+                          + ' (frictionless, non-adhesive contact: the Casanova friction stress is not represented)'),
                   response={'bySpeed': {f'{v:g} mm/s': r for v, r in by_speed.items()}, 'sensitivity': sens,
                             'responsesPresentAndMaterialSpecific': bool(present and monotonic)},
                   reference=case['reference'],
@@ -845,10 +846,15 @@ def a5_case(fast=False):
     scalp_plateau = [v['plateau'] for k, v in base['perLayer'].items() if 'scalp' in k]
     reached = [k for k, v in base['perLayer'].items() if v['reached']]
     a = attribution
-    specific = (not fast and a['scalp E x0.8']['scalpMeanN'] < a['baseline']['scalpMeanN'] < a['scalp E x1.2']['scalpMeanN']
-                and a['scalp removed']['scalpRuptures'] == 0
-                and a['scalp given the dura parameters']['deepestTipMm'] != a['baseline']['deepestTipMm']
-                and all(x['plateau']['repeatShare'] in (None, 0.) for x in base['perLayer'].values()))
+    common = (not fast and a['scalp removed']['scalpRuptures'] == 0
+              and a['scalp given the dura parameters']['deepestTipMm'] != a['baseline']['deepestTipMm']
+              and all(x['plateau']['repeatShare'] in (None, 0.) for x in base['perLayer'].values()))
+    # The manifest's attribution check: the layer's event force moves with its modulus, the other layers' do not.
+    by_event = bool(common and a['scalp E x0.8']['scalpPeakN'] < a['baseline']['scalpPeakN'] < a['scalp E x1.2']['scalpPeakN']
+                    and abs(a['scalp E x0.8']['bonePeakN'] - a['baseline']['bonePeakN']) <= .01 * a['baseline']['bonePeakN']
+                    and abs(a['scalp E x1.2']['bonePeakN'] - a['baseline']['bonePeakN']) <= .01 * a['baseline']['bonePeakN'])
+    by_mean = bool(common and a['scalp E x0.8']['scalpMeanN'] < a['baseline']['scalpMeanN'] < a['scalp E x1.2']['scalpMeanN'])
+    specific = by_event
     return record('A5', metric='layered stack force-depth: events per layer (qualitative; NOT GATED)',
                   value=base['deepestTipMm'], gate='none (reference NOT MEASURED)', status=NM,
                   reason=(f'reference NOT MEASURED. The frozen non-rotating flat 2 mm probe at 1 mm/s reached '
@@ -857,14 +863,17 @@ def a5_case(fast=False):
                           f'driver cap beyond it; a non-rotating probe has no failure law in bone: bone fails only by rotary cutting or '
                           f'the bending rule of a bridge between emptied cells, so skull breakthrough, dura and brain '
                           f'are NOT REACHED by this probe). Responses present and material-specific (scalp): '
-                          f'{specific} (mean scalp reaction moves with E +/-20 %, removing the scalp removes its '
-                          f'ruptures, the dura\'s parameters on the scalp stop the probe elsewhere, no repeated force '
-                          f'values within a layer). The first scalp puncture fires at first contact: a flat rim row\'s '
+                          f'{specific} by the manifest\'s event criterion (the scalp\'s peak reaction moves monotonically '
+                          f'with E +/-20 % while the bone\'s does not, removing the scalp removes its ruptures, the '
+                          f'dura\'s parameters on the scalp stop the probe elsewhere, no repeated force values within a '
+                          f'layer); {by_mean} by the stricter mean-reaction criterion (the puncture and tear sequence '
+                          f'makes the mean non-monotonic in E). The first scalp puncture fires at first contact: a flat rim row\'s '
                           f'pressure f / s^2 (s = 0.125 mm) reaches 3.2 MPa at about 0.05 N. Soft layers do not load each other (each region sees the others as static '
                           f'support), so the stack is a sequence of constituents, not a coupled stack'),
                   response={'baseline': {k: v for k, v in base.items() if k != 'trace'}, 'attribution': attribution,
                             'scalpPlateau': scalp_plateau,
-                            'responsesPresentAndMaterialSpecific': bool(specific)},
+                            'responsesPresentAndMaterialSpecific': bool(specific),
+                            'materialSpecificByEventForce': by_event, 'materialSpecificByMeanReaction': by_mean},
                   reference=CASES['A5']['reference'],
                   resolution={'element_mm': .5, 'lateral_mm': 20., 'lateralNote': '20 x 20 mm instead of the '
                               'manifest\'s 60 x 60 mm (cost); the active box (half 4 mm) ends in the Robin far field',

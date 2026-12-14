@@ -1,0 +1,65 @@
+"""Unit Q1: the fast cases of the one reference qualification run (``scripts/physics_reference.py``).
+
+Asserts the gate STATUS each frozen case has today (PASS, FAIL or NOT MEASURED), not that everything passes: a
+regression or an improvement changes a status and fails here, and the expected value is then updated on purpose with
+the qualification table in docs/simulator-qualification.md. Slow cases (A1d, A2b, A5, B1, B2, D1 and the analytic
+indentation block) and every refinement run are in the script only. Skipped when the extension is not built.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from resectionlab import physics_world
+
+if not physics_world.available():
+    pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}', allow_module_level=True)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import physics_reference as Q  # noqa: E402
+
+PASS, FAIL, NM = Q.PASS, Q.FAIL, Q.NM
+STATUS_TODAY = {
+    'A1a': FAIL, 'A1b': PASS, 'A1c': FAIL, 'A2a': FAIL, 'A3': FAIL, 'A4a': NM, 'A4b': NM,
+    'C1': PASS, 'C2': PASS, 'C3': PASS, 'C4': PASS,
+    'D2': FAIL, 'E1': PASS, 'E2': PASS, 'E3': PASS, 'E4a': PASS, 'E4b': FAIL,
+}
+
+
+@pytest.fixture(scope='module')
+def results():
+    return {r['id']: r for r in Q.run(set(STATUS_TODAY), fast=True, log=lambda *_: None)}
+
+
+@pytest.mark.parametrize('key', sorted(STATUS_TODAY))
+def test_status_is_the_recorded_one(results, key):
+    r = results[key]
+    print(f'[Q1] {key}: {r["status"]} ({r["metric"]}: {r["value"]}); {r["reason"][:240]}')
+    assert r['status'] == STATUS_TODAY[key]
+    if r.get('converged') is not None:
+        assert r['converged'], 'an unconverged run is not a result'
+
+
+def test_every_manifest_case_has_a_runner():
+    assert set(Q.CASES) <= set(Q.RUNNERS)
+
+
+def test_a1_reference_points_follow_the_quoted_strain_energy():
+    """The manifest's A1 curves are dW/dlambda (uniaxial) and dW/dgamma (simple shear) of its quoted W."""
+    import numpy as np
+    for key in ('A1a', 'A1b', 'A1c'):
+        case = Q.CASES[key]
+        fit = case['material']['simultaneousFit_protocol1_Table7']
+        mode = case['loading']['mode']
+        for region, points in case['reference']['allRegionsPoints'].items():
+            mu, a = fit[region]['mu'], fit[region]['alpha']
+            for x, y in points:
+                if mode == 'shear':
+                    lam = (x + np.sqrt(x * x + 4)) / 2
+                    value = 2 * mu / a * (lam ** a - lam ** -a) / np.sqrt(x * x + 4)
+                else:
+                    lam = 1 + x
+                    value = 2 * mu / a * (lam ** (a - 1) - lam ** (-a / 2 - 1))
+                assert abs(value - y) < 1e-5
