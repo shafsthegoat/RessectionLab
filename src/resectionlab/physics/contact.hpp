@@ -33,6 +33,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -63,10 +64,16 @@ struct ContactParameters {
     double rowMarginMm = .5;          // soft rows for samples closer than this to a tool solid
     double searchMarginMm = 8.;       // rest-frame search radius of soft samples around the tool solids
     double penaltyCoefficient = 25.;  // penalty per area = coefficient * E_inst / sub-sample spacing
-    std::int64_t rowBudget = 1024;    // rows per hand; above it rows merge per source cell
+    // Rows per hand; above it rows merge per source cell. S5: 16384 (P2a's 1024 merged the rows of a blade inside tissue
+    // per cell, means whose membership followed the field: the tissue never came to rest under a still retractor).
+    std::int64_t rowBudget = 16384;
     bool autoRegion = true;           // declare the soft regions' active box around a moving tool tip
     Vec3 regionHalfMm{12., 12., 12.};
     double recentreMm = 4.;           // re-declare when the tip leaves the box centre by more (per axis)
+    // S5: a still tool keeps each sample's contact plane (normal and offset) while the plane's clearance stays within
+    // this of the solid's true clearance (``RESECTIONLAB_REFERENCE_PATHS=contact-p2a-rows``: a fresh plane per tick and
+    // P2a's merge above 1024 rows).
+    double planeToleranceMm = .01;
 };
 
 // One solid of a posed tool: a capsule or a flat-ended cylinder (closed, or open with an inner radius; tool_solids
@@ -108,7 +115,7 @@ struct HandContact {
 
 class Contact : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 1;
+    static constexpr std::uint32_t VERSION = 2;   // 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
@@ -131,6 +138,7 @@ public:
     // considered and the substeps run.
     struct Timing {
         double ms = 0., stiffMs = 0., softMs = 0., reactionMs = 0.;
+        double followMs = 0., syncMs = 0.;   // S5: the soft regions' box decision and their sync with the grid
         std::int64_t stiffSamples = 0, substeps = 0, softCandidates = 0, regionDeclares = 0;
     };
     const Timing& timing() const { return timing_; }
@@ -146,6 +154,25 @@ public:
     // This tick's target of a hand's tool in place of its command (the cutting family's edge law, set by ``edges``
     // in this stage and consumed by this tick's sweep; not state: no snapshot is taken inside a tick).
     void set_target(int slot, const Pose& target) { targets_.at(static_cast<std::size_t>(slot)) = target; }
+
+    // S5, CONTACT PLANES. A row is the tool's tangent plane at the sample's deformed position. While the tool's solids
+    // are unchanged (a placed or resting instrument), a sample keeps the plane of its last row as long as that plane's
+    // clearance at the sample's current deformed position stays within ``planeToleranceMm`` of the true clearance:
+    // a row on a sample deep inside a thin solid (a retractor blade in tissue) no longer swings its normal with every
+    // micrometre of tangential motion (which kept the tissue in a contact limit cycle that never rested), and a resting
+    // field under a still tool gets the same rows tick after tick. A plane that drifts beyond the tolerance, a sample
+    // without a plane and every row of a tool whose solids changed are made fresh, as before. State (archived).
+    struct Plane {
+        std::int64_t cell = 0;
+        std::int32_t sub = 0;
+        Vec3 normal;
+        double offset = 0.;           // the solid's surface: n . x - offset is the plane's clearance of x
+    };
+    struct PlaneSet {
+        std::vector<ToolSolid> solids;   // the solids the planes were taken from
+        std::vector<Plane> planes;       // by (cell, sub)
+    };
+    std::size_t plane_count() const;
 
 private:
     struct Sample {
@@ -175,7 +202,8 @@ private:
                std::int64_t* substeps, bool* stopped) const;
     void follow(World& world);
     void soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows, std::vector<RowSource>& sources,
-                   HandContact& c, const std::vector<ToolSolid>& solids) const;
+                   HandContact& c, const std::vector<ToolSolid>& solids, PlaneSet* planes, std::uint64_t ownerKey) const;
+    PlaneSet* planes_for(std::uint64_t owner, int region);
 
     std::shared_ptr<const Scene> scene_;
     ContactParameters params_;
@@ -183,6 +211,22 @@ private:
     bool boxDeclared_ = false;        // state: the box this family declared
     Vec3 boxCentre_;
     std::vector<bool> ownsRows_;      // state: per region, this family set the region's contact rows last tick
+    // state: the contact planes per (owner, region); owner = slot (0, 1) for a hand's tool, 2 + id for a parked tool
+    std::map<std::pair<std::uint64_t, std::int32_t>, PlaneSet> planes_;
+    bool p2aRows_ = false;            // reference path (execution choice, never archived)
+    // derived (not state): the last scan of the active cells near each owner's still tool (S5)
+    struct ScanCache {
+        bool valid = false;
+        std::vector<ToolSolid> solids;
+        std::vector<std::int64_t> gids;
+        std::array<std::int64_t, 6> clip{};
+        double search = 0.;
+        std::uint64_t gridRevision = 0;
+        std::vector<std::int64_t> cells;
+        std::vector<std::uint64_t> surface, retained;
+        std::vector<Vec3> centres;    // the cells' rest centres (RAS)
+    };
+    mutable std::map<std::pair<std::uint64_t, std::int32_t>, ScanCache> scans_;
     std::array<std::optional<Pose>, 2> targets_;   // this tick only (set_target)
     // derived per tick (not state)
     std::vector<std::vector<std::int64_t>> activeGids_;   // per region, sorted

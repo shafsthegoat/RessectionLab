@@ -93,7 +93,7 @@ def test_started_carries_every_key_the_python_episode_sends_but_the_material_wal
     # does not publish yet. Added: which engine ran and the build it ran on.
     assert set(py_started) - set(native_started) <= {'materialBoundary', 'coherentCortex'}
     assert set(native_started) - set(py_started) == {'engine', 'nativeBuild', 'nativeWorld', 'preparationMs',
-                                                       'continuesWorld'}
+                                                       'continuesWorld', 'keptStart', 'startTimings'}
     world = native_started['nativeWorld']
     assert world['schema'] == 'resectionlab.native-world-display.v1' and 'rigidBodies' in world['fields']
     assert world['gravityRasUnit'] is None or abs(np.linalg.norm(world['gravityRasUnit']) - 1) < 1e-12
@@ -225,6 +225,44 @@ def test_a_later_episode_of_the_same_practice_continues_the_world_and_a_reset_st
     assert third._runner.frame()['hands'][1]['position'] == start_hands[1]['position']
     third.post('stopEpisode')
     thread3.join(30)
+
+
+def test_ten_resets_restore_the_kept_scene_and_settled_baseline_without_a_rebuild(thermal, monkeypatch):
+    """S5: a Reset (stop, ``resetPractice``, a new episode) of the same start keeps the session's native scene and settled
+    baseline: no scene build, no settle; the restored world, its baseline bytes and the start hands are those of a rebuild
+    (``RESECTIONLAB_REFERENCE_PATHS=episode-rebuild-reset``)."""
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session, steppingRevision=3, worldClockHz=40, retainBaseline=True)
+    runner, thread, events, out = run_native(session, identity, reply, episode='native-0')
+    first = next(e for e in events if e['kind'] == 'started')
+    assert first['keptStart'] is False and set(first['startTimings']) >= {'sceneMs', 'startMs', 'runnerMs'}
+    baseline, hands = runner._runner.baseline(), runner._runner.frame()['hands']
+    scene = session.native_sandbox_starts[identity]['scene']
+    for i in range(10):
+        runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11. + i, 10., -5.)})
+        wait_for(lambda: runner._runner.frame()['hands'][1]['position'][0] == 11. + i)
+        runner.post('stopEpisode')
+        thread.join(30)
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
+                        expectedEpisodeId=reply['branchId'], practiceHistory='selected')
+        runner, thread, events, out = run_native(session, identity, reply, episode=f'native-{i + 1}')
+        started = next(e for e in events if e['kind'] == 'started')
+        assert started['keptStart'] is True and started['continuesWorld'] is False, i
+        assert session.native_sandbox_starts[identity]['scene'] is scene
+        assert runner._runner.baseline() == baseline, i
+        assert runner._runner.frame()['hands'][1]['position'] == hands[1]['position'], i
+    runner.post('stopEpisode')
+    thread.join(30)
+    # The rebuilt start (the reference) is the same world.
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'episode-rebuild-reset')
+    session2, identity2 = open_session('s2')
+    reply2 = child(session2, steppingRevision=3, worldClockHz=40, retainBaseline=True)
+    rebuilt, thread2, events2, out2 = run_native(session2, identity2, reply2, episode='native-r')
+    assert next(e for e in events2 if e['kind'] == 'started')['keptStart'] is False
+    assert rebuilt._runner.baseline() == baseline
+    rebuilt.post('stopEpisode')
+    thread2.join(30)
 
 
 def test_pause_freezes_simulated_time_refuses_goals_and_resume_owes_no_catch_up(thermal):

@@ -1602,6 +1602,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["searchMarginMm"] = p.searchMarginMm; d["penaltyCoefficient"] = p.penaltyCoefficient;
                 d["rowBudget"] = p.rowBudget; d["autoRegion"] = p.autoRegion;
                 d["regionHalfMm"] = vec_tuple(p.regionHalfMm); d["recentreMm"] = p.recentreMm;
+                d["planeToleranceMm"] = p.planeToleranceMm;
                 return d;
             })
             .def("set_parameters", [vec_of](Contact& c, py::dict d) {
@@ -1616,6 +1617,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "autoRegion") p.autoRegion = item.second.cast<bool>();
                     else if (key == "regionHalfMm") p.regionHalfMm = vec_of(item.second, "region half widths");
                     else if (key == "recentreMm") p.recentreMm = item.second.cast<double>();
+                    else if (key == "planeToleranceMm") p.planeToleranceMm = item.second.cast<double>();
                     else throw py::value_error("PHYSICS_CONTACT_INVALID: unknown parameter " + key);
                 }
                 c.set_parameters(p);
@@ -1648,8 +1650,10 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 const auto& t = c.timing();
                 py::dict d;
                 d["ms"] = t.ms; d["stiffMs"] = t.stiffMs; d["softMs"] = t.softMs; d["reactionMs"] = t.reactionMs;
+                d["followMs"] = t.followMs; d["syncMs"] = t.syncMs;
                 d["stiffSamples"] = t.stiffSamples; d["substeps"] = t.substeps; d["softCandidates"] = t.softCandidates;
                 d["regionDeclares"] = t.regionDeclares;
+                d["planes"] = c.plane_count();
                 return d;
             })
             .def("row_sources", [](const Contact& c, int region) {

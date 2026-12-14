@@ -31,6 +31,13 @@ Persistence views (``requestView`` of ``removed``, ``holds``, ``fluid``, ``cusaV
 taken at a tick boundary through the runner's mailbox is restored into a second world that is never ticked (``_Publication._native_view``).
 ``RESECTIONLAB_NATIVE_VIEW_TRACE=1`` prints the stages and the delivery of each requested view to stderr and
 ``RESECTIONLAB_NATIVE_POSE_TRACE=1`` the holds each published pose carried (development aids; nothing else changes).
+
+Reset (S5): a Reset is a new practice episode on the same committed start, so it changes neither the immutable native
+scene nor the settled baseline. The session keeps both for the start it built them from (keyed by the case, the
+committed state id, the clock rate, the development start edits and recording) and a fresh episode of that
+start restores the kept baseline in a new runner on the kept scene: no scene build and no settle. The baseline is the
+runner's own retained snapshot after its start-up prime, so the restored world and its baseline digest are the ones a
+rebuild gives. ``RESECTIONLAB_REFERENCE_PATHS=episode-rebuild-reset`` rebuilds them for every episode (before S5).
 """
 from __future__ import annotations
 
@@ -193,6 +200,10 @@ class _CallCounter:
     def remove(self):
         sys.setprofile(None)
         threading.setprofile_all_threads(None)
+
+
+def _rebuild_reset():
+    return 'episode-rebuild-reset' in os.environ.get('RESECTIONLAB_REFERENCE_PATHS', '').replace(' ', '').split(',')
 
 
 def _edited_start(native, scene, hands, rate, owned=None):
@@ -555,12 +566,25 @@ class NativeEpisodeRunner:
         trace = _CallCounter() if os.environ.get(TRACE) == '1' else None
         preparation_started = self.clock()
         record = os.environ.get(RECORD)
-        inputs = physics_world.scene_inputs(engine) if record else None
-        scene = native.Scene(*inputs) if record else physics_world.scene_from_engine(engine)
-        hands = physics_world.hands_from_engine(engine)
-        owned = physics_world.moved_body_cells(engine)
         rate = float(engine.state['worldClockV2']['rateHz'])
+        # S5: the scene and the settled baseline of this committed start, kept by the session (see the module notes).
+        starts = session.__dict__.setdefault('native_sandbox_starts', {})
+        start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record))
+        kept = None if _rebuild_reset() else starts.get(identity)
+        if kept is not None and kept['key'] != start_key:
+            kept = None
+        timings = {}
+        mark = self.clock()
+        if kept is not None:
+            inputs, scene, hands = kept['inputs'], kept['scene'], kept['hands']
+        else:
+            inputs = physics_world.scene_inputs(engine) if record else None
+            scene = native.Scene(*inputs) if record else physics_world.scene_from_engine(engine)
+            hands = physics_world.hands_from_engine(engine)
+        timings['sceneMs'] = (self.clock() - mark) * 1e3
+        mark = self.clock()
         started_event = self._started_event(engine, state_id, start_actions, rate)
+        timings['startedEventMs'] = (self.clock() - mark) * 1e3
         self.wall = None
         if 'materialBoundary' in started_event:
             self.wall = started_event.pop('materialBoundary')
@@ -576,7 +600,15 @@ class NativeEpisodeRunner:
             snapshot = held['snapshot']
         else:
             carried.pop(identity, None)
-        baseline, start_edits = _edited_start(native, scene, hands, rate, owned) if snapshot is None else (snapshot, 0)
+        mark = self.clock()
+        if snapshot is None and kept is not None:
+            baseline, start_edits = kept['baseline'], kept['startEdits']
+        elif snapshot is None:
+            owned = physics_world.moved_body_cells(engine)
+            baseline, start_edits = _edited_start(native, scene, hands, rate, owned)
+        else:
+            baseline, start_edits = snapshot, 0
+        timings['startMs'] = (self.clock() - mark) * 1e3
         preparation_ms = (self.clock() - preparation_started) * 1e3
         if trace is not None:
             trace.install()
@@ -585,12 +617,18 @@ class NativeEpisodeRunner:
             try:
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             except ValueError:
-                if snapshot is None:
+                if snapshot is None and kept is None:
                     raise
                 snapshot = None          # an archive this world does not accept: a fresh world, never a half restore
                 carried.pop(identity, None)
-                baseline, start_edits = _edited_start(native, scene, hands, rate, owned)
+                starts.pop(identity, None)
+                kept = None
+                baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine))
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
+            timings['runnerMs'] = (self.clock() - started_wall) * 1e3
+            if snapshot is None and kept is None and not _rebuild_reset():
+                starts[identity] = {'key': start_key, 'scene': scene, 'hands': hands, 'inputs': inputs,
+                                    'baseline': runner.baseline(), 'startEdits': start_edits}
             self.continued = snapshot is not None
             self._runner = runner
             self.publisher = threading.current_thread()
@@ -603,7 +641,8 @@ class NativeEpisodeRunner:
         if start_edits:
             started_event['startEdits'] = start_edits
         emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', **started_event,
-              'preparationMs': preparation_ms, 'continuesWorld': self.continued})
+              'preparationMs': preparation_ms, 'continuesWorld': self.continued, 'keptStart': kept is not None,
+              'startTimings': timings})
         view_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='native-episode-view')
         out = _Publication(self, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate,
                            scene=scene, hands=hands)

@@ -103,6 +103,10 @@ struct Soft::Impl {
         bool submerged = false;              // immersed in the region's declared fluid (buoyancy)
         bool settleDue = true;               // settle under the body force when the region next becomes active
         bool atRest = false;                 // u is the settled equilibrium and nothing has acted since
+        // S5: the region rests under acting contact rows (``contacts``, with the solve's active flags): the rows it
+        // came to rest with, unchanged since (``rowsReplaced`` false). Both archived (version 7).
+        bool restHeld = false;
+        bool rowsReplaced = false;           // rows other than the resting ones were set since the last tick
         double settleMaxMm = 0.;             // the last settle: largest nodal displacement and fixed-point passes
         std::int32_t settlePasses = 0;
         double settleMs = 0.;                // derived (wall time of the last settle; not archived)
@@ -126,6 +130,21 @@ struct Soft::Impl {
         // --- derived ---
         std::vector<std::int64_t> supportDirty;  // newly exposed or covered faces during preparation
         std::vector<std::int64_t> candidates;   // box elements, sorted
+        // S5 (derived): the inputs of the last ``cover`` that left the candidates unchanged; the same inputs and the
+        // same grid (no edit since) give the same candidates again, so the call is skipped.
+        struct CoverKey {
+            bool known = false;
+            std::vector<Capsule> tools, ahead;
+            Vec3 centre, half;
+            double margin = 0.;
+            std::int64_t maxElements = 0;
+            std::uint64_t grid = 0;
+            std::vector<std::int64_t> result;
+        } coverKey;
+        // S5 (derived): the cover's emptiness of elements (retained, unowned region material), valid for the grid at
+        // ``emptyRevision``; edits invalidate the elements of their cells through the grid's journal.
+        std::unordered_map<std::int64_t, bool> emptyCache;
+        std::uint64_t emptyRevision = 0;
         bool topoValid = false, fullCheck = true;
         std::int64_t elements = 0;
         std::uint64_t syncedRevision = 0;
@@ -415,15 +434,35 @@ struct Soft::Impl {
         for (const auto& tool : tools) include(tool);
         auto& ids = R.candidates;
         const auto& shape = scene->shape();
-        const auto empty = [&](std::int64_t gid) {
+        if (R.emptyRevision != grid.revision()) {
+            const auto since = grid.changes_since(R.emptyRevision);
+            if (since.overflow) R.emptyCache.clear();
+            else
+                for (auto cell : since.cells) {
+                    const auto ijk = grid.index(cell);
+                    R.emptyCache.erase(gid_of(R, ijk[0] / R.s, ijk[1] / R.s, ijk[2] / R.s));
+                }
+            R.emptyRevision = grid.revision();
+        }
+        const auto empty_scan = [&](std::int64_t gid) {
             const auto e = eijk(R, gid);
             for (auto i = e[0]*R.s; i < std::min(shape[0], (e[0]+1)*R.s); ++i)
                 for (auto j = e[1]*R.s; j < std::min(shape[1], (e[1]+1)*R.s); ++j)
                     for (auto k = e[2]*R.s; k < std::min(shape[2], (e[2]+1)*R.s); ++k) {
                         const auto cell = cell_of(i, j, k);
-                        if (R.slot[scene->labels()[cell]] >= 0 && grid.mask(cell)) return false;
+                        // S5: as the pieces are sampled (a cell owned by a body is not where the grid holds it). An
+                        // element of owned cells alone has no piece, and the install drops it from the candidates; the
+                        // cover proposed it again every decision (a moved scalp or dura flap: a re-declare every four ticks).
+                        if (R.slot[scene->labels()[cell]] >= 0 && grid.mask(cell) && !grid.owner(cell)) return false;
                     }
             return true;
+        };
+        const auto empty = [&](std::int64_t gid) {
+            const auto it = R.emptyCache.find(gid);
+            if (it != R.emptyCache.end()) return it->second;
+            const bool value = empty_scan(gid);
+            R.emptyCache.emplace(gid, value);
+            return value;
         };
         const auto compact = [&] {
             std::sort(ids.begin(), ids.end());
@@ -517,6 +556,7 @@ struct Soft::Impl {
 
     std::int64_t maxElements = 8000;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
+    bool rowsAct = true;   // S5: rest under acting rows (RESECTIONLAB_REFERENCE_PATHS=soft-unheld-rest: S4's rule)
     // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
     double sigmaMin = 0.;   // the smallest singular value of the voxel-to-RAS map (mm per voxel)
@@ -2018,6 +2058,26 @@ struct Soft::Impl {
         return true;
     }
 
+    // S5: the forces of the rows a region rests under, from the resting field (the step's formula at its solution).
+    void rest_forces(Region& R) const {
+        auto& rep = R.report;
+        rep.activeContacts = 0;
+        for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+            const auto& row = R.contacts[c];
+            if (!row.active) continue;
+            const auto e = embed(R, row.rest);
+            if (e.piece < 0) continue;
+            ++rep.activeContacts;
+            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            double un = 0.;
+            for (int k = 0; k < 8; ++k) {
+                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
+                un += e.w[k] * (row.normal.x * R.u[3 * n] + row.normal.y * R.u[3 * n + 1] + row.normal.z * R.u[3 * n + 2]);
+            }
+            rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap));
+        }
+    }
+
     // ENTRY (attach.hpp): a component of the region with no far-field and no tied face, and with mass, has lost every
     // support the detachment law knows unless a grasp holds it: hand it to the detachment family, which floods it with
     // its own rules and makes a free one a rigid voxel body before it can enter a solve. True when any was taken (the
@@ -2144,6 +2204,7 @@ struct Soft::Impl {
         // directions that are only roundoff. The single Gram-Schmidt reference keeps the settled solution alone.
         if (singleGramSchmidt && !R.history.empty()) R.history.resize(1);
         R.atRest = true;
+        R.restHeld = false;
         R.settleMs = now_ms() - start;
     }
 
@@ -2499,6 +2560,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;
+        impl_->rowsAct = names.find(",soft-unheld-rest,") == std::string::npos && !impl_->wakeRows;
         impl_->unrelaxedSettle = names.find(",soft-unrelaxed-settle,") != std::string::npos;
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
@@ -2680,7 +2742,32 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
             R.centre = centre;
             R.half = half;
             auto old = std::move(R.candidates);
-            impl_->cover(R, grid, tools, ahead, old);
+            const auto same_capsules = [](const std::vector<Capsule>& x, const std::vector<Capsule>& y) {
+                return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](const Capsule& p, const Capsule& q) {
+                    return p.a.x == q.a.x && p.a.y == q.a.y && p.a.z == q.a.z && p.b.x == q.b.x && p.b.y == q.b.y &&
+                           p.b.z == q.b.z && p.radius == q.radius;
+                });
+            };
+            auto& key = R.coverKey;
+            const bool known = key.known && key.grid == grid.revision() && key.margin == impl_->margin &&
+                               key.maxElements == impl_->maxElements && key.centre.x == centre.x && key.centre.y == centre.y &&
+                               key.centre.z == centre.z && key.half.x == half.x && key.half.y == half.y && key.half.z == half.z &&
+                               same_capsules(key.tools, tools) && same_capsules(key.ahead, ahead) && key.result == old;
+            if (known) R.candidates = old;
+            else {
+                impl_->cover(R, grid, tools, ahead, old);
+                key.known = old == R.candidates;
+                if (key.known) {
+                    key.tools = tools;
+                    key.ahead = ahead;
+                    key.centre = centre;
+                    key.half = half;
+                    key.margin = impl_->margin;
+                    key.maxElements = impl_->maxElements;
+                    key.grid = grid.revision();
+                    key.result = old;
+                }
+            }
             if (old != R.candidates) {
                 changed = true;
                 if (initial || impl_->immediate || R.elements > params_.maxElements) {
@@ -2777,6 +2864,14 @@ void Soft::set_contacts(int region, const std::vector<ContactRow>& rows) {
     }
     // Rows alone do not wake a resting region: the step decides whether any of them acts (``rows_quiet``).
     if (impl_->wakeRows && (!rows.empty() || !R.contacts.empty())) R.atRest = false;
+    // S5: a region resting under acting rows keeps them (and the solve's active flags) while the same rows come back.
+    const bool same = !impl_->wakeRows && rows.size() == R.contacts.size() &&
+                      std::equal(rows.begin(), rows.end(), R.contacts.begin(), [](const ContactRow& a, const ContactRow& b) {
+                          return a.rest.x == b.rest.x && a.rest.y == b.rest.y && a.rest.z == b.rest.z && a.normal.x == b.normal.x &&
+                                 a.normal.y == b.normal.y && a.normal.z == b.normal.z && a.gap == b.gap && a.stiffness == b.stiffness;
+                      });
+    if (!same) R.rowsReplaced = true;
+    if (same && R.atRest && R.restHeld) return;
     R.contacts = rows;
 }
 
@@ -2805,7 +2900,11 @@ void Soft::after_hands(World& world, double dt) {
             impl_->settle(R, params_, g, dt, grid);
             settled = R.atRest;   // the settle solved the changed topology
         }
-        const bool quiet = R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && impl_->rows_quiet(R);
+        // S5: a region resting under acting rows stays at rest while exactly those rows come back (a still tool on a
+        // resting field): the step from the rest state under the same constraints returns it, as under its weight.
+        const bool unloaded = R.loads.empty() && R.holds.empty() && R.dirichlet.empty();
+        const bool quiet = unloaded && (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
+        R.rowsReplaced = false;
         if (R.atRest && (settled || !changed) && quiet) {
             // The settled equilibrium with nothing acting: the step would return it (to the solve's tolerance).
             const double peak = R.report.maxDisplacementMm;
@@ -2816,8 +2915,10 @@ void Soft::after_hands(World& world, double dt) {
             R.report.pieces = static_cast<std::int64_t>(R.pieces.size());
             R.report.nodes = static_cast<std::int64_t>(R.nodeLattice.size());
             R.report.maxDisplacementMm = peak;
-            // Rows present but not acting carry no force (the contact and cutting families read one per row).
+            // Rows present but not acting carry no force (the contact and cutting families read one per row); rows the
+            // region rests under carry the force they carry in the resting field.
             R.report.contactForces.assign(R.contacts.size(), 0.);
+            if (R.restHeld) impl_->rest_forces(R);
             // At rest the anatomy rows carry what they carried at the settle.
             R.report.anatomyRows = R.anatomyRows;
             R.report.anatomyActive = R.anatomyActive;
@@ -2825,14 +2926,17 @@ void Soft::after_hands(World& world, double dt) {
             R.report.anatomyForceN = R.anatomyForceN;
         } else {
             R.atRest = false;
+            R.restHeld = false;
             const auto external = R.contacts.size();
             const bool weighty = (g.x != 0. || g.y != 0. || g.z != 0.) &&
                                  std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
             if (weighty && !R.submerged) impl_->anatomy_rows(R, *grid, dt);
             impl_->step(R, dt, params_, g);
             impl_->finish_anatomy(R, external);
-            // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM.
-            if (quiet && !changed && R.report.converged && weighty) {
+            // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
+            // or with contact rows acting, which then hold it as long as they come back unchanged (``restHeld``).
+            const bool rowsAct = impl_->rowsAct ? unloaded : quiet;
+            if (rowsAct && !changed && R.report.converged && weighty) {
                 double travel = 0.;
                 for (double v : R.v) travel = std::max(travel, std::fabs(v) * dt);
                 // S4: a two-state flicker of the contact active set (rows at zero clearance alternating between two
@@ -2848,6 +2952,8 @@ void Soft::after_hands(World& world, double dt) {
                 if (travel <= Impl::REST_MM || cycle) {
                     for (auto& v : R.v) v = 0.;
                     R.atRest = true;
+                    R.restHeld = impl_->rowsAct &&
+                                 std::any_of(R.contacts.begin(), R.contacts.end(), [](const ContactRow& c) { return c.active; });
                 }
             }
         }
@@ -2932,6 +3038,7 @@ void Soft::set_submerged(int region, bool submerged) {
     if (R.submerged == submerged) return;
     R.submerged = submerged;
     R.atRest = false;
+    R.restHeld = false;
     for (auto& p : R.pieces) impl_->mass(R, p);
     R.topoValid = false;   // node weights are derived
 }
@@ -2940,6 +3047,8 @@ bool Soft::submerged(int region) const { return region_at(impl_->regions, region
 
 void Soft::restored(World&) {
     for (auto& R : impl_->regions) {
+        R.coverKey = {};
+        R.emptyCache.clear();
         R.fullCheck = true;
         R.embValid = false;
         R.pubPialKeys.clear();
@@ -3074,6 +3183,7 @@ void Soft::cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segm
 }
 
 const RegionReport& Soft::report(int region) const { return region_at(impl_->regions, region).report; }
+Pool& Soft::pool() const { return *impl_->pool; }
 const ExposureLedger& Soft::exposure(int region) const { return region_at(impl_->regions, region).exposure; }
 std::uint64_t Soft::unconverged_ticks(int region) const { return region_at(impl_->regions, region).unconverged; }
 
@@ -3210,6 +3320,8 @@ void Soft::save(Writer& w) const {
         w.boolean(R.submerged);
         w.boolean(R.settleDue);
         w.boolean(R.atRest);
+        w.boolean(R.restHeld);
+        w.boolean(R.rowsReplaced);
         w.f64(R.settleMaxMm);
         w.u32(static_cast<std::uint32_t>(R.settlePasses));
         w.u64(R.releasedTies.size());
@@ -3307,6 +3419,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
             if (R.submerged && !(R.in->immersionDensityKgPerM3 > 0.)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft immersion");
             R.settleDue = r.boolean();
             R.atRest = r.boolean();
+            R.restHeld = version >= 7 && r.boolean();
+            R.rowsReplaced = version >= 7 && r.boolean();
             R.settleMaxMm = r.f64();
             R.settlePasses = static_cast<std::int32_t>(r.u32());
             R.releasedTies.clear();
@@ -3316,6 +3430,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.releasedTies.clear();
             R.submerged = R.in->immersionDensityKgPerM3 > 0.;
             R.atRest = false;
+            R.restHeld = R.rowsReplaced = false;
             R.settleMaxMm = 0.;
             R.settlePasses = 0;
         }

@@ -204,9 +204,11 @@ struct ElementStrain {
     double tensile = 0., compressive = 0., shear = 0.;
 };
 
+class Pool;
+
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 6;   // 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 7;   // 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
@@ -271,6 +273,8 @@ public:
     void cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach,
                     std::vector<std::int64_t>& out) const;
     const RegionReport& report(int region) const;
+    // The family's workers (execution only; S5: the contact family's row gather runs its fixed chunks on them).
+    Pool& pool() const;
     const ExposureLedger& exposure(int region) const;
     std::uint64_t unconverged_ticks(int region) const;
 

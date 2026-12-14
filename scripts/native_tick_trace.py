@@ -313,6 +313,34 @@ def compare_sections(expected, got):
     return not differing, differing, extra
 
 
+def situation(world, removed):
+    """What the tick was doing, for the per-situation split of a replay (S5): ``hold`` when a placed instrument or a
+    holding grasp is in the field, then what the other tools did: ``cut`` (sub-samples removed), ``irrigate``
+    (liquid irrigated or aspirated), ``indent`` (a moving tool with soft rows), ``free`` (a tool moved without soft
+    rows), ``still`` (nothing moved); e.g. ``hold/still``, ``none/cut``. Also returns the per-hand facts it used."""
+    hold = bool(world.grasp is not None and (world.grasp.placed() or any(
+        world.grasp.hand(s)['holding'] for s in ('left', 'right'))))
+    hands, moving, indent, wet = [], False, False, False
+    for slot in ('left', 'right'):
+        c = world.contact.hand(slot) if world.contact is not None else {}
+        g = world.grasp.hand(slot) if world.grasp is not None else {}
+        f = world.fluid.hand(slot) if getattr(world, 'fluid', None) is not None else {}
+        holding = bool(g.get('holding'))
+        moved = float(c.get('movedMm') or 0.)
+        rows = int(c.get('rows') or 0)
+        liquid = float(f.get('irrigatedMm3') or 0.) + float(f.get('aspiratedMm3') or 0.)
+        hands.append({'instrument': c.get('instrument', ''), 'holding': g.get('kind', '') if holding else '',
+                      'movedMm': moved, 'rows': rows, 'candidates': int(c.get('softCandidates') or 0),
+                      'liquidMm3': liquid})
+        if holding and g.get('kind') == 'placed':
+            continue   # the hand that carries a placed hold is the hold, not a second tool
+        moving |= moved > 1e-9
+        indent |= moved > 1e-9 and rows > 0
+        wet |= liquid > 0.
+    other = ('cut' if removed else 'irrigate' if wet else 'indent' if indent else 'free' if moving else 'still')
+    return ('hold/' if hold else 'none/') + other, hands
+
+
 def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True):
     """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
     import pickle
@@ -372,6 +400,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         cutting = last_goal is not None and revision - last_goal < rate
         row = {'tick': revision + 1, 'phase': 'cut' if cutting else 'idle', 'ms': ms,
                'removed': sum(int(o.get('removedSubSamples') or 0) for o in result.get('outcomes', ()))}
+        if detail:
+            row['situation'], row['hands'] = situation(world, row['removed'])
         if detail and world.soft is not None:
             soft = []
             for name in regions:
@@ -411,7 +441,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
 def summarize_replay(ticks):
     phases = {}
     for row in ticks:
-        for phase in (row['phase'], 'all'):
+        keys = (row['phase'], 'all') + ((row['situation'],) if row.get('situation') else ())
+        for phase in keys:
             phases.setdefault(phase, []).append(row)
     families = sorted({key for row in ticks for key in row['ms']} - {'tickMs'})
     out = {}
