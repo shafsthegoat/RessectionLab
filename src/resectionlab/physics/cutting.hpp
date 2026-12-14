@@ -57,7 +57,8 @@
 //    this tick's contact rows) whose tensile principal strain exceeds the region's tear strain clears the
 //    one-sample-thick slab of its cells through its centre normal to the principal direction. Both are booked as lacerations.
 //
-// LEDGER (state, archived): lacerated cells with a cause bit each (edge 1, fragmentation 2, puncture 4, tear 8, rotary 16, fracture 32), cut
+// LEDGER (state, archived): injured cells with a cause bit each (edge 1, fragmentation 2, puncture 4, tear 8, rotary 16, fracture 32,
+// coagulation 64 booked by the fluid family), cut
 // vessel cells, removed sub-samples by label, by tool flag and by fragmentation kind. Published as ``injuryV1``
 // keyed by cell (U32 rows of 2: cause bits, vessel flag).
 //
@@ -150,6 +151,16 @@ public:
 
     // Ledgers.
     const std::map<std::int64_t, std::uint32_t>& lacerated() const { return lacerated_; }
+    // An external cut between ticks (a scripted fixture): clears the retained samples of ``edits`` and books them as
+    // injury by ``cause`` (cut vessel cells included), as the laws of this family do.
+    void cut(World& world, const std::vector<CellBits>& edits, std::uint32_t cause);
+    // Another family's injury on a cell (the fluid family's coagulation, cause 64): booked and published here.
+    void book_injury(std::int64_t cell, std::uint32_t cause) {
+        auto& bits = lacerated_[cell];
+        if ((bits | cause) == bits) return;
+        bits |= cause;
+        changed_.push_back(cell);
+    }
     const std::vector<std::int64_t>& vessel_cut() const { return vesselCut_; }   // ascending
     const std::map<std::uint16_t, std::uint64_t>& removed_by_label() const { return byLabel_; }
     const std::array<std::uint64_t, 8>& removed_by_flag() const { return byFlag_; }   // index = ToolFlag

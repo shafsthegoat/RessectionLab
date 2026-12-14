@@ -143,6 +143,24 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         check_soft_input(*in.soft, in.labels, table);
     }
 
+    if (in.fluid) {
+        const auto cells = static_cast<std::int64_t>(in.labels.size());
+        check_numbers(in.fluid->numbers, "fluid");
+        for (std::size_t i = 0; i < in.fluid->vesselLabels.size(); ++i) {
+            const auto& [label, kind] = in.fluid->vesselLabels[i];
+            if (!label || kind < 0 || kind > 2 || (i && in.fluid->vesselLabels[i - 1].first >= label))
+                invalid("fluid: vessel labels");
+        }
+        for (const auto& s : in.fluid->segments) {
+            if (s.kind < 0 || s.kind > 2 || !std::isfinite(s.calibreMm) || !(s.calibreMm > 0.) ||
+                !std::isfinite(s.lengthMm) || !(s.lengthMm > 0.) || s.cells.empty())
+                invalid("fluid: segment " + s.id);
+            for (std::size_t i = 0; i < s.cells.size(); ++i)
+                if (s.cells[i] < 0 || s.cells[i] >= cells || (i && s.cells[i - 1] >= s.cells[i]))
+                    invalid("fluid: segment cells " + s.id);
+        }
+    }
+
     std::shared_ptr<Scene> scene(new Scene());
     scene->gravity_ = in.gravityRasMPerS2;
     if (!std::isfinite(norm(scene->gravity()))) invalid("gravity");
@@ -169,6 +187,7 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
     scene->instruments_ = std::move(in.instruments);
     scene->material_ = std::move(in.material);
     scene->soft_ = std::move(in.soft);
+    scene->fluid_ = std::move(in.fluid);
 
     Writer w;
     const auto mark = w.begin("scene", SCENE_ARCHIVE_VERSION);
@@ -197,6 +216,27 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         if (!tool.shape.parts.empty() || tool.shape.flatTube || tool.shape.suctionMouth) tool.shape.save(w);
     if (scene->material_) write_material(w, *scene->material_);   // absent: the digest of a scene without a grid
     if (scene->soft_) write_soft_input(w, *scene->soft_);         // absent: the digest of a scene without soft tissue
+    if (scene->fluid_) {   // absent: the digest of a scene without wet-field inputs
+        const auto fluid = w.begin("fluid", 1);
+        const auto& f = *scene->fluid_;
+        w.u64(f.segments.size());
+        for (const auto& s : f.segments) {
+            w.str(s.id);
+            w.u32(static_cast<std::uint32_t>(s.kind));
+            w.f64(s.calibreMm);
+            w.f64(s.lengthMm);
+            w.u64(s.cells.size());
+            for (auto c : s.cells) w.i64(c);
+        }
+        w.u64(f.vesselLabels.size());
+        for (const auto& [label, kind] : f.vesselLabels) {
+            w.u32(label);
+            w.u32(static_cast<std::uint32_t>(kind));
+        }
+        write_numbers(w, f.numbers);
+        w.str(f.provenanceJson);
+        w.end(fluid);
+    }
     if (scene->gravityKnown()) {
         const auto gravity = w.begin("gravityRasMPerS2", 1);
         w.vec3(scene->gravity());

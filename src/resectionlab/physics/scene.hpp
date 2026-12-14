@@ -53,6 +53,26 @@ struct MaterialSceneInput {
     std::vector<std::pair<std::uint16_t, std::uint64_t>> startRemovedByLabel;   // ascending labels, sub-samples
 };
 
+// The wet field's immutable inputs (fluid.hpp, phase 5): the vessel network the prepared start knows (segments of
+// connected vessel cells with a calibre and a class), the labels that are vessel walls with their class, and the
+// declared numbers of the fluid laws (viscosities, densities, class pressures, the posture's heart-to-site vector, the
+// seal and coagulation constants). Keys of ``numbers`` are sorted; their provenance stays with the Python builder
+// (``physics_world.FLUID_PARAMETERS``) and is carried opaquely in ``provenanceJson``. Optional: without it the fluid
+// family runs on its declared defaults with segments derived from no vessel labels (no bleeding).
+struct VesselSegmentInput {
+    std::string id;
+    std::int32_t kind = 0;              // 0 UNKNOWN, 1 arterial, 2 venous
+    double calibreMm = 0., lengthMm = 0.;
+    std::vector<std::int64_t> cells;    // ascending
+};
+
+struct FluidSceneInput {
+    std::vector<VesselSegmentInput> segments;
+    std::vector<std::pair<std::uint16_t, std::int32_t>> vesselLabels;   // ascending labels, kind as above
+    NumericMap numbers;
+    std::string provenanceJson = "{}";
+};
+
 struct SceneInput {
     std::optional<Vec3> gravityRasMPerS2;   // absent when the start has no posture
     std::array<std::int64_t, 3> shape{0, 0, 0};
@@ -62,6 +82,7 @@ struct SceneInput {
     std::vector<InstrumentEntry> instruments; // in catalogue order
     std::optional<MaterialSceneInput> material;
     std::optional<SoftSceneInput> soft;       // the soft-tissue regions and the registered pial vertices (unit U2)
+    std::optional<FluidSceneInput> fluid;     // the wet field's inputs (phase 5)
 };
 
 class Scene {
@@ -81,6 +102,8 @@ public:
     const MaterialSceneInput* material() const { return material_ ? &*material_ : nullptr; }
     // The soft-tissue family's immutable inputs (soft_input.hpp), or nullptr.
     const SoftSceneInput* soft() const { return soft_ ? &*soft_ : nullptr; }
+    // The wet field's immutable inputs, or nullptr.
+    const FluidSceneInput* fluid() const { return fluid_ ? &*fluid_ : nullptr; }
     const std::string& digest() const { return digest_; }
 
     bool gravityKnown() const { return gravity_.has_value(); }
@@ -99,6 +122,7 @@ private:
     std::vector<InstrumentEntry> instruments_;
     std::optional<MaterialSceneInput> material_;
     std::optional<SoftSceneInput> soft_;
+    std::optional<FluidSceneInput> fluid_;
     std::string digest_;
 };
 

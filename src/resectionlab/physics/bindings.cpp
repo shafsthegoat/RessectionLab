@@ -14,6 +14,7 @@
 
 #include "contact.hpp"
 #include "cutting.hpp"
+#include "fluid.hpp"
 #include "grid.hpp"
 #include "grasp.hpp"
 #include "rigid.hpp"
@@ -243,6 +244,9 @@ py::dict outcome_dict(const Outcome& o) {
     d["removedCells"] = o.extractedSamples ? o.extractedCells : o.removedCells;
     d["effect"] = o.extractedSamples ? py::object(py::str("extract")) : o.effect.empty() ? py::object(py::none()) : py::object(py::str(o.effect));
     d["effectReason"] = o.effectReason.empty() ? py::object(py::none()) : py::object(py::str(o.effectReason));
+    d["aspiratedMm3"] = o.aspiratedMm3;
+    d["irrigatedMm3"] = o.irrigatedMm3;
+    d["liquidChanged"] = o.liquidChanged;
     return d;
 }
 
@@ -632,10 +636,39 @@ const ToolShape& shape_of(const Scene& scene, const std::string& name) {
     return t->shape;
 }
 
+// The wet field's inputs (fluid.hpp): {'segments': [{'id', 'kind' (0 UNKNOWN, 1 arterial, 2 venous), 'calibreMm',
+// 'lengthMm', 'cells'}], 'vesselLabels': {label: kind}, 'numbers': {key: value}, 'provenanceJson': str}.
+std::optional<FluidSceneInput> parse_fluid(const py::object& o) {
+    if (o.is_none()) return std::nullopt;
+    auto d = o.cast<py::dict>();
+    FluidSceneInput f;
+    if (d.contains("segments"))
+        for (auto item : d["segments"].cast<py::list>()) {
+            auto e = item.cast<py::dict>();
+            VesselSegmentInput seg;
+            seg.id = e["id"].cast<std::string>();
+            seg.kind = e["kind"].cast<std::int32_t>();
+            seg.calibreMm = e["calibreMm"].cast<double>();
+            seg.lengthMm = e["lengthMm"].cast<double>();
+            auto cells = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(e["cells"]);
+            if (!cells) throw py::value_error("PHYSICS_SCENE_INVALID: fluid segment cells");
+            seg.cells.assign(cells.data(), cells.data() + cells.size());
+            f.segments.push_back(std::move(seg));
+        }
+    if (d.contains("vesselLabels")) {
+        for (auto item : d["vesselLabels"].cast<py::dict>())
+            f.vesselLabels.emplace_back(item.first.cast<std::uint16_t>(), item.second.cast<std::int32_t>());
+        std::sort(f.vesselLabels.begin(), f.vesselLabels.end());
+    }
+    if (d.contains("numbers")) f.numbers = sorted_numbers(d["numbers"].cast<py::dict>(), {});
+    if (d.contains("provenanceJson")) f.provenanceJson = d["provenanceJson"].cast<std::string>();
+    return f;
+}
+
 std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast> labels,
                                   py::array_t<double, py::array::c_style | py::array::forcecast> affine,
                                   py::list regions, py::list instruments, py::object material, py::object soft,
-                                  py::object gravity) {
+                                  py::object gravity, py::object fluid) {
     if (labels.ndim() != 3) throw py::value_error("PHYSICS_SCENE_INVALID: labels must be 3D");
     if (affine.ndim() != 2 || affine.shape(0) != 4 || affine.shape(1) != 4)
         throw py::value_error("PHYSICS_SCENE_INVALID: affine must be 4x4");
@@ -674,6 +707,11 @@ std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style 
     }
     in.material = parse_material(material);
     in.soft = parse_soft(soft);
+    // The wet field's inputs: the ``fluid`` argument, else the material input's ``fluid`` entry (a recorded scene's
+    // positional inputs carry it there).
+    if (fluid.is_none() && !material.is_none() && material.cast<py::dict>().contains("fluid"))
+        fluid = material.cast<py::dict>()["fluid"];
+    in.fluid = parse_fluid(fluid);
     std::shared_ptr<const Scene> scene;
     {
         py::gil_scoped_release release;
@@ -772,7 +810,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
     py::class_<Scene, std::shared_ptr<Scene>>(m, "Scene")
         .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
-             py::arg("material") = py::none(), py::arg("soft") = py::none(), py::arg("gravityRasMPerS2") = py::none())
+             py::arg("material") = py::none(), py::arg("soft") = py::none(), py::arg("gravityRasMPerS2") = py::none(),
+             py::arg("fluid") = py::none())
         .def_property_readonly("gravityKnown", &Scene::gravityKnown)
         .def_property_readonly("gravityRasMPerS2", [](const Scene& s) { return xyz(s.gravity()); })
         .def_property_readonly("has_material", [](const Scene& s) { return s.material() != nullptr; })
@@ -1692,6 +1731,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["failureMs"] = t.failureMs; d["candidates"] = t.candidates;
                 return d;
             });
+        world_class.def("external_cut", [](World& w, py::object cells, py::object bits, std::uint32_t cause) {
+            auto c = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(cells);
+            auto b = py::array_t<std::uint64_t, py::array::c_style | py::array::forcecast>::ensure(bits);
+            if (!c || !b || c.size() != b.size()) throw py::value_error("PHYSICS_CUTTING_INVALID: cut");
+            std::vector<CellBits> edits;
+            for (py::ssize_t i = 0; i < c.size(); ++i) edits.push_back({c.data()[i], b.data()[i]});
+            w.find<Cutting>()->cut(w, edits, cause);
+        }, py::arg("cells"), py::arg("bits"), py::arg("cause") = CAUSE_EDGE);
         world_class.def("heat_pulse", [](World& w, std::int64_t cell, double joules) {
             const auto* grid = w.find<MaterialGrid>();
             if (!grid || !grid->valid(cell) || !grid->mask(cell) || !std::isfinite(joules) || !(joules > 0.))
@@ -1699,6 +1746,154 @@ PYBIND11_MODULE(_physics_cpp, m) {
             w.find<Cutting>()->thermal().pulse(cell, joules);
         });
         world_class.def_property_readonly("cutting", [](World& w) { return w.find<Cutting>(); },
+                                          py::return_value_policy::reference_internal);
+        // Unit P5a: the wet field (fluid.hpp).
+        auto quanta_dict = [](const Quanta& q, double mm3) {
+            py::dict d;
+            d["blood"] = double(q[BLOOD]) * mm3;
+            d["irrigant"] = double(q[IRRIGANT]) * mm3;
+            d["csf"] = double(q[CSF]) * mm3;
+            return d;
+        };
+        auto box_of = [](py::handle h) {
+            const auto b = h.cast<std::array<std::int64_t, 6>>();
+            return b;
+        };
+        auto species_of = [](const std::string& name) {
+            if (name == "blood") return BLOOD;
+            if (name == "irrigant") return IRRIGANT;
+            if (name == "csf") return CSF;
+            throw py::value_error("PHYSICS_FLUID_INVALID: species " + name);
+        };
+        py::class_<Fluid>(m, "Fluid")
+            .def("declare", [box_of](Fluid& f, py::handle box) { f.declare(box_of(box)); }, py::arg("box"))
+            .def("region", [](Fluid& f, const World& w) { return f.region(w); })
+            .def("add", [species_of](Fluid& f, World& w, py::object cells, py::object mm3, const std::string& species) {
+                auto c = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(cells);
+                auto v = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(mm3);
+                if (!c || !v || c.size() != v.size()) throw py::value_error("PHYSICS_FLUID_INVALID: add");
+                std::vector<std::int64_t> cv(c.data(), c.data() + c.size()), q(static_cast<std::size_t>(c.size()));
+                for (py::ssize_t i = 0; i < v.size(); ++i)
+                    q[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(std::llround(v.data()[i] / f.quantum_mm3()));
+                return double(f.add(w, cv, q, species_of(species))) * f.quantum_mm3();
+            }, py::arg("world"), py::arg("cells"), py::arg("mm3"), py::arg("species") = "irrigant")
+            .def("fill_below", [box_of, species_of](Fluid& f, World& w, py::handle box, double level, const std::string& species) {
+                return double(f.fill_below(w, box_of(box), level, species_of(species))) * f.quantum_mm3();
+            }, py::arg("world"), py::arg("box"), py::arg("level"), py::arg("species") = "csf")
+            .def("withdraw", [](Fluid& f, World& w, std::array<double, 3> p, double radius, double mm3, bool spill) {
+                return f.withdraw(w, {p[0], p[1], p[2]}, radius, mm3, spill);
+            }, py::arg("world"), py::arg("point"), py::arg("radius"), py::arg("mm3"), py::arg("spill") = false)
+            .def("set_vessel_pressure", [](Fluid& f, std::int32_t segment, py::object mmhg) {
+                f.set_vessel_pressure_override(segment, mmhg.is_none() ? std::nan("") : mmhg.cast<double>() * MMHG_PA);
+            }, py::arg("segment"), py::arg("mmHg"))
+            .def("add_damage", [](Fluid& f, std::vector<std::int64_t> cells, double omega) { f.add_damage(cells, omega); })
+            .def("set_substeps", &Fluid::set_substeps)
+            .def("set_refinement", &Fluid::set_refinement)
+            .def("min_quanta", &Fluid::min_quanta)
+            .def_property_readonly("quantum_mm3", &Fluid::quantum_mm3)
+            .def("liquid", [](const Fluid& f) {
+                const auto n = static_cast<py::ssize_t>(f.liquid().size());
+                py::array_t<std::int64_t> cells(n);
+                py::array_t<double> mm3({n, static_cast<py::ssize_t>(SPECIES)});
+                py::ssize_t i = 0;
+                for (const auto& [cell, q] : f.liquid()) {
+                    cells.mutable_data()[i] = cell;
+                    for (int s = 0; s < SPECIES; ++s) mm3.mutable_data()[i * SPECIES + s] = double(q[s]) * f.quantum_mm3();
+                    ++i;
+                }
+                return py::make_tuple(cells, mm3);
+            })
+            .def("quanta", [](const Fluid& f) {
+                py::dict d;
+                for (const auto& [cell, q] : f.liquid()) d[py::int_(cell)] = py::make_tuple(q[0], q[1], q[2]);
+                return d;
+            })
+            .def("ledger", [quanta_dict](const Fluid& f) {
+                const auto& l = f.ledger();
+                const double q = f.quantum_mm3();
+                py::dict d;
+                d["declared"] = quanta_dict(l.declared, q);
+                d["irrigated"] = quanta_dict(l.irrigated, q);
+                d["bled"] = quanta_dict(l.bled, q);
+                d["aspirated"] = quanta_dict(l.aspirated, q);
+                d["spilled"] = quanta_dict(l.spilled, q);
+                d["held"] = quanta_dict(f.held(), q);
+                std::int64_t residual = 0, added = 0, aspirated = 0, spilled = 0, held = 0;
+                const auto add = l.added(), h = f.held();
+                for (int s = 0; s < SPECIES; ++s) {
+                    residual += h[s] - (add[s] - l.aspirated[s] - l.spilled[s]);
+                    added += add[s]; aspirated += l.aspirated[s]; spilled += l.spilled[s]; held += h[s];
+                }
+                d["residualQuanta"] = residual;
+                d["addedQuanta"] = added; d["aspiratedQuanta"] = aspirated; d["spilledQuanta"] = spilled;
+                d["heldQuanta"] = held;
+                d["addedMm3"] = double(added) * q; d["aspiratedMm3"] = double(aspirated) * q;
+                d["spilledMm3"] = double(spilled) * q; d["heldMm3"] = double(held) * q;
+                d["electricalJ"] = f.electrical_joules();
+                return d;
+            })
+            .def("capacity", [](const Fluid& f, const World& w, std::int64_t cell) {
+                return double(f.capacity(w, cell)) * f.quantum_mm3();
+            })
+            .def("head", [](const Fluid& f, const World& w, std::int64_t cell) { return f.head(w, cell); })
+            .def("segments", [](const Fluid& f) {
+                py::list out;
+                for (const auto& s : f.segments()) {
+                    py::dict d;
+                    d["id"] = s.id; d["kind"] = s.kind; d["calibreMm"] = s.calibreMm; d["lengthMm"] = s.lengthMm;
+                    out.append(d);
+                }
+                return out;
+            })
+            .def("wounds", [](const Fluid& f) {
+                py::list out;
+                for (const auto& w : f.wounds()) {
+                    py::dict d;
+                    d["id"] = w.id; d["segment"] = w.segment; d["cells"] = w.cells;
+                    d["rest"] = std::vector<double>{w.rest.x, w.rest.y, w.rest.z};
+                    d["position"] = std::vector<double>{w.position.x, w.position.y, w.position.z};
+                    d["openingMm2"] = w.openingMm2;
+                    d["outflowMm3"] = double(w.outflowQuanta) * f.quantum_mm3();
+                    d["outflowQuanta"] = w.outflowQuanta;
+                    d["flowMm3PerS"] = w.flowMm3PerS;
+                    d["vesselMmHg"] = w.vesselPa / MMHG_PA; d["backMmHg"] = w.backPa / MMHG_PA;
+                    d["contactMmHg"] = w.contactPa / MMHG_PA; d["burstMmHg"] = w.burstPa / MMHG_PA;
+                    d["sealed"] = w.sealed; d["sealShare"] = w.sealShare; d["burstShare"] = w.burstShare;
+                    d["bursts"] = w.bursts; d["openedSeconds"] = w.openedSeconds;
+                    out.append(d);
+                }
+                return out;
+            })
+            .def("damage", [](const Fluid& f) {
+                py::dict d;
+                for (const auto& [cell, omega] : f.damage()) d[py::int_(cell)] = omega;
+                return d;
+            })
+            .def("hand", [](const Fluid& f, const std::string& slot) {
+                const auto& h = f.hand(parse_slot(slot));
+                py::dict d;
+                d["aspiratedMm3"] = h.aspiratedMm3; d["irrigatedMm3"] = h.irrigatedMm3;
+                d["suctionFlowMm3PerS"] = h.suctionFlowMm3PerS; d["submergedShare"] = h.submergedShare;
+                d["vacuumPa"] = h.vacuumPa; d["electricalJ"] = h.electricalJ; d["electrodePowerW"] = h.electrodePowerW;
+                d["electrodeCells"] = h.electrodeCells;
+                return d;
+            })
+            .def("number", [](const Fluid& f, const std::string& key) { return f.number(key.c_str()); })
+            .def("vessel_pressure_mmhg", [](const Fluid& f, const World& w, std::int32_t segment) {
+                return f.vessel_pressure(w, segment, {}) / MMHG_PA;
+            })
+            .def("submerged_fraction", [](const Fluid& f, World& w, int region) { return f.submerged_fraction(w, region); })
+            .def_property_readonly("at_rest", &Fluid::at_rest)
+            .def("timing", [](const Fluid& f) {
+                const auto& t = f.timing();
+                py::dict d;
+                d["ms"] = t.ms; d["solveMs"] = t.solveMs; d["limiterMs"] = t.limiterMs; d["sourcesMs"] = t.sourcesMs;
+                d["nodes"] = t.nodes; d["substeps"] = t.substeps; d["iterations"] = t.iterations;
+                d["movedQuanta"] = t.movedQuanta; d["skipped"] = t.skipped;
+                d["limiterPasses"] = t.limiterPasses;
+                return d;
+            });
+        world_class.def_property_readonly("fluid", [](World& w) { return w.find<Fluid>(); },
                                           py::return_value_policy::reference_internal);
         m.def("tool_solids", [](const Scene& scene, const std::string& instrument, py::dict pose, double aperture) {
             const auto* entry = scene.instrument(instrument);

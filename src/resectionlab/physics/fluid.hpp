@@ -1,0 +1,278 @@
+// The wet field (phase 5, unit P5a): liquid in open space, suction and irrigation, bleeding from a vessel network
+// that answers to pressure, wound size, back-pressure and treatment, coagulation by electrical heat with a seal
+// strength, and the liquid around the brain.
+//
+// ORDER. Registered after every family that changes geometry (grid, cutting, rigid, detachment): ``after_hands``
+// deposits the electrical heat of the tick into the conducted temperature field (cutting's ``Thermal``, advanced in the
+// cutting family's ``after_families``); ``after_families`` then moves the liquid on this tick's geometry, adds and
+// removes it at the tools and wounds, integrates the thermal damage and decides the seals.
+//
+// 1. LIQUID IN OPEN SPACE. A cell's capacity is its open sub-samples (those the grid does not retain; a cell owned by a
+//    moved body is open) times QUANTA_PER_SAMPLE integer quanta, so the liquid surface, the cut surface and the
+//    collision surface are one geometry; soft tissue displaced across a face of a liquid cell changes the capacity
+//    by the face's open area times the normal displacement. Volumes are integer quanta per species (blood, irrigant,
+//    cerebrospinal fluid): conservation is exact. Liquid lives in the TRACKED REGION: the declared box joined with the
+//    box of every grid edit grown by ``regionMarginMm`` (the opening, followed as it grows); sparse (only cells
+//    holding liquid are stored). Elevation is e(x) = -g^.x along the world's one gravity vector (patient frame,
+//    never the camera); without a posture there is no gravity and the liquid stays where it is put.
+//    The liquid of a cell fills its open sub-samples from its lowest one: its surface lies at floor + f (ceil - floor)
+//    (f = volume / capacity; floor and ceil the lowest and highest open sub-sample faces along gravity). Transport is
+//    the diffusion-wave law: between face neighbours a flux Q = K (Phi_i - Phi_j) of the hydraulic heads Phi, with K
+//    the viscous (Hagen-Poiseuille) conductance of the face's open cross-section A as a square duct of length L (the
+//    centre distance): K = rho g A^2 w / (28.45 mu L), mu and rho of the upstream cell's mixture, w = c^2 + (1 - c^2)
+//    f_up^2 the wetted share of the face (c = |n.g^|: a face across gravity passes its full area, a face along the
+//    floor the wetted depth squared). A cell full of liquid under a cell holding liquid is saturated: its head is not
+//    its surface but the head the incompressible body gives it (no storage); every other cell stores S = capacity /
+//    (ceil - floor) mm^3 per mm of head. Each substep solves the backward-Euler system
+//    S/h (Phi' - Phi) + sum K (Phi' - Phi_n') = 0 (K lagged, upwind) by Jacobi-preconditioned conjugate gradients,
+//    then moves trunc(h K (Phi'_i - Phi'_j)) quanta across each face; a limiter shrinks fluxes until no cell is negative
+//    or over capacity (each face's integer applied to both sides: exact). STABILITY: backward Euler on the
+//    M-matrix is unconditionally stable and monotone; the substep is chosen for the front: the lagged upwind law lets
+//    liquid enter at most one dry cell per substep, so h = min(tick, CFL x L / v) with v the largest face velocity of
+//    the previous substep (|Q| / A) and CFL = ``frontCfl`` (declared 1), at most ``maxSubsteps`` per tick.
+//    A face to an open cell outside the region (the region boundary, or liquid running off the head) is a sink at
+//    that cell's floor: what crosses it is SPILLED. Rest is detected exactly: a substep that moves no quantum with no
+//    source, sink, edit or deformation is a fixed point, and the family skips ticks until one of those changes.
+// 2. SUCTION AND IRRIGATION. A driven hand (active, or an ``apply`` this tick) whose tool has a suction mouth
+//    (``suctionMouth`` or the exact flat tube) and a part with the ``suction`` flag draws liquid at
+//    Q = E3/E2's pressure-flow law dP = R_v Q + R_k Q^2 (R_v = 128 mu L / (pi d^4), R_k = K 8 rho / (pi^2 d^4)) with the
+//    vacuum dP = ``maxVacuumKPa`` x ``aspiration`` (hand, else the instrument's ``defaultAspiration``), the bore d the
+//    mouth's inner diameter and L the instrument's ``suctionTubeLengthMm`` (else the mouth's length); the mouth draws
+//    air above the liquid, so the liquid flow is Q times the submerged share of a sphere of the mouth's radius about
+//    the mouth centre below the local surface. It takes from the cells nearest the mouth. A hand with an
+//    ``irrigation`` part adds irrigant at its nozzle at ``irrigationMlPerMin`` (hand), else ``irrigation`` (0..1) x the
+//    instrument's ``irrigationMaxMlPerMin``. Both run per substep with exact carried remainders.
+// 3. BLEEDING. Segments come from the scene (``FluidSceneInput``); a vessel label without segments gives one segment
+//    per 6-connected component of its cells (calibre: one cell, the grid floor). Class pressure: arterial or venous
+//    (UNKNOWN takes the arterial pressure by declaration: an unidentified vessel is treated as able to bleed like an
+//    artery), minus rho_blood g h with h the site's height above the heart along gravity. A WOUND opens where the
+//    cutting family's injury ledger books cut vessel cells: cells of one segment within ``woundJoinMm`` of an open wound
+//    join it. Opening area: the cut cells' cleared sub-samples times the sub-sample face area, at most the lumen
+//    (a nick is smaller than a transection). Outflow solves dP = R_v Q + R_k Q^2 with R_v the segment's own length and
+//    calibre and R_k the orifice of the opening, dP = vessel pressure - back-pressure; back-pressure is the liquid
+//    standing over the wound (rho g depth) plus the contact pressure of a tool pressing within one sub-sample of it
+//    (the contact family's force over the touching part's cross-section). Blood enters the liquid at the wound's
+//    CURRENT position (the soft family's displacement of its rest point). Clotting is off unless ``clotHalfTimeS`` > 0
+//    (assumed-research): the conductance then halves every half time.
+// 4. COAGULATION. A driven hand with ``electrode`` parts whose tips are within ``electrodeMaxGapMm`` with retained
+//    tissue between them deposits ``electrodePowerW`` (hand, else instrument, else the declared default) into the
+//    cells between the tips by retained sub-samples, only into cells below ``desiccationC`` (water boils: dried tissue
+//    takes no current); the thermal damage integral Omega = int A exp(-Ea / R T) dt of every heated cell coagulates it
+//    at Omega >= 1 (booked in the injury ledger, cause COAGULATION). A wound whose cells all hold damage is sealed with
+//    the seal share phi = 1 - exp(-min Omega) of strength S = ``sealStrengthNPerMm`` x phi (Laplace: the seal bursts at
+//    P = S / r of the vessel radius); a seal holds while the vessel pressure is below that, else it bursts and the
+//    wound bleeds until more dose raises phi above its value at the burst. Heat on an intact vessel seals nothing.
+// 5. THE BRAIN'S LIQUID. ``submerged_fraction`` reports, for a soft region, the share of its surface faces open to the
+//    tracked region that liquid covers.
+//
+// LEDGER (state): per species, quanta added (by source: declared, irrigation, bleeding), aspirated and spilled; held =
+// added - aspirated - spilled exactly. Publication (tick thread, changed rows): ``fluid`` keyed by cell (F64 width 1,
+// mm^3), ``fluidSpeciesV1`` (F64 width 3, mm^3 blood, irrigant, CSF), ``woundsV1`` keyed by wound id (F64 width 12),
+// ``fluidLedgerV1`` keyed 0 (F64 width 12) and ``coagulationV1`` keyed by cell (F64 width 1, Omega).
+//
+// No rule names an instrument or a material: part flags, tube geometry, labels' declared classes and numbers.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "grid.hpp"
+#include "world.hpp"
+
+namespace resectionlab::physics {
+
+constexpr const char* FIELD_FLUID = "fluid";
+constexpr const char* FIELD_FLUID_SPECIES = "fluidSpeciesV1";
+constexpr const char* FIELD_WOUNDS = "woundsV1";
+constexpr const char* FIELD_FLUID_LEDGER = "fluidLedgerV1";
+constexpr const char* FIELD_COAGULATION = "coagulationV1";
+constexpr std::uint32_t WOUND_WIDTH = 12, LEDGER_WIDTH = 12;
+constexpr int SPECIES = 3;
+constexpr int BLOOD = 0, IRRIGANT = 1, CSF = 2;
+constexpr std::int64_t QUANTA_PER_SAMPLE = 1000;
+constexpr double MMHG_PA = 133.322387415;
+constexpr std::uint32_t CAUSE_COAGULATION = 64;
+
+using Quanta = std::array<std::int64_t, SPECIES>;
+
+struct FluidLedger {
+    Quanta declared{}, irrigated{}, bled{}, aspirated{}, spilled{};
+    Quanta added() const {
+        Quanta out{};
+        for (int s = 0; s < SPECIES; ++s) out[s] = declared[s] + irrigated[s] + bled[s];
+        return out;
+    }
+};
+
+struct Segment {
+    std::string id;
+    std::int32_t kind = 0;   // 0 UNKNOWN, 1 arterial, 2 venous
+    double calibreMm = 1., lengthMm = 1.;
+};
+
+struct Wound {
+    std::int32_t id = 0, segment = -1;
+    std::vector<std::int64_t> cells;   // ascending: the cut vessel cells of this wound
+    Vec3 rest;                         // rest-frame centre of the cut cells
+    double openingMm2 = 0.;
+    std::int64_t outflowQuanta = 0;    // blood that entered the liquid through this wound
+    double carry = 0.;                 // fractional quanta carried
+    double openedSeconds = 0.;
+    bool sealed = false;
+    double sealShare = 0., burstShare = -1.;   // phi now, phi at the last burst (-1: never burst)
+    std::int32_t bursts = 0;
+    // last tick's report (archived so a restored world reports identically)
+    Vec3 position;
+    double flowMm3PerS = 0., vesselPa = 0., backPa = 0., contactPa = 0., burstPa = 0.;
+    void save(Writer& w) const;
+    void load(Reader& r);
+};
+
+struct FluidHand {
+    double irrigationCarry = 0., suctionCarry = 0.;
+    // last tick's report
+    double aspiratedMm3 = 0., irrigatedMm3 = 0., suctionFlowMm3PerS = 0., submergedShare = 0., vacuumPa = 0.;
+    double electricalJ = 0., electrodePowerW = 0.;
+    std::int32_t electrodeCells = 0;
+};
+
+class Fluid : public Family {
+public:
+    static constexpr std::uint32_t VERSION = 1;
+    explicit Fluid(std::shared_ptr<const Scene> scene);
+
+    std::string name() const override { return "fluid"; }
+    std::uint32_t version() const override { return VERSION; }
+    void save(Writer& w) const override;
+    void load(Reader& r, std::uint32_t version) override;
+    void after_hands(World& world, double dt) override;
+    void after_families(World& world, double dt) override;
+    void restored(World& world) override;
+    void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;
+
+    // --- between ticks (tests, scene set-up) ---
+    void declare(const std::array<std::int64_t, 6>& box);   // inclusive voxel index box, or an empty box (lo > hi)
+    const std::array<std::int64_t, 6>& declared() const { return declared_; }
+    std::array<std::int64_t, 6> region(const World& world);
+    // Add liquid of a species to cells (booked as declared), clipped to each cell's free capacity; returns quanta added.
+    std::int64_t add(World& world, const std::vector<std::int64_t>& cells, const std::vector<std::int64_t>& quanta,
+                     int species);
+    // Fill every open cell of the inclusive voxel box below elevation ``level`` (mm along -g) with a species.
+    std::int64_t fill_below(World& world, const std::array<std::int64_t, 6>& box, double level, int species);
+    // Remove up to ``mm3`` nearest ``point`` (within ``radius``), booked as aspirated (spilled when ``spill``).
+    double withdraw(World& world, Vec3 point, double radius, double mm3, bool spill);
+    void set_vessel_pressure_override(std::int32_t segment, double pa);   // NaN clears; tests of seal bursting
+    // Raise the thermal damage of cells by ``omega`` (tests that start from a known dose).
+    void add_damage(const std::vector<std::int64_t>& cells, double omega);
+
+    // --- queries ---
+    const std::map<std::int64_t, Quanta>& liquid() const { return liquid_; }
+    const FluidLedger& ledger() const { return ledger_; }
+    Quanta held() const;
+    double quantum_mm3() const { return quantum_mm3_; }
+    std::int64_t capacity(const World& world, std::int64_t cell) const;   // quanta, rest geometry (no deformation)
+    double head(const World& world, std::int64_t cell) const;   // the cell's surface (its floor when dry), mm
+    const std::vector<Segment>& segments() const { return segments_; }
+    const std::vector<Wound>& wounds() const { return wounds_; }
+    const std::map<std::int64_t, double>& damage() const { return damage_; }
+    const FluidHand& hand(int slot) const { return hands_.at(static_cast<std::size_t>(slot)); }
+    double number(const char* key) const;
+    double vessel_pressure(const World& world, std::int32_t segment, Vec3 at) const;   // Pa
+    double submerged_fraction(World& world, int soft_region) const;
+    double electrical_joules() const { return electricalJ_; }
+    bool at_rest() const { return rest_; }
+
+    struct Timing {
+        double ms = 0., solveMs = 0., limiterMs = 0., sourcesMs = 0.;
+        std::int64_t nodes = 0, substeps = 0, iterations = 0, movedQuanta = 0, limiterPasses = 0;
+        bool skipped = false;
+    };
+    const Timing& timing() const { return timing_; }
+
+    // Tests: force a substep count (0: the adaptive rule), or refine the adaptive rule by an integer factor.
+    void set_substeps(int n) { forcedSubsteps_ = n; }
+    void set_refinement(int k) { refinement_ = std::max(1, k); }
+    std::int64_t min_quanta() const {
+        std::int64_t m = 0;
+        for (const auto& [cell, q] : liquid_)
+            for (auto x : q) m = std::min(m, x);
+        return m;
+    }
+
+private:
+    struct Geometry;
+    std::int64_t cap(const MaterialGrid& grid, std::int64_t cell) const;   // capacity with the grid in hand
+    void build_segments();
+    void update_region(World& world);
+    bool in_region(const std::array<std::int64_t, 3>& ijk) const;
+    void deposit(World& world, std::int64_t cell, const Quanta& q);
+    std::int64_t open_cell_near(World& world, Vec3 point) const;
+    void settle_excess(World& world, std::int64_t cell, std::vector<std::int64_t>* touched);
+    Quanta take(std::int64_t cell, std::int64_t amount);
+    struct Sink {
+        std::int64_t cell = -1, demand = 0;
+        int slot = 0;
+        Vec3 at;
+    };
+    bool step(World& world, double h, std::vector<double>* velocity, std::vector<Sink>* sinks);
+    void draw(World& world, const Sink& sink, bool* changed);   // a sink served directly (no transport)
+    void sources(World& world, double h, bool* changed);
+    bool drives_liquid(World& world, int slot) const;
+    void suction(World& world, int slot, double h, std::vector<Sink>* sinks);
+    void irrigation(World& world, int slot, double h, bool* changed);
+    void bleeding(World& world, double h, bool* changed);
+    void open_wounds(World& world);
+    void electrodes(World& world, double dt);
+    void coagulation(World& world, double dt);
+    void deformation(World& world, std::vector<std::int64_t>* displaced);
+    void annotate(World& world);
+
+    std::shared_ptr<const Scene> scene_;
+    const FluidSceneInput* input_ = nullptr;
+    std::shared_ptr<const Geometry> geo_;   // the open space's geometry under the scene's gravity (immutable)
+    std::int64_t pad_ = 0;                  // the region margin in cells
+    double quantum_mm3_ = 0.;   // mm^3 per quantum
+
+    // immutable, derived from the scene
+    std::vector<Segment> segments_;
+    std::unordered_map<std::int64_t, std::int32_t> segmentOf_;   // vessel cell -> segment
+
+    // state
+    std::array<std::int64_t, 6> declared_{0, -1, 0, -1, 0, -1};
+    std::map<std::int64_t, Quanta> liquid_;
+    FluidLedger ledger_;
+    std::array<FluidHand, 2> hands_;
+    std::vector<Wound> wounds_;
+    std::map<std::int64_t, double> damage_;   // thermal damage Omega per heated cell
+    std::set<std::int64_t> coagulated_;
+    std::map<std::int32_t, double> pressureOverride_;
+    // The heads the last moving substep solved (mm): the next solve's starting point, kept in the state like the soft
+    // family's recent solutions (a restored world solves from the same start). Not updated by a substep that moved
+    // nothing, so rest is an exact fixed point.
+    std::map<std::int64_t, double> heads_;
+    double electricalJ_ = 0.;
+    double velocity_ = 0.;   // the largest face velocity of the last substep (mm/s): the next tick's substep
+
+    // derived (not state)
+    std::map<std::int64_t, std::int64_t> intrusion_;   // capacity taken (quanta, < 0 gives room) by displaced tissue
+    std::array<std::int64_t, 6> auto_{0, -1, 0, -1, 0, -1};
+    std::uint64_t seenRevision_ = 0;
+    bool regionValid_ = false;
+    bool rest_ = false;
+    std::uint64_t restRevision_ = ~std::uint64_t(0);
+    int forcedSubsteps_ = 0, refinement_ = 1;
+    Timing timing_;
+    // publication (not state)
+    bool published_ = false;
+    std::set<std::int64_t> dirty_;
+    std::map<std::int64_t, double> publishedDamage_;
+    bool woundsDirty_ = true;
+};
+
+}  // namespace resectionlab::physics

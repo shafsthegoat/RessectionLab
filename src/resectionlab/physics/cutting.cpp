@@ -429,6 +429,24 @@ void Cutting::book(World& world, int slot, const std::vector<CellBits>& edits, s
     }
 }
 
+void Cutting::cut(World& world, const std::vector<CellBits>& edits, std::uint32_t cause) {
+    auto& grid = *world.find<MaterialGrid>();
+    for (const auto& e : edits) {
+        if (!grid.valid(e.cell)) throw std::invalid_argument("PHYSICS_CUTTING_INVALID: cell");
+        const auto taken = grid.mask(e.cell) & e.bits;
+        if (!taken) continue;
+        const auto label = grid.label(e.cell);
+        byLabel_[label] += static_cast<std::uint64_t>(__builtin_popcountll(taken));
+        lacerated_[e.cell] |= cause;
+        changed_.push_back(e.cell);
+        if (materials_[label].vessel) {
+            const auto at = std::lower_bound(vesselCut_.begin(), vesselCut_.end(), e.cell);
+            if (at == vesselCut_.end() || *at != e.cell) vesselCut_.insert(at, e.cell);
+        }
+    }
+    grid.clear_cells(edits);
+}
+
 // Group (cell, sub) points into per-cell bit edits, ascending cells.
 std::vector<CellBits> Cutting::edits_of(std::vector<std::pair<std::int64_t, int>> taken) {
     std::sort(taken.begin(), taken.end());
