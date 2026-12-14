@@ -900,6 +900,16 @@ PYBIND11_MODULE(_physics_cpp, m) {
                py::arg("position") = Triple{}, py::arg("quaternion") = std::array<double,4>{0,0,0,1},
                py::arg("velocity") = Triple{}, py::arg("omega") = Triple{}, py::arg("restitution") = 0.,
                py::arg("friction") = 0., py::arg("motion") = "dynamic")
+            .def("plane", [vec](Rigid& r, std::uint32_t id, Triple point, Triple normal) {
+                r.add_plane(id, vec(point), vec(normal));
+            })
+            .def("contacts", [](const Rigid& r) {
+                py::list impulses;
+                for (const auto& j : r.impulses())
+                    impulses.append(py::dict(py::arg("a")=j.a, py::arg("b")=j.b, py::arg("point")=xyz(j.point),
+                                             py::arg("impulseNs")=xyz(j.impulseNs), py::arg("external")=j.external));
+                return py::dict(py::arg("deepestMm")=r.deepest(), py::arg("impulses")=impulses);
+            })
             .def("remove", &Rigid::remove)
             .def("load", [vec](Rigid& r, std::uint32_t id, Triple f, Triple t) { r.load_body(id, vec(f), vec(t)); },
                  py::arg("id"), py::arg("forceN") = Triple{}, py::arg("torqueNm") = Triple{})

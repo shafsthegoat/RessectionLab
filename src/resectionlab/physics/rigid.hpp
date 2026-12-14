@@ -22,6 +22,9 @@ struct RigidBody {
     Vec3 force, torque;               // N, N m, accumulated until the next tick
     std::optional<Pose> target;
     std::vector<Solid> parts;
+    std::optional<Vec3> plane;       // outward normal for a static half-space through pose.position
+    double radius = 0., rotatingRadius = 0.;  // derived bounds
+    double quietSeconds = 0.;
     bool asleep = false;
 
     Vec3 omega() const;
@@ -30,11 +33,17 @@ struct RigidBody {
     double kinetic_j() const;
 };
 
+struct RigidImpulse {
+    std::uint32_t a, b;
+    Vec3 point, impulseNs;          // impulse on a, b receives its opposite
+    bool external;
+};
+
 class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
     std::string name() const override { return "rigid"; }
-    std::uint32_t version() const override { return 1; }
+    std::uint32_t version() const override { return 2; }
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void after_hands(World&, double dt) override;
@@ -42,12 +51,18 @@ public:
 
     void set_substep(double seconds);
     void add(RigidBody body, Vec3 angularVelocity = {});
+    void add_plane(std::uint32_t id, Vec3 point, Vec3 normal);
+    const std::vector<RigidImpulse>& impulses() const { return impulses_; }
+    double deepest() const { return deepest_; }
     void remove(std::uint32_t id);
     const RigidBody& body(std::uint32_t id) const { return bodies_.at(id); }
     void load_body(std::uint32_t id, Vec3 forceN, Vec3 torqueNm);
     void target(std::uint32_t id, Pose pose);
 
 private:
+    void collide(double seconds);
+    double deepest_ = 0.;
+    std::vector<RigidImpulse> impulses_;
     World& world_;
     std::uint32_t steps_;
     std::map<std::uint32_t, RigidBody> bodies_;

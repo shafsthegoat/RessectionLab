@@ -53,7 +53,7 @@ Quat spin(Quat q, Vec3 L, const Tensor& inv, double h, int depth = 0) {
     return spin(spin(q, L, inv, h*.5, depth+1), L, inv, h*.5, depth+1);
 }
 
-void advance(RigidBody& b, Vec3 gravity, double h) {
+void drift(RigidBody& b, double h) {
     if (b.motion == Motion::Static || b.asleep) return;
     auto& p = b.pose;
     if (b.motion == Motion::Kinematic) {
@@ -63,12 +63,221 @@ void advance(RigidBody& b, Vec3 gravity, double h) {
         b.set_omega(w);
         return;
     }
-    const Vec3 a = 1000.*(gravity + (1./b.mass)*b.force);
-    p.position = p.position + h*(b.velocity + (.5*h)*a);
-    b.velocity = b.velocity + h*a;
-    const auto dL = (1e6*h)*b.torque;
-    p.quaternion = spin(p.quaternion, b.momentum + .5*dL, b.inverse, h);
-    b.momentum = b.momentum + dL;
+    p.position = p.position + h*b.velocity;
+    p.quaternion = spin(p.quaternion, b.momentum, b.inverse, h);
+}
+
+// Each gap has a separating axis directed from B to A. Positive is separated. The witness point is
+// shared by both impulses (including friction), so their total moment about any origin is zero.
+struct Gap {
+    double distance;
+    Vec3 normal, point;
+};
+
+constexpr double skin = 1e-8;   // mm, numerical tolerance at the time of impact
+
+double clamp01(double t) { return std::clamp(t, 0., 1.); }
+Vec3 closest(Vec3 point, Vec3 a, Vec3 b) {
+    const auto d = b-a;
+    return any_nonzero(d) ? a + clamp01(dot(d, point-a)/dot(d,d))*d : a;
+}
+
+Gap capsules(const Capsule& a, const Capsule& b) {
+    const auto u = a.b-a.a, v = b.b-b.a, delta = b.a-a.a;
+    // Minimise the squared distance over the two segment parameters. Boundary minima lie on one
+    // of the four edges of the parameter square, including when either segment is a point.
+    Vec3 x = a.a, y = closest(x,b.a,b.b);
+    auto consider = [&](Vec3 p, Vec3 q) {
+        if (dot(p-q,p-q) < dot(x-y,x-y)) { x = p; y = q; }
+    };
+    consider(a.b, closest(a.b,b.a,b.b));
+    consider(closest(b.a,a.a,a.b), b.a);
+    consider(closest(b.b,a.a,a.b), b.b);
+    const auto axis = cross(u,v);
+    if (dot(axis,axis) > 0.) {
+        const double s = dot(cross(delta,v),axis)/dot(axis,axis);
+        const double t = dot(cross(delta,u),axis)/dot(axis,axis);
+        if (s >= 0 && s <= 1 && t >= 0 && t <= 1) consider(a.a + s*u, b.a + t*v);
+    }
+    const double length = norm(x-y);
+    const auto n = length ? (1./length)*(x-y) : Vec3{1,0,0};
+    return {length-a.radius-b.radius, n, .5*(x+y+(b.radius-a.radius)*n)};
+}
+
+std::array<double,3> halves(const OrientedBox& b) { return {b.half.x,b.half.y,b.half.z}; }
+
+Gap capsule_box(const Capsule& a, const OrientedBox& b) {
+    // Along the segment, squared distance to the clamped point is piecewise quadratic. Split
+    // exactly at the six face crossings, then minimise each piece, including its endpoints.
+    const auto half = halves(b);
+    double x[3], d[3], times[8]{0,1};
+    int count = 2;
+    for (int i = 0; i < 3; ++i) {
+        x[i] = dot(b.axes[i], a.a-b.centre);
+        d[i] = dot(b.axes[i], a.b-a.a);
+        if (d[i]) for (double f : {-half[i],half[i]}) {
+            const double t = (f-x[i])/d[i];
+            if (t > 0 && t < 1) times[count++] = t;
+        }
+    }
+    std::sort(times,times+count);
+    Gap best{1e300,{},{}};
+    for (int j = 1; j < count; ++j) {
+        const double mid = .5*(times[j-1]+times[j]);
+        double slope = 0., curvature = 0.;
+        for (int i = 0; i < 3; ++i) {
+            const double v = x[i]+mid*d[i];
+            if (std::abs(v) <= half[i]) continue;
+            slope += d[i]*(x[i]-std::copysign(half[i],v));
+            curvature += d[i]*d[i];
+        }
+        const double t = curvature ? std::clamp(-slope/curvature,times[j-1],times[j]) : mid;
+        Vec3 delta{}, nearest{};
+        double depth = 1e300;
+        for (int i = 0; i < 3; ++i) {
+            const double v = x[i]+t*d[i];
+            delta = delta + (v-std::clamp(v,-half[i],half[i]))*b.axes[i];
+            if (half[i]-std::abs(v) < depth) {
+                depth = half[i]-std::abs(v);
+                nearest = std::copysign(1.,v)*b.axes[i];
+            }
+        }
+        const double length = norm(delta);
+        const auto n = length ? (1./length)*delta : nearest;
+        const double gap = (length ? length : -depth)-a.radius;
+        if (gap < best.distance) best = {gap,n,a.a+t*(a.b-a.a)-(a.radius+.5*gap)*n};
+    }
+    return best;
+}
+
+// Centre of the supporting feature (vertex, edge or face).
+Vec3 support(const OrientedBox& box, Vec3 n) {
+    const auto h = halves(box);
+    auto p = box.centre;
+    for (int i = 0; i < 3; ++i) {
+        const double d = dot(n,box.axes[i]);
+        if (std::abs(d) > 1e-12) p = p + std::copysign(h[i],d)*box.axes[i];
+    }
+    return p;
+}
+
+Vec3 support(const Solid& s, Vec3 n) {
+    if (s.kind == SolidKind::Box) return support(s.box,n);
+    const auto& c = s.capsule;
+    const double d = dot(c.b-c.a,n);
+    return c.radius*n + (std::abs(d) < 1e-12 ? .5*(c.a+c.b) : (d > 0 ? c.b : c.a));
+}
+
+Gap boxes(const OrientedBox& a, const OrientedBox& b) {
+    Gap best{-1e300,{},{}};
+    auto test = [&](Vec3 n) {
+        if (dot(n,n) < 1e-24) return;
+        n = unit(n);
+        if (dot(n,a.centre-b.centre) < 0) n = -1.*n;
+        const auto x = support(a,-1.*n), y = support(b,n);
+        const double gap = dot(n,x-y);
+        if (gap > best.distance) best = {gap,n,.5*(x+y)};
+    };
+    for (auto axis : a.axes) test(axis);
+    for (auto axis : b.axes) test(axis);
+    for (auto u : a.axes) for (auto v : b.axes) test(cross(u,v));
+    // Clamp the centre of the smaller face into the overlapping patch. In particular a small
+    // box on a large floor has its reaction directly beneath it, independent of the floor centre.
+    auto face = [&](const OrientedBox& box, Vec3 p, Vec3 n) {
+        auto x = support(box,n);
+        const auto h = halves(box);
+        for (int i = 0; i < 3; ++i) if (std::abs(dot(box.axes[i],n)) <= 1e-12)
+            x = x + std::clamp(dot(p-x,box.axes[i]),-h[i],h[i])*box.axes[i];
+        return x;
+    };
+    auto p = norm(a.half) <= norm(b.half) ? a.centre : b.centre;
+    p = face(a,face(b,p,best.normal),-1.*best.normal);
+    best.point = .5*(p+face(b,p,best.normal));
+    return best;
+}
+
+Gap separation(const Solid& a, const Solid& b) {
+    if (a.kind == SolidKind::Box) {
+        if (b.kind == SolidKind::Box) return boxes(a.box,b.box);
+        auto g = capsule_box(b.capsule,a.box);
+        g.normal = -1.*g.normal;
+        return g;
+    }
+    return b.kind == SolidKind::Box ? capsule_box(a.capsule,b.box) : capsules(a.capsule,b.capsule);
+}
+
+Solid posed_part(Solid s, Pose p) {
+    auto point = [&](Vec3 v) { return p.position + rotate(p.quaternion,v); };
+    if (s.kind == SolidKind::Box) {
+        s.box.centre = point(s.box.centre);
+        for (auto& v : s.box.axes) v = rotate(p.quaternion,v);
+    } else {
+        s.capsule.a = point(s.capsule.a);
+        s.capsule.b = point(s.capsule.b);
+    }
+    return s;
+}
+
+bool dynamic(const RigidBody& b) { return b.motion == Motion::Dynamic; }
+Vec3 speed(const RigidBody& b, Vec3 point) {
+    return b.velocity + cross(b.omega(),point-b.pose.position);
+}
+Vec3 response(const RigidBody& b, Vec3 point, Vec3 impulse) {
+    if (!dynamic(b)) return {};
+    const auto r = point-b.pose.position;
+    return (1./b.mass)*impulse + cross(b.apply_inverse(cross(r,impulse)),r);
+}
+void apply(RigidBody& b, Vec3 point, Vec3 impulse) {
+    if (!dynamic(b)) return;
+    b.asleep = false;
+    b.velocity = b.velocity + (1./b.mass)*impulse;
+    b.momentum = b.momentum + cross(point-b.pose.position,impulse);
+}
+
+Vec3 impact(RigidBody& a, RigidBody& b, const Gap& g) {
+    const auto p = g.point, n = g.normal;
+    const auto v = speed(a,p)-speed(b,p);
+    const double closing = -dot(v,n);
+    if (closing <= 1e-8) return {};
+    auto change = [&](Vec3 j) { return response(a,p,j)+response(b,p,j); };
+    const double e = dynamic(b) ? std::min(a.restitution,b.restitution) : a.restitution;
+    const double mu = dynamic(b) ? std::sqrt(a.friction*b.friction) : a.friction;
+    const double kn = dot(n,change(n));
+    double normal = (1+e)*closing/kn;
+    Vec3 friction{};
+    // Project the tangential impulse onto the Coulomb disk, accounting for translation/rotation
+    // coupling (the tangential impulse on an eccentric contact can change the normal speed).
+    if (mu > 0.) for (int i = 0; i < 16; ++i) {
+        const auto u = v + change(normal*n+friction);
+        const auto slip = u-dot(u,n)*n;
+        if (norm(slip) < 1e-10) break;
+        auto next = friction - (dot(slip,slip)/dot(slip,change(slip)))*slip;
+        if (norm(next) > mu*normal) next = (mu*normal/norm(next))*next;
+        normal = std::max(0., ((1+e)*closing-dot(n,change(next)))/kn);
+        friction = next;
+    }
+    const auto impulse = normal*n + friction;
+    apply(a,p,impulse);
+    apply(b,p,-1.*impulse);
+    return impulse;
+}
+
+// Velocity Verlet: half kicks around a linear drift, exact under constant acceleration in free flight.
+// During the drift find the earliest safe advance across *all* pairs. No ordering by map iteration
+// can make a later collision happen first. Recompute all bounds after every impulse.
+void kick(RigidBody& b, Vec3 gravity, double h) {
+    if (!dynamic(b) || b.asleep) return;
+    b.velocity = b.velocity + (h*1000.)*(gravity+(1./b.mass)*b.force);
+    b.momentum = b.momentum + (h*1e6)*b.torque;
+}
+
+// Bound motion of any point about the centre using |omega| <= ||I^-1||_F |L|. A centred sphere
+// contributes zero even while spinning. The separating plane remains valid until its gap can close.
+double rotation_speed(const RigidBody& b) {
+    if (!b.rotatingRadius || !any_nonzero(b.momentum)) return 0.;
+    double sum = 0;
+    for (auto row : b.inverse) sum += dot(row,row);
+    return b.rotatingRadius*norm(b.momentum)*std::sqrt(sum);
 }
 
 void check_pose(const Pose& p) {
@@ -81,13 +290,20 @@ void validate(RigidBody& b) {
     check_pose(b.pose);
     if (b.target) check_pose(*b.target);
     require(finite(b.velocity) && finite(b.momentum) && finite(b.force) && finite(b.torque), "state");
+    if (b.plane) require(b.motion == Motion::Static && std::abs(norm(*b.plane)-1.) < 1e-10, "plane");
     b.inverse = invert(b.inertia);
+    b.rotatingRadius = b.radius = 0.;
     for (const auto& s : b.parts) {
         if (s.kind == SolidKind::Capsule) {
             const auto& c = s.capsule;
+            const double r = std::max(norm(c.a),norm(c.b));
+            b.rotatingRadius = std::max(b.rotatingRadius,r);
+            b.radius = std::max(b.radius,r+c.radius);
             require(finite(c.a) && finite(c.b) && c.radius > 0 && std::isfinite(c.radius), "capsule");
         } else {
             const auto& box = s.box;
+            b.rotatingRadius = std::max(b.rotatingRadius,norm(box.centre)+norm(box.half));
+            b.radius = std::max(b.radius,b.rotatingRadius);
             require(s.kind == SolidKind::Box && finite(box.centre) && finite(box.half) &&
                     box.half.x >= 0 && box.half.y >= 0 && box.half.z >= 0, "box");
             for (int j = 0; j < 3; ++j)
@@ -149,16 +365,103 @@ void Rigid::target(std::uint32_t id, Pose p) {
     b.target = p;
 }
 
+void Rigid::collide(double remaining) {
+    // The final pass at zero remaining time resolves impacts exactly on a substep boundary.
+    for (int iteration = 0; ; ++iteration) {
+        require(iteration < 4096, "collision iteration limit");
+        double step = remaining;
+        bool changed = false;
+        for (auto& entry : bodies_) {
+            auto& a = entry.second;
+            const auto id = a.id;
+            if (!dynamic(a)) continue;
+            const double spinA = rotation_speed(a);
+            for (auto& second : bodies_) {
+                auto& b = second.second;
+                const auto other = b.id;
+                if (&b == &a || (dynamic(b) && other < id)) continue;
+                if (a.asleep && (b.asleep || b.motion == Motion::Static)) continue;
+                const auto dv = a.velocity-b.velocity;
+                const auto dx = a.pose.position-b.pose.position;
+                const double reach = a.radius+b.radius+skin+remaining*norm(dv);
+                if (!b.plane && dot(dx,dx) > reach*reach) continue;
+                const double angular = spinA+rotation_speed(b);
+                auto visit = [&](Gap g) {
+                    const double closing = -dot(dv,g.normal);
+                    if (g.distance > skin) {
+                        if (closing+angular > 0) step = std::min(step,g.distance/(closing+angular));
+                        return;
+                    }
+                    deepest_ = std::max(deepest_,-g.distance);
+                    const auto j = impact(a,b,g);
+                    if (any_nonzero(j)) {
+                        impulses_.push_back({id,other,g.point,.001*j,!dynamic(b)});
+                        changed = true;
+                    }
+                    // In sustained rotating contact, bound additional surface travel before resampling.
+                    if (angular > 0.) step = std::min(step,.005/(angular+std::max(0.,closing)));
+                    if (g.distance < -skin && !changed) {
+                        const double ma = 1./a.mass, mb = dynamic(b) ? 1./b.mass : 0.;
+                        const auto correction = (-g.distance/(ma+mb))*g.normal;
+                        a.pose.position = a.pose.position + ma*correction;
+                        b.pose.position = b.pose.position - mb*correction;
+                        changed = true;
+                    }
+                };
+                for (const auto& part : a.parts) {
+                    const auto x = posed_part(part,a.pose);
+                    if (b.plane) {
+                        const auto p = support(x,-1.*(*b.plane));
+                        visit({dot(p-b.pose.position,*b.plane),*b.plane,p});
+                    }
+                    for (const auto& y : b.parts) visit(separation(x,posed_part(y,b.pose)));
+                }
+            }
+        }
+        if (changed) continue;
+        if (remaining == 0.) break;
+        for (auto& [id,b] : bodies_) drift(b,step);
+        remaining -= step;
+    }
+}
+
+void Rigid::add_plane(std::uint32_t id, Vec3 point, Vec3 normal) {
+    require(finite(normal) && any_nonzero(normal), "plane normal");
+    RigidBody b;
+    b.id = id;
+    b.motion = Motion::Static;
+    b.pose.position = point;
+    b.plane = unit(normal);
+    add(std::move(b));
+}
+
 void Rigid::after_hands(World& world, double dt) {
+    impulses_.clear();
+    deepest_ = 0.;
     if (bodies_.empty()) return;
     for (auto& [id,b] : bodies_) if (b.motion == Motion::Kinematic) {
         const Pose p = b.target.value_or(b.pose);
         b.velocity = (1./dt)*(p.position-b.pose.position);
         b.set_omega((1./dt)*logarithm(qmul(p.quaternion, conjugate(b.pose.quaternion))));
     }
-    for (std::uint32_t i = 0; i < steps_; ++i)
-        for (auto& [id,b] : bodies_) advance(b, world.gravity(), dt/steps_);
+    const double h = dt/steps_;
+    for (std::uint32_t i = 0; i < steps_; ++i) {
+        for (auto& [id,b] : bodies_) kick(b,world.gravity(),.5*h);
+        collide(h);
+        for (auto& [id,b] : bodies_) kick(b,world.gravity(),.5*h);
+        collide(0.);
+    }
     for (auto& [id,b] : bodies_) {
+        if (dynamic(b) && !b.asleep) {
+            const bool stopped = norm(b.velocity)+norm(b.omega())*b.radius < 1e-6;
+            const bool supported = stopped && std::any_of(impulses_.begin(), impulses_.end(),
+                [id=id](const auto& j) { return j.a == id || j.b == id; });
+            b.quietSeconds = supported ? b.quietSeconds+dt : 0.;
+            if (b.quietSeconds >= .05) {
+                b.asleep = true;
+                b.velocity = b.momentum = {};
+            }
+        }
         b.force = b.torque = {};
         if (b.target) {
             const auto w = b.omega();
@@ -171,11 +474,19 @@ void Rigid::after_hands(World& world, double dt) {
 
 void Rigid::save(Writer& w) const {
     w.u32(steps_);
+    w.f64(deepest_);
+    w.u64(impulses_.size());
+    for (const auto& j : impulses_) {
+        w.u32(j.a); w.u32(j.b); w.vec3(j.point); w.vec3(j.impulseNs); w.boolean(j.external);
+    }
     w.u64(bodies_.size());
     for (const auto& [id,b] : bodies_) {
         w.u32(id);
         w.u8(static_cast<std::uint8_t>(b.motion));
         w.boolean(b.asleep);
+        w.f64(b.quietSeconds);
+        w.boolean(b.plane.has_value());
+        if (b.plane) w.vec3(*b.plane);
         w.f64(b.mass); w.f64(b.restitution); w.f64(b.friction);
         for (auto row : b.inertia) w.vec3(row);
         w.vec3(b.pose.position); w.quat(b.pose.quaternion);
@@ -200,12 +511,17 @@ void Rigid::load(Reader& r, std::uint32_t v) {
     require(v == version(), "archive version");
     steps_ = r.u32();
     require(steps_ && steps_ <= 1000000, "archive steps");
+    deepest_ = r.f64();
+    impulses_.resize(r.count(57));
+    for (auto& j : impulses_) j = {r.u32(),r.u32(),r.vec3(),r.vec3(),r.boolean()};
     bodies_.clear();
     for (auto n = r.count(128); n; --n) {
         RigidBody b;
         b.id = r.u32();
         b.motion = static_cast<Motion>(r.u8());
         b.asleep = r.boolean();
+        b.quietSeconds = r.f64();
+        if (r.boolean()) b.plane = r.vec3();
         b.mass = r.f64(); b.restitution = r.f64(); b.friction = r.f64();
         for (auto& row : b.inertia) row = r.vec3();
         b.pose = {r.vec3(), r.quat()};

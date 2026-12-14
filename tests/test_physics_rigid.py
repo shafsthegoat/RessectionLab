@@ -128,3 +128,145 @@ def test_loads_kinematic_target_and_publication():
     w.rigid.remove(2)
     w.publish(pub, 4)
     assert pub.take()[0]['deleted'].tolist() == [2]
+
+
+def box(half, centre=(0., 0., 0.)):
+    return dict(kind='box', centre=centre, half=half, axes=np.eye(3))
+
+
+@pytest.mark.parametrize('dt', C3['loading']['dtSweep_s'])
+def test_collision(dt):
+    masses = list(map(float, re.findall(r'= ([\d.]+) kg', C3['geometry']['bodies'])))
+    speed = float(re.search(r'\+([\d.]+) m/s', C3['loading']['initial'])[1])
+    errors = []
+    for p in C3['reference']['points']:
+        w = world()
+        w.rigid.set_substep(dt)
+        sphere(w, 1, mass=masses[0], velocity=[speed*1000, 0., 0.], restitution=p['e'])
+        sphere(w, 2, mass=masses[1], position=[9.37, 0., 0.], restitution=p['e'])
+        w.tick()
+        a, b = w.rigid.state(1), w.rigid.state(2)
+        momentum = np.add(a['momentumKgMS'], b['momentumKgMS'])
+        energy = a['kineticJ']+b['kineticJ']
+        lost = p['KE_before_J']-energy
+        errors.append([max(percent(a['velocity'][0]*.001, p['v1_after_m_per_s']),
+                           percent(b['velocity'][0]*.001, p['v2_after_m_per_s'])),
+                       percent(momentum, [p['momentum_after_kg_m_per_s'], 0., 0.]),
+                       percent(energy, p['KE_after_J']), percent(lost, p['KE_lost_J']) if p['KE_lost_J'] else 0.])
+    v, m, e, loss = np.max(errors, axis=0)
+    print(f'C3 {dt*1000:g} ms  velocity {v:.3g}%  momentum {m:.3g}%  KE {e:.3g}%  loss {loss:.3g}%')
+    tol = C3['tolerance']
+    assert v <= tol['velocity_percent_max'] and m <= tol['momentum_percent_max']
+    assert max(e, loss) <= tol['energy_percent_max']
+
+
+@pytest.mark.parametrize('dt', C4['loading']['dtSweep_s'])
+def test_thin_plate(dt):
+    geometry = C4['geometry']
+    radius, mass = map(float, re.findall(r'[\d.]+', geometry['projectile']))
+    thick, width, height = map(float, re.findall(r'\d+', geometry['wall']))
+    note = C4['metric']['gates'][-1]['applies_to']
+    zero_limit = float(re.search(r'<= ([\de.-]+) m/s', note)[1])
+    deepest = rebound = stopped = crossed = 0
+    for thickness in (thick, 0.):
+        for p in C4['reference']['points']:
+            speed = p['speed_m_per_s']*1000
+            w = world()
+            w.rigid.set_substep(dt)
+            sphere(w, 1, radius=radius, mass=mass, velocity=[speed, 0., 0.], restitution=p['e'],
+                   position=[-radius-geometry['initialGap_mm'], 0., 0.])
+            w.rigid.add(2, 1., np.eye(3), [box([thickness/2, width/2, height/2])],
+                        position=[thickness/2, 0., 0.], motion='static')
+            contact = False
+            while w.sim_seconds <= geometry['initialGap_mm']/speed+1/w.rate_hz:
+                w.tick()
+                state = w.rigid.state(1)
+                report = w.rigid.contacts()
+                contact |= bool(report['impulses'])
+                crossed += state['position'][0] > thickness
+                deepest = max(deepest, report['deepestMm'], state['position'][0]+radius)
+            assert contact
+            speed_after = state['velocity'][0]*.001
+            if p['e']:
+                rebound = max(rebound, percent(speed_after, p['v_after_m_per_s']))
+            else:
+                stopped = max(stopped, abs(speed_after-p['v_after_m_per_s']))
+    print(f'C4 {dt*1000:g} ms  crossing {crossed}  depth {deepest:.3g} mm  rebound {rebound:.3g}%  stop {stopped:g} m/s')
+    tol = C4['tolerance']
+    assert crossed == tol['tunnelling_events'] and deepest <= tol['penetration_mm_max']
+    assert rebound <= tol['rebound_velocity_percent_max'] and stopped <= zero_limit
+
+
+def test_substep_crossing_and_remainder():
+    # The small capsule and zero-thickness wall are completely disjoint at both ends of a discrete step.
+    w = world()
+    w.rigid.add(1, 1., np.eye(3), [dict(kind='capsule', a=[0, -1, 0], b=[0, 1, 0], radius=.1)],
+                position=[-2.1, 0., 0.], velocity=[5000, 0., 0.], restitution=1.)
+    w.rigid.plane(2, [0, 0, 0], [-1, 0, 0])
+    w.tick()
+    assert w.rigid.state(1)['position'][0] == pytest.approx(-.1-(5000/w.rate_hz-2.))
+
+
+def test_friction_off_axis_conserves_momentum():
+    w = world()
+    sphere(w, 1, position=[-4, .7, 0], velocity=[500, 0, 0], friction=.4)
+    sphere(w, 2, friction=.4)
+
+    def total():
+        states = [w.rigid.state(i) for i in (1, 2)]
+        return np.sum([np.r_[s['momentumKgMS'], np.add(s['angularMomentumKgM2S'],
+                       .001*np.cross(s['position'], s['momentumKgMS']))] for s in states], axis=0)
+
+    before = total()
+    w.tick()
+    np.testing.assert_allclose(total(), before, atol=1e-13)
+    assert abs(w.rigid.state(1)['omega'][2]) > 0.
+
+
+def test_box_rest_and_contact_replay():
+    w = world([0, 0, -G])
+    w.rigid.plane(2, [0, 0, 0], [0, 0, 1])
+    w.rigid.add(1, 1., np.eye(3), [box([1, 1, 1])], position=[0, 0, 1])
+    w.tick()
+    copy = world([0, 0, -G])
+    copy.restore(w.snapshot())
+    assert copy.rigid.contacts() == w.rigid.contacts()
+    for _ in range(40):
+        copy.tick()
+        w.tick()
+        assert w.snapshot() == copy.snapshot()
+        b = w.rigid.state(1)
+        assert abs(b['position'][2]-1) < .01 and b['kineticJ'] == 0.
+    assert b['asleep']
+
+
+def test_elastic_box_bookkeeping():
+    w = world()
+    for axis in range(3):
+        for sign in (-1, 1):
+            n = np.eye(3)[axis]*sign
+            w.rigid.plane(20+3*axis+sign, -20*n, n)
+    rng = np.random.default_rng(20261214)
+    for i in range(10):
+        sphere(w, i+1, radius=2., position=[(i % 5-2)*7., (i//5-.5)*13., 0.],
+               velocity=rng.uniform(-200., 200., 3), restitution=1.)
+
+    def totals():
+        states = [w.rigid.state(i+1) for i in range(10)]
+        return sum(b['kineticJ'] for b in states), np.sum([b['momentumKgMS'] for b in states], axis=0)
+
+    energy, momentum = totals()
+    wall = np.zeros(3)
+    internal = drift = residual = 0
+    for _ in range(round(2*w.rate_hz)):
+        w.tick()
+        for j in w.rigid.contacts()['impulses']:
+            if j['external']:
+                wall += j['impulseNs']
+            else:
+                internal += 1
+        e, m = totals()
+        drift = max(drift, percent(e, energy))
+        residual = max(residual, np.linalg.norm(m-momentum-wall))
+    print(f'elastic box  {internal} internal impacts  peak KE drift {drift:.3g}%  peak residual {residual:.3g} N s')
+    assert internal and drift < C3['tolerance']['energy_percent_max'] and residual < 1e-12
