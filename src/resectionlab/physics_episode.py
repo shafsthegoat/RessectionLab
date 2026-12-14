@@ -51,6 +51,7 @@ from .surgical_live_loop import (EPISODE_COMMANDS, EPISODE_MAX_WALL_S, EPISODE_R
 ENGINE = 'native'
 SELECTOR = 'RESECTIONLAB_SANDBOX_WORLD'
 TRACE = 'RESECTIONLAB_NATIVE_TICK_TRACE'
+RECORD = 'RESECTIONLAB_NATIVE_RECORD_DIR'   # development: keep each episode as a replayable recording in this directory
 WAIT_S = 0.02            # the publisher also serves the Python mailbox (acknowledgements, views) at this cadence
 FIELD_NAMES = {'materialBoundaryV1': stream.WALL, **stream.BY_NAME}
 _STATUS = {'accepted': 'accepted', 'partial': 'partial', 'refused': 'rejected'}
@@ -192,6 +193,39 @@ def _edited_start(native, scene, hands, rate, owned=None):
     for solid in edits:
         world.grid.clear_solid(solid, solid.get('classes'))
     return world.snapshot(), len(edits)
+
+
+def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest):
+    """Development (``RESECTIONLAB_NATIVE_RECORD_DIR``): keep the ended episode as a frozen workload that replays without
+    the app (``scripts/native_tick_trace.py --replay``): the scene's inputs, the initial hands, the runner's baseline
+    snapshot, its command log (each command with the runner revision it was applied at) and the final digest. Never
+    state of the session; a failure to write is reported on stderr and changes nothing else."""
+    import pickle
+    import re
+    try:
+        stamp = time.strftime('%Y%m%dT%H%M%S')
+        name = re.sub(r'[^A-Za-z0-9_.-]', '_', episode_id)[:64]
+        out = os.path.join(directory, f'{stamp}-{name}')
+        os.makedirs(out, exist_ok=True)
+        log = [[int(revision), int(seq), command] for revision, seq, command in runner.command_log()]
+        final = runner.snapshot()
+        with open(os.path.join(out, 'scene.pkl'), 'wb') as stream:
+            pickle.dump(inputs, stream, protocol=5)
+        with open(os.path.join(out, 'baseline.bin'), 'wb') as stream:
+            stream.write(runner.baseline())
+        with open(os.path.join(out, 'final.bin'), 'wb') as stream:
+            stream.write(final)
+        stats = runner.stats()
+        meta = {'schema': 'resectionlab.native-recording.v1', 'episodeId': episode_id, 'rateHz': rate,
+                'hands': hands, 'sceneDigest': scene_digest, 'revision': int(runner.revision),
+                'finalDigest': runner.digest(), 'log': log,
+                'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
+                                                      'pausedWallSeconds', 'wallSeconds', 'simSeconds', 'tickMs')}}
+        with open(os.path.join(out, 'recording.json'), 'w') as stream:
+            json.dump(meta, stream, indent=1)
+        print(f'{RECORD}: episode recorded in {out}', file=sys.stderr, flush=True)
+    except Exception as error:  # noqa: BLE001 - development aid only
+        print(f'{RECORD}: recording failed: {error!r}', file=sys.stderr, flush=True)
 
 
 class NativeEpisodeRunner:
@@ -411,7 +445,9 @@ class NativeEpisodeRunner:
         state_id = args.get('expectedStateId')
         trace = _CallCounter() if os.environ.get(TRACE) == '1' else None
         preparation_started = self.clock()
-        scene = physics_world.scene_from_engine(engine)
+        record = os.environ.get(RECORD)
+        inputs = physics_world.scene_inputs(engine) if record else None
+        scene = native.Scene(*inputs) if record else physics_world.scene_from_engine(engine)
         hands = physics_world.hands_from_engine(engine)
         owned = physics_world.moved_body_cells(engine)
         rate = float(engine.state['worldClockV2']['rateHz'])
@@ -474,6 +510,8 @@ class NativeEpisodeRunner:
             runner.stop()
             view_pool.shutdown(wait=True, cancel_futures=True)
         out.drain()
+        if record:
+            _record(record, self.episode_id, runner, inputs, hands, rate, scene.digest)
         if failure is None:
             carried[identity] = {'episodeId': episode, 'stateId': state_id, 'scene': scene.digest, 'rate': rate,
                                  'snapshot': runner.snapshot()}

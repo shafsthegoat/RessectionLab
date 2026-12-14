@@ -8,6 +8,8 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <chrono>
+#include <map>
 #include <set>
 
 #include "contact.hpp"
@@ -863,6 +865,29 @@ PYBIND11_MODULE(_physics_cpp, m) {
             }
             return tick_dict(r);
         })
+        // Development timing (scripts/native_tick_trace.py --replay): one tick timed by stage as the runner times it
+        // (milliseconds per family over all its hooks, the hands, and the publication into ``out`` when given).
+        .def("tick_timed", [](World& w, Publication* out, std::uint64_t revision, bool full) {
+            TickResult r;
+            std::map<std::string, double> ms;
+            {
+                py::gil_scoped_release release;
+                using clock = std::chrono::steady_clock;
+                const auto t0 = clock::now();
+                auto previous = t0;
+                r = w.tick([&](const Family* family) {
+                    const auto now = clock::now();
+                    ms[family ? family->name() : "hands"] += std::chrono::duration<double, std::milli>(now - previous).count();
+                    previous = now;
+                });
+                if (out) {
+                    w.publish(*out, revision, full);
+                    ms["publish"] = std::chrono::duration<double, std::milli>(clock::now() - previous).count();
+                }
+                ms["tickMs"] = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+            }
+            return py::make_tuple(tick_dict(r), ms);
+        }, py::arg("publication") = nullptr, py::arg("revision") = 0, py::arg("full") = false)
         .def("tool_shape", [](const World& w, const std::string& slot) {
             return shape_dict(w.tool_shape(parse_slot(slot)));
         })

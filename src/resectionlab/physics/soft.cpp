@@ -53,6 +53,12 @@ struct Embedding {
     double w[8] = {};
 };
 
+// A retained corner sub-sample of a region cell searched for an anatomy row: rest position and embedding.
+struct AnatomySample {
+    Vec3 X;
+    Embedding emb;
+};
+
 }  // namespace
 
 struct Soft::Impl {
@@ -512,6 +518,7 @@ struct Soft::Impl {
     bool fullRebuild = false, fullRounds = false, powerBounds = false;
     // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
+    double sigmaMin = 0.;   // the smallest singular value of the voxel-to-RAS map (mm per voxel)
 
     // Slots belong to the resident topology, never the archive or floating point reductions. Clearing material
     // cannot join two old pieces or two old nodes. The first surviving child inherits its parent's slot.
@@ -2045,6 +2052,95 @@ struct Soft::Impl {
         return v;
     }
 
+    // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
+    bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, double travel, double k,
+                     ContactRow& row) const {
+        const auto& sh = scene->shape();
+        const auto& labels = scene->labels();
+        const auto sp = scene->spacing();
+        const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+        const double cellMin = std::min({sp.x, sp.y, sp.z});
+        const auto other = [&](std::int64_t cell) {
+            const auto label = labels[static_cast<std::size_t>(cell)];
+            return label && R.slot[label] < 0 && !grid.owner(cell) && grid.mask(cell) != 0;
+        };
+        const Vec3 u = displacement(R, a.emb);
+        const Vec3 p = a.X + u;
+        const Vec3 vox = scene->to_voxel(p);
+        const std::array<std::int64_t, 3> at{static_cast<std::int64_t>(std::floor(vox.x + .5)),
+                                             static_cast<std::int64_t>(std::floor(vox.y + .5)),
+                                             static_cast<std::int64_t>(std::floor(vox.z + .5))};
+        // The reach: the margin plus the travel, in whole cells around p. The nearest retained sample of other
+        // material within it, as the scan of the whole cube in (di, dj, dk, sample) order finds it (the first
+        // strictly nearer wins), visited ring by ring and stopped once no farther ring can hold a nearer sample or a
+        // row: a sample in Chebyshev ring r is at least (r - 7/8) voxels from p along one axis.
+        const auto reach = static_cast<std::int64_t>(std::ceil((ANATOMY_MARGIN_MM + travel) / cellMin));
+        double best = std::numeric_limits<double>::infinity();
+        std::array<std::int64_t, 4> bestKey{};
+        Vec3 q;
+        for (std::int64_t ring = 0; ring <= reach; ++ring) {
+            if (ring > 0) {
+                const double bound = (static_cast<double>(ring) - .875) * sigmaMin * (1. - 1e-12);
+                if (best < bound || bound - s >= ANATOMY_MARGIN_MM + travel) break;
+            }
+            for (std::int64_t di = -ring; di <= ring; ++di)
+                for (std::int64_t dj = -ring; dj <= ring; ++dj)
+                    for (std::int64_t dk = -ring; dk <= ring; ++dk) {
+                        if (std::max({std::llabs(di), std::llabs(dj), std::llabs(dk)}) != ring) continue;
+                        const std::int64_t i = at[0] + di, j = at[1] + dj, kk = at[2] + dk;
+                        if (i < 0 || j < 0 || kk < 0 || i >= sh[0] || j >= sh[1] || kk >= sh[2]) continue;
+                        const auto n = cell_of(i, j, kk);
+                        if (!other(n)) continue;
+                        const auto mask = grid.mask(n);
+                        for (int t = 0; t < GRID_SAMPLES; ++t)
+                            if ((mask >> t) & 1u) {
+                                const Vec3 y2 = grid.sample_centre(n, t);
+                                const double d = norm(p - y2);
+                                const std::array<std::int64_t, 4> key{di, dj, dk, t};
+                                if (d < best || (d == best && key < bestKey)) { best = d; q = y2; bestKey = key; }
+                            }
+                    }
+        }
+        if (!(best - s < ANATOMY_MARGIN_MM + travel) || !(best > 0.)) return false;
+        // Inside the other material (the sub-sample at p is retained there): push it back out the way it came,
+        // toward its rest position; outside, away from the nearest sample.
+        bool inside = false;
+        if (at[0] >= 0 && at[1] >= 0 && at[2] >= 0 && at[0] < sh[0] && at[1] < sh[1] && at[2] < sh[2]) {
+            const auto there = cell_of(at[0], at[1], at[2]);
+            if (other(there)) {
+                const double f[3] = {vox.x + .5 - double(at[0]), vox.y + .5 - double(at[1]), vox.z + .5 - double(at[2])};
+                int idx[3];
+                for (int a2 = 0; a2 < 3; ++a2) idx[a2] = std::clamp(static_cast<int>(std::floor(f[a2] * GRID_N)), 0, GRID_N - 1);
+                inside = (grid.mask(there) >> ((idx[0] * GRID_N + idx[1]) * GRID_N + idx[2])) & 1u;
+            }
+        }
+        Vec3 n = (1. / best) * (p - q);
+        if (inside) {
+            const double back = norm(a.X - q);
+            if (!(back > 0.)) return false;
+            n = (1. / back) * (a.X - q);
+        }
+        // Each sub-sample stands for a cube of side s: the represented surfaces are s apart.
+        const double clearance = physics::dot(n, p - q) - s;
+        row = ContactRow();
+        row.rest = a.X;
+        row.normal = n;
+        row.gap = clearance - physics::dot(row.normal, u);
+        row.stiffness = k;
+        row.active = clearance < 0.;
+        return true;
+    }
+
+    double anatomy_stiffness(const Region& R) const {
+        const auto sp = scene->spacing();
+        const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+        double youngMax = 0.;
+        for (double E : R.in->youngPa) youngMax = std::max(youngMax, E);
+        double ratioSum = 0.;
+        for (double r : R.ratios) ratioSum += r;
+        return 25. * youngMax * (1. + ratioSum) * 1e-6 * s;   // N/mm
+    }
+
     void anatomy_rows(Region& R, const MaterialGrid& grid, double dt) {
         const double start = now_ms();
         R.anatomyRows = R.anatomyActive = 0;
@@ -2053,16 +2149,11 @@ struct Soft::Impl {
         const auto& labels = scene->labels();
         const auto sp = scene->spacing();
         const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
-        double youngMax = 0.;
-        for (double E : R.in->youngPa) youngMax = std::max(youngMax, E);
-        double ratioSum = 0.;
-        for (double r : R.ratios) ratioSum += r;
-        const double k = 25. * youngMax * (1. + ratioSum) * 1e-6 * s;   // N/mm
+        const double k = anatomy_stiffness(R);
         const auto other = [&](std::int64_t cell) {
             const auto label = labels[static_cast<std::size_t>(cell)];
             return label && R.slot[label] < 0 && !grid.owner(cell) && grid.mask(cell) != 0;
         };
-        const double cellMin = std::min({sp.x, sp.y, sp.z});
         const auto around = [&](const std::array<std::int64_t, 3>& c, std::int64_t r, auto&& visit) {
             for (std::int64_t di = -r; di <= r; ++di)
                 for (std::int64_t dj = -r; dj <= r; ++dj)
@@ -2089,65 +2180,17 @@ struct Soft::Impl {
                             const int x = ci * 4 + a, y = cj * 4 + b, z = ck * 4 + cc;
                             if (!bit(piece.bits, local(R, x, y, z))) continue;
                             const int sub = (a * 4 + b) * 4 + cc;
-                            const Vec3 X = grid.sample_centre(cell, sub);
-                            const auto emb = embed(R, X);
-                            if (emb.piece < 0) continue;
-                            const Vec3 u = displacement(R, emb);
-                            const Vec3 p = X + u;
-                            const Vec3 vox = scene->to_voxel(p);
-                            const std::array<std::int64_t, 3> at{static_cast<std::int64_t>(std::floor(vox.x + .5)),
-                                                                 static_cast<std::int64_t>(std::floor(vox.y + .5)),
-                                                                 static_cast<std::int64_t>(std::floor(vox.z + .5))};
+                            AnatomySample sample;
+                            sample.X = grid.sample_centre(cell, sub);
+                            sample.emb = embed(R, sample.X);
+                            if (sample.emb.piece < 0) continue;
+                            const Vec3 u = displacement(R, sample.emb);
                             if (!near && norm(u) < s) continue;
                             // The reach: the margin plus this tick's predicted travel (no tunnelling through thin
-                            // material in one tick), in whole cells around p.
-                            const double travel = norm(velocity(R, emb)) * dt;
-                            const auto reach = static_cast<std::int64_t>(std::ceil((ANATOMY_MARGIN_MM + travel) / cellMin));
-                            double best = std::numeric_limits<double>::infinity();
-                            Vec3 q;
-                            around(at, reach, [&](std::int64_t n) {
-                                if (!other(n)) return;
-                                const auto mask = grid.mask(n);
-                                for (int t = 0; t < GRID_SAMPLES; ++t)
-                                    if ((mask >> t) & 1u) {
-                                        const Vec3 y2 = grid.sample_centre(n, t);
-                                        const double d = norm(p - y2);
-                                        if (d < best) { best = d; q = y2; }
-                                    }
-                            });
-                            if (!(best - s < ANATOMY_MARGIN_MM + travel) || !(best > 0.)) continue;
-                            // Inside the other material (the sub-sample at p is retained there): push it back out the
-                            // way it came, toward its rest position; outside, away from the nearest sample.
-                            bool inside = false;
-                            {
-                                const std::array<std::int64_t, 3> c{static_cast<std::int64_t>(std::floor(vox.x + .5)),
-                                                                    static_cast<std::int64_t>(std::floor(vox.y + .5)),
-                                                                    static_cast<std::int64_t>(std::floor(vox.z + .5))};
-                                if (c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && c[0] < sh[0] && c[1] < sh[1] && c[2] < sh[2]) {
-                                    const auto there = cell_of(c[0], c[1], c[2]);
-                                    if (other(there)) {
-                                        const double f[3] = {vox.x + .5 - double(c[0]), vox.y + .5 - double(c[1]), vox.z + .5 - double(c[2])};
-                                        int idx[3];
-                                        for (int a2 = 0; a2 < 3; ++a2) idx[a2] = std::clamp(static_cast<int>(std::floor(f[a2] * GRID_N)), 0, GRID_N - 1);
-                                        inside = (grid.mask(there) >> ((idx[0] * GRID_N + idx[1]) * GRID_N + idx[2])) & 1u;
-                                    }
-                                }
-                            }
-                            Vec3 n = (1. / best) * (p - q);
-                            if (inside) {
-                                const double back = norm(X - q);
-                                if (!(back > 0.)) continue;
-                                n = (1. / back) * (X - q);
-                            }
-                            // Each sub-sample stands for a cube of side s: the represented surfaces are s apart.
-                            const double clearance = physics::dot(n, p - q) - s;
+                            // material in one tick).
+                            const double travel = norm(velocity(R, sample.emb)) * dt;
                             ContactRow row;
-                            row.rest = X;
-                            row.normal = n;
-                            row.gap = clearance - physics::dot(row.normal, u);
-                            row.stiffness = k;
-                            row.active = clearance < 0.;
-                            rows.push_back(row);
+                            if (anatomy_row(R, grid, sample, travel, k, row)) rows.push_back(row);
                         }
                     }
         }
@@ -2317,6 +2360,17 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     const auto* input = scene_->soft();
     if (!input) invalid("the scene has no soft-tissue input");
     impl_->scene = scene_;
+    {
+        const auto& a = scene_->affine();
+        M3 ata{};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                for (int r = 0; r < 3; ++r)
+                    ata[static_cast<std::size_t>(3 * i + j)] += a[static_cast<std::size_t>(4 * r + i)] * a[static_cast<std::size_t>(4 * r + j)];
+        double lam[3];
+        hex8::sym_eigen(ata, lam);
+        impl_->sigmaMin = std::sqrt(std::max(0., lam[0]));
+    }
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";

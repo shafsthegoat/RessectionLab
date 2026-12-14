@@ -3,6 +3,7 @@
 
   native_tick_trace.py PACKAGE --out OUT.json [--scenario idle|cut] [--ticks 80] [--top 40]
   native_tick_trace.py PACKAGE --out OUT.json --native [--seconds 6]
+  native_tick_trace.py RECORDING --out OUT.json --replay [--workers 4] [--permute] [--restore-at T] [--repeat 5]
 
 The gate (docs/current-status.md, Sandbox): zero Python calls and callbacks inside the complete physics tick on
 every participating thread; a Python caller waiting on one native call is allowed. Sampling is not evidence, so
@@ -26,6 +27,16 @@ Python call events per thread. It reports the tick thread's OS id, whether any P
 calls counted on it, the publisher's and the mailbox threads' counts (I/O, reported separately) and the runner's
 ``pythonEntries``; it exits 0 only when the tick thread's count is zero. It reports no timing beyond the tick
 percentiles of the traced run.
+
+``--replay`` is not a gate: it replays a native episode recorded in the app (``RESECTIONLAB_NATIVE_RECORD_DIR`` names a
+directory; ``physics_episode.py`` writes the scene's inputs, the baseline snapshot, the command log with the revision
+each command was applied at and the final digest) unpaced on this thread, tick by tick, timing each family as the
+runner does, and reports per tick and in aggregate (by phase: ``cut`` while a hand's goal drives an active tool,
+``idle`` otherwise) the family split and the soft family's per-region, per-stage report (topology, setup, projection,
+CG, rounds, iterations, elements, pieces, nodes, active contacts, whether the region solved or was at rest). It exits
+1 unless the replay ends on the recorded final digest. ``--workers``/``--permute`` set the solver's execution options
+(never state); ``--restore-at T`` snapshots the world after tick T and continues the log in a fresh world restored
+from that snapshot; ``--repeat N`` replays N times and reports the per-statistic medians.
 
 Scenarios run on a fork of the package's saved state, as ``tests/test_surgical_episode_tool_matrix.py`` opens it:
 ``idle`` advances with empty hands; ``cut`` (a prepared start with ``registered-site.json`` beside it) activates
@@ -233,6 +244,160 @@ def run_native(package, seconds):
         session.close()
 
 
+SOFT_STAGES = ('topology', 'setup', 'project', 'cg', 'step', 'fringe', 'prepare', 'wait')
+
+
+def _percentile(values, q):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, max(0, int(round(q / 100. * (len(ordered) - 1)))))]
+
+
+def _stats(values):
+    return {'n': len(values), 'p50': _percentile(values, 50), 'p95': _percentile(values, 95),
+            'max': max(values) if values else None, 'mean': sum(values) / len(values) if values else None}
+
+
+def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True):
+    """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest)."""
+    import pickle
+    import time
+    from resectionlab import physics_world
+    native = physics_world.module()
+    if native is None:
+        raise SystemExit('the native physics world is not available: ' + str(physics_world.unavailable_reason()))
+    recording = Path(recording)
+    meta = json.loads((recording / 'recording.json').read_text())
+    with open(recording / 'scene.pkl', 'rb') as stream:
+        inputs = pickle.load(stream)
+    scene = native.Scene(*inputs)
+    if scene.digest != meta['sceneDigest']:
+        raise SystemExit(f'scene digest {scene.digest} differs from the recorded {meta["sceneDigest"]}')
+    baseline = (recording / 'baseline.bin').read_bytes()
+    rate = float(meta['rateHz'])
+
+    def fresh(snapshot):
+        world = native.World(scene, meta['hands'], rate)
+        world.restore(snapshot)
+        if world.soft is not None:
+            world.soft.set_parameters({'workers': int(workers), 'permuteTasks': bool(permute)})
+        return world
+
+    world = fresh(baseline)
+    by_revision = {}
+    for revision, seq, command in meta['log']:
+        by_revision.setdefault(int(revision), []).append((int(seq), command))
+    publication = native.Publication()
+    regions = list(world.soft.regions) if world.soft is not None else []
+    ticks, stopped, full, last_goal = [], False, True, None
+    for revision in range(int(meta['revision']) + 1):
+        for seq, command in by_revision.get(revision, ()):
+            name = command['command']
+            if name == 'setGoal':
+                world.set_goal(command['goal'], seq)
+            elif name == 'cancelGoal':
+                world.cancel_goal(command['slot'], seq, command.get('reason', ''))
+            elif name == 'reset':
+                world.restore(baseline)
+                full = True
+            elif name == 'stop':
+                stopped = True
+                break
+        if stopped or revision == int(meta['revision']):
+            break
+        if restore_at is not None and revision == int(restore_at):
+            world = fresh(world.snapshot())
+            full = True
+        result, ms = world.tick_timed(publication, revision + 1, full)
+        publication.take()
+        full = False
+        # The phase: ``cut`` while the session drives a tool (a goal applied within the last second), else ``idle``.
+        if any(command['command'] == 'setGoal' for _, command in by_revision.get(revision, ())):
+            last_goal = revision
+        cutting = last_goal is not None and revision - last_goal < rate
+        row = {'tick': revision + 1, 'phase': 'cut' if cutting else 'idle', 'ms': ms,
+               'removed': sum(int(o.get('removedSubSamples') or 0) for o in result.get('outcomes', ()))}
+        if detail and world.soft is not None:
+            soft = []
+            for name in regions:
+                rep = world.soft.report(name)
+                soft.append({'region': name, 'solved': rep['solved'], 'atRest': rep['rounds'] == 0,
+                             'converged': rep['converged'], 'rounds': rep['rounds'],
+                             'iterations': rep['totalIterations'], 'roundIterations': rep['roundIterations'],
+                             'levels': rep['levels'], 'historyUsed': rep['historyUsed'],
+                             'initialResidual': rep['initialResidual'], 'elements': rep['elements'],
+                             'pieces': rep['pieces'], 'nodes': rep['nodes'], 'activeContacts': rep['activeContacts'],
+                             'contactRows': len(rep['contactForces']), 'anatomyRows': rep['anatomyRows'],
+                             'anatomyActive': rep['anatomyActive'], 'topologyChanged': rep['topologyChanged'],
+                             'installed': rep['installed'], 'settlePasses': rep['settlePasses'],
+                             'settleMs': rep['settleMs'], 'maxDisplacementMm': rep['maxDisplacementMm'],
+                             'anatomyMs': rep['anatomyMs'], 'attempts': rep.get('attempts', 1), 'ms': {k: rep['ms'][k] for k in SOFT_STAGES}})
+            row['soft'] = soft
+            if world.contact is not None:
+                row['contact'] = world.contact.timing()
+        ticks.append(row)
+    return ticks, world.digest(), meta['finalDigest']
+
+
+def summarize_replay(ticks):
+    phases = {}
+    for row in ticks:
+        for phase in (row['phase'], 'all'):
+            phases.setdefault(phase, []).append(row)
+    families = sorted({key for row in ticks for key in row['ms']} - {'tickMs'})
+    out = {}
+    for phase, rows in phases.items():
+        entry = {'ticks': len(rows), 'tickMs': _stats([r['ms']['tickMs'] for r in rows]),
+                 'families': {f: _stats([r['ms'].get(f, 0.) for r in rows]) for f in families},
+                 'over25ms': sum(1 for r in rows if r['ms']['tickMs'] > 25.)}
+        regions = {}
+        for r in rows:
+            for rep in r.get('soft', ()):
+                regions.setdefault(rep['region'], []).append(rep)
+        entry['regions'] = {name: {
+            'elements': _stats([x['elements'] for x in reps]), 'solvedTicks': sum(1 for x in reps if x['rounds']),
+            'iterations': _stats([x['iterations'] for x in reps if x['rounds']]),
+            'rounds': _stats([x['rounds'] for x in reps if x['rounds']]),
+            'activeContacts': _stats([x['activeContacts'] for x in reps]),
+            'ms': {k: _stats([x['ms'][k] for x in reps if x['rounds']]) for k in SOFT_STAGES}}
+            for name, reps in regions.items()}
+        out[phase] = entry
+    return out
+
+
+def run_replay(recording, workers, permute, restore_at, repeat):
+    runs = []
+    for _ in range(max(1, repeat)):
+        ticks, digest, recorded = replay_once(recording, workers, permute, restore_at)
+        runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks)})
+    import os
+    report = {'schema': 'resectionlab.native-replay.v1', 'recording': str(recording), 'workers': workers,
+              'permute': permute, 'restoreAt': restore_at, 'repeat': len(runs), 'loadAverage': os.getloadavg(),
+              'recordedDigest': recorded, 'digests': [r['digest'] for r in runs],
+              'matches': all(r['digest'] == recorded for r in runs)}
+    # Medians over runs of each phase/family statistic (the per-tick rows are those of the median-p95 run).
+    import statistics
+    phases = runs[0]['summary'].keys()
+    median = {}
+    for phase in phases:
+        fam = {}
+        for f in runs[0]['summary'][phase]['families']:
+            fam[f] = {q: statistics.median(r['summary'][phase]['families'][f][q] for r in runs)
+                      for q in ('p50', 'p95', 'max', 'mean')}
+        median[phase] = {'ticks': runs[0]['summary'][phase]['ticks'],
+                         'tickMs': {q: statistics.median(r['summary'][phase]['tickMs'][q] for r in runs)
+                                    for q in ('p50', 'p95', 'max', 'mean')},
+                         'over25ms': statistics.median(r['summary'][phase]['over25ms'] for r in runs),
+                         'families': fam}
+    report['median'] = median
+    order = sorted(range(len(runs)), key=lambda i: runs[i]['summary']['all']['tickMs']['p95'])
+    chosen = runs[order[len(order) // 2]]
+    report['summary'] = chosen['summary']
+    report['perTick'] = chosen['ticks']
+    return report
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('package', type=Path)
@@ -243,7 +408,21 @@ def main(argv=None):
     parser.add_argument('--native', action='store_true',
                         help='trace a native-world episode in this process (the Native gate on the resident world)')
     parser.add_argument('--seconds', type=float, default=6., help='--native: how long the episode runs')
+    parser.add_argument('--replay', action='store_true',
+                        help='replay a recorded native episode (the positional argument is its directory) unpaced')
+    parser.add_argument('--workers', type=int, default=4, help='--replay: soft solver workers (execution only)')
+    parser.add_argument('--permute', action='store_true', help='--replay: reversed task order (execution only)')
+    parser.add_argument('--restore-at', type=int, default=None,
+                        help='--replay: snapshot after this tick and continue in a fresh world restored from it')
+    parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
     args = parser.parse_args(argv)
+    if args.replay:
+        report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=1))
+        print(json.dumps({k: report[k] for k in ('matches', 'digests', 'recordedDigest', 'loadAverage', 'median')},
+                         indent=1))
+        return 0 if report['matches'] else 1
     if args.native:
         report = run_native(args.package, args.seconds)
         args.out.parent.mkdir(parents=True, exist_ok=True)

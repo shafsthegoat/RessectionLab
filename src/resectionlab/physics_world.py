@@ -166,7 +166,12 @@ def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     With ``material`` and a removal field in the engine, the scene also carries the material grid's inputs
     (``material_input``; ``cache`` names a directory for its scene-static pia table). With ``soft`` and the grid, it
     also carries the soft-tissue regions and the registered pial vertices (``soft_input``)."""
-    native = _required()
+    return _required().Scene(*scene_inputs(engine, material=material, cache=cache, soft=soft))
+
+
+def scene_inputs(engine, *, material=True, cache=None, soft=True):
+    """The positional arguments of ``native.Scene`` that ``scene_from_engine`` builds (plain Python and numpy values:
+    a recorded native session keeps them to rebuild the same scene without the engine)."""
     scene = engine.scene
     cutting = cutting_properties(engine)
     density = density_properties(engine)
@@ -180,8 +185,8 @@ def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     from .surgical_position import describe_position
     position = engine.state.get('patientPosition')
     gravity = None if position is None else describe_position(position)['gravityRasMPerS2']
-    return native.Scene(np.ascontiguousarray(scene.labels, dtype=np.uint16),
-                        np.ascontiguousarray(scene.affine, dtype=np.float64), regions, instruments, grid, tissue, gravity)
+    return (np.ascontiguousarray(scene.labels, dtype=np.uint16), np.ascontiguousarray(scene.affine, dtype=np.float64),
+            regions, instruments, grid, tissue, gravity)
 
 
 # --- unit P2b: the cutting family's parameters (physics/cutting.hpp) ---------------------------------------------------
