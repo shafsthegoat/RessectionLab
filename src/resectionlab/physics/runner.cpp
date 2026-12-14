@@ -78,8 +78,8 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time) : world_(std::move(
     first->worldTicks = world_->clock().ticks;
     first->simSeconds = world_->clock().seconds();
     for (int slot = LEFT; slot <= RIGHT; ++slot) first->hands[slot] = view_of(world_->hands().hand[slot], slot);
-    first->fields = world_->fields();
     frame_ = std::move(first);
+    publish_fields(0, true);
     if (real_time_) {
         running_ = true;
         thread_ = std::thread(&Runner::loop, this);
@@ -212,6 +212,8 @@ bool Runner::apply(std::vector<Item>& items) {
             case Command::Kind::Reset:
                 world_->restore(baseline_);
                 reset = true;
+                // The restored fields go out at once (a paused runner publishes them too) and in full.
+                publish_fields(revision_.load(), true);
                 break;
             case Command::Kind::Stop: stop = true; break;
         }
@@ -227,8 +229,9 @@ bool Runner::apply(std::vector<Item>& items) {
 void Runner::run_tick() {
     const auto t0 = clock::now();
     TickResult result = world_->tick();
-    const auto t1 = clock::now();
     const std::uint64_t revision = revision_.load() + 1;
+    publish_fields(revision, false);
+    const auto t1 = clock::now();
     const double rate = rate_;
     auto frame = std::make_shared<Frame>();
     frame->revision = revision;
@@ -237,7 +240,6 @@ void Runner::run_tick() {
     for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(world_->hands().hand[slot], slot);
     frame->outcomes = std::move(result.outcomes);
     frame->events = std::move(result.events);
-    frame->fields = world_->fields();
     frame->lastAppliedInputSeq = last_applied_;
     frame->tickMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     if (real_time_) {
@@ -268,6 +270,22 @@ void Runner::publish(std::shared_ptr<const Frame> frame) {
         frame_ = std::move(frame);
     }
     frame_cv_.notify_all();
+}
+
+void Runner::publish_fields(std::uint64_t revision, bool full) {
+    world_->publish(staging_, revision, full);
+    if (staging_.empty()) return;
+    std::lock_guard<std::mutex> lock(fields_mu_);
+    fields_.merge(staging_);
+}
+
+std::vector<FieldDelta> Runner::take_fields() {
+    Publication taken;
+    {
+        std::lock_guard<std::mutex> lock(fields_mu_);
+        std::swap(taken, fields_);
+    }
+    return taken.take();
 }
 
 std::shared_ptr<const Frame> Runner::frame() const {

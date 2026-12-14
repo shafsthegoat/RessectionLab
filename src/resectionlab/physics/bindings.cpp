@@ -2,6 +2,7 @@
 // that includes Python: it converts plain dicts, lists and NumPy arrays into the C++ inputs and copies results back.
 // Every call that can block releases the GIL; nothing here accepts a Python callable, so the tick thread never has
 // anything to call back into.
+#include <cstring>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -263,14 +264,62 @@ py::dict hand_dict(const HandView& v) {
     return d;
 }
 
-py::dict fields_dict(const std::vector<Field>& fields) {
+// One field delta as a dict of NumPy copies: keys int64 [n], rows [n, width] of the field's element type, deleted
+// int64 [m]. ``type`` is 'u32', 'i32', 'f32' or 'f64'.
+py::dict delta_dict(const FieldDelta& f) {
+    static const char* const names[] = {"u32", "i32", "f32", "f64"};
+    static const char* const formats[] = {"<u4", "<i4", "<f4", "<f8"};
     py::dict d;
-    for (const auto& f : fields) {
-        py::array_t<double> a(f.shape);
-        std::copy(f.data.begin(), f.data.end(), a.mutable_data());
-        d[py::str(f.name)] = a;
-    }
+    d["name"] = f.name;
+    d["type"] = names[static_cast<int>(f.type)];
+    d["width"] = f.width;
+    d["full"] = f.full;
+    d["revision"] = f.revision;
+    py::array_t<std::int64_t> keys(static_cast<py::ssize_t>(f.keys.size()));
+    std::copy(f.keys.begin(), f.keys.end(), keys.mutable_data());
+    d["keys"] = keys;
+    py::array rows(py::dtype(formats[static_cast<int>(f.type)]),
+                   std::vector<py::ssize_t>{static_cast<py::ssize_t>(f.keys.size()), static_cast<py::ssize_t>(f.width)});
+    if (!f.rows.empty()) std::memcpy(rows.mutable_data(), f.rows.data(), f.rows.size());
+    d["rows"] = rows;
+    py::array_t<std::int64_t> deleted(static_cast<py::ssize_t>(f.deleted.size()));
+    std::copy(f.deleted.begin(), f.deleted.end(), deleted.mutable_data());
+    d["deleted"] = deleted;
     return d;
+}
+
+py::list deltas_list(const std::vector<FieldDelta>& deltas) {
+    py::list out;
+    for (const auto& delta : deltas) out.append(delta_dict(delta));
+    return out;
+}
+
+RowType parse_row_type(const std::string& name) {
+    if (name == "u32") return RowType::U32;
+    if (name == "i32") return RowType::I32;
+    if (name == "f32") return RowType::F32;
+    if (name == "f64") return RowType::F64;
+    throw py::value_error("PUBLICATION_INVALID: row type");
+}
+
+// The keys (int64, ascending) and rows ([n, width] of the element type) of a publication call from Python.
+struct RowsArgument {
+    py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> keys;
+    py::array rows;
+    std::uint32_t width = 0;
+};
+
+RowsArgument parse_rows(RowType type, const py::object& keys, const py::object& rows) {
+    static const char* const formats[] = {"<u4", "<i4", "<f4", "<f8"};
+    RowsArgument out;
+    out.keys = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(keys);
+    out.rows = py::array::ensure(py::module_::import("numpy").attr("ascontiguousarray")(
+        rows, py::dtype(formats[static_cast<int>(type)])));
+    if (!out.keys || !out.rows || out.keys.ndim() != 1 || out.rows.ndim() != 2 ||
+        out.rows.shape(0) != out.keys.shape(0) || out.rows.shape(1) < 1)
+        throw py::value_error("PUBLICATION_INVALID: keys [n] and rows [n, width]");
+    out.width = static_cast<std::uint32_t>(out.rows.shape(1));
+    return out;
 }
 
 py::object frame_dict(const std::shared_ptr<const Frame>& f) {
@@ -287,7 +336,6 @@ py::object frame_dict(const std::shared_ptr<const Frame>& f) {
     for (const auto& e : f->events) events.append(event_dict(e));
     d["outcomes"] = outcomes;
     d["goalEvents"] = events;
-    d["fields"] = fields_dict(f->fields);
     d["lastAppliedInputSeq"] = f->lastAppliedInputSeq;
     d["tickMs"] = f->tickMs;
     d["behindTicks"] = f->behindTicks;
@@ -338,7 +386,7 @@ std::array<Hand, 2> parse_hands(py::object h) {
 }
 
 std::unique_ptr<World> make_world(const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz) {
-    return std::make_unique<World>(scene, parse_hands(hands), rate_hz);
+    return build_world(scene, parse_hands(hands), rate_hz);
 }
 
 NumericMap sorted_numbers(const py::dict& d, const std::set<std::string>& skip) {
@@ -457,6 +505,32 @@ PYBIND11_MODULE(_physics_cpp, m) {
         })
         .def_property_readonly("digest", &Scene::digest);
 
+    // The field store of the runner, exposed for tests of its merge rules and of the stream encoder.
+    py::class_<Publication>(m, "Publication")
+        .def(py::init<>())
+        .def("upsert", [](Publication& p, const std::string& name, const std::string& type, py::object keys,
+                          py::object rows, std::uint64_t revision) {
+                 const RowType t = parse_row_type(type);
+                 auto a = parse_rows(t, keys, rows);
+                 p.upsert(name, t, a.width, a.keys.data(), a.rows.data(), static_cast<std::size_t>(a.keys.size()),
+                          revision);
+             }, py::arg("name"), py::arg("type"), py::arg("keys"), py::arg("rows"), py::arg("revision") = 0)
+        .def("replace", [](Publication& p, const std::string& name, const std::string& type, py::object keys,
+                           py::object rows, std::uint64_t revision) {
+                 const RowType t = parse_row_type(type);
+                 auto a = parse_rows(t, keys, rows);
+                 p.replace(name, t, a.width, a.keys.data(), a.rows.data(), static_cast<std::size_t>(a.keys.size()),
+                           revision);
+             }, py::arg("name"), py::arg("type"), py::arg("keys"), py::arg("rows"), py::arg("revision") = 0)
+        .def("erase", [](Publication& p, const std::string& name, const std::string& type, std::uint32_t width,
+                         py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> keys,
+                         std::uint64_t revision) {
+                 p.erase(name, parse_row_type(type), width, keys.data(), static_cast<std::size_t>(keys.size()),
+                         revision);
+             }, py::arg("name"), py::arg("type"), py::arg("width"), py::arg("keys"), py::arg("revision") = 0)
+        .def("merge", [](Publication& p, Publication& newer) { p.merge(newer); })
+        .def("take", [](Publication& p) { return deltas_list(p.take()); });
+
     py::class_<World>(m, "World")
         .def(py::init(&make_world), py::arg("scene"), py::arg("hands") = py::none(),
              py::arg("rate_hz") = DEFAULT_RATE_HZ)
@@ -526,6 +600,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
         .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
         .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })
+        .def("take_fields", [](Runner& r) {
+            std::vector<FieldDelta> deltas;
+            {
+                py::gil_scoped_release release;
+                deltas = r.take_fields();
+            }
+            return deltas_list(deltas);
+        })
         .def("wait_frame", [](const Runner& r, std::uint64_t after, double timeout_s) {
             std::shared_ptr<const Frame> f;
             {

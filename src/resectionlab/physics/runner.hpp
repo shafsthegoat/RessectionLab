@@ -66,9 +66,8 @@ struct Frame {
     std::array<HandView, 2> hands;
     std::vector<Outcome> outcomes;
     std::vector<GoalEvent> events;
-    std::vector<Field> fields;
     std::int64_t lastAppliedInputSeq = 0;
-    double tickMs = 0.;
+    double tickMs = 0.;           // the whole tick: commands are outside, the world tick and its publication inside
     std::int64_t behindTicks = 0;
     double tickStartWall = 0., tickEndWall = 0.;   // steady-clock seconds since the runner started
     bool paused = false;
@@ -100,6 +99,9 @@ public:
     std::shared_ptr<const Frame> frame() const;
     // Blocks until a frame newer than ``after_revision`` exists, the runner stopped, or the timeout passed.
     std::shared_ptr<const Frame> wait_frame(std::uint64_t after_revision, double timeout_s) const;
+    // Every field change published since the last call, coalesced per field (the newest row of each key); the first
+    // call returns each field in full. Thread safe; holds the tick for the time of a pointer swap at most.
+    std::vector<FieldDelta> take_fields();
 
     // State of the world at a tick boundary (paced: taken by the tick thread between ticks).
     std::string snapshot();
@@ -128,6 +130,7 @@ private:
     bool apply(std::vector<Item>& items);   // returns true on stop
     void run_tick();
     void publish(std::shared_ptr<const Frame> frame);
+    void publish_fields(std::uint64_t revision, bool full);
     double since_start(clock::time_point t) const;
 
     std::unique_ptr<World> world_;
@@ -144,6 +147,10 @@ private:
     mutable std::condition_variable frame_cv_;
     std::shared_ptr<const Frame> frame_;
     bool stopped_ = false;   // under frame_mu_
+
+    std::mutex fields_mu_;
+    Publication fields_;     // pending for the reader, under fields_mu_
+    Publication staging_;    // the tick thread's own (no lock)
 
     mutable std::mutex log_mu_;   // command log and stats
     std::vector<LoggedCommand> log_;

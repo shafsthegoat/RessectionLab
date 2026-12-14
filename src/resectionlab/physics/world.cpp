@@ -62,10 +62,8 @@ TickResult World::tick() {
     return result;
 }
 
-std::vector<Field> World::fields() const {
-    std::vector<Field> out;
-    for (const auto& family : families_) family->fields(*this, out);
-    return out;
+void World::publish(Publication& out, std::uint64_t revision, bool full) {
+    for (auto& family : families_) family->publish(*this, out, revision, full);
 }
 
 std::string World::snapshot() const {
@@ -130,6 +128,14 @@ void World::restore(const std::string& bytes) {
         throw;
     }
     pending_ = HandsOutput();
+    for (auto& family : families_) family->restored(*this);
+}
+
+std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std::array<Hand, 2>& hands,
+                                   double rate_hz) {
+    auto world = std::make_unique<World>(std::move(scene), hands, rate_hz);
+    // Families register here, in the order of the tick (the order is part of the archive layout).
+    return world;
 }
 
 }  // namespace resectionlab::physics

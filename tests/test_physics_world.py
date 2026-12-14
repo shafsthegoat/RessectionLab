@@ -431,3 +431,40 @@ def test_engine_helpers_convert_scene_and_hands():
     assert world.hands()[0]['parameters'] == {'power': 1.}
     with pytest.raises(ValueError, match='PHYSICS_SCENE_INVALID'):
         native.Scene(labels, np.eye(4), [], [])   # label 7 without a material
+
+
+def test_publication_coalesces_rows_per_key_and_keeps_a_pending_full():
+    """The field store between the tick and the stream: the newest row of a key wins, a deletion removes a pending
+    row and is remembered, a re-upsert cancels the deletion, a full replacement drops what came before, and a reader
+    that takes finds the store empty. (publication.hpp; families publish through it on the tick thread.)"""
+    held, newer = native.Publication(), native.Publication()
+    held.upsert('wall', 'u32', [3, 5, 9], [[1, 1], [2, 2], [3, 3]], 1)
+    newer.upsert('wall', 'u32', [5, 7], [[20, 20], [40, 40]], 2)
+    newer.erase('wall', 'u32', 2, [9, 11], 2)
+    held.merge(newer)
+    assert newer.take() == []
+    held.upsert('moved', 'f64', [4], [[.5, -0., 2.]], 3)
+    held.upsert('wall', 'u32', [11], [[7, 7]], 3)          # the deleted key comes back
+    moved, wall = held.take()
+    assert (wall['name'], wall['type'], wall['width'], wall['full'], wall['revision']) == ('wall', 'u32', 2, False, 3)
+    assert wall['keys'].tolist() == [3, 5, 7, 11] and wall['rows'].tolist() == [[1, 1], [20, 20], [40, 40], [7, 7]]
+    assert wall['deleted'].tolist() == [9] and wall['rows'].dtype == np.dtype('<u4')
+    assert moved['rows'].dtype == np.dtype('<f8') and np.signbit(moved['rows'][0, 1])
+    assert held.take() == []
+    held.replace('wall', 'u32', [1], [[9, 9]], 4)
+    newer.upsert('wall', 'u32', [2], [[8, 8]], 5)
+    newer.erase('wall', 'u32', 2, [1, 6], 5)
+    held.merge(newer)
+    (wall,) = held.take()
+    assert wall['full'] and wall['keys'].tolist() == [2] and wall['deleted'].tolist() == []
+    with pytest.raises(ValueError):
+        held.upsert('wall', 'u32', [2, 2], [[0, 0], [0, 0]])
+    held.upsert('wall', 'u32', [1], [[0, 0]])
+    with pytest.raises(ValueError):
+        held.upsert('wall', 'f64', [1], [[0., 0.]])
+
+
+def test_a_runner_without_families_publishes_no_fields():
+    runner = native.Runner(_scene(), real_time=False)
+    runner.step(3)
+    assert runner.take_fields() == [] and 'fields' not in runner.frame()

@@ -10,7 +10,10 @@
 // Registering a family (later units): derive from ``Family``, give it a stable ``name()`` and ``version()``, implement
 // ``save``/``load`` of all its mutable state (the archive section around it is written by the world), and add it
 // with ``World::add_family`` before the first tick (the family list is part of the archive layout, so a snapshot only
-// restores into a world with the same families in the same order). Publish arrays through ``fields``.
+// restores into a world with the same families in the same order). ``build_world`` is where a family is registered,
+// in the fixed order of the tick. A family publishes what changed through ``publish`` (publication.hpp): typed keyed
+// rows written on the tick thread at the end of the tick; ``full`` asks for the whole field (the first publication
+// and the one after a restore). What a family remembers about what it has published is not state: never archive it.
 #pragma once
 
 #include <cstdint>
@@ -20,6 +23,7 @@
 
 #include "archive.hpp"
 #include "hands.hpp"
+#include "publication.hpp"
 #include "scene.hpp"
 
 namespace resectionlab::physics {
@@ -30,13 +34,6 @@ constexpr double DEFAULT_RATE_HZ = 40.;
 
 class World;
 
-// A published array (copied into each frame). ``shape`` is C order; ``data`` holds the product of ``shape`` values.
-struct Field {
-    std::string name;
-    std::vector<std::int64_t> shape;
-    std::vector<double> data;
-};
-
 class Family {
 public:
     virtual ~Family() = default;
@@ -46,7 +43,9 @@ public:
     virtual void load(Reader& r, std::uint32_t version) = 0;
     virtual void before_hands(World&, double /*dt*/) {}
     virtual void after_hands(World&, double /*dt*/) {}
-    virtual void fields(const World&, std::vector<Field>& /*out*/) const {}
+    // Called after ``load`` replaced the family's state (a restore or a reset): drop every derived cache.
+    virtual void restored(World&) {}
+    virtual void publish(World&, Publication& /*out*/, std::uint64_t /*revision*/, bool /*full*/) {}
 };
 
 struct Clock {
@@ -83,7 +82,21 @@ public:
     const Clock& clock() const { return clock_; }
     const Hands& hands() const { return hands_; }
     Hands& hands() { return hands_; }
-    std::vector<Field> fields() const;
+    // Stage what changed since the last publication into ``out`` (tick thread, end of the tick).
+    void publish(Publication& out, std::uint64_t revision, bool full);
+    // The registered family of this type, or nullptr.
+    template <class T>
+    T* find() {
+        for (auto& family : families_)
+            if (auto* typed = dynamic_cast<T*>(family.get())) return typed;
+        return nullptr;
+    }
+    template <class T>
+    const T* find() const {
+        for (const auto& family : families_)
+            if (const auto* typed = dynamic_cast<const T*>(family.get())) return typed;
+        return nullptr;
+    }
 
 private:
     void load(const std::string& bytes);
@@ -94,5 +107,9 @@ private:
     std::vector<std::unique_ptr<Family>> families_;
     HandsOutput pending_;   // command results waiting for the next tick's result (not state)
 };
+
+// The world of a scene with every family the scene has data for, registered in the fixed tick order.
+std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std::array<Hand, 2>& hands,
+                                   double rate_hz = DEFAULT_RATE_HZ);
 
 }  // namespace resectionlab::physics
