@@ -72,6 +72,7 @@
 #include <vector>
 
 #include "grid.hpp"
+#include "thermal.hpp"
 #include "world.hpp"
 
 namespace resectionlab::physics {
@@ -125,7 +126,7 @@ struct HandCut {
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 4;
+    static constexpr std::uint32_t VERSION = 5;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }
@@ -142,6 +143,9 @@ public:
     const HandCut& hand(int slot) const { return hands_.at(static_cast<std::size_t>(slot)); }
     const CutMaterial& material(std::uint16_t label) const { return materials_[label]; }
     double edge_radius(const InstrumentEntry* entry) const;
+
+    Thermal& thermal() { return thermal_; }
+    const Thermal& thermal() const { return thermal_; }
 
     // Ledgers.
     const std::map<std::int64_t, std::uint32_t>& lacerated() const { return lacerated_; }
@@ -187,6 +191,7 @@ private:
     bool published_ = false;
     std::vector<std::int64_t> changed_;
     Timing timing_;
+    Thermal thermal_;
 };
 
 }  // namespace resectionlab::physics

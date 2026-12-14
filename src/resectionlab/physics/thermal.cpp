@@ -1,0 +1,138 @@
+#include "thermal.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace resectionlab::physics {
+namespace {
+
+template<class Visit>
+void neighbours(const Scene& scene, const MaterialGrid& grid, std::int64_t cell, Visit visit) {
+    const auto ijk = grid.index(cell);
+    const auto& shape = scene.shape();
+    const std::int64_t stride[] = {shape[1]*shape[2], shape[2], 1};
+    for (int i = 0; i < 3; ++i) {
+        if (ijk[i] > 0) visit(cell - stride[i], i);
+        if (ijk[i]+1 < shape[i]) visit(cell + stride[i], i);
+    }
+}
+
+}  // namespace
+
+double Thermal::capacity(const Scene& scene) {
+    const auto h = scene.spacing();
+    return CAPACITY * h.x * h.y * h.z;
+}
+
+void Thermal::pulse(std::int64_t cell, double joules) {
+    work += joules;
+    cells[cell].joules += joules;
+}
+
+void Thermal::deposit(const Scene& scene, const MaterialGrid& grid, std::int64_t cell, double workJ, double fraction) {
+    work += workJ;
+    chips += (1. - fraction) * workJ;
+    std::int64_t wall[7];
+    int count = 0;
+    auto collect = [&](std::int64_t c, int) {
+        if (grid.mask(c) && !grid.owner(c)) wall[count++] = c;
+    };
+    collect(cell, 0);
+    neighbours(scene, grid, cell, collect);
+    if (!count) outflow += fraction * workJ;
+    for (int i = 0; i < count; ++i) cells[wall[i]].joules += fraction * workJ / count;
+}
+
+void Thermal::advance(World& world, const Scene& scene, double dt) {
+    if (cells.empty()) return;
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto h = scene.spacing();
+    const double inv[] = {1./(h.x*h.x), 1./(h.y*h.y), 1./(h.z*h.z)};
+    // Explicit conservative six-face exchange. Subdivide to keep the central weight >= 0.1.
+    const int steps = std::max(1, int(std::ceil(2.*ALPHA*dt*(inv[0]+inv[1]+inv[2])/.9)));
+    const double step = dt / steps, cap = capacity(scene);
+    std::vector<std::pair<Vec3, double>> irrigation;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        const auto& hand = world.hands().hand[slot];
+        if (hand.inserted) for (const auto& [key, x] : hand.parameters)
+            if (key == "irrigation" && x > 0.) irrigation.emplace_back(world.tool_pose(slot).position, std::min(1., x));
+    }
+    for (int j = 0; j < steps; ++j) {
+        std::map<std::int64_t, double> next;
+        for (auto& [cell, c] : cells) {
+            if (!c.joules) continue;
+            if (!grid.mask(cell) || grid.owner(cell)) {
+                // A removed or detached cell carries its previous heat out of the fixed domain.
+                chips += c.joules;
+                c.joules = 0.;
+                continue;
+            }
+            const double start = c.joules;
+            double remainder = start;
+            neighbours(scene, grid, cell, [&](std::int64_t other, int axis) {
+                if (!grid.mask(other) || grid.owner(other)) return;  // insulated cut surface
+                const double transfer = ALPHA * step * inv[axis] * start;
+                remainder -= transfer;
+                next[other] += transfer;
+            });
+            next[cell] += remainder;
+        }
+        for (const auto& [cell, energy] : next) {
+            if (energy < 1e-5 * cap) {
+                outflow += energy;   // discarded tail of the tracked region
+                auto it = cells.find(cell);
+                if (it != cells.end()) it->second.joules = 0.;
+                continue;
+            }
+            double rate = COOL;
+            if (!irrigation.empty()) {
+                const auto ijk = grid.index(cell);
+                const Vec3 p = scene.to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])});
+                for (const auto& [tip, flow] : irrigation)
+                    if (norm(p - tip) <= 5.) rate += WET * flow;
+            }
+            auto& c = cells[cell];
+            c.joules = energy * std::exp(-step * rate);
+            cooled += energy - c.joules;
+            const double temp = AMBIENT + c.joules / cap;
+            c.degreeSeconds += step * (temp - AMBIENT);
+            if (temp >= 47.) c.seconds47 += step;
+            peak = std::max(peak, temp);
+            peakDose = std::max(peakDose, c.degreeSeconds);
+            peakSeconds47 = std::max(peakSeconds47, c.seconds47);
+        }
+    }
+}
+
+void Thermal::publish(const Scene& scene, Publication& out, std::uint64_t revision) const {
+    std::vector<std::int64_t> keys;
+    std::vector<double> rows;
+    const double cap = capacity(scene);
+    for (const auto& [cell, c] : cells) if (c.joules > 0.) {
+        keys.push_back(cell);
+        rows.insert(rows.end(), {AMBIENT + c.joules / cap, c.degreeSeconds, c.seconds47});
+    }
+    out.replace(FIELD_THERMAL, RowType::F64, 3, keys.data(), rows.data(), keys.size(), revision);
+}
+
+void Thermal::save(Writer& w) const {
+    for (double x : {work, chips, outflow, cooled, peak, peakDose, peakSeconds47}) w.f64(x);
+    w.u64(cells.size());
+    for (const auto& [cell, c] : cells) {
+        w.i64(cell);
+        w.f64(c.joules);
+        w.f64(c.degreeSeconds);
+        w.f64(c.seconds47);
+    }
+}
+
+void Thermal::load(Reader& r) {
+    for (auto* x : {&work, &chips, &outflow, &cooled, &peak, &peakDose, &peakSeconds47}) *x = r.f64();
+    cells.clear();
+    for (auto n = r.count(32); n; --n) {
+        const auto cell = r.i64();
+        cells[cell] = {r.f64(), r.f64(), r.f64()};
+    }
+}
+
+}  // namespace resectionlab::physics

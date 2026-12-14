@@ -211,3 +211,56 @@ def test_d1_frozen_reference():
     gate = cut.CASES['D1']['tolerance']['resolution_change_percent_max']/100
     print('Resolution', delta, 'PASS' if delta.max() <= gate else 'FAIL')
     assert lo <= metrics[0][0] <= hi and delta.max() <= gate
+
+
+def fields(w):
+    pub = native.Publication()
+    w.publish(pub, 1, True)
+    return {d['name']: d for d in pub.take()}
+
+
+def balance(w):
+    ledger = w.cutting.heat()
+    actual = sum(ledger[k] for k in ('chipsJ', 'storedJ', 'cooledJ', 'conductedOutJ'))
+    assert ledger['workJ'] > 0. and actual == pytest.approx(ledger['workJ'], rel=.01)
+    return ledger
+
+
+def test_point_source_against_infinite_medium():
+    # Place boundaries nearly four standard deviations away. Include the same exponential sink.
+    n, h, t, joules = 25, .5, 5., .1
+    scene = specimen(tool(), [(n*h, SYNTH)], spacing=h, extent=(n*h, n*h))
+    w = native.World(scene, rate_hz=10.)
+    w.heat_pulse(n**3//2, joules)
+    for _ in range(round(t*w.rate_hz)):
+        w.tick()
+    field = fields(w)['temperatureV1']
+    centres = np.array(np.unravel_index(field['keys'], (n,)*3)).T
+    r2 = np.sum(((centres - n//2) * h)**2, axis=1)
+    ref = joules * np.exp(-r2/(4*.238*t) - .02*t) / (.002268 * (4*PI*.238*t)**1.5)
+    error = np.max(np.abs(field['rows'][:, 0] - 37. - ref))/ref.max()
+    print('point source max error/peak', error, balance(w))
+    assert error < .05
+
+
+def test_temperature_dose_irrigation_and_checkpoint():
+    metrics = []
+    scene = specimen(tool(), [(6., SYNTH)], spacing=1.)
+    for wet in (0., 1.):
+        w = start(scene, [0., 0., 1.25], wet=wet)
+        advance(w, (0., 0., -2.), 40)
+        snap = w.snapshot()
+        advance(w, (0., 0., -2.), 40)
+        metrics.append(balance(w))
+        assert metrics[-1]['workJ'] == pytest.approx(w.cutting.hand('right')['rotaryWorkJ'])
+        temp = fields(w)['temperatureV1']['rows']
+        assert np.all(temp[:, 0] > 37.) and temp[:, 1].max() > 0.
+        digest = w.digest()
+        w.restore(snap)
+        advance(w, (0., 0., -2.), 40)
+        assert w.digest() == digest
+    print('dry and irrigated', metrics)
+    dry, wet = metrics
+    assert dry['peakC'] > wet['peakC'] > 37.
+    assert dry['peakDegreeSeconds'] > wet['peakDegreeSeconds'] > 0.
+    assert dry['peakSeconds47'] > 0.

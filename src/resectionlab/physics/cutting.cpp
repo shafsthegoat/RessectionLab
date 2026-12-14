@@ -221,6 +221,7 @@ double Cutting::edge_radius(const InstrumentEntry* entry) const {
 
 // --- state ----------------------------------------------------------------------------------------------------------
 void Cutting::save(Writer& w) const {
+    thermal_.save(w);
     for (const auto& h : hands_) h.save(w);
     w.u64(lacerated_.size());
     for (const auto& [cell, cause] : lacerated_) {
@@ -244,6 +245,12 @@ void Cutting::save(Writer& w) const {
 
 void Cutting::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: cutting version");
+    Thermal thermal;
+    if (version >= 5) {
+        thermal.load(r);
+        for (const auto& [cell, c] : thermal.cells)
+            if (cell < 0 || std::size_t(cell) >= scene_->labels().size() || !(c.joules >= 0.)) invalid("thermal cell");
+    }
     std::array<HandCut, 2> hands;
     for (auto& h : hands) h.load(r, version);
     std::map<std::int64_t, std::uint32_t> lacerated;
@@ -266,6 +273,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
         const auto kind = static_cast<std::int32_t>(r.i64());
         byKind[kind] = r.u64();
     }
+    thermal_ = std::move(thermal);
     hands_ = hands;
     lacerated_ = std::move(lacerated);
     vesselCut_ = std::move(vessel);
@@ -281,6 +289,7 @@ void Cutting::restored(World&) {
 }
 
 void Cutting::publish(World&, Publication& out, std::uint64_t revision, bool full) {
+    if (full || !published_ || !thermal_.cells.empty()) thermal_.publish(*scene_, out, revision);
     auto row_of = [&](std::int64_t cell, std::uint32_t* row) {
         const auto it = lacerated_.find(cell);
         row[0] = it == lacerated_.end() ? 0u : it->second;
@@ -1215,6 +1224,7 @@ void Cutting::after_families(World& world, double dt) {
     timing_.fragmentationMs = now_ms() - t;
     t = now_ms();
     failure(world);
+    thermal_.advance(world, *scene_, dt);
     timing_.failureMs = now_ms() - t;
     // A tool with a law that removed nothing says why: nothing in its reach, or a load below what the material needs.
     const auto* contact = world.find<Contact>();

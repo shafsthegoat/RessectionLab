@@ -129,7 +129,7 @@ SHARP_FORMS = ('blade-heel', 'blade-point', 'scissor-edge')
 ROTARY_DRIVES = {
     form: {key: (value, 'assumed-research: regulated spindle, equivalent straight edges, P4a')
            for key, value in dict(rotaryRevision=1, spindleRpm=rpm, motorPowerW=power,
-                                  stallTorqueNmm=torque, fluteCount=z).items()}
+                                  stallTorqueNmm=torque, fluteCount=z, heatFraction=.5).items()}
     for form, rpm, power, torque, z in [('fluted-burr', 60000., 60., 30., 2),
                                         ('side-cutter', 60000., 60., 30., 2)]
 }

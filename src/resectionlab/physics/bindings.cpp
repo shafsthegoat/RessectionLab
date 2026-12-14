@@ -1637,6 +1637,16 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["vesselWall"] = m.vessel;
                 return d;
             })
+            .def("heat", [](const Cutting& c) {
+                const auto& t = c.thermal();
+                double stored = 0.;
+                for (const auto& [cell, row] : t.cells) stored += row.joules;
+                py::dict d;
+                d["workJ"] = t.work; d["chipsJ"] = t.chips; d["cooledJ"] = t.cooled;
+                d["conductedOutJ"] = t.outflow; d["storedJ"] = stored; d["peakC"] = t.peak;
+                d["peakDegreeSeconds"] = t.peakDose; d["peakSeconds47"] = t.peakSeconds47;
+                return d;
+            })
             .def("ledger", [](const Cutting& c) {
                 py::dict d, lac, label, flag, kind;
                 for (const auto& [cell, cause] : c.lacerated()) lac[py::int_(cell)] = cause;
@@ -1657,6 +1667,12 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["failureMs"] = t.failureMs; d["candidates"] = t.candidates;
                 return d;
             });
+        world_class.def("heat_pulse", [](World& w, std::int64_t cell, double joules) {
+            const auto* grid = w.find<MaterialGrid>();
+            if (!grid || !grid->valid(cell) || !grid->mask(cell) || !std::isfinite(joules) || !(joules > 0.))
+                throw py::value_error("PHYSICS_THERMAL_INVALID: pulse");
+            w.find<Cutting>()->thermal().pulse(cell, joules);
+        });
         world_class.def_property_readonly("cutting", [](World& w) { return w.find<Cutting>(); },
                                           py::return_value_policy::reference_internal);
         m.def("tool_solids", [](const Scene& scene, const std::string& instrument, py::dict pose, double aperture) {

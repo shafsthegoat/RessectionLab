@@ -240,7 +240,13 @@ void Cutting::rotary(World& world, int slot) {
         return;
     }
     report.law = "rotaryCutter";
-    book(world, slot, edits_of(std::move(taken)), CAUSE_ROTARY, static_cast<int>(ToolFlag::RotaryCutter));
+    const auto edits = edits_of(std::move(taken));
+    book(world, slot, edits, CAUSE_ROTARY, static_cast<int>(ToolFlag::RotaryCutter));
+    const double fraction = std::clamp(value(entry->numbers, "heatFraction"), 0., 1.);
+    for (const auto& edit : edits) {
+        const auto energy = materials_[grid.label(edit.cell)].energy * volume * __builtin_popcountll(edit.bits);
+        thermal_.deposit(*scene_, grid, edit.cell, energy, fraction);
+    }
 }
 
 }  // namespace resectionlab::physics
