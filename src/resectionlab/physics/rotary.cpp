@@ -1,5 +1,17 @@
 // Phase-averaged mechanistic cutting in RAS mm, N, s. The sampling lattice records occupancy.
 // Cutting force is integrated on the engaged flutes, independent of how many centres crossed this tick.
+//
+// The instrument's ``rotaryRevision`` selects the thrust law (one law; tools differ only by geometry numbers):
+// 1 (P4a, kept for recorded scenes): thrust = sum z Kf h0 (h/h0)^p dL, the chip area's radial width dL
+//   with no projection of the edge force onto the feed.
+// 2 (Q3): the edge's normal force K h dL acts along the cutting profile's normal and only its component along the
+//   feed is thrust: thrust = sum z Kf h0 (h/h0)^p dL (n_profile . feed). The profile is the tool's radius profile at
+//   its end: a ball (normal of the round envelope, n . axis = cos theta, which integrates to pi R / 4 on a full
+//   plunge) or, with ``pointAngleDeg`` > 0, a conical point of half angle kappa (n . axis = sin kappa: a twist drill's
+//   lips give Kf f R sin kappa per revolution). A drill point with a chisel edge (``pointAreaMm2`` > 0, the projected
+//   area of its web) adds the indentation thrust H A (n_axis . feed) of the label's ``indentationHardnessMPa`` while
+//   material is under its apex; that term does not depend on feed or speed. A burr has no chisel edge (area 0).
+//   Removal still follows the capsule envelope; the point profile enters the force only.
 #include "cutting.hpp"
 #include "contact.hpp"
 
@@ -18,13 +30,16 @@ double value(const NumericMap& p, const char* key) {
 struct Engagement {
     // Integral of projected area and its first inverse radial moment (effective edge length).
     double area = 0., length = 0.;
+    double thrustLength = 0.;   // revision 2: sum of dL (n_profile . feed)
+    double point = 0.;          // revision 2: chisel area under material times (axis . feed), mm^2
 };
 
 // At radius r an element sweeps circumference 2 pi r. Its angle-averaged chip area on one
 // flute is dA_projected / (2 pi r) times feed per tooth. For a full axial cut the effective
 // length integrates to R. For a side flute engaged over half its circumference it is L/pi.
+// kappa: half angle of a conical point (radians, 0: the round envelope's own normal is the profile).
 template<class Probe>
-void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, Probe probe) {
+void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, double kappa, Probe probe) {
     const double R = cap.radius, L = norm(cap.b - cap.a);
     const Vec3 e = unit(cross(axis, std::fabs(axis.z) < .9 ? Vec3{0,0,1} : Vec3{1,0,0}));
     const Vec3 f = cross(axis, e);
@@ -34,18 +49,19 @@ void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, Probe probe) {
     for (int j = 0; j < az; ++j) {
         const double phi = (j + .5) * 2. * M_PI / az;
         const Vec3 radial = e * std::cos(phi) + f * std::sin(phi);
-        auto sample = [&](Vec3 p, Vec3 n, double ds, double r) {
+        auto sample = [&](Vec3 p, Vec3 n, Vec3 profile, double ds, double r) {
             const double width = ds * dot(n, dir) / az;
-            if (width > 0.) probe(p, n, width, 2. * M_PI * r * width);
+            if (width > 0.) probe(p, n, width, 2. * M_PI * r * width, std::max(0., dot(profile, dir)));
         };
         for (int i = 0; i < slices; ++i)
-            sample(cap.a + (cap.b - cap.a) * ((i + .5) / slices) + radial * R, radial, L / slices, R);
+            sample(cap.a + (cap.b - cap.a) * ((i + .5) / slices) + radial * R, radial, radial, L / slices, R);
         // Round envelope of the working part. A side edge has no end feed.
         for (int i = 0; i < rows; ++i) {
             const double step = .5 * M_PI / rows, theta = (i + .5) * step;
             for (int sign : {-1, 1}) {
                 const Vec3 n = radial * std::sin(theta) + axis * (sign * std::cos(theta));
-                sample((sign > 0 ? cap.b : cap.a) + R * n, n, R * step, R * std::sin(theta));
+                const Vec3 profile = kappa > 0. ? radial * std::cos(kappa) + axis * (sign * std::sin(kappa)) : n;
+                sample((sign > 0 ? cap.b : cap.a) + R * n, n, profile, R * step, R * std::sin(theta));
             }
         }
     }
@@ -57,7 +73,12 @@ void Cutting::rotary(World& world, int slot) {
     const auto& hand = world.hands().hand[slot];
     if (!hand.inserted) return;
     const auto* entry = scene_->instrument(hand.instrument);
-    if (!entry || value(entry->numbers, "rotaryRevision") != 1.) return;
+    const double revision = entry ? value(entry->numbers, "rotaryRevision") : 0.;
+    if (revision != 1. && revision != 2.) return;
+    const bool projected = revision == 2.;
+    const double pointDeg = projected ? value(entry->numbers, "pointAngleDeg") : 0.;
+    const double kappa = pointDeg > 0. && pointDeg < 180. ? .5 * pointDeg * M_PI / 180. : 0.;
+    const double pointArea = projected ? std::max(0., value(entry->numbers, "pointAreaMm2")) : 0.;
     bool driven = hand.active;
     for (const auto& o : world.pending().outcomes)
         if (o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused") driven = true;
@@ -99,7 +120,7 @@ void Cutting::rotary(World& world, int slot) {
         edges.push_back(i);
         radius = std::max(radius, cap.radius);
         segments.emplace_back(cap.a, cap.b);
-        integrate(cap, axis, feed, h, [&](Vec3 p, Vec3 n, double length, double area) {
+        integrate(cap, axis, feed, h, kappa, [&](Vec3 p, Vec3 n, double length, double area, double along) {
             std::int64_t cell;
             int sub;
             // Look past a half sample for the uncut side, including a first encounter in this tick.
@@ -108,7 +129,17 @@ void Cutting::rotary(World& world, int slot) {
             auto& e = engagement[grid.label(cell)];
             e.length += length;
             e.area += area;
+            e.thrustLength += length * along;
         });
+        // The chisel edge at the apex indents whatever lies under it, against the feed's axial component.
+        const double axial = dot(axis, dir);
+        if (pointArea > 0. && !side && axial > 0.) {
+            const Vec3 apex = cap.b + axis * cap.radius;
+            std::int64_t cell;
+            int sub;
+            if (lookup(grid, apex + axis * (.55 * h), &cell, &sub) || lookup(grid, apex + dir * travel, &cell, &sub))
+                engagement[grid.label(cell)].point += pointArea * axial;
+        }
     }
     if (edges.empty()) return;
     const auto points = gather(world, segments, radius + travel + 2. * h);
@@ -129,7 +160,9 @@ void Cutting::rotary(World& world, int slot) {
         const double chip = v / (hz * z);
         for (const auto& [label, e] : engagement) {
             const auto& m = materials_[label];
-            if (m.energy > 0.) force += e.length * z * m.feedMPa * .05 * std::pow(chip / .05, m.exponent);
+            if (!(m.energy > 0.)) continue;
+            force += (projected ? e.thrustLength : e.length) * z * m.feedMPa * .05 * std::pow(chip / .05, m.exponent);
+            if (projected) force += m.pointMPa * e.point;
         }
         return std::min(force, cost);
     };
@@ -148,7 +181,8 @@ void Cutting::rotary(World& world, int slot) {
             else hi = d;
         }
     } else lo = travel;
-    const double force = thrust(lo / dt);
+    // Revision 2: a point term that the hand cannot overcome holds the tool; the reaction is the hand's push.
+    const double force = projected ? std::min({thrust(lo / dt), k.forceCap, k.stiffness * (gap - lo)}) : thrust(lo / dt);
     // A sub-sample crossing books a whole chip. Under a small motor cap stop *before*
     // an unpaid slice, carrying only work spent partway through that slice.
     double work = 0.;

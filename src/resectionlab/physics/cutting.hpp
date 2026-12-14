@@ -87,7 +87,7 @@ constexpr const char* BELOW_CUTTING_LOAD = "BELOW_CUTTING_LOAD";
 
 struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
-    double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0.;
+    double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0., pointMPa = 0.;
     std::int32_t kind = -1;
     bool edgeCuttable = false, punctures = false, vessel = false;
 };

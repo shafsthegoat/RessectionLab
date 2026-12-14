@@ -1,4 +1,7 @@
-"""P4a. Numerical checks use synthetic coupons. The held-out experiment requires explicit opt-in."""
+"""P4a and Q3 (rotary revision 2). Numerical checks use synthetic coupons. The held-out experiment requires explicit
+opt-in. Q3 changed the expectations of ``test_full_engagement_and_work`` and ``test_last_lamina_failure`` (a ball end's
+thrust is now the feed component of the edge's normal force, pi/4 of revision 1's on a full plunge; revision 1 stays
+checked) and replaced the revision-1 fit in ``test_calibration_reproduction``."""
 import math
 import os
 import re
@@ -74,11 +77,13 @@ def plunge(v=3., radius=1.25, material=SYNTH, on=True, **drive):
     return w, advance(w, (0., 0., -v), int(4. * w.rate_hz / v))
 
 
-@pytest.mark.parametrize('radius,feed,rpm', [(1.25, 3., 60000), (1.25, 6., 60000), (1.25, 3., 30000), (2., 3., 60000)])
-def test_full_engagement_and_work(radius, feed, rpm):
-    w, rows = plunge(feed, radius, spindleRpm=rpm)
+@pytest.mark.parametrize('radius,feed,rpm,revision', [(1.25, 3., 60000, 2), (1.25, 6., 60000, 2), (1.25, 3., 30000, 2),
+                                                      (2., 3., 60000, 2), (1.25, 3., 60000, 1)])
+def test_full_engagement_and_work(radius, feed, rpm, revision):
+    w, rows = plunge(feed, radius, spindleRpm=rpm, rotaryRevision=revision)
     r = rows[-1]
-    expected = 500 * radius * feed / (rpm/60)
+    # Revision 2 projects the normal edge force on the feed: integral of R cos^2 over the ball's quarter arc, pi R / 4.
+    expected = 500 * radius * feed / (rpm/60) * (PI/4 if revision == 2 else 1.)
     assert r['thrustN'] == pytest.approx(expected, rel=.03)
     assert r['chipMm'] == pytest.approx(feed / (2 * rpm/60), rel=.001)
     assert r['torqueNmm'] == pytest.approx((250 * PI * radius**2 - expected)*feed / (2*PI*rpm/60), rel=.03)
@@ -160,18 +165,83 @@ def test_side_kerf_width_and_cost(angle, tilt):
     assert b['rotaryWorkJ'] - a['rotaryWorkJ'] == pytest.approx(.25*volume, rel=.05)
 
 
-def test_calibration_reproduction():
-    # Approximate centres read from Ein-Afshar Fig. 3, nearest 5 N except 138.
+# D2, Ein-Afshar 2020 (manifest amendment of P4a): approximate centres read from Fig. 3, nearest 5 N except 138; 900 rpm,
+# two-flute bits. Methods: "The point and helix angles were 80 and 35 degrees as well as 70 and 25 degrees,
+# respectively" for the 3.2 and 2.5 mm bits (point 80 deg for 3.2 mm, 70 deg for 2.5 mm).
+D2_FEEDS = np.arange(.5, 3.1, .5)
+D2_READINGS = {2.5: np.array([190, 200, 230, 265, 275, 320.]), 3.2: np.array([55, 75, 138, 210, 215, 245.])}
+D2_POINT_DEG = {2.5: 70., 3.2: 80.}
+# The one reading the frozen law cannot meet within 20 %: the 3.2 mm bit at 1 mm/s (75 N, +20.7 %).
+D2_MISSES = {(3.2, 1.)}
+
+
+def d2_fit():
+    """Revision 2 on D2 only: F = A_bit + Kf f_rev R sin(kappa), p = 1, least squares of the relative errors."""
     from scipy.optimize import least_squares
-    chip = np.tile(np.arange(.5, 3.1, .5) / 30, 2)
+    frev = np.tile(D2_FEEDS, 2) / 15.
     radius = np.repeat([1.25, 1.6], 6)
-    measured = np.array([190, 200, 230, 265, 275, 320, 55, 75, 138, 210, 215, 245])
-    fit = least_squares(lambda x: 2*radius*.05*x[0]*(chip/.05)**x[1] - measured, [1000., .5])
+    sk = np.repeat([math.sin(math.radians(D2_POINT_DEG[d] / 2)) for d in (2.5, 3.2)], 6)
+    bit = np.repeat([0, 1], 6)
+    measured = np.concatenate([D2_READINGS[2.5], D2_READINGS[3.2]])
+    law = lambda x: np.where(bit == 0, x[0], x[1]) + x[2] * frev * radius * sk
+    fit = least_squares(lambda x: law(x) / measured - 1, [150., 20., 1000.], xtol=1e-14, ftol=1e-14, gtol=1e-14)
+    return fit.x, (law(fit.x) / measured - 1) * 100
+
+
+def d2_bit(diameter):
+    """The D2 bit as a rotary instrument of revision 2: conical point, chisel area A_bit / H, two flutes, 900 rpm. The
+    machine imposed the feed, so the drive limits are lifted (power and stall torque are not in the source)."""
+    x, _ = d2_fit()
+    # a plain float: the scene binding takes only Python numbers in an instrument entry (numpy scalars are dropped)
+    area = float(x[0 if diameter == 2.5 else 1] / cut.params("bone")["indentationHardnessMPa"])
+    return tool(diameter / 2, spindleRpm=900., pointAngleDeg=D2_POINT_DEG[diameter], pointAreaMm2=area,
+                motorPowerW=1e4, stallTorqueNmm=1e6)
+
+
+def d2_world(diameter, feed, rate=40, spacing=.5):
+    """Maximum thrust of the D2 bit plunged at ``feed`` into a cortical block with the bone class's numbers."""
+    w = start(specimen(d2_bit(diameter), [(8., cut.params('bone'))], spacing=spacing), [0., 0., diameter / 2], hz=rate)
+    rows = advance(w, (0., 0., -feed), int((diameter / 2 + 1.5) / feed * rate))
+    return max(r['thrustN'] for r in rows)
+
+
+def test_calibration_reproduction():
+    x, errors = d2_fit()
     coeff = cut.params('bone')
-    assert fit.x == pytest.approx([coeff['feedCoefficientMPa'], coeff['chipExponent']], rel=5e-6)
+    assert coeff['chipExponent'] == 1.
+    assert x[2] == pytest.approx(coeff['feedCoefficientMPa'], rel=5e-6)
+    print('D2 fit: point thrust 2.5 / 3.2 mm', x[:2], 'N, Kf', x[2], 'MPa; errors by reading %', np.round(errors, 1))
+    readings = [(d, f) for d in (2.5, 3.2) for f in D2_FEEDS]
+    assert {r for r, e in zip(readings, errors) if abs(e) > 20.} == D2_MISSES
     energy = (2*PI*np.array([41.2, 24.2])/(110./np.array([1000, 1500])) + [20.07, 12.34])/(PI*1.25**2)
     assert energy.mean()/1000 == pytest.approx(coeff['specificCuttingEnergyJPerMm3'], rel=1e-5)
-    print('D2 calibration RMS N', np.mean(fit.fun**2)**.5)
+
+
+@pytest.mark.parametrize('diameter', [2.5, 3.2])
+def test_d2_through_the_world(diameter):
+    """The world's law, with the bit's geometry numbers only, gives the closed form at each D2 feed."""
+    x, _ = d2_fit()
+    a = x[0 if diameter == 2.5 else 1]
+    for feed, measured in zip(D2_FEEDS, D2_READINGS[diameter]):
+        closed = a + x[2] * feed / 15. * diameter / 2 * math.sin(math.radians(D2_POINT_DEG[diameter] / 2))
+        sim = d2_world(diameter, feed)
+        print(f'[D2 world] {diameter} mm at {feed} mm/s: {sim:.2f} N (closed form {closed:.2f}, reading {measured:.0f}, '
+              f'error {(sim / measured - 1) * 100:+.1f} %)')
+        assert sim == pytest.approx(closed, rel=.02)
+
+
+def test_point_term_holds_a_weak_push_and_is_absent_on_a_burr():
+    material = cut.params('bone')
+    drill = tool(1., spindleRpm=900., pointAngleDeg=90., pointAreaMm2=.05, motorPowerW=1e4, stallTorqueNmm=1e6,
+                 couplingForceCapN=.8 * .05 * material['indentationHardnessMPa'])
+    w = start(specimen(drill, [(4., material)]), [0., 0., 1.])
+    rows = advance(w, (0., 0., -1.), 40)
+    # The tip rests on the surface: the hand's cap is below the chisel's indentation force, so nothing is removed.
+    assert not w.cutting.ledger()['removedByLabel'] and rows[-1]['z'] > .95   # contact tolerance only
+    burr = tool(1., spindleRpm=900., motorPowerW=1e4, stallTorqueNmm=1e6, couplingForceCapN=.8 * .05 * 413.3)
+    w = start(specimen(burr, [(4., material)]), [0., 0., 1.])
+    advance(w, (0., 0., -1.), 40)
+    assert w.cutting.ledger()['removedByLabel']
 
 
 def d1(spacing, rate, thickness):
@@ -295,7 +365,7 @@ def test_last_lamina_failure(ratio):
     # at the closest sample, radius h/sqrt(2), in addition to the thickness at the axis.
     sag = 1.25 - math.sqrt(1.25**2 - thickness**2/2)
     critical = 2./3.*98.*(thickness+sag)**2
-    v = critical*ratio*1000/(500*1.25)
+    v = critical*ratio*1000/(500*1.25*PI/4)   # revision 2: full ball engagement carries pi/4 of K f R
     scene = specimen(tool(), [(3., {**SYNTH, 'bendingStrengthMPa': 98.})])
     w = start(scene, [0, 0, -3.+thickness+1.25], hz=400)
     p = [0, 0, -3.+thickness+1.25]
@@ -396,10 +466,12 @@ def test_intact_head_off_plan_opening(wet, closed):
         angle += (current-angle+PI) % (2*PI) - PI
         if angle >= (2*PI-.15 if closed else 1.5*PI):
             break
-        a = angle + .03
-        # Feed the hand spring along the tangent with a radial correction.
-        target = pos(R*math.cos(a)-4.8*math.sin(a), R*math.sin(a)+4.8*math.cos(a), 0.)
-        cut.move(world, 'right', target, q=orient(angle-trail))
+        # Lead the hand along the circle itself, 0.06 rad ahead. Revision 1's thrust held the tool back against a goal
+        # 4.8 mm out along the tangent; revision 2's small chip-load thrust at 60,000 rpm does not, and that goal
+        # carried the guard off the circle (Q3), so the goal now stays on the planned circle.
+        a = angle + .06
+        target = pos(R*math.cos(a), R*math.sin(a), 0.)
+        cut.move(world, 'right', target, speed=10., q=orient(angle-trail))
         record(kerf)
         if any(not d['soft'] and d['samples'] > 512 for d in world.attach.detachments()):
             break

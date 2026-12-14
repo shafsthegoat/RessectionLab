@@ -198,7 +198,9 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         m.feedMPa = number(p, "feedCoefficientMPa", 0.);
         m.exponent = number(p, "chipExponent", 1.);
         m.bendingMPa = number(p, "bendingStrengthMPa", 0.);
-        if (m.energy < 0. || m.feedMPa < 0. || m.exponent <= 0. || m.exponent > 1. || m.bendingMPa < 0.)
+        m.pointMPa = number(p, "indentationHardnessMPa", 0.);   // rotary revision 2: a drill point's indentation
+        if (m.energy < 0. || m.feedMPa < 0. || m.exponent <= 0. || m.exponent > 1. || m.bendingMPa < 0. ||
+            m.pointMPa < 0.)
             invalid("rotary parameters of label " + std::to_string(entry.label));
         m.toughness = number(p, "cuttingToughnessNPerMm", 0.);
         m.wedgeMPa = number(p, "wedgeResistanceMPa", 0.);

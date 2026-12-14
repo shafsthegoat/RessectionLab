@@ -129,11 +129,19 @@ SHARP_FORMS = ('blade-heel', 'blade-point', 'scissor-edge')
 # flutes, phase averaged. Head radius and flute length come from the operative assembly in millimetres.
 ROTARY_DRIVES = {
     form: {key: (value, 'assumed-research: regulated spindle, equivalent straight edges, P4a')
-           for key, value in dict(rotaryRevision=1, spindleRpm=rpm, motorPowerW=power,
+           for key, value in dict(rotaryRevision=2, spindleRpm=rpm, motorPowerW=power,
                                   stallTorqueNmm=torque, fluteCount=z, heatFraction=.5).items()}
     for form, rpm, power, torque, z in [('fluted-burr', 60000., 60., 30., 2),
                                         ('side-cutter', 60000., 60., 30., 2)]
 }
+# Q3 (rotary revision 2, physics/rotary.cpp): the radius profile of the cutting end and the drill point. Both operative
+# rotary forms are burrs: a round end (no conical point) and no chisel edge. A twist drill would declare its point angle
+# and the projected area of its web; none is in the operative catalogue.
+for _form in ROTARY_DRIVES:
+    ROTARY_DRIVES[_form].update({
+        'pointAngleDeg': (0., 'geometry: round (ball) end, the force follows the envelope normal; no conical point'),
+        'pointAreaMm2': (0., 'geometry: a burr has no chisel edge, so no indentation thrust at its apex'),
+    })
 
 
 def _instrument_input(engine, name, tool):
@@ -246,17 +254,31 @@ CUTTING_PARAMETERS = {
 CUTTING_PARAMETERS['tumour'] = CUTTING_PARAMETERS['brain']
 CUTTING_PARAMETERS['membrane'] = CUTTING_PARAMETERS['dura']
 
-# P4a, see physics-reference-cases-v1, rotary amendment. D2 Figure 3, equal-weight nonlinear least
-# squares across both diameters. The inter-diameter trend is opposite to the model. No D1 data in the fit.
+# Q3, rotary revision 2 (manifest amendment ``q3BoneDec14``; P4a's revision-1 values in ROTARY_REVISION_1 below).
+# D2 (Ein-Afshar 2020, Fig. 3, 900 rpm, two-flute bits: 2.5 mm with 70 deg point and 25 deg helix, 3.2 mm with 80 and
+# 35 deg): F = A_bit + Kf f_rev R sin(kappa), kappa half the point angle, fitted by least squares on the relative errors
+# of the 12 readings (the gate is relative). Fitted separately the bits give 1088 and 1202 MPa; a free chip exponent
+# gives 0.88 (absolute) or 1.27 (relative weights), so p = 1. A_bit is each bit's point (chisel) thrust: 149.9 and
+# 10.4 N, i.e. 0.363 and 0.025 mm^2 at the indentation hardness below. No D1 data in the fit.
 CUTTING_PARAMETERS['bone'].update({
     'specificCuttingEnergyJPerMm3': (.45421, ASSUMED + ': bovine peak-work proxy from 10.1155/2020/8817422, '
                                            'Table 2 and abstract, transferred to cortical tables'),
-    'feedCoefficientMPa': (1282.46, ASSUMED + ': fitted D2, thrust coefficient at 0.05 mm/tooth'),
-    'chipExponent': (.569765, ASSUMED + ': fitted D2, source flute count assumed 2'),
+    'feedCoefficientMPa': (1169.1058, ASSUMED + ': fitted on D2 only (bovine, 12 approximate graph readings; SE 93 MPa): '
+                                      'normal edge force per unit uncut chip area, projected on the feed by the '
+                                      'cutting profile (revision 2)'),
+    'chipExponent': (1., ASSUMED + ': D2 resolves no size effect between 17 and 100 um per tooth (free exponent '
+                         '0.88-1.27 by weighting); below about 25 um orthogonal bone cutting shows one (Zawadzki 2022, '
+                         'verified) that is not represented'),
+    'indentationHardnessMPa': (413.3, 'verified-from-source: human cranial nanoindentation hardness HIT 413.3 MPa at '
+                                      '77 y (Wang 2022, as wedgeResistanceMPa); the drill point\'s indentation pressure '
+                                      '(revision 2); used for bovine D2 as a stand-in, only H x area is identified there'),
     'bendingStrengthMPa': (98., ASSUMED + ': A4b median at 2.5 m/s, extrapolated to quasi-static failure'),
 })
+# P4a's rotary revision 1 (D2 least squares of F = R z 0.05 Kf (f_z / 0.05)^p, RMS 71 N, -55 to +117 % by reading,
+# the diameter trend reversed). Not used by any scene this builder makes; a recorded scene keeps its own numbers.
+ROTARY_REVISION_1 = {'feedCoefficientMPa': 1282.46, 'chipExponent': .569765}
 CUTTING_PARAMETERS['diploe'] = dict(CUTTING_PARAMETERS['bone'])
-for _key in ('specificCuttingEnergyJPerMm3', 'feedCoefficientMPa', 'bendingStrengthMPa'):
+for _key in ('specificCuttingEnergyJPerMm3', 'feedCoefficientMPa', 'bendingStrengthMPa', 'indentationHardnessMPa'):
     CUTTING_PARAMETERS['diploe'][_key] = (CUTTING_PARAMETERS['bone'][_key][0] * .2,
                                            ASSUMED + ': porous layer, one fifth of cortical proxy')
 for _cls in ('brain', 'scalp', 'dura', 'vessel'):

@@ -1229,48 +1229,61 @@ def d1_case(fast=False):
     runs = {k: v['peakThrustN'] for k, v in matrix.items()}
     return [record('D1', metric='peak axial (thrust) force against the mean maximum insertion force',
                    value=round(pct(peak, reference), 1), gate=f'{lo}-{hi} N (+/- 20 % of {reference} N)', status=status,
-                   reason=f'peak {peak} N against {reference} N ({pct(peak, reference):+.1f} %); held out, run after the '
-                          f'D2 (bovine) calibration; no refit',
+                   reason=f'peak {peak} N against {reference} N ({pct(peak, reference):+.1f} %); held out, second '
+                          f'evaluation (rotary revision 2, frozen on D2 before this run; the first, revision 1, gave '
+                          f'11.50 N, +539 %); no refit',
                    response={'matrix': matrix}, reference=case['reference'],
                    resolution={'gridPitch_mm': .25, 'subSamples': 4, 'hz': 40, 'feed_mm_s': 1.},
                    refinement=refinement('peak thrust (N)', runs, note='work and torque in response.matrix; breakout '
                                          'count is not resolved (changes with the pitch)') if not fast else None,
                    parameters=[{'name': k, 'value': v[0], 'evidence': v[1]} for k, v in
                                physics_world.CUTTING_PARAMETERS['bone'].items()
-                               if k in ('feedCoefficientMPa', 'chipExponent', 'specificCuttingEnergyJPerMm3')],
+                               if k in ('feedCoefficientMPa', 'chipExponent', 'specificCuttingEnergyJPerMm3',
+                                        'indentationHardnessMPa')] +
+                              [{'name': k, 'value': v[0], 'evidence': v[1]} for k, v in
+                               physics_world.ROTARY_DRIVES['fluted-burr'].items()],
                    dispersion=case['tolerance']['experimentalUncertainty'],
                    seconds=round(time.time() - t0, 1), converged=True)]
 
 
 def d2_case(fast=False):
-    """D2 is the calibration source of the bone thrust law (bovine, approximate graph readings): the fitted law's error
-    at each reading, from the unit's reproduction of the fit (no world run)."""
+    """D2 is the calibration source of the bone thrust law (bovine, approximate graph readings): rotary revision 2 fitted
+    on it (closed form, the unit's fit) and the same law run through the world with each bit's geometry numbers, one
+    plunge per reading; the error of the world's maximum thrust at each reading."""
     import test_physics_bone as BONE
     case = CASES['D2']
+    t0 = time.time()
     ok, text, why = unit(BONE.test_calibration_reproduction)
-    amendment = next(a for a in MANIFEST['amendments'] if 'D2 read' in a.get('summary', ''))
-    source = next(x for x in amendment['sources'] if 'approxThrustN_2.5mm' in x)
+    x, closed = BONE.d2_fit()
     bone = physics_world.CUTTING_PARAMETERS['bone']
-    kf, p = bone['feedCoefficientMPa'][0], bone['chipExponent'][0]
-    errors = []
-    for diameter, key in ((2.5, 'approxThrustN_2.5mm'), (3.2, 'approxThrustN_3.2mm')):
-        for feed, measured in zip(source['feed_mm_s'], source[key]):
-            chip = feed / 30.             # 900 rpm, two teeth: h = v / (n z)
-            law = 2 * (diameter / 2) * .05 * kf * (chip / .05) ** p
-            errors.append(round(pct(law, measured), 1))
+    errors, sims = [], {}
+    for diameter in (2.5, 3.2):
+        for feed, measured in zip(BONE.D2_FEEDS, BONE.D2_READINGS[diameter]):
+            sim = BONE.d2_world(diameter, float(feed))
+            sims[f'{diameter} mm, {feed:g} mm/s'] = round(sim, 2)
+            errors.append(round(pct(sim, measured), 1))
     worst = max(abs(e) for e in errors)
-    return [record('D2', metric='thrust of the calibrated law at the 12 approximate readings (calibration)',
-                   value=worst, gate='<= 20 % (peak force)', status=PASS if worst <= gates()['peak'] else FAIL,
-                   reason=(f'calibration case: Kf {kf} MPa, p {p} fitted by least squares on the readings (unit '
-                           f'reproduction {"holds" if ok else "FAILS: " + str(why)}); errors by point {errors} %; '
-                           f'the law reverses the observed diameter trend'),
-                   response={'errorsPercent': errors}, reference={k: source[k] for k in
-                                                                ('feed_mm_s', 'approxThrustN_2.5mm', 'approxThrustN_3.2mm')},
-                   refinement={'keyOutput': 'closed form', 'status': 'NOT APPLICABLE',
-                               'note': 'a fit of the law to readings; the world run is D1'},
-                   parameters=[{'name': 'feedCoefficientMPa', 'value': kf, 'evidence': bone['feedCoefficientMPa'][1]},
-                               {'name': 'chipExponent', 'value': p, 'evidence': bone['chipExponent'][1]}],
-                   dispersion='readings off graphs, no error bars digitised', converged=None)]
+    misses = [k for k, e in zip(sims, errors) if abs(e) > gates()['peak']]
+    return [record('D2', metric='maximum thrust of the calibrated law through the world at the 12 approximate readings '
+                                '(calibration)',
+                   value=worst, gate='<= 20 % (peak force) at every reading', status=PASS if not misses else FAIL,
+                   reason=(f'calibration case, rotary revision 2: point thrust {x[0]:.1f} N (2.5 mm bit) and {x[1]:.1f} N '
+                           f'(3.2 mm), Kf {x[2]:.1f} MPa, p 1, fitted on the relative errors of the readings (unit '
+                           f'reproduction {"holds" if ok else "FAILS: " + str(why)}); world errors by reading {errors} %; '
+                           f'outside 20 %: {misses or "none"} (the 3.2 mm series steps from 75 to 210 N between 1 and '
+                           f'2 mm/s, which no law at most linear in feed follows)'),
+                   response={'worldMaxThrustN': sims, 'errorsPercent': errors,
+                             'closedFormErrorsPercent': [round(float(e), 1) for e in closed]},
+                   reference={'feed_mm_s': BONE.D2_FEEDS.tolist(),
+                              **{f'approxThrustN_{d}mm': BONE.D2_READINGS[d].tolist() for d in (2.5, 3.2)}},
+                   resolution={'gridPitch_mm': .5, 'subSamples': 4, 'hz': 40},
+                   refinement={'keyOutput': 'maximum thrust', 'status': 'NOT RUN',
+                               'note': 'the world reproduces the closed form within 0.8 % at every reading'},
+                   parameters=[{'name': k, 'value': bone[k][0], 'evidence': bone[k][1]}
+                               for k in ('feedCoefficientMPa', 'chipExponent', 'indentationHardnessMPa')],
+                   dispersion='readings off graphs (nearest 5 N), no error bars digitised; the paper reports 0.5 vs 1 '
+                              'and 2 vs 2.5 mm/s as not significantly different',
+                   seconds=round(time.time() - t0, 1), converged=True)]
 
 
 # =====================================================================================================================
