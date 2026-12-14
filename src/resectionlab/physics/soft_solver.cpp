@@ -1155,7 +1155,12 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     std::vector<double> normB;
     comp_sums(rb, rb, normB);
     for (auto& v : normB) v = std::sqrt(v);
-    // Warm start: Galerkin projection on span{x, history}, A-orthonormalised (modified Gram-Schmidt).
+    // Warm start: Galerkin projection on span{x, history}, A-orthonormalised. The vectors are nearly collinear while
+    // the field changes slowly (x = u + h v is itself 2 h1 - h2), so the basis is rank-revealing: modified
+    // Gram-Schmidt twice (one pass loses A-orthogonality in proportion to the cancellation, and the "projection"
+    // with a non-orthogonal basis can be far worse than the best in the span), A w recomputed exactly for each
+    // kept direction, and a direction dropped when less than 1e-8 of its length (1e-16 of its energy) survives.
+    // RESECTIONLAB_REFERENCE_PATHS=soft-single-gram-schmidt selects the earlier single pass (threshold 1e-20).
     const double t1 = now_ms();
     bool projected = false;
     if (!history.empty()) {
@@ -1166,15 +1171,18 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
             I.spmv(L0, nullptr, w, aw, true, pool);
             const double e0 = I.dot(w, aw, N, pool);
             if (!(e0 > 0.) || !std::isfinite(e0)) return;
-            for (std::size_t k = 0; k < Q.size(); ++k) {
-                const double c = I.dot(AQ[k], w, N, pool);
-                for (std::size_t i = 0; i < D; ++i) {
-                    w[i] -= c * Q[k][i];
-                    aw[i] -= c * AQ[k][i];
+            const bool single = I.values.singleGramSchmidt;
+            for (int pass = 0; pass < (single ? 1 : 2); ++pass)
+                for (std::size_t k = 0; k < Q.size(); ++k) {
+                    const double c = I.dot(AQ[k], w, N, pool);
+                    for (std::size_t i = 0; i < D; ++i) {
+                        w[i] -= c * Q[k][i];
+                        if (single) aw[i] -= c * AQ[k][i];
+                    }
                 }
-            }
+            if (!single) I.spmv(L0, nullptr, w, aw, true, pool);
             const double e = I.dot(w, aw, N, pool);
-            if (!(e > 1e-20 * e0) || !std::isfinite(e)) return;
+            if (!(e > (single ? 1e-20 : 1e-16) * e0) || !std::isfinite(e)) return;
             const double s = 1. / std::sqrt(e);
             for (std::size_t i = 0; i < D; ++i) {
                 w[i] *= s;

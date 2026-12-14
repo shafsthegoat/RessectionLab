@@ -66,6 +66,7 @@ struct Values {
     std::vector<const std::vector<std::int32_t>*> floating;  // small unsupported components with contact
     bool powerBounds = false;  // reference: six power steps from a fixed start
     bool reference = false;   // separate sparse products and row updates for differential tests
+    bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
 };
 
 struct SolveReport {

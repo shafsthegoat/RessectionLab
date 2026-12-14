@@ -516,7 +516,7 @@ struct Soft::Impl {
     }
 
     std::int64_t maxElements = 8000;
-    bool fullRebuild = false, fullRounds = false, powerBounds = false;
+    bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false;
     // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
     double sigmaMin = 0.;   // the smallest singular value of the voxel-to-RAS map (mm per voxel)
@@ -1830,6 +1830,7 @@ struct Soft::Impl {
             values.fixed = &S.fixed;
             values.reference = fullRebuild;
             values.powerBounds = powerBounds;
+            values.singleGramSchmidt = singleGramSchmidt;
             values.previous = &R.u;
             for (std::size_t c = 0; c < anchored.size(); ++c) {
                 const auto& nodes = R.compNodes[c];
@@ -2077,10 +2078,9 @@ struct Soft::Impl {
             lastChange = change;
         }
         R.settleMaxMm = R.report.maxDisplacementMm;
-        // The passes' solutions are near-duplicates; as a warm-start subspace they would let the Gram-Schmidt keep
-        // directions that are only roundoff (soft_solver.cpp drops below 1e-20 of the energy), which corrupts the
-        // projected residual. Keep the settled solution alone.
-        if (!R.history.empty()) R.history.resize(1);
+        // The passes' solutions are near-duplicates; the rank-revealing warm start (soft_solver.cpp) drops the
+        // directions that are only roundoff. The single Gram-Schmidt reference keeps the settled solution alone.
+        if (singleGramSchmidt && !R.history.empty()) R.history.resize(1);
         R.atRest = true;
         R.settleMs = now_ms() - start;
     }
@@ -2435,6 +2435,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
+        impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
         impl_->delayMs = std::clamp(std::atoi(delay), 0, 10000);

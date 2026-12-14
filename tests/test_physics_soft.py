@@ -475,6 +475,37 @@ def test_snapshot_restore_and_digest_mid_relaxation():
     assert report['holds'][2][2] > 0
 
 
+def _relaxing(monkeypatch, reference):
+    """A held, pressed block relaxing through its 20 s Prony branch; (per-tick initial residuals, iterations, u)."""
+    if reference:
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-single-gram-schmidt')
+    else:
+        monkeypatch.delenv('RESECTIONLAB_REFERENCE_PATHS', raising=False)
+    world, soft = _loaded_world()
+    residuals, iterations = [], []
+    for _ in range(120):
+        world.tick()
+        r = soft.report('brain')
+        assert r['converged'] and r['residual'] <= 1e-8
+        residuals.append(r['initialResidual'])
+        iterations.append(r['totalIterations'])
+    return np.asarray(residuals[40:]), np.asarray(iterations[40:]), soft.nodes('brain')['u']
+
+
+def test_the_warm_start_projection_is_rank_revealing_on_near_duplicate_solutions(monkeypatch):
+    # While a field relaxes slowly, u + h v and the last four solutions are nearly collinear. One modified
+    # Gram-Schmidt pass then loses A-orthogonality and the "projection" can be far worse than the best in the span;
+    # two passes with A w recomputed keep it a Galerkin projection (soft_solver.cpp, warm start).
+    new_residual, new_iterations, u_new = _relaxing(monkeypatch, False)
+    old_residual, old_iterations, u_old = _relaxing(monkeypatch, True)
+    print(f'[S3 warm start] initial residual median {np.median(new_residual):.2e} (single pass {np.median(old_residual):.2e}), '
+          f'iterations median {np.median(new_iterations)} (single pass {np.median(old_iterations)})')
+    assert np.median(new_residual) <= np.median(old_residual)
+    assert new_iterations.sum() <= old_iterations.sum()
+    # Both converge every tick to the declared tolerance: the same field to well within 1e-6 relative.
+    assert np.abs(u_new - u_old).max() <= 1e-6 * np.abs(u_old).max()
+
+
 def test_same_inputs_give_the_same_bytes():
     digests = []
     for _ in range(2):
