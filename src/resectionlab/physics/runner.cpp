@@ -120,10 +120,15 @@ static void tools_of(const World& world, Frame& frame) {
     }
 }
 
-Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency)
+Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency, bool prime)
     : world_(std::move(world)), real_time_(real_time), measure_latency_(measure_latency) {
     if (!world_) throw std::invalid_argument("PHYSICS_RUNNER_INVALID: no world");
     rate_ = world_->clock().rateHz;
+    if (prime) {
+        const auto t0 = std::chrono::steady_clock::now();
+        world_->prime();
+        primeMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
     baseline_ = world_->snapshot();
     ring_.assign(TICK_MS_RING, 0.);
     start_ = anchor_ = clock::now();

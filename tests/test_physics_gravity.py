@@ -1061,3 +1061,38 @@ def test_mid_swing_and_mid_fall_states_are_identical_across_workers_and_replay_f
         replay.post(command)
     replay.step(revision - replay.revision)
     assert replay.digest() == runner.digest()
+
+
+def test_a_runner_activates_and_settles_before_its_first_tick():
+    """START-UP (S4): ``World.prime`` (run by a Runner before it takes its baseline) declares the soft region around an
+    inserted tool and settles it without advancing the clock, so the first tick is an ordinary one; the state after
+    that tick is the one the first tick reaches unprimed (the work moved, not the result)."""
+    import test_physics_contact as tc
+    labels = np.zeros((24, 24, 16), np.uint16)
+    labels[:, :, :10] = 1
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO}]
+    soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [2e3], 'poissonRatio': .45, 'cellsPerElement': 2,
+                         'prony': [[.5, 20.]]}]}
+    scene = native.Scene(labels, np.eye(4), regions, [dict(id='tool', toolShape=tc.sphere(2.))], MATERIAL, soft,
+                         [0., 0., -G])
+    h = tc.hands(right=('tool', (12., 12., 13.)))
+    plain = native.World(scene, h)
+    plain.tick()
+    assert plain.soft.report('brain')['settlePasses'] > 0 and plain.soft.report('brain')['elements'] > 0
+    primed = native.World(scene, h)
+    primed.prime()
+    assert primed.clock()['ticks'] == 0 if callable(getattr(primed, 'clock', None)) else True
+    r = primed.soft.report('brain')
+    assert r['settlePasses'] > 0 and r['elements'] == plain.soft.report('brain')['elements']
+    pub = native.Publication()
+    _, ms = primed.tick_timed(pub, 1, True)
+    r = primed.soft.report('brain')
+    assert r['rounds'] == 0 and not r['topologyChanged']
+    assert primed.digest() == plain.digest()
+    runner = native.Runner(scene, h, 40., real_time=False)
+    unprimed = native.Runner(scene, h, 40., real_time=False, prime=False)
+    print(f'[S4 start-up] prime {runner.prime_ms:.2f} ms; primed first tick soft {ms.get("soft", 0.):.3f} ms')
+    assert runner.prime_ms > 0. and unprimed.prime_ms == 0. and runner.baseline() != unprimed.baseline()
+    runner.step(1)
+    unprimed.step(1)
+    assert runner.digest() == unprimed.digest()

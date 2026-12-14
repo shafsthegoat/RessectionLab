@@ -2849,6 +2849,26 @@ void Soft::after_hands(World& world, double dt) {
     }
 }
 
+void Soft::prime(World& world) {
+    const auto* grid = world.find<MaterialGrid>();
+    if (!grid) return;
+    impl_->maxElements = params_.maxElements;
+    const double dt = 1. / world.clock().rateHz;
+    for (auto& R : impl_->regions) {
+        bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
+        if (changed && impl_->adopt_free(world, R, static_cast<int>(&R - impl_->regions.data())))
+            impl_->sync_region(R, *grid);
+        if (R.pieces.empty() || !R.settleDue) continue;
+        impl_->settle(R, params_, world.gravity(), dt, grid);
+        // The settle solved the new topology: the first tick does not solve it again.
+        R.pendingTopologyChange = false;
+        R.report.settlePasses = R.settlePasses;
+        R.report.settleMaxMm = R.settleMaxMm;
+        R.report.settleMs = R.settleMs;
+        R.report.settleStalledMm = R.settleStalledMm;
+    }
+}
+
 void Soft::settle(World& world, int region) {
     auto& R = region_at(impl_->regions, region);
     const auto* grid = world.find<MaterialGrid>();

@@ -759,6 +759,24 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     sources.insert(sources.end(), where.begin(), where.end());
 }
 
+void Contact::prime(World& world) {
+    if (!world.find<MaterialGrid>() || !world.find<Soft>()) return;
+    const std::uint64_t tick = world.clock().ticks + 1;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        const auto& h = world.hands().hand[static_cast<std::size_t>(slot)];
+        auto& c = hands_[static_cast<std::size_t>(slot)];
+        const auto& shape = world.tool_shape(slot);
+        const bool solid = !shape.parts.empty() || shape.flatTube || shape.suctionMouth;
+        if (!h.inserted || !solid || (c.tracking && c.instrument == h.instrument)) continue;
+        c = HandContact();
+        c.tracking = true;
+        c.instrument = h.instrument;
+        c.actual = h.pose();
+        c.movedTick = tick;
+    }
+    follow(world);
+}
+
 void Contact::after_hands(World& world, double dt) {
     const double t0 = now_ms();
     timing_ = Timing();

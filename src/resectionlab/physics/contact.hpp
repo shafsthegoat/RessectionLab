@@ -116,6 +116,9 @@ public:
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
+    // START-UP (S4): track the inserted solid tools from their commanded pose and declare the automatic soft regions
+    // around them, as the first tick would.
+    void prime(World& world) override;
     void after_families(World& world, double dt) override;
     void restored(World& world) override;
 

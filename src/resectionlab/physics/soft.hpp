@@ -218,6 +218,9 @@ public:
     void before_hands(World& world, double dt) override;
     void after_hands(World& world, double dt) override;
     void restored(World& world) override;
+    // START-UP (S4): sync the declared regions with the grid, hand unsupported entering pieces to the detachment
+    // family and settle every region due, so the first tick starts from the settled field.
+    void prime(World& world) override;
     void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;
 
     // --- regions and parameters ---

@@ -452,7 +452,9 @@ def test_runner_pause_exchange_frames_pose_bits_replay_and_reset():
     r.post(dict(command='pause'))
     r.post(dict(command='reset'))
     r.step(1)
-    assert r.snapshot() == baseline and not r.frame()['placed']
+    # Reset restores the runner's retained baseline: the given snapshot primed (S4 START-UP: regions around inserted
+    # tools activated and settled before the first tick).
+    assert r.snapshot() == r.baseline() and not r.frame()['placed']
     assert not any(h['holding'] for h in r.frame()['hands'])
 
 

@@ -906,6 +906,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
         })
         // Development timing (scripts/native_tick_trace.py --replay): one tick timed by stage as the runner times it
         // (milliseconds per family over all its hooks, the hands, and the publication into ``out`` when given).
+        .def("prime", &World::prime, py::call_guard<py::gil_scoped_release>())
         .def("tick_timed", [](World& w, Publication* out, std::uint64_t revision, bool full) {
             TickResult r;
             std::map<std::string, double> ms;
@@ -2004,12 +2005,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
     py::class_<Runner>(m, "Runner")
         .def(py::init([](const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz, bool real_time,
-                         py::object snapshot, bool measure_latency) {
+                         py::object snapshot, bool measure_latency, bool prime) {
                  auto world = make_world(scene, hands, rate_hz);
                  if (!snapshot.is_none()) world->restore(snapshot.cast<std::string>());
-                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency);
+                 py::gil_scoped_release release;
+                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency, prime);
              }), py::arg("scene"), py::arg("hands") = py::none(), py::arg("rate_hz") = DEFAULT_RATE_HZ,
-             py::arg("real_time") = true, py::arg("snapshot") = py::none(), py::arg("measure_latency") = false)
+             py::arg("real_time") = true, py::arg("snapshot") = py::none(), py::arg("measure_latency") = false,
+             py::arg("prime") = true)
+        .def_property_readonly("prime_ms", &Runner::prime_ms)
         .def("take_timings", &Runner::take_timings)
         .def("post", [](Runner& r, py::handle command) {
             Command c = parse_command(command);
@@ -2063,6 +2067,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
             const Stats s = r.stats();
             py::dict d;
             d["ticks"] = s.ticks;
+            d["primeMs"] = r.prime_ms();
             d["overruns"] = s.overruns;
             d["commands"] = s.commands;
             d["resets"] = s.resets;
