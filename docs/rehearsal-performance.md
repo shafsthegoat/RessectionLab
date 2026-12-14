@@ -7495,6 +7495,27 @@ rigid are the options), the cutting gather's global padding, and the brain's cut
 60 to 160 iterations). A two-pass rank-revealing warm start (brain 26 → 12 iterations) flips a chaotic intact-start
 incision test and is kept out (`testcases/outputs/sandbox-20261214/s3/warm-start-rank-revealing.patch`).
 
+##### Native real-time defects, S4 (December 14)
+
+The defects S3 found are fixed on the same workload; `native_tick_trace.py --replay` now compares the final archive
+family by family and `--rebaseline REASON` records a new expected state with its commit beside the recorded one
+(`expected.json` in the recording; the chain is 1c8909f9 at HEAD, 487b5005 after the flecks, a42d946b after the warm
+start, e905a817 after rest). Pieces the start left unsupported become rigid bodies when their region activates
+(the two dura flecks: bodies at tick 334, asleep by 337; seven more islands at 1,370, asleep by 1,373); the rigid
+family's collision work is budgeted (a fleck jittering on a pia-clipped staircase took 88,000 conservative advances
+and 1.3 s per tick); the warm start is rank-revealing (brain 26 → 12 iterations); a region rests unless something
+acts, and its settle is the dynamic law's quiescent state (the brain's first step after its settle had rebounded
+0.043 mm and relaxed for 20 s; resting and full solves from the same state now agree to 1.2e-11 mm on the brain);
+the cutting gather is bounded per element (same digest); a runner activates and settles before its first tick.
+Five replays at load 3.6–4.1 (4.7–4.0 before): tick p50/p95/max 11.6/57.1/268 → 5.7/18.5/49.8 ms, ticks over 25 ms
+268 → 7, soft 8.3/17.7/78 → 2.4/9.3/37 ms (idle p95 2.7), cutting p95 32 → 1.9 ms, rigid max 2.7 ms; workers 1, 2
+and 4, a reversed task order and restores at ticks 300, 740 and 1,372 give one digest. Two hidden app runs of the
+same programme (indicative, load 3.8–5.2) ran at 1.00x with flat backlogs; the worst 10 s windows were 0.97x and
+0.96x (first cutting window), cutting tick p95 44 and 65 ms; their recordings replay to their digests and showed a
+dura flicker (two rows alternating each tick, 37 ms per tick), now taken as rest. What remains above 25 ms: the
+brain's cut ticks with a topology change (4–8 contact rounds, most of them 3-iteration predictor restarts, each with
+its own setup) and dura islands entering through anatomy rows.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
