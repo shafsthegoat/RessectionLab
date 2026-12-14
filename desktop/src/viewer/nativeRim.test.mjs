@@ -42,6 +42,17 @@ function patchPoint(patch,v){
 const point=(p,v)=>Array.from(p.subarray(3*v,3*v+3));
 for(const [len,r] of [[0,1.84],[1.66,1.42]])test('native '+(len?'capsule':'sphere')+' intersects the curved sheet on a common rim',t=>{
   const band=new MaterialBandCore(init).build(request(removal(len,r)));
+  let lowest=1,count=0;
+  for(const part of [band,...band.nativeUpdate.tiles.values()])if(part){
+    for(const v of new Set(part.wall)){
+      const direction=vector(point(part.positions,v),len),normal=point(part.normals,v);
+      const dot=direction.reduce((sum,x,a)=>sum+x*normal[a],0)/Math.hypot(...direction);
+      lowest=Math.min(lowest,dot);
+      count++;
+    }
+  }
+  t.diagnostic(JSON.stringify({count,lowest}));
+  assert.ok(count>1000&&lowest>0);
   const loops=directedLoops(band.patch.triangles,()=>true).map(loop=>loop.map(v=>patchPoint(band.patch,v)));
   const residual=p=>Math.abs(Math.hypot(...vector(p,len))-r);
   const sheetEdge=loops.sort((a,b)=>Math.max(...a.map(residual))-Math.max(...b.map(residual)))[0];

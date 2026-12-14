@@ -1077,10 +1077,11 @@ individual-frame and input timings are covered in the
 
 The binary `pia-clipped-v1` material band uses the posed field gradients already computed from its
 0.25 mm samples for lighting. Python distance-row bands shade with the normals of their posed triangles.
-The native front uses its interpolated field normals. Inside the cortical opening the existing finish
-attenuates lamp, ambient and wet reflections with rest depth in mm and the wall normal's alignment
-with the opening direction. This leaves a brighter lip and separates a steep side from a facing floor
-at the same depth. No lighting mode moves the geometry or changes the clip. The carved texture still provides
+The native front uses its interpolated field normals. At a shared rim the sheet supplies the
+motion but the wall keeps its own normal, the negative gradient of the signed cut in the
+intersected tetrahedron. Inside the cortical opening the native finish reduces diffuse light
+with rest depth in mm and suppresses the coaxial highlight on a facing floor, including
+the clear coat and wet lobe. A recorded film retains more gloss than dry tissue. No lighting mode moves the geometry or changes the clip. The carved texture still provides
 local obscurance and clips the deeper layers. The renderer links the wall material at opening, before the
 first cut. Both December 12 timing packages carry four removal
 samples per 1 mm cell axis, giving 0.25 mm sample spacing. PTNT_9458 corridor 1 supplies the

@@ -549,14 +549,19 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           }
           #endif
           ${materialBoundary === 'front' ? `// Occluded lamp and scattered light in a narrow opening.
-          // Depth is in rest mm along the exterior direction. A facing floor
-          // receives more direct light than the adjoining steep side wall.
-          float apertureLight=(.42+.58*exp(-.55*max(vCavityDepth,0.)))*mix(.68,1.,smoothstep(.05,.85,open));
-          reflectedLight.directDiffuse*=apertureLight;
+          // Suppress the coaxial return from a facing floor, including
+          // the clear coat and the separate narrow wet lobe. Leave the
+          // shallow, grazing lip illuminated and preserve recorded blood.
+          float apertureLight=.24+.76*exp(-.82*max(vCavityDepth,0.));
+          float facing=smoothstep(.18,.9,open);
+          float diffuseGain=apertureLight*mix(1.,.44,facing);
+          float glossGain=apertureLight*mix(.32,.008,facing);
+          reflectedLight.directDiffuse*=diffuseGain;
           reflectedLight.indirectDiffuse*=apertureLight;
-          reflectedLight.directSpecular*=apertureLight;
-          reflectedLight.indirectSpecular*=apertureLight;
-          specDepth*=apertureLight;` : ''}
+          reflectedLight.directSpecular*=glossGain;
+          reflectedLight.indirectSpecular*=glossGain;
+          wetSpec*=mix(.15,1.,recordedFilm);
+          specDepth*=glossGain;` : ''}
           wetSpec*=wet*specDepth;
           float wl=dot(wetSpec,LUM);
           reflectedLight.directSpecular+=wetSpec/(1.+wl/${f(WET_LOBE_PEAK)});

@@ -161,3 +161,34 @@ test('the signed distance, including the full cells beyond a bore, clips both sk
     assert.ok(worst<.05);
   }
 });
+
+test('every signed wall and weld normal faces the bore or the round-ended kerf', t=>{
+  const q=.5/127;
+  for(const [half,r] of [[0,1.53],[1.42,.62]]){
+    const dx=x=>Math.max(6-half,Math.min(6+half,x))-x;
+    const front=rows.map(([cell,label])=>{
+      const x=Math.floor(cell/(12*14)),y=Math.floor(cell/14)%12;
+      const words=[0,0], bytes=new Int8Array(64);
+      for(let bit=0;bit<64;bit++){
+        const d=Math.hypot(dx(x+(bit>>4)/4-.375),6-y-(bit>>2&3)/4+.375)-r;
+        if(d>0)words[bit>>5]|=1<<(bit&31);
+        bytes[bit]=Math.max(-127,Math.min(127,Math.round(d/q))) || (d>0?1:-1);
+      }
+      return [cell,label,words.every(w=>w===-1)?null:words.map(w=>w>>>0),null,Buffer.from(bytes).toString('base64')];
+    });
+    const cuts=buildHeadCuts(base,source,regions,front,q);
+    assert.equal(cuts.length,3);
+    for(const {kind,wall,rims,welded} of cuts){
+      assert.equal(rims,kind==='bone'?2:1);
+      assert.equal(welded,rims);
+      const {positions:p,normals:n}=wall,vertices=new Set(wall.wall);
+      let lowest=1;
+      for(const v of vertices){
+        const x=dx(p[3*v]),y=6-p[3*v+1];
+        lowest=Math.min(lowest,(x*n[3*v]+y*n[3*v+1])/Math.hypot(x,y));
+      }
+      t.diagnostic(JSON.stringify({kind,half,vertices:vertices.size,lowest}));
+      assert.ok(vertices.size>200 && lowest>0);
+    }
+  }
+});

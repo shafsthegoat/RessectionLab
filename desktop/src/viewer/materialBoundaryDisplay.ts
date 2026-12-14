@@ -27,7 +27,7 @@ export interface PialSource {
 
 type RasterMoves=readonly (readonly [number,number])[];
 type WallPoseInput = Pick<MaterialBandResult, 'positions'|'normals'|'vertexNodes'|'vertexWeights'|'nodes'|
-  'pialFace'|'pialBary'|'labelRestPositions'|'labelSamplesPerAxis'>;
+  'nativeFront'|'pialFace'|'pialBary'|'labelRestPositions'|'labelSamplesPerAxis'>;
 type WeldSource = {rest:Float32Array; current:Float32Array; normals:Float32Array; triangles:Uint32Array};
 export type EpisodeWallPoseRequest = {type:'band-pose';seq:number;input:WallPoseInput;weld?:WeldSource;
   packet?:CutBoundaryTransportPacket;sceneId:string;shape:Shape3;affine:Affine;
@@ -71,7 +71,7 @@ const restPositions = (pial: PialSource) =>
 /** Copy only the pial triangles referenced by the wall's weld. Other wall arrays stay available to the renderer. */
 export function wallPoseInput(result:WallPoseInput, pial?:PialSource) {
   const {positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis} = result;
-  const input:WallPoseInput = {positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis};
+  const input:WallPoseInput = {nativeFront:result.nativeFront,positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis};
   if(!pial)return {input,transfer:[] as ArrayBuffer[]};
   const faces = new Map<number,number>();
   input.pialFace = pialFace.map(face=>{
@@ -118,7 +118,7 @@ function pialWeldVertex(result:WallPoseInput, v:number, triangles:Uint32Array, r
     offset.x+=w*(current[i]-rest[i]);offset.y+=w*(current[i+1]-rest[i+1]);offset.z+=w*(current[i+2]-rest[i+2]);
     posed.x+=w*normals[i];posed.y+=w*normals[i+1];posed.z+=w*normals[i+2];
   }
-  if(posed.lengthSq()>0)normal.copy(posed).normalize();
+  if(!result.nativeFront&&posed.lengthSq()>0)normal.copy(posed).normalize();
   return offset.lengthSq()>0;
 }
 

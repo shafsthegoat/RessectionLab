@@ -177,7 +177,7 @@ export class NativeFrontTiles {
     const {lattice}=L;
     if(rim&&this.index)L.pialInBox=this.index.inBox(lattice.g0.map(v=>v/N-.5),lattice.g0.map((v,a)=>(v+lattice.size[a])/N-.5));
     const now=performance.now();
-    return bandSurface({...this.base,pial:rim?this.base.pial:undefined,law:'pia-clipped-v2',quantumMm:this.q,rows:[]},L,now,now);
+    return bandSurface({...this.base,nativeFront:true,pial:rim?this.base.pial:undefined,law:'pia-clipped-v2',quantumMm:this.q,rows:[]},L,now,now);
   }
   build(finish:(s:BandSurface,key:number)=>MaterialBandResult){
     const start=performance.now(),{shape}=this.base,[,ny,nz]=shape;

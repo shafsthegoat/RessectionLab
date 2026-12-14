@@ -149,11 +149,14 @@ export interface BandInput {
   brainLabels?: ReadonlySet<number>;
   /** Static native sheets may be wound independently of the material (both skull tables face out). */
   sourceShell?: boolean;
+  /** Native signed cut. The sheet owns rim motion, the cut owns its lighting normal. */
+  nativeFront?: boolean;
   /** The registered rest pial mesh (voxel coordinates) to clip and weld; absent: the wall alone. */
   pial?: {positions: Float32Array; normals: Float32Array; triangles: Uint32Array};
 }
 
 export interface BandSurface {
+  nativeFront?: boolean;
   /** The wall (with its weld strip). Rest voxel positions and rest shading normals (out of the material). */
   positions: Float32Array;
   normals: Float32Array;
@@ -1586,12 +1589,22 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         }
       return {vertex: best, distance};
     };
-    // Copies of the pial crossings in the wall: posed by the pia, with the pia's normals.
+    // Copies move with the sheet. On native fronts interpolate the outward
+    // wall gradient, so the two surfaces can meet at a sharp crease.
     const copyLoop = (loop: number[], rim: number[][]) => {
       for (let i = 0; i < loop.length; i++) {
         const v = loop[i], f = patchFace[v], w = [patchBary[3 * v], patchBary[3 * v + 1], patchBary[3 * v + 2]];
         const nn = [0, 0, 0];
-        for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
+        if (input.nativeFront) {
+          const local = lattice.local(rim[i], [0,0,0]), [x,y,z] = local.map(Math.floor);
+          // Differentiate the very same affine piece used in the bisection.
+          const fraction = [local[0]-x,local[1]-y,local[2]-z];
+          let node = lattice.index(x,y,z);
+          for (const a of [0,1,2].sort((a,b)=>fraction[b]-fraction[a])) {
+            nn[a] = uncut[node]-uncut[node+step[a]];
+            node += step[a];
+          }
+        } else for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
         const l = Math.hypot(nn[0], nn[1], nn[2]) || 1;
         VN.push(-1, -1, -1, -1); VW.push(0, 0, 0, 0); VP.push(...rim[i]); VS.push(0); VNor.push(nn[0] / l, nn[1] / l, nn[2] / l);
         extraFace.push(f); extraBary.push(...w);
@@ -1678,7 +1691,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   }
   const latticeOrigin = [0, 1, 2].map(a => lattice.coordinate(0, a)) as [number, number, number];
   const t5 = clock();
-  return {positions: Float32Array.from(VP), normals: Float32Array.from(VNor), owners, vertexNodes, vertexWeights, pialFace, pialBary,
+  return {...(input.nativeFront ? {nativeFront:true} : {}), positions: Float32Array.from(VP), normals: Float32Array.from(VNor), owners, vertexNodes, vertexWeights, pialFace, pialBary,
     wall: Uint32Array.from(wallTris), nodes: {positions: nodePositions, owners: nodeOwners},
     ...(L.carriers?{labelSamplesPerAxis:n,labelRestPositions:Float64Array.from(VP),skin:Uint32Array.from(labelSkin),skinOwners:Int32Array.from(skinOwners),
       wallOwners:Int32Array.from(wallOwners)}:{}),
