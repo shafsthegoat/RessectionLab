@@ -1,12 +1,10 @@
 """P4a. Numerical checks use synthetic coupons. The held-out experiment requires explicit opt-in."""
-import json
 import math
 import os
 import re
 import sys
 import threading
 import time
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -115,7 +113,8 @@ def test_soft_laceration_and_restore():
 
 
 def test_source_and_native_tick():
-    source = (cut.ROOT / 'src/resectionlab/physics/rotary.cpp').read_text()
+    root = cut.ROOT / 'src/resectionlab/physics'
+    source = '\n'.join((root / f).read_text() for f in ['rotary.cpp', 'bridge.cpp', 'thermal.cpp'])
     assert not re.findall(r'"(?:bone|dura|scalp|skull|brain|drill|craniotome|cranial_drill)"', source)
     calls = []
     def trace(frame, event, arg):
@@ -264,3 +263,178 @@ def test_temperature_dose_irrigation_and_checkpoint():
     assert dry['peakC'] > wet['peakC'] > 37.
     assert dry['peakDegreeSeconds'] > wet['peakDegreeSeconds'] > 0.
     assert dry['peakSeconds47'] > 0.
+
+
+@pytest.mark.parametrize('ratio', [.95, 1.05])
+def test_weight_breaks_a_retained_section(ratio):
+    import test_physics_gravity as tg
+    labels = np.zeros((24, 24, 24), np.uint16)
+    labels[:, :, 11:14] = 2
+    density = 1920.
+    material = dict(id=2, material='bone', densityKgPerM3=density, **cut.params('bone'))
+    # The box cuts in ring leave j=12 only, a 1 x 3 mm ligament. Force arm from island centroid to the outermost section plane.
+    critical = 98.*(1*3**2/6)/(4.+.375)
+    g = critical*ratio/tg.ISLAND_KG
+    scene = native.Scene(labels, np.eye(4), [material], [], tg.MATERIAL, None, [0., 0., -g])
+    w = native.World(scene)
+    tg.ring(w, bridge=True)
+    masks = w.grid.mask([(16*24+j)*24+12 for j in range(8, 17)])
+    assert np.count_nonzero(masks) == 1 and int(masks[4]) == 2**64-1
+    w.tick()
+    print('section load N', critical*ratio, w.attach.detachments())
+    assert bool(w.attach.detachments()) == (ratio > 1.)
+    assert bool(w.cutting.ledger()['lacerated']) == (ratio > 1.)
+
+
+@pytest.mark.parametrize('ratio', [.95, 1.05])
+def test_last_lamina_failure(ratio):
+    # Full engagement at a single 0.125 mm layer. Compare the 2/3 sigma t^2 threshold
+    # to thrust on the next step. A pre-cut spherical pocket leaves the apex on that layer.
+    thickness = .125
+    # The axis is between four samples. The first represented ligament includes the spherical sag
+    # at the closest sample, radius h/sqrt(2), in addition to the thickness at the axis.
+    sag = 1.25 - math.sqrt(1.25**2 - thickness**2/2)
+    critical = 2./3.*98.*(thickness+sag)**2
+    v = critical*ratio*1000/(500*1.25)
+    scene = specimen(tool(), [(3., {**SYNTH, 'bendingStrengthMPa': 98.})])
+    w = start(scene, [0, 0, -3.+thickness+1.25], hz=400)
+    p = [0, 0, -3.+thickness+1.25]
+    w.grid.clear_solid(dict(kind='capsule', a=p, b=[0., 0., 2.], radius=1.25))
+    w.tick()
+    row, = advance(w, [0, 0, -v], 1)
+    print('lamina', critical, row['thrustN'], row['fractured'])
+    assert row['thrustN'] == pytest.approx(critical*ratio, rel=.03)
+    assert bool(row['fractured']) == (ratio > 1.)
+
+
+@pytest.mark.parametrize('wet,closed', [(False, True), (True, True), (False, False)])
+def test_intact_head_off_plan_opening(wet, closed):
+    """Off-plan circle on the intact source grid. Contact, motion and removal stay in RAS mm.
+    Use the grid for exposure only. None of the three tools edits the grid from Python."""
+    import test_physics_contact as tc
+    engine, scene = tc._start('intact')
+    world = tc._world(engine, scene)
+    frame = np.asarray(engine.scene.affine)[:3, :3]
+    origin = np.asarray(engine.scene.affine)[:3, 3] + frame @ [68., 100., 99.8]
+    bone_labels = [int(r['id']) for r in engine.scene.regions if r['material'] == 'bone']
+    labels = engine.scene.labels.ravel()
+    bone_peaks = np.zeros(3)
+    pub = native.Publication()
+    revision = 0
+
+    def pos(x, y, z):
+        return origin + frame @ [x, y, z]
+
+    def here():
+        return frame.T @ (world.contact.hand('right')['position'] - origin)
+
+    def orient(angle):
+        x = frame @ [math.cos(angle), math.sin(angle), 0.]
+        z = -frame[:, 2]
+        return Rotation.from_matrix(np.column_stack((x, np.cross(z, x), z))).as_quat()
+
+    def goal(kind, **kw):
+        world.set_goal(dict(kind=kind, slot='right', **kw))
+        return world.tick()
+
+    def select(name, p, q):
+        goal('exchange', instrument=name)
+        goal('place', pose=cut.pose(p, q))
+        goal('activate', parameters={'irrigation': float(wet)})
+
+    def record(rows):
+        nonlocal revision
+        t0 = time.perf_counter()
+        world.tick()
+        dt = (time.perf_counter()-t0)*1e3
+        r = world.cutting.hand('right')
+        rows.append((dt, r['thrustN'], r['torqueNmm'], r['removedSubSamples']))
+        # Publish outside the tick timer. Conduction also warms other labels.
+        revision += 1
+        world.publish(pub, revision, False)
+        temperature = next((f for f in pub.take() if f['name'] == 'temperatureV1'), None)
+        if temperature is None or not len(temperature['keys']):
+            return
+        hot = temperature['rows'][np.isin(labels[temperature['keys']], bone_labels)]
+        if len(hot):
+            np.maximum(bone_peaks, hot.max(axis=0), out=bone_peaks)
+
+    def summary(rows):
+        data = np.array(rows)
+        return dict(seconds=len(rows)/40, p50p95=np.percentile(data[:, 0], [50, 95]).tolist(),
+                    peakN=data[:, 1].max().item(), peakNmm=data[:, 2].max().item(),
+                    removed=int(data[:, 3].sum()), load=os.getloadavg()[0],
+                    bonePeaks=bone_peaks.tolist(), heat=balance(world))
+
+    R = 3.5
+    world.grid.clear_solid(dict(kind='box', centre=pos(0, 0, 11).tolist(), axes=frame.T.tolist(),
+                                half=[9., 9., 12.]), ['soft_tissue'])
+    # A stationary local active region beneath the opening keeps the 40 Hz probe bounded.
+    world.contact.set_parameters({'autoRegion': False})
+    world.soft.declare('dura', pos(0, 0, -2.), (7., 7., 5.))
+    select('cranial_drill', pos(R, 0, 10.), orient(0.))
+    drill = []
+    cut.steer(world, 'right', -5.*frame[:, 2])
+    for _ in range(3600):
+        record(drill)
+        if here()[2] <= -.15:
+            break
+    print('drill', here(), summary(drill), flush=True)
+    assert here()[2] < .1
+    goal('deactivate')
+    cut.move(world, 'right', pos(R, 0, 12.), q=orient(0.))
+    for _ in range(55):
+        world.tick()
+    # The guard post trails the tip along the chord back to the already open track.
+    trail = PI/2 + math.asin(1.55/(2*R))
+    select('craniotome', pos(R, 0, 0), orient(-trail))
+    kerf = []
+    angle = 0.
+    for _ in range(4800):
+        x, y, z = here()
+        current = math.atan2(y, x)
+        angle += (current-angle+PI) % (2*PI) - PI
+        if angle >= (2*PI-.15 if closed else 1.5*PI):
+            break
+        a = angle + .03
+        # Feed the hand spring along the tangent with a radial correction.
+        target = pos(R*math.cos(a)-4.8*math.sin(a), R*math.sin(a)+4.8*math.cos(a), 0.)
+        cut.move(world, 'right', target, q=orient(angle-trail))
+        record(kerf)
+        if any(not d['soft'] and d['samples'] > 512 for d in world.attach.detachments()):
+            break
+    print('kerf', here(), angle, summary(kerf), flush=True)
+    bodies = [d for d in world.attach.detachments() if not d['soft']]
+    counts = {name: len(d['keys']) for name, d in fields(world).items()}
+    print('bodies', bodies, 'rows', counts, 'removed', world.cutting.ledger()['removedByLabel'], flush=True)
+    assert counts['temperatureV1'] and counts['materialBoundaryV1'] and counts['injuryV1']
+    assert bone_peaks[0] > 37. and bone_peaks[1] > 0.
+    assert max(row[1] for row in drill + kerf) <= 10. + 1e-6
+    assert sum(row[3] for row in drill) and sum(row[3] for row in kerf)
+    if not closed:
+        assert not bodies and angle >= 1.5*PI
+        return
+    assert bodies and angle >= 1.5*PI and counts['detachedCells'] and counts['rigidBodies']
+    body = max(bodies, key=lambda d: d['massKg'])['body']
+    t0 = time.perf_counter()
+    goal('exchange', instrument='bone_flap_holder')
+    print('exchange seconds', time.perf_counter()-t0, flush=True)
+    for step in range(5):
+        t0 = time.perf_counter()
+        world.tick()
+        print('settling', step, time.perf_counter()-t0, world.rigid.state(body)['position'], flush=True)
+    rest = np.array(world.rigid.state(body)['position'])
+    print('rest', frame.T @ (rest-origin), world.rigid.contacts(), flush=True)
+    assert abs((frame.T @ (rest-origin))[2]) < 4.
+    assert world.rigid.contacts()['deepestMm'] <= .1
+    q = orient(0.)
+    goal('place', pose=cut.pose(rest, q), parameters={'jawOpeningMm': 6.})
+    goal('grasp', parameters={'jawOpeningMm': 0.})
+    print('grip', world.grasp.hand('right'), flush=True)
+    assert world.grasp.hand('right')['body'] == body
+    cut.move(world, 'right', rest + 12.*frame[:, 2], speed=10., q=q)
+    for _ in range(52):
+        world.tick()
+    lift = np.dot(world.rigid.state(body)['position']-rest, frame[:, 2])
+    print('lift', lift, flush=True)
+    assert lift > 10.

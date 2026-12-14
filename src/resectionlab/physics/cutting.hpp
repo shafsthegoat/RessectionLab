@@ -57,7 +57,7 @@
 //    this tick's contact rows) whose tensile principal strain exceeds the region's tear strain clears the
 //    one-sample-thick slab of its cells through its centre normal to the principal direction. Both are booked as lacerations.
 //
-// LEDGER (state, archived): lacerated cells with a cause bit each (edge 1, fragmentation 2, puncture 4, tear 8), cut
+// LEDGER (state, archived): lacerated cells with a cause bit each (edge 1, fragmentation 2, puncture 4, tear 8, rotary 16, fracture 32), cut
 // vessel cells, removed sub-samples by label, by tool flag and by fragmentation kind. Published as ``injuryV1``
 // keyed by cell (U32 rows of 2: cause bits, vessel flag).
 //
@@ -68,6 +68,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -85,7 +86,7 @@ constexpr const char* BELOW_CUTTING_LOAD = "BELOW_CUTTING_LOAD";
 
 struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
-    double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0.;
+    double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0.;
     std::int32_t kind = -1;
     bool edgeCuttable = false, punctures = false, vessel = false;
 };
@@ -178,6 +179,13 @@ private:
     void closing_jaws(World& world, int slot);
     void fragmentation(World& world, int slot, double dt);
     void failure(World& world);
+    void bridges(World& world);
+    struct Neck {
+        int axis;
+        std::set<std::int64_t> section, island;
+    };
+    std::vector<Neck> necks_;  // derived from retained geometry
+    std::uint64_t bridgeRevision_ = ~std::uint64_t(0);
 
     std::shared_ptr<const Scene> scene_;
     std::vector<CutMaterial> materials_;   // index = label

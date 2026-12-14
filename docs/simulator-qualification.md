@@ -202,7 +202,7 @@ more than the 20 % gate, so errors are reported beside the experimental dispersi
 | B2 scalpel on bone | 2 mm cortical coupon, one 20 mm stroke at 1 mm/s at 0.1–5 N: no through-cut; soft control cuts at 5 N | grounding values verified, outcome defined | none |
 | C1–C4 | free fall (49.03325 mm, 0.980665 m/s at 0.1 s), hinged-plate torque, 1-D collision (e 0, 0.5, 1), tunnelling at 0.1/1/5 m/s | analytic | none |
 | D1 parietal drilling | [Hollensteiner 2017/2018](https://doi.org/10.1016/j.jmbbm.2017.04.021): 2 mm head, 1 mm/s, 40,000 rpm, mean maximum axial insertion force 1.8 ± 0.5 N (target 1.44–2.16 N) | verified | held out |
-| D2 cortical drilling | bovine bone thrust and temperature ([Ein-Afshar 2020](https://doi.org/10.22038/abjs.2020.45014.2233)); values NOT READ | design only | calibration (planned) |
+| D2 cortical drilling | bovine bone thrust and temperature ([Ein-Afshar 2020](https://doi.org/10.22038/abjs.2020.45014.2233)), Figures 3–4 | approximate graph readings, P4a | calibration (thrust) |
 | E1 fluid balance | 10 mL in, 3 aspirated, 2 spilled leaves 5 mL; residual ≤ 0.015 mL of 15 mL handled | analytic | none |
 | E2, E3 flow | Hagen–Poiseuille plus entrance kinetic term for a vessel stump (bleeding) and a suction bore (Frazier) | analytic; measured response NOT MEASURED | none |
 | E4a, E4b sealing | burst pressure by calibre: [Kirschbaum 2016](https://doi.org/10.1016/j.jss.2015.09.031) (1–6 mm, 290.5 ± 77.1 mbar at 35 N) and [Harold 2003](https://doi.org/10.1007/s00464-002-8833-7) (128, 601, 442 mmHg at 2–3, 4–5, 6–7 mm) | verified (abstracts) | E4a calibration; E4b held out |
@@ -232,11 +232,13 @@ of each sharp capsule of the tool's profile (the blade plane is the part's local
 sweeps the area dA of the outline that lies in retained material, and creating that area costs W = Σ (Gc + H t) dA. Gc is the
 label's cutting toughness (N/mm = kJ/m²). H t is the plastic work of forcing the declared wedge through a material with
 indentation hardness H. The wedge thickness t is set by edge radius and included angle at the depth of material on the blade's
-flanks, and is no thicker than the part's cover. The hand drives through its capped coupling spring. The tool takes the
+flanks in P2b2. P4a reports this bevel separately and prices the full cover diameter t, the width of the cleared track.
+Each cleared sub-sample spends its own label's paid volume t dA within the paid pose. An unused balance follows only a
+nearby continuous front. The hand drives through its capped coupling spring. The tool takes the
 displacement that minimises ½|D − d|²_K + W(d), D being the command offset, so f · d = W exactly. A push therefore needs
 Gc × the outline's width. A draw cuts to the depth where the force along it equals Gc × depth, and an inclined edge sinks only
 while the normal force pays for it. An edge resting in an existing kerf costs nothing. Motion out of the blade plane is left to
-the contact family. On static material the tool goes where the law cut to; on soft-active tissue the contact admittance moves
+the contact family. On static material the tool goes where the law cut to. On soft-active tissue the contact admittance moves
 it. The law runs inside the contact stage after the hands move, so it has no tick of latency. Closing jaws take each aperture
 step while its cost is at most the grip × the edges' travel.
 
@@ -277,7 +279,7 @@ B1, with free lateral contraction at the clamps: the retained bridge carries 1.8
 same law is +2.0–2.2 % at 0.5 and 0.25 mm meshes, so the remainder is the solver's finite-strain response at 2 % stretch, not
 the boundary.
 
-On PTNT_9458's intact start, the scalpel was drawn 10 mm per pass, pressed with 4 N, under its own 10 N cap:
+In the historical P2b2 run on PTNT_9458's intact start, the scalpel was drawn 10 mm per pass, pressed with 4 N, under its own 10 N cap:
 
 - At Gc 2.79 it reaches the bone in 4 passes in all three orientations, at depths of 1.1–2.2, 2.6–3.5, 4.3–4.5 and 5.5–5.8 mm.
   The hand force is 5.3–7.0 N and the bone is never cut.
@@ -287,10 +289,36 @@ On PTNT_9458's intact start, the scalpel was drawn 10 mm per pass, pressed with 
 
 Limits:
 
-- A tool placed already embedded in static material is not separated from material the edge swept, so its first step clears
-  what it holds.
+- Samples already inside a placed blade can consume subsequent paid volume of their own label.
 - The literal wedge's plowing relies on frictionless contact.
 - No resolution study has been run.
+
+**P4a clearance check, December 14.** A deformable 2 mm layer tied to the fixed B2 coupon left
+every bone sample intact at 0.1, 0.5, 1, 2 and 5 N. The default 30° and 45° soft controls still cut
+through at 5 N. On the intact start the default blade now removes zero bone at all three angles,
+including the previous 24-sample failure on the fifth pass at 60°. The pass-depth test **fails**
+at all three angles. The lowest tip position per pass, reported as depth below the original site
+surface in mm, includes elastic motion and negative values when the point stays above that height.
+
+| Direction | Depths by pass at 2.79 N/mm | Pass reaching the bone-height criterion |
+| --- | --- | ---: |
+| 0° | 5.23, 3.12, 5.10, 4.23, 3.22, 0.50, 5.68 | 7 |
+| 60° | 4.10, 4.53, 5.06, −1.29, 0.97, 5.76 | 6 |
+| 120° | 1.93, −0.12, 0.79, −0.16, 3.64, 3.09, 2.74, 6.41 | 8 |
+
+For the 17 N/mm sensitivity, 0° failed monotonic depth and 60° reached the height criterion
+on pass two. Neither cleared bone. The 120° run was interrupted on pass two after minutes
+without a result. A timed retry showed one detachment at tick 583 and 36.71 s in the rigid
+stage of that 36.73 s tick. Tick 584 spent 47.86 s in the same stage. A follow-up should profile
+the detached body's contact pairs. Only scalp and subcutaneous samples had been removed through tick 585.
+The full outcome is NOT MEASURED. The prepared cortical incision removed 374 samples by the
+edge and 149 by puncture or tear.
+
+Median reported hand force during these draws was zero despite the 4 N command. Constraining
+all motion on a deforming surface to the paid front prevented elastic indentation (−0.10 mm).
+Doing so just on ticks with positive cut area prevented both B1 cuts (81.7% residual transmission).
+Both trials were discarded. The next investigation should couple elastic indentation to the
+moving edge's work and measure tip depth relative to the deformed surface as well as the original one.
 
 **Cutting-mode evidence (December 14 amendment).** The skin value above is a trouser tear (Mode III, tearing), not a blade or
 scissors cut. A literature pass added mode-matched evidence to B2, A3, A2b and A1d (`cuttingModeEvidenceDec14`; manifest
@@ -324,11 +352,114 @@ cutting test) could not be opened.
 Euler the free-fall position error is dt/t, so dt = 1 ms sits at the 1 % gate at 0.1 s.
 At 5 m/s and dt = 1 ms the projectile moves five wall thicknesses per step.
 
-**D, bone.** Only the maximum axial insertion force is published (1.8 ± 0.5 N, range
-0.74–4.34 N; two autoclaved, frozen-stored parietal bones, the same human data in 2017
-and 2018). Torque, breakthrough, kerf, work and heat are NOT MEASURED, and no verified
-human cranial cutting-energy or temperature data exist here. D1 stays held out until a
-calibration source (D2) is read.
+**D, bone. P4a, December 14.** The [manifest amendment](../manifests/physics-reference-cases-v1.json)
+records the source excerpts, fit, frozen parameter digest, all 400 baseline force and torque samples
+and the refinement matrix. The original split and criteria are unchanged. The
+[tests](../tests/test_physics_bone.py) reproduce the non-human calibration. D1 is opt-in
+(`RESECTIONLAB_P4A_D1=1`, `test_d1_frozen_reference`). The frozen evaluation was run once,
+before adding heat transport and island failure. Neither feeds back on the coupon's rotary parameters.
+
+The [rotary law](../src/resectionlab/physics/rotary.cpp) integrates the active working capsule's
+forward projected area A. The burr feeds in any direction. The side flute projects feed perpendicular
+to its axis and leaves the post and foot to ordinary contact. For spindle frequency n in rev/s,
+z teeth and feed v, chip load h = v/(nz). An element at radius r contributes effective edge
+length dL = dA/(2πr). With h₀ = 0.05 mm, thrust F = Σ z Kf h₀ (h/h₀)^p dL, capped at
+C = 1000 Σ u dA. The effective tangential coefficient is (C − F)/A in MPa, so spindle torque
+is (C − F)v/(2πn) N mm. Bisection limits feed by available spring force, spindle power and
+stall torque. The geometric feed search spans at most 15 mm/s. Removal follows the translated
+envelope in steps ≤ half a sub-sample. The grid charges whole chips at u per volume, with partial
+work carried when the motor cannot finish a slice. Torque is the continuous estimate, so instantaneous
+power can differ from the discrete ledger. No wear, explicit flute phases, helix, bending of the
+shaft or swept rotation at fixed position is represented.
+
+| Input | Value | Basis and limits |
+| --- | --- | --- |
+| Cortical Kf, p | 1282.46 MPa, 0.569765 | Equal-weight least squares on 12 approximate peak forces read from [D2 Fig. 3](https://pmc.ncbi.nlm.nih.gov/articles/PMC7547161/) at 900 rpm. RMS 71.03 N. The model reverses the observed diameter trend. |
+| Cortical u | 0.45421 J/mm³ | Mean of (2π torque / feed per revolution + thrust)/(1000 πR²) for two [bovine twist-bit speed groups](https://doi.org/10.1155/2020/8817422). Peak forces and torques may occur at different times. Steady work is unknown. |
+| Bending | 98 MPa | [A4b](https://doi.org/10.1038/s41598-021-90322-3) median at 2.5 m/s, IQR 115 MPa. Used as a strength proxy only. No bending curve fit or independent A4b qualification. |
+| Diploë and soft tissue | Explicit cancellous labels take 0.2 × cortical Kf, u and strength, same p. Soft labels take 10 MPa, 0.005 J/mm³ and p = 1. | Assumed. No inferred cancellous layer on a single-label skull. |
+| Both drives | 60,000 rpm, 60 W, 30 N mm stall, two equivalent straight teeth | Assumed. D1 substitutes the stated speed and diameter. |
+
+All transfers to operative tools and tissues are **assumed-research**. The bovine data sets differ
+sharply in peak loads. The 40,000 rpm regime extrapolates far beyond both experiments.
+
+**D1 FAIL.** The [parietal reference](https://pmc.ncbi.nlm.nih.gov/articles/PMC6105196/) is the
+mean maximum insertion force from two autoclaved, frozen-stored bones thawed in saline. The fixed
+20 × 80 mm coupon uses outer, cancellous and inner layers of 1.26, 3.28 and 0.76 mm rounded to cells
+(sum 5.30 mm, independently reported total 5.31 mm). A stiff driver advances a 2 mm spherical proxy
+at 1 mm/s to 10 mm. Flute shape is unknown. Storage, heat treatment and room temperature have no
+material correction. The peak is **11.504 N**, +539.1% against 1.8 ± 0.5 N (required 1.44–2.16 N).
+At nominal thicknesses 4.07 and 6.55 mm the peaks are 10.603 and 11.703 N. No refit followed.
+
+| Grid pitch / Hz | Peak N | Peak N mm | Work J |
+| --- | ---: | ---: | ---: |
+| 0.25 / 40 | 11.504 | 0.32731 | 3.75983 |
+| 0.25 / 80 | 11.478 | 0.32547 | 3.75983 |
+| 0.125 / 40 | 11.559 | 0.32935 | 3.58908 |
+| 0.125 / 80 | 11.440 | 0.32713 | 3.61665 |
+
+Refinement passes 5% on those three metrics (≤0.56%, 0.63%, 4.55%). Four samples per axis
+are fixed, so halving pitch also halves sample spacing from 0.0625 to 0.03125 mm. Breakout
+count changes from three to nine and is unresolved. At 40 Hz the outer table's first breakout at
+0.850 mm precedes a drop from 11.504 to 10.106 N on the next tick. The diploë at 4.100 mm gives
+2.326 to 2.038 N and the inner table at 4.850 mm gives 9.284 to 8.889 N. The flanks remain engaged
+after local failure. Thrust reaches zero by 6.25 mm. Human torque, trace, breakthrough, kerf,
+work and heat references are NOT MEASURED. This comparison cannot establish fresh-patient accuracy.
+
+**Heat.** The cutting family archives [sparse cell energies and doses](../src/resectionlab/physics/thermal.cpp)
+with the chips that produced them. Half the work enters the retained cell and its retained face
+neighbours equally, following a [published partition model](https://pmc.ncbi.nlm.nih.gov/articles/PMC6059311/).
+The balance leaves with chips. The uniform effective medium uses
+[bovine cortical inputs, Table 1](https://www.andrew.cmu.edu/user/yr25/RabinPublications/Rabin_Pub273.pdf),
+0.002268 J/(mm³ K) and 0.238 mm²/s, including full capacity on partial cells. Six-face explicit
+exchange keeps the central weight ≥0.1 by subdivision and insulates void faces. Exponential cooling
+to 37 °C uses 0.02/s plus 2/s times irrigation within 5 mm of each inserted tip. Discarded tails
+below 10⁻⁵ K count as outflow. Detached and emptied cells carry their heat out. Transfer, sinks
+and footprint are assumptions. There is no boiling or latent heat model.
+
+At 5 s the infinite-medium point-source error was 0.382% of the analytic peak rise. A synthetic
+4.516 J cut gave 69.32 °C dry and 52.68 °C irrigated, with 22.03 and 11.53 K s above ambient.
+Stored heat, outflow, cooling and chip energy closed within 1% on both. The keyed F64 field
+`temperatureV1` holds °C, integrated K s above 37 °C and seconds at or above 47 °C. The latter is
+descriptive. A [rabbit implant study](https://pubmed.ncbi.nlm.nih.gov/6593442/) found reduced bone
+formation after a minute at 47 °C. A human injury threshold is unknown. Kerfs use `removed` and
+`materialBoundaryV1`, with `injuryV1` bits 16 for rotary laceration and 32 for breakage.
+
+**Fracture.** A simply supported strip of span and width equal to the diameter fails at
+2σt²/3 under central load. At the sampled apex the predicted 1.073 N threshold was bracketed
+by 1.010 and 1.116 N. The [bridge search](../src/resectionlab/physics/bridge.cpp) considers
+opposed emptied cells across at most four retained cells, sections up to 64 cells in source
+planes and islands up to 4096 cells. It evaluates retained sub-plane areas and second moments
+against weight, local tool force or grip reaction, with uncoupled bending, axial stress and
+shear strength σ/√3. The 1 × 3 mm ligament at a 4.375 mm arm held 31.92 N and broke at 35.28 N
+(prediction 33.6 N). Failed sections clear through the grid and attachment decides detachment.
+This conservative cell search can miss oblique or partial bridges. Crack propagation, blows,
+fracture energy and fragment size distributions are outside this model.
+
+**PTNT_9458 intact start.** The full source grid was exposed by a box restricted to soft tissue
+above the chosen site. A local dura region with 7 × 7 × 5 mm half-widths remained active, with
+automatic following off. Hand goals drove a 4 mm burr and the 1.5 mm side cutter (14 mm flute)
+on a radius 3.5 mm circle about source coordinates (68, 100, 99.8), off the registered site.
+The guard trailed along the chord. The 270° arc kept a bridge. The longer arc released the
+island at about 308° on the return toward the hole. The 0.192 g body (6415 samples) settled
+over the dura at unchanged position over five ticks, then the holder grasped 232 samples and
+lifted it 12 mm. The support share of dura versus bony rim is unknown. The ledger includes
+**482 samples of assumed dura removed** alongside 11,486 cortical samples. This is a destructive
+interaction test.
+
+| 10 N hand cap | Simulated s | Peak N / N mm | Tick p50 / p95 ms | One-minute load | Peak bone °C / K s / s ≥47 °C to date |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dry drilling | 14.775 | 10 / 2.124 | 3.26 / 5.38 | 5.37 | 125.07 / 343.94 / 12.625 |
+| Dry kerf to release | 31.65 | 9.796 / 0.370 | 4.89 / 27.27 | 5.50 | 125.07 / 901.55 / 45.025 |
+| Irrigated drilling | 14.775 | 10 / 2.124 | 2.96 / 5.15 | 4.88 | 98.80 / 37.75 / 1.175 |
+| Irrigated kerf to release | 31.65 | 9.796 / 0.370 | 3.45 / 24.96 | 5.16 | 98.80 / 276.33 / 9.375 |
+| Dry open kerf | 28.05 | 9.796 / 0.370 | 4.72 / 26.04 | 5.39 | 125.07 / 847.85 / 41.425 |
+
+Ticks exclude publication. Closed cuts used 28.63 J drilling and 81.31 J total. At release there
+were 5,025 wall rows, 1,804 removed cells (including exposure), 307 injury rows, 131 detached
+cells, one rigid body, 270 deformation rows and 9,439 dry or 2,605 irrigated temperature rows.
+Tool exchange took 2.81–2.82 s wall time, the next settling tick 6.00–6.02 s. The dry kerf p95
+exceeds the 25 ms budget. This session fails real-time qualification. No display test was run.
 
 **E, fluid.** Conservation is exact but cannot qualify bleeding. Pressure-flow and
 suction are analytic references; a measured Frazier flow-versus-vacuum curve, cortical

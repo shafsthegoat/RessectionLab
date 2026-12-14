@@ -844,26 +844,26 @@ def _incision_passes(gc, angle, *, max_passes=8, alpha=45., press=4.):
 
 
 @pytest.mark.parametrize('gc', SCALP_TEARING)
-def test_intact_start_off_plan_scalp_incisions_pass_by_pass(gc):
+@pytest.mark.parametrize('angle', (0., 60., 120.))
+def test_intact_start_off_plan_scalp_incisions_pass_by_pass(gc, angle):
     """Three off-plan scalp incisions (three orientations) on the intact start with the scalpel drawn through goals:
     depth reached per pass and passes to the bone for the blade-cutting (2.79) and the tearing-mode (17 N/mm) scalp
     toughness; the bone is never cut; the published wall rows are counted."""
-    for angle in (0., 60., 120.):
-        r = _incision_passes(gc, angle, max_passes=8 if gc == P['scalp']['cuttingToughnessNPerMm'][0] else 3)
-        reached = r['rows'][-1][1] <= r['bone'] + .6
-        for n, lowest, force, removed in r['rows']:
-            print(f'[P2b2 incision Gc {gc:g}] {angle:.0f} deg pass {n}: tip {lowest:.2f} mm above the site (scalp top '
-                  f'{r["top"]:.2f}, bone top {r["bone"]:.2f}), depth {r["top"] - lowest:.2f} mm; hand force {force:.2f} N; '
-                  f'removed {removed}')
-        a = np.asarray(r['times'])
-        print(f'[P2b2 incision Gc {gc:g}] {angle:.0f} deg: passes to bone {len(r["rows"]) if reached else "not in "}'
-              f'{"" if reached else str(len(r["rows"]))}; wall rows {r["walls"]}; tick p50 {np.median(a):.2f} p95 '
-              f'{np.percentile(a, 95):.2f} ms; load {os.getloadavg()[0]:.2f}')
-        assert 'bone' not in r['rows'][-1][3]
-        depths = [lowest for _, lowest, _, _ in r['rows']]
-        assert all(b <= a + .05 for a, b in zip(depths, depths[1:]))   # no pass ends shallower than the last
-        if gc == P['scalp']['cuttingToughnessNPerMm'][0]:   # the default (blade-cutting) value reaches the bone
-            assert reached and r['rows'][-1][3].get('scalp', 0) > 0 and r['walls'] > 0
+    r = _incision_passes(gc, angle, max_passes=8 if gc == P['scalp']['cuttingToughnessNPerMm'][0] else 3)
+    reached = r['rows'][-1][1] <= r['bone'] + .6
+    for n, lowest, force, removed in r['rows']:
+        print(f'[P2b2 incision Gc {gc:g}] {angle:.0f} deg pass {n}: tip {lowest:.2f} mm above the site (scalp top '
+              f'{r["top"]:.2f}, bone top {r["bone"]:.2f}), depth {r["top"] - lowest:.2f} mm; hand force {force:.2f} N; '
+              f'removed {removed}')
+    a = np.asarray(r['times'])
+    print(f'[P2b2 incision Gc {gc:g}] {angle:.0f} deg: passes to bone {len(r["rows"]) if reached else "not in "}'
+          f'{"" if reached else str(len(r["rows"]))}; wall rows {r["walls"]}; tick p50 {np.median(a):.2f} p95 '
+          f'{np.percentile(a, 95):.2f} ms; load {os.getloadavg()[0]:.2f}')
+    assert 'bone' not in r['rows'][-1][3]
+    depths = [lowest for _, lowest, _, _ in r['rows']]
+    assert all(b <= a + .05 for a, b in zip(depths, depths[1:]))   # no pass ends shallower than the last
+    if gc == P['scalp']['cuttingToughnessNPerMm'][0]:   # the default (blade-cutting) value reaches the bone
+        assert reached and r['rows'][-1][3].get('scalp', 0) > 0 and r['walls'] > 0
 
 
 def test_prepared_start_cusa_apply_follows_the_rate_law_and_publishes_the_cavity():

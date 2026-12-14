@@ -187,6 +187,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
     for (const auto& entry : scene_->label_table()) {
         auto& m = materials_[entry.label];
         const auto& p = entry.properties;
+        m.density = number(p, "densityKgPerM3", 0.);
         m.energy = number(p, "specificCuttingEnergyJPerMm3", 0.);
         m.feedMPa = number(p, "feedCoefficientMPa", 0.);
         m.exponent = number(p, "chipExponent", 1.);
@@ -283,6 +284,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
 }
 
 void Cutting::restored(World&) {
+    bridgeRevision_ = ~std::uint64_t(0);
     published_ = false;
     changed_.clear();
     timing_ = Timing();
@@ -1224,6 +1226,7 @@ void Cutting::after_families(World& world, double dt) {
     timing_.fragmentationMs = now_ms() - t;
     t = now_ms();
     failure(world);
+    bridges(world);
     thermal_.advance(world, *scene_, dt);
     timing_.failureMs = now_ms() - t;
     // A tool with a law that removed nothing says why: nothing in its reach, or a load below what the material needs.
