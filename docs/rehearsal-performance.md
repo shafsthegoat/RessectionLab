@@ -7472,6 +7472,29 @@ existing Python band checks, reversed sheet and bounded bridge tests, as did the
 36 native episode and grid tests. The focused Python tests passed again on
 the timing binary `f5b20ff0`. Captures and tests used no stale-source override.
 
+##### Native soft tick on a recorded session, S3 (December 14)
+
+With `RESECTIONLAB_NATIVE_RECORD_DIR=DIR` the native episode keeps itself when it ends (scene inputs, hands, baseline
+snapshot, command log with revisions, final digest); `scripts/native_tick_trace.py DIR/RUN --out R.json --replay
+[--repeat 5] [--workers N] [--permute] [--restore-at T]` replays it unpaced, times each family as the runner does and
+reports the soft family per region and stage, and exits 1 unless the recorded digest comes back. One 60 s cut session
+(1440 × 900, 1,397 ticks, 890 commands) is the frozen workload. Its replay reproduced the app's digest. Where the soft
+family's time went: the brain (1,020 elements, 5 levels) solved on 1,092 ticks (inactive tool rows and the 20 s Prony
+branch keep it from rest; 26 iterations, 4.1 ms p50), and the dura (59 one-cell elements, 70 MPa) on 1,228. Two
+unsupported one-cell dura flecks fall h²g = 6.1 mm in their first tick, beyond their anatomy rows' 0.5 mm reach, sink
+up to 13 mm into the tumour and rattle there at about 100 mm/s. That costs 8 contact rounds, 132 iterations and 3.6 ms
+per tick, plus 2.4 to 12 ms of row search, and it pads the cutting family's gather by up to 45 mm (its 42 ms p95).
+The ring-by-ring row search (same bytes) and the eight-node smoother bound from four levels give, medians of five
+replays at load 3.9–4.2: tick p50/p95/max 13.5/62.8/569 → 11.7/57.1/343 ms; soft 9.7/23.9/453 → 8.3/17.5/80 ms;
+idle soft p95 13.9 → 10.0 ms; cutting soft p50/p95 12.4/28.6 → 9.4/21.3 ms; ticks over 25 ms 301 → 266. Workers
+1, 2 and 4, a reversed task order and restores at ticks 300, 740 and 1,372 give one digest. The targets (idle soft p95
+3 ms, cutting 8/15 ms, no tick over 25 ms, real time in the app) are not met. The app at 1440 × 900 ran at 0.77x (load
+3.7–4.3) and 1050 × 720 at 0.47x while swap grew to 8.9 GiB. Open: the flecks (an extended reach and swept rows did
+not let a one-cell cube rest on a voxel staircase; owning them by the parked flap body or making free stiff pieces
+rigid are the options), the cutting gather's global padding, and the brain's cut-tick contact rounds (4 to 9 rounds,
+60 to 160 iterations). A two-pass rank-revealing warm start (brain 26 → 12 iterations) flips a chaotic intact-start
+incision test and is kept out (`testcases/outputs/sandbox-20261214/s3/warm-start-rank-revealing.patch`).
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
