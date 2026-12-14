@@ -319,3 +319,227 @@ def test_refinement_changes_the_bonded_compression_force_by_less_than_five_perce
     change = {f'{a}->{b} mm': abs(forces[b] - forces[a]) / abs(forces[a]) for a, b in ((4, 2), (2, 1))}
     print('bonded compression top force (N) by element edge (mm):', forces, 'change:', change)
     assert all(v < .05 for v in change.values())
+
+
+# --- pieces ----------------------------------------------------------------------------------------------------------
+
+EYE = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+
+
+def _slab(world, x, half_y=100., centre_y=4.):
+    """Clear the sub-samples whose centres lie within 0.13 mm of the plane x (two sub-sample layers)."""
+    world.grid.clear_solid({'kind': 'box', 'centre': [x, centre_y, 4.], 'half': [.13, half_y, 100.], 'axes': EYE}, None)
+
+
+def test_a_cleared_plane_separates_the_block_into_pieces_that_move_independently():
+    size = (8, 8, 8)
+    world, soft = coupon(size, nu=.495)
+    declare_all(soft, size)
+    for i, side in enumerate((0, 1)):
+        c, h = face_box(size, 0, side)
+        soft.set_dirichlet('brain', 1 + i, c, h, (0., 0., 0.))
+    soft.set_load('brain', 5, (6., 4., 4.), (0., 0., -1e-4))
+    tick(world)
+    left = np.array([[2., 4., 4.]])
+    before = soft.displacement_at('brain', left)[0]
+    assert abs(before[2]) > 1e-4
+    assert soft.report('brain')['splitElements'] == 0
+    _slab(world, 4.)
+    tick(world)
+    report = soft.report('brain')
+    assert report['topologyChanged'] and report['converged']
+    pieces = soft.pieces('brain')
+    assert len(pieces['gid']) == report['elements'] == 64      # cut on element faces: no element split, links broken
+    # The left half is unloaded: at rest up to the one-tick lag of the element rotations (second order in the rotation
+    # it had while loaded), and exactly at rest a tick later; the right half carries the load alone.
+    lagged = np.abs(soft.displacement_at('brain', left)).max()
+    assert lagged < 1e-2 * abs(before[2])
+    tick(world)
+    report = soft.report('brain')
+    assert np.abs(soft.displacement_at('brain', left)).max() < 1e-12
+    assert soft.displacement_at('brain', np.array([[6., 4., 4.]]))[0, 2] < -1e-4
+    reactions = report['dirichlet']
+    assert np.abs(reactions[1]).max() < 1e-12
+    assert abs(reactions[2][2] - 1e-4) < 1e-9
+
+
+def test_a_cut_through_elements_splits_them_and_history_follows_the_piece_that_keeps_the_material():
+    size = (8, 8, 8)
+    world, soft = coupon(size, nu=.495, prony=PRONY)
+    declare_all(soft, size)
+    c, h = face_box(size, 0, 0)
+    soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
+    soft.set_hold('brain', 2, (8., 4., 4.), (8., 4., 3.), .01)
+    tick(world, 5)
+    held = soft.report('brain')['holds'][2]
+    count = len(soft.pieces('brain')['gid'])
+    _slab(world, 3.)                                     # x = 2.875 and 3.125: through the elements of x in [2, 4]
+    tick(world)
+    report = soft.report('brain')
+    pieces = soft.pieces('brain')
+    assert report['topologyChanged'] and report['splitElements'] == 16 and len(pieces['gid']) == count + 16
+    assert report['converged']
+    # Split elements: two pieces with their own nodes on the cut faces, stiffness from the retained slabs.
+    gids, counts = np.unique(pieces['gid'], return_counts=True)
+    split = gids[counts == 2]
+    for gid in split[:3]:
+        rows = np.flatnonzero(pieces['gid'] == gid)
+        assert len(set(pieces['nodes'][rows[0]]) & set(pieces['nodes'][rows[1]])) == 0
+        # Three of the eight sample layers each: the stiffness fraction of a slab is its volume fraction.
+        assert list(pieces['samples'][rows]) == [192, 192] and np.allclose(pieces['stiffness'][rows], 3. / 8., rtol=0, atol=1e-15)
+    # The far piece is free of the clamp and hangs on the hold spring alone: it follows the target and the spring
+    # unloads (before the cut the clamped block resisted the pull).
+    before = np.linalg.norm(held)
+    after = np.linalg.norm(report['holds'][2])
+    print(f'hold reaction before the cut {before:.3e} N, after {after:.3e} N')
+    assert report['heldNodes'] == 0 and after < 1e-6 * before
+
+
+def test_a_bridge_carries_load_until_it_is_cleared():
+    size = (8, 8, 8)
+    world, soft = coupon(size, nu=.495)
+    declare_all(soft, size)
+    c, h = face_box(size, 0, 0)
+    soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
+    soft.set_load('brain', 2, (8., 4., 4.), (0., 0., -1e-5))
+    _slab(world, 4., half_y=3., centre_y=3.)             # clears y in [0, 6]: a 2 mm bridge at y in [6, 8] remains
+    tick(world)
+    report = soft.report('brain')
+    assert report['converged'] and report['heldNodes'] == 0
+    assert abs(report['dirichlet'][1][2] - 1e-5) < 1e-9          # the clamp carries the load through the bridge
+    tip = soft.displacement_at('brain', np.array([[8., 4., 4.]]))[0, 2]
+    world2, soft2 = coupon(size, nu=.495)
+    declare_all(soft2, size)
+    c, h = face_box(size, 0, 0)
+    soft2.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
+    soft2.set_load('brain', 2, (8., 4., 4.), (0., 0., -1e-5))
+    tick(world2)
+    intact = soft2.displacement_at('brain', np.array([[8., 4., 4.]]))[0, 2]
+    print(f'tip descent intact {intact:.4e} mm, through a 2 mm bridge {tip:.4e} mm')
+    assert tip < intact < 0                                       # the bridge is more compliant than the block
+    _slab(world, 4., half_y=1., centre_y=7.)             # clear the bridge
+    tick(world)
+    report = soft.report('brain')
+    assert report['topologyChanged'] and report['heldNodes'] > 0
+    assert np.abs(report['dirichlet'][1]).max() < 1e-12           # nothing reaches the clamp any more
+
+
+# --- persistence and determinism ----------------------------------------------------------------------------------
+
+def _loaded_world():
+    size = (8, 8, 8)
+    world, soft = coupon(size, nu=.495, prony=PRONY)
+    declare_all(soft, size)
+    c, h = face_box(size, 2, 0)
+    soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
+    soft.set_hold('brain', 2, (4., 4., 8.), (4., 4., 10.), .01)
+    soft.set_contacts('brain', np.array([[2., 2., 8.]]), np.array([[0., 0., -1.]]), [-.05], [.05])
+    return world, soft
+
+
+def test_snapshot_restore_and_digest_mid_relaxation():
+    world, soft = _loaded_world()
+    tick(world, 10)
+    _slab(world, 5.)
+    tick(world, 3)
+    bytes_ = world.snapshot()
+    digest = world.digest()
+    tick(world, 20)
+    after = world.digest()
+    u_after = soft.nodes('brain')['u']
+    world.restore(bytes_)
+    assert world.digest() == digest and world.snapshot() == bytes_
+    tick(world, 20)
+    assert world.digest() == after
+    assert np.array_equal(soft.nodes('brain')['u'], u_after)
+    # Into a fresh world of the same scene: the same continuation.
+    other, other_soft = _loaded_world()
+    other.restore(bytes_)
+    tick(other, 20)
+    assert other.digest() == after
+    report = soft.report('brain')
+    assert report['converged'] and report['activeContacts'] == 1 and report['contactForces'][0] > 0
+    assert report['holds'][2][2] > 0
+
+
+def test_same_inputs_give_the_same_bytes():
+    digests = []
+    for _ in range(2):
+        world, soft = _loaded_world()
+        tick(world, 6)
+        _slab(world, 3.)
+        tick(world, 6)
+        digests.append(world.digest())
+    assert digests[0] == digests[1]
+
+
+def test_mass_and_gravity_are_parameters_off_by_default():
+    size = (8, 8, 8)
+    world, soft = coupon(size, nu=.495)
+    declare_all(soft, size)
+    c, h = face_box(size, 2, 0)
+    soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
+    assert soft.parameters['gravity'] == (0., 0., 0.) and soft.density('brain') == [0.]
+    soft.set_parameters({'gravity': [0., 0., -9.81]})
+    tick(world)
+    assert soft.report('brain')['maxDisplacementMm'] == 0.                  # no mass: no weight
+    soft.set_density('brain', [1040.])
+    tick(world, 200)
+    report = soft.report('brain')
+    weight = 1040. * 512e-9 * 9.81
+    assert report['converged'] and report['heldNodes'] == 0
+    # Damped by backward Euler, the block settles under its weight; the clamp carries it.
+    assert abs(report['dirichlet'][1][2] - weight) / weight < .02
+    assert soft.displacement_at('brain', np.array([[4., 4., 8.]]))[0, 2] < 0
+
+
+# --- publication ---------------------------------------------------------------------------------------------------
+
+def test_publication_of_deformation_and_pial_rows():
+    size = (8, 8, 8)
+    shape = tuple(n + 8 for n in size)
+    vertices = np.array([3, 10, 11], np.uint32)
+    ijk = np.array([[7.5, 7.5, 11.5], [9.25, 6.75, 11.5], [2., 2., 2.]], np.float32)   # two on the top face, one outside
+    world, soft = coupon(size, nu=.495)
+    scene_soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [E_GREY], 'poissonRatio': .495,
+                               'cellsPerElement': 2}], 'pialVertices': vertices, 'pialIjk': ijk}
+    labels = np.zeros(shape, np.uint16)
+    labels[4:12, 4:12, 4:12] = 1
+    affine = np.eye(4)
+    affine[:3, 3] = -3.5
+    material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none'}
+    scene = native.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], material, scene_soft)
+    world = native.World(scene)
+    soft = world.soft
+    declare_all(soft, size)
+    c, h = face_box(size, 2, 0)
+    soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
+    pub = native.Publication()
+    world.publish(pub, 0, True)
+    fields = {d['name']: d for d in pub.take()}
+    assert fields['deformation']['full'] and len(fields['deformation']['keys']) == 0
+    soft.set_hold('brain', 2, (4., 4., 8.), (4., 4., 9.), .01)
+    tick(world)
+    world.publish(pub, 1, False)
+    fields = {d['name']: d for d in pub.take()}
+    deformation = fields['deformation']
+    assert deformation['width'] == 3 and len(deformation['keys']) > 400
+    keys = np.asarray(deformation['keys'])
+    rows = np.asarray(deformation['rows']).reshape(-1, 3)
+    cell = int(np.ravel_multi_index((7, 7, 11), shape))
+    centre = np.array([[3.5, 3.5, 7.5]])
+    assert np.allclose(rows[list(keys).index(cell)], soft.displacement_at('brain', centre)[0], rtol=0, atol=1e-15)
+    pial = fields['sourcePialBoundaryV1']
+    assert pial['width'] == 4 and list(pial['keys']) == [3, 10]
+    prow = np.asarray(pial['rows'], np.uint32).reshape(-1, 4)
+    moved = soft.displacement_at('brain', ijk[:2].astype(float) - 3.5)
+    expected = (ijk[:2].astype(float) + moved).astype(np.float32)
+    assert np.array_equal(prow[:, 1:].view(np.float32), expected) and list(prow[:, 0]) == [3, 10]
+    # Nothing changed: nothing published. Released: every row returns to rest and is erased.
+    world.publish(pub, 2, False)
+    assert pub.take() == []
+    soft.remove('brain', 2)
+    tick(world, 3)                       # elastic return (the first tick keeps the lagged rotations' second order)
+    world.publish(pub, 3, False)
+    fields = {d['name']: d for d in pub.take()}
+    assert list(fields['sourcePialBoundaryV1']['deleted']) == [3, 10] and len(fields['sourcePialBoundaryV1']['keys']) == 0

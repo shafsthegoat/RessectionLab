@@ -84,6 +84,7 @@ struct Soft::Impl {
         std::vector<double> nodeMassKg;
         std::vector<std::int32_t> component;    // per node
         std::vector<std::uint8_t> componentStatic;   // supported by far field or sliding
+        std::vector<std::vector<std::int32_t>> compPieces, compNodes;   // per component, ascending
         bool embValid = false;
         std::vector<std::int32_t> pialIndex;    // into the scene's pial input
         std::vector<Embedding> pialEmb;
@@ -568,6 +569,11 @@ struct Soft::Impl {
             R.component[n] = label[static_cast<std::size_t>(r)];
         }
         R.componentStatic.assign(static_cast<std::size_t>(count), 0);
+        R.compNodes.assign(static_cast<std::size_t>(count), {});
+        R.compPieces.assign(static_cast<std::size_t>(count), {});
+        for (std::size_t n = 0; n < N; ++n) R.compNodes[static_cast<std::size_t>(R.component[n])].push_back(static_cast<std::int32_t>(n));
+        for (std::size_t p = 0; p < R.pieces.size(); ++p)
+            R.compPieces[static_cast<std::size_t>(R.component[static_cast<std::size_t>(R.pieces[p].nodes[0])])].push_back(static_cast<std::int32_t>(p));
         for (std::size_t n = 0; n < N; ++n) {
             const auto& s = R.slide[n];
             if (R.robin[n] > 0. || s[0] > 0. || s[4] > 0. || s[8] > 0.) R.componentStatic[static_cast<std::size_t>(R.component[n])] = 1;
@@ -732,11 +738,12 @@ struct Soft::Impl {
         std::vector<std::size_t> porder(R.pialIndex.size());
         std::iota(porder.begin(), porder.end(), 0);
         std::sort(porder.begin(), porder.end(), [&](std::size_t a, std::size_t b) { return R.pialIndex[a] < R.pialIndex[b]; });
-        std::vector<std::int32_t> pidx(porder.size());
-        std::vector<Embedding> pemb(porder.size());
+        std::vector<std::int32_t> pidx;
+        std::vector<Embedding> pemb;
         for (std::size_t i = 0; i < porder.size(); ++i) {
-            pidx[i] = R.pialIndex[porder[i]];
-            pemb[i] = R.pialEmb[porder[i]];
+            if (!pidx.empty() && pidx.back() == R.pialIndex[porder[i]]) continue;   // found through two elements
+            pidx.push_back(R.pialIndex[porder[i]]);
+            pemb.push_back(R.pialEmb[porder[i]]);
         }
         R.pialIndex = std::move(pidx);
         R.pialEmb = std::move(pemb);
@@ -772,18 +779,25 @@ struct Soft::Impl {
     }
 
     // y = A x (fixed dofs of x are taken as given).
+    // y = A x on the dofs of component ``comp`` (-1: every component); other entries of y are left alone.
     void apply(const Region& R, const System& S, const std::vector<HoldSpring>& holds, const std::vector<double>& x,
-               std::vector<double>& y) const {
-        std::fill(y.begin(), y.end(), 0.);
+               std::vector<double>& y, int comp = -1) const {
+        if (comp < 0) {
+            for (std::size_t c = 0; c < R.compNodes.size(); ++c) apply(R, S, holds, x, y, static_cast<int>(c));
+            return;
+        }
+        const auto& nodes = R.compNodes[static_cast<std::size_t>(comp)];
+        for (auto n : nodes) y[3 * static_cast<std::size_t>(n)] = y[3 * static_cast<std::size_t>(n) + 1] = y[3 * static_cast<std::size_t>(n) + 2] = 0.;
         double xl[24], yl[24];
-        for (std::size_t p = 0; p < R.pieces.size(); ++p) {
+        for (auto pi : R.compPieces[static_cast<std::size_t>(comp)]) {
+            const auto p = static_cast<std::size_t>(pi);
             const auto& piece = R.pieces[p];
             gather(R, piece, x, xl);
             hex8::apply(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], xl, yl);
             scatter(piece, yl, y);
         }
-        const std::size_t N = R.nodeLattice.size();
-        for (std::size_t n = 0; n < N; ++n) {
+        for (auto ni : nodes) {
+            const auto n = static_cast<std::size_t>(ni);
             const double d = S.diag[n];
             const auto& s = R.slide[n];
             const double a = x[3 * n], b = x[3 * n + 1], c = x[3 * n + 2];
@@ -795,6 +809,7 @@ struct Soft::Impl {
             const auto& e = S.holdEmb[h];
             if (e.piece < 0) continue;
             const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            if (R.component[static_cast<std::size_t>(piece.nodes[0])] != comp) continue;
             double ux = 0., uy = 0., uz = 0.;
             for (int c = 0; c < 8; ++c) {
                 const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
@@ -812,6 +827,7 @@ struct Soft::Impl {
             if (e.piece < 0) continue;
             const auto& row = R.contacts[r];
             const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            if (R.component[static_cast<std::size_t>(piece.nodes[0])] != comp) continue;
             double un = 0.;
             for (int c = 0; c < 8; ++c) {
                 const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
@@ -1045,64 +1061,88 @@ struct Soft::Impl {
                 }
             }
             const auto pre = blocks(R, S, holds);
-            // Relative to the free part of b - A x_fixed (as the Python reference).
+            const auto precondition = [&](const std::vector<std::int32_t>& nodes, const std::vector<double>& in,
+                                          std::vector<double>& out) {
+                for (auto ni : nodes) {
+                    const auto n = static_cast<std::size_t>(ni);
+                    const auto& m = pre[n];
+                    const double a = in[3 * n], bb = in[3 * n + 1], c = in[3 * n + 2];
+                    out[3 * n] = S.fixed[3 * n] ? 0. : m[0] * a + m[1] * bb + m[2] * c;
+                    out[3 * n + 1] = S.fixed[3 * n + 1] ? 0. : m[3] * a + m[4] * bb + m[5] * c;
+                    out[3 * n + 2] = S.fixed[3 * n + 2] ? 0. : m[6] * a + m[7] * bb + m[8] * c;
+                }
+            };
+            const auto cdot = [](const std::vector<std::int32_t>& nodes, const std::vector<double>& a, const std::vector<double>& b) {
+                double sum = 0.;
+                for (auto ni : nodes)
+                    for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i) sum += a[i] * b[i];
+                return sum;
+            };
+            // One PCG per connected component, each to its own relative residual (a separated piece is its own
+            // system: it neither waits for nor pollutes another's convergence).
+            rep.iterations = 0;
+            rep.residual = 0.;
+            bool all_converged = true;
             std::vector<double> xd(3 * N, 0.);
             for (std::size_t i = 0; i < 3 * N; ++i)
                 if (S.fixed[i]) xd[i] = x[i];
-            apply(R, S, holds, xd, y);
-            double norm_b = 0.;
-            for (std::size_t i = 0; i < 3 * N; ++i)
-                if (!S.fixed[i]) norm_b += (b[i] - y[i]) * (b[i] - y[i]);
-            norm_b = std::sqrt(norm_b);
-            if (!(norm_b > 0.)) norm_b = 1.;
-            apply(R, S, holds, x, y);
-            for (std::size_t i = 0; i < 3 * N; ++i) r[i] = S.fixed[i] ? 0. : b[i] - y[i];
-            double res = std::sqrt(dot(r, r)) / norm_b;
-            int it = 0;
-            bool broke = false;
-            const auto precondition = [&](const std::vector<double>& in, std::vector<double>& out) {
-                for (std::size_t n = 0; n < N; ++n) {
-                    const auto& m = pre[n];
-                    const double a = in[3 * n], bb = in[3 * n + 1], c = in[3 * n + 2];
-                    out[3 * n] = m[0] * a + m[1] * bb + m[2] * c;
-                    out[3 * n + 1] = m[3] * a + m[4] * bb + m[5] * c;
-                    out[3 * n + 2] = m[6] * a + m[7] * bb + m[8] * c;
-                }
-                for (std::size_t i = 0; i < 3 * N; ++i)
-                    if (S.fixed[i]) out[i] = 0.;
-            };
-            if (res > params.tolerance) {
-                precondition(r, z);
-                p = z;
-                double rz = dot(r, z);
-                while (it < params.maxIterations) {
-                    apply(R, S, holds, p, q);
-                    for (std::size_t i = 0; i < 3 * N; ++i)
-                        if (S.fixed[i]) q[i] = 0.;
-                    const double curvature = dot(p, q);
-                    if (!std::isfinite(curvature) || curvature <= 0. || rz <= 0.) {
-                        broke = true;
-                        break;
+            for (std::size_t comp = 0; comp < R.compNodes.size(); ++comp) {
+                const auto& nodes = R.compNodes[comp];
+                const int c = static_cast<int>(comp);
+                apply(R, S, holds, xd, y, c);
+                double norm_b = 0.;
+                for (auto ni : nodes)
+                    for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i)
+                        if (!S.fixed[i]) norm_b += (b[i] - y[i]) * (b[i] - y[i]);
+                norm_b = std::sqrt(norm_b);
+                apply(R, S, holds, x, y, c);
+                for (auto ni : nodes)
+                    for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i)
+                        r[i] = S.fixed[i] ? 0. : b[i] - y[i];
+                const double r0 = std::sqrt(cdot(nodes, r, r));
+                if (!(norm_b > 0.)) norm_b = r0 > 0. ? r0 : 1.;   // an unloaded component: reduce its own start
+                double res = r0 / norm_b;
+                int it = 0;
+                bool broke = false;
+                if (res > params.tolerance) {
+                    precondition(nodes, r, z);
+                    for (auto ni : nodes)
+                        for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i) p[i] = z[i];
+                    double rz = cdot(nodes, r, z);
+                    while (it < params.maxIterations) {
+                        apply(R, S, holds, p, q, c);
+                        for (auto ni : nodes)
+                            for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i)
+                                if (S.fixed[i]) q[i] = 0.;
+                        const double curvature = cdot(nodes, p, q);
+                        if (!std::isfinite(curvature) || curvature <= 0. || rz <= 0.) {
+                            broke = true;
+                            break;
+                        }
+                        const double alpha = rz / curvature;
+                        for (auto ni : nodes)
+                            for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i) {
+                                x[i] += alpha * p[i];
+                                r[i] -= alpha * q[i];
+                            }
+                        ++it;
+                        res = std::sqrt(cdot(nodes, r, r)) / norm_b;
+                        if (res <= params.tolerance) break;
+                        precondition(nodes, r, z);
+                        const double rz_new = cdot(nodes, r, z);
+                        const double beta = rz_new / rz;
+                        for (auto ni : nodes)
+                            for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i)
+                                p[i] = z[i] + beta * p[i];
+                        rz = rz_new;
                     }
-                    const double alpha = rz / curvature;
-                    for (std::size_t i = 0; i < 3 * N; ++i) {
-                        x[i] += alpha * p[i];
-                        r[i] -= alpha * q[i];
-                    }
-                    ++it;
-                    res = std::sqrt(dot(r, r)) / norm_b;
-                    if (res <= params.tolerance) break;
-                    precondition(r, z);
-                    const double rz_new = dot(r, z);
-                    const double beta = rz_new / rz;
-                    for (std::size_t i = 0; i < 3 * N; ++i) p[i] = z[i] + beta * p[i];
-                    rz = rz_new;
                 }
+                rep.iterations = std::max(rep.iterations, it);
+                rep.totalIterations += it;
+                rep.residual = std::max(rep.residual, res);
+                all_converged = all_converged && !broke && std::isfinite(res) && res <= params.tolerance;
             }
-            rep.iterations = it;
-            rep.totalIterations += it;
-            rep.residual = res;
-            rep.converged = !broke && std::isfinite(res) && res <= params.tolerance;
+            rep.converged = all_converged;
             rep.rounds = round + 1;
             // Contact active set: activate penetrating rows, release rows that pull.
             bool changed = false;
@@ -1358,13 +1398,19 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         for (std::size_t v = 0; v < input->pial.vertices.size(); ++v) {
             const Vec3 vox{double(input->pial.ijk[3 * v]), double(input->pial.ijk[3 * v + 1]), double(input->pial.ijk[3 * v + 2])};
             const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
-            std::int64_t e[3];
-            bool ok = true;
-            for (int a = 0; a < 3; ++a) {
-                e[a] = static_cast<std::int64_t>(std::floor(q[a]));
-                ok &= e[a] >= 0 && e[a] < R.E[static_cast<std::size_t>(a)];
+            // Every element the vertex may embed in (a vertex on an element face also belongs to the one below).
+            for (int option = 0; option < 8; ++option) {
+                std::int64_t e[3];
+                bool ok = true;
+                for (int a = 0; a < 3 && ok; ++a) {
+                    const bool back = (option >> a) & 1;
+                    const double f = std::floor(q[a]);
+                    if (back && q[a] != f) ok = false;
+                    e[a] = static_cast<std::int64_t>(f) - (back ? 1 : 0);
+                    ok = ok && e[a] >= 0 && e[a] < R.E[static_cast<std::size_t>(a)];
+                }
+                if (ok) R.pialByElement.emplace_back(Impl::gid_of(R, e[0], e[1], e[2]), static_cast<std::int32_t>(v));
             }
-            if (ok) R.pialByElement.emplace_back(Impl::gid_of(R, e[0], e[1], e[2]), static_cast<std::int32_t>(v));
         }
         std::sort(R.pialByElement.begin(), R.pialByElement.end());
         impl_->regions.push_back(std::move(R));
