@@ -1022,6 +1022,13 @@ comparison. The registered pia and the installed patch and weld retain the previ
 while the next sample prepares. The episode counts fenced frames that showed stale tissue
 while acknowledged geometry was pending.
 
+A native cortical edit carries its own flag because the material worker may already serve the prepared opening.
+When the binary band changes size, every row and shell sample stays in the same lattice as the reference.
+Only carved cells and samples within reach of their opening rays can differ from the positive clamp.
+The worker initializes the three blur buffers at that clamp, then recomputes the affected box and the
+halo of each blur pass. The [byte comparison](materialBoundarySurface.test.mjs) includes empty bands,
+distant edits, growth and shrinkage. Other laws and head cuts keep their original builds.
+
 The binary `pia-clipped-v1` material band uses the posed field gradients already computed from its
 0.25 mm samples for lighting. The distance-row bands shade with the normals of their posed triangles.
 Both use the same geometry and clip through a lighting change. The carved texture still provides

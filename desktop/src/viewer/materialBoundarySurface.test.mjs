@@ -684,6 +684,20 @@ test('the incremental band build gives the reference build\'s bytes after every 
   }
 });
 
+test('native binary band keeps every reference byte over empty, distant, growing and shrinking carves', () => {
+  const base = {shape, n, spacingMm: 1, labels, pialRegions: new Set([7]), outward: normal, pialDepth: piaDepth, pial};
+  const builder = new MaterialBandBuilder(base), law = 'pia-clipped-v1';
+  let held = [];
+  for (const [centre, radius, upper] of [[[5, 5, 7], 0, 11], [[5, 5, 7], 1, 11], [[10, 9, 7], 1, 11],
+      [[10, 9, 7], 2, 13], [[6, 6, 7], 1.2, 9], [[6, 6, 7], 0, 9]]) {
+    const rows = carveRows({centre, radius, box: [[3, 3, 4], [upper, upper, 10]], law});
+    const full = buildMaterialBand({...base, rows, quantumMm: q, law});
+    const inc = builder.apply({...edits(held, rows), quantumMm: q, law, nativeCortex: true});
+    assertSameBand(full, inc, 'native v1 ' + centre);
+    held = rows;
+  }
+});
+
 test('a changed quantum or law starts the incremental build over and still matches the reference', () => {
   const base = {shape, n, spacingMm: 1, labels, pialRegions: new Set([7]), outward: normal, pialDepth: (x, y, z) => piaDepth(x, y, z), pial};
   const builder = new MaterialBandBuilder(base);

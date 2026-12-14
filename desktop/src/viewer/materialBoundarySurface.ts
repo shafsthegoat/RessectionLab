@@ -512,13 +512,13 @@ interface CellSamples {pia: Float32Array; uncut: Float32Array; carved: Uint8Arra
 /** The base inputs of a band builder (everything but the rows, the quantum and the law). */
 export type BandBase = Omit<BandInput, 'rows' | 'quantumMm' | 'law'>;
 /** One batch of row edits: rows set (new or changed, keyed by their cell) and cells dropped. */
-export interface BandEdit {set: readonly MaterialBoundaryRow[]; drop: readonly number[]; quantumMm: number; law?: string}
+export interface BandEdit {nativeCortex?: boolean; set: readonly MaterialBoundaryRow[]; drop: readonly number[]; quantumMm: number; law?: string}
 
 /** The incremental band build. It holds the rows, caches each cell's lattice samples by the cell's exact inputs (a
  * row cell by its row; a shell cell, whose samples come from the rest pia alone, by its cell), and keeps the band
  * box's fields between builds. After an edit it rewrites only the changed cells and the cells whose shell status
  * changed, then recomputes the opening extension and the shading blur over the region they can reach. When the box
- * itself changes the fields are refilled from the cache and extension and blur run over the whole box. Phases (b),
+ * itself changes the fields are refilled from the cache (native binary edits bound the work to the carve). Phases (b),
  * (a) and (c) and the compaction run whole on the result, as in `buildMaterialBand`, whose output this reproduces
  * byte for byte (it stays the reference). */
 export class MaterialBandBuilder {
@@ -609,7 +609,7 @@ export class MaterialBandBuilder {
     const box = this.box;
     const sameBox = !!box && box.c0.every((v, a) => v === c0[a]) && box.cs.every((v, a) => v === cs[a]);
     let L: BandLattice;
-    if (!sameBox) { L = this.fill(c0, cs); this.last = {mode: 'full', cells: changed.size, regionPoints: L.known.length}; }
+    if (!sameBox) { L = this.fill(c0, cs, edit.nativeCortex === true); this.last = {mode: 'full', cells: changed.size, regionPoints: L.known.length}; }
     else { L = this.update(changed); }
     done(L);
   }
@@ -760,8 +760,27 @@ export class MaterialBandBuilder {
     }
   }
 
-  /** Refill a new box from the cached samples; extension and blur over the whole box. */
-  private fill(c0: number[], cs: number[]): BandLattice {
+  /** In the binary law every uncarved sample starts at +half. Only a ray that
+   * reaches a carved sample can change that. Keep the exact lattice (including
+   * distant shell rows), but limit the extension and the input to the blur
+   * to those cells plus ray reach. Each blur pass grows its own output halo. */
+  private carveBounds(c0: number[], size: readonly number[]) {
+    const {n, shape: [, ny, nz]} = this.base, {reach} = this.extension();
+    const lo = [...size], hi = [0, 0, 0];
+    for (const cell of this.rows.keys()) {
+      if (!this.samplesOf(cell)!.carvedCount) continue;
+      const xyz = [Math.floor(cell / (ny * nz)), Math.floor(cell / nz) % ny, cell % nz];
+      for (let a = 0; a < 3; a++) {
+        const start = (xyz[a] - c0[a]) * n;
+        lo[a] = Math.min(lo[a], Math.max(0, start - reach[a]));
+        hi[a] = Math.max(hi[a], Math.min(size[a], start + n + reach[a]));
+      }
+    }
+    return [lo, hi];
+  }
+
+  /** Refill a new box from the cached samples. */
+  private fill(c0: number[], cs: number[], nativeCortex: boolean): BandLattice {
     const {n} = this.base, half = this.half;
     const lattice = new Lattice(c0.map(c => c * n), cs.map(v => v * n) as [number, number, number], n);
     const [sx, sy, sz] = lattice.size, points = sx * sy * sz;
@@ -773,17 +792,31 @@ export class MaterialBandBuilder {
     for (const cell of this.near.keys()) if (!this.rows.has(cell)) {
       const s = this.samplesOf(cell)!; this.write(L, c0, cell, s); L.carvedSamples += s.carvedCount; L.shellCells++; this.heldShell.add(cell);
     }
-    this.extend(L, [0, 0, 0], [sx, sy, sz]);
+    const sparse = nativeCortex && this.law === 'pia-clipped-v1';
+    const [lo, hi] = sparse ? this.carveBounds(c0, lattice.size) : [[0, 0, 0], [sx, sy, sz]];
     const raw = new Float32Array(points), bx = new Float32Array(points), bxy = new Float32Array(points);
-    for (let i = 0; i < points; i++) raw[i] = L.known[i] ? L.uncut[i] : half;
+    if (sparse) {
+      // A normalized blur of a constant Float32 field rounds back to the same value.
+      // Local edits read the intermediate passes too, even far from this carve.
+      raw.fill(half); bx.fill(half); bxy.fill(half); L.shade.fill(half);
+    }
+    if (hi[0] > lo[0]) {
+      this.extend(L, lo, hi);
+      for (let x = lo[0]; x < hi[0]; x++) for (let y = lo[1]; y < hi[1]; y++) {
+        const start = lattice.index(x, y, lo[2]), end = start + hi[2] - lo[2];
+        for (let i = start; i < end; i++) raw[i] = L.known[i] ? L.uncut[i] : half;
+      }
+    }
     if (this.base.pial) L.pialInBox = pialInBox(lattice, this.base.pial);
     L.pialClip = {faces: new Map(), dirty: null};
     L.carvedDirty = {box: null, consumed: false};
     L.wallCache = {build: 1, cubeAt: new Int32Array(points), edgeAt: new Int32Array(points), cubes: new Map(),
       edges: new IntTable(16), records: new Float64Array(10 * 65536), recordCount: 0, vertexOf: new IntTable(16)};
     this.box = {c0, cs, L, raw, bx, bxy, crossing: new Uint8Array(points)};
-    this.shade([0, 0, 0], [sx, sy, sz]);
-    this.crossings([0, 0, 0], [sx, sy, sz]);
+    if (hi[0] > lo[0]) {
+      this.shade(lo, hi);
+      this.crossings(lo, hi);
+    } else L.cubes = new Int32Array(0);
     return L;
   }
 

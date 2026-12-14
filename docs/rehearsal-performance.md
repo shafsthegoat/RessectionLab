@@ -7221,6 +7221,13 @@ time from 2,305 to 347 ms. The independent POSE lane kept running.
 | --- | --- | ---: | ---: | ---: | ---: |
 | Baseline | 1.88–5.10 | 31.7 | 31.4 / 27.4 | 98 / 3,043 | 640 / 943 |
 | Settled FIELD acknowledgement | 3.66–4.09 | 29.2 | 39.8 / 32.9 | 87 / 1,552 | 435 / 1,169 |
+| Bounded binary lattice fill | 4.42–8.43 | 29.9 | 40.2 / 34.2 | 81 / 1,063 | 391 / 1176 |
+
+A change of lattice size rebuilt over 6.2 million nodes. Bounding the binary extension and blur by the carved cells
+and their reach reduced median resize lattice time from 656 to 80 ms and the whole resize job from 759 to 185 ms.
+The first experiment set a flag at worker creation and missed an existing worker (623 ms lattice, input p95 6,284 ms,
+load 3.12–5.59). Carrying the flag on each edit worked. Timings include simultaneous changes to native cutting code
+in the shared checkout. No stale build override was used.
 
 ### Tick cost on the recorded Sandbox session (December 13)
 

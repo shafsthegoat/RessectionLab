@@ -903,6 +903,11 @@ function installSessionRecorder(latency = false) {
     document.documentElement.dataset.episodeLatency = '';
     // The last rate can arrive between harvest and the terminal summary.
     s.native = {};
+    s.work = [];
+    document.addEventListener('anatomy-work', ({detail}) => {
+      if (detail.kind.startsWith('modeled-') || detail.kind === 'source-motion-preparation')
+        s.work.push({at:performance.now(), ...detail});
+    });
     document.addEventListener('surgical-episode-end', e => {
       const run = globalThis.__resectionlabEpisode;
       if (run?.id === e.detail.episodeId) s.native[run.id] = run.log.rates.flatMap(row => row.nativeLatency ?? []);
@@ -2059,7 +2064,7 @@ async function sandboxSession(ctx) {
     out.rawTrace = {...trace, rates, inputs: rows};
     if (latency) {
       const {native, ...tasks} = await js(`(()=>{const h=window.__episodeHarness;
-        return {native:window.__sandboxSession.native,clock:h.clock,bands:h.bandTasks,render:h.renderTasks,stages:h.fieldStages}})()`);
+        return {native:window.__sandboxSession.native,work:window.__sandboxSession.work,clock:h.clock,bands:h.bandTasks,render:h.renderTasks,stages:h.fieldStages}})()`);
       out.rawTrace.latency = {...tasks, episodes: sessionEpisodes.map(e => ({episodeId:e.episodeId, ...e.latency,
         native:native[e.episodeId] ?? e.latency?.native, tail:out.ends.find(end => end.episodeId === e.episodeId)?.summary?.nativeLatency}))};
     }

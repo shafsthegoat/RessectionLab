@@ -2889,7 +2889,9 @@ export class OperativeSourceScene {
       const set: MaterialBoundaryRow[] = [], drop: number[] = [];
       for (const row of rows) { const held = mb.sentRows.get(row[0]); if (!held || !sameBandRow(held, row)) set.push(row); }
       for (const cell of mb.sentRows.keys()) if (!target.has(cell)) drop.push(cell);
-      edit = {set, drop, quantumMm: pialDistanceQuantumMm, law: materialBoundary, digest: bandDigest};
+      // This worker can predate the episode. Identify native edits on the request, not at worker creation.
+      edit = {set, drop, quantumMm: pialDistanceQuantumMm, law: materialBoundary, digest: bandDigest,
+        nativeCortex: !!material.nativeBaselineRemoved};
     }
     mb.sentRows = reference ? null : target;
     mb.sentDigest = bandDigest;
