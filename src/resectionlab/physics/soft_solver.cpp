@@ -12,10 +12,11 @@ namespace {
 
 constexpr std::size_t NODE_CHUNK = 256;    // rows per task (fixed: never derived from the worker count)
 constexpr std::size_t ELEM_CHUNK = 24;     // elements per assembly task
-constexpr int POWER_STEPS = 10;
-constexpr double HI_FACTOR = 1.25, LO_RATIO = 30.;
+constexpr int POWER_STEPS = 6;
+constexpr double HI_FACTOR = 1.3, LO_RATIO = 30.;
 constexpr std::size_t COARSEST_DOFS = 150;
 constexpr int MAX_LEVELS = 8;
+constexpr std::size_t PARALLEL_NODES = 600;    // smaller levels run their (same) chunks on the calling thread
 
 double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -120,6 +121,17 @@ struct Level {
     // scratch
     std::vector<double> b, x, r, d;
 };
+
+// Run the fixed chunks of a level: on the pool for large levels, in order on this thread for small ones (the same
+// chunks and the same arithmetic either way).
+template <class F>
+void run_level(const Level& L, Pool& pool, std::size_t tasks, F&& f) {
+    if (L.N < PARALLEL_NODES) {
+        for (std::size_t t = 0; t < tasks; ++t) f(t);
+        return;
+    }
+    pool.run(tasks, f);
+}
 
 struct Solver::Impl {
     hex8::Reference ref;
@@ -350,7 +362,7 @@ struct Solver::Impl {
     void spmv(const Level& L, const double* b, const std::vector<double>& x, std::vector<double>& out, bool mask,
               Pool& pool) const {
         const bool use = mask && !freeMask.empty() && &L == &levels[0];
-        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
             for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
                 double s0 = 0., s1 = 0., s2 = 0.;
@@ -383,12 +395,16 @@ struct Solver::Impl {
     double dot(const std::vector<double>& a, const std::vector<double>& b, std::size_t N, Pool& pool) {
         const std::size_t T = ntasks(N, NODE_CHUNK);
         part.assign(T, 0.);
-        pool.run(T, [&](std::size_t t) {
+        const auto chunk = [&](std::size_t t) {
             double s = 0.;
             const std::size_t end = 3 * std::min(N, (t + 1) * NODE_CHUNK);
             for (std::size_t i = 3 * t * NODE_CHUNK; i < end; ++i) s += a[i] * b[i];
             part[t] = s;
-        });
+        };
+        if (N < PARALLEL_NODES)
+            for (std::size_t t = 0; t < T; ++t) chunk(t);
+        else
+            pool.run(T, chunk);
         double s = 0.;
         for (double v : part) s += v;
         return s;
@@ -401,7 +417,7 @@ struct Solver::Impl {
         const double c1 = rho1 * rho0, c2 = 2. * rho1 / delta;
         if (!zero) spmv(L, L.b.data(), x, L.r, true, pool);
         const std::vector<double>& r0 = zero ? L.b : L.r;
-        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
             for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
                 const auto& m = L.dinv[n];
@@ -415,7 +431,7 @@ struct Solver::Impl {
         });
         // r1 = r0 - A d0
         spmv(L, r0.data(), L.d, L.r, true, pool);
-        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
             for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
                 const auto& m = L.dinv[n];
@@ -439,7 +455,7 @@ struct Solver::Impl {
         Level& C = levels[l + 1];
         smooth(L, L.x, true, pool);
         spmv(L, L.b.data(), L.x, L.r, true, pool);
-        pool.run(ntasks(C.N, NODE_CHUNK), [&](std::size_t t) {
+        run_level(C, pool, ntasks(C.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(C.N, (t + 1) * NODE_CHUNK);
             for (std::size_t c = t * NODE_CHUNK; c < end; ++c) {
                 double s0 = 0., s1 = 0., s2 = 0.;
@@ -453,7 +469,7 @@ struct Solver::Impl {
         });
         vcycle(l + 1, pool);
         const bool masked = l == 0 && !freeMask.empty();
-        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
             for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
                 double s0 = 0., s1 = 0., s2 = 0.;
@@ -472,7 +488,7 @@ struct Solver::Impl {
     }
 
     void coarsest(Level& L, Pool& pool) {
-        pool.run(L.dense.size(), [&](std::size_t c) {
+        run_level(L, pool, L.dense.size(), [&](std::size_t c) {
             const auto& D = L.dense[c];
             const std::size_t n = D.dofs.size();
             std::vector<double> y(n);
@@ -494,7 +510,7 @@ struct Solver::Impl {
     // ------------------------------------------------------------------------------------------------ assembly
 
     void zero_values(Level& L, Pool& pool) {
-        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
             const auto from = 9 * static_cast<std::size_t>(L.ptr[t * NODE_CHUNK]), to = 9 * static_cast<std::size_t>(L.ptr[end]);
             std::fill(L.val.begin() + static_cast<std::ptrdiff_t>(from), L.val.begin() + static_cast<std::ptrdiff_t>(to), 0.);
@@ -685,7 +701,7 @@ struct Solver::Impl {
     void assemble_explicit(Level& L, Pool& pool) {
         zero_values(L, pool);
         for (int c = 0; c < 8; ++c)
-            pool.run(L.tasks[c].size(), [&](std::size_t t) {
+            run_level(L, pool, L.tasks[c].size(), [&](std::size_t t) {
                 for (std::size_t i = L.tasks[c][t][0]; i < L.tasks[c][t][1]; ++i) {
                     const auto p = static_cast<std::size_t>(L.colorPieces[i]);
                     scatter_matrix(L, p, L.A[p]);
@@ -695,7 +711,7 @@ struct Solver::Impl {
 
     // Block-Jacobi inverses; rows of fixed (or empty) dofs are zero.
     void jacobi(Level& L, bool level0, Pool& pool) {
-        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
             for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
                 M3 m;
@@ -737,7 +753,7 @@ struct Solver::Impl {
             if (!(nx > 0.)) break;
             for (auto& v : x) v /= nx;
             spmv(L, nullptr, x, y, false, pool);
-            pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
                 const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
                 for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
                     const auto& m = L.dinv[n];
@@ -765,7 +781,7 @@ struct Solver::Impl {
         std::vector<std::int32_t> local(3 * L.N, -1);
         for (const auto& D : L.dense)
             for (std::size_t i = 0; i < D.dofs.size(); ++i) local[static_cast<std::size_t>(D.dofs[i])] = static_cast<std::int32_t>(i);
-        pool.run(L.dense.size(), [&](std::size_t c) {
+        run_level(L, pool, L.dense.size(), [&](std::size_t c) {
             auto& D = L.dense[c];
             const std::size_t n = D.dofs.size();
             D.L.assign(n * n, 0.);

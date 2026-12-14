@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace resectionlab::physics {
@@ -45,7 +46,8 @@ public:
             for (std::size_t t = 0; t < tasks; ++t) f(permuted_ ? tasks - 1 - t : t);
             return;
         }
-        Job job{&f, [](void* fn, std::size_t t) { (*static_cast<F*>(fn))(t); }, tasks, 0};
+        using Fn = std::remove_reference_t<F>;
+        Job job{const_cast<void*>(static_cast<const void*>(&f)), [](void* fn, std::size_t t) { (*static_cast<Fn*>(fn))(t); }, tasks, 0};
         {
             std::lock_guard<std::mutex> lock(mutex_);
             job.generation = generation_.load(std::memory_order_relaxed) + 1;

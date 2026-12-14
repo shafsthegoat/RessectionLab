@@ -113,6 +113,7 @@ struct Soft::Impl {
     bool publishedOnce = false;
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
     static constexpr std::size_t HISTORY = 4;
+    static constexpr std::size_t PIECE_CHUNK = 64;   // pieces per task (fixed: never derived from the worker count)
 
     // ---------------------------------------------------------------------------------------------- lattice helpers
 
@@ -977,7 +978,7 @@ struct Soft::Impl {
             return;
         }
         rep.solved = true;
-        std::vector<double> gamma(B), branch(B);
+        std::vector<double> gamma(B);
         double gsum = 0.;
         for (std::size_t b = 0; b < B; ++b) {
             gamma[b] = R.taus[b] / (R.taus[b] + dt);
@@ -987,23 +988,28 @@ struct Soft::Impl {
         S.pmu.resize(P);
         S.pkappa.resize(P);
         R.rot.resize(P);
-        double ul[24];
         std::vector<double> rhs(3 * N, 0.);
-        for (std::size_t p = 0; p < P; ++p) {
-            const auto& piece = R.pieces[p];
-            gather(R, piece, R.u, ul);
-            R.rot[p] = hex8::rotation(R.ref, ul);
-            S.pmu[p] = piece.mu + gsum * piece.mu;
-            S.pkappa[p] = piece.kappa;
-            for (std::size_t b = 0; b < B; ++b) branch[b] = R.ratios[b] * piece.mu;
-            // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
-            const double zero[24] = {};
-            double f[24];
-            hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
-                                 branch.data(), piece.z.data(), f);
-            for (int k = 0; k < 24; ++k) f[k] = -f[k];
-            scatter(piece, f, rhs);
-        }
+        // Rotations and element forces in parallel (each piece writes its own outputs), scattered in piece order.
+        std::vector<double> force(24 * P);
+        pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+            double local[24];
+            std::vector<double> mu_b(B);
+            for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
+                const auto& piece = R.pieces[p];
+                gather(R, piece, R.u, local);
+                R.rot[p] = hex8::rotation(R.ref, local);
+                S.pmu[p] = piece.mu + gsum * piece.mu;
+                S.pkappa[p] = piece.kappa;
+                for (std::size_t b = 0; b < B; ++b) mu_b[b] = R.ratios[b] * piece.mu;
+                // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
+                const double zero[24] = {};
+                double* f = &force[24 * p];
+                hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
+                                     mu_b.data(), piece.z.data(), f);
+                for (int k = 0; k < 24; ++k) f[k] = -f[k];
+            }
+        });
+        for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24 * p], rhs);
         const double h2 = dt * dt;
         S.supportScale = 1. + gsum;
         S.diag.assign(N, 0.);
@@ -1257,12 +1263,15 @@ struct Soft::Impl {
         for (std::size_t i = 0; i < 3 * N; ++i) {
             R.v[i] = (x[i] - R.u[i]) / dt;
         }
-        for (std::size_t pi = 0; pi < P; ++pi) {
-            auto& piece = R.pieces[pi];
-            if (!B) continue;
-            gather(R, piece, x, ul);
-            hex8::prony_update(R.ref, R.rot[pi], ul, static_cast<int>(B), gamma.data(), piece.z.data());
-        }
+        if (B)
+            pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+                double local[24];
+                for (std::size_t pi = t * PIECE_CHUNK; pi < std::min(P, (t + 1) * PIECE_CHUNK); ++pi) {
+                    auto& piece = R.pieces[pi];
+                    gather(R, piece, x, local);
+                    hex8::prony_update(R.ref, R.rot[pi], local, static_cast<int>(B), gamma.data(), piece.z.data());
+                }
+            });
         R.history.insert(R.history.begin(), x);
         if (R.history.size() > HISTORY) R.history.resize(HISTORY);
         R.u = std::move(x);
@@ -1277,21 +1286,27 @@ struct Soft::Impl {
     // Peaks and the strain-seconds dose per cell (the revision 4 ledger), from the lagged rotations.
     void exposure(Region& R, double dt) {
         embeddings(R);
-        std::vector<double> measure(R.pieces.size(), 0.);
-        double ul[24];
-        for (std::size_t p = 0; p < R.pieces.size(); ++p) {
-            gather(R, R.pieces[p], R.u, ul);
-            bool moved = false;
-            for (double value : ul) moved |= value != 0.;
-            if (!moved) continue;
-            const auto e = hex8::strain(R.ref, R.rot[p], ul);
-            double lam[3];
-            hex8::sym_eigen(e, lam);
-            const double tensile = lam[2], compressive = std::max(-lam[0], 0.), shear = (lam[2] - lam[0]) / 2.;
-            R.exposure.peakTensile = std::max(R.exposure.peakTensile, tensile);
-            R.exposure.peakCompressive = std::max(R.exposure.peakCompressive, compressive);
-            R.exposure.peakShear = std::max(R.exposure.peakShear, shear);
-            measure[p] = std::max(compressive, shear);
+        const std::size_t P = R.pieces.size();
+        std::vector<double> measure(P, 0.);
+        std::vector<std::array<double, 3>> peaks(P, {0., 0., 0.});
+        pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+            double ul[24];
+            for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
+                gather(R, R.pieces[p], R.u, ul);
+                bool moved = false;
+                for (double value : ul) moved |= value != 0.;
+                if (!moved) continue;
+                const auto e = hex8::strain(R.ref, R.rot[p], ul);
+                double lam[3];
+                hex8::sym_eigen(e, lam);
+                peaks[p] = {lam[2], std::max(-lam[0], 0.), (lam[2] - lam[0]) / 2.};
+                measure[p] = std::max(peaks[p][1], peaks[p][2]);
+            }
+        });
+        for (const auto& pk : peaks) {
+            R.exposure.peakTensile = std::max(R.exposure.peakTensile, pk[0]);
+            R.exposure.peakCompressive = std::max(R.exposure.peakCompressive, pk[1]);
+            R.exposure.peakShear = std::max(R.exposure.peakShear, pk[2]);
         }
         const double threshold = R.in->contusionStrain;
         for (std::size_t i = 0; i < R.defCell.size(); ++i) {
