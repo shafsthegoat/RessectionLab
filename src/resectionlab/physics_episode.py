@@ -141,6 +141,21 @@ class _CallCounter:
         threading.setprofile_all_threads(None)
 
 
+def _edited_start(native, scene, hands, rate):
+    """Development-only baseline. Runner restores it before retaining its own Reset snapshot."""
+    edits = json.loads(os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'))
+    if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
+        raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids')
+    if not edits:
+        return None, 0
+    world = native.World(scene, hands, rate)
+    if world.grid is None:
+        raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
+    for solid in edits:
+        world.grid.clear_solid(solid, solid.get('classes'))
+    return world.snapshot(), len(edits)
+
+
 class NativeEpisodeRunner:
     """One persistent episode on the native world: its mailbox (any thread) and its run (the one publisher thread)."""
 
@@ -366,10 +381,6 @@ class NativeEpisodeRunner:
         if 'materialBoundary' in started_event:
             self.wall = started_event.pop('materialBoundary')
             started_event['materialBoundary'] = self.wall.metadata
-        preparation_ms = (self.clock() - preparation_started) * 1e3
-        if trace is not None:
-            trace.install()
-        started_wall = self.clock()
         # A Sandbox visit that ends (leaving the tab, a pause that the app ends the episode for) continues in the next
         # episode of the same practice episode: the world's snapshot is kept in the session, keyed by the practice
         # episode and the committed state it started from. A Reset is a new practice episode, so it starts fresh.
@@ -381,13 +392,21 @@ class NativeEpisodeRunner:
             snapshot = held['snapshot']
         else:
             carried.pop(identity, None)
+        baseline, start_edits = _edited_start(native, scene, hands, rate) if snapshot is None else (snapshot, 0)
+        preparation_ms = (self.clock() - preparation_started) * 1e3
+        if trace is not None:
+            trace.install()
+        started_wall = self.clock()
         with self._lock:
             try:
-                runner = native.Runner(scene, hands, rate, self.real_time, snapshot)
+                runner = native.Runner(scene, hands, rate, self.real_time, baseline)
             except ValueError:
+                if snapshot is None:
+                    raise
                 snapshot = None          # an archive this world does not accept: a fresh world, never a half restore
                 carried.pop(identity, None)
-                runner = native.Runner(scene, hands, rate, self.real_time)
+                baseline, start_edits = _edited_start(native, scene, hands, rate)
+                runner = native.Runner(scene, hands, rate, self.real_time, baseline)
             self.continued = snapshot is not None
             self._runner = runner
             self.publisher = threading.current_thread()
@@ -397,6 +416,8 @@ class NativeEpisodeRunner:
             self._early.clear()
             if self._stop is not None:
                 self._post_stop(self._stop_seq, self._stop)
+        if start_edits:
+            started_event['startEdits'] = start_edits
         emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', **started_event,
               'preparationMs': preparation_ms, 'continuesWorld': self.continued})
         view_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='native-episode-view')

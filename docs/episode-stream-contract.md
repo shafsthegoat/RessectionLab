@@ -119,6 +119,12 @@ Field names are `displayFieldPoolsV1`, `fluidBodiesV2`, `vesselBleedingV1`, `ves
 
 Let S = `subSamplesPerAxis³`. For `material-mask-v1`, word 0 has the source label in bits 0–15, and null markers at bits 16 (all material), 17 (pia), and 18 (uncut). Next come `ceil(S/32)` words of mask bits, as in the removal field, then `S/4` words each of signed int8 pia and uncut values. Null mask words are zero. Null distance bytes are +127. Width at n = 4 is 35 words. The decoded legacy row is `[cell, label, words|null, pia|null, uncut|null]`, with base64 distance bytes. The earliest law omits the uncut element in its JSON representation and still carries the null marker on the wire.
 
+On `started.engine === "native"` the grid includes **all** labelled cells in the band of every edit,
+including partial edits to scalp, subcutaneous tissue, bone and dura. Outside the pia table bit 17 is set.
+The whole cell is material at rest, and the two mask words alone identify retained samples (all zero
+without bit 16 means emptied). FIELD 6 supplies both the opening and the wall. The separate removed-cell
+set cannot describe partial cuts. The existing Python episode and the 35-word layout are unchanged.
+
 For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.
 
 A terminal `wallDigest {revision, bandDigest}` names the authoritative digest of the entire wall for that wall revision. `requestView` can also return the full material-boundary packet with its digest. During play, the FIELD record revision identifies the wall. `started.fieldIntervalsSeconds.materialBoundaryV1` declares the sampling interval. The label-wall reader uses the owner's dirty journal when available and takes a detached sample when the cursor is invalidated. No interpolated or partially rebuilt wall is published. The final worker flush includes the endpoint even when the last ordinary interval was skipped.

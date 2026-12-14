@@ -7,6 +7,7 @@ the extension is not built (``python -m resectionlab.build_physics_native``).
 """
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import time
@@ -167,6 +168,35 @@ def _apply(fields, deltas):
 def _wall_dict(grid):
     keys, rows = grid.wall_rows()
     return {int(k): r.tobytes() for k, r in zip(keys, rows)}
+
+
+def test_native_head_start_edits_round_trip_through_episode_field(monkeypatch):
+    from resectionlab import physics_episode, surgical_state_stream as stream
+    from resectionlab.surgical_live_loop import EpisodeConsumer, FieldPublisher
+
+    labels = np.array([1, 2, 3], np.uint16).reshape(3, 1, 1)
+    regions = [{'id': i, 'material': name} for i, name in enumerate(('soft_tissue', 'bone', 'membrane'), 1)]
+    scene = native.Scene(labels, np.eye(4), regions, [], _material(
+        piaCells=np.empty(0, np.int64), piaValues=np.empty((0, 64), np.int8), startEmptied=np.empty(0, np.int64)))
+    edits = [{'kind': 'box', 'centre': [1, 0, .25], 'axes': np.eye(3).tolist(), 'half': [2, 1, .25]},
+             {'kind': 'capsule', 'a': [0, 0, 0], 'b': [2, 0, 0], 'radius': 1, 'classes': ['bone']}]
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_START_EDITS', json.dumps(edits))
+    snapshot, count = physics_episode._edited_start(native, scene, None, 40)
+    assert count == 2
+    fields, publisher, consumer = physics_episode.NativeFields(), FieldPublisher(), EpisodeConsumer()
+    with native.Runner(scene, None, 40, False, snapshot) as runner:
+        for delta in runner.take_fields():
+            field = fields.take(delta)
+            if field is not None:
+                publisher.current[field] = (1, fields.buffer(field), None)
+    base, records = publisher.records(1)
+    assert consumer.take(physics_episode._field_payload(1, base, records, {}, False)) == 1
+    keys, rows = consumer.buffers[stream.WALL][1]
+    assert keys.tolist() == [0, 1, 2] and rows.shape == (3, 35)
+    assert rows[:, 0].tolist() == [0x60001, 0x60002, 0x60003]
+    assert rows[:, 1:3].tolist() == [[0x33333333] * 2, [0, 0], [0x33333333] * 2]
+    assert np.all(rows[:, 3:] == 0x7f7f7f7f)
+    assert consumer.buffers[stream.REMOVED_CELLS][1][0].tolist() == [1]
 
 
 def test_publication_is_journal_driven_and_restore_republishes():
@@ -374,6 +404,15 @@ def _start(package):
 
 
 STARTS = [pytest.param(SANDBOX_START, id='prepared'), pytest.param(INTACT, id='intact')]
+
+
+def test_intact_display_fixture_clears_only_the_intended_layers():
+    _, scene, _ = _start(INTACT)
+    world = native.World(scene)
+    edits = json.loads((ROOT / 'tests/fixtures/native-head-cuts.json').read_text())
+    # Scalp and cortex share the soft_tissue class. No clearance cut may reach the cortex.
+    expected = [{1, 2}, {1, 2}, {4}, {1, 2}, {4}, {6}, {7, 8, 12}]
+    assert [set(world.grid.clear_solid(e, e['classes'])) for e in edits] == expected
 
 
 def _python_wall(engine):
