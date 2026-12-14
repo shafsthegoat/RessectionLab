@@ -83,7 +83,7 @@ def test_a_generated_head_builds_anatomy_checked_opening(case):
     failures = []
     for _, _, pilot in rule.pilot_bearings(study, roles, axis, radius):
         try:
-            (_, scene, marks), count = rule.evaluate(study, axis, radius, pilot)
+            (_, scene, marks), count, _ = rule.evaluate(study, axis, radius, pilot)
             break
         except ValueError as error:
             failures.append(str(error))

@@ -23,6 +23,7 @@ import math
 
 import numpy as np
 from scipy import ndimage
+from scipy.spatial.transform import Rotation
 
 from .core import array_digest, semantic_digest
 
@@ -432,8 +433,11 @@ def _horseshoe(shape, centre, radius, *, offset, hinge, axis_ij=(1., 0.), fwd_ij
 
 
 def _scalp_flap(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_margin_mm=SCALP_MARGIN_MM,
-                scalp_hinge_margin_mm=SCALP_HINGE_MARGIN_MM):
+                scalp_hinge_margin_mm=SCALP_HINGE_MARGIN_MM, scalp_axis_ij=(1., 0.), scalp_fwd_ij=(0., -1.)):
     """Scalp flap footprint: the horseshoe, above the roof, outside any other tissue of its column.
+
+    ``scalp_axis_ij``/``scalp_fwd_ij`` turn the horseshoe about the planned axis (its hinge at ``-scalp_fwd_ij``);
+    the defaults are the hinge toward +j.
 
     Only the scalp run from the skin surface down to the first other tissue
     belongs to the flap; scalp estimated beneath bone or muscle stays.
@@ -455,11 +459,12 @@ def _scalp_flap(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_margin
     floor = np.maximum(top, skin - int(round(SCALP_FLAP_DEPTH_MM * scale)))
     return roof & (k > floor[:, :, None]) & _horseshoe(
         shape, centre, (bone_radius_mm + scalp_margin_mm) * scale, offset=2. * scale,
-        hinge=(bone_radius_mm + scalp_hinge_margin_mm) * scale)
+        hinge=(bone_radius_mm + scalp_hinge_margin_mm) * scale, axis_ij=scalp_axis_ij, fwd_ij=scalp_fwd_ij)
 
 
 def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_margin_mm=SCALP_MARGIN_MM,
-                    scalp_hinge_margin_mm=SCALP_HINGE_MARGIN_MM):
+                    scalp_hinge_margin_mm=SCALP_HINGE_MARGIN_MM, scalp_axis_ij=(1., 0.), scalp_fwd_ij=(0., -1.),
+                    deep_face=False):
     """Assumed dissection plane under the scalp flap.
 
     The scalp flap is elevated in the loose areolar plane before it is
@@ -470,9 +475,17 @@ def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_ma
     such as deep temporal muscle estimated as subcutaneous tissue, is taken as
     elevated too, so the burr and the cutter meet bone only. Returns the
     plane; ``role`` is updated in place.
+
+    ``deep_face`` (opt-in, the intact opening) makes the plane follow the
+    flap's deep face where it steps down a steep slope: retained scalp beside
+    a flap cell, in a column of the flap's own footprint, lies under the
+    flap's deep face (a riser of the voxel staircase), so it is in the plane
+    too. Otherwise those faces would be seams inside the outline that no
+    incision from the skin can reach.
     """
     flap = _scalp_flap(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
-                       scalp_margin_mm=scalp_margin_mm, scalp_hinge_margin_mm=scalp_hinge_margin_mm)
+                       scalp_margin_mm=scalp_margin_mm, scalp_hinge_margin_mm=scalp_hinge_margin_mm,
+                       scalp_axis_ij=scalp_axis_ij, scalp_fwd_ij=scalp_fwd_ij)
     scalp = (role['skin'] | role['subcutaneous']) & flap
     present = scalp.any(axis=2)
     deepest = np.argmax(scalp, axis=2)
@@ -491,12 +504,22 @@ def subgaleal_plane(role, shape, centre, *, spacing_mm, bone_radius_mm, scalp_ma
     plane |= soft & over[:, :, None] & (k > top) & (k < floor)
     for name in ('skin', 'subcutaneous', 'extracranial'):
         role[name] = role[name] & ~plane
+    if deep_face:
+        raised = (role['skin'] | role['subcutaneous']) & flap
+        beside = np.zeros(shape, dtype=bool)
+        for axis in (0, 1):
+            for step in (-1, 1):
+                beside |= np.roll(raised, step, axis=axis)
+        risers = beside & ~raised & (role['skin'] | role['subcutaneous']) & present[:, :, None]
+        plane |= risers
+        for name in ('skin', 'subcutaneous'):
+            role[name] = role[name] & ~risers
     return plane
 
 
 def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., dural_margin_mm=7.,
                    scalp_margin_mm=SCALP_MARGIN_MM, scalp_hinge_margin_mm=SCALP_HINGE_MARGIN_MM, dural_hinge_mm=10.,
-                   dural_axis_ij=(1., 0.), dural_fwd_ij=(0., -1.)):
+                   dural_axis_ij=(1., 0.), dural_fwd_ij=(0., -1.), scalp_axis_ij=(1., 0.), scalp_fwd_ij=(0., -1.)):
     """Scalp, bone and dural bodies of one circular craniotomy under a horseshoe scalp flap.
 
     The scalp flap and the dural flap are horseshoes whose straight bases are
@@ -510,7 +533,8 @@ def opening_bodies(role, shape, centre, *, spacing_mm, bone_radius_mm=22., dural
     dural_radius = (bone_radius_mm - dural_margin_mm) * scale
     members = {
         'scalp': scalp & _scalp_flap(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
-                                     scalp_margin_mm=scalp_margin_mm, scalp_hinge_margin_mm=scalp_hinge_margin_mm),
+                                     scalp_margin_mm=scalp_margin_mm, scalp_hinge_margin_mm=scalp_hinge_margin_mm,
+                                     scalp_axis_ij=scalp_axis_ij, scalp_fwd_ij=scalp_fwd_ij),
         'bone': bone & roof & _disc(shape, centre, bone_radius_mm * scale),
         'dura': role['dura'] & roof & _horseshoe(shape, centre, dural_radius, offset=0., hinge=dural_hinge_mm * scale,
                                                  axis_ij=dural_axis_ij, fwd_ij=dural_fwd_ij),
@@ -844,11 +868,26 @@ def opening_targets(exposure, shape, affine, centre_ras, guarded_kerf=None):
         # The grip's path as the sheet folds about its hinge, and where the retaining stay is set (the first
         # anchor cell, at the reflected angle) while the sheet is held there.
         angles = [float(a) for a in range(0, int(REFLECTED_DEG) + 1, 5)]
+        path = [np.asarray(site_trajectory(stub, name, body['gripCell'], math.radians(a))) for a in angles]
+        stay = np.asarray(site_trajectory(stub, name, body['anchorCells'][0], math.radians(REFLECTED_DEG)))
+        # The stay tool comes onto the reflected sheet's outer face, turned toward the inward axis in 15 degree steps
+        # until its 60 mm behind the stay clear the exterior plane by 10 mm (a hand reaches it from outside the field).
+        hinge_axis, origin = np.asarray(body['hingeAxis'], float), np.asarray(body['hingeOriginMm'], float)
+        sign = 1. if np.cross(path[0] - origin, path[1] - origin) @ hinge_axis > 0 else -1.
+        face = -Rotation.from_rotvec(hinge_axis * sign * math.radians(REFLECTED_DEG)).apply(body['outward'])
+        across = inward - (inward @ face) * face
+        across = across / np.linalg.norm(across) if np.linalg.norm(across) > 1e-9 else inward
+        plane_point = np.asarray(exposure['exterior']['pointRasMm'], float)
+        plane_normal = np.asarray(exposure['exterior']['normalRas'], float)
+        for tilt in range(0, 91, 15):
+            stay_axis = math.cos(math.radians(tilt)) * face + math.sin(math.radians(tilt)) * across
+            if (stay - stay_axis * 60. - plane_point) @ plane_normal >= 10.:
+                break
         row.update(hingeOriginRasMm=_r(body['hingeOriginMm']), hingeAxisRas=_r(body['hingeAxis'], 6),
                    reflectDeg=REFLECTED_DEG, accessDeg=90.,
-                   pathRasMm=[_r(site_trajectory(stub, name, body['gripCell'], math.radians(a))) for a in angles],
+                   pathRasMm=[_r(point) for point in path],
                    pathDeg=angles,
-                   stayRasMm=_r(site_trajectory(stub, name, body['anchorCells'][0], math.radians(REFLECTED_DEG))),
+                   stayRasMm=_r(stay), stayAxisRas=_r(stay_axis, 6), stayAxisTiltDeg=float(tilt),
                    stayTool='raney_clip_applier')
         return row
     return {
@@ -869,11 +908,86 @@ def opening_targets(exposure, shape, affine, centre_ras, guarded_kerf=None):
     }
 
 
+# The dural hinges an intact opening may take: (turn of the hinge axis from +i in degrees, the prepared search's
+# hingeAzimuthDeg; hinge distance from the centre in mm; bend length in mm). Grid turns only, so the straight sides
+# stay on grid lines.
+INTACT_DURAL_HINGES = tuple((bearing, reach, bend) for bend in (DURAL_BEND_MM, 3.) for reach in (10., 6.)
+                            for bearing in (0., 90., 180., 270.))
+DURAL_HINGE_RULE = 'dural-hinge-low-side-v1'
+
+
+def _dural_rim_drop(body, shape, affine):
+    """How far the dural flap's lowest cell lies below its hinge's deepest cell along its outward normal (mm)."""
+    cells = np.asarray(body['cells'], dtype=np.int64)
+    points = np.stack(np.unravel_index(cells, shape), axis=1) @ np.asarray(affine)[:3, :3].T + np.asarray(affine)[:3, 3]
+    heights = dict(zip(cells.tolist(), (points - np.asarray(body['hingeOriginMm'])) @ np.asarray(body['outward'])))
+    hinge = [heights[int(i)] for i, _ in body['hingeEdges']]
+    return float(min(hinge) - min(heights.values()))
+
+
+def _intact_dural_fold(build_exposure, assemble, record, shape, affine):
+    """The dural hinge of an intact opening by the scalp's rule: grid hinges ranked by how far the flap's lowest cell
+    lies below the hinge, each kept only if the engine's carried-body check admits the dura's whole fold to the stay
+    angle on a fork where the scalp is reflected to that angle, the bone flap parked and its kerf and port removed
+    (the state the dura is reflected from). The first admitted is kept; with none, the first ranked is kept and the
+    record says so. ``record`` is filled in place."""
+    from .surgical_engine import SurgicalEngine
+    from .surgical_operative_exposure import fold_sweep_refusal
+
+    ranked = []
+    for order, hinge in enumerate(INTACT_DURAL_HINGES):
+        try:
+            built = build_exposure(*hinge, grid_exact=True)
+        except ValueError as error:
+            ranked.append((math.inf, order, hinge, None, str(error)))
+            continue
+        ranked.append((_dural_rim_drop(built[0]['bodies']['dura'], shape, affine), order, hinge, built, None))
+    ranked.sort(key=lambda row: (row[0], row[1]))
+    rows, chosen = [], None
+    for rank, (drop, _, hinge, built, error) in enumerate(ranked):
+        row = {'rank': rank, 'hingeAzimuthDeg': hinge[0], 'hingeDistanceMm': hinge[1], 'bendLengthMm': hinge[2],
+               'rimDropBelowHingeMm': None if built is None else round(drop, 1)}
+        refusal = (error, None)
+        if built is not None:
+            derived, scene = assemble(built[0])
+            engine = SurgicalEngine(scene)
+            config, bodies = scene.properties['operativeExposureV1']['bodies'], engine.state['operativeExposureV1']['bodies']
+            bodies['scalp']['angleRad'] = math.radians(REFLECTED_DEG)
+            bodies['bone']['translationMm'] = (np.asarray(config['bone']['parkCenterMm'])
+                                               - np.asarray(config['bone']['restCenterMm'])).tolist()
+            engine.state['removed'] = sorted(set(engine.state['removed']) | set(config['bone']['kerfCells'])
+                                             | set(config['bone']['portCells']))
+            refusal = fold_sweep_refusal(engine, 'dura', math.radians(REFLECTED_DEG))
+        if refusal is None:
+            row['status'] = 'admitted'
+        else:
+            row.update(status='refused', reason=refusal[0],
+                       atDeg=None if refusal[1] is None else round(math.degrees(refusal[1]), 2))
+        rows.append(row)
+        if refusal is None:
+            chosen = (row, built, derived, scene)
+            break
+    if chosen is None:
+        first = next(row for row in ranked if row[3] is not None)
+        derived, scene = assemble(first[3][0])
+        chosen = (rows[[r[1] for r in ranked].index(first[1])], first[3], derived, scene)
+    row, built, derived, scene = chosen
+    record.update(rule=DURAL_HINGE_RULE, provenance='assumed-research', admitted=row['status'] == 'admitted',
+                  hingeAzimuthDeg=row['hingeAzimuthDeg'], hingeDistanceMm=row['hingeDistanceMm'],
+                  bendLengthMm=row['bendLengthMm'], rank=row['rank'], sweepDeg=[0., REFLECTED_DEG],
+                  check='surgical_operative_exposure.fold_sweep_refusal',
+                  checkedState='scalp reflected to the stay angle, bone flap parked, kerf and port removed',
+                  candidates=rows)
+    # The case's metadata carries the record: assemble again now that it is filled.
+    derived, scene = assemble(built[0])
+    return (*built, derived, scene)
+
+
 def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22., dural_margin_mm=7., half_width_mm=75.,
                          depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
                          operative_scenario=False, pilot_azimuth_deg=0., prepared_exposure=None,
                          prepared_validator=None, prepared_attempts=None, prepared_check=lambda: None,
-                         intact_opening=None):
+                         intact_opening=None, scalp_hinge_azimuth_deg=90., dural_fold_search=False):
     """Return the derived working-grid case, its region mapping and the operative landmarks.
 
     The study needs layers declaring scalp or skin, skull, cerebral cortex,
@@ -882,6 +996,13 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     ``intact_opening`` (opt-in, operative scenario only) is the rule record of a planned opening. The scene is the
     ordinary attached one and the case is marked ``integrated_rehearsal.stage = intact_opening_planned`` with the
     authored opening summarised as planned and not performed. Without it the case is unchanged.
+
+    ``scalp_hinge_azimuth_deg`` (intact opening only) is the bearing of the scalp flap's hinge from the planned axis in
+    the working frame (0 toward +i, 90 toward +j, the default hinge). The horseshoe, its subgaleal plane, its hinge
+    axis and its grip turn with it; the craniotomy, the bone flap and the dura do not.
+
+    ``dural_fold_search`` (intact opening only) chooses the dural hinge by rule (``_intact_dural_fold``) and records
+    it in ``openingPlan.duralFlap``; without it the dural hinge is the default one.
     """
     from dataclasses import replace as dc_replace
     from .core import CaseData, SourceRef, thaw_json
@@ -897,6 +1018,14 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         raise ValueError('HOST_REHEARSAL_INVALID_PILOT_AZIMUTH')
     if intact_opening is not None and (prepared_exposure is not None or not operative_scenario):
         raise ValueError('HOST_REHEARSAL_INTACT_OPENING_REQUIRES_OPERATIVE_ATTACHED_SCENE')
+    scalp_orientation = {}
+    if float(scalp_hinge_azimuth_deg) != 90.:
+        if intact_opening is None or not math.isfinite(scalp_hinge_azimuth_deg):
+            raise ValueError('HOST_REHEARSAL_SCALP_HINGE_AZIMUTH_REQUIRES_INTACT_OPENING')
+        # Rounded so a grid bearing is exact: its straight sides then lie on grid lines, parallel to the fold.
+        turn = math.radians(scalp_hinge_azimuth_deg)
+        c, s = round(math.cos(turn), 12) + 0., round(math.sin(turn), 12) + 0.
+        scalp_orientation = {'scalp_axis_ij': (s, -c + 0.), 'scalp_fwd_ij': (-c + 0., -s + 0.)}
     prepared_cfg = None
     scalp_geometry = {}
     if prepared_exposure is not None:
@@ -939,7 +1068,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                            interior_mm=EPIDURAL_INTERIOR_MM,
                            spacing_mm=spacing_mm)
     subgaleal = subgaleal_plane(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
-                               **scalp_geometry)
+                               **scalp_geometry, **scalp_orientation,
+                               **({'deep_face': True} if intact_opening is not None else {}))
     tract_layers = tuple((name + ' (tract)', 'soft_tissue', 'tract', '#d6c79a', name, provenance.get('tract'))
                          for name in sorted(tracts))
     rows = [*LAYERS, *tract_layers, *TUMOUR_LAYERS, *VESSEL_LAYERS]
@@ -984,30 +1114,38 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     cottonoid, hemostat = surface_point(9., -9., brain_surface), surface_point(-9., -9., brain_surface)
     cortical_contact = surface_point(0., 0., brain_surface)
 
-    def _build_exposure(rot_deg=0., dural_hinge_mm=10., dural_bend_mm=DURAL_BEND_MM):
+    def _build_exposure(rot_deg=0., dural_hinge_mm=10., dural_bend_mm=DURAL_BEND_MM, grid_exact=False):
         if rot_deg == 0. and dural_hinge_mm == 10.:
             dura_axis = lateral
             axis_ij, fwd_ij = (1., 0.), (0., -1.)
         else:
             rad = math.radians(rot_deg)
-            dura_axis = math.cos(rad) * lateral + math.sin(rad) * forward0
+            turn = (math.cos(rad), math.sin(rad))
+            if grid_exact:   # the intact search: a grid turn is exact, so its straight sides lie on grid lines
+                turn = tuple(round(v, 12) + 0. for v in turn)
+            dura_axis = turn[0] * lateral + turn[1] * forward0
             dura_fwd = np.cross(dura_axis, outward_unit)
             axis_ij = (float(np.dot(lateral, dura_axis)), float(np.dot(toward_hinge, dura_axis)))
             fwd_ij = (float(np.dot(lateral, dura_fwd)), float(np.dot(toward_hinge, dura_fwd)))
+            if grid_exact:
+                axis_ij, fwd_ij = (tuple(round(v, 12) + 0. for v in pair) for pair in (axis_ij, fwd_ij))
         bodies, members = opening_bodies(final_role, shape, centre, spacing_mm=spacing_mm,
                                          bone_radius_mm=bone_radius_mm, dural_margin_mm=dural_margin_mm,
                                          dural_hinge_mm=dural_hinge_mm, dural_axis_ij=axis_ij, dural_fwd_ij=fwd_ij,
-                                         **scalp_geometry)
+                                         **scalp_geometry, **scalp_orientation)
         bone_layer = bodies['bone']['layerCells']
         exposure = exposure_declaration(
             shape, affine, scalp=bodies['scalp'], bone=bodies['bone'], dura=bodies['dura'], bone_material=bone_layer,
             park_center=park, cottonoid_site=cottonoid, hemostat_site=hemostat, hinge_axis=lateral.tolist(),
-            outward=outward_unit.tolist(), max_body_cells=60000, dura_hinge_axis=dura_axis.tolist())
+            outward=outward_unit.tolist(), max_body_cells=60000, dura_hinge_axis=dura_axis.tolist(),
+            **({'scalp_hinge_axis': (scalp_orientation['scalp_axis_ij'][0] * lateral
+                                     + scalp_orientation['scalp_axis_ij'][1] * toward_hinge).tolist()}
+               if scalp_orientation else {}))
         # The thick scalp is gripped 4 mm inside its rim. The thin dura is gripped at
         # its rim, so after it is folded back the rim is what a closing jaw meets first.
         for name, bend, rim, inset, g_fwd in (
             ('scalp', SCALP_BEND_MM, bone_radius_mm + scalp_geometry.get('scalp_margin_mm', SCALP_MARGIN_MM) - 2.,
-             GRIP_INSET_MM, (0., -1.)),
+             GRIP_INSET_MM, scalp_orientation.get('scalp_fwd_ij', (0., -1.))),
             ('dura', dural_bend_mm, bone_radius_mm - dural_margin_mm, 0., fwd_ij),
         ):
             try:
@@ -1082,6 +1220,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                              'subgaleal_plane_assumed', 'skull_estimate_gaps_filled',
                              'working_grid_resampled'}))
 
+    dural_record = {}
+
     def _intact_block(exposure):
         bodies = exposure['bodies']
         bone = bodies['bone']
@@ -1093,7 +1233,11 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
             'openingActions': 0,
             'openingPlan': {
                 'schema': INTACT_SCHEMA, 'performed': False, 'provenance': 'assumed-research',
-                'rule': {k: copy.deepcopy(v) for k, v in dict(intact_opening).items() if k != 'guardedKerfCourseRasMm'},
+                'rule': {k: copy.deepcopy(v) for k, v in dict(intact_opening).items()
+                         if k not in ('guardedKerfCourseRasMm', 'scalpFlap')},
+                **({'scalpFlap': copy.deepcopy(dict(intact_opening)['scalpFlap'])}
+                   if 'scalpFlap' in dict(intact_opening) else {}),
+                **({'duralFlap': copy.deepcopy(dural_record)} if dural_record else {}),
                 'boneRadiusMm': float(bone_radius_mm), 'duralMarginMm': float(dural_margin_mm),
                 'pilotAzimuthDeg': float(pilot_azimuth_deg), 'pilotCenterRasMm': bone['pilotCenterMm'],
                 **opening_targets(exposure, shape, affine, entry_point,
@@ -1179,7 +1323,10 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
             scene = from_case(derived, mapping)
         return derived, scene
 
-    if prepared_cfg is None:
+    if prepared_cfg is None and intact_opening is not None and dural_fold_search:
+        exposure, members, bone_body, derived, scene = _intact_dural_fold(
+            _build_exposure, _assemble_case_and_scene, dural_record, shape, affine)
+    elif prepared_cfg is None:
         exposure, members, bone_body = _build_exposure()
         derived, scene = _assemble_case_and_scene(exposure)
     else:

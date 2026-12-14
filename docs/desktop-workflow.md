@@ -419,10 +419,24 @@ every 1.5 s while a scalpel is in the field, because the episode stream does not
   tangent. Reset returns the count to 0.
 
 What each opening tool does with free hands from these targets (EpisodeLoop goals only) is pinned in
-`tests/test_sandbox_intact_start.py`. The scalpel incises the whole line (1,286 of 1,286 edges, 199 s simulated). The
-scalp cannot yet be reflected: on this curved head the fold swings the flap's far rim, 9 to 18 mm below the hinge,
-outward into the retained scalp across the incision between 2 and 10 degrees (`OPERATIVE_CARRIED_BODY_COLLISION`).
-Every later tool is refused by the layer still in its way. The patch part is declared at the declaration state
+`tests/test_sandbox_intact_start.py`.
+
+**The flap's hinge by rule (December 14).** A sheet folds about its hinge's deep face, so a flap whose far rim lies
+below its hinge swings the rim into the retained scalp across the incision in the first degrees. On PTNT_9458 the
+default hinge (toward the working frame's +j) was on the high side: the rim lay 9 to 18 mm below it and the fold was
+refused at 1.9 degrees. `plan_opening_by_rule.py --intact-from-rule` now ranks the four grid bearings of the scalp hinge
+(`scalp-hinge-low-side-v1`: the hinge's skin height minus the far rim's lowest, from the host) and keeps the first whose
+whole fold, attached to the 100 degree stay angle, `surgical_operative_exposure.fold_sweep_refusal` admits (the
+carry's own sample test, no tolerance). It chose 270 degrees, the low side (rim 5.5 mm above the hinge). The bone flap,
+the craniotomy and its radii are unchanged. `openingPlan.scalpFlap` records the rule, the rank and each candidate. On
+the low side the flap's deep face steps down the slope, so the intact opening's subgaleal plane follows it there
+(`subgaleal_plane(deep_face=True)`; 104 riser faces would otherwise have been seams inside the outline). The grips
+publish `stayAxisRas`, the stay approach turned from the reflected face toward the inward axis until the tool is placed
+from outside the field. The same rule ranks the dural hinges (`openingPlan.duralFlap`); none is admitted: source vein
+cells (and four tumour-rim cells) lie directly on the dural flap's outer face on 95 of its 431 columns, so any fold
+lifts it into them. With free hands the scalpel cuts all 1,303 seam edges (197 s simulated), the scalp folds to 100
+degrees and is supported on its stay, and the drill opens the burr hole. The guarded craniotome stops at course point
+85 of 549, where its shaft, held along the planned axis, meets the flap's own bone on the slope (`SHAFT_COLLISION`). The patch part is declared at the declaration state
 (`integrated_rehearsal.setup_blockers` empty): the desktop ends the episode, steps the configure actions of
 `integratedNextAction`, and starts a new episode.
 

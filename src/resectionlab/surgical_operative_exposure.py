@@ -1109,6 +1109,46 @@ def object_envelopes(engine, obj):
     return [_object_envelope(engine, obj)]
 
 
+def _check_carried_sample(engine, name, pos, occ, owned, bone_rest):
+    """The carried-body law's test of one sample of a moving body against the grid and the material it may not
+    enter (any material it does not own)."""
+    if bone_rest is not None:
+        bone_rest.check_body(engine, name, pos)
+    ijk = np.rint(pos @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)
+    if np.any(ijk < 0) or np.any(ijk >= engine.scene.shape):
+        raise ValueError('OPERATIVE_CARRIED_BODY_OUTSIDE_GRID')
+    targets = np.ravel_multi_index(ijk.T, engine.scene.shape)
+    blocked = set(occ.material_ids(targets)) - owned
+    if blocked:
+        raise ValueError('OPERATIVE_CARRIED_BODY_COLLISION')
+
+
+def fold_sweep_refusal(engine, name, end_rad, *, start_rad=0.):
+    """Authoring check of a sheet's whole fold: the first refusal of the carried-body law's sample test (grid,
+    material, bone rest) from ``start_rad`` to ``end_rad`` about the authored hinge, sampled as a carry samples it,
+    as ``(reason, angleRad)``; ``None`` when the whole sweep is admitted. No hand or object takes part: this is the
+    sheet against the anatomy, the test a carry applies before any tool envelope. Read-only."""
+    body = engine.state[PROPERTY]['bodies'][name]
+    previous = dict(body, angleRad=float(start_rad))
+    a = centers(engine, name, previous)
+    step = float(np.min(engine.scene.spacing)) * 0.32
+    extent = np.linalg.norm(a - rest(engine, name)[6], axis=1).max()
+    count = max(1, math.ceil(extent * abs(end_rad - start_rad) / step))
+    owned, _ = _shape(engine, name)
+    occ = engine.occupancy()
+    bone_rest = None
+    if hasattr(engine, '_bone_rest'):
+        from . import surgical_bone_rest as bone_rest
+    for t in range(1, count + 1):
+        angle = start_rad + t / count * (end_rad - start_rad)
+        try:
+            _check_carried_sample(engine, name, centers(engine, name, dict(previous, angleRad=angle)), occ, owned,
+                                  bone_rest)
+        except ValueError as error:
+            return str(error), float(angle)
+    return None
+
+
 def _clear_body(engine, name, key, previous, proposed, p, q):
     a = centers(engine, name, previous)
     b = centers(engine, name, proposed)
@@ -1174,15 +1214,7 @@ def _clear_body(engine, name, key, previous, proposed, p, q):
                 if len(engine.protection.capsule_hits(start, end, clearance_radius, positions=protected)):
                     raise ValueError('PROTECTED_STRUCTURE: carried exposure body enters declared clearance')
         previous_sample = pos
-        if bone_rest is not None:
-            bone_rest.check_body(engine, name, pos)
-        ijk = np.rint(pos @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)
-        if np.any(ijk < 0) or np.any(ijk >= engine.scene.shape):
-            raise ValueError('OPERATIVE_CARRIED_BODY_OUTSIDE_GRID')
-        targets = np.ravel_multi_index(ijk.T, engine.scene.shape)
-        blocked = set(occ.material_ids(targets)) - owned
-        if blocked:
-            raise ValueError('OPERATIVE_CARRIED_BODY_COLLISION')
+        _check_carried_sample(engine, name, pos, occ, owned, bone_rest)
         for x, y, r in own_working:
             if np.any(_distance(pos[beyond_grip], x, y) < r + 0.3):
                 raise ValueError('OPERATIVE_CARRIED_BODY_OTHER_JAW_CONTACT')
@@ -1768,6 +1800,12 @@ def summary(engine):
             gripMm=xyz[lookup[cfg['gripCell']]].tolist(),
             anchorsMm=[xyz[lookup[i]].tolist() for i in cfg['anchorCells']],
         )
+        if name == 'bone':
+            # The flap's rigid pose (lifted, carried or parked) and the burr-hole port's progress; the kerf's is the
+            # cut seam (each seam edge is cut once its kerf cell is removed).
+            port = cfg.get('portCells') or ()
+            bodies[name].update(translationMm=list(body['translationMm']), quaternion=list(body['quaternion']),
+                                portCellCount=len(port), portRemovedCount=sum(cell in removed for cell in port))
     objects = []
     for obj in state['objects']:
         row = {**deepcopy(obj), 'positionMm': _object_position(engine, obj).tolist()}

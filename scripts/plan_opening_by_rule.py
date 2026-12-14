@@ -361,17 +361,66 @@ def pilot_bearings(case, roles, axis, radius):
     return sorted(rows, key=lambda row: (0. < row[2] < 180., row[0], row[1], abs(row[2]), row[2]))
 
 
-def evaluate(host, axis, radius, pilot, **grid):
-    from host_rehearsal_actions import anatomical_course, check_pilot_sweep, kerf_radius
-    from host_rehearsal_frame import TableFrame, TableScene
+# The scalp hinge bearings an intact opening may take, in the working frame (90 is the builder's default, toward +j).
+# Only at these bearings do the voxel horseshoe's straight sides run on grid lines, parallel to the fold's motion,
+# so that no cell crosses its own side cut as the flap turns.
+SCALP_HINGE_AZIMUTHS_DEG = (90., 0., 180., 270.)
+SCALP_HINGE_RULE = 'scalp-hinge-low-side-v1'
+
+
+def scalp_hinge_azimuths(case, roles, axis, radius):
+    """Rank the scalp flap's hinge bearings by how far its far rim lies below its hinge on this head.
+
+    A sheet folds about its hinge's deep face. Where the far rim lies below the hinge (a hinge on the high side of a
+    curved head), the fold swings the rim outward into the retained scalp across the incision in the first degrees,
+    so the hinge belongs on the low side. Heights are the outer skin surface along the planned axis on the host, at
+    the hinge line (radius plus the hinge margin) and round the far semicircle (radius plus the scalp margin).
+    """
+    from resectionlab.surgical_host_rehearsal import SCALP_HINGE_MARGIN_MM, SCALP_MARGIN_MM, plan_entry, working_frame
+
+    entry = plan_entry(case, roles, outward=axis)
+    _, table, centre = working_frame(entry)
+    point = table[:3, :3] @ centre + table[:3, 3]
+    scalp = roles['skin'] | roles.get('subcutaneous', False)
+    heights = np.arange(60., -40., -.5)
+
+    def surface(points):
+        ijk, valid = _ray_indices(case, points[:, None, :] + axis * heights[None, :, None])
+        hit = scalp[tuple(np.moveaxis(ijk, -1, 0))] & valid
+        return np.where(hit.any(axis=1), heights[np.argmax(hit, axis=1)], np.nan)
+
+    rows = []
+    for azimuth in SCALP_HINGE_AZIMUTHS_DEG:
+        turn = math.radians(azimuth)
+        toward = math.cos(turn) * table[:3, 0] + math.sin(turn) * table[:3, 1]
+        side = math.sin(turn) * table[:3, 0] - math.cos(turn) * table[:3, 1]
+        hinge = point + toward * (radius + SCALP_HINGE_MARGIN_MM) + np.outer(np.linspace(-radius, radius, 5), side)
+        phi = np.radians(np.linspace(-90., 90., 9))
+        rim = (point + toward * 2. + np.outer(-np.cos(phi), toward) * (radius + SCALP_MARGIN_MM)
+               + np.outer(np.sin(phi), side) * (radius + SCALP_MARGIN_MM))
+        hinge_h, rim_h = surface(hinge), surface(rim)
+        drop = float(np.nanmean(hinge_h) - np.nanmin(rim_h)) if np.isfinite(rim_h).any() else float('inf')
+        rows.append({'azimuthDeg': azimuth, 'rimDropBelowHingeMm': round(drop, 1),
+                     'hingeTowardRasUnit': [round(float(v), 6) for v in toward]})
+    return sorted(rows, key=lambda row: (row['rimDropBelowHingeMm'], row['azimuthDeg'] != 90., row['azimuthDeg']))
+
+
+def _intact_build(host, axis, radius, pilot, **grid):
     from resectionlab.surgical_host_rehearsal import build_host_rehearsal
 
     # The host builder parks the flap one radius plus 26 mm to the side.
     # Include the translated flap radius and four grid cells of exterior
     # clearance. The default grid only contains smaller flaps at that rest.
     half_width = max(75., math.ceil(2. * radius + 26. + 4.))
-    built = build_host_rehearsal(host, outward=axis, bone_radius_mm=radius, operative_scenario=True,
-                                 pilot_azimuth_deg=pilot, half_width_mm=half_width, **grid)
+    return build_host_rehearsal(host, outward=axis, bone_radius_mm=radius, operative_scenario=True,
+                                pilot_azimuth_deg=pilot, half_width_mm=half_width, **grid)
+
+
+def evaluate(host, axis, radius, pilot, **grid):
+    from host_rehearsal_actions import anatomical_course, check_pilot_sweep, kerf_radius
+    from host_rehearsal_frame import TableFrame, TableScene
+
+    built = _intact_build(host, axis, radius, pilot, **grid)
     scene = built[1]
     frame = TableFrame(scene)
     table = TableScene(scene, frame)
@@ -491,6 +540,47 @@ def write_opening(directory, built, host, provenance):
     (directory / 'landmarks.json').write_text(json.dumps(landmarks, separators=(',', ':'), allow_nan=False) + '\n')
 
 
+def choose_scalp_hinge(host, roles, axis, radius, pilot, reach, dural_margin, rule_meta, *, check=lambda: None,
+                       log=lambda message: None):
+    """The scalp hinge of an intact opening by rule: bearings ranked low side first (``scalp_hinge_azimuths``), each
+    built and its whole fold, attached to the retaining-stay angle, tested by the engine's carried-body check
+    (``fold_sweep_refusal``) before anything is written. The first admitted bearing is kept; every candidate is
+    recorded with its rank, its rim drop and its refusal (reason and angle)."""
+    from resectionlab.surgical_engine import SurgicalEngine
+    from resectionlab.surgical_host_rehearsal import REFLECTED_DEG
+    from resectionlab.surgical_operative_exposure import fold_sweep_refusal
+
+    rows, chosen = [], None
+    for rank, row in enumerate(scalp_hinge_azimuths(host, roles, axis, radius)):
+        check()
+        row = {'rank': rank, **row}
+        try:
+            _, scene, _ = _intact_build(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
+                                        intact_opening=dict(rule_meta), scalp_hinge_azimuth_deg=row['azimuthDeg'])
+            refusal = fold_sweep_refusal(SurgicalEngine(scene), 'scalp', math.radians(REFLECTED_DEG))
+        except ValueError as error:
+            refusal = (str(error), None)
+        if refusal is None:
+            row['status'] = 'admitted'
+            chosen = row
+        else:
+            row.update(status='refused', reason=refusal[0],
+                       atDeg=None if refusal[1] is None else round(math.degrees(refusal[1]), 2))
+        rows.append(row)
+        log(json.dumps({'scalpHinge': row}))
+        if chosen is not None:
+            break
+    return {'rule': SCALP_HINGE_RULE, 'provenance': 'assumed-research',
+            'hingeAzimuthDeg': None if chosen is None else chosen['azimuthDeg'],
+            'rank': None if chosen is None else chosen['rank'],
+            'hingeTowardRasUnit': None if chosen is None else chosen['hingeTowardRasUnit'],
+            'sweepDeg': [0., REFLECTED_DEG], 'check': 'surgical_operative_exposure.fold_sweep_refusal',
+            'statement': ('The hinge goes on the side where the far rim lies least below it; a bearing is kept only if '
+                          'the engine admits the whole fold from attached to the retaining-stay angle. The bone '
+                          'flap and the craniotomy are unchanged.'),
+            'candidates': rows}
+
+
 def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: None,
                         log=lambda message: print(message, flush=True)):
     """Author the attached opening of a prepared rule's corridor on the intact head; perform nothing.
@@ -527,7 +617,17 @@ def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: No
               'intactOpening': True, 'fromRule': str(prepared_rule), 'rule': prior.get('rule'),
               'tried': tried, 'chosen': None}
     receipt = directory / 'opening-rule.json'
-    for slope, thickness, pilot in pilot_bearings(host, roles, axis, radius):
+    pilots = pilot_bearings(host, roles, axis, radius)
+    scalp_flap = choose_scalp_hinge(host, roles, axis, radius, pilots[0][2] if pilots else 0., reach, dural_margin,
+                                    rule_meta, check=check, log=log)
+    record['scalpFlap'] = scalp_flap
+    receipt.write_text(json.dumps(record, indent=1) + '\n')
+    if scalp_flap['hingeAzimuthDeg'] is None:
+        raise ValueError('OPENING_BY_RULE_NO_ADMISSIBLE_SCALP_FOLD: every scalp hinge bearing is refused by the '
+                         'carried-body check of its fold (see opening-rule.json)')
+    rule_meta['scalpFlap'] = scalp_flap
+    hinge_azimuth = scalp_flap['hingeAzimuthDeg']
+    for slope, thickness, pilot in pilots:
         check()
         row = {key: chosen[key] for key in ('corridorRank', 'tiltDeg', 'bearingDeg', 'outwardRasUnit',
                                             'localCalvarialNormalRasUnit', 'projectedExtentMm') if key in chosen}
@@ -535,12 +635,14 @@ def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: No
                    pilotSourceThicknessMm=thickness, pilotRimReliefMm=slope, pilotRank=len(tried))
         try:
             built, count, course = evaluate(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
-                                            intact_opening={**rule_meta, 'pilotRank': len(tried)})
+                                            intact_opening={**rule_meta, 'pilotRank': len(tried)},
+                                            scalp_hinge_azimuth_deg=hinge_azimuth, dural_fold_search=True)
             # The same build again, now publishing the guarded kerf course the first build planned (the course
             # needs the scene; the case's metadata is fixed when it is built).
             built, count, _ = evaluate(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
                                        intact_opening={**rule_meta, 'pilotRank': len(tried),
-                                                       'guardedKerfCourseRasMm': course})
+                                                       'guardedKerfCourseRasMm': course},
+                                       scalp_hinge_azimuth_deg=hinge_azimuth, dural_fold_search=True)
             row.update(status='feasible', kerfPoints=count, workingGridShape=list(built[1].shape),
                        kerfCourseRadiusMm=built[2]['kerfCourseRadiusMm'])
         except ValueError as error:
@@ -741,7 +843,7 @@ def plan_opening(args, *, check=lambda: None, log=lambda message: print(message,
                            'pilotAzimuthDeg': pilot, 'pilotSourceThicknessMm': thickness,
                            'pilotRimReliefMm': slope}
                     try:
-                        built, count = evaluate(host, axis, radius, pilot)
+                        built, count, _ = evaluate(host, axis, radius, pilot)
                         row.update(status='feasible', kerfPoints=count, workingGridShape=list(built[1].shape),
                                    kerfCourseRadiusMm=built[2]['kerfCourseRadiusMm'])
                     except ValueError as error:

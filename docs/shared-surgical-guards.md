@@ -52,6 +52,16 @@ off that axis, so 168 of the 1,286 scalp seam edges outside the flap fell inside
 refused there. Scenes without the key are unchanged (the first 80 actions of the recorded glioma walkthrough, its scalp
 incision, replay with every id equal). The prepared-exposure start opens with access already open and does not declare it.
 
+### A carried sheet against the anatomy, and the authored fold
+
+A held scalp or dural flap moves only if every sample of its sweep, a third of a cell apart at its farthest cell, lands
+on cells it owns or on free space, inside the grid and clear of the bone rest (`OPERATIVE_CARRIED_BODY_COLLISION`,
+`…_OUTSIDE_GRID`; then the hands, jaws and placed objects). There is no tolerance: a flap cannot pass through retained
+tissue. `surgical_operative_exposure.fold_sweep_refusal` applies the same sample test (`_check_carried_sample`, shared
+with the carry) to a sheet's whole fold about its authored hinge with no hand taking part. It is read-only and serves
+authoring: the intact opening keeps a scalp or dural hinge only when that sweep is admitted to the retaining-stay angle
+(see the *Intact start* paragraph of the [desktop workflow](desktop-workflow.md)).
+
 ## Persistence and explicit missing evidence
 
 `snapshot().protectionContract` contains the exact annotation cells, source binding, provenance, review status, required identities, clearance, and `GuardConfig`. A content digest binds that contract into the engine state identity. `SurgicalEngine.restore(scene, record)` reconstructs and verifies it before replay; changing or omitting it cannot silently reproduce the saved guarded identity. The contract travels inside the native archive, so it does not depend on an external JSON/NPZ file remaining available.

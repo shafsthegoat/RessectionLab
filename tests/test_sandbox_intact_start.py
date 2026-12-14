@@ -200,6 +200,11 @@ class FreeHands:
         self.exchange(side, tool)
         q = _orient(axis, flat)
         stand = np.asarray(point, dtype=float) - _unit(axis) * standoff
+        # A target on the low side of the head lies below the entry: start far enough out along the same line that
+        # the whole instrument is placed above the exterior plane (as a hand comes in from outside the field).
+        exterior_plane = self.engine.scene.properties['operativeExposureV1']['exterior']
+        below = (np.asarray(exterior_plane['pointRasMm']) - stand) @ np.asarray(exterior_plane['normalRas'])
+        exterior = max(exterior, 30. + below)
         self.must({'kind': 'place', 'slot': side, 'pose': {'position': (stand - _unit(axis) * exterior).tolist(),
                                                            'quaternion': q},
                    **({'parameters': dict(parameters)} if parameters else {})}, f'place {tool}')
@@ -222,11 +227,11 @@ class FreeHands:
         p, q = self.pose(side)
         return self.move(side, p - self.shaft(side) * mm, q, apply=apply, speed=5.)
 
-    def withdraw(self, side, label='withdraw'):
+    def withdraw(self, side, label='withdraw', speed=None):
         if self.slot(side)['active']:
             self.must({'kind': 'deactivate', 'slot': side}, label + ': deactivate')
         if self.slot(side)['inserted']:
-            self.must({'kind': 'withdraw', 'slot': side}, label)
+            self.must({'kind': 'withdraw', 'slot': side, **({'speedMmPerSecond': speed} if speed else {})}, label)
         self.goal({'kind': 'place', 'slot': side, 'pose': dict(self.parked[side])})   # back to its parked place
 
     def body(self, name):
@@ -324,20 +329,43 @@ def reflect_sheet(hands, name, grip_key, *, cap_deg=70.):
         if status != 'done':
             raise GoalRefused(f'reflect {name} to {deg:g} degrees: {reason or status}')
     stay = np.asarray(grip['stayRasMm'])
-    stay_axis = -_unit(turn(grip['reflectDeg']).apply(grip['outwardRas']))
-    flat = np.cross(stay_axis, grip['hingeAxisRas'])
-    sq = hands.bring('left', grip['stayTool'], stay, stay_axis, flat, parameters={'jawOpeningMm': 0.}, standoff=3.)
+    # The published approach onto the stay (the reflected face turned toward the inward axis until the tool is placed
+    # from outside the field); a plan without it: the reflected sheet's outer face.
+    stay_axis = _unit(grip['stayAxisRas']) if 'stayAxisRas' in grip else -_unit(
+        turn(grip['reflectDeg']).apply(grip['outwardRas']))
+    # Where the other hand's forceps stand in that approach, the hand comes round the inward axis instead.
+    inward = _unit(hands.plan['incisionLine']['axisRas'])
+    tried = []
+    for turn_deg in (0., 30., -30., 60., -60., 90., -90., 120., -120.):
+        axis = Rotation.from_rotvec(inward * math.radians(turn_deg)).apply(stay_axis)
+        flat = np.cross(axis, grip['hingeAxisRas'])
+        try:
+            sq = hands.bring('left', grip['stayTool'], stay, axis, flat, parameters={'jawOpeningMm': 0.}, standoff=3.)
+            stay_axis = axis
+            break
+        except GoalRefused as error:
+            tried.append(f'{turn_deg:g}: {error}')
+            hands.withdraw('left', 'withdraw the clip applier')
+    else:
+        raise GoalRefused(f'retaining stay on {name}: no approach ({"; ".join(tried[:3])})')
     status, reason = hands.move('left', stay + stay_axis * 1., sq, apply=True, speed=2.)
     placed = any(o['kind'] == 'retaining-stay' and o['body'] == name
                  for o in hands.engine.state['operativeExposureV1']['objects'])
     if not placed:
         raise GoalRefused(f'retaining stay on {name}: {reason or status}')
-    hands.lift_out('left', 4., apply=False)
-    hands.withdraw('left', 'withdraw the clip applier')
+    # The jaws rest on the stay they set. The episode's withdraw retracts by move ticks, and the placed-object guard
+    # admits the applier's jaws on its own stay only for the withdraw operation, so the applier cannot leave: the hand
+    # stays on the stay, as an assistant's would, and the opening goes on with the other hand.
+    try:
+        hands.withdraw('left', 'withdraw the clip applier', speed=2.)
+        stay_hand = None
+    except GoalRefused as error:
+        stay_hand = str(error)
     hands.must({'kind': 'release', 'slot': 'right'}, f'release the supported {name}')
     hands.lift_out('right', 4., apply=False)
     hands.withdraw('right', 'withdraw the forceps')
-    return {'angleDeg': round(math.degrees(hands.body(name)['angleRad']), 1), 'status': hands.body(name)['status']}
+    return {'angleDeg': round(math.degrees(hands.body(name)['angleRad']), 1), 'status': hands.body(name)['status'],
+            'stay': 'placed', **({'stayHandRemains': stay_hand} if stay_hand else {})}
 
 
 def reflect_scalp(hands):
@@ -416,30 +444,37 @@ def kerf(hands):
     return {'bone': hands.body('bone')['status'], 'stalls': stalls}
 
 
+def _free_hand(hands, preferred):
+    """The preferred hand, unless it stays on a retaining stay it set (inserted, holding nothing)."""
+    other = 'right' if preferred == 'left' else 'left'
+    return other if hands.slot(preferred)['inserted'] and not hands.slot(other)['inserted'] else preferred
+
+
 def park_bone(hands):
     """The bone flap holder closes on the published grip, lifts, carries the flap by park - rest and releases."""
     grip = hands.plan['boneGrip']
     out, point = _unit(grip['outwardRas']), np.asarray(grip['pointRasMm'])
     params = {'jawOpeningMm': 0., 'forceN': 1.5}
-    q = hands.bring('left', 'bone_flap_holder', point, -out, _perpendicular(out), parameters=params)
+    side = _free_hand(hands, 'left')
+    q = hands.bring(side, 'bone_flap_holder', point, -out, _perpendicular(out), parameters=params)
     for push in (0., .0625, .125, .25, .375, .5):
-        hands.move('left', point - out * push, q, apply=True, speed=1.)
-        hands.goal({'kind': 'grasp', 'slot': 'left'})
-        if hands.body('bone')['heldBy'] == 'left':
+        hands.move(side, point - out * push, q, apply=True, speed=1.)
+        hands.goal({'kind': 'grasp', 'slot': side})
+        if hands.body('bone')['heldBy'] == side:
             break
     else:
         raise GoalRefused('bone flap holder: no purchase at the published grip')
-    here = hands.pose('left')[0]
+    here = hands.pose(side)[0]
     shift = np.asarray(grip['parkCenterRasMm']) - np.asarray(grip['restCenterRasMm'])
     lift = max(0., shift @ out) + 10.
     for target, speed in ((here + out * lift, 5.), (here + shift + out * (lift - shift @ out), 10.),
                           (here + shift, 2.)):
-        status, reason = hands.move('left', target, q, speed=speed)
+        status, reason = hands.move(side, target, q, speed=speed)
         if status != 'done':
             raise GoalRefused(f'carry the bone flap: {reason or status}')
-    hands.must({'kind': 'release', 'slot': 'left'}, 'release the parked bone flap')
-    hands.lift_out('left', 6., apply=False)
-    hands.withdraw('left', 'withdraw the bone flap holder')
+    hands.must({'kind': 'release', 'slot': side}, 'release the parked bone flap')
+    hands.lift_out(side, 6., apply=False)
+    hands.withdraw(side, 'withdraw the bone flap holder')
     return {'bone': hands.body('bone')['status']}
 
 
@@ -623,28 +658,26 @@ def _opening():
     return steps
 
 
-# The pinned steps on PTNT_9458 corridor 1 (December 13), free hands from the published targets:
-# (outcome, reason fragment, family that changed, cause). Wall and simulated seconds are in SANDBOX_INTACT_OUT.
+# The pinned steps on PTNT_9458 corridor 1 (December 14: the scalp hinged on the low side by rule), free hands from the
+# published targets: (outcome, reason fragment, family that changed, cause). Wall and simulated seconds are in
+# SANDBOX_INTACT_OUT.
 STEPS = {
     'scalpel incision along the published line': ('EFFECT', '', 'bodies', 'scalp incised, every seam edge cut'),
-    # The scalp's fold sweeps its far rim, 9-18 mm below the hinge on this curved head, outward into the retained
-    # scalp across the incision between 2 and 10 degrees: no grip path avoids it (the flap's pose is one angle).
-    'scalp reflected on a retaining stay': ('REFUSED', 'OPERATIVE_CARRIED_BODY_COLLISION', None,
-                                            'authored structure: the scalp fold meets retained scalp'),
-    # Probed from the incised state with the scalp attached: each stops at the layer still in its way. Injury mode is
-    # declared, so an instrument pushed through attached scalp lacerates it on the way (the drill's materials are bone).
-    'cranial drill at the published burr-hole port': ('REFUSED', 'OPERATIVE_SKULL_COVERED', 'removed', 'stage'),
-    'craniotome along the published guarded kerf course': ('REFUSED', 'SHAFT_COLLISION', 'removed',
-                                                           'stage: no burr hole to seat the guard in'),
-    'bone flap holder lifts and parks the flap': ('REFUSED', 'no purchase', None, 'stage: the flap is attached'),
-    'dural scissors along the published dural seam': ('REFUSED', 'UNSUPPORTED_MATERIAL', 'removed',
-                                                      'stage: scalp and bone over the dura'),
-    'membrane forceps reflect the dura on a stay': ('REFUSED', 'UNSUPPORTED_MATERIAL', 'removed',
-                                                    'stage: scalp and bone over the dura'),
+    # The flap folds to the stay angle and the stay is set; the applier's jaws rest on it, and the episode's withdraw
+    # (move ticks) may not sweep them off it, so that hand stays on the stay and the other hand goes on.
+    'scalp reflected on a retaining stay': ('EFFECT', '', 'objects', 'scalp supported on its stay'),
+    'cranial drill at the published burr-hole port': ('EFFECT', '', 'removed', 'burr hole through the port'),
+    # Along the hinge side (course point 85, bearing 239 deg) the shaft held along the planned axis meets the flap's
+    # own cortical bone where the skull slopes; source vein cells in the kerf are cut on the way.
+    'craniotome along the published guarded kerf course': ('REFUSED', 'SHAFT_COLLISION', 'bodies',
+                                                           'the shaft meets flap bone on the slope'),
+    # Probed from that state: the craniotome hand could not be settled outside the field.
+    'bone flap holder lifts and parks the flap': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'stage: kerf incomplete'),
+    'dural scissors along the published dural seam': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'stage'),
+    'membrane forceps reflect the dura on a stay': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'stage'),
     'tissue patch declared at the declaration state': ('REFUSED', 'NOT_A_DECLARATION_STATE: dura not open', None,
                                                        'stage'),
-    'CUSA cut on the exposed cortex': ('REFUSED', 'no cortex reached', 'removed',
-                                       'stage: the CUSA aspirates attached scalp and stops at bone'),
+    'CUSA cut on the exposed cortex': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'stage'),
 }
 
 
@@ -657,6 +690,9 @@ def test_the_opening_with_free_hands_from_the_published_targets_is_pinned_step_b
         assert row['outcome'] == outcome and reason in (row.get('reason') or ''), row
         if family is not None:
             assert family in row['changed'], row
+    receipt = json.loads((INTACT.parent / 'prepared-start.json').read_text())
     incision = steps[0]['changed']['bodies'][1]['scalp']
-    assert incision['status'] == 'incised' and incision['cutCount'] == 1286
+    assert incision['status'] == 'incised'
+    assert incision['cutCount'] == receipt['openingPlan']['authored']['bodies']['scalp']['seamEdges']
+    assert receipt['openingPlan']['scalpFlap']['hingeAzimuthDeg'] is not None
     assert not steps[0]['injury']   # the blade only ever cut its own line
