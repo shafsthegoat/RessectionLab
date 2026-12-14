@@ -267,7 +267,7 @@ def _far_status(tab, centres, candidates):
     return status
 
 
-def _pia_rows(engine, tab):
+def _pia_rows_reference(engine, tab):
     """(cells, int8 values (m, 64)) of every labelled cell whose pia distance row is not all +127, as the engine's
     per-scene table ``surgical_material_boundary._Table`` gives them. Cells whose candidate triangles include one
     within the clip reach are evaluated by the table itself; the others (no centroid within reach, so no material
@@ -291,7 +291,7 @@ def _pia_rows(engine, tab):
         values.append(rows[keep])
     if (~near).any():
         _, nearest = tree.query(centres[~near], k=min(16, tree.n))
-        status = _far_status(tab, centres[~near], np.sort(np.atleast_2d(nearest), axis=1))
+        status = _far_status(tab, centres[~near], np.sort(nearest.reshape(-1, min(16, tree.n)), axis=1))
         exterior = pial[~near][status == boundary.EXTERIOR]
         cells.append(exterior)
         values.append(np.full((len(exterior), 64), -127, np.int8))
@@ -300,15 +300,25 @@ def _pia_rows(engine, tab):
     return cells[order].astype(np.int64), np.ascontiguousarray(values[order], dtype=np.int8)
 
 
-def material_input(engine, *, cache=None):
+def _pia_rows(engine, tab, workers=4):
+    """Pass the registered rest triangles and their source support to the scene builder once."""
+    tree = tab.surface.tree
+    return _required().pia_table(engine.scene.labels, tab.affine, tab.regions.tolist(), tab.triangles,
+                                 tab.surface.trusted, tree.indices, tree.leafsize, tab.orientation, tab.surface.extent,
+                                 tab.half_diagonal + max(tab.h, tab.clamp), tab.clamp, tab.quantum, workers)
+
+
+def material_input(engine, *, cache=None, reference=False):
     """The material grid's scene inputs of a Python engine with a removal field (None without one).
 
-    Rest material: the pia-clipped-v1 table (the engine's own per-scene ``_Table``), else full labelled cells.
+    Rest material: the native pia-clipped-v1 table, else full labelled cells. ``reference=True`` or
+    ``RESECTIONLAB_REFERENCE_PATHS=pia-table`` selects the Python builder. Only that builder writes the
+    reference files, which both paths can read. ``cache=False`` bypasses both memory and disk caches.
     Time zero: the field's partly taken cells, the engine's ``removed`` list (in its order) and the field's
     sub-samples removed per label. Refused: another sub-sample count than 4 (by the native scene) and the
     front laws pia-clipped-v2/-v3 and the label boundary, whose uncut distances the native grid does not hold.
     """
-    import json
+    from . import reference_paths
     from . import surgical_material_boundary as boundary
     from . import surgical_removal_field as rf
 
@@ -330,22 +340,24 @@ def material_input(engine, *, cache=None):
         quantum = float(tab.quantum)
         key = hashlib.sha256(json.dumps([MATERIAL_TABLE_RECIPE, engine.scene.identity, record.get('pialDigests'),
                                          record.get('workingGridDigest'), law, n], sort_keys=True).encode()).hexdigest()
-        held = _material_tables.get(key)
-        folder = cache or os.environ.get(MATERIAL_CACHE)
+        reference = reference or reference_paths.use_reference('pia-table')
+        held = None if reference or cache is False else _material_tables.get(key)
+        folder = os.environ.get(MATERIAL_CACHE) if cache is None else cache
         path = Path(folder) / f'material-table-{key[:24]}.npz' if folder else None
         if held is None and path is not None and path.exists():
             with np.load(path) as stored:
                 held = stored['cells'], stored['values']
         if held is None:
-            held = _pia_rows(engine, tab)
-            if path is not None:
+            held = _pia_rows_reference(engine, tab) if reference else _pia_rows(engine, tab)
+            if reference and path is not None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 partial = path.with_suffix('.partial.npz')
                 np.savez(partial, cells=held[0], values=held[1])
                 partial.replace(path)
-        _material_tables[key] = held
-        while len(_material_tables) > 2:
-            _material_tables.pop(next(iter(_material_tables)))
+        if cache is not False and not reference:
+            _material_tables[key] = held
+            while len(_material_tables) > 2:
+                _material_tables.pop(next(iter(_material_tables)))
         cells, values = held
     start = sorted(int(c) for c in field['cells'])
     masks = []

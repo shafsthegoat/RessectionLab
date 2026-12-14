@@ -11,6 +11,7 @@
 #include <set>
 
 #include "grid.hpp"
+#include "pia_table.hpp"
 #include "soft.hpp"
 #include "runner.hpp"
 
@@ -851,6 +852,30 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def_property_readonly("scene_digest", [](const World& w) { return w.scene().digest(); });
 
     // --- unit U1: the material grid of a World (tests and tools; the runner's world is reached through its fields) ---
+    constexpr int contiguous = py::array::c_style | py::array::forcecast;
+    m.def("pia_table", [](py::array_t<std::uint16_t, contiguous> labels, py::array_t<double, contiguous> affine,
+                          std::vector<std::uint16_t> regions, py::array_t<double, contiguous> triangles,
+                          py::array_t<bool, contiguous> trusted, py::array_t<std::int64_t, contiguous> order,
+                          int leafSize, int orientation, double extent, double limit, double clamp, double quantum,
+                          int workers) {
+        if (labels.ndim() != 3 || affine.ndim() != 2 || affine.shape(0) != 4 || affine.shape(1) != 4 ||
+            triangles.ndim() != 3 || triangles.shape(1) != 3 || triangles.shape(2) != 3 ||
+            trusted.ndim() != 1 || trusted.size() != triangles.shape(0) ||
+            order.ndim() != 1 || order.size() != trusted.size())
+            throw py::value_error("PHYSICS_SCENE_INVALID: pia array shape");
+        PiaInput input{labels.data(), {labels.shape(0), labels.shape(1), labels.shape(2)}, affine.data(),
+                       std::move(regions), triangles.data(), trusted.data(), static_cast<std::size_t>(trusted.size()),
+                       order.data(), leafSize, orientation, extent, limit, clamp, quantum};
+        MaterialSceneInput out;
+        {
+            py::gil_scoped_release release;
+            build_pia_table(input, workers, out);
+        }
+        py::array_t<std::int8_t> values({py::ssize_t(out.piaCells.size()), py::ssize_t(GRID_SAMPLES)});
+        std::copy(out.piaValues.begin(), out.piaValues.end(), values.mutable_data());
+        return py::make_tuple(as_array(out.piaCells), values);
+    });
+
     py::class_<MaterialGrid>(m, "MaterialGrid")
         .def_property_readonly("revision", &MaterialGrid::revision)
         .def_property_readonly("material_classes", &MaterialGrid::material_classes)

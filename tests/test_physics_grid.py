@@ -265,6 +265,83 @@ def test_clear_solid_and_nearest_equal_brute_force():
             assert found[2] == pytest.approx(np.sqrt(d2[k, s]), abs=1e-12)
 
 
+def _pia_fixture(monkeypatch, labels, rest, faces):
+    from types import SimpleNamespace
+    from scipy.spatial import cKDTree
+    from resectionlab import surgical_pial_boundary
+
+    centres = rest[faces].mean(axis=1)
+    surface = SimpleNamespace(rest=rest, faces=faces, trusted=np.ones(len(faces), bool), regions={1},
+                              tree=cKDTree(centres), extent=np.linalg.norm(rest[faces] - centres[:, None], axis=2).max())
+    monkeypatch.setattr(surgical_pial_boundary, '_surface', lambda scene: surface)
+    scene = SimpleNamespace(labels=labels, shape=labels.shape, affine=np.eye(4), spacing=np.ones(3))
+    return SimpleNamespace(scene=scene), surface
+
+
+def test_pia_centroid_cutoff_tie_uses_registered_tree_order(monkeypatch):
+    """18 equally distant faces, only 16 candidates. Which face lacks support changes the far cell's status."""
+    from resectionlab import surgical_material_boundary as boundary
+
+    labels = np.zeros((11, 1, 1), np.uint16)
+    labels[10] = 1
+    triangles = np.tile([[5., -.5, -.5], [5., .5, -.5], [5., 0., 1.]], (18, 1, 1))
+    triangles[:, :, 1] += np.tile([3., -3.], 9)[:, None]
+    engine, surface = _pia_fixture(monkeypatch, labels, triangles.reshape(-1, 3), np.arange(54).reshape(-1, 3))
+    exterior = 0
+    for face in range(18):
+        surface.trusted[:] = True
+        surface.trusted[face] = False
+        tab = boundary._Table(engine.scene, 4)
+        expected, values = physics_world._pia_rows_reference(engine, tab)
+        cells, rows = physics_world._pia_rows(engine, tab, workers=1)
+        np.testing.assert_array_equal(cells, expected)
+        np.testing.assert_array_equal(rows, values)
+        exterior += len(cells)
+    assert exterior == 2  # only when the untrusted face is outside the 16
+
+
+@pytest.mark.parametrize('tilted', [True, False])
+def test_native_pia_table_matches_plane_and_python_across_workers(tilted, monkeypatch):
+    from resectionlab import surgical_material_boundary as boundary
+
+    # Several disjoint grid chunks, with supported interior faces, near and far cells and a non-pial label.
+    labels = np.zeros((17, 32, 32), np.uint16)
+    labels[::4, :4, :10] = 1
+    labels[1, 2, 3] = 2
+    x, y = np.mgrid[-2:19:2, -2:7:2]
+    sx, sy, intercept = (.25, -.125, 2.) if tilted else (0., 0., 2.0625)
+    rest = np.stack([x, y, intercept + sx * x + sy * y], axis=-1).reshape(-1, 3)
+    a = np.arange(x.size).reshape(x.shape)[:-1, :-1].ravel()
+    b, c, d = a + x.shape[1], a + x.shape[1] + 1, a + 1
+    faces = np.vstack([np.column_stack([a, b, c]), np.column_stack([a, c, d])])
+    if tilted:
+        faces = faces[:, ::-1]  # negative orientation
+    engine, surface = _pia_fixture(monkeypatch, labels, rest, faces)
+    tab = boundary._Table(engine.scene, 4)
+    expected, values = physics_world._pia_rows_reference(engine, tab)
+    assert tab.orientation == (-1 if tilted else 1)
+    for workers in (1, 2, 4):
+        cells, rows = physics_world._pia_rows(engine, tab, workers)
+        np.testing.assert_array_equal(cells, expected)
+        np.testing.assert_array_equal(rows, values)
+
+    pial = np.flatnonzero(labels == 1)
+    xyz = _centres(engine.scene, pial)
+    signed = (intercept + sx * xyz[..., 0] + sy * xyz[..., 1] - xyz[..., 2]) / np.sqrt(1 + sx**2 + sy**2)
+    full = np.full(signed.shape, 127, np.int8)
+    full[np.searchsorted(pial, cells)] = rows
+    np.testing.assert_allclose(full * tab.quantum, np.clip(signed, -tab.clamp, tab.clamp), atol=tab.quantum, rtol=0)
+    if not tilted:  # z = 2.125 lies exactly 63.5 quanta outside
+        assert np.all(full[xyz[..., 2] == 2.125] == -64)
+    surface.trusted[:] = False
+    unknown = boundary._Table(engine.scene, 4)
+    keys, untrusted = physics_world._pia_rows(engine, unknown)
+    ref_keys, ref_values = physics_world._pia_rows_reference(engine, unknown)
+    np.testing.assert_array_equal(keys, ref_keys)
+    np.testing.assert_array_equal(untrusted, ref_values)
+    assert len(keys) and np.all(untrusted > 0) and np.any(untrusted == 1)
+
+
 # --- the real Sandbox starts -----------------------------------------------------------------------------------------
 def _open(package):
     from resectionlab.desktop_bridge import BridgeSession, _Request
@@ -289,8 +366,9 @@ def _start(package):
     if key not in _opened:
         engine = _open(package)
         t = time.perf_counter()
-        scene = physics_world.scene_from_engine(engine, cache=CACHE)
+        scene = physics_world.scene_from_engine(engine, cache=False)
         build_s = time.perf_counter() - t
+        print(f'[N1] {Path(package).name} uncached scene {build_s:.3f} s, load {os.getloadavg()[0]:.2f}')
         _opened[key] = (engine, scene, build_s)
     return _opened[key]
 
@@ -309,6 +387,31 @@ def _python_wall_dict(wall):
 
 
 @pytest.mark.parametrize('package', STARTS)
+def test_real_start_uncached_pia_table_equals_every_python_row(package, monkeypatch, capsys):
+    from resectionlab import reference_paths, surgical_material_boundary as boundary
+
+    with capsys.disabled():
+        engine, scene, _ = _start(package)
+    # Only the reference builder populates CACHE. The native scene above bypasses both caches.
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', reference_paths.REFERENCE_PATHS | {'pia-table'})
+    reference = physics_world.material_input(engine, cache=CACHE)
+    world = native.World(scene)
+    pial = np.flatnonzero(np.isin(engine.scene.labels, boundary.table(engine).regions))
+    indices = np.searchsorted(pial, reference['piaCells'])
+    np.testing.assert_array_equal(pial[indices], reference['piaCells'])
+    for start in range(0, len(pial), 32768):
+        cells = pial[start:start + 32768]
+        expected = np.full((len(cells), 64), 127, np.int8)
+        lo, hi = np.searchsorted(indices, [start, start + len(cells)])
+        expected[indices[lo:hi] - start] = reference['piaValues'][lo:hi]
+        masks = np.packbits(expected > 0, axis=1, bitorder='little').view('<u8').ravel()
+        np.testing.assert_array_equal(world.grid.rest_mask(cells), masks)
+        _, rows = world.grid.wall_rows(cells)
+        np.testing.assert_array_equal(np.ascontiguousarray(rows[:, 3:19], '<u4').view(np.int8), expected)
+    assert scene.digest == physics_world.scene_from_engine(engine, cache=CACHE).digest
+
+
+@pytest.mark.parametrize('package', STARTS)
 def test_real_start_initial_material_equals_the_python_field(package):
     from resectionlab import surgical_material_boundary as boundary
     engine, scene, _ = _start(package)
@@ -316,12 +419,11 @@ def test_real_start_initial_material_equals_the_python_field(package):
     grid = world.grid
     tab = boundary.table(engine)
     # The native rest masks and pia bytes against the engine's own table on: every labelled cell of a 24-cell box
-    # at the registered site, 4000 of the scene's pia rows and 3000 pial-region cells anywhere. (A cold build fills
-    # the table for every cell near the pia, so the first run of a new scene compares all of those too.)
+    # at the registered site, 4000 of the scene's pia rows and 3000 pial-region cells anywhere.
     rng = np.random.default_rng(9)
     labels = engine.scene.labels.ravel()
     pial = np.flatnonzero(np.isin(labels, tab.regions))
-    pia_rows = physics_world.material_input(engine, cache=CACHE)['piaCells']
+    pia_rows = physics_world.material_input(engine, cache=CACHE, reference=True)['piaCells']
     site_box, _ = _site_cells(engine, grid, rng, reach=12)
     held = [c for c, entry in tab.cells.items() if entry[1] is not None and np.any(entry[1] != 127)]
     check = np.unique(np.concatenate([site_box, rng.choice(pia_rows, 4000, replace=False),
