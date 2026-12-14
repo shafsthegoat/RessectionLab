@@ -13,7 +13,8 @@
 // the Galerkin products of the pieces' unrotated tangents (exact reference projections scaled by the piece moduli),
 // rotated by the rotation of the coarse piece's first child, plus the exact projections of the node terms, the rank
 // terms and of every piece with a fixed dof; deeper levels are exact Galerkin products. Smoothing: degree-2 Chebyshev
-// on 3x3 block Jacobi, its spectral bound from six power steps on a fixed start vector. Coarsest level: a dense
+// on 3x3 block Jacobi with the eight-node spectral bound on five or more levels and six power steps on
+// shallower hierarchies. Coarsest level: a dense
 // Cholesky per connected component. All of it is rebuilt from the current state every tick (no lagged data), so the
 // iterates are a pure function of the archived state.
 //
@@ -63,6 +64,7 @@ struct Values {
     const std::vector<std::uint8_t>* fixed = nullptr;   // per dof
     const std::vector<double>* previous = nullptr;
     std::vector<const std::vector<std::int32_t>*> floating;  // small unsupported components with contact
+    bool powerBounds = false;  // reference: six power steps from a fixed start
     bool reference = false;   // separate sparse products and row updates for differential tests
 };
 

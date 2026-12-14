@@ -793,8 +793,19 @@ struct Solver::Impl {
         });
     }
 
-    // Spectral bound of D^-1 A by power steps from a fixed start.
+    // Each PSD term E (element, projected element, hold, contact or support) acts on at most
+    // eight nodes. Writing E = B^T B, ||sum_i B_i x_i||^2 <= 8 sum_i ||B_i x_i||^2.
+    // Summing gives A <= 8 blockdiag(A) on every level, also after masking fixed dofs.
+    // A short power iteration can underestimate this on a regular grid, making the symmetric
+    // Chebyshev V-cycle indefinite. Preserve the old ratio between the two ends of the interval.
     void bound(Level& L, Pool& pool) {
+        // Keep the established iterates of shallower regions. On deep hierarchies the six-step
+        // estimate missed the fine-grid spectral edge, including on a plain, uncut block.
+        if (!values.powerBounds && levels.size() >= 5) {
+            L.hi = 8.;
+            L.lo = L.hi / (HI_FACTOR * LO_RATIO);
+            return;
+        }
         std::vector<double>& x = L.x;
         std::vector<double>& y = L.r;
         std::vector<double>& z = L.d;
@@ -1149,6 +1160,12 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         active[c] = !direct[c] && res[c] > tolerance;
         any = any || active[c];
     }
+    // In a deep fine mesh (element volume at most 1 mm³), a three-step prediction can exhaust
+    // the contact rounds before resolving the pressure distribution. Also finish short solves
+    // when already halfway to the residual target in digits: restarting them can amplify small
+    // differences in a weakly constrained component. Neither choice changes the stopping test.
+    const bool predict = restart && !(I.levels.size() >= 5 && I.ref.volume <= 1.) &&
+                         out.initialResidual > std::sqrt(tolerance);
     const auto precondition = [&]() {
         // The V-cycle reads the fine RHS without modifying it.
         r.swap(L0.b);
@@ -1208,7 +1225,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
             if (!going) break;
             // An intermediate iterate may already disprove the assumed contact set. Only the caller
             // can discard that system. A stable set always runs to the requested residual.
-            if (restart && (iteration == 2 || iteration == 6 || iteration == 12) && restart()) break;
+            if (predict && (iteration == 2 || iteration == 6 || iteration == 12) && restart()) break;
             precondition();
             std::vector<double> rzNew;
             comp_sums(r, z, rzNew);

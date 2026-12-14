@@ -655,3 +655,52 @@ def test_moving_region_matches_rebuild_and_restore(monkeypatch):
         world.tick()
         reference.tick()
         assert world.snapshot() == reference.snapshot(), i
+
+
+@pytest.mark.parametrize('h,half,elements', [(1., 8., 2048), (1., 12., 6912), (.5, 6., 6912), (.5, 8., 16384)])
+@pytest.mark.parametrize('kind', ['hold', 'flat'])
+def test_fine_mesh_hold_and_flat_punch_converge(h, half, elements, kind):
+    # The same RAS box at 1 and .5 mm and the two regular grids on which PCG used to break down.
+    size = (48, 48, 32)
+    centre = np.array([24., 24., 32. - .125]) * h
+    scene = scene_of(size, spacing=h, cpe=1, tools=[dict(id='tool', toolShape=punch(2.))])
+    hand = hands(right=('tool', centre + [0., 0., 1.])) if kind == 'flat' else hands()
+    world = native.World(scene, hand)
+    world.contact.set_parameters({'autoRegion': False})
+    world.soft.set_parameters({'maxElements': 20000})
+    world.soft.declare('brain', centre, (half,) * 3)
+    target = centre - [0., 0., .25]
+    if kind == 'hold':
+        world.soft.set_hold('brain', 1, centre, target, .01)
+    else:
+        place(world, 'right', target)
+    for _ in range(2):
+        world.tick()
+        r = world.soft.report('brain')
+        assert r['elements'] == elements and r['maxDisplacementMm'] > .1
+        assert r['converged'] and r['residual'] <= 1e-8 and r['iterations'] < 1000
+        if kind == 'flat':
+            assert r['activeContacts'] > 0 and sum(r['contactForces']) > 0.
+
+
+def test_prepared_press_matches_full_solves_from_each_tick_state(monkeypatch):
+    engine, scene = _start('prepared')
+    point, outward = _site()
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-contact-rounds,soft-power-bounds')
+    reference = _world(engine, scene)
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', '')
+    world = _world(engine, scene)
+    move(world, 'right', point - 3. * outward, speed=5., q=world.hands()[1]['quaternion'])
+    for i in range(64):
+        # Compare solves at the same pose, with the same prior tissue history and cut fragments.
+        if i >= 16:
+            reference.restore(world.snapshot())
+        world.tick()
+        if i < 16:
+            continue
+        reference.tick()
+        for w in (world, reference):
+            assert w.soft.report('brain')['converged'], i
+        expected = reference.soft.nodes('brain')['u']
+        actual = world.soft.nodes('brain')['u']
+        assert np.linalg.norm(actual - expected) <= 1e-6 * np.linalg.norm(expected), i

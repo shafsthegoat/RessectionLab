@@ -446,7 +446,7 @@ struct Soft::Impl {
     }
 
     std::int64_t maxElements = 8000;
-    bool fullRebuild = false, fullRounds = false;
+    bool fullRebuild = false, fullRounds = false, powerBounds = false;
 
     // Slots belong to the resident topology, never the archive or floating point reductions. Clearing material
     // cannot join two old pieces or two old nodes. The first surviving child inherits its parent's slot.
@@ -1435,6 +1435,7 @@ struct Soft::Impl {
             values.ranks = &ranks;
             values.fixed = &S.fixed;
             values.reference = fullRebuild;
+            values.powerBounds = powerBounds;
             values.previous = &R.u;
             for (std::size_t c = 0; c < anchored.size(); ++c) {
                 const auto& nodes = R.compNodes[c];
@@ -1710,6 +1711,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
     }
