@@ -40,10 +40,10 @@ the command log with the tick at which each command was applied; replay must giv
 
 | Unit | Content | State |
 | --- | --- | --- |
-| U0 foundation | scene, clock, hands and goal handling, tick thread, mailbox, pause, resume, reset, snapshot, digest, binding | in progress |
-| U1 material grid | sub-cell occupancy with the pia clip, ownership, edit journal, wall and removed-cell rows equal to the Python field's for the same edits | not started |
+| U0 foundation | scene, clock, hands and goal handling, tick thread, mailbox, pause, resume, reset, snapshot, digest, binding, field publication | landed (`441d0d27`, `c980edbe`): steering and goal handling equal to the Python episode's over 400 seeded cases and a 110-tick script; snapshot, restore and command-log replay give equal digests; paced at 40 Hz (120 to 121 ticks in 3 s) with a bare tick of 0.13 µs; no Python call on any thread during the tick and no Python symbol in the physics objects (`tests/test_physics_world.py`) |
+| U1 material grid | sub-cell occupancy with the pia clip, ownership, edit journal, wall and removed-cell rows equal to the Python field's for the same edits | in progress |
 | U2 soft tissue | the retained Hex8 law and history on an active region with pieces; element and solve checked against the Python kernel; pial and deformation rows | not started |
-| U3 the app on the native world | the bridge's episode on the runner with the existing stream contract, Pause, Resume, Reset, the tracing gate and the speed gates measured in the real app at both sizes | not started |
+| U3 the app on the native world | the bridge's episode on the runner with the existing stream contract, Pause, Resume, Reset, the tracing gate and the speed gates measured in the real app at both sizes | in progress |
 | Phase 2 | contact forces between tool solids and tissue, free cuts and CUSA removal by failure laws, grasps and holds anywhere, vessels and membranes, injury | not started |
 | Phase 3 | mass, inertia, one gravity vector, friction, impact, rigid bodies, hanging flaps, falling fragments | not started |
 | Phase 4 | kerfs, drilling, fracture, fragments, calibrated work and heat | not started |
