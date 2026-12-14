@@ -226,6 +226,17 @@ energy alone does not separate them. The expectation rests on the strength ratio
 (about 170 MPa to 3.2 MPa), contact stress and the owner's requirement, and not on a
 measured scalpel record.
 
+The native cutting family (unit P2b, `physics/cutting.hpp`) runs B1 and B2 with these per-class parameters,
+declared with their provenance in `physics_world.CUTTING_PARAMETERS`: bone Gc 3.4 N/mm (work of fracture,
+Zioupos 1998, verified, femoral proxy) and wedge resistance 170 MPa (fracture strength, verified, standing in for
+the unmeasured hardness); scalp Gc 17 N/mm (porcine dermis trouser tear, Comley 2010, verified, a tearing mode)
+and 22.5 MPa (A3 modulus, verified); dura Gc 17 N/mm (assumed-research stand-in) and 70 MPa (A2a, verified);
+brain Gc 0.01 N/mm and puncture 10 kPa (assumed-research, A1d NOT MEASURED) with the declared Hex8 modulus as
+wedge resistance; vessel wall Gc 17 N/mm, 1 MPa and 1 MPa puncture (assumed-research). The blade's thickness at its
+engaged depth uses B2's fixture wedge (10 µm edge radius, 15°). With these values B2's bone expectation holds and its
+soft-tissue control fails (q_req 18.9 N/mm against 1 N/mm at 5 N over 5 mm); B1's strip uses an idealized cut
+(Gc 0.1 N/mm), since B1 declares only E.
+
 **C, gravity and impact.** All values are closed-form and exact. Under semi-implicit
 Euler the free-fall position error is dt/t, so dt = 1 ms sits at the 1 % gate at 0.1 s.
 At 5 m/s and dt = 1 ms the projectile moves five wall thicknesses per step.
