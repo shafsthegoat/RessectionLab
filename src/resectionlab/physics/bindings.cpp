@@ -933,6 +933,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["maxIterations"] = p.maxIterations;
                 d["contactRounds"] = p.contactRounds;
                 d["maxElements"] = p.maxElements;
+                d["workers"] = p.workers;
+                d["permuteTasks"] = p.permuteTasks;
                 return d;
             })
             .def("set_parameters", [vec_of](Soft& s, py::dict d) {
@@ -944,6 +946,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "maxIterations") p.maxIterations = item.second.cast<std::int32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
                     else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
+                    else if (key == "workers") p.workers = item.second.cast<std::int32_t>();
+                    else if (key == "permuteTasks") p.permuteTasks = item.second.cast<bool>();
                     else throw py::value_error("PHYSICS_SOFT_INVALID: unknown parameter " + key);
                 }
                 s.set_parameters(p);
@@ -1045,6 +1049,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["heldNodes"] = r.heldNodes; d["fixedDofs"] = r.fixedDofs; d["maxDisplacementMm"] = r.maxDisplacementMm;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
                 d["contactForces"] = r.contactForces; d["activeContacts"] = r.activeContacts;
+                d["levels"] = r.levels; d["historyUsed"] = r.historyUsed; d["initialResidual"] = r.initialResidual;
+                py::dict ms;
+                ms["topology"] = r.topologyMs; ms["setup"] = r.setupMs; ms["project"] = r.projectMs; ms["cg"] = r.cgMs;
+                ms["step"] = r.stepMs;
+                d["ms"] = ms;
                 d["unconvergedTicks"] = s.unconverged_ticks(region_of(s, region));
                 return d;
             }, py::arg("region"))

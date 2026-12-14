@@ -1,0 +1,105 @@
+// The linear solve of the soft-tissue family (unit U2b): conjugate gradients preconditioned by a piece-aware geometric
+// multigrid V-cycle, on an assembled 3x3 block-sparse operator, with a warm start projected on recent solutions.
+//
+// OPERATOR. Every tick the region's system matrix (the rotated Hex8 tangents of the pieces, the per-node isotropic and
+// sliding terms, and the rank terms of holds and active contacts) is assembled into block-sparse rows (BSR, one 3x3
+// block per pair of nodes sharing a piece). It equals the matrix-free operator of U2 up to the order of the sums.
+//
+// HIERARCHY. Level l + 1 agglomerates level l by 2:1 on the element lattice and is piece-aware: the level-l pieces of
+// one coarse element that share a node form one coarse piece (separated material stays separated), and the corners
+// of two coarse pieces are one coarse node only where a shared fine node interpolates from both. Prolongation is
+// trilinear inside the coarse piece a fine node belongs to, so rigid and affine motions of every piece are exact on
+// every level; fixed fine dofs (Dirichlet rows, held components) get no interpolation. Level 1's element matrices are
+// the Galerkin products of the pieces' unrotated tangents (exact reference projections scaled by the piece moduli),
+// rotated by the rotation of the coarse piece's first child, plus the exact projections of the node terms, the rank
+// terms and of every piece with a fixed dof; deeper levels are exact Galerkin products. Smoothing: degree-2 Chebyshev
+// on 3x3 block Jacobi, its spectral bound from 10 power steps on a fixed start vector. Coarsest level: a dense
+// Cholesky per connected component. All of it is rebuilt from the current state every tick (no lagged data), so the
+// iterates are a pure function of the archived state.
+//
+// CG. One conjugate-gradient recursion per connected component (own step lengths, own relative residual to the
+// declared tolerance, own iteration count), all sharing each operator and preconditioner pass.
+//
+// WARM START. The initial guess (the caller's, u + h v) is replaced by the Galerkin projection of the solution on
+// span{initial guess, the last few solutions} (A-orthonormalised by modified Gram-Schmidt): never worse in the energy
+// norm, and close when the load moves smoothly.
+//
+// DETERMINISM. Work is split into fixed chunks (by node or by element colour; never by worker count); every chunk
+// writes only its own outputs; sums run in a fixed order (element colours in turn, then chunk partials in chunk
+// order, then nodes in order per component). Any worker count and any task order give the same bytes.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "hex8.hpp"
+#include "pool.hpp"
+
+namespace resectionlab::physics::softsolve {
+
+using M3 = hex8::M3;
+using Mat24 = std::array<double, 576>;   // row major, symmetric
+
+// A rank term on one piece: k (sum_c w_c u_c) w_c (holds, isotropic) or k n n^T (sum_c w_c u_c) w_c (contacts).
+struct Rank {
+    std::int32_t piece = -1;
+    double w[8] = {};
+    double k = 0.;
+    bool directional = false;
+    double n[3] = {0., 0., 0.};
+};
+
+// The values of one tick's system (the topology is given to ``Solver::topology``).
+struct Values {
+    const std::vector<M3>* rot = nullptr;           // per piece
+    const std::vector<double>* mu = nullptr;        // per piece: effective shear modulus
+    const std::vector<double>* kappa = nullptr;     // per piece: bulk modulus
+    const std::vector<double>* nodeScalar = nullptr;   // per node: isotropic term (N/mm)
+    const std::vector<M3>* nodeMatrix = nullptr;    // per node: anisotropic term (N/mm), symmetric
+    const std::vector<Rank>* ranks = nullptr;
+    const std::vector<std::uint8_t>* fixed = nullptr;   // per dof
+};
+
+struct SolveReport {
+    std::int32_t iterations = 0;        // the largest per-component count
+    std::int32_t totalIterations = 0;   // summed over components
+    double residual = 0.;               // the largest relative residual
+    bool converged = true;
+    double setupMs = 0., projectMs = 0., cgMs = 0.;
+    std::int32_t levels = 0, history = 0;
+    double initialResidual = 0.;        // the largest relative residual after the warm start
+};
+
+class Solver {
+public:
+    Solver();
+    ~Solver();
+    Solver(const Solver&) = delete;
+    Solver& operator=(const Solver&) = delete;
+
+    // The pieces (8 node indices each), their element lattice coordinates, the nodes' lattice coordinates and their
+    // connected components. Builds the block pattern and the hierarchy's topology.
+    void topology(const hex8::Reference& ref, std::vector<std::array<std::int32_t, 8>> pieces,
+                  std::vector<std::array<std::int64_t, 3>> elements, std::vector<std::array<std::int64_t, 3>> nodes,
+                  std::vector<std::int32_t> component, std::int32_t components, Pool& pool);
+    bool ready() const;
+
+    // Assemble the operator and the preconditioner for ``values`` (kept by pointer until the next setup).
+    void setup(const Values& values, Pool& pool);
+    // y = A x (all dofs, fixed ones included as given).
+    void apply(const std::vector<double>& x, std::vector<double>& y, Pool& pool) const;
+    // Solve A x = b on the free dofs, x holding the initial guess and the fixed values; ``history`` holds recent
+    // solutions (same numbering), newest first.
+    SolveReport solve(const std::vector<double>& b, std::vector<double>& x,
+                      const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
+                      Pool& pool);
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace resectionlab::physics::softsolve

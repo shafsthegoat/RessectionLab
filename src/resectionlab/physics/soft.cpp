@@ -1,6 +1,7 @@
 #include "soft.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <climits>
 #include <cstring>
@@ -11,6 +12,8 @@
 #include <utility>
 
 #include "archive.hpp"
+#include "pool.hpp"
+#include "soft_solver.hpp"
 
 namespace resectionlab::physics {
 
@@ -18,7 +21,9 @@ namespace {
 
 [[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument("PHYSICS_SOFT_INVALID: " + what); }
 
-inline int popcount64(std::uint64_t v) { return __builtin_popcountll(v); }
+double now_ms() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 using hex8::M3;
 
@@ -74,6 +79,7 @@ struct Soft::Impl {
         std::vector<ContactRow> contacts;
         ExposureLedger exposure;
         std::uint64_t unconverged = 0;
+        std::vector<std::vector<double>> history;   // the last solutions (newest first), 3 per node: the warm start
 
         // --- derived ---
         std::vector<std::int64_t> candidates;   // box elements, sorted
@@ -98,11 +104,15 @@ struct Soft::Impl {
         std::vector<std::array<double, 3>> pubDefRows;
         RegionReport report;
         std::vector<M3> rot;   // scratch
+        std::shared_ptr<softsolve::Solver> solver = std::make_shared<softsolve::Solver>();
+        bool solverTopo = false;                    // the solver's topology matches the pieces
     };
 
     std::shared_ptr<const Scene> scene;
     std::vector<Region> regions;
     bool publishedOnce = false;
+    std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
+    static constexpr std::size_t HISTORY = 4;
 
     // ---------------------------------------------------------------------------------------------- lattice helpers
 
@@ -400,6 +410,7 @@ struct Soft::Impl {
         std::vector<std::vector<std::int32_t>> members;
         number_nodes(R, next, &lattice, &rep, &members);
         std::vector<double> u(lattice.size() * 3, 0.), v(lattice.size() * 3, 0.);
+        std::vector<std::vector<double>> history(R.history.size(), std::vector<double>(lattice.size() * 3, 0.));
         for (std::size_t n = 0; n < members.size(); ++n)
             for (auto slot : members[n]) {
                 const auto pp = parent[static_cast<std::size_t>(slot / 8)];
@@ -408,6 +419,8 @@ struct Soft::Impl {
                 for (int i = 0; i < 3; ++i) {
                     u[3 * n + i] = R.u[3 * static_cast<std::size_t>(old) + i];
                     v[3 * n + i] = R.v[3 * static_cast<std::size_t>(old) + i];
+                    for (std::size_t k = 0; k < history.size(); ++k)
+                        history[k][3 * n + i] = R.history[k][3 * static_cast<std::size_t>(old) + i];
                 }
                 break;
             }
@@ -416,6 +429,7 @@ struct Soft::Impl {
         R.nodeRep = std::move(rep);
         R.u = std::move(u);
         R.v = std::move(v);
+        R.history = std::move(history);
         derive(R, grid);
     }
 
@@ -597,6 +611,7 @@ struct Soft::Impl {
         }
         R.topoValid = true;
         R.embValid = false;
+        R.solverTopo = false;
     }
 
     // ------------------------------------------------------------------------------------------------ embedding
@@ -935,6 +950,7 @@ struct Soft::Impl {
         auto& rep = R.report;
         rep = RegionReport();
         rep.region = R.in->name;
+        const double tStep = now_ms();
         const std::size_t N = R.nodeLattice.size(), P = R.pieces.size(), B = R.ratios.size();
         rep.pieces = static_cast<std::int64_t>(P);
         rep.nodes = static_cast<std::int64_t>(N);
@@ -1077,10 +1093,39 @@ struct Soft::Impl {
             }
         }
         for (auto f : S.fixed) rep.fixedDofs += f;
-        // Active-set rounds of the contact rows around one PCG solve each.
-        std::vector<double> y(3 * N), r(3 * N), z(3 * N), p(3 * N), q(3 * N);
+        // The solver's topology (pieces, element and node lattice coordinates, components) when it changed.
+        const double tTopo = now_ms();
+        if (!R.solverTopo) {
+            std::vector<std::array<std::int32_t, 8>> pn(P);
+            std::vector<std::array<std::int64_t, 3>> pe(P), np(N);
+            for (std::size_t q = 0; q < P; ++q) {
+                pn[q] = R.pieces[q].nodes;
+                pe[q] = eijk(R, R.pieces[q].gid);
+            }
+            for (std::size_t n = 0; n < N; ++n) {
+                const auto id = R.nodeLattice[n];
+                np[n] = {id / (R.NL[1] * R.NL[2]), (id / R.NL[2]) % R.NL[1], id % R.NL[2]};
+            }
+            R.solver->topology(R.ref, std::move(pn), std::move(pe), std::move(np), R.component,
+                               static_cast<std::int32_t>(R.compNodes.size()), *pool);
+            R.solverTopo = true;
+        }
+        rep.topologyMs = now_ms() - tTopo;
+        std::vector<M3> nodeMatrix(N);
+        for (std::size_t n = 0; n < N; ++n)
+            for (int k = 0; k < 9; ++k) nodeMatrix[n][static_cast<std::size_t>(k)] = S.supportScale * R.slide[n][static_cast<std::size_t>(k)];
+        // Active-set rounds of the contact rows around one solve each.
         for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
             std::vector<double> b = rhs;
+            std::vector<softsolve::Rank> ranks;
+            for (std::size_t h = 0; h < holds.size(); ++h) {
+                if (S.holdEmb[h].piece < 0) continue;
+                softsolve::Rank rk;
+                rk.piece = S.holdEmb[h].piece;
+                for (int c = 0; c < 8; ++c) rk.w[c] = S.holdEmb[h].w[c];
+                rk.k = holds[h].stiffness;
+                ranks.push_back(rk);
+            }
             for (std::size_t c = 0; c < R.contacts.size(); ++c) {
                 if (!S.contactActive[c]) continue;
                 const auto& e = S.contactEmb[c];
@@ -1091,90 +1136,41 @@ struct Soft::Impl {
                     const double s = -row.stiffness * row.gap * e.w[k];
                     b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
                 }
+                softsolve::Rank rk;
+                rk.piece = e.piece;
+                for (int k = 0; k < 8; ++k) rk.w[k] = e.w[k];
+                rk.k = row.stiffness;
+                rk.directional = true;
+                rk.n[0] = row.normal.x; rk.n[1] = row.normal.y; rk.n[2] = row.normal.z;
+                ranks.push_back(rk);
             }
-            const auto pre = blocks(R, S, holds);
-            const auto precondition = [&](const std::vector<std::int32_t>& nodes, const std::vector<double>& in,
-                                          std::vector<double>& out) {
-                for (auto ni : nodes) {
-                    const auto n = static_cast<std::size_t>(ni);
-                    const auto& m = pre[n];
-                    const double a = in[3 * n], bb = in[3 * n + 1], c = in[3 * n + 2];
-                    out[3 * n] = S.fixed[3 * n] ? 0. : m[0] * a + m[1] * bb + m[2] * c;
-                    out[3 * n + 1] = S.fixed[3 * n + 1] ? 0. : m[3] * a + m[4] * bb + m[5] * c;
-                    out[3 * n + 2] = S.fixed[3 * n + 2] ? 0. : m[6] * a + m[7] * bb + m[8] * c;
-                }
-            };
-            const auto cdot = [](const std::vector<std::int32_t>& nodes, const std::vector<double>& a, const std::vector<double>& b) {
-                double sum = 0.;
-                for (auto ni : nodes)
-                    for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i) sum += a[i] * b[i];
-                return sum;
-            };
-            // One PCG per connected component, each to its own relative residual (a separated piece is its own
-            // system: it neither waits for nor pollutes another's convergence).
-            rep.iterations = 0;
-            rep.residual = 0.;
-            bool all_converged = true;
-            std::vector<double> xd(3 * N, 0.);
-            for (std::size_t i = 0; i < 3 * N; ++i)
-                if (S.fixed[i]) xd[i] = x[i];
-            for (std::size_t comp = 0; comp < R.compNodes.size(); ++comp) {
-                const auto& nodes = R.compNodes[comp];
-                const int c = static_cast<int>(comp);
-                apply(R, S, holds, xd, y, c);
-                double norm_b = 0.;
-                for (auto ni : nodes)
-                    for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i)
-                        if (!S.fixed[i]) norm_b += (b[i] - y[i]) * (b[i] - y[i]);
-                norm_b = std::sqrt(norm_b);
-                apply(R, S, holds, x, y, c);
-                for (auto ni : nodes)
-                    for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i)
-                        r[i] = S.fixed[i] ? 0. : b[i] - y[i];
-                const double r0 = std::sqrt(cdot(nodes, r, r));
-                if (!(norm_b > 0.)) norm_b = r0 > 0. ? r0 : 1.;   // an unloaded component: reduce its own start
-                double res = r0 / norm_b;
-                int it = 0;
-                bool broke = false;
-                if (res > params.tolerance) {
-                    precondition(nodes, r, z);
-                    for (auto ni : nodes)
-                        for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i) p[i] = z[i];
-                    double rz = cdot(nodes, r, z);
-                    while (it < params.maxIterations) {
-                        apply(R, S, holds, p, q, c);
-                        for (auto ni : nodes)
-                            for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i)
-                                if (S.fixed[i]) q[i] = 0.;
-                        const double curvature = cdot(nodes, p, q);
-                        if (!std::isfinite(curvature) || curvature <= 0. || rz <= 0.) {
-                            broke = true;
-                            break;
-                        }
-                        const double alpha = rz / curvature;
-                        for (auto ni : nodes)
-                            for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i) {
-                                x[i] += alpha * p[i];
-                                r[i] -= alpha * q[i];
-                            }
-                        ++it;
-                        res = std::sqrt(cdot(nodes, r, r)) / norm_b;
-                        if (res <= params.tolerance) break;
-                        precondition(nodes, r, z);
-                        const double rz_new = cdot(nodes, r, z);
-                        const double beta = rz_new / rz;
-                        for (auto ni : nodes)
-                            for (std::size_t i = 3 * static_cast<std::size_t>(ni); i < 3 * static_cast<std::size_t>(ni) + 3; ++i)
-                                p[i] = z[i] + beta * p[i];
-                        rz = rz_new;
-                    }
-                }
-                rep.iterations = std::max(rep.iterations, it);
-                rep.totalIterations += it;
-                rep.residual = std::max(rep.residual, res);
-                all_converged = all_converged && !broke && std::isfinite(res) && res <= params.tolerance;
+            const double tSetup = now_ms();
+            softsolve::Values values;
+            values.rot = &R.rot;
+            values.mu = &S.pmu;
+            values.kappa = &S.pkappa;
+            values.nodeScalar = &S.diag;
+            values.nodeMatrix = &nodeMatrix;
+            values.ranks = &ranks;
+            values.fixed = &S.fixed;
+            R.solver->setup(values, *pool);
+            rep.setupMs += now_ms() - tSetup;
+            // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
+            std::vector<const std::vector<double>*> history;
+            if (!round)
+                for (const auto& h : R.history) history.push_back(&h);
+            const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool);
+            rep.iterations = result.iterations;
+            rep.totalIterations += result.totalIterations;
+            rep.residual = result.residual;
+            rep.converged = result.converged;
+            rep.levels = result.levels;
+            if (!round) {
+                rep.historyUsed = result.history;
+                rep.initialResidual = result.initialResidual;
             }
-            rep.converged = all_converged;
+            rep.projectMs += result.projectMs;
+            rep.cgMs += result.cgMs;
             rep.rounds = round + 1;
             // Contact active set: activate penetrating rows, release rows that pull.
             bool changed = false;
@@ -1196,9 +1192,10 @@ struct Soft::Impl {
             }
             if (!changed) break;
         }
-        // Reactions.
-        apply(R, S, holds, x, y);
-        {
+        // Reactions (the matrix-free operator: exact, and only needed for the Dirichlet rows).
+        if (!R.dirichlet.empty()) {
+            std::vector<double> y(3 * N);
+            apply(R, S, holds, x, y);
             std::vector<double> b = rhs;
             for (std::size_t c = 0; c < R.contacts.size(); ++c) {
                 if (!S.contactActive[c]) continue;
@@ -1266,12 +1263,15 @@ struct Soft::Impl {
             gather(R, piece, x, ul);
             hex8::prony_update(R.ref, R.rot[pi], ul, static_cast<int>(B), gamma.data(), piece.z.data());
         }
+        R.history.insert(R.history.begin(), x);
+        if (R.history.size() > HISTORY) R.history.resize(HISTORY);
         R.u = std::move(x);
         double peak = 0.;
         for (std::size_t n = 0; n < N; ++n)
             peak = std::max(peak, std::sqrt(R.u[3 * n] * R.u[3 * n] + R.u[3 * n + 1] * R.u[3 * n + 1] + R.u[3 * n + 2] * R.u[3 * n + 2]));
         rep.maxDisplacementMm = peak;
         exposure(R, dt);
+        rep.stepMs = now_ms() - tStep;
     }
 
     // Peaks and the strain-seconds dose per cell (the revision 4 ledger), from the lagged rotations.
@@ -1474,8 +1474,11 @@ void Soft::set_parameters(const SoftParameters& p) {
         if (!std::isfinite(v)) invalid("gravity");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
+    if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
     params_ = p;
     impl_->maxElements = p.maxElements;
+    impl_->pool->set_workers(p.workers);
+    impl_->pool->set_permuted(p.permuteTasks);
 }
 
 void Soft::set_density(int region, const std::vector<double>& density) {
@@ -1810,6 +1813,9 @@ void Soft::save(Writer& w) const {
             for (int i = 0; i < 3; ++i) w.f64(R.u[3 * n + static_cast<std::size_t>(i)]);
             for (int i = 0; i < 3; ++i) w.f64(R.v[3 * n + static_cast<std::size_t>(i)]);
         }
+        w.u64(R.history.size());
+        for (const auto& h : R.history)
+            for (double value : h) w.f64(value);
         w.u64(R.loads.size());
         for (const auto& [id, l] : R.loads) {
             w.i64(id);
@@ -1855,8 +1861,8 @@ void Soft::save(Writer& w) const {
 }
 
 void Soft::load(Reader& r, std::uint32_t version) {
-    if (version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
-    SoftParameters params;
+    if (version != 1 && version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
+    SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     params.gravity = r.vec3();
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
@@ -1899,6 +1905,14 @@ void Soft::load(Reader& r, std::uint32_t version) {
             if (r.i64() != lattice[n] || r.i64() != rep[n]) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft node keys");
             for (int i = 0; i < 3; ++i) R.u[3 * n + static_cast<std::size_t>(i)] = r.f64();
             for (int i = 0; i < 3; ++i) R.v[3 * n + static_cast<std::size_t>(i)] = r.f64();
+        }
+        R.history.clear();
+        if (version >= 2) {
+            const auto depth = r.count(8);
+            if (depth > Impl::HISTORY) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft history");
+            R.history.assign(depth, std::vector<double>(3 * nn, 0.));
+            for (auto& h : R.history)
+                for (auto& value : h) value = r.f64();
         }
         R.pieces = std::move(pieces);
         R.nodeLattice = std::move(lattice);
@@ -1956,6 +1970,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
         R.fullCheck = true;
         R.embValid = false;
         R.rot.clear();
+        R.solver = std::make_shared<softsolve::Solver>();
+        R.solverTopo = false;
     }
     impl_->regions = std::move(regions);
     params_ = params;

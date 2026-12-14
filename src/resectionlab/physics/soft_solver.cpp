@@ -1,0 +1,1074 @@
+#include "soft_solver.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <numeric>
+#include <utility>
+
+namespace resectionlab::physics::softsolve {
+
+namespace {
+
+constexpr std::size_t NODE_CHUNK = 256;    // rows per task (fixed: never derived from the worker count)
+constexpr std::size_t ELEM_CHUNK = 24;     // elements per assembly task
+constexpr int POWER_STEPS = 10;
+constexpr double HI_FACTOR = 1.25, LO_RATIO = 30.;
+constexpr std::size_t COARSEST_DOFS = 150;
+constexpr int MAX_LEVELS = 8;
+
+double now_ms() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::size_t ntasks(std::size_t n, std::size_t chunk) { return (n + chunk - 1) / chunk; }
+
+int color_of(const std::array<std::int64_t, 3>& e) {
+    return static_cast<int>((e[0] & 1) * 4 + (e[1] & 1) * 2 + (e[2] & 1));
+}
+
+// Trilinear weights of the 8 corners of coarse element ``ce`` at fine lattice node ``p`` (coordinates in [0, 2]).
+void coarse_weights(const std::array<std::int64_t, 3>& p, const std::array<std::int64_t, 3>& ce, double w[8]) {
+    double t[3];
+    for (int a = 0; a < 3; ++a) t[a] = static_cast<double>(p[static_cast<std::size_t>(a)] - 2 * ce[static_cast<std::size_t>(a)]) / 2.;
+    hex8::corner_weights(t, w);
+}
+
+// Q += (W kron I)^T A (W kron I), W[8a + c] the weight of coarse corner c at fine corner a.
+void project(const Mat24& A, const std::array<double, 64>& W, Mat24& Q) {
+    double T[576];
+    for (int r = 0; r < 24; ++r)
+        for (int d = 0; d < 8; ++d)
+            for (int j = 0; j < 3; ++j) {
+                double s = 0.;
+                for (int b = 0; b < 8; ++b) s += A[static_cast<std::size_t>(24 * r + 3 * b + j)] * W[static_cast<std::size_t>(8 * b + d)];
+                T[24 * r + 3 * d + j] = s;
+            }
+    for (int c = 0; c < 8; ++c)
+        for (int i = 0; i < 3; ++i)
+            for (int k = 0; k < 24; ++k) {
+                double s = 0.;
+                for (int a = 0; a < 8; ++a) s += W[static_cast<std::size_t>(8 * a + c)] * T[24 * (3 * a + i) + k];
+                Q[static_cast<std::size_t>(24 * (3 * c + i) + k)] += s;
+            }
+}
+
+// Block (a, b) of R U R^T.
+void rotate_block(const M3& r, const double u[9], double out[9]) {
+    double t[9];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) t[3 * i + j] = r[static_cast<std::size_t>(3 * i)] * u[j] + r[static_cast<std::size_t>(3 * i + 1)] * u[3 + j] + r[static_cast<std::size_t>(3 * i + 2)] * u[6 + j];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) out[3 * i + j] = t[3 * i] * r[static_cast<std::size_t>(3 * j)] + t[3 * i + 1] * r[static_cast<std::size_t>(3 * j + 1)] + t[3 * i + 2] * r[static_cast<std::size_t>(3 * j + 2)];
+}
+
+// The rotated tangent of one level-0 piece: R (mu Kdev + kappa Kvol) R^T, as blocks (a, b) into ``out`` (row major).
+void element_matrix(const hex8::Reference& ref, const M3& r, double mu, double kappa, Mat24& out) {
+    const double kv = kappa * ref.volume;
+    for (int a = 0; a < 8; ++a)
+        for (int b = a; b < 8; ++b) {
+            double k[9], g[9];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    k[3 * i + j] = mu * ref.kdev[static_cast<std::size_t>(24 * (3 * a + i) + 3 * b + j)] +
+                                   kv * ref.div[static_cast<std::size_t>(3 * a + i)] * ref.div[static_cast<std::size_t>(3 * b + j)];
+            rotate_block(r, k, g);
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) {
+                    out[static_cast<std::size_t>(24 * (3 * a + i) + 3 * b + j)] = g[3 * i + j];
+                    out[static_cast<std::size_t>(24 * (3 * b + j) + 3 * a + i)] = g[3 * i + j];
+                }
+        }
+}
+
+struct Dense {
+    std::vector<std::int32_t> dofs;
+    std::vector<double> L;
+};
+
+}  // namespace
+
+struct Level {
+    std::size_t N = 0;
+    std::vector<std::array<std::int32_t, 8>> pieces;
+    std::vector<std::array<std::int64_t, 3>> elem, pos;
+    std::vector<std::int32_t> comp;
+    std::int32_t ncomp = 0;
+    // pattern
+    std::vector<std::int32_t> mPtr, mPiece;             // per node: the pieces holding it (ascending)
+    std::vector<std::int32_t> ptr, col, slot, diagSlot;  // BSR rows, columns, per piece 64 block indices
+    std::vector<std::int32_t> colorPieces;              // pieces grouped by element colour
+    std::vector<std::array<std::size_t, 2>> tasks[8];   // per colour: ranges of colorPieces (whole elements)
+    // values
+    std::vector<double> val;
+    std::vector<M3> dinv;
+    std::vector<Mat24> A;                               // levels >= 1
+    double hi = 1., lo = .1;
+    // towards the next coarser level
+    std::vector<std::int32_t> pieceC;
+    std::vector<std::array<double, 64>> W;
+    std::vector<std::int32_t> grpPtr, grp;              // per coarse piece: its children (ascending)
+    std::vector<std::int32_t> pPtr, pCol;               // per node: coarse nodes and weights
+    std::vector<double> pW;
+    std::vector<std::int32_t> rPtr, rCol;               // per coarse node: fine nodes and weights
+    std::vector<double> rW;
+    std::vector<std::int32_t> nodeQ;                    // per node: the coarse piece it interpolates from
+    std::vector<std::array<double, 8>> nodeW;
+    std::vector<std::int32_t> qnPtr, qn;                // per coarse piece: the nodes interpolating from it
+    // coarsest
+    std::vector<Dense> dense;
+    // scratch
+    std::vector<double> b, x, r, d;
+};
+
+struct Solver::Impl {
+    hex8::Reference ref;
+    std::vector<Level> levels;
+    std::array<Mat24, 8> refDev{}, refVol{};   // unit-modulus Galerkin projections of a child at each position
+    bool ready = false;
+    Values values;
+    std::vector<double> freeMask;               // per dof of level 0: 1 free, 0 fixed
+    std::vector<std::uint8_t> pieceFixed;       // per level-0 piece: any fixed dof
+    // CG scratch
+    std::vector<double> r, z, p, q, rb, part, part2;
+
+    // ------------------------------------------------------------------------------------------------ topology
+
+    static void pattern(Level& L) {
+        const std::size_t P = L.pieces.size(), N = L.N;
+        std::vector<std::int32_t> count(N + 1, 0);
+        for (const auto& pc : L.pieces)
+            for (auto n : pc) ++count[static_cast<std::size_t>(n) + 1];
+        L.mPtr.assign(N + 1, 0);
+        for (std::size_t n = 0; n < N; ++n) L.mPtr[n + 1] = L.mPtr[n] + count[n + 1];
+        L.mPiece.assign(static_cast<std::size_t>(L.mPtr[N]), 0);
+        std::vector<std::int32_t> fill(L.mPtr.begin(), L.mPtr.end() - 1);
+        for (std::size_t p = 0; p < P; ++p)
+            for (auto n : L.pieces[p]) L.mPiece[static_cast<std::size_t>(fill[static_cast<std::size_t>(n)]++)] = static_cast<std::int32_t>(p);
+        L.ptr.assign(N + 1, 0);
+        L.col.clear();
+        std::vector<std::int32_t> row;
+        for (std::size_t n = 0; n < N; ++n) {
+            row.clear();
+            for (auto k = L.mPtr[n]; k < L.mPtr[n + 1]; ++k)
+                for (auto m : L.pieces[static_cast<std::size_t>(L.mPiece[static_cast<std::size_t>(k)])]) row.push_back(m);
+            std::sort(row.begin(), row.end());
+            row.erase(std::unique(row.begin(), row.end()), row.end());
+            L.col.insert(L.col.end(), row.begin(), row.end());
+            L.ptr[n + 1] = static_cast<std::int32_t>(L.col.size());
+        }
+        const auto find = [&](std::int32_t n, std::int32_t m) {
+            const auto first = L.col.begin() + L.ptr[static_cast<std::size_t>(n)], last = L.col.begin() + L.ptr[static_cast<std::size_t>(n) + 1];
+            return static_cast<std::int32_t>(std::lower_bound(first, last, m) - L.col.begin());
+        };
+        L.slot.assign(P * 64, 0);
+        for (std::size_t p = 0; p < P; ++p)
+            for (int a = 0; a < 8; ++a)
+                for (int b = 0; b < 8; ++b)
+                    L.slot[64 * p + static_cast<std::size_t>(8 * a + b)] = find(L.pieces[p][static_cast<std::size_t>(a)], L.pieces[p][static_cast<std::size_t>(b)]);
+        L.diagSlot.assign(N, 0);
+        for (std::size_t n = 0; n < N; ++n) L.diagSlot[n] = find(static_cast<std::int32_t>(n), static_cast<std::int32_t>(n));
+        L.val.assign(L.col.size() * 9, 0.);
+        L.dinv.assign(N, M3{});
+        // Colours: elements of one colour share no node, so their pieces scatter without conflict; the pieces of one
+        // element (adjacent in piece order) stay in one task.
+        L.colorPieces.clear();
+        std::size_t start[9] = {};
+        for (int c = 0; c < 8; ++c) {
+            start[c] = L.colorPieces.size();
+            for (std::size_t p = 0; p < P; ++p)
+                if (color_of(L.elem[p]) == c) L.colorPieces.push_back(static_cast<std::int32_t>(p));
+            L.tasks[c].clear();
+            std::size_t i = start[c];
+            const std::size_t end = L.colorPieces.size();
+            while (i < end) {
+                std::size_t j = i, elements = 0;
+                while (j < end && elements < ELEM_CHUNK) {
+                    const auto e = L.elem[static_cast<std::size_t>(L.colorPieces[j])];
+                    while (j < end && L.elem[static_cast<std::size_t>(L.colorPieces[j])] == e) ++j;
+                    ++elements;
+                }
+                L.tasks[c].push_back({i, j});
+                i = j;
+            }
+        }
+        L.b.assign(3 * N, 0.);
+        L.x.assign(3 * N, 0.);
+        L.r.assign(3 * N, 0.);
+        L.d.assign(3 * N, 0.);
+    }
+
+    // The topology of the next coarser level (and this level's transfer data).
+    static Level coarsen(Level& F) {
+        Level C;
+        const std::size_t PF = F.pieces.size();
+        const auto cel = [&](std::size_t p) {
+            return std::array<std::int64_t, 3>{F.elem[p][0] >> 1, F.elem[p][1] >> 1, F.elem[p][2] >> 1};
+        };
+        std::vector<std::int32_t> up(PF);
+        std::iota(up.begin(), up.end(), 0);
+        const auto find = [&](std::int32_t x) {
+            while (up[static_cast<std::size_t>(x)] != x) x = up[static_cast<std::size_t>(x)] = up[static_cast<std::size_t>(up[static_cast<std::size_t>(x)])];
+            return x;
+        };
+        for (std::size_t n = 0; n < F.N; ++n)
+            for (auto i = F.mPtr[n]; i < F.mPtr[n + 1]; ++i)
+                for (auto j = i + 1; j < F.mPtr[n + 1]; ++j) {
+                    const auto a = F.mPiece[static_cast<std::size_t>(i)], b = F.mPiece[static_cast<std::size_t>(j)];
+                    if (cel(static_cast<std::size_t>(a)) != cel(static_cast<std::size_t>(b))) continue;
+                    const auto ra = find(a), rb = find(b);
+                    if (ra != rb) up[static_cast<std::size_t>(std::max(ra, rb))] = std::min(ra, rb);
+                }
+        std::vector<std::pair<std::array<std::int64_t, 3>, std::int32_t>> keys;
+        for (std::size_t p = 0; p < PF; ++p)
+            if (find(static_cast<std::int32_t>(p)) == static_cast<std::int32_t>(p)) keys.push_back({cel(p), static_cast<std::int32_t>(p)});
+        std::sort(keys.begin(), keys.end());
+        std::vector<std::int32_t> index(PF, -1);
+        for (std::size_t q = 0; q < keys.size(); ++q) index[static_cast<std::size_t>(keys[q].second)] = static_cast<std::int32_t>(q);
+        F.pieceC.assign(PF, 0);
+        for (std::size_t p = 0; p < PF; ++p) F.pieceC[p] = index[static_cast<std::size_t>(find(static_cast<std::int32_t>(p)))];
+        const std::size_t PC = keys.size();
+        C.elem.resize(PC);
+        for (std::size_t q = 0; q < PC; ++q) C.elem[q] = keys[q].first;
+        // Corner slots of coarse pieces united where a shared fine node interpolates from both.
+        std::vector<std::int32_t> up2(PC * 8);
+        std::iota(up2.begin(), up2.end(), 0);
+        const auto find2 = [&](std::int32_t x) {
+            while (up2[static_cast<std::size_t>(x)] != x) x = up2[static_cast<std::size_t>(x)] = up2[static_cast<std::size_t>(up2[static_cast<std::size_t>(x)])];
+            return x;
+        };
+        std::vector<std::int32_t> qs;
+        for (std::size_t n = 0; n < F.N; ++n) {
+            qs.clear();
+            for (auto i = F.mPtr[n]; i < F.mPtr[n + 1]; ++i) qs.push_back(F.pieceC[static_cast<std::size_t>(F.mPiece[static_cast<std::size_t>(i)])]);
+            std::sort(qs.begin(), qs.end());
+            qs.erase(std::unique(qs.begin(), qs.end()), qs.end());
+            if (qs.size() < 2) continue;
+            double w0[8];
+            coarse_weights(F.pos[n], C.elem[static_cast<std::size_t>(qs[0])], w0);
+            for (std::size_t k = 1; k < qs.size(); ++k) {
+                double wk[8];
+                coarse_weights(F.pos[n], C.elem[static_cast<std::size_t>(qs[k])], wk);
+                for (int a = 0; a < 8; ++a) {
+                    if (w0[a] == 0.) continue;
+                    for (int b = 0; b < 8; ++b) {
+                        if (wk[b] == 0.) continue;
+                        bool same = true;
+                        for (int ax = 0; ax < 3 && same; ++ax)
+                            same = C.elem[static_cast<std::size_t>(qs[0])][static_cast<std::size_t>(ax)] + hex8::CORNER[a][ax] ==
+                                   C.elem[static_cast<std::size_t>(qs[k])][static_cast<std::size_t>(ax)] + hex8::CORNER[b][ax];
+                        if (!same) continue;
+                        const auto ra = find2(qs[0] * 8 + a), rb = find2(qs[k] * 8 + b);
+                        if (ra != rb) up2[static_cast<std::size_t>(std::max(ra, rb))] = std::min(ra, rb);
+                    }
+                }
+            }
+        }
+        std::vector<std::pair<std::array<std::int64_t, 3>, std::int32_t>> nk;
+        for (std::size_t s = 0; s < PC * 8; ++s)
+            if (find2(static_cast<std::int32_t>(s)) == static_cast<std::int32_t>(s)) {
+                const auto q = s / 8;
+                const int c = static_cast<int>(s % 8);
+                nk.push_back({{C.elem[q][0] + hex8::CORNER[c][0], C.elem[q][1] + hex8::CORNER[c][1], C.elem[q][2] + hex8::CORNER[c][2]},
+                              static_cast<std::int32_t>(s)});
+            }
+        std::sort(nk.begin(), nk.end());
+        std::vector<std::int32_t> nodeOf(PC * 8, -1);
+        for (std::size_t i = 0; i < nk.size(); ++i) nodeOf[static_cast<std::size_t>(nk[i].second)] = static_cast<std::int32_t>(i);
+        C.N = nk.size();
+        C.pos.resize(C.N);
+        for (std::size_t i = 0; i < C.N; ++i) C.pos[i] = nk[i].first;
+        C.pieces.resize(PC);
+        for (std::size_t q = 0; q < PC; ++q)
+            for (int c = 0; c < 8; ++c) C.pieces[q][static_cast<std::size_t>(c)] = nodeOf[static_cast<std::size_t>(find2(static_cast<std::int32_t>(q * 8 + static_cast<std::size_t>(c))))];
+        // Components carry over (coarse pieces never join components).
+        C.comp.assign(C.N, 0);
+        C.ncomp = F.ncomp;
+        for (std::size_t p = 0; p < PF; ++p)
+            for (auto cn : C.pieces[static_cast<std::size_t>(F.pieceC[p])]) C.comp[static_cast<std::size_t>(cn)] = F.comp[static_cast<std::size_t>(F.pieces[p][0])];
+        // Interpolation of every fine node from the coarse piece of its first piece.
+        F.nodeQ.assign(F.N, 0);
+        F.nodeW.assign(F.N, {});
+        F.pPtr.assign(F.N + 1, 0);
+        F.pCol.clear();
+        F.pW.clear();
+        for (std::size_t n = 0; n < F.N; ++n) {
+            const auto q = F.pieceC[static_cast<std::size_t>(F.mPiece[static_cast<std::size_t>(F.mPtr[n])])];
+            F.nodeQ[n] = q;
+            coarse_weights(F.pos[n], C.elem[static_cast<std::size_t>(q)], F.nodeW[n].data());
+            for (int c = 0; c < 8; ++c) {
+                const double w = F.nodeW[n][static_cast<std::size_t>(c)];
+                if (w == 0.) continue;
+                const auto cn = C.pieces[static_cast<std::size_t>(q)][static_cast<std::size_t>(c)];
+                F.pCol.push_back(cn);
+                F.pW.push_back(w);
+                C.comp[static_cast<std::size_t>(cn)] = F.comp[n];
+            }
+            F.pPtr[n + 1] = static_cast<std::int32_t>(F.pCol.size());
+        }
+        // Restriction: the transpose, rows ordered by fine node.
+        F.rPtr.assign(C.N + 1, 0);
+        for (auto cn : F.pCol) ++F.rPtr[static_cast<std::size_t>(cn) + 1];
+        for (std::size_t c = 0; c < C.N; ++c) F.rPtr[c + 1] += F.rPtr[c];
+        F.rCol.assign(F.pCol.size(), 0);
+        F.rW.assign(F.pCol.size(), 0.);
+        {
+            std::vector<std::int32_t> fill(F.rPtr.begin(), F.rPtr.end() - 1);
+            for (std::size_t n = 0; n < F.N; ++n)
+                for (auto k = F.pPtr[n]; k < F.pPtr[n + 1]; ++k) {
+                    const auto cn = static_cast<std::size_t>(F.pCol[static_cast<std::size_t>(k)]);
+                    F.rCol[static_cast<std::size_t>(fill[cn])] = static_cast<std::int32_t>(n);
+                    F.rW[static_cast<std::size_t>(fill[cn]++)] = F.pW[static_cast<std::size_t>(k)];
+                }
+        }
+        // Child weights, children per coarse piece, nodes per coarse piece.
+        F.W.assign(PF, {});
+        for (std::size_t p = 0; p < PF; ++p) {
+            const auto& ce = C.elem[static_cast<std::size_t>(F.pieceC[p])];
+            for (int a = 0; a < 8; ++a) {
+                double w[8];
+                coarse_weights(F.pos[static_cast<std::size_t>(F.pieces[p][static_cast<std::size_t>(a)])], ce, w);
+                for (int c = 0; c < 8; ++c) F.W[p][static_cast<std::size_t>(8 * a + c)] = w[c];
+            }
+        }
+        const auto group = [&](const std::vector<std::int32_t>& owner, std::vector<std::int32_t>& gptr, std::vector<std::int32_t>& g) {
+            gptr.assign(PC + 1, 0);
+            for (auto q : owner) ++gptr[static_cast<std::size_t>(q) + 1];
+            for (std::size_t q = 0; q < PC; ++q) gptr[q + 1] += gptr[q];
+            g.assign(owner.size(), 0);
+            std::vector<std::int32_t> fill(gptr.begin(), gptr.end() - 1);
+            for (std::size_t i = 0; i < owner.size(); ++i) g[static_cast<std::size_t>(fill[static_cast<std::size_t>(owner[i])]++)] = static_cast<std::int32_t>(i);
+        };
+        group(F.pieceC, F.grpPtr, F.grp);
+        group(F.nodeQ, F.qnPtr, F.qn);
+        return C;
+    }
+
+    // ------------------------------------------------------------------------------------------------- kernels
+
+    // out = A x (rows of fixed dofs zeroed when ``mask``), or out = b - A x when ``b``.
+    void spmv(const Level& L, const double* b, const std::vector<double>& x, std::vector<double>& out, bool mask,
+              Pool& pool) const {
+        const bool use = mask && !freeMask.empty() && &L == &levels[0];
+        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                double s0 = 0., s1 = 0., s2 = 0.;
+                for (auto k = L.ptr[n]; k < L.ptr[n + 1]; ++k) {
+                    const double* v = &L.val[9 * static_cast<std::size_t>(k)];
+                    const std::size_t j = 3 * static_cast<std::size_t>(L.col[static_cast<std::size_t>(k)]);
+                    const double x0 = x[j], x1 = x[j + 1], x2 = x[j + 2];
+                    s0 += v[0] * x0 + v[1] * x1 + v[2] * x2;
+                    s1 += v[3] * x0 + v[4] * x1 + v[5] * x2;
+                    s2 += v[6] * x0 + v[7] * x1 + v[8] * x2;
+                }
+                if (b) {
+                    s0 = b[3 * n] - s0;
+                    s1 = b[3 * n + 1] - s1;
+                    s2 = b[3 * n + 2] - s2;
+                }
+                if (use) {
+                    s0 *= freeMask[3 * n];
+                    s1 *= freeMask[3 * n + 1];
+                    s2 *= freeMask[3 * n + 2];
+                }
+                out[3 * n] = s0;
+                out[3 * n + 1] = s1;
+                out[3 * n + 2] = s2;
+            }
+        });
+    }
+
+    // Deterministic dot product: per-chunk partials summed in chunk order.
+    double dot(const std::vector<double>& a, const std::vector<double>& b, std::size_t N, Pool& pool) {
+        const std::size_t T = ntasks(N, NODE_CHUNK);
+        part.assign(T, 0.);
+        pool.run(T, [&](std::size_t t) {
+            double s = 0.;
+            const std::size_t end = 3 * std::min(N, (t + 1) * NODE_CHUNK);
+            for (std::size_t i = 3 * t * NODE_CHUNK; i < end; ++i) s += a[i] * b[i];
+            part[t] = s;
+        });
+        double s = 0.;
+        for (double v : part) s += v;
+        return s;
+    }
+
+    // Chebyshev smoothing of level l: x += S (b - A x); ``zero``: x is zero on entry (one product saved).
+    void smooth(Level& L, std::vector<double>& x, bool zero, Pool& pool) {
+        const double theta = (L.hi + L.lo) / 2., delta = (L.hi - L.lo) / 2., sigma = theta / delta;
+        const double rho0 = 1. / sigma, rho1 = 1. / (2. * sigma - rho0);
+        const double c1 = rho1 * rho0, c2 = 2. * rho1 / delta;
+        if (!zero) spmv(L, L.b.data(), x, L.r, true, pool);
+        const std::vector<double>& r0 = zero ? L.b : L.r;
+        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                const auto& m = L.dinv[n];
+                const double a = r0[3 * n], b = r0[3 * n + 1], c = r0[3 * n + 2];
+                const double d0 = (m[0] * a + m[1] * b + m[2] * c) / theta, d1 = (m[3] * a + m[4] * b + m[5] * c) / theta,
+                             d2 = (m[6] * a + m[7] * b + m[8] * c) / theta;
+                L.d[3 * n] = d0; L.d[3 * n + 1] = d1; L.d[3 * n + 2] = d2;
+                if (zero) { x[3 * n] = d0; x[3 * n + 1] = d1; x[3 * n + 2] = d2; }
+                else { x[3 * n] += d0; x[3 * n + 1] += d1; x[3 * n + 2] += d2; }
+            }
+        });
+        // r1 = r0 - A d0
+        spmv(L, r0.data(), L.d, L.r, true, pool);
+        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                const auto& m = L.dinv[n];
+                const double a = L.r[3 * n], b = L.r[3 * n + 1], c = L.r[3 * n + 2];
+                const double z[3] = {m[0] * a + m[1] * b + m[2] * c, m[3] * a + m[4] * b + m[5] * c, m[6] * a + m[7] * b + m[8] * c};
+                for (int i = 0; i < 3; ++i) {
+                    const double d = c1 * L.d[3 * n + static_cast<std::size_t>(i)] + c2 * z[i];
+                    x[3 * n + static_cast<std::size_t>(i)] += d;
+                }
+            }
+        });
+    }
+
+    // z = V-cycle(level l) applied to levels[l].b, result in levels[l].x.
+    void vcycle(std::size_t l, Pool& pool) {
+        Level& L = levels[l];
+        if (l + 1 == levels.size()) {
+            coarsest(L, pool);
+            return;
+        }
+        Level& C = levels[l + 1];
+        smooth(L, L.x, true, pool);
+        spmv(L, L.b.data(), L.x, L.r, true, pool);
+        pool.run(ntasks(C.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(C.N, (t + 1) * NODE_CHUNK);
+            for (std::size_t c = t * NODE_CHUNK; c < end; ++c) {
+                double s0 = 0., s1 = 0., s2 = 0.;
+                for (auto k = L.rPtr[c]; k < L.rPtr[c + 1]; ++k) {
+                    const std::size_t n = 3 * static_cast<std::size_t>(L.rCol[static_cast<std::size_t>(k)]);
+                    const double w = L.rW[static_cast<std::size_t>(k)];
+                    s0 += w * L.r[n]; s1 += w * L.r[n + 1]; s2 += w * L.r[n + 2];
+                }
+                C.b[3 * c] = s0; C.b[3 * c + 1] = s1; C.b[3 * c + 2] = s2;
+            }
+        });
+        vcycle(l + 1, pool);
+        const bool masked = l == 0 && !freeMask.empty();
+        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                double s0 = 0., s1 = 0., s2 = 0.;
+                for (auto k = L.pPtr[n]; k < L.pPtr[n + 1]; ++k) {
+                    const std::size_t c = 3 * static_cast<std::size_t>(L.pCol[static_cast<std::size_t>(k)]);
+                    const double w = L.pW[static_cast<std::size_t>(k)];
+                    s0 += w * C.x[c]; s1 += w * C.x[c + 1]; s2 += w * C.x[c + 2];
+                }
+                if (masked) {
+                    s0 *= freeMask[3 * n]; s1 *= freeMask[3 * n + 1]; s2 *= freeMask[3 * n + 2];
+                }
+                L.x[3 * n] += s0; L.x[3 * n + 1] += s1; L.x[3 * n + 2] += s2;
+            }
+        });
+        smooth(L, L.x, false, pool);
+    }
+
+    void coarsest(Level& L, Pool& pool) {
+        pool.run(L.dense.size(), [&](std::size_t c) {
+            const auto& D = L.dense[c];
+            const std::size_t n = D.dofs.size();
+            std::vector<double> y(n);
+            for (std::size_t i = 0; i < n; ++i) y[i] = L.b[static_cast<std::size_t>(D.dofs[i])];
+            for (std::size_t i = 0; i < n; ++i) {
+                double t = y[i];
+                for (std::size_t k = 0; k < i; ++k) t -= D.L[i * n + k] * y[k];
+                y[i] = t / D.L[i * n + i];
+            }
+            for (std::size_t i = n; i-- > 0;) {
+                double t = y[i];
+                for (std::size_t k = i + 1; k < n; ++k) t -= D.L[k * n + i] * y[k];
+                y[i] = t / D.L[i * n + i];
+            }
+            for (std::size_t i = 0; i < n; ++i) L.x[static_cast<std::size_t>(D.dofs[i])] = y[i];
+        });
+    }
+
+    // ------------------------------------------------------------------------------------------------ assembly
+
+    void zero_values(Level& L, Pool& pool) {
+        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            const auto from = 9 * static_cast<std::size_t>(L.ptr[t * NODE_CHUNK]), to = 9 * static_cast<std::size_t>(L.ptr[end]);
+            std::fill(L.val.begin() + static_cast<std::ptrdiff_t>(from), L.val.begin() + static_cast<std::ptrdiff_t>(to), 0.);
+        });
+    }
+
+    void add_block(Level& L, std::size_t p, int a, int b, const double* blk) {
+        double* v = &L.val[9 * static_cast<std::size_t>(L.slot[64 * p + static_cast<std::size_t>(8 * a + b)])];
+        for (int k = 0; k < 9; ++k) v[k] += blk[k];
+    }
+
+    void scatter_matrix(Level& L, std::size_t p, const Mat24& A) {
+        for (int a = 0; a < 8; ++a)
+            for (int b = 0; b < 8; ++b) {
+                double blk[9];
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) blk[3 * i + j] = A[static_cast<std::size_t>(24 * (3 * a + i) + 3 * b + j)];
+                add_block(L, p, a, b, blk);
+            }
+    }
+
+    // Level 0: rotated piece tangents by colour, node terms, rank terms.
+    void assemble0(Pool& pool) {
+        Level& L = levels[0];
+        const auto& rot = *values.rot;
+        const auto& mu = *values.mu;
+        const auto& kappa = *values.kappa;
+        zero_values(L, pool);
+        for (int c = 0; c < 8; ++c)
+            pool.run(L.tasks[c].size(), [&](std::size_t t) {
+                Mat24 A;
+                for (std::size_t i = L.tasks[c][t][0]; i < L.tasks[c][t][1]; ++i) {
+                    const auto p = static_cast<std::size_t>(L.colorPieces[i]);
+                    element_matrix(ref, rot[p], mu[p], kappa[p], A);
+                    scatter_matrix(L, p, A);
+                }
+            });
+        const auto& ns = *values.nodeScalar;
+        const auto* nm = values.nodeMatrix;
+        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                double* v = &L.val[9 * static_cast<std::size_t>(L.diagSlot[n])];
+                for (int i = 0; i < 3; ++i) v[4 * i] += ns[n];
+                if (nm)
+                    for (int k = 0; k < 9; ++k) v[k] += (*nm)[n][static_cast<std::size_t>(k)];
+            }
+        });
+        for (const auto& rk : *values.ranks) {
+            if (rk.piece < 0) continue;
+            const auto p = static_cast<std::size_t>(rk.piece);
+            for (int a = 0; a < 8; ++a)
+                for (int b = 0; b < 8; ++b) {
+                    const double s = rk.k * rk.w[a] * rk.w[b];
+                    double blk[9] = {};
+                    if (rk.directional) {
+                        for (int i = 0; i < 3; ++i)
+                            for (int j = 0; j < 3; ++j) blk[3 * i + j] = s * rk.n[i] * rk.n[j];
+                    } else {
+                        blk[0] = blk[4] = blk[8] = s;
+                    }
+                    add_block(L, p, a, b, blk);
+                }
+        }
+    }
+
+    // Level 1 from level 0: reference projections of the unrotated tangents rotated by the first child's rotation,
+    // exact projections of the node terms, the rank terms and of every piece with a fixed dof.
+    void galerkin1(Pool& pool) {
+        Level& F = levels[0];
+        Level& C = levels[1];
+        const auto& rot = *values.rot;
+        const auto& mu = *values.mu;
+        const auto& kappa = *values.kappa;
+        const auto& ns = *values.nodeScalar;
+        const auto* nm = values.nodeMatrix;
+        const auto& fixed = *values.fixed;
+        const std::size_t PC = C.pieces.size();
+        C.A.resize(PC);
+        pool.run(ntasks(PC, 64), [&](std::size_t t) {
+            const std::size_t end = std::min(PC, (t + 1) * 64);
+            Mat24 U, E;
+            for (std::size_t q = t * 64; q < end; ++q) {
+                std::fill(U.begin(), U.end(), 0.);
+                const auto first = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(F.grpPtr[q])]);
+                bool any = false;
+                for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
+                    const auto p = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(k)]);
+                    if (pieceFixed[p]) continue;
+                    any = true;
+                    const auto& e = F.elem[p];
+                    const int s = static_cast<int>((e[0] & 1) * 4 + (e[1] & 1) * 2 + (e[2] & 1));
+                    const auto& kd = refDev[static_cast<std::size_t>(s)];
+                    const auto& kv = refVol[static_cast<std::size_t>(s)];
+                    for (std::size_t i = 0; i < 576; ++i) U[i] += mu[p] * kd[i] + kappa[p] * kv[i];
+                }
+                auto& Q = C.A[q];
+                std::fill(Q.begin(), Q.end(), 0.);
+                if (any) {
+                    const auto& r = rot[first];
+                    for (int a = 0; a < 8; ++a)
+                        for (int b = 0; b < 8; ++b) {
+                            double blk[9], g[9];
+                            for (int i = 0; i < 3; ++i)
+                                for (int j = 0; j < 3; ++j) blk[3 * i + j] = U[static_cast<std::size_t>(24 * (3 * a + i) + 3 * b + j)];
+                            rotate_block(r, blk, g);
+                            for (int i = 0; i < 3; ++i)
+                                for (int j = 0; j < 3; ++j) Q[static_cast<std::size_t>(24 * (3 * a + i) + 3 * b + j)] = g[3 * i + j];
+                        }
+                }
+                for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
+                    const auto p = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(k)]);
+                    if (!pieceFixed[p]) continue;
+                    element_matrix(ref, rot[p], mu[p], kappa[p], E);
+                    for (int a = 0; a < 24; ++a)
+                        if (fixed[3 * static_cast<std::size_t>(F.pieces[p][static_cast<std::size_t>(a / 3)]) + static_cast<std::size_t>(a % 3)])
+                            for (int b = 0; b < 24; ++b) E[static_cast<std::size_t>(24 * a + b)] = E[static_cast<std::size_t>(24 * b + a)] = 0.;
+                    project(E, F.W[p], Q);
+                }
+                for (auto k = F.qnPtr[q]; k < F.qnPtr[q + 1]; ++k) {
+                    const auto n = static_cast<std::size_t>(F.qn[static_cast<std::size_t>(k)]);
+                    double m[9] = {ns[n], 0., 0., 0., ns[n], 0., 0., 0., ns[n]};
+                    if (nm)
+                        for (int i = 0; i < 9; ++i) m[i] += (*nm)[n][static_cast<std::size_t>(i)];
+                    bool nonzero = false;
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j) {
+                            if (fixed[3 * n + static_cast<std::size_t>(i)] || fixed[3 * n + static_cast<std::size_t>(j)]) m[3 * i + j] = 0.;
+                            nonzero = nonzero || m[3 * i + j] != 0.;
+                        }
+                    if (!nonzero) continue;
+                    const auto& w = F.nodeW[n];
+                    for (int c = 0; c < 8; ++c) {
+                        if (w[static_cast<std::size_t>(c)] == 0.) continue;
+                        for (int d = 0; d < 8; ++d) {
+                            const double s = w[static_cast<std::size_t>(c)] * w[static_cast<std::size_t>(d)];
+                            if (s == 0.) continue;
+                            for (int i = 0; i < 3; ++i)
+                                for (int j = 0; j < 3; ++j) Q[static_cast<std::size_t>(24 * (3 * c + i) + 3 * d + j)] += s * m[3 * i + j];
+                        }
+                    }
+                }
+            }
+        });
+        for (const auto& rk : *values.ranks) {
+            if (rk.piece < 0) continue;
+            const auto p = static_cast<std::size_t>(rk.piece);
+            auto& Q = C.A[static_cast<std::size_t>(F.pieceC[p])];
+            double g[3][8] = {};
+            for (int i = 0; i < 3; ++i)
+                for (int c = 0; c < 8; ++c) {
+                    double s = 0.;
+                    for (int a = 0; a < 8; ++a)
+                        if (!fixed[3 * static_cast<std::size_t>(F.pieces[p][static_cast<std::size_t>(a)]) + static_cast<std::size_t>(i)])
+                            s += rk.w[a] * F.W[p][static_cast<std::size_t>(8 * a + c)];
+                    g[i][c] = s;
+                }
+            for (int c = 0; c < 8; ++c)
+                for (int d = 0; d < 8; ++d)
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j) {
+                            const double v = rk.directional ? rk.k * g[i][c] * rk.n[i] * g[j][d] * rk.n[j]
+                                                            : (i == j ? rk.k * g[i][c] * g[j][d] : 0.);
+                            Q[static_cast<std::size_t>(24 * (3 * c + i) + 3 * d + j)] += v;
+                        }
+        }
+    }
+
+    // Level l + 1 from explicit level-l matrices: exact Galerkin products.
+    void galerkin(std::size_t l, Pool& pool) {
+        Level& F = levels[l];
+        Level& C = levels[l + 1];
+        const std::size_t PC = C.pieces.size();
+        C.A.resize(PC);
+        pool.run(ntasks(PC, 16), [&](std::size_t t) {
+            const std::size_t end = std::min(PC, (t + 1) * 16);
+            for (std::size_t q = t * 16; q < end; ++q) {
+                auto& Q = C.A[q];
+                std::fill(Q.begin(), Q.end(), 0.);
+                for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
+                    const auto p = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(k)]);
+                    project(F.A[p], F.W[p], Q);
+                }
+            }
+        });
+    }
+
+    void assemble_explicit(Level& L, Pool& pool) {
+        zero_values(L, pool);
+        for (int c = 0; c < 8; ++c)
+            pool.run(L.tasks[c].size(), [&](std::size_t t) {
+                for (std::size_t i = L.tasks[c][t][0]; i < L.tasks[c][t][1]; ++i) {
+                    const auto p = static_cast<std::size_t>(L.colorPieces[i]);
+                    scatter_matrix(L, p, L.A[p]);
+                }
+            });
+    }
+
+    // Block-Jacobi inverses; rows of fixed (or empty) dofs are zero.
+    void jacobi(Level& L, bool level0, Pool& pool) {
+        pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                M3 m;
+                const double* v = &L.val[9 * static_cast<std::size_t>(L.diagSlot[n])];
+                for (int k = 0; k < 9; ++k) m[static_cast<std::size_t>(k)] = v[k];
+                bool off[3];
+                for (int i = 0; i < 3; ++i) {
+                    off[i] = (level0 && !freeMask.empty() && freeMask[3 * n + static_cast<std::size_t>(i)] == 0.) || !(m[static_cast<std::size_t>(4 * i)] > 0.);
+                    if (off[i])
+                        for (int j = 0; j < 3; ++j) {
+                            m[static_cast<std::size_t>(3 * i + j)] = i == j ? 1. : 0.;
+                            m[static_cast<std::size_t>(3 * j + i)] = i == j ? 1. : 0.;
+                        }
+                }
+                M3 inv = hex8::inverse3(m);
+                for (int i = 0; i < 3; ++i)
+                    if (off[i])
+                        for (int j = 0; j < 3; ++j) inv[static_cast<std::size_t>(3 * i + j)] = inv[static_cast<std::size_t>(3 * j + i)] = 0.;
+                L.dinv[n] = inv;
+            }
+        });
+    }
+
+    // Spectral bound of D^-1 A by power steps from a fixed start.
+    void bound(Level& L, Pool& pool) {
+        std::vector<double>& x = L.x;
+        std::vector<double>& y = L.r;
+        std::vector<double>& z = L.d;
+        for (std::size_t n = 0; n < L.N; ++n) {
+            const auto& m = L.dinv[n];
+            for (int i = 0; i < 3; ++i) {
+                const double on = m[static_cast<std::size_t>(4 * i)] != 0. ? 1. : 0.;
+                x[3 * n + static_cast<std::size_t>(i)] = on * (1. + .5 * std::sin(1.7 * static_cast<double>(3 * n + static_cast<std::size_t>(i)) + .3));
+            }
+        }
+        double lambda = 1.;
+        for (int k = 0; k < POWER_STEPS; ++k) {
+            const double nx = std::sqrt(dot(x, x, L.N, pool));
+            if (!(nx > 0.)) break;
+            for (auto& v : x) v /= nx;
+            spmv(L, nullptr, x, y, false, pool);
+            pool.run(ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+                const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+                for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                    const auto& m = L.dinv[n];
+                    const double a = y[3 * n], b = y[3 * n + 1], c = y[3 * n + 2];
+                    z[3 * n] = m[0] * a + m[1] * b + m[2] * c;
+                    z[3 * n + 1] = m[3] * a + m[4] * b + m[5] * c;
+                    z[3 * n + 2] = m[6] * a + m[7] * b + m[8] * c;
+                }
+            });
+            lambda = dot(x, z, L.N, pool);
+            std::swap(x, z);
+        }
+        if (!(lambda > 0.) || !std::isfinite(lambda)) lambda = 1.;
+        L.hi = HI_FACTOR * lambda;
+        L.lo = lambda / LO_RATIO;
+    }
+
+    void factor_coarsest(Level& L, Pool& pool) {
+        std::vector<std::vector<std::int32_t>> dofs(static_cast<std::size_t>(std::max(1, L.ncomp)));
+        for (std::size_t n = 0; n < L.N; ++n)
+            for (int i = 0; i < 3; ++i) dofs[static_cast<std::size_t>(L.comp[n])].push_back(static_cast<std::int32_t>(3 * n + static_cast<std::size_t>(i)));
+        L.dense.clear();
+        for (auto& d : dofs)
+            if (!d.empty()) L.dense.push_back({std::move(d), {}});
+        std::vector<std::int32_t> local(3 * L.N, -1);
+        for (const auto& D : L.dense)
+            for (std::size_t i = 0; i < D.dofs.size(); ++i) local[static_cast<std::size_t>(D.dofs[i])] = static_cast<std::int32_t>(i);
+        pool.run(L.dense.size(), [&](std::size_t c) {
+            auto& D = L.dense[c];
+            const std::size_t n = D.dofs.size();
+            D.L.assign(n * n, 0.);
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto dof = static_cast<std::size_t>(D.dofs[i]);
+                const auto node = dof / 3, ci = dof % 3;
+                for (auto k = L.ptr[node]; k < L.ptr[node + 1]; ++k) {
+                    const auto m = static_cast<std::size_t>(L.col[static_cast<std::size_t>(k)]);
+                    for (std::size_t cj = 0; cj < 3; ++cj) {
+                        const auto j = local[3 * m + cj];
+                        D.L[i * n + static_cast<std::size_t>(j)] = L.val[9 * static_cast<std::size_t>(k) + 3 * ci + cj];
+                    }
+                }
+            }
+            const bool level0 = &L == &levels[0] && !freeMask.empty();
+            for (std::size_t i = 0; i < n; ++i)
+                if (!(D.L[i * n + i] > 0.) || (level0 && freeMask[static_cast<std::size_t>(D.dofs[i])] == 0.)) {
+                    // a fixed dof, or an empty one (every fine contributor fixed): decoupled
+                    for (std::size_t k = 0; k < n; ++k) D.L[i * n + k] = D.L[k * n + i] = 0.;
+                    D.L[i * n + i] = 1.;
+                }
+            for (std::size_t j = 0; j < n; ++j) {
+                double s = D.L[j * n + j];
+                for (std::size_t k = 0; k < j; ++k) s -= D.L[j * n + k] * D.L[j * n + k];
+                if (!(s > 0.)) s = std::fabs(D.L[j * n + j]) > 0. ? std::fabs(D.L[j * n + j]) * 1e-12 : 1.;
+                const double d = std::sqrt(s);
+                D.L[j * n + j] = d;
+                for (std::size_t i = j + 1; i < n; ++i) {
+                    double t = D.L[i * n + j];
+                    for (std::size_t k = 0; k < j; ++k) t -= D.L[i * n + k] * D.L[j * n + k];
+                    D.L[i * n + j] = t / d;
+                }
+            }
+        });
+    }
+};
+
+// ======================================================================================================== Solver
+
+Solver::Solver() : impl_(std::make_unique<Impl>()) {}
+Solver::~Solver() = default;
+
+bool Solver::ready() const { return impl_->ready; }
+
+void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::int32_t, 8>> pieces,
+                      std::vector<std::array<std::int64_t, 3>> elements, std::vector<std::array<std::int64_t, 3>> nodes,
+                      std::vector<std::int32_t> component, std::int32_t components, Pool& pool) {
+    (void)pool;
+    auto& I = *impl_;
+    I.ref = ref;
+    // Unit-modulus Galerkin projections of a child element at each of the 8 positions of its coarse element.
+    Mat24 kd, kv;
+    for (std::size_t i = 0; i < 576; ++i) kd[i] = ref.kdev[i];
+    for (int i = 0; i < 24; ++i)
+        for (int j = 0; j < 24; ++j) kv[static_cast<std::size_t>(24 * i + j)] = ref.volume * ref.div[static_cast<std::size_t>(i)] * ref.div[static_cast<std::size_t>(j)];
+    for (int s = 0; s < 8; ++s) {
+        std::array<double, 64> W{};
+        for (int a = 0; a < 8; ++a) {
+            double t[3], w[8];
+            for (int ax = 0; ax < 3; ++ax) t[ax] = (hex8::CORNER[s][ax] + hex8::CORNER[a][ax]) / 2.;
+            hex8::corner_weights(t, w);
+            for (int c = 0; c < 8; ++c) W[static_cast<std::size_t>(8 * a + c)] = w[c];
+        }
+        I.refDev[static_cast<std::size_t>(s)].fill(0.);
+        I.refVol[static_cast<std::size_t>(s)].fill(0.);
+        project(kd, W, I.refDev[static_cast<std::size_t>(s)]);
+        project(kv, W, I.refVol[static_cast<std::size_t>(s)]);
+    }
+    I.levels.clear();
+    I.levels.emplace_back();
+    Level& L0 = I.levels[0];
+    L0.N = nodes.size();
+    L0.pieces = std::move(pieces);
+    L0.elem = std::move(elements);
+    L0.pos = std::move(nodes);
+    L0.comp = std::move(component);
+    L0.ncomp = components;
+    Impl::pattern(L0);
+    // Coarsen while it pays: stop at a small problem, a weak reduction, or the level limit.
+    while (I.levels.size() < static_cast<std::size_t>(MAX_LEVELS) && 3 * I.levels.back().N > COARSEST_DOFS) {
+        Level C = Impl::coarsen(I.levels.back());
+        if (static_cast<double>(C.N) > .8 * static_cast<double>(I.levels.back().N)) {
+            // No useful reduction (many isolated pieces): this level becomes the coarsest.
+            I.levels.back().pieceC.clear();
+            break;
+        }
+        Impl::pattern(C);
+        I.levels.push_back(std::move(C));
+    }
+    I.ready = !L0.pieces.empty();
+}
+
+void Solver::setup(const Values& values, Pool& pool) {
+    auto& I = *impl_;
+    I.values = values;
+    const auto& fixed = *values.fixed;
+    const std::size_t D = 3 * I.levels[0].N;
+    bool anyFixed = false;
+    for (auto f : fixed) anyFixed = anyFixed || f;
+    I.freeMask.clear();
+    if (anyFixed) {
+        I.freeMask.assign(D, 1.);
+        for (std::size_t i = 0; i < D; ++i)
+            if (fixed[i]) I.freeMask[i] = 0.;
+    }
+    Level& L0 = I.levels[0];
+    I.pieceFixed.assign(L0.pieces.size(), 0);
+    if (anyFixed)
+        for (std::size_t p = 0; p < L0.pieces.size(); ++p)
+            for (auto n : L0.pieces[p])
+                for (int i = 0; i < 3; ++i) I.pieceFixed[p] = I.pieceFixed[p] || fixed[3 * static_cast<std::size_t>(n) + static_cast<std::size_t>(i)];
+    I.assemble0(pool);
+    I.jacobi(L0, true, pool);
+    for (std::size_t l = 1; l < I.levels.size(); ++l) {
+        if (l == 1) I.galerkin1(pool);
+        else I.galerkin(l - 1, pool);
+        I.assemble_explicit(I.levels[l], pool);
+        I.jacobi(I.levels[l], false, pool);
+    }
+    for (std::size_t l = 0; l + 1 < I.levels.size(); ++l) I.bound(I.levels[l], pool);
+    I.factor_coarsest(I.levels.back(), pool);
+}
+
+void Solver::apply(const std::vector<double>& x, std::vector<double>& y, Pool& pool) const {
+    y.assign(x.size(), 0.);
+    impl_->spmv(impl_->levels[0], nullptr, x, y, false, pool);
+}
+
+SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
+                          const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
+                          Pool& pool) {
+    auto& I = *impl_;
+    SolveReport out;
+    out.levels = static_cast<std::int32_t>(I.levels.size());
+    Level& L0 = I.levels[0];
+    const std::size_t N = L0.N, D = 3 * N;
+    const auto& comp = L0.comp;
+    const std::size_t C = static_cast<std::size_t>(std::max(1, L0.ncomp));
+    const auto& mask = I.freeMask;
+    const double t0 = now_ms();
+    auto& r = I.r;
+    auto& z = I.z;
+    auto& p = I.p;
+    auto& q = I.q;
+    auto& rb = I.rb;
+    r.assign(D, 0.); z.assign(D, 0.); p.assign(D, 0.); q.assign(D, 0.); rb.assign(D, 0.);
+    // Per-component sums of per-node partials, in node order.
+    std::vector<double> nodePart(N);
+    const auto comp_sums = [&](const std::vector<double>& a, const std::vector<double>& c2, std::vector<double>& sums) {
+        pool.run(ntasks(N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(N, (t + 1) * NODE_CHUNK);
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n)
+                nodePart[n] = a[3 * n] * c2[3 * n] + a[3 * n + 1] * c2[3 * n + 1] + a[3 * n + 2] * c2[3 * n + 2];
+        });
+        sums.assign(C, 0.);
+        for (std::size_t n = 0; n < N; ++n) sums[static_cast<std::size_t>(comp[n])] += nodePart[n];
+    };
+    // rb = b - A xd on the free dofs (xd: the fixed values alone).
+    {
+        std::vector<double>& xd = q;
+        for (std::size_t i = 0; i < D; ++i) xd[i] = mask.empty() || mask[i] != 0. ? 0. : x[i];
+        I.spmv(L0, b.data(), xd, rb, true, pool);
+    }
+    std::vector<double> normB;
+    comp_sums(rb, rb, normB);
+    for (auto& v : normB) v = std::sqrt(v);
+    // Warm start: Galerkin projection on span{x, history}, A-orthonormalised (modified Gram-Schmidt).
+    const double t1 = now_ms();
+    bool projected = false;
+    if (!history.empty()) {
+        std::vector<std::vector<double>> Q, AQ;
+        const auto add = [&](const std::vector<double>& v) {
+            std::vector<double> w(D), aw(D);
+            for (std::size_t i = 0; i < D; ++i) w[i] = mask.empty() ? v[i] : v[i] * mask[i];
+            I.spmv(L0, nullptr, w, aw, true, pool);
+            const double e0 = I.dot(w, aw, N, pool);
+            if (!(e0 > 0.) || !std::isfinite(e0)) return;
+            for (std::size_t k = 0; k < Q.size(); ++k) {
+                const double c = I.dot(AQ[k], w, N, pool);
+                for (std::size_t i = 0; i < D; ++i) {
+                    w[i] -= c * Q[k][i];
+                    aw[i] -= c * AQ[k][i];
+                }
+            }
+            const double e = I.dot(w, aw, N, pool);
+            if (!(e > 1e-20 * e0) || !std::isfinite(e)) return;
+            const double s = 1. / std::sqrt(e);
+            for (std::size_t i = 0; i < D; ++i) {
+                w[i] *= s;
+                aw[i] *= s;
+            }
+            Q.push_back(std::move(w));
+            AQ.push_back(std::move(aw));
+        };
+        add(x);
+        for (const auto* h : history)
+            if (h && h->size() == D) add(*h);
+        if (!Q.empty()) {
+            out.history = static_cast<std::int32_t>(Q.size());
+            std::vector<double> y(Q.size());
+            for (std::size_t k = 0; k < Q.size(); ++k) y[k] = I.dot(Q[k], rb, N, pool);
+            for (std::size_t i = 0; i < D; ++i) {
+                if (!mask.empty() && mask[i] == 0.) continue;
+                double s = 0., ar = rb[i];
+                for (std::size_t k = 0; k < Q.size(); ++k) {
+                    s += y[k] * Q[k][i];
+                    ar -= y[k] * AQ[k][i];
+                }
+                x[i] = s;
+                r[i] = ar;
+            }
+            projected = true;
+        }
+    }
+    if (!projected) I.spmv(L0, b.data(), x, r, true, pool);
+    out.projectMs = now_ms() - t1;
+    // Per-component conjugate gradients sharing each product and preconditioner pass.
+    std::vector<double> rr, rz(C, 0.), res(C, 0.), alpha(C, 0.), beta(C, 0.), curv;
+    std::vector<std::int32_t> its(C, 0);
+    std::vector<std::uint8_t> active(C, 0), broke(C, 0), present(C, 0);
+    for (std::size_t n = 0; n < N; ++n) present[static_cast<std::size_t>(comp[n])] = 1;
+    comp_sums(r, r, rr);
+    bool any = false;
+    for (std::size_t c = 0; c < C; ++c) {
+        if (!present[c]) continue;
+        const double r0 = std::sqrt(rr[c]);
+        if (!(normB[c] > 0.)) normB[c] = r0 > 0. ? r0 : 1.;
+        res[c] = r0 / normB[c];
+        out.initialResidual = std::max(out.initialResidual, res[c]);
+        active[c] = res[c] > tolerance;
+        any = any || active[c];
+    }
+    const auto precondition = [&]() {
+        auto& L = I.levels[0];
+        std::copy(r.begin(), r.end(), L.b.begin());
+        I.vcycle(0, pool);
+        std::copy(L.x.begin(), L.x.end(), z.begin());
+    };
+    if (any) {
+        precondition();
+        comp_sums(r, z, rz);
+        for (std::size_t i = 0; i < D; ++i) p[i] = active[static_cast<std::size_t>(comp[i / 3])] ? z[i] : 0.;
+        for (int iteration = 0; iteration < maxIterations; ++iteration) {
+            I.spmv(L0, nullptr, p, q, true, pool);
+            comp_sums(p, q, curv);
+            for (std::size_t c = 0; c < C; ++c) {
+                alpha[c] = 0.;
+                if (!active[c]) continue;
+                if (!std::isfinite(curv[c]) || curv[c] <= 0. || rz[c] <= 0.) {
+                    broke[c] = 1;
+                    active[c] = 0;
+                    continue;
+                }
+                alpha[c] = rz[c] / curv[c];
+            }
+            pool.run(ntasks(N, NODE_CHUNK), [&](std::size_t t) {
+                const std::size_t end = std::min(N, (t + 1) * NODE_CHUNK);
+                for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                    const double a = alpha[static_cast<std::size_t>(comp[n])];
+                    if (a == 0.) continue;
+                    for (std::size_t i = 3 * n; i < 3 * n + 3; ++i) {
+                        x[i] += a * p[i];
+                        r[i] -= a * q[i];
+                    }
+                }
+            });
+            comp_sums(r, r, rr);
+            bool going = false;
+            for (std::size_t c = 0; c < C; ++c) {
+                if (!active[c]) continue;
+                ++its[c];
+                res[c] = std::sqrt(rr[c]) / normB[c];
+                if (!std::isfinite(res[c]) || res[c] <= tolerance) active[c] = 0;
+                going = going || active[c];
+            }
+            if (!going) break;
+            precondition();
+            std::vector<double> rzNew;
+            comp_sums(r, z, rzNew);
+            for (std::size_t c = 0; c < C; ++c) {
+                beta[c] = 0.;
+                if (!active[c]) continue;
+                beta[c] = rzNew[c] / rz[c];
+                rz[c] = rzNew[c];
+            }
+            pool.run(ntasks(N, NODE_CHUNK), [&](std::size_t t) {
+                const std::size_t end = std::min(N, (t + 1) * NODE_CHUNK);
+                for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                    const auto c = static_cast<std::size_t>(comp[n]);
+                    for (std::size_t i = 3 * n; i < 3 * n + 3; ++i) p[i] = active[c] ? z[i] + beta[c] * p[i] : 0.;
+                }
+            });
+        }
+    }
+    for (std::size_t c = 0; c < C; ++c) {
+        if (!present[c]) continue;
+        out.iterations = std::max(out.iterations, its[c]);
+        out.totalIterations += its[c];
+        out.residual = std::max(out.residual, res[c]);
+        out.converged = out.converged && !broke[c] && std::isfinite(res[c]) && res[c] <= tolerance;
+    }
+    out.cgMs = now_ms() - t0 - out.projectMs;
+    return out;
+}
+
+}  // namespace resectionlab::physics::softsolve

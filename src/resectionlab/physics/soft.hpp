@@ -22,9 +22,9 @@
 // history of the old piece that held its anchor (edits only clear material, so that parent is unique).
 //
 // STEP. Unknowns per node: displacement u (mm) and velocity v (mm/s). Per tick, with the element rotations lagged
-// at u: (M / h^2 + K(R) + S) u' = f_rot + f_mem + f_ext + M / h^2 (u + h v) + M g + S t, solved by matrix-free
-// preconditioned conjugate gradients (3x3 block Jacobi), warm-started from u + h v (the last increment), to the
-// declared relative residual. Then v = (u' - u) / h, the Prony memories update, the exposure ledger accumulates.
+// at u: (M / h^2 + K(R) + S) u' = f_rot + f_mem + f_ext + M / h^2 (u + h v) + M g + S t, solved to the declared
+// relative residual by conjugate gradients with a piece-aware multigrid preconditioner (soft_solver.hpp), warm-started
+// from the Galerkin projection on u + h v and the last four solutions (kept in the state). Then v = (u' - u) / h, the Prony memories update, the exposure ledger accumulates.
 // Mass (per-label density, kg/m^3) and gravity (m/s^2, RAS) are parameters, both zero by default: the quasi-static
 // retained law. An unconverged step is accepted and flagged in the tick report (and counted in the state).
 //
@@ -71,6 +71,10 @@ struct SoftParameters {
     std::int32_t maxIterations = 1000;
     std::int32_t contactRounds = 8;
     std::int64_t maxElements = 8000;   // per region
+    // Execution only (never archived, never changes a result): worker threads of the solve, and a reversed task
+    // order (tests of determinism).
+    std::int32_t workers = 4;
+    bool permuteTasks = false;
 };
 
 struct PointLoad {
@@ -121,6 +125,11 @@ struct RegionReport {
     std::vector<Reaction> holds, loads, dirichlet;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;
+    // The solver (U2b): multigrid levels, warm-start vectors used, the relative residual after the warm start, and
+    // wall times (ms) of the topology build, the operator and preconditioner setup, the warm start and the CG.
+    std::int32_t levels = 0, historyUsed = 0;
+    double initialResidual = 0.;
+    double topologyMs = 0., setupMs = 0., projectMs = 0., cgMs = 0., stepMs = 0.;
 };
 
 struct ExposureLedger {
@@ -138,7 +147,7 @@ struct ElementStrain {
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 1;
+    static constexpr std::uint32_t VERSION = 2;   // 2: the solver's recent solutions (warm start)
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;

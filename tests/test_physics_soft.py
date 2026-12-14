@@ -473,6 +473,37 @@ def test_same_inputs_give_the_same_bytes():
     assert digests[0] == digests[1]
 
 
+def _threaded_run(workers, permute):
+    """A 16^3-element block (several multigrid levels, many row chunks) with a clamped base, a hold, a contact row and
+    Prony history, cut through by a slab mid-run; returns the digest, displacements and the last reports."""
+    size = (16, 16, 16)
+    world, soft = coupon(size, nu=.495, prony=PRONY, cells_per_element=1)
+    soft.set_parameters({'workers': workers, 'permuteTasks': permute})
+    declare_all(soft, size)
+    c, h = face_box(size, 2, 0)
+    soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
+    soft.set_contacts('brain', np.array([[4., 4., 16.]]), np.array([[0., 0., -1.]]), [-.05], [.05])
+    reports = []
+    for i in range(12):
+        soft.set_hold('brain', 2, (8., 8., 16.), (8., 8. + .1 * i, 16. + .15 * i), .01)
+        if i == 6:
+            _slab(world, 6.5, half_y=5., centre_y=8.)
+        world.tick()
+        reports.append(soft.report('brain'))
+    return world.digest(), soft.nodes('brain')['u'], reports
+
+
+def test_worker_count_and_task_order_do_not_change_the_bytes():
+    digest, u, reports = _threaded_run(4, False)
+    assert all(r['converged'] and r['residual'] <= 1e-8 for r in reports)
+    assert reports[-1]['levels'] >= 3 and reports[-1]['splitElements'] > 0
+    assert max(r['iterations'] for r in reports[2:]) < 60          # multigrid: tens of iterations, not hundreds
+    assert reports[-1]['historyUsed'] >= 2                        # the warm start uses the recent solutions
+    for workers, permute in ((1, False), (2, False), (4, True), (3, True)):
+        other_digest, other_u, _ = _threaded_run(workers, permute)
+        assert other_digest == digest and np.array_equal(other_u, u), (workers, permute)
+
+
 def test_mass_and_gravity_are_parameters_off_by_default():
     size = (8, 8, 8)
     world, soft = coupon(size, nu=.495)
@@ -674,37 +705,60 @@ def test_real_start_bone_and_dura_faces_only_slide():
     assert len(ratios) > 5 and np.median(ratios) < .1           # a penalty (100 mu): normal motion is small, not zero
 
 
-@pytest.mark.skipif(os.environ.get('RESECTIONLAB_SOFT_PERF') != '1', reason='set RESECTIONLAB_SOFT_PERF=1 (slow)')
-@pytest.mark.parametrize('half', [12., 18., 23.])
-def test_real_start_tick_times(half):
-    """Tick time by active size: at rest, under a moving hold (2 mm over 0.5 s) and on the tick after a cut."""
-    engine, scene, point, outward, held, k = _start()
+def _tick_times(engine, scene, point, outward, held, k, half, workers, permute=False):
+    """Tick times by stage at one active size: at rest, under a moving hold (2 mm over 0.5 s, then held) and on the
+    tick after a cut; returns the timings and the final node displacements (for the determinism comparison)."""
     world = _start_world(engine, scene)
     soft = world.soft
-    soft.set_parameters({'maxElements': 20000})
+    soft.set_parameters({'maxElements': 20000, 'workers': workers, 'permuteTasks': permute})
     soft.declare('brain', point - outward * half * .6, (half, half, half))
     world.tick()
-    elements = soft.report('brain')['elements']
-    rest = []
+    out = {'elements': soft.report('brain')['elements'], 'rest': [], 'moving': [], 'iterations': [], 'stages': []}
     for _ in range(20):
         t = time.perf_counter()
         world.tick()
-        rest.append(time.perf_counter() - t)
-    moving, iterations = [], []
+        out['rest'].append(time.perf_counter() - t)
     for i in range(30):
         soft.set_hold('brain', 1, held, held + outward * 2. * min(1., (i + 1) / 20.), k)
         t = time.perf_counter()
         world.tick()
-        moving.append(time.perf_counter() - t)
-        iterations.append(soft.report('brain')['iterations'])
-        assert soft.report('brain')['converged']
+        out['moving'].append(time.perf_counter() - t)
+        report = soft.report('brain')
+        assert report['converged'] and report['residual'] <= 1e-8
+        out['iterations'].append(report['iterations'])
+        out['stages'].append(report['ms'])
     world.grid.clear_solid({'kind': 'capsule', 'a': list(held + outward), 'b': list(held - outward * 3.),
                             'radius': 1.}, None)
     t = time.perf_counter()
     world.tick()
-    cut = time.perf_counter() - t
-    report = soft.report('brain')
-    print(f'[U2 perf] elements {elements}: rest median {1e3 * np.median(rest):.3f} ms; moving hold median '
-          f'{1e3 * np.median(moving):.1f} ms (max {1e3 * max(moving):.1f}), PCG median {int(np.median(iterations))} '
-          f'max {max(iterations)}; tick after a cut {1e3 * cut:.1f} ms ({report["splitElements"]} split, PCG '
-          f'{report["iterations"]}); load {os.getloadavg()[0]:.2f}')
+    out['cut'] = time.perf_counter() - t
+    out['cutReport'] = soft.report('brain')
+    assert out['cutReport']['converged']
+    out['u'] = soft.nodes('brain')['u']
+    out['digest'] = world.digest()
+    return out
+
+
+@pytest.mark.skipif(os.environ.get('RESECTIONLAB_SOFT_PERF') != '1', reason='set RESECTIONLAB_SOFT_PERF=1 (slow)')
+@pytest.mark.parametrize('half', [12., 18., 23.])
+def test_real_start_tick_times(half):
+    """Tick time by active size and worker count; 1, 2 and 4 workers and a reversed task order give the same bytes."""
+    engine, scene, point, outward, held, k = _start()
+    runs = {}
+    for workers, permute in ((4, False), (1, False), (2, False), (4, True)):
+        runs[(workers, permute)] = _tick_times(engine, scene, point, outward, held, k, half, workers, permute)
+    base = runs[(4, False)]
+    for key, run in runs.items():
+        assert np.array_equal(run['u'], base['u']) and run['digest'] == base['digest'], key
+    for (workers, permute), run in runs.items():
+        if permute:
+            continue
+        moving = 1e3 * np.asarray(run['moving'])
+        stages = {name: np.median([s[name] for s in run['stages']]) for name in run['stages'][0]}
+        cut = run['cutReport']
+        print(f'[U2b perf] elements {run["elements"]} workers {workers}: rest median {1e3 * np.median(run["rest"]):.3f} ms; '
+              f'moving hold median {np.median(moving):.1f} ms p95 {np.percentile(moving, 95):.1f} max {moving.max():.1f} '
+              f'(stages: ' + ', '.join(f'{n} {v:.2f}' for n, v in stages.items()) + f'), PCG median '
+              f'{int(np.median(run["iterations"]))} max {max(run["iterations"])}; tick after a cut {1e3 * run["cut"]:.1f} ms '
+              f'({cut["splitElements"]} split, PCG {cut["iterations"]}, levels {cut["levels"]}, stages: '
+              + ', '.join(f'{n} {v:.1f}' for n, v in cut['ms'].items()) + f'); load {os.getloadavg()[0]:.2f}')
