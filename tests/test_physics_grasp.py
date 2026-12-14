@@ -293,7 +293,9 @@ def test_pointer_selected_cortical_grasp():
     target = np.asarray(w.grid.sample_centre(cell, sub))
     assert np.linalg.norm(target - point) > 3.
     goal(w, 'exchange', instrument='tumor_forceps')
-    place(w, 'right', target + .32*outward, q)
+    # 0.30 mm above the sample (0.32 before S4: the settled brain then rebounded about 0.04 mm toward the jaws on its
+    # first dynamic step; the settle is now the dynamic law's quiescent state and the surface stays where it settled).
+    place(w, 'right', target + .30*outward, q)
     w.tick()
     goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
     move(w, 'right', target + outward, q=q, speed=2.)

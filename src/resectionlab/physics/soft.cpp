@@ -516,7 +516,7 @@ struct Soft::Impl {
     }
 
     std::int64_t maxElements = 8000;
-    bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false;
+    bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
     double sigmaMin = 0.;   // the smallest singular value of the voxel-to-RAS map (mm per voxel)
@@ -1118,8 +1118,19 @@ struct Soft::Impl {
             for (std::size_t n = 0; n < affected.size(); ++n)
                 if (affected[n]) sum_support(T, n);
             static_components(T);
+            // An install whose pieces are exactly the old ones (only empty elements entered or left) changes nothing
+            // the step sees: the region keeps its rest and the tick is no topology change.
+            bool same = T.pieces.size() == R.pieces.size();
+            for (std::size_t p = 0; same && p < T.pieces.size(); ++p)
+                same = T.pieces[p].gid == R.pieces[p].gid && T.pieces[p].anchor == R.pieces[p].anchor &&
+                       T.pieces[p].bits == R.pieces[p].bits;
+            if (wakeRows) same = false;   // reference: every install is a topology change (before S4)
+            // The far-field springs depend on the declared centre: a moved centre changes the equilibrium.
+            const bool pending = R.pendingTopologyChange,
+                       rest = same && R.atRest && !pending && norm(T.centre - R.centre) == 0.;
             transfer(T, R);
-            T.pendingTopologyChange = true;
+            T.atRest = rest;
+            T.pendingTopologyChange = !same || pending;
             T.preparedGraph = T.solverTopo;
             R = std::move(T);
         }
@@ -1660,6 +1671,10 @@ struct Soft::Impl {
         for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24 * p], rhs);
         const double h2 = dt * dt;
         S.supportScale = 1. + gsum;
+        // S4: the supports carry no memory, so a dynamic step holds them at the instantaneous factor for ever; the
+        // settle uses the same factor (the tick's), so that its field is the quiescent state of the dynamic law.
+        if (statics && !unrelaxedSettle)
+            for (std::size_t b = 0; b < B; ++b) S.supportScale += R.taus[b] / (R.taus[b] + dt) * R.ratios[b];
         S.diag.assign(N, 0.);
         for (std::size_t n = 0; n < N; ++n) {
             // The settle keeps a proximal inertia term about the last iterate (no velocity) on a pseudo-time that
@@ -1989,6 +2004,20 @@ struct Soft::Impl {
     // SETTLE_PASSES. Velocities end at zero; the region is then at rest until something acts on it.
     static constexpr int SETTLE_PASSES = 32;
     static constexpr double SETTLE_FLOOR_MM = 1e-9;   // below the solve's noise on a stiff layer's micrometre sag
+    // REST (S4): tool rows that do not act leave a resting region at rest. A row acts when its warm-start flag is set
+    // or when the resting field already violates it (n . u(X) + gap < 0); rows outside the active pieces are ignored,
+    // as the step ignores them. A pure function of the state (u and the rows), so a restore reproduces it.
+    bool rows_quiet(const Region& R) const {
+        if (wakeRows) return R.contacts.empty();   // reference: any row wakes the region (before S4)
+        for (const auto& row : R.contacts) {
+            if (row.active) return false;
+            const auto e = embed(R, row.rest);
+            if (e.piece < 0) continue;
+            if (row.gap + physics::dot(row.normal, displacement(R, e)) < 0.) return false;
+        }
+        return true;
+    }
+
     // ENTRY (attach.hpp): a component of the region with no far-field and no tied face, and with mass, has lost every
     // support the detachment law knows unless a grasp holds it: hand it to the detachment family, which floods it with
     // its own rules and makes a free one a rigid voxel body before it can enter a solve. True when any was taken (the
@@ -2056,6 +2085,16 @@ struct Soft::Impl {
         // A region without weight has nothing to settle (its rest is the scan's geometry).
         if (!R.topoValid || R.nodeWeightKg.size() != R.nodeLattice.size()) return;
         if (std::all_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w == 0.; })) return;
+        // S4: the settle is the state long held under the body force and the supports (prescribed displacements
+        // included); loads, holds and tool rows act from now on, through the dynamics. They wait aside.
+        std::map<std::int64_t, PointLoad> loads;
+        std::map<std::int64_t, HoldSpring> holds;
+        std::vector<ContactRow> rows;
+        if (!unrelaxedSettle) {
+            loads.swap(R.loads);
+            holds.swap(R.holds);
+            rows.swap(R.contacts);
+        }
         for (int pass = 0; pass < SETTLE_PASSES; ++pass) {
             const auto before = R.u;
             const auto external = R.contacts.size();
@@ -2078,6 +2117,28 @@ struct Soft::Impl {
             lastChange = change;
         }
         R.settleMaxMm = R.report.maxDisplacementMm;
+        if (!unrelaxedSettle) {
+            R.loads.swap(loads);
+            R.holds.swap(holds);
+            R.contacts.swap(rows);
+        }
+        // S4: the settled field is the state the tissue has long held under its weight, so its Maxwell branches are
+        // fully relaxed (branch stress mu_b Kdev (d - z_b) zero: z_b = d at the settled displacement, with the
+        // rotations the next step lags). The first dynamic step from the settle is then its equilibrium; before, the
+        // memories stayed at zero and that step rebounded (0.043 mm on the PTNT_9458 brain, then a 20 s relaxation).
+        // RESECTIONLAB_REFERENCE_PATHS=soft-unrelaxed-settle keeps the memories as they were.
+        if (!unrelaxedSettle && !R.ratios.empty()) {
+            const std::vector<double> zeros(R.ratios.size(), 0.);
+            pool->run((R.pieces.size() + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+                double local[24];
+                for (std::size_t p = t * PIECE_CHUNK; p < std::min(R.pieces.size(), (t + 1) * PIECE_CHUNK); ++p) {
+                    auto& piece = R.pieces[p];
+                    gather(R, piece, R.u, local);
+                    hex8::prony_update(R.ref, hex8::rotation(R.ref, local), local, static_cast<int>(R.ratios.size()),
+                                       zeros.data(), piece.z.data());
+                }
+            });
+        }
         // The passes' solutions are near-duplicates; the rank-revealing warm start (soft_solver.cpp) drops the
         // directions that are only roundoff. The single Gram-Schmidt reference keeps the settled solution alone.
         if (singleGramSchmidt && !R.history.empty()) R.history.resize(1);
@@ -2436,6 +2497,8 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
+        impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;
+        impl_->unrelaxedSettle = names.find(",soft-unrelaxed-settle,") != std::string::npos;
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
         impl_->delayMs = std::clamp(std::atoi(delay), 0, 10000);
@@ -2637,6 +2700,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                 }
             } else if (norm(centre - oldCentre) > 0. && R.topoValid) {
                 for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) impl_->sum_support(R, n);
+                R.atRest = false;   // the far-field springs changed: a new equilibrium
             }
         }
         if (impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
@@ -2710,7 +2774,8 @@ void Soft::set_contacts(int region, const std::vector<ContactRow>& rows) {
         if (!std::isfinite(row.gap) || !std::isfinite(row.stiffness) || row.stiffness < 0.) invalid("contact row");
         if (std::fabs(norm(row.normal) - 1.) > 1e-9) invalid("contact normal must be a unit vector");
     }
-    if (!rows.empty() || !R.contacts.empty()) R.atRest = false;
+    // Rows alone do not wake a resting region: the step decides whether any of them acts (``rows_quiet``).
+    if (impl_->wakeRows && (!rows.empty() || !R.contacts.empty())) R.atRest = false;
     R.contacts = rows;
 }
 
@@ -2739,7 +2804,7 @@ void Soft::after_hands(World& world, double dt) {
             impl_->settle(R, params_, g, dt, grid);
             settled = R.atRest;   // the settle solved the changed topology
         }
-        const bool quiet = R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && R.contacts.empty();
+        const bool quiet = R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && impl_->rows_quiet(R);
         if (R.atRest && (settled || !changed) && quiet) {
             // The settled equilibrium with nothing acting: the step would return it (to the solve's tolerance).
             const double peak = R.report.maxDisplacementMm;
@@ -2750,6 +2815,8 @@ void Soft::after_hands(World& world, double dt) {
             R.report.pieces = static_cast<std::int64_t>(R.pieces.size());
             R.report.nodes = static_cast<std::int64_t>(R.nodeLattice.size());
             R.report.maxDisplacementMm = peak;
+            // Rows present but not acting carry no force (the contact and cutting families read one per row).
+            R.report.contactForces.assign(R.contacts.size(), 0.);
             // At rest the anatomy rows carry what they carried at the settle.
             R.report.anatomyRows = R.anatomyRows;
             R.report.anatomyActive = R.anatomyActive;

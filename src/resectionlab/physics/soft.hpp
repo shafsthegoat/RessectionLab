@@ -45,9 +45,16 @@
 // components without support held, anatomy rows for a region in air; at most 32 passes on the lagged rotations, to
 // 1e-6 of the largest displacement or 1e-9 mm, or until a pass makes no progress on the last, reported as
 // ``settleStalledMm``), velocities zero. The settled field is the state the tick
-// starts from, the state a snapshot carries and what is published and collided with. While nothing acts on a settled
-// region (no load, hold, Dirichlet or contact row, no topology change) the tick does not re-solve it; a region with
-// weight returns to rest (velocities zero) after a converged quiet step that moved no node farther than 1e-5 mm. Elements added to
+// starts from, the state a snapshot carries and what is published and collided with. S4: the settle is the state long
+// held under the body force and the supports alone (prescribed displacements included; loads, holds and tool rows wait
+// aside and act from then on through the dynamics), its Maxwell branches fully relaxed (z_b = d) and its supports at
+// the tick's instantaneous factor (they carry no memory), so the settled field is the quiescent state of the dynamic
+// law: a step from it returns it (RESECTIONLAB_REFERENCE_PATHS=soft-unrelaxed-settle keeps the former settle, whose
+// first step rebounded 0.043 mm on the PTNT_9458 brain and relaxed for 20 s). REST: while nothing acts on a resting
+// region (no load, hold or Dirichlet row, no tool row that is active or violated by the resting field, no topology
+// change, no moved box centre) the tick does not re-solve it; an install that changed no piece is no topology change
+// (``soft-wake-rows`` selects the former wake on any row or install). A region with weight returns to rest
+// (velocities zero) after a converged quiet step that moved no node farther than 1e-5 mm. Elements added to
 // an active region later start at zero displacement and join through the dynamics (a transient of the order of the
 // settle displacement).
 //
