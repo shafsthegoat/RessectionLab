@@ -1,6 +1,8 @@
 """R1, resident rigid bodies. Group C is frozen, including its decimal rounding and time-step sweeps."""
 import json
+import os
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,7 +22,7 @@ G = C1['loading']['g_m_per_s2']
 
 
 def posture(rotation=None, camera=None):
-    scene = SimpleNamespace(labels=np.ones((1, 1, 1), np.uint16), affine=np.eye(4),
+    scene = SimpleNamespace(properties={}, labels=np.ones((1, 1, 1), np.uint16), affine=np.eye(4),
                             regions=[{'id': 1, 'material': 'bone'}])
     state = {'camera': camera}
     if rotation is not None:
@@ -95,7 +97,9 @@ def test_asymmetric_spin_and_flight_replay():
             assert other.digest() == w.digest()
         b = w.rigid.state(1)
         assert b['angularMomentumKgM2S'] == initial['angularMomentumKgM2S']
-        assert abs(b['kineticJ']/initial['kineticJ']-1) <= 1e-6
+        spin = np.dot(b['omega'], b['angularMomentumKgM2S'])
+        spin0 = np.dot(initial['omega'], initial['angularMomentumKgM2S'])
+        assert abs(spin/spin0-1) <= 1e-6
     assert b['omega'] != initial['omega']
 
 
@@ -202,9 +206,20 @@ def test_substep_crossing_and_remainder():
     w = world()
     w.rigid.add(1, 1., np.eye(3), [dict(kind='capsule', a=[0, -1, 0], b=[0, 1, 0], radius=.1)],
                 position=[-2.1, 0., 0.], velocity=[5000, 0., 0.], restitution=1.)
-    w.rigid.plane(2, [0, 0, 0], [-1, 0, 0])
+    w.rigid.add(2, 1., np.eye(3), [box([0, 2, 2])], motion='static')
     w.tick()
     assert w.rigid.state(1)['position'][0] == pytest.approx(-.1-(5000/w.rate_hz-2.))
+
+
+def test_kinematic_driver_hits_dynamic_sphere():
+    w = world()
+    sphere(w, 1, motion='kinematic', position=[-4., 0., 0.])
+    sphere(w, 2, restitution=1.)
+    w.rigid.target(1, dict(position=[4., 0., 0.], quaternion=[0., 0., 0., 1.]))
+    w.tick()
+    assert w.rigid.state(2)['velocity'][0] == pytest.approx(16*w.rate_hz)
+    assert w.rigid.state(2)['position'][0] == pytest.approx(12.)
+    assert w.rigid.contacts()['impulses'][0]['external']
 
 
 def test_friction_off_axis_conserves_momentum():
@@ -340,3 +355,163 @@ def test_two_body_hinge_shares_load():
     assert w.rigid.hinge(1)['forceN'][0] == pytest.approx(.5)
     for i in (1, 2):
         assert w.rigid.state(i)['velocity'][0] == pytest.approx(-500/w.rate_hz)
+
+
+def block_scene(shape=(10, 20, 10), height=65):
+    x, y, z = shape
+    labels = np.zeros((x+4, y+4, height+z), np.uint16)
+    labels[:, :, 0] = 1
+    labels[2:-2, 2:-2, height:] = 2
+    material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=.001, law='pia-clipped-v1',
+                    piaCells=[], piaValues=np.empty((0, 64), np.int8), startEmptied=[], startCells=[], startMasks=[])
+    return native.Scene(labels, np.eye(4), [dict(id=i, material='bone') for i in (1, 2)], [],
+                        material, gravityRasMPerS2=[0, 0, -G])
+
+
+def test_voxel_block_mass_inertia_fall_rest_and_support_removal():
+    size = np.array([10, 20, 10])
+    scene = block_scene(size)
+    w = native.World(scene)
+    cells = np.flatnonzero(scene.labels == 2)
+    rho = 1800.
+    w.rigid.make_body_from_cells(1, cells[::-1], {2: rho}, friction=.4)
+    assert all(w.grid.owner(cell) == 1 for cell in cells)
+    b = w.rigid.state(1)
+    assert b['sourceCells'] == len(cells) and b['parts'] == 1
+    mass = rho*1e-9*np.prod(size)
+    inertia = mass/12*np.diag(np.sum(size**2)-size**2)
+    mass_error = percent(b['mass'], mass)
+    tensor_error = percent(b['inertia'], inertia)
+    assert max(mass_error, tensor_error) < .1
+    z0 = b['position'][2]
+    for point in C1['reference']['points']:
+        if point['s_mm'] >= z0-size[2]/2-.5:
+            break
+        while w.sim_seconds < point['t_s']:
+            w.tick()
+        b = w.rigid.state(1)
+        assert percent(z0-b['position'][2], point['s_mm']) <= C1['tolerance']['s_percent_max']
+        assert percent(-.001*b['velocity'][2], point['v_m_per_s']) <= C1['tolerance']['v_percent_max']
+    copy = native.World(scene)
+    copy.restore(w.snapshot())
+    depth = 0.
+    asleep_at = None
+    for _ in range(10):
+        w.tick()
+        copy.tick()
+        assert w.snapshot() == copy.snapshot()
+        b = w.rigid.state(1)
+        if b['asleep'] and asleep_at is None:
+            asleep_at = w.sim_seconds
+        depth = max(depth, w.rigid.contacts()['deepestMm'], .5+size[2]/2-b['position'][2])
+    print(f'block  mass {mass_error:.3g}%  inertia {tensor_error:.3g}%  depth {depth:.3g} mm  sleep {asleep_at} s')
+    assert depth <= C4['tolerance']['penetration_mm_max']
+    assert b['asleep'] and not b['kineticJ']
+    assert b['position'][2] == pytest.approx(.5+size[2]/2, abs=1e-8)
+    floor = np.flatnonzero(scene.labels == 1)
+    w.grid.clear_cells(floor, np.full(len(floor), np.iinfo(np.uint64).max, np.uint64))
+    w.tick()
+    assert w.rigid.state(1)['velocity'][2] < 0
+    w.rigid.remove(1)
+    assert all(w.grid.owner(cell) == 0 for cell in cells)
+
+
+def test_partial_masks_and_mixed_density():
+    scene = block_scene((1, 1, 1), height=3)
+    w = native.World(scene)
+    cell, = np.flatnonzero(scene.labels == 2)
+    bottom = cell-3
+    w.grid.clear(cell, (1 << 32)-1)   # positive-i half remains
+    with pytest.raises(ValueError, match='density'):
+        w.rigid.make_body_from_cells(1, [cell, bottom], {1: 1000.})
+    assert w.grid.owner(cell) == w.grid.owner(bottom) == 0
+    w.rigid.make_body_from_cells(1, [cell, bottom], {1: 1000., 2: 2000.})
+    b = w.rigid.state(1)
+    assert b['mass'] == pytest.approx(2e-6)
+    np.testing.assert_allclose(b['position'], [2.125, 2., 1.5])
+    with pytest.raises(ValueError, match='owned'):
+        w.rigid.make_body_from_cells(2, [bottom], {1: 1000.})
+
+
+def test_static_grid_subsample_sweep():
+    scene = block_scene((1, 1, 1), height=10)
+    w = native.World(scene)
+    floor = np.flatnonzero(scene.labels == 1)
+    # Only the bottom quarter of each floor cell remains.
+    w.grid.clear_cells(floor, np.full(len(floor), 0xEEEEEEEEEEEEEEEE, np.uint64))
+    cell, = np.flatnonzero(scene.labels == 2)
+    w.rigid.make_body_from_cells(1, [cell], {2: 1800.}, velocity=[0, 0, -5000])
+    w.tick()
+    assert w.rigid.state(1)['position'][2] == pytest.approx(.25, abs=1e-8)
+    assert w.rigid.contacts()['deepestMm'] <= C4['tolerance']['penetration_mm_max']
+
+
+def test_drop_on_prepared_anatomy():
+    from sandbox_start import SANDBOX_START
+    from test_physics_grid import _start
+    from scipy.ndimage import maximum_filter, minimum_filter
+
+    engine, scene, _ = _start(SANDBOX_START)
+    w = native.World(scene)
+    for owner, cells in physics_world.moved_body_cells(engine).items():
+        for cell in cells:
+            w.grid.set_owner(cell, owner)
+    labels = scene.labels
+    # The prepared start's +k points up. Find a flat, retained, static patch on the upper envelope.
+    up = scene.affine[:3, 2]
+    np.testing.assert_allclose(up, -np.array(scene.gravityRasMPerS2)/G, atol=1e-10)
+    np.testing.assert_allclose(w.soft.parameters['gravity'], scene.gravityRasMPerS2)
+    top = labels.shape[2]-1-np.argmax(labels[:, :, ::-1] != 0, axis=2)
+    flat = (maximum_filter(top, size=3) == minimum_filter(top, size=3)) & (top < labels.shape[2]-1)
+    full = np.iinfo(np.uint64).max
+    for i, j in np.argwhere(flat):
+        k = top[i, j]
+        patch = w.grid.cells_with_material([i-1, j-1, k], [i+1, j+1, k])
+        if len(patch) == 9 and np.all(w.grid.mask(patch) == full) and not any(w.grid.owner(c) for c in patch):
+            break
+    else:
+        pytest.fail('no retained static landing patch on the prepared start')
+    bone = [r['label'] for r in scene.label_table if r['material'] == 'bone']
+    candidates = np.flatnonzero(np.isin(labels, bone))
+    cell = next(c for c in candidates if not w.grid.owner(c) and w.grid.mask([c])[0] == full and c not in patch)
+    centre = (scene.affine @ [i, j, k, 1])[:3]
+    w.rigid.make_body_from_cells(1000, [cell], {int(labels.flat[cell]): 1800.}, position=centre+21*up, friction=.4)
+    depth = 0.
+    for _ in range(40):
+        w.tick()
+        b = w.rigid.state(1000)
+        height = np.dot(b['position']-centre, up)
+        depth = max(depth, w.rigid.contacts()['deepestMm'], 1-height)
+        if b['asleep']:
+            break
+    print(f'prepared start  depth {depth:.3g} mm  height {height:.9g} mm  sleep {w.sim_seconds:g} s')
+    assert depth <= C4['tolerance']['penetration_mm_max'] and b['asleep'] and not b['kineticJ']
+    assert height == pytest.approx(1., abs=1e-8)
+
+
+def test_tick_cost():
+    # Paired whole-world medians, including the binding, with the same scene and no bodies as control.
+    def batch_us(w, batch):
+        start = time.perf_counter_ns()
+        for _ in range(batch):
+            w.tick()
+        return (time.perf_counter_ns()-start)/(1000*batch)
+
+    for count in [1, 10, 50, 2000]:
+        if count == 2000:
+            scene = block_scene(height=1)
+            empty, w = native.World(scene), native.World(scene)
+            w.rigid.make_body_from_cells(1, np.flatnonzero(scene.labels == 2), {2: 1800.})
+        else:
+            empty, w = world(), world()
+            for i in range(count):
+                sphere(w, i+1, position=[i*10., 0., 0.], velocity=[0., i+1., 0.])
+        for _ in range(4):
+            w.tick()
+        assert w.rigid.state(1)['asleep'] == (count == 2000)
+        batch = 100 if count in (1, 2000) else 5
+        samples = np.array([(batch_us(empty, batch), batch_us(w, batch)) for _ in range(101)])
+        baseline, total = np.median(samples, axis=0)
+        delta = np.median(samples[:, 1]-samples[:, 0])
+        print(f'timing  {count}  world {total:.3f} us  empty {baseline:.3f} us  paired delta {delta:.3f} us  '
+              f'load {os.getloadavg()[0]:.2f}')

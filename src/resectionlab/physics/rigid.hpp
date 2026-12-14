@@ -25,7 +25,8 @@ struct RigidBody {
     std::optional<Vec3> plane;       // outward normal for a static half-space through pose.position
     double radius = 0., rotatingRadius = 0.;  // derived bounds
     double quietSeconds = 0.;
-    bool asleep = false;
+    bool asleep = false, gridSupport = false;
+    std::vector<CellBits> cells;     // retained masks at detachment, ascending source ids
 
     Vec3 omega() const;
     Vec3 apply_inverse(Vec3 v) const;
@@ -52,7 +53,7 @@ class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
     std::string name() const override { return "rigid"; }
-    std::uint32_t version() const override { return 3; }
+    std::uint32_t version() const override { return 4; }
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void after_hands(World&, double dt) override;
@@ -60,6 +61,11 @@ public:
 
     void set_substep(double seconds);
     void add(RigidBody body, Vec3 angularVelocity = {});
+    // Densities in kg/m³ by label. Optional relocated centre in RAS mm. remove() returns the
+    // source cells to static ownership; clear the grid masks separately for permanent excision.
+    void make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cells,
+                              const std::map<std::uint16_t,double>& densities, std::optional<Vec3> position = {},
+                              Vec3 velocity = {}, double restitution = 0., double friction = 0.);
     void add_hinge(std::uint32_t id, std::uint32_t child, Vec3 pivot, Vec3 axis, std::uint32_t parent = 0,
                    double lower = -1e30, double upper = 1e30, double frictionNm = 0.);
     void remove_hinge(std::uint32_t id);
@@ -73,6 +79,14 @@ public:
     void target(std::uint32_t id, Pose pose);
 
 private:
+    struct GridCache {
+        bool valid = false;
+        std::uint64_t revision = 0;
+        std::array<std::int64_t,3> lo{}, hi{};
+        RigidBody body;
+    };
+    std::map<std::uint32_t, GridCache> anatomy_;   // derived, never archived
+    RigidBody& anatomy(const RigidBody&, double seconds, const MaterialGrid&);
     std::map<std::uint32_t, Hinge> hinges_;
     void constrain(double duration, bool first = false);
     void align(double h);

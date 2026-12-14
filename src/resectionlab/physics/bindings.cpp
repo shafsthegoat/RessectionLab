@@ -900,6 +900,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
                py::arg("position") = Triple{}, py::arg("quaternion") = std::array<double,4>{0,0,0,1},
                py::arg("velocity") = Triple{}, py::arg("omega") = Triple{}, py::arg("restitution") = 0.,
                py::arg("friction") = 0., py::arg("motion") = "dynamic")
+            .def("make_body_from_cells", [vec](Rigid& r, std::uint32_t id, std::vector<std::int64_t> cells,
+                    const std::map<std::uint16_t,double>& densities, std::optional<Triple> position,
+                    Triple velocity, double restitution, double friction) {
+                py::gil_scoped_release release;
+                r.make_body_from_cells(id,std::move(cells),densities,position ? std::optional<Vec3>(vec(*position))
+                                                                              : std::nullopt,
+                                       vec(velocity),restitution,friction);
+            }, py::arg("id"), py::arg("cells"), py::arg("densities"), py::arg("position") = py::none(),
+               py::arg("velocity") = Triple{}, py::arg("restitution") = 0., py::arg("friction") = 0.)
             .def("add_hinge", [vec](Rigid& r, std::uint32_t id, std::uint32_t child, Triple pivot, Triple axis,
                                     std::uint32_t parent, double lower, double upper, double friction) {
                 r.add_hinge(id,child,vec(pivot),vec(axis),parent,lower,upper,friction);
@@ -939,6 +948,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["angularMomentumKgM2S"] = xyz(1e-6*b.momentum);
                 d["kineticJ"] = b.kinetic_j();
                 d["asleep"] = b.asleep;
+                d["sourceCells"] = b.cells.size();
+                d["parts"] = b.parts.size();
                 return d;
             });
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));

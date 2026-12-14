@@ -1,5 +1,7 @@
 #include "rigid.hpp"
 
+#include <set>
+
 namespace resectionlab::physics {
 namespace {
 
@@ -150,22 +152,24 @@ Gap capsule_box(const Capsule& a, const OrientedBox& b) {
     return best;
 }
 
-// Centre of the supporting feature (vertex, edge or face).
-Vec3 support(const OrientedBox& box, Vec3 n) {
+// The separation bound uses the exact support distance. For the impulse point, endpoints
+// within the same contact band share the reaction. Otherwise roundoff on an oblique grid
+// can switch a whole resting face to a corner and inject a spurious moment.
+Vec3 support(const OrientedBox& box, Vec3 n, double band) {
     const auto h = halves(box);
     auto p = box.centre;
     for (int i = 0; i < 3; ++i) {
         const double d = dot(n,box.axes[i]);
-        if (std::abs(d) > 1e-12) p = p + std::copysign(h[i],d)*box.axes[i];
+        if (2*h[i]*std::abs(d) > band) p = p + std::copysign(h[i],d)*box.axes[i];
     }
     return p;
 }
 
-Vec3 support(const Solid& s, Vec3 n) {
-    if (s.kind == SolidKind::Box) return support(s.box,n);
+Vec3 support(const Solid& s, Vec3 n, double band) {
+    if (s.kind == SolidKind::Box) return support(s.box,n,band);
     const auto& c = s.capsule;
     const double d = dot(c.b-c.a,n);
-    return c.radius*n + (std::abs(d) < 1e-12 ? .5*(c.a+c.b) : (d > 0 ? c.b : c.a));
+    return c.radius*n + (std::abs(d) <= band ? .5*(c.a+c.b) : (d > 0 ? c.b : c.a));
 }
 
 Gap boxes(const OrientedBox& a, const OrientedBox& b) {
@@ -174,7 +178,7 @@ Gap boxes(const OrientedBox& a, const OrientedBox& b) {
         if (dot(n,n) < 1e-24) return;
         n = unit(n);
         if (dot(n,a.centre-b.centre) < 0) n = -1.*n;
-        const auto x = support(a,-1.*n), y = support(b,n);
+        const auto x = support(a,-1.*n,0.), y = support(b,n,0.);
         const double gap = dot(n,x-y);
         if (gap > best.distance) best = {gap,n,.5*(x+y)};
     };
@@ -184,9 +188,9 @@ Gap boxes(const OrientedBox& a, const OrientedBox& b) {
     // Clamp the centre of the smaller face into the overlapping patch. In particular a small
     // box on a large floor has its reaction directly beneath it, independent of the floor centre.
     auto face = [&](const OrientedBox& box, Vec3 p, Vec3 n) {
-        auto x = support(box,n);
+        auto x = support(box,n,skin);
         const auto h = halves(box);
-        for (int i = 0; i < 3; ++i) if (std::abs(dot(box.axes[i],n)) <= 1e-12)
+        for (int i = 0; i < 3; ++i) if (2*h[i]*std::abs(dot(box.axes[i],n)) <= skin)
             x = x + std::clamp(dot(p-x,box.axes[i]),-h[i],h[i])*box.axes[i];
         return x;
     };
@@ -347,8 +351,157 @@ void Rigid::add(RigidBody b, Vec3 w) {
     bodies_.emplace(b.id, std::move(b));
 }
 
+namespace {
+using Index = std::array<std::int64_t,3>;
+
+// Partition full cells, and separately the retained sub-samples of partial cells, into disjoint
+// cuboids. Growing in k,j,i order preserves every face, hole and thin bridge. No convex hull.
+void pack(std::set<Index>& occupied, const Scene& scene, int n, std::vector<Solid>& parts) {
+    const auto& m = scene.affine();
+    const auto spacing = scene.spacing();
+    const Tensor axes{unit(Vec3{m[0],m[4],m[8]}), unit(Vec3{m[1],m[5],m[9]}), unit(Vec3{m[2],m[6],m[10]})};
+    for (int i = 0; i < 3; ++i)
+        require(std::abs(dot(axes[i],axes[(i+1)%3])) < 1e-8, "voxel solids require an orthogonal grid");
+    while (!occupied.empty()) {
+        const Index lo = *occupied.begin();
+        Index hi = lo;
+        auto visit = [](Index start, Index end, auto fn) {
+            for (auto i = start[0]; i <= end[0]; ++i)
+                for (auto j = start[1]; j <= end[1]; ++j)
+                    for (auto k = start[2]; k <= end[2]; ++k)
+                        if (!fn(Index{i,j,k})) return false;
+            return true;
+        };
+        for (int axis = 2; axis >= 0; --axis) {
+            for (;;) {
+                Index first = lo, last = hi;
+                first[axis] = ++last[axis];
+                if (!visit(first,last,[&](Index p) { return occupied.count(p); })) break;
+                hi = last;
+            }
+        }
+        visit(lo,hi,[&](Index p) { return occupied.erase(p); });
+        auto centre = [&](int i) { return (lo[i]+hi[i]+1.)/(2*n)-.5; };
+        auto half = [&](int i) { return (hi[i]-lo[i]+1.)/(2*n); };
+        Solid part;
+        part.kind = SolidKind::Box;
+        part.box.centre = scene.to_ras({centre(0),centre(1),centre(2)});
+        part.box.axes = axes;
+        part.box.half = {spacing.x*half(0),spacing.y*half(1),spacing.z*half(2)};
+        parts.push_back(part);
+    }
+}
+
+std::vector<Solid> voxel_parts(const Scene& scene, const MaterialGrid& grid, const std::vector<CellBits>& cells) {
+    std::set<Index> full, partial;
+    for (auto [cell,mask] : cells) {
+        const auto ijk = grid.index(cell);
+        if (mask == GRID_FULL) full.insert(ijk);
+        else for (int s = 0; s < GRID_SAMPLES; ++s) if ((mask >> s) & 1u)
+            partial.insert({4*ijk[0]+s/16,4*ijk[1]+(s/4)%4,4*ijk[2]+s%4});
+    }
+    std::vector<Solid> parts;
+    if (!full.empty()) pack(full,scene,1,parts);
+    if (!partial.empty()) pack(partial,scene,GRID_N,parts);
+    return parts;
+}
+
+// Exact integral of m (|r|² I - r r^T), including the intrinsic second moment of each
+// retained cuboid. Accumulate about the centre of mass, never about the scan origin.
+Tensor mass_tensor(const std::vector<Solid>& parts, const std::vector<double>& masses, Vec3 centre) {
+    double xx = 0., yy = 0., zz = 0., xy = 0., xz = 0., yz = 0.;
+    auto add = [&](Vec3 r, double m) {
+        xx += m*(r.y*r.y+r.z*r.z);
+        yy += m*(r.x*r.x+r.z*r.z);
+        zz += m*(r.x*r.x+r.y*r.y);
+        xy -= m*r.x*r.y; xz -= m*r.x*r.z; yz -= m*r.y*r.z;
+    };
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const auto& b = parts[i].box;
+        add(b.centre-centre,masses[i]);
+        const auto h = halves(b);
+        for (int k = 0; k < 3; ++k) add(h[k]*b.axes[k],masses[i]/3.);
+    }
+    return {{{xx,xy,xz}, {xy,yy,yz}, {xz,yz,zz}}};
+}
+}  // namespace
+
+void Rigid::make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cells,
+                                 const std::map<std::uint16_t,double>& densities, std::optional<Vec3> position,
+                                 Vec3 velocity, double restitution, double friction) {
+    auto* grid = world_.find<MaterialGrid>();
+    require(grid && !cells.empty(), "no grid or empty body");
+    std::sort(cells.begin(),cells.end());
+    require(std::adjacent_find(cells.begin(),cells.end()) == cells.end(), "duplicate source cell");
+    RigidBody b;
+    b.id = id;
+    b.mass = 0.;
+    b.velocity = velocity;
+    b.restitution = restitution;
+    b.friction = friction;
+    std::map<std::uint16_t,std::vector<CellBits>> groups;
+    for (auto cell : cells) {
+        require(grid->valid(cell) && !grid->owner(cell) && grid->mask(cell), "missing or owned material");
+        b.cells.push_back({cell,grid->mask(cell)});
+        groups[grid->label(cell)].push_back(b.cells.back());
+    }
+    Vec3 firstMoment{};
+    std::vector<double> masses;
+    for (const auto& [label,samples] : groups) {
+        require(densities.count(label) && densities.at(label) > 0. && std::isfinite(densities.at(label)), "density");
+        for (const auto& s : voxel_parts(world_.scene(),*grid,samples)) {
+            const auto h = s.box.half;
+            const double mass = 8e-9*h.x*h.y*h.z*densities.at(label);   // mm³ to m³
+            masses.push_back(mass);
+            firstMoment = firstMoment + mass*s.box.centre;
+            b.mass += mass;
+            b.parts.push_back(s);
+        }
+    }
+    const auto centre = (1./b.mass)*firstMoment;
+    b.inertia = mass_tensor(b.parts,masses,centre);
+    b.pose.position = position.value_or(centre);
+    for (auto& s : b.parts) s.box.centre = s.box.centre-centre;
+    add(std::move(b));
+    // Claim only after *all* cells, densities, moments, pose and the id passed validation.
+    for (auto cell : cells) grid->set_owner(cell,id);
+}
+
+// The centre sweeps a segment during a drift. Enclose it and the full rotational radius in voxel
+// coordinates. Cache only this exact query: a different path to a pose must never change the partition.
+RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid) {
+    const auto& scene = world_.scene();
+    const auto x = scene.to_voxel(a.pose.position);
+    const auto y = scene.to_voxel(a.pose.position+h*a.velocity);
+    const auto& m = scene.inverse();
+    const double start[]{x.x,x.y,x.z}, end[]{y.x,y.y,y.z};
+    Index lo, hi;
+    for (int i = 0; i < 3; ++i) {
+        const double r = (a.radius+skin)*norm(Vec3{m[4*i],m[4*i+1],m[4*i+2]})+.5;
+        const double limit = scene.shape()[i];
+        lo[i] = std::ceil(std::clamp(std::min(start[i],end[i])-r,-1.,limit));
+        hi[i] = std::floor(std::clamp(std::max(start[i],end[i])+r,-1.,limit));
+    }
+    auto& cache = anatomy_[a.id];
+    if (!cache.valid || cache.lo != lo || cache.hi != hi || cache.revision != grid.revision()) {
+        std::vector<CellBits> samples;
+        for (auto cell : grid.cells_with_material(lo,hi))
+            if (!grid.owner(cell)) samples.push_back({cell,grid.mask(cell)});
+        cache.body.motion = Motion::Static;
+        cache.body.parts = voxel_parts(scene,grid,samples);
+        cache.lo = lo; cache.hi = hi;
+        cache.revision = grid.revision();
+        cache.valid = true;
+    }
+    return cache.body;
+}
+
 void Rigid::remove(std::uint32_t id) {
-    require(bodies_.erase(id), "unknown body");
+    require(bodies_.count(id), "unknown body");
+    if (auto* grid = world_.find<MaterialGrid>())
+        for (auto cell : body(id).cells) if (grid->owner(cell.cell) == id) grid->set_owner(cell.cell,0);
+    bodies_.erase(id);
+    anatomy_.erase(id);
     for (auto it = hinges_.begin(); it != hinges_.end();) {
         if (it->second.child == id || it->second.parent == id) it = hinges_.erase(it);
         else ++it;
@@ -478,6 +631,7 @@ void Rigid::align(double h) {
 }
 
 void Rigid::collide(double remaining) {
+    const auto* grid = world_.find<MaterialGrid>();
     // The final pass at zero remaining time resolves impacts exactly on a substep boundary.
     for (int iteration = 0; ; ++iteration) {
         require(iteration < 4096, "collision iteration limit");
@@ -488,15 +642,14 @@ void Rigid::collide(double remaining) {
             const auto id = a.id;
             if (!dynamic(a)) continue;
             const double spinA = rotation_speed(a);
-            for (auto& second : bodies_) {
-                auto& b = second.second;
+            auto pair = [&](RigidBody& b) {
                 const auto other = b.id;
-                if (&b == &a || (dynamic(b) && other < id)) continue;
-                if (a.asleep && (b.asleep || b.motion == Motion::Static)) continue;
+                if (&b == &a || (dynamic(b) && other < id)) return;
+                if (a.asleep && (b.asleep || b.motion == Motion::Static)) return;
                 const auto dv = a.velocity-b.velocity;
                 const auto dx = a.pose.position-b.pose.position;
                 const double reach = a.radius+b.radius+skin+remaining*norm(dv);
-                if (!b.plane && dot(dx,dx) > reach*reach) continue;
+                if (other && !b.plane && dot(dx,dx) > reach*reach) return;
                 const double angular = spinA+rotation_speed(b);
                 auto visit = [&](Gap g) {
                     const double closing = -dot(dv,g.normal);
@@ -523,12 +676,15 @@ void Rigid::collide(double remaining) {
                 for (const auto& part : a.parts) {
                     const auto x = posed_part(part,a.pose);
                     if (b.plane) {
-                        const auto p = support(x,-1.*(*b.plane));
-                        visit({dot(p-b.pose.position,*b.plane),*b.plane,p});
+                        const auto n = *b.plane;
+                        const auto p = support(x,-1.*n,0.);
+                        visit({dot(p-b.pose.position,n),n,support(x,-1.*n,skin)});
                     }
                     for (const auto& y : b.parts) visit(separation(x,posed_part(y,b.pose)));
                 }
-            }
+            };
+            for (auto& second : bodies_) pair(second.second);
+            if (grid && !a.asleep && !a.parts.empty()) pair(anatomy(a,remaining,*grid));
         }
         if (changed) {
             constrain(0.);
@@ -555,6 +711,24 @@ void Rigid::after_hands(World& world, double dt) {
     impulses_.clear();
     deepest_ = 0.;
     if (bodies_.empty()) return;
+    const auto* grid = world.find<MaterialGrid>();
+    bool active = false;
+    for (auto& [id,b] : bodies_) {
+        // An edit can take the support from under a sleeping fragment. Recheck on a cold cache
+        // as well so restoring a snapshot between the edit and the next tick is equivalent.
+        if (b.asleep && b.gridSupport && grid) {
+            auto& cache = anatomy_[id];
+            if (!cache.valid || cache.revision != grid->revision()) {
+                const auto& floor = anatomy(b,0.,*grid);
+                bool supported = false;
+                for (const auto& x : b.parts) for (const auto& y : floor.parts)
+                    if (separation(posed_part(x,b.pose),y).distance <= skin) supported = true;
+                if (!supported) { b.asleep = false; b.quietSeconds = 0.; }
+            }
+        }
+        active |= b.motion != Motion::Static && !b.asleep;
+    }
+    if (!active) return;
     for (auto& [id,b] : bodies_) if (b.motion == Motion::Kinematic) {
         const Pose p = b.target.value_or(b.pose);
         b.velocity = (1./dt)*(p.position-b.pose.position);
@@ -582,6 +756,8 @@ void Rigid::after_hands(World& world, double dt) {
                 [id=id](const auto& j) { return j.a == id || j.b == id; });
             b.quietSeconds = supported ? b.quietSeconds+dt : 0.;
             if (b.quietSeconds >= .05) {
+                b.gridSupport = std::any_of(impulses_.begin(),impulses_.end(),
+                    [id=id](const auto& j) { return j.a == id && !j.b; });
                 b.asleep = true;
                 b.velocity = b.momentum = {};
             }
@@ -616,6 +792,9 @@ void Rigid::save(Writer& w) const {
         w.u32(id);
         w.u8(static_cast<std::uint8_t>(b.motion));
         w.boolean(b.asleep);
+        w.boolean(b.gridSupport);
+        w.u64(b.cells.size());
+        for (auto cell : b.cells) { w.i64(cell.cell); w.u64(cell.bits); }
         w.f64(b.quietSeconds);
         w.boolean(b.plane.has_value());
         if (b.plane) w.vec3(*b.plane);
@@ -659,11 +838,20 @@ void Rigid::load(Reader& r, std::uint32_t v) {
                 std::abs(norm(j.axis)-1.) < 1e-10 && hinges_.emplace(id,j).second, "archived hinge");
     }
     bodies_.clear();
+    anatomy_.clear();
+    const auto* grid = world_.find<MaterialGrid>();
     for (auto n = r.count(128); n; --n) {
         RigidBody b;
         b.id = r.u32();
         b.motion = static_cast<Motion>(r.u8());
         b.asleep = r.boolean();
+        b.gridSupport = r.boolean();
+        for (auto count = r.count(16); count; --count) {
+            CellBits cell{r.i64(),r.u64()};
+            require(grid && grid->valid(cell.cell) && grid->owner(cell.cell) == b.id && cell.bits &&
+                    (b.cells.empty() || cell.cell > b.cells.back().cell), "archived ownership");
+            b.cells.push_back(cell);
+        }
         b.quietSeconds = r.f64();
         if (r.boolean()) b.plane = r.vec3();
         b.mass = r.f64(); b.restitution = r.f64(); b.friction = r.f64();
