@@ -133,6 +133,8 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
             if (in.instruments[j].id == tool.id) invalid("duplicate instrument " + tool.id);
         if (!std::isfinite(tool.radiusMm) || tool.radiusMm <= 0) invalid("instrument radius " + tool.id);
         check_numbers(tool.numbers, "instrument " + tool.id);
+        in.instruments[i].shape.instrument = tool.id;
+        tool.shape.validate();
     }
     if (in.material) check_material(*in.material, in.labels);
     if (in.soft) {
@@ -189,6 +191,8 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         w.str(tool.effect);
         write_numbers(w, tool.numbers);
     }
+    for (const auto& tool : scene->instruments_)
+        if (!tool.shape.parts.empty() || tool.shape.flatTube || tool.shape.suctionMouth) tool.shape.save(w);
     if (scene->material_) write_material(w, *scene->material_);   // absent: the digest of a scene without a grid
     if (scene->soft_) write_soft_input(w, *scene->soft_);         // absent: the digest of a scene without soft tissue
     w.end(mark);

@@ -85,6 +85,8 @@ public:
     const Clock& clock() const { return clock_; }
     const Hands& hands() const { return hands_; }
     Hands& hands() { return hands_; }
+    const ToolShape& tool_shape(int slot) const { return hands_.tool_shape(slot, *scene_); }
+    std::vector<Capsule> posed_tool(int slot) const;
     // Stage what changed since the last publication into ``out`` (tick thread, end of the tick).
     void publish(Publication& out, std::uint64_t revision, bool full);
     // The registered family of this type, or nullptr.

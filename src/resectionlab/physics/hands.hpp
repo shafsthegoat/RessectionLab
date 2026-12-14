@@ -128,6 +128,12 @@ struct Hand {
     std::optional<Goal> goal;
     std::vector<Goal> queue;   // goals waiting their turn, in mailbox order
 
+    double aperture(const ToolShape& shape) const {
+        if (shape.maxAperture == 0.) return 0.;
+        for (const auto& [key, value] : parameters)
+            if (key == "jawOpeningMm") return value;
+        return shape.defaultAperture;
+    }
     Pose pose() const { return {position, quaternion}; }
     void save(Writer& w) const;
     void load(Reader& r);
@@ -172,6 +178,13 @@ SteerResult steer_pose(const Pose& state, const SteerIntent& intent, double quan
 class Hands {
 public:
     std::array<Hand, 2> hand;
+
+    const ToolShape& tool_shape(int slot, const Scene& scene) const {
+        const auto* entry = scene.instrument(hand.at(slot).instrument);
+        static const ToolShape empty;
+        return entry ? entry->shape : empty;
+    }
+    std::vector<Capsule> posed_tool(int slot, const Scene& scene) const;
 
     // Commands, applied at a tick boundary. A goal for a hand runs at once, waits behind the current goal or
     // replaces an unsampled pose target (see surgical_episode_loop, *Order of input*).

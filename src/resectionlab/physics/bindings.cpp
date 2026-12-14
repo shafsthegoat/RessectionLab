@@ -245,6 +245,14 @@ py::dict event_dict(const GoalEvent& e) {
     return d;
 }
 
+template<class T, std::size_t N>
+py::array_t<T> tool_array(const std::vector<std::array<T, N>>& rows) {
+    py::array_t<T> out({py::ssize_t(rows.size()), py::ssize_t(N)});
+    static_assert(sizeof(rows[0]) == N * sizeof(T));
+    if (!rows.empty()) std::memcpy(out.mutable_data(), rows.data(), out.nbytes());
+    return out;
+}
+
 py::dict hand_dict(const HandView& v) {
     py::dict d;
     d["slot"] = v.slot;
@@ -263,6 +271,9 @@ py::dict hand_dict(const HandView& v) {
         d["goal"] = py::none();
     }
     d["queued"] = v.queued;
+    d["jawOpeningMm"] = v.aperture;
+    d["capsules"] = tool_array(v.distal.capsules);
+    d["partCodes"] = tool_array(v.distal.codes);
     return d;
 }
 
@@ -486,6 +497,87 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
     return soft;
 }
 
+Vec3 vec3_of(const py::dict& d, const char* key);
+
+ToolShape parse_tool(const py::dict& d) {
+    ToolShape s;
+    s.profileId = d["profileId"].cast<std::string>();
+    s.distalCount = d["distalCount"].cast<std::size_t>();
+    s.minAperture = d["minAperture"].cast<double>();
+    s.maxAperture = d["maxAperture"].cast<double>();
+    s.defaultAperture = d["defaultAperture"].cast<double>();
+    for (auto part : d["parts"].cast<py::list>()) {
+        auto p = py::cast<py::dict>(part);
+        s.parts.push_back({vec3_of(p, "a0"), vec3_of(p, "a1"), vec3_of(p, "b0"), vec3_of(p, "b1"),
+                           p["radius"].cast<double>(), tool_role(p["role"].cast<std::string>()),
+                           tool_form(p["form"].cast<std::string>())});
+    }
+    auto tube = [&](const char* key) -> std::optional<Tube> {
+        if (!d.contains(key)) return std::nullopt;
+        auto t = d[key].cast<py::dict>();
+        return Tube{vec3_of(t, "start"), vec3_of(t, "end"), t["innerRadius"].cast<double>(),
+                    t["outerRadius"].cast<double>(), t["openBore"].cast<bool>()};
+    };
+    s.flatTube = tube("flatTube");
+    s.suctionMouth = tube("suctionMouth");
+    return s;
+}
+
+py::tuple xyz(Vec3 v) { return py::make_tuple(v.x, v.y, v.z); }
+
+void exact_solids(py::dict& d, const ToolShape& shape, const Pose& pose) {
+    auto put = [&](const char* key, const Tube& t) {
+        py::dict item;
+        item["start"] = xyz(t.start); item["end"] = xyz(t.end);
+        item["innerRadius"] = t.innerRadius; item["outerRadius"] = t.outerRadius;
+        item["openBore"] = t.openBore; item["length"] = t.length();
+        d[key] = item;
+    };
+    if (shape.flatTube) put("flatTube", posed(*shape.flatTube, pose));
+    if (shape.suctionMouth) put("suctionMouth", posed(*shape.suctionMouth, pose));
+}
+
+py::dict shape_dict(const ToolShape& s) {
+    py::dict d;
+    d["instrument"] = s.instrument; d["profileId"] = s.profileId; d["distalCount"] = s.distalCount;
+    d["minAperture"] = s.minAperture; d["maxAperture"] = s.maxAperture; d["defaultAperture"] = s.defaultAperture;
+    py::list parts;
+    for (const auto& p : s.parts) {
+        py::dict part;
+        part["a0"] = xyz(p.a0); part["a1"] = xyz(p.a1); part["b0"] = xyz(p.b0); part["b1"] = xyz(p.b1);
+        part["radius"] = p.radius; part["role"] = role_name(p.role); part["form"] = form_name(p.form);
+        part["flag"] = flag_name(tool_flag(p.form));
+        parts.append(part);
+    }
+    d["parts"] = parts;
+    exact_solids(d, s, Pose{});
+    return d;
+}
+
+py::dict tool_dict(const ToolShape& shape, const std::vector<Capsule>& parts, const Pose* pose) {
+    ToolRows rows;
+    rows.assign(shape, parts, parts.size());
+    py::dict d;
+    d["capsules"] = tool_array(rows.capsules);
+    d["partCodes"] = tool_array(rows.codes);
+    if (pose) exact_solids(d, shape, *pose);
+    return d;
+}
+
+Pose tool_pose(const py::dict& d) {
+    Pose pose;
+    if (!parse_pose(d, pose, false) || !std::isfinite(norm(pose.position)) ||
+        !(norm(pose.quaternion) > 0.) || !std::isfinite(norm(pose.quaternion)))
+        throw py::value_error("PHYSICS_INPUT_INVALID: tool pose");
+    return pose;
+}
+
+const ToolShape& shape_of(const Scene& scene, const std::string& name) {
+    const auto* t = scene.instrument(name);
+    if (!t) throw py::key_error(name);
+    return t->shape;
+}
+
 std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast> labels,
                                   py::array_t<double, py::array::c_style | py::array::forcecast> affine,
                                   py::list regions, py::list instruments, py::object material, py::object soft) {
@@ -518,6 +610,7 @@ std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style 
         tool.radiusMm = d.contains("radiusMm") ? d["radiusMm"].cast<double>() : 1.;
         tool.effect = d.contains("effect") ? d["effect"].cast<std::string>() : std::string();
         tool.numbers = sorted_numbers(d, {"radiusMm"});
+        if (d.contains("toolShape")) tool.shape = parse_tool(d["toolShape"].cast<py::dict>());
         in.instruments.push_back(std::move(tool));
     }
     in.material = parse_material(material);
@@ -613,6 +706,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
         }
     });
 
+    py::list forms;
+    for (unsigned i = 0; i < static_cast<unsigned>(Form::Count); ++i) forms.append(form_name(Form(i)));
+    m.attr("TOOL_FORMS") = py::tuple(forms);
+    m.attr("TOOL_ROLES") = py::make_tuple(role_name(Role::Working), role_name(Role::Shaft));
+
     py::class_<Scene, std::shared_ptr<Scene>>(m, "Scene")
         .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
              py::arg("material") = py::none(), py::arg("soft") = py::none())
@@ -651,6 +749,16 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 out.append(d);
             }
             return out;
+        })
+        .def("tool_shape", [](const Scene& s, const std::string& name) { return shape_dict(shape_of(s, name)); })
+        .def("posed_tool", [](const Scene& s, const std::string& name, py::dict pose, double aperture) {
+            const auto& shape = shape_of(s, name);
+            const auto p = tool_pose(pose);
+            return tool_dict(shape, posed(shape, p, aperture), &p);
+        })
+        .def("swept_tool", [](const Scene& s, const std::string& name, py::dict a, py::dict b, double x0, double x1) {
+            const auto& shape = shape_of(s, name);
+            return tool_dict(shape, swept(shape, tool_pose(a), tool_pose(b), x0, x1), nullptr);
         })
         .def_property_readonly("digest", &Scene::digest);
 
@@ -696,11 +804,20 @@ PYBIND11_MODULE(_physics_cpp, m) {
             }
             return tick_dict(r);
         })
+        .def("tool_shape", [](const World& w, const std::string& slot) {
+            return shape_dict(w.tool_shape(parse_slot(slot)));
+        })
+        .def("posed_tool", [](const World& w, const std::string& slot) {
+            const auto i = parse_slot(slot);
+            const auto pose = w.hands().hand[i].pose();
+            return tool_dict(w.tool_shape(i), w.posed_tool(i), &pose);
+        })
+        .def("tool_distance", [](const World& w) { return tool_distance(w.posed_tool(LEFT), w.posed_tool(RIGHT)); })
         .def("hands", [](const World& w) {
             py::list out;
             for (int slot = LEFT; slot <= RIGHT; ++slot) {
                 const auto& h = w.hands().hand[slot];
-                auto d = hand_dict(view_of(h, slot));
+                auto d = hand_dict(view_of(w, slot));
                 d["parameters"] = numbers_dict(h.parameters);
                 d["queue"] = [&] {
                     py::list q;

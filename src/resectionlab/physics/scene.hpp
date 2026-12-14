@@ -13,6 +13,7 @@
 
 #include "math.hpp"
 #include "soft_input.hpp"
+#include "tools.hpp"
 
 namespace resectionlab::physics {
 
@@ -31,6 +32,7 @@ struct InstrumentEntry {
     std::string name;
     double radiusMm = 1.;
     std::string effect;
+    ToolShape shape;
     NumericMap numbers;   // defaults and limits (shaftRadiusMm, workingLengthMm, ...)
 };
 

@@ -90,6 +90,46 @@ def _required():
     return native
 
 
+def tool_shape_input(index, assembly=2, default_aperture=2.):
+    """Freeze the two endpoint evaluations of the selected operative profile as affine local-mm parts."""
+    from . import surgical_tool_profiles as profiles
+
+    parts = []
+    moving = False
+    for closed, opened in zip(*(profiles.assembly_segments(index, x, assembly) for x in (0., 12.)), strict=True):
+        a, b, radius, role, form = closed
+        if closed[2:] != opened[2:]:
+            raise ValueError('PHYSICS_SCENE_INVALID: non-affine tool part')
+        moving |= closed[:2] != opened[:2]
+        parts.append(dict(a0=a, a1=(np.subtract(opened[0], a) / 12.).tolist(),
+                          b0=b, b1=(np.subtract(opened[1], b) / 12.).tolist(), radius=radius, role=role, form=form))
+    shape = dict(profileId=profiles.PROFILE_IDS[index - 1], parts=parts,
+                 distalCount=len(profiles.profile_segments(index, 0.)), minAperture=0.,
+                 maxAperture=12. if moving else 0., defaultAperture=default_aperture if moving else 0.)
+    if index == profiles.PROFILE_INDEX['frazier_suction']:
+        mouth = profiles.frazier_suction_mouth()
+        shape['suctionMouth'] = dict(start=mouth.start, end=mouth.end, innerRadius=mouth.inner_radius_mm,
+                                     outerRadius=mouth.outer_radius_mm, openBore=True)
+    return shape
+
+
+def _instrument_input(engine, name, tool):
+    entry = {'id': str(name), **tool}
+    if getattr(engine, '_operative', False):
+        from . import surgical_cusa_flat_tip as flat
+
+        # This resolves the operative revision, navigation alias and removal-field override in one place.
+        params = engine.parameters({'instrument': name, 'parameters': {}})
+        index = params['operativeToolProfileV1']
+        shape = tool_shape_input(index, params.get('operativeToolAssemblyRevision', 1), params['jawOpeningMm'])
+        if index == flat.profile_index():
+            shape['flatTube'] = dict(start=(0., 0., -flat.exact_length(engine)), end=(0., 0., 0.),
+                                     innerRadius=flat.inner_radius(engine), outerRadius=flat.outer_radius(engine),
+                                     openBore=flat.open_bore(engine))
+        entry['toolShape'] = shape
+    return entry
+
+
 def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     """The native ``Scene`` of a Python engine: its labels, affine, label table and instrument catalogue (copies).
 
@@ -101,7 +141,7 @@ def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     regions = [{'id': int(region['id']), 'material': str(region['material']),
                 **{key: value for key, value in region.items() if key not in ('id', 'material')}}
                for region in scene.regions]
-    instruments = [{'id': str(name), **tool} for name, tool in engine.tools.items()]
+    instruments = [_instrument_input(engine, name, tool) for name, tool in engine.tools.items()]
     grid = material_input(engine, cache=cache) if material else None
     tissue = soft_input(engine) if soft and grid is not None else None
     return native.Scene(np.ascontiguousarray(scene.labels, dtype=np.uint16),

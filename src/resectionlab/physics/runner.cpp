@@ -1,4 +1,5 @@
 #include "runner.hpp"
+#include "grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -50,8 +51,12 @@ const char* command_name(Command::Kind kind) {
     return "?";
 }
 
-HandView view_of(const Hand& hand, int slot) {
+HandView view_of(const World& world, int slot) {
+    const auto& hand = world.hands().hand.at(slot);
+    const auto& shape = world.tool_shape(slot);
     HandView v;
+    v.aperture = hand.aperture(shape);
+    if (shape.distalCount) v.distal.assign(shape, posed(shape, hand.pose(), v.aperture), shape.distalCount);
     v.slot = slot_name(slot);
     v.instrument = hand.instrument;
     v.position = hand.position;
@@ -77,7 +82,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time) : world_(std::move(
     auto first = std::make_shared<Frame>();
     first->worldTicks = world_->clock().ticks;
     first->simSeconds = world_->clock().seconds();
-    for (int slot = LEFT; slot <= RIGHT; ++slot) first->hands[slot] = view_of(world_->hands().hand[slot], slot);
+    for (int slot = LEFT; slot <= RIGHT; ++slot) first->hands[slot] = view_of(*world_, slot);
     frame_ = std::move(first);
     publish_fields(0, true);
     if (real_time_) {
@@ -243,7 +248,7 @@ void Runner::run_tick() {
     frame->revision = revision;
     frame->worldTicks = result.ticks;
     frame->simSeconds = result.simSeconds;
-    for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(world_->hands().hand[slot], slot);
+    for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(*world_, slot);
     frame->outcomes = std::move(result.outcomes);
     frame->events = std::move(result.events);
     frame->lastAppliedInputSeq = last_applied_;
@@ -278,7 +283,7 @@ void Runner::publish_control() {
     frame->control = true;
     frame->worldTicks = flushed.ticks;
     frame->simSeconds = flushed.simSeconds;
-    for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(world_->hands().hand[slot], slot);
+    for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(*world_, slot);
     frame->outcomes = std::move(flushed.outcomes);
     frame->events = std::move(flushed.events);
     frame->lastAppliedInputSeq = last_applied_;

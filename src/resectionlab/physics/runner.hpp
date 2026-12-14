@@ -54,9 +54,11 @@ struct HandView {
     std::string goalKind, goalStatus;
     std::int64_t goalInputSeq = -1;
     std::uint64_t queued = 0;
+    double aperture = 0.;
+    ToolRows distal;
 };
 
-HandView view_of(const Hand& hand, int slot);
+HandView view_of(const World& world, int slot);
 
 // One published tick: immutable once published, shared by every reader.
 struct Frame {

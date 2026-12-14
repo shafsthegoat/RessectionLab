@@ -31,6 +31,13 @@ World::World(std::shared_ptr<const Scene> scene, const std::array<Hand, 2>& hand
     }
 }
 
+std::vector<Capsule> Hands::posed_tool(int slot, const Scene& scene) const {
+    const auto& shape = tool_shape(slot, scene);
+    return posed(shape, hand[slot].pose(), hand[slot].aperture(shape));
+}
+
+std::vector<Capsule> World::posed_tool(int slot) const { return hands_.posed_tool(slot, *scene_); }
+
 void World::add_family(std::unique_ptr<Family> family) {
     if (!family) throw std::invalid_argument("PHYSICS_WORLD_INVALID: null family");
     for (const auto& existing : families_)
