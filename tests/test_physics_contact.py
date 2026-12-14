@@ -538,3 +538,28 @@ def test_real_start_tick_times_while_indenting_resting_and_sliding():
         print(f'[P2a timing] {name}: tick p50 {np.median(a[:, 0]):.2f} p95 {np.percentile(a[:, 0], 95):.2f} ms, contact '
               f'p50 {np.median(a[:, 1]):.2f} p95 {np.percentile(a[:, 1], 95):.2f} ms, PCG median {np.median(a[:, 2]):.0f}; '
               f'load {os.getloadavg()[0]:.2f}')
+
+
+def test_native_pial_rows_reach_the_stream_as_the_dense_moved_vertex_list():
+    """physics_episode.NativeFields: the world's keyed ``sourcePialBoundaryV1`` rows (vertex, f32 xyz bits) become the
+    stream's dense PIAL_POSITIONS rows of every vertex away from rest, in vertex order; an erased vertex leaves them."""
+    from resectionlab import surgical_state_stream as stream
+    from resectionlab.physics_episode import NativeFields
+
+    def rows(vertices, shift):
+        out = np.zeros((len(vertices), 4), '<u4')
+        out[:, 0] = vertices
+        out[:, 1:] = np.asarray([[v + shift, v, -v] for v in vertices], '<f4').view('<u4')
+        return out
+
+    fields = NativeFields()
+    first = {'name': 'sourcePialBoundaryV1', 'type': 'u32', 'width': 4, 'full': True, 'revision': 3,
+             'keys': np.array([7, 2, 9]), 'rows': rows([7, 2, 9], .5), 'deleted': np.zeros(0, np.int64)}
+    assert fields.take(first) == stream.PIAL_POSITIONS
+    np.testing.assert_array_equal(fields.buffer(stream.PIAL_POSITIONS), rows([2, 7, 9], .5))
+    later = {**first, 'full': False, 'revision': 4, 'keys': np.array([4, 9]), 'rows': rows([4, 9], 1.),
+             'deleted': np.array([7])}
+    fields.take(later)
+    buffer = fields.buffer(stream.PIAL_POSITIONS)
+    np.testing.assert_array_equal(buffer, np.concatenate((rows([2], .5), rows([4, 9], 1.))))
+    assert not fields.unsupported

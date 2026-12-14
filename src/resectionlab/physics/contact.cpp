@@ -588,7 +588,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     }
     // Surface sub-samples of active soft cells near the tool (rest frame).
     std::vector<std::int64_t> cells;
-    std::vector<std::uint64_t> surface;
+    std::vector<std::uint64_t> surface, retainedBits;
     const auto& shp = scene_->shape();
     auto retained = [&](std::int64_t i, std::int64_t j, std::int64_t k) -> std::uint64_t {
         if (i < 0 || j < 0 || k < 0 || i >= shp[0] || j >= shp[1] || k >= shp[2]) return 0;
@@ -626,10 +626,9 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         const std::uint64_t mb = ((m << 4) & ~B0) | ((retained(i, j - 1, k) & B3) >> 12);
         const std::uint64_t pc = ((m >> 1) & ~C3) | ((retained(i, j, k + 1) & C0) << 3);
         const std::uint64_t mc = ((m << 1) & ~C0) | ((retained(i, j, k - 1) & C3) >> 3);
-        const std::uint64_t bits = m & ~(pa & ma & pb & mb & pc & mc);
-        if (!bits) continue;
         cells.push_back(cell);
-        surface.push_back(bits);
+        surface.push_back(m & ~(pa & ma & pb & mb & pc & mc));
+        retainedBits.push_back(m);
             }
     if (cells.empty()) return;
     // Cell filter at the deformed cell centres, then every surface sample of the cells that can reach the tool.
@@ -641,15 +640,20 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     const auto moved = soft.deformed(region, centres);
     std::vector<Vec3> rest;
     std::vector<std::int64_t> owner;
+    std::vector<std::uint8_t> inner;   // an interior sub-sample: a row only while it lies inside the tool
     const double reach = params_.rowMarginMm + cell_reach + .5;
     for (std::size_t n = 0; n < cells.size(); ++n) {
         double best = INF;
         for (const auto& s : solids) best = std::min(best, clearance(s, moved[n], nullptr));
         if (best > reach) continue;
+        // A cell the tool may overlap offers every retained sub-sample, so material the tool has gone past the surface
+        // of still pushes back (a thin blade or wall the surface sub-samples slipped around does not tunnel).
+        const std::uint64_t bits = best < cell_reach + .5 ? retainedBits[n] : surface[n];
         for (int sub = 0; sub < GRID_SAMPLES; ++sub)
-            if (surface[n] >> sub & 1u) {
+            if (bits >> sub & 1u) {
                 rest.push_back(grid.sample_centre(cells[n], sub));
                 owner.push_back(cells[n]);
+                inner.push_back(!(surface[n] >> sub & 1u));
             }
     }
     c.candidates += static_cast<std::int64_t>(rest.size());
@@ -668,7 +672,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                 normal = nn;
             }
         }
-        if (!(best < params_.rowMarginMm)) continue;
+        if (!(best < (inner[n] ? 0. : params_.rowMarginMm))) continue;
         ContactRow row;
         row.rest = rest[n];
         row.normal = unit(normal);

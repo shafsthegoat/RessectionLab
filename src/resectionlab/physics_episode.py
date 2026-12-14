@@ -14,8 +14,11 @@ one engine or the other, never both, and no physical state is mirrored between t
   is exactly as it was when the session ends, so Save/Rehearse see an unchanged practice endpoint. A native session
   is not saveable yet: ``saveEpisode`` is refused with ``EPISODE_SAVE_NOT_NATIVE``.
 
-What the native world does not cover yet (the tissue, tool contact, holds, grasps, extraction) is not faked: a control
-it cannot run is an honest ``NOT_YET_NATIVE`` outcome with that ``noEffectReason``.
+Tool contact is native (physics/contact.hpp): frames carry each tool's actual pose, its contact force and whether the
+hand's cap held it, mapped to the POSE contact bits and to ``contactStop`` (``CONTACT_FORCE_LIMIT``); the deformed
+cortex reaches the stream as the dense pial rows. What the native world does not cover yet (an active tool's effect,
+holds, grasps, extraction) is not faked: a control it cannot run is an honest ``NOT_YET_NATIVE`` outcome with that
+``noEffectReason``.
 
 ``RESECTIONLAB_NATIVE_TICK_TRACE=1`` makes the run count Python call events per thread (``sys.setprofile`` plus
 ``threading.setprofile_all_threads``) and put the Native gate's evidence in the summary: the tick thread's OS id,
@@ -50,6 +53,8 @@ WAIT_S = 0.02            # the publisher also serves the Python mailbox (acknowl
 FIELD_NAMES = {'materialBoundaryV1': stream.WALL, **stream.BY_NAME}
 _STATUS = {'accepted': 'accepted', 'partial': 'partial', 'refused': 'rejected'}
 NOT_YET_NATIVE = 'NOT_YET_NATIVE'
+CONTACT_FORCE_LIMIT = 'CONTACT_FORCE_LIMIT'   # the hand's force or torque cap held the tool (physics/contact.hpp)
+TOOL_CONTACT = 'TOOL_CONTACT'                 # the tool touches anatomy or the other tool
 
 
 _warned = []
@@ -86,6 +91,8 @@ class NativeFields:
 
     def take(self, delta):
         field = FIELD_NAMES.get(delta['name'])
+        if field == stream.PIAL_POSITIONS and delta['type'] == 'u32' and delta['width'] == 4:
+            return self._take_pial(delta)
         if field is None or stream.TYPED[field][1] != 'keyed':
             self.unsupported[delta['name']] += 1
             return None
@@ -118,7 +125,26 @@ class NativeFields:
         self.revisions[field] = int(delta['revision'])
         return field
 
+    def _take_pial(self, delta):
+        """``sourcePialBoundaryV1``: the world's rows keyed by vertex (vertex id, then the f32 bits of its voxel
+        position; a vertex back at rest is erased) held as the stream's dense packet rows, every vertex away from rest
+        in vertex order (``PialBand``'s form: the renderer puts any vertex it does not list back at rest)."""
+        field = stream.PIAL_POSITIONS
+        keys = np.asarray(delta['keys'], np.int64)
+        rows = np.ascontiguousarray(delta['rows'], '<u4').reshape(len(keys), 4)
+        held = None if delta['full'] else self.rows.get(field)
+        if held is not None:
+            old_keys, old_rows = held
+            keep = ~np.isin(old_keys, np.concatenate((keys, np.asarray(delta['deleted'], np.int64))))
+            keys, rows = np.concatenate((old_keys[keep], keys)), np.concatenate((old_rows[keep], rows))
+        order = np.argsort(keys, kind='stable')
+        self.rows[field] = (keys[order], rows[order])
+        self.revisions[field] = int(delta['revision'])
+        return field
+
     def buffer(self, field):
+        if field == stream.PIAL_POSITIONS:
+            return self.rows[field][1]
         return self.rows[field]
 
 
@@ -141,16 +167,26 @@ class _CallCounter:
         threading.setprofile_all_threads(None)
 
 
-def _edited_start(native, scene, hands, rate):
-    """Development-only baseline. Runner restores it before retaining its own Reset snapshot."""
+def _edited_start(native, scene, hands, rate, owned=None):
+    """The baseline the Runner restores before retaining its own Reset snapshot (None: the built world as it is).
+
+    ``owned`` ({body: cells}, ``physics_world.moved_body_cells``): the cells of exposure bodies moved off their rest
+    pose (a folded dura or scalp flap, a parked bone flap) are owned by their body, so contact does not meet material
+    the grid still holds where the body lay. Development only: the solids of ``RESECTIONLAB_NATIVE_START_EDITS``
+    cleared."""
     edits = json.loads(os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'))
     if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
         raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids')
-    if not edits:
+    if not edits and not owned:
         return None, 0
     world = native.World(scene, hands, rate)
     if world.grid is None:
+        if not edits:
+            return None, 0
         raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
+    for body, cells in (owned or {}).items():
+        for cell in cells:
+            world.grid.set_owner(int(cell), int(body))
     for solid in edits:
         world.grid.clear_solid(solid, solid.get('classes'))
     return world.snapshot(), len(edits)
@@ -375,6 +411,7 @@ class NativeEpisodeRunner:
         preparation_started = self.clock()
         scene = physics_world.scene_from_engine(engine)
         hands = physics_world.hands_from_engine(engine)
+        owned = physics_world.moved_body_cells(engine)
         rate = float(engine.state['worldClockV2']['rateHz'])
         started_event = self._started_event(engine, state_id, start_actions, rate)
         self.wall = None
@@ -392,7 +429,7 @@ class NativeEpisodeRunner:
             snapshot = held['snapshot']
         else:
             carried.pop(identity, None)
-        baseline, start_edits = _edited_start(native, scene, hands, rate) if snapshot is None else (snapshot, 0)
+        baseline, start_edits = _edited_start(native, scene, hands, rate, owned) if snapshot is None else (snapshot, 0)
         preparation_ms = (self.clock() - preparation_started) * 1e3
         if trace is not None:
             trace.install()
@@ -405,7 +442,7 @@ class NativeEpisodeRunner:
                     raise
                 snapshot = None          # an archive this world does not accept: a fresh world, never a half restore
                 carried.pop(identity, None)
-                baseline, start_edits = _edited_start(native, scene, hands, rate)
+                baseline, start_edits = _edited_start(native, scene, hands, rate, owned)
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline)
             self.continued = snapshot is not None
             self._runner = runner
@@ -652,6 +689,10 @@ class _Publication:
                                    'inserted': hand['inserted']}
         for outcome in frame['outcomes']:
             controls[outcome['slot']] = {'status': _STATUS[outcome['status']], 'reasonCode': outcome['reasonCode']}
+        for hand in frame['hands']:
+            # A tool touching anatomy or the other tool with no control of its own this tick still shows contact.
+            if hand.get('contact') and not (controls.get(hand['slot']) or {}).get('reasonCode'):
+                controls[hand['slot']] = {'status': 'accepted', 'reasonCode': TOOL_CONTACT}
         shim = SimpleNamespace(state={'slots': slots, 'worldClockV2': {'ticks': frame['worldTicks']},
                                       'holds': {}, 'elapsedSeconds': frame['simSeconds'], 'contact': None})
         meta = {'simulatedS': frame['simSeconds'], 'lagS': frame['behindTicks'] / self.rate, 'status': 'accepted',
@@ -695,6 +736,8 @@ class _Publication:
             if outcome['operation'] == 'apply' and not code:
                 # The tool's effect on tissue is not in the native world yet: an honest no-effect, never a silent one.
                 code = row['noEffectReason'] = NOT_YET_NATIVE
+            elif code == CONTACT_FORCE_LIMIT:
+                row['contactStop'] = code          # the hand's force cap held the tool: it moved less than asked
             elif code:
                 row['noEffectReason'] = code
             effects.append(row)
@@ -890,6 +933,8 @@ class _Publication:
 
 
 def _equal(a, b):
+    if not isinstance(a, tuple) or not isinstance(b, tuple):
+        return isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.shape == b.shape and a.tobytes() == b.tobytes()
     return (len(a[0]) == len(b[0]) and np.array_equal(a[0], b[0]) and a[1].shape == b[1].shape
             and a[1].tobytes() == b[1].tobytes())
 
