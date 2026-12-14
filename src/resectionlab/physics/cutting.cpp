@@ -122,6 +122,9 @@ void HandCut::save(Writer& w) const {
     w.f64(workNmm);
     w.f64(wedgeMm);
     w.vec3(edgeForce);
+    const auto& s = rotary;
+    for (double x : {s.thrust, s.torque, s.feed, s.chip, s.area, s.handJ, s.spindleJ, s.workJ,
+                     s.pendingJ, s.breakN, s.fractured}) w.f64(x);
     w.u64(kerfMm3.size());
     for (const auto& [label, volume] : kerfMm3) {
         w.u32(label);
@@ -163,6 +166,11 @@ void HandCut::load(Reader& r, std::uint32_t version) {
         wedgeMm = r.f64();
         edgeForce = r.vec3();
     }
+    if (version >= 4) {
+        auto& s = rotary;
+        for (auto* x : {&s.thrust, &s.torque, &s.feed, &s.chip, &s.area, &s.handJ, &s.spindleJ, &s.workJ,
+                        &s.pendingJ, &s.breakN, &s.fractured}) *x = r.f64();
+    }
     if (version >= 3) {
         for (auto n = r.count(12); n; --n) {
             const auto label = r.u32();
@@ -179,6 +187,12 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
     for (const auto& entry : scene_->label_table()) {
         auto& m = materials_[entry.label];
         const auto& p = entry.properties;
+        m.energy = number(p, "specificCuttingEnergyJPerMm3", 0.);
+        m.feedMPa = number(p, "feedCoefficientMPa", 0.);
+        m.exponent = number(p, "chipExponent", 1.);
+        m.bendingMPa = number(p, "bendingStrengthMPa", 0.);
+        if (m.energy < 0. || m.feedMPa < 0. || m.exponent <= 0. || m.exponent > 1. || m.bendingMPa < 0.)
+            invalid("rotary parameters of label " + std::to_string(entry.label));
         m.toughness = number(p, "cuttingToughnessNPerMm", 0.);
         m.wedgeMPa = number(p, "wedgeResistanceMPa", 0.);
         m.edgeCuttable = has(p, "cuttingToughnessNPerMm");
@@ -395,7 +409,8 @@ void Cutting::book(World& world, int slot, const std::vector<CellBits>& edits, s
             if (at == vesselCut_.end() || *at != e.cell) vesselCut_.insert(at, e.cell);
         }
     }
-    grid.clear_cells(edits, grid.tool_front(world, slot, cause, edits));
+    if (cause == CAUSE_BREAK) grid.clear_cells(edits);
+    else grid.clear_cells(edits, grid.tool_front(world, slot, cause, edits));
     if (slot >= 0) {
         auto& h = hands_[static_cast<std::size_t>(slot)];
         h.removedSubSamples += samples;
@@ -404,7 +419,7 @@ void Cutting::book(World& world, int slot, const std::vector<CellBits>& edits, s
 }
 
 // Group (cell, sub) points into per-cell bit edits, ascending cells.
-static std::vector<CellBits> edits_of(std::vector<std::pair<std::int64_t, int>> taken) {
+std::vector<CellBits> Cutting::edits_of(std::vector<std::pair<std::int64_t, int>> taken) {
     std::sort(taken.begin(), taken.end());
     std::vector<CellBits> out;
     for (const auto& [cell, sub] : taken) {
@@ -1164,6 +1179,10 @@ void Cutting::before_hands(World&, double) {
     const double t0 = now_ms();
     timing_ = Timing();
     for (auto& h : hands_) {
+        const double cumulative = h.rotary.workJ, pending = h.rotary.pendingJ;
+        h.rotary = {};
+        h.rotary.workJ = cumulative;
+        h.rotary.pendingJ = pending;
         h.law.clear();
         h.reason.clear();
         h.removedSubSamples = h.emptiedCells = 0;
@@ -1177,7 +1196,10 @@ void Cutting::before_hands(World&, double) {
 void Cutting::edges(World& world) {
     const double t0 = now_ms();
     if (!world.find<MaterialGrid>()) return;
-    for (int slot = LEFT; slot <= RIGHT; ++slot) sharp_edges(world, slot);
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        sharp_edges(world, slot);
+        rotary(world, slot);
+    }
     timing_.edgeMs += now_ms() - t0;
     timing_.ms += now_ms() - t0;
 }

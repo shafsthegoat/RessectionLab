@@ -137,7 +137,7 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
         return out;
     }
     std::vector<ToolSolid> solids;
-    if (cause == CAUSE_EDGE) {
+    if (cause == CAUSE_EDGE || cause == CAUSE_ROTARY) {
         const auto& cut = cutting->hand(slot);
         // The edge law can pay for a turn as well as translation. Sample
         // only as far as its paid pose, never as far as an unpaid command.
@@ -155,7 +155,9 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
             const Pose at{pose.position + delta * t, turn_toward(pose.quaternion, end.quaternion, turn * t).q};
             const auto caps = posed(shape, at, aperture);
             for (std::size_t i = 0; i < caps.size(); ++i)
-                if (tool_flag(shape.parts[i].form) == ToolFlag::SharpEdge)
+                if (cause == CAUSE_ROTARY && tool_flag(shape.parts[i].form) == ToolFlag::RotaryCutter)
+                    solids.push_back({false, caps[i].a, caps[i].b, caps[i].radius});
+                else if (cause == CAUSE_EDGE && tool_flag(shape.parts[i].form) == ToolFlag::SharpEdge)
                     solids.push_back({false, caps[i].a, caps[i].b, std::max(0., caps[i].radius - tol)});
         }
     } else {

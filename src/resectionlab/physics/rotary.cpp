@@ -1,0 +1,246 @@
+// Phase-averaged mechanistic cutting in RAS mm, N, s. The sampling lattice records occupancy.
+// Cutting force is integrated on the engaged flutes, independent of how many centres crossed this tick.
+#include "cutting.hpp"
+#include "contact.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace resectionlab::physics {
+namespace {
+
+double value(const NumericMap& p, const char* key) {
+    for (const auto& [name, x] : p) if (name == key) return x;
+    return 0.;
+}
+
+struct Engagement {
+    // Integral of projected area and its first inverse radial moment (effective edge length).
+    double area = 0., length = 0.;
+};
+
+// At radius r an element sweeps circumference 2 pi r. Its angle-averaged chip area on one
+// flute is dA_projected / (2 pi r) times feed per tooth. For a full axial cut the effective
+// length integrates to R. For a side flute engaged over half its circumference it is L/pi.
+template<class Probe>
+void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, Probe probe) {
+    const double R = cap.radius, L = norm(cap.b - cap.a);
+    const Vec3 e = unit(cross(axis, std::fabs(axis.z) < .9 ? Vec3{0,0,1} : Vec3{1,0,0}));
+    const Vec3 f = cross(axis, e);
+    const int az = std::max(32, int(std::ceil(2. * M_PI * R / h)));
+    const int rows = std::max(12, int(std::ceil(.5 * M_PI * R / h)));
+    const int slices = int(std::ceil(L / h));
+    for (int j = 0; j < az; ++j) {
+        const double phi = (j + .5) * 2. * M_PI / az;
+        const Vec3 radial = e * std::cos(phi) + f * std::sin(phi);
+        auto sample = [&](Vec3 p, Vec3 n, double ds, double r) {
+            const double width = ds * dot(n, dir) / az;
+            if (width > 0.) probe(p, n, width, 2. * M_PI * r * width);
+        };
+        for (int i = 0; i < slices; ++i)
+            sample(cap.a + (cap.b - cap.a) * ((i + .5) / slices) + radial * R, radial, L / slices, R);
+        // Round envelope of the working part. A side edge has no end feed.
+        for (int i = 0; i < rows; ++i) {
+            const double step = .5 * M_PI / rows, theta = (i + .5) * step;
+            for (int sign : {-1, 1}) {
+                const Vec3 n = radial * std::sin(theta) + axis * (sign * std::cos(theta));
+                sample((sign > 0 ? cap.b : cap.a) + R * n, n, R * step, R * std::sin(theta));
+            }
+        }
+    }
+}
+
+}  // namespace
+
+void Cutting::rotary(World& world, int slot) {
+    const auto& hand = world.hands().hand[slot];
+    if (!hand.inserted) return;
+    const auto* entry = scene_->instrument(hand.instrument);
+    if (!entry || value(entry->numbers, "rotaryRevision") != 1.) return;
+    bool driven = hand.active;
+    for (const auto& o : world.pending().outcomes)
+        if (o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused") driven = true;
+    auto& report = hands_[slot];
+    auto& s = report.rotary;
+    auto* contact = world.find<Contact>();
+    const auto& grid = *world.find<MaterialGrid>();
+    if (!driven || !contact || !contact->hand(slot).tracking) { s.pendingJ = 0.; return; }
+    if (report.frontInstrument != hand.instrument) s.pendingJ = 0.;
+    const auto& shape = world.tool_shape(slot);
+    const auto& from = contact->hand(slot).actual;
+    const double dt = 1. / world.clock().rateHz;
+    const auto& sp = scene_->spacing();
+    const double h = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    const double volume = sp.x * sp.y * sp.z / GRID_SAMPLES;
+    const auto k = coupling_of(entry);
+    const double hz = value(entry->numbers, "spindleRpm") / 60.;
+    const double z = value(entry->numbers, "fluteCount");
+    const double omega = 2. * M_PI * hz;
+    const double power = std::min(value(entry->numbers, "motorPowerW"),
+                                  .001 * omega * value(entry->numbers, "stallTorqueNmm"));
+    const Vec3 drive = hand.position - from.position;
+    const double gap = norm(drive);
+    if (gap < 1e-10) return;
+    const Vec3 dir = drive * (1. / gap);
+    const auto caps = posed(shape, from, hand.aperture(shape));
+    std::map<std::uint16_t, Engagement> engagement;
+    std::vector<std::size_t> edges;
+    std::vector<std::pair<Vec3, Vec3>> segments;
+    double radius = 0.;
+    const double travel = std::min(gap, 15. * dt);
+    for (std::size_t i = 0; i < caps.size(); ++i) {
+        if (tool_flag(shape.parts[i].form) != ToolFlag::RotaryCutter) continue;
+        const auto& cap = caps[i];
+        const bool side = shape.parts[i].form == Form::SideCutter;
+        const Vec3 axis = side ? unit(cap.b - cap.a) : rotate(from.quaternion, {0,0,1});
+        const auto feed = side ? dir - axis * dot(axis, dir) : dir;
+        if (norm(feed) < 1e-9) continue;
+        edges.push_back(i);
+        radius = std::max(radius, cap.radius);
+        segments.emplace_back(cap.a, cap.b);
+        integrate(cap, axis, feed, h, [&](Vec3 p, Vec3 n, double length, double area) {
+            std::int64_t cell;
+            int sub;
+            // Look past a half sample for the uncut side, including a first encounter in this tick.
+            if (!lookup(grid, p + n * (.55 * h), &cell, &sub) &&
+                !lookup(grid, p + dir * travel, &cell, &sub)) return;
+            auto& e = engagement[grid.label(cell)];
+            e.length += length;
+            e.area += area;
+        });
+    }
+    if (edges.empty()) return;
+    const auto points = gather(world, segments, radius + travel + 2. * h);
+    timing_.candidates += points.size();
+    if (points.empty()) return;
+    double cost = 0.;  // N mm/mm = 1000 u A
+    for (const auto& [label, e] : engagement) {
+        const auto& m = materials_[label];
+        if (!(m.energy > 0.)) continue;
+        cost += 1000. * m.energy * e.area;
+        s.area += e.area;
+    }
+    // Sum Kf(h) times uncut chip area over z teeth. h0 = .05 mm/tooth, Kf varies as
+    // (h/h0)^(p-1). The hand pays F ds, the spindle pays the remainder, so Kc = 1000 u
+    // minus the feed contribution per unit volume. No double charging of thrust work.
+    auto thrust = [&](double v) {
+        double force = 0.;
+        const double chip = v / (hz * z);
+        for (const auto& [label, e] : engagement) {
+            const auto& m = materials_[label];
+            if (m.energy > 0.) force += e.length * z * m.feedMPa * .05 * std::pow(chip / .05, m.exponent);
+        }
+        return std::min(force, cost);
+    };
+    if (!(hz > 0. && power > 0. && z > 0.)) {
+        if (cost > 0.) contact->set_target(slot, from);
+        report.reason = BELOW_CUTTING_LOAD;
+        return;
+    }
+    double lo = 0., hi = travel;
+    if (cost > 0.) {
+        for (int j = 0; j < 40; ++j) {
+            const double d = .5 * (lo + hi);
+            const double force = thrust(d / dt);
+            if (force <= std::min(k.forceCap, k.stiffness * (gap - d)) &&
+                (cost - force) * d <= power * 1000. * dt) lo = d;
+            else hi = d;
+        }
+    } else lo = travel;
+    const double force = thrust(lo / dt);
+    // A sub-sample crossing books a whole chip. Under a small motor cap stop *before*
+    // an unpaid slice, carrying only work spent partway through that slice.
+    double work = 0.;
+    std::vector<std::pair<std::int64_t, int>> taken;
+    const int steps = std::max(1, int(std::ceil(lo / (.5 * h))));
+    std::vector<bool> cleared(points.size());
+    double reached = 0.;
+    for (int j = 1; j <= steps; ++j) {
+        const double d = lo * j / steps;
+        const Vec3 shift = dir * d;
+        const auto before = taken.size();
+        const double prior = work;
+        bool wall = false;
+        for (std::size_t n = 0; n < points.size(); ++n) {
+            if (cleared[n]) continue;
+            const auto& pt = points[n];
+            for (auto i : edges) {
+                const auto& cap = caps[i];
+                const ToolSolid solid{false, cap.a, cap.b, cap.radius};
+                if (clearance(solid, pt.p - shift, nullptr) > 0.) continue;
+                const auto& m = materials_[grid.label(pt.cell)];
+                if (!(m.energy > 0.)) { wall = true; break; }
+                work += m.energy * volume;
+                taken.emplace_back(pt.cell, pt.sub);
+                cleared[n] = true;
+                break;
+            }
+        }
+        if (wall || work > s.pendingJ + power * dt + .001 * force * d) {
+            taken.resize(before);
+            work = prior;
+            s.pendingJ = wall ? 0. : std::max(0., s.pendingJ + power * dt - work);
+            break;
+        }
+        reached = d;
+        if (j == steps) s.pendingJ = 0.;
+    }
+    if (cost <= 0. && taken.empty() && reached == travel) return;
+    s.thrust = force;
+    s.feed = reached / dt;
+    s.chip = s.feed / (hz * z);
+    s.torque = (cost - force) * s.feed / omega;
+    s.handJ = std::min(work, .001 * force * reached);
+    s.spindleJ = work - s.handJ;
+    s.workJ += work;
+    report.advanceMm = reached;
+    report.front = {from.position + dir * reached, hand.quaternion};
+    report.frontInstrument = hand.instrument;
+    report.frontValid = true;
+    contact->set_target(slot, report.front);
+    // Last lamina as a simply supported strip of span and width D. Central loading:
+    // M = F D/4, Z = D t²/6. Break out only the central portion thinner than tcrit.
+    for (auto i : edges) {
+        if (shape.parts[i].form == Form::SideCutter || force <= 0.) continue;
+        const Vec3 axis = rotate(from.quaternion, {0., 0., 1.});
+        const double load = force * dot(axis, dir);
+        if (load <= 0.) continue;
+        const auto& cap = caps[i];
+        const Vec3 apex = cap.b + dir * reached + cap.radius * axis;
+        std::int64_t cell;
+        int sub;
+        if (!lookup(grid, apex + .5 * h * axis, &cell, &sub)) continue;
+        const auto label = grid.label(cell);
+        const double strength = materials_[label].bendingMPa;
+        if (strength <= 0.) continue;
+        const double critical = std::sqrt(1.5 * load / strength);
+        double thickness = h;
+        while (thickness <= critical && lookup(grid, apex + (thickness + .5 * h) * axis, &cell, &sub)
+               && grid.label(cell) == label) thickness += h;
+        if (thickness > critical) continue;
+        std::vector<std::pair<std::int64_t, int>> broken;
+        for (const auto& pt : points) {
+            if (grid.label(pt.cell) != label) continue;
+            const Vec3 delta = pt.p - apex;
+            const double depth = dot(delta, axis);
+            const double r = norm(delta - axis * depth);
+            if (r >= cap.radius || depth < 0. || depth > thickness) continue;
+            if (thickness + cap.radius - std::sqrt(cap.radius * cap.radius - r * r) <= critical)
+                broken.emplace_back(pt.cell, pt.sub);
+        }
+        if (!broken.empty()) {
+            s.breakN = strength * 2. / 3. * thickness * thickness;
+            s.fractured += broken.size();
+            book(world, slot, edits_of(std::move(broken)), CAUSE_BREAK, static_cast<int>(ToolFlag::RotaryCutter));
+        }
+    }
+    if (taken.empty()) {
+        report.reason = BELOW_CUTTING_LOAD;
+        return;
+    }
+    report.law = "rotaryCutter";
+    book(world, slot, edits_of(std::move(taken)), CAUSE_ROTARY, static_cast<int>(ToolFlag::RotaryCutter));
+}
+
+}  // namespace resectionlab::physics

@@ -77,17 +77,26 @@
 namespace resectionlab::physics {
 
 constexpr const char* FIELD_INJURY = "injuryV1";
-constexpr std::uint32_t CAUSE_EDGE = 1, CAUSE_FRAGMENTATION = 2, CAUSE_PUNCTURE = 4, CAUSE_TEAR = 8;
+constexpr std::uint32_t CAUSE_EDGE = 1, CAUSE_FRAGMENTATION = 2, CAUSE_PUNCTURE = 4, CAUSE_TEAR = 8,
+                        CAUSE_ROTARY = 16, CAUSE_BREAK = 32;
 constexpr const char* NO_TISSUE_IN_CUTTING_REGION = "NO_TISSUE_IN_CUTTING_REGION";
 constexpr const char* BELOW_CUTTING_LOAD = "BELOW_CUTTING_LOAD";
 
 struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
+    double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0.;
     std::int32_t kind = -1;
     bool edgeCuttable = false, punctures = false, vessel = false;
 };
 
+struct Rotary {
+    double thrust = 0., torque = 0., feed = 0., chip = 0., area = 0.;
+    double handJ = 0., spindleJ = 0., workJ = 0., pendingJ = 0.;
+    double breakN = 0., fractured = 0.;
+};
+
 struct HandCut {
+    Rotary rotary;
     // state: the CUSA's carried remainders; the aperture the closing edges reached; the edge law's running totals
     double capacityCarryMm3 = 0., aspirationCarryMm3 = 0.;
     std::string jawInstrument;    // the instrument whose aperture ``jawAperture`` is
@@ -116,7 +125,7 @@ struct HandCut {
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 3;
+    static constexpr std::uint32_t VERSION = 4;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }
@@ -159,6 +168,8 @@ private:
     void book(World& world, int slot, const std::vector<CellBits>& edits, std::uint32_t cause, int flag);
     // The retained static sample at ``q`` on the grid's own lattice (rest frame): its cell and sub-sample, or false.
     bool lookup(const MaterialGrid& grid, Vec3 q, std::int64_t* cell, int* sub) const;
+    static std::vector<CellBits> edits_of(std::vector<std::pair<std::int64_t, int>> taken);
+    void rotary(World& world, int slot);
     void sharp_edges(World& world, int slot);
     void closing_jaws(World& world, int slot);
     void fragmentation(World& world, int slot, double dt);

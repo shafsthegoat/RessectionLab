@@ -124,6 +124,17 @@ BLADE_WEDGE = {
 SHARP_FORMS = ('blade-heel', 'blade-point', 'scissor-edge')
 
 
+# Rated speed and continuous motor limits, not measurements of a particular drive. Straight equivalent
+# flutes, phase averaged. Head radius and flute length come from the operative assembly in millimetres.
+ROTARY_DRIVES = {
+    form: {key: (value, 'assumed-research: regulated spindle, equivalent straight edges, P4a')
+           for key, value in dict(rotaryRevision=1, spindleRpm=rpm, motorPowerW=power,
+                                  stallTorqueNmm=torque, fluteCount=z).items()}
+    for form, rpm, power, torque, z in [('fluted-burr', 60000., 60., 30., 2),
+                                        ('side-cutter', 60000., 60., 30., 2)]
+}
+
+
 def _instrument_input(engine, name, tool):
     entry = {'id': str(name), **tool}
     if getattr(engine, '_operative', False):
@@ -138,6 +149,10 @@ def _instrument_input(engine, name, tool):
                                      innerRadius=flat.inner_radius(engine), outerRadius=flat.outer_radius(engine),
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
+        for part in shape['parts']:
+            drive = ROTARY_DRIVES.get(part['form'])
+            if drive:
+                entry.update({key: value for key, (value, _) in drive.items()})
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
@@ -223,6 +238,27 @@ CUTTING_PARAMETERS = {
 }
 CUTTING_PARAMETERS['tumour'] = CUTTING_PARAMETERS['brain']
 CUTTING_PARAMETERS['membrane'] = CUTTING_PARAMETERS['dura']
+
+# P4a, see physics-reference-cases-v1, rotary amendment. D2 Figure 3, equal-weight nonlinear least
+# squares across both diameters. The inter-diameter trend is opposite to the model. No D1 data in the fit.
+CUTTING_PARAMETERS['bone'].update({
+    'specificCuttingEnergyJPerMm3': (.45421, ASSUMED + ': bovine peak-work proxy from 10.1155/2020/8817422, '
+                                           'Table 2 and abstract, transferred to cortical tables'),
+    'feedCoefficientMPa': (1282.46, ASSUMED + ': fitted D2, thrust coefficient at 0.05 mm/tooth'),
+    'chipExponent': (.569765, ASSUMED + ': fitted D2, source flute count assumed 2'),
+    'bendingStrengthMPa': (98., ASSUMED + ': A4b median at 2.5 m/s, extrapolated to quasi-static failure'),
+})
+CUTTING_PARAMETERS['diploe'] = dict(CUTTING_PARAMETERS['bone'])
+for _key in ('specificCuttingEnergyJPerMm3', 'feedCoefficientMPa', 'bendingStrengthMPa'):
+    CUTTING_PARAMETERS['diploe'][_key] = (CUTTING_PARAMETERS['bone'][_key][0] * .2,
+                                           ASSUMED + ': porous layer, one fifth of cortical proxy')
+for _cls in ('brain', 'scalp', 'dura', 'vessel'):
+    CUTTING_PARAMETERS[_cls].update({
+        'specificCuttingEnergyJPerMm3': (.005, ASSUMED + ': soft rotary laceration work'),
+        'feedCoefficientMPa': (10., ASSUMED + ': soft rotary thrust coefficient'),
+        'chipExponent': (1., ASSUMED + ': linear soft rotary response'),
+    })
+
 # The other values of the manifest amendment of 2026-12-14 (``cuttingModeEvidenceDec14``) and the values they replaced.
 # Same (value, provenance) form; NOT read by ``cutting_properties`` or the native law. Gc in N/mm (= kJ/m^2), hardness in MPa. Dura and vessel have no verified cutting-mode value (NOT MEASURED).
 CUTTING_MODE_ALTERNATIVES = {
@@ -300,6 +336,9 @@ def cutting_properties(engine):
     for region in scene.regions:
         label = int(region['id'])
         cls = cutting_class(region, brain)
+        # Only explicit source labels identify cancellous tissue. Never infer layers from a planned cut.
+        if cls == 'bone' and any(word in str(region.get('name', '')).lower() for word in ('diplo', 'cancellous')):
+            cls = 'diploe'
         numbers = {}
         for key, (value, _) in CUTTING_PARAMETERS.get(cls, {}).items():
             if value is None and key == 'wedgeResistanceMPa':

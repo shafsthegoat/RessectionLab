@@ -1612,6 +1612,12 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["advanceMm"] = h.advanceMm;
                 d["areaMm2"] = h.areaMm2;
                 d["workNmm"] = h.workNmm;
+                const auto& s = h.rotary;
+                d["thrustN"] = s.thrust; d["torqueNmm"] = s.torque;
+                d["feedMmPerSecond"] = s.feed; d["chipMm"] = s.chip;
+                d["engagementMm2"] = s.area; d["rotaryWorkJ"] = s.workJ;
+                d["spindleJ"] = s.spindleJ; d["handJ"] = s.handJ;
+                d["breakN"] = s.breakN; d["fractured"] = s.fractured;
                 d["wedgeMm"] = h.wedgeMm;
                 d["edgeForceN"] = std::vector<double>{h.edgeForce.x, h.edgeForce.y, h.edgeForce.z};
                 d["areaTotalMm2"] = h.areaTotalMm2;
