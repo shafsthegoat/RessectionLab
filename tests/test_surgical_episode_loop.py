@@ -515,3 +515,33 @@ def test_tick_rows_keep_a_window_and_exact_aggregates_without_changing_any_id(mo
     assert report['tickMs'] == {'p50': float(np.percentile(ms, 50)), 'p95': float(np.percentile(ms, 95)), 'max': max(ms)}
     assert rows.behind_max == max(row['behindTicks'] for row in shadow)
     assert report['behindTicks'] == shadow[-1]['behindTicks']
+
+
+
+@pytest.mark.parametrize('reference', [False, True])
+def test_a_held_cut_continues_through_the_aspiration_dwell(monkeypatch, reference):
+    """A held cut (``move`` or ``steer`` with ``apply``, or an ``apply``) whose control waits on tissue it is still
+    aspirating (``TISSUE_ASPIRATION_IN_PROGRESS``) keeps its goal; any other partial, and the dwell of a goal that does
+    not apply, ends it. The reference path ``episode-dwell-ends-goal`` ends it on the dwell too. (The integration on the
+    real start: test_surgical_episode_tool_matrix.test_real_held_cut_advances_after_a_switched_off_press.)"""
+    from resectionlab import reference_paths
+    from resectionlab import surgical_episode_loop as episode
+    real = reference_paths.use_reference
+    monkeypatch.setattr(reference_paths, 'use_reference',
+                        lambda name: (reference and name == episode.DWELL_ENDS_GOAL_REFERENCE) or real(name))
+    dwell = 'TISSUE_ASPIRATION_IN_PROGRESS: the tip waits'
+
+    def goal(**fields):
+        return episode.Goal(validate_goal({'slot': 'right', **fields}), 40)
+    held = [goal(kind='move', pose=pose([0., 0., 0.]), apply=True), goal(kind='apply'),
+            goal(kind='steer', velocityMmPerSecond=[0., 0., -1.], apply=True)]
+    for g in held:
+        assert episode._continues(g, dwell) is (not reference)
+        assert not episode._continues(g, 'TUBE_CONTACT_LIMIT: depth')
+    assert not episode._continues(goal(kind='move', pose=pose([0., 0., 0.])), dwell)
+    # A dwell that neither moved the hand nor removed material (tissue ahead the tip cannot take) ends the goal.
+    engine = cutter_ready(coupon(3))
+    before = episode._progress(engine, ['right'])
+    assert not episode._continues(held[0], dwell, before, engine, 'right')
+    engine.state['slots']['right']['position'][2] -= .1
+    assert episode._continues(held[0], dwell, before, engine, 'right') is (not reference)

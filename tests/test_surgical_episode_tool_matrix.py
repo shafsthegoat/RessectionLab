@@ -941,3 +941,55 @@ def test_real_pause_and_reset_leave_no_hand_active(tmp_path):
         assert not any(slot['active'] for slot in restored.state['slots'].values())
     finally:
         session.close()
+
+
+DESKTOP_CUSA = {'amplitude': .5, 'aspiration': .5, 'irrigation': 4., 'duty': 1.}   # the desktop's default drive
+
+
+def _held(engine, loop, axis, seconds, apply, seq0):
+    """The desktop's held keys (W, with Space when ``apply``): every tick a ``move`` goal toward a request advanced at
+    the steering speed (5 mm/s) along the shaft and leashed 1.5 mm from the accepted pose (live-manipulation.ts)."""
+    request = np.asarray(engine.state['slots']['right']['position'], float)
+    quat = list(engine.state['slots']['right']['quaternion'])
+    removed = []
+    for i in range(round(seconds * loop.rate)):
+        accepted = np.asarray(engine.state['slots']['right']['position'], float)
+        offset = request + axis * 5. / loop.rate - accepted
+        offset *= min(1., 1.5 / max(np.linalg.norm(offset), 1e-12))
+        request = accepted + offset
+        loop.set_goal({'kind': 'move', 'slot': 'right', 'pose': {'position': request.tolist(), 'quaternion': quat},
+                       'speedMmPerSecond': 5., 'angularDegPerSecond': 30., 'apply': apply, 'pivot': None,
+                       'parameters': DESKTOP_CUSA}, seq0 + i)
+        loop.step()
+        removed.append(removal_field.state(engine)['removedSubSamples'])
+    return removed
+
+
+@needs_real
+@needs_tube
+def test_real_held_cut_advances_after_a_switched_off_press():
+    """The desktop's Space + W on the CUSA at its stand-off (no separate activation): held switched off (W alone) the
+    tip stops at the contact limit on the cortex and removes nothing; held with Space it removes tissue every second,
+    advances at least 2 mm in 5 s into the cavity it makes, and no goal ends on the aspiration dwell (tubeContactRevision
+    2 as amended: ``appliedCusa``; the unamended law stopped the energised face at the limit after the pressed band)."""
+    from resectionlab import surgical_passive_contact as passive
+    engine = _real_start()[0].fork()
+    if not passive.applied_cusa_law(engine):
+        pytest.skip('the start predates the appliedCusa amendment of tube contact revision 2')
+    rows = _drive(engine, 'cusa', _approach(_real_targets()['site'], into=-2.)[:2])
+    assert rows[-1]['status'] == 'done'
+    loop = EpisodeLoop(engine, report_control_effects=True)
+    axis = -_real_targets()['outward']
+    site = _real_targets()['site']
+    pressed = _held(engine, loop, axis, 1.5, False, 100)
+    pressed_at = _depth_below(site, engine)
+    assert pressed[-1] == 0 and loop.ended[-1].reason.startswith('TUBE_CONTACT_LIMIT')
+    ended = len(loop.ended)
+    cut = _held(engine, loop, axis, 5., True, 1000)
+    advance = _depth_below(site, engine) - pressed_at
+    per_second = cut[::40] + [cut[-1]]
+    assert all(b > a for a, b in zip(per_second, per_second[1:])), per_second
+    assert advance >= 2., advance
+    assert all(goal.status == 'replaced' for goal in loop.ended[ended:]), Counter(
+        (goal.status, goal.reason) for goal in loop.ended[ended:])
+    loop.close()

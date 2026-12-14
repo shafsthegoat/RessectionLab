@@ -1905,12 +1905,15 @@ class SurgicalEngine:
     def _execute(self, action, duration, points, *, check=None):
         """Execute a validated action; under stepping revision 3 an ordinary action then ends on a world tick
         (``world_clock.align``, outermost execution only; not inside a quantum)."""
+        from .surgical_passive_contact import applying
         if (not world_clock.revision_3(self) or action['operation'] in ('advance', 'quantum', 'quanta')
                 or self.__dict__.get('_world_deferred') or self.__dict__.get('_aligning')):
-            return self._execute_action(action, duration, points, check=check)
+            with applying(self, [action]):
+                return self._execute_action(action, duration, points, check=check)
         self.__dict__['_aligning'] = True
         try:
-            result = self._execute_action(action, duration, points, check=check)
+            with applying(self, [action]):
+                result = self._execute_action(action, duration, points, check=check)
         finally:
             self.__dict__.pop('_aligning', None)
         if result['status'] != 'rejected' and world_clock.revision_3(self):
@@ -1929,7 +1932,9 @@ class SurgicalEngine:
                 return world_clock.execute_advance(self, action, duration, check)
             world_clock.wake(self)
             if op == 'quantum':
-                return self._execute_quantum(action, check)
+                from .surgical_passive_contact import applying
+                with applying(self, action['controls']):
+                    return self._execute_quantum(action, check)
             if op == 'quanta':
                 return self._execute_quanta(action, check)
         if 'fieldDressingRevision' in action:
@@ -2240,10 +2245,13 @@ class SurgicalEngine:
     def _execute_quanta(self, action, check):
         """Stepping revision 3: a recorded run of quanta (one per tick), each executed and finalized as its own
         ``quantum`` action would be; the receipt is ``world_clock.combine`` of the ticks' outcomes."""
+        from .surgical_passive_contact import applying
         outcomes = []
         for controls in action['controls']:
             if check is not None: _checked_operation(check)
-            outcome = self._execute_quantum(world_clock.quantum_of(action, controls), check)
+            quantum = world_clock.quantum_of(action, controls)
+            with applying(self, quantum['controls']):
+                outcome = self._execute_quantum(quantum, check)
             world_clock._finalize_tick(self)
             outcomes.append(outcome)
         return world_clock.combine(outcomes, 'quanta')

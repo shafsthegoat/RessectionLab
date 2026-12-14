@@ -32,7 +32,11 @@ replacement of any goal by the newest (and the refusal of a goal behind a pendin
 Each tick the goals give at most one control per slot. With a control the tick is one ``quantum`` (both hands may move
 in the same tick, left then right); without one it is a one-tick ``advance`` of the world, O(1) at rest. An open bleed
 keeps the world ticking with nothing held. A control that stops at contact ends its goal as partial with the engine's
-reason; a refused control ends its goal and the tick runs without it. What ran is what is recorded.
+reason; a refused control ends its goal and the tick runs without it. The CUSA's aspiration dwell
+(``TISSUE_ASPIRATION_IN_PROGRESS``: the tip waits on tissue it is still aspirating) is not a stop: a held ``move``
+or ``steer`` with ``apply``, or an ``apply``, continues on the next tick while the tick moved its hand or removed
+material; a dwell that did neither (tissue ahead the tip cannot take) ends it as partial (the reference path
+``episode-dwell-ends-goal`` ends it on every dwell, as before). What ran is what is recorded.
 
 **Recording.** Ticks run on the engine without a state id (``SurgicalEngine.tick_uncommitted``). At a commit boundary
 the ticks since the last one are recorded as ONE action whose execution equals them (``commit_ticks``): a run of
@@ -103,6 +107,10 @@ CHECKPOINT_OPERATIONS = ('activate', 'deactivate', 'hold', 'grasp', 'release')
 # no id depends on them. ``episode-rows-unbounded`` keeps every row (the earlier list).
 ROWS_WINDOW = 2400
 ROWS_UNBOUNDED_REFERENCE = 'episode-rows-unbounded'
+DWELL_ENDS_GOAL_REFERENCE = 'episode-dwell-ends-goal'
+# A held cut continues through the CUSA's aspiration dwell (the tip waits while tissue ahead is aspirated).
+CONTINUING_DWELL = frozenset(('TISSUE_ASPIRATION_IN_PROGRESS',))
+DWELL_PROGRESS_MM = 1e-6   # a dwell tick moving the hand less than this (numerical noise) and removing nothing ends the goal
 _TARGET_KEYS = ('pose', 'velocityMmPerSecond', 'parameters')
 _INTEGER_PARAMETERS = {SHIFT_REVISION_PARAMETER, ACQUISITION_REVISION_PARAMETER}
 _GOAL_FIELDS = {'kind', 'slot', 'pose', 'parameters', 'apply', 'speedMmPerSecond', 'angularDegPerSecond', 'pivot',
@@ -660,6 +668,7 @@ class EpisodeLoop:
                 break
         outcome, kind = None, None
         refusals = 0
+        progress = _progress(self.engine, controls)
         while outcome is None:
             if controls:
                 kind = 'quanta'
@@ -708,7 +717,8 @@ class EpisodeLoop:
                 goal = self.goals.get(row['slot'])
                 if goal is not None:
                     goal.ticks += 1
-                    if row['status'] == 'partial':
+                    if row['status'] == 'partial' and not _continues(goal, row['reason'], progress, self.engine,
+                                                                     row['slot']):
                         goal.finish('partial', row['reason'])
             self._run.append(([controls[s] for s in sorted(controls)], outcome))
         else:
@@ -838,6 +848,32 @@ class TickRows:
         if index < dropped:
             raise IndexError(f'row {index} is no longer retained (window {self.window})')
         return self._rows[index - dropped]
+
+
+def _progress(engine, controls):
+    """What a dwell's progress is measured against: the removal counters and the controlled hands' poses."""
+    from . import surgical_removal_field as removal_field
+    field = removal_field.state(engine)
+    return ((len(engine.state['removed']), field['removedSubSamples'] if field else 0),
+            {slot: (tuple(engine.state['slots'][slot]['position']), tuple(engine.state['slots'][slot]['quaternion']))
+             for slot in controls})
+
+
+def _continues(goal, reason, progress=None, engine=None, slot=None):
+    """Whether a partial control leaves its goal running: the aspiration dwell of a held cut, while the tick moved the
+    hand or removed material (``progress``, taken before the tick; omitted: assumed)."""
+    kind = goal.goal['kind']
+    held = kind == 'apply' or kind in POSE_TARGETS and goal.goal.get('apply')
+    if not (held and (reason or '').partition(':')[0] in CONTINUING_DWELL
+            and not reference_paths.use_reference(DWELL_ENDS_GOAL_REFERENCE)):
+        return False
+    if progress is None:
+        return True
+    after = _progress(engine, [slot])
+    if after[0] != progress[0]:
+        return True
+    start = progress[1].get(slot)
+    return start is None or math.dist(after[1][slot][0], start[0]) > DWELL_PROGRESS_MM or after[1][slot][1] != start[1]
 
 
 def _refused_slot(reason, controls):

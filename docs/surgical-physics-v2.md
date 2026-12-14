@@ -533,7 +533,8 @@ and the start was prepared again by the same command into the same folder (the e
 `previous-20261213-evening/`): state `sha256:9c996431…`, the same configuration digest and declaration state
 (`sha256:8c658b95…`). Its 12 ids replay equal from source, save and reopen give the same id and the same next action,
 120 s of idle is accepted, the declarations read back, the route is `prepared_exposure_assumed`, and it opens warm in
-4.8 s (median of 3, all warm, all ids equal).
+4.8 s (median of 3, all warm, all ids equal). After the `appliedCusa` amendment that night it was prepared and
+qualified again (state `sha256:9a1ffd57…`; [the amendment](#revision-2-switched-off-blunt-instruments-stop-at-contact-tubecontactrevision-2-december-13)).
 
 On it P2 **holds on the start itself**: the retractor's indentation at A (0.047 mm released) goes dormant when the box
 follows the withdrawing tool (69 of A's elements in the store at leave, 4.8e-5 mm published near A), relaxes by the
@@ -1015,6 +1016,47 @@ likewise at H and at two points of the six-site walk (0 lacerated, 0 removed at 
 the opening (refused on non-vessel tissue 8 mm up) and one is refused 1.1 mm above the pia on tissue that is not a
 vessel. A switched-off bipolar brought 0.5 mm into the vein estimate seats there (4.2 N·s of dose, 0 cells torn or
 removed), closes and is energised for 1 s: 2.39 J of thermal dose on the vessel cells, `local_energy` every tick.
+
+**Amendment: a CUSA under an apply control is switched on (`appliedCusa`, December 13, night).** The desktop energises
+the CUSA with held Space, an `apply` control (a `move` goal with `apply: true`, or `apply`), without a separate
+`activate`. The engine counts such a step as active, but the tube law read only the slot's persistent activation, so
+it applied the switched-off law to the energised tip: closed face, blunt tip, no face margin. On the start, a CUSA
+pressed onto the cortex with W alone stops at the limit 0.99 mm below the registered pia. Holding Space with W then
+aspirated the pressed band (176 sub-samples) and stopped the energised face at `TUBE_CONTACT_LIMIT` on every later tick.
+The tip stayed at 1.25 mm, the hand card alternated between "Removed tissue" and "Contact limit reached", and no cavity
+showed. From the stand-off, without that press, the same keys cut. Revision 2 now records `appliedCusa` in its law
+text. While an `apply` control and its tick run (`surgical_passive_contact.applying` and `switched_on`), a CUSA counts as
+switched on. Its face keeps the fragmentation law, and its side wall and shaft keep the tube law. Other instruments,
+`hold` and `grasp` strokes, and a CUSA moved without `apply` are unchanged. A state without the key keeps the earlier
+reading, so recordings made before the amendment replay unchanged. The episode loop also no longer ends a held cut's
+goal on the CUSA's aspiration dwell (`TISSUE_ASPIRATION_IN_PROGRESS`: the tip waits on tissue it is still aspirating)
+while the tick moves the hand by more than 1 µm or removes material. A dwell that does neither ends the goal as before;
+for example, held tissue beside a retractor hold that the tip cannot take. The reference path `episode-dwell-ends-goal`
+restores the old ending. Neither change alters any id: quanta record
+their controls.
+
+Measured on the re-prepared start (`sha256:9a1ffd57…`, below) through EpisodeLoop goals with the desktop's pattern
+(each tick a `move` goal with `apply` toward a request advanced at 5 mm/s and leashed 1.5 mm ahead; drive amplitude
+0.5, aspiration 0.5, irrigation 4 ml/min):
+
+| Held input | Result in 5 simulated seconds |
+| --- | --- |
+| W alone, then Space + W, after the press | 0.99 to 15.6 mm below the pia; removal grows every second to 3,573 sub-samples; 106 dwell ticks, and no goal ends on one |
+| Space + W from the stand-off | 13.7 mm below the pia; 3,278 sub-samples |
+| One `move` goal with `apply` 4 mm ahead, not re-issued | Reaches its target (`done`) through 48 dwell ticks |
+| Stationary `apply` with the tip on the cortex | Takes what is within reach (96 sub-samples), then nothing is in the cutting region; the face does not advance without W, as the CUSA law gives |
+| W alone (switched off) | Stops at `TUBE_CONTACT_LIMIT` with nothing removed |
+
+After the cut, the 113 field cells the cut reached are among the material wall cells (`wall_cells`), with 899 new wall
+cells for the display. Unpaced cut ticks on this Mac measured p50 45 ms from the stand-off and 109 ms after the press.
+The deeper cut does more contact and removal work per tick; it is a cost of the law, not a stall.
+
+The start was re-prepared by the same route (`rehearse_host_glioma.py prepared-start … --stepping-revision 3`; state
+`sha256:9a1ffd577b14…`, scene and site unchanged). It was qualified as before: 12 ids from source, save and reopen
+equal, the next action equal, 120 s idle accepted, sealed, and a warm open that matches. The earlier files are in
+`previous-20261213-night/`. The intact start declares no patch, so its state carries no tube law, and its 8 ids replay
+unchanged; it was not rebuilt. Tests: `tests/test_surgical_episode_tool_matrix.py::test_real_held_cut_advances_after_a_switched_off_press`,
+`tests/test_surgical_episode_loop.py::test_a_held_cut_continues_through_the_aspiration_dwell`.
 
 **Limits.** An energised bipolar closed on an intact vessel estimate coagulates nothing: the bleeding law
 (`vesselBleedingV1`) seals only open wounds (`vessel_coagulation` carries a wound id), and an intact vessel has no

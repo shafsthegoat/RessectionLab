@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import contextlib
 import functools
 import json
 
@@ -501,6 +502,12 @@ TUBE_LAW_2 = {
     'injuryDose': ('in injury mode every witness cell of a supported row takes dt x the solved reaction (both walls) '
                    'as contusion dose, the dose path of a blunt contact without its travel: nothing is lacerated or '
                    'removed by the contact'),
+    'appliedCusa': ('a CUSA under an apply control (energised for that control, as the engine\'s own activity of the '
+                    'step has it) is switched on for this law during the control and its tick, as an activated one: '
+                    'its face keeps the fragmentation law (material within 0.5 mm behind the face is the face\'s), it '
+                    'is not a blunt switched-off tip and has no closed face; its side wall and shaft keep the tube law '
+                    '(amended December 13, late: a held Space energises without a persistent activation, and the '
+                    'closed face then stopped the energised face at the contact limit)'),
 }
 
 
@@ -531,9 +538,48 @@ def validate_tube_contact(revision):
         raise ValueError('INVALID_TUBE_CONTACT_REVISION')
 
 
+def applied_cusa_law(engine):
+    """Whether the state's tube law records ``appliedCusa`` (revision 2 as amended; states prepared before the
+    amendment keep the law they recorded, so their recordings replay unchanged)."""
+    if tube_revision(engine) != 2:
+        return False
+    from . import surgical_tissue_mechanics_v4 as revision4
+    return 'appliedCusa' in ((engine.state[revision4.FIELD].get('tubeContact') or {}).get('law') or {})
+
+
+@contextlib.contextmanager
+def applying(engine, controls):
+    """Revision 2 (``appliedCusa``): the hands of ``controls`` under an ``apply`` control are switched on for the tube
+    law while the control and its tick run (nesting keeps the outer set)."""
+    hands = frozenset(c['slot'] for c in controls if c.get('operation') == 'apply')
+    prior = engine.__dict__.get('_applying_hands')
+    if not hands or (prior is not None and hands <= prior) or not applied_cusa_law(engine):
+        yield
+        return
+    engine.__dict__['_applying_hands'] = hands | (prior or frozenset())
+    try:
+        yield
+    finally:
+        if prior is None:
+            engine.__dict__.pop('_applying_hands', None)
+        else:
+            engine.__dict__['_applying_hands'] = prior
+
+
+def switched_on(engine, slot):
+    """The slot's persistent activation, or (revision 2, ``appliedCusa``) a CUSA under an apply control."""
+    if slot['active']:
+        return True
+    hands = engine.__dict__.get('_applying_hands')
+    if not hands or slot['instrument'] != 'cusa':
+        return False
+    slots = engine.state['slots']
+    return any(slots.get(hand) is slot or slots.get(hand) == slot for hand in hands)
+
+
 def blunt_inactive(engine, slot):
     """Revision 2: an inserted, switched-off instrument without a law of its own on tissue (tubes included)."""
-    if slot['active'] or not slot['inserted'] or tube_revision(engine) != 2:
+    if slot['active'] or not slot['inserted'] or tube_revision(engine) != 2 or switched_on(engine, slot):
         return False
     return slot['instrument'] in TUBE_TOOLS or engine.tools[slot['instrument']]['effect'] not in OWN_LAW_EFFECTS
 
@@ -581,7 +627,7 @@ def retracting(slot, position, quaternion):
 
 def _closed_face(engine, slot):
     """Revision 2: a switched-off CUSA presses with its whole face (no aperture law while off)."""
-    return slot['instrument'] == 'cusa' and not slot['active'] and tube_revision(engine) == 2
+    return slot['instrument'] == 'cusa' and not switched_on(engine, slot) and tube_revision(engine) == 2
 
 
 def _tube_pose(slot, position, quaternion):
@@ -1044,7 +1090,7 @@ def _tube_witnesses(engine, slot, model, data, transport, position, quaternion, 
         depth[better], normal[better], radius_of[better] = tube_depth[better], tube_normal[better], cylinder[2]
     inside = depth > 0.
     # The face margin is the CUSA's removal face; the Frazier of frazierContactRevision 2 has none (its tube is the law's).
-    if slot['active'] and not exact_frazier:
+    if switched_on(engine, slot) and not exact_frazier:
         inside &= (points - position) @ axis < -_TUBE_FACE_MARGIN_MM
     if not inside.any():
         return None, 'clear'
@@ -1116,7 +1162,7 @@ def _witness_base(engine, slot):
     field = rf.state(engine)
     material = (None if field is None else (field['removedSubSamples'], len(field['cells'])), len(engine.state['removed']))
     holds = tuple((key, tuple(hold['cells'])) for key, hold in sorted(engine.state['holds'].items()))
-    return (slot['instrument'], bool(slot['active']), bool(slot['inserted']), frazier.revision(engine),
+    return (slot['instrument'], switched_on(engine, slot), bool(slot['inserted']), frazier.revision(engine),
             json.dumps(slot.get('parameters', {}), sort_keys=True), material, holds)
 
 
@@ -1353,7 +1399,7 @@ def _tube_compliant_cells(engine, slot, model, data, transport, position, quater
                 if _signature(before) != _signature((parts, cylinder)):
                     swept = set(swept) | set(_tube_cells(engine, data, before[0], reach, before[1]))
                 cells = sorted(set(cells) | set(swept))
-    if slot['active'] and cells and slot['instrument'] in TUBE_TOOLS and not frazier.exact_tube(engine, slot):
+    if switched_on(engine, slot) and cells and slot['instrument'] in TUBE_TOOLS and not frazier.exact_tube(engine, slot):
         centres = engine.scene.points(cells)
         reach = .5 * float(np.linalg.norm(engine.scene.spacing))
         cells = [c for c, x in zip(cells, centres, strict=True) if (x - position) @ axis < -_TUBE_FACE_MARGIN_MM - reach]
