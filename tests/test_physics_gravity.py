@@ -168,7 +168,7 @@ def test_immersed_settle_is_the_dry_settle_scaled_by_the_effective_density_and_d
 
 
 def test_settle_is_state_and_a_settled_region_does_not_resolve_while_nothing_acts():
-    size = (6, 6, 6)   # 3 levels: at 8^3 one-millimetre elements on far-field support alone the multigrid breaks down (known)
+    size = (6, 6, 6)   # 3 levels (8^3, four levels: test_a_four_level_box_on_far_field_support_alone_settles_and_converges)
 
     def make(workers):
         world, soft = block(size, young=2e3, nu=.45, outer=8, immersion=CSF)
@@ -199,6 +199,23 @@ def test_settle_is_state_and_a_settled_region_does_not_resolve_while_nothing_act
     world.restore(baseline)
     world.tick()
     assert world.snapshot() == fresh.snapshot()
+
+
+def test_a_four_level_box_on_far_field_support_alone_settles_and_converges():
+    # 8^3 one-millimetre elements: four multigrid levels. The six power steps underestimated the top of the spectrum
+    # there and the Chebyshev V-cycle was indefinite: CG broke down at iteration 0 (residual 2.0). The eight-node bound
+    # now holds from four levels up (soft_solver.cpp ``bound``); the reference path keeps the estimate.
+    size = (8, 8, 8)
+    world, soft = block(size, young=2e3, nu=.45, outer=8, immersion=CSF)
+    soft.declare('brain', np.asarray(size) / 2., np.asarray(size) / 2.)
+    soft.sync(world)
+    soft.settle(world, 'brain')
+    report = soft.report('brain')
+    assert report['levels'] == 4
+    assert report['converged'] and report['residual'] <= 1e-8 and report['unconvergedTicks'] == 0
+    assert 0. < report['settleMaxMm'] < 1.
+    world.tick()
+    assert soft.report('brain')['totalIterations'] == 0          # settled: at rest on the next tick
 
 
 def test_a_label_without_density_has_no_weight():
