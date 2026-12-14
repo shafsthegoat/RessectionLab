@@ -489,6 +489,35 @@ Stability: backward Euler on the head system is unconditionally stable and monot
 chosen for the front, h = min(1/40 s, L/v) with v the previous substep's largest face velocity (at most 16
 substeps per tick). Results (all on the built extension, load 2.7–3.2):
 
+Transport after F2 (December 14). The implicit solve runs on the wet cells and their open in-region
+face neighbours only, built once per active tick from the state and grown as liquid arrives. Nodes that
+no conducting face couples are solved by a division. The others use conjugate gradients with an
+incomplete Cholesky preconditioner, which needs no fill on the bipartite voxel face graph. The tolerance
+is unchanged. The kinematic part is routed explicitly by *fall routing*. Liquid with a free surface over
+an air gap falls through the face along the axis nearest gravity. An air gap means the surface of the
+cell below lies under the upper cell's floor. The flux is the solve's own law, Q = K_f (Φ_upper −
+Φ_lower), and a downward exit from the region spills at the outside cell's floor. Upwind sweeps visit
+these faces from the lowest cell up. Each moves min(V_upper, room up to the upper floor, trunc(Q h_s/q))
+integer quanta, with species split exactly. A quantum moves at most one cell per sweep, and no cell can go
+negative or over capacity. The scheme is therefore conservative and monotone for any sweep length. Each
+substep has n = ⌈max Q h / V⌉ sweeps, at most `maxFallSweeps` (32). Two kinds of liquid stay implicit,
+so a pool drains through an orifice under its own head:
+
+- a jet fed down a column of wet cells by a saturated cell;
+- liquid in contact with the liquid below.
+
+The substep rule is unchanged: CFL 1 on the implicit faces' largest velocity. Routed liquid does not count.
+A front-only rule failed the drain gate (9–11 %). CFL 2 passed it (2.7, 4.2 %), but doubled the dam-break
+error at 1 s (7.5 → 14.5 %) and still missed the pour budget, so CFL 1 was kept. Rest uses contact-line
+pinning, a declared state rule. A film spreads sideways onto a dry cell only if it is at least twice the
+retained film, 0.1 mm. Thinner fronts are held and move again when liquid arrives. Errors against the same
+cases: E1 identical in quanta (residual 0 at h = 25, 12.5 and 5 ms); dam-break front 7.5, 7.2 and 7.6 % at
+1, 2 and 4 s (gate 20); drain time 2.1 and 3.0 % at h/2 and h/4 (gate 5); tilted pools level within
+1.5e-4 mm (gate one sub-sample, 0.25 mm). A pool at rest skips its ticks. It drains through a later cut
+and re-levels when carried into a rotated posture. The falling level is 0.00 % at half and 0.24 % at the
+mouth top. Its thin last film lags by 14.6 % (13 % before; not gated). Solids do not displace liquid yet:
+a tool or rigid body in open space still overlaps it.
+
 | Case | Result | Gate |
 | --- | --- | --- |
 | E1 | 10.000000 in, 3.000000 aspirated, 2.000000 spilled, 5.000000 mL final at h = 25, 12.5 and 5 ms; residual 0 quanta, no negative cell; E1b gives 3 of 4 mL requested | PASS |
