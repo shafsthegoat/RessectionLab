@@ -36,7 +36,7 @@ E_GREY = 866.
 # --- coupons ---------------------------------------------------------------------------------------------------------
 
 def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=.495, prony=(), margin=4,
-           extra_labels=None, sliding=()):
+           extra_labels=None, sliding=(), pial=None):
     """A world whose label 1 fills a block of ``size`` cells (aligned to elements of 1, 2 and 4 cells) starting at
     ``margin``; RAS = (voxel + .5 - margin) * spacing, so the block spans [0, size * spacing] mm. Returns (world, soft)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -55,6 +55,8 @@ def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=
     soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': nu,
                          'prony': [list(p) for p in prony], 'cellsPerElement': cells_per_element,
                          'slidingLabels': list(sliding)}]}
+    if pial is not None:
+        soft.update(pialVertices=np.arange(len(pial), dtype=np.uint32), pialIjk=pial)
     scene = native.Scene(labels, affine, regions, [], material, soft)
     world = native.World(scene)
     return world, world.soft
@@ -473,6 +475,87 @@ def test_same_inputs_give_the_same_bytes():
     assert digests[0] == digests[1]
 
 
+def _published_soft(world, step, full):
+    pub = native.Publication()
+    world.publish(pub, step, full)
+    return {d['name']: tuple(d[field].tobytes() for field in ('keys', 'rows', 'deleted'))
+            for d in pub.take() if d['name'] in ('deformation', 'sourcePialBoundaryV1')}
+
+
+@pytest.mark.parametrize('seed,edge', [(357, 1), (901, 2)])
+def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, seed, edge):
+    """Compare the v2 archive and display deltas each tick, including a split, island, lost element,
+    face vertex fallback, edits outside the active box, sliding ownership and journal overflow."""
+    rng = np.random.default_rng(seed)
+    size = (12, 8, 8)
+    shape = tuple(x + 8 for x in size)
+
+    def make(reference, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-full-rebuild' if reference else '')
+
+        def floor(labels):
+            labels[4:16, 4:12, 3] = 2
+
+        vertices = np.array([[6., 4., 4.], [6.5, 4.5, 4.5], [5., 3., 3.], [8., 6., 8.]], np.float32)
+        world, soft = coupon(size, cells_per_element=edge, prony=PRONY, sliding=(2,), extra_labels=floor,
+                             pial=vertices + 3.5)
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers == 4})
+        soft.set_density('brain', [1040.])
+        soft.declare('brain', (6., 4., 4.), (4., 4., 4.))
+        return world
+
+    worlds = [make(False, 4), make(True, 1)]
+    cells = np.arange(np.prod(shape)).reshape(shape)
+    for step in range(129):
+        if step == 40:
+            fresh = make(False, 2)
+            snapshot = worlds[0].snapshot()
+            fresh.restore(snapshot)
+            assert fresh.snapshot() == snapshot
+            worlds.append(fresh)
+            assert _published_soft(fresh, step, True) == _published_soft(worlds[0], step, True)
+        target = (3., 4. + .01 * math.sin(step), 8.1)
+        cell = int(rng.choice(cells[5:15, 4:12, 4:12].ravel()))
+        bits = (1 << 64) - 1 if step % 7 == 0 else int(rng.bit_generator.random_raw())
+        for w in worlds:
+            w.soft.set_hold('brain', 1, (3., 4., 8.), target, .01)
+            if step == 1:
+                _slab(w, 5.5)
+            elif step == 2:
+                _slab(w, 8.)
+            elif step == 3:
+                w.grid.clear_solid({'kind': 'box', 'centre': [7., 5., 5.], 'half': [1.] * 3, 'axes': EYE}, None)
+            elif step == 4:
+                # Remove far-field support by editing a layer outside the declared domain.
+                w.grid.clear_solid({'kind': 'box', 'centre': [1.5, 4., 4.], 'half': [.5, 4., 4.], 'axes': EYE}, None)
+            elif step in (5, 6):
+                for c in cells[6:8, 6:8, 3].ravel():
+                    w.grid.set_owner(int(c), 9 if step == 5 else 0)
+            elif step == 80:
+                w.grid.set_journal_limit(1)
+                _slab(w, 3.5)
+                w.grid.set_journal_limit(65536)
+            elif step:
+                w.grid.clear(cell, bits)
+            w.tick()
+        baseline = worlds[0]
+        report = baseline.soft.report('brain')
+        if step == 1:
+            assert report['splitElements'] > 0
+        if step == 3:
+            assert report['elements'] < (8 // edge) ** 3
+        rows = _published_soft(baseline, step, step == 0)
+        if step == 0:
+            assert all(rows[k][1] for k in ('sourcePialBoundaryV1', 'deformation'))
+        for w in worlds[1:]:
+            assert w.snapshot() == baseline.snapshot(), step
+            assert w.digest() == baseline.digest(), step
+            assert _published_soft(w, step, step == 0) == rows, step
+            for key, values in baseline.soft.supports('brain').items():
+                assert values.tobytes() == w.soft.supports('brain')[key].tobytes(), (key, step)
+    print(f'[U2c] {seed=} {edge=} final {baseline.digest()}')
+
+
 def _threaded_run(workers, permute):
     """A 16^3-element block (several multigrid levels, many row chunks) with a clamped base, a hold, a contact row and
     Prony history, cut through by a slab mid-run; returns the digest, displacements and the last reports."""
@@ -493,15 +576,20 @@ def _threaded_run(workers, permute):
     return world.digest(), soft.nodes('brain')['u'], reports
 
 
-def test_worker_count_and_task_order_do_not_change_the_bytes():
+def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', '')
     digest, u, reports = _threaded_run(4, False)
     assert all(r['converged'] and r['residual'] <= 1e-8 for r in reports)
     assert reports[-1]['levels'] >= 3 and reports[-1]['splitElements'] > 0
     assert max(r['iterations'] for r in reports[2:]) < 60          # multigrid: tens of iterations, not hundreds
     assert reports[-1]['historyUsed'] >= 2                        # the warm start uses the recent solutions
-    for workers, permute in ((1, False), (2, False), (4, True), (3, True)):
-        other_digest, other_u, _ = _threaded_run(workers, permute)
-        assert other_digest == digest and np.array_equal(other_u, u), (workers, permute)
+    for reference in ('', 'soft-full-rebuild'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        for workers, permute in ((1, False), (2, False), (4, True), (3, True), (4, False)):
+            if not reference and (workers, permute) == (4, False):
+                continue
+            other_digest, other_u, _ = _threaded_run(workers, permute)
+            assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
 
 
 def test_mass_and_gravity_are_parameters_off_by_default():

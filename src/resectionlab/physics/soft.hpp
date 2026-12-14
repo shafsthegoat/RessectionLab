@@ -19,7 +19,11 @@
 // mean full-tissue modulus times its stiffness fraction (revision 4: per axis, extent fraction times the harmonic
 // mean of the slab area fractions, minimum over the axes; equal to the volume fraction for a slab, never above it).
 // Topology follows the grid's edit journal: only the elements of edited cells are re-split; a new piece takes the
-// history of the old piece that held its anchor (edits only clear material, so that parent is unique).
+// history of the old piece that held its anchor (edits only clear material, so that parent is unique). Face links,
+// supports and display embeddings use stable slots. Dense solver vectors and the archive keep canonical order.
+// When links and piece identities survive, the solver keeps its hierarchy topology. Numeric values are always
+// reassembled. RESECTIONLAB_REFERENCE_PATHS=soft-full-rebuild at world creation forces full grid resampling,
+// canonical renumbering and hierarchy rebuild on material changes. This execution choice is never archived.
 //
 // STEP. Unknowns per node: displacement u (mm) and velocity v (mm/s). Per tick, with the element rotations lagged
 // at u: (M / h^2 + K(R) + S) u' = f_rot + f_mem + f_ext + M / h^2 (u + h v) + M g + S t, solved to the declared
