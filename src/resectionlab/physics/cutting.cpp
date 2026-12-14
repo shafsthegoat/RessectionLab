@@ -1,6 +1,7 @@
 #include "cutting.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -183,6 +184,11 @@ void HandCut::load(Reader& r, std::uint32_t version) {
 
 Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
     if (!scene_ || !scene_->material()) invalid("the cutting family needs the material grid");
+    if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
+        std::string names = "," + std::string(paths) + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        globalPad_ = names.find(",cutting-global-pad,") != std::string::npos;
+    }
     materials_.assign(65536, CutMaterial());
     for (const auto& entry : scene_->label_table()) {
         auto& m = materials_[entry.label];
@@ -324,17 +330,28 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
     const auto& shape = scene_->shape();
     const auto& sp = scene_->spacing();
     const double h = std::min({sp.x, sp.y, sp.z});
-    // Soft-active cells move: widen the rest-frame search by the largest displacement of the regions.
+    // Soft-active cells move. S4: a local bound instead of the largest displacement of any region anywhere. Every
+    // deformed point of a soft element moves by at most the element's largest nodal displacement (a convex combination
+    // of its nodes), so its cells are searched within reach plus that bound (Soft::cells_near), beside the unpadded
+    // static rest-frame box. Every point the padded search found within reach is still found, in the same order
+    // (``RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad`` selects the padded search).
     double moved = 0.;
     std::vector<std::vector<std::int64_t>> gids;
+    const double cellReach = .5 * norm(Vec3{sp.x, sp.y, sp.z});
+    std::vector<std::int64_t> cells;
     if (soft) {
         for (std::size_t r = 0; r < soft->region_count(); ++r) {
             gids.push_back(soft->active(static_cast<int>(r)));
-            moved = std::max(moved, soft->report(static_cast<int>(r)).maxDisplacementMm);
+            if (globalPad_) moved = std::max(moved, soft->report(static_cast<int>(r)).maxDisplacementMm);
+        }
+        if (!globalPad_) {
+            std::vector<std::int64_t> near;
+            for (std::size_t r = 0; r < soft->region_count(); ++r)
+                if (!gids[r].empty()) soft->cells_near(static_cast<int>(r), segments, reach + cellReach, near);
+            for (auto cell : near)
+                if (grid.label(cell) && grid.mask(cell) && grid.owner(cell) == 0) cells.push_back(cell);
         }
     }
-    const double cellReach = .5 * norm(Vec3{sp.x, sp.y, sp.z});
-    std::vector<std::int64_t> cells;
     for (const auto& [a, b] : segments) {
         const Vec3 va = scene_->to_voxel(a), vb = scene_->to_voxel(b);
         const double pad = (reach + moved + cellReach) / h + 1.;

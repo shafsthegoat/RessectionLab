@@ -261,6 +261,12 @@ public:
     std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,
                               int iterations = 32, double tolerance = 1e-9) const;
     std::vector<ElementStrain> strains(int region) const;
+    // Source cells (unsorted) of the active elements whose rest centre lies within ``reach`` plus the element's largest
+    // nodal displacement of a segment: every deformed point of an element moves by at most that (a convex combination
+    // of its nodes), so this holds every cell with a point within ``reach`` - cell reach (S4, the cutting family's
+    // local gather; ``reach`` includes the cell reach).
+    void cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach,
+                    std::vector<std::int64_t>& out) const;
     const RegionReport& report(int region) const;
     const ExposureLedger& exposure(int region) const;
     std::uint64_t unconverged_ticks(int region) const;

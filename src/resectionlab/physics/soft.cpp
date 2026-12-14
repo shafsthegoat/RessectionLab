@@ -3004,6 +3004,44 @@ std::vector<ElementStrain> Soft::strains(int region) const {
     return out;
 }
 
+void Soft::cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach,
+                      std::vector<std::int64_t>& out) const {
+    const auto& R = region_at(impl_->regions, region);
+    if (!R.topoValid || R.u.size() != 3 * R.nodeRest.size()) return;
+    const auto& sh = scene_->shape();
+    const auto distance = [&](Vec3 p) {
+        double best = std::numeric_limits<double>::infinity();
+        for (const auto& [a, b] : segments) {
+            const Vec3 d = b - a;
+            const double dd = physics::dot(d, d);
+            const double t = dd > 0. ? std::clamp(physics::dot(p - a, d) / dd, 0., 1.) : 0.;
+            best = std::min(best, norm(p - a - d * t));
+        }
+        return best;
+    };
+    // The element's half diagonal (rest frame): its cells' centres lie within it of the element centre.
+    const double half = .5 * norm(scene_->to_ras(Vec3{double(R.s), double(R.s), double(R.s)}) - scene_->to_ras(Vec3{}));
+    std::size_t p = 0;
+    while (p < R.pieces.size()) {
+        const auto gid = R.pieces[p].gid;
+        // Every deformed sample of the element moves by at most its largest nodal displacement (a convex combination).
+        double moved = 0.;
+        for (; p < R.pieces.size() && R.pieces[p].gid == gid; ++p)
+            for (auto n : R.pieces[p].nodes) {
+                const auto i = 3 * static_cast<std::size_t>(n);
+                moved = std::max(moved, std::sqrt(R.u[i] * R.u[i] + R.u[i + 1] * R.u[i + 1] + R.u[i + 2] * R.u[i + 2]));
+            }
+        const auto e = Impl::eijk(R, gid);
+        const Vec3 centre = scene_->to_ras({(e[0] + .5) * R.s - .5, (e[1] + .5) * R.s - .5, (e[2] + .5) * R.s - .5});
+        if (distance(centre) > reach + moved + half) continue;
+        for (std::int64_t i = e[0] * R.s; i < std::min(sh[0], (e[0] + 1) * R.s); ++i)
+            for (std::int64_t j = e[1] * R.s; j < std::min(sh[1], (e[1] + 1) * R.s); ++j)
+                for (std::int64_t k = e[2] * R.s; k < std::min(sh[2], (e[2] + 1) * R.s); ++k)
+                    if (distance(scene_->to_ras(Vec3{double(i), double(j), double(k)})) <= reach + moved)
+                        out.push_back((i * sh[1] + j) * sh[2] + k);
+    }
+}
+
 const RegionReport& Soft::report(int region) const { return region_at(impl_->regions, region).report; }
 const ExposureLedger& Soft::exposure(int region) const { return region_at(impl_->regions, region).exposure; }
 std::uint64_t Soft::unconverged_ticks(int region) const { return region_at(impl_->regions, region).unconverged; }

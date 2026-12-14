@@ -173,6 +173,7 @@ public:
     const Timing& timing() const { return timing_; }
 
 private:
+    bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
     struct Point {
         std::int64_t cell = 0;
         int sub = 0;
