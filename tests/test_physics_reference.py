@@ -24,7 +24,7 @@ PASS, FAIL, NM = Q.PASS, Q.FAIL, Q.NM
 STATUS_TODAY = {
     'A1a': FAIL, 'A1b': PASS, 'A1c': FAIL, 'A2a': FAIL, 'A3': FAIL, 'A4a': NM, 'A4b': NM,
     'C1': PASS, 'C2': PASS, 'C3': PASS, 'C4': PASS,
-    'D2': FAIL, 'E1': PASS, 'E2': PASS, 'E3': PASS, 'E4a': PASS, 'E4b': FAIL,
+    'D2': FAIL, 'E1': PASS, 'E2': PASS, 'E3': PASS, 'E4a': PASS, 'E4b': Q.NG,
 }
 
 

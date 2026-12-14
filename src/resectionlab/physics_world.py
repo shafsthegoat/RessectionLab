@@ -759,6 +759,9 @@ def hands_from_engine(engine):
 # (value, provenance). Evidence levels follow manifests/physics-reference-cases-v1.json (amendment ``wetFieldDec14``).
 # The class pressures and the heart-to-site height come from the start when it declares them (its vesselBleedingV1
 # parameters and patientPosition), keeping their own provenance; the values here are the declared fallbacks.
+# Q3 (manifest amendment ``q3SealDec14``): relative least squares of S / r_i against the three E4a group means at 35 N
+# (mbar -> N/mm^2: x 1e-4): S = sum a_i / sum a_i^2, a_i = 1 / (r_i P_i). The fit is in tests/test_physics_fluid.py.
+SEAL_STRENGTH_N_PER_MM = .0530847
 FLUID_PARAMETERS = {
     'bloodDensityKgPerM3': (1060., 'fixture constant of E2/E3 (manifest), not verified in this task'),
     'bloodViscosityPaS': (.0035, 'fixture constant of E2/E3 (manifest; Newtonian, outside the Pries 1994 microvessel '
@@ -795,8 +798,11 @@ FLUID_PARAMETERS = {
                                         'protein denaturation (recalled, source not opened in this task)'),
     'arrheniusActivationJPerMol': (2.577e5, 'unverified-secondary: activation energy paired with '
                                             'arrheniusFrequencyPerS (recalled, not opened)'),
-    'sealStrengthNPerMm': (290.5e2 * 1e-6 * 1.75, 'calibrated on E4a only (Kirschbaum 2016, 1-6 mm, 35 N: 290.5 mbar at '
-                                                  'the 3.5 mm mid calibre, Laplace P = S / r); E4b held out'),
+    'sealStrengthNPerMm': (SEAL_STRENGTH_N_PER_MM, 'calibrated on E4a only (Kirschbaum 2016, 35 N, all three calibre '
+                                                   'groups at their mid calibres 3.5, 9.5 and 15 mm, least squares on '
+                                                   'the relative errors of Laplace P = S / r: +4.4, +3.4, -8.9 %; group '
+                                                   'values 0.0508-0.0583, SE about 3 %; 0.0474 with 1/r-weighted '
+                                                   'calibres); E4b held out'),
     'irrigationMaxMlPerMin': (10., ASSUMED + ': full irrigation flow of an instrument without its own number'),
 }
 VESSEL_KINDS = {'artery': 1, 'vein': 2, 'sinus': 2}

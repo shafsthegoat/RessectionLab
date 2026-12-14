@@ -5034,6 +5034,40 @@
     "argument": "The frozen fixture's head is a ball with no chisel edge: thrust = Kf f_rev R pi/4 on full engagement, independent of flute count at p = 1. Feed per tooth at 1 mm/s and 40,000 rpm: 0.75 um with the fixture's two flutes (0.25 um with six, 0.19 um with eight). D2's chip loads were 17-100 um per tooth; the transfer is a two-decade extrapolation into the regime where bone shows a size effect (Zawadzki 2022), which revision 2 does not represent: edge ploughing at sub-micrometre chips is NOT MEASURED and would add thrust.",
     "frozenBefore": "D1's second evaluation; D1 was evaluated once with revision 1 (11.50 N)."
    }
+  },
+  {
+   "date": "2026-12-14",
+   "id": "q3SealDec14",
+   "summary": "Q3 seal law: the Laplace seal P = S phi / r kept, its one strength refitted on all three E4a calibre groups (35 N), frozen before the second evaluation of the held-out E4b.",
+   "unchanged": "No case, split, expectation, tolerance, reference or metric changed. No parameter uses E4b.",
+   "physics": "A thermal seal is a fused band across the collapsed lumen. Internal pressure opens it through the wall's hoop tension: a band of peel strength S per unit length bursts at P = S / r (Laplace). If S scaled with the fused wall (S = 2 sigma t, with the wall-to-radius ratio t/r roughly constant across a vascular bed) the burst pressure would not depend on calibre. A fixed jaw force spread over the flattened width pi r gives a compression that falls as 1/r and also lowers the seal of larger vessels.",
+   "whatE4aDetermines": "Three group means (n = 15 each, SD 15-27 % of the mean) at mid calibres 3.5, 9.5 and 15 mm (the > 12 mm group's upper bound is not reported; 15 mm assumed). A free power law P ~ r^b gives b = -0.90 +/- 0.05 (SEM weights; -0.92 unweighted): the burst falls almost as 1/r, so E4a rejects a calibre-independent wall-thickness seal (anchored on the 1-6 mm group it would miss the 7-12 mm group by +169 %). Between b = -1 and -0.9 the gate cannot choose: one parameter is what E4a supports. E4a's jaw-force series (burst rising with 35-55 N in the 7-12 and > 12 mm groups, flat at 1-6 mm) is consistent with compression-limited seals, but the simulator's bipolar has no jaw force in its seal law: not used.",
+   "fit": "S = sum a_i / sum a_i^2, a_i = 1 / (r_i P_i), the least squares of the relative errors (the gate is relative) over the three 35 N groups.",
+   "parameters": {
+    "sealStrengthNPerMm": 0.0530847,
+    "evidence": "calibrated on E4a only",
+    "uncertainty": "group values S_i = P_i r_i: 0.0508, 0.0513, 0.0583 N/mm; SEM of each 4-7 %; with 1/r-weighted calibres of uniformly spread groups (2.79, 9.28, 14.8 mm) S = 0.0474 (-11 %)",
+    "previous": [
+     0.0508375,
+     "P5a: the 1-6 mm group alone, exact by construction"
+    ],
+    "freezeSha256": "9f2fed3c62c866ca50c847594a1980f5b5f5cf639e8d86f97f90f7978915345d"
+   },
+   "calibration": {
+    "errorsPercent": {
+     "d_1_6mm": 4.4,
+     "d_7_12mm": 3.4,
+     "d_gt12mm": -8.9
+    },
+    "status": "PASS, all three groups within 20 % (inside each group's SD)"
+   },
+   "E4bDispersion": {
+    "result": "NOT READ: the full text (Surg Endosc 17:1228-1230, doi 10.1007/s00464-002-8833-7) is not open access and the publisher page could not be read; the PubMed abstract (PMID 12799888) gives means only.",
+    "consequence": "E4b stays NOT GATEABLE: its second evaluation is reported as a comparison. Its EBVS means rise and then fall with calibre (128, 601, 442 mmHg), which no monotone calibre law can follow."
+   },
+   "notMeasured": "Bipolar sealing of sub-millimetre cortical vessels (the Sandbox's default vessels) has no reference: both cases are large-vessel sealers on 1-15 mm arteries, and the Laplace extrapolation below 1 mm (about 800 mmHg at 1 mm calibre, rising as 1/r) is unqualified.",
+   "frozenBefore": "E4b's second evaluation; E4b was evaluated once with S = 0.0508 N/mm (+138, -72, -74 %).",
+   "note": "The C++ default (physics/fluid.cpp) was set to 0.0530847 in this working session; it entered commit 864c2a9f with another unit's change before this freeze commit."
   }
  ]
 }

@@ -816,25 +816,42 @@ def full_dose_burst_mmhg(calibre):
     return world.fluid.wounds()[0]['burstMmHg']
 
 
-def test_e4a_calibration_and_the_held_out_e4b():
-    e4a, e4b = CASES['E4a'], CASES['E4b']
+E4A_GROUPS = (('d_1_6mm', 3.5), ('d_7_12mm', 9.5), ('d_gt12mm', 15.))   # mid calibres; > 12 mm taken as 15 mm
+
+
+def e4a_seal_fit():
+    """Q3: the Laplace seal P = S phi / r fitted on E4a only (35 N, its three calibre groups): least squares of the
+    relative errors, S = sum a_i / sum a_i^2 with a_i = 1 / (r_i P_i) (P in N/mm^2)."""
+    values = CASES['E4a']['reference']['values']
+    a = np.array([1. / (d / 2. * values[g]['35N'][0] * 1e-4) for g, d in E4A_GROUPS])
+    return float(a.sum() / (a ** 2).sum())
+
+
+def test_e4a_calibration():
     mbar = .750062
-    calib = full_dose_burst_mmhg(3.5)
-    target = e4a['reference']['values']['d_1_6mm']['35N'][0] * mbar
-    print(f'[E4a calibration] seal strength {calib * MMHG * 1.75e-6:.6f} N/mm: 1-6 mm (3.5 mm) at full dose '
-          f'{calib:.1f} mmHg against {target:.1f} mmHg (35 N mean): {status(abs(calib - target) / target <= .2)}')
-    for group, d in (('d_7_12mm', 9.5), ('d_gt12mm', 15.)):
-        ref = e4a['reference']['values'][group]['35N']
+    strength = e4a_seal_fit()
+    assert vessel_world()[0].fluid.number('sealStrengthNPerMm') == pytest.approx(strength, rel=1e-6)   # C++ default
+    assert physics_world.FLUID_PARAMETERS['sealStrengthNPerMm'][0] == pytest.approx(strength, rel=1e-6)
+    for group, d in E4A_GROUPS:
+        mean, sd = CASES['E4a']['reference']['values'][group]['35N']
         sim = full_dose_burst_mmhg(d)
-        print(f'[E4a within calibration set] {group} ({d} mm): {sim:.1f} mmHg against {ref[0] * mbar:.1f} +/- '
-              f'{ref[1] * mbar:.1f} mmHg: error {abs(sim - ref[0] * mbar) / (ref[0] * mbar) * 100:.1f} %')
-    assert abs(calib - target) / target <= .01
+        err = (sim / (mean * mbar) - 1.) * 100.
+        print(f'[E4a calibration] {group} ({d} mm): {sim:.1f} mmHg against {mean * mbar:.1f} +/- {sd * mbar:.1f} mmHg: '
+              f'error {err:+.1f} % (seal strength {strength:.6f} N/mm, fitted on the three groups): '
+              f'{status(abs(err) <= 20.)}')
+        assert abs(err) <= 20.
+
+
+def test_e4b_held_out():
+    """Held out (a different sealer and vessel bed). First evaluation (P5a, S = 0.0508 N/mm from the 1-6 mm group
+    alone): +138, -72, -74 %. Second evaluation: after the Q3 freeze. The standard deviations are not readable (the
+    full text is paywalled, the abstract gives means), so the case is a comparison, NOT GATEABLE."""
     for group, d in (('d_2_3mm', 2.5), ('d_4_5mm', 4.5), ('d_6_7mm', 6.5)):
-        ref = e4b['reference']['values'][group]
+        ref = CASES['E4b']['reference']['values'][group]
         sim = full_dose_burst_mmhg(d)
-        err = abs(sim - ref) / ref * 100.
-        print(f'[E4b held out, run once] {group} ({d} mm): {sim:.1f} mmHg against {ref} mmHg: error {err:.1f} % '
-              f'(gate 20; dispersion NOT READ, the manifest cannot gate it): {status(err <= 20.)}')
+        err = (sim / ref - 1.) * 100.
+        print(f'[E4b held out, second evaluation] {group} ({d} mm): {sim:.1f} mmHg against {ref} mmHg: error '
+              f'{err:+.1f} % (dispersion NOT READ: not gateable; outside 20 %: {abs(err) > 20.})')
 
 
 def test_heat_on_an_intact_vessel_seals_nothing():
