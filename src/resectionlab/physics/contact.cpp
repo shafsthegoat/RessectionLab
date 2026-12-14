@@ -1,0 +1,962 @@
+#include "contact.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+#include "soft.hpp"
+#include "tools.hpp"
+
+namespace resectionlab::physics {
+
+namespace {
+
+constexpr double INF = std::numeric_limits<double>::infinity();
+constexpr double SWEEP_CHUNK_MM = 1.;   // travel of the farthest tool point per gathered chunk of the sweep
+// Sub-sample bit masks (s = (a*4 + b)*4 + c): b == 0, b == 3, c == 0, c == 3.
+constexpr std::uint64_t B0 = 0x000F000F000F000Full, B3 = B0 << 12;
+constexpr std::uint64_t C0 = 0x1111111111111111ull, C3 = C0 << 3;
+
+double now_ms() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+[[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument("PHYSICS_CONTACT_INVALID: " + what); }
+
+Vec3 perpendicular(Vec3 d) {
+    const Vec3 axis = std::fabs(d.x) < .9 ? Vec3{1., 0., 0.} : Vec3{0., 1., 0.};
+    const Vec3 p = cross(d, axis);
+    const double n = norm(p);
+    return n > 0. ? p * (1. / n) : Vec3{0., 0., 1.};
+}
+
+double point_segment(Vec3 p, Vec3 a, Vec3 d) {
+    const double dd = dot(d, d);
+    const double t = dd > 0. ? std::clamp(dot(p - a, d) / dd, 0., 1.) : 0.;
+    return norm(p - a - t * d);
+}
+
+double segment_distance(Vec3 a0, Vec3 a1, Vec3 b0, Vec3 b1) {
+    const Vec3 u = a1 - a0, v = b1 - b0, w = b0 - a0, n = cross(u, v);
+    const double nn = dot(n, n);
+    if (nn > 0.) {
+        const double s = dot(cross(w, v), n), t = dot(cross(w, u), n);
+        if (s >= 0. && s <= nn && t >= 0. && t <= nn) return std::abs(dot(w, n)) / std::sqrt(nn);
+    }
+    return std::min({point_segment(a0, b0, v), point_segment(a1, b0, v), point_segment(b0, a0, u),
+                     point_segment(b1, a0, u)});
+}
+
+double angle_between(Quat a, Quat b) {
+    const double d = std::fabs(dot(unit(a), unit(b)));
+    return 2. * std::acos(std::min(1., d));
+}
+
+bool same(const Pose& a, const Pose& b) {
+    return a.position.x == b.position.x && a.position.y == b.position.y && a.position.z == b.position.z &&
+           a.quaternion.x == b.quaternion.x && a.quaternion.y == b.quaternion.y && a.quaternion.z == b.quaternion.z &&
+           a.quaternion.w == b.quaternion.w;
+}
+
+double number(const NumericMap& map, const char* key, double fallback) {
+    for (const auto& [k, v] : map)
+        if (k == key) return v;
+    return fallback;
+}
+
+// The bounding capsule of a solid (a tube's: its axis and outer radius).
+struct Cover {
+    Vec3 a, b;
+    double radius;
+};
+
+double reach_of(const std::vector<ToolSolid>& solids, Vec3 origin) {
+    double reach = 0.;
+    for (const auto& s : solids)
+        reach = std::max({reach, norm(s.a - origin) + s.radius, norm(s.b - origin) + s.radius});
+    return reach;
+}
+
+double min_radius(const std::vector<ToolSolid>& solids) {
+    double r = INF;
+    for (const auto& s : solids) r = std::min(r, s.inner > 0. ? std::min(s.radius - s.inner, s.radius) : s.radius);
+    return r;
+}
+
+void write_pose(Writer& w, const Pose& p) {
+    w.vec3(p.position);
+    w.quat(p.quaternion);
+}
+Pose read_pose(Reader& r) {
+    Pose p;
+    p.position = r.vec3();
+    p.quaternion = r.quat();
+    return p;
+}
+
+}  // namespace
+
+Coupling coupling_of(const InstrumentEntry* entry) {
+    Coupling c;
+    if (!entry) return c;
+    c.stiffness = number(entry->numbers, "couplingStiffnessNPerMm", c.stiffness);
+    c.forceCap = number(entry->numbers, "couplingForceCapN", c.forceCap);
+    c.rotStiffness = number(entry->numbers, "couplingRotationalStiffnessNmmPerRad", c.rotStiffness);
+    c.torqueCap = number(entry->numbers, "couplingTorqueCapNmm", c.torqueCap);
+    if (!(c.stiffness > 0.) || !(c.forceCap >= 0.) || !(c.rotStiffness > 0.) || !(c.torqueCap >= 0.) ||
+        !std::isfinite(c.stiffness + c.forceCap + c.rotStiffness + c.torqueCap))
+        invalid("coupling of " + entry->id);
+    return c;
+}
+
+// --- solids ---------------------------------------------------------------------------------------------------------
+double clearance(const ToolSolid& s, Vec3 p, Vec3* normal) {
+    if (!s.tube) {
+        const Vec3 d = s.b - s.a;
+        const double dd = dot(d, d);
+        const double t = dd > 0. ? std::clamp(dot(p - s.a, d) / dd, 0., 1.) : 0.;
+        const Vec3 v = p - (s.a + t * d);
+        const double dist = norm(v);
+        if (normal) *normal = dist > 1e-12 ? v * (1. / dist) : (dd > 0. ? perpendicular(d * (1. / std::sqrt(dd))) : Vec3{0., 0., 1.});
+        return dist - s.radius;
+    }
+    const Vec3 axis = s.b - s.a;
+    const double L = norm(axis);
+    const Vec3 u = axis * (1. / L);
+    const Vec3 w = p - s.a;
+    const double t = dot(w, u);
+    const Vec3 radial = w - t * u;
+    const double rho = norm(radial);
+    const Vec3 er = rho > 1e-12 ? radial * (1. / rho) : perpendicular(u);
+    // Radial distance outside the wall (outer face, or the bore's face when open).
+    double dx = rho - s.radius;
+    Vec3 nx = er;
+    if (s.inner > 0. && s.inner - rho > dx) {
+        dx = s.inner - rho;
+        nx = -1. * er;
+    }
+    const double below = -t, beyond = t - L;
+    const double dy = std::max(below, beyond);
+    const Vec3 ny = beyond >= below ? u : -1. * u;
+    double out;
+    Vec3 n;
+    if (dx > 0. && dy > 0.) {
+        out = std::hypot(dx, dy);
+        n = (dx * nx + dy * ny) * (1. / out);
+    } else if (dx > 0.) {
+        out = dx;
+        n = nx;
+    } else if (dy > 0.) {
+        out = dy;
+        n = ny;
+    } else {
+        out = std::max(dx, dy);
+        n = dx > dy ? nx : ny;
+    }
+    if (normal) *normal = n;
+    return out;
+}
+
+std::vector<ToolSolid> tool_solids(const ToolShape& shape, const Pose& pose, double aperture) {
+    std::vector<ToolSolid> out;
+    const bool exact = shape.flatTube || shape.suctionMouth;
+    const auto capsules = posed(shape, pose, aperture);
+    for (std::size_t i = 0; i < capsules.size(); ++i) {
+        // An exact tube is the working end's geometry: it replaces the working parts' capsule cover.
+        if (exact && shape.parts[i].role == Role::Working) continue;
+        out.push_back({false, capsules[i].a, capsules[i].b, capsules[i].radius, 0.});
+    }
+    for (const auto& tube : {shape.flatTube, shape.suctionMouth}) {
+        if (!tube) continue;
+        // The lumen of an open bore is closed for contact: without aspiration (a later unit) tissue does not enter it,
+        // and a sub-sample surface slips around a wall thinner than its spacing.
+        const auto t = posed(*tube, pose);
+        out.push_back({true, t.start, t.end, t.outerRadius, 0.});
+    }
+    return out;
+}
+
+// --- state ----------------------------------------------------------------------------------------------------------
+void HandContact::save(Writer& w) const {
+    w.boolean(tracking);
+    w.str(instrument);
+    write_pose(w, actual);
+    w.vec3(softForce);
+    w.vec3(softTorque);
+    w.f64(stiffnessEstimate);
+    w.f64(lastPush);
+    w.vec3(lastPosition);
+    w.boolean(lastPushValid);
+    w.u64(movedTick);
+    w.vec3(force);
+    w.vec3(torque);
+    w.vec3(offset);
+    w.f64(offsetAngle);
+    w.u8(static_cast<std::uint8_t>(contact | limited << 1 | stiff << 2 | soft << 3 | tool << 4 | budgetHit << 5));
+    w.u32(classes);
+    w.f64(deepestStiffMm);
+    w.u32(static_cast<std::uint32_t>(rows));
+    w.u32(static_cast<std::uint32_t>(mergedRows));
+    w.f64(movedMm);
+}
+
+void HandContact::load(Reader& r) {
+    tracking = r.boolean();
+    instrument = r.str();
+    actual = read_pose(r);
+    softForce = r.vec3();
+    softTorque = r.vec3();
+    stiffnessEstimate = r.f64();
+    lastPush = r.f64();
+    lastPosition = r.vec3();
+    lastPushValid = r.boolean();
+    movedTick = r.u64();
+    force = r.vec3();
+    torque = r.vec3();
+    offset = r.vec3();
+    offsetAngle = r.f64();
+    const auto bits = r.u8();
+    if (bits >> 6) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact flags");
+    contact = bits & 1;
+    limited = bits >> 1 & 1;
+    stiff = bits >> 2 & 1;
+    soft = bits >> 3 & 1;
+    tool = bits >> 4 & 1;
+    budgetHit = bits >> 5 & 1;
+    classes = r.u32();
+    deepestStiffMm = r.f64();
+    rows = static_cast<std::int32_t>(r.u32());
+    mergedRows = static_cast<std::int32_t>(r.u32());
+    movedMm = r.f64();
+}
+
+Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
+    if (!scene_ || !scene_->material()) invalid("the contact family needs the material grid");
+    for (const auto& entry : scene_->instruments()) (void)coupling_of(&entry);   // refuse a bad coupling at build
+}
+
+void Contact::set_parameters(const ContactParameters& p) {
+    if (!(p.stiffToleranceMm > 0. && p.stiffToleranceMm <= .1) || !(p.rowMarginMm >= 0.) || !(p.searchMarginMm > 0.) ||
+        !(p.penaltyCoefficient > 0.) || p.rowBudget < 1 || !(p.recentreMm >= 0.) || !(p.regionHalfMm.x > 0.) ||
+        !(p.regionHalfMm.y > 0.) || !(p.regionHalfMm.z > 0.) ||
+        !std::isfinite(p.rowMarginMm + p.searchMarginMm + p.penaltyCoefficient + p.recentreMm + p.regionHalfMm.x +
+                       p.regionHalfMm.y + p.regionHalfMm.z))
+        invalid("parameters");
+    params_ = p;
+}
+
+Pose Contact::tool_pose(const Hand& hand, int slot) const {
+    const auto& c = hands_.at(static_cast<std::size_t>(slot));
+    return c.tracking && hand.inserted && c.instrument == hand.instrument ? c.actual : hand.pose();
+}
+
+const std::vector<Contact::RowSource>& Contact::row_sources(int region) const {
+    static const std::vector<RowSource> none;
+    return region >= 0 && static_cast<std::size_t>(region) < sources_.size() ? sources_[static_cast<std::size_t>(region)]
+                                                                            : none;
+}
+
+void Contact::save(Writer& w) const {
+    w.f64(params_.stiffToleranceMm);
+    w.f64(params_.rowMarginMm);
+    w.f64(params_.searchMarginMm);
+    w.f64(params_.penaltyCoefficient);
+    w.i64(params_.rowBudget);
+    w.boolean(params_.autoRegion);
+    w.vec3(params_.regionHalfMm);
+    w.f64(params_.recentreMm);
+    for (const auto& h : hands_) h.save(w);
+    w.boolean(boxDeclared_);
+    w.vec3(boxCentre_);
+    w.u64(ownsRows_.size());
+    for (auto o : ownsRows_) w.boolean(o);
+}
+
+void Contact::load(Reader& r, std::uint32_t version) {
+    if (version != VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
+    ContactParameters p;
+    p.stiffToleranceMm = r.f64();
+    p.rowMarginMm = r.f64();
+    p.searchMarginMm = r.f64();
+    p.penaltyCoefficient = r.f64();
+    p.rowBudget = r.i64();
+    p.autoRegion = r.boolean();
+    p.regionHalfMm = r.vec3();
+    p.recentreMm = r.f64();
+    std::array<HandContact, 2> hands;
+    for (auto& h : hands) h.load(r);
+    const bool declared = r.boolean();
+    const Vec3 centre = r.vec3();
+    std::vector<bool> owns(r.count(1));
+    for (std::size_t i = 0; i < owns.size(); ++i) owns[i] = r.boolean();
+    params_ = p;
+    hands_ = hands;
+    boxDeclared_ = declared;
+    boxCentre_ = centre;
+    ownsRows_ = owns;
+}
+
+void Contact::restored(World&) {
+    activeGids_.clear();
+    sources_.clear();
+    ranges_.clear();
+    timing_ = Timing();
+}
+
+// --- the tick -------------------------------------------------------------------------------------------------------
+bool Contact::soft_active(std::int64_t cell, int region, const Soft& soft, const MaterialGrid& grid) const {
+    const auto& in = soft.region_input(region);
+    const auto label = grid.label(cell);
+    if (!std::binary_search(in.labels.begin(), in.labels.end(), label)) return false;
+    const auto& gids = activeGids_[static_cast<std::size_t>(region)];
+    if (gids.empty()) return false;
+    const auto ijk = grid.index(cell);
+    const auto s = static_cast<std::int64_t>(in.cellsPerElement);
+    const auto& shape = scene_->shape();
+    const std::int64_t Ej = (shape[1] + s - 1) / s, Ek = (shape[2] + s - 1) / s;
+    const std::int64_t gid = (ijk[0] / s * Ej + ijk[1] / s) * Ek + ijk[2] / s;
+    return std::binary_search(gids.begin(), gids.end(), gid);
+}
+
+bool Contact::any_soft_active(std::int64_t cell, const Soft* soft, const MaterialGrid& grid) const {
+    if (!soft) return false;
+    for (std::size_t r = 0; r < activeGids_.size(); ++r)
+        if (soft_active(cell, static_cast<int>(r), *soft, grid)) return true;
+    return false;
+}
+
+std::vector<std::int64_t> Contact::cells_near(const std::vector<std::pair<Vec3, Vec3>>& segments,
+                                              const std::vector<double>& radii, const std::array<std::int64_t, 6>* clip) const {
+    const auto& shape = scene_->shape();
+    const auto& sp = scene_->spacing();
+    const double h = std::min({sp.x, sp.y, sp.z});
+    const auto& labels = scene_->labels();
+    std::vector<std::int64_t> out;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const auto [a, b] = segments[i];
+        const double r = radii[i];
+        const double length = norm(b - a);
+        const double stride = std::max(h, r);
+        const int steps = static_cast<int>(std::ceil(length / stride));
+        const double extent = (r + .5 * stride) / h + 1.;   // voxels around each station
+        for (int k = 0; k <= steps; ++k) {
+            const Vec3 p = steps ? a + (b - a) * (static_cast<double>(k) / steps) : a;
+            const Vec3 v = scene_->to_voxel(p);
+            std::array<std::int64_t, 3> lo, hi;
+            const double c[3] = {v.x, v.y, v.z};
+            bool empty = false;
+            for (int ax = 0; ax < 3; ++ax) {
+                lo[ax] = std::max<std::int64_t>(clip ? (*clip)[ax] : 0, static_cast<std::int64_t>(std::floor(c[ax] - extent)));
+                hi[ax] = std::min<std::int64_t>(clip ? (*clip)[3 + ax] : shape[ax] - 1,
+                                                static_cast<std::int64_t>(std::ceil(c[ax] + extent)));
+                if (lo[ax] > hi[ax]) empty = true;
+            }
+            if (empty) continue;
+            for (auto x = lo[0]; x <= hi[0]; ++x)
+                for (auto y = lo[1]; y <= hi[1]; ++y)
+                    for (auto z = lo[2]; z <= hi[2]; ++z) {
+                        const std::int64_t cell = (x * shape[1] + y) * shape[2] + z;
+                        if (labels[static_cast<std::size_t>(cell)]) out.push_back(cell);
+                    }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vector<ToolSolid>& solids,
+                                                    double travel) const {
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto* soft = world.find<Soft>();
+    const double margin = travel + params_.stiffToleranceMm + .25;
+    std::vector<std::pair<Vec3, Vec3>> segments;
+    std::vector<double> radii;
+    for (const auto& s : solids) {
+        segments.emplace_back(s.a, s.b);
+        radii.push_back(s.radius + margin);
+    }
+    std::vector<Sample> out;
+    for (const auto cell : cells_near(segments, radii, nullptr)) {
+        const auto bits = grid.mask(cell);
+        if (!bits || grid.owner(cell) != 0 || any_soft_active(cell, soft, grid)) continue;
+        const int cls = grid.material_class(cell);
+        for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
+            if (!(bits >> sub & 1u)) continue;
+            const Vec3 p = grid.sample_centre(cell, sub);
+            std::uint32_t mask = 0;
+            for (std::size_t i = 0; i < solids.size(); ++i)
+                if (i >= 32 || point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i])
+                    mask |= i >= 32 ? ~0u : 1u << i;
+            if (mask) out.push_back({p, cls, mask});
+        }
+    }
+    return out;
+}
+
+Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
+                              const std::vector<ToolSolid>* other) const {
+    Probe p;
+    Vec3 sum;
+    for (const auto& s : stiff) {
+        double best = INF;
+        Vec3 normal;
+        for (std::size_t i = 0; i < solids.size(); ++i) {
+            if (i < 32 && !(s.solids >> i & 1u)) continue;
+            const auto& solid = solids[i];
+            Vec3 n;
+            const double c = clearance(solid, s.p, &n);
+            if (c < best) {
+                best = c;
+                normal = n;
+            }
+        }
+        if (best < 0.) {
+            p.depth = std::max(p.depth, -best);
+            sum = sum + normal * best;   // -depth * outward normal: the direction that frees the tool
+        }
+        if (best < params_.stiffToleranceMm && s.cls >= 0) p.classes |= 1u << static_cast<unsigned>(s.cls);
+        p.nearest = std::min(p.nearest, best);
+    }
+    const double n = norm(sum);
+    p.normal = n > 0. ? sum * (1. / n) : Vec3{};
+    if (other)
+        for (const auto& a : solids)
+            for (const auto& b : *other)
+                p.toolGap = std::min(p.toolGap, segment_distance(a.a, a.b, b.a, b.b) - a.radius - b.radius);
+    return p;
+}
+
+bool Contact::admissible(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
+                         const std::vector<ToolSolid>* other, double allowed, double allowedTool) const {
+    for (const auto& s : stiff)
+        for (std::size_t i = 0; i < solids.size(); ++i) {
+            if (i < 32 && !(s.solids >> i & 1u)) continue;
+            if (clearance(solids[i], s.p, nullptr) < -allowed) return false;
+        }
+    if (other)
+        for (const auto& a : solids)
+            for (const auto& b : *other)
+                if (segment_distance(a.a, a.b, b.a, b.b) - a.radius - b.radius < allowedTool - 1e-12) return false;
+    return true;
+}
+
+Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, const Pose& target,
+                    const std::vector<Sample>& stiff, const std::vector<ToolSolid>* other, HandContact& c,
+                    std::int64_t* substeps, bool* stopped) const {
+    *stopped = false;
+    const auto start_solids = tool_solids(shape, from, aperture);
+    const Probe start = probe(start_solids, stiff, other);
+    const double allowed = std::max(params_.stiffToleranceMm, start.depth);
+    const double allowedTool = std::min(0., start.toolGap);
+    const double rmin = min_radius(start_solids);
+    const double step = std::min(.25 * rmin, .1);
+    const double reach = reach_of(start_solids, from.position);
+    const double travel = norm(target.position - from.position) + reach * angle_between(from.quaternion, target.quaternion);
+    const int n = std::max(1, static_cast<int>(std::ceil(travel / step)));
+    auto ok = [&](const Pose& pose, Probe* out) {
+        *out = probe(tool_solids(shape, pose, aperture), stiff, other);
+        return out->depth <= allowed && out->toolGap >= allowedTool - 1e-12;
+    };
+    auto fits = [&](const Pose& pose) { return admissible(tool_solids(shape, pose, aperture), stiff, other, allowed, allowedTool); };
+    auto between = [&](const Pose& a, double f) {
+        Pose p;
+        p.position = a.position + (target.position - a.position) * f;
+        p.quaternion = turn_toward(a.quaternion, target.quaternion, angle_between(a.quaternion, target.quaternion) * f).q;
+        return p;
+    };
+    Pose cur = from;
+    bool diverged = false;
+    for (int k = 1; k <= n; ++k) {
+        ++*substeps;
+        const int remain = n - k + 1;
+        const Pose cand = !diverged && k == n ? target : between(cur, 1. / remain);
+        if (fits(cand)) {
+            cur = cand;
+            continue;
+        }
+        Probe pr;
+        ok(cand, &pr);
+        diverged = true;
+        if (pr.toolGap < allowedTool - 1e-12) c.tool = true;
+        if (pr.depth > allowed) c.stiff = true;
+        if (pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed && any_nonzero(pr.normal)) {
+            // Slide: drop the motion into the contact normal, keep the tangential rest (no friction in this unit).
+            const Vec3 delta = cand.position - cur.position;
+            const double into = dot(delta, pr.normal);
+            if (into < 0.) {
+                const Vec3 tangential = delta - into * pr.normal;
+                const Pose turned{cur.position + tangential, cand.quaternion};
+                if (fits(turned)) {
+                    cur = turned;
+                    continue;
+                }
+                const Pose straight{cur.position + tangential, cur.quaternion};
+                if (fits(straight)) {
+                    cur = straight;
+                    continue;
+                }
+                // Over the sub-sample lattice a tangential step can go slightly deeper: lift it out along the normal.
+                Probe over;
+                ok(straight, &over);
+                if (over.toolGap >= allowedTool - 1e-12 && any_nonzero(over.normal) && over.depth - allowed < .5 * step) {
+                    const Pose lifted{straight.position + over.normal * (over.depth - allowed + .1 * params_.stiffToleranceMm),
+                                      cur.quaternion};
+                    if (fits(lifted)) {
+                        cur = lifted;
+                        continue;
+                    }
+                }
+            }
+        }
+        // Blocked: the farthest admissible fraction of this substep, then stop.
+        double lo = 0., hi = 1.;
+        const Pose base = cur;
+        for (int it = 0; it < 8; ++it) {
+            const double mid = .5 * (lo + hi);
+            Pose p;
+            p.position = base.position + (cand.position - base.position) * mid;
+            p.quaternion = turn_toward(base.quaternion, cand.quaternion, angle_between(base.quaternion, cand.quaternion) * mid).q;
+            if (fits(p)) {
+                lo = mid;
+                cur = p;
+            } else {
+                hi = mid;
+            }
+        }
+        *stopped = true;
+        break;
+    }
+    return cur;
+}
+
+void Contact::follow(World& world) {
+    auto* soft = world.find<Soft>();
+    if (!params_.autoRegion || !soft || !soft->region_count()) return;
+    int chosen = -1;
+    double farthest = 0.;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        const auto& h = world.hands().hand[static_cast<std::size_t>(slot)];
+        const auto& c = hands_[static_cast<std::size_t>(slot)];
+        if (!h.inserted || !c.tracking || c.instrument != h.instrument) continue;
+        const double moved = norm(h.position - c.actual.position);
+        if (moved > 0. && moved >= farthest) {
+            farthest = moved;
+            chosen = slot;
+        }
+    }
+    if (chosen < 0) return;   // a static world keeps whatever box it has
+    const Vec3 tip = world.hands().hand[static_cast<std::size_t>(chosen)].position;
+    if (boxDeclared_ && std::fabs(tip.x - boxCentre_.x) <= params_.recentreMm &&
+        std::fabs(tip.y - boxCentre_.y) <= params_.recentreMm && std::fabs(tip.z - boxCentre_.z) <= params_.recentreMm)
+        return;
+    // Snap the centre to the first region's element lattice so the box is stable under small motions.
+    const double s = soft->region_input(0).cellsPerElement;
+    const Vec3 v = scene_->to_voxel(tip);
+    const Vec3 snapped{std::round((v.x + .5) / s) * s - .5, std::round((v.y + .5) / s) * s - .5,
+                       std::round((v.z + .5) / s) * s - .5};
+    boxCentre_ = scene_->to_ras(snapped);
+    boxDeclared_ = true;
+    for (std::size_t r = 0; r < soft->region_count(); ++r) soft->declare(static_cast<int>(r), boxCentre_, params_.regionHalfMm);
+    ++timing_.regionDeclares;
+}
+
+void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows,
+                        std::vector<RowSource>& sources, HandContact& c) const {
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& soft = *world.find<Soft>();
+    const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
+    const auto& shape = world.tool_shape(slot);
+    const auto solids = tool_solids(shape, c.actual, hand.aperture(shape));
+    if (solids.empty() || activeGids_[static_cast<std::size_t>(region)].empty()) return;
+    const auto& in = soft.region_input(region);
+    double young = 0.;
+    for (double e : in.youngPa) young = std::max(young, e);
+    double instantaneous = 1.;
+    for (const auto& [ratio, tau] : in.prony) instantaneous += ratio;
+    const auto& sp = scene_->spacing();
+    const double ds = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    const double stiffness = params_.penaltyCoefficient * young * instantaneous * 1e-6 * ds;   // N/mm per sample
+    const double cell_reach = .5 * norm(Vec3{sp.x, sp.y, sp.z});
+    std::vector<std::pair<Vec3, Vec3>> segments;
+    std::vector<double> radii;
+    for (const auto& s : solids) {
+        segments.emplace_back(s.a, s.b);
+        radii.push_back(s.radius + params_.searchMarginMm);
+    }
+    // Surface sub-samples of active soft cells near the tool (rest frame).
+    std::vector<std::int64_t> cells;
+    std::vector<std::uint64_t> surface;
+    const auto& shp = scene_->shape();
+    auto retained = [&](std::int64_t i, std::int64_t j, std::int64_t k) -> std::uint64_t {
+        if (i < 0 || j < 0 || k < 0 || i >= shp[0] || j >= shp[1] || k >= shp[2]) return 0;
+        const auto cell = grid.cell_of(i, j, k);
+        return grid.owner(cell) ? 0 : grid.mask(cell);
+    };
+    // Only the cells of the active elements' bounding box can hold active soft tissue.
+    const auto& gids = activeGids_[static_cast<std::size_t>(region)];
+    const std::int64_t es = in.cellsPerElement, Ej = (shp[1] + es - 1) / es, Ek = (shp[2] + es - 1) / es;
+    std::array<std::int64_t, 6> clip{shp[0], shp[1], shp[2], -1, -1, -1};
+    for (const auto gid : gids) {
+        const std::int64_t e[3] = {gid / (Ej * Ek), (gid / Ek) % Ej, gid % Ek};
+        for (int ax = 0; ax < 3; ++ax) {
+            clip[static_cast<std::size_t>(ax)] = std::min(clip[static_cast<std::size_t>(ax)], e[ax] * es);
+            clip[static_cast<std::size_t>(3 + ax)] = std::max(clip[static_cast<std::size_t>(3 + ax)],
+                                                              std::min(shp[static_cast<std::size_t>(ax)] - 1, e[ax] * es + es - 1));
+        }
+    }
+    const auto& labels = scene_->labels();
+    for (std::int64_t i = clip[0]; i <= clip[3]; ++i)
+        for (std::int64_t j = clip[1]; j <= clip[4]; ++j)
+            for (std::int64_t k = clip[2]; k <= clip[5]; ++k) {
+        const std::int64_t cell = (i * shp[1] + j) * shp[2] + k;
+        if (!std::binary_search(in.labels.begin(), in.labels.end(), labels[static_cast<std::size_t>(cell)])) continue;
+        const Vec3 centre = scene_->to_ras({static_cast<double>(i), static_cast<double>(j), static_cast<double>(k)});
+        bool near = false;
+        for (std::size_t n = 0; n < segments.size() && !near; ++n)
+            near = point_segment(centre, segments[n].first, segments[n].second - segments[n].first) <= radii[n] + cell_reach;
+        if (!near) continue;
+        const auto m = grid.mask(cell);
+        if (!m || grid.owner(cell) != 0 || !soft_active(cell, region, soft, grid)) continue;
+        const std::uint64_t pa = (m >> 16) | ((retained(i + 1, j, k) & 0xFFFFull) << 48);
+        const std::uint64_t ma = (m << 16) | (retained(i - 1, j, k) >> 48);
+        const std::uint64_t pb = ((m >> 4) & ~B3) | ((retained(i, j + 1, k) & B0) << 12);
+        const std::uint64_t mb = ((m << 4) & ~B0) | ((retained(i, j - 1, k) & B3) >> 12);
+        const std::uint64_t pc = ((m >> 1) & ~C3) | ((retained(i, j, k + 1) & C0) << 3);
+        const std::uint64_t mc = ((m << 1) & ~C0) | ((retained(i, j, k - 1) & C3) >> 3);
+        const std::uint64_t bits = m & ~(pa & ma & pb & mb & pc & mc);
+        if (!bits) continue;
+        cells.push_back(cell);
+        surface.push_back(bits);
+            }
+    if (cells.empty()) return;
+    // Cell filter at the deformed cell centres, then every surface sample of the cells that can reach the tool.
+    std::vector<Vec3> centres(cells.size());
+    for (std::size_t n = 0; n < cells.size(); ++n) {
+        const auto [i, j, k] = grid.index(cells[n]);
+        centres[n] = scene_->to_ras({static_cast<double>(i), static_cast<double>(j), static_cast<double>(k)});
+    }
+    const auto moved = soft.deformed(region, centres);
+    std::vector<Vec3> rest;
+    std::vector<std::int64_t> owner;
+    const double reach = params_.rowMarginMm + cell_reach + .5;
+    for (std::size_t n = 0; n < cells.size(); ++n) {
+        double best = INF;
+        for (const auto& s : solids) best = std::min(best, clearance(s, moved[n], nullptr));
+        if (best > reach) continue;
+        for (int sub = 0; sub < GRID_SAMPLES; ++sub)
+            if (surface[n] >> sub & 1u) {
+                rest.push_back(grid.sample_centre(cells[n], sub));
+                owner.push_back(cells[n]);
+            }
+    }
+    c.candidates += static_cast<std::int64_t>(rest.size());
+    if (rest.empty()) return;
+    const auto deformed = soft.deformed(region, rest);
+    std::vector<ContactRow> mine;
+    std::vector<RowSource> where;
+    for (std::size_t n = 0; n < rest.size(); ++n) {
+        double best = INF;
+        Vec3 normal;
+        for (const auto& s : solids) {
+            Vec3 nn;
+            const double cl = clearance(s, deformed[n], &nn);
+            if (cl < best) {
+                best = cl;
+                normal = nn;
+            }
+        }
+        if (!(best < params_.rowMarginMm)) continue;
+        ContactRow row;
+        row.rest = rest[n];
+        row.normal = unit(normal);
+        row.gap = best - dot(row.normal, deformed[n] - rest[n]);
+        row.stiffness = stiffness;
+        row.active = best < 0.;
+        mine.push_back(row);
+        where.push_back({slot, owner[n], deformed[n], row.normal});
+    }
+    if (static_cast<std::int64_t>(mine.size()) > params_.rowBudget) {
+        // Merge per source cell (rows are grouped by cell): one row at the mean point, summed stiffness.
+        c.budgetHit = true;
+        std::vector<ContactRow> merged;
+        std::vector<RowSource> mergedWhere;
+        for (std::size_t a = 0; a < mine.size();) {
+            std::size_t b = a;
+            ContactRow row;
+            Vec3 normal, at;
+            double gap = 0.;
+            while (b < mine.size() && where[b].cell == where[a].cell) {
+                row.rest = row.rest + mine[b].rest;
+                normal = normal + mine[b].normal;
+                at = at + where[b].world;
+                gap += mine[b].gap + dot(mine[b].normal, where[b].world - mine[b].rest);   // the clearance
+                row.stiffness += mine[b].stiffness;
+                row.active = row.active || mine[b].active;
+                ++b;
+            }
+            const double count = static_cast<double>(b - a);
+            row.rest = row.rest * (1. / count);
+            at = at * (1. / count);
+            row.normal = any_nonzero(normal) ? unit(normal) : mine[a].normal;
+            row.gap = gap / count - dot(row.normal, at - row.rest);
+            merged.push_back(row);
+            mergedWhere.push_back({slot, where[a].cell, at, row.normal});
+            a = b;
+        }
+        c.mergedRows += static_cast<std::int32_t>(mine.size() - merged.size());
+        mine.swap(merged);
+        where.swap(mergedWhere);
+        if (static_cast<std::int64_t>(mine.size()) > params_.rowBudget) {   // still above: keep the deepest
+            std::vector<std::size_t> order(mine.size());
+            for (std::size_t n = 0; n < order.size(); ++n) order[n] = n;
+            auto clearance_of = [&](std::size_t n) { return mine[n].gap + dot(mine[n].normal, where[n].world - mine[n].rest); };
+            std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return clearance_of(x) < clearance_of(y); });
+            order.resize(static_cast<std::size_t>(params_.rowBudget));
+            std::sort(order.begin(), order.end());
+            std::vector<ContactRow> kept;
+            std::vector<RowSource> keptWhere;
+            for (auto n : order) {
+                kept.push_back(mine[n]);
+                keptWhere.push_back(where[n]);
+            }
+            mine.swap(kept);
+            where.swap(keptWhere);
+        }
+    }
+    c.rows += static_cast<std::int32_t>(mine.size());
+    rows.insert(rows.end(), mine.begin(), mine.end());
+    sources.insert(sources.end(), where.begin(), where.end());
+}
+
+void Contact::after_hands(World& world, double) {
+    const double t0 = now_ms();
+    timing_ = Timing();
+    auto* grid = world.find<MaterialGrid>();
+    auto* soft = world.find<Soft>();
+    if (!grid) return;
+    auto& hands = world.hands();
+    const std::uint64_t tick = world.clock().ticks + 1;
+    auto& outcomes = world.pending().outcomes;
+    // Hands that are not tracked, changed instrument or were placed this tick take their command as their pose.
+    std::array<bool, 2> placed{false, false};
+    for (const auto& o : outcomes)
+        if (o.operation == "place" && o.status != "refused") placed[o.slot == "left" ? 0 : 1] = true;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& h = hands.hand[static_cast<std::size_t>(slot)];
+        auto& c = hands_[static_cast<std::size_t>(slot)];
+        const auto& shape = world.tool_shape(slot);
+        const bool solid = !shape.parts.empty() || shape.flatTube || shape.suctionMouth;
+        if (!h.inserted || !solid || !c.tracking || c.instrument != h.instrument || placed[static_cast<std::size_t>(slot)]) {
+            const bool track = h.inserted && solid;
+            c = HandContact();
+            c.tracking = track;
+            c.instrument = h.instrument;
+            c.actual = h.pose();
+            c.movedTick = tick;
+        }
+    }
+    follow(world);
+    // The soft regions' active elements (after a re-declared box), for the stiff/soft classification.
+    activeGids_.clear();
+    const bool tracking = hands_[0].tracking || hands_[1].tracking;
+    if (soft && tracking) {
+        // Only with a tool in the field: a sync here takes the topology change out of the soft family's own report.
+        soft->sync(world);
+        for (std::size_t r = 0; r < soft->region_count(); ++r) activeGids_.push_back(soft->active(static_cast<int>(r)));
+    }
+    std::array<std::vector<ToolSolid>, 2> posedSolids;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        const auto& h = hands.hand[static_cast<std::size_t>(slot)];
+        const auto& c = hands_[static_cast<std::size_t>(slot)];
+        if (c.tracking) posedSolids[static_cast<std::size_t>(slot)] = tool_solids(world.tool_shape(slot), c.actual, h.aperture(world.tool_shape(slot)));
+    }
+    const double tStiff = now_ms();
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& h = hands.hand[static_cast<std::size_t>(slot)];
+        auto& c = hands_[static_cast<std::size_t>(slot)];
+        if (!c.tracking) continue;
+        const auto& shape = world.tool_shape(slot);
+        const double aperture = h.aperture(shape);
+        const Coupling k = coupling_of(scene_->instrument(h.instrument));
+        const Pose command = h.pose();
+        // The admittance along the tissue's reaction (the last solve's): where the hand's spring balances it.
+        Pose target = command;
+        const double push = norm(c.softForce);
+        if (push > 0.) {
+            const Vec3 d = c.softForce * (-1. / push);   // into the tissue
+            const double K = c.stiffnessEstimate;
+            const double a0 = dot(c.actual.position, d), cc = dot(command.position, d);
+            double a = (k.stiffness * cc + K * a0 - push) / (k.stiffness + K);
+            if (k.stiffness * (cc - a) > k.forceCap && K > 0.) a = std::min(a, a0 + (k.forceCap - push) / K);
+            target.position = command.position + d * (a - cc);
+        }
+        const Pose from = c.actual;
+        c.force = c.torque = c.offset = Vec3{};
+        c.offsetAngle = 0.;
+        c.contact = c.limited = c.stiff = c.soft = c.tool = c.budgetHit = false;
+        c.classes = 0;
+        c.deepestStiffMm = 0.;
+        c.rows = c.mergedRows = 0;
+        c.candidates = 0;
+        const int other = 1 - slot;
+        const auto* otherSolids = hands_[static_cast<std::size_t>(other)].tracking ? &posedSolids[static_cast<std::size_t>(other)] : nullptr;
+        // The sweep in chunks of at most SWEEP_CHUNK_MM of travel, each with the stiff samples its motion can reach:
+        // a command held far ahead of a blocked tool does not gather the material of its whole offset.
+        std::vector<Sample> stiff;
+        Pose cur = from;
+        for (int chunk = 0; chunk < 64; ++chunk) {
+            const auto solids = tool_solids(shape, cur, aperture);
+            const double reach = reach_of(solids, cur.position);
+            const double travel = norm(target.position - cur.position) + reach * angle_between(cur.quaternion, target.quaternion);
+            Pose goal = target;
+            if (travel > SWEEP_CHUNK_MM) {
+                const double f = SWEEP_CHUNK_MM / travel;
+                goal.position = cur.position + (target.position - cur.position) * f;
+                goal.quaternion = turn_toward(cur.quaternion, target.quaternion,
+                                              angle_between(cur.quaternion, target.quaternion) * f).q;
+            }
+            stiff = stiff_samples(world, solids, std::min(travel, SWEEP_CHUNK_MM));
+            timing_.stiffSamples += static_cast<std::int64_t>(stiff.size());
+            if (same(cur, goal) && stiff.empty() && !otherSolids) break;
+            bool stopped = false;
+            const Pose next = sweep(shape, aperture, cur, goal, stiff, otherSolids, c, &timing_.substeps, &stopped);
+            const bool progressed = !same(next, cur);
+            cur = next;
+            if (stopped || same(cur, target) || !progressed) break;
+        }
+        c.actual = cur;
+        posedSolids[static_cast<std::size_t>(slot)] = tool_solids(shape, c.actual, aperture);
+        const Probe final = probe(posedSolids[static_cast<std::size_t>(slot)], stiff, nullptr);
+        c.deepestStiffMm = std::max(0., final.depth);
+        c.classes |= final.classes;
+        if (final.nearest < params_.stiffToleranceMm) c.stiff = true;
+        c.movedMm = norm(c.actual.position - from.position);
+        if (!same(c.actual, from)) c.movedTick = tick;
+        // The coupling: the hand's force and torque on the tool, capped; the command is held at the cap's offset.
+        Vec3 offset = command.position - c.actual.position;
+        const double length = norm(offset);
+        if (k.stiffness * length > k.forceCap) {
+            offset = offset * (k.forceCap / (k.stiffness * length));
+            h.position = c.actual.position + offset;
+            c.limited = true;
+        }
+        double angle = angle_between(command.quaternion, c.actual.quaternion);
+        if (k.rotStiffness * angle > k.torqueCap) {
+            h.quaternion = turn_toward(c.actual.quaternion, command.quaternion, k.torqueCap / k.rotStiffness).q;
+            angle = angle_between(h.quaternion, c.actual.quaternion);
+            c.limited = true;
+        }
+        c.offset = offset;
+        c.offsetAngle = angle;
+        c.force = offset * k.stiffness;
+        if (angle > 0.) {
+            // The rotation taking the tool to the command, as an axis (world frame) times the angle.
+            Quat rel = qmul(unit(h.quaternion), Quat{-c.actual.quaternion.x, -c.actual.quaternion.y,
+                                                       -c.actual.quaternion.z, c.actual.quaternion.w});
+            if (rel.w < 0.) rel = -rel;
+            const Vec3 axis{rel.x, rel.y, rel.z};
+            if (any_nonzero(axis)) c.torque = unit(axis) * (k.rotStiffness * angle);
+        }
+        c.contact = c.stiff || c.tool;
+        // The hand's outcome of this tick: the tool's own motion, and the cap when it bit.
+        for (auto it = outcomes.rbegin(); it != outcomes.rend(); ++it) {
+            if (it->slot != slot_name(slot)) continue;
+            if (it->status == "refused") break;
+            if (c.contact || c.limited || !same(c.actual, command)) it->movedMm = c.movedMm;
+            if (c.limited) {
+                it->status = "partial";
+                it->reasonCode = CONTACT_FORCE_LIMIT;
+            }
+            break;
+        }
+    }
+    timing_.stiffMs = now_ms() - tStiff;
+    // Soft rows of both hands, region by region (left rows first).
+    const double tSoft = now_ms();
+    if (soft && (tracking || std::find(ownsRows_.begin(), ownsRows_.end(), true) != ownsRows_.end())) {
+        while (activeGids_.size() < soft->region_count()) activeGids_.emplace_back();
+        sources_.assign(soft->region_count(), {});
+        ranges_.assign(soft->region_count(), {0, 0, 0});
+        if (ownsRows_.size() != soft->region_count()) ownsRows_.assign(soft->region_count(), false);
+        for (std::size_t r = 0; r < soft->region_count(); ++r) {
+            std::vector<ContactRow> rows;
+            for (int slot = LEFT; slot <= RIGHT; ++slot) {
+                ranges_[r][static_cast<std::size_t>(slot)] = rows.size();
+                auto& c = hands_[static_cast<std::size_t>(slot)];
+                if (c.tracking) soft_rows(world, slot, static_cast<int>(r), rows, sources_[r], c);
+            }
+            ranges_[r][2] = rows.size();
+            if (!rows.empty() || ownsRows_[r]) {
+                soft->set_contacts(static_cast<int>(r), rows);
+                ownsRows_[r] = !rows.empty();
+            }
+        }
+        for (const auto& c : hands_) timing_.softCandidates += c.candidates;
+    }
+    timing_.softMs = now_ms() - tSoft;
+    timing_.ms = now_ms() - t0;
+}
+
+void Contact::after_families(World& world, double) {
+    const double t0 = now_ms();
+    auto* soft = world.find<Soft>();
+    const auto* grid = world.find<MaterialGrid>();
+    std::array<Vec3, 2> force{}, torque{};
+    std::array<std::uint32_t, 2> classes{0, 0};
+    if (soft && grid)
+        for (std::size_t r = 0; r < ranges_.size() && r < soft->region_count(); ++r) {
+            if (ranges_[r][2] == 0) continue;
+            const auto& report = soft->report(static_cast<int>(r));
+            if (report.contactForces.size() != ranges_[r][2]) continue;   // the rows were replaced by someone else
+            for (int slot = LEFT; slot <= RIGHT; ++slot) {
+                const auto& c = hands_[static_cast<std::size_t>(slot)];
+                const auto end = slot == LEFT ? ranges_[r][1] : ranges_[r][2];
+                // The normals are those of the rows set this tick (kept by the soft family in row order).
+                for (auto i = ranges_[r][static_cast<std::size_t>(slot)]; i < end; ++i) {
+                    const double f = report.contactForces[i];
+                    if (!(f > 0.)) continue;
+                    const auto& src = sources_[r][i];
+                    const Vec3 on_tool = src.normal * (-f);
+                    force[static_cast<std::size_t>(slot)] = force[static_cast<std::size_t>(slot)] + on_tool;
+                    torque[static_cast<std::size_t>(slot)] =
+                        torque[static_cast<std::size_t>(slot)] + cross(src.world - c.actual.position, on_tool);
+                    const int cls = grid->material_class(src.cell);
+                    if (cls >= 0) classes[static_cast<std::size_t>(slot)] |= 1u << static_cast<unsigned>(cls);
+                }
+            }
+        }
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& c = hands_[static_cast<std::size_t>(slot)];
+        const auto s = static_cast<std::size_t>(slot);
+        c.softForce = force[s];
+        c.softTorque = torque[s];
+        const double push = norm(force[s]);
+        if (push > 0.) {
+            c.soft = c.contact = true;
+            c.classes |= classes[s];
+            const Vec3 d = force[s] * (-1. / push);
+            if (c.lastPushValid) {
+                // The secant along the current reaction direction.
+                const double da = dot(c.actual.position - c.lastPosition, d);
+                if (std::fabs(da) > 1e-4) {
+                    const double K = (push - c.lastPush) / da;
+                    if (K > 0. && std::isfinite(K)) c.stiffnessEstimate = K;
+                }
+            }
+            c.lastPush = push;
+            c.lastPushValid = true;
+        } else {
+            c.stiffnessEstimate = 0.;
+            c.lastPush = 0.;
+            c.lastPushValid = false;
+        }
+        c.lastPosition = c.actual.position;
+    }
+    timing_.reactionMs = now_ms() - t0;
+    timing_.ms += timing_.reactionMs;
+}
+
+}  // namespace resectionlab::physics

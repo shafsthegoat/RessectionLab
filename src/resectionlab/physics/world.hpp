@@ -43,6 +43,8 @@ public:
     virtual void load(Reader& r, std::uint32_t version) = 0;
     virtual void before_hands(World&, double /*dt*/) {}
     virtual void after_hands(World&, double /*dt*/) {}
+    // Called after every family's ``after_hands`` (a family that reads another's result of the same tick).
+    virtual void after_families(World&, double /*dt*/) {}
     // Called after ``load`` replaced the family's state (a restore or a reset): drop every derived cache.
     virtual void restored(World&) {}
     virtual void publish(World&, Publication& /*out*/, std::uint64_t /*revision*/, bool /*full*/) {}
@@ -86,7 +88,11 @@ public:
     const Hands& hands() const { return hands_; }
     Hands& hands() { return hands_; }
     const ToolShape& tool_shape(int slot) const { return hands_.tool_shape(slot, *scene_); }
+    // The tool's actual pose: the contact family's when it has one, else the hand's (commanded) pose.
+    Pose tool_pose(int slot) const;
     std::vector<Capsule> posed_tool(int slot) const;
+    // The outcomes and goal events this tick has produced so far (a family may annotate its hand's outcome).
+    HandsOutput& pending() { return pending_; }
     // Stage what changed since the last publication into ``out`` (tick thread, end of the tick).
     void publish(Publication& out, std::uint64_t revision, bool full);
     // The registered family of this type, or nullptr.

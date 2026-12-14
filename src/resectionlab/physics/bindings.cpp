@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <set>
 
+#include "contact.hpp"
 #include "grid.hpp"
 #include "pia_table.hpp"
 #include "soft.hpp"
@@ -275,6 +276,12 @@ py::dict hand_dict(const HandView& v) {
     d["jawOpeningMm"] = v.aperture;
     d["capsules"] = tool_array(v.distal.capsules);
     d["partCodes"] = tool_array(v.distal.codes);
+    d["commandPosition"] = std::vector<double>{v.commandPosition.x, v.commandPosition.y, v.commandPosition.z};
+    d["commandQuaternion"] = std::vector<double>{v.commandQuaternion.x, v.commandQuaternion.y, v.commandQuaternion.z,
+                                                 v.commandQuaternion.w};
+    d["contactForceN"] = std::vector<double>{v.contactForce.x, v.contactForce.y, v.contactForce.z};
+    d["contact"] = v.contact;
+    d["limited"] = v.limited;
     return d;
 }
 
@@ -810,7 +817,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
         })
         .def("posed_tool", [](const World& w, const std::string& slot) {
             const auto i = parse_slot(slot);
-            const auto pose = w.hands().hand[i].pose();
+            const auto pose = w.tool_pose(i);
             return tool_dict(w.tool_shape(i), w.posed_tool(i), &pose);
         })
         .def("tool_distance", [](const World& w) { return tool_distance(w.posed_tool(LEFT), w.posed_tool(RIGHT)); })
@@ -1250,6 +1257,101 @@ PYBIND11_MODULE(_physics_cpp, m) {
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
         world_class.def_property_readonly("soft", [](World& w) { return w.find<Soft>(); },
                                           py::return_value_policy::reference_internal);
+
+        // --- unit P2a: contact between tools and anatomy, and the hand as a force-limited driver ---
+        py::class_<Contact>(m, "Contact")
+            .def("parameters", [vec_tuple](const Contact& c) {
+                const auto& p = c.parameters();
+                py::dict d;
+                d["stiffToleranceMm"] = p.stiffToleranceMm; d["rowMarginMm"] = p.rowMarginMm;
+                d["searchMarginMm"] = p.searchMarginMm; d["penaltyCoefficient"] = p.penaltyCoefficient;
+                d["rowBudget"] = p.rowBudget; d["autoRegion"] = p.autoRegion;
+                d["regionHalfMm"] = vec_tuple(p.regionHalfMm); d["recentreMm"] = p.recentreMm;
+                return d;
+            })
+            .def("set_parameters", [vec_of](Contact& c, py::dict d) {
+                auto p = c.parameters();
+                for (auto item : d) {
+                    const auto key = item.first.cast<std::string>();
+                    if (key == "stiffToleranceMm") p.stiffToleranceMm = item.second.cast<double>();
+                    else if (key == "rowMarginMm") p.rowMarginMm = item.second.cast<double>();
+                    else if (key == "searchMarginMm") p.searchMarginMm = item.second.cast<double>();
+                    else if (key == "penaltyCoefficient") p.penaltyCoefficient = item.second.cast<double>();
+                    else if (key == "rowBudget") p.rowBudget = item.second.cast<std::int64_t>();
+                    else if (key == "autoRegion") p.autoRegion = item.second.cast<bool>();
+                    else if (key == "regionHalfMm") p.regionHalfMm = vec_of(item.second, "region half widths");
+                    else if (key == "recentreMm") p.recentreMm = item.second.cast<double>();
+                    else throw py::value_error("PHYSICS_CONTACT_INVALID: unknown parameter " + key);
+                }
+                c.set_parameters(p);
+            })
+            .def("hand", [vec_tuple](const Contact& c, const std::string& slot) {
+                const auto& h = c.hand(parse_slot(slot));
+                py::dict d;
+                d["tracking"] = h.tracking;
+                d["instrument"] = h.instrument;
+                d["position"] = vec_tuple(h.actual.position);
+                d["quaternion"] = py::make_tuple(h.actual.quaternion.x, h.actual.quaternion.y, h.actual.quaternion.z,
+                                                 h.actual.quaternion.w);
+                d["forceN"] = vec_tuple(h.force);
+                d["torqueNmm"] = vec_tuple(h.torque);
+                d["softForceN"] = vec_tuple(h.softForce);
+                d["softTorqueNmm"] = vec_tuple(h.softTorque);
+                d["offsetMm"] = vec_tuple(h.offset);
+                d["offsetRad"] = h.offsetAngle;
+                d["stiffnessEstimateNPerMm"] = h.stiffnessEstimate;
+                d["contact"] = h.contact; d["limited"] = h.limited; d["stiff"] = h.stiff; d["soft"] = h.soft;
+                d["tool"] = h.tool;
+                d["classes"] = h.classes;
+                d["deepestStiffMm"] = h.deepestStiffMm;
+                d["rows"] = h.rows; d["mergedRows"] = h.mergedRows; d["budgetHit"] = h.budgetHit;
+                d["movedMm"] = h.movedMm;
+                d["softCandidates"] = h.candidates;
+                return d;
+            }, py::arg("slot"))
+            .def("timing", [](const Contact& c) {
+                const auto& t = c.timing();
+                py::dict d;
+                d["ms"] = t.ms; d["stiffMs"] = t.stiffMs; d["softMs"] = t.softMs; d["reactionMs"] = t.reactionMs;
+                d["stiffSamples"] = t.stiffSamples; d["substeps"] = t.substeps; d["softCandidates"] = t.softCandidates;
+                d["regionDeclares"] = t.regionDeclares;
+                return d;
+            })
+            .def("row_sources", [](const Contact& c, int region) {
+                const auto& rows = c.row_sources(region);
+                py::array_t<double> world({py::ssize_t(rows.size()), py::ssize_t(3)});
+                py::array_t<double> normal({py::ssize_t(rows.size()), py::ssize_t(3)});
+                py::array_t<std::int64_t> cells(py::ssize_t(rows.size())), slots(py::ssize_t(rows.size()));
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    const auto& r = rows[i];
+                    double* w = world.mutable_data() + 3 * i;
+                    w[0] = r.world.x; w[1] = r.world.y; w[2] = r.world.z;
+                    double* n = normal.mutable_data() + 3 * i;
+                    n[0] = r.normal.x; n[1] = r.normal.y; n[2] = r.normal.z;
+                    cells.mutable_data()[i] = r.cell;
+                    slots.mutable_data()[i] = r.slot;
+                }
+                py::dict d;
+                d["world"] = world; d["normal"] = normal; d["cell"] = cells; d["slot"] = slots;
+                return d;
+            }, py::arg("region") = 0);
+        world_class.def_property_readonly("contact", [](World& w) { return w.find<Contact>(); },
+                                          py::return_value_policy::reference_internal);
+        m.def("tool_solids", [](const Scene& scene, const std::string& instrument, py::dict pose, double aperture) {
+            const auto* entry = scene.instrument(instrument);
+            if (!entry) throw py::value_error("PHYSICS_CONTACT_INVALID: no instrument " + instrument);
+            py::list out;
+            for (const auto& s : tool_solids(entry->shape, tool_pose(pose), aperture)) {
+                py::dict d;
+                d["tube"] = s.tube;
+                d["a"] = py::make_tuple(s.a.x, s.a.y, s.a.z);
+                d["b"] = py::make_tuple(s.b.x, s.b.y, s.b.z);
+                d["radius"] = s.radius;
+                d["inner"] = s.inner;
+                out.append(d);
+            }
+            return out;
+        }, py::arg("scene"), py::arg("instrument"), py::arg("pose"), py::arg("aperture") = 0.);
 
         // The Hex8 kernel (hex8.hpp) on one element, for the parity tests against the Python reference.
         using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;

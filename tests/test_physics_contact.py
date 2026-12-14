@@ -1,0 +1,540 @@
+"""Unit P2a of the resident native physics world: contact between instrument solids and anatomy, with the hand as a
+force-limited driver (``Contact`` in ``physics/contact.hpp``).
+
+Generated coupons: analytic indentation of a soft half-space by a flat-ended cylinder and a sphere-ended capsule
+(solver-derived force from the contact rows, refinement and penalty sensitivity), loading and unloading on the
+viscoelastic law, the stiff stop on bone at three speeds, sliding, a thin plate, the force cap on soft tissue, two tools
+driven at each other, snapshot and restore mid-contact, and a source check that no rule names an instrument or a
+material. On the real prepared start and the intact start (optional local data): the switched-off CUSA pressed past the
+registered pial site deforms the cortex, a tool pushed at the intact skull stops, restore continues identically, the
+tick thread runs no Python, and the tick's cost while indenting, resting and sliding (timings printed with the load).
+Skipped when the extension is not built (``python -m resectionlab.build_physics_native``).
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from resectionlab import physics_world
+
+if not physics_world.available():
+    pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}', allow_module_level=True)
+
+from sandbox_start import SANDBOX_START  # noqa: E402
+
+native = physics_world.module()
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ROOT / 'testcases/outputs/physics-material-cache'
+INTACT = ROOT / 'testcases/outputs/sandbox-20261213/world/ptnt9458-intact/intact-start.ressectionlab'
+DOWN = [1., 0., 0., 0.]        # local +Z (toward tissue) along RAS -Z
+E = 1000.                      # Pa
+NU = .495
+PRONY = ((1., .3), (.5, 20.))
+
+
+# --- coupons ---------------------------------------------------------------------------------------------------------
+
+def punch(a):
+    """A flat-ended closed cylinder of radius ``a`` (the exact tube) behind a thinner shaft."""
+    return dict(profileId='punch', parts=[dict(a0=[0, 0, -60], a1=[0, 0, 0], b0=[0, 0, -6], b1=[0, 0, 0], radius=.6 * a,
+                                               role='shaft', form='shaft')],
+                distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.,
+                flatTube=dict(start=[0, 0, -6], end=[0, 0, 0], innerRadius=.25 * a, outerRadius=a, openBore=False))
+
+
+def sphere(R):
+    """A capsule whose distal end is a sphere of radius ``R`` touching the pose position."""
+    return dict(profileId='sphere', parts=[dict(a0=[0, 0, -60], a1=[0, 0, 0], b0=[0, 0, -R], b1=[0, 0, 0], radius=R,
+                                                role='working', form='probe-tip')],
+                distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.)
+
+
+def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None):
+    """Label 1 (soft, region 'brain') fills a block of ``size`` cells; RAS = (voxel + .5 - margin) * spacing, so the
+    block spans [0, size * spacing] mm. ``shape_labels(labels, margin)`` may rewrite the labels (label 2 is bone)."""
+    shape = tuple(int(n) + 2 * margin for n in size)
+    labels = np.zeros(shape, np.uint16)
+    labels[margin:margin + size[0], margin:margin + size[1], margin:margin + size[2]] = 1
+    if shape_labels is not None:
+        shape_labels(labels, margin)
+    affine = np.eye(4) * spacing
+    affine[3, 3] = 1.
+    affine[:3, 3] = (.5 - margin) * spacing
+    regions = [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'bone'}]
+    material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
+                'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
+                'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
+                'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
+    soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': NU,
+                         'prony': [list(p) for p in prony], 'cellsPerElement': cpe, 'slidingLabels': [2]}]}
+    return native.Scene(labels, affine, regions, list(tools), material, soft)
+
+
+def hands(right=None, left=None):
+    out = {}
+    for slot, spec in (('left', left), ('right', right)):
+        if spec is None:
+            out[slot] = {'instrument': '', 'position': [0., 0., 900.], 'quaternion': [0., 0., 0., 1.],
+                         'inserted': False, 'active': False, 'parameters': {}}
+        else:
+            name, position = spec[:2]
+            q = spec[2] if len(spec) > 2 else DOWN
+            out[slot] = {'instrument': name, 'position': [float(v) for v in position],
+                         'quaternion': [float(v) for v in q], 'inserted': True, 'active': False, 'parameters': {}}
+    return out
+
+
+def pose(p, q=DOWN):
+    return {'position': [float(v) for v in p], 'quaternion': [float(v) for v in q]}
+
+
+def move(world, slot, p, speed=15., q=DOWN):
+    world.set_goal({'kind': 'move', 'slot': slot, 'pose': pose(p, q), 'speedMmPerSecond': float(speed)})
+
+
+def place(world, slot, p, q=DOWN):
+    world.set_goal({'kind': 'place', 'slot': slot, 'pose': pose(p, q)})
+
+
+def e_star(young=E):
+    return young * 1e-6 / (1. - NU * NU)   # N/mm^2
+
+
+# --- analytic indentation --------------------------------------------------------------------------------------------
+
+def indentation(kind, d, *, cpe, coefficient=25., a=2., half=10., size=(48, 48, 32)):
+    """The settled solver force (N) of a tool held at depth ``d`` below the free surface of a soft block whose active
+    box (half widths ``half``, Robin far field on its faces) stands for a half-space; returns (force, analytic, ticks,
+    elements)."""
+    tool = dict(id='tool', toolShape=punch(a) if kind == 'flat' else sphere(a))
+    scene = scene_of(size, cpe=cpe, tools=[tool])
+    top = size[2] - .125                    # the outermost sub-sample centres
+    centre = np.array([size[0] / 2., size[1] / 2., top])
+    world = native.World(scene, hands(right=('tool', centre + [0., 0., 1.])))
+    world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient})
+    world.soft.set_parameters({'maxElements': 20000})
+    world.soft.declare('brain', centre, (half, half, half))
+    place(world, 'right', centre - [0., 0., d])
+    previous = None
+    for n in range(1, 61):
+        world.tick()
+        force = world.contact.hand('right')['softForceN'][2]
+        if previous is not None and abs(force - previous) < 1e-3 * abs(force):
+            break
+        previous = force
+    report = world.soft.report('brain')
+    assert report['converged']
+    depth = top - world.contact.hand('right')['position'][2]
+    analytic = (2. * a * e_star() * depth if kind == 'flat'
+                else 4. / 3. * e_star() * math.sqrt(a) * depth ** 1.5)
+    return force, analytic, n, report['elements']
+
+
+@pytest.mark.parametrize('kind', ['flat', 'sphere'])
+def test_indentation_of_a_half_space_against_the_analytic_force(kind):
+    """Flat punch F = 2 a E d / (1 - nu^2), sphere (Hertz) F = 4/3 E* sqrt(R) d^1.5, radius 2 mm, at 0.25, 0.5 and
+    1 mm, on 2 mm and 1 mm elements; the penalty doubled changes the force by less than 5 %. The 0.5 mm level is not
+    run here: the soft solver does not converge on that box's five multigrid levels (reported with the unit)."""
+    rows = {}
+    for cpe in (2, 1):
+        for d in (.25, .5, 1.):
+            force, analytic, ticks, elements = indentation(kind, d, cpe=cpe)
+            doubled = indentation(kind, d, cpe=cpe, coefficient=50.)[0]
+            rows[cpe, d] = force / analytic - 1., doubled / force - 1.
+            print(f'[P2a analytic] {kind} h {cpe} mm d {d} mm: F {force:.5f} N analytic {analytic:.5f} N error '
+                  f'{rows[cpe, d][0]:+.3f}; penalty x2 {rows[cpe, d][1]:+.4f} ({ticks} ticks, {elements} elements)')
+            assert abs(rows[cpe, d][1]) < .05
+    # The Sandbox resolution (2 mm): within 25 % at every depth (measured +3 to +21 %).
+    assert all(abs(rows[2, d][0]) < .25 for d in (.25, .5, 1.))
+    # Refinement at the shallow depth moves toward the analytic value (at 1 mm depth the 1 mm mesh under-predicts:
+    # inner nodes of the elements across the rim over-deflect; measured and reported, not corrected).
+    assert abs(rows[1, .25][0]) < abs(rows[2, .25][0])
+
+
+# --- the solver-derived force on the viscoelastic law ----------------------------------------------------------------
+
+def soft_world(cap=10., *, prony=PRONY, a=2., size=(40, 40, 24)):
+    tool = dict(id='probe', toolShape=sphere(a), couplingForceCapN=cap)
+    scene = scene_of(size, prony=prony, tools=[tool])
+    top = size[2] - .125
+    centre = np.array([size[0] / 2., size[1] / 2., top])
+    world = native.World(scene, hands(right=('probe', centre + [0., 0., 1.])))
+    world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+    return world, centre
+
+
+def test_force_comes_from_the_rows_and_unloading_shows_hysteresis():
+    world, centre = soft_world()
+    move(world, 'right', centre - [0., 0., 1.5], speed=5.)
+    loading, unloading = [], []
+    for _ in range(40):
+        world.tick()
+        hand = world.contact.hand('right')
+        rows = world.soft.report('brain')['contactForces']
+        normals = world.contact.row_sources(0)['normal']
+        from_rows = -(np.asarray(rows)[:, None] * normals).sum(axis=0) if len(rows) else np.zeros(3)
+        np.testing.assert_allclose(hand['softForceN'], from_rows, rtol=1e-12, atol=1e-15)
+        loading.append((centre[2] - hand['position'][2], hand['softForceN'][2]))
+    assert hand['soft'] and hand['contact'] and hand['rows'] > 0 and hand['softForceN'][2] > 0.
+    move(world, 'right', centre + [0., 0., 1.], speed=5.)
+    for _ in range(40):
+        world.tick()
+        hand = world.contact.hand('right')
+        unloading.append((centre[2] - hand['position'][2], hand['softForceN'][2]))
+    # At the same depth on the way out the force is lower (relaxation of the Prony branches), and it returns to zero.
+    depth_in, force_in = np.asarray(sorted(loading)).T
+    pairs = [(f, float(np.interp(d, depth_in, force_in))) for d, f in unloading if .3 < d < 1.4]
+    assert pairs and all(f_out < f_in for f_out, f_in in pairs)
+    assert unloading[-1][1] == 0. and not world.contact.hand('right')['contact']
+    print(f'[P2a hysteresis] peak {max(f for _, f in loading):.5f} N; load/unload at equal depth '
+          + ', '.join(f'{fi:.5f}/{fo:.5f}' for fo, fi in pairs[:3]))
+
+
+# --- stiff stop ------------------------------------------------------------------------------------------------------
+
+def bone_world(*, plate=None, cap=10., rate=40.):
+    """A bone block (label 2) with its top face at z = 10 mm, or a ``plate`` mm thick plate whose top is at
+    z = 5 + plate, and no soft tissue in reach."""
+    def labels(lab, m):
+        lab[lab == 1] = 0
+        if plate is None:
+            lab[m:m + 20, m:m + 20, m:m + 10] = 2
+        else:
+            lab[m:m + 20, m:m + 20, m + 5:m + 5 + plate] = 2
+    tool = dict(id='probe', toolShape=sphere(1.), couplingForceCapN=cap)
+    scene = scene_of((20, 20, 12), tools=[tool], shape_labels=labels)
+    top = 10. if plate is None else 5. + plate
+    world = native.World(scene, hands(right=('probe', (10., 10., top + 2.))), rate)
+    return world, top
+
+
+@pytest.mark.parametrize('speed', [5., 15., 50.])
+def test_a_tool_driven_into_bone_stops_at_the_cap_and_backs_out_at_once(speed):
+    """Goals are capped at 15 mm/s, so 50 mm/s is the same travel per tick at 12 Hz (1.25 mm per tick)."""
+    rate = 40. if speed <= 15. else 40. * 15. / speed
+    world, top = bone_world(rate=rate)
+    move(world, 'right', (10., 10., top - 8.), speed=min(speed, 15.))
+    deepest, forces, codes = 0., [], set()
+    for _ in range(int(rate * 12. / min(speed, 15.)) + 40):
+        result = world.tick()
+        hand = world.contact.hand('right')
+        deepest = max(deepest, hand['deepestStiffMm'])
+        forces.append(float(np.linalg.norm(hand['forceN'])))
+        codes |= {o['reasonCode'] for o in result['outcomes'] if o['status'] == 'partial'}
+    surface = top - .125                      # the outermost bone sub-sample centres
+    tip = hand['position'][2]
+    assert deepest <= .1 and surface - tip <= .1
+    assert max(forces) <= 10. + 1e-9 and forces[-1] == pytest.approx(10.) and -hand['forceN'][2] > 9.9
+    assert hand['limited'] and hand['stiff'] and codes == {'CONTACT_FORCE_LIMIT'}
+    frame = {h['slot']: h for h in world.hands()}['right']
+    assert frame['contact'] and frame['limited'] and np.linalg.norm(frame['contactForceN']) == pytest.approx(10.)
+    # Backing out: the held command is at the cap's offset, so the force drops on the next tick.
+    move(world, 'right', (10., 10., top + 5.), speed=15.)
+    world.tick()
+    after = world.contact.hand('right')
+    assert -after['forceN'][2] < 10. - .5 and not after['limited']
+    print(f'[P2a stiff stop] {speed} mm/s: deepest {deepest:.4f} mm, tip {surface - tip:+.4f} mm below the surface, '
+          f'force {forces[-1]:.3f} N, next tick after backing out {-after["forceN"][2]:.3f} N')
+
+
+def test_a_tool_slides_along_bone():
+    world, top = bone_world()
+    move(world, 'right', (10., 10., top + .5))
+    for _ in range(20):
+        world.tick()
+    move(world, 'right', (16., 10., top - 2.), speed=10.)   # mostly into the bone, partly along it
+    for _ in range(80):
+        world.tick()
+    hand = world.contact.hand('right')
+    assert hand['position'][0] > 15.5 and hand['deepestStiffMm'] <= .1
+    assert abs(hand['position'][2] - (top - .125)) < .2
+
+
+def test_a_thin_plate_is_not_tunnelled():
+    world, top = bone_world(plate=1, rate=12.)     # 1.25 mm per tick against a 1 mm plate
+    move(world, 'right', (10., 10., 0.))
+    for _ in range(40):
+        world.tick()
+    hand = world.contact.hand('right')
+    assert hand['position'][2] > top - .25 and hand['deepestStiffMm'] <= .1
+
+
+# --- the force cap on soft tissue ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('prony', [(), PRONY], ids=['elastic', 'viscoelastic'])
+def test_a_low_cap_stops_the_tool_where_the_tissue_pushes_back_with_the_cap(prony):
+    cap = .003
+    world, centre = soft_world(cap, prony=prony)
+    move(world, 'right', centre - [0., 0., 6.], speed=5.)
+    forces = []
+    for _ in range(160):
+        world.tick()
+        forces.append(world.contact.hand('right')['softForceN'][2])
+    hand = world.contact.hand('right')
+    rest = np.asarray(forces[-40:])
+    assert abs(rest[-1] / cap - 1.) < .05
+    assert np.abs(np.diff(rest)).max() < .01 * cap
+    assert hand['limited'] and centre[2] - hand['position'][2] < 6.
+    print(f'[P2a soft cap] {len(prony) and "viscoelastic" or "elastic"}: reaction {rest[-1]:.6f} N for cap {cap} N, '
+          f'tick-to-tick variation {np.abs(np.diff(rest)).max():.2e} N, depth {centre[2] - hand["position"][2]:.3f} mm')
+
+
+# --- tool against tool -----------------------------------------------------------------------------------------------
+
+def test_two_tools_driven_at_each_other_stop_apart():
+    tools = [dict(id='probe', toolShape=sphere(1.))]
+    scene = scene_of((20, 20, 12), tools=tools, shape_labels=lambda lab, m: lab.__setitem__(lab == 1, 0))
+    world = native.World(scene, hands(left=('probe', (4., 10., 20.)), right=('probe', (16., 10., 20.))))
+    move(world, 'left', (16., 10., 20.), speed=10.)
+    move(world, 'right', (4., 10., 20.), speed=10.)
+    for _ in range(80):
+        world.tick()
+        assert world.tool_distance() > -.05
+    left, right = world.contact.hand('left'), world.contact.hand('right')
+    assert left['tool'] or right['tool']
+    assert right['position'][0] - left['position'][0] > 1.9
+
+
+# --- archive, rules ------------------------------------------------------------------------------------------------
+
+def test_snapshot_and_restore_mid_contact_continue_identically():
+    world, centre = soft_world()
+    move(world, 'right', centre - [0., 0., 2.], speed=5.)
+    for _ in range(14):
+        world.tick()
+    assert world.contact.hand('right')['contact']
+    snap = world.snapshot()
+    for _ in range(10):
+        world.tick()
+    expected = world.digest()
+    world.restore(snap)
+    for _ in range(10):
+        world.tick()
+    assert world.digest() == expected
+
+
+def test_no_rule_names_an_instrument_or_a_material():
+    from resectionlab import surgical_tool_profiles as profiles
+    source = (ROOT / 'src/resectionlab/physics/contact.cpp').read_text()
+    code = re.sub(r'//[^\n]*', '', source)
+    strings = re.findall(r'"([^"\\]*)"', code)
+    names = set(profiles.PROFILE_IDS) | {'cusa', 'scalpel', 'drill', 'bone', 'dura', 'brain', 'tumor', 'tumour', 'vessel',
+                                         'membrane', 'soft_tissue', 'scalp', 'skull'}
+    assert not [s for s in strings if s.lower() in names or any(n in s.lower() for n in ('bone', 'dura', 'vessel'))]
+    assert 'material_classes' not in code and 'classes_mask' not in code
+
+
+# --- the real starts (optional local data) ---------------------------------------------------------------------------
+
+_opened = {}
+
+
+def _engine(path):
+    from resectionlab.desktop_bridge import BridgeSession, _Request
+    session = BridgeSession(Path(tempfile.mkdtemp()))
+    try:
+        ident = session.execute('loadCase', {'path': str(Path(path).resolve())}, _Request('t'),
+                                lambda *a, **k: None)['caseHash']
+        session.execute('surgicalRehearsal', {'caseHash': ident, 'command': 'resumeSavedState',
+                                              'practiceHistory': 'selected'}, _Request('t'), lambda *a, **k: None)
+        return session.surgical_sessions[ident][1].fork()
+    finally:
+        session.close()
+
+
+def _start(which):
+    path = SANDBOX_START if which == 'prepared' else INTACT
+    if not Path(path).exists():
+        pytest.skip(f'local start absent: {path}')
+    if which not in _opened:
+        engine = _engine(path)
+        _opened[which] = engine, physics_world.scene_from_engine(engine, cache=CACHE)
+    return _opened[which]
+
+
+def _world(engine, scene):
+    world = native.World(scene, physics_world.hands_from_engine(engine))
+    for body, cells in physics_world.moved_body_cells(engine).items():   # the opened dura and the parked bone flap
+        for cell in cells:
+            world.grid.set_owner(int(cell), body)
+    return world
+
+
+def _site():
+    site = json.loads((Path(SANDBOX_START).parent / 'registered-site.json').read_text())
+    point = np.asarray(site['posedPiaRasMm'], float)
+    outward = np.asarray(site['cusaStandoffRasMm'], float) - point
+    return point, outward / np.linalg.norm(outward)
+
+
+def _press(world, point, outward, depth, ticks):
+    """Move the (switched-off) CUSA of the right hand to ``depth`` mm past the pial site; tick times (ms)."""
+    q = world.hands()[1]['quaternion']
+    move(world, 'right', point - depth * outward, speed=5., q=q)
+    out = []
+    for _ in range(ticks):
+        t = time.perf_counter()
+        world.tick()
+        out.append(((time.perf_counter() - t) * 1e3, world.contact.timing()['ms'], world.soft.report('brain')['iterations']))
+    return out
+
+
+def test_real_start_the_cusa_pressed_past_the_pial_site_deforms_the_cortex():
+    engine, scene = _start('prepared')
+    point, outward = _site()
+    world = _world(engine, scene)
+    assert world.hands()[1]['instrument'] == 'cusa' and not world.hands()[1]['active']
+    times = _press(world, point, outward, 3., 64)
+    hand = world.contact.hand('right')
+    travel = float(np.dot(point - np.asarray(hand['position']), outward))
+    under = -float(np.dot(world.soft.displacement_at('brain', (point - .2 * outward)[None])[0], outward))
+    fields = {f['name']: f for f in world_fields(world)}
+    print(f'[P2a real start] tip {travel:.3f} mm past the pial site: cortex under the tip moved {under:.3f} mm; '
+          f'reaction {np.linalg.norm(hand["softForceN"]):.5f} N, rows {hand["rows"]}, '
+          f'pial rows {len(fields.get("sourcePialBoundaryV1", {}).get("keys", []))}; load {os.getloadavg()[0]:.2f}')
+    assert travel == pytest.approx(3., abs=.05)
+    assert hand['soft'] and hand['contact'] and np.linalg.norm(hand['softForceN']) > 1e-4
+    assert under > .6 * travel
+    assert len(fields['sourcePialBoundaryV1']['keys']) > 0
+
+
+def world_fields(world):
+    pub = native.Publication()
+    world.publish(pub, 1, True)
+    return pub.take()
+
+
+def test_real_start_restore_mid_contact_continues_identically():
+    engine, scene = _start('prepared')
+    point, outward = _site()
+    world = _world(engine, scene)
+    _press(world, point, outward, 3., 24)
+    assert world.contact.hand('right')['contact']
+    snap = world.snapshot()
+    for _ in range(6):
+        world.tick()
+    expected = world.digest()
+    world.restore(snap)
+    for _ in range(6):
+        world.tick()
+    assert world.digest() == expected
+
+
+def _arc(u, v):
+    """The quaternion (xyzw) of the shortest rotation taking unit vector ``u`` to ``v``."""
+    w = np.cross(u, v)
+    q = np.r_[w, 1. + np.dot(u, v)]
+    return q / np.linalg.norm(q)
+
+
+def _skull_world():
+    """The intact start with a scalp window cleared over the registered site (an incision stand-in: scalp is static
+    anatomy without a soft region, so it is stiff in this unit) and the scalpel placed 4 mm above the exposed bone,
+    pointing at it."""
+    engine, scene = _start('intact')
+    point, outward = _site()
+    world = _world(engine, scene)
+    assert not physics_world.moved_body_cells(engine)
+    world.grid.clear_solid({'kind': 'capsule', 'a': [float(v) for v in point + 8.2 * outward],
+                            'b': [float(v) for v in point + 30. * outward], 'radius': 5.},
+                           ['soft_tissue'])
+    q = _arc(np.array([0., 0., 1.]), -outward)
+    place(world, 'right', point + 11. * outward, q)
+    world.tick()
+    return world, scene, point, outward, q
+
+
+def test_intact_start_a_tool_pushed_at_the_skull_stops():
+    world, scene, point, outward, q = _skull_world()
+    assert world.contact.hand('right')['tracking']
+    start = point + 11. * outward
+    move(world, 'right', point - 4. * outward, speed=15., q=q)     # through the bone if nothing stopped it
+    times, deepest = [], 0.
+    for _ in range(120):
+        t = time.perf_counter()
+        world.tick()
+        times.append((time.perf_counter() - t) * 1e3)
+        deepest = max(deepest, world.contact.hand('right')['deepestStiffMm'])
+    c = world.contact.hand('right')
+    travel = float(np.dot(start - np.asarray(c['position']), outward))
+    classes = [name for i, name in enumerate(world.grid.material_classes) if c['classes'] >> i & 1]
+    print(f'[P2a intact skull] stopped after {travel:.2f} mm on {classes}; deepest {deepest:.4f} mm; force '
+          f'{np.linalg.norm(c["forceN"]):.2f} N; tick p50 {np.median(times):.2f} ms p95 {np.percentile(times, 95):.2f} ms; '
+          f'load {os.getloadavg()[0]:.2f}')
+    assert deepest <= .1 and c['stiff'] and c['limited'] and classes == ['bone']
+    assert 2. < travel < 4.5                   # the bone's outer face lies 3 to 4 mm below the placed tip
+
+
+def test_real_start_tick_thread_runs_no_python_in_contact():
+    engine, scene = _start('prepared')
+    point, outward = _site()
+    world = _world(engine, scene)
+    snapshot = world.snapshot()
+    main = threading.get_ident()
+    calls = []
+
+    def hook(frame, event, arg):
+        if threading.get_ident() != main:
+            calls.append(event)
+
+    q = world.hands()[1]['quaternion']
+    threading.setprofile_all_threads(hook)
+    try:
+        with native.Runner(scene, physics_world.hands_from_engine(engine), 40., True, snapshot) as runner:
+            runner.post({'command': 'setGoal', 'goal': {'kind': 'move', 'slot': 'right', 'pose': pose(point - 2. * outward, q),
+                                                        'speedMmPerSecond': 5.}})
+            deadline = time.monotonic() + 2.5
+            revision = 0
+            frame = None
+            while time.monotonic() < deadline:
+                frame = runner.wait_frame(revision, .2)
+                revision = frame['revision']
+            stats = runner.stats()
+            thread_id = runner.tick_thread_id
+    finally:
+        threading.setprofile_all_threads(None)
+        sys.setprofile(None)
+    assert calls == [] and stats['pythonEntries'] == 0
+    assert thread_id not in {t.native_id for t in threading.enumerate()}
+    right = {h['slot']: h for h in frame['hands']}['right']
+    assert right['contact'] and np.linalg.norm(right['contactForceN']) > 0.
+
+
+@pytest.mark.skipif(os.environ.get('RESECTIONLAB_CONTACT_PERF') != '1', reason='set RESECTIONLAB_CONTACT_PERF=1')
+def test_real_start_tick_times_while_indenting_resting_and_sliding():
+    engine, scene = _start('prepared')
+    point, outward = _site()
+    world = _world(engine, scene)
+    indent = _press(world, point, outward, 3., 40)[16:40]
+    rest = []
+    for _ in range(40):
+        t = time.perf_counter()
+        world.tick()
+        rest.append(((time.perf_counter() - t) * 1e3, world.contact.timing()['ms'], world.soft.report('brain')['iterations']))
+    intact, _, point_i, outward_i, q = _skull_world()
+    move(intact, 'right', point_i - 4. * outward_i, speed=15., q=q)
+    for _ in range(60):
+        intact.tick()
+    side = np.cross(outward_i, [0., 0., 1.])
+    side /= np.linalg.norm(side)
+    move(intact, 'right', np.asarray(intact.contact.hand('right')['position']) + 4. * side - 2. * outward_i, speed=10., q=q)
+    slide = []
+    for _ in range(40):
+        t = time.perf_counter()
+        intact.tick()
+        slide.append(((time.perf_counter() - t) * 1e3, intact.contact.timing()['ms'], 0))
+    for name, rows in (('indenting', indent), ('resting', rest), ('sliding on bone', slide)):
+        a = np.asarray(rows)
+        print(f'[P2a timing] {name}: tick p50 {np.median(a[:, 0]):.2f} p95 {np.percentile(a[:, 0], 95):.2f} ms, contact '
+              f'p50 {np.median(a[:, 1]):.2f} p95 {np.percentile(a[:, 1], 95):.2f} ms, PCG median {np.median(a[:, 2]):.0f}; '
+              f'load {os.getloadavg()[0]:.2f}')

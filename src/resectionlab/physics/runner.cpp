@@ -1,4 +1,6 @@
 #include "runner.hpp"
+
+#include "contact.hpp"
 #include "grid.hpp"
 
 #include <algorithm>
@@ -55,12 +57,23 @@ HandView view_of(const World& world, int slot) {
     const auto& hand = world.hands().hand.at(slot);
     const auto& shape = world.tool_shape(slot);
     HandView v;
+    const Pose tool = world.tool_pose(slot);
     v.aperture = hand.aperture(shape);
-    if (shape.distalCount) v.distal.assign(shape, posed(shape, hand.pose(), v.aperture), shape.distalCount);
+    if (shape.distalCount) v.distal.assign(shape, posed(shape, tool, v.aperture), shape.distalCount);
     v.slot = slot_name(slot);
     v.instrument = hand.instrument;
-    v.position = hand.position;
-    v.quaternion = hand.quaternion;
+    v.position = tool.position;
+    v.quaternion = tool.quaternion;
+    v.commandPosition = hand.position;
+    v.commandQuaternion = hand.quaternion;
+    if (const auto* contact = world.find<Contact>()) {
+        const auto& c = contact->hand(slot);
+        if (c.tracking && hand.inserted && c.instrument == hand.instrument) {
+            v.contactForce = c.force;
+            v.contact = c.contact;
+            v.limited = c.limited;
+        }
+    }
     v.inserted = hand.inserted;
     v.active = hand.active;
     if (hand.goal) {

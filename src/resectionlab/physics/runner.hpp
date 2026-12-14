@@ -56,6 +56,13 @@ struct HandView {
     std::uint64_t queued = 0;
     double aperture = 0.;
     ToolRows distal;
+    // Contact (phase 2): ``position``/``quaternion`` are the tool's actual pose; the hand's command, the hand's force
+    // on the tool (= the tool's on anatomy, N), whether the tool touches anatomy or the other tool, and whether the
+    // hand's force or torque cap held the command this tick.
+    Vec3 commandPosition;
+    Quat commandQuaternion;
+    Vec3 contactForce;
+    bool contact = false, limited = false;
 };
 
 HandView view_of(const World& world, int slot);

@@ -1,5 +1,6 @@
 #include "world.hpp"
 
+#include "contact.hpp"
 #include "grid.hpp"
 #include "soft.hpp"
 
@@ -36,7 +37,16 @@ std::vector<Capsule> Hands::posed_tool(int slot, const Scene& scene) const {
     return posed(shape, hand[slot].pose(), hand[slot].aperture(shape));
 }
 
-std::vector<Capsule> World::posed_tool(int slot) const { return hands_.posed_tool(slot, *scene_); }
+Pose World::tool_pose(int slot) const {
+    const auto& hand = hands_.hand.at(static_cast<std::size_t>(slot));
+    if (const auto* contact = find<Contact>()) return contact->tool_pose(hand, slot);
+    return hand.pose();
+}
+
+std::vector<Capsule> World::posed_tool(int slot) const {
+    const auto& shape = tool_shape(slot);
+    return posed(shape, tool_pose(slot), hands_.hand.at(static_cast<std::size_t>(slot)).aperture(shape));
+}
 
 void World::add_family(std::unique_ptr<Family> family) {
     if (!family) throw std::invalid_argument("PHYSICS_WORLD_INVALID: null family");
@@ -61,6 +71,7 @@ TickResult World::tick() {
     for (auto& family : families_) family->before_hands(*this, dt);
     hands_.tick(clock_.rateHz, *scene_, pending_);
     for (auto& family : families_) family->after_hands(*this, dt);
+    for (auto& family : families_) family->after_families(*this, dt);
     hands_.end_finished(pending_);
     clock_.ticks += 1;
     TickResult result;
@@ -156,6 +167,7 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
     auto world = std::make_unique<World>(std::move(scene), hands, rate_hz);
     // Families register here, in the order of the tick (the order is part of the archive layout).
     if (world->scene().material()) world->add_family(std::make_unique<MaterialGrid>(world->scene_ptr()));
+    if (world->scene().material()) world->add_family(std::make_unique<Contact>(world->scene_ptr()));
     if (world->scene().material() && world->scene().soft()) world->add_family(std::make_unique<Soft>(world->scene_ptr()));
     return world;
 }
