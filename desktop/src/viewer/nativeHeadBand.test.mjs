@@ -137,3 +137,27 @@ test('only native views replace the sheet and wall together and reset restores t
     assert.equal(get('source-native-patch:skin'),undefined);
   } finally {scene.dispose();}
 });
+
+test('the signed distance, including the full cells beyond a bore, clips both skull tables, scalp and dura', t=>{
+  const q=.5/127;
+  const front=rows.map(([cell,label,words])=>{
+    const x=Math.floor(cell/(12*14)),y=Math.floor(cell/14)%12;
+    const bytes=Int8Array.from({length:64},(_,bit)=>{
+      const d=Math.hypot(x-6+(bit>>4)/4-.375,y-6+(bit>>2&3)/4-.375)-(label===5?1:1.6);
+      return Math.max(-127,Math.min(127,Math.round(d/q))) || (d>0?1:-1);
+    });
+    return [cell,label,words,null,Buffer.from(bytes).toString('base64')];
+  });
+  const cuts=buildHeadCuts(base,source,regions,front,q);
+  assert.equal(cuts.length,3);
+  for(const c of cuts){
+    assert.equal(c.rims,c.kind==='bone'?2:1);
+    assert.equal(c.welded,c.rims);
+    const p=c.wall.positions;
+    let worst=0;
+    for(const v of new Set(c.wall.wall))
+      worst=Math.max(worst,Math.abs(Math.hypot(p[3*v]-6,p[3*v+1]-6)-(c.kind==='dura'?1:1.6)));
+    t.diagnostic(c.kind+' bore worst error '+worst+' mm');
+    assert.ok(worst<.05);
+  }
+});

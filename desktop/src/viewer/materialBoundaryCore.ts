@@ -15,7 +15,7 @@ export interface MaterialBandInit {
   /** Rest registered pia in voxel coordinates (triangles indexed, the pristine source triangles). */
   pial: {positions: Float32Array; normals: Float32Array; triangles: Uint32Array} | null;
 }
-export interface MaterialBandRequest {rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
+export interface MaterialBandRequest {uncutQuantumMm?: number; rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
 /** Row edits against the rows of the core's last request (`MaterialBandBuilder`), for the band of `digest`. */
 export type MaterialBandEdit = BandEdit & {digest: string};
 export type MaterialBandResult = BandSurface & {headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
@@ -49,7 +49,7 @@ export class MaterialBandCore {
       const started = performance.now(), base = this.base();
       const rows = corticalRows(base,request.rows,this.init.head.bandMm);
       const surface = buildMaterialBand({...base, rows, quantumMm: request.quantumMm, law:request.law});
-      const headCuts = buildHeadCuts(base,this.init.head,this.init.regions,request.rows,request.quantumMm);
+      const headCuts = buildHeadCuts(base,this.init.head,this.init.regions,request.rows,request.uncutQuantumMm ?? request.quantumMm);
       surface.stats.ms.total = performance.now() - started;
       surface.stats.rows = request.rows.length;
       return {...this.finish(surface, request.digest), headCuts};

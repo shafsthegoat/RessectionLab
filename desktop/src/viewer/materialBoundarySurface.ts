@@ -45,6 +45,8 @@ export const labelBoundaryRow=(row:MaterialBoundaryRow|undefined):row is LabelBo
 export interface MaterialBoundaryView {
   /** Native episode only. Already absent at the authored start, so the exposure still owns these openings. */
   nativeBaselineRemoved?: readonly number[];
+  nativeCutFront?: 1;
+  uncutDistanceQuantumMm?: number;
   schema: string; materialBoundary: string; sceneId: string; shape: Shape3; affine: number[][];
   subSamplesPerAxis: number; wordBits: number; pialDistanceQuantumMm: number; bandMm: number; bandDigest: string;
   rows: MaterialBoundaryRow[];
@@ -195,7 +197,7 @@ export interface BandSurface {
     reuse?: {cubes: [number, number]; edges: [number, number]; faces: [number, number]; tissue?: [number, number]}};
 }
 
-function decodeBase64(text: string) {
+export function decodeBase64(text: string) {
   const binary = atob(text), out = new Int8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = (binary.charCodeAt(i) << 24) >> 24;
   return out;
@@ -362,6 +364,10 @@ export function buildMaterialBand(input: BandInput): BandSurface {
 export function bandLattice(input: BandInput): BandLattice | null {
   const {shape, n, spacingMm, quantumMm, rows, labels, pialRegions} = input;
   const law = input.law ?? MATERIAL_BOUNDARY_LAW;
+  // The two zero sets intersect independently. For nativeCutFront, work
+  // in pia units throughout (multiply *all* uncut bytes, including the
+  // +/-127 defaults, by the same positive constant). Edge fractions and
+  // normalised gradients are invariant under this rescaling.
   // `half`: the int8 clamp of the law (127 quanta): h/2 under v1, 2h under v2.
   const [nx, ny, nz] = shape, half = 127 * quantumMm, count = n * n * n;
   const pialForNonPial = input.pialForNonPial !== false;

@@ -1034,6 +1034,15 @@ The worker initializes the three blur buffers at that clamp, then recomputes the
 halo of each blur pass. The [byte comparison](materialBoundarySurface.test.mjs) includes empty bands,
 distant edits, growth and shrinkage. Other laws and head cuts keep their original builds.
 
+For native `nativeCutFront: 1` episodes the [wall record](../../../docs/episode-stream-contract.md#1-material-wall-field-record)
+uses the v2 mask layout with a separate uncut quantum. The cortex uses a common positive scale
+on every uncut byte and both clamps. The scale cancels in an edge's zero crossing and a
+normalised gradient. Scalp, bone and dura use the declared distance in millimetres at every
+sample, including fully retained cells beside a cut. Their sheet clips and wall march share the
+same field. Rows without a stored distance still have the occupancy fallback. An authored
+opening stays with its exposure. The [sphere](materialBoundarySurface.test.mjs) and
+[bore](nativeHeadBand.test.mjs) checks require vertex errors below 0.05 mm on 1 mm grids.
+
 The binary `pia-clipped-v1` material band uses the posed field gradients already computed from its
 0.25 mm samples for lighting. The distance-row bands shade with the normals of their posed triangles.
 Both use the same geometry and clip through a lighting change. The carved texture still provides

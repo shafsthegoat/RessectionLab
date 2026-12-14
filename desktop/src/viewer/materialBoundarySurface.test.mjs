@@ -938,3 +938,33 @@ test('label-boundary rows keep two independently clipped planes and give carried
   assert.ok(surface.skinOwners.some((cell,i)=>i%2===0&&cell===0));
   assert.ok(surface.carved.values.some(x=>x===1),'vacant material suppresses static rest occupancy');
 });
+
+test('native signed fronts reproduce a sphere within 0.05 mm and edits equal fresh builds', t=>{
+  const base={shape,n,spacingMm:1,labels:new Uint16Array(16**3).fill(7),pialRegions:new Set([7]),outward:[0,0,1]};
+  const law='pia-clipped-v2', builder=new MaterialBandBuilder(base);
+  let before=[], worst=0, samples=0;
+  for(const r of [1.1,1.4,1.7,2]){
+    const after=[];
+    for(let x=5;x<=11;x++) for(let y=5;y<=11;y++) for(let z=5;z<=11;z++){
+      const words=[0,0], bytes=new Int8Array(64);
+      for(let i=0;i<64;i++){
+        const d=Math.hypot(x-8+(i>>4)/4-.375,y-8+(i>>2&3)/4-.375,z-8+(i&3)/4-.375)-r;
+        if(d>0)words[i>>5]|=1<<(i&31);
+        const v=Math.round(d*127/.5);
+        bytes[i]=d>0?Math.min(127,Math.max(1,v)):Math.max(-127,Math.min(-1,v));
+      }
+      after.push([id(x,y,z),7,words.every(w=>w===-1)?null:words.map(w=>w>>>0),null,
+        bytes.every(b=>b===127)?null:Buffer.from(bytes).toString('base64')]);
+    }
+    const inc=builder.apply({...edits(before,after),quantumMm:q,law,nativeCortex:true});
+    assertSameBand(buildMaterialBand({...base,rows:after,quantumMm:q,law}),inc,'native '+r);
+    const p=inc.positions;
+    for(const v of new Set(inc.wall)){
+      worst=Math.max(worst,Math.abs(Math.hypot(p[3*v]-8,p[3*v+1]-8,p[3*v+2]-8)-r));
+      samples++;
+    }
+    before=after;
+  }
+  t.diagnostic(samples+' sphere vertices, worst error '+worst+' mm');
+  assert.ok(samples>1000 && worst<.05);
+});

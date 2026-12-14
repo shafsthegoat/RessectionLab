@@ -2884,7 +2884,7 @@ export class OperativeSourceScene {
     // Incremental protocol: edits go to the worker as they come (it merges those arriving during a build into the
     // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
     if (mb.inFlight && (reference || !mb.sentRows)) return;
-    const request: MaterialBandRequest = {rows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
+    const request: MaterialBandRequest = {rows, quantumMm: pialDistanceQuantumMm, uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
     const target = new Map<number, MaterialBoundaryRow>();
     for (const row of rows) target.set(row[0], row);
     let edit: MaterialBandEdit | undefined;
@@ -3117,7 +3117,7 @@ export class OperativeSourceScene {
     const layer = cortex?.name ?? 'cavity';
     // The v1 band already supplies posed gradients of its 0.25 mm binary field. Keep them for lighting.
     // A separate facet normal on every tetrahedron made the depth read as stripes.
-    const shading=mb.target.material.materialBoundary==='pia-clipped-v1'?'field':'facet';
+    const shading=mb.target.material.nativeCutFront || mb.target.material.materialBoundary==='pia-clipped-v1'?'field':'facet';
     if(mb.wallMaterial&&mb.wallMaterial.userData.bandShading!==shading){
       mb.wallMaterial.dispose();
       mb.wallMaterial=undefined;
