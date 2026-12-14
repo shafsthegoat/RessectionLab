@@ -99,7 +99,7 @@ export function exchangeBlock(slot: {inserted: boolean; active: boolean} | undef
  * LiveManipulation (arrows, W/S, Q/E, Space, G, X, P, Escape). Tab takes the other hand and [ ] step through the tool tray;
  * a focused button keeps Tab for ordinary keyboard navigation. */
 export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean;
-  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'bring' | 'toolNext' | 'toolPrevious' | null {
+  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'bring' | 'inspect' | 'toolNext' | 'toolPrevious' | null {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return null;
   const target = event.target as {tagName?: string; isContentEditable?: boolean; getAttribute?: (name: string) => string | null} | null | undefined;
   const tag = target?.tagName?.toUpperCase();
@@ -110,9 +110,21 @@ export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: b
       target?.getAttribute?.('data-operative-steering') !== null;
     return !event.shiftKey && (!tag || tag === 'BODY' || steering) ? 'hand' : null;
   }
-  return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'KeyF' ? 'bring' : event.code === 'BracketRight' ? 'toolNext'
+  return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'KeyF' ? 'bring' : event.code === 'KeyI' ? 'inspect' : event.code === 'BracketRight' ? 'toolNext'
     : event.code === 'BracketLeft' ? 'toolPrevious' : null;
 }
+
+/** Inspect cut, on its own when the selected tool leaves a cavity: it was inside tissue for at least INSPECT_INSIDE_MS, is now above the
+ * surface, and no steering input has come for INSPECT_IDLE_MS (the view never moves while the user is steering). */
+export const INSPECT_INSIDE_MS = 1000, INSPECT_IDLE_MS = 1200;
+export interface ExitWatch {insideSince: number | null; pending: boolean}
+export const noExit: ExitWatch = {insideSince: null, pending: false};
+export function watchExit(watch: ExitWatch, state: DepthState, now: number): ExitWatch {
+  if (state === 'inside') return {insideSince: watch.insideSince ?? now, pending: false};
+  if (state === 'above') return {insideSince: null, pending: watch.pending || (watch.insideSince !== null && now - watch.insideSince >= INSPECT_INSIDE_MS)};
+  return state === 'touching' ? watch : noExit;
+}
+export const exitReady = (watch: ExitWatch, now: number, lastInputAt: number) => watch.pending && now - lastInputAt >= INSPECT_IDLE_MS;
 
 export type SandboxRun = 'starting' | 'running' | 'pausing' | 'paused' | 'resetting' | 'ending' | 'failed';
 

@@ -58,6 +58,7 @@ import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePi
 import {foldField, PialAppearance} from './pialAppearance.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, CutWallDisplay, RestCutSupportIndex, installCutWallMesh, interimCutWallMotion} from './cutBoundaryTransport.ts';
+import {cutSiteOf, type CutSite, type DrawnSurface} from './cutInspection.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
 
 export type SourceRole = 'surface' | 'registered-pia' | 'vessel' | 'cavity' | 'wall' | 'underside';
@@ -2655,6 +2656,30 @@ export class OperativeSourceScene {
   get materialBandParts() {
     const mb = this.materialBand;
     return mb ? {wall: mb.wall?.mesh, patch: mb.patch, hidden: mb.hidden, result: mb.drawn?.result} : undefined;
+  }
+  /** The latest cut as drawn (world mm): the posed wall (position + motion, the posed normal where the engine posed it), the pial
+   * patch and the pial mesh, for `cutSiteOf` (the inspection view). Null when no wall is drawn. */
+  cutSite(near: Point3 | null): CutSite | null {
+    const mb = this.materialBand, wall = mb?.wall?.mesh;
+    if (!mb || !wall?.geometry.index) return null;
+    const world = (mesh: THREE.Mesh, posed: boolean): DrawnSurface => {
+      mesh.updateWorldMatrix(true, false);
+      const g = mesh.geometry, pos = g.getAttribute('position') as THREE.BufferAttribute, motion = posed ? g.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute | undefined : undefined;
+      const posedNormal = posed ? g.getAttribute(CUT_WALL_NORMAL) as THREE.BufferAttribute | undefined : undefined, normal = g.getAttribute('normal') as THREE.BufferAttribute | undefined;
+      const out = new Float64Array(3 * pos.count), normals = normal || posedNormal ? new Float64Array(3 * pos.count) : null, p = new THREE.Vector3(), n = new THREE.Vector3();
+      for (let v = 0; v < pos.count; v++) {
+        p.fromBufferAttribute(pos, v);
+        if (motion) p.add(new THREE.Vector3(motion.getX(v), motion.getY(v), motion.getZ(v)));
+        p.applyMatrix4(mesh.matrixWorld).toArray(out, 3 * v);
+        if (normals) {
+          const use = posedNormal && motion && motion.getW(v) > .5 ? posedNormal : normal;
+          if (use) n.fromBufferAttribute(use, v).transformDirection(mesh.matrixWorld).toArray(normals, 3 * v);
+        }
+      }
+      return {positions: out, index: g.index?.array ?? null, normals};
+    };
+    const others = [mb.patch, this.pialMesh].filter((m): m is THREE.Mesh => !!m?.geometry && m.visible !== false).map(m => world(m, false));
+    return cutSiteOf(world(wall, true), others, this.outwardRas.toArray() as Point3, near);
   }
   private pialSource(): PialSource | undefined {
     const geometry = this.pialMesh?.geometry, triangles = this.surfaces.get('pial')?.triangles;

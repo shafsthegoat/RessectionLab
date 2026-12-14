@@ -1,9 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
-import {MousePointer2,Move3d,Pause,Play,RotateCcw} from 'lucide-react';
+import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react';
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,exitReady,handCardModel,handKeys,heldWhat,holdingText,noExit,noteForBodyHold,sandboxHotkey,toolChangeText,toolGroups,watchExit} from './sandbox';
+import type {ExitWatch} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
@@ -86,6 +87,8 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   const toggleMode=()=>sandbox.setMode(operate?'navigate':'operate');
   const togglePause=()=>{if(working)return;if(paused)sandbox.resume();else if(running||status.run==='starting')sandbox.pause();};
   const slots=view?Object.keys(view.slots):[];
+  // Inspect cut: the viewer flies to the near-axis view of the latest cut that sees its floor (the same request again returns).
+  const inspectCut=(action:'toggle'|'enter')=>document.dispatchEvent(new CustomEvent('operative-inspect-cut',{detail:{action}}));
   const bringTo=(slot:string)=>{
     const field=document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
     const over=pointer.current.inside&&!!field&&document.elementFromPoint(pointer.current.x,pointer.current.y)!==null&&field.contains(document.elementFromPoint(pointer.current.x,pointer.current.y));
@@ -108,6 +111,12 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         if(!view||working||!running||sandbox.pausing||changing||!operate)return;
         event.preventDefault();
         bringTo(c.slot);
+        return;
+      }
+      if(action==='inspect'){
+        if(!view||working||!(running||paused))return;
+        event.preventDefault();
+        inspectCut('toggle');
         return;
       }
       if(action==='toolNext'||action==='toolPrevious'){
@@ -146,6 +155,28 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     return ()=>window.removeEventListener('keydown',listener);
   },[confirming]);
   const depth=useDepthCue(c,c.slot,running&&!working);
+  const [inspecting,setInspecting]=useState(false),[inspectHidden,setInspectHidden]=useState<'hidden'|'none'|null>(null);
+  useEffect(()=>{
+    const listener=(event:Event)=>{const state=(event as CustomEvent).detail?.state;setInspecting(state==='inspecting');setInspectHidden(state==='hidden'||state==='none'?state:null);};
+    document.addEventListener('operative-inspect-state',listener);
+    return ()=>document.removeEventListener('operative-inspect-state',listener);
+  },[]);
+  // The selected tool leaving the cavity (inside tissue for a while, now above the surface) asks for the inspection view once the
+  // user has stopped steering; the view never moves while a steering key or the pointer is down.
+  const exit=useRef<ExitWatch>(noExit),lastInput=useRef(0),depthState=useRef(depth.cue.state);
+  depthState.current=depth.cue.state;
+  useEffect(()=>{exit.current=watchExit(exit.current,depth.cue.state,performance.now());},[depth.cue.state]);
+  useEffect(()=>{
+    const mark=()=>{lastInput.current=performance.now();};
+    const keys=(event:KeyboardEvent)=>{if(/^(Arrow|Key[WSQEGXP]|Space)/.test(event.code))mark();};
+    window.addEventListener('keydown',keys,true);window.addEventListener('keyup',keys,true);window.addEventListener('pointerdown',mark,true);
+    const timer=setInterval(()=>{
+      if(!exitReady(exit.current,performance.now(),lastInput.current))return;
+      exit.current=noExit;
+      if(depthState.current==='above')inspectCut('enter');
+    },200);
+    return ()=>{window.removeEventListener('keydown',keys,true);window.removeEventListener('keyup',keys,true);window.removeEventListener('pointerdown',mark,true);clearInterval(timer);};
+  },[]);
   if(!view)return null;
   const selectedChanging=sandbox.toolChanges[c.slot]?.stage!=null;
   const steering=operate&&running&&!working&&!selectedChanging;
@@ -176,6 +207,12 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     {confirming&&<p role="alert" className="sandbox-confirm"><span>Reset discards everything done in this Sandbox session.</span>
       <button type="button" aria-label="Confirm reset" onClick={()=>{setConfirming(false);void sandbox.reset();}}>Reset</button>
       <button type="button" onClick={()=>setConfirming(false)}>Keep working</button></p>}
+    <div className="sandbox-actions">
+      <button type="button" className="sandbox-inspect" aria-pressed={inspecting} aria-label="Inspect cut" disabled={working||!(running||paused)} onClick={()=>inspectCut('toggle')}
+      title={inspecting?'Return to the working view (I)':'Move the view to the latest cut so its floor shows (I); again to return'}>
+      <ScanSearch size={14} aria-hidden="true"/><span>Inspect cut</span><kbd>I</kbd></button>
+    </div>
+    {inspectHidden&&<p role="status" className="surgical-note" aria-label="Inspect cut">{inspectHidden==='none'?'No cut to inspect yet.':'The cut\'s floor is hidden by the narrow opening from every near-axis view. Look from another side.'}</p>}
     <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));

@@ -56,6 +56,7 @@ import {advectScoreWallLighting,displaySurfaceNormals,scoreWallLighting} from '.
 import {applyCtaVesselFinish,ctaDisplayKind,applyVesselDepthMaterial,setVesselDepthAppearance,createVesselInspectionFocus,setVesselInspectionFocus,
   vesselInspectionContains,vesselWallFinish,type VesselInspectionFocus} from './anatomySurfaceMaterial';
 import {microscopeFov} from './microscope';
+import type {CutSite} from './cutInspection.ts';
 import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance} from './operativeMaterial';
 /** The wet coat follows cavity floors of up to this many displayed triangles (a large debulking cavity). */
 /** Floor triangles the wet coat copies at most: a removal-field wall (sub-sample lattice) of a stage-4 cavity has
@@ -490,7 +491,7 @@ export class VolumeRenderer {
     this.posePacket.admittedAt=performance.now();
   }
   private refinementStarted=0;
-  private readonly onControlsStart = () => { this.interaction.start(); };
+  private readonly onControlsStart = () => { if (this.flight) { cancelAnimationFrame(this.flight.frame); this.flight = undefined; } this.interaction.start(); };
   private readonly onControlsEnd = () => {
     this.interaction.end();
     this.refinementStarted=performance.now();
@@ -3585,6 +3586,35 @@ export class VolumeRenderer {
     const material = typeof name === 'string' ? this.surgicalInteraction?.view?.scene?.regions?.find(region => region.name === name)?.material ?? null : null;
     return {distance: hit.distance, material, object: hit.object.name};
   }
+  /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
+  cutSiteForInspection(near: Point3 | null): CutSite | null { return this.sourceScene?.cutSite(near) ?? null; }
+  /** The inspection view looks at the tissue: the drawn instruments are not drawn while it is on (a handpiece on the bore's axis fills the
+   * view and hides the cut); they are drawn again on return. Only their drawing changes; poses, contact and the engine are untouched. */
+  setInstrumentsHidden(hidden: boolean): void {
+    for (const {group} of this.surgicalSlots?.values() ?? []) group.visible = !hidden;
+    this.requestRender(false);
+  }
+  /** Move the camera, target, up and field of view to a state over `ms` (ease in-out); `done` runs once at the end. Any other camera
+   * change, a drag or a new flight, ends the flight where it is. */
+  flyCamera(state: ViewerCameraState, fovDeg: number, ms: number, done?: () => void): void {
+    if (this.flight) cancelAnimationFrame(this.flight.frame);
+    this.interaction.start();   // frames of the flight are interaction frames; the settled frame follows its end (as after a drag)
+    const from = {position: this.camera.position.clone(), target: this.controls.target.clone(), up: this.camera.up.clone(), fov: this.camera.fov};
+    const to = {position: new THREE.Vector3(...state.position), target: new THREE.Vector3(...state.target), up: new THREE.Vector3(...state.up).normalize(), fov: fovDeg};
+    const start = performance.now(), flight = {frame: 0};
+    this.flight = flight;
+    const step = () => {
+      if (this.flight !== flight || this.disposed) return;
+      const t = Math.min(1, (performance.now() - start) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+      this.camera.position.lerpVectors(from.position, to.position, e); this.controls.target.lerpVectors(from.target, to.target, e);
+      this.camera.up.lerpVectors(from.up, to.up, e).normalize(); this.camera.fov = from.fov + (to.fov - from.fov) * e;
+      this.camera.updateProjectionMatrix(); this.controls.update(); this.requestRender(false); this.updateOperativeLight();
+      if (t < 1) flight.frame = requestAnimationFrame(step);
+      else { this.flight = undefined; this.cameraRestored = true; this.endInteraction(); done?.(); }
+    };
+    flight.frame = requestAnimationFrame(step);
+  }
+  private flight?: {frame: number};
   private firstSurfaceHit(): THREE.Intersection | null {
     const planes = [...(this.extraClipPlanes ?? []), ...(this.clipPlane ? [this.clipPlane] : [])];
     return this.pickRay.intersectObjects(this.pickTargets(), false).find(item => item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0)) ?? null;

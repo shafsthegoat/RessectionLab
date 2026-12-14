@@ -84,6 +84,9 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
       float galea=deep+.55*(t-deep);
       c=mix(c,uCut3,smoothstep(deep-w,deep+w,d));
       c=mix(c,uCut4,smoothstep(galea-w,galea+w,d));
+      // The open wound: its edge keeps the skin's own colour, and the gap darkens with its depth below the edge (blood-wet tissue in a
+      // narrow slot that the light barely reaches), so a cut reads as a gap and not as a pale line.
+      c=mix(c,vec3(.16,.035,.035),.6*smoothstep(.25,1.1,d));
       diffuseColor.rgb=${preserveSurface ? 'mix(diffuseColor.rgb,c,smoothstep(0.,.15,d))' : 'c'};`;
     else body = `
       diffuseColor.rgb=uCut0*(.96+.06*cutNoise(vCutRest*4.));`;
@@ -91,7 +94,7 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
     shader.fragmentShader = 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
       shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}');
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v2-' + kind + (preserveSurface ? '/incision' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '');
   material.needsUpdate = true;
 }
 
