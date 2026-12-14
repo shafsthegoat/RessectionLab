@@ -879,6 +879,15 @@ def _outstanding(engine, kind):
     return any(o['kind'] == kind and o['status'] != 'retrieved' for o in engine.state[PROPERTY]['objects'])
 
 
+def free_operation(engine):
+    """``exposureGateRevision: 1`` (opt-in, recorded in the state by a configure action): the exposure's procedural
+    gates are lifted and its physical ones kept. A cutting tool works where it physically meets its material, not only
+    after an authored stage or at an authored port; a reflected sheet needs no stay; no closure order and no closed-
+    access depth rule apply (intact bone, scalp and dura stop a tool by collision and material compatibility). Each
+    tool's effect law, collision, carried-body law, injury booking and the blunt-contact law are unchanged."""
+    return engine.state.get('exposureGateRevision') == 1
+
+
 def _access(engine):
     return (
         _body(engine, 'scalp')['angleRad'] >= math.pi / 2
@@ -895,7 +904,7 @@ def _incise(engine, name, contacts, key, p, q):
     body = _body(engine, name)
     if body['status'] != 'attached' or not contacts:
         return []
-    if name == 'dura' and _body(engine, 'bone')['status'] != 'parked':
+    if name == 'dura' and _body(engine, 'bone')['status'] != 'parked' and not free_operation(engine):
         raise ValueError('OPERATIVE_DURA_COVERED')
     source = _source(engine, name)
     _, lookup = _shape(engine, name)
@@ -947,12 +956,32 @@ def _cut_bone(engine, tool, contacts, dt, params):
     if not contacts:
         return []
     source = _source(engine, 'bone')
-    if _body(engine, 'scalp')['angleRad'] < math.pi / 2:
+    free = free_operation(engine)
+    if _body(engine, 'scalp')['angleRad'] < math.pi / 2 and not free:
         raise ValueError('OPERATIVE_SKULL_COVERED')
     port = set(source['portCells'])
     kerf = set(source.get('bladeCorridorCells', source['kerfCells']))
     removed = set(engine.state['removed'])
-    if tool == 'cranial_drill':
+    if free:
+        # Any bone the burr or the side cutter meets; the cutter extends a trough only from bone already removed.
+        bone = {cell for cell in contacts if engine.by_label[int(engine.scene.labels.flat[cell])]['material'] == 'bone'}
+        work = bone - removed
+        if tool == 'craniotome':
+            if min(params['rpm'], params['forceN'], params['duty']) <= 0:
+                raise ValueError('OPERATIVE_KERF_DRIVE_REQUIRED')
+            opened = [cell for cell in removed
+                      if engine.by_label[int(engine.scene.labels.flat[cell])]['material'] == 'bone']
+            if work and opened:
+                candidates = sorted(work)
+                ijk = np.array(np.unravel_index(candidates, engine.scene.shape)).T
+                prior = np.array(np.unravel_index(opened, engine.scene.shape)).T
+                near = np.max(abs(ijk[:, None, :] - prior[None, :, :]), axis=2).min(axis=1) <= 1
+                work = set(np.array(candidates)[near].tolist())
+            elif work:
+                raise ValueError('OPERATIVE_PILOT_REQUIRED')
+        if not work:
+            return []
+    elif tool == 'cranial_drill':
         work = contacts & port
     else:
         if min(params['rpm'], params['forceN'], params['duty']) <= 0:
@@ -1018,7 +1047,9 @@ def _grasp(engine, key, name, p, q, contacts):
         raise ValueError('OPERATIVE_BODY_HAS_CLOSURE_ANCHORS')
     if body['status'] not in ('incised', 'supported', 'free', 'parked', 'seated'):
         raise ValueError('OPERATIVE_BODY_STILL_ATTACHED')
-    if name == 'scalp' and body['status'] == 'supported' and _body(engine, 'bone')['status'] != 'fixed':
+    if free_operation(engine):   # no closure order
+        pass
+    elif name == 'scalp' and body['status'] == 'supported' and _body(engine, 'bone')['status'] != 'fixed':
         raise ValueError('OPERATIVE_REPLACE_BONE_BEFORE_SCALP')
     if name == 'bone' and body['status'] == 'parked' and _body(engine, 'dura')['status'] != 'closed':
         raise ValueError('OPERATIVE_CLOSE_DURA_BEFORE_REPLACEMENT')
@@ -1323,6 +1354,19 @@ def release(engine, key):
             raise ValueError('OPERATIVE_BONE_NEEDS_SUPPORTED_SEAT_OR_PARK')
     elif body['angleRad'] <= 0.035:
         status = 'seated'
+    elif free_operation(engine) and not _available(engine, name, 'retaining-stay'):
+        # No stay required: turned past upright the sheet rests over its base where it is put; short of upright it
+        # falls back onto its bed through the space it came through (the carry's sweep test).
+        stiffness = engine.scene.properties[PROPERTY]['materials'][name]['bendingStiffnessNmmPerRad']
+        if body['angleRad'] >= math.pi / 2:
+            body['momentNmm'] = stiffness * body['angleRad']
+            status = 'supported'
+        else:
+            refusal = fold_sweep_refusal(engine, name, 0., start_rad=body['angleRad'])
+            if refusal is not None:
+                raise ValueError(refusal[0])
+            body.update(angleRad=0., momentNmm=0.)
+            status = 'seated'
     elif stay := _available(engine, name, 'retaining-stay'):
         if np.linalg.norm(_object_position(engine, stay) - stay['fixedPositionMm']) > 0.1:
             raise ValueError('OPERATIVE_RETAINING_STAY_LOST_CONTACT')
@@ -1568,7 +1612,7 @@ def closed_access_depth(engine, p):
     outward = np.asarray(dura['outward'])
     offset = p - dura['restCenterMm']
     depth = offset @ outward
-    if depth < -0.5 and not _access(engine):
+    if depth < -0.5 and not _access(engine) and not free_operation(engine):
         config = engine.scene.properties[PROPERTY]
         footprint = config.get('accessDepthFootprintMm')
         if footprint is not None and config.get(ACCESS_FOOTPRINT_REVISION) == 1:
@@ -1729,7 +1773,7 @@ def interact(engine, key, op, p, q, active, dt, cells):
             engine.scene._operative_layer_labels = layers
         if any(int(engine.scene.labels.flat[cell]) in layers for cell in contacts):
             raise ValueError('OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER')
-        if not _access(engine):
+        if not _access(engine) and not free_operation(engine):
             raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
     if tool == 'scalpel':
         if contacts.intersection(_shape(engine, 'scalp')[0]) or contacts.intersection(

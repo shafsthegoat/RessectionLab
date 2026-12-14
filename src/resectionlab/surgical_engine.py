@@ -1588,6 +1588,10 @@ class SurgicalEngine:
                 raise ValueError('INVALID_VESSEL_WALL_LOSS_REVISION')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
+        if 'exposureGateRevision' in action and (action.get('operation') != 'configure' or not self._operative
+                                                 or action['exposureGateRevision'] != 1
+                                                 or type(action['exposureGateRevision']) is not int):
+            raise ValueError('INVALID_EXPOSURE_GATE_REVISION')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
         if 'sheetAreaMm2' in action and 'fieldDressingRevision' not in action:
             raise ValueError('SHEET_AREA_REQUIRES_FIELD_COVER_REVISION')
@@ -1966,7 +1970,8 @@ class SurgicalEngine:
                                                      and 'tissueMechanics' not in action
                                                      and 'cusaPassiveContactRevision' not in action
                                                      and 'embeddedVessels' not in action and 'membranes' not in action
-                                                     and 'vesselWallLossRevision' not in action):
+                                                     and 'vesselWallLossRevision' not in action
+                                                     and 'exposureGateRevision' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -1996,6 +2001,10 @@ class SurgicalEngine:
                 if 'vesselWallLossRevision' in action:
                     from .surgical_vessel_lumen import configure_wall_loss
                     events.append(configure_wall_loss(self, action['vesselWallLossRevision']))
+                if 'exposureGateRevision' in action:
+                    # Opt-in: the operative exposure's procedural gates are lifted (surgical_operative_exposure).
+                    self.state['exposureGateRevision'] = 1
+                    events.append({'kind': 'exposure_gates_declared', 'revision': 1})
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')

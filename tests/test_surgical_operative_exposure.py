@@ -379,3 +379,29 @@ def test_access_footprint_revision_centres_the_closed_access_footprint_on_the_pl
     stub.state[exposure.PROPERTY]['bodies']['dura']['angleRad'] = math.pi / 2
     stub.state[exposure.PROPERTY]['bodies']['bone']['status'] = 'parked'
     assert not refused(inside)
+
+
+def test_exposure_gate_revision_lifts_procedural_gates_only(scene):
+    """``exposureGateRevision: 1``: recorded in the state by a configure action; without it the gates are unchanged.
+    With it bone is cut where the burr meets it under a covering scalp angle, a cutter needs removed bone beside it,
+    and a reflected sheet is released without a stay; the drive law still refuses an unpowered cutter."""
+    cfg = scene.properties[exposure.PROPERTY]['bodies']['bone']
+    params = {'forceN': 7.0, 'radiusMm': 2.0, 'duty': 0.8, 'rpm': 60000.0}
+    plain = SurgicalEngine(scene)
+    with pytest.raises(ValueError, match='OPERATIVE_SKULL_COVERED'):
+        exposure._cut_bone(plain, 'cranial_drill', set(cfg['cells'][:4]), 10.0, params)
+    engine = SurgicalEngine(scene)
+    outcome = engine.step({'slot': 'left', 'operation': 'configure', 'exposureGateRevision': 1})
+    assert outcome['status'] == 'accepted' and engine.state['exposureGateRevision'] == 1
+    assert engine.step({'slot': 'left', 'operation': 'move', 'exposureGateRevision': 1})['status'] == 'rejected'
+    with pytest.raises(ValueError, match='OPERATIVE_PILOT_REQUIRED'):
+        exposure._cut_bone(engine, 'craniotome', {cfg['kerfCells'][0]}, 0.1, dict(params, radiusMm=.75))
+    inside = set(cfg['cells'][:4])   # flap bone, not the authored port
+    exposure._cut_bone(engine, 'cranial_drill', inside, 10.0, params)
+    assert inside <= set(engine.state['removed'])
+    with pytest.raises(ValueError, match='KERF_DRIVE_REQUIRED'):
+        exposure._cut_bone(engine, 'craniotome', {cfg['kerfCells'][0]}, 0.1, dict(params, rpm=0.))
+    sheet = engine.state[exposure.PROPERTY]['bodies']['scalp']
+    sheet.update(status='held', heldBy='right', angleRad=math.radians(100.), grip={'cells': []})
+    exposure.release(engine, 'right')
+    assert sheet['status'] == 'supported' and sheet['heldBy'] is None

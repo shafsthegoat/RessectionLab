@@ -7,10 +7,9 @@ the opening authored by rule and recorded as planned, not performed.
 1. Admission: the bridge resumes it as it resumes the prepared start (``resumeSavedState`` with ``retainBaseline``),
    the persistent episode idles 120 simulated seconds with no refusal, pauses, and ``resetPractice`` returns the
    start's id; the same idle gives the same ids again.
-2. The opening with free hands: ``FreeHands`` aims every instrument from the start's published ``openingPlan`` targets
-   (RAS: incision line with tip depths, burr port, guarded kerf course, dural seam, grips, stays, bone park) and sends
+2. The opening with free hands on a start that declares ``exposureGateRevision: 1`` and the patch: ``FreeHands`` sends
    EpisodeLoop goals only (exchange, place, move with or without apply, apply, grasp, release, withdraw), the commands
-   the desktop sends. Each step is pinned in ``STEPS`` as EFFECT (state family and counter) or as the exact refusal
+   the desktop sends, at places the tester chooses or along the published ``openingPlan`` targets used as guides. Each step is pinned in ``STEPS`` as EFFECT (state family and counter) or as the exact refusal
    with its cause. ``SANDBOX_INTACT_OUT`` names a file for the step record (wall and simulated seconds per step).
 """
 import json
@@ -227,11 +226,11 @@ class FreeHands:
         p, q = self.pose(side)
         return self.move(side, p - self.shaft(side) * mm, q, apply=apply, speed=5.)
 
-    def withdraw(self, side, label='withdraw', speed=None):
+    def withdraw(self, side, label='withdraw'):
         if self.slot(side)['active']:
             self.must({'kind': 'deactivate', 'slot': side}, label + ': deactivate')
         if self.slot(side)['inserted']:
-            self.must({'kind': 'withdraw', 'slot': side, **({'speedMmPerSecond': speed} if speed else {})}, label)
+            self.must({'kind': 'withdraw', 'slot': side}, label)
         self.goal({'kind': 'place', 'slot': side, 'pose': dict(self.parked[side])})   # back to its parked place
 
     def body(self, name):
@@ -308,8 +307,8 @@ def _hinge_turn(grip):
 
 
 def reflect_sheet(hands, name, grip_key, *, cap_deg=70.):
-    """Grasp the sheet at its published grip, carry the grip along its published path to the reflected angle, set the
-    retaining stay at the published point with the other hand's clip applier, release, withdraw both."""
+    """Grasp the sheet at its published grip, carry the grip along its published path to the reflected angle, release
+    it there and withdraw."""
     from scipy.spatial.transform import Rotation
     grip = hands.plan[grip_key]
     down = -_unit(grip['outwardRas'])
@@ -328,52 +327,11 @@ def reflect_sheet(hands, name, grip_key, *, cap_deg=70.):
         status, reason = hands.move('right', np.asarray(target) + offset, turned, speed=10.)
         if status != 'done':
             raise GoalRefused(f'reflect {name} to {deg:g} degrees: {reason or status}')
-    stay = np.asarray(grip['stayRasMm'])
-    # The published approach onto the stay (the reflected face turned toward the inward axis until the tool is placed
-    # from outside the field); a plan without it: the reflected sheet's outer face.
-    stay_axis = _unit(grip['stayAxisRas']) if 'stayAxisRas' in grip else -_unit(
-        turn(grip['reflectDeg']).apply(grip['outwardRas']))
-    # Where the other hand's forceps stand in that approach, the hand comes round the inward axis instead.
-    inward = _unit(hands.plan['incisionLine']['axisRas'])
-    tried = []
-    for turn_deg in (0., 30., -30., 60., -60., 90., -90., 120., -120.):
-        axis = Rotation.from_rotvec(inward * math.radians(turn_deg)).apply(stay_axis)
-        flat = np.cross(axis, grip['hingeAxisRas'])
-        try:
-            sq = hands.bring('left', grip['stayTool'], stay, axis, flat, parameters={'jawOpeningMm': 0.}, standoff=3.)
-            stay_axis = axis
-            break
-        except GoalRefused as error:
-            tried.append(f'{turn_deg:g}: {error}')
-            hands.withdraw('left', 'withdraw the clip applier')
-    else:
-        raise GoalRefused(f'retaining stay on {name}: no approach ({"; ".join(tried[:3])})')
-    status, reason = hands.move('left', stay + stay_axis * 1., sq, apply=True, speed=2.)
-    placed = any(o['kind'] == 'retaining-stay' and o['body'] == name
-                 for o in hands.engine.state['operativeExposureV1']['objects'])
-    if not placed:
-        raise GoalRefused(f'retaining stay on {name}: {reason or status}')
-    # The jaws rest on the stay they set. The episode's withdraw retracts by move ticks, and the placed-object guard
-    # admits the applier's jaws on its own stay only for the withdraw operation, so the applier cannot leave: the hand
-    # stays on the stay, as an assistant's would, and the opening goes on with the other hand.
-    try:
-        hands.withdraw('left', 'withdraw the clip applier', speed=2.)
-        stay_hand = None
-    except GoalRefused as error:
-        stay_hand = str(error)
-    hands.must({'kind': 'release', 'slot': 'right'}, f'release the supported {name}')
+    # exposureGateRevision 1: turned past upright the sheet rests where it is put (no stay).
+    hands.must({'kind': 'release', 'slot': 'right'}, f'release the reflected {name}')
     hands.lift_out('right', 4., apply=False)
     hands.withdraw('right', 'withdraw the forceps')
-    return {'angleDeg': round(math.degrees(hands.body(name)['angleRad']), 1), 'status': hands.body(name)['status'],
-            'stay': 'placed', **({'stayHandRemains': stay_hand} if stay_hand else {})}
-
-
-def reflect_scalp(hands):
-    return reflect_sheet(hands, 'scalp', 'flapGrip')
-
-
-def reflect_dura(hands):
-    return reflect_sheet(hands, 'dura', 'duraGrip', cap_deg=0.)
+    return {'angleDeg': round(math.degrees(hands.body(name)['angleRad']), 1), 'status': hands.body(name)['status']}
 
 
 def _perpendicular(axis):
@@ -403,30 +361,50 @@ BURR = {'rpm': 60000., 'forceN': 7., 'duty': .8}
 ROUTER = {'rpm': 80000., 'forceN': 20., 'duty': 1.}
 
 
-def burr_hole(hands):
-    """The cranial drill on the published port's axis, from just above the outer table to the port's depth."""
+def burr_hole(hands, at=None):
+    """The cranial drill on the published port's axis, from just above the outer table to the port's depth; ``at``
+    (centre, depth) drills there instead."""
     port = hands.plan['burrPorts'][0]
     centre, axis = np.asarray(port['centerRasMm']), _unit(port['axisRas'])
-    end = centre + axis * (port['depthMm'] + .5 - port['burrRadiusMm'])
+    depth = port['depthMm']
+    if at is not None:
+        centre, depth = np.asarray(at[0]), float(at[1])
+    end = centre + axis * (depth + .5 - port['burrRadiusMm'])
     q = hands.bring('right', 'cranial_drill', centre - axis * 1.3, axis, _perpendicular(axis), parameters=BURR)
     hands.must({'kind': 'activate', 'slot': 'right', 'parameters': BURR}, 'start the drill')
     status, reason = _advance_cutting(hands, 'right', end, q, speed=.5)
     hands.must({'kind': 'deactivate', 'slot': 'right'}, 'stop the drill')
-    hands.lift_out('right', port['depthMm'] + 6., apply=False)
+    hands.lift_out('right', depth + 6., apply=False)
     hands.withdraw('right', 'withdraw the drill')
     if status != 'done':
         raise GoalRefused(f'burr hole: {reason or status}')
     return {'removedCells': len(hands.engine.state['removed'])}
 
 
-def kerf(hands):
-    """The guarded craniotome down the burr hole to the published guarded course's first point, then along it."""
+def _chosen_hole(hands):
+    """The tester's own burr hole: on the kerf ring opposite the published port (its outer face and bone depth)."""
+    course = hands.plan['kerfCourse']
+    k = len(course['pointsRasMm']) // 2
+    return np.asarray(course['pointsRasMm'][k]), course['depthMm'][k]
+
+
+def kerf(hands, start=None):
+    """The guarded craniotome down the burr hole to the published guarded course's first point, then along it; with
+    ``start`` the hand enters at the course point nearest it and goes round from there."""
     course = hands.plan['kerfCourse']
     path, axis = np.asarray(course['guardedPathRasMm']), _unit(course['axisRas'])
+    if start is not None:
+        lateral = path - np.outer(path @ axis, axis)
+        first = int(np.argmin(np.linalg.norm(lateral - (start - (start @ axis) * axis), axis=1)))
+        path = np.concatenate([path[first:], path[:first]])
     back = lambda k: path[max(k - 1, 0)] - path[min(k + 1, len(path) - 1)]   # the foot trails: +x against travel
-    q = hands.bring('right', 'craniotome', path[0], axis, back(0), parameters=ROUTER, standoff=20.)
+    # Into the hole on its own axis, to the course's depth, then across onto the course.
+    seat = path[0] if start is None else start - (start @ axis) * axis + (path[0] @ axis) * axis
+    q = hands.bring('right', 'craniotome', seat, axis, back(0), parameters=ROUTER, standoff=20.)
     hands.must({'kind': 'activate', 'slot': 'right', 'parameters': ROUTER}, 'start the craniotome')
-    status, reason = _advance_cutting(hands, 'right', path[0], q, speed=1.)
+    status, reason = _advance_cutting(hands, 'right', seat, q, speed=1.)
+    if status == 'done' and start is not None:
+        status, reason = _advance_cutting(hands, 'right', path[0], q, speed=.3, dwell=1.5, attempts=40)
     if status != 'done':
         raise GoalRefused(f'seat the guarded cutter: {reason or status}')
     stalls = 0
@@ -444,18 +422,12 @@ def kerf(hands):
     return {'bone': hands.body('bone')['status'], 'stalls': stalls}
 
 
-def _free_hand(hands, preferred):
-    """The preferred hand, unless it stays on a retaining stay it set (inserted, holding nothing)."""
-    other = 'right' if preferred == 'left' else 'left'
-    return other if hands.slot(preferred)['inserted'] and not hands.slot(other)['inserted'] else preferred
-
-
 def park_bone(hands):
     """The bone flap holder closes on the published grip, lifts, carries the flap by park - rest and releases."""
     grip = hands.plan['boneGrip']
     out, point = _unit(grip['outwardRas']), np.asarray(grip['pointRasMm'])
     params = {'jawOpeningMm': 0., 'forceN': 1.5}
-    side = _free_hand(hands, 'left')
+    side = 'left'
     q = hands.bring(side, 'bone_flap_holder', point, -out, _perpendicular(out), parameters=params)
     for push in (0., .0625, .125, .25, .375, .5):
         hands.move(side, point - out * push, q, apply=True, speed=1.)
@@ -513,31 +485,6 @@ def dural_opening(hands):
     return {'stops': stops, 'cut': len(hands.body('dura')['cut']), 'dura': hands.body('dura')['status']}
 
 
-def declare_patch(hands):
-    """At the declaration state (dura open, both hands withdrawn, no holds, lattice quiescent) the desktop ends the
-    episode and steps the integrated set's patch part (configure actions, as practice-input.ts integratedNextAction
-    builds them); a new episode then starts on the configured state."""
-    _scripts()
-    from integrated_rehearsal import patch_centre, patch_declarations, setup_blockers
-    landmarks = json.loads((INTACT.parent / 'landmarks.json').read_text())
-    hands.loop.commit()
-    blockers = setup_blockers(hands.engine, landmarks)
-    if blockers:
-        raise GoalRefused('NOT_A_DECLARATION_STATE: ' + ', '.join(blockers))
-    hands.loop.close()
-    centre, rule = patch_centre(hands.engine, landmarks)
-    actions, notes = patch_declarations(hands.engine, centre)
-    for action in actions:
-        outcome = hands.engine.step(action)
-        if outcome['status'] != 'accepted':
-            raise GoalRefused(f"configure {sorted(k for k in action if k not in ('slot', 'operation'))}: "
-                              f"{outcome.get('reason')}")
-    hands.loop = EpisodeLoop(hands.engine)
-    hands.patch = {'centre': [round(float(v), 2) for v in centre], 'rule': rule}
-    return {'declared': [next(k for k in a if k not in ('slot', 'operation', 'duration')) for a in actions],
-            'notes': [n['item'] for n in notes], 'centre': hands.patch['centre']}
-
-
 def cusa_cut(hands):
     """The CUSA brought down the outward axis onto the declared patch centre, switched on, a stroke into cortex."""
     patch = getattr(hands, 'patch', None)
@@ -577,6 +524,7 @@ def _family(engine):
     names = {region['id']: region['name'] for region in engine.scene.regions}
     removed = Counter(names.get(int(label), 'empty') for label in engine.scene.labels.ravel()[engine.state['removed']])
     return {'bodies': bodies, 'objects': dict(objects), 'removed': dict(removed),
+            'cutEdges': len(engine.state.get('cutEdges') or ()),
             'declared': sorted(k for k in ('tissueMechanicsV4', 'embeddedVesselsV1', 'membranesV1') if k in engine.state)}
 
 
@@ -596,16 +544,85 @@ def _settle(hands):
         hands.goal({'kind': 'place', 'slot': side, 'pose': dict(hands.parked[side])})
 
 
-# The opening, in order, each from the published targets only.
-OPENING = [('scalpel incision along the published line', scalpel_incision),
-           ('scalp reflected on a retaining stay', reflect_scalp),
-           ('cranial drill at the published burr-hole port', burr_hole),
-           ('craniotome along the published guarded kerf course', kerf),
-           ('bone flap holder lifts and parks the flap', park_bone),
-           ('dural scissors along the published dural seam', dural_opening),
-           ('membrane forceps reflect the dura on a stay', reflect_dura),
-           ('tissue patch declared at the declaration state', declare_patch),
-           ('CUSA cut on the exposed cortex', cusa_cut)]
+def _surface(engine, lateral_point, axis):
+    """The outer skin point in the column through ``lateral_point`` along ``axis`` (what the hand sees and picks)."""
+    names = {region['id']: region['name'] for region in engine.scene.regions}
+    for d in np.arange(-60., 60., .5):
+        p = np.asarray(lateral_point) + axis * d
+        ijk = np.rint(engine.scene.inverse[:3, :3] @ p + engine.scene.inverse[:3, 3]).astype(int)
+        if np.all(ijk >= 0) and np.all(ijk < engine.scene.shape) and names.get(
+                int(engine.scene.labels[tuple(ijk)])) in ('Scalp skin', 'Subcutaneous tissue and galea'):
+            return p
+    raise GoalRefused('no scalp under the chosen point')
+
+
+def scalpel_free_stroke(hands):
+    """A 12 mm straight stroke of the tester's choosing on scalp outside the planned flap (40 mm from the axis toward
+    the flap's grip), apply held, the blade's flat along the stroke 2 mm deep."""
+    plan = hands.plan
+    axis = _unit(plan['incisionLine']['axisRas'])
+    centre = np.asarray(plan['craniotomyCenterRasMm'])
+    away = np.asarray(plan['flapGrip']['pointRasMm']) - centre
+    away = _unit(away - (away @ axis) * axis)
+    across = np.cross(axis, away)
+    a, b = (_surface(hands.engine, centre + away * 40. + across * t, axis) for t in (-6., 6.))
+    q = hands.bring('right', 'scalpel', a, axis, b - a)
+    before = len(hands.engine.state['removed'])
+    hands.move('right', a + axis * 2., q, apply=True, speed=2.)
+    status, reason = hands.move('right', b + axis * 2., q, apply=True, speed=3.)
+    hands.lift_out('right', 8.)
+    hands.withdraw('right', 'withdraw the scalpel')
+    return {'stroke': status, 'reason': reason, 'removedCells': len(hands.engine.state['removed']) - before,
+            'seamEdgesCut': len(hands.body('scalp')['cut'])}
+
+
+def reflect_scalp_free(hands):
+    return reflect_sheet(hands, 'scalp', 'flapGrip')
+
+
+def reflect_dura_free(hands):
+    return reflect_sheet(hands, 'dura', 'duraGrip', cap_deg=0.)
+
+
+def drill_chosen(hands):
+    """A hole where the tester chooses, widened as the published port is (the burr within 0.5 mm of the centre), so
+    the guarded cutter's foot fits."""
+    from scipy.spatial.transform import Rotation
+    centre, depth = _chosen_hole(hands)
+    axis = _unit(hands.plan['kerfCourse']['axisRas'])
+    side = _perpendicular(axis)
+    result = burr_hole(hands, at=(centre, depth))
+    for turn in range(4):
+        offset = Rotation.from_rotvec(axis * turn * math.pi / 2).apply(side) * .5
+        result = burr_hole(hands, at=(centre + offset, depth))
+    return result
+
+
+def craniotome_from_chosen(hands):
+    return kerf(hands, start=_chosen_hole(hands)[0])
+
+
+def patch_at_start(hands):
+    """exposureGateRevision 1: the start declares the patch with the opening's models (no declaration ritual)."""
+    from resectionlab import surgical_tissue_mechanics_v4 as hex8
+    if not hex8.enabled(hands.engine):
+        raise GoalRefused('patch not declared at the start')
+    return {'declared': True}
+
+
+# The opening with the procedural gates lifted (exposureGateRevision 1), each stroke a user could make: a free stroke
+# at a chosen place, the marked incision traced, the flap reflected and left, a hole drilled where the tester chooses,
+# the cutter run from it, the freed bone lifted, the dura cut and reflected, a CUSA on cortex.
+OPENING = [('scalpel: a free stroke on scalp outside the flap', scalpel_free_stroke),
+           ('scalpel traces the marked incision', scalpel_incision),
+           ('the free scalp flap reflects (no stay)', reflect_scalp_free),
+           ('cranial drill at a chosen place on exposed bone', drill_chosen),
+           ('craniotome from that hole', craniotome_from_chosen),
+           ('bone flap holder lifts and parks the freed flap', park_bone),
+           ('dural scissors along the marked dural seam', dural_opening),
+           ('membrane forceps reflect the dura (no stay)', reflect_dura_free),
+           ('tissue patch declared without a ritual', patch_at_start),
+           ('CUSA cut on the cortex', cusa_cut)]
 
 
 def _opening():
@@ -658,26 +675,25 @@ def _opening():
     return steps
 
 
-# The pinned steps on PTNT_9458 corridor 1 (December 14: the scalp hinged on the low side by rule), free hands from the
-# published targets: (outcome, reason fragment, family that changed, cause). Wall and simulated seconds are in
-# SANDBOX_INTACT_OUT.
+# The pinned steps on PTNT_9458 corridor 1 (December 14: the scalp hinged on the low side by rule; the start declares
+# exposureGateRevision 1 and the patch): (outcome, reason fragment, family that changed, cause). Wall and simulated
+# seconds are in SANDBOX_INTACT_OUT.
 STEPS = {
-    'scalpel incision along the published line': ('EFFECT', '', 'bodies', 'scalp incised, every seam edge cut'),
-    # The flap folds to the stay angle and the stay is set; the applier's jaws rest on it, and the episode's withdraw
-    # (move ticks) may not sweep them off it, so that hand stays on the stay and the other hand goes on.
-    'scalp reflected on a retaining stay': ('EFFECT', '', 'objects', 'scalp supported on its stay'),
-    'cranial drill at the published burr-hole port': ('EFFECT', '', 'removed', 'burr hole through the port'),
-    # Along the hinge side (course point 85, bearing 239 deg) the shaft held along the planned axis meets the flap's
-    # own cortical bone where the skull slopes; source vein cells in the kerf are cut on the way.
-    'craniotome along the published guarded kerf course': ('REFUSED', 'SHAFT_COLLISION', 'bodies',
-                                                           'the shaft meets flap bone on the slope'),
-    # Probed from that state: the craniotome hand could not be settled outside the field.
-    'bone flap holder lifts and parks the flap': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'stage: kerf incomplete'),
-    'dural scissors along the published dural seam': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'stage'),
-    'membrane forceps reflect the dura on a stay': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'stage'),
-    'tissue patch declared at the declaration state': ('REFUSED', 'NOT_A_DECLARATION_STATE: dura not open', None,
-                                                       'stage'),
-    'CUSA cut on the exposed cortex': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'stage'),
+    # The generic blade law cuts scalp wherever the edge crosses it; no authored body is changed by it.
+    'scalpel: a free stroke on scalp outside the flap': ('EFFECT', '', 'cutEdges', 'scalp edges cut off the plan'),
+    'scalpel traces the marked incision': ('EFFECT', '', 'bodies', 'scalp incised, every seam edge cut'),
+    'the free scalp flap reflects (no stay)': ('EFFECT', '', 'bodies', 'scalp rests reflected at 100 degrees'),
+    'cranial drill at a chosen place on exposed bone': ('EFFECT', '', 'removed', 'a hole off the published port'),
+    # From that hole the cutter goes round until its shaft, held along the planned axis, meets the flap's own bone
+    # where the skull slopes; source vein and tumour-rim cells in the kerf are cut on the way.
+    'craniotome from that hole': ('REFUSED', 'SHAFT_COLLISION', 'removed', 'physical: the shaft meets flap bone'),
+    'bone flap holder lifts and parks the freed flap': ('REFUSED', 'no purchase', None,
+                                                        'physical: the flap is attached by uncut kerf'),
+    # Probed from that state: the cutter's hand cannot leave the kerf, so the next instrument cannot be selected.
+    'dural scissors along the marked dural seam': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'the cutter is still in'),
+    'membrane forceps reflect the dura (no stay)': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'the cutter is still in'),
+    'tissue patch declared without a ritual': ('EFFECT', '', None, 'declared by the start'),
+    'CUSA cut on the cortex': ('REFUSED', 'OPERATIVE_EXTERIOR', None, 'the cutter is still in'),
 }
 
 
@@ -691,8 +707,12 @@ def test_the_opening_with_free_hands_from_the_published_targets_is_pinned_step_b
         if family is not None:
             assert family in row['changed'], row
     receipt = json.loads((INTACT.parent / 'prepared-start.json').read_text())
-    incision = steps[0]['changed']['bodies'][1]['scalp']
+    assert receipt['exposureGateRevision'] == 1 and receipt['patchDeclaration']['status'] == 'declared'
+    assert steps[0]['result']['seamEdgesCut'] == 0 and steps[0]['changed']['cutEdges'][1] > 0
+    assert steps[2]['result'] == {'angleDeg': 100.0, 'status': 'supported'}
+    assert not any(o.startswith('retaining-stay') for o in steps[2]['changed'].get('objects', [{}, {}])[1])
+    incision = steps[1]['changed']['bodies'][1]['scalp']
     assert incision['status'] == 'incised'
     assert incision['cutCount'] == receipt['openingPlan']['authored']['bodies']['scalp']['seamEdges']
     assert receipt['openingPlan']['scalpFlap']['hingeAzimuthDeg'] is not None
-    assert not steps[0]['injury']   # the blade only ever cut its own line
+    assert not steps[0]['injury'] and not steps[1]['injury']   # the blade only ever cut where it was put

@@ -62,6 +62,24 @@ with the carry) to a sheet's whole fold about its authored hinge with no hand ta
 authoring: the intact opening keeps a scalp or dural hinge only when that sweep is admitted to the retaining-stay angle
 (see the *Intact start* paragraph of the [desktop workflow](desktop-workflow.md)).
 
+### Procedural gates lifted: `exposureGateRevision: 1`
+
+A configure action `{'operation': 'configure', 'exposureGateRevision': 1}` (operative scenes only; recorded in the state,
+so states without it replay unchanged) lifts the exposure's procedural gates and keeps its physical ones
+(`surgical_operative_exposure.free_operation`). Lifted: the dural scissors' `OPERATIVE_DURA_COVERED` (bone not yet
+parked), the bone cutters' `OPERATIVE_SKULL_COVERED` (scalp short of 90 degrees), the drill's port-only work (it removes
+any bone its burr meets), the guarded cutter's authored corridor and port (`OPERATIVE_BONE_OUTSIDE_AUTHORED_CUT`; it
+cuts bone it meets next to bone already removed, else `OPERATIVE_PILOT_REQUIRED`), the closure order on a grasp
+(`OPERATIVE_REPLACE_BONE_BEFORE_SCALP`, `…_CLOSE_DURA_BEFORE_REPLACEMENT`, `…_REMOVE_COUNTED_COTTONOID`), the stay a
+released sheet required (`OPERATIVE_REFLECTED_SHEET_REQUIRES_STAY`: past upright it rests where it is put; short of it
+it falls back onto its bed if the carry's sweep test admits the way back), the closed-access depth rule and the
+intracranial tools' access stage (`OPERATIVE_INTRACRANIAL_ACCESS_CLOSED`), and, in `integrated_rehearsal.setup_blockers`,
+the dural opening before the tissue patch may be declared. Kept: every collision (tip, shaft, carried body, objects),
+material compatibility (`OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER`, `UNSUPPORTED_MATERIAL`), a body still attached by
+uncut seams, the drive and feed laws of the cutters, the jaws-closed rule of scissors and forceps, the traction limit,
+the bone flap's need of a support to be released, the injury booking and the blunt-contact law. The intact Sandbox
+start declares it.
+
 ## Persistence and explicit missing evidence
 
 `snapshot().protectionContract` contains the exact annotation cells, source binding, provenance, review status, required identities, clearance, and `GuardConfig`. A content digest binds that contract into the engine state identity. `SurgicalEngine.restore(scene, record)` reconstructs and verifies it before replay; changing or omitting it cannot silently reproduce the saved guarded identity. The contract travels inside the native archive, so it does not depend on an external JSON/NPZ file remaining available.

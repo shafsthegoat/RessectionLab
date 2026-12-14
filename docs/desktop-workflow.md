@@ -434,9 +434,19 @@ the low side the flap's deep face steps down the slope, so the intact opening's 
 publish `stayAxisRas`, the stay approach turned from the reflected face toward the inward axis until the tool is placed
 from outside the field. The same rule ranks the dural hinges (`openingPlan.duralFlap`); none is admitted: source vein
 cells (and four tumour-rim cells) lie directly on the dural flap's outer face on 95 of its 431 columns, so any fold
-lifts it into them. With free hands the scalpel cuts all 1,303 seam edges (197 s simulated), the scalp folds to 100
-degrees and is supported on its stay, and the drill opens the burr hole. The guarded craniotome stops at course point
-85 of 549, where its shaft, held along the planned axis, meets the flap's own bone on the slope (`SHAFT_COLLISION`). The patch part is declared at the declaration state
+lifts it into them.
+
+**Free operation on the intact start (December 14).** The intact start declares `exposureGateRevision: 1` (the
+exposure's procedural gates lifted, its physical ones kept; see [shared guards](shared-surgical-guards.md#procedural-gates-lifted-exposuregaterevision-1))
+and, with it, the tissue patch at the registered-pia centre, so nothing waits for a dural opening or a declaration
+step. With free strokes (EpisodeLoop goals, `tests/test_sandbox_intact_start.py`): a 12 mm stroke of the tester's
+choosing outside the flap cuts 20 scalp edges by the blade law; tracing the marked incision cuts all 1,303 seam edges
+(197 s simulated); the flap reflects to 100 degrees and rests there without a stay; the drill opens a hole where the
+tester chooses (on the kerf ring opposite the published port, widened as the port is); the guarded craniotome enters it
+and cuts 466 of the 848 kerf edges, then stops where its shaft, held along the planned axis, meets the flap's own bone
+on the slope (`SHAFT_COLLISION`). The flap stays attached by the uncut kerf, so the dura and cortex stay under bone.
+Off the authored outline the blade and the burr change the tissue but no authored body: a flap of the user's own
+shape is not modelled. The patch part is declared at the declaration state
 (`integrated_rehearsal.setup_blockers` empty): the desktop ends the episode, steps the configure actions of
 `integratedNextAction`, and starts a new episode.
 

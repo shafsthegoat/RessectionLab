@@ -1012,8 +1012,9 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
     """Record the positioning and the sandbox opening declarations on an intact source; perform no opening.
 
     The source is a bound case marked ``intact_opening_planned`` (``plan_opening_by_rule.py --intact-from-rule``).
-    The patch part of the configuration waits for the declaration state (after the dural opening), as in every run
-    from an intact head. Both hands end withdrawn with the opening instruments selected.
+    The start declares ``exposureGateRevision: 1`` (the opening's procedural gates lifted, its physical ones kept), so
+    the patch part of the configuration is declared here too, at the registered-pia centre, rather than at a dural
+    opening. Both hands end withdrawn with the opening instruments selected.
     """
     from hashlib import sha256
     from shutil import copyfile
@@ -1026,7 +1027,7 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
     from rehearse_glioma_walkthrough import DesktopEpisode, dump
     from host_rehearsal_actions import hands, site_up_position
     from host_rehearsal_frame import TableEpisode
-    from integrated_rehearsal import CONFIGURATION, opening_declarations, setup_blockers
+    from integrated_rehearsal import CONFIGURATION, opening_declarations, patch_centre, patch_declarations, setup_blockers
 
     check()
     case = load_case(source)
@@ -1075,8 +1076,24 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
             if slot['instrument'] != tool:
                 live.step(f'Select {tool} for the {side} hand',
                           {'slot': side, 'operation': 'exchange', 'duration': .1, 'instrument': tool})
+        live.step('Declare the model: exposureGateRevision',
+                  {'slot': 'left', 'operation': 'configure', 'exposureGateRevision': 1})
         check()
         pending = setup_blockers(live.engine, landmarks)
+        patch = None
+        centre, rule = patch_centre(live.engine, landmarks) if not pending else (None, None)
+        if centre is not None:
+            actions, notes = patch_declarations(live.engine, centre, configuration)
+            for item in actions:
+                if 'embeddedVessels' in item:   # as the prepared start: only paths with a movable node in the patch
+                    item = prepared_vessel_declaration(live, item, notes,
+                                                       max_paths=configuration['patch']['maxVesselPaths'])
+                    if item is None:
+                        continue
+                names = sorted(k for k in item if k not in ('slot', 'operation', 'duration'))
+                live.step('Declare the model: ' + ', '.join(names), item)
+            patch = {'status': 'declared', 'rule': rule, 'centerRasMm': [round(float(v), 2) for v in centre],
+                     'notes': [n['item'] for n in notes]}
     except InterruptedError:
         raise
     except Exception:
@@ -1101,8 +1118,9 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
         'configurationDigest': 'sha256:' + sha256(configuration_bytes).hexdigest(),
         'openingActions': 0,
         'openingPlan': plan,
-        'patchDeclaration': {'status': 'pending', 'rule': 'integrated_rehearsal.setup_blockers',
-                             'blockers': pending},
+        'patchDeclaration': patch or {'status': 'pending', 'rule': 'integrated_rehearsal.setup_blockers',
+                                      'blockers': pending},
+        'exposureGateRevision': live.engine.state.get('exposureGateRevision'),
         'bodies': {name: {key: body[key] for key in ('status', 'angleRad', 'cutCount', 'heldBy')}
                    for name, body in exposure.items()},
         'hands': {side: {key: state['slots'][side][key] for key in ('instrument', 'inserted', 'active', 'position')}

@@ -182,7 +182,8 @@ def setup_blockers(engine, landmarks=None):
     from resectionlab import surgical_tissue_mechanics_v4 as v4
     from resectionlab.surgical_patch_centre import static_lattice_needed
     blockers = []
-    if exposure.PROPERTY not in engine.state or not exposure._access(engine):
+    # Under exposureGateRevision 1 the patch is mechanics of the brain and waits for no stage of the opening.
+    if exposure.PROPERTY not in engine.state or not (exposure._access(engine) or exposure.free_operation(engine)):
         blockers.append('dura not open')
     if any(s['active'] or s['inserted'] for s in engine.state['slots'].values()) or engine.state['holds']:
         blockers.append('a tool is inserted or holding')
