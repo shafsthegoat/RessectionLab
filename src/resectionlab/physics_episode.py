@@ -1,0 +1,838 @@
+"""The Sandbox episode on the resident native physics world (``resectionlab._physics_cpp``): ``NativeEpisodeRunner``.
+
+``surgical_live_loop.EpisodeRunner`` ticks the Python engine; this runner has the same sidecar interface (``post``,
+``stop``, ``wait_finished``, ``run``) and the same stream contract (docs/episode-stream-contract.md) but the physics
+is the native world's own tick thread, which never runs Python. The sidecar selects it with
+``RESECTIONLAB_SANDBOX_WORLD=native`` when ``physics_world.available()``; otherwise nothing changes. A session runs on
+one engine or the other, never both, and no physical state is mirrored between them:
+
+* the native world is built once from the session's committed practice engine (its scene, hands and tool catalogue);
+* Python posts commands to the native mailbox and reads published frames; ONE Python thread (the caller of ``run``)
+  blocks in ``Runner.wait_serial`` (GIL released) and encodes what the desktop already decodes. It is I/O: it never
+  ticks, and a slow reader gets the newest frame (skipped frames are counted), never a queue;
+* the committed Python engine is only read (its static view answers ``requestView``, with the native hands in it) and
+  is exactly as it was when the session ends, so Save/Rehearse see an unchanged practice endpoint. A native session
+  is not saveable yet: ``saveEpisode`` is refused with ``EPISODE_SAVE_NOT_NATIVE``.
+
+What the native world does not cover yet (the tissue, tool contact, holds, grasps, extraction) is not faked: a control
+it cannot run is an honest ``NOT_YET_NATIVE`` outcome with that ``noEffectReason``.
+
+``RESECTIONLAB_NATIVE_TICK_TRACE=1`` makes the run count Python call events per thread (``sys.setprofile`` plus
+``threading.setprofile_all_threads``) and put the Native gate's evidence in the summary: the tick thread's OS id,
+whether any Python thread has that id, the Python calls counted on it (zero by construction, reported as evidence),
+the publisher's and the mailbox threads' counts, and the runner's ``pythonEntries``.
+"""
+from __future__ import annotations
+
+import bisect
+import collections
+import json
+import os
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import numpy as np
+
+from . import physics_world
+from . import surgical_state_stream as stream
+from .surgical_episode_loop import CATCH_UP_POLICY, CHECKPOINT_PERIOD_S, SCHEMA as LOOP_SCHEMA
+from .surgical_live_loop import (EPISODE_COMMANDS, EPISODE_MAX_WALL_S, EPISODE_RATE_WINDOW_S, EPISODE_STREAM,
+                                 FIELD_RESEND_TICKS, EpisodeViewFields, FieldPublisher, VIEW_FIELD_INTERVAL_S,
+                                 _episode_instruments, _goal_outcome, _number, _percentiles, _requested_view)
+
+ENGINE = 'native'
+SELECTOR = 'RESECTIONLAB_SANDBOX_WORLD'
+TRACE = 'RESECTIONLAB_NATIVE_TICK_TRACE'
+WAIT_S = 0.02            # the publisher also serves the Python mailbox (acknowledgements, views) at this cadence
+FIELD_NAMES = {'materialBoundaryV1': stream.WALL, **stream.BY_NAME}
+_STATUS = {'accepted': 'accepted', 'partial': 'partial', 'refused': 'rejected'}
+
+
+def selected():
+    """Whether the sidecar runs its Sandbox episodes on the native world (the selector is set and the build qualifies)."""
+    return os.environ.get(SELECTOR) == 'native' and physics_world.available()
+
+
+class NativeFields:
+    """The keyed field rows the native world published, as the stream encoder's buffers.
+
+    ``take`` folds one coalesced delta (``Runner.take_fields`` rows: name, type, width, full, revision, keys, rows,
+    deleted) into the held rows of its field and returns the stream field it changed, or None when the field is not one
+    the stream carries as keyed rows (``unsupported`` names those; they are never silently renamed).
+    """
+
+    def __init__(self):
+        self.rows = {}                  # stream field -> (keys int32 [n], rows [n, width])
+        self.revisions = {}
+        self.unsupported = collections.Counter()
+
+    def take(self, delta):
+        field = FIELD_NAMES.get(delta['name'])
+        if field is None or stream.TYPED[field][1] != 'keyed':
+            self.unsupported[delta['name']] += 1
+            return None
+        name, kind, dtype, width = stream.TYPED[field]
+        keys = np.asarray(delta['keys'], np.int64)
+        deleted = np.asarray(delta['deleted'], np.int64)
+        if field == stream.REMOVED_CELLS:
+            # The stream's removed field is the set of emptied cells (rows of width 0); the world's rows also carry the
+            # order they were emptied in, which this lane does not (it is an ascending key set, as the Python episode's).
+            rows = np.zeros((len(keys), 0), '<i4')
+        elif width is not None and width != delta['width']:
+            self.unsupported[delta['name']] += 1
+            return None
+        else:
+            rows = np.ascontiguousarray(delta['rows'], stream._DTYPE[dtype]).reshape(len(keys), delta['width'])
+        if (keys.size and (keys.min() < -2**31 or keys.max() >= 2**31)) or (deleted.size and (
+                deleted.min() < -2**31 or deleted.max() >= 2**31)):
+            raise ValueError('EPISODE_FIELD_KEY: a native field key does not fit the stream\'s int32 keys')
+        held = None if delta['full'] else self.rows.get(field)
+        if held is None:
+            merged_keys, merged_rows = keys, rows
+        else:
+            old_keys, old_rows = held
+            keep = ~np.isin(old_keys, np.concatenate((keys, deleted)))
+            merged_keys = np.concatenate((old_keys[keep], keys))
+            merged_rows = np.concatenate((old_rows[keep], rows)) if keep.any() or len(keys) else old_rows[keep]
+            order = np.argsort(merged_keys, kind='stable')
+            merged_keys, merged_rows = merged_keys[order], merged_rows[order]
+        self.rows[field] = (merged_keys.astype('<i4'), merged_rows)
+        self.revisions[field] = int(delta['revision'])
+        return field
+
+    def buffer(self, field):
+        return self.rows[field]
+
+
+class _CallCounter:
+    """Python call events per thread: the Native gate's evidence in the real process (not a sample: every event)."""
+
+    def __init__(self):
+        self.calls = collections.Counter()
+
+    def __call__(self, frame, event, arg):
+        if event == 'call':
+            self.calls[threading.get_ident()] += 1
+
+    def install(self):
+        threading.setprofile_all_threads(self)
+        sys.setprofile(self)
+
+    def remove(self):
+        sys.setprofile(None)
+        threading.setprofile_all_threads(None)
+
+
+class NativeEpisodeRunner:
+    """One persistent episode on the native world: its mailbox (any thread) and its run (the one publisher thread)."""
+
+    engine = ENGINE
+
+    def __init__(self, episode_id, *, real_time=True, max_wall_seconds=EPISODE_MAX_WALL_S, clock=time.perf_counter,
+                 **_ignored):
+        if not isinstance(episode_id, str) or not 0 < len(episode_id.encode()) <= 128:
+            raise ValueError('EPISODE_INVALID: episode id')
+        self.episode_id = episode_id
+        self.real_time = bool(real_time)
+        self.max_wall_seconds = _number(max_wall_seconds, 'maxWallSeconds', 0., EPISODE_MAX_WALL_S)
+        self.clock = clock
+        self._measure_latency = os.environ.get('RESSECTIONLAB_EPISODE_LATENCY') == '1'
+        self._lock = threading.RLock()
+        self._runner = None                 # the native Runner once ``run`` built it
+        self._early = []                    # commands posted before the runner existed: (python seq, command, payload)
+        self._seq = 0
+        self._stop = None
+        self._stop_seq = None
+        self._paused = False                # the mailbox view: a pauseEpisode was posted and no resumeEpisode after it
+        self._seqmap = {}                   # native sequence -> the stream's inputSeq
+        self._entry_native, self._entry_python = [0], [0]   # ordered: input sequence applied once native seq applied
+        self._pymail = collections.deque()  # commands the publisher thread serves: (seq, command, payload, arrived)
+        self._pending_controls = []         # (native seq, 'paused'|'resumed', python seq)
+        self._pending_cancels = {}          # native seq of a cancelGoal -> (python seq, slot)
+        self._view_seq = None
+        self._mailbox_threads = set()
+        self.finished = threading.Event()
+        self.thread = None
+        self.publisher = None
+        self.fields = NativeFields()
+        self._arrivals = {}
+        self.wall = None                    # the MaterialWall that describes the published wall rows (None: no wall)
+        self._epoch_start = time.time()
+
+    # --- mailbox: any thread -------------------------------------------------------------------------------------
+    def post(self, command, **payload):
+        """Queue one command (EPISODE_COMMANDS); returns the sequence it was assigned (the stream's ``inputSeq`` once
+        applied), or False once the episode is stopping. Native commands go to the native mailbox at once."""
+        arrived = time.time() if self._measure_latency and command == 'setGoal' else None
+        if command not in EPISODE_COMMANDS:
+            raise ValueError('EPISODE_INVALID: command')
+        if command == 'setGoal':
+            payload = {'goal': self._valid_goal(payload.get('goal'))}
+        elif command == 'cancelGoal':
+            if payload.get('slot') not in ('left', 'right'):
+                raise ValueError('EPISODE_INVALID: slot')
+        elif command == 'episodeAck':
+            if type(payload.get('revision')) is not int or payload['revision'] < 0:
+                raise ValueError('EPISODE_INVALID: revision')
+        elif command == 'saveEpisode':
+            if not isinstance(payload.get('path'), str) or not payload['path']:
+                raise ValueError('EPISODE_INVALID: path')
+            raise ValueError('EPISODE_SAVE_NOT_NATIVE: a native Sandbox session is not saveable yet; the committed '
+                             'practice endpoint is unchanged, and the Python engine saves')
+        elif command in ('pauseEpisode', 'resumeEpisode'):
+            payload = {}
+        elif command == 'requestView':
+            fields = payload.get('fields')
+            if 'fields' in payload and (not isinstance(fields, list) or len(fields) > 128
+                                        or any(not isinstance(name, str) or not 0 < len(name) <= 128 for name in fields)):
+                raise ValueError('EPISODE_INVALID: fields')
+            payload = {'fields': None if fields is None else tuple(dict.fromkeys(fields))}
+        with self._lock:
+            if self._stop is not None:
+                return False
+            self._mailbox_threads.add(threading.get_ident())
+            self._seq += 1
+            seq = self._seq
+            if command == 'stopEpisode':
+                self._begin_stop(str(payload.get('reason') or 'Stopped.')[:200], seq)
+                return seq
+            if command in ('setGoal', 'cancelGoal') and self._paused:
+                self._pymail.append((seq, 'refuseWhilePaused', {'command': command, **payload}, arrived))
+                self._python_entry(seq)
+                return seq
+            if command in ('episodeAck', 'requestView'):
+                if command == 'requestView':
+                    self._view_seq = seq
+                    self._pymail = collections.deque(item for item in self._pymail if item[1] != 'requestView')
+                self._pymail.append((seq, command, payload, arrived))
+                self._python_entry(seq)
+                return seq
+            native = self._native_command(command, payload)
+            if self._runner is None:
+                self._early.append((seq, native, arrived))
+            else:
+                self._post_native(seq, native, arrived)
+            if command == 'pauseEpisode':
+                self._paused = True
+            elif command == 'resumeEpisode':
+                self._paused = False
+            return seq
+
+    @staticmethod
+    def _valid_goal(goal):
+        native = physics_world.module()
+        if native is None:
+            raise ValueError('PHYSICS_WORLD_UNAVAILABLE: ' + str(physics_world.unavailable_reason()))
+        native.validate_goal(goal)    # the native world's own validation: ValueError('EPISODE_GOAL_INVALID: ...')
+        return goal
+
+    def _native_command(self, command, payload):
+        if command == 'setGoal':
+            return [{'command': 'setGoal', 'goal': payload['goal']}]
+        if command == 'cancelGoal':
+            return [{'command': 'cancelGoal', 'slot': payload['slot']}]
+        if command == 'pauseEpisode':
+            # A pause ends every goal (as the Python episode's does): the cancellations are applied before the pause,
+            # so a paused world reports them at once (the runner's control frame) and none surfaces after the resume.
+            return [{'command': 'cancelGoal', 'slot': slot, 'reason': 'EPISODE_PAUSED', 'internal': True}
+                    for slot in ('left', 'right')] + [{'command': 'pause'}]
+        return [{'command': 'resume'}]
+
+    def _post_native(self, seq, commands, arrived):
+        """Post ``commands`` (one mailbox command's native commands) under the lock: sequences stay in order."""
+        for command in commands:
+            native = self._runner.post({k: v for k, v in command.items() if k != 'internal'})
+            self._seqmap[native] = seq
+            if command['command'] == 'cancelGoal' and not command.get('internal'):
+                self._pending_cancels[native] = (seq, command['slot'])
+            if command['command'] in ('pause', 'resume'):
+                self._pending_controls.append((native, 'paused' if command['command'] == 'pause' else 'resumed', seq))
+            if arrived is not None and command['command'] == 'setGoal':
+                self._arrivals[native] = arrived
+            self._entry_native.append(native)
+            self._entry_python.append(seq)
+
+    def _python_entry(self, seq):
+        """A command the publisher serves: its input sequence counts as applied once every native command before it is."""
+        self._entry_native.append(self._entry_native[-1])
+        self._entry_python.append(seq)
+
+    def _begin_stop(self, reason, seq):
+        """Under the lock: end the episode (once): cancel every goal with the stop's sequence, then stop the world."""
+        if self._stop is not None:
+            return
+        self._stop, self._stop_seq = reason, seq
+        if self._runner is None:
+            return
+        self._post_stop(seq, reason)
+
+    def _post_stop(self, seq, reason):
+        try:
+            for slot in ('left', 'right'):
+                native = self._runner.post({'command': 'cancelGoal', 'slot': slot, 'reason': reason})
+                self._seqmap[native] = seq
+                self._entry_native.append(native)
+                self._entry_python.append(seq)
+            native = self._runner.post({'command': 'stop'})
+            self._seqmap[native] = seq
+            self._entry_native.append(native)
+            self._entry_python.append(seq)
+        except RuntimeError:
+            pass          # the world already stopped
+
+    def stop(self, reason):
+        with self._lock:
+            self._begin_stop(str(reason)[:200], self._seq + 1)
+            self._seq = max(self._seq, self._stop_seq)
+
+    def wait_finished(self, timeout=None):
+        """Whether the publisher's ``run`` has returned (waits up to ``timeout`` seconds for it)."""
+        return self.finished.wait(timeout)
+
+    def reset(self):
+        """Restore the retained baseline snapshot in place and keep running (an internal facility; the desktop's Reset
+        still goes through ``resetPractice`` and a new episode, which builds a fresh world from the committed engine)."""
+        with self._lock:
+            if self._runner is None:
+                raise RuntimeError('EPISODE_NOT_RUNNING: the native world has not started')
+            native = self._runner.post({'command': 'reset'})
+            self._seq += 1
+            self._seqmap[native] = self._seq
+            self._entry_native.append(native)
+            self._entry_python.append(self._seq)
+            return self._seq
+
+    def applied_sequence(self, native_applied):
+        """The newest input sequence applied once the native world has applied ``native_applied``."""
+        with self._lock:
+            at = bisect.bisect_right(self._entry_native, native_applied) - 1
+            return self._entry_python[at]
+
+    # --- the run: the one publisher thread -----------------------------------------------------------------------
+    def run(self, session, args, emit, emit_binary=None, **options):
+        """``_run``, registered with the session so a reset of the practice endpoint can stop and join this runner
+        (``surgical_bridge.quiesce_episode``) before it replaces the committed state."""
+        runners = session.__dict__.setdefault('surgical_episode_runners', {})
+        identity = args.get('caseHash') if isinstance(args, dict) else None
+        self.thread = threading.current_thread()
+        self.finished.clear()
+        runners[identity] = self
+        try:
+            return self._run(session, args, emit, emit_binary)
+        finally:
+            if runners.get(identity) is self:
+                del runners[identity]
+            self.finished.set()
+
+    def _run(self, session, args, emit, emit_binary):
+        from . import surgical_bridge
+        native = physics_world.module()
+        if native is None:
+            raise ValueError('PHYSICS_WORLD_UNAVAILABLE: ' + str(physics_world.unavailable_reason()))
+        identity, episode = args['caseHash'], args['expectedEpisodeId']
+        committed, _ = surgical_bridge.episode_admit(session, identity, episode, args.get('expectedStateId'))
+        # Read-only from here on: a fork answers the catalogue and the static views; the committed engine is never
+        # ticked, stepped or replaced by this session.
+        engine = committed.fork()
+        engine.__dict__.pop('_verified_writer', None)
+        start_actions = len(engine.actions)
+        state_id = args.get('expectedStateId')
+        trace = _CallCounter() if os.environ.get(TRACE) == '1' else None
+        preparation_started = self.clock()
+        scene = physics_world.scene_from_engine(engine)
+        hands = physics_world.hands_from_engine(engine)
+        rate = float(engine.state['worldClockV2']['rateHz'])
+        started_event = self._started_event(engine, state_id, start_actions, rate)
+        self.wall = None
+        if 'materialBoundary' in started_event:
+            self.wall = started_event.pop('materialBoundary')
+            started_event['materialBoundary'] = self.wall.metadata
+        preparation_ms = (self.clock() - preparation_started) * 1e3
+        if trace is not None:
+            trace.install()
+        started_wall = self.clock()
+        with self._lock:
+            runner = native.Runner(scene, hands, rate, self.real_time)
+            self._runner = runner
+            self.publisher = threading.current_thread()
+            self._epoch_start = time.time() - runner.stats()['wallSeconds']
+            for seq, commands, arrived in self._early:
+                self._post_native(seq, commands, arrived)
+            self._early.clear()
+            if self._stop is not None:
+                self._post_stop(self._stop_seq, self._stop)
+        emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', **started_event,
+              'preparationMs': preparation_ms})
+        view_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='native-episode-view')
+        out = _Publication(self, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate)
+        failure = None
+        try:
+            out.serve(started_wall)
+        except Exception as error:  # noqa: BLE001 - reported in the summary; the world is stopped below
+            failure = error
+        finally:
+            with self._lock:
+                self._stop = self._stop or ('Failed.' if failure is not None else 'Stopped.')
+                if failure is not None:
+                    self._post_stop(self._seq + 1, 'Failed.')
+            runner.stop()
+            view_pool.shutdown(wait=True, cancel_futures=True)
+        out.drain()
+        summary = out.summary(failure, started_wall, preparation_ms)
+        if trace is not None:
+            trace.remove()
+            summary['nativeGate'] = self._gate_evidence(runner, trace, summary)
+        if failure is not None:
+            emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'failed', **summary['failure']})
+        out.finish(summary)
+        return summary
+
+    def _started_event(self, engine, state_id, start_actions, rate):
+        from . import surgical_removal_field as removal_field
+        from .surgical_live_loop import MaterialWall
+        receipt = physics_world.receipt() or {}
+        intervals = {stream.PIAL: 0.25, 'viewFields': VIEW_FIELD_INTERVAL_S}
+        # The wall's declaration is static (the Python episode's own MaterialWall describes it); its rows are the
+        # native grid's, published from the world's edit journal.
+        wall = MaterialWall(engine) if removal_field.material_boundary(engine) is not None else None
+        if wall is not None:
+            intervals['materialBoundaryV1'] = 0.25
+        return {**({'materialBoundary': wall} if wall is not None else {}), 'loop': LOOP_SCHEMA, 'rateHz': rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time,
+                'stateId': state_id, 'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,
+                'fieldIntervalsSeconds': intervals, 'pialRows': 'band', 'inputEffects': True,
+                'pollEpisodeFence': True, 'prioritizeCutWall': False, 'movedPublished': False,
+                'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'instruments': _episode_instruments(engine),
+                'slots': {name: {'instrument': slot['instrument'], 'parameters': dict(slot['parameters'])}
+                          for name, slot in engine.state['slots'].items()},
+                'engine': ENGINE, 'nativeBuild': {'schema': receipt.get('schema'),
+                                                  'binarySha256': receipt.get('binarySha256'),
+                                                  'sourcesSha256': receipt.get('sources')}}
+
+    def _gate_evidence(self, runner, trace, summary):
+        """The Native gate in the real process: per-thread Python call counts, with the tick thread's OS id."""
+        tick_id = int(runner.tick_thread_id)
+        threads = {t.ident: t for t in threading.enumerate()}
+        native_ids = {t.native_id for t in threading.enumerate()}
+        rows = []
+        for ident, calls in sorted(trace.calls.items(), key=lambda item: -item[1]):
+            thread = threads.get(ident)
+            role = ('publisher' if thread is not None and thread is self.thread else
+                    'mailbox' if ident in self._mailbox_threads else 'other')
+            rows.append({'name': getattr(thread, 'name', None), 'ident': ident,
+                         'nativeId': getattr(thread, 'native_id', None), 'role': role, 'pythonCalls': calls})
+        on_tick = sum(row['pythonCalls'] for row in rows if row['nativeId'] == tick_id)
+        stats = summary['stats']
+        return {'tickThreadId': tick_id, 'tickThreadIsPythonThread': tick_id in native_ids,
+                'tickThreadPythonCalls': on_tick, 'pythonEntries': stats['pythonEntries'],
+                'publisherPythonCalls': sum(r['pythonCalls'] for r in rows if r['role'] == 'publisher'),
+                'mailboxPythonCalls': sum(r['pythonCalls'] for r in rows if r['role'] == 'mailbox'),
+                'threads': rows[:12], 'passes': tick_id != 0 and tick_id not in native_ids and on_tick == 0
+                and stats['pythonEntries'] == 0}
+
+
+class _Publication:
+    """The publisher thread's state: what it has sent, its acknowledgements and the terminal figures."""
+
+    def __init__(self, owner, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate):
+        self.owner, self.engine, self.runner = owner, engine, runner
+        self.emit, self.emit_binary, self.view_pool = emit, emit_binary, view_pool
+        self.state_id, self.start_actions, self.rate = state_id, start_actions, rate
+        self.publisher = FieldPublisher(coalesce=emit_binary is not None, moved=False)
+        self.view_fields = EpisodeViewFields(owner.episode_id)
+        self.static_views = {}
+        self.serial = 0
+        self.revision = 0
+        self.frame = None
+        self.flushed_message = 0
+        self.sampled = set()           # native sequences a tick sampled (an unsampled replaced goal is 'superseded')
+        self.seen_cancels = set()
+        self.goal_ends = []
+        self.stats = {'poseBytes': 0, 'fieldBytes': 0, 'fieldMessages': 0, 'poses': 0, 'skippedFrames': 0,
+                      'publishMs': [], 'controlFrames': 0, 'frames': 0}
+        self.window = {'t': None, 'rows': 0, 'sim': 0., 'tick': [], 'publish': [], 'bytes': 0}
+        self.paused_at = None
+        self.paused_seconds = 0.
+        self.input_seq = 0
+        self.last_tick_wall = 0.
+
+    # -- loop -------------------------------------------------------------------------------------------------------
+    def serve(self, started_wall):
+        owner, runner = self.owner, self.runner
+        while True:
+            if owner.real_time:
+                frame = runner.wait_serial(self.serial, WAIT_S)
+            else:
+                # Unpaced (tests, deterministic runs): this thread drains the mailbox and runs one tick per turn.
+                if not runner.step(1) and owner._stop is None:
+                    time.sleep(WAIT_S)
+                frame = runner.frame()
+            if frame is not None and frame['serial'] > self.serial:
+                self._on_frame(frame)
+            self._mail()    # after the frame: a view request answers at the newest revision this thread has published
+            if owner._stop is not None and (not runner.running if owner.real_time else self._stop_applied()):
+                return
+            if (self.paused_at is None and owner._stop is None and
+                    owner.clock() - started_wall - self.paused_seconds > owner.max_wall_seconds):
+                owner.stop('Wall budget reached.')
+
+    def _stop_applied(self):
+        return any(entry[2]['command'] == 'stop' for entry in self.runner.command_log())
+
+    def drain(self):
+        """After the world stopped: the last frame (a stop's cancellations), the fields and the final flush."""
+        frame = self.runner.frame()
+        if frame is not None and frame['serial'] > self.serial:
+            self._on_frame(frame)
+
+    def finish(self, summary):
+        """The terminal FIELD (what the acknowledged base lacks, with the FINAL flag, numbered after the last tick) and END."""
+        owner, publisher = self.owner, self.publisher
+        end = None
+        held = publisher.current.get(stream.WALL)
+        if owner.wall is not None and held is not None and summary['status'] != 'failed':
+            # The digest of the whole wall as the world published it: the renderer keys its wall cache on it.
+            owner.wall.buffer = held[1]
+            self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'wallDigest',
+                       'revision': held[0], 'bandDigest': owner.wall.digest()})
+        if summary['status'] != 'failed':
+            end = self.revision + 1
+            if publisher.coalesce or publisher.owed():
+                if self.flushed_message >= end:   # stopped while paused: the pause flush already used this number
+                    end = self.flushed_message + 1
+                self._send_fields(end, final=True)
+        if self.emit_binary is not None:
+            final = end or self.revision
+            self.emit_binary(stream.END, stream.frame(stream.END, owner.episode_id, final, final,
+                                                      owner._stop_seq or self.input_seq, b''))
+
+    # -- python mailbox ---------------------------------------------------------------------------------------------
+    def _mail(self):
+        owner = self.owner
+        while True:
+            with owner._lock:
+                if not owner._pymail:
+                    return
+                seq, command, payload, arrived = owner._pymail.popleft()
+            if command == 'episodeAck':
+                self.publisher.ack(payload['revision'])
+            elif command == 'requestView':
+                self._request_view(seq, payload['fields'])
+            elif command == 'refuseWhilePaused':
+                self._refuse_while_paused(seq, payload)
+
+    def _refuse_while_paused(self, seq, payload):
+        owner = self.owner
+        if payload['command'] == 'setGoal':
+            slot, kind = payload['goal']['slot'], payload['goal']['kind']
+        else:
+            slot, kind = payload['slot'], 'cancel'
+        self._effects(None, [{'inputSeq': seq, 'slot': slot, 'status': 'refused', 'noEffectReason': 'EPISODE_PAUSED'}])
+        self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'goal', 'revision': self.revision,
+                   'slot': slot, 'goal': kind, 'status': 'refused', 'reason': 'EPISODE_PAUSED', 'inputSeq': seq,
+                   'setSeq': seq, **_goal_outcome('refused', 'EPISODE_PAUSED')})
+
+    # -- a frame ----------------------------------------------------------------------------------------------------
+    def _on_frame(self, frame):
+        owner, started = self.owner, self.owner.clock()
+        skipped = max(0, frame['revision'] - self.revision - 1) if not frame['control'] else 0
+        self.stats['skippedFrames'] += skipped
+        self.serial = frame['serial']
+        self.stats['frames'] += 1
+        self.frame = frame
+        applied = owner.applied_sequence(frame['lastAppliedInputSeq'])
+        self.input_seq = applied
+        revision = frame['revision']
+        fields_changed = self._take_fields(revision)
+        if not frame['control']:
+            self.revision = revision
+            self.last_tick_wall = frame['tickEndWall']
+            self._pose(frame, applied, skipped)
+            self.stats['controlFrames'] += 0
+        else:
+            self.stats['controlFrames'] += 1
+        self._report(frame)
+        if not frame['control']:
+            publisher = self.publisher
+            if publisher.due(revision) and revision != self.flushed_message:
+                self._send_fields(revision)
+        elif fields_changed or self.flushed_message < revision + 1 and frame['paused']:
+            self._flush_fields(frame)
+        spent = (owner.clock() - started) * 1e3
+        if not frame['control']:
+            self._rate(frame, spent)
+        self._pauses(frame)
+
+    def _pauses(self, frame):
+        owner = self.owner
+        with owner._lock:
+            ready = [item for item in owner._pending_controls if item[0] <= frame['lastAppliedInputSeq']]
+            owner._pending_controls = [item for item in owner._pending_controls
+                                       if item[0] > frame['lastAppliedInputSeq']]
+        for native, kind, seq in ready:
+            if kind == 'paused':
+                if self.paused_at is None:
+                    self.paused_at = owner.clock()
+                self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'paused', 'inputSeq': seq,
+                           'revision': frame['revision'], 'simSeconds': frame['simSeconds'], 'stateId': self.state_id,
+                           'deactivated': []})
+            else:
+                if self.paused_at is not None:
+                    self.paused_seconds += owner.clock() - self.paused_at
+                    self.paused_at = None
+                self.window.update(t=None, rows=0, sim=0., tick=[], publish=[], bytes=0)
+                self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'resumed', 'inputSeq': seq,
+                           'revision': frame['revision']})
+
+    def _pose(self, frame, applied, skipped):
+        owner = self.owner
+        slots, controls = {}, {}
+        for hand in frame['hands']:
+            slots[hand['slot']] = {'instrument': hand['instrument'], 'position': hand['position'],
+                                   'quaternion': hand['quaternion'], 'active': hand['active'],
+                                   'inserted': hand['inserted']}
+        for outcome in frame['outcomes']:
+            controls[outcome['slot']] = {'status': _STATUS[outcome['status']], 'reasonCode': outcome['reasonCode']}
+        shim = SimpleNamespace(state={'slots': slots, 'worldClockV2': {'ticks': frame['worldTicks']},
+                                      'holds': {}, 'elapsedSeconds': frame['simSeconds'], 'contact': None})
+        meta = {'simulatedS': frame['simSeconds'], 'lagS': frame['behindTicks'] / self.rate, 'status': 'accepted',
+                'operation': None, 'stateId': None, 'controls': controls}
+        if owner._measure_latency:
+            meta['startEpochMs'] = (owner._epoch_start + frame['tickStartWall']) * 1000.
+            meta['committedEpochMs'] = (owner._epoch_start + frame['tickEndWall']) * 1000.
+        flags = stream.BEHIND if frame['behindTicks'] > 0 else 0
+        payload = stream.frame(stream.POSE, owner.episode_id, frame['revision'], frame['revision'], applied,
+                               stream.pose_payload(shim, meta, flags=flags),
+                               published_epoch_ms=time.time() * 1000. if owner._measure_latency else None)
+        if self.emit_binary is not None:
+            self.emit_binary(stream.POSE, payload)
+        self.stats['poseBytes'] += len(payload)
+        self.window['bytes'] += len(payload)
+        self.stats['poses'] += 1
+
+    def _effects(self, revision, effects):
+        if effects:
+            self.emit({'schema': EPISODE_STREAM, 'episodeId': self.owner.episode_id, 'kind': 'inputEffects',
+                       'revision': revision, 'effects': effects})
+
+    def _report(self, frame):
+        """Goal events, input effects and input timing of one frame, from the native outcomes and goal events."""
+        owner = self.owner
+        revision = frame['revision'] if not frame['control'] and frame['revision'] > 0 else None
+        seq = lambda native: None if native is None else owner._seqmap.get(native, native)  # noqa: E731
+        effects = []
+        for outcome in frame['outcomes']:
+            native = outcome['inputSeq']
+            if native is None:
+                continue
+            self.sampled.add(native)
+            status = _STATUS[outcome['status']]
+            code = outcome['reasonCode']
+            row = {'inputSeq': seq(native), 'slot': outcome['slot'], 'status': status, 'operation': outcome['operation'],
+                   'movedMm': float(outcome['movedMm']), 'removedSubSamples': 0, 'removedCells': 0,
+                   'outcomeClass': _goal_outcome(status, code)['outcomeClass']}
+            if outcome['operation'] == 'exchange':
+                row['toolStateChanged'] = status == 'accepted'
+            if code:
+                row['noEffectReason'] = code
+            effects.append(row)
+        for event in frame['goalEvents']:
+            set_native, end_native = event['inputSeq'], event['endSeq']
+            cancelled = event['status'] == 'cancelled'
+            if event['status'] in ('replaced', 'cancelled') and set_native not in self.sampled:
+                effects.append({'inputSeq': seq(set_native), 'slot': event['slot'],
+                                'status': 'superseded' if event['status'] == 'replaced' else 'cancelled',
+                                'noEffectReason': ('REPLACED_BEFORE_TICK' if event['status'] == 'replaced'
+                                                   else 'CANCELLED_BEFORE_TICK')})
+            if cancelled and end_native is not None and end_native in owner._pending_cancels \
+                    and end_native not in self.seen_cancels:
+                self.seen_cancels.add(end_native)
+                effects.append({'inputSeq': seq(end_native), 'slot': event['slot'], 'status': 'cancelled',
+                                'noEffectReason': 'CANCELLED_GOAL', 'setSeq': seq(set_native)})
+        # A cancelGoal that ended nothing: accepted, with its reason.
+        with owner._lock:
+            done = [native for native in owner._pending_cancels if native <= frame['lastAppliedInputSeq']]
+            for native in done:
+                python_seq, slot = owner._pending_cancels.pop(native)
+                if native not in self.seen_cancels:
+                    effects.append({'inputSeq': python_seq, 'slot': slot, 'status': 'accepted',
+                                    'noEffectReason': 'NO_GOAL_TO_CANCEL', 'setSeq': None})
+        self._effects(revision, effects)
+        for event in frame['goalEvents']:
+            ended_by = event['endSeq'] if event['status'] == 'cancelled' and event['endSeq'] is not None \
+                else event['inputSeq']
+            self.goal_ends.append({'slot': event['slot'], 'goal': event['kind'], 'status': event['status'],
+                                   'reason': event['reason']})
+            self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'goal',
+                       'revision': frame['revision'], 'slot': event['slot'], 'goal': event['kind'],
+                       'status': event['status'], 'reason': event['reason'], 'inputSeq': seq(ended_by),
+                       'setSeq': seq(event['inputSeq']), **_goal_outcome(event['status'], event['reason'])})
+        if owner._measure_latency and not frame['control']:
+            for outcome in frame['outcomes']:
+                native = outcome['inputSeq']
+                arrived = owner._arrivals.pop(native, None) if native is not None else None
+                if arrived is None:
+                    continue
+                between = outcome['operation'] in ('exchange', 'extract')
+                self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'inputTiming',
+                           'inputSeq': seq(native), 'slot': outcome['slot'], 'revision': frame['revision'],
+                           'owedTicks': None if between else frame['behindTicks'],
+                           'mailboxEpochMs': arrived * 1000.,
+                           'tickStartEpochMs': (owner._epoch_start + frame['tickStartWall']) * 1000.,
+                           'tickEndEpochMs': (owner._epoch_start + frame['tickEndWall']) * 1000.})
+
+    # -- fields -----------------------------------------------------------------------------------------------------
+    def _take_fields(self, revision):
+        """Fold what the world published since the last frame into the publisher's buffers; returns whether any changed."""
+        return self.ingest(self.runner.take_fields(), revision)
+
+    def ingest(self, deltas, revision):
+        changed = False
+        for delta in deltas:
+            field = self.owner.fields.take(delta)
+            if field is None:
+                continue
+            publisher = self.publisher
+            buffer = self.owner.fields.buffer(field)
+            held = publisher.current.get(field)
+            publisher.current[field] = (int(delta['revision']) or revision, buffer, None)
+            if held is None or not _equal(held[1], buffer):
+                changed = True
+                publisher.last_change = max(publisher.last_change, int(delta['revision']) or revision)
+        return changed
+
+    def _send_fields(self, revision, *, final=False):
+        owner, publisher = self.owner, self.publisher
+        base, records = publisher.records(revision)
+        revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
+        payload = _field_payload(revision, base, records, revisions, final)
+        data = stream.frame(stream.FIELD, owner.episode_id, revision, revision, self.input_seq, payload,
+                            published_epoch_ms=time.time() * 1000. if owner._measure_latency else None)
+        if self.emit_binary is not None:
+            self.emit_binary(stream.FIELD, data)
+        self.stats['fieldBytes'] += len(data)
+        self.stats['fieldMessages'] += 1
+        self.window['bytes'] += len(data)
+
+    def _flush_fields(self, frame):
+        """A paused (or reset) world: send what the acknowledged base lacks, under the next message number."""
+        publisher = self.publisher
+        message = frame['revision'] + 1
+        if publisher.coalesce or publisher.owed():
+            self._send_fields(message)
+            publisher.last_sent = min(publisher.last_sent, frame['revision'])
+            self.flushed_message = message
+
+    # -- views ------------------------------------------------------------------------------------------------------
+    def _request_view(self, seq, fields):
+        frame = self.frame
+        revision = frame['revision'] if frame is not None else 0
+        hands = [dict(hand) for hand in frame['hands']] if frame is not None else []
+        self.view_pool.submit(self._build_view, seq, fields, revision, hands)
+
+    def _static_view(self, fields):
+        key = None if fields is None else tuple(sorted(fields))
+        view = self.static_views.get(key)
+        if view is None:
+            fork = self.engine.fork()
+            view = _requested_view(fork, 'static', fields)
+            if fields is None or 'fragments' in fields:
+                view['fragments'] = self.view_fields.fragments(fork)
+            self.static_views[key] = view
+        return view
+
+    def _build_view(self, seq, fields, revision, hands):
+        owner = self.owner
+        event = {'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'view', 'revision': revision,
+                 'inputSeq': seq}
+        try:
+            view = dict(self._static_view(fields))
+            view['stateId'] = f'episode:{owner.episode_id}:{revision}'
+            if 'slots' in view and hands:
+                slots = {name: dict(value) for name, value in view['slots'].items()}
+                for hand in hands:
+                    slot = slots.get(hand['slot'])
+                    if slot is not None:
+                        slot.update(position=hand['position'], quaternion=hand['quaternion'],
+                                    instrument=hand['instrument'], active=hand['active'], inserted=hand['inserted'])
+                view['slots'] = slots
+            if fields is not None:
+                view = {key: view[key] for key in ('stateId', *fields) if key in view}
+            event['view'] = view
+        except Exception as error:  # noqa: BLE001 - one display failure must not stop the simulation
+            event['error'] = {'code': 'EPISODE_VIEW_FAILED', 'message': str(error)[:500]}
+        with owner._lock:
+            deliver = owner._stop is None and seq == owner._view_seq
+        if deliver:
+            self.emit(event)
+
+    # -- rate window and summary -----------------------------------------------------------------------------------
+    def _rate(self, frame, spent):
+        window, owner = self.window, self.owner
+        self.stats['publishMs'].append(spent)
+        window['rows'] += 1
+        window['tick'].append(frame['tickMs'])
+        window['publish'].append(spent)
+        now = owner.clock()
+        if window['t'] is None:
+            window['t'], window['sim'] = now, frame['simSeconds']
+        elif now - window['t'] >= EPISODE_RATE_WINDOW_S:
+            seconds = now - window['t']
+            self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'rate',
+                       'revision': frame['revision'], 'ticksPerSecond': window['rows'] / seconds,
+                       'simulatedOverWall': (frame['simSeconds'] - window['sim']) / seconds,
+                       'behindTicks': frame['behindTicks'], 'tickMs': _percentiles(window['tick']),
+                       'publishMs': _percentiles(window['publish']), 'bytesPerSecond': window['bytes'] / seconds,
+                       'rateHz': self.rate})
+            window.update(t=now, rows=0, sim=frame['simSeconds'], tick=[], publish=[], bytes=0)
+
+    def summary(self, failure, started_wall, preparation_ms):
+        owner = self.owner
+        stats = self.runner.stats()
+        wall = self.owner.clock() - started_wall
+        self.last_tick_wall = self.last_tick_wall or wall
+        recent = np.asarray(stats['recentTickMs'], float)
+        paused = stats['pausedWallSeconds']
+        # Rates over the runner's own clock, from its start to its last tick (not the teardown after it).
+        running = max(self.last_tick_wall - paused, 1e-9)
+        tick = {**_percentiles(recent.tolist()), 'p99': float(np.percentile(recent, 99)) if recent.size else None}
+        frame = self.frame
+        summary = {'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'engine': ENGINE,
+                   'reason': owner._stop, 'status': 'failed' if failure is not None else 'stopped',
+                   'catchUp': CATCH_UP_POLICY, 'rateHz': self.rate, 'ticks': stats['ticks'], 'wallSeconds': wall,
+                   'pausedSeconds': paused, 'simulatedSeconds': stats['simSeconds'],
+                   'ticksPerSecond': stats['ticks'] / running, 'simulatedOverWall': stats['simSeconds'] / running,
+                   'behindTicksMax': stats['maxBehindTicks'],
+                   'behindTicksEnd': frame['behindTicks'] if frame is not None else 0, 'overruns': stats['overruns'],
+                   'tickMs': tick, 'publishMs': _percentiles(self.stats['publishMs']),
+                   'publicationPreparationMs': preparation_ms, 'poses': self.stats['poses'],
+                   'poseBytes': self.stats['poseBytes'], 'fieldMessages': self.stats['fieldMessages'],
+                   'fieldBytes': self.stats['fieldBytes'], 'skippedFrames': self.stats['skippedFrames'],
+                   'controlFrames': self.stats['controlFrames'],
+                   'coalescedFieldTicks': self.publisher.coalesced_frames,
+                   'unsupportedFields': dict(owner.fields.unsupported),
+                   'bytesPerSecond': (self.stats['poseBytes'] + self.stats['fieldBytes']) / running,
+                   'commits': 0, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'saves': [],
+                   'goalEnds': self.goal_ends, 'stateId': self.state_id, 'position': self.start_actions,
+                   'startPosition': self.start_actions, 'installedStateId': None,
+                   'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
+                                                         'pausedWallSeconds', 'wallSeconds', 'simSeconds',
+                                                         'pythonEntries', 'tickMs')}}
+        if failure is not None:
+            summary['failure'] = {'code': getattr(failure, 'code', 'EPISODE_TICK_FAILED'),
+                                  'message': str(failure)[:500], 'lastCommittedStateId': self.state_id,
+                                  'lastCommittedPosition': self.start_actions, 'uncommittedTicksLost': 0,
+                                  'revision': self.revision}
+        return summary
+
+
+def _equal(a, b):
+    return (len(a[0]) == len(b[0]) and np.array_equal(a[0], b[0]) and a[1].shape == b[1].shape
+            and a[1].tobytes() == b[1].tobytes())
+
+
+def _field_payload(revision, base, records, revisions, final):
+    from .surgical_live_loop import episode_field_payload
+    return episode_field_payload(revision, base, records, field_revisions=revisions, final=final)

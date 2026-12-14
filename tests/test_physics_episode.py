@@ -1,0 +1,390 @@
+"""The Sandbox episode on the resident native world (physics_episode.NativeEpisodeRunner).
+
+Generated scenes only (the thermal coupon of test_surgical_episode_bridge) plus, when its local package exists, the real
+prepared Sandbox start (tests/sandbox_start.py). Skipped without the extension (``python -m resectionlab.build_physics_native``).
+"""
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from resectionlab import physics_world
+from resectionlab import surgical_state_stream as stream
+from resectionlab.desktop_bridge import BridgeSession
+from resectionlab.surgical_live_loop import EpisodeConsumer, EpisodeRunner
+
+from sandbox_start import SANDBOX_START
+from test_surgical_episode_bridge import HEAT, Q, request, start, thermal, wait_for  # noqa: F401 - thermal is a fixture
+
+pytestmark = pytest.mark.skipif(not physics_world.available(), reason='native physics world not built')
+needs_real_start = pytest.mark.skipif(not SANDBOX_START.exists(), reason='real prepared package absent (optional local data)')
+
+from resectionlab.physics_episode import NativeEpisodeRunner, NativeFields, _Publication  # noqa: E402
+
+
+def pose(x, y, z):
+    return {'position': [x, y, z], 'quaternion': Q}
+
+
+@pytest.fixture(autouse=True)
+def _stop_runners():
+    """A failing test must not leave a runner's threads behind (they would keep the process alive)."""
+    runners.clear()
+    yield
+    for runner in runners:
+        runner.stop('test over')
+        runner.wait_finished(10)
+
+
+runners = []
+
+
+def run_native(session, identity, reply, episode='native-a', real_time=True, frames=None):
+    runner = NativeEpisodeRunner(episode, real_time=real_time)
+    runners.append(runner)
+    thread, events, out = start(runner, session, identity, reply, frames=frames)
+    wait_for(lambda: any(e['kind'] == 'started' for e in events) or 'error' in out)
+    assert 'error' not in out, out.get('error')
+    return runner, thread, events, out
+
+
+def poses_of(frames):
+    out = []
+    for kind, data in frames:
+        if kind == stream.POSE:
+            header = stream.parse_header(data)
+            out.append((header, stream.decode_pose(data[header[1]:])))
+    return out
+
+
+def committed_id(session, identity):
+    return session.surgical_sessions[identity][1].state_id
+
+
+def test_the_selector_picks_the_native_runner_only_when_set_and_built(monkeypatch):
+    from resectionlab import physics_episode
+    monkeypatch.delenv(physics_episode.SELECTOR, raising=False)
+    assert physics_episode.selected() is False
+    monkeypatch.setenv(physics_episode.SELECTOR, 'native')
+    assert physics_episode.selected() is physics_world.available()
+    monkeypatch.setenv(physics_episode.SELECTOR, 'python')
+    assert physics_episode.selected() is False
+
+
+def test_started_carries_every_key_the_python_episode_sends_but_the_material_wall(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    python = EpisodeRunner('episode-p', real_time=False)
+    thread, python_events, out = start(python, session, identity, reply)
+    wait_for(lambda: any(e['kind'] == 'started' for e in python_events))
+    python.post('stopEpisode')
+    thread.join(60)
+    session2, identity2 = open_session('s2')
+    reply2 = child(session2)
+    runner, thread2, events, out2 = run_native(session2, identity2, reply2)
+    runner.post('stopEpisode')
+    thread2.join(30)
+    py_started = next(e for e in python_events if e['kind'] == 'started')
+    native_started = next(e for e in events if e['kind'] == 'started')
+    # Deliberately omitted: the material wall (and the coherent cortex that rides with it) are fields the native world
+    # does not publish yet. Added: which engine ran and the build it ran on.
+    assert set(py_started) - set(native_started) <= {'materialBoundary', 'coherentCortex'}
+    assert set(native_started) - set(py_started) == {'engine', 'nativeBuild', 'preparationMs'}
+    assert native_started['engine'] == 'native' and native_started['nativeBuild']['binarySha256']
+    for key in ('rateHz', 'catchUp', 'checkpointPeriodSeconds', 'inputEffects', 'fieldRecords', 'slots', 'stateId',
+                'position', 'loop', 'pollEpisodeFence'):
+        assert native_started[key] == py_started[key], key
+    assert native_started['instruments'] == py_started['instruments'] and native_started['inputEffects'] is True
+
+
+def test_goals_give_pose_frames_equal_to_the_native_hands_in_mailbox_order_and_the_python_endpoint_is_unchanged(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    before = committed_id(session, identity)
+    tools = list(next(iter([session.surgical_sessions[identity][1].tools])))
+    frames = []
+    runner, thread, events, out = run_native(session, identity, reply, frames=frames)
+    seqs = {}
+
+    def goal(name, **fields):
+        seqs[name] = runner.post('setGoal', goal=fields)
+        assert isinstance(seqs[name], int)
+
+    def ended(name):
+        return any(e['kind'] == 'goal' and e['setSeq'] == seqs[name] for e in events)
+    goal('exchange', kind='exchange', slot='right', instrument=tools[-1])
+    wait_for(lambda: ended('exchange'))
+    goal('place', kind='place', slot='right', pose=pose(11., 10., -5.), parameters=HEAT)
+    wait_for(lambda: ended('place'))
+    goal('move', kind='move', slot='right', pose=pose(11., 10., 2.), speedMmPerSecond=8.)
+    wait_for(lambda: ended('move'), 30)
+    goal('activate', kind='activate', slot='right', parameters=HEAT)
+    wait_for(lambda: ended('activate'))
+    goal('steer', kind='steer', slot='left', velocityMmPerSecond=[0., 0., 2.])
+    wait_for(lambda: runner._runner.frame()['hands'][0]['position'][2] > 0.5)
+    runner.post('cancelGoal', slot='left')
+    goal('withdraw', kind='withdraw', slot='right')
+    wait_for(lambda: ended('withdraw'))
+    final = runner._runner.frame()
+    assert final['hands'][1]['position'][2] < -40. and not final['hands'][1]['inserted']   # withdrawn 50 mm back
+    runner.post('stopEpisode', reason='Done.')
+    thread.join(30)
+    summary = out['summary']
+    assert summary['engine'] == 'native' and summary['status'] == 'stopped' and summary['reason'] == 'Done.'
+    # One POSE per published tick, seq = the tick revision, never behind it; decoded poses are the native hands.
+    decoded = poses_of(frames)
+    revisions = [header[3] for header, _ in decoded]
+    assert revisions == sorted(set(revisions)) and revisions[0] >= 1
+    assert summary['poses'] == len(decoded) and revisions[-1] <= summary['ticks']
+    # The last POSE is the hands of the last tick it was built from (the tick after it can only differ by what the
+    # idle hands do, which is nothing).
+    last = decoded[-1][1]
+    for hand in final['hands']:
+        assert last['slots'][hand['slot']]['position'] == hand['position']
+        assert last['slots'][hand['slot']]['quaternion'] == hand['quaternion']
+        assert last['slots'][hand['slot']]['instrument'] == hand['instrument']
+        assert last['slots'][hand['slot']]['inserted'] == hand['inserted'] and last['slots'][hand['slot']]['active'] == hand['active']
+    # Goal events and effect rows arrive in mailbox order with the stream's sequences.
+    goals = [e for e in events if e['kind'] == 'goal']
+    by_goal = {e['goal']: e for e in goals if e['status'] in ('done', 'partial')}
+    assert [by_goal[name]['setSeq'] for name in ('exchange', 'place', 'move', 'activate', 'withdraw') if name in by_goal] \
+        == sorted(seqs[name] for name in ('exchange', 'place', 'move', 'activate', 'withdraw') if name in by_goal)
+    cancelled = [e for e in goals if e['status'] == 'cancelled']
+    assert cancelled and cancelled[0]['setSeq'] == seqs['steer'] and cancelled[0]['inputSeq'] > seqs['steer']
+    effects = [row for e in events if e['kind'] == 'inputEffects' for row in e['effects']]
+    assert {row['inputSeq'] for row in effects} >= {seqs['place'], seqs['move'], seqs['exchange']}
+    assert all(e['revision'] is None or e['revision'] > 0 for e in events if e['kind'] == 'inputEffects')
+    # The committed Python practice endpoint is exactly as it was.
+    assert committed_id(session, identity) == before == summary['stateId'] and summary['commits'] == 0
+    assert summary['position'] == summary['startPosition'] and summary['installedStateId'] is None
+
+
+def test_a_control_the_native_world_cannot_run_is_an_honest_not_yet_native_outcome(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner, thread, events, out = run_native(session, identity, reply)
+    seq = runner.post('setGoal', goal={'kind': 'hold', 'slot': 'left', 'parameters': {}})
+    wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events))
+    runner.post('stopEpisode')
+    thread.join(30)
+    refused = next(e for e in events if e['kind'] == 'goal' and e['setSeq'] == seq)
+    assert refused['status'] == 'refused' and refused['reason'] == 'NOT_YET_NATIVE'
+    rows = [row for e in events if e['kind'] == 'inputEffects' for row in e['effects'] if row['inputSeq'] == seq]
+    assert rows and rows[0]['status'] == 'rejected' and rows[0]['noEffectReason'] == 'NOT_YET_NATIVE'
+
+
+def test_pause_freezes_simulated_time_refuses_goals_and_resume_owes_no_catch_up(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    frames = []
+    runner, thread, events, out = run_native(session, identity, reply, frames=frames)
+    moving = runner.post('setGoal', goal={'kind': 'steer', 'slot': 'left', 'velocityMmPerSecond': [0., 0., 3.]})
+    wait_for(lambda: runner._runner.frame()['revision'] >= 6)
+    paused_seq = runner.post('pauseEpisode')
+    wait_for(lambda: any(e['kind'] == 'paused' for e in events))
+    paused = next(e for e in events if e['kind'] == 'paused')
+    assert paused['inputSeq'] == paused_seq
+    cancelled = [e for e in events if e['kind'] == 'goal' and e['status'] == 'cancelled']
+    assert cancelled and cancelled[0]['reason'] == 'EPISODE_PAUSED' and cancelled[0]['setSeq'] == moving
+    assert cancelled[0]['inputSeq'] == paused_seq
+    ticks = runner._runner.frame()['revision']
+    refused = runner.post('setGoal', goal={'kind': 'steer', 'slot': 'left', 'velocityMmPerSecond': [0., 0., 3.]})
+    wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == refused for e in events))
+    event = next(e for e in events if e['kind'] == 'goal' and e['setSeq'] == refused)
+    assert event['status'] == 'refused' and event['reason'] == 'EPISODE_PAUSED'
+    time.sleep(.3)
+    assert runner._runner.frame()['revision'] == ticks and runner._runner.paused     # simulated time is frozen
+    resumed_seq = runner.post('resumeEpisode')
+    wait_for(lambda: any(e['kind'] == 'resumed' for e in events))
+    assert next(e for e in events if e['kind'] == 'resumed')['inputSeq'] == resumed_seq
+    wait_for(lambda: runner._runner.frame()['revision'] >= ticks + 8)
+    runner.post('stopEpisode')
+    thread.join(30)
+    summary = out['summary']
+    assert summary['behindTicksMax'] <= 2 and summary['pausedSeconds'] >= .25     # nothing owed for the paused wall time
+    stops = [e for e in events if e['kind'] == 'goal' and e['status'] == 'cancelled']
+    assert len(stops) == 1
+
+
+def test_stop_ends_with_a_terminal_field_and_end_frame_and_refuses_later_input(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    frames = []
+    runner, thread, events, out = run_native(session, identity, reply, frames=frames)
+    wait_for(lambda: runner._runner.frame()['revision'] >= 60)
+    seq = runner.post('stopEpisode', reason='Leave.')
+    assert runner.post('setGoal', goal={'kind': 'withdraw', 'slot': 'left'}) is False
+    thread.join(30)
+    summary = out['summary']
+    kinds = [kind for kind, _ in frames]
+    assert kinds[-1] == stream.END and stream.FIELD in kinds
+    final = stream.parse_header(frames[-1][1])
+    assert final[5] == seq                          # the stop is the newest applied input
+    assert summary['reason'] == 'Leave.' and summary['simulatedOverWall'] == pytest.approx(1., abs=.06)
+
+
+def test_a_save_is_refused_with_a_coded_reason(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner, thread, events, out = run_native(session, identity, reply)
+    with pytest.raises(ValueError, match='EPISODE_SAVE_NOT_NATIVE'):
+        runner.post('saveEpisode', path='/tmp/never-written.ressectionlab')
+    runner.post('stopEpisode')
+    thread.join(30)
+
+
+def test_request_view_is_the_committed_static_view_with_the_native_hands(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    frames = []
+    runner, thread, events, out = run_native(session, identity, reply, frames=frames)
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11., 10., -5.)})
+    wait_for(lambda: poses_of(list(frames)) and poses_of(list(frames))[-1][1]['slots']['right']['position'] == [11., 10., -5.])
+    seq = runner.post('requestView', fields=['stateId', 'slots'])
+    wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == seq for e in events))
+    view = next(e for e in events if e['kind'] == 'view' and e['inputSeq'] == seq)
+    assert 'error' not in view and view['view']['stateId'] == f'episode:native-a:{view["revision"]}'
+    assert view['view']['slots']['right']['position'] == [11., 10., -5.]
+    full = runner.post('requestView')
+    wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == full for e in events))
+    runner.post('stopEpisode')
+    thread.join(30)
+    assert committed_id(session, identity) == reply['view']['stateId']
+
+
+def test_an_in_place_reset_restores_the_baseline_hands(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner, thread, events, out = run_native(session, identity, reply)
+    start_hands = runner._runner.frame()['hands']
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11., 10., -5.)})
+    wait_for(lambda: runner._runner.frame()['hands'][1]['position'][0] == 11.)
+    runner.reset()
+    wait_for(lambda: runner._runner.stats()['resets'] == 1)
+    wait_for(lambda: runner._runner.frame()['hands'][1]['position'] == start_hands[1]['position'])
+    runner.post('stopEpisode')
+    thread.join(30)
+    assert out['summary']['stats']['resets'] == 1
+
+
+def test_a_paused_reset_publishes_a_control_frame_with_the_restored_hands(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner, thread, events, out = run_native(session, identity, reply)
+    first = runner._runner.frame()['hands'][1]['position']
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11., 10., -5.)})
+    wait_for(lambda: runner._runner.frame()['hands'][1]['position'][0] == 11.)
+    runner.post('pauseEpisode')
+    wait_for(lambda: runner._runner.paused)
+    serial = runner._runner.frame()['serial']
+    runner.reset()
+    wait_for(lambda: runner._runner.frame()['serial'] > serial)
+    frame = runner._runner.frame()
+    assert frame['control'] and frame['hands'][1]['position'] == first and frame['paused']
+    runner.post('stopEpisode')
+    thread.join(30)
+
+
+# --- FIELD frames from the native publication ---------------------------------------------------------------------------
+def _publication(native_fields):
+    frames = []
+    owner = type('Owner', (), {'episode_id': 'e', 'fields': native_fields, '_measure_latency': False})()
+    return _Publication(owner, None, None, lambda event: None, lambda kind, data: frames.append((kind, data)), None,
+                        None, 0, 40.), frames
+
+
+def _deliver(consumer, frames):
+    revision = None
+    for kind, data in frames:
+        header = stream.parse_header(data)
+        if kind == stream.FIELD:
+            revision = consumer.take(data[header[1]:]) or revision
+    return revision
+
+
+def test_a_synthetic_native_delta_round_trips_through_the_episode_consumer():
+    native = physics_world.module()
+    publication = native.Publication()
+    keys = np.array([4, 9, 20])
+    rows = np.array([[1., 2., 3.], [4., 5., 6.], [7., 8., 9.]])
+    publication.replace('deformation', 'f64', keys, rows, 3)
+    out, frames = _publication(NativeFields())
+    assert out.ingest(publication.take(), 3)
+    out._send_fields(3)
+    consumer = EpisodeConsumer()
+    assert _deliver(consumer, frames) == 3
+    held_keys, held_rows = consumer.buffers[stream.DEFORMATION_ROWS][1]
+    assert held_keys.tolist() == [4, 9, 20] and held_rows.tolist() == rows.tolist()
+    # Acknowledge, then a keyed change: one row changed, one added, one deleted, applied against the acknowledged base.
+    out.publisher.ack(3)
+    publication.upsert('deformation', 'f64', np.array([9, 11]), np.array([[0., 0., 1.], [2., 2., 2.]]), 5)
+    publication.erase('deformation', 'f64', 3, np.array([20]), 5)
+    frames.clear()
+    assert out.ingest(publication.take(), 5)
+    out._send_fields(5)
+    assert _deliver(consumer, frames) == 5
+    held_keys, held_rows = consumer.buffers[stream.DEFORMATION_ROWS][1]
+    assert held_keys.tolist() == [4, 9, 11] and held_rows.tolist() == [[1., 2., 3.], [0., 0., 1.], [2., 2., 2.]]
+    assert consumer.buffers[stream.DEFORMATION_ROWS][0] == 5
+    # A delta of a field the stream does not carry as keyed rows is counted, never renamed or dropped silently.
+    publication.replace('someFutureField', 'u32', np.array([1]), np.array([[1]]), 6)
+    fields = out.owner.fields
+    assert out.ingest(publication.take(), 6) is False and fields.unsupported['someFutureField'] == 1
+
+
+# --- the Native gate in the real process ----------------------------------------------------------------------------------
+def test_no_python_runs_on_the_tick_thread_during_a_two_second_episode_with_goals(thermal, monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_TICK_TRACE', '1')
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner, thread, events, out = run_native(session, identity, reply)
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11., 10., -5.)})
+    runner.post('setGoal', goal={'kind': 'move', 'slot': 'right', 'pose': pose(11., 10., 2.), 'speedMmPerSecond': 8.})
+    runner.post('setGoal', goal={'kind': 'steer', 'slot': 'left', 'velocityMmPerSecond': [0., 0., 2.]})
+    time.sleep(2.)
+    runner.post('stopEpisode')
+    thread.join(30)
+    gate = out['summary']['nativeGate']
+    assert gate['tickThreadId'] > 0 and gate['tickThreadIsPythonThread'] is False
+    assert gate['tickThreadPythonCalls'] == 0 and gate['pythonEntries'] == 0 and gate['passes'] is True
+    assert gate['publisherPythonCalls'] > 0           # the I/O thread is counted separately, and it is not zero
+    assert out['summary']['ticks'] >= 60
+    assert threading.get_ident() not in {row['ident'] for row in gate['threads'] if row['role'] == 'publisher'}
+
+
+# --- the real prepared Sandbox start --------------------------------------------------------------------------------------
+@needs_real_start
+def test_the_real_start_runs_on_the_native_world_and_leaves_the_practice_endpoint_unchanged(tmp_path):
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                        practiceHistory='selected', retainBaseline=True)
+        before = committed_id(session, identity)
+        frames = []
+        runner, thread, events, out = run_native(session, identity, reply, frames=frames)
+        started = next(e for e in events if e['kind'] == 'started')
+        assert started['engine'] == 'native' and 'cusa' in started['instruments']
+        slot = started['slots']['right']
+        seq = runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(1., 2., 3.)})
+        wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events))
+        view = runner.post('requestView', fields=['stateId', 'slots'])
+        wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == view for e in events), 120)
+        assert next(e for e in events if e['kind'] == 'view')['view']['slots']['right']['position'] == [1., 2., 3.]
+        runner.post('stopEpisode')
+        thread.join(60)
+        summary = out['summary']
+        assert summary['stateId'] == before == committed_id(session, identity) and summary['ticks'] > 0 and slot
+    finally:
+        session.close()

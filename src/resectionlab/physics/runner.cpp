@@ -226,9 +226,9 @@ bool Runner::apply(std::vector<Item>& items) {
         }
         restored = restored || reset;
     }
-    // No tick follows a batch applied while paused (or after a reset that left the runner paused): report its
-    // results and the restored hands in a control frame.
-    if (!stop && (paused_ || restored)) publish_control();
+    // No tick follows a batch applied while paused, after a reset that left the runner paused or with a stop: report
+    // its results (a stop's cancellations too) and the restored hands in a control frame.
+    if (paused_ || restored || stop) publish_control();
     return stop;
 }
 

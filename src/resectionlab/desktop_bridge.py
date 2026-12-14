@@ -2410,8 +2410,12 @@ class BridgeRuntime:
                     if "realTime" in copied_args and type(copied_args["realTime"]) is not bool:
                         raise BridgeError("INVALID_ARGUMENT", "realTime must be a boolean")
                     try:
-                        episode_runner = EpisodeRunner(request_id, real_time=copied_args.get("realTime", True),
-                                                       max_wall_seconds=copied_args.get("maxWallSeconds", 3600.))
+                        # RESECTIONLAB_SANDBOX_WORLD=native runs the episode on the resident native physics world
+                        # (physics_episode.py) when its build qualifies; otherwise the Python engine, as always.
+                        from .physics_episode import NativeEpisodeRunner, selected
+                        episode_runner = (NativeEpisodeRunner if selected() else EpisodeRunner)(
+                            request_id, real_time=copied_args.get("realTime", True),
+                            max_wall_seconds=copied_args.get("maxWallSeconds", 3600.))
                     except ValueError as exc:
                         raise BridgeError("INVALID_ARGUMENT", str(exc)) from None
                 self._requests[request_id] = request
