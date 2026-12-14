@@ -49,11 +49,26 @@ TRACE = 'RESECTIONLAB_NATIVE_TICK_TRACE'
 WAIT_S = 0.02            # the publisher also serves the Python mailbox (acknowledgements, views) at this cadence
 FIELD_NAMES = {'materialBoundaryV1': stream.WALL, **stream.BY_NAME}
 _STATUS = {'accepted': 'accepted', 'partial': 'partial', 'refused': 'rejected'}
+NOT_YET_NATIVE = 'NOT_YET_NATIVE'
+
+
+_warned = []
 
 
 def selected():
-    """Whether the sidecar runs its Sandbox episodes on the native world (the selector is set and the build qualifies)."""
-    return os.environ.get(SELECTOR) == 'native' and physics_world.available()
+    """Whether the sidecar runs its Sandbox episodes on the native world (the selector is set and the build qualifies).
+
+    With the selector set and no qualified build the Python engine runs, as without the selector; the reason goes once to
+    stderr (the sidecar's log), because a measurement must not mistake one engine for the other."""
+    if os.environ.get(SELECTOR) != 'native':
+        return False
+    if physics_world.available():
+        return True
+    if not _warned:
+        _warned.append(True)
+        print(f'{SELECTOR}=native ignored, the Python engine runs the Sandbox: {physics_world.unavailable_reason()}',
+              file=sys.stderr, flush=True)
+    return False
 
 
 class NativeFields:
@@ -635,7 +650,10 @@ class _Publication:
                    'outcomeClass': _goal_outcome(status, code)['outcomeClass']}
             if outcome['operation'] == 'exchange':
                 row['toolStateChanged'] = status == 'accepted'
-            if code:
+            if outcome['operation'] == 'apply' and not code:
+                # The tool's effect on tissue is not in the native world yet: an honest no-effect, never a silent one.
+                code = row['noEffectReason'] = NOT_YET_NATIVE
+            elif code:
                 row['noEffectReason'] = code
             effects.append(row)
         for event in frame['goalEvents']:

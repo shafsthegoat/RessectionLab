@@ -177,6 +177,21 @@ def test_a_control_the_native_world_cannot_run_is_an_honest_not_yet_native_outco
     assert rows and rows[0]['status'] == 'rejected' and rows[0]['noEffectReason'] == 'NOT_YET_NATIVE'
 
 
+def test_an_apply_with_no_tissue_physics_is_an_honest_no_effect_not_a_silent_one(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner, thread, events, out = run_native(session, identity, reply)
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11., 10., -5.)})
+    seq = runner.post('setGoal', goal={'kind': 'apply', 'slot': 'right', 'seconds': .2, 'parameters': HEAT})
+    wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events))
+    runner.post('stopEpisode')
+    thread.join(30)
+    rows = [row for e in events if e['kind'] == 'inputEffects' for row in e['effects'] if row['inputSeq'] == seq]
+    assert rows and rows[0]['operation'] == 'apply' and rows[0]['noEffectReason'] == 'NOT_YET_NATIVE'
+    assert rows[0]['removedSubSamples'] == 0 and rows[0]['removedCells'] == 0
+
+
 def test_pause_freezes_simulated_time_refuses_goals_and_resume_owes_no_catch_up(thermal):
     open_session, child = thermal
     session, identity = open_session('s')
