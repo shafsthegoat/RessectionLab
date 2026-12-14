@@ -14,7 +14,7 @@
 // DETECTION. Incremental and deterministic: after every grid edit (the journal since the last check; a restore or an
 // overflowed journal falls back to every edited cell), the seeds are the retained samples of the edited cells and of
 // their face neighbours. A LOCAL flood over the edited cells dilated by two cells counts the components the seeds
-// fall into; a single local component cannot have been separated by the edit and ends the check. Otherwise each local
+// fall into (S5: word-level, whole sub-sample masks per cell in a dense window of those cells); a single local component cannot have been separated by the edit and ends the check. Otherwise each local
 // component is flooded globally (bounded as above), in seed order. A component found free is flooded once more in the
 // start's material (time zero, static cells): only if it was supported there did the edits free it; an island the
 // start already had (a segmentation fleck inside another tissue, a piece the prepared start had separated) stays.
@@ -141,6 +141,7 @@ private:
     std::vector<Detachment> ledger_;
     // derived
     bool checkedValid_ = false;
+    bool sampleFlood_ = false;   // RESECTIONLAB_REFERENCE_PATHS=attach-sample-flood: the local flood sample by sample (before S5)
     std::uint64_t checked_ = 0;
     AttachReport report_;
     std::map<std::int64_t, std::uint32_t> published_;

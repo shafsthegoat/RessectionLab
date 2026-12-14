@@ -41,6 +41,12 @@ inline Step step(int sub, int axis, int dir) {
 }  // namespace
 
 Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
+    // Read once per world, outside the tick (an execution choice, never archived).
+    if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
+        std::string names = "," + std::string(paths) + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        sampleFlood_ = names.find(",attach-sample-flood,") != std::string::npos;
+    }
     region_of_label_.assign(65536, -1);
     density_of_label_.assign(65536, 0.);
     if (const auto* soft = scene_->soft())
@@ -329,6 +335,76 @@ void Attach::check(World& world) {
     // --- local components of the seeds ---
     std::unordered_map<std::int64_t, std::uint64_t> seenLocal;
     std::vector<std::pair<std::int64_t, int>> starts;   // one seed per local component holding seeds, in seed order
+    if (!sampleFlood_) {
+        // S5: the same components by a word-level flood over a dense window of the local cells (whole sub-sample
+        // masks per cell: within a cell by shifts, across a face by its layer), instead of one hash lookup per sample
+        // and face. Only the set of samples each local component reaches is used here, so the result is the same.
+        std::int64_t lo[3] = {shape[0], shape[1], shape[2]}, hi[3] = {-1, -1, -1};
+        for (auto cell : local) {
+            const auto c = grid->index(cell);
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], c[static_cast<std::size_t>(a)]);
+                hi[a] = std::max(hi[a], c[static_cast<std::size_t>(a)]);
+            }
+        }
+        const std::int64_t W[3] = {hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1};
+        const auto n = local.empty() ? 0 : static_cast<std::size_t>(W[0] * W[1] * W[2]);
+        std::vector<std::uint64_t> masks(n, 0), seen(n, 0);
+        std::vector<std::int32_t> groups(n, std::numeric_limits<std::int32_t>::min());
+        const auto index = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
+            return static_cast<std::size_t>(((i - lo[0]) * W[1] + (j - lo[1])) * W[2] + (k - lo[2]));
+        };
+        for (auto cell : local) {
+            const auto c = grid->index(cell);
+            const auto at = index(c[0], c[1], c[2]);
+            masks[at] = static_mask(cell);
+            if (masks[at]) groups[at] = group(cell, *grid);
+        }
+        constexpr std::uint64_t X0 = 0xFFFFull, X3 = X0 << 48, Y0 = 0x000F000F000F000Full, Y3 = Y0 << 12,
+                                Z0 = 0x1111111111111111ull, Z3 = Z0 << 3;
+        const auto grow = [&](std::uint64_t r, std::uint64_t m) {
+            for (;;) {
+                const std::uint64_t next = (r | r << 16 | r >> 16 | (r & ~Y3) << 4 | (r & ~Y0) >> 4 | (r & ~Z3) << 1 |
+                                            (r & ~Z0) >> 1) & m;
+                if (next == r) return r;
+                r = next;
+            }
+        };
+        std::vector<std::array<std::int64_t, 3>> queue;
+        for (auto cell : seedCells) {
+            const auto mask = static_mask(cell);
+            if (!mask || group(cell, *grid) == std::numeric_limits<std::int32_t>::min()) continue;
+            const auto c0 = grid->index(cell);
+            const auto at0 = index(c0[0], c0[1], c0[2]);
+            for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
+                if (!((mask >> sub) & 1u)) continue;
+                ++report_.seeds;
+                if ((seen[at0] >> sub) & 1u) continue;
+                const auto g0 = groups[at0];
+                seen[at0] |= grow(std::uint64_t(1) << sub, masks[at0]);
+                queue.assign(1, c0);
+                while (!queue.empty()) {
+                    const auto c = queue.back();
+                    queue.pop_back();
+                    const auto r = seen[index(c[0], c[1], c[2])];
+                    const std::uint64_t out[6] = {(r & X3) >> 48, (r & X0) << 48, (r & Y3) >> 12, (r & Y0) << 12,
+                                                  (r & Z3) >> 3, (r & Z0) << 3};
+                    for (int f = 0; f < 6; ++f) {
+                        auto d = c;
+                        d[static_cast<std::size_t>(f / 2)] += f % 2 ? -1 : 1;
+                        if (d[0] < lo[0] || d[0] > hi[0] || d[1] < lo[1] || d[1] > hi[1] || d[2] < lo[2] || d[2] > hi[2]) continue;
+                        const auto at = index(d[0], d[1], d[2]);
+                        if (groups[at] != g0) continue;   // outside the local cells, empty, or another bond group
+                        const auto entry = out[f] & masks[at] & ~seen[at];
+                        if (!entry) continue;
+                        seen[at] |= grow(entry, masks[at] & ~seen[at]);
+                        queue.push_back(d);
+                    }
+                }
+                starts.push_back({cell, sub});
+            }
+        }
+    } else
     for (auto cell : seedCells) {
         const auto mask = static_mask(cell);
         if (!mask || group(cell, *grid) == std::numeric_limits<std::int32_t>::min()) continue;
