@@ -88,6 +88,8 @@ export const FIELD_RECORDS_SCHEMA='resectionlab.field-records.v1';
 export const RECORD_FULL=0,RECORD_RANGES=1,RECORD_KEYED=2,RECORD_ABSENT=3;
 export const FIELD_PIAL_POSITIONS=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
 export const FIELD_MATERIAL_WALL=6;
+/** Native-world families (physics_episode.py), under their native publication names and row layouts. */
+export const FIELD_FLUID_SPECIES=8,FIELD_WOUNDS=9,FIELD_COAGULATION=10,FIELD_RIGID_BODIES=11,FIELD_DETACHED_CELLS=12,FIELD_TEMPERATURE=13;
 const RECORD_BYTES=32,DTYPE_U32=3,DTYPE_I32=2,DTYPE_F64=5;
 type Kind='dense'|'keyed';
 type Rows=Uint32Array|Int32Array|Float64Array;
@@ -97,7 +99,13 @@ const SPEC:Record<number,{name:string;kind:Kind;dtype:number;width:number}>={
   [FIELD_MOVED]:{name:'moved',kind:'dense',dtype:DTYPE_I32,width:2},
   [FIELD_DEFORMATION]:{name:'deformation',kind:'keyed',dtype:DTYPE_F64,width:3},
   [FIELD_FLUID]:{name:'fluid',kind:'keyed',dtype:DTYPE_F64,width:1},
-  [FIELD_MATERIAL_WALL]:{name:'materialBoundaryV1',kind:'keyed',dtype:DTYPE_U32,width:-1}};
+  [FIELD_MATERIAL_WALL]:{name:'materialBoundaryV1',kind:'keyed',dtype:DTYPE_U32,width:-1},
+  [FIELD_FLUID_SPECIES]:{name:'fluidSpeciesV1',kind:'keyed',dtype:DTYPE_F64,width:3},
+  [FIELD_WOUNDS]:{name:'woundsV1',kind:'keyed',dtype:DTYPE_F64,width:12},
+  [FIELD_COAGULATION]:{name:'coagulationV1',kind:'keyed',dtype:DTYPE_F64,width:1},
+  [FIELD_RIGID_BODIES]:{name:'rigidBodies',kind:'keyed',dtype:DTYPE_F64,width:13},
+  [FIELD_DETACHED_CELLS]:{name:'detachedCells',kind:'keyed',dtype:DTYPE_U32,width:1},
+  [FIELD_TEMPERATURE]:{name:'temperatureV1',kind:'keyed',dtype:DTYPE_F64,width:3}};
 const ITEM:Record<number,number>={[DTYPE_U32]:4,[DTYPE_I32]:4,[DTYPE_F64]:8};
 function typed(dtype:number,n:number):Rows{return dtype===DTYPE_U32?new Uint32Array(n):dtype===DTYPE_I32?new Int32Array(n):new Float64Array(n);}
 function view(dtype:number,buffer:ArrayBuffer):Rows{return dtype===DTYPE_U32?new Uint32Array(buffer):dtype===DTYPE_I32?new Int32Array(buffer):new Float64Array(buffer);}

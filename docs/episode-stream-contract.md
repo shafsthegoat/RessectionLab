@@ -80,6 +80,18 @@ and CSF mm³, residual mm³ (always 0), electrical J, coagulated cells) and `coa
 cell; Ω ≥ 1 is coagulated, also bit 64 of `injuryV1`). Input effects of a hand whose suction or irrigation changed
 the liquid carry `aspiratedMm3` and `liquidChanged`.
 
+**On the stream (unit D2).** The native families the renderer draws travel as typed keyed FIELD records under
+their native names and row layouts: `fluidSpeciesV1` (id 8, F64 × 3), `woundsV1` (id 9, F64 × 12), `coagulationV1`
+(id 10, F64 × 1), `rigidBodies` (id 11, F64 × 13: body id → centre of mass RAS mm, unit quaternion x, y, z, w,
+velocity mm/s, angular velocity rad/s), `detachedCells` (id 12, U32 × 1: source cell → rigid body id) and
+`temperatureV1` (id 13, F64 × 3: °C, degree-seconds above ambient, seconds at or above 47 °C). Id 7 stays reserved.
+No Python view carries these names, so a Python episode never writes them; `deformation` (id 4) and `fluid` (id 5)
+keep their ids. `fluidLedgerV1` and `injuryV1` are not carried (the renderer does not draw them). A native
+`started` adds `nativeWorld` (`schema: resectionlab.native-world-display.v1`, the world's one `gravityRasUnit` or
+null without a posture, and the carried `fields`). The desktop derives from these rows the records it already
+draws: `fluidBodiesV2` (level liquid, revision-4 container) and `vesselBleedingV1` (wound emitters at the wound's
+current position); see the [viewer contract](../desktop/src/viewer/README.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2).
+
 ### Latency stamps
 
 Set `RESSECTIONLAB_EPISODE_LATENCY=1` for the hidden episode capture. Each

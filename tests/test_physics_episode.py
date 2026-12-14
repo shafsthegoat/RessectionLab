@@ -91,7 +91,11 @@ def test_started_carries_every_key_the_python_episode_sends_but_the_material_wal
     # Deliberately omitted: the material wall (and the coherent cortex that rides with it) are fields the native world
     # does not publish yet. Added: which engine ran and the build it ran on.
     assert set(py_started) - set(native_started) <= {'materialBoundary', 'coherentCortex'}
-    assert set(native_started) - set(py_started) == {'engine', 'nativeBuild', 'preparationMs', 'continuesWorld'}
+    assert set(native_started) - set(py_started) == {'engine', 'nativeBuild', 'nativeWorld', 'preparationMs',
+                                                       'continuesWorld'}
+    world = native_started['nativeWorld']
+    assert world['schema'] == 'resectionlab.native-world-display.v1' and 'rigidBodies' in world['fields']
+    assert world['gravityRasUnit'] is None or abs(np.linalg.norm(world['gravityRasUnit']) - 1) < 1e-12
     assert native_started['engine'] == 'native' and native_started['nativeBuild']['binarySha256']
     assert native_started['continuesWorld'] is False
     for key in ('rateHz', 'catchUp', 'checkpointPeriodSeconds', 'inputEffects', 'fieldRecords', 'slots', 'stateId',
@@ -428,10 +432,26 @@ def test_a_synthetic_native_delta_round_trips_through_the_episode_consumer():
     held_keys, held_rows = consumer.buffers[stream.DEFORMATION_ROWS][1]
     assert held_keys.tolist() == [4, 9, 11] and held_rows.tolist() == [[1., 2., 3.], [0., 0., 1.], [2., 2., 2.]]
     assert consumer.buffers[stream.DEFORMATION_ROWS][0] == 5
+    # The native families the renderer draws travel under their own names and row layouts.
+    out.publisher.ack(5)
+    families = {'fluid': ('f64', np.array([[2.5]])), 'fluidSpeciesV1': ('f64', np.array([[1., 1.5, 0.]])),
+                'woundsV1': ('f64', np.arange(12.)[None]), 'coagulationV1': ('f64', np.array([[1.25]])),
+                'rigidBodies': ('f64', np.arange(13.)[None]), 'detachedCells': ('u32', np.array([[7]], '<u4')),
+                'temperatureV1': ('f64', np.array([[61., 3., .5]]))}
+    for name, (kind, rows) in families.items():
+        publication.replace(name, kind, np.array([33]), rows, 6)
+    frames.clear()
+    assert out.ingest(publication.take(), 6)
+    out._send_fields(6)
+    assert _deliver(consumer, frames) == 6
+    for name, (kind, rows) in families.items():
+        field = stream.BY_NAME[name]
+        held_keys, held_rows = consumer.buffers[field][1]
+        assert held_keys.tolist() == [33] and held_rows.tolist() == rows.tolist(), name
     # A delta of a field the stream does not carry as keyed rows is counted, never renamed or dropped silently.
-    publication.replace('someFutureField', 'u32', np.array([1]), np.array([[1]]), 6)
+    publication.replace('someFutureField', 'u32', np.array([1]), np.array([[1]]), 7)
     fields = out.owner.fields
-    assert out.ingest(publication.take(), 6) is False and fields.unsupported['someFutureField'] == 1
+    assert out.ingest(publication.take(), 7) is False and fields.unsupported['someFutureField'] == 1
 
 
 # --- the Native gate in the real process ----------------------------------------------------------------------------------
@@ -481,3 +501,31 @@ def test_the_real_start_runs_on_the_native_world_and_leaves_the_practice_endpoin
         assert summary['stateId'] == before == committed_id(session, identity) and summary['ticks'] > 0 and slot
     finally:
         session.close()
+
+
+def test_scripted_start_setups_use_the_families_entry_points():
+    """``RESECTIONLAB_NATIVE_START_EDITS`` setups (development only): a fill holds liquid below the level through its
+    point, a class-restricted external cut clears only that class, damage and heat reach their families."""
+    import test_physics_fluid as tf
+    from resectionlab.physics_episode import _capsule_cells, _scripted_setup
+    native = physics_world.module()
+    labels, scene = tf.cavity_block()
+    world = native.World(scene)
+    world.tick()
+    _scripted_setup(world, scene, {'kind': 'fill', 'point': [12., 12., 8.], 'halfMm': 20., 'species': 'blood'})
+    held, mm3 = world.fluid.liquid()
+    assert len(held) and mm3[:, 0].sum() > 0 and not mm3[:, 1:].any(), 'blood added'
+    heights = {int(c) % 30 for c in held}
+    assert max(heights) <= 8 and min(heights) >= 4, heights        # below the level (k = 8 at z = 8 mm), above the floor
+    cells = _capsule_cells(scene, [2., 2., 2.], [2., 2., 10.], .6, ['bone'])
+    assert len(cells) == 9 and all(labels.flat[c] == 1 for c in cells)
+    assert len(_capsule_cells(scene, [12., 12., 12.], [12., 12., 14.], .6, ['bone'])) == 0   # the cavity holds no bone
+    _scripted_setup(world, scene, {'kind': 'externalCut', 'a': [2., 2., 2.], 'b': [2., 2., 10.], 'radius': .6,
+                                   'classes': ['bone']})
+    assert all(not world.grid.mask(int(c)) for c in cells)
+    _scripted_setup(world, scene, {'kind': 'damage', 'a': [2., 3., 2.], 'b': [2., 3., 4.], 'radius': .6, 'omega': 2.})
+    assert len(world.fluid.damage()) == 3
+    _scripted_setup(world, scene, {'kind': 'heat', 'a': [3., 3., 3.], 'b': [3., 3., 3.], 'radius': .1,
+                                   'joulesPerCell': .1})
+    with pytest.raises(ValueError, match='MATERIAL_EDIT_INVALID'):
+        _scripted_setup(world, scene, {'kind': 'teleport'})

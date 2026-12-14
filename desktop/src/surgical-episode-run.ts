@@ -6,9 +6,10 @@
 import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type EpisodeInputEffect,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
-import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED} from './surgical-state-stream.ts';
+import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
+import {nativeBleedingRecord,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
 export interface EpisodeApi {
   surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true}):Promise<EpisodeSummary|null>;
@@ -67,6 +68,7 @@ export class EpisodeRun {
   private geometryRetryAt=0;
   private wallWidth?:number;
   private wall?:EpisodeMaterialWall;
+  private wallSubSamples=4;
   private wallDigest:{revision:number;digest:string}|null=null;
   private displaySerial=0;
   private pendingField:StreamFrame|null=null;
@@ -345,6 +347,9 @@ export class EpisodeRun {
         this.instruments=episodeInstruments(live,this.base.catalog??[]);
         const wall=episodeWall(live.materialBoundary);
         this.nativeFront=live.engine==='native'&&!!wall?.nativeCutFront;
+        // The native world's display constants (gravity) ride with the view, so the renderer can draw its families.
+        if(live.engine==='native'&&live.nativeWorld&&typeof live.nativeWorld==='object')this.fieldsView.nativeWorldV1=live.nativeWorld;
+        if(wall)this.wallSubSamples=wall.subSamplesPerAxis;
         if(wall){this.wallWidth=wall.wallRowWords;this.wall=new EpisodeMaterialWall(live.engine==='native' && wall.wallLayout==='material-mask-v1'
           ? {...wall,nativeBaselineRemoved:this.base.removed} : wall);}
       }
@@ -498,6 +503,27 @@ export class EpisodeRun {
     this.pendingDisplayAck=null;
     this.sender.ack(view.episodeDisplay!.revision);
   }
+  /** Native episodes: the liquid and wound records the renderer already draws, derived from the native rows (unit D2,
+   * viewer/nativeWorld.ts), whenever the liquid, its species, the wounds or the wall changed. */
+  private deriveNativeRecords(sampled:ReadonlySet<number>,revision:number){
+    if(![FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_WOUNDS,FIELD_MATERIAL_WALL].some(field=>sampled.has(field)))return;
+    const scene=this.base.scene as SurgicalView['scene']|undefined,world=this.fieldsView.nativeWorldV1 as {gravityRasUnit?:number[]|null}|undefined;
+    if(!scene?.shape||!scene.affine)return;
+    const wounds=nativeWounds(this.fieldsView.woundsV1 as NativeRows|undefined);
+    const inverse=invertAffine(scene.affine);
+    const inflow=wounds.filter(w=>!w.sealed&&w.flowMm3PerS>0).map(w=>cellAt(w.position,scene.shape,inverse)).filter(c=>c>=0);
+    const wall=this.consumer.buffers.get(FIELD_MATERIAL_WALL);
+    const fluid=(this.fieldsView.fluid??this.base.fluid) as Record<string,number>|undefined;
+    const record=nativeFluidBodies({shape:scene.shape,affine:scene.affine,gravityRasUnit:world?.gravityRasUnit??null,fluid,
+      species:this.fieldsView.fluidSpeciesV1 as NativeRows|undefined,inflowCells:inflow,subSamplesPerAxis:this.wallSubSamples,
+      wall:wall&&wall.keys&&wall.data instanceof Uint32Array?{keys:wall.keys,data:wall.data,width:wall.width,rows:wall.rows}:undefined});
+    this.fieldsView.fluidBodiesV2=record??undefined;
+    this.fieldsRevisions.fluidBodiesV2=revision;
+    if(sampled.has(FIELD_WOUNDS)||!('vesselBleedingV1' in this.fieldsView)){
+      this.fieldsView.vesselBleedingV1=nativeBleedingRecord(wounds,scene.shape,scene.affine,0);
+      this.fieldsRevisions.vesselBleedingV1=revision;
+    }
+  }
   private fieldConsumed(frame:StreamFrame){
     void this.api.episodeFieldConsumed?.({episodeId:this.id,revision:frame.seq}).catch(cause=>this.protocolError(cause));
   }
@@ -546,6 +572,7 @@ export class EpisodeRun {
         }
         Object.assign(this.fieldsRevisions,message.fieldRevisions);
         Object.assign(this.fieldsView,overlay);
+        if(this.log.started.engine==='native')this.deriveNativeRecords(sampled,taken.revision);
         if(this.measure){
           this.log.fields.push({revision:taken.revision,base:message.base,at:started,applyMs:performance.now()-started,changed:taken.changed,skipped:0});
           this.meter.appliedField(taken.revision,performance.now(),this.consumer.buffers.get(FIELD_MATERIAL_WALL)?.revision);

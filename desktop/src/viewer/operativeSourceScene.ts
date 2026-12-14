@@ -53,6 +53,7 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {nativeBandEdits,hasBandRows,labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
+import {invertAffine, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
@@ -1821,7 +1822,59 @@ export class OperativeSourceScene {
     at = stage('vessel-update', at, 'vesselLumenV1');
     this.refreshVisibility();
     stage('source-visibility', at);
+    this.poseNativeHead(view);
     this.timings.updateMs = performance.now() - started;
+  }
+
+  /** Native episodes (unit D2, nativeWorld.ts): the scalp, skull and dura sheets, their clipped edges and the cut walls
+   * follow the world. A vertex bound to a cell of a rigid body (`detachedCells`) moves rigidly with that body's pose
+   * (`rigidBodies`); every other vertex moves by the trilinear `deformation` field of the soft regions at its rest
+   * position. Sheet edges and wall rims share their rest points, so the same map keeps them welded. Rest positions stay
+   * in each geometry's `nativeRestVoxel` attribute, which the band worker reads. No authored hinge or seam is read. */
+  private nativePoseView?: SurgicalView;
+  private nativePoseKey: unknown[] = [];
+  private nativeRest = new Map<number, {cells: string; centre: NativeVec3}>();
+  nativePoseStats = {posedVertices: 0, bodies: 0, deformedCells: 0, poseMs: 0};
+  private poseNativeHead(view?: SurgicalView) {
+    view ??= this.nativePoseView;
+    if (!view?.nativeWorldV1) return;
+    this.nativePoseView = view;
+    const sheets = (['skin', 'skullOuter', 'skullInner', 'dura'] as const).map(name => this.headPiece(name)?.mesh).filter((m): m is THREE.Mesh => !!m);
+    const meshes = [...sheets, ...this.headPatches.map(p => p.patch), ...[...this.headWalls.values()].map(w => w.piece.mesh)];
+    const key = [view.deformation, view.rigidBodies, view.detachedCells, ...meshes.map(m => m.geometry)];
+    if (key.length === this.nativePoseKey.length && key.every((k, i) => k === this.nativePoseKey[i])) return;
+    this.nativePoseKey = key;
+    const started = performance.now();
+    const deformation = new NativeDeformation(view.deformation as Record<string, number[]> | undefined, this.shape);
+    const cells = nativeBodyCells(view.detachedCells), poses = nativeBodyPoses(view.rigidBodies);
+    let wall: ReturnType<OperativeSourceScene['nativeWallRows']> | null = null;
+    const rest = new Map<number, NativeVec3>();
+    for (const [id, list] of cells) {
+      // The rest centre of a body's cells is fixed once its cells are known (their masks do not change once owned).
+      const signature = list.join(',');
+      let held = this.nativeRest.get(id);
+      if (!held || held.cells !== signature) {
+        if (wall === null) wall = this.nativeWallRows(view);
+        this.nativeRest.set(id, held = {cells: signature, centre: nativeRestCentre(list, this.shape, this.affine, wall)});
+      }
+      rest.set(id, held.centre);
+    }
+    const pose: NativePose | null = deformation.empty && !cells.size ? null : nativePose(this.shape, this.affine, deformation, poses, cells, rest);
+    let moved = 0;
+    for (const mesh of meshes) {
+      const n = poseNativeGeometry(mesh.geometry, pose, array => new THREE.BufferAttribute(array, 3));
+      moved += n;
+      if (n) mesh.frustumCulled = false;
+    }
+    this.nativePoseStats = {posedVertices: moved, bodies: poses.size, deformedCells: deformation.cells.size, poseMs: performance.now() - started};
+  }
+  /** The wall field's raw rows of a native view, for rest centres (retained masks), when the view still holds them. */
+  private nativeWallRows(view: SurgicalView) {
+    const rows = (view as {materialBoundaryV1?: {rows?: unknown[]}}).materialBoundaryV1?.rows as Array<[number, number, number[] | null]> | undefined;
+    if (!rows?.length) return undefined;
+    const keys = new Int32Array(rows.length), data = new Uint32Array(rows.length * 3);
+    rows.forEach((row, i) => { keys[i] = row[0]; const mask = row[2]; data[3 * i] = mask ? 0 : 1 << 16; data[3 * i + 1] = mask?.[0] ?? 0; data[3 * i + 2] = mask?.[1] ?? 0; });
+    return {keys, data, width: 3, rows: rows.length};
   }
 
   private pialBoundaryPacket?: EpisodePialPacket;
@@ -2846,8 +2899,9 @@ export class OperativeSourceScene {
     const sheets: HeadSource['sheets'] = {};
     for (const name of ['skin', 'skullOuter', 'skullInner', 'dura'] as const) {
       const g = this.headPiece(name)?.mesh.geometry;
-      if (g?.index) sheets[name] = {positions:g.getAttribute('position').array as Float32Array,
-        normals:g.getAttribute('normal').array as Float32Array, triangles:g.index.array as Uint32Array};
+      // A native pose (nativeWorld.ts) moves the drawn positions; the band is built in rest space.
+      if (g?.index) sheets[name] = {positions:(g.getAttribute(REST_POSITION) ?? g.getAttribute('position')).array as Float32Array,
+        normals:(g.getAttribute(REST_NORMAL) ?? g.getAttribute('normal')).array as Float32Array, triangles:g.index.array as Uint32Array};
     }
     return {sheets, baseline, duraThicknessMm:this.duraThicknessMm};
   }
@@ -3354,7 +3408,7 @@ export class OperativeSourceScene {
     // The wall, clipped pia and cavity texture become visible together. The worker's dirty
     // region is relative to its immediately preceding result, which may have been coalesced.
     stageAt = performance.now();
-    if (result.headCuts) this.installHeadCuts(result.headCuts);
+    if (result.headCuts) { this.installHeadCuts(result.headCuts); this.poseNativeHead(); }
     if(result.nativeUpdate&&Number.isFinite(top))mb.mouth=top;
     const cavityUpload = result.nativeUpdate?this.installNativeTiles(mb,result.nativeUpdate,spacing,layer,grid,transport):this.cavity.set(result.headCuts && !result.carved.values.length ? null : result.carved, .5, !materialBandReference() && !mb.target.material.labelBoundary,
       mb.drawnClipSeq === mb.resultBaseSeq && this.cavity.field === drawn?.result.carved ? result.carvedRegion : undefined);
@@ -3821,6 +3875,7 @@ export class OperativeSourceScene {
 
   /** Spots, streaks and clots on the cavity wall from the engine's ooze cells (rest frame, like the wall). */
   private updateBleeding(view: SurgicalView) {
+    if (view.nativeWorldV1) { this.updateNativeBleeding(view); return; }
     const fw = this.fieldWall, films = this.cavityFilms;
     if (!fw && (!films || !this.cavityWalls.length)) return;
     const ooze = view.vesselBleedingV1?.oozeCells ?? {};
@@ -3883,6 +3938,37 @@ export class OperativeSourceScene {
     films!.blood.needsUpdate = films!.clot.needsUpdate = true;
   }
 
+
+  /** Native episodes (viewer/nativeWorld.ts): the existing wall films from the native world's wounds and coagulation.
+   * An open wound is an active site at its current position (rate: its outflow); a sealed wound and every coagulated
+   * cell (thermal damage integral at or above 1, `coagulationV1`) are stopped sites with the bipolar code, which the
+   * wall finish draws as the blanched, charred coagulated bed (`clotFilm`). Applied to each native cavity tile. */
+  private nativeFilmsKey = '';
+  private updateNativeBleeding(view: SurgicalView) {
+    const tiles = this.materialBand?.tiles;
+    if (!tiles?.size) return;
+    const wounds = nativeWounds(view.woundsV1), coag = view.coagulationV1;
+    const gravity = view.nativeWorldV1?.gravityRasUnit;
+    const inverse = invertAffine(this.affine), voxel = (p: readonly number[]) => [0, 1, 2].map(r => inverse[r][0] * p[0] + inverse[r][1] * p[1] + inverse[r][2] * p[2] + inverse[r][3]);
+    const sites: OozeSite[] = wounds.map(w => ({point: voxel(w.position), active: !w.sealed && w.flowMm3PerS > 0, rate: w.sealed ? 0 : w.flowMm3PerS, stop: w.sealed ? 1 : 0}));
+    const [, ny, nz] = this.shape;
+    if (coag) for (let i = 0; i < coag.keys.length; i++) if (coag.rows[i] >= 1) {
+      const c = coag.keys[i];
+      sites.push({point: [Math.floor(c / (ny * nz)), Math.floor(c / nz) % ny, c % nz], active: false, rate: 0, stop: 1});
+    }
+    const key = JSON.stringify([sites, gravity, [...tiles.keys()], [...tiles.values()].map(t => t.piece.mesh.id)]);
+    if (key === this.nativeFilmsKey) return;
+    this.nativeFilmsKey = key;
+    const down = gravity ? directionToVoxel(gravity as Point3, this.affine) : this.outwardVoxel.map(v => -v);
+    const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
+    for (const {piece} of tiles.values()) {
+      const g = piece.mesh.geometry, blood = g.getAttribute('bloodFilm') as THREE.BufferAttribute | undefined, clot = g.getAttribute('clotFilm') as THREE.BufferAttribute | undefined;
+      if (!blood || !clot) continue;
+      const films = bleedingFilms(g.getAttribute('position').array as Float32Array, sites, down, spacing);
+      (blood.array as Float32Array).set(films.blood); (clot.array as Float32Array).set(films.clot);
+      blood.needsUpdate = clot.needsUpdate = true;
+    }
+  }
 
   private cavitySideCell(point: THREE.Vector3, outward: THREE.Vector3) {
     const [nx, ny, nz] = this.shape;

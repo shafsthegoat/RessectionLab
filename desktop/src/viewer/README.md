@@ -533,6 +533,57 @@ has no arachnoid or pia opening state. `desktop/scripts/vessel-lumen-readback.mj
 reports, per vessel path, the engine continuity and whether every span has a
 drawn bore.
 
+### Native world: liquid, wounds, bodies and deforming sheets (unit D2)
+
+Only an episode whose `started.engine` is `native` reaches this path: every input is a native row
+([stream fields 4, 5 and 8 to 13](../../../docs/episode-stream-contract.md#native-wet-field-fields-p5a)), and a
+Python episode draws exactly as before. [nativeWorld.ts](nativeWorld.ts) converts the rows into the records the
+renderer already draws; no second liquid renderer, film or finish was added.
+
+**Liquid.** The episode derives `fluidBodiesV2` (revision 2 with the revision-4 container) from `fluid`,
+`fluidSpeciesV1` and the wall rows: each face-connected set of wet cells is one body; a partial cell's container
+is its open sub-samples (the complement of the wall row's retained mask), any other wet cell a free voxel. The
+level lies along the world's one gravity (`started.nativeWorld.gravityRasUnit`), never the camera or the grid, at
+the height whose container volume below it equals the ledger volume (bisection on `containerDrawnVolumeMm3`).
+`LevelLiquid` draws it clipped by the drawn cavity wall, so the surface meets the wall the band draws; native
+liquid is drawn as levels even where no cortical floor exists for the wet coat. The blood share is the body's blood
+over its liquid (Beer-Lambert of the existing optics: clear irrigant and CSF, red with blood). A body whose cells'
+own engine surfaces (floor + f (ceil − floor) of their open sub-samples) spread by more than 0.5 mm is not settled;
+a small unsettled body is then drawn as a wall film. Without a posture there is no gravity and no level is drawn.
+The [tests](nativeWorld.test.mjs) carve a sphere at 0.25 mm samples: under three gravity directions the drawn
+volume equals the ledger to 1e-6 mm³ and the level agrees with the exact sub-sample count of the cavity's open space
+within 0.125 mm (half a sub-sample; measured 0.125, 0.005 and 0.002 mm), and the same volume stands at the same height
+above the centre whichever way gravity points.
+
+**Wounds and coagulation.** `woundsV1` rows become the scenario wounds (`vesselBleedingV1.wounds`) at the engine's
+current wound position (`positionRas`, carried by the tissue) with their outflow; a sealed wound has seal fraction 1
+and draws nothing. The cell holding an open wound is a blood inflow cell of its liquid body. On native cavity tiles the
+existing wall films apply: an open wound is an active site, and a sealed wound and every cell with thermal damage
+Ω ≥ 1 (`coagulationV1`) a stopped site with the bipolar code, which `cavityWallFinish` draws as the blanched,
+charred coagulated bed.
+
+**Bodies.** A rigid body made from cells starts at identity orientation with its centre at the centroid of its
+retained sub-samples, so a rest point x sits at p + R(q)(x − c0). The renderer takes c0 as the equal-weight
+centroid of the body's retained sub-samples (wall row masks; full cells elsewhere): exact when the body's labels
+share one density (a bone island, a scalp flap), otherwise off by the density contrast. A vertex belongs to the cell
+0.25 voxel behind it along its rest normal (`bindingCell`); the scalp, skull and dura sheets, their clipped edges
+and the cut walls whose vertices belong to a body's cells move rigidly with its pose, normals rotated with them. The
+hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
+vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
+
+**Deforming sheets.** Every other vertex of those sheets, edges and walls moves by the `deformation` field
+(RAS displacement of displaced cell centres), interpolated trilinearly over the eight cell centres around its rest
+position; normals follow J⁻ᵀ n with J from central differences over half a cell. Rest positions and normals stay in
+the geometry's `nativeRestVoxel` and `nativeRestNormal` attributes, which the head band worker reads, so cuts are
+still built in rest space; a patch clipped from a posed sheet inherits them by its face and barycentric weights.
+Because the sheet edge and the wall rim share rest points and one map poses both, they stay welded under motion (the
+test: identical positions under a non-uniform field, each equal to the trilinear field within 1e-6 mm). No authored
+hinge or seam is read. The cortex keeps its pial rows.
+
+**Heat.** The ordinary view has no heat or char finish for bone; the Python engine's `thermal` display is the
+orange point markers of the teaching effects. `temperatureV1` is carried to the view and not drawn; tissue the
+engine coagulates shows through `coagulationV1` above.
+
 ### Transport at a locally deformed cut
 
 The opt-in V3 declaration `cutBoundaryRevision: 1` publishes

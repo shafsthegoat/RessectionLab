@@ -1,0 +1,320 @@
+/** Drawing what the native world does (unit D2): pure conversions from the native families' rows (FIELD ids 4, 5 and 8
+ * to 13, docs/episode-stream-contract.md) into the records the renderer already draws, and the per-cell motions the
+ * source surfaces follow. Nothing here is drawn for a Python episode: every input is a native row.
+ *
+ * LIQUID. The native fluid family holds integer quanta of each cell's open sub-samples (physics/fluid.hpp): the liquid,
+ * cut and collision surfaces are one geometry. `nativeFluidBodies` turns its `fluid` (mm^3 per cell) and
+ * `fluidSpeciesV1` (blood, irrigant, CSF mm^3) rows into the hydrostatic level-liquid record (`fluidBodiesV2`, revision 2
+ * with the revision-4 container: each partial cell's open sub-samples from the wall rows' retained mask), so the
+ * existing `LevelLiquid` draws it: each face-connected wet body is one level surface along the world's gravity, at the
+ * height whose container volume below it equals the body's ledger volume (bisection on `containerDrawnVolumeMm3`, the
+ * same volume law the renderer draws), clipped by the drawn cavity wall. The blood share is the body's blood over its
+ * liquid. A body whose cells' own surfaces (the engine's law: floor + f (ceil - floor) of the open sub-samples along
+ * gravity) spread by more than `NATIVE_LEVEL_SPREAD_MM` is not settled (the level reader then draws a thin one as a wall
+ * film).
+ *
+ * WOUNDS. `woundsV1` rows (current RAS position, flow, opening, pressures, sealed, seal share, burst pressure, kind) become
+ * the scenario wounds (`vesselBleedingV1.wounds`), drawn by the existing emitters at their current position; a sealed
+ * wound has seal fraction 1 and does not bleed. The cell holding an open wound is a blood inflow cell of its body.
+ *
+ * BODIES. A rigid body made from cells (physics/rigid.cpp `make_body_from_cells`) starts with the identity orientation
+ * and its centre of mass at the density-weighted centroid of its retained sub-samples (plus the soft displacement it
+ * was freed with); its row gives the current centre p and orientation q. A rest point x then sits at
+ * p + R(q) (x - c0), c0 the rest centroid. The renderer computes c0 from the cells' retained sub-samples with equal
+ * weights: exact when every label of the body has one density (a bone island, a scalp flap), else off by the density
+ * contrast (stated, not hidden).
+ *
+ * SHEETS. `deformation` rows give the RAS displacement of each displaced cell centre (zero elsewhere). A vertex at rest
+ * point x moves by the trilinear interpolation of the eight surrounding cell-centre displacements. */
+import {containerDrawnVolumeMm3,type FluidBodiesV2,type FluidBodyV2} from './liquidLevel.ts';
+
+export type Vec3=[number,number,number];
+export interface NativeRows {keys:Int32Array;rows:Float64Array|Uint32Array;width:number}
+/** The wall field's raw keyed rows (u32, `wallRowWords` per row; word 0 flags, words 1-2 the retained mask). */
+export interface WallRows {keys:Int32Array;data:Uint32Array;width:number;rows:number}
+export const WALL_FULL=1<<16;
+/** Largest spread (mm) of the engine's per-cell liquid surfaces over a body that still counts as settled. */
+export const NATIVE_LEVEL_SPREAD_MM=.5;
+/** Bisection steps for a body's level (range a few cm: 2^-48 of it). */
+const LEVEL_STEPS=48;
+
+function search(keys:Int32Array,n:number,key:number){let lo=0,hi=n-1;while(lo<=hi){const m=(lo+hi)>>1,v=keys[m];if(v===key)return m;if(v<key)lo=m+1;else hi=m-1;}return -1;}
+/** Rows by key (binary search over the ascending keys). */
+export function rowOf(rows:NativeRows|undefined,key:number){
+  if(!rows)return null;const i=search(rows.keys,rows.keys.length,key);
+  return i<0?null:rows.rows.subarray(i*rows.width,(i+1)*rows.width);
+}
+/** The retained-sample mask words of `cell` (n^3 bits, bit (a n + b) n + c), or null when the cell has no wall row. */
+export function retainedMask(wall:WallRows|undefined,cell:number,words:number):Uint32Array|null{
+  if(!wall)return null;
+  const i=search(wall.keys,wall.rows,cell);if(i<0)return null;
+  const at=i*wall.width,out=new Uint32Array(words);
+  if(wall.data[at]&WALL_FULL){for(let w=0;w<words;w++)out[w]=0xffffffff;return out;}
+  for(let w=0;w<words;w++)out[w]=wall.data[at+1+w];
+  return out;
+}
+const ijkOf=(c:number,ny:number,nz:number):Vec3=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
+
+export interface NativeFluidInput {shape:readonly number[];affine:readonly (readonly number[])[];gravityRasUnit:readonly number[]|null;
+  fluid:Record<string,number>|undefined;species?:NativeRows;wall?:WallRows;subSamplesPerAxis?:number;
+  /** Cells holding an open wound (blood enters there). */
+  inflowCells?:readonly number[]}
+
+/** The level-liquid record of the native liquid, or null (no gravity: the engine's liquid has no level then). */
+export function nativeFluidBodies(input:NativeFluidInput):FluidBodiesV2|null{
+  const g=input.gravityRasUnit;
+  if(!g||g.length!==3||!g.every(Number.isFinite))return null;
+  const norm=Math.hypot(g[0],g[1],g[2]);if(!(norm>1e-9))return null;
+  const up:Vec3=[-g[0]/norm,-g[1]/norm,-g[2]/norm];
+  const {shape,affine}=input,[nx,ny,nz]=shape,n=input.subSamplesPerAxis??4,samples=n**3,words=Math.ceil(samples/32);
+  const A=affine;
+  const capacity=Math.abs(A[0][0]*(A[1][1]*A[2][2]-A[1][2]*A[2][1])-A[0][1]*(A[1][0]*A[2][2]-A[1][2]*A[2][0])+A[0][2]*(A[1][0]*A[2][1]-A[1][1]*A[2][0]));
+  // The vertical extent of a cell along `up` (its parallelepiped projected): the height of a free voxel's slab.
+  const extent=[0,1,2].reduce((s,c)=>s+Math.abs(up[0]*A[0][c]+up[1]*A[1][c]+up[2]*A[2][c]),0);
+  const height=(i:number,j:number,k:number)=>{let s=0;for(let r=0;r<3;r++)s+=up[r]*(A[r][0]*i+A[r][1]*j+A[r][2]*k+A[r][3]);return s;};
+  const wet=new Map<number,number>();
+  for(const [key,value] of Object.entries(input.fluid??{})){const c=Number(key);if(value>0&&Number.isSafeInteger(c)&&c>=0&&c<nx*ny*nz)wet.set(c,value);}
+  if(!wet.size)return {revision:2,frame:'physical-RAS-mm',upRasUnit:up,cellCapacityMm3:capacity,cellVerticalExtentMm:extent,bodies:[],containerRevision:4,subSamplesPerAxis:n};
+  const inflow=new Set(input.inflowCells??[]);
+  const seen=new Set<number>(),bodies:FluidBodyV2[]=[];
+  const cells=[...wet.keys()].sort((a,b)=>a-b);
+  for(const seed of cells){
+    if(seen.has(seed))continue;
+    const body:number[]=[],queue=[seed];seen.add(seed);
+    while(queue.length){const c=queue.pop()!;body.push(c);const [i,j,k]=ijkOf(c,ny,nz);
+      for(const [a,b,d] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]){
+        const p=i+a,q=j+b,r=k+d;if(p<0||q<0||r<0||p>=nx||q>=ny||r>=nz)continue;
+        const m=(p*ny+q)*nz+r;if(wet.has(m)&&!seen.has(m)){seen.add(m);queue.push(m);}}}
+    body.sort((a,b)=>a-b);
+    let volume=0,blood=0,known=0;
+    const partial:[number,number,number[]][]=[];
+    let lo=Infinity,hi=-Infinity,surfLo=Infinity,surfHi=-Infinity;
+    for(const c of body){
+      const v=wet.get(c)!;volume+=v;
+      const sp=rowOf(input.species,c);if(sp){blood+=sp[0];known+=sp[0]+sp[1]+sp[2];}
+      const [i,j,k]=ijkOf(c,ny,nz),h=height(i,j,k);
+      const kept=retainedMask(input.wall,c,words);
+      let floor=h-extent/2,ceil=h+extent/2,open=samples;
+      if(kept){
+        const free:number[]=new Array(words).fill(0);open=0;floor=Infinity;ceil=-Infinity;
+        for(let a=0;a<n;a++)for(let b=0;b<n;b++)for(let d=0;d<n;d++){const bit=(a*n+b)*n+d;
+          if((kept[bit>>5]>>>(bit&31))&1)continue;
+          free[bit>>5]|=1<<(bit&31);open++;
+          const s=height(i+(a+.5)/n-.5,j+(b+.5)/n-.5,k+(d+.5)/n-.5);floor=Math.min(floor,s-extent/(2*n));ceil=Math.max(ceil,s+extent/(2*n));}
+        partial.push([c,capacity*open/samples,free.map(w=>w>>>0)]);
+        if(!open){floor=ceil=h;}
+      }
+      lo=Math.min(lo,floor);hi=Math.max(hi,ceil);
+      // The engine's own surface of this cell (physics/fluid.hpp section 1), for the settled test.
+      const cap=capacity*open/samples,f=cap>0?Math.min(1,v/cap):1;
+      if(f<1){const s=floor+f*(ceil-floor);surfLo=Math.min(surfLo,s);surfHi=Math.max(surfHi,s);}
+    }
+    const share=known>0?blood/known:null;
+    const draft:FluidBodyV2={id:bodies.length,cells:body,volumeMm3:volume,bloodShare:share,levelMm:hi,subLevelMm:null,
+      settled:!(surfHi-surfLo>NATIVE_LEVEL_SPREAD_MM),bloodInflowCells:body.filter(c=>inflow.has(c)),seedCell:body[0],
+      container:{subSamplesPerAxis:n,partial,volumeHeight:[],heldAtLevelMm3:null}};
+    const record={revision:2 as const,frame:'physical-RAS-mm',upRasUnit:up,cellCapacityMm3:capacity,cellVerticalExtentMm:extent,bodies:[],containerRevision:4 as const,subSamplesPerAxis:n};
+    // The level whose drawn container volume equals the ledger volume (monotone in the level).
+    let a=lo,b=hi,full=containerDrawnVolumeMm3(record,{...draft,levelMm:hi},shape,affine)??0;
+    if(volume>=full)draft.levelMm=hi;
+    else{for(let s=0;s<LEVEL_STEPS;s++){const m=(a+b)/2;const held=containerDrawnVolumeMm3(record,{...draft,levelMm:m},shape,affine)??0;if(held<volume)a=m;else b=m;}draft.levelMm=(a+b)/2;}
+    draft.container!.heldAtLevelMm3=containerDrawnVolumeMm3(record,draft,shape,affine);
+    bodies.push(draft);
+  }
+  return {revision:2,frame:'physical-RAS-mm',upRasUnit:up,cellCapacityMm3:capacity,cellVerticalExtentMm:extent,bodies,containerRevision:4,subSamplesPerAxis:n};
+}
+
+/** The wound row layout of physics/fluid.cpp (F64 x 12). */
+export interface NativeWound {id:number;position:Vec3;flowMm3PerS:number;openingMm2:number;vesselMmHg:number;backMmHg:number;contactMmHg:number;
+  sealed:boolean;sealShare:number;burstMmHg:number;kind:'arterial'|'venous'|'unknown'}
+export function nativeWounds(rows:NativeRows|undefined):NativeWound[]{
+  const out:NativeWound[]=[];if(!rows||rows.width!==12)return out;
+  for(let i=0;i<rows.keys.length;i++){const r=rows.rows.subarray(12*i,12*i+12);
+    out.push({id:rows.keys[i],position:[r[0],r[1],r[2]],flowMm3PerS:r[3],openingMm2:r[4],vesselMmHg:r[5],backMmHg:r[6],contactMmHg:r[7],
+      sealed:r[8]>=.5,sealShare:r[9],burstMmHg:r[10],kind:r[11]===1?'arterial':r[11]===2?'venous':'unknown'});}
+  return out;
+}
+/** The cell holding RAS point p, or -1 outside the grid. */
+export function cellAt(p:readonly number[],shape:readonly number[],inverse:readonly (readonly number[])[]){
+  const v=[0,1,2].map(r=>inverse[r][0]*p[0]+inverse[r][1]*p[1]+inverse[r][2]*p[2]+inverse[r][3]).map(Math.round);
+  return v.every((x,a)=>x>=0&&x<shape[a])?(v[0]*shape[1]+v[1])*shape[2]+v[2]:-1;
+}
+export function invertAffine(A:readonly (readonly number[])[]):number[][]{
+  const [a,b,c]=[A[0],A[1],A[2]];
+  const m=[[b[1]*c[2]-b[2]*c[1],a[2]*c[1]-a[1]*c[2],a[1]*b[2]-a[2]*b[1]],[b[2]*c[0]-b[0]*c[2],a[0]*c[2]-a[2]*c[0],a[2]*b[0]-a[0]*b[2]],
+    [b[0]*c[1]-b[1]*c[0],a[1]*c[0]-a[0]*c[1],a[0]*b[1]-a[1]*b[0]]];
+  const det=a[0]*m[0][0]+a[1]*m[1][0]+a[2]*m[2][0];
+  const L=m.map(row=>row.map(x=>x/det));
+  return L.map((row,r)=>[...row,-(row[0]*a[3]+row[1]*b[3]+row[2]*c[3])]);
+}
+/** The scenario bleeding record of the native wounds (`vesselBleedingV1`): positions are the engine's current ones. */
+export function nativeBleedingRecord(wounds:readonly NativeWound[],shape:readonly number[],affine:readonly (readonly number[])[],lossMm3:number){
+  const inverse=invertAffine(affine),out:Record<string,import('../operative-scenarios').BleedingWound>={};
+  let rate=0;
+  for(const w of wounds){
+    const cell=cellAt(w.position,shape,inverse);if(cell<0)continue;
+    const flow=w.sealed?0:Math.max(0,w.flowMm3PerS);rate+=flow;
+    out[String(w.id)]={id:String(w.id),segment:'native',kind:w.kind==='arterial'?'artery':w.kind==='venous'?'vein':'uncertain',
+      sealFraction:w.sealed?1:0,rateMm3PerSecond:flow,lossMm3:0,cells:[cell],openedAtSeconds:0,positionRas:w.position};
+  }
+  return {wounds:out,bloodLossMm3:lossMm3,lossByKindMm3:{},tumourOozeMm3:0,rateMm3PerSecond:rate,depositedMm3:lossMm3};
+}
+
+/** Rigid poses: body id -> centre and unit quaternion (x, y, z, w), from `rigidBodies` (F64 x 13). */
+export function nativeBodyPoses(rows:NativeRows|undefined){
+  const out=new Map<number,{position:Vec3;quaternion:[number,number,number,number]}>();
+  if(!rows||rows.width!==13)return out;
+  for(let i=0;i<rows.keys.length;i++){const r=rows.rows.subarray(13*i,13*i+7);
+    out.set(rows.keys[i],{position:[r[0],r[1],r[2]],quaternion:[r[3],r[4],r[5],r[6]]});}
+  return out;
+}
+/** Body id -> its cells, from `detachedCells` (U32 x 1). */
+export function nativeBodyCells(rows:NativeRows|undefined){
+  const out=new Map<number,number[]>();if(!rows||rows.width!==1)return out;
+  for(let i=0;i<rows.keys.length;i++){const id=rows.rows[i];let list=out.get(id);if(!list)out.set(id,list=[]);list.push(rows.keys[i]);}
+  return out;
+}
+/** Rest centre of mass of a body's cells: the mean of their retained sub-sample centres (equal densities). */
+export function nativeRestCentre(cells:readonly number[],shape:readonly number[],affine:readonly (readonly number[])[],wall?:WallRows,n=4):Vec3{
+  const [,ny,nz]=shape,words=Math.ceil(n**3/32),sum=[0,0,0];let count=0;
+  for(const c of cells){
+    const [i,j,k]=ijkOf(c,ny,nz),kept=retainedMask(wall,c,words);
+    for(let a=0;a<n;a++)for(let b=0;b<n;b++)for(let d=0;d<n;d++){const bit=(a*n+b)*n+d;
+      if(kept&&!((kept[bit>>5]>>>(bit&31))&1))continue;
+      const p=[i+(a+.5)/n-.5,j+(b+.5)/n-.5,k+(d+.5)/n-.5];
+      for(let r=0;r<3;r++)sum[r]+=affine[r][0]*p[0]+affine[r][1]*p[1]+affine[r][2]*p[2]+affine[r][3];count++;}
+  }
+  return count?[sum[0]/count,sum[1]/count,sum[2]/count]:[0,0,0];
+}
+/** The rigid map of a body: rest RAS point -> current RAS point, p + R(q)(x - c0), as a column-major 4x4 (three.js order). */
+export function bodyMatrix(pose:{position:readonly number[];quaternion:readonly number[]},rest:readonly number[]):number[]{
+  const [x,y,z,w]=pose.quaternion,s=1/Math.hypot(x,y,z,w)||1,[qx,qy,qz,qw]=[x*s,y*s,z*s,w*s];
+  const R=[[1-2*(qy*qy+qz*qz),2*(qx*qy-qz*qw),2*(qx*qz+qy*qw)],[2*(qx*qy+qz*qw),1-2*(qx*qx+qz*qz),2*(qy*qz-qx*qw)],[2*(qx*qz-qy*qw),2*(qy*qz+qx*qw),1-2*(qx*qx+qy*qy)]];
+  const t=[0,1,2].map(r=>pose.position[r]-(R[r][0]*rest[0]+R[r][1]*rest[1]+R[r][2]*rest[2]));
+  return [R[0][0],R[1][0],R[2][0],0,R[0][1],R[1][1],R[2][1],0,R[0][2],R[1][2],R[2][2],0,t[0],t[1],t[2],1];
+}
+export function applyMatrix(m:readonly number[],p:readonly number[]):Vec3{
+  return [m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]];
+}
+
+/** The deformation field: cell -> RAS displacement of its centre (cells without a row are at rest). */
+export class NativeDeformation {
+  readonly cells:Map<number,Vec3>;
+  private readonly shape:readonly number[];
+  constructor(rows:Record<string,readonly number[]>|undefined,shape:readonly number[]){
+    this.shape=shape;this.cells=new Map();for(const [key,v] of Object.entries(rows??{}))this.cells.set(Number(key),[v[0],v[1],v[2]]);
+  }
+  get empty(){return this.cells.size===0;}
+  /** The displacement at continuous voxel index p (cell centres at integers): trilinear over the eight centres. */
+  at(p:readonly number[],out:Vec3=[0,0,0]):Vec3{
+    out[0]=out[1]=out[2]=0;if(!this.cells.size)return out;
+    const [nx,ny,nz]=this.shape,f=[Math.floor(p[0]),Math.floor(p[1]),Math.floor(p[2])],t=[p[0]-f[0],p[1]-f[1],p[2]-f[2]];
+    for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
+      const i=f[0]+a,j=f[1]+b,k=f[2]+c;if(i<0||j<0||k<0||i>=nx||j>=ny||k>=nz)continue;
+      const d=this.cells.get((i*ny+j)*nz+k);if(!d)continue;
+      const w=(a?t[0]:1-t[0])*(b?t[1]:1-t[1])*(c?t[2]:1-t[2]);
+      out[0]+=w*d[0];out[1]+=w*d[1];out[2]+=w*d[2];}
+    return out;
+  }
+  /** Whether any displaced cell lies within one cell of the voxel box [lo, hi] (a sheet there must be posed). */
+  touches(lo:readonly number[],hi:readonly number[]){
+    const [,ny,nz]=this.shape;
+    for(const c of this.cells.keys()){const i=Math.floor(c/(ny*nz)),j=Math.floor(c/nz)%ny,k=c%nz;
+      if(i>=lo[0]-1&&i<=hi[0]+1&&j>=lo[1]-1&&j<=hi[1]+1&&k>=lo[2]-1&&k<=hi[2]+1)return true;}
+    return false;
+  }
+}
+
+// --- posing the source sheets, their clipped edges and the cut walls (stages 2 and 3) ------------------------------
+/** Rest positions and normals (voxel space) of a posed geometry. `posePialPatch` copies every attribute of the sheet
+ * it clips, so a patch built from a posed sheet inherits its rest coordinates by the same face and barycentric weights. */
+export const REST_POSITION='nativeRestVoxel',REST_NORMAL='nativeRestNormal';
+/** Offset (voxel units) along -normal at which a vertex reads the cell it belongs to: the material behind it. */
+export const BIND_INSET=.25;
+type M3=number[];   // row-major 3x3
+const mul3=(a:M3,b:M3):M3=>[0,1,2].flatMap(r=>[0,1,2].map(c=>a[3*r]*b[c]+a[3*r+1]*b[3+c]+a[3*r+2]*b[6+c]));
+function inv3(m:M3):M3{
+  const [a,b,c,d,e,f,g,h,i]=m,A=e*i-f*h,B=-(d*i-f*g),C=d*h-e*g,det=a*A+b*B+c*C;
+  return [A/det,-(b*i-c*h)/det,(b*f-c*e)/det,B/det,(a*i-c*g)/det,-(a*f-c*d)/det,C/det,-(a*h-b*g)/det,(a*e-b*d)/det];
+}
+/** Everything a pass needs, in voxel space: per body its voxel map (3x3 linear row-major + translation) and its cells. */
+export interface NativePose {shape:readonly number[];L:M3;Linv:M3;deformation:NativeDeformation;
+  bodies:Map<number,{linear:M3;normal:M3;t:Vec3}>;cellBody:Map<number,number>;
+  /** Voxel boxes (inclusive, grown by one cell) outside which nothing moves. */
+  deformBox:[Vec3,Vec3]|null;bodyBox:[Vec3,Vec3]|null}
+export function nativePose(shape:readonly number[],affine:readonly (readonly number[])[],deformation:NativeDeformation,
+  poses:Map<number,{position:Vec3;quaternion:[number,number,number,number]}>,cells:Map<number,number[]>,rest:Map<number,Vec3>):NativePose{
+  const L=[affine[0][0],affine[0][1],affine[0][2],affine[1][0],affine[1][1],affine[1][2],affine[2][0],affine[2][1],affine[2][2]],Linv=inv3(L);
+  const t0:Vec3=[affine[0][3],affine[1][3],affine[2][3]];
+  const [,ny,nz]=shape,bodies=new Map<number,{linear:M3;normal:M3;t:Vec3}>(),cellBody=new Map<number,number>();
+  const box=(list:Iterable<number>):[Vec3,Vec3]|null=>{let lo:Vec3=[Infinity,Infinity,Infinity],hi:Vec3=[-Infinity,-Infinity,-Infinity],any=false;
+    for(const c of list){any=true;const p=ijkOf(c,ny,nz);for(let a=0;a<3;a++){lo[a]=Math.min(lo[a],p[a]-1);hi[a]=Math.max(hi[a],p[a]+1);}}
+    return any?[lo,hi]:null;};
+  for(const [id,list] of cells){
+    const pose=poses.get(id),c0=rest.get(id);if(!pose||!c0)continue;
+    const m=bodyMatrix(pose,c0),R=[m[0],m[4],m[8],m[1],m[5],m[9],m[2],m[6],m[10]],T:Vec3=[m[12],m[13],m[14]];
+    // Voxel map: x -> Linv (R (L x + t0) + T - t0) = (Linv R L) x + Linv (R t0 + T - t0).
+    const linear=mul3(Linv,mul3(R,L)),rt=[0,1,2].map(r=>R[3*r]*t0[0]+R[3*r+1]*t0[1]+R[3*r+2]*t0[2]+T[r]-t0[r]);
+    const t:Vec3=[0,1,2].map(r=>Linv[3*r]*rt[0]+Linv[3*r+1]*rt[1]+Linv[3*r+2]*rt[2]) as Vec3;
+    const li=inv3(linear),normal=[li[0],li[3],li[6],li[1],li[4],li[7],li[2],li[5],li[8]];
+    bodies.set(id,{linear,normal,t});
+    for(const c of list)cellBody.set(c,id);
+  }
+  return {shape,L,Linv,deformation,bodies,cellBody,deformBox:box(deformation.cells.keys()),bodyBox:box(cellBody.keys())};
+}
+const inBox=(b:[Vec3,Vec3]|null,x:number,y:number,z:number)=>!!b&&x>=b[0][0]-.5&&x<=b[1][0]+.5&&y>=b[0][1]-.5&&y<=b[1][1]+.5&&z>=b[0][2]-.5&&z<=b[1][2]+.5;
+/** The cell a vertex at rest voxel x with rest normal n belongs to (the material just behind it), or -1. */
+export function bindingCell(x:readonly number[],n:readonly number[],shape:readonly number[]){
+  const l=Math.hypot(n[0],n[1],n[2])||1,p=[0,1,2].map(a=>Math.round(x[a]-BIND_INSET*n[a]/l));
+  return p.every((v,a)=>v>=0&&v<shape[a])?(p[0]*shape[1]+p[1])*shape[2]+p[2]:-1;
+}
+/** One vertex: its posed voxel position and normal (out), and whether it moved. */
+export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number[],out:number[],outN:number[]){
+  out[0]=x[0];out[1]=x[1];out[2]=x[2];outN[0]=n[0];outN[1]=n[1];outN[2]=n[2];
+  if(inBox(pose.bodyBox,x[0],x[1],x[2])){
+    const id=pose.cellBody.get(bindingCell(x,n,pose.shape)),b=id===undefined?undefined:pose.bodies.get(id);
+    if(b){const m=b.linear,q=b.normal;
+      for(let r=0;r<3;r++){out[r]=m[3*r]*x[0]+m[3*r+1]*x[1]+m[3*r+2]*x[2]+b.t[r];outN[r]=q[3*r]*n[0]+q[3*r+1]*n[1]+q[3*r+2]*n[2];}
+      const l=Math.hypot(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;return true;}
+  }
+  if(!inBox(pose.deformBox,x[0],x[1],x[2]))return false;
+  const d=pose.deformation.at(x),Li=pose.Linv;
+  const dv=[0,1,2].map(r=>Li[3*r]*d[0]+Li[3*r+1]*d[1]+Li[3*r+2]*d[2]);
+  if(!(Math.abs(dv[0])+Math.abs(dv[1])+Math.abs(dv[2])>0))return false;
+  out[0]+=dv[0];out[1]+=dv[1];out[2]+=dv[2];
+  // Normals follow the deformation: n' = J^-T n with J = I + grad u (central differences over half a cell).
+  const h=.5,J=[1,0,0,0,1,0,0,0,1],p=[x[0],x[1],x[2]];
+  for(let c=0;c<3;c++){
+    p[c]=x[c]+h;const a=pose.deformation.at(p,[0,0,0]);p[c]=x[c]-h;const b=pose.deformation.at(p,[0,0,0]);p[c]=x[c];
+    for(let r=0;r<3;r++)J[3*r+c]+=(Li[3*r]*(a[0]-b[0])+Li[3*r+1]*(a[1]-b[1])+Li[3*r+2]*(a[2]-b[2]))/(2*h);
+  }
+  const Ji=inv3(J);
+  for(let r=0;r<3;r++)outN[r]=Ji[r]*n[0]+Ji[3+r]*n[1]+Ji[6+r]*n[2];
+  const l=Math.hypot(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;
+  return true;
+}
+/** Pose a geometry in place from its rest attributes (created from its current positions on first use). Returns the
+ * number of vertices away from rest. A geometry that never moved keeps no rest copy. */
+export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:NativePose|null,make:(array:Float32Array)=>import('three').BufferAttribute){
+  const position=geometry.getAttribute('position'),normal=geometry.getAttribute('normal');
+  if(!position)return 0;
+  let rest=geometry.getAttribute(REST_POSITION),restN=geometry.getAttribute(REST_NORMAL);
+  if(!rest){
+    if(!pose||(!pose.bodyBox&&!pose.deformBox))return 0;
+    rest=make(Float32Array.from(position.array as Float32Array));geometry.setAttribute(REST_POSITION,rest);
+    if(normal){restN=make(Float32Array.from(normal.array as Float32Array));geometry.setAttribute(REST_NORMAL,restN);}
+  }
+  const P=position.array as Float32Array,N=normal?.array as Float32Array|undefined,R=rest.array as Float32Array,RN=restN?.array as Float32Array|undefined;
+  const x=[0,0,0],n=[0,0,1],o=[0,0,0],on=[0,0,0];let moved=0;
+  for(let v=0;v<position.count;v++){
+    x[0]=R[3*v];x[1]=R[3*v+1];x[2]=R[3*v+2];
+    if(RN){n[0]=RN[3*v];n[1]=RN[3*v+1];n[2]=RN[3*v+2];}
+    const m=pose?poseVertex(pose,x,n,o,on):false;
+    if(m)moved++;
+    P[3*v]=m?o[0]:x[0];P[3*v+1]=m?o[1]:x[1];P[3*v+2]=m?o[2]:x[2];
+    if(N&&RN){N[3*v]=m?on[0]:n[0];N[3*v+1]=m?on[1]:n[1];N[3*v+2]=m?on[2]:n[2];}
+  }
+  position.needsUpdate=true;if(normal)normal.needsUpdate=true;
+  geometry.computeBoundingSphere();
+  return moved;
+}

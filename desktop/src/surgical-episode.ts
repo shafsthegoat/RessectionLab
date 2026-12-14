@@ -646,6 +646,11 @@ export function episodeOutcomeText(event:{goal:string;status:string;outcomeClass
 
 // --- the displayed view of an episode -------------------------------------------------------------------------------
 const FIELD_PIAL=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
+/** The native world's families (FIELD ids 8 to 13, docs/episode-stream-contract.md): each reaches the view under its
+ * native name as `NativeRows` (ascending keys and their rows, a copy the renderer may keep). */
+export const nativeFamilyFields=[[8,'fluidSpeciesV1'],[9,'woundsV1'],[10,'coagulationV1'],[11,'rigidBodies'],
+  [12,'detachedCells'],[13,'temperatureV1']] as const;
+export interface NativeRows {keys:Int32Array;rows:Float64Array|Uint32Array;width:number}
 export const episodeStaleFields={
   materialBoundaryV1:'Cavity wall', cusaV4:'Sub-cell removal', vesselBleedingV1:'Bleeding', fluidBodiesV2:'Fluid bodies',
   displayFieldPoolsV1:'Fluid pools',thermal:'Thermal effects',cuts:'Cuts and cut edges', fragments:'Fragments',
@@ -658,6 +663,7 @@ export const episodeStaleFields={
 export const episodeBinaryViewFields:Readonly<Record<number,string>>={
   [FIELD_PIAL]:'sourcePialBoundaryV1',[FIELD_REMOVED]:'removed',[FIELD_MOVED]:'moved',
   [FIELD_DEFORMATION]:'deformation',[FIELD_FLUID]:'fluid',6:'materialBoundaryV1',
+  ...Object.fromEntries(nativeFamilyFields.map(([field,name])=>[field,name])),
 };
 export interface EpisodeWallStatus {episodeId:string;fieldRevision:number;wallRevision:number|null;ageTicks:number|null;pending:boolean}
 export interface EpisodeSlotGeometry {
@@ -841,6 +847,10 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
     else if(field===FIELD_MOVED){const m:Array<[number,number]>=[];if(live)for(let i=0;i<b!.rows;i++)m.push([live[2*i],live[2*i+1]]);out.moved=m;}
     else if(field===FIELD_DEFORMATION){const d:Record<string,[number,number,number]>={};if(b)for(let i=0;i<b.rows;i++)d[String(b.keys![i])]=[live![3*i],live![3*i+1],live![3*i+2]];out.deformation=d;}
     else if(field===FIELD_FLUID){const f:Record<string,number>={};if(b)for(let i=0;i<b.rows;i++)f[String(b.keys![i])]=live![i];out.fluid=f;}
+    else if(nativeFamilyFields.some(([id])=>id===field)){
+      const name=nativeFamilyFields.find(([id])=>id===field)![1];
+      out[name]=b?{keys:b.keys!.slice(0,b.rows),rows:live!.slice() as Float64Array|Uint32Array,width:b.width} satisfies NativeRows:undefined;
+    }
     else if(field===FIELD_PIAL&&pialPacket&&(live||sparsePial)){
       if(pialRecord!==undefined){
         const data=live as Uint32Array|null;

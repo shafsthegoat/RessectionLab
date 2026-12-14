@@ -40,6 +40,9 @@ export function woundEmitters(view:SurgicalView|undefined,displace?:(p:Pt)=>Pt,s
   if(!view||!state)return [];
   return Object.values(state.wounds??{}).filter((w:BleedingWound)=>w.sealFraction<1&&w.cells?.length).map(w=>{
     const points=w.cells.map(c=>ras(view.scene.affine,c,view.scene.shape));
+    // A native wound carries its current position (the soft tissue's displacement of its rest point): drawn there.
+    if(w.positionRas)return {id:w.id,position:[...w.positionRas] as Pt,arterial:w.kind==='artery'||w.kind==='uncertain',kindUnknown:w.kind==='uncertain',
+      rateMm3PerSecond:w.rateMm3PerSecond,calibreMm:w.calibreMm??1,snapped};
     const centre=[0,1,2].map(a=>points.reduce((s,p)=>s+p[a],0)/points.length) as Pt;
     const arterial=w.kind==='artery'||w.kind==='uncertain';
     return {id:w.id,position:displace?displace(centre):centre,arterial,kindUnknown:w.kind==='uncertain',rateMm3PerSecond:w.rateMm3PerSecond,calibreMm:w.calibreMm??1,snapped};

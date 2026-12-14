@@ -179,7 +179,7 @@ def _edited_start(native, scene, hands, rate, owned=None):
     cleared."""
     edits = json.loads(os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'))
     if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
-        raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids')
+        raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids and scripted setups')
     if not edits and not owned:
         return None, 0
     world = native.World(scene, hands, rate)
@@ -190,9 +190,88 @@ def _edited_start(native, scene, hands, rate, owned=None):
     for body, cells in (owned or {}).items():
         for cell in cells:
             world.grid.set_owner(int(cell), int(body))
-    for solid in edits:
-        world.grid.clear_solid(solid, solid.get('classes'))
+    for edit in edits:
+        if edit.get('kind') in ('capsule', 'box'):
+            world.grid.clear_solid(edit, edit.get('classes'))
+        else:
+            _scripted_setup(world, scene, edit)
     return world.snapshot(), len(edits)
+
+
+def _capsule_cells(scene, a, b, radius, classes=None):
+    """Source cells whose centre lies within ``radius`` mm of the segment a-b (RAS mm), optionally of material classes."""
+    affine, shape = np.asarray(scene.affine, float), scene.shape
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    inverse = np.linalg.inv(affine)
+    corners = np.array([[*p, 1.] for p in (a, b)]) @ inverse.T
+    reach = radius / min(np.linalg.norm(affine[:3, :3], axis=0)) + 1
+    lo = np.maximum(np.floor(corners[:, :3].min(0) - reach), 0).astype(int)
+    hi = np.minimum(np.ceil(corners[:, :3].max(0) + reach), np.asarray(shape) - 1).astype(int)
+    ijk = np.stack(np.meshgrid(*(np.arange(l, h + 1) for l, h in zip(lo, hi)), indexing='ij'), -1).reshape(-1, 3)
+    ras = ijk @ affine[:3, :3].T + affine[:3, 3]
+    d = b - a
+    t = np.clip(((ras - a) @ d) / max(d @ d, 1e-12), 0., 1.)
+    near = np.linalg.norm(ras - (a + t[:, None] * d), axis=1) <= radius
+    ijk = ijk[near]
+    if classes is not None:
+        materials = {row['label']: row['material'] for row in scene.label_table}
+        labels = scene.labels[ijk[:, 0], ijk[:, 1], ijk[:, 2]]
+        ijk = ijk[np.array([materials.get(int(label)) in classes for label in labels], bool)]
+    return ((ijk[:, 0] * shape[1] + ijk[:, 1]) * shape[2] + ijk[:, 2]).astype(np.int64)
+
+
+def _scripted_setup(world, scene, edit):
+    """Development and test only (``RESECTIONLAB_NATIVE_START_EDITS``, never reachable from the interface): one scripted
+    setup of the start world through the families' own entry points (docs/desktop-workflow.md, native paragraph)."""
+    kind = edit.get('kind')
+    if kind == 'fill':
+        # Liquid in the open space of the cells within halfMm of point, below the level through point (fluid source).
+        point, half = np.asarray(edit['point'], float), float(edit.get('halfMm', 6.))
+        inverse = np.linalg.inv(np.asarray(scene.affine, float))
+        centre = (inverse @ [*point, 1.])[:3]
+        reach = half / min(np.linalg.norm(np.asarray(scene.affine, float)[:3, :3], axis=0))
+        box = [int(v) for axis in range(3) for v in (np.floor(centre[axis] - reach), np.ceil(centre[axis] + reach))]
+        g = np.asarray(scene.gravityRasMPerS2, float)
+        if not np.linalg.norm(g):
+            raise ValueError('MATERIAL_EDIT_INVALID: a fill needs the posture\'s gravity')
+        level = float(-(g / np.linalg.norm(g)) @ point)
+        world.fluid.fill_below(world, box, level, edit.get('species', 'irrigant'))
+    elif kind == 'externalCut':
+        # A cut through the material of the given classes (a vessel), booked as injury as the cutting laws book it.
+        cells = _capsule_cells(scene, edit['a'], edit['b'], float(edit['radius']), edit.get('classes'))
+        world.external_cut(cells, np.full(len(cells), 2**64 - 1, np.uint64), int(edit.get('cause', 1)))
+    elif kind == 'damage':
+        cells = _capsule_cells(scene, edit['a'], edit['b'], float(edit['radius']), edit.get('classes'))
+        world.fluid.add_damage(cells.tolist(), float(edit.get('omega', 1.)))
+    elif kind == 'heat':
+        cells = _capsule_cells(scene, edit['a'], edit['b'], float(edit['radius']), edit.get('classes'))
+        for cell in cells:
+            world.heat_pulse(int(cell), float(edit['joulesPerCell']))
+    elif kind == 'ticks':
+        for _ in range(int(edit['n'])):
+            world.tick()
+    elif kind == 'hold':
+        if 'declareHalfMm' in edit:
+            world.soft.declare(edit['region'], edit['rest'], [float(edit['declareHalfMm'])] * 3)
+        world.soft.set_hold(edit['region'], int(edit.get('id', 1)), edit['rest'], edit['target'],
+                            float(edit.get('stiffness', 1.)))
+    elif kind == 'release':
+        world.soft.remove(edit['region'], int(edit.get('id', 1)))
+    else:
+        raise ValueError(f'MATERIAL_EDIT_INVALID: unknown start edit {kind!r}')
+
+
+def _native_world_display(engine):
+    """What the renderer needs to draw the native families' rows that the stream does not carry: the world's one
+    gravity direction (RAS unit, None without a posture: the liquid then has no level), as the scene was built with."""
+    from .surgical_position import describe_position
+    position = engine.state.get('patientPosition')
+    gravity = None if position is None else np.asarray(describe_position(position)['gravityRasMPerS2'], float)
+    norm = None if gravity is None else float(np.linalg.norm(gravity))
+    return {'schema': 'resectionlab.native-world-display.v1',
+            'gravityRasUnit': None if not norm else (gravity / norm).tolist(),
+            'fields': [stream.TYPED[f][0] for f in (stream.FLUID_SPECIES, stream.WOUNDS, stream.COAGULATION,
+                                                    stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE)]}
 
 
 def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest):
@@ -551,7 +630,7 @@ class NativeEpisodeRunner:
                 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'instruments': _episode_instruments(engine),
                 'slots': {name: {'instrument': slot['instrument'], 'parameters': dict(slot['parameters'])}
                           for name, slot in engine.state['slots'].items()},
-                'engine': ENGINE, 'nativeBuild': {'schema': receipt.get('schema'),
+                'engine': ENGINE, 'nativeWorld': _native_world_display(engine), 'nativeBuild': {'schema': receipt.get('schema'),
                                                   'binarySha256': receipt.get('binarySha256'),
                                                   'sourcesSha256': receipt.get('sources')}}
 

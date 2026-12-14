@@ -653,7 +653,9 @@ export class SurgicalFieldResources {
     const coat=!audit?coatFloor:undefined;
     // A body adopted at the law's declaration has no solved level until the first world tick (levelMm null):
     // such a state is drawn from its cells by the legacy bodies, never as a guessed level.
-    const record=coat&&levelLiquidEnabled()?fluidBodiesV2(view):null;
+    // A native episode's liquid (viewer/nativeWorld.ts) is always a level record: drawn as levels with or without the
+    // wet coat's floor (a pool on dura in a burr hole has no cortical cavity floor).
+    const record=(coat||!audit&&!!view.nativeWorldV1)&&levelLiquidEnabled()?fluidBodiesV2(view):null;
     const law2=record&&record.bodies.every(b=>Number.isFinite(b.levelMm))?record:null;
     const transport=view.cutBoundaryTransportV1;
     const contact=law2&&wetContactEnabled(view)&&transport?.schema==='resectionlab.cut-boundary-transport.v1'&&
@@ -706,7 +708,7 @@ export class SurgicalFieldResources {
           for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++)if(attached.has(((i+a)*ny+j+b)*nz+k+c))return true;
           return false;
         };
-        const allPooled=!!coat&&(!!law2||!!this.pool||!!this.liquidInFlight||!!this.liquidQueued);
+        const allPooled=!!law2||!!coat&&(!!this.pool||!!this.liquidInFlight||!!this.liquidQueued);
         const free=fluid&&!allPooled&&attached?fluid.filter(({cell:[i,j,k]})=>!lined(i,j,k)):allPooled?[]:fluid;
         if(free?.length){newFluid=fieldComponent(view.scene,free,capacity,true,share,modeledBlood,audit?undefined:knownBloodFraction(view),!!coat);}
         if(updateWet){

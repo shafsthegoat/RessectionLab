@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {containerDrawnVolumeMm3} from './liquidLevel.ts';
+import {NativeDeformation,applyMatrix,bodyMatrix,nativeBleedingRecord,nativeBodyCells,nativeBodyPoses,nativeFluidBodies,
+  nativeRestCentre,nativeWounds,WALL_FULL} from './nativeWorld.ts';
+
+// A spherical cavity (radius R, centre C, voxel index = RAS mm) carved from solid material in an N^3 grid, as the native
+// grid's wall rows record it: every cell the sphere's surface crosses has a row with its retained mask (4^3 samples, bit
+// (a*4+b)*4+c set = material), cells wholly inside have no row (removed, open).
+const N = 16, n = 4, R = 5.2, C = [7.9, 8.1, 8.05];
+const shape = [N, N, N], affine = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+function sphereWall() {
+  const keys = [], data = [];
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) for (let k = 0; k < N; k++) {
+    const mask = [0, 0];
+    let open = 0;
+    for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let d = 0; d < n; d++) {
+      const p = [i + (a + .5) / n - .5, j + (b + .5) / n - .5, k + (d + .5) / n - .5];
+      const inside = Math.hypot(p[0] - C[0], p[1] - C[1], p[2] - C[2]) < R;
+      const bit = (a * n + b) * n + d;
+      if (inside) open++; else mask[bit >> 5] |= 1 << (bit & 31);
+    }
+    if (open === 0 || open === n ** 3) continue;
+    keys.push((i * N + j) * N + k);
+    data.push(11, mask[0] >>> 0, mask[1] >>> 0, ...new Array(32).fill(0));
+  }
+  return {keys: Int32Array.from(keys), data: Uint32Array.from(data), width: 35, rows: keys.length};
+}
+const wall = sphereWall();
+// The cavity's open volume at sub-sample resolution below height L along up (the same samples the container holds).
+function openBelow(up, level) {
+  let v = 0;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) for (let k = 0; k < N; k++)
+    for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let d = 0; d < n; d++) {
+      const p = [i + (a + .5) / n - .5, j + (b + .5) / n - .5, k + (d + .5) / n - .5];
+      if (Math.hypot(p[0] - C[0], p[1] - C[1], p[2] - C[2]) < R && up[0] * p[0] + up[1] * p[1] + up[2] * p[2] < level) v += 1 / n ** 3;
+    }
+  return v;
+}
+function openShare(i, j, k) {
+  let open = 0;
+  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let d = 0; d < n; d++) {
+    const p = [i + (a + .5) / n - .5, j + (b + .5) / n - .5, k + (d + .5) / n - .5];
+    if (Math.hypot(p[0] - C[0], p[1] - C[1], p[2] - C[2]) < R) open++;
+  }
+  return open / n ** 3;
+}
+function pour(up, volume) {
+  // A body at rest: each cell holds its open sub-samples below the level at which the cavity holds the volume (the
+  // engine's per-cell fill at rest); the renderer must find that level again from the cells' volumes alone.
+  let lo = -50, hi = 50;
+  for (let s = 0; s < 50; s++) { const m = (lo + hi) / 2; if (openBelow(up, m) < volume) lo = m; else hi = m; }
+  const fluid = {};
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) for (let k = 0; k < N; k++) {
+    let held = 0;
+    for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let d = 0; d < n; d++) {
+      const p = [i + (a + .5) / n - .5, j + (b + .5) / n - .5, k + (d + .5) / n - .5];
+      if (Math.hypot(p[0] - C[0], p[1] - C[1], p[2] - C[2]) < R && up[0] * p[0] + up[1] * p[1] + up[2] * p[2] < lo) held++;
+    }
+    if (held) fluid[String((i * N + j) * N + k)] = held / n ** 3;
+  }
+  return fluid;
+}
+
+test('native liquid: one level along a tilted gravity, holding the ledger volume in the open space of the cavity', () => {
+  for (const g of [[0, 0, -1], [.3, .2, -.932], [-.55, .4, -.733]]) {
+    const norm = Math.hypot(...g), up = g.map(x => -x / norm), target = 120;
+    const fluid = pour(up, target), volume = Object.values(fluid).reduce((a, b) => a + b, 0);
+    const record = nativeFluidBodies({shape, affine, gravityRasUnit: g, fluid, wall});
+    assert.equal(record.bodies.length, 1);
+    const [body] = record.bodies;
+    assert.deepEqual(record.upRasUnit.map(x => +x.toFixed(12)), up.map(x => +x.toFixed(12)), 'level along the world gravity, not the grid');
+    // The drawn container volume below the level equals the ledger volume (bisection to 2^-48 of the range).
+    const drawn = containerDrawnVolumeMm3(record, body, shape, affine);
+    assert.ok(Math.abs(drawn - volume) < 1e-6, `drawn ${drawn}`);
+    // On the cavity's wall: the level is where the carved sphere's own open space holds the volume. The container
+    // treats a partial cell's open sub-samples as slabs along up and a free cell as one slab, so it agrees with the
+    // exact sub-sample count of the wall's open space within half a sub-sample's height (0.125 mm on 1 mm cells: the
+    // volume is flat between sub-sample layers when gravity is along a grid axis; measured 0.125, 0.005, 0.002 mm).
+    let lo = -50, hi = 50;
+    for (let s = 0; s < 50; s++) { const m = (lo + hi) / 2; if (openBelow(up, m) < volume) lo = m; else hi = m; }
+    assert.ok(Math.abs(body.levelMm - lo) <= .125 + 1e-9, `level ${body.levelMm} vs wall ${lo}`);
+    // Every partial container cell's open samples are exactly the wall row's cleared samples.
+    const partial = new Map(body.container.partial.map(([c, , words]) => [c, words]));
+    for (const [c, words] of partial) {
+      const at = Array.from(wall.keys).indexOf(c) * 35;
+      assert.equal((words[0] | wall.data[at + 1]) >>> 0, 0xffffffff);
+      assert.equal(words[0] & wall.data[at + 1], 0);
+    }
+  }
+});
+
+test('native liquid: tilt changes the plane, not the held volume, and the cap height follows the sphere', () => {
+  const volume = 60, levels = [];
+  for (const g of [[0, 0, -1], [0, .6, -.8]]) {
+    const up = g.map(x => -x), record = nativeFluidBodies({shape, affine, gravityRasUnit: g, fluid: pour(up, volume), wall});
+    const centre = up[0] * C[0] + up[1] * C[1] + up[2] * C[2];
+    levels.push(record.bodies[0].levelMm - centre);   // the level's height above the sphere centre along up
+  }
+  // A sphere is the same along every direction: the same volume stands at the same height above its centre (0.25 mm).
+  assert.ok(Math.abs(levels[0] - levels[1]) < .25, levels.join(' vs '));
+});
+
+test('native liquid: blood share from the species rows, separate bodies, wounds as inflow; no gravity, no level', () => {
+  const fluid = {[String((8 * N + 8) * N + 4)]: 2, [String((8 * N + 8) * N + 5)]: 2, [String((2 * N + 2) * N + 2)]: 1};
+  const keys = Int32Array.from(Object.keys(fluid).map(Number).sort((a, b) => a - b));
+  const rows = new Float64Array(3 * keys.length);
+  keys.forEach((c, i) => rows.set(c === (2 * N + 2) * N + 2 ? [0, 0, 1] : [1.5, .5, 0], 3 * i));
+  const species = {keys, rows, width: 3};
+  const record = nativeFluidBodies({shape, affine, gravityRasUnit: [0, 0, -1], fluid, species, wall, inflowCells: [(8 * N + 8) * N + 4]});
+  assert.equal(record.bodies.length, 2);
+  const bloody = record.bodies.find(b => b.cells.length === 2), csf = record.bodies.find(b => b.cells.length === 1);
+  assert.equal(bloody.bloodShare, .75);
+  assert.equal(csf.bloodShare, 0);
+  assert.deepEqual(bloody.bloodInflowCells, [(8 * N + 8) * N + 4]);
+  assert.equal(nativeFluidBodies({shape, affine, gravityRasUnit: null, fluid, wall}), null);
+});
+
+test('native wounds: current position, flow, a sealed wound does not bleed', () => {
+  const rows = new Float64Array(24);
+  rows.set([3.2, 4.1, 5.0, 12.5, .4, 80, 2, 0, 0, 0, 0, 1], 0);
+  rows.set([6, 6, 6, 9, .2, 10, 0, 0, 1, .97, 120, 2], 12);
+  const wounds = nativeWounds({keys: Int32Array.from([4, 9]), rows, width: 12});
+  assert.deepEqual(wounds.map(w => [w.id, w.sealed, w.kind]), [[4, false, 'arterial'], [9, true, 'venous']]);
+  const bleeding = nativeBleedingRecord(wounds, shape, affine, 0);
+  assert.deepEqual(bleeding.wounds['4'].positionRas, [3.2, 4.1, 5]);
+  assert.deepEqual(bleeding.wounds['4'].cells, [(3 * N + 4) * N + 5]);
+  assert.equal(bleeding.wounds['4'].rateMm3PerSecond, 12.5);
+  assert.equal(bleeding.wounds['9'].sealFraction, 1);
+  assert.equal(bleeding.wounds['9'].rateMm3PerSecond, 0);
+  assert.equal(bleeding.rateMm3PerSecond, 12.5);
+});
+
+test('native bodies: rest centre, and every rest point is moved exactly by the published pose', () => {
+  const cells = [(3 * N + 3) * N + 3, (3 * N + 3) * N + 4, (4 * N + 3) * N + 3];
+  const detached = {keys: Int32Array.from(cells), rows: Uint32Array.from([7, 7, 7]), width: 1};
+  assert.deepEqual([...nativeBodyCells(detached)], [[7, cells]]);
+  // One cell partly cut: its retained samples are the low half along k (bits with d < 2).
+  const mask = [0, 0];
+  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let d = 0; d < 2; d++) { const bit = (a * n + b) * n + d; mask[bit >> 5] |= 1 << (bit & 31); }
+  const cut = {keys: Int32Array.from([cells[1]]), data: Uint32Array.from([3, mask[0] >>> 0, mask[1] >>> 0, ...new Array(32).fill(0)]), width: 35, rows: 1};
+  const c0 = nativeRestCentre(cells, shape, affine, cut);
+  // Full cells at (3,3,3) and (4,3,3) (64 samples each), the cut cell's 32 samples centred at (3,3,3.75).
+  const expected = [(3 * 64 + 4 * 64 + 3 * 32) / 160, 3, (3 * 64 + 3 * 64 + 3.75 * 32) / 160];
+  c0.forEach((x, i) => assert.ok(Math.abs(x - expected[i]) < 1e-12));
+  const full = nativeRestCentre(cells, shape, affine, {keys: Int32Array.from([cells[0]]), data: Uint32Array.from([3 | WALL_FULL, 0, 0, ...new Array(32).fill(0)]), width: 35, rows: 1});
+  assert.ok(Math.abs(full[2] - 3 - 1 / 3) < 1e-12);
+  // A pose rotated 90 degrees about z and dropped 49.03325 mm: the rest centre lands on the published centre, and a
+  // rest point d away from it lands at p + R d.
+  const s = Math.SQRT1_2, rows = new Float64Array(13);
+  rows.set([c0[0], c0[1], c0[2] - 49.03325, 0, 0, s, s, 0, 0, -980.665, 0, 0, 0]);
+  const pose = nativeBodyPoses({keys: Int32Array.from([7]), rows, width: 13}).get(7);
+  const m = bodyMatrix(pose, c0);
+  applyMatrix(m, c0).forEach((x, i) => assert.ok(Math.abs(x - pose.position[i]) < 1e-12));
+  const moved = applyMatrix(m, [c0[0] + 1, c0[1] + 2, c0[2] + 3]);
+  [pose.position[0] - 2, pose.position[1] + 1, pose.position[2] + 3].forEach((x, i) => assert.ok(Math.abs(moved[i] - x) < 1e-12));
+});
+
+test('native deformation: a sheet vertex moves by the trilinear field of the eight cell centres around it', () => {
+  const rows = {};
+  const u = (i, j, k) => [.1 * i + .02 * j * k, -.3 * j + .05 * i, .2 * k - .01 * i * j];   // trilinear in each axis
+  for (let i = 2; i < 6; i++) for (let j = 2; j < 6; j++) for (let k = 2; k < 6; k++) rows[String((i * N + j) * N + k)] = u(i, j, k);
+  const field = new NativeDeformation(rows, shape);
+  for (const p of [[3.25, 4.5, 2.75], [4, 4, 4], [3.9, 2.1, 4.6]]) {
+    const got = field.at(p), want = u(...p);
+    got.forEach((x, i) => assert.ok(Math.abs(x - want[i]) < 1e-12, `${p}: ${got} vs ${want}`));
+  }
+  // Outside the displaced cells the field returns to rest smoothly (zero beyond one cell).
+  assert.deepEqual(field.at([10, 10, 10]), [0, 0, 0]);
+  assert.ok(field.touches([6, 6, 6], [8, 8, 8]) && !field.touches([8, 8, 8], [9, 9, 9]));
+});
+
+import * as THREE from 'three';
+import {nativePose, poseNativeGeometry, REST_POSITION} from './nativeWorld.ts';
+const attribute = array => new THREE.BufferAttribute(array, 3);
+function sheet(points, normal) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(points.flat()), 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(Float32Array.from(points.flatMap(() => normal)), 3));
+  return g;
+}
+
+test('native posing: triangles of a detached body move exactly by its pose, the rest of the sheet stays', () => {
+  // A tilted, offset affine (RAS = L voxel + t): the pose is applied in RAS and the geometry lives in voxel space.
+  const A = [[.9, .1, 0, -20], [-.1, .9, 0, 15], [0, 0, 1.1, 4], [0, 0, 0, 1]];
+  const island = [];
+  for (let i = 3; i <= 5; i++) for (let j = 3; j <= 5; j++) island.push((i * N + j) * N + 4);
+  const cells = new Map([[7, island]]);
+  const c0 = nativeRestCentre(island, shape, A);
+  const s = Math.sin(.4), c = Math.cos(.4), pose = {position: [c0[0] + 3, c0[1] - 1, c0[2] + 12], quaternion: [s, 0, 0, c]};
+  const p = nativePose(shape, A, new NativeDeformation({}, shape), new Map([[7, pose]]), cells, new Map([[7, c0]]));
+  const points = [[4.2, 3.9, 4.4], [3.1, 5.2, 4.3], [4.9, 4.4, 4.45], [9.2, 9.1, 4.4]];   // three on the island, one fixed
+  const g = sheet(points, [0, 0, 1]);
+  assert.equal(poseNativeGeometry(g, p, attribute), 3);
+  const m = bodyMatrix(pose, c0), ras = v => A.slice(0, 3).map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]);
+  const P = g.getAttribute('position').array;
+  for (let v = 0; v < 3; v++) {
+    const want = applyMatrix(m, ras(points[v])), got = ras([P[3 * v], P[3 * v + 1], P[3 * v + 2]]);
+    got.forEach((x, i) => assert.ok(Math.abs(x - want[i]) < 1e-4, `vertex ${v}: ${got} vs ${want}`));   // float32 positions
+  }
+  assert.deepEqual(Array.from(P.slice(9, 12)), Array.from(Float32Array.from(points[3])));
+  // Back at rest when the body is gone: the rest copy restores every vertex exactly.
+  poseNativeGeometry(g, null, attribute);
+  assert.deepEqual(Array.from(g.getAttribute('position').array), Array.from(g.getAttribute(REST_POSITION).array));
+});
+
+test('native posing: a deformed sheet vertex equals the trilinear field at its rest position, and rim and wall stay welded', () => {
+  const rows = {};
+  // A non-uniform field (a lifted, twisting flap): every component varies across cells.
+  for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) for (let k = 0; k < 10; k++)
+    rows[String((i * N + j) * N + k)] = [.3 * Math.sin(i + .5 * j), .2 * Math.cos(.7 * k - j), .15 * i * j / 10 + .4 * Math.sin(k)];
+  const field = new NativeDeformation(rows, shape);
+  const p = nativePose(shape, affine, field, new Map(), new Map(), new Map());
+  // The sheet's clipped edge and the wall's top share rest points (the band copies the edge by face and barycentric
+  // weights) but carry different normals; one map of the rest point poses both.
+  const rim = [[3.3, 4.7, 5.2], [3.8, 4.1, 5.25], [4.6, 3.9, 5.1], [5.05, 4.4, 5.3]];
+  const edge = sheet(rim, [0, 0, 1]), top = sheet(rim, [1, 0, 0]);
+  poseNativeGeometry(edge, p, attribute); poseNativeGeometry(top, p, attribute);
+  const E = edge.getAttribute('position').array, T = top.getAttribute('position').array;
+  let gap = 0, err = 0;
+  rim.forEach((x, v) => {
+    const d = field.at(x);
+    for (let a = 0; a < 3; a++) { gap = Math.max(gap, Math.abs(E[3 * v + a] - T[3 * v + a])); err = Math.max(err, Math.abs(E[3 * v + a] - (x[a] + d[a]))); }
+  });
+  assert.equal(gap, 0, 'rim and wall coincide exactly under the same field');
+  assert.ok(err < 1e-6, `vertex vs trilinear field ${err} mm (float32)`);
+  // Normals follow the deformation (unit length, turned by the field's gradient).
+  const n = edge.getAttribute('normal').array;
+  assert.ok(Math.abs(Math.hypot(n[0], n[1], n[2]) - 1) < 1e-6 && Math.abs(n[2] - 1) > 1e-4);
+});

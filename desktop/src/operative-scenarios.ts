@@ -21,7 +21,9 @@ export interface MappingObservation {kind:'model-estimate';category:'mapping';pr
   parameters:Record<string,number>;effectiveCurrentMa:number|null;estimatedReachMm:number|null;uncertaintyMm:number;
   families:Record<string,MappingFamily>;unknownFamilies:string[];tracts:Array<{id:string;regionName:string;family:string;estimatedDistanceMm:number|null}>}
 export interface BleedingWound {id:string;segment:string;kind:string;kindStatus?:string;calibreMm?:number;flowCalibreMm?:number;calibre?:string;
-  openingFraction?:number;sealFraction:number;rateMm3PerSecond:number;lossMm3:number;cells:number[];openedAtSeconds:number}
+  openingFraction?:number;sealFraction:number;rateMm3PerSecond:number;lossMm3:number;cells:number[];openedAtSeconds:number;
+  /** Native world (woundsV1): the wound's current RAS position, carried by the tissue (else the cells' centre). */
+  positionRas?:Point3}
 export interface VesselBleedingState {wounds:Record<string,BleedingWound>;bloodLossMm3:number;lossByKindMm3:Record<string,number>;
   tumourOozeMm3:number;rateMm3PerSecond:number;depositedMm3:number;
   oozeCells?:Record<string,[faceBits:number,activeAreaMm2:number,outletCell:number,stoppedBy:number,doseActivationSeconds:number,lossMm3:number]>;
