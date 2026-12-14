@@ -1337,6 +1337,7 @@ struct Soft::Impl {
             values.nodeMatrix = &nodeMatrix;
             values.ranks = &ranks;
             values.fixed = &S.fixed;
+            values.reference = fullRebuild;
             R.solver->setup(values, *pool);
             rep.setupMs += now_ms() - tSetup;
             // The warm start's subspace: the last solutions (first round only; later rounds start from the last).

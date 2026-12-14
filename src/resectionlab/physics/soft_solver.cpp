@@ -142,7 +142,7 @@ struct Solver::Impl {
     std::vector<double> freeMask;               // per dof of level 0: 1 free, 0 fixed
     std::vector<std::uint8_t> pieceFixed;       // per level-0 piece: any fixed dof
     // CG scratch
-    std::vector<double> r, z, p, q, rb, part, part2;
+    std::vector<double> r, p, q, rb, part;
 
     // ------------------------------------------------------------------------------------------------ topology
 
@@ -359,8 +359,9 @@ struct Solver::Impl {
     // ------------------------------------------------------------------------------------------------- kernels
 
     // out = A x (rows of fixed dofs zeroed when ``mask``), or out = b - A x when ``b``.
-    void spmv(const Level& L, const double* b, const std::vector<double>& x, std::vector<double>& out, bool mask,
-              Pool& pool) const {
+    // Emit one finished row directly to its consumer. The consumer must not write x (other rows read it).
+    template <class Emit>
+    void product(const Level& L, const double* b, const std::vector<double>& x, bool mask, Pool& pool, Emit emit) const {
         const bool use = mask && !freeMask.empty() && &L == &levels[0];
         run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
@@ -384,10 +385,33 @@ struct Solver::Impl {
                     s1 *= freeMask[3 * n + 1];
                     s2 *= freeMask[3 * n + 2];
                 }
-                out[3 * n] = s0;
-                out[3 * n + 1] = s1;
-                out[3 * n + 2] = s2;
+                emit(n, s0, s1, s2);
             }
+        });
+    }
+
+    void spmv(const Level& L, const double* b, const std::vector<double>& x, std::vector<double>& out, bool mask,
+              Pool& pool) const {
+        product(L, b, x, mask, pool, [&](std::size_t n, double a, double b1, double c) {
+            out[3 * n] = a;
+            out[3 * n + 1] = b1;
+            out[3 * n + 2] = c;
+        });
+    }
+
+    // Apply a row-local operation to b - A x. The reference writes a temporary and takes a second pass.
+    template <class Emit>
+    void residual(Level& L, const std::vector<double>& b, const std::vector<double>* x, Pool& pool, Emit emit) {
+        if (x && !values.reference) {
+            product(L, b.data(), *x, true, pool, emit);
+            return;
+        }
+        if (x) spmv(L, b.data(), *x, L.r, true, pool);
+        const auto& r0 = x ? L.r : b;
+        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n)
+                emit(n, r0[3 * n], r0[3 * n + 1], r0[3 * n + 2]);
         });
     }
 
@@ -415,32 +439,27 @@ struct Solver::Impl {
         const double theta = (L.hi + L.lo) / 2., delta = (L.hi - L.lo) / 2., sigma = theta / delta;
         const double rho0 = 1. / sigma, rho1 = 1. / (2. * sigma - rho0);
         const double c1 = rho1 * rho0, c2 = 2. * rho1 / delta;
-        if (!zero) spmv(L, L.b.data(), x, L.r, true, pool);
-        const std::vector<double>& r0 = zero ? L.b : L.r;
-        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
-            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
-            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
-                const auto& m = L.dinv[n];
-                const double a = r0[3 * n], b = r0[3 * n + 1], c = r0[3 * n + 2];
-                const double d0 = (m[0] * a + m[1] * b + m[2] * c) / theta, d1 = (m[3] * a + m[4] * b + m[5] * c) / theta,
-                             d2 = (m[6] * a + m[7] * b + m[8] * c) / theta;
-                L.d[3 * n] = d0; L.d[3 * n + 1] = d1; L.d[3 * n + 2] = d2;
-                if (zero) { x[3 * n] = d0; x[3 * n + 1] = d1; x[3 * n + 2] = d2; }
-                else { x[3 * n] += d0; x[3 * n + 1] += d1; x[3 * n + 2] += d2; }
+        // Delay the first update of x until all rows of A x have been read. Keep both additions separate,
+        // in the same order, and use only the saved first increment in the second product.
+        residual(L, L.b, zero ? nullptr : &x, pool, [&](std::size_t n, double a, double b, double c) {
+            if (!zero) {
+                L.r[3 * n] = a;
+                L.r[3 * n + 1] = b;
+                L.r[3 * n + 2] = c;
             }
+            const auto& m = L.dinv[n];
+            L.d[3 * n] = (m[0] * a + m[1] * b + m[2] * c) / theta;
+            L.d[3 * n + 1] = (m[3] * a + m[4] * b + m[5] * c) / theta;
+            L.d[3 * n + 2] = (m[6] * a + m[7] * b + m[8] * c) / theta;
         });
-        // r1 = r0 - A d0
-        spmv(L, r0.data(), L.d, L.r, true, pool);
-        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
-            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
-            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
-                const auto& m = L.dinv[n];
-                const double a = L.r[3 * n], b = L.r[3 * n + 1], c = L.r[3 * n + 2];
-                const double z[3] = {m[0] * a + m[1] * b + m[2] * c, m[3] * a + m[4] * b + m[5] * c, m[6] * a + m[7] * b + m[8] * c};
-                for (int i = 0; i < 3; ++i) {
-                    const double d = c1 * L.d[3 * n + static_cast<std::size_t>(i)] + c2 * z[i];
-                    x[3 * n + static_cast<std::size_t>(i)] += d;
-                }
+        residual(L, zero ? L.b : L.r, &L.d, pool, [&](std::size_t n, double a, double b, double c) {
+            const auto& m = L.dinv[n];
+            const double z[3] = {m[0] * a + m[1] * b + m[2] * c, m[3] * a + m[4] * b + m[5] * c,
+                                 m[6] * a + m[7] * b + m[8] * c};
+            for (int i = 0; i < 3; ++i) {
+                const auto j = 3 * n + i;
+                const double d = c1 * L.d[j] + c2 * z[i];
+                x[j] = (zero ? L.d[j] : x[j] + L.d[j]) + d;
             }
         });
     }
@@ -871,7 +890,7 @@ void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::in
         Impl::pattern(C);
         I.levels.push_back(std::move(C));
     }
-    I.ready = !L0.pieces.empty();
+    I.ready = !I.levels.front().pieces.empty();   // push_back may have invalidated L0
 }
 
 void Solver::setup(const Values& values, Pool& pool) {
@@ -923,21 +942,24 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     const auto& mask = I.freeMask;
     const double t0 = now_ms();
     auto& r = I.r;
-    auto& z = I.z;
+    auto& z = L0.x;   // the V-cycle writes the preconditioned residual here
     auto& p = I.p;
     auto& q = I.q;
     auto& rb = I.rb;
-    r.assign(D, 0.); z.assign(D, 0.); p.assign(D, 0.); q.assign(D, 0.); rb.assign(D, 0.);
+    r.assign(D, 0.); p.assign(D, 0.); q.assign(D, 0.); rb.assign(D, 0.);
     // Per-component sums of per-node partials, in node order.
     std::vector<double> nodePart(N);
+    const auto reduce = [&](std::vector<double>& sums) {
+        sums.assign(C, 0.);
+        for (std::size_t n = 0; n < N; ++n) sums[static_cast<std::size_t>(comp[n])] += nodePart[n];
+    };
     const auto comp_sums = [&](const std::vector<double>& a, const std::vector<double>& c2, std::vector<double>& sums) {
         pool.run(ntasks(N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(N, (t + 1) * NODE_CHUNK);
             for (std::size_t n = t * NODE_CHUNK; n < end; ++n)
                 nodePart[n] = a[3 * n] * c2[3 * n] + a[3 * n + 1] * c2[3 * n + 1] + a[3 * n + 2] * c2[3 * n + 2];
         });
-        sums.assign(C, 0.);
-        for (std::size_t n = 0; n < N; ++n) sums[static_cast<std::size_t>(comp[n])] += nodePart[n];
+        reduce(sums);
     };
     // rb = b - A xd on the free dofs (xd: the fixed values alone).
     {
@@ -1015,18 +1037,28 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         any = any || active[c];
     }
     const auto precondition = [&]() {
-        auto& L = I.levels[0];
-        std::copy(r.begin(), r.end(), L.b.begin());
+        // The V-cycle reads the fine RHS without modifying it.
+        r.swap(L0.b);
         I.vcycle(0, pool);
-        std::copy(L.x.begin(), L.x.end(), z.begin());
+        r.swap(L0.b);
     };
     if (any) {
         precondition();
         comp_sums(r, z, rz);
         for (std::size_t i = 0; i < D; ++i) p[i] = active[static_cast<std::size_t>(comp[i / 3])] ? z[i] : 0.;
         for (int iteration = 0; iteration < maxIterations; ++iteration) {
-            I.spmv(L0, nullptr, p, q, true, pool);
-            comp_sums(p, q, curv);
+            if (I.values.reference) {
+                I.spmv(L0, nullptr, p, q, true, pool);
+                comp_sums(p, q, curv);
+            } else {
+                I.product(L0, nullptr, p, true, pool, [&](std::size_t n, double a, double b1, double c) {
+                    q[3 * n] = a;
+                    q[3 * n + 1] = b1;
+                    q[3 * n + 2] = c;
+                    nodePart[n] = p[3 * n] * a + p[3 * n + 1] * b1 + p[3 * n + 2] * c;
+                });
+                reduce(curv);
+            }
             for (std::size_t c = 0; c < C; ++c) {
                 alpha[c] = 0.;
                 if (!active[c]) continue;
@@ -1041,14 +1073,17 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                 const std::size_t end = std::min(N, (t + 1) * NODE_CHUNK);
                 for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
                     const double a = alpha[static_cast<std::size_t>(comp[n])];
-                    if (a == 0.) continue;
-                    for (std::size_t i = 3 * n; i < 3 * n + 3; ++i) {
-                        x[i] += a * p[i];
-                        r[i] -= a * q[i];
-                    }
+                    if (a != 0.)
+                        for (std::size_t i = 3 * n; i < 3 * n + 3; ++i) {
+                            x[i] += a * p[i];
+                            r[i] -= a * q[i];
+                        }
+                    if (!I.values.reference)
+                        nodePart[n] = r[3 * n] * r[3 * n] + r[3 * n + 1] * r[3 * n + 1] + r[3 * n + 2] * r[3 * n + 2];
                 }
             });
-            comp_sums(r, r, rr);
+            if (I.values.reference) comp_sums(r, r, rr);
+            else reduce(rr);
             bool going = false;
             for (std::size_t c = 0; c < C; ++c) {
                 if (!active[c]) continue;
