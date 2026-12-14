@@ -139,14 +139,21 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
     std::vector<ToolSolid> solids;
     if (cause == CAUSE_EDGE) {
         const auto& cut = cutting->hand(slot);
-        const auto command = hand.pose();
-        const auto delta = command.position - pose.position;
-        const double travel = std::min(norm(delta), cut.advanceMm);
+        // The edge law can pay for a turn as well as translation. Sample
+        // only as far as its paid pose, never as far as an unpaid command.
+        const auto& end = cut.frontValid && cut.frontInstrument == hand.instrument ? cut.front : pose;
+        const double aperture = cut.jawInstrument == hand.instrument ? cut.jawAperture : hand.aperture(shape);
+        const double turn = turn_toward(pose.quaternion, end.quaternion, 4.).angle;
+        double radius = 0.;
+        for (const auto& cap : posed(shape, pose, aperture))
+            radius = std::max({radius, norm(cap.a - pose.position), norm(cap.b - pose.position)});
+        const auto delta = end.position - pose.position;
+        const double travel = norm(delta) + radius * turn;
         const int steps = std::max(1, int(std::ceil(travel / (.5*h))));
         for (int step = 0; step <= steps; ++step) {
-            Pose at = pose;
-            at.position = at.position + delta * (travel * step / (steps * std::max(1e-12, norm(delta))));
-            const auto caps = posed(shape, at, cut.jawInstrument == hand.instrument ? cut.jawAperture : hand.aperture(shape));
+            const double t = double(step) / steps;
+            const Pose at{pose.position + delta * t, turn_toward(pose.quaternion, end.quaternion, turn * t).q};
+            const auto caps = posed(shape, at, aperture);
             for (std::size_t i = 0; i < caps.size(); ++i)
                 if (tool_flag(shape.parts[i].form) == ToolFlag::SharpEdge)
                     solids.push_back({false, caps[i].a, caps[i].b, std::max(0., caps[i].radius - tol)});

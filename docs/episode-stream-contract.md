@@ -133,7 +133,8 @@ stores the sparse rows in cell order and reads v1 with an empty front. Distances
 over cuts. At material samples retained bits stay positive and cleared bits negative, including tied
 samples at the capacity limit. Moving tools sample the deformed positions before removal. The face
 depth is limited by the stroke and suction draw and the midpoint of the last taken and first untaken
-samples. The edge sweep and failure fronts are geometric estimates constrained by the actual mask.
+samples. A moving sharp edge samples the sweep to the paid pose, including the turn. The edge sweep,
+closing jaws (at the reached aperture) and failure fronts are geometric estimates constrained by the actual mask.
 The mask still decides occupancy, contact and accounting. This declaration makes no polytope contact
 claim. An edit can dirty neighbouring wall rows without changing their masks or physical journals.
 
