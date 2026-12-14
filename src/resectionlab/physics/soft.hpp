@@ -123,6 +123,7 @@ struct RegionReport {
     std::int32_t totalIterations = 0;
     double residual = 0.;
     std::int32_t rounds = 0;
+    std::vector<std::int32_t> roundIterations;
     bool topologyChanged = false;
     std::int64_t elements = 0, pieces = 0, nodes = 0, splitElements = 0, heldNodes = 0, fixedDofs = 0;
     double maxDisplacementMm = 0.;

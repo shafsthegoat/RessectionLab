@@ -375,7 +375,7 @@ struct Soft::Impl {
     }
 
     std::int64_t maxElements = 8000;
-    bool fullRebuild = false;
+    bool fullRebuild = false, fullRounds = false;
 
     // Slots belong to the resident topology, never the archive or floating point reductions. Clearing material
     // cannot join two old pieces or two old nodes. The first surviving child inherits its parent's slot.
@@ -1339,14 +1339,40 @@ struct Soft::Impl {
             values.ranks = &ranks;
             values.fixed = &S.fixed;
             values.reference = fullRebuild;
-            R.solver->setup(values, *pool);
+            R.solver->setup(values, *pool, round > 0 && !fullRounds && !fullRebuild);
             rep.setupMs += now_ms() - tSetup;
             // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
             std::vector<const std::vector<double>*> history;
             if (!round)
                 for (const auto& h : R.history) history.push_back(&h);
-            const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool);
+            // Contact active set: activate penetrating rows, release rows that pull.
+            const auto update = [&](bool commit) {
+                bool changed = false;
+                for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                    const auto& e = S.contactEmb[c];
+                    if (e.piece < 0) continue;
+                    const auto& row = R.contacts[c];
+                    const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+                    double un = 0.;
+                    for (int k = 0; k < 8; ++k) {
+                        const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
+                        un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
+                    }
+                    const bool want = un + row.gap < 0.;
+                    if (want != static_cast<bool>(S.contactActive[c])) {
+                        if (!commit) return true;
+                        S.contactActive[c] = want;
+                        changed = true;
+                    }
+                }
+                return changed;
+            };
+            std::function<bool()> restart;
+            if (!fullRounds && !R.contacts.empty() && round + 2 < params.contactRounds)
+                restart = [&] { return update(false); };
+            const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool, restart);
             rep.iterations = result.iterations;
+            rep.roundIterations.push_back(result.iterations);
             rep.totalIterations += result.totalIterations;
             rep.residual = result.residual;
             rep.converged = result.converged;
@@ -1358,25 +1384,9 @@ struct Soft::Impl {
             rep.projectMs += result.projectMs;
             rep.cgMs += result.cgMs;
             rep.rounds = round + 1;
-            // Contact active set: activate penetrating rows, release rows that pull.
-            bool changed = false;
-            for (std::size_t c = 0; c < R.contacts.size(); ++c) {
-                const auto& e = S.contactEmb[c];
-                if (e.piece < 0) continue;
-                const auto& row = R.contacts[c];
-                const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-                double un = 0.;
-                for (int k = 0; k < 8; ++k) {
-                    const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
-                    un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
-                }
-                const bool want = un + row.gap < 0.;
-                if (want != static_cast<bool>(S.contactActive[c])) {
-                    S.contactActive[c] = want;
-                    changed = true;
-                }
-            }
-            if (!changed) break;
+            if (!update(true)) break;
+            // A converged linear solve for a stale active set is not a converged contact step.
+            rep.converged = false;
         }
         // Reactions (the matrix-free operator: exact, and only needed for the Dirichlet rows).
         if (!R.dirichlet.empty()) {
@@ -1590,6 +1600,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
     }
     const auto& affine = scene_->affine();

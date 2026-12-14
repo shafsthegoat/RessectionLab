@@ -1293,6 +1293,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["region"] = r.region; d["solved"] = r.solved; d["converged"] = r.converged;
                 d["iterations"] = r.iterations; d["totalIterations"] = r.totalIterations; d["residual"] = r.residual;
                 d["rounds"] = r.rounds; d["topologyChanged"] = r.topologyChanged; d["elements"] = r.elements;
+                d["roundIterations"] = r.roundIterations;
                 d["pieces"] = r.pieces; d["nodes"] = r.nodes; d["splitElements"] = r.splitElements;
                 d["heldNodes"] = r.heldNodes; d["fixedDofs"] = r.fixedDofs; d["maxDisplacementMm"] = r.maxDisplacementMm;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);

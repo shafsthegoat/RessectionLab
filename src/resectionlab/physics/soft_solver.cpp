@@ -578,6 +578,31 @@ struct Solver::Impl {
                     for (int k = 0; k < 9; ++k) v[k] += (*nm)[n][static_cast<std::size_t>(k)];
             }
         });
+    }
+
+    // Save the rank-free blocks a round will touch, before scattering any rank. Restoring them instead of
+    // subtracting old penalties preserves the summation order even for overlapping, very stiff constraints.
+    std::vector<std::pair<int, M3>> fineBase;
+    std::vector<std::pair<int, Mat24>> coarseBase;
+
+    void ranks0(bool reuse) {
+        Level& L = levels[0];
+        if (reuse)
+            for (const auto& [slot, block] : fineBase)
+                std::copy_n(block.data(), 9, L.val.data() + 9 * slot);
+        fineBase.clear();
+        coarseBase.clear();
+        std::vector<std::uint8_t> saved(L.pieces.size());
+        for (const auto& rk : *values.ranks) {
+            if (rk.piece < 0 || saved[rk.piece]) continue;
+            saved[rk.piece] = 1;
+            for (int k = 0; k < 64; ++k) {
+                const auto slot = L.slot[64 * rk.piece + k];
+                auto& block = fineBase.emplace_back();
+                block.first = slot;
+                std::copy_n(L.val.data() + 9 * slot, 9, block.second.data());
+            }
+        }
         for (const auto& rk : *values.ranks) {
             if (rk.piece < 0) continue;
             const auto p = static_cast<std::size_t>(rk.piece);
@@ -674,6 +699,19 @@ struct Solver::Impl {
                 }
             }
         });
+    }
+
+    void ranks1() {
+        Level& F = levels[0];
+        Level& C = levels[1];
+        const auto& fixed = *values.fixed;
+        std::vector<std::uint8_t> saved(C.pieces.size());
+        for (const auto& rk : *values.ranks) {
+            if (rk.piece < 0) continue;
+            const auto q = F.pieceC[rk.piece];
+            if (!saved[q]) coarseBase.emplace_back(q, C.A[q]);
+            saved[q] = 1;
+        }
         for (const auto& rk : *values.ranks) {
             if (rk.piece < 0) continue;
             const auto p = static_cast<std::size_t>(rk.piece);
@@ -893,7 +931,7 @@ void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::in
     I.ready = !I.levels.front().pieces.empty();   // push_back may have invalidated L0
 }
 
-void Solver::setup(const Values& values, Pool& pool) {
+void Solver::setup(const Values& values, Pool& pool, bool ranksOnly) {
     auto& I = *impl_;
     I.values = values;
     const auto& fixed = *values.fixed;
@@ -912,11 +950,18 @@ void Solver::setup(const Values& values, Pool& pool) {
         for (std::size_t p = 0; p < L0.pieces.size(); ++p)
             for (auto n : L0.pieces[p])
                 for (int i = 0; i < 3; ++i) I.pieceFixed[p] = I.pieceFixed[p] || fixed[3 * static_cast<std::size_t>(n) + static_cast<std::size_t>(i)];
-    I.assemble0(pool);
+    if (ranksOnly) {
+        for (const auto& [q, base] : I.coarseBase) I.levels[1].A[q] = base;
+    } else {
+        I.assemble0(pool);
+    }
+    I.ranks0(ranksOnly);
     I.jacobi(L0, true, pool);
     for (std::size_t l = 1; l < I.levels.size(); ++l) {
-        if (l == 1) I.galerkin1(pool);
-        else I.galerkin(l - 1, pool);
+        if (l == 1) {
+            if (!ranksOnly) I.galerkin1(pool);
+            I.ranks1();
+        } else I.galerkin(l - 1, pool);
         I.assemble_explicit(I.levels[l], pool);
         I.jacobi(I.levels[l], false, pool);
     }
@@ -931,7 +976,7 @@ void Solver::apply(const std::vector<double>& x, std::vector<double>& y, Pool& p
 
 SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
-                          Pool& pool) {
+                          Pool& pool, const std::function<bool()>& restart) {
     auto& I = *impl_;
     SolveReport out;
     out.levels = static_cast<std::int32_t>(I.levels.size());
@@ -1093,6 +1138,9 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                 going = going || active[c];
             }
             if (!going) break;
+            // An intermediate iterate may already disprove the assumed contact set. Only the caller
+            // can discard that system. A stable set always runs to the requested residual.
+            if (restart && (iteration == 2 || iteration == 6 || iteration == 12) && restart()) break;
             precondition();
             std::vector<double> rzNew;
             comp_sums(r, z, rzNew);

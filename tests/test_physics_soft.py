@@ -861,3 +861,14 @@ def test_real_start_tick_times(half):
               f'{int(np.median(run["iterations"]))} max {max(run["iterations"])}; tick after a cut {1e3 * run["cut"]:.1f} ms '
               f'({cut["splitElements"]} split, PCG {cut["iterations"]}, levels {cut["levels"]}, stages: '
               + ', '.join(f'{n} {v:.1f}' for n, v in cut['ms'].items()) + f'); load {os.getloadavg()[0]:.2f}')
+
+
+def test_last_round_contact_change_is_counted_as_unconverged():
+    world, soft = coupon()
+    declare_all(soft, (8, 8, 8))
+    soft.set_parameters({'contactRounds': 1})
+    soft.set_contacts('brain', np.array([[4., 4., 8.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
+    world.tick()
+    report = soft.report('brain')
+    assert report['roundIterations'] == [0]  # zero RHS until the row activates
+    assert not report['converged'] and report['unconvergedTicks'] == 1

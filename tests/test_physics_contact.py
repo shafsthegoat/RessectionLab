@@ -563,3 +563,28 @@ def test_native_pial_rows_reach_the_stream_as_the_dense_moved_vertex_list():
     buffer = fields.buffer(stream.PIAL_POSITIONS)
     np.testing.assert_array_equal(buffer, np.concatenate((rows([2], .5), rows([4, 9], 1.))))
     assert not fields.unsupported
+
+
+def test_contact_rounds_match_full_solves_and_are_worker_independent(monkeypatch):
+    def run(path, workers, reverse):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        world, centre = soft_world()
+        world.soft.set_parameters({'workers': workers, 'permuteTasks': reverse})
+        move(world, 'right', centre - [0., 0., 1.5], speed=5.)
+        steps, iterations = [], 0
+        for _ in range(24):
+            world.tick()
+            r = world.soft.report('brain')
+            assert r['converged'] and r['residual'] <= 1e-8
+            assert len(r['roundIterations']) == r['rounds']
+            iterations += sum(r['roundIterations'])
+            steps.append(world.soft.nodes('brain')['u'])
+        return world.snapshot(), steps, iterations
+
+    _, full, baseline = run('soft-contact-rounds', 4, False)
+    snapshot, steps, iterations = run('', 4, False)
+    assert iterations < baseline
+    for actual, expected in zip(steps, full):
+        assert np.linalg.norm(actual - expected) <= 1e-6 * np.linalg.norm(expected)
+    for workers, reverse, path in ((1, False, ''), (2, False, ''), (4, True, ''), (4, False, 'soft-full-rebuild')):
+        assert run(path, workers, reverse)[0] == snapshot

@@ -31,6 +31,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -88,14 +89,15 @@ public:
     bool ready() const;
 
     // Assemble the operator and the preconditioner for ``values`` (kept by pointer until the next setup).
-    void setup(const Values& values, Pool& pool);
+    // For later rounds of this tick only the ranks change.
+    void setup(const Values& values, Pool& pool, bool ranksOnly = false);
     // y = A x (all dofs, fixed ones included as given).
     void apply(const std::vector<double>& x, std::vector<double>& y, Pool& pool) const;
     // Solve A x = b on the free dofs, x holding the initial guess and the fixed values; ``history`` holds recent
     // solutions (same numbering), newest first.
     SolveReport solve(const std::vector<double>& b, std::vector<double>& x,
                       const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
-                      Pool& pool);
+                      Pool& pool, const std::function<bool()>& restart = {});
 
     struct Impl;
 
