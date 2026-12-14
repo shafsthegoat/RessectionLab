@@ -326,6 +326,8 @@ py::object frame_dict(const std::shared_ptr<const Frame>& f) {
     if (!f) return py::none();
     py::dict d;
     d["revision"] = f->revision;
+    d["serial"] = f->serial;
+    d["control"] = f->control;
     d["worldTicks"] = f->worldTicks;
     d["simSeconds"] = f->simSeconds;
     py::list hands;
@@ -616,6 +618,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
             }
             return frame_dict(f);
         }, py::arg("after_revision"), py::arg("timeout_s") = 1.)
+        .def("wait_serial", [](const Runner& r, std::uint64_t after, double timeout_s) {
+            std::shared_ptr<const Frame> f;
+            {
+                py::gil_scoped_release release;
+                f = r.wait_serial(after, timeout_s);
+            }
+            return frame_dict(f);
+        }, py::arg("after_serial"), py::arg("timeout_s") = 1.)
         .def("snapshot", [](Runner& r) {
             std::string bytes;
             {

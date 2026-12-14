@@ -62,6 +62,16 @@ TickResult World::tick() {
     return result;
 }
 
+TickResult World::flush() {
+    TickResult result;
+    result.ticks = clock_.ticks;
+    result.simSeconds = clock_.seconds();
+    result.outcomes = std::move(pending_.outcomes);
+    result.events = std::move(pending_.events);
+    pending_ = HandsOutput();
+    return result;
+}
+
 void World::publish(Publication& out, std::uint64_t revision, bool full) {
     for (auto& family : families_) family->publish(*this, out, revision, full);
 }

@@ -61,6 +61,8 @@ HandView view_of(const Hand& hand, int slot);
 // One published tick: immutable once published, shared by every reader.
 struct Frame {
     std::uint64_t revision = 0;   // runner ticks so far (monotonic across resets)
+    std::uint64_t serial = 0;     // publication count: also advances for a control frame (no tick ran)
+    bool control = false;         // published by the command batch of a paused runner or a reset, not by a tick
     std::uint64_t worldTicks = 0; // the world clock (returns to the baseline's on reset)
     double simSeconds = 0.;
     std::array<HandView, 2> hands;
@@ -99,6 +101,9 @@ public:
     std::shared_ptr<const Frame> frame() const;
     // Blocks until a frame newer than ``after_revision`` exists, the runner stopped, or the timeout passed.
     std::shared_ptr<const Frame> wait_frame(std::uint64_t after_revision, double timeout_s) const;
+    // Like ``wait_frame`` but on the publication serial, which a control frame (a command batch applied while paused,
+    // or a reset) also advances: a paused runner reports a pause's cancellations and a reset's restored hands.
+    std::shared_ptr<const Frame> wait_serial(std::uint64_t after_serial, double timeout_s) const;
     // Every field change published since the last call, coalesced per field (the newest row of each key); the first
     // call returns each field in full. Thread safe; holds the tick for the time of a pointer swap at most.
     std::vector<FieldDelta> take_fields();
@@ -129,7 +134,8 @@ private:
     void loop();
     bool apply(std::vector<Item>& items);   // returns true on stop
     void run_tick();
-    void publish(std::shared_ptr<const Frame> frame);
+    void publish(std::shared_ptr<Frame> frame);
+    void publish_control();
     void publish_fields(std::uint64_t revision, bool full);
     double since_start(clock::time_point t) const;
 
@@ -162,6 +168,7 @@ private:
     clock::time_point start_, anchor_, pause_start_;
     std::uint64_t anchor_revision_ = 0;
     std::int64_t last_applied_ = 0;
+    std::uint64_t serial_ = 0;   // the tick thread's (or the stepping caller's) publication count
 
     std::atomic<bool> paused_{false}, running_{false};
     std::atomic<std::uint64_t> revision_{0}, thread_id_{0};

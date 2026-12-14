@@ -179,7 +179,7 @@ void Runner::loop() {
 }
 
 bool Runner::apply(std::vector<Item>& items) {
-    bool stop = false;
+    bool stop = false, restored = false;
     for (auto& item : items) {
         if (item.snapshot) {
             item.snapshot->set_value(world_->snapshot());
@@ -218,11 +218,17 @@ bool Runner::apply(std::vector<Item>& items) {
             case Command::Kind::Stop: stop = true; break;
         }
         last_applied_ = item.seq;
-        std::lock_guard<std::mutex> lock(log_mu_);
-        log_.push_back({revision_.load(), item.seq, c});
-        stats_.commands += 1;
-        stats_.resets += reset;
+        {
+            std::lock_guard<std::mutex> lock(log_mu_);
+            log_.push_back({revision_.load(), item.seq, c});
+            stats_.commands += 1;
+            stats_.resets += reset;
+        }
+        restored = restored || reset;
     }
+    // No tick follows a batch applied while paused (or after a reset that left the runner paused): report its
+    // results and the restored hands in a control frame.
+    if (!stop && (paused_ || restored)) publish_control();
     return stop;
 }
 
@@ -250,6 +256,7 @@ void Runner::run_tick() {
     frame->tickStartWall = since_start(t0);
     frame->tickEndWall = since_start(t1);
     frame->paused = paused_;
+    frame->serial = ++serial_;
     {
         std::lock_guard<std::mutex> lock(log_mu_);
         stats_.ticks = revision;
@@ -264,7 +271,24 @@ void Runner::run_tick() {
     publish(std::move(frame));
 }
 
-void Runner::publish(std::shared_ptr<const Frame> frame) {
+void Runner::publish_control() {
+    TickResult flushed = world_->flush();
+    auto frame = std::make_shared<Frame>();
+    frame->revision = revision_.load();
+    frame->control = true;
+    frame->worldTicks = flushed.ticks;
+    frame->simSeconds = flushed.simSeconds;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) frame->hands[slot] = view_of(world_->hands().hand[slot], slot);
+    frame->outcomes = std::move(flushed.outcomes);
+    frame->events = std::move(flushed.events);
+    frame->lastAppliedInputSeq = last_applied_;
+    frame->tickStartWall = frame->tickEndWall = since_start(clock::now());
+    frame->paused = paused_;
+    frame->serial = ++serial_;
+    publish(std::move(frame));
+}
+
+void Runner::publish(std::shared_ptr<Frame> frame) {
     {
         std::lock_guard<std::mutex> lock(frame_mu_);
         frame_ = std::move(frame);
@@ -298,6 +322,14 @@ std::shared_ptr<const Frame> Runner::wait_frame(std::uint64_t after_revision, do
     const auto timeout = std::chrono::duration_cast<clock::duration>(
         std::chrono::duration<double>(std::max(0., std::min(timeout_s, 86400.))));
     frame_cv_.wait_for(lock, timeout, [&] { return (frame_ && frame_->revision > after_revision) || stopped_; });
+    return frame_;
+}
+
+std::shared_ptr<const Frame> Runner::wait_serial(std::uint64_t after_serial, double timeout_s) const {
+    std::unique_lock<std::mutex> lock(frame_mu_);
+    const auto timeout = std::chrono::duration_cast<clock::duration>(
+        std::chrono::duration<double>(std::max(0., std::min(timeout_s, 86400.))));
+    frame_cv_.wait_for(lock, timeout, [&] { return (frame_ && frame_->serial > after_serial) || stopped_; });
     return frame_;
 }
 

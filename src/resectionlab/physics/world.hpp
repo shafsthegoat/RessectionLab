@@ -72,6 +72,9 @@ public:
     bool cancel_goal(int slot, std::int64_t input_seq, const std::string& reason);
 
     TickResult tick();
+    // The outcomes and goal events of commands applied since the last tick, handed out without ticking (a paused
+    // runner reports a pause's cancellations at once). The clock does not move.
+    TickResult flush();
 
     std::string snapshot() const;
     void restore(const std::string& bytes);   // all or nothing: a refused archive leaves the world as it was
