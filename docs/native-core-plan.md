@@ -1,5 +1,46 @@
 # Resident native core for the 40 Hz rehearsal
 
+## The resident world of December 14 (`_physics_cpp`)
+
+The Sandbox goal of December 14, 2026 requires zero Python inside the complete physics tick. The Python tick enters
+4,671 functions per idle tick and 16,460 per cutting tick on the prepared PTNT_9458 start
+(`scripts/native_tick_trace.py`), and across the real tool matrix it executes 1,115 functions of 64 modules, about
+18,500 source lines. Moving stages one at a time inside that tick (the December 12 design below) reached 4 to 14 %
+native share and cannot reach zero, so the Sandbox gets one resident world instead:
+
+* **One owner.** `resectionlab._physics_cpp` (`src/resectionlab/physics/`, built by
+  `python -m resectionlab.build_physics_native`) owns every mutable physical quantity and its own tick thread. Its
+  physics translation units include no Python header and reference no Python symbol (checked at build); only the
+  binding does. Python posts commands to a mailbox and reads published frames: I/O and thin bindings only.
+* **A versioned path, not a faster copy.** The world implements the laws of the Sandbox configuration
+  (`desktop/src/integrated-configuration.json` and the intact start's declarations) in its own deterministic
+  arithmetic. It does not reproduce the Python engine's state ids; the Python engine is unchanged, replays every old
+  recording, and is the reference each ported law is compared with (discrete outcomes exactly, continuous ones within
+  a declared tolerance, differences reviewed). A native recording is the baseline snapshot plus the command log with
+  the tick at which each command was applied; replay must give the same digest.
+* **One tick.** Commands drained at the tick boundary, hands left then right, then the families in a fixed order, then
+  the clock: exactly one period of 1/40 s, never shortened, skipped or rescaled. Pause freezes simulated time, Resume
+  re-anchors pacing, Reset restores the retained baseline snapshot.
+* **Publication.** After each tick the world publishes immutable frames and changed field ranges that the existing
+  stream writer encodes ([episode stream contract](episode-stream-contract.md)); the tick never waits on a reader.
+
+| Unit | Laws ported (Python reference, executed lines) | State |
+| --- | --- | --- |
+| U0 foundation | scene, clock, hands and goal handling (`surgical_episode_loop.Goal`, `steer_pose`), tick thread, mailbox, pause/resume/reset, snapshot, digest, binding | in progress |
+| U1 contact | tool envelopes, occupancy, contact-limited motion, refusals, stationary instruments, injury booking (`surgical_engine` substep and effect paths, `surgical_world_clock`, `surgical_motion`, `surgical_occupancy`, `surgical_tool_profiles`; about 3,600) | not started |
+| U2 removal | sub-cell removal field, flat CUSA tip revision 3, pia-clipped material boundary, suction acquisition (`surgical_cusa_flat_tip`, `surgical_cusa_v4`, `surgical_removal_field`, `surgical_material_boundary`; about 2,000) | not started |
+| U3 mechanics | Hex8 revision 4 with persistence, tube and passive contact, pial boundary, holds and traction, coupling seam (`surgical_tissue_mechanics_v3/v4`, `surgical_passive_contact`, `surgical_pial_boundary`, `surgical_suction_traction`; about 4,500) | not started |
+| U4 vessels and membranes | rods, lumen, wounds, the current bleeding law, arachnoid (`surgical_vessel_*`, `surgical_vascular_graph`, `surgical_membranes`; about 1,800) | not started |
+| U5 fluid and shift | fluid law 4, irrigation, aspiration, debris, brain shift (`surgical_fluid_hydrostatic`, `surgical_fluid_container`, `surgical_brain_shift`, `surgical_effects`; about 2,900) | not started |
+| U6 exposure, bone, heat | scalp, bone and dura bodies, the current drill and kerf laws, bipolar heat (`surgical_operative_exposure`, `surgical_drilling_v2`, `surgical_bipolar_thermal`; about 1,300 plus the intact opening) | not started |
+| U7 the app on the native world | the bridge's episode on the runner, every published field, save and reopen, the tracing gate and the speed gates in the real app | not started |
+
+Phases 2 to 5 of the goal then replace laws inside this world (free cuts and grasps, gravity and dynamics, bone,
+the wet field), each as a versioned declaration.
+
+The sections below are the December 12 design for moving ownership stage by stage inside the Python tick. The
+material-field ownership built from it stays in use by the Python engine; its remaining units are not pursued.
+
 Written on December 12, 2026 as the hand-over for native ownership of state, when the real-time engine branch
 was closed. The unit table records the material field work built since that closeout.
 Evidence paths of the form `testcases/outputs/surgical-sandbox-20261210/...`
