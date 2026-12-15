@@ -9,6 +9,7 @@ import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
 import type {InteractivePlanningOverlay} from './interactive-planning-data';
 import {startTransition,useEffect,useMemo,useRef,useState} from 'react';
+import {flushSync} from 'react-dom';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import type {ViewerVolume} from './viewer/contracts';
 import type {Point3} from './viewer/coordinates';
@@ -625,7 +626,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     };
     let clockAt=0;
     owner.run=new EpisodeRun({api,base:r.view,measure,sandbox:c.sandbox!==false,
-      onView:view=>showEpisodeView(owner,view),
+      onView:(view,_pose,motionOnly)=>showEpisodeView(owner,view,undefined,motionOnly),
       onControl:event=>{
         if(!ownsEpisode(owner))return;
         liveDetail('surgical-episode-control',{episodeId:owner.run.id,...event,at:performance.now()});
@@ -707,7 +708,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     owner.ended=owner.run.run(source.caseHash,backendResult.current?.view.stateId??r.view.stateId,r.practiceEpisode.episodeId).then(summary=>finishEpisode(owner,summary));
     return owner;
   }
-  function showEpisodeView(owner:EpisodeOwner,view:SurgicalView,queuedAt?:number){
+  function showEpisodeView(owner:EpisodeOwner,view:SurgicalView,queuedAt?:number,motionOnly=false){
     if(!ownsEpisode(owner))return;
     if(owner.endpoint||owner.run.finished)return;
     const episodeDisplay=view.episodeDisplay;
@@ -743,7 +744,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     document.dispatchEvent(new CustomEvent('surgical-accepted-field',{detail:{loopId:owner.run.id,quantum:episodeDisplay?.revision??0,
       stateId:view.stateId,view,receivedAt:handedAt,handedAt,queuedUnit:ordered&&queuedAt!==undefined}}));
     const displayed=current.current.result?.view.episodeDisplay;
-    if(episodeGeometryPending(displayed,episodeDisplay??null))setDesiredResult(next);
+    // A resident motion update can finish before the next refresh in the
+    // IPC task. Do not force React work for changed topology, liquid or
+    // successors dequeued inside an install callback.
+    if(ordered&&motionOnly&&queuedAt===undefined)flushSync(()=>setDesiredResult(next));
+    else if(episodeGeometryPending(displayed,episodeDisplay??null))setDesiredResult(next);
     else startTransition(()=>setDesiredResult(next));
     measureEpisodeField('view-handoff',handedAt,{episodeId:owner.run.id,revision:episodeDisplay?.revision});
   }

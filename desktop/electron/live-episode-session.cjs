@@ -1702,6 +1702,7 @@ async function sandboxSession(ctx) {
   };
 
   // ---- the engine's view (requestView) ----
+  const capturedHeaps = new Set();
   const viewDigest = async (label, fields = ['removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1']) => {
     const view = await phase('probe', null, () => js(`window.__sandboxSession.view(${q(fields)})`));
     const row = {label, at: await now(), ms: view.ms ?? null, error: view.error ?? null, stateId: view.stateId ?? null, revision: view.revision ?? null,
@@ -1709,6 +1710,18 @@ async function sandboxSession(ctx) {
       holds: Object.fromEntries(Object.entries(view.holds ?? {}).map(([k, v]) => [k, v.length])), viewKeys: view.viewKeys ?? null,
       native: view.native ? {digest: view.native.digest, baselineDigest: view.native.baselineDigest, ticks: view.native.ticks, placed: view.native.placed?.length ?? 0, fluidLedger: view.native.fluidLedger} : null};
     out.persistenceViews.push(row);
+    // Explicit heap diagnostics only. Snapshotting stops the renderer and collects
+    // garbage, so never use this run for timings or for the memory-slope gate.
+    if (ctx.heapSnapshot && !ctx.resetCycles) {
+      const site = label.startsWith('after reset ') ? 'after-reset' : label;
+      if (['baseline', 'leaving-A', 'back-at-A', 'after-reset'].includes(site) && !capturedHeaps.has(site)) {
+        capturedHeaps.add(site);
+        out.heapDiagnostics = true;
+        row.beforeSnapshot = await ctx.heapUsage?.();
+        await ctx.heapSnapshot(site);
+        row.afterSnapshot = await ctx.heapUsage?.();
+      }
+    }
     note('view', label, view.error ?? `${row.removedCells} cells, ${row.removedSubSamples} sub-samples, holds ${JSON.stringify(row.holds)}, liquid ${row.fluidMm3}, ${Math.round(row.ms)} ms`);
     return view.error ? null : {...view, removed: view.removed ?? [], clockS: (await ui())?.clock ?? null};
   };

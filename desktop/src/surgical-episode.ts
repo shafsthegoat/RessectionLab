@@ -900,6 +900,16 @@ export function episodeWall(value:unknown):EpisodeWall|undefined{
   return meta as unknown as EpisodeWall;
 }
 
+// Keep this getter outside view(). Its closure must not share that method's
+// context with the comparison against `last`: each old view can own a full
+// keyed wall. A late reader needs only this revision and the static metadata.
+function lazyNativeWall(meta:EpisodeWall,buffer:FieldBuffer,digest:string):MaterialBoundaryView{
+  const {wallRowWords,wallLayout,...packet}=meta;
+  let full:MaterialBoundaryRow[]|undefined;
+  return {...packet,bandDigest:digest,
+    get rows(){return full??=new EpisodeMaterialWall(meta).view(buffer,digest).rows;}};
+}
+
 /** Keyed wall rows on the binary lane. The wall's own revision identifies the captured geometry. */
 export class EpisodeMaterialWall {
   private last:{buffer:FieldBuffer;rows?:MaterialBoundaryRow[];digest:string;view:MaterialBoundaryView}|null=null;
@@ -921,9 +931,7 @@ export class EpisodeMaterialWall {
       const meta=this.meta,deleted=new Set(rec.deleted),drop=Array.from(deleted);
       const delta=new EpisodeMaterialWall(meta).view({field:buffer.field,width,revision:rec.revision,
         rows:rec.keys!.length,data:rec.data!,keys:rec.keys!},digest);
-      let full:MaterialBoundaryRow[]|undefined;
-      const view={...staticPacket,subSamplesPerAxis:n,bandDigest:digest,
-        get rows(){return full??=new EpisodeMaterialWall(meta).view(buffer,digest).rows;}};
+      const view=lazyNativeWall(meta,buffer,digest);
       nativeBandEdits.set(view,{base:last.digest,rows:buffer.rows,set:delta.rows.filter(r=>!deleted.has(r[0])),drop});
       this.last={buffer,digest,view};
       return view;

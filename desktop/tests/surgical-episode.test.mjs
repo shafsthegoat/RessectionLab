@@ -419,16 +419,16 @@ test('a run: goals and acknowledgements to the mailbox, views from applied field
 });
 
 function episodeFixture(baseExtra={}){
-  const posted=[],outcomes=[],views=[],consumed=[];
+  const posted=[],outcomes=[],views=[],consumed=[],immediate=[];
   let event,stream,finish;
   const base={stateId:'s0',removed:[],slots:{right:{instrument:'cusa',active:true,inserted:true,position:[0,0,0],quaternion:[0,0,0,1]}},...baseExtra};
   const api={surgicalEpisode:()=>new Promise(resolve=>{finish=resolve;}),
     episodeInput:async args=>{posted.push(args);return {episodeId:args.episodeId,accepted:true,inputSeq:posted.length};},
     episodeFieldConsumed:async args=>{consumed.push(args.revision);return true;},
     onEvent:cb=>{event=cb;return()=>{};},onStream:cb=>{stream=cb;return()=>{};}};
-  const run=new EpisodeRun({api,base,id:'episode-t',onView:view=>views.push(view),onPose:()=>{},onGoal:e=>outcomes.push(e)});
+  const run=new EpisodeRun({api,base,id:'episode-t',onView:(view,_,motion)=>{views.push(view);immediate.push(motion);},onPose:()=>{},onGoal:e=>outcomes.push(e)});
   const done=run.run('case','s0','branch');
-  return {run,posted,outcomes,views,consumed,field:frame=>stream(frame),
+  return {run,posted,outcomes,views,consumed,immediate,field:frame=>stream(frame),
     event:live=>event({id:'episode-t',event:'live',live}),
     pose:(revision,seq,flags=2,instrument='cusa',position=[0,0,0])=>stream(poseFrame(revision,seq,position,revision/40,{flags,instrument})),
     goal:(revision,setSeq,goal,status='done',outcomeClass='accepted')=>event({id:'episode-t',event:'live',live:
@@ -977,7 +977,8 @@ test('native units before started and during a cut install in order, one credit 
     assert.equal(f.run.unitInstalled(f.views[1]),false);
     assert.equal(f.run.unitInstalled(f.views[0]),true);
     assert.equal(f.run.unitInstalled(f.views[0]),false);
-    f.field(nativeUnit(4,3,[]));
+    f.field(nativeUnit(4,3,[pialRecord(4,[[1,2,3,4]])]));
+    assert.deepEqual(f.immediate,[false,false,true]);
     assert.equal(f.run.unitInstalled(f.views[1]),true);
     assert.equal(f.run.unitInstalled(f.views[2]),true);
     f.run.displayReady(f.views[0]);
@@ -1005,4 +1006,25 @@ test('ordered delivery rejects unequal ticks, an unannounced stream, gaps in the
       assert.match(f.run.failed,match);
     }finally{await f.stop();}
   }
+});
+
+test('a lazy native wall does not retain the chain of earlier keyed buffers',async()=>{
+  const {queryObjects}=await import('node:v8');
+  class OldWall {}
+  const meta=episodeWall({wordBits:32,pialDistanceQuantumMm:.001,uncutDistanceQuantumMm:.004,subSamplesPerAxis:4,
+    nativeCutFront:1,materialBoundary:'pia-clipped-v2',schema:'resectionlab.material-boundary-view.v2',
+    declaration:{materialBoundary:'pia-clipped-v2'},wallLayout:'material-mask-v1',wallRowWords:35});
+  const consumer=new EpisodeFieldConsumer(),wall=new EpisodeMaterialWall(meta);
+  function advance(revision){
+    const data=new Uint32Array(35);data[0]=7|65536|131072;data[19]=revision;
+    consumer.take({revision,base:revision-1,records:[{field:6,op:revision===1?0:2,width:35,rows:1,base:revision-1,revision,
+      keys:Int32Array.of(11),deleted:new Int32Array(),data}]});
+    const buffer=consumer.buffers.get(6);
+    if(revision<=12)Object.setPrototypeOf(buffer,OldWall.prototype);
+    return wall.view(buffer,'wall-'+revision);
+  }
+  for(let i=1;i<=14;i++)advance(i);
+  assert.equal(queryObjects(OldWall,{format:'count'}),0);
+  const current=wall.view(consumer.buffers.get(6),'wall-14');
+  assert.equal(Buffer.from(current.rows[0][4],'base64')[0],14);
 });

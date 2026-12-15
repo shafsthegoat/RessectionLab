@@ -1430,6 +1430,13 @@ turn and invokes `onUnitInstalled`. This callback can release the next view
 before GPU submission. Only the matching completed fence invokes the existing
 display-ready callback. The two callbacks must remain independent.
 
+After launch, a head unit changing only resident pial positions,
+deformation or rigid bodies can run React's update synchronously in
+the IPC task. Queued views, liquid and topology still use normal React
+scheduling. A keyed cut's lazy full-wall getter must capture only its
+own buffer, digest, row cache and static metadata. Sharing a closure
+context with the previous wall comparison can retain all older walls.
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view

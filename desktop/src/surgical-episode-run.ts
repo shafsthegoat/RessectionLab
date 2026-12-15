@@ -6,7 +6,7 @@
 import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type EpisodeInputEffect,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
-import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_WOUNDS} from './surgical-state-stream.ts';
+import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import {indexNativeDisplacements,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
@@ -81,7 +81,7 @@ export class EpisodeRun {
   private readonly offs:Array<()=>void>=[];
   private readonly api:EpisodeApi;
   private readonly base:SurgicalView;
-  private readonly onView:(view:SurgicalView,pose:AcceptedPose|null)=>void;
+  private readonly onView:(view:SurgicalView,pose:AcceptedPose|null,motionOnly:boolean)=>void;
   private readonly onPose:(pose:AcceptedPose)=>void;
   private readonly onGoal:(event:EpisodeGoalEvent)=>void;
   private readonly onControl?:(event:EpisodeControlEvent)=>void;
@@ -94,7 +94,7 @@ export class EpisodeRun {
   /** A discarded run applies nothing to the display: its remaining FIELD frames are only acknowledged until it ends. */
   discarded=false;
   private readonly sandbox:boolean;
-  constructor(options:{api:EpisodeApi;base:SurgicalView;sandbox?:boolean;onView:(view:SurgicalView,pose:AcceptedPose|null)=>void;onPose:(pose:AcceptedPose)=>void;
+  constructor(options:{api:EpisodeApi;base:SurgicalView;sandbox?:boolean;onView:(view:SurgicalView,pose:AcceptedPose|null,motionOnly:boolean)=>void;onPose:(pose:AcceptedPose)=>void;
     onGoal:(event:EpisodeGoalEvent)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
     this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onControl=options.onControl;this.onEffects=options.onEffects;
     this.id=options.id??'surgical-'+crypto.randomUUID();
@@ -575,7 +575,7 @@ export class EpisodeRun {
     else this.pendingFieldAt=unit.at;
     // Geometry refreshes and the wall digest ride the next complete unit.
     if(this.orderedUnits&&!frame)return;
-    let acknowledgement:number|undefined,cut=false;
+    let acknowledgement:number|undefined,cut=false,motionOnly=false;
     if(frame){
       try{
       const started=performance.now(),message=decodeEpisodeField(frame,this.wallWidth);
@@ -629,6 +629,8 @@ export class EpisodeRun {
           this.meter.appliedField(taken.revision,performance.now(),this.consumer.buffers.get(FIELD_MATERIAL_WALL)?.revision);
           if(corticalJsonChanged||taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
         }
+        motionOnly=!!unit&&!first&&taken.changed.length>0&&taken.changed.every(field=>
+          field===FIELD_PIAL_POSITIONS||field===FIELD_DEFORMATION||field===FIELD_RIGID_BODIES);
         cut=this.nativeFront&&(taken.changed.includes(FIELD_MATERIAL_WALL)||taken.changed.includes(FIELD_REMOVED));
         if(!this.finished&&!message.final)acknowledgement=taken.revision;
       }
@@ -661,7 +663,7 @@ export class EpisodeRun {
     // native writers can still supersede a cut and expect a decoder ack.
     const waitForDisplay=this.log.started.engine==='native'&&(!cut||this.log.started.fenceCutFields===true);
     if(!unit&&acknowledgement!==undefined)this.pendingDisplayAck=waitForDisplay?acknowledgement:null;
-    this.onView(view,pose);
+    this.onView(view,pose,motionOnly);
     if(!unit&&!waitForDisplay&&acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
     if(frame)measureEpisodeField('field-flush',flushStarted,{episodeId:this.id,revision:frame.seq,bytes:frame.bytes.byteLength});

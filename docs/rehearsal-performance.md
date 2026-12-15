@@ -9282,3 +9282,59 @@ later settled FIELD. In w2 one cut took 1462.7 ms from command consumption
 until removal. Use **one install credit** by default. It minimizes the
 queue and had the shortest cut p95. All windows fail the move and cut
 targets. These short runs are diagnostic.
+
+###### Synchronous motion and retained cut rows
+
+A second admission experiment forced React to install every incoming
+head unit in its IPC task. Hidden native 1440 × 900, steps a–e,
+76 s requested, one credit, load 2.94 → 3.75, swap 1901 MiB (indicative).
+30.52 sends/s, mean 1.311 ticks/send, occupancy 2430/755. Held
+177/3395 frames, wait 12.1/29.6/167.4 ms p50/p95/max, steady 0/28,
+13.1/13.7 ms. Stale 176/3372, older wall 0/3372. Move 62.6/80.8 ms.
+Cut 177.3/1625.3 ms, including 0/1481.5 to effect, 27.6/169.5 to
+publication, 22.4/58.4 worker and 14.8/31.3 install. The worst complete
+fluid window fell to 26.6 FPS. Leave liquid, topology, launch, empty
+samples and dequeued work asynchronous. Keep immediate React admission
+only for updates to resident pial, deformation or rigid-body rows.
+The unchanged viewer and completed-frame checks still decide readiness.
+
+For the separate retention diagnostic add `--heap-snapshots` to the
+hidden session with `--steps a,b,c,d,e,f,g,j --duration 145` and no
+`--reset-cycles`. At the first baseline, leaving A, back at A and
+after Reset probes the verifier records Runtime.getHeapUsage before
+and after a renderer heap snapshot. These stop the renderer and force
+garbage collection. The session marks them as heap diagnostics.
+Do not use their timing or working-set slopes as gates.
+
+A native keyed wall delta keeps a lazy full-row getter for a late
+reader. That getter shared a V8 closure context with the comparison
+against the previous wall. Each previous wall contained its own
+getter. The resulting chain kept whole typed wall columns alive
+across hundreds of edits. A regression test marks twelve superseded
+buffers by prototype and counts reachable instances with V8, after
+two further edits clear the consumer bases. All twelve survived
+before the fix, zero after. The getter now closes over just the
+current buffer, static metadata, digest and its own row cache.
+
+Hidden native traces, 1440 × 900. Each cell gives used JS heap and
+backing storage after collection in MiB. Both runs are indicative.
+The repeat includes immediate admission for motion. Stroke outcomes
+can vary. This is a check of reachability across a return and Reset.
+
+| Run | Load / swap MiB | Baseline | Leaving A | Back at A | After Reset |
+| --- | --- | --- | --- | --- | --- |
+| retain | 4.10 → 3.59 / 1901 | 144 / 669 | 221 / 913 | 225 / 916 | 240 / 980 |
+| fixed | 3.43 → 5.15 / 1893 | 144 / 669 | 184 / 724 | 188 / 724 | 192 / 746 |
+
+For these same runs, trace one shortest strong path to each
+`JSArrayBufferData` larger than 0.15 MiB. Count paths containing both
+the rows getter and a Uint32Array data field in their last 25 edges.
+At the return there were 190 buffers (184.4 MiB) before and none
+after. Following Reset there were 227 (222.7 MiB) before and one
+(1.0 MiB) after. This is application retention. The units and held
+pose arrays exclusively retained under 0.01 MiB in either graph.
+Removing named harness, log, meter and stage-record references
+disconnected 22.5 and 23.9 MiB at the return. That estimate excludes
+shared objects. Transient JS allocations are substantial too. The
+return probe collected 592 → 225 and 676 → 188 MiB of used JS heap.
+These renderer snapshots do not measure worker heaps or GPU memory.
