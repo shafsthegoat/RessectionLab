@@ -1849,10 +1849,6 @@ app.on('browser-window-created', (_, win) => {
           await until(selected, 10000);
         };
         if (sessionMode) {
-          // The action verifier uses practicePerformance for findCompletion.
-          // Sandbox sessions already observe every frame and fence through
-          // EpisodeResponseMeter. Nobody reads a second full scene log here.
-          await js('if(globalThis.__resectionlabEpisode?.meter.native)window.practicePerformance.active=false');
           // One normal-speed MP4 of the whole window (never frame dumps). A recorded session is not a timed run.
           let video = null;
           if (sessionRecord) {

@@ -1708,6 +1708,7 @@ async function sandboxSession(ctx) {
   const retained = async () => ({
     mainProcess: process.memoryUsage(),
     ...await js(`({heap:performance.memory?{used:performance.memory.usedJSHeapSize}:null,at:performance.now(),
+      actionTraceFrames:window.practicePerformance?.frames.length??null,
       fields:globalThis.__resectionlabEpisode?.consumer.retainedFields??null,resources:window.__episodeHarness.resources??null})`),
   });
   const sampleMemory = async () => {
@@ -2108,6 +2109,11 @@ async function sandboxSession(ctx) {
     const clock = await alignRendererClock(js);
     await js(`window.__episodeHarness.clock=${q(clock)}`);
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
+    // The controls can say running before the episode receives started.
+    // Wait for the first accepted pose to identify native reliably. Only
+    // the action verifier uses practicePerformance for findCompletion.
+    // EpisodeResponseMeter continues to record every frame and fence.
+    await js(`if(globalThis.__resectionlabEpisode.log.started.engine==='native')window.practicePerformance.active=false`);
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay_(1500);
     out.environmentStart = environment();
