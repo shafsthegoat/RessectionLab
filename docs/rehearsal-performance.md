@@ -10010,3 +10010,16 @@ answer, g reported the same vessel. Neither the interaction nor cut
 latency gate passed. A next experiment would partition changing rim
 loops before surface extraction. Shorter physical travel to the first
 cut is a controls question and would change the experiment.
+
+###### Motion during contact with N4
+
+The same 120 s recorded cut check (1440, load 3.72 → 3.95, swap 88
+MiB, indicative) yielded only four A4 moves with contact rows for the
+moving hand both at the effect tick and one tick earlier. Join by
+episode and revision to the exact replay. Their p95 was 72.6 ms,
+including 2.0 to intent, 0.6 IPC, 28.4 mailbox, 6.6 tick and 35.0
+effect to fence (13.6 decode to pose admission, 3.2 submission and
+15.7 fence). The sample is small. It gives no basis for changing the
+control law. Replay reproduced all 4908 ticks, digest
+`eb1e195c9964c323a80a9c24428f0b6843ad24f24606afaf92ee44da6ea5930b`
+(replay launch load 3.77, sampled 9.29, swap 88 → 185 MiB, indicative).
