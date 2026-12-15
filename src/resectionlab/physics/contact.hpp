@@ -63,7 +63,7 @@ struct Coupling {
 Coupling coupling_of(const InstrumentEntry* entry);
 
 struct ContactParameters {
-    std::uint32_t lawRevision = 1;
+    std::uint32_t lawRevision = 1;      // 1 S5, 2 projected face areas, 3 finite projection
     double stiffToleranceMm = .05;    // sweep target for stiff penetration (the gate is 0.1 mm)
     double rowMarginMm = .5;          // soft rows for samples closer than this to a tool solid
     double searchMarginMm = 8.;       // rest-frame search radius of soft samples around the tool solids

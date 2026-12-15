@@ -999,7 +999,7 @@ def indentation_block(fast=False):
         top = 32.  # contact revision 2 integrates on exposed faces, half a sample above Q1's centres
         centre = np.array([24., 24., top])
         world = nat.World(scene, C.hands(right=('tool', centre + [0., 0., 1.])))
-        world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient, 'lawRevision': 2})
+        world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient, 'lawRevision': 3})
         world.soft.set_parameters({'maxElements': 40000, 'workers': WORKERS, 'lawRevision': 2})
         world.soft.declare('brain', centre, (half, half, half))
         C.place(world, 'right', centre - [0., 0., d])

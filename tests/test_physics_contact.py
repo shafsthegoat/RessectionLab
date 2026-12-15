@@ -866,3 +866,22 @@ def test_projected_face_rows_keep_the_flat_punch_rim_and_restore():
     assert world.contact.parameters()['lawRevision'] == 2
     world.tick()
     assert world.digest() == digest
+
+
+def test_distal_projection_does_not_extrude_a_reversed_handle_through_tissue():
+    # The handle points away from the field, like the proximal capsule of the
+    # recorded instrument at tick 315. It shares the footprint of a free tip.
+    tool = punch(2.)
+    tool['parts'].append(dict(a0=[0, 0, -30], a1=[0, 0, 0], b0=[0, 0, -130], b1=[0, 0, 0],
+                              radius=5., role='shaft', form='shaft'))
+    scene = scene_of((8, 8, 2), cpe=1, tools=[dict(id='tool', toolShape=tool)])
+    world = native.World(scene, hands(right=('tool', (4., 4., 2.25))))
+    world.contact.set_parameters({'autoRegion': False, 'lawRevision': 3})
+    world.soft.declare('brain', (4., 4., 1.), (5., 5., 2.))
+    world.tick()
+    assert world.soft.report('brain')['maxDisplacementMm'] == 0.
+    assert not any(world.contact.hand('right')['softForceN'])
+    checkpoint = world.snapshot()
+    world.restore(checkpoint)
+    assert world.contact.parameters()['lawRevision'] == 3
+    assert world.snapshot() == checkpoint

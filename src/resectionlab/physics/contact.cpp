@@ -258,7 +258,7 @@ Contact::PlaneSet* Contact::planes_for(std::uint64_t owner, int region) {
 }
 
 void Contact::set_parameters(const ContactParameters& p) {
-    if (p.lawRevision < 1 || p.lawRevision > 2) invalid("law revision");
+    if (p.lawRevision < 1 || p.lawRevision > 3) invalid("law revision");
     if (!(p.stiffToleranceMm > 0. && p.stiffToleranceMm <= .1) || !(p.rowMarginMm >= 0.) || !(p.searchMarginMm > 0.) ||
         !(p.penaltyCoefficient > 0.) || p.rowBudget < 1 || !(p.recentreMm >= 0.) || !(p.regionHalfMm.x > 0.) ||
         !(p.regionHalfMm.y > 0.) || !(p.regionHalfMm.z > 0.) || !(p.planeToleranceMm >= 0.) ||
@@ -326,7 +326,7 @@ void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
     p.lawRevision = version >= 3 ? r.u32() : 1;
-    if (version >= 3 && p.lawRevision != 2)
+    if (version >= 3 && (p.lawRevision < 2 || p.lawRevision > 3))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact law revision");
     p.stiffToleranceMm = r.f64();
     p.rowMarginMm = r.f64();
@@ -905,7 +905,11 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                 // Small-sliding projection on a face normal to a solid's axis. Integrate
                 // the axial gap over the footprint, free of tangential tractions. A
                 // point near the rim stays on the face even on a deep first step.
-                if (!inward.empty() && !inner[n] && dot(inward[n], s.b - s.a) > (1. - 1e-12) * norm(s.b - s.a)) {
+                // Revision 3 bounds this projection at the other end of the
+                // solid. A reversed handle segment can share the footprint
+                // while lying entirely behind the working tip.
+                if (!inward.empty() && !inner[n] && dot(inward[n], s.b - s.a) > (1. - 1e-12) * norm(s.b - s.a) &&
+                    (params_.lawRevision == 2 || dot(deformed[n] - s.a, inward[n]) >= 0.)) {
                     nn = inward[n];
                     const auto d = rest[n] - s.b;
                     const auto radial = d - dot(d, nn) * nn;
