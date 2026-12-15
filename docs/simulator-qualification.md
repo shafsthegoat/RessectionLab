@@ -673,6 +673,8 @@ and Q3 for D1, D2, E4a and E4b. The original Q1 numbers and diagnoses remain bel
 `d9da6a23`. A5 and A1d also reproduced on two then-uncommitted builds (`29513dc4`, `2985d5f2`),
 including an A5 run with the stale-source override. Q2 used matching builds without that override.
 An unconverged trace is diagnostic only. None of these cases establishes clinical validity.
+This table retains the linear brain results. [Q4](#q4-regional-ogden-brain-december-15) compares
+both brain laws on group A, including the held-out counts and the decision on defaulting.
 
 | Case | Role | Metric | Value | Gate | Status | Resolution | Change dt/2, h/2 | Reference evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -963,6 +965,275 @@ baseline was changed by Q2. These builds predate the F4 displacement work.
 
 - t1440-b `107b093b5d113c35317d60c8c3da3dd4ef78e6eb56301311b0c2d54d8af096fa`
 - t1050-b `eeacca305d12bf030527fadee8b1a5545e6caddb659c1d067fad40d646763c91`
+
+#### Q4 regional Ogden brain (December 15)
+
+**Default stays linear.** Select `materialLaw: "ogden-1"` and one `ogdenAlpha` per
+label on a soft scene region, or set `RESECTIONLAB_NATIVE_BRAIN_LAW=ogden-1` for the
+native episode's brain only. A scene with any nonlinear region writes soft input 3
+and soft archive 11, including the regional selectors and their matching memories.
+An all-linear scene retains input 1/2 and archive 9/10. The law is independent of
+`lawRevision` (rotation, failure and layer interaction). No linear history is
+reinterpreted as stress. The scene digest binds the parameters.
+
+**Constitutive choice frozen in `c6670e6d`.** The [manifest](../manifests/physics-reference-cases-v1.json)
+amendment `q4OgdenDec15` selects [Budday et al., Table 7 p.333](https://doi.org/10.1016/j.actbio.2016.10.036)
+for all three modes. The simultaneous fits have no reported SD. For comparison the last
+three columns give the separate per-specimen μ means ± SD (kPa, Tables 4–6). The
+single-mode fits stay in `A1a.material.singleModeFits_Table7` and are never selected.
+
+| Region | μ kPa | α | Shear | Compression | Tension |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cortex | 1.43 | −19.0 | 1.06 ± .36 | 1.63 ± .70 | 1.16 ± .43 |
+| Corona radiata | .66 | −24.3 | .54 ± .21 | .86 ± .31 | .58 ± .20 |
+| Basal ganglia | .70 | −18.7 | .56 ± .20 | .84 ± .24 | .64 ± .16 |
+| Corpus callosum | .35 | −25.3 | .33 ± .18 | .47 ± .18 | .33 ± .14 |
+
+For comparison, Table 7 gives these separate single-mode fits (μ in kPa, α).
+The SDs above describe specimen scatter and do not apply to these fitted pairs.
+
+| Region | Shear | Compression | Tension |
+| --- | --- | --- | --- |
+| Cortex | 1.06, −25.6 | 1.61, −16.6 | 1.20, −43.6 |
+| Corona radiata | 0.54, −24.8 | 0.85, −20.5 | 0.61, −30.5 |
+| Basal ganglia | 0.57, −21.7 | 0.83, −15.5 | 0.65, −32.5 |
+| Corpus callosum | 0.32, −22.8 | 0.43, −22.8 | 0.35, −26.6 |
+
+These are fits to postmortem third-cycle loading/unloading averages. Treating them as
+equilibrium moduli is assumed. Named anatomy takes priority. White matter uses corona
+radiata and remaining brain labels use cortex as proxies. Tumour uses cortical μ times
+1038/866 and cortical α (assumed transfer from the v4 indentation ratio). A mixed piece
+volume-averages μ and α separately and retains the existing stiffness fraction. Scalp
+and dura keep their linear laws.
+
+At each of the eight Gauss points let J = det F, sᵢ = λᵢ J^(−1/3).
+Wiso = 2μ/α² (Σ sᵢ^α − 3). Bulk energy per reference volume is
+κ (mean J − 1)²/2 with κ = 2μ(1+ν)/(3(1−2ν)), ν = .495 for brain.
+The Hessian differentiates both the mean and its cofactors. In the singular frame
+the off-diagonal divided difference of principal Kirchhoff stresses has limit
+μ sᵢ^α / λᵢ² at repeated stretches. The geometric term includes history.
+
+[Fung QLV in material stress, Berjamin et al., equations 4 and 17](https://arxiv.org/abs/2012.01811)
+acts on S = 2 ∂Wiso/∂C. For branch b with ratio r and time τ, γ = τ/(τ+dt),
+add γ r (S − μZ) to S and after the solve set Z ← γ Z + (1−γ) S/μ.
+Thus P = F S_total + κ (mean J − 1) cof F. At infinitesimal strain S = 2μ dev ε,
+so for identical ratios and times this is the existing backward Euler Maxwell law.
+Keep (1, .3 s), (.5, 20 s) as assumed research values. The [separate viscoelastic
+paper](https://doi.org/10.1016/j.jmbbm.2017.07.014) evolves branch elastic stretches
+and fits different moduli. Its Table 3 lacks amplitudes. Neither its nonlinear
+evolution nor its fitted parameters were used.
+
+The same outer loop as the polar correction solves increments with PCG and the
+piece-aware Galerkin hierarchy. The pressure set follows the actual gaps at each
+iterate. Backtracking halves a trial through 1/4096, rejecting nonpositive Gauss
+Jacobians and nonfinite states. The free force norm must fall to 1e−8 times the
+largest initial norm among imbalance, fixed reactions and element forces. PCG's
+forcing term shrinks with that residual. The default limit is 24 corrections.
+`newtonResiduals` gives the unscaled norms in N and `invalidTrials` counts rejected
+configurations. Increment counts use `rotationIterations`. A failed solve cannot
+qualify a trace.
+
+**Numerical checks** (native build `2ead2a9c` from `dfb85083`). The worst relative
+Frobenius error against 24 centred force differences was 1.57e−10 across random
+distortions, repeated stretches, histories and six α values. At ±1e−6 a centred
+extraction of the linear force and tangent gave errors 9.02e−11 and 3.22e−12.
+The literal one-sided 1e−9 equality at +1e−6 **fails** (7.34e−6 and 1.44e−6).
+A quadratic stress term gives first-order relative error at finite strain. Switching
+laws in a neighbourhood of zero would hide that term. The derivative at zero also
+recovers each of the four shear moduli directly.
+
+A sudden 3% compression initially stalled on indefinite curvature. On non-descent
+or failed backtracking the next step uses the positive rest tangent as a search
+metric. It still evaluates the full stress. The free residuals on the block were
+.01337, 8.748e−4, 7.878e−5, 8.207e−7, 1.066e−10 N (last order 1.96).
+The bonded 4 mm CR cube survived one-second ramps to −30%, +30% and .5 shear,
+at 2 and 1 mm, 40 and 80 Hz in all combinations. All 720 ticks converged with
+zero invalid trials. Forced inversion failed explicitly and kept the last valid
+positions. The rest, rigid rotation, history and restore checks live in
+[`test_physics_soft.py`](../tests/test_physics_soft.py).
+
+**Reading the comparison.** The held-out modes share the paper and fitted
+coefficients with calibration. Their points are derivatives of the fit.
+Consequently even a pass on both would establish agreement with that published
+curve only. The published peaks are homogeneous. The fixture has bonded plates,
+a finite bulk modulus and Prony branches. The diagnostic homogeneous run changes
+the constraints alone. The signed peak error divides by the absolute reference
+peak, so positive compression error means too little force.
+
+| Case and law | NRMSE % | Peak error % | dt/2, h/2, both changes % | Homogeneous NRMSE % | Status |
+| --- | ---: | ---: | --- | ---: | --- |
+| A1a compression, linear | 35.92 | +83.05 | .0026 / 2.33 / 2.32 | 37.57 | FAIL |
+| A1a compression, Ogden | 42.48 | −106.25 | .0092 / 5.30 / 5.29 | 14.21 | FAIL |
+| A1b tension, linear | 14.71 | −8.50 | .0067 / 1.35 / 1.35 | 23.28 | PASS |
+| A1b tension, Ogden | 36.61 | +75.85 | .0058 / 1.58 / 1.57 | 15.03 | FAIL |
+| A1c shear, linear | 44.45 | −88.35 | .0055 / 2.87 / 2.86 | 40.42 | FAIL |
+| A1c shear, Ogden | 13.52 | −21.66 | .0049 / 7.22 / 7.22 | 13.61 | FAIL |
+
+A1a is calibration. A1b and A1c each have one prior linear qualification (Q2 rows
+reused) and **one** Ogden evaluation, including the three refinements and the
+homogeneous diagnostic. Routine regression runs of the linear fixtures count
+separately. No fit or threshold changed. All four bonded runs per mode converged on
+every tick. The Ogden peaks were −1.5761, .2679 and .3822 kPa against −.7642,
+.1523 and .4879 kPa. A1b used build `aea5fffa` (only the fluid timers of
+`ee2ce121` changed in native code). All qualification receipts had empty
+`staleSources`.
+
+**Transfer only.** [Rashid et al.](https://doi.org/10.1016/j.jmbbm.2012.01.022)
+report 8.83 ± 1.94, 12.8 ± 3.10 and 16.0 ± 1.41 kPa at 30% nominal compression
+and 30, 60 and 90/s on lubricated porcine cylinders (15.1 × 5 mm). The cortical
+model gave 102.62, 102.66 and 102.67 kPa on a homogeneous 5 mm block with roller
+supports and no inertia, 30 increments each. It substantially overpredicts and
+shows little rate dependence here. This extrapolates outside the fitted strain
+and rate and changes species and fixture. It is a comparison outside the gates.
+The [human measurements](tissue-mechanics-measurements.md) used for indentation
+calibration and the earlier HBE development data cannot supply an independent
+validation. The [existing split](tissue-mechanics-validation.md) was respected.
+No sealed donor or torsion data were used.
+
+**Coupling and controls.** In an imposed .05 shear hold on the 2 mm cortical
+element, the nominal reaction fell from .17972 to .08783 kPa over 20 s at 40 Hz.
+Maximum relative discrepancy was 3.44e−13% against the discrete update and .8160%
+against the continuous exponential. This tests integration of the assumed branches.
+A linear dura block on Ogden brain under .02 mm prescribed compression balanced
+reactions to 1e−5 relative and restored exactly with three workers and reversed
+tasks. A .5 mm spring retraction beside an excluded vessel row, anchored at the
+bottom node plane (108 constrained degrees of freedom), retained 1.890 mN before
+a neighbouring 256-subsample box cut, 1.850 mN just after and 1.750 mN at tick 80.
+No failed ticks or rejected inversions. The [minipig MCA study](https://doi.org/10.1115/1.4053796)
+gives an axial anisotropic fit with a 71 kPa matrix term. There is no verified human
+wall assignment, loaded geometry, prestress or map from the vessel label to wall
+and lumen. Vessels remain static. The box cut checks the mesh update only.
+
+| Contact case | Q2 linear brain | Q4 Ogden brain | Status under either law |
+| --- | --- | --- | --- |
+| A1d, 2 mm/s | 243 of 420 ticks unconverged | 0 of 420, peak 6.53 mN, first rupture .85 mN at .10 mm. +20% E and doubled diameter had 1 and 5 failed ticks | NOT MEASURED |
+| A2b, 27G | 2.857 N, dt/2 changed 78.86% | 2.909 N, .613 N at dt/2 (78.93%). At h/2 21 ticks failed, at 25G 16 failed and the scalp parameter swap had 15 failures | NOT MEASURED |
+| A5, 9 mm stroke | stopped at 4.057 mm in scalp, 166 of 380 failed | unchanged, zero interface force, never reached brain | NOT MEASURED |
+| Indentation | worst force changes 15.96% and 17.90% under successive mesh halvings | 10.67% and 5.77%, all 18 traces converged and settled | FAIL |
+
+The 27G baseline transmitted up to .171 N through 748 paired rows, with peak
+penetration .0315 mm. The backing alone bore the tool at 1.624 mm. Failed traces
+do not establish forces. Q5's missing geometry and species limitations still
+apply. A1d and A5 use the abbreviated Q2 diagnostic protocols (`--fast`).
+Indentation uses the fixture's elastic material (no branches), 2, 1 and .5 mm
+edges and unchanged contact quadrature. Flat-punch and Hertz formulas are
+linear comparisons only. The residual mesh dependence includes contact error.
+A1a and A1c also fail spatial refinement without a contact tool.
+
+**Cost of the loop.** In Q2's cut trace the brain had 1,665 pressure rounds at
+defaults, 2,240 with rotation, 5,044 with exposed-face pressure, 8,961 with
+failure and 10,599 with layers. Of the last, 6,922 ended after three CG steps.
+The paired solver wakes both sides each tick, starts face tractions at zero and
+the linear rotation loop can restart pressure prediction. This raised reported
+CG from 13,191 to 112,376 including dura. Ogden takes the current gap at each
+Newton iterate and updates the active set in that loop. Linear regions retain
+the original sequence to preserve replay. Layer trial CG is now reported
+separately and included in `allCG`.
+
+Run [the qualification script](../scripts/physics_reference.py) with
+`--brain-law ogden-1 --cases STABILITY,TRANSFER,HOLD,VESSEL` for the additional
+checks. `--brain-law both --cases A1d --fast` prints both laws. For recorded
+zero-tick starts [the replay tool](../scripts/native_tick_trace.py) supports
+`--replay --law-override rotation|ogden-1|ogden-1-layers`. These select soft
+revision 2 linear, 2 Ogden or 4 Ogden (also region-wide failure). Recorded
+tool contact stays unchanged. The nonlinear path starts with fresh material
+memory and restores the recorded grid, including owners. A second replay uses
+two workers, reversed order and midpoint restore. `--rebaseline REASON` writes
+a separate `expected-LAW.json` only after matching the first digest.
+
+**Replay cost.** Four workers, one unpaced pass, identical native binary
+`2ead2a9c`. Cut is the S4 workload (`s3/recordings/workload`), programme is
+`s5/recordings/t1440-a`. Idle and active split on a goal in the last second,
+so active includes non-cutting motions. Time columns show p50 / p95 / max in
+ms. Newton and CG columns give p50 / p95 / max per tick across regions, including
+layer predictors. Slow counts are ticks above 25 ms. Last column attributes those
+ticks to the largest timed family and, for soft tissue, its largest measured stage.
+Setup includes spectral evaluation, tangent assembly and solver setup.
+Other soft time includes paired predictors without a timing breakdown.
+
+| Session and law | Phase | Tick ms | Soft ms | Newton | CG | Slow | Unconverged | Largest time on slow ticks |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | --- |
+| Cut default | all 1397 | 5.82/24.41/57.45 | 2.87/10.76/40.51 | — | 9/62/368 | 63 | 0 | cutting 50, CG 12, other soft 1 |
+| Cut default | idle 585 | 5.28/6.40/50.37 | 2.39/3.35/30.27 | — | 5/11/23 | 1 | 0 | other soft 1 |
+| Cut default | active 812 | 7.98/27.47/57.45 | 5.01/11.39/40.51 | — | 25/65/368 | 62 | 0 | cutting 50, CG 12 |
+| Cut rotation | all 1397 | 5.34/32.37/98.97 | 2.54/21.03/83.72 | — | 9/98/386 | 189 | 2 | CG 176, cutting 12, other soft 1 |
+| Cut rotation | idle 585 | 4.80/5.91/51.10 | 2.09/3.01/31.37 | — | 5/11/13 | 1 | 0 | other soft 1 |
+| Cut rotation | active 812 | 8.16/37.17/98.97 | 5.07/23.06/83.72 | — | 29/104/386 | 188 | 2 | CG 176, cutting 12 |
+| Cut Ogden | all 1397 | 17.09/52.62/172.61 | 14.49/37.12/165.99 | 2/5/10 | 62/140/378 | 383 | 0 | setup 282, CG 98, cutting 2, other soft 1 |
+| Cut Ogden | idle 585 | 1.28/20.59/73.04 | 0.00/17.88/53.49 | 0/2/2 | 0/96/96 | 3 | 0 | CG 2, other soft 1 |
+| Cut Ogden | active 812 | 23.54/59.69/172.61 | 19.84/43.16/165.99 | 3/6/10 | 72/150/378 | 380 | 0 | setup 282, CG 96, cutting 2 |
+| Cut Ogden + layers | all 1397 | 23.47/69.97/154.21 | 22.12/56.76/114.88 | 2/7/13 | 192/377/530 | 471 | 0 | setup 246, CG 224, other soft 1 |
+| Cut Ogden + layers | idle 585 | 22.71/25.29/89.83 | 21.63/23.77/69.73 | 2/2/4 | 184/195/203 | 39 | 0 | CG 36, setup 2, other soft 1 |
+| Cut Ogden + layers | active 812 | 27.27/79.64/154.21 | 24.61/64.34/114.88 | 3/8/13 | 199/403/530 | 432 | 0 | setup 244, CG 188 |
+| Programme default | all 5579 | 9.14/29.67/85.94 | 4.64/15.63/66.50 | — | 13/102/580 | 418 | 0 | CG 343, cutting 68, contact 5, attach 1, other soft 1 |
+| Programme default | idle 2967 | 8.66/14.13/51.55 | 4.27/9.34/25.96 | — | 11/32/349 | 31 | 0 | CG 30, contact 1 |
+| Programme default | active 2612 | 10.44/34.03/85.94 | 5.52/19.39/66.50 | — | 17/118/580 | 387 | 0 | CG 313, cutting 68, contact 4, attach 1, other soft 1 |
+| Programme rotation | all 5579 | 7.44/42.80/160.46 | 3.04/28.39/147.04 | — | 6/148/736 | 570 | 8 | CG 559, contact 7, cutting 4 |
+| Programme rotation | idle 2967 | 6.99/11.95/158.00 | 2.70/7.37/143.25 | — | 4/25/383 | 37 | 1 | CG 36, contact 1 |
+| Programme rotation | active 2612 | 8.60/56.46/160.46 | 3.81/42.15/147.04 | — | 11/179/736 | 533 | 7 | CG 523, contact 6, cutting 4 |
+| Programme Ogden | all 5579 | 20.39/60.16/190.84 | 16.13/45.94/177.72 | 2/5/14 | 36/197/765 | 1214 | 0 | setup 943, CG 270, contact 1 |
+| Programme Ogden | idle 2967 | 4.56/28.61/116.63 | 0.01/24.24/101.19 | 0/2/7 | 0/56/363 | 251 | 0 | setup 141, CG 109, contact 1 |
+| Programme Ogden | active 2612 | 21.15/71.04/190.84 | 16.82/56.86/177.72 | 2/5/14 | 38/256/765 | 963 | 0 | setup 802, CG 161 |
+| Programme Ogden + layers | all 5579 | 20.69/72.54/227.66 | 16.98/60.12/209.48 | 2/5/16 | 40/374/1062 | 1358 | 0 | setup 771, CG 585, other soft 2 |
+| Programme Ogden + layers | idle 2967 | 20.23/30.01/101.99 | 16.52/26.24/85.96 | 2/3/10 | 38/63/644 | 252 | 0 | CG 132, setup 119, other soft 1 |
+| Programme Ogden + layers | active 2612 | 21.89/91.61/227.66 | 18.42/76.06/209.48 | 2/7/16 | 51/521/1062 | 1106 | 0 | setup 652, CG 453, other soft 1 |
+
+Both Ogden configurations completed both workloads without an unconverged tick.
+The 4 and 18 invalid trials on cut and programme (3 and 7 with coupling) were
+rejected. The cut required 74,037 CG steps with Ogden and 265,826 with layers,
+including 88,808 trial steps. Programme counts were 245,942 and 474,226 including
+104,659 layer trial steps. Q2's attempt counters omitted those predictors.
+The programme limit uses 1.2 × the measured default 29.67 ms p95. Even the
+default missed the absolute 20 ms cut target in this run.
+
+| Override | Cut SHA-256 | Programme SHA-256 |
+| --- | --- | --- |
+| rotation | `7c85cef1c65ea73d819ebb7c5bc4d88415c978f5fca485837a262d1720ce68cb` | `c3a67aec4a839f12c45df42c8d6a03f00f4c6c2e0c6302da72ce313ec3a59350` |
+| ogden-1 | `e0d0a3478de47c32a00804665803e70ae06b4e1dbfb00fc35478660477560121` | `617ead98d4e464c26a9b48eab9eaddea75890db4c0506f1146d52759990e78ee` |
+| ogden-1-layers | `7b4f4ea50e41b1173a515acf97b517a2e72fcbb3bf1fbb6a9424c3712d5296ce` | `1dfe4b566dadf9eb1cae85c67e746b64ae6e68530565e8d7feef73afdb4a9eaf` |
+
+**Preservation.** Compared whole-archive SHA-256 values on the parent
+`3b364347` (binary `2406f9fe`) and the Q4 native sources `dfb85083`
+(`2ead2a9c`). Each build matched all 44 source hashes. **12/12 unchanged**
+across Q4, including every family. This covers the S4 workload, two S4 app
+captures, four S5 sessions and the five Q2 copies with rotation, pressure,
+failure and coupled layers. The linear cut and programme digests on both builds
+were `bf5e3c0ea51ca672e8240146822b3f98fc4efe3ec832d3616a67060b204edd56`
+and `1fb78ce99f1ba058ce52c01eabcdbed58cb2b8ccc4193ea65d48ed601da926bc`.
+Comparing either build to the older expectations instead still flags the material
+grid on the cut, S5 and Q2 copies, plus fluid on S5's B sessions. Both S4 app
+captures already differ from their original files in attachment, contact, cutting,
+grid and soft. No existing expectation was overwritten. Local per-family records,
+per-tick timings and fixture outputs are under
+`testcases/outputs/sandbox-20261214/q4/` (`control/`, `*.json`, `ogden-1/`).
+
+**Regression runs.** The Q4 binary passed 268 tests with 6 skipped in the
+nine requested suites. Six failed, the same prepared press, puncture/tear and
+four incision checks listed under Q2. All six failures reproduced on the
+parent build (8 other focused controls passed). Both full runs also exercised
+the linear fast cases, separate from the one qualification per law and mode.
+
+A separate integration run on the later shared build `131dc38e` also gave
+268 passes, 6 skips and 6 failures, with a different set of failures. That run
+included newer cutting code and in-progress episode tests. It failed a real-start
+press, the prepared press, grip slip and clamp limits, paused hand reset and
+the tray test's unsupported fields check. Its results are separate from the
+paired comparison.
+
+**Decision on the Sandbox default**
+
+| Required condition | Result | Basis |
+| --- | --- | --- |
+| Stability | PASS in specified block tests | 720/720 converged, exact rest, explicit inversion rejection. Needle and layer sensitivity runs still include failures. |
+| Convergence | FAIL | A1a 5.30%, A1c 7.22% spatial change exceed 5%. A1b passes. |
+| Independent physical validation | FAIL | A1b fails curve and peak. A1c passes curve but fails peak. The independent animal transfer substantially overpredicts. No independent human validation. |
+| Real time | FAIL | Ogden p95 52.62 ms cut and 60.16 ms programme against 20 and 35.60 ms. With layers 69.97 and 72.54 ms. |
+
+Keep the linear default. Investigate boundary-condition sensitivity on development
+cases before obtaining independent data. For performance the largest costs are
+tangent and hierarchy setup and iteration on coupled rows. Compare reuse of a
+preconditioner with a fresh exact tangent, and a persistent face set, under the
+same residual and digest checks. No new fit is justified by these comparisons.
 
 #### Earlier diagnoses and options (Q1 and Q3)
 
