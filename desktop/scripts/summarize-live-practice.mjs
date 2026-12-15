@@ -16,7 +16,7 @@ const rank = (values, p) => {
   const v = values.filter(Number.isFinite).sort((a, b) => a - b);
   return v.length ? v[Math.min(v.length - 1, Math.ceil(p * v.length) - 1)] : null;
 };
-const stat = values => ({n: values.filter(Number.isFinite).length, median: rank(values, .5), p95: rank(values, .95)});
+const stat = values => ({n: values.filter(Number.isFinite).length, median: rank(values, .5), p95: rank(values, .95), max: rank(values, 1)});
 const ms = ns => ns / 1e6;
 const vectorDifference = (after, before) => after.map((value, index) => value - before[index]);
 const dot = (a, b) => a.reduce((sum, value, index) => sum + value * b[index], 0);
@@ -160,11 +160,13 @@ function scenarioText(row) {
 
 // Join the actual winning command and fence, never a later frame or another
 // episode with the same revision. Worker and install spans may overlap.
-function deliveryStages(dir) {
+function deliveryStages(dir, firstVisible = false) {
   const file = path.join(dir, 'session-trace.json');
   if (!fs.existsSync(file)) return;
   const {latency, inputs} = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!latency?.episodes) return;
+  // A4: `first` reads the first visible response (meter `firstVisible`, input `firstVisibleMs`) instead of A3's tip-in-view match.
+  if (firstVisible && !latency.episodes.some(e => e.firstVisible)) return;
   const rows = [], wallLag = [];
   let additional = 0, compared = 0;
   for (const e of latency.episodes) {
@@ -182,8 +184,10 @@ function deliveryStages(dir) {
       }
     }
     const installs = latency.stages.filter(s => s.stage === 'viewer-install' && s.episodeId === e.episodeId);
-    for (const input of inputs.filter(i => i.episode === e.episodeId && i.classification === 'applied')) {
-      const match = e.matches.find(m => m.seq === input.seq && m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.ms);
+    const applied = i => (firstVisible ? i.firstVisibleClassification : i.classification) === 'applied';
+    for (const input of inputs.filter(i => i.episode === e.episodeId && applied(i))) {
+      const match = (firstVisible ? e.firstVisible : e.matches).find(m => m.seq === input.seq && m.slot === input.slot && m.inputAt === input.inputAt &&
+        m.ms === (firstVisible ? input.firstVisibleMs : input.ms));
       if (!match) continue;
       const {hops: h, stamps: s, fieldRevision, poseRevision} = match.timing;
       const field = match.effect === 'removal' || match.effect === 'liquid';
@@ -222,7 +226,7 @@ function summarizeSession(dir, run) {
   const gates = s.gates ?? scenarioLib.evaluateSessionGates({completed: false, error: 'no gate block in the receipt', programme: {steps: {}}});
   const env = [s.environmentStart, s.environmentEnd];
   const quiet = !s.indicative;
-  return {dir, delivery: deliveryStages(dir), kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
+  return {dir, delivery: deliveryStages(dir), firstDelivery: deliveryStages(dir, true), firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
     passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
     machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
     timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToSettledMs: r.settledMs}))},
@@ -263,12 +267,22 @@ function sessionText(row) {
   lines.push(`  memory: ${row.memory ? JSON.stringify(Object.fromEntries(Object.entries(row.memory).map(([k, v]) => [k, v && typeof v === 'object' ? {slope: v.slopeMiBPerMin, from: v.startMiB, to: v.endMiB} : v]))) : '-'}`);
   lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained}; by kind ${JSON.stringify(row.accounting?.kinds)}`);
   for (const u of row.accounting?.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
+  if (row.firstVisibleAccounting) {
+    lines.push(`  accounting by first visible response: ${JSON.stringify(row.firstVisibleAccounting.counts)} lost ${row.firstVisibleAccounting.lost}, unexplained ${row.firstVisibleAccounting.unexplained}`);
+    for (const u of row.firstVisibleAccounting.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
+  }
   if (row.delivery) {
     lines.push('  WALL AT DRAWN POSE ' + JSON.stringify(row.delivery.wallAtPose));
     lines.push('  MATCHED INPUTS (median/p95 ms, overlapping spans)');
     for (const [kind, stages] of Object.entries(row.delivery.classes))
       lines.push(`    ${kind} (${stages.total?.n ?? 0}) ` + Object.entries(stages).filter(([, v]) => v.n)
         .map(([key, v]) => `${key} ${f(v.median)}/${f(v.p95)}`).join(' '));
+  }
+  if (row.firstDelivery) {
+    lines.push('  FIRST VISIBLE RESPONSE BY CLASS (median/p95/max ms, overlapping spans)');
+    for (const [kind, stages] of Object.entries(row.firstDelivery.classes))
+      lines.push(`    ${kind} (${stages.total?.n ?? 0}) ` + Object.entries(stages).filter(([, v]) => v.n)
+        .map(([key, v]) => `${key} ${f(v.median)}/${f(v.p95)}/${f(v.max)}`).join(' '));
   }
   lines.push('  PERSISTENCE VIEWS', ...row.persistenceViews.map(v => `    ${v.label}: ${v.error ?? `${v.removedCells} cells, ${v.removedSubSamples} sub-samples, holds ${JSON.stringify(v.holds)}, liquid ${f(v.fluidMm3, 3)} mm³, state ${v.stateId}, ${f(v.ms, 0)} ms`}`));
   return lines.join('\n');

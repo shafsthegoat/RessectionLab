@@ -261,6 +261,9 @@ export function interactionOnlyChange(previous:SurgicalInteraction|null,next:Sur
     previous.materialSection?.identity.stateId===next.materialSection?.identity.stateId&&
     previous.materialSection?.identity.caseHash===next.materialSection?.identity.caseHash;
 }
+type PosePacket={loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
+  pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[];geometryRevision?:number;
+  slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean}>};
 export class VolumeRenderer {
   readonly bounds: Bounds3;
   private readonly sourceClipBounds: Bounds3;
@@ -443,7 +446,36 @@ export class VolumeRenderer {
    * kept over older full states until a full state of that id arrives or the loop ends. */
   private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];persistentEpisode?:true;pollEpisodeFence?:boolean;admittedAt:number}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
-  private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;this.pendingCorticalState=null;};
+  private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;this.pendingCorticalState=null;this.heldPoses=[];this.settledEpisode=null;};
+  // A4 presentation rule (README "Pose and geometry of one tick"): a native POSE declares the newest field revision of its tick; it is installed
+  // only over drawn geometry of a FIELD at least that revision. Until then pose and geometry both stay at the older tick (a counted hold).
+  private heldPoses:Array<PosePacket&{receivedAt:number}>=[];
+  private settledEpisode:{episodeId:string;revision:number}|null=null;
+  private poseHoldsReleased:{at:number;quantum:number;geometryRevision:number;heldMs:number}[]=[];
+  /** The FIELD revision whose geometry is completely drawn for `episodeId` (the installed view's when nothing of it is pending; else the last such). */
+  private settledEpisodeRevision(episodeId:string):number|null{
+    const display=this.surgicalInteraction?.view?.episodeDisplay;
+    if(display?.episodeId===episodeId&&!this.surgicalInteraction?.preview){
+      const wall=this.sourceScene?.episodeWallStatus;
+      const drawn=!(wall&&wall.episodeId===episodeId&&(wall.pending||wall.fieldRevision>display.revision))&&!this.sourceScene?.episodePialPending&&
+        !this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
+      if(drawn&&(this.settledEpisode?.episodeId!==episodeId||this.settledEpisode.revision<display.revision))this.settledEpisode={episodeId,revision:display.revision};
+    }
+    return this.settledEpisode?.episodeId===episodeId?this.settledEpisode.revision:null;
+  }
+  /** Install the newest held POSE whose geometry is now drawn (at the start of a frame, so that frame draws both). */
+  private releaseHeldPoses(){
+    const first=this.heldPoses?.[0];
+    if(!first)return;
+    const settled=this.settledEpisodeRevision(first.loopId);
+    if(settled===null)return;
+    const ready=this.heldPoses.filter(p=>(p.geometryRevision??0)<=settled);
+    if(!ready.length)return;
+    const at=performance.now(),newest=ready.at(-1)!;
+    for(const p of ready)this.poseHoldsReleased.push({at,quantum:p.quantum,geometryRevision:p.geometryRevision??0,heldMs:at-p.receivedAt});
+    this.heldPoses=this.heldPoses.filter(p=>p.quantum>newest.quantum);
+    this.installPosePacket(newest);
+  }
   // A live state's material band goes to the band worker on receipt; its result waits for the state's install.
   private episodeGeometryDemand:EpisodeDisplay|null=null;
   private pendingCorticalState:{next:ViewerVolume;interaction:SurgicalInteraction;sourceOnly:boolean}|null=null;
@@ -466,9 +498,20 @@ export class VolumeRenderer {
   };
   /** Hidden A/B check of the material band build (verify-live-practice --band-ab): rebuild the held band. */
   private readonly onRebuildBand=()=>{if(this.sourceScene?.rebuildMaterialBand())this.requestRender();};
-  acceptPosePacket(packet:{loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
-    pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[];
-    slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean}>}|null|undefined){
+  acceptPosePacket(packet:PosePacket|null|undefined){
+    if(packet?.persistentEpisode&&packet.slots&&this.heldPoses){
+      if(this.heldPoses.length&&this.heldPoses[0].loopId!==packet.loopId)this.heldPoses=[];
+      const geometry=packet.geometryRevision??0;
+      if(this.heldPoses.length||geometry>0&&(this.settledEpisodeRevision(packet.loopId)??-1)<geometry){
+        // Held with its tick until the FIELD covering `geometry` is drawn; a newer POSE of the same loop is held behind it.
+        if(!this.heldPoses.length||packet.quantum>this.heldPoses.at(-1)!.quantum)this.heldPoses.push({...packet,receivedAt:performance.now()});
+        if(this.heldPoses.length>256)this.heldPoses.splice(0,this.heldPoses.length-256);
+        return;
+      }
+    }
+    this.installPosePacket(packet);
+  }
+  private installPosePacket(packet:PosePacket|null|undefined){
     const interaction=this.surgicalInteraction,installed=interaction?.view;
     if(!packet?.slots||!installed||!interaction?.practiceHud||interaction.preview||installed.stateId===packet.stateId)return;
     if(packet.caseHash&&packet.caseHash!==this.volume?.caseHash||packet.sceneId&&packet.sceneId!==installed.scene?.sceneId)return;
@@ -2719,6 +2762,23 @@ export class VolumeRenderer {
   /** Draw the instruments at a newly accepted state's poses and activation at once, before its tissue geometry is
    * admitted (which may wait for workers): the next frame shows the engine's accepted instrument. Only transforms
    * of the installed tool meshes change; a tool whose geometry would change waits for the full admission. */
+  /** Whether some vertex of the slot's drawn tool mesh lies inside the main camera's view volume (meter only; occlusion is not tested,
+   * as for the tip). */
+  private toolMeshInView(name:string):boolean{
+    const group=this.surgicalSlots?.get(name)?.group;
+    if(!group?.visible)return false;
+    const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
+    const v=new THREE.Vector3();
+    let seen=false;
+    group.updateWorldMatrix(true,true);
+    group.traverseVisible(object=>{
+      if(seen||!(object instanceof THREE.Mesh))return;
+      const position=object.geometry?.getAttribute('position') as THREE.BufferAttribute|undefined;
+      if(!position)return;
+      for(let i=0;i<position.count&&!seen;i++)if(frustum.containsPoint(v.fromBufferAttribute(position,i).applyMatrix4(object.matrixWorld)))seen=true;
+    });
+    return seen;
+  }
   private showAcceptedPoses(interaction:SurgicalInteraction,restore=false,persistentEpisode=false,pendingGeometry:ReadonlySet<string>=new Set()){
     if(this.posePacket?.persistentEpisode&&!persistentEpisode)return;
     const view=interaction.view!,installed=this.surgicalInteraction?.view;
@@ -3860,6 +3920,7 @@ export class VolumeRenderer {
     const installMs=performance.now()-installStart;
     // After the stage commit: the cavity box the shadow covers is the one drawn in this frame.
     this.fitOperativeShadowCamera();
+    this.releaseHeldPoses();
     const surgicalAnimationActive=this.advanceSurgicalAnimation(performance.now());
     this.fadeOccludingTools(this.panes.anatomy.clientWidth,this.panes.anatomy.clientHeight);
     // Capture before any synchronous telemetry listener can replace the view.
@@ -3973,7 +4034,9 @@ export class VolumeRenderer {
         tip.set(slot.position[0],slot.position[1],slot.position[2]).project(this.camera);
         const hidden=!main?'no main pass':slot.visible===false?'hidden mesh':
           ![tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)?'tip off screen':null;
-        return [name,{...slot,visible:!hidden,...(renderedView?.nativeWorldV1&&hidden?{hidden}:{})}];
+        // A4: with the tip off screen, whether any vertex of the drawn tool mesh is inside the view (the first visible response).
+        const inView=hidden==='tip off screen'&&renderedView?.nativeWorldV1?this.toolMeshInView(name):undefined;
+        return [name,{...slot,visible:!hidden,...(renderedView?.nativeWorldV1&&hidden?{hidden}:{}),...(inView===undefined?{}:{inView})}];
       }));
     }
     const interactive=this.interacting,submittedAt=performance.now(),cpuMs=submittedAt-frameStarted,cameraState=this.getCameraState(),renderedTractIds=this.tractObjects?[...this.tractObjects].filter(([,object])=>object.visible&&(object.geometry.getAttribute('position')?.count??0)>0).map(([id])=>id):[];
@@ -4006,7 +4069,10 @@ export class VolumeRenderer {
       sourceSurfaces:this.sourceScene?this.sourceScene.summary():this.sourceAsset?{refused:this.sourceRefusal}:null,
       picking:this.picking?.stats()??null,
       episodeFluidRevision:renderedView?.nativeWorldV1?renderedView.episodeDisplay?.fieldRevisions.fluid:undefined,
-      episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));
+      episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,
+      ...(this.heldPoses?.length||this.poseHoldsReleased?.length?{episodePoseHold:{released:this.poseHoldsReleased.splice(0),
+        ...(this.heldPoses.length?{held:{quantum:this.heldPoses.at(-1)!.quantum,geometryRevision:this.heldPoses.at(-1)!.geometryRevision??0,
+          drawn:this.posePacket?.quantum??null,settled:this.settledEpisode?.revision??null}}:{})}}:{}),episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));
     if(surgicalAnimationActive)this.needsFrame=true;
     const pulse=this.scenarios?.tick(performance.now(),!!this.microscopeTissueView());
     if(pulse!=null&&!this.scenarioPulse)this.scenarioPulse=setTimeout(()=>{this.scenarioPulse=undefined;this.requestRender(false);},pulse);

@@ -273,7 +273,9 @@ const quantile=(values:number[],q:number)=>{if(!values.length)return null;const 
 
 interface MeterFrame {liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
-interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string}
+interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string;
+  /** Some vertex of the drawn tool mesh lies inside the view (A4: the tip may be off screen while the shaft is drawn). */
+  inView?:boolean}
 type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
 export interface EpisodeInputEffect {
   acceptedHand?:EpisodeFrameSlot;
@@ -336,6 +338,8 @@ function lastMatching<T>(rows:readonly T[],matches:(row:T)=>boolean){
 /** Matches each command to a fenced change in the engine's drawing, within its hand's mailbox sequence window. */
 export class EpisodeResponseMeter {
   private poses=new Map<number,{pose:AcceptedPose;at:number}>();
+  /** A4 first visible response per input (docs/rehearsal-performance.md, A4 definitions), beside A3's tip-in-view `matches`. */
+  firstVisible:ResponseMatch[]=[];
   private outcomes=new Map<number,MeterGoal>();
   private cancellations=new Map<number,MeterGoal>();
   private fields:{revision:number;at:number}[]=[];
@@ -436,7 +440,7 @@ export class EpisodeResponseMeter {
     const inputs=new Map<string,{command:SentCommand;ms:number|null;reason:string}>();
     const firstIntentAt=new Map<string,number>();
     const commandEvidence=[];
-    const matches:ResponseMatch[]=[];
+    const matches:ResponseMatch[]=[],firstVisible:ResponseMatch[]=[];
     const cuttingGoal=(goal:SentCommand|undefined)=>goal?.goal?.kind==='apply'||goal?.goal?.apply===true;
     for(const s of goals){
       const slot=s.slot!,seq=s.seq,input=`${slot}:${s.inputAt}`;
@@ -462,16 +466,50 @@ export class EpisodeResponseMeter {
         kind==='exchange'&&outcome?.status==='accepted';
       const inWindow=(pose:AcceptedPose|undefined):pose is AcceptedPose=>!!pose&&pose.loopId===episodeId&&seq!==null&&
         pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
-      let ms:number|null=null;
+      let ms:number|null=null,firstMs:number|null=null;
       // A placement, withdrawal or exchange whose accepted POSE and installed hand agree and that the viewer itself says lies outside the frame ('tip off
       // screen'): the engine applied it and the world holds the change, but no drawing can show it. Counted for what it is (outside the view), never as a
       // measured response, and never for a mesh the viewer failed to draw ('hidden mesh' stays a display miss).
       let outsideView:string|null=null;
       if(seq!==null&&!s.refused&&before&&outcome?.status!=='refused'){
+        const addFirst=(f:typeof fenced[number],effect:PhysicalEffect,revision:number)=>{
+          const elapsed=f.fenceAt-s.inputAt;
+          firstVisible.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:elapsed,frameSerial:f.serial,revision,timing:this.latency(s,firstIntentAt.get(input)!,f,effect,revision)});
+          firstMs=Math.min(firstMs??elapsed,elapsed);
+        };
         const add=(f:typeof fenced[number],effect:PhysicalEffect,revision:number)=>{
           const elapsed=f.fenceAt-s.inputAt;
           matches.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:elapsed,frameSerial:f.serial,revision,timing:this.latency(s,firstIntentAt.get(input)!,f,effect,revision)});
           ms=Math.min(ms??elapsed,elapsed);
+          // Removal and liquid keep one definition: the first frame drawing them is the first visible response.
+          if(effect==='removal'||effect==='liquid'||!this.native)addFirst(f,effect,revision);
+        };
+        // A4 first visible response: the accepted change, on screen now or in the frame before (it left the view or was replaced).
+        const firstVisibleSearch=(poseEffect:EpisodeInputEffect|undefined,exchange:boolean,until:number|undefined)=>{
+          const seen=(slotState:EpisodeFrameSlot|undefined)=>slotState?.visible===true||slotState?.inView===true;
+          const firstPoseEffect=poseEffect;
+          return fenced.find((f,i)=>{
+              const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
+              if(f.at<s.at||f.poseRevision<(firstPoseEffect?.revision??0)||!pose||!hand||!sample)return false;
+              const persisted=pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(until??Infinity)&&
+                (exchange||engineEffects.some(e=>e.acceptedHand&&e.revision!=null&&e.revision<=f.poseRevision&&sameHand(e.acceptedHand,sample)));
+              if(!persisted&&!inWindow(pose))return false;
+              if(toolMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
+              const prior=i>0?fenced[i-1].slots?.[slot]:undefined;
+              if(!seen(hand)&&!(seen(prior)&&!!prior&&(toolMoved(prior,hand)||prior.instrument!==hand.instrument||prior.inserted!==hand.inserted||prior.active!==hand.active)))return false;
+              if(kind==='withdraw')return !hand.inserted&&before.inserted||toolMoved(hand,before);
+              if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
+              if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
+              if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
+              if(s.goal?.pose){
+                const target=s.goal.pose;
+                const distance=(p:EpisodeFrameSlot)=>Math.hypot(...target.position.map((v,j)=>v-p.position[j]));
+                return distance(before)-distance(hand)>.001||rotated(hand,before)&&
+                  Math.abs(hand.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0))>
+                  Math.abs(before.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0));
+              }
+              return toolMoved(hand,before);
+            });
         };
         if((this.native?nativePose:!['apply','hold','cancelGoal'].includes(kind))&&measuredEffect(firstPoseEffect)){
           const effect=kind==='move'||kind==='steer'?'move':'instrument';
@@ -515,6 +553,17 @@ export class EpisodeResponseMeter {
             return toolMoved(hand,before);
           });
           if(drawn)add(drawn,effect,this.native?firstPoseEffect?.revision??drawn.poseRevision:drawn.poseRevision);
+          if(this.native){
+            const first=firstVisibleSearch(firstPoseEffect,!!exchange,until);
+            if(first)addFirst(first,effect,firstPoseEffect?.revision??first.poseRevision);
+          }
+        }
+        if(this.native&&!nativePose&&['hold','grasp','release'].includes(kind)){
+          const holdEffect=engineEffects.find(effect=>(effect.status==='accepted'||effect.status==='partial')&&
+            (movesTool(effect)||effect.toolStateChanged||!!effect.acceptedHand&&!!before&&rotated(effect.acceptedHand,before)));
+          const until=orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&x.command!=='cancelGoal')?.seq;
+          const first=holdEffect?.revision!=null?firstVisibleSearch(holdEffect,false,until):undefined;
+          if(first)addFirst(first,'instrument',holdEffect!.revision!);
         }
         const cutRevision=firstCut?.revision;
         if((cuttingGoal(s)||this.native)&&cutRevision!=null){
@@ -561,8 +610,11 @@ export class EpisodeResponseMeter {
         !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
         outsideView?{classification:'outside-view',reason:'the accepted POSE and the installed hand agree, and the tool lies outside the view (tip off screen)'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
-      commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,reason,
-        ...(this.hasInputEffects?{classificationEvidence,engineEffects}:{}),
+      // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
+      const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?'matching physical change in a completed frame':
+        'first visible response: the accepted change drawn with the tool in view (tip off screen) or leaving the view'}:classificationEvidence;
+      commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
+        ...(this.hasInputEffects?{classificationEvidence,firstVisibleEvidence,engineEffects}:{}),
         outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,
         next:next?{seq:next.seq,kind:next.goal?.kind??next.command,inputAt:next.inputAt}:null,
         applying:cuttingGoal(s)});
@@ -617,8 +669,23 @@ export class EpisodeResponseMeter {
         hops:Object.fromEntries(Object.keys(matched[0]?.timing.hops??{}).map(hop=>[hop,stats(matched.flatMap(m=>
           m.timing.hops[hop as keyof typeof m.timing.hops]??[]))]))}];
     }));
+    this.firstVisible=firstVisible;
+    const firstKind=new Map<string,Map<string,ResponseMatch>>();
+    for(const match of firstVisible){
+      const kind=match.effect==='removal'?'apply':match.kind==='steer'?'move':match.kind;
+      const group=firstKind.get(kind)??new Map<string,ResponseMatch>();
+      firstKind.set(kind,group);
+      const key=`${match.slot}:${match.inputAt}`;
+      if(!group.has(key)||group.get(key)!.ms>match.ms)group.set(key,match);
+    }
+    const firstVisibleBudget=Object.fromEntries([...firstKind].map(([kind,group])=>{
+      const matched=[...group.values()];
+      return [kind,{responseMs:stats(matched.map(m=>m.ms)),
+        hops:Object.fromEntries(Object.keys(matched[0]?.timing.hops??{}).map(hop=>[hop,stats(matched.flatMap(m=>
+          m.timing.hops[hop as keyof typeof m.timing.hops]??[]))]))}];
+    }));
     const firstContact=poses.find(({pose})=>pose.slots.right?.contact);
-    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,commandEvidence,latencyBudget,
+    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,firstVisible,firstVisibleBudget,commandEvidence,latencyBudget,
       cutToVisibleMs:{...stats(cutDisplay.map(row=>row.ms)),matchedCuts:cuts.length},cutDisplay,
       firstRightContact:firstContact?{revision:firstContact.pose.quantum,at:firstContact.at}:null,
       responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},

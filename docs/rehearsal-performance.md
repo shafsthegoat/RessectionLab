@@ -7142,7 +7142,8 @@ node desktop/scripts/summarize-live-practice.mjs --text OUT
 Run it through `scripts/dev_job.py run --kind capture`; the app stays hidden. `--duration` is the programme time after the field runs (30 to 1800 s).
 `--seed` defaults to 20261203. `--record` writes one normal-speed `session.mp4` of the window (JPEG captures at 100 ms into `ffmpeg`, no frame
 dumps) and marks the run as recorded: its timings are never qualifying and it is not mixed with a timed run. `--steps` runs only the named steps of each
-cycle (a development aid; every step left out is reported as not reached).
+cycle (a development aid; every step left out is reported as not reached). `--steps m` adds free moves of the right hand away from
+tissue after idle, for the fixed path of a move ([A4](#first-visible-response-and-geometry-with-its-pose-a4-december-15)); it is never part of the programme.
 
 **Input.** Only trusted mouse and keyboard events on the production controls: tray clicks, Tab, Space, G, W/S, the arrows, drags, the Pause and Reset
 buttons and the Reset confirmation. Hands are placed with F (Bring to the working point), the keys K, X and F and one wheel gesture are driven too, and targets come from the poses the engine accepted: site A is the cutter's accepted tip, site B a seeded 6 to 10 mm away
@@ -8579,6 +8580,119 @@ Each native check's bipolar Space also recorded NYN (input 4264 / 4502). An earl
 the old renderer (`index-DV_Xasaq.js`) ended after one tick: `sessionCompleted`, “Timed out waiting for
 viewer settled” (1.40 / 2045 → 1.26 / 1989). The complete runs used the rebuilt reader and writer.
 See the [Native tick gate](current-status.md#sandbox-december-13-2026) for the separate traces.
+
+##### First visible response and geometry with its pose, A4 (December 15)
+
+**Definitions, written before any change.** The owner's gate is input to the first visible
+response. The meter's time is always the input's key or pointer event to the completed GPU fence
+of a presented frame; the frame must draw the engine's accepted state for that input (never a
+locally predicted pose, a ghost or any cosmetic echo). Per input class:
+
+| Class | The presented frame counted as the first visible response | The physically caused change it shows | What A3's meter counted |
+| --- | --- | --- | --- |
+| move (steer, drag, wheel) | the first fenced frame whose drawn POSE is the accepted pose of a tick that sampled the input, in which the tool has moved toward the requested pose, and in which some vertex of the drawn tool mesh lies inside the view (or did in the frame before: the move took it out of view) | the tool's drawn pose changed by the engine's motion | the same frame, but only once the tool's **tip** projected inside the view; a tool whose shaft was in view and whose tip was off screen waited for the tip (A3: about 400 ms of the move p95) |
+| cut (apply with removal) | the first fenced frame whose drawn wall (or removal) revision is at least the tick that removed material for the input, with a POSE at least that tick | removed material drawn | unchanged |
+| irrigate, aspirate (liquid) | the first fenced frame whose drawn liquid revision covers the tick that changed the liquid for the input and whose drawn liquid differs from before | liquid drawn | unchanged |
+| exchange | the first fenced frame whose drawn hand carries the requested instrument (the engine's exchange began at that tick) and in which the change is on screen: the hand's tool is in view now, or it was in view in the frame before (the old tool leaving the field) | the commanded change beginning: the old tool gone, the new tool mounted | only a frame with the **new** tool's tip in view, after its approach (A3 p95 1,233 ms) |
+| place, withdraw | as exchange: the first frame with the accepted insertion or withdrawal drawn and on screen (now or in the frame before) | the tool starting its placement or withdrawal | the same, with the tip test |
+| hold, grasp, release, activate | the first frame with the accepted tool state drawn (activation, jaw, insertion or motion toward the hold) and on screen | the commanded change beginning | the same, with the tip test; a hold's acquisition after an approach was counted at the effect tick |
+
+A3's quantity stays in every summary under its own name (`tip in view`) beside the first visible
+response. The hand card is not counted: it is drawn by the DOM outside the fenced frame. A frame
+that draws a POSE newer than its geometry is never a response (rule below).
+
+**Runs.** All runs are hidden, PTNT_9458, seed 20261203, 1440 × 900, native world, one at a time through
+`scripts/dev_job.py`. Each row gives the one-minute load at start → end and used swap in MiB. Loads above 3 are
+indicative. Summaries are under `testcases/outputs/sandbox-20261214/a4/`.
+
+| Run | What | Load, swap |
+| --- | --- | --- |
+| moveBefore | `--steps m` (new development step: the right hand drawn back, then 250 ms arrow presses away from tissue), 75 s, `RESECTIONLAB_REFERENCE_PATHS=episode-pose-geometry-hold` (A3 presentation) | 10.07 → 5.71, 1933 (indicative) |
+| moveAfter | the same with the presentation rule | 4.02 → 1.97, 1933 (indicative at start) |
+| prog1 | steps a–g and x, 120 s, presentation rule | 2.18 → 2.65, 1933 |
+| prog2 | prog1 with `episode-field-coalescing` (attempt 1) | 2.63 → 1.14, 1933 |
+| prog3 | prog1 with the FIELD acknowledged at decode instead of at the drawn fence (attempt 2, reverted) | 2.71 → 3.52, 1933 (indicative at end) |
+
+**Fixed path of a move.** First visible response of a move with nothing else happening, p50 / p95 / max ms
+by hop (`FIRST VISIBLE RESPONSE BY CLASS` of the summariser; spans overlap, small negative cross-clock spans
+are alignment error). The publisher already waits on the runner's frame serial (`wait_serial`), so its wake
+costs the publication column, not a cadence. The input that arrives just after a tick waits for the next
+tick (the mailbox column), as the 40 Hz law requires.
+
+| Hop | moveBefore (114 inputs) | moveAfter (115 inputs) |
+| --- | --- | --- |
+| key event to goal | 0.4 / 22.1 / 42.7 | 0.5 / 23.0 / 48.4 |
+| IPC to mailbox | 1.1 / 1.6 / 3.7 | 1.1 / 1.6 / 3.7 |
+| mailbox to tick start | 3.6 / 19.6 / 22.3 | 5.8 / 20.5 / 23.6 |
+| tick | 1.5 / 2.1 / 19.9 | 1.4 / 2.0 / 3.0 |
+| tick end to POSE published | 0.6 / 1.0 / 5.4 | 0.6 / 1.0 / 1.1 |
+| main to renderer | 0.2 / 3.7 / 5.8 | 0.2 / 3.3 / 14.3 |
+| receipt to installed (includes any hold) | 0.1 / 0.2 / 0.2 | 0.1 / 0.2 / 15.5 |
+| installed to frame start | 9.1 / 19.2 / 20.7 | 7.8 / 19.0 / 21.2 |
+| frame CPU | 3.9 / 5.0 / 5.7 | 3.9 / 4.9 / 5.5 |
+| submit to GPU fence | 20.4 / 22.5 / 23.6 | 20.4 / 22.0 / 24.3 |
+| **total** | **45.5 / 72.3 / 74.0** | **46.0 / 70.6 / 81.2** |
+
+With nothing else happening, the move meets the target (p50 at most 50 ms, p95 under 100 ms) before and
+after. Both meters agree here because the right tool stays in view. The largest fixed hops are the GPU
+frame (about 20 ms) and the wait for the next animation frame. In free moves, deformation and pial rows
+still changed in 33 FIELDs while the tool left tissue. This held 62 of 3,743 frames in moveAfter (released
+waits 35 / 72 / 96 ms).
+
+**Presentation rule.** A native POSE names the newest field revision of its tick. The viewer installs it only
+over a drawn FIELD of at least that revision. Otherwise it holds the older pose and geometry together and counts
+the hold ([contract](episode-stream-contract.md#pose-and-geometry-of-one-tick-a4), [viewer](../desktop/src/viewer/README.md#pose-and-geometry-of-one-tick-a4-december-15)).
+Both A3 meters are unchanged. The original flag counts fenced frames drawn while a received FIELD newer than
+the drawn geometry waited for more than one frame. The revision check counts frames whose drawn wall is older
+than the wall the publisher had ingested at the drawn POSE.
+
+| 120 s programme | Original stale flag | Wall older than POSE / compared (unflagged) | Held frames / fenced | Hold wait p50 / p95 / max ms |
+| --- | --- | --- | --- | --- |
+| A3 second (load 2.96 → 3.31, same steps) | 396 / 5063 | 675 / 5062 (503) | not held | not held |
+| prog1, presentation rule | 354 / 5418 | **0 / 5417** | 3410 / 5438 | 69 / 228 / 694 |
+| prog3, attempt 2 | 2973 / 5506 | 0 / 5506 | 3437 / 5524 | 60 / 249 / 1298 |
+
+No presented frame drew a pose newer than its geometry. The rule creates holds whenever tissue moves. During
+contact, deformation and pial rows change on most ticks. A pose then waits for the FIELD that covers it. In
+prog1 the covering FIELD was published 30.1 / 170.3 ms (p50 / p95) after the tick, behind the one
+outstanding acknowledged FIELD. The view install began 3.8 ms after receipt and took 31.8 / 40.8 ms of main
+thread time. The release came 0.7 ms after install. The original flag still counts frames in which a newer
+FIELD waits behind the build, so it is not zero.
+
+Two attempts to shorten the hold both failed:
+
+1. **Attempt 1:** send every changed FIELD at once (`episode-field-coalescing`, prog2). The desktop still
+   acknowledges at the drawn fence. The FIELD base fell 64 messages behind in 10 s. The stream failed with
+   `EPISODE_STREAM_BASE`, and the session ended after 411 ticks.
+2. **Attempt 2:** acknowledge each FIELD when decoded, while drawing one view at a time (prog3). The covering FIELD
+   left 1.6 / 34.1 ms after its tick. The hold changed from 69 / 228 to 60 / 249 ms. The original stale
+   flag rose from 354 to 2,973 frames, and cut first visible worsened from 231 / 579 to 375 / 1,261 ms.
+   This attempt was reverted.
+
+The remaining cost is the per-FIELD view install on the main thread. Each view runs `cavity-update`
+(9.5 ms), `wall-pose` (6.4 ms) and the accepted surfaces before its frame and fence. Options include installing
+pial and deformation rows without the full view, or moving the band pose off the main thread. Both are open.
+
+**First visible response by class in prog1** (p50 / p95 / max ms; A3 meter beside it)
+
+| Class, n | First visible | A3 meter (tip in view) | Largest stages |
+| --- | --- | --- | --- |
+| move 52 | 126.5 / 1020.7 / 1829.3 | 126.5 / 1444.4 | hold 35.3 / 53.7; tail is the left tool approaching from above with no vertex in view (`inView` false) for up to 1.8 s |
+| cut 14 | 231.3 / 578.7 / 578.7 | 239.7 / 578.7 | FIELD publication 72.7 / 323.9, worker 33.6 / 61.9, install 40.8 / 60.2 |
+| exchange 6 | 642.8 / 2041.7 | 642.8 / 8186.7 | the exchanged tool is parked (not inserted) and hidden until the hand inserts it |
+| place 6 | 95.5 / 173.7 | same | hold 37.1 / 82.6 |
+| withdraw 11 | 137.7 / 274.8 | same | hold 39.1 / 50.7 |
+| hold 1, grasp 1 | 140.9, 239.7 | 140.9, — | hold, tick |
+| irrigate 1 | 146.9 | 146.9 | install 34.1 |
+| all 93 / 91 | 150.6 / 1004.4 / 2041.7 | 150.6 / 927.9 / 8186.7 | |
+
+The first visible response lowered the exchange tail (8.2 s to 2.0 s) and explained two inputs: 6 of
+128 remained unexplained versus 8 under the A3 meter. The rule made moves in contact slower than A3's
+81 ms p50, because the tool now waits for tissue drawn in the same tick. A tool approaching from above can
+stay wholly outside the view volume for about a second, and an exchanged tool is parked and hidden until
+inserted. Both are drawing facts, not delivery delays: drawing parked tools in the surgeon view, or
+an approach path and framing that keep the tool in view, are decisions for the owner. This unit did not
+change either.
 
 ### Tick cost on the recorded Sandbox session (December 13)
 

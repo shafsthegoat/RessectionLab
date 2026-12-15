@@ -1240,6 +1240,28 @@ test('an episode keeps the instrument at its accepted pose while exchange geomet
   assert.deepEqual(exchanged.position.toArray(),[1,2,9]);
   assert.equal(r.engineTrace.take(true).poseRevision,4);
 });
+test('A4: a native POSE waits for the drawn geometry of its tick, then pose and geometry are installed for one frame together',()=>{
+  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
+  r.volume={caseHash:'case'};
+  Object.assign(r,{heldPoses:[],settledEpisode:null,poseHoldsReleased:[]});
+  const display=revision=>({episodeId:'L',revision,fieldRevisions:{},stale:[]});
+  r.setSurgical({...input,view:{...input.view,stateId:'episode:L:3',episodeDisplay:display(3)}});
+  const left=r.surgicalSlots.get('left').group,pose=(quantum,z,geometryRevision)=>({loopId:'L',quantum,stateId:`episode:L:pose:${quantum}`,persistentEpisode:true,geometryRevision,
+    slots:{left:{instrument:'cusa',position:[1,2,z],quaternion:[0,0,0,1],active:false,inserted:true}}});
+  r.acceptPosePacket(pose(4,7,3));
+  assert.deepEqual(left.position.toArray(),[1,2,7],'geometry of revision 3 is drawn: installed at once');
+  r.acceptPosePacket(pose(5,8,5));
+  r.acceptPosePacket(pose(6,9,6));
+  assert.deepEqual(left.position.toArray(),[1,2,7],'the tick 5 field is not drawn: both stay at the older tick');
+  assert.equal(r.heldPoses.length,2);
+  r.setSurgical({...input,view:{...input.view,stateId:'episode:L:5',episodeDisplay:display(5)}});
+  r.releaseHeldPoses();
+  assert.deepEqual(left.position.toArray(),[1,2,8],'the newest POSE covered by the drawn FIELD is installed');
+  assert.deepEqual(r.heldPoses.map(p=>p.quantum),[6]);
+  assert.deepEqual(r.poseHoldsReleased.map(p=>p.quantum),[5]);
+  r.acceptPosePacket({...pose(7,10,0),geometryRevision:0});
+  assert.deepEqual(left.position.toArray(),[1,2,8],'a later POSE stays behind a held one');
+});
 test('live microscope steering places the editable pose beside the accepted instrument',()=>{
   const r=renderer(),input={...interaction(),mode:'translate',practiceHud:{episodeId:'e'}};
   r.workspaceSettings={operativeView:'surgeon'};

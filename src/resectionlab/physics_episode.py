@@ -54,7 +54,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import physics_world
+from . import physics_world, reference_paths
 from . import surgical_state_stream as stream
 from .surgical_episode_loop import CATCH_UP_POLICY, CHECKPOINT_PERIOD_S, SCHEMA as LOOP_SCHEMA
 from .surgical_live_loop import (EPISODE_COMMANDS, EPISODE_MAX_WALL_S, EPISODE_RATE_WINDOW_S, EPISODE_STREAM,
@@ -1059,6 +1059,11 @@ class _Publication:
                                       'holds': holds, 'elapsedSeconds': frame['simSeconds'], 'contact': None})
         meta = {'simulatedS': frame['simSeconds'], 'lagS': frame['behindTicks'] / self.rate, 'status': 'accepted',
                 'operation': None, 'stateId': None, 'controls': controls}
+        publisher = getattr(self, 'publisher', None)
+        if publisher is not None and not reference_paths.use_reference('episode-pose-geometry-hold'):
+            # The newest field content the world had published at this tick (ingested before the pose): the viewer
+            # installs this POSE only over geometry of a FIELD at least this revision (docs/episode-stream-contract.md).
+            meta['geometryRevision'] = publisher.last_change
         if owner._measure_latency:
             meta['startEpochMs'] = (owner._epoch_start + frame['tickStartWall']) * 1000.
             meta['committedEpochMs'] = (owner._epoch_start + frame['tickEndWall']) * 1000.

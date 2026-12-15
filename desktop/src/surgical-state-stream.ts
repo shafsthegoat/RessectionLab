@@ -29,7 +29,10 @@ export interface AcceptedSlotPose {instrument:string;position:[number,number,num
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
 export interface AcceptedPose {loopId:string;poseSeq:number;quantum:number;inputSeq:number;stateId:string;simulatedS:number;
   elapsedSeconds:number;lagS:number;committedEpochMs:number;startEpochMs:number;worldTicks:number;status:string|null;operation:string;outcomeClass:string;
-  flags:number;slots:Record<string,AcceptedSlotPose>;mainReceivedEpochMs?:number}
+  flags:number;slots:Record<string,AcceptedSlotPose>;mainReceivedEpochMs?:number;
+  /** Episode POSE (native world, A4): the newest field revision published at or before this tick; 0 when not declared. The viewer installs
+   * the POSE only over the geometry of a FIELD at least this revision (docs/episode-stream-contract.md). */
+  geometryRevision?:number}
 /** Typed bulk fields of a FIELD frame for the viewer (the same values are also in the reconstructed view). */
 export interface FieldArrays {pialRowsChanged?:Uint32Array;pialRows?:Uint32Array;
   // pialRows as float32: element 4r is the vertex index bits, 4r+1..4r+3 the x y z voxel position (same buffer).
@@ -73,6 +76,7 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),
     startEpochMs:view.getFloat64(32,true),worldTicks:view.getUint32(40,true),status:STATUS[p[44]]??null,operation:OPERATION[p[45]]??'other',
     outcomeClass:OUTCOME_CLASSES[p[46]]??'refused-other',stateId:'sha256:'+hex(p.subarray(48,80)),flags,slots,
+    ...(episode?{geometryRevision:view.getUint32(84,true)}:{}),
     ...(frame.mainReceivedEpochMs!==undefined?{mainReceivedEpochMs:frame.mainReceivedEpochMs}:{})};
 }
 

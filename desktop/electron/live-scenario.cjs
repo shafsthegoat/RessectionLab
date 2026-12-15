@@ -650,15 +650,23 @@ function evaluateSessionGates(session, limits = SESSION_LIMITS) {
   const fps = total.fps, fpsWorst = worst('fps');
   add('frames', 'At least 30 completed (GPU-fenced) frames per second', `session ≥ ${limits.fps}, worst 10 s window ≥ ${limits.fps}`,
     Number.isFinite(fps) ? decide(true, fps < limits.fps || fpsWorst < limits.fps) : 'NOT MEASURED', `session ${fmt(fps)} fps; worst window ${fmt(fpsWorst)} fps`, note);
-  const lat = total.inputs?.responseMs ?? {};
-  const matched = total.inputs?.matched ?? 0;
-  add('input-latency', 'p95 input-to-visible physical response under 100 ms', `p95 < ${limits.p95Ms} ms over at least ${limits.minMatched} matched inputs`,
-    matched >= limits.minMatched ? decide(true, !(lat.p95 < limits.p95Ms)) : 'NOT MEASURED',
-    `${matched} matched inputs: p50 ${fmt(lat.p50)}, p95 ${fmt(lat.p95)}, max ${fmt(lat.max)} ms`, note);
-  const acc = session.accounting ?? {counts: {}, lost: 0, unexplained: 0, n: 0};
-  add('input-accounting', 'Every input accounted: no lost or unexplained input', 'unexplained = 0 and lost = 0',
+  // A4 (docs/rehearsal-performance.md, A4 definitions): the gate is input to the FIRST visible response. A3's quantity (the tool's tip in view)
+  // stays beside it under its own name; a session without the first-visible rows reports A3's quantity under the gate, as before.
+  const first = total.inputs?.firstVisible;
+  const latencyRow = (id, gate, inputs) => {
+    const lat = inputs?.responseMs ?? {}, matched = inputs?.matched ?? 0;
+    add(id, gate, `p95 < ${limits.p95Ms} ms over at least ${limits.minMatched} matched inputs`,
+      matched >= limits.minMatched ? decide(true, !(lat.p95 < limits.p95Ms)) : 'NOT MEASURED',
+      `${matched} matched inputs: p50 ${fmt(lat.p50)}, p95 ${fmt(lat.p95)}, max ${fmt(lat.max)} ms`, note);
+  };
+  latencyRow('input-latency', 'p95 input-to-first-visible physical response under 100 ms', first ?? total.inputs);
+  if (first) latencyRow('input-latency-tip', 'p95 input-to-visible response with the tool tip in view (A3 meter)', total.inputs);
+  const accountingRow = (id, gate, acc) => add(id, gate, 'unexplained = 0 and lost = 0',
     acc.n > 0 ? decide(true, acc.unexplained > 0 || acc.lost > 0) : 'NOT MEASURED',
     `${acc.n} inputs: ` + Object.entries(acc.counts ?? {}).map(([k, v]) => `${k} ${v}`).join(', ') + `, lost ${acc.lost}`, note);
+  const acc = session.accounting ?? {counts: {}, lost: 0, unexplained: 0, n: 0};
+  accountingRow('input-accounting', 'Every input accounted: no lost or unexplained input', session.firstVisibleAccounting ?? acc);
+  if (session.firstVisibleAccounting) accountingRow('input-accounting-tip', 'Every input accounted with the tool tip in view (A3 meter)', acc);
   add('stale-geometry', 'No stale geometry', 'zero fenced frames drawing older geometry than the engine had delivered',
     (total.staleOf ?? total.fenced) > 0 ? decide(true, total.staleFrames > 0) : 'NOT MEASURED', `${total.staleFrames ?? 0} of ${total.staleOf ?? total.fenced ?? 0} frames`, note);
   const memory = session.memory ?? {};
@@ -681,8 +689,10 @@ const WINDOW_MEASURES = {
   'simulation-rate': {unit: 'ticks/s', worse: 'low', value: w => w.ticksPerSecond},
   backlog: {unit: 'owed ticks (mean)', worse: 'high', value: w => w.owedTicks?.mean},
   frames: {unit: 'fps', worse: 'low', value: w => w.fps},
-  'input-latency': {unit: 'ms p95', worse: 'high', value: w => w.inputs?.matched > 0 ? w.inputs.responseMs?.p95 : null},
-  'input-accounting': {unit: 'unexplained inputs', worse: 'high', value: w => w.inputs?.counts?.unexplained},
+  'input-latency': {unit: 'ms p95', worse: 'high', value: w => (w.inputs?.firstVisible ?? w.inputs)?.matched > 0 ? (w.inputs.firstVisible ?? w.inputs).responseMs?.p95 : null},
+  'input-latency-tip': {unit: 'ms p95', worse: 'high', value: w => w.inputs?.matched > 0 ? w.inputs.responseMs?.p95 : null},
+  'input-accounting': {unit: 'unexplained inputs', worse: 'high', value: w => (w.inputs?.firstVisible ?? w.inputs)?.counts?.unexplained},
+  'input-accounting-tip': {unit: 'unexplained inputs', worse: 'high', value: w => w.inputs?.counts?.unexplained},
   'stale-geometry': {unit: 'stale frames', worse: 'high', value: w => w.staleFrames}};
 /** The `n` worst full 10 s windows for a gate, each with its phase: [{at (s), phase, value, unit, probe}]. */
 function worstWindows(id, windows, n = 3, limits = SESSION_LIMITS) {
@@ -706,8 +716,10 @@ const GATE_SHORT = {
   'simulation-rate': ['Simulation rate', '≥ 39.6 ticks/s, ≥ 0.99× (session and every 10 s)'],
   backlog: ['Backlog', 'owed ticks not growing'],
   frames: ['Frames', '≥ 30 fenced fps (session and worst 10 s)'],
-  'input-latency': ['Input latency', 'p95 < 100 ms, ≥ 20 matched'],
+  'input-latency': ['Input to first visible', 'p95 < 100 ms, ≥ 20 matched'],
+  'input-latency-tip': ['Input to tip in view (A3)', 'p95 < 100 ms, ≥ 20 matched'],
   'input-accounting': ['Input accounting', 'no lost, no unexplained'],
+  'input-accounting-tip': ['Input accounting, tip in view (A3)', 'no lost, no unexplained'],
   'stale-geometry': ['Stale geometry', 'zero frames'],
   memory: ['Memory', '≤ 10 MiB/min per process, ≥ 120 s'],
   'persistence-removal': ['Removal kept at A', 'count and cells not fewer'],

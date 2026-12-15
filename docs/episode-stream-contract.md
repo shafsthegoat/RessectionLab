@@ -287,6 +287,20 @@ at the displayed POSE even when the decoder has received no newer sample. The or
 stale gate still runs unchanged.
 
 
+### Pose and geometry of one tick (A4)
+
+A native POSE frame declares, in the uint32 after the flags (POSE byte 84, zero before A4 and on the
+Python engine), `geometryRevision`: the newest field content revision the publisher had ingested when
+it encoded that tick (`FieldPublisher.last_change`; the tick's own deltas are ingested before its POSE).
+A FIELD of message revision `M` carries every change up to `M`, so the consequence of tick `N` is
+the POSE of `N` plus the first FIELD with `M >= geometryRevision(N)`. The viewer installs a POSE only
+over drawn geometry of such a FIELD; until it is drawn the viewer keeps presenting the older pose and
+the older geometry together and counts the hold (README, *Pose and geometry of one tick*). A
+`geometryRevision` of zero never holds. `episode-pose-geometry-hold` sends zero, which restores
+install-on-receipt. The publisher already waits on the runner's frame serial (`wait_serial`), not on
+a cadence: it wakes when the tick thread publishes, and its 20 ms timeout only services the Python
+mailbox while the world is idle. No Python runs on the tick thread.
+
 ### Coherent cortical samples
 
 When `started.coherentCortex` is true, FIELD metadata can include

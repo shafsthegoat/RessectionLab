@@ -154,6 +154,10 @@ def test_pose_frame_layout_and_outcome_classes():
     assert pose['outcomeClass'] == 'contact-limit' and pose['status'] == 'partial' and pose['operation'] == 'apply'
     assert list(pose['slots']) == ['left', 'right'] and pose['slots']['right']['position'] == [1.5, -2.25, 3.125]
     assert pose['slots']['right']['active'] and not pose['slots']['left']['inserted']
+    assert pose['geometryRevision'] == 0      # undeclared: the viewer never holds this POSE
+    # A4: a native POSE names the newest field revision of its tick in the formerly reserved word.
+    declared = stream.pose_payload(Engine, {'stateId': state_id, 'geometryRevision': 4321})
+    assert len(declared) == len(payload) and stream.decode_pose(declared)['geometryRevision'] == 4321
     with pytest.raises(ValueError):
         stream.parse_header(b'XXXX' + data[4:])
     assert stream.outcome_class({'status': 'accepted', 'events': [{'kind': 'contact_stop'}]}) == stream.CONTACT_STOP

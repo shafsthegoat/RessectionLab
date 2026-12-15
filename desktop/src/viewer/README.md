@@ -1405,6 +1405,20 @@ cavity region upload equals a fresh texture; a band sent ahead is held until its
 
 The stress record and the budget are in the [performance record](../../../docs/rehearsal-performance.md#continuous-cuts-one-outstanding-build).
 
+### Pose and geometry of one tick (A4, December 15)
+
+Presentation rule for a native Sandbox episode: a presented frame never draws a POSE newer than its
+geometry. Each POSE carries `geometryRevision` ([contract](../../../docs/episode-stream-contract.md#pose-and-geometry-of-one-tick-a4)).
+`VolumeRenderer.acceptPosePacket` installs it at once when the FIELD revision whose geometry is
+completely drawn (`settledEpisodeRevision`: the installed view's revision with no material band,
+pial row, deferred layer, model stage or source motion of it pending) is at least that revision.
+Otherwise the POSE is held, with every later POSE of the loop behind it. At the start of each frame,
+`releaseHeldPoses` installs the newest held POSE whose geometry is now drawn, so that one frame
+draws both. Until then the tools stay at the older tick with the older geometry. The frame reports
+`episodePoseHold` (the held and drawn revisions, and the wait of each released POSE). The session
+counts those frames and the waits, and the input meter counts the hold in the latency of the held
+tick's inputs. A Python-engine episode sends `geometryRevision` 0 and is never held.
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view

@@ -158,7 +158,7 @@ assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
 assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= 1800), 'Use --duration between 30 and 1800 seconds');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
-assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijx'.includes(id)), 'Use --steps with letters a to j, or x (grasp and extract)');
+assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxm'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract) or m (free moves, a development aid)');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');

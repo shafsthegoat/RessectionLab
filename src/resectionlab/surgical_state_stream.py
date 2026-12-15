@@ -172,14 +172,15 @@ def pose_payload(engine, meta, flags=0):
                       float(meta.get('lagS', 0.)), float(meta.get('committedEpochMs', 0.)),
                       float(meta.get('startEpochMs', 0.)), int(clock.get('ticks') or 0),
                       STATUS.get(meta.get('status'), 255), OPERATION.get(meta.get('operation'), 255),
-                      outcome_class(meta.get('outcome')), len(slots), _state_bytes(meta.get('stateId')), flags, 0)
+                      outcome_class(meta.get('outcome')), len(slots), _state_bytes(meta.get('stateId')), flags,
+                      int(meta.get('geometryRevision') or 0) & 0xffffffff)
     return b''.join((head, *parts))
 
 
 def decode_pose(payload):
     """The reference decoder of a POSE payload (desktop/src/surgical-state-stream.ts mirrors it)."""
     (simulated, elapsed, lag, committed, started, ticks, status, operation, klass, count, state, flags,
-     _) = _POSE.unpack_from(payload, 0)
+     geometry) = _POSE.unpack_from(payload, 0)
     slots = {}
     for i in range(count):
         name, instrument, x, y, z, qx, qy, qz, qw, bits, slot_class = _SLOT.unpack_from(
@@ -194,7 +195,7 @@ def decode_pose(payload):
             'startEpochMs': started,
             'worldTicks': ticks, 'status': {v: k for k, v in STATUS.items()}.get(status),
             'operation': {v: k for k, v in OPERATION.items()}.get(operation, 'other'), 'outcomeClass': CLASS_NAMES[klass],
-            'stateId': 'sha256:' + state.hex(), 'flags': flags, 'slots': slots}
+            'stateId': 'sha256:' + state.hex(), 'flags': flags, 'geometryRevision': geometry, 'slots': slots}
 
 
 # --- FIELD ----------------------------------------------------------------------------------------------------

@@ -829,6 +829,39 @@ test('a placement or exchange the viewer says lies outside the frame is counted 
   assert.equal(classOf(move.meter),'unexplained');
 });
 
+test('A4 first visible response: a move drawn with its shaft in view counts beside the tip-in-view match; a tool out of view does not',()=>{
+  const goal={pose:{position:[0,0,1],quaternion:[0,0,0,1]}};
+  const shaft=nativeMeter('move',goal);
+  shaft.effect({movedMm:1});
+  shaft.draw(1,1,{inserted:true,position:[0,0,.5]},{visible:false,hidden:'tip off screen',inView:true});
+  let result=shaft.meter.summary(),row=result.commandEvidence[0];
+  assert.equal(row.ms,null,'A3 tip-in-view quantity is unchanged');
+  assert.equal(row.firstVisibleMs,35);
+  assert.equal(row.firstVisibleEvidence.classification,'applied');
+  assert.equal(row.classificationEvidence.classification,'unexplained');
+  shaft.draw(2,1,{inserted:true,position:[0,0,1]},{visible:true});
+  result=shaft.meter.summary();row=result.commandEvidence[0];
+  assert.equal(row.ms,60);
+  assert.equal(row.firstVisibleMs,35,'the earlier visible frame stays the first');
+  const away=nativeMeter('move',goal);
+  away.effect({movedMm:1});
+  away.draw(1,1,{inserted:true,position:[0,0,.5]},{visible:false,hidden:'tip off screen',inView:false});
+  assert.equal(away.meter.summary().commandEvidence[0].firstVisibleMs,null,'nothing of the tool is drawn in view');
+});
+
+test('A4 first visible response of an exchange: the old tool leaving the view while the new one is mounted out of view',()=>{
+  const {meter,effect,draw}=nativeMeter('exchange',{instrument:'frazier_suction'});
+  effect({toolStateChanged:true});
+  meter.goal({inputSeq:1,setSeq:1,status:'done',revision:1});
+  meter.frame(0,{episodeId:'ep',at:1,poseRevision:0,fieldRevision:0,slots:{right:{instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true,visible:true}},removal:null});
+  meter.pose({loopId:'ep',quantum:0,inputSeq:0,slots:{right:{instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true}},simulatedS:0},0);
+  meter.fence(0,5);
+  draw(1,1,{instrument:'frazier_suction'},{visible:false,hidden:'hidden mesh'});
+  const row=meter.summary().commandEvidence[0];
+  assert.equal(row.ms,null);
+  assert.equal(row.firstVisibleMs,35);
+});
+
 test('native exchange waits through placement until the correct instrument mesh is visible',()=>{
   const {meter,sender,effect,draw}=nativeMeter('exchange',{instrument:'frazier_suction'});
   effect({toolStateChanged:true});

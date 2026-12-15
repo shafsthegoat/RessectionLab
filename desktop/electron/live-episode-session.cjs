@@ -926,13 +926,20 @@ function installSessionRecorder(latency = false) {
   }
   const loopIndex = id => { let i = s.loops.indexOf(id); if (i < 0) { i = s.loops.length; s.loops.push(id); } return i; };
   document.addEventListener('surgical-accepted-pose', e => { const d = e.detail; s.poses.push([d.receivedAt, loopIndex(d.loopId), d.quantum, d.simulatedS, d.lagS]); });
-  document.addEventListener('anatomy-frame', e => { if (e.detail.episodeGeometryStale) s.staleSerials.add(e.detail.serial); });
+  document.addEventListener('anatomy-frame', e => { if (e.detail.episodeGeometryStale) s.staleSerials.add(e.detail.serial);
+    // A4: a frame presented while a newer POSE waits for its geometry (both held at the older tick), and each held POSE's wait when released.
+    const hold = e.detail.episodePoseHold;
+    if (hold?.held) s.heldSerials.set(e.detail.serial, hold.held);
+    for (const r of hold?.released ?? []) s.poseHolds.push([r.at, r.quantum, r.geometryRevision, r.heldMs]); });
+  s.heldSerials = new Map(); s.held = []; s.poseHolds = [];
   document.addEventListener('anatomy-gpu', e => {
     const d = e.detail;
     if (d.completed === false || !Number.isFinite(d.completionAt)) return;
     s.fences.push(d.completionAt);
     if (s.staleSerials.has(d.serial)) s.stale.push(d.completionAt);
     s.staleSerials.delete(d.serial);
+    const held = s.heldSerials.get(d.serial);
+    if (held) { s.held.push([d.completionAt, held.quantum, held.drawn, held.geometryRevision, held.settled]); s.heldSerials.delete(d.serial); }
   });
   // The engine's own removal counters as they arrive (the app dispatches them from the inputEffects rows in harness mode).
   s.removed = [];
@@ -948,7 +955,7 @@ function installSessionRecorder(latency = false) {
     const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
       aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
     return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
-      ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, cutDisplay: summary.cutDisplay, fields: l.fields,
+      ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, cutDisplay: summary.cutDisplay, fields: l.fields,
         commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
           ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
         native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
@@ -958,7 +965,7 @@ function installSessionRecorder(latency = false) {
       meter: {inputs: summary.inputs, measured: summary.measured, commands: summary.commands, responseMs: summary.responseMs, staleGeometry: summary.staleGeometry,
         displayFps: summary.displayFps, tickRate: summary.tickRate, simulatedOverWall: summary.simulatedOverWall, unmatched: summary.unmatched,
         commandEvidence: summary.commandEvidence.map(c => ({seq: c.seq, slot: c.slot, kind: c.kind, inputAt: c.inputAt, sentAt: c.sentAt, ms: c.ms, reason: c.reason,
-          classificationEvidence: c.classificationEvidence, effects: (c.engineEffects ?? []).map(effect),
+          classificationEvidence: c.classificationEvidence, firstVisibleMs: c.firstVisibleMs, firstVisibleEvidence: c.firstVisibleEvidence, effects: (c.engineEffects ?? []).map(effect),
           outcome: c.outcome && {status: c.outcome.status, outcomeClass: c.outcome.outcomeClass, reason: String(c.outcome.reason ?? '').slice(0, 120)}}))},
       summarizeMs: performance.now() - began};
   };
@@ -991,10 +998,17 @@ function sessionInputRows(episodes) {
   for (const episode of episodes) {
     const evidence = episode.meter?.commandEvidence ?? [];
     const accounting = classifyEpisodeInputs(evidence), msBySeq = new Map(evidence.map(c => [c.seq, c.ms]));
-    for (const input of accounting.inputs) {
+    // A4: the same inputs classified by their first visible response (commandEvidence.firstVisibleEvidence); absent on older meters.
+    const firstRows = evidence.some(c => c.firstVisibleEvidence) ? classifyEpisodeInputs(evidence.map(c => ({...c, ms: c.firstVisibleMs ?? null,
+      classificationEvidence: c.firstVisibleEvidence ?? c.classificationEvidence}))).inputs : null;
+    const firstBySeq = new Map(evidence.map(c => [c.seq, c.firstVisibleMs]));
+    for (const [i, input] of accounting.inputs.entries()) {
       const times = input.commandSeqs.map(seq => msBySeq.get(seq)).filter(Number.isFinite);
+      const first = firstRows?.[i], firstTimes = first ? first.commandSeqs.map(seq => firstBySeq.get(seq)).filter(Number.isFinite) : [];
       rows.push({episode: episode.episodeId, seq: input.seq, slot: input.slot, kind: input.kind, inputAt: input.inputAt, classification: input.classification,
-        evidence: input.evidence, ms: input.classification === 'applied' && times.length ? Math.min(...times) : null});
+        evidence: input.evidence, ms: input.classification === 'applied' && times.length ? Math.min(...times) : null,
+        ...(first ? {firstVisibleClassification: first.classification, firstVisibleEvidence: first.evidence,
+          firstVisibleMs: first.classification === 'applied' && firstTimes.length ? Math.min(...firstTimes) : null} : {})});
     }
   }
   return rows;
@@ -1741,6 +1755,14 @@ async function sandboxSession(ctx) {
     out.cycles.at(-1).idle = {seconds, simulatedS: advanced, goalsSent: goals};
     record('a', goals === 0 && advanced >= seconds * .8, goals ? goals + ' goals were sent while idle' : advanced < seconds * .8 ? `only ${advanced.toFixed(1)} simulated s in ${seconds.toFixed(1)} s` : null);
   });
+  // A move with nothing else happening (A4): the right hand is drawn back 1.5 s, then lateral arrow presses of 250 ms with 350 ms between them,
+  // left and right in turn, until the session's duration ends. No cut, hold, liquid or tool change.
+  const stepM = async () => phase('move', 'm', async () => {
+    await releaseAll();
+    await takeHand('right');
+    await holdKey('KeyS', 1500); await delay_(400);
+    for (let i = 0; ; i++) { guard(); await holdKey(i % 2 ? 'ArrowRight' : 'ArrowLeft', 250); await delay_(350); }
+  });
   const stepB = async spec => {
     const r = await phase('cut', 'b', async () => {
       const swapped = await trayExchange('right', cutterId.value);
@@ -2175,6 +2197,8 @@ async function sandboxSession(ctx) {
         };
         await resets();
         await run('a', () => stepA(spec));
+        // --steps m (development aid, never part of the programme): free moves of the right hand away from tissue, for the fixed path of a move.
+        if (stepFilter?.includes('m')) await run('m', () => stepM());
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
         let ref = siteState.A0;
         // No Reset between b and f: what a, b, c, d and e did at A is what the revisit reads back (removal, hold, liquid), and a Reset taken there
@@ -2239,7 +2263,7 @@ async function sandboxSession(ctx) {
     }
     if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);
-    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
+    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,held:s.held,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
     const sessionEpisodes = [...episodes.values()];
     const rows = sessionInputRows(sessionEpisodes);
     const poses = trace.poses.map(([at, episode, quantum, simulatedS, lagS]) => ({at, episode, quantum, simulatedS, lagS}));
@@ -2259,10 +2283,18 @@ async function sandboxSession(ctx) {
     // The gate counts stale frames by the meter's own rule (a frame flagged stale, or one waiting on a newer field published more than a frame earlier).
     out.total.staleFrames = sessionEpisodes.reduce((a, e) => a + (e.meter?.staleGeometry?.frames ?? 0), 0);
     out.total.staleOf = sessionEpisodes.reduce((a, e) => a + (e.meter?.staleGeometry?.of ?? 0), 0);
+    // A4: the presentation rule's holds (VolumeRenderer.releaseHeldPoses): fenced frames that kept both pose and geometry at an older tick while a newer
+    // POSE waited for its geometry, and how long each released POSE waited.
+    { const waits = (trace.poseHolds ?? []).map(r => r[3]).filter(Number.isFinite).sort((a, b) => a - b), q = p => waits.length ? waits[Math.min(waits.length - 1, Math.ceil(p * waits.length) - 1)] : null;
+      out.total.poseHold = {frames: (trace.held ?? []).length, of: trace.fences.length, released: waits.length, heldMs: {p50: q(.5), p95: q(.95), max: q(1)}}; }
     out.backlog = metricsLib.backlogTrend(out.windows);
     out.memorySamples = memory;
     out.memory = metricsLib.memorySlopes(memory, t0);
     out.accounting = sessionAccounting(rows);
+    // A4: the accounting by first visible response (the owner's gate); `accounting` keeps A3's tip-in-view classification.
+    if (rows.some(row => row.firstVisibleClassification !== undefined))
+      out.firstVisibleAccounting = sessionAccounting(rows.map(row => ({...row, classification: row.firstVisibleClassification ?? row.classification,
+        evidence: row.firstVisibleEvidence ?? row.evidence, ms: row.firstVisibleMs ?? null})));
     out.inputKinds = out.accounting.kinds;
     out.engineReports = sessionEpisodes.map(e => ({episodeId: e.episodeId, label: e.label, sent: e.sent, poses: e.poses, behindPoses: e.behindPoses, meter: {inputs: e.meter.inputs, measured: e.meter.measured, staleGeometry: e.meter.staleGeometry, displayFps: e.meter.displayFps, tickRate: e.meter.tickRate, simulatedOverWall: e.meter.simulatedOverWall}, summarizeMs: e.summarizeMs}));
     out.trace = {poses: poses.length, fences: trace.fences.length, stale: trace.stale.length, longTasks: trace.longTasks.length, rates: rates.length, inputs: rows.length};
@@ -2290,13 +2322,13 @@ async function sandboxSession(ctx) {
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter};
     out.completed = !out.error && out.end.wallS >= durationS - 2;
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
-      backlog: out.backlog, memory: out.memory, accounting: out.accounting, persistence: out.persistence});
+      backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, persistence: out.persistence});
     out.gateLines = scenarioLib.sessionGateText(out.gates);
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));
     totalNoProbe.staleFrames = out.total.staleFrames; totalNoProbe.staleOf = out.total.staleOf;
     out.gatesWithoutProbe = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: totalNoProbe,
       windows: out.windows.filter(w => !w.probe), backlog: metricsLib.backlogTrend(out.windows.filter(w => !w.probe)), memory: out.memory,
-      accounting: out.accounting, persistence: out.persistence});
+      accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, persistence: out.persistence});
     out.probeWindows = out.windows.filter(w => w.probe).length;
   } catch (error) { out.error ??= 'aggregation failed: ' + String(error.stack ?? error); out.completed = false; }
   return out;

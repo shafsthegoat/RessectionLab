@@ -25,6 +25,8 @@ rest model with deepcopy instead of using the engine's exact detached graph copi
 ``episode-field-coalescing`` sends every changed FIELD sample before the reader acknowledges the prior one.
 ``episode-first-cut-wall`` samples the material wall at its regular interval.
 ``episode-frame-fence`` makes the episode viewer poll submitted GPU fences on display refresh.
+``episode-pose-geometry-hold`` sends native POSE frames without the field revision they depend on (A4), so the viewer
+installs every POSE on receipt over whatever geometry it holds.
 ``episode-goal-replace`` lets the newest goal of a hand replace any goal, sampled or not (surgical_episode_loop).
 ``episode-dwell-ends-goal`` ends a held CUSA goal on the aspiration dwell partial (surgical_episode_loop).
 ``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running
