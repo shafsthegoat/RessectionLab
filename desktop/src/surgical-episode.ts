@@ -703,10 +703,10 @@ export function episodeOutcomeText(event:{goal:string;status:string;outcomeClass
 
 // --- the displayed view of an episode -------------------------------------------------------------------------------
 const FIELD_PIAL=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
-/** The native world's families (FIELD ids 8 to 13, docs/episode-stream-contract.md): each reaches the view under its
+/** The native world's families (FIELD ids 8 to 15, docs/episode-stream-contract.md): each reaches the view under its
  * native name as `NativeRows` (ascending keys and their rows, a copy the renderer may keep). */
 export const nativeFamilyFields=[[8,'fluidSpeciesV1'],[9,'woundsV1'],[10,'coagulationV1'],[11,'rigidBodies'],
-  [12,'detachedCells'],[13,'temperatureV1']] as const;
+  [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1']] as const;
 export interface NativeRows {keys:Int32Array;rows:Float64Array|Uint32Array;width:number}
 export const episodeStaleFields={
   materialBoundaryV1:'Cavity wall', cusaV4:'Sub-cell removal', vesselBleedingV1:'Bleeding', fluidBodiesV2:'Fluid bodies',

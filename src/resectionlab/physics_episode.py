@@ -396,7 +396,8 @@ def _native_world_display(engine):
     return {'schema': 'resectionlab.native-world-display.v1',
             'gravityRasUnit': None if not norm else (gravity / norm).tolist(),
             'fields': [stream.TYPED[f][0] for f in (stream.FLUID_SPECIES, stream.WOUNDS, stream.COAGULATION,
-                                                    stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE)]}
+                                                    stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
+                                                    stream.FLUID_LEDGER, stream.INJURY)]}
 
 
 def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest):

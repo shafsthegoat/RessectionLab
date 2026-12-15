@@ -92,6 +92,7 @@ export const FIELD_PIAL_POSITIONS=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMAT
 export const FIELD_MATERIAL_WALL=6;
 /** Native-world families (physics_episode.py), under their native publication names and row layouts. */
 export const FIELD_FLUID_SPECIES=8,FIELD_WOUNDS=9,FIELD_COAGULATION=10,FIELD_RIGID_BODIES=11,FIELD_DETACHED_CELLS=12,FIELD_TEMPERATURE=13;
+export const FIELD_FLUID_LEDGER=14,FIELD_INJURY=15;
 const RECORD_BYTES=32,DTYPE_U32=3,DTYPE_I32=2,DTYPE_F64=5;
 type Kind='dense'|'keyed';
 type Rows=Uint32Array|Int32Array|Float64Array;
@@ -107,7 +108,9 @@ const SPEC:Record<number,{name:string;kind:Kind;dtype:number;width:number}>={
   [FIELD_COAGULATION]:{name:'coagulationV1',kind:'keyed',dtype:DTYPE_F64,width:1},
   [FIELD_RIGID_BODIES]:{name:'rigidBodies',kind:'keyed',dtype:DTYPE_F64,width:13},
   [FIELD_DETACHED_CELLS]:{name:'detachedCells',kind:'keyed',dtype:DTYPE_U32,width:1},
-  [FIELD_TEMPERATURE]:{name:'temperatureV1',kind:'keyed',dtype:DTYPE_F64,width:3}};
+  [FIELD_TEMPERATURE]:{name:'temperatureV1',kind:'keyed',dtype:DTYPE_F64,width:3},
+  [FIELD_FLUID_LEDGER]:{name:'fluidLedgerV1',kind:'keyed',dtype:DTYPE_F64,width:12},
+  [FIELD_INJURY]:{name:'injuryV1',kind:'keyed',dtype:DTYPE_U32,width:2}};
 const ITEM:Record<number,number>={[DTYPE_U32]:4,[DTYPE_I32]:4,[DTYPE_F64]:8};
 function typed(dtype:number,n:number):Rows{return dtype===DTYPE_U32?new Uint32Array(n):dtype===DTYPE_I32?new Int32Array(n):new Float64Array(n);}
 function view(dtype:number,buffer:ArrayBuffer):Rows{return dtype===DTYPE_U32?new Uint32Array(buffer):dtype===DTYPE_I32?new Int32Array(buffer):new Float64Array(buffer);}

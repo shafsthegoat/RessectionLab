@@ -244,9 +244,11 @@ TYPED[WALL] = ('materialBoundaryV1', 'keyed', U32, None)   # the declaration giv
 # Native-world families (physics_episode.py), each under its native publication name and row layout; no Python view
 # carries these names, so a Python episode never writes them.
 FLUID_SPECIES, WOUNDS, COAGULATION, RIGID_BODIES, DETACHED_CELLS, TEMPERATURE = 8, 9, 10, 11, 12, 13
+FLUID_LEDGER, INJURY = 14, 15
 TYPED.update({FLUID_SPECIES: ('fluidSpeciesV1', 'keyed', F64, 3), WOUNDS: ('woundsV1', 'keyed', F64, 12),
               COAGULATION: ('coagulationV1', 'keyed', F64, 1), RIGID_BODIES: ('rigidBodies', 'keyed', F64, 13),
-              DETACHED_CELLS: ('detachedCells', 'keyed', U32, 1), TEMPERATURE: ('temperatureV1', 'keyed', F64, 3)})
+              DETACHED_CELLS: ('detachedCells', 'keyed', U32, 1), TEMPERATURE: ('temperatureV1', 'keyed', F64, 3),
+              FLUID_LEDGER: ('fluidLedgerV1', 'keyed', F64, 12), INJURY: ('injuryV1', 'keyed', U32, 2)})
 BY_NAME = {spec[0]: field for field, spec in TYPED.items() if field != WALL}
 
 

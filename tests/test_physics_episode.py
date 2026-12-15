@@ -489,12 +489,13 @@ def test_a_synthetic_native_delta_round_trips_through_the_episode_consumer():
     held_keys, held_rows = consumer.buffers[stream.DEFORMATION_ROWS][1]
     assert held_keys.tolist() == [4, 9, 11] and held_rows.tolist() == [[1., 2., 3.], [0., 0., 1.], [2., 2., 2.]]
     assert consumer.buffers[stream.DEFORMATION_ROWS][0] == 5
-    # The native families the renderer draws travel under their own names and row layouts.
+    # The native families travel under their own names and row layouts.
     out.publisher.ack(5)
     families = {'fluid': ('f64', np.array([[2.5]])), 'fluidSpeciesV1': ('f64', np.array([[1., 1.5, 0.]])),
                 'woundsV1': ('f64', np.arange(12.)[None]), 'coagulationV1': ('f64', np.array([[1.25]])),
                 'rigidBodies': ('f64', np.arange(13.)[None]), 'detachedCells': ('u32', np.array([[7]], '<u4')),
-                'temperatureV1': ('f64', np.array([[61., 3., .5]]))}
+                'temperatureV1': ('f64', np.array([[61., 3., .5]])),
+                'fluidLedgerV1': ('f64', np.arange(12.)[None]), 'injuryV1': ('u32', np.array([[65, 1]], '<u4'))}
     for name, (kind, rows) in families.items():
         publication.replace(name, kind, np.array([33]), rows, 6)
     frames.clear()
@@ -720,6 +721,77 @@ def test_the_irrigators_flow_is_the_native_families_flow_and_nothing_else_is_ren
         assert _native_goal(other) is other
     from resectionlab import physics_world
     physics_world.module().validate_goal(mapped)     # the native world takes the mapped goal
+
+
+@needs_real_start
+def test_native_tray_outcomes(tmp_path):
+    """Exercise Space for the entire started catalogue, including tools missing a native action.
+
+    Use the same empty space for each tool: a law can report no purchase, but exchanging or
+    moving a tool alone is not evidence of its advertised effect. Run with -s to print the ledger.
+    """
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                        practiceHistory='selected', retainBaseline=True)
+        runner, thread, events, out = run_native(session, identity, reply)
+        tools = next(e['instruments'] for e in events if e['kind'] == 'started')
+
+        def send(kind, **fields):
+            seq = runner.post('setGoal', goal=dict(slot='right', kind=kind, **fields))
+            assert seq
+            wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events), 30)
+            end = next(e for e in events if e['kind'] == 'goal' and e['setSeq'] == seq)
+            rows = [r for e in events if e['kind'] == 'inputEffects' for r in e['effects'] if r['inputSeq'] == seq]
+            assert rows and all(r['operation'] == kind for r in rows), (name, kind, end, rows)
+            reasons = {r.get('noEffectReason') or r.get('gripReason') or r.get('holding') or
+                       r.get('removalLaw') or ('liquid' if r.get('liquidChanged') else r['status']) for r in rows}
+            print(name, kind, end['status'], sorted(reasons))
+            if kind in ('exchange', 'place'):
+                assert end['status'] == 'done'
+            return reasons
+
+        missing = set()
+        in_air = {'cusa', 'scalpel', 'micro_scissors', 'dural_scissors'}
+        # HandKeys in sandbox.ts: Space closes jaws, G is a distinct retained
+        # action (momentary suction), and only the three graspers have X.
+        for name, tool in tools.items():
+            send('exchange', instrument=name)
+            send('place', pose=pose(1., 2., 300.))
+            params = dict(tool['defaultParameters'])
+            effect = tool['effect']
+            if effect in ('grasp', 'coagulate', 'transect', 'sheet_cut'):
+                params['jawOpeningMm'] = 0
+            reasons = send('apply', parameters=params, seconds=.1)
+            if name in in_air:
+                assert reasons == {'NO_TISSUE_IN_CUTTING_REGION'}
+            elif name == 'irrigation':
+                assert 'liquid' in reasons
+            if 'NOT_YET_NATIVE' in reasons:
+                missing.add(name)
+            if effect in ('grasp', 'retract', 'suction'):
+                take = {'grasp': 'grasp', 'retract': 'hold', 'suction': 'activate'}[effect]
+                assert 'NOT_YET_NATIVE' not in send(take, parameters=params)
+                if effect == 'grasp':
+                    assert 'NOT_YET_NATIVE' not in send('extract')
+                assert 'NOT_YET_NATIVE' not in send('deactivate' if effect == 'suction' else 'release')
+        runner.post('stopEpisode')
+        thread.join(60)
+        assert out['summary']['engine'] == 'native' and out['summary']['status'] == 'stopped'
+        assert out['summary']['unsupportedFields'] == {}
+        print('NOT_YET_NATIVE', sorted(missing))
+        assert in_air | {'irrigation'} <= tools.keys()
+        # Fail on new gaps, not on a family gaining an outcome. An exchange
+        # alone must never qualify a newly added instrument.
+        assert missing <= {
+            'cranial_drill', 'craniotome', 'brain_retractor', 'periosteal_elevator', 'dissector',
+            'frazier_suction', 'bipolar_forceps', 'tumor_forceps', 'bone_flap_holder', 'membrane_forceps',
+            'cortical_probe', 'subcortical_probe', 'navigation_pointer', 'raney_clip_applier',
+            'dressing_forceps', 'needle_driver', 'fixation_driver',
+        }
+    finally:
+        session.close()
 
 
 @needs_real_start

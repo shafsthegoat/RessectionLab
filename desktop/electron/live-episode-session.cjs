@@ -585,7 +585,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
   const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,
     baseline:s.dataset.sandboxBaseline,episode:s.dataset.episodeId??null,text:s.querySelector('.sandbox-status')?.textContent??''}:null})()`);
   const episode = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;const n=r.poses.newest;
-    return {id:r.id,paused:r.paused,poses:r.log.poses.length,sent:r.log.sent.filter(s=>s.command==='setGoal').length,
+    return {id:r.id,engine:r.log.started?(r.log.started.engine??'python'):null,paused:r.paused,poses:r.log.poses.length,sent:r.log.sent.filter(s=>s.command==='setGoal').length,
       newest:n?{revision:n.quantum,simulatedS:n.simulatedS,flags:n.flags,right:n.slots.right,left:n.slots.left}:null}})()`);
   const removal = () => js('window.__episodeHarness.lastDrawnFrame?.removal??null');
   // The engine's own removal effects matched to drawn frames (the episode meter), counted per episode.
@@ -604,7 +604,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay(1500);
     const start = await ui(), startEpisode = await episode(), startRemoval = await removal();
-    out.start = {ui: start, episodeId: startEpisode.id, removal: startRemoval, right: startEpisode.newest?.right, left: startEpisode.newest?.left};
+    out.start = {ui: start, episodeId: startEpisode.id, engine: startEpisode.engine, removal: startRemoval, right: startEpisode.newest?.right, left: startEpisode.newest?.left};
     check('opensRunning', start.run === 'running' && start.baseline === 'retained' && start.mode === 'operate', start);
     check('noSaveOrAddData', !await exists('Save') && !await exists('Add data'));
     check('replayAndProcedureControlsHidden', !await js(`/Replay controls|Place tool|Move tool|Apply tool|Activate tool|Observe interval|Jog and commit|Resume saved state/.test(document.querySelector('.surgical-panel')?.innerText??'')`));
@@ -886,6 +886,9 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     const refused = ipcRows().filter(r => r.command === 'resetPractice' && !r.stateId).length;
     check('noRefusedResets', refused === 0, refused);
   } catch (error) { out.error = String(error.stack ?? error); check('sessionCompleted', false, out.error); }
+  // A requested native run can fall back to Python. Keep the actual engine and field omissions across resets.
+  out.episodes = await js(`window.__episodeHarness.ends.map(({episodeId,summary})=>({episodeId,
+    engine:summary?(summary.engine??'python'):null,ticks:summary?.ticks??null,unsupportedFields:summary?.unsupportedFields??null}))`).catch(() => null);
   out.passed = !out.error && Object.values(out.checks).every(Boolean);
   return out;
 }

@@ -100,7 +100,9 @@ their native names and row layouts: `fluidSpeciesV1` (id 8, F64 × 3), `woundsV1
 velocity mm/s, angular velocity rad/s), `detachedCells` (id 12, U32 × 1: source cell → rigid body id) and
 `temperatureV1` (id 13, F64 × 3: °C, degree-seconds above ambient, seconds at or above 47 °C). Id 7 stays reserved.
 No Python view carries these names, so a Python episode never writes them; `deformation` (id 4) and `fluid` (id 5)
-keep their ids. `fluidLedgerV1` and `injuryV1` are not carried (the renderer does not draw them). A native
+keep their ids. X1 carries two additional accounting records through the same keyed buffers:
+`fluidLedgerV1` (id 14, F64 × 12, key 0 as above) and `injuryV1` (id 15, U32 × 2, source cell →
+cause bits, vessel cut 0/1). These are available to the view without a drawing of their own. A native
 `started` adds `nativeWorld` (`schema: resectionlab.native-world-display.v1`, the world's one `gravityRasUnit` or
 null without a posture, and the carried `fields`). The desktop derives from these rows the records it already
 draws: `fluidBodiesV2` (level liquid, revision-4 container) and `vesselBleedingV1` (wound emitters at the wound's
