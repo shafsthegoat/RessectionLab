@@ -262,6 +262,17 @@ export class NativeFrontTiles {
       this.mark(cell,front);
     }
   }
+  /** A positive clamp omits its distance block. It says nothing about
+   * the side of the pia. A crossing cube still needs that side on both
+   * ends, even across a membrane with no companion of its own. */
+  private besideFront(x:number,y:number,z:number){
+    const [nx,ny,nz]=this.base.shape;
+    for(let i=Math.max(x-1,0);i<=x+1&&i<nx;i++)
+      for(let j=Math.max(y-1,0);j<=y+1&&j<ny;j++)
+        for(let k=Math.max(z-1,0);k<=z+1&&k<nz;k++)
+          if(this.projected.has((i*ny+j)*nz+k))return true;
+    return false;
+  }
   private lattice(lo:Point,hi:Point):BandLattice{
     const {shape}=this.base,[nx,ny,nz]=shape;
     const g0=lo.map(v=>(v-1)*N),size=hi.map((v,a)=>(v-lo[a]+2)*N) as Point;
@@ -275,7 +286,7 @@ export class NativeFrontTiles {
         for(let z=Math.max(0,lo[2]-1);z<Math.min(nz,hi[2]+1);z++){
           const cell=(x*ny+y)*nz+z,row=this.cells.get(cell);
           const inside=this.drawn(cell),d=this.projected.get(cell);
-          if(!inside&&!d)continue;
+          if(!inside&&!d&&!(this.gapRows&&this.index&&this.besideFront(x,y,z)))continue;
           const measured=row?.sampled||this.gaps.has(cell);
           const p=this.restPia(cell);
           for(let a=0;a<N;a++)for(let b=0;b<N;b++){
@@ -365,6 +376,8 @@ export class NativeFrontTiles {
     const stats=result.stats;
     // A tile-only edit leaves the displayed rims in place.
     if(!rim)for(const part of this.rims.values()){
+      for(const key of ['pialLoops','wallLoops','weldedLoops','flippedLoops'] as const)
+        stats[key]+=part.stats[key];
       stats.rimVertices=(stats.rimVertices??0)+(part.stats.rimVertices??0);
       stats.rimFallbacks=(stats.rimFallbacks??0)+(part.stats.rimFallbacks??0);
     }

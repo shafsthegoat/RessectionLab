@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, latticeOwner, type CutBoundaryTransportPacket} from './cutBoundaryTransport.ts';
 import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
 import {updateRuns} from './incrementalVertexUpdate.ts';
+import type {NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
 import type {Affine, Shape3} from './coordinates';
 
@@ -294,7 +295,7 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
 }
 
 /** Write (or create) the patch geometry: each attribute of the drawn pia at the patch's barycentric points. */
-export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry, wallCurrent?:Float32Array) {
+export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry, wallCurrent?:Float32Array, field?:NativeCorticalMotion) {
   const {face, bary, triangles} = result.patch, count = face.length;
   const geometry = into ?? new THREE.BufferGeometry();
   for (const [name, source] of Object.entries(pial.geometry.attributes)) {
@@ -322,6 +323,7 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: P
         out[3 * v] /= l; out[3 * v + 1] /= l; out[3 * v + 2] /= l;
       }
     }
+    if(name==='position')field?.patch(result.patch,out);
     target.needsUpdate = true;
   }
   if (!into) geometry.setIndex(new THREE.BufferAttribute(triangles, 1));

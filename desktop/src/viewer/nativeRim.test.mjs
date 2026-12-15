@@ -313,16 +313,27 @@ test('under load the patch and every native wall piece share one RAS displacemen
     field[id(i,j,k)]=[-y,x,z];
   }
   const motion=new NativeCorticalMotion(shape,affine,field,()=>true);
+  const {vertexFaceAdjacency}=await import('./incrementalVertexUpdate.ts');
+  const adjacency=vertexFaceAdjacency(pial.triangles,pial.positions.length/3);
+  const damaged=pial.triangles[3*band.hidden[0]];
+  const sheet=motion.sheet(pial.positions,pial.triangles,adjacency,band.hidden,
+    {indices:Uint32Array.of(damaged),positions:Float32Array.of(8,8,80)});
+  motion.protect([band,...band.nativeUpdate.tiles.values()].filter(Boolean));
   const geometry=new BufferGeometry();
   const positions=pial.positions.slice();
-  for(let i=0;i<positions.length;i+=3){
-    const d=delta(...positions.subarray(i,i+3));
-    for(let a=0;a<3;a++)positions[i+a]+=d[a];
+  sheet.indices.forEach((v,i)=>positions.set(sheet.positions.subarray(i*3,i*3+3),v*3));
+  for(const f of band.hidden)for(const v of pial.triangles.subarray(3*f,3*f+3)){
+    const rest=point(pial.positions,v),d=delta(...rest);
+    assert.ok(Math.hypot(...rest.map((x,a)=>x+d[a]-positions[3*v+a]))<1e-5);
   }
   geometry.setAttribute('position',new BufferAttribute(positions,3));
   const {current}=motion.pose(band);
-  const patch=posePialPatch(band,{geometry,triangles:pial.triangles},undefined,current);
+  const patch=posePialPatch(band,{geometry,triangles:pial.triangles},undefined,current,motion);
   const edge=patch.attributes.position.array;
+  for(let v=0;v<band.patch.face.length;v++){
+    const rest=patchPoint(band.patch,v),d=delta(...rest);
+    assert.ok(Math.hypot(...rest.map((x,a)=>x+d[a]-edge[3*v+a]))<1e-5);
+  }
   let pairs=0,gap=0,error=0,stretch=1,aspectChange=1,faces=0;
   band.patch.wallVertex.forEach((i,j)=>{
     if(i<0)return;
@@ -355,4 +366,19 @@ test('under load the patch and every native wall piece share one RAS displacemen
   }
   t.diagnostic(JSON.stringify({faces,pairs,gap,error,stretch,aspectChange}));
   assert.ok(faces>1000&&pairs>100&&gap<1e-5&&error<1e-5&&stretch<1.1&&aspectChange<1.25);
+});
+
+test('a narrow weld spanning a displacement kink keeps its winding and its tile copy',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const field={};
+  for(let y=6;y<=10;y++)for(let z=6;z<=10;z++)field[id(8,y,z)]=[0,1,0];
+  const motion=new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],field,()=>true);
+  const part={positions:Float32Array.of(7.5,8,8,8.5,8,8,8,7.999,8),
+    wall:Uint32Array.of(0,1,2),normals:new Float32Array(9)};
+  const raw=motion.pose(part).current;
+  assert.ok(raw[7]>raw[1]);
+  motion.protect([part]);
+  const posed=motion.pose(part).current;
+  assert.ok(posed[7]<posed[1]&&posed[1]===posed[4]);
+  assert.deepEqual(motion.pose({positions:part.positions.slice(6),normals:new Float32Array(3)}).current,posed.slice(6));
 });

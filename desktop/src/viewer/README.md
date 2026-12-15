@@ -1249,7 +1249,15 @@ an absent row on retained tissue as rest. The inverse linear affine converts
 the average to voxels. One trilinear map and its analytic inverse-transpose
 normal transform pose every wall tile and weld vertex. The opened edge of
 the pial patch copies the wall's float32 sum of rest position and offset.
-Uncut source faces keep the registered pial positions. This reconstruction
+The patch interior and six adjacent rings of source faces use the same
+field, including vertices missing from the sparse sheet packet. Six more
+rings blend smoothly back to that packet. The outer patch boundary keeps
+the interpolation of its unsplit source edge. For a face with an altitude
+below 5% of its longest edge the displacement relative to that edge is
+limited to 45% of the altitude. The correction is shared at identical rest
+coordinates across tiles. This is a bounded iteration, with no guarantee
+of injectivity for arbitrary displacements. A tile-only edit reports the
+loops still on screen, including any missing distances. This reconstruction
 is for display only. It cannot recover a split element from cell averages.
 
 The renderer holds the installed sheet, patch and tiles until the result

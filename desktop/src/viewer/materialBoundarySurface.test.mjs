@@ -1004,6 +1004,8 @@ test('native tiles keep distant chunks resident, weld across a seam and match fr
     if(after===next){
       assert.ok(update.nativeUpdate.tiles.size<=8);
       assert.equal(update.nativeUpdate.rim,false);
+      for(const k of ['pialLoops','wallLoops','weldedLoops','rimVertices','rimFallbacks'])
+        assert.equal(update.stats[k],result.stats[k],k);
     }
     if(update.nativeUpdate.rim)result=update;
     for(const [k,t] of update.nativeUpdate.tiles)held.set(k,t);

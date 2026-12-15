@@ -1,6 +1,87 @@
 import {Matrix3,Vector3} from 'three';
+import type {VertexAdjacency} from './incrementalVertexUpdate.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
 import type {MaterialWallPose} from './materialBoundaryDisplay.ts';
+
+// Topology is static until the worker supplies a new set of clipped faces.
+const neighbourhoods=new WeakMap<Uint32Array,Map<number,number>>();
+function neighbours(hidden:Uint32Array,triangles:Uint32Array,{offsets,faces}:VertexAdjacency){
+  const prior=neighbourhoods.get(hidden);
+  if(prior)return prior;
+  const rings=new Map<number,number>();
+  let next:number[]=[];
+  const visit=(f:number,ring:number)=>{
+    for(let k=3*f;k<3*f+3;k++){
+      const v=triangles[k];
+      if(!rings.has(v)){rings.set(v,ring);next.push(v);}
+    }
+  };
+  for(const f of hidden)visit(f,0);
+  for(let ring=1;ring<=12;ring++){
+    const current=next;
+    next=[];
+    for(const v of current)for(let j=offsets[v];j<offsets[v+1];j++)visit(faces[j],ring);
+  }
+  neighbourhoods.set(hidden,rings);
+  return rings;
+}
+
+type Wall=Pick<MaterialBandResult,'positions'|'wall'>;
+type Sliver={a:Vector3;b:Vector3;c:Vector3;t:number;limit:number};
+const constraints=new WeakMap<Float32Array,Sliver[]>();
+/** A nearly collinear triangle can reverse under an arbitrarily small
+ * curvature. Record the short altitude and its foot on the long edge. */
+function slivers({positions:p,wall}:Wall){
+  const prior=constraints.get(p);
+  if(prior)return prior;
+  const list:Sliver[]=[],points=[new Vector3(),new Vector3(),new Vector3()];
+  const e=new Vector3(),f=new Vector3();
+  for(let i=0;i<wall.length;i+=3){
+    for(let k=0;k<3;k++)points[k].fromArray(p,3*wall[i+k]);
+    let longest=0,start=0;
+    for(let k=0;k<3;k++){
+      const l=points[k].distanceToSquared(points[(k+1)%3]);
+      if(l>longest){longest=l;start=k;}
+    }
+    if(!longest)continue;
+    const a=points[start],b=points[(start+1)%3],c=points[(start+2)%3];
+    e.subVectors(b,a);f.subVectors(c,a);
+    const t=e.dot(f)/longest,h=f.addScaledVector(e,-t).length();
+    if(h*h<.0025*longest)list.push({a:a.clone(),b:b.clone(),c:c.clone(),t,limit:h*.45});
+  }
+  constraints.set(p,list);
+  return list;
+}
+
+type Patch=MaterialBandResult['patch'];
+const interiors=new WeakMap<Patch,{vertices:number[];positions:Float32Array}>();
+/** The patch perimeter joins unsplit source faces by linear interpolation.
+ * Only its interior may follow the curved extension independently. */
+function patchInterior(patch:Patch,rest:Float32Array,triangles:Uint32Array){
+  const prior=interiors.get(patch);
+  if(prior)return prior;
+  const {face,bary,triangles:T,wallVertex}=patch;
+  const edges=new Set<number>(),size=face.length;
+  for(let i=0;i<T.length;i++){
+    const a=T[i],b=T[i%3===2?i-2:i+1],key=Math.min(a,b)*size+Math.max(a,b);
+    if(!edges.delete(key))edges.add(key);
+  }
+  const outer=new Set<number>();
+  for(const key of edges){outer.add(Math.floor(key/size));outer.add(key%size);}
+  const vertices:number[]=[],positions:number[]=[];
+  for(let i=0;i<size;i++){
+    if(outer.has(i)||(wallVertex?.[i]??-1)>=0)continue;
+    vertices.push(i);
+    for(let a=0;a<3;a++){
+      let x=0;
+      for(let k=0;k<3;k++)x+=bary[3*i+k]*rest[3*triangles[3*face[i]+k]+a];
+      positions.push(x);
+    }
+  }
+  const result={vertices,positions:Float32Array.from(positions)};
+  interiors.set(patch,result);
+  return result;
+}
 
 /** A single continuous extension of the native cell-centre field into the
  * opening. A missing row in retained tissue is zero. Removed cells and other
@@ -53,12 +134,86 @@ export class NativeCorticalMotion {
       m[6]+=dz*d.x;m[7]+=dz*d.y;m[8]+=dz*d.z;
     }
   }
+  private readonly adjusted=new Map<number,{p:Vector3;d:Vector3}[]>();
+  private correction(x:number,y:number,z:number){
+    return this.adjusted.get(x)?.find(({p})=>p.y===y&&p.z===z)?.d;
+  }
+  /** Limit transverse motion relative to the long edge only on slivers.
+   * Key by rest position, so copies on different tiles cannot separate. */
+  protect(parts:Wall[]){
+    let edges=parts.flatMap(slivers);
+    const J=new Matrix3(),delta=new Map<Vector3,Vector3>();
+    const read=(p:Vector3)=>{
+      const known=this.correction(p.x,p.y,p.z)??delta.get(p);
+      if(known)return known;
+      const d=new Vector3();
+      this.sample(p.x,p.y,p.z,d,J);
+      delta.set(p,d);
+      return d;
+    };
+    const foot=new Vector3(),bend=new Vector3();
+    for(let pass=0;pass<12;pass++){
+      let count=0;
+      for(const {a,b,c,t,limit} of edges){
+        foot.copy(read(a)).lerp(read(b),t);
+        bend.subVectors(read(c),foot);
+        if(bend.lengthSq()<=limit*limit)continue;
+        const d=this.correction(c.x,c.y,c.z)??new Vector3();
+        d.copy(foot).add(bend.setLength(limit*.95));
+        if(!this.correction(c.x,c.y,c.z)){
+          const entries=this.adjusted.get(c.x)??[];
+          entries.push({p:c,d});
+          this.adjusted.set(c.x,entries);
+        }
+        count++;
+      }
+      if(!count)break;
+      if(pass===0)edges=edges.filter(({a,b,c})=>this.correction(a.x,a.y,a.z)||
+        this.correction(b.x,b.y,b.z)||this.correction(c.x,c.y,c.z));
+    }
+  }
+  private source?:{rest:Float32Array;triangles:Uint32Array};
+  patch(patch:Patch,out:Float32Array){
+    if(!this.source)return;
+    const {vertices,positions:p}=patchInterior(patch,this.source.rest,this.source.triangles);
+    const d=new Vector3(),J=new Matrix3();
+    vertices.forEach((v,i)=>{
+      this.sample(p[3*i],p[3*i+1],p[3*i+2],d,J);
+      for(let a=0;a<3;a++)out[3*v+a]=p[3*i+a]+d.getComponent(a);
+    });
+  }
+  /** Replace the packet in and around the opening, including vertices
+   * with no packet row. Taper back to the original surface over six rings. */
+  sheet(rest:Float32Array,triangles:Uint32Array,adjacency:VertexAdjacency,hidden:Uint32Array,
+    packet?:{indices:Uint32Array;positions:Float32Array}|null){
+    this.source={rest,triangles};
+    const rings=neighbours(hidden,triangles,adjacency),rows=new Map<number,number>();
+    packet?.indices.forEach((id,i)=>rows.set(id,i));
+    for(const id of rings.keys())if(!rows.has(id))rows.set(id,-1);
+    const indices=Uint32Array.from(rows.keys()).sort(),positions=new Float32Array(3*indices.length);
+    const offset=new Vector3(),J=new Matrix3();
+    indices.forEach((id,i)=>{
+      const ring=rings.get(id),j=rows.get(id)!;
+      if(ring===undefined){
+        for(let a=0;a<3;a++)positions[3*i+a]=packet!.positions[3*j+a];
+        return;
+      }
+      const at=3*id;
+      this.sample(rest[at],rest[at+1],rest[at+2],offset,J);
+      const t=Math.max(0,(ring-6)/7),w=t*t*(3-2*t);
+      for(let a=0;a<3;a++){
+        const target=j<0?rest[at+a]:packet!.positions[3*j+a];
+        positions[3*i+a]=(rest[at+a]+offset.getComponent(a))*(1-w)+target*w;
+      }
+    });
+    return {indices,positions};
+  }
   pose({positions:p,normals}:Pick<MaterialBandResult,'positions'|'normals'>):MaterialWallPose{
     const current=new Float32Array(p.length),posedNormal=normals.slice(),motion=new Float32Array(p.length/3*4);
     const d=new Vector3(),J=new Matrix3(),n=new Vector3();
     for(let i=0,j=0;i<p.length;i+=3,j+=4){
       this.sample(p[i],p[i+1],p[i+2],d,J);
-      d.toArray(motion,j);
+      (this.correction(p[i],p[i+1],p[i+2])??d).toArray(motion,j);
       motion[j+3]=1;
       // Same rounding as the position + offset in the vertex shader.
       for(let a=0;a<3;a++)current[i+a]=p[i+a]+motion[j+a];

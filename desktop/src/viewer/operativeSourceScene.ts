@@ -54,7 +54,7 @@ import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate
 import {nativeBandEdits,hasBandRows,labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeCorticalMotion} from './nativeCorticalMotion.ts';
-import {invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
+import {displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
@@ -2022,24 +2022,31 @@ export class OperativeSourceScene {
     }
   }
 
-  private updateSharedPia(packet: EpisodePialPacket | undefined,nativeFront=false) {
+  private sampledPia=false;
+  private updateSharedPia(packet: EpisodePialPacket | undefined,nativeFront=false,field?:NativeCorticalMotion,hidden?:Uint32Array) {
     const mesh = this.pialMesh, rest = this.voxel.get('pial');
     if (!mesh || !rest || !this.asset.pialContactBound) return;
     const prior = this.pialBoundaryPacket;
-    if (packet === prior || (packet && prior && !packet.episodeRows && !prior.episodeRows && packet.schema === prior.schema &&
+    const sampling=!!(field&&hidden?.length),resample=sampling||this.sampledPia;
+    if (!resample&&(packet === prior || (packet && prior && !packet.episodeRows && !prior.episodeRows && packet.schema === prior.schema &&
         packet.positionsSha256 === prior.positionsSha256 && packet.trianglesSha256 === prior.trianglesSha256 &&
-        packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE)) return;
+        packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE))) return;
     const pristine = this.surfaces.get('pial')?.triangles;
     if (!nativeFront&&this.pialEpisodeDisplay?.corticalRevision===undefined&&packet?.episodeRows && pristine &&
       (this.episodePialPending || largeEpisodePialEdit(prior, packet)) &&
       this.queuePialWorker(packet, mesh, rest, pristine)) return;
     if (!packet?.episodeRows) this.stopPialWorker();
     const started = performance.now();
-    const direct = this.pialTarget && prior && packet && mesh.userData.sharedPialBoundary ?
+    const direct = !resample && this.pialTarget && prior && packet && mesh.userData.sharedPialBoundary ?
       updateEpisodePialRanges(this.pialTarget, prior, packet) : null;
-    const moves = !direct && packet ? episodePialMoves(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
-    this.pialBoundaryPacket = packet?.episodeRows ? packet : packet && {...packet};
+    let moves = !direct && packet ? episodePialMoves(packet, rest.positions, this.surfaces.get('pial')?.sourceDigests) : null;
     mesh.userData.sharedPialBoundary = !!(direct || moves);
+    this.sampledPia=sampling;
+    if(field&&hidden?.length&&pristine instanceof Uint32Array){
+      this.pialAdjacency??=vertexFaceAdjacency(pristine,rest.positions.length/3);
+      moves=field.sheet(rest.positions,pristine,this.pialAdjacency,hidden,moves);
+    }
+    this.pialBoundaryPacket = packet?.episodeRows ? packet : packet && {...packet};
     const geometry = mesh.geometry;
     // The packet lists every vertex away from rest. `pialTarget` is rest plus the current packet, kept resident and
     // changed only at the previous and current packet's vertices, so a state costs its moved count, not the mesh.
@@ -3387,17 +3394,21 @@ export class OperativeSourceScene {
     if (!mb?.target || !result || (!mb.target.view.episodeDisplay&&(mb.target.material.labelBoundary||materialBandReference()) &&
       (mb.inFlight || result.digest !== mb.target.material.bandDigest))) return;
     const {view} = mb.target;
+    const native=!!(view.nativeWorldV1 && result.nativeUpdate);
+    const deformation=native?view.deformation:undefined,removed=native?view.removed:undefined;
+    const field=deformation && displacementKeys(deformation).length ? new NativeCorticalMotion(this.shape,this.affine,deformation,
+      cell=>this.brainRegions.has(mb.owner[cell])&&!this.removedSourceCells.has(cell)) : undefined;
     // An asynchronous reply may be overtaken even after prefetch. Hold
     // positions, patch, wall and retained tiles until this FIELD is complete.
     if(mb.target.material.nativeCutFront && view.episodeDisplay){
       if(result.digest!==mb.target.material.bandDigest)return;
-      this.updateSharedPia(view.sourcePialBoundaryV1,true);
+      const prior=mb.drawn;
+      if(prior?.result!==result||prior.deformation!==deformation||prior.removed!==removed||prior.pia!==view.sourcePialBoundaryV1)
+        this.updateSharedPia(view.sourcePialBoundaryV1,true,field,result.nativeUpdate?.rim?result.hidden:prior?.result.hidden);
     }
     const packet = view.cutBoundaryTransportV1, grid = this.cutWallShift?.grid, pia = this.pialBoundaryPacket;
     const moved=result.labelSamplesPerAxis?view.moved:undefined;
     const drawn = mb.drawn;
-    const native=!!(view.nativeWorldV1 && result.nativeUpdate);
-    const deformation=native?view.deformation:undefined,removed=native?view.removed:undefined;
     const target = {result,packet,grid,pia,moved,deformation,removed};
     if (sameBandPose(drawn, target)) return;
     const started = performance.now();
@@ -3416,9 +3427,14 @@ export class OperativeSourceScene {
     measureEpisodeField('cut-transport-decode', started, {...trace, family: 'cutBoundaryTransportV1'});
     let stageAt = performance.now();
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    const field=deformation ? new NativeCorticalMotion(this.shape,this.affine,deformation,
-      cell=>this.brainRegions.has(mb.owner[cell])&&!this.removedSourceCells.has(cell)) : undefined;
-    if (mb.tiles && drawn && (drawn.grid!==grid||drawn.packet!==packet||drawn.deformation!==deformation||drawn.removed!==removed)) {
+    if(field){
+      const pieces=[result.nativeUpdate?.rim?result:drawn?.result??result];
+      const incoming=result!==drawn?.result?result.nativeUpdate?.tiles:undefined;
+      if(mb.tiles)for(const [key,tile] of mb.tiles)if(!incoming?.has(key))pieces.push(tile.result);
+      if(incoming)for(const part of incoming.values())if(part)pieces.push(part);
+      field.protect(pieces);
+    }
+    if (mb.tiles && drawn && (field||drawn.grid!==grid||drawn.packet!==packet||drawn.deformation!==deformation||drawn.removed!==removed)) {
       for(const [key,{piece,result:tile}] of mb.tiles){
         if(result!==drawn.result && result.nativeUpdate?.tiles.has(key))continue;
         poseMaterialWallInPlace(piece.mesh.geometry,tile,transport,grid,this.shape,undefined,undefined,field?.pose(tile));
@@ -3429,7 +3445,7 @@ export class OperativeSourceScene {
       // rewritten where they changed, uploaded by sub-range) and the patch on the current pia.
       const geometry = mb.wall.mesh.geometry as THREE.BufferGeometry;
       const {bound, boundNodes, changed,current} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved,field?.pose(result)??ready?.pose);
-      if(native&&mb.patch&&pial)posePialPatch(result,pial,mb.patch.geometry,current);
+      if(native&&mb.patch&&pial)posePialPatch(result,pial,mb.patch.geometry,current,field);
       measureEpisodeField('wall-pose', stageAt, {...trace, family: 'materialBoundaryV1'});
       this.fluidFloor = undefined; this.lazyFloor = undefined;
       this.updateBleeding(view);
@@ -3449,7 +3465,7 @@ export class OperativeSourceScene {
       mb.drawn={...target,result:installed,transport,wallRevision:mb.resultWallRevision};
       if(native){
         const {current}=poseMaterialWallInPlace(mb.wall.mesh.geometry,installed,transport,grid,this.shape,pial,moved,field?.pose(installed));
-        if(mb.patch&&pial)posePialPatch(installed,pial,mb.patch.geometry,current);
+        if(mb.patch&&pial)posePialPatch(installed,pial,mb.patch.geometry,current,field);
       }else this.reposeDrawnPialPatch();
       return;
     }
@@ -3492,7 +3508,7 @@ export class OperativeSourceScene {
     if (pial && this.pialMesh) {
       if (mb.patch && mb.patch.geometry.getIndex()?.array !== result.patch.triangles) { mb.patch.removeFromParent(); mb.patch.geometry.dispose(); mb.patch = undefined; }
       if (!mb.patch) {
-        const patch = new THREE.Mesh(posePialPatch(result, pial,undefined,field?current:undefined), this.pialMesh.material);
+        const patch = new THREE.Mesh(posePialPatch(result, pial,undefined,field?current:undefined,field), this.pialMesh.material);
         patch.name = 'source-surface:pial-patch';
         patch.userData.materialBoundary = true;
         patch.userData.sourceSurface = true;
@@ -3502,7 +3518,7 @@ export class OperativeSourceScene {
         patch.frustumCulled = false;
         this.pialMesh.add(patch);
         mb.patch = patch;
-      } else posePialPatch(result, pial, mb.patch.geometry,field?current:undefined);
+      } else posePialPatch(result, pial, mb.patch.geometry,field?current:undefined,field);
     }
     measureEpisodeField('pial-patch-mesh', stageAt, {...trace, family: 'sourcePialBoundaryV1'});
     // The wall, clipped pia and cavity texture become visible together. The worker's dirty
