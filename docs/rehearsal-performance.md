@@ -8183,7 +8183,7 @@ tip the viewer marks off screen as `outside-view` too (the 20 `move` rows of the
 viewer's own (`presentParkedTools`).
 
 **Replays.** `scripts/native_tick_trace.py RECORDING --out R.json --replay` of every episode of both sessions (five each, load 5.8 to 8.1, swap 8.6 to 9.1 GiB,
-indicative) reproduces its recorded final digest: all ten episodes match (`n3/replay-c2-*.json`). No digest was rebaselined.
+indicative) reproduces its recorded final digest: all ten episodes match (`n3/replay-c2-summary.json`; whole-tick p50 1.5 to 5.4 ms and p95 8 to 33 ms over the long episodes). No digest was rebaselined.
 
 **Python engine.** Unchanged by construction and by test: `sandboxWorkingSite` without `slot` takes the Python search exactly as before (`lifts = (0,)`, the 3D
 reach, the vessel-first choice); the native clearance is selected only when the episode's engine is `native`; `siteQuestion`, `siteOutcome`, `bringToStandoff` and
@@ -8191,10 +8191,11 @@ reach, the vessel-first choice); the native clearance is selected only when the 
 804 tests), `tests/test_physics_episode.py`, `test_physics_world.py` and `test_physics_clearance.py` (52) and
 `tests/test_surgical_episode_bridge.py` (41) pass. The plain Python-engine `--sandbox` check (`n3/py-1440.log`, 1440 × 900) ran 60 steps ok and
 4 FAILED (`holdCardIsHonest`: a hold that ended at the tube contact limit, `trayWithdrawsThenExchanges`: a trailing `withdraw` after the bring, `noEffectReasonOnTheCard`,
-`graspCardIsHonest`); the December 13 run of the same check (`sandbox-20261213/msA/s1440.log`) had three other failures, and the requests of the Python path are the
-same as before the unit.
+`graspCardIsHonest`); the December 13 run of the same check (`sandbox-20261213/msA/s1440.log`) had three other failures. A run of the same check on the tree as it was when the unit began
+(`git archive f4ff567d`) was queued for the baseline and cancelled unrun at the time box, so those four are not attributed by measurement; the requests of the Python path are
+the same as before the unit.
 
-**Disk.** The exploratory sessions' recordings (0.7 GiB) and `session-trace.json` files (0.5 GiB) were moved to the owner's drive (`qc/sandbox-20261214/n3/`, byte-compared)
+**Disk.** The exploratory and confirmation sessions' recordings (0.9 GiB), `session-trace.json` files (0.6 GiB) and full replay reports (0.3 GiB) were moved to the owner's drive (`qc/sandbox-20261214/n3/`, byte-compared)
 and removed locally; `n3/RESTORE.md` says how to bring one back.
 
 ### Tick cost on the recorded Sandbox session (December 13)
