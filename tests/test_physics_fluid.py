@@ -451,6 +451,30 @@ def test_a_resting_pool_costs_nothing_and_moves_again_when_its_support_changes()
     assert moved and ticks is not None and heads.max() - heads.min() <= .25
 
 
+def test_reused_head_rows_match_rebuilding_through_a_mixed_pour(monkeypatch):
+    paths = os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',')
+    paths = [p for p in paths if p and p != 'fluid-rebuild']
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(paths + ['fluid-rebuild']))
+    reference, shape = e1_world(substeps=8)
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(paths))
+    cached, _ = e1_world(substeps=8)
+    cells = [cell_of(shape, i, j, 8) for i in range(8, 14) for j in range(8, 14)]
+    iterations = 0
+    for tick in range(12):
+        for world in (reference, cached):
+            if tick < 9:
+                species = 'blood' if tick == 6 else 'irrigant'
+                world.fluid.add(world, cells, [.8] * len(cells), species)
+            world.tick()
+        iterations += cached.fluid.timing()['iterations']
+        assert cached.digest() == reference.digest()
+        if tick == 4:
+            other, _ = e1_world(substeps=8)
+            other.restore(cached.snapshot())
+            cached = other
+    assert iterations > 0
+
+
 def test_snapshot_restore_and_replay_mid_flow_give_equal_digests():
     world, shape = e1_world()
     fluid = world.fluid

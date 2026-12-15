@@ -282,6 +282,15 @@ struct Raster {
 }  // namespace
 
 struct Fluid::System {
+    // Symbolic rows live as long as the tick's graph. Faces join in increasing
+    // face order, always between the new node and an older node (or an exit).
+    // Thus pair entries are already in IC lower-then-upper order.
+    struct Row {
+        std::array<std::int32_t, 6> faces;
+        int count = 0;
+    };
+    bool reuse = true;
+    std::vector<Row> rows;
     std::unordered_map<std::int64_t, std::int32_t> index;
     std::vector<std::int64_t> cell, cap;
     std::vector<std::uint64_t> open;
@@ -321,6 +330,7 @@ struct Fluid::System {
     std::unordered_map<std::int64_t, Passage> passages;
 
     void clear() {
+        rows.clear();
         index.clear();
         for (auto* v : {&cell, &cap}) v->clear();
         open.clear();
@@ -379,6 +389,8 @@ void Wound::load(Reader& r) {
 Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), input_(scene_->fluid()) {
     geo_ = std::make_shared<const Geometry>(*scene_);
     sys_ = std::make_unique<System>();
+    if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS"))
+        sys_->reuse = ("," + std::string(paths) + ",").find(",fluid-rebuild,") == std::string::npos;
     quantum_mm3_ = geo_->cellMm3 / (64. * QUANTA_PER_SAMPLE);
     const auto sp = scene_->spacing();
     pad_ = static_cast<std::int64_t>(std::ceil(number("regionMarginMm") / std::min({sp.x, sp.y, sp.z})));
@@ -1362,6 +1374,7 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
     s.expanded.push_back(0);
     const auto held = liquid_.find(cell);
     s.q.push_back(held == liquid_.end() ? Quanta{} : held->second);
+    if (s.reuse) s.rows.emplace_back();
     // Faces to the nodes already present, and sinks to open cells outside the region.
     for (int ax = 0; ax < 3; ++ax)
         for (int sgn : {-1, 1}) {
@@ -1386,6 +1399,11 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
             const std::uint64_t lowOpen = sgn > 0 ? open : nb_open, highOpen = sgn > 0 ? nb_open : open;
             const int pairs = geo.open_pairs(lowOpen, highOpen, ax);
             if (!pairs) continue;
+            if (s.reuse) {
+                const auto face = static_cast<std::int32_t>(s.fi.size());
+                s.rows[i].faces[s.rows[i].count++] = face;
+                if (j >= 0) s.rows[j].faces[s.rows[j].count++] = face;
+            }
             if (ax == geo.upAxis) {
                 const auto upper = sgn == geo.upSign ? j : i;
                 const auto lower = sgn == geo.upSign ? i : j;
@@ -1629,6 +1647,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     s.saturated.assign(n, 0);
     s.fixed.assign(n, 0);
     std::int64_t wet = 0;
+    Quanta present{};
     for (std::size_t i = 0; i < n; ++i) {
         const auto& q = s.q[i];
         const auto v = sum(q);
@@ -1642,6 +1661,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         if (v > 0) {
             double rho = 0., mu = 0.;
             for (int k = 0; k < SPECIES; ++k) {
+                present[k] |= q[k];
                 rho += rho_s[k] * double(q[k]) / double(v);
                 mu += mu_s[k] * double(q[k]) / double(v);
             }
@@ -1745,32 +1765,53 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     // Split each row into its strict lower and upper triangles once, outside the CG loop.
     s.adjStart.assign(m + 1, 0);
     s.adjSplit.assign(m, 0);
-    for (std::size_t f = 0; f < nf; ++f) {
-        if (!(s.kf[f] > 0.) || s.fj[f] < 0) continue;
-        const auto i = s.cidx[s.fi[f]], j = s.cidx[s.fj[f]];
-        ++s.adjStart[i + 1];
-        ++s.adjStart[j + 1];
-        ++s.adjSplit[std::max(i, j)];
-    }
-    for (std::size_t c = 0; c < m; ++c) s.adjStart[c + 1] += s.adjStart[c];
-    s.adjNode.resize(static_cast<std::size_t>(s.adjStart[m]));
-    s.adjK.resize(static_cast<std::size_t>(s.adjStart[m]));
-    {
-        std::vector<std::int32_t>& fillAt = s.adjFace;
-        fillAt.resize(m);
-        for (std::size_t i = 0; i < m; ++i) {
-            fillAt[i] = s.adjStart[i] + s.adjSplit[i];
-            s.adjSplit[i] = s.adjStart[i];
+    if (s.reuse) {
+        // Compact just the conducting entries. Re-evaluate every numerical
+        // weight: even a one-quantum change can affect a later CG reduction.
+        s.adjNode.clear();
+        s.adjK.clear();
+        for (std::size_t c = 0; c < m; ++c) {
+            const int i = s.act[c];
+            const auto& row = s.rows[i];
+            s.adjSplit[c] = s.adjStart[c];
+            for (int e = 0; e < row.count; ++e) {
+                const int f = row.faces[e];
+                if (!(s.kf[f] > 0.) || s.fj[f] < 0) continue;
+                const int j = s.fi[f] == i ? s.fj[f] : s.fi[f];
+                s.adjSplit[c] += j < i;
+                s.adjNode.push_back(s.cidx[j]);
+                s.adjK.push_back(s.kf[f]);
+            }
+            s.adjStart[c + 1] = static_cast<std::int32_t>(s.adjNode.size());
         }
+    } else {
         for (std::size_t f = 0; f < nf; ++f) {
             if (!(s.kf[f] > 0.) || s.fj[f] < 0) continue;
-            const auto ci = static_cast<std::size_t>(s.cidx[static_cast<std::size_t>(s.fi[f])]);
-            const auto cj = static_cast<std::size_t>(s.cidx[static_cast<std::size_t>(s.fj[f])]);
-            const auto lo = std::min(ci, cj), hi = std::max(ci, cj);
-            s.adjNode[fillAt[lo]] = static_cast<std::int32_t>(hi);
-            s.adjK[fillAt[lo]++] = s.kf[f];
-            s.adjNode[s.adjSplit[hi]] = static_cast<std::int32_t>(lo);
-            s.adjK[s.adjSplit[hi]++] = s.kf[f];
+            const auto i = s.cidx[s.fi[f]], j = s.cidx[s.fj[f]];
+            ++s.adjStart[i + 1];
+            ++s.adjStart[j + 1];
+            ++s.adjSplit[std::max(i, j)];
+        }
+        for (std::size_t c = 0; c < m; ++c) s.adjStart[c + 1] += s.adjStart[c];
+        s.adjNode.resize(static_cast<std::size_t>(s.adjStart[m]));
+        s.adjK.resize(static_cast<std::size_t>(s.adjStart[m]));
+        {
+            std::vector<std::int32_t>& fillAt = s.adjFace;
+            fillAt.resize(m);
+            for (std::size_t i = 0; i < m; ++i) {
+                fillAt[i] = s.adjStart[i] + s.adjSplit[i];
+                s.adjSplit[i] = s.adjStart[i];
+            }
+            for (std::size_t f = 0; f < nf; ++f) {
+                if (!(s.kf[f] > 0.) || s.fj[f] < 0) continue;
+                const auto ci = static_cast<std::size_t>(s.cidx[static_cast<std::size_t>(s.fi[f])]);
+                const auto cj = static_cast<std::size_t>(s.cidx[static_cast<std::size_t>(s.fj[f])]);
+                const auto lo = std::min(ci, cj), hi = std::max(ci, cj);
+                s.adjNode[fillAt[lo]] = static_cast<std::int32_t>(hi);
+                s.adjK[fillAt[lo]++] = s.kf[f];
+                s.adjNode[s.adjSplit[hi]] = static_cast<std::int32_t>(lo);
+                s.adjK[s.adjSplit[hi]++] = s.kf[f];
+            }
         }
     }
     for (const auto& sink : *sinks) {   // quanta the suction sinks ask of each node this substep
@@ -1943,23 +1984,34 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     // Limiter: a cell left over capacity gives its excess back along its largest inflow; a cell left negative takes
     // its deficit back from its largest outflow. Each correction is one face's integer on both sides (exact); excess
     // travels upstream and deficit downstream along the acyclic flow, so the loop ends; a bound falls back to zeroing.
-    s.touchStart.assign(n + 1, 0);
-    for (std::size_t f = 0; f < nf; ++f) {
-        if (!flux[f]) continue;
-        ++s.touchStart[static_cast<std::size_t>(s.fi[f]) + 1];
-        if (s.fj[f] >= 0) ++s.touchStart[static_cast<std::size_t>(s.fj[f]) + 1];
-    }
-    for (std::size_t i = 0; i < n; ++i) s.touchStart[i + 1] += s.touchStart[i];
-    s.touchFace.resize(static_cast<std::size_t>(s.touchStart[n]));
-    {
-        std::vector<std::int32_t>& at = s.adjFace;
-        at.assign(s.touchStart.begin(), s.touchStart.end() - 1);
+    if (!s.reuse) {
+        s.touchStart.assign(n + 1, 0);
         for (std::size_t f = 0; f < nf; ++f) {
             if (!flux[f]) continue;
-            s.touchFace[static_cast<std::size_t>(at[static_cast<std::size_t>(s.fi[f])]++)] = static_cast<std::int32_t>(f);
-            if (s.fj[f] >= 0) s.touchFace[static_cast<std::size_t>(at[static_cast<std::size_t>(s.fj[f])]++)] = static_cast<std::int32_t>(f);
+            ++s.touchStart[static_cast<std::size_t>(s.fi[f]) + 1];
+            if (s.fj[f] >= 0) ++s.touchStart[static_cast<std::size_t>(s.fj[f]) + 1];
+        }
+        for (std::size_t i = 0; i < n; ++i) s.touchStart[i + 1] += s.touchStart[i];
+        s.touchFace.resize(static_cast<std::size_t>(s.touchStart[n]));
+        {
+            std::vector<std::int32_t>& at = s.adjFace;
+            at.assign(s.touchStart.begin(), s.touchStart.end() - 1);
+            for (std::size_t f = 0; f < nf; ++f) {
+                if (!flux[f]) continue;
+                s.touchFace[static_cast<std::size_t>(at[static_cast<std::size_t>(s.fi[f])]++)] = static_cast<std::int32_t>(f);
+                if (s.fj[f] >= 0) s.touchFace[static_cast<std::size_t>(at[static_cast<std::size_t>(s.fj[f])]++)] = static_cast<std::int32_t>(f);
+            }
         }
     }
+    // Include zero fluxes on the cached path: they cannot win a correction
+    // or transfer quanta. Ties still see exactly the original face order.
+    auto incident = [&](std::size_t i) {
+        if (s.reuse) return s.rows[i];
+        System::Row row{};
+        for (auto e = s.touchStart[i]; e < s.touchStart[i + 1]; ++e)
+            row.faces[row.count++] = s.touchFace[e];
+        return row;
+    };
     tally();
     auto received = [&](std::size_t i, std::size_t f) {   // what face f brings into i (negative: takes out)
         if (s.fj[f] < 0) return -flux[f];
@@ -1991,8 +2043,9 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             const bool over = after > s.cap[i];
             std::size_t best = nf;
             std::int64_t bestAmount = 0;
-            for (auto e = s.touchStart[i]; e < s.touchStart[i + 1]; ++e) {
-                const auto f = static_cast<std::size_t>(s.touchFace[static_cast<std::size_t>(e)]);
+            const auto row = incident(i);
+            for (int e = 0; e < row.count; ++e) {
+                const auto f = static_cast<std::size_t>(row.faces[e]);
                 const auto rv = received(i, f);
                 if ((over && rv > bestAmount) || (!over && -rv > bestAmount)) { best = f; bestAmount = over ? rv : -rv; }
             }
@@ -2020,8 +2073,9 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
                 sinkq[i] = std::max<std::int64_t>(0, std::min(sinkq[i], vol[i] + in[i] - out[i]));
                 const auto after = vol[i] + in[i] - out[i] - sinkq[i];
                 if (after >= 0 && after <= s.cap[i]) continue;
-                for (auto e = s.touchStart[i]; e < s.touchStart[i + 1]; ++e) {
-                    const auto f = static_cast<std::size_t>(s.touchFace[static_cast<std::size_t>(e)]);
+                const auto row = incident(i);
+                for (int e = 0; e < row.count; ++e) {
+                    const auto f = static_cast<std::size_t>(row.faces[e]);
                     if (!flux[f]) continue;
                     flux[f] = 0;
                     again = true;
@@ -2029,56 +2083,74 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             }
         }
     }
-    tally();
-    // Apply. Every nonzero flux runs from the higher solved head to the lower, so the flow graph is acyclic: visiting
-    // cells by descending head, a cell's inflow is complete before it gives; its outflow is split over the species of
-    // what it holds plus what it received (exact), then over its faces in face order.
-    auto& order = s.order;
-    order.clear();
-    for (std::size_t i = 0; i < n; ++i)
-        if (out[i] || in[i]) order.push_back(static_cast<std::int32_t>(i));
-    std::sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
-        const auto ua = static_cast<std::size_t>(a), ub = static_cast<std::size_t>(b);
-        return x[ua] != x[ub] ? x[ua] > x[ub] : s.cell[ua] < s.cell[ub];
-    });
-    s.gain.assign(n, Quanta{});
     double vmax = 0.;
-    for (const auto oi : order) {
-        const auto i = static_cast<std::size_t>(oi);
-        if (!out[i] && !sum(s.gain[i])) continue;
-        Quanta avail = s.q[i];
-        for (int k = 0; k < SPECIES; ++k) avail[k] += s.gain[i][k];
-        if (out[i] > 0) {
-            auto pool = split(std::min(out[i], sum(avail)), avail);
-            for (int k = 0; k < SPECIES; ++k) avail[k] -= pool[k];
-            auto left = sum(pool);
-            for (auto e = s.touchStart[i]; e < s.touchStart[i + 1]; ++e) {
-                const auto f = static_cast<std::size_t>(s.touchFace[static_cast<std::size_t>(e)]);
-                if (!flux[f]) continue;
-                const bool gives = (flux[f] > 0 || s.fj[f] < 0) ? static_cast<std::size_t>(s.fi[f]) == i
-                                                                 : static_cast<std::size_t>(s.fj[f]) == i;
-                if (!gives) continue;
-                const auto amount = std::min(left, flux[f] > 0 ? flux[f] : -flux[f]);
-                const auto part = amount == left ? pool : split(amount, pool);
-                for (int k = 0; k < SPECIES; ++k) pool[k] -= part[k];
-                left -= amount;
-                if (s.fj[f] < 0) {
-                    for (int k = 0; k < SPECIES; ++k) ledger_.spilled[k] += part[k];
-                } else {
-                    const auto fi = static_cast<std::size_t>(s.fi[f]), fj = static_cast<std::size_t>(s.fj[f]);
-                    const std::size_t to = i == fi ? fj : fi;
-                    for (int k = 0; k < SPECIES; ++k) s.gain[to][k] += part[k];
-                }
-                moved |= amount > 0;
-                timing_.movedQuanta += amount;
-                vmax = std::max(vmax, double(amount) * quantum_mm3_ / h / std::max(1e-9, s.farea[f]));
-            }
-            // A remainder (none when the limiter holds) stays where it is.
-            for (int k = 0; k < SPECIES; ++k) avail[k] += pool[k];
+    // A single species needs no mixing order. Scatter the limited face
+    // integers directly; the limiter guarantees each final volume fits.
+    if (s.reuse && std::count(present.begin(), present.end(), 0) == SPECIES - 1) {
+        const int k = static_cast<int>(std::find_if(present.begin(), present.end(), [](auto v) { return v != 0; }) - present.begin());
+        for (std::size_t f = 0; f < nf; ++f) {
+            if (!flux[f]) continue;
+            s.q[s.fi[f]][k] -= flux[f];
+            if (s.fj[f] >= 0) s.q[s.fj[f]][k] += flux[f];
+            else ledger_.spilled[k] += flux[f];
+            const auto amount = std::abs(flux[f]);
+            timing_.movedQuanta += amount;
+            vmax = std::max(vmax, double(amount) * quantum_mm3_ / h / std::max(1e-9, s.farea[f]));
+            moved = true;
         }
-        if (avail != s.q[i]) {
-            s.q[i] = avail;
-            s.nodeChanged[i] = 1;
+        for (std::size_t i = 0; i < n; ++i) s.nodeChanged[i] |= s.q[i][k] != vol[i];
+    } else {
+        tally();
+        // Apply. Every nonzero flux runs from the higher solved head to the lower, so the flow graph is acyclic: visiting
+        // cells by descending head, a cell's inflow is complete before it gives; its outflow is split over the species of
+        // what it holds plus what it received (exact), then over its faces in face order.
+        auto& order = s.order;
+        order.clear();
+        for (std::size_t i = 0; i < n; ++i)
+            if (out[i] || in[i]) order.push_back(static_cast<std::int32_t>(i));
+        std::sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
+            const auto ua = static_cast<std::size_t>(a), ub = static_cast<std::size_t>(b);
+            return x[ua] != x[ub] ? x[ua] > x[ub] : s.cell[ua] < s.cell[ub];
+        });
+        s.gain.assign(n, Quanta{});
+        for (const auto oi : order) {
+            const auto i = static_cast<std::size_t>(oi);
+            if (!out[i] && !sum(s.gain[i])) continue;
+            Quanta avail = s.q[i];
+            for (int k = 0; k < SPECIES; ++k) avail[k] += s.gain[i][k];
+            if (out[i] > 0) {
+                auto pool = split(std::min(out[i], sum(avail)), avail);
+                for (int k = 0; k < SPECIES; ++k) avail[k] -= pool[k];
+                auto left = sum(pool);
+                const auto row = incident(i);
+                for (int e = 0; e < row.count; ++e) {
+                    const auto f = static_cast<std::size_t>(row.faces[e]);
+                    if (!flux[f]) continue;
+                    const bool gives = (flux[f] > 0 || s.fj[f] < 0) ? static_cast<std::size_t>(s.fi[f]) == i
+                                                                     : static_cast<std::size_t>(s.fj[f]) == i;
+                    if (!gives) continue;
+                    const auto amount = std::min(left, flux[f] > 0 ? flux[f] : -flux[f]);
+                    const auto part = amount == left ? pool : split(amount, pool);
+                    for (int k = 0; k < SPECIES; ++k) pool[k] -= part[k];
+                    left -= amount;
+                    if (s.fj[f] < 0) {
+                        for (int k = 0; k < SPECIES; ++k) ledger_.spilled[k] += part[k];
+                    } else {
+                        const auto fi = static_cast<std::size_t>(s.fi[f]), fj = static_cast<std::size_t>(s.fj[f]);
+                        const std::size_t to = i == fi ? fj : fi;
+                        for (int k = 0; k < SPECIES; ++k) s.gain[to][k] += part[k];
+                    }
+                    moved |= amount > 0;
+                    timing_.movedQuanta += amount;
+                    vmax = std::max(vmax, double(amount) * quantum_mm3_ / h / std::max(1e-9, s.farea[f]));
+                }
+                // A remainder (none when the limiter holds) stays where it is.
+                for (int k = 0; k < SPECIES; ++k) avail[k] += pool[k];
+            }
+            if (avail != s.q[i]) {
+                s.q[i] = avail;
+                s.nodeChanged[i] = 1;
+            }
         }
     }
     // Write the moved liquid back to the state.
