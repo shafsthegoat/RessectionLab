@@ -8913,6 +8913,121 @@ extraction checks. The receipt keeps the site decisions and hand poses in
 On native poses the card now retires “Grasp taken” when neither grip nor hold
 remains. This preserves the original fade time and the engine’s event.
 
+**Plain check.** All windows stayed hidden. These were independent fresh native
+builds in the shared checkout. Loads here and below are the one-minute average
+at start and finish, with swap used in MiB. Results include concurrent light
+checks from the solver work and are indicative.
+
+| Window | Load / swap | Checks | Grasp |
+| --- | --- | --- | --- |
+| 1440 × 900 | 3.81 → 5.91 / 1885 | 65/65 | Arrived, accepted, then lost the grip. X sent nothing. |
+| 1050 × 720 | 4.55 → 4.50 / 1885 | 35/37 before stop | Initial drag registered no travel. The replacement stopped 3 mm short and was withdrawn. The insertion assertion stopped the check. |
+| 1050 × 720, identical repeat | 3.35 → 4.67 / 2739 | 64/65 | Arrived. G returned `NO_MATERIAL_BETWEEN_JAWS` and the card said so. X sent nothing. |
+
+The smaller window still fails. The same lateral key press moved the open
+jaws about 0.9 mm on the repeat and 3 mm in the larger window (loads and
+swap above). Both the original line after clearing the field and its neighbour
+missed at the smaller size. A next option is to check retained samples in the
+closing jaw gap at a candidate pose before steering to it. The CUSA query
+does not predict jaw purchase.
+
+**Stroke selection.** The [native Space control](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)
+uses `sandboxWorkingSite` with `slot` and `stroke` (amplitude and aspiration).
+`physics_clearance.choose_stroke(scene, world, slot, labels, parameters, outward=None)`
+reads the restored world and the immutable label volume. It excludes detached
+owners, transports retained grid samples through active soft regions and tests
+the face against the material's positive fragmentation rate and the mouth and
+rim reach. A vessel limits travel. The check sweeps the turn and feed against
+the other hand, placed tools and stiff anatomy using the existing penetration
+criterion. The search follows the shaft first, then 5°, 10° and 15° rings
+inside the corridor. It returns a target within the checked 20 mm or a reason.
+A face already touching material can work without translating. The query
+does not simulate deformation during the stroke. No binding or law changed.
+
+The programme tries the image-right hold first, preserving the opposite-side
+retry. With a blade held it aims B across the line to A at the seeded radius.
+The original powered intervals start after the answer and extend if needed.
+On return a pixel can pick the cavity wall. The programme now corrects the
+lateral error with arrow keys from the accepted pose before advancing, then
+checks the actual return against the original distance gate.
+
+**Input accounting.** A held direction used to create a new pose target on
+each display refresh, even while a hand was held at contact. Native translations
+now keep one velocity until the input changes. The advance into a deep cut
+continues into the Space request. A direction release stops the feed immediately
+and waits one tick before issuing a stationary apply if Space is still down.
+This avoids sending a dwell between W-up and the next sweep. Adjacent poses
+and the native fluid result supply the [stationary reasons](episode-stream-contract.md).
+The response meters, drawing and programme verdict rules are unchanged.
+
+**Recorded programmes.** Hidden Electron, prepared start, default native
+world, 300 s requested, seed 20261203, native command recording on and
+screen recording off. The table headers give load and swap for every
+measurement in that column. NM means NOT MEASURED. These do not qualify
+the ten-minute Sessions gate.
+
+| Measure | 1440 × 900 · load 3.72 → 2.97 · swap 2715 | 1050 × 720 · load 3.21 → 3.71 · swap 2715 → 2707 |
+| --- | --- | --- |
+| Programme | NM, 313.9 s, all step IDs succeeded at least once, 2/3 resets | NM, 308 s, all step IDs succeeded at least once, 2/3 resets |
+| Removal kept at A, sub-samples | PASS, 5559 → 7225 and 10918 → 13937 | PASS, 4907 → 4907 and 12180 → 15692 |
+| Hold kept, liquid ledger, reset state | PASS, PASS, PASS | PASS, PASS, PASS |
+| Cut adds removal, sub-samples / cells | PASS, 7225 / 632 → 8703 / 646 | PASS, 4907 / 633 → 6371 / 640 |
+| Requests that removed / refused / approach failed before Space | 10 / 0 / 0 | 8 / 1 / 1 |
+| Query ms, min / median / max, plus median restore | 57.2 / 63.4 / 124.4 + 16.0 | 55.1 / 62.7 / 172.1 + 14.4 |
+| Engine removal by b, d, f, g in cycle order, sub-samples plus cells | 4058, 850, 1426, 1436 then 1807, 11, 2926, 1561 then 3778, 795 | 3844, 503, no approach, 1450 then 2166, 3203, 2748, 998 then 3557, refused |
+| First visible, applied / superseded / cancelled / refused / no effect / outside view / unexplained / lost | FAIL, 202 / 0 / 45 / 1 / 0 / 0 / 5 / 0 of 253 | FAIL, 199 / 0 / 41 / 2 / 2 / 0 / 3 / 0 of 247 |
+| Tip in view, same order | FAIL, 197 / 0 / 45 / 1 / 0 / 5 / 5 / 0 | FAIL, 188 / 0 / 41 / 2 / 2 / 8 / 6 / 0 |
+| First visible / tip in view / cut phase p95 ms | FAIL, 1173.2 / 1027.5 / 520.3 | FAIL, 1057.5 / 906.7 / 665.4 |
+| Speed ticks/s, session / worst window, backlog | FAIL, 40.05 / 39.26, backlog NM | FAIL, 40.05 / 39.01, backlog NM |
+| Fenced fps, session / worst window | FAIL, 43.45 / 24.9 | FAIL, 46.29 / 28.4 |
+| Stale geometry, renderer MiB/min | FAIL, 1402/13237, +101.96 | FAIL, 1528/13819, +146.63 |
+
+For the larger window, a 10° neighbour reached material before the blade
+limited travel on the second d. In the last partial cycle neither the
+retractor nor suction acquired a hold. The cut removed material but d failed
+its retained-hold requirement. For the smaller window the first f ended
+without an inserted cutter. The bring result said success on its second
+approach, but the pose check found the tool out. The step failed
+before Space. The next B stroke removed tissue. The last d was blocked by
+the left retractor and sent no powered stroke.
+A next check would correlate the bring result with the hand's subsequent
+withdrawal revision and test the full inward feed at hold placement.
+
+Of the larger window's unexplained first-visible inputs, one was a release
+with a hidden mesh, two were suction at a dry mouth, and two were bipolar
+applications (one initial no-heat result, one with electrical energy).
+The dry mouth result now reaches the stream but the accepted pose also
+moved slightly. The meter still requires visible evidence. At the smaller
+window two had hidden meshes (a move during the B approach and a release)
+and one was an in-view forceps release with an engine state change but no
+matching visible change. None of these were reclassified.
+
+The earlier 1440 programme before lateral correction and the dry suction
+mapping (load 3.10 → 3.11, swap 1885 MiB) passed the programme with 3/3
+resets. A vessel blocked the first return, so cut adds removal was NM.
+The other 11 requests removed tissue. That run had 6 unexplained and
+0 lost of 266 inputs. The corrected run above is the reported result.
+
+**Replay.** Each episode ran through `scripts/native_tick_trace.py --replay`
+with its capture's frozen native build. Every recorded digest and every
+state section matched without rebaselining. The SHA-256 prefixes are in
+episode order.
+
+| Run | Replay load / swap MiB | Ticks | Matching SHA-256 prefixes |
+| --- | --- | --- | --- |
+| 1440 | 2.25 → 2.66 / 2691 | 12142 | `b02b8f933bd4`, `85f14ccb56da`, `4d338bdb4c5c`, `9cd65f7d69c3` |
+| 1050 | 3.04 → 2.80 / 2560 | 11905 | `3f9177e34238`, `c953b8da626c`, `4d338bdb4c5c`, `100f55938bbb` |
+| Earlier 1440 | 2.66 → 3.60 / 2691 | 11598 | `9bc8e2ec6970`, `84e64b537e70`, `4d338bdb4c5c`, `52b0ef949141`, `4703d0bf154f` |
+
+Local summaries, `digests.txt` and checksum lists are in
+`testcases/outputs/sandbox-20261214/n4/`. The owner's drive holds the
+captures, native recordings, frozen builds and replay reports under
+`qc/sandbox-20261214/n4/`. No stale-source override was used.
+The desktop build and all 2349 desktop tests passed (load 4.79 → 5.33,
+swap 2739 → 2715 MiB). The 66 focused Python tests passed (load 3.65 →
+2.00, swap 2707 → 2699 MiB), including the working-site result without
+a native episode. Rehearse and Python Sandbox keep the existing controls.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
