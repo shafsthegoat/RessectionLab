@@ -3214,6 +3214,13 @@ export class OperativeSourceScene {
       if(previous.rim&&!update.rim){update.rim=true;result={...prior,nativeUpdate:update,digest:result.digest,stats:result.stats};}
     }
     mb.pendingNative=update?result:undefined;
+    if(update&&mb.target.view.nativeWorldV1&&mb.held&&mb.held.seq<seq){
+      // The new delta now includes this skipped prefetch. If the successor was
+      // admitted before its reply, the held slot would otherwise never empty.
+      const held=mb.held;
+      this.logSkippedBand(held.seq,held.result,this.bandHeld.get(held.seq)?.sent,held.at);
+      this.bandHeld.delete(held.seq);mb.held=undefined;
+    }
     const baseSeq = mb.appliedSeq;
     mb.appliedSeq = seq;
     if (mb.inFlight === seq) mb.inFlight = 0;
@@ -3237,10 +3244,16 @@ export class OperativeSourceScene {
       return;
     }
     if (superseded && mb.target.material.nativeCutFront) {
+      if(mb.target.view.nativeWorldV1)this.logSkippedBand(seq,result,sent,performance.now());
       this.sendMaterialBand();
       return;
     }
     this.drawMaterialBand(seq, result, build, merge, undefined, {sent, firstSentAt, baseSeq});
+  }
+  private logSkippedBand(seq:number,result:MaterialBandResult,sent:BandSent|undefined,doneAt:number){
+    const {stats}=result;
+    this.logAsync({kind:'band',outcome:'stale',seq,stateId:sent?.stateId,sentAt:sent?.at,doneAt,
+      workerMs:stats.ms.total,phases:{...stats.ms},vertices:stats.vertices,triangles:stats.wallTriangles});
   }
   private readonly bandHeld = new Map<number, {sent?: BandSent; firstSentAt?: number; baseSeq?: number}>();
   private drawMaterialBand(seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'], merge: MaterialBandMerge | undefined,

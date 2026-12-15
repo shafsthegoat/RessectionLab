@@ -7766,6 +7766,13 @@ to 1.28 ms and the moving pass from 6.88 to 5.74 ms (median over 50 iterations).
 discarded. The retained native path checks the per-view cache first, avoids enumerating two
 large deformation dictionaries to establish that they differ and skips unused work on raw vertices.
 
+**Late prefetch replies**
+
+A delayed worker test reproduced a held slot left occupied after a newer result arrived
+following admission. The successor inherits all pending native edits, and the superseded build
+is now logged and its slot freed. The test compares the tile attributes, indices, visibility and
+clip with a fresh installation before checking that another prefetch can start.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

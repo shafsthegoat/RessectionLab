@@ -575,7 +575,8 @@ vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and
 **Preparing a successor (A2).** If the exact admitted view is already installed and its wall
 digest is drawn, the native scene can prepare a single subsequent wall while the admitted frame
 awaits its fence. A queued request cannot replace an in-flight or held band. The result stays
-private until admission, where a newer complete successor may supersede it. [Band tests](materialBoundarySurface.test.mjs)
+private until admission, where a newer complete successor may supersede it. The new delta inherits
+the skipped tiles and clip before the held result is released and logged as stale. [Band tests](materialBoundarySurface.test.mjs)
 verify the intervening wall and clip and compare the final installation against a fresh build.
 
 **Native depth probes (A2).** The two Sandbox read-only rays query the displayed geometry.

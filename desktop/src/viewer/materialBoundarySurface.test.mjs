@@ -1057,14 +1057,22 @@ test('only a fully installed native band can overlap one successor with its fenc
     assert.equal(scene.episodeWallStatus.wallRevision,1);
     assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
     // At admission the newest complete successor wins, including every skipped tile.
+    const backend=scene.materialBand.backend,build=backend.build.bind(backend);
+    let answer;
+    backend.build=job=>{answer=()=>build(job);};
     assert.equal(scene.prefetchMaterialBand(c),true);
-    scene.update(c);fresh.update(c);
+    scene.update(c);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
+    answer();
+    fresh.update(c);
     const tiles = source => new Map([...source.materialBand.tiles].map(([key,{piece:{mesh}}]) => [
       key, {visible:mesh.visible, index:mesh.geometry.index.array,
         attributes:Object.fromEntries(Object.entries(mesh.geometry.attributes).map(([name,a])=>[name,a.array]))},
     ]));
     assert.ok(fresh.materialBand.tiles.size);
     assert.deepEqual(tiles(scene),tiles(fresh));
+    assert.equal(scene.prefetchMaterialBand(view(4),c.stateId),true);
+    assert.equal(scene.asyncLog.filter(r=>r.outcome==='stale'&&r.stateId===b.stateId).length,1);
     assert.deepEqual(scene.pialSourceMesh.geometry.index.array,fresh.pialSourceMesh.geometry.index.array);
     assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,fresh.cavity.uniforms.uCavity.value.image.data);
   } finally {scene.dispose();fresh.dispose();}
