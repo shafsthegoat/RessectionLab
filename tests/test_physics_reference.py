@@ -136,3 +136,36 @@ def test_ogden_frozen_shear_moduli_and_anatomical_assignment():
     region = physics_world.ogden_brain({'labels': range(5), 'poissonRatio': .495}, labels)
     assert region['ogdenAlpha'] == [-19., -24.3, -18.7, -25.3, -19.]
     assert np.asarray(region['youngPa']) / 2990 == pytest.approx([1.43, .66, .7, .35, 1.43 * 1038 / 866])
+
+
+def test_ogden_brain_and_linear_dura_share_load_and_restore(monkeypatch):
+    monkeypatch.setattr(Q, 'BRAIN_LAW', 'ogden-1')
+    dura, _ = Q.layer_region('dura', label=1, slidingLabels=[2])
+    brain = Q.brain_region([2], slidingLabels=[1])
+    scene, _, _ = Q.column_scene([(label, 2., {'material': 'soft_tissue'}) for label in (1, 2)],
+                                  lateral=4., h=1., tools=[], soft_regions=[dura, brain])
+    world = Q.native().World(scene)
+    world.soft.set_parameters({'lawRevision': 4})
+    for name, z in [('dura', 0.), ('brain', -4.)]:
+        world.soft.declare(name, (0., 0., -2.), (3., 3., 3.))
+        world.soft.set_dirichlet(name, 1, (0., 0., z), (3., 3., .001), (0., 0., -.02 if z == 0. else 0.))
+    world.tick()
+    snap = world.snapshot()
+    world.tick()
+    other = Q.native().World(scene)
+    other.restore(snap)
+    other.soft.set_parameters({'workers': 3, 'permuteTasks': True})
+    other.tick()
+    assert other.snapshot() == world.snapshot()
+    top, base = (world.soft.report(name) for name in ('dura', 'brain'))
+    assert (top['materialLaw'], base['materialLaw']) == ('linear-corotational', 'ogden-1')
+    assert top['converged'] and base['converged'] and top['layerForceN'] > 0
+    assert -top['dirichlet'][1][2] == pytest.approx(base['dirichlet'][1][2], rel=1e-5)
+
+
+def test_ogden_relaxation_and_static_vessel_neighbour(monkeypatch):
+    monkeypatch.setattr(Q, 'BRAIN_LAW', 'ogden-1')
+    hold = Q.block_checks('HOLD')
+    assert hold['converged'] and hold['rows'][0]['maxDiscreteErrorPercent'] < 1e-8
+    vessel = Q.vessel_hold()
+    assert vessel['status'] == PASS and not vessel['invalidTrials']

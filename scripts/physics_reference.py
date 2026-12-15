@@ -645,7 +645,11 @@ def vessel_hold():
     soft = world.soft
     soft.set_parameters({'lawRevision': 4, 'workers': WORKERS})
     soft.declare('brain', (0., 0., -4.), (5.,) * 3)
-    soft.set_dirichlet('brain', 1, (0., 0., -8.), (5., 5., .01), (0.,) * 3)
+    # The three-cell margin offsets this two-cell lattice by 1 mm.
+    # Pin its bottom nodes, since the material face lies between planes.
+    soft.sync(world)
+    base = float(soft.nodes('brain')['rest'][:, 2].min())
+    soft.set_dirichlet('brain', 2, (0., 0., base), (5., 5., .01), (0.,) * 3)
     trace, bad, invalid = [], 0, 0
     for tick in range(1, 81):
         if tick == 41:
@@ -660,7 +664,8 @@ def vessel_hold():
         bad += not rep['converged']
         invalid += rep['invalidTrials']
     return record('VESSEL', metric='unconverged ticks', value=bad, gate='0', referenceEvidence='static vessel label',
-                  status=PASS if not bad and removed and trace[39] > 0 else FAIL, reactionN=trace,
+                  status=PASS if not bad and removed and rep['fixedDofs'] and trace[39] > 0 else FAIL,
+                  fixedDofs=rep['fixedDofs'], baseMm=base, reactionN=trace,
                   removedSubSamples=removed, invalidTrials=invalid, converged=not bad,
                   reason='Loaded hold beside an excluded vessel cell row, then a sub-cell cut at tick 41')
 
