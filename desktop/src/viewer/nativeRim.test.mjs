@@ -104,6 +104,35 @@ test('a local rim edit reuses the distant opening and equals a full native build
   assert.deepEqual(empty.stats.nativeCache,{cells:0,gaps:0,fronts:0,rims:0,tissueTiles:0,tissueBytes:0});
 });
 
+test('an interior distance edit touching the rim halo reuses its unchanged weld walk',()=>{
+  const rows=removal(0,1.42);
+  const core=new MaterialBandCore(init);
+  const first=core.build(request(rows));
+  const i=rows.findIndex(row=>row[0]===id(8,8,8));
+  const changed=rows[i].slice(),front=Buffer.from(changed[4],'base64');
+  front[0]++; // Negative both times, inside the cavity and away from the seam.
+  changed[4]=front.toString('base64');
+  rows[i]=changed;
+  const delta=core.apply({...request([]),set:[changed],drop:[]});
+  const fresh=new MaterialBandCore(init).build(request(rows),{reference:true});
+  assert.ok(delta.nativeUpdate.reusedWalks>0);
+  assert.equal(delta.nativeUpdate.rim,false);
+  for(const key of ['wall','positions','normals','owners','patch','hidden','nodes','vertexNodes','vertexWeights','pialFace','pialBary','tissue','tint'])
+    assert.deepEqual(first[key],fresh[key],key);
+  const installed=new Map(first.nativeUpdate.tiles);
+  assert.ok(delta.nativeUpdate.tiles.size<installed.size);
+  for(const [key,tile] of delta.nativeUpdate.tiles){
+    if(tile)installed.set(key,tile);
+    else assert.ok(installed.delete(key));
+  }
+  assert.equal(installed.size,fresh.nativeUpdate.tiles.size);
+  for(const [key,tile] of installed){
+    const other=fresh.nativeUpdate.tiles.get(key);
+    for(const name of ['wall','positions','normals','owners','nodes','vertexNodes','vertexWeights','tissue','tint','depthMm'])
+      assert.deepEqual(tile[name],other[name],name);
+  }
+});
+
 test('an incomplete signed rim uses measured parallel edges for lighting and keeps the raw miss count',()=>{
   const rows=removal(0,1.84,true);
   const buildWithout=(x,y)=>new MaterialBandCore(init).build({

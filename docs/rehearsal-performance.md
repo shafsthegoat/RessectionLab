@@ -8912,3 +8912,38 @@ the wet floor's candidate triangles (14.5/16.6 ms for liquid and floor
 on 258 wet installs). The cut's first visible p50/p95 was 181.2/1609.6
 ms including 29.4/402.4 waiting for publication, 17.5/64.9 worker and
 20.7/51.8 install. Stage quantiles do not add.
+
+###### Cut worker and acknowledgement experiments
+
+With a two-cell tile and the existing two-node gradient support, the
+worker now compares the crossing list and stencil inputs before marching
+a candidate. It sends erasures only for previously occupied tiles. The
+weld retains ring-relative triangle indices for loop pairs in identical
+order at identical positions. Normals are still evaluated and only an
+exactly unchanged group can keep all its drawable buffers. The native
+rim test changes one interior sample inside the opening's halo and
+compares the retained plus edited meshes with a fresh build.
+
+Hidden native 1440 × 900, a–e, 70 s requested, ms p50/p95, swap 1901
+MiB throughout. These are separate live strokes. Load above 3 is
+indicative. The initial worker experiment used the same extension as
+the preceding resident run. The next experiment rebuilt the shared
+physics sources while the contact implementation was changing.
+
+| Trial | Load | Changed tile keys on rim edits | First visible cut | Wait for publication | Worker | Viewer install on matched cuts | Stale | Older wall at POSE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Resident before worker edit | 3.58 → 3.15 | 50/86 | 181.2/1609.6 | 29.4/402.4 | 17.5/64.9 | 20.7/51.8 | 325/3523 | 0/3523 |
+| Worker, completion ack | 3.25 → 3.07 | 11/25 | 180.3/446.1 | 53/238.2 | 14.5/61.6 | 21.2/37.2 | 287/3302 | 0/3302 |
+| Worker, submission ack (rejected) | 2.43 → 3.01 | 10/27 | 281.8/1648.7 | 108.9/2275.1 | 28.1/60.7 | 19.1/56.0 | 1189/3535 | 0/3535 |
+
+The second attempt acknowledged only the exact admitted sample after
+successful fence submission and GL flush. One successor could arrive
+before GPU completion. The application still waited for the completed
+fence to release its display slot. Both runs finished a–e, with nine
+and ten measured cuts. The submission run has impossible tail timings
+(publication exceeds the whole response). Do not infer a causal delay
+from that clock breakdown. It also had more flagged stale frames and
+did not meet the response target. **FAIL** after two attempts. Keep
+the completed-fence acknowledgement. Further work could put worker
+preparation on an independent preview of the acknowledged base, with
+a byte comparison before reuse, and trace the two clocks at publication.

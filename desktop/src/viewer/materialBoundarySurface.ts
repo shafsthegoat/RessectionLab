@@ -186,9 +186,15 @@ export interface BandInput {
   sourceShell?: boolean;
   /** Native signed cut. The sheet owns rim motion, the cut owns its lighting normal. */
   nativeFront?: boolean;
+  walks?:RimWalkCache;
   /** The registered rest pial mesh (voxel coordinates) to clip and weld; absent: the wall alone. */
   pial?: {positions: Float32Array; normals: Float32Array; triangles: Uint32Array};
 }
+
+// Worker-local. Walks are valid only for the exact ordered pair of loops.
+// Store ring-relative indices, since another loop can renumber this one.
+export type RimWalk={rim:number[][];wall:number[][];strip:number[]};
+export type RimWalkCache={previous:readonly RimWalk[];next:RimWalk[];hits:number};
 
 export interface BandSurface {
   nativeFront?: boolean;
@@ -1764,6 +1770,20 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       }
       const rim = loop.map(v => patchPoint(v, [0, 0, 0]));
       const d2 = (p: number[], v: number) => (p[0] - VP[3 * v]) ** 2 + (p[1] - VP[3 * v + 1]) ** 2 + (p[2] - VP[3 * v + 2]) ** 2;
+      const walks=input.walks;
+      const cached=walks?.previous.find(w=>w.rim.length===rim.length && w.wall.length===ring.length &&
+        rim.every((p,i)=>p.every((x,a)=>x===w.rim[i][a])) &&
+        ring.every((v,i)=>w.wall[i].every((x,a)=>x===VP[3*v+a])));
+      if(cached&&walks){
+        // Refresh lighting and barycentrics even when the strip is unchanged.
+        const offset=VS.length;
+        copyLoop(loop,rim,gradients);
+        for(const v of cached.strip)wallTris.push(v<0?offset-1-v:ring[v]);
+        weldTriangles+=cached.strip.length/3;
+        walks.next.push(cached);walks.hits++;
+        used.add(best);welded++;
+        continue;
+      }
       let start = 0, near = Infinity;
       ring.forEach((v, i) => { const d = d2(rim[0], v); if (d < near) { near = d; start = i; } });
       const m = loop.length, k = ring.length, firstCopy = VS.length, strip: number[] = [];
@@ -1790,6 +1810,11 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
           if (advanceP) strip.push(p, w, firstCopy + (++i) % m);
           else strip.push(p, w, ring[(start + ++j) % k]);
         }
+      }
+      if(walks){
+        const ids=new Map(ring.map((v,i)=>[v,i]));
+        walks.next.push({rim,wall:ring.map(v=>[VP[3*v],VP[3*v+1],VP[3*v+2]]),
+          strip:strip.map(v=>v>=firstCopy?firstCopy-1-v:ids.get(v)!)});
       }
       copyLoop(loop, rim, gradients);
       for (const v of strip) wallTris.push(v);

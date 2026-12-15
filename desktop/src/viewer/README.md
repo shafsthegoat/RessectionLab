@@ -1745,3 +1745,14 @@ binds the worker's new pieces, including a new opening patch on rim edits.
 Only topology growth can resize the texture. The
 [install measurements](../../../docs/rehearsal-performance.md#native-field-installation-a5-december-15)
 include the remaining CPU guards, liquid surface and other anatomy.
+
+In `NativeFrontTiles`, changed quarter-cell distances select candidate
+tiles with the existing gradient halo. A candidate keeps its current
+buffers when both its crossing list and all distances, restrictions and
+owners in that list's two-node stencil are unchanged. Only previously
+occupied tiles need erasures. A distant opening keeps its weld. Within a
+dirty opening group the worker can reuse a triangle walk for an identical
+ordered pair of loops, with indices relative to the current rings. It
+still samples lighting again. If every drawable row compares equal, the
+worker sends no replacement patch. Changed wall buffers move through the
+transfer list. The worker keeps the comparison data separately.

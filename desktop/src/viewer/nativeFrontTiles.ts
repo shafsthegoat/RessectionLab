@@ -1,7 +1,7 @@
 /** Persistent native cut. A cube belongs to the tile containing its low sample.
  * Only cubes meeting the pia participate in the pial clip and weld. Keeping
  * these together lets a rim cross a tile seam without splitting its loops. */
-import {bandSurface, decodeBase64, emptyBand, openingSteps, Lattice, type BandBase, type BandLattice, type BandSurface,
+import {bandSurface, decodeBase64, emptyBand, openingSteps, Lattice, type BandBase, type BandLattice, type BandSurface, type RimWalkCache, type RimWalk,
   type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.ts';
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
@@ -16,6 +16,7 @@ export type NativeUpdate = {
   clip: Map<number,Int8Array|null>;
   rim:boolean;
   rebuiltRims?:number;
+  reusedWalks?:number;
   head?:Map<string,HeadCut|null>;
 };
 const SHIFT=1, SIDE=1<<SHIFT, N=4;
@@ -69,6 +70,8 @@ export class NativeFrontTiles {
   private clip=new Map<number,Int8Array|null>();
   private boundary=new Map<number,number[]>();
   private rims=new Map<string,BandSurface>();
+  private walks=new WeakMap<BandSurface,RimWalk[]>();
+  private live=new Map<number,TileStencil>();
   private reset=true;
   private base:BandBase;
   private index?:PialDepthIndex;
@@ -309,12 +312,12 @@ export class NativeFrontTiles {
     return {lattice,half,pia,uncut,known,sampled,crease:this.gapRows,shade:uncut,nodeOwner,rowOf:new Map(),material:new Uint8Array(0),
       carved:new Float32Array(0),depthQueries:0,carvedSamples,shellCells:0};
   }
-  private surface(L:BandLattice,cubes:number[],rim:boolean){
+  private surface(L:BandLattice,cubes:number[],rim:boolean,walks?:RimWalkCache){
     L.cubes=Int32Array.from(cubes);
     const {lattice}=L;
     if(rim&&this.index)L.pialInBox=this.index.inBox(lattice.g0.map(v=>v/N-.5),lattice.g0.map((v,a)=>(v+lattice.size[a])/N-.5));
     const now=performance.now();
-    return bandSurface({...this.base,nativeFront:true,pial:rim?this.base.pial:undefined,law:'pia-clipped-v2',quantumMm:this.q,rows:[]},L,now,now);
+    return bandSurface({...this.base,walks,nativeFront:true,pial:rim?this.base.pial:undefined,law:'pia-clipped-v2',quantumMm:this.q,rows:[]},L,now,now);
   }
   build(finish:(s:BandSurface,key:number)=>MaterialBandResult){
     const start=performance.now(),{shape}=this.base,[,ny,nz]=shape;
@@ -343,9 +346,16 @@ export class NativeFrontTiles {
         rim=true;
         if(boundary.length)this.boundary.set(key,boundary);else this.boundary.delete(key);
       }
-      tiles.set(key,cubes.length?finish(this.surface(L,cubes,false),key):null);
+      // The gradient halo often touches empty neighbours. Send a tombstone
+      // exactly once, when a previously occupied tile becomes empty.
+      if(cubes.length){
+        const prior=this.live.get(key);
+        if(prior?.matches(L,cubes))continue;
+        this.live.set(key,new TileStencil(L,cubes));
+        tiles.set(key,finish(this.surface(L,cubes,false),key));
+      }else if(this.live.delete(key))tiles.set(key,null);
     }
-    let rebuiltRims=0;
+    let rebuiltRims=0,reusedWalks=0;
     const phases={wall:0,pia:0,weld:0};
     if(rim){
       const next=new Map<string,BandSurface>();
@@ -368,15 +378,22 @@ export class NativeFrontTiles {
         }
         cubes.sort((a,b)=>a-b);
         points+=L.uncut.length;
-        const part=this.surface(L,cubes,true);
+        const walks:RimWalkCache={previous:held?this.walks.get(held)??[]:[],next:[],hits:0};
+        const part=this.surface(L,cubes,true,walks);
+        this.walks.set(part,walks.next);
+        reusedWalks+=walks.hits;
+        if(held&&sameRim(held,part)){next.set(id,held);continue;}
         for(const key of ['wall','pia','weld'] as const)phases[key]+=part.stats.ms[key];
         next.set(id,part);rebuiltRims++;
       }
+      // A changed interior sample can invalidate the halo of an opening
+      // without changing any drawable row of that opening.
+      rim=this.reset||rebuiltRims>0||next.size!==this.rims.size;
       this.rims=next;
     }
     const result=finish(rim?joinRims([...this.rims.values()]):emptyBand(0),-1);
     Object.assign(result.stats.ms,phases);
-    result.nativeUpdate={reset:this.reset,tiles,clip,rim,rebuiltRims};
+    result.nativeUpdate={reset:this.reset,tiles,clip,rim,rebuiltRims,reusedWalks};
     this.reset=false;this.dirty.clear();this.clip=new Map();
     const stats=result.stats;
     // A tile-only edit leaves the displayed rims in place.
@@ -395,6 +412,58 @@ export class NativeFrontTiles {
     stats.ms.total=performance.now()-start;
     return result;
   }
+}
+
+/** A halo invalidates candidate tiles, not every triangle in them. Remember
+ * the crossing list and its complete two-sample gradient stencil. Compare
+ * exact scalar values and owners before marching or allocating a new mesh.
+ * A tile is 16³ including its halo, so local lattice indices fit in u16. */
+class TileStencil {
+  private cubes:number[];
+  private indices:Uint16Array;
+  private uncut:Float32Array;
+  private pia:Float32Array;
+  private owners:Int32Array;
+  constructor(L:BandLattice,cubes:number[]){
+    this.cubes=cubes;
+    const [,sy,sz]=L.lattice.size,dx=sy*sz;
+    const needed=new Uint8Array(L.uncut.length);
+    for(const i of cubes)for(let a=i-2*dx;a<=i+3*dx;a+=dx)
+      for(let b=a-2*sz;b<=a+3*sz;b+=sz)needed.fill(1,b-2,b+4);
+    let n=0;
+    for(let i=0;i<needed.length;i++)n+=needed[i];
+    this.indices=new Uint16Array(n);
+    this.uncut=new Float32Array(n);
+    this.pia=new Float32Array(n);
+    this.owners=new Int32Array(n);
+    for(let i=0,j=0;i<needed.length;i++)if(needed[i]){
+      this.indices[j]=i;
+      this.uncut[j]=L.uncut[i];this.pia[j]=L.pia[i];this.owners[j]=L.nodeOwner[i];
+      j++;
+    }
+  }
+  matches(L:BandLattice,cubes:number[]){
+    if(cubes.length!==this.cubes.length||cubes.some((v,i)=>v!==this.cubes[i]))return false;
+    for(let j=0;j<this.indices.length;j++){
+      const i=this.indices[j];
+      if(this.uncut[j]!==L.uncut[i]||this.pia[j]!==L.pia[i]||this.owners[j]!==L.nodeOwner[i])return false;
+    }
+    return true;
+  }
+}
+
+function sameRim(a:BandSurface,b:BandSurface){
+  const same=(x:ArrayLike<number>,y:ArrayLike<number>)=>{
+    if(x.length!==y.length)return false;
+    for(let i=0;i<x.length;i++)if(!Object.is(x[i],y[i]))return false;
+    return true;
+  };
+  return same(a.positions,b.positions)&&same(a.normals,b.normals)&&same(a.wall,b.wall)&&same(a.hidden,b.hidden)&&
+    same(a.owners,b.owners)&&same(a.pialFace,b.pialFace)&&same(a.pialBary,b.pialBary)&&
+    same(a.vertexNodes,b.vertexNodes)&&same(a.vertexWeights,b.vertexWeights)&&
+    same(a.nodes.positions,b.nodes.positions)&&same(a.nodes.owners,b.nodes.owners)&&
+    same(a.patch.face,b.patch.face)&&same(a.patch.bary,b.patch.bary)&&same(a.patch.triangles,b.patch.triangles)&&
+    same(a.patch.sourceFaces,b.patch.sourceFaces)&&same(a.patch.wallVertex??[],b.patch.wallVertex??[]);
 }
 
 /** Assemble disjoint rim pieces in canonical order. Only these output
