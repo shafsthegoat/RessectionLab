@@ -290,7 +290,7 @@ export class NativeFrontTiles {
             }
           }
         }
-    return {lattice,half,pia,uncut,known,sampled,shade:uncut,nodeOwner,rowOf:new Map(),material:new Uint8Array(0),
+    return {lattice,half,pia,uncut,known,sampled,crease:this.gapRows,shade:uncut,nodeOwner,rowOf:new Map(),material:new Uint8Array(0),
       carved:new Float32Array(0),depthQueries:0,carvedSamples,shellCells:0};
   }
   private surface(L:BandLattice,cubes:number[],rim:boolean){

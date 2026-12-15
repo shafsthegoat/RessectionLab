@@ -263,9 +263,22 @@ export class Lattice {
   local(p: readonly number[], out: number[]) { for (let a = 0; a < 3; a++) out[a] = (p[a] + .5) * this.n - .5 - this.g0[a]; return out; }
 }
 
+/** The minimum of two smooth cut distances has a downward jump in slope
+ * at their intersection. A chord across that crease cuts into the retained
+ * ridge. Continue the two one-sided tangents up to their intersection.
+ * Only interpolate on supported edges, never across a saturated endpoint. */
+function creaseHeight(values:Float32Array,a:number,b:number,t:number,half:number){
+  const i=a-(b-a),j=b+(b-a);
+  const A=values[a],B=values[b],left=values[i],right=values[j];
+  if(!(Math.max(Math.abs(A),Math.abs(B),Math.abs(left),Math.abs(right))<half))return 0;
+  const up=2*A-left-B,down=2*B-right-A;
+  if(up<=half*.04||down<=half*.04)return 0;
+  return Math.min(up*t,down*(1-t),half*.25);
+}
+
 /** Piecewise-linear value on the Kuhn split at a local lattice point (null: outside or an unknown node). */
 function linearAt(lattice: Lattice, values: Float32Array, known: Uint8Array, l: readonly number[], outside: number,
-  read: (i: number) => number = i => values[i]) {
+  read: (i: number) => number = i => values[i],crease=false) {
   const [sx, sy, sz] = lattice.size;
   const x = Math.floor(l[0]), y = Math.floor(l[1]), z = Math.floor(l[2]);
   if (x < 0 || y < 0 || z < 0 || x + 1 >= sx || y + 1 >= sy || z + 1 >= sz) return outside;
@@ -276,6 +289,16 @@ function linearAt(lattice: Lattice, values: Float32Array, known: Uint8Array, l: 
   let i = lattice.index(x, y, z);
   if (!known[i]) return outside;
   let value = read(i);
+  // The quadratic edge weights reproduce the corrected wall on each
+  // tetrahedral edge and give adjacent tetrahedra the same face values.
+  if(crease&&x>0&&y>0&&z>0&&x+2<sx&&y+2<sy&&z+2<sz){
+    const ids=[i,i+step[order[0]],i+step[order[0]]+step[order[1]],i+step[0]+step[1]+1];
+    const [a,b,c]=order.map(j=>f[j]),w=[1-a,a-b,b-c,c];
+    for(let m=0;m<3;m++)for(let n=m+1;n<4;n++){
+      const sum=w[m]+w[n];
+      if(sum>0)value+=sum*sum*creaseHeight(values,ids[m],ids[n],w[n]/sum,outside);
+    }
+  }
   for (const axis of order) {
     const j = i + step[axis];
     if (!known[j]) return outside;
@@ -291,6 +314,8 @@ export interface BandLattice {
   pia: Float32Array; uncut: Float32Array; known: Uint8Array; carved: Float32Array; material: Uint8Array; nodeOwner: Int32Array; shade: Float32Array;
   shellCells: number; carvedSamples: number; depthQueries: number;
   /** Native only. A set byte indicates an explicit distance at the lattice node. */
+  /** One-sided reconstruction on the native companion-distance stencil. */
+  crease?: boolean;
   sampled?: Uint8Array;
   /** Ascending base indices of the cubes whose eight nodes are known and whose uncut values change sign (absent:
    * phase (b) visits every cube of the box). */
@@ -1189,7 +1214,15 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         VN.push(a, b, -1, -1); VW.push(R![o + 7], R![o + 8], 0, 0);
         VP.push(R![o], R![o + 1], R![o + 2]); VS.push(R![o + 3]); VNor.push(R![o + 4], R![o + 5], R![o + 6]);
       } else {
-        const t = uncut[a] / (uncut[a] - uncut[b]);
+        let t = uncut[a] / (uncut[a] - uncut[b]);
+        if(L.crease&&creaseHeight(uncut,a,b,t,half)>0){
+          let lo=0,hi=1;
+          for(let i=0;i<18;i++){
+            const m=(lo+hi)*.5;
+            if(((1-m)*uncut[a]+m*uncut[b]+creaseHeight(uncut,a,b,m,half)>0)===(uncut[a]>0))lo=m;else hi=m;
+          }
+          t=(lo+hi)*.5;
+        }
         v = addVertex([a, b], [1 - t, t]);
         if (wc) {
           reuse.edges[1]++;
@@ -1396,7 +1429,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       if(labelBoundaryRow(row)&&row[2])return pia[i]>0?uncut[i]:-half;
       return (L.carriers?labels[L.carriers[i]]:labels[nodeOwner[i]])===0?half:uncut[i];
     } : (i: number) => uncut[i];
-    const uncutAt = (x: number, y: number, z: number) => linearAt(lattice, uncut, known, lattice.local([x, y, z], local), half, cutUncut);
+    const uncutAt = (x: number, y: number, z: number) => linearAt(lattice, uncut, known, lattice.local([x, y, z], local), half, cutUncut,L.crease);
     // Source pial vertices in the band against the lattice pia (the engine's collision term), unclamped samples only.
     const vertexInBox = (v: number) => {
       lattice.local([P[3 * v], P[3 * v + 1], P[3 * v + 2]], local);

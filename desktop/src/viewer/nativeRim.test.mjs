@@ -173,6 +173,22 @@ for(const kerf of [false,true])test('pial union of a sphere and '+(kerf?'a cross
   }
   t.diagnostic(JSON.stringify({faces,bound}));
   assert.ok(faces>1000);
+  // Resolve the bisector to a fifth of a substep. Every vertex in this
+  // strip must lie on both surfaces within the stated distance.
+  let crease=0,rimCrease=0,n=0,nrim=0;
+  for(const part of [band,...band.nativeUpdate.tiles.values()])if(part){
+    for(const v of new Set(part.wall)){
+      const [a,b]=distances(point(part.positions,v));
+      if(Math.abs(a-b)<.05){
+        const residual=Math.max(Math.abs(a),Math.abs(b));
+        if(part.pialFace[v]>=0){nrim++;rimCrease=Math.max(rimCrease,residual);}
+        else {n++;crease=Math.max(crease,residual);}
+      }
+    }
+  }
+  t.diagnostic(JSON.stringify({crease,rimCrease,n,nrim}));
+  assert.ok(n>10&&nrim>0&&crease<.09&&rimCrease<.06);
+
   for(const key of ['positions','wall','patch','hidden'])assert.deepEqual(band[key],expected[key]);
 });
 

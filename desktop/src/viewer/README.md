@@ -1224,6 +1224,16 @@ shadow through clipped regions. The [paired removal tests](nativeRim.test.mjs)
 subdivide faces spanning two cuts to bound the entire wall within 0.125 mm
 of the union of the two analytic solids.
 
+**Overlapping native cuts.** A sharp decrease in slope on both sides of a
+sample edge can mark the intersection of two cut fronts. For four
+unsaturated distances the wall continues the one-sided tangents up to
+their intersection, with a bounded correction. The sheet evaluates the
+same edges in its tetrahedral interpolant. This preserves the recorded
+samples. A saturated stencil retains the linear crossing. At a spacing
+of 0.25 mm, the [overlap tests](nativeRim.test.mjs) check both analytic
+distances within 0.09 mm on the wall and 0.06 mm on the rim for vertices
+within 0.05 mm of equal distance. Subsample detail remains unresolved.
+
 **Native motion at a cortical opening.** The [cortical sampler](nativeCorticalMotion.ts)
 uses the accepted FIELD's rest-cell displacements in RAS mm. A separable
 [1,2,1] average over retained brain cells extends them into the cut, counting
