@@ -119,3 +119,21 @@ test('a scenario session prints the configuration at the end and a met or unmet 
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('session delivery follows the winning command, first covering FIELD and same-episode installed revision', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-delivery-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const input = {seq:2, slot:'right', inputAt:10, ms:120, episode:'current', classification:'applied'};
+  const match = {...input, revision:4, effect:'removal', kind:'hold', timing:{fieldRevision:6,
+    stamps:{field:{publishedEpochMs:1070, rendererAt:73}, submittedAt:110}, hops:{effectToFieldPublish:45}}};
+  const latency = {episodes:[{episodeId:'current', matches:[{...match, seq:1, ms:160}, match], commands:[],
+    native:[{frames:[{revision:4, fields:{materialBoundaryV1:{revision:4}}, fieldPublishedEpochMs:1030},
+      {revision:6, fieldMs:1, fieldPublishedEpochMs:1070}]}]}],
+    stages:['prior','current'].map((episodeId,i) => ({episodeId, revision:6, stage:'viewer-install', at:80, ms:i+2})),
+    bands:[{stateId:'episode:current:6:9', kind:'band', outcome:'applied', doneAt:95, workerMs:7}]};
+  fs.writeFileSync(path.join(dir,'live.json'), JSON.stringify({sandboxSession:{}}));
+  fs.writeFileSync(path.join(dir,'session-trace.json'), JSON.stringify({inputs:[input], latency}));
+  const [{delivery}] = JSON.parse(execFileSync(process.execPath,[script,dir],{encoding:'utf8'}));
+  const {total, publication, laterField, encode, install, worker} = delivery.classes.hold;
+  assert.deepEqual([total.n,total.p95,publication.p95,laterField.p95,encode.p95,install.p95,worker.p95],[1,120,5,40,1,3,7]);
+});

@@ -820,3 +820,26 @@ def test_native_stable_keys_match_full_join_bytes_and_never_change_the_old_base(
         fast = stream.record(field, revision, (keys, rows), (revision - 1, held))
         joined = stream.record(field, revision, (keys.copy(), rows), (revision - 1, held))
         assert stream._record_section(fast) == stream._record_section(joined)
+
+
+def test_native_signed_wall_folds_edits_until_the_display_fence():
+    out, frames = _publication(NativeFields())
+    out.fence_cuts = True
+    publication = physics_world.module().Publication()
+    reader = EpisodeConsumer()
+    for i in range(1, 4):
+        publication.replace('materialBoundaryV1', 'u32', np.arange(i), np.full((i, 35), i, dtype='<u4'), i)
+        assert out.ingest(publication.take(), i)
+        if i == 1:
+            out._send_fields(i)
+            assert _deliver(reader, frames) == i
+            frames.clear()
+        else:
+            assert not out.publisher.due(i)
+    assert out.publisher.ack(1)
+    assert out.publisher.due(4)
+    out._send_fields(4)
+    assert _deliver(reader, frames) == 4
+    keys, values = reader.buffers[stream.WALL][1]
+    assert keys.tolist() == [0, 1, 2]
+    assert np.all(values == 3)

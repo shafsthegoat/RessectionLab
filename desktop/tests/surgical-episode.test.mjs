@@ -890,3 +890,22 @@ test('a liquid command needs a changed, settled liquid drawing at or after its f
   finish(3,2,'level');
   assert.equal(meter.summary().matches[0].ms,75);
 });
+
+test('fenced native cuts release only the matching admitted view and leave no pending ack',async()=>{
+  const f=episodeFixture();
+  try{
+    f.event({kind:'started',engine:'native',fenceCutFields:true,materialBoundary:{wordBits:32,pialDistanceQuantumMm:.001,
+      subSamplesPerAxis:4,nativeCutFront:1,materialBoundary:'pia-clipped-v2',
+      declaration:{materialBoundary:'pia-clipped-v2'},wallLayout:'material-mask-v1',wallRowWords:35}});
+    const acks=()=>f.posted.filter(p=>p.command==='episodeAck').map(p=>p.revision);
+    f.field(fieldFrame(1,0,[removedRecord(1,{full:[1]})]));
+    await new Promise(r=>setTimeout(r,0));
+    const first=f.views.at(-1);
+    f.run.admitDisplay(first);
+    f.run.displayReady({...first});
+    assert.deepEqual(acks(),[]);
+    f.run.displayReady(first);
+    f.run.displayReady(first);
+    assert.deepEqual(acks(),[1]);
+  }finally{await f.stop();}
+});

@@ -591,6 +591,13 @@ The same three-decimal position key still joins coincident vertices across tiles
 contributes once and in the same order. The [film comparison](materialBoundarySurface.test.mjs) checks the attached cells and
 every position, normal and colour against the full floor, including a dry follow-up.
 
+**Native cut admission (A3).** A writer declaring `fenceCutFields` uses
+the completed geometry fence as credit for the next cumulative FIELD. The
+wall, clipped sheet and motion are installed together. A newer POSE can still
+arrive first. The [delivery trace](../../../docs/episode-stream-contract.md#preparation-and-reader-backpressure)
+compares each drawn wall with the native wall at that POSE independently of
+the outstanding FIELD.
+
 **Superseded native builds (A2).** Preparation starts at admission. A waiting successor does
 not compete with the admitted frame for worker time. When a newer request supersedes a held
 result, the new delta inherits

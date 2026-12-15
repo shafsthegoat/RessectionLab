@@ -791,7 +791,7 @@ class NativeEpisodeRunner:
         return {**({'materialBoundary': wall} if wall is not None else {}), 'loop': LOOP_SCHEMA, 'rateHz': rate, 'catchUp': CATCH_UP_POLICY, 'realTime': self.real_time,
                 'stateId': state_id, 'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,
                 'fieldIntervalsSeconds': intervals, 'pialRows': 'band', 'inputEffects': True,
-                'pollEpisodeFence': True, 'prioritizeCutWall': False, 'movedPublished': False,
+                'pollEpisodeFence': True, 'fenceCutFields': wall is not None, 'prioritizeCutWall': False, 'movedPublished': False,
                 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'instruments': _episode_instruments(engine),
                 'slots': {name: {'instrument': slot['instrument'], 'parameters': dict(slot['parameters'])}
                           for name, slot in engine.state['slots'].items()},
@@ -834,6 +834,7 @@ class _Publication:
         self.emit, self.emit_binary, self.view_pool = emit, emit_binary, view_pool
         self.state_id, self.start_actions, self.rate = state_id, start_actions, rate
         self.publisher = FieldPublisher(coalesce=emit_binary is not None, moved=False)
+        self.fence_cuts = getattr(owner, 'wall', None) is not None
         self.view_fields = EpisodeViewFields(owner.episode_id)
         self.static_views = {}
         self.serial = 0
@@ -1173,9 +1174,10 @@ class _Publication:
             if held is None or not _equal(held[1], buffer):
                 changed = True
                 publisher.last_change = max(publisher.last_change, int(delta['revision']) or revision)
-                if field == stream.WALL:
-                    # A cut supersedes the outstanding FIELD. records() still
-                    # diffs the entire sample against the acknowledged base.
+                # A signed wall and the pia that clips it use one decoder base.
+                # While it is being built, keep ingesting every edit into current.
+                # The next publication contains the entire intervening change.
+                if field == stream.WALL and not self.fence_cuts:
                     publisher.last_tissue_change = publisher.last_change
         return changed
 

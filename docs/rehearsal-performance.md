@@ -8093,6 +8093,54 @@ The full desktop checks passed 457 main-process, 1,059 renderer and 788 viewer t
 The native episode, world and stream checks passed 62 tests. TypeScript and Vite built
 successfully. These are software checks on a research prototype.
 
+##### Native FIELD delivery and visible response, A3 (December 15)
+
+Hidden PTNT_9458, 1440 × 900, seed 20261203, 120 s requested, steps a–g and x.
+All runs here are indicative. Use the one-minute load and swap in each row for all
+measurements with that run name. The programme missed removal at B in both runs,
+and the return failed in the second. Neither is a qualifying session.
+
+| Run | Load start → end | Swap MiB start → end | Matched / inputs | p50 / p95 ms | Stale / fenced | Older wall at POSE / compared | Worst 10 s FPS |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before | 2.32 → 3.87 | 1965 → 1965 | 94 / 128 | 79.5 / 900.6 | 801 / 4952 | 569 / 4951 | 23.3 |
+| first | 6.18 → 3.21 | 1957 → 1957 | 89 / 126 | 75.4 / 557.5 | 402 / 5497 | 438 / 5496 | 32.8 |
+
+With an uninterrupted stream of superseding cuts the accepted wall could reach a
+fence but already owe another edit. The first covering publication took 2.5 ms p95
+for cuts before, the gap to the settled sample 1090.5 ms. With [one outstanding
+sample](episode-stream-contract.md#preparation-and-reader-backpressure), the same
+spans were 71.1 and 0 ms. First-run exchanges still waited for insertion and
+projection into view. The longest exchange mounted the right mesh at 96 ms, inserted
+at 181 ms and entered view at 1220 ms. The camera, placements, goal speeds,
+physics, liquid and visibility criteria are unchanged. The new wall check compares
+the native wall revision at the drawn POSE even before FIELD receipt. It detected
+9 older walls without a stale marker before and 286 in first. Both checks fail.
+
+The session summarizer reads the adjacent latency trace. Values below are nearest-rank
+p50/p95 ms per winning input, including waits for later POSE or FIELD. Class n is
+the number of responses. Encode is within publication, worker and install overlap
+other spans, and missing timings have no value. Small negative cross-clock spans
+are alignment error. Each row uses the machine readings above.
+
+| Run, class, n | Intent | IPC | Mailbox | Tick | Effect | First publish | Later FIELD | Later POSE | Encode | Pipe | Relay | Apply or admit | Worker | Install | Ready to frame | Submit | Fence | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| before move 53 | 3.1/138.6 | -1.4/0.1 | 10.4/25.4 | 5.5/21.8 | 0/0 | -0.7/0.1 | — | 0/399.2 | 0.1/0.1 | 1.9/2.8 | 0.3/5.9 | 0.1/0.2 | — | — | 6.5/20.5 | 3.4/22 | 21.9/47.4 | 62.8/459.3 |
+| before cut 13 | 16.4/91.4 | -0.8/-0.1 | 11.3/84.2 | 30.9/68.7 | 0/0 | 1.3/2.5 | 107.0/1090.5 | — | 0.9/1.4 | 1.4/2.6 | 0.3/89.3 | 2.2/4.6 | 10.9/59.4 | 49.8/53.5 | 81.1/177.2 | 21.9/55.1 | 20.9/27.2 | 375.2/1371.9 |
+| before exchange 6 | 0/0 | -1.4/-0.4 | 13.9/21.2 | 3/4.2 | 0/0 | -0.9/0.5 | — | 528.3/1174.2 | 0.0/0.1 | 1.6/2.7 | 0.1/1.7 | 0.1/0.2 | — | — | 8.4/21.4 | 11.1/12.1 | 21.5/36.6 | 584.7/1239.8 |
+| before place 9 | 0/0 | -1.1/-0.2 | 18.6/25.9 | 3/6.0 | 0/0 | -0.7/0.5 | — | 0/29.4 | 0.0/0.1 | 1.6/3.0 | 1.1/5.3 | 0.1/0.2 | — | — | 8/22.1 | 4.5/12.1 | 21.5/24.1 | 68/80.9 |
+| before withdraw 11 | 0/0 | -1.3/-0.3 | 30.3/102.4 | 14/99.4 | 0/0 | -0.4/0.2 | — | 0/45.8 | 0.1/0.1 | 1.8/3.0 | 0.8/17.8 | 0.1/0.2 | — | — | 2.9/51.5 | 3.4/22.9 | 22/64.2 | 149.8/296.2 |
+| before hold 1 | 0.4/0.4 | -0.8/-0.8 | 36.4/36.4 | 17.7/17.7 | 20.9/20.9 | 1.9/1.9 | 254.7/254.7 | — | 0.5/0.5 | 1.1/1.1 | 0.2/0.2 | 0.7/0.7 | — | 24.2/24.2 | 97.2/97.2 | 3.5/3.5 | 20.9/20.9 | 454.8/454.8 |
+| before irrigate 1 | 0.3/0.3 | -1.1/-1.1 | 25.6/25.6 | 9.2/9.2 | 0/0 | 31.9/31.9 | 0/0 | — | 0.4/0.4 | 1.5/1.5 | 1.4/1.4 | 4.9/4.9 | — | 46.3/46.3 | 50.5/50.5 | 25.9/25.9 | 21.9/21.9 | 172/172 |
+| before all 94 | 0.4/65.7 | -1.3/0.0 | 12.8/84.2 | 6.0/68.7 | 0/0 | -0.6/2.0 | 107.0/1090.5 | 0/551.8 | 0.1/0.9 | 1.7/2.9 | 0.3/7.1 | 0.1/3.6 | 10.9/59.4 | 46.3/53.5 | 8.4/140.4 | 3.6/45.4 | 21.5/43.2 | 79.5/900.6 |
+| first move 55 | 6.5/43.7 | -1.4/-0.0 | 7.3/27.1 | 3.9/22.0 | 0/0 | -0.8/0.1 | — | 0/405.5 | 0.1/0.1 | 1.9/3.0 | 0.2/6.3 | 0.1/0.2 | — | — | 10.1/21.6 | 3.3/6 | 20.9/31.7 | 68.5/460.5 |
+| first cut 8 | 0.9/94.5 | -0.9/-0.0 | 19.3/69.0 | 23.3/46.8 | 0/0 | 35.4/71.1 | 0/0 | — | 1.5/1.9 | 0.8/2.5 | 0.7/4.7 | 1.7/3.6 | 21.9/87.2 | 30.1/47 | 61.7/126.3 | 4.5/52.2 | 20.3/21.6 | 213.1/307.9 |
+| first exchange 6 | 0/0 | -1.4/-0.4 | 14.8/26.7 | 2.9/4.5 | 0/0 | -0.8/0.6 | — | 501.9/1175.9 | 0.1/0.1 | 1.6/8.4 | 0.1/8.7 | 0.1/0.1 | — | — | 11.9/19.4 | 4.2/12.6 | 20.9/22.5 | 557.5/1243 |
+| first place 8 | 0/0 | -1.2/-0.3 | 20.6/28.3 | 2.9/5.5 | 0/0 | -0.7/0.4 | — | 0/25.0 | 0.0/0.1 | 1.5/2.9 | 0.2/16.8 | 0.1/0.2 | — | — | 6/19.4 | 3.6/12.6 | 20.7/27.5 | 61.5/86.4 |
+| first withdraw 10 | 0/0 | -1.3/-0.4 | 15.6/99.7 | 6.7/98.6 | 0/0 | -0.5/0.1 | — | 0/29.7 | 0.1/0.1 | 1.6/2.9 | 0.1/12.7 | 0/0.1 | — | — | 7/24.1 | 3.2/3.7 | 21.5/45.8 | 75.4/237.8 |
+| first hold 1 | 0.4/0.4 | -0.8/-0.8 | 8.5/8.5 | 39.1/39.1 | 0/0 | 1.9/1.9 | 0/0 | — | 1.2/1.2 | 1.2/1.2 | 0.6/0.6 | 1.4/1.4 | 38.2/38.2 | 26.1/26.1 | 66.8/66.8 | 4.3/4.3 | 21.3/21.3 | 144.6/144.6 |
+| first irrigate 1 | 1.1/1.1 | -1.1/-1.1 | 1.9/1.9 | 4.9/4.9 | 0/0 | 34.5/34.5 | 0/0 | — | 0.2/0.2 | 2.2/2.2 | 3.5/3.5 | 3.7/3.7 | — | 48.9/48.9 | 53.8/53.8 | 26.4/26.4 | 21.9/21.9 | 152.7/152.7 |
+| first all 89 | 0.3/42.3 | -1.2/-0.0 | 12.1/48.1 | 4.9/38.6 | 0/0 | -0.6/35.4 | 0/0 | 0/505.6 | 0.1/1.5 | 1.7/3.0 | 0.2/7.7 | 0.1/2.1 | 28.7/87.2 | 30.1/48.9 | 10.6/66.8 | 3.4/12.6 | 20.9/34.6 | 75.4/557.5 |
+
 ##### The session programme completes on the native world, N3 (December 14)
 
 N2 left the programme failing in every 5-minute session at the return to A (step g: the right hand stopped 4.5 mm from A, bound 3 mm). The reported causes

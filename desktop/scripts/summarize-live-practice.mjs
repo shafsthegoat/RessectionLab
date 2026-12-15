@@ -158,12 +158,71 @@ function scenarioText(row) {
 }
 
 
+// Join the actual winning command and fence, never a later frame or another
+// episode with the same revision. Worker and install spans may overlap.
+function deliveryStages(dir) {
+  const file = path.join(dir, 'session-trace.json');
+  if (!fs.existsSync(file)) return;
+  const {latency, inputs} = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!latency?.episodes) return;
+  const rows = [], wallLag = [];
+  let additional = 0, compared = 0;
+  for (const e of latency.episodes) {
+    const publications = [...(e.native ?? []), e.tail].flatMap(batch => batch?.frames ?? []);
+    const frames = new Map(publications.filter(f => !f.control).map(f => [f.revision, f]));
+    // A busy reader may not have received the next edit yet. Compare with
+    // the publisher at the drawn POSE as well as the ordinary stale flag.
+    for (const f of e.completed ?? []) {
+      const wanted = frames.get(f.poseRevision)?.wallRevision;
+      if (wanted == null || f.wallRevision == null) continue;
+      compared++;
+      if (wanted > f.wallRevision) {
+        wallLag.push(wanted - f.wallRevision);
+        if (!f.geometryStale) additional++;
+      }
+    }
+    const installs = latency.stages.filter(s => s.stage === 'viewer-install' && s.episodeId === e.episodeId);
+    for (const input of inputs.filter(i => i.episode === e.episodeId && i.classification === 'applied')) {
+      const match = e.matches.find(m => m.seq === input.seq && m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.ms);
+      if (!match) continue;
+      const {hops: h, stamps: s, fieldRevision, poseRevision} = match.timing;
+      const field = match.effect === 'removal' || match.effect === 'liquid';
+      const publication = frames.get(field ? fieldRevision : poseRevision);
+      const install = field && installs.find(i => i.revision === fieldRevision && i.at >= s.field?.rendererAt && i.at <= s.submittedAt);
+      const band = field && latency.bands.find(b => b.kind === 'band' && b.outcome === 'applied' &&
+        b.stateId?.startsWith(`episode:${e.episodeId}:${fieldRevision}:`) && b.doneAt <= s.submittedAt);
+      const command = e.commands.find(c => c.seq === input.seq);
+      const family = match.effect === 'removal' ? 'materialBoundaryV1' : 'fluid';
+      const first = field && publications.find(f => f.fields?.[family]?.revision >= match.revision);
+      const laterField = first && s.field?.publishedEpochMs != null ? s.field.publishedEpochMs - first.fieldPublishedEpochMs : null;
+      const hidden = !field && e.completed?.filter(f => f.poseRevision >= match.revision && f.at >= command?.sentAt &&
+        f.serial < match.frameSerial && f.slots?.[input.slot]?.hidden === 'tip off screen').length;
+      const kind = match.kind === 'hold' ? 'hold' : match.effect === 'removal' ? 'cut'
+        : match.effect === 'liquid' && command?.first?.acceptedHand?.instrument === 'irrigation'
+        ? 'irrigate' : match.kind === 'steer' ? 'move' : match.kind;
+      rows.push({kind, episode: e.episodeId, seq: input.seq, offScreenFrames: hidden || 0, ms: {
+        intent: h.inputToIntent, dispatch: h.intentToSend, ipc: h.sendToMailbox, mailbox: h.mailboxToTick, tick: h.tick,
+        effect: h.consumedToEffect, publication: field ? (laterField == null || h.effectToFieldPublish == null ? null : h.effectToFieldPublish - laterField) : h.effectToPosePublish,
+        laterField,
+        laterPose: field ? null : h.effectToDrawnPosePublish, encode: field ? publication?.fieldMs : publication?.poseMs,
+        pipe: h.publishToMain, relay: h.mainToRenderer, decode: field ? h.fieldToApply : h.poseToAdmission,
+        worker: band?.workerMs, install: install?.ms, readyToFrame: h.readyToFrameStart,
+        submit: h.frameCpu, fence: h.submitToFence, total: match.ms,
+      }});
+    }
+  }
+  const groups = Object.groupBy(rows, row => row.kind);
+  const classes = Object.fromEntries(Object.entries({...groups, all: rows}).map(([kind, group]) =>
+    [kind, Object.fromEntries(Object.keys(rows[0]?.ms ?? {}).map(key => [key, stat(group.map(r => r.ms[key]))]))]));
+  return {classes, rows, wallAtPose: {compared, older: wallLag.length, withoutStaleFlag: additional, lagTicks: stat(wallLag)}};
+}
+
 function summarizeSession(dir, run) {
   const s = run.sandboxSession;
   const gates = s.gates ?? scenarioLib.evaluateSessionGates({completed: false, error: 'no gate block in the receipt', programme: {steps: {}}});
   const env = [s.environmentStart, s.environmentEnd];
   const quiet = !s.indicative;
-  return {dir, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
+  return {dir, delivery: deliveryStages(dir), kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
     passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
     machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
     timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToSettledMs: r.settledMs}))},
@@ -204,6 +263,13 @@ function sessionText(row) {
   lines.push(`  memory: ${row.memory ? JSON.stringify(Object.fromEntries(Object.entries(row.memory).map(([k, v]) => [k, v && typeof v === 'object' ? {slope: v.slopeMiBPerMin, from: v.startMiB, to: v.endMiB} : v]))) : '-'}`);
   lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained}; by kind ${JSON.stringify(row.accounting?.kinds)}`);
   for (const u of row.accounting?.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
+  if (row.delivery) {
+    lines.push('  WALL AT DRAWN POSE ' + JSON.stringify(row.delivery.wallAtPose));
+    lines.push('  MATCHED INPUTS (median/p95 ms, overlapping spans)');
+    for (const [kind, stages] of Object.entries(row.delivery.classes))
+      lines.push(`    ${kind} (${stages.total?.n ?? 0}) ` + Object.entries(stages).filter(([, v]) => v.n)
+        .map(([key, v]) => `${key} ${f(v.median)}/${f(v.p95)}`).join(' '));
+  }
   lines.push('  PERSISTENCE VIEWS', ...row.persistenceViews.map(v => `    ${v.label}: ${v.error ?? `${v.removedCells} cells, ${v.removedSubSamples} sub-samples, holds ${JSON.stringify(v.holds)}, liquid ${f(v.fluidMm3, 3)} mm³, state ${v.stateId}, ${f(v.ms, 0)} ms`}`));
   return lines.join('\n');
 }

@@ -611,9 +611,9 @@ export class EpisodeRun {
       this.instruments,{...this.fieldsRevisions,...this.jsonFields.revisions},++this.displaySerial,
       {slots:this.slotGeometry,pending:this.pendingSlotGeometry},
       this.log.started.coherentCortex===true?this.consumer.cortex?.revision??0:undefined) as unknown as SurgicalView;
-    // Even a queued cut is a valid decoder base. Only motion keeps
-    // backpressure, so an idle hand cannot fill the display queue.
-    const waitForDisplay=this.log.started.engine==='native'&&!cut;
+    // Limit signed topology work to the display's consumption rate. Older
+    // native writers can still supersede a cut and expect a decoder ack.
+    const waitForDisplay=this.log.started.engine==='native'&&(!cut||this.log.started.fenceCutFields===true);
     if(acknowledgement!==undefined)this.pendingDisplayAck=waitForDisplay?acknowledgement:null;
     this.onView(view,pose);
     if(!waitForDisplay&&acknowledgement!==undefined)this.sender.ack(acknowledgement);

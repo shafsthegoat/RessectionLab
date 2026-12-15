@@ -223,9 +223,12 @@ With a binary reader the writer coalesces FIELD work while a sent frame awaits a
 For a native episode with `nativeCutFront: 1`, the grid and pial rows are sampled on each
 native tick (1/rate seconds). The serial wait wakes on publication. Its 20 ms timeout services
 the mailbox while idle. The publisher reads pending acknowledgements before encoding the next
-sample. A changed wall is immediately due, even with another FIELD outstanding. Every send
-still includes all changes since its acknowledged base. Motion alone can coalesce while the
-reader is busy.
+sample. With `started.fenceCutFields`, the signed wall shares the motion reader's
+backpressure. The publisher ingests every delta while one FIELD is outstanding. After
+its fence the next FIELD covers all intervening edits and erasures relative to the
+acknowledged base. The 20-tick resend, pause and terminal flush remain cumulative.
+POSE, commands and physics advance independently. Without the flag a changed wall
+remains immediately due even with an outstanding FIELD.
 
 The native sidecar alone can supersede an unsent POSE or FIELD while its pipe is busy. One
 whole hands snapshot and one cumulative FIELD can wait behind a write in progress. Each
@@ -237,8 +240,9 @@ precedes END, which drains both lanes. The summary counts these replacements sep
 and the Python episode FIFO are independent of this queue.
 
 The desktop releases IPC storage on consumption. It acknowledges a complete cut FIELD after
-merging the buffers, even if the view is queued. The acknowledgement names a retained decoder
-base. It says nothing about a GPU fence. A motion-only FIELD keeps its fence acknowledgement.
+merging the buffers on older signed streams. With `fenceCutFields` it acknowledges the
+admitted sample at its own completed geometry fence, as for motion. A superseding
+resend cannot be acknowledged by the old fence.
 The launch view at revision zero has no FIELD. Once admitted, one sample finishes
 through its own fence, and only the newest complete successor waits. Newer demand counts as
 stale immediately, but cannot displace an active build or prevent its fence from releasing
@@ -258,6 +262,13 @@ enqueue, queue wait and write time by frame kind and revision. The hidden harnes
 main-process queue and synchronous send times in `latency.relay`, and each episode's
 `receipts` and `completed` frames alongside its input evidence. These observations never
 enter snapshots or the physics digest.
+
+The session summarizer joins the winning input by episode, hand, timestamp and sequence.
+`delivery.classes` separates first covering publication from a later settled FIELD or
+visible POSE. Encode, worker and install are nested spans. An absent span is unmeasured.
+`wallAtPose` independently compares the displayed wall with the ingested wall revision
+at the displayed POSE even when the decoder has received no newer sample. The original
+stale gate still runs unchanged.
 
 
 ### Coherent cortical samples
