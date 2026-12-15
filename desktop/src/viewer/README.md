@@ -575,7 +575,9 @@ vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and
 **Native wet film (A2).** When the wet coat requests the tiled native floor, the reader checks
 both ledger samples with the same rounded display positions and owner normals before copying
 each triangle. The full floor still determines the triangle budget. The filtered result is private
-to that wet ledger. The [film comparison](materialBoundarySurface.test.mjs) checks the attached cells and
+to that wet ledger. Indexed corners within a tile share a read-only vertex for this build.
+The same three-decimal position key still joins coincident vertices across tiles. Each incidence
+contributes once and in the same order. The [film comparison](materialBoundarySurface.test.mjs) checks the attached cells and
 every position, normal and colour against the full floor, including a dry follow-up.
 
 **Superseded native builds (A2).** Preparation starts at admission. A waiting successor does

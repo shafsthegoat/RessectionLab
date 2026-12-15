@@ -4110,6 +4110,16 @@ export class OperativeSourceScene {
       const plain=(x:THREE.BufferAttribute|THREE.InterleavedBufferAttribute|undefined):x is THREE.BufferAttribute=>!!x&&!(x as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute&&!x.normalized;
       if(motion&&plain(position)&&plain(normals)&&plain(motion)&&(!keep||plain(keep))&&plain(indices)&&position.itemSize===3&&normals.itemSize===3){
         const I=indices.array,P=position.array,N=normals.array,M=motion.array,ms=motion.itemSize,K=keep?.array,ks=keep?.itemSize??1;
+        // A tile's indexed corners share one immutable sample during this coat build.
+        const sampled=wet?new Map<number,FluidFloorVertex>():undefined;
+        const vertex=(index:number):FluidFloorVertex=>{
+          const prior=sampled?.get(index);
+          if(prior)return prior;
+          const v:FluidFloorVertex=[Math.fround(P[3*index]+M[ms*index]),Math.fround(P[3*index+1]+M[ms*index+1]),Math.fround(P[3*index+2]+M[ms*index+2]),
+            P[3*index],P[3*index+1],P[3*index+2],N[3*index],N[3*index+1],N[3*index+2]];
+          sampled?.set(index,v);
+          return v;
+        };
         for(let offset=0;offset<end;offset+=3){
           const a=I[offset],b=I[offset+1],c=I[offset+2];
           if(a===b||b===c||a===c)continue;
@@ -4129,9 +4139,7 @@ export class OperativeSourceScene {
             }
             if(!hit)continue;
           }
-          const triangle=[a,b,c].map(index=>[Math.fround(P[3*index]+M[ms*index]),Math.fround(P[3*index+1]+M[ms*index+1]),Math.fround(P[3*index+2]+M[ms*index+2]),
-            P[3*index],P[3*index+1],P[3*index+2],N[3*index],N[3*index+1],N[3*index+2]] as FluidFloorVertex) as FluidFloorTriangle;
-          triangles.push(triangle);
+          triangles.push([vertex(a),vertex(b),vertex(c)]);
         }
         continue;
       }

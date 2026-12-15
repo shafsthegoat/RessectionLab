@@ -7785,6 +7785,14 @@ builder and its two probe helpers. Native tiled floors now probe the same cells 
 triangle records for the coat. The complete wall still counts against the pre-existing limit,
 the supported film still receives the whole floor and no filtered result is cached across ledgers.
 
+**Indexed film corners**
+
+The first full 1440 × 900 confirmation still spent 33.7 sampled CPU seconds in the wet coat,
+9.8 in its decimal position key. The native reader now shares indexed corners within a tile
+and computes that key once per vertex. A synthetic wet 8,450-triangle floor went from
+43.4 ms to 19.8 ms (ten warm samples, upper median). The test compares the resulting colours,
+normals, positions and attached cells with the ordinary full-floor reader.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

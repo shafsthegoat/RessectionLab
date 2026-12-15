@@ -1090,7 +1090,7 @@ test('native wet coat equals a full floor for successive ledgers without narrowi
     assert.ok(full.triangles.length>0);
     assert.equal(filtered[2].triangles.length,0);
     for(const [i,v] of cases.entries()){
-      const a=fluidCoat(v,full,1,.25),b=fluidCoat(v,filtered[i],1,.25);
+      const a=fluidCoat({...v,nativeWorldV1:undefined},full,1,.25),b=fluidCoat(v,filtered[i],1,.25);
       if(i===2){assert.equal(a,null);assert.equal(b,null);continue;}
       assert.ok(a&&b);
       assert.deepEqual(a.attached,b.attached);

@@ -353,14 +353,22 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   // Per-vertex fill averaged over the triangles sharing a position: no triangle edges in the film.
   const keyOf=(v:readonly number[])=>`${v[0].toFixed(3)},${v[1].toFixed(3)},${v[2].toFixed(3)}`;
   const shared=new Map<string,[number,number]>();
+  // Retain the exact decimal seam key across tiles, but compute it only once
+  // per indexed native vertex. Every corner still contributes in draw order.
+  const indexed=view.nativeWorldV1?new Map<readonly number[],[number,number]>():undefined;
   let low=Infinity,high=-Infinity;
   for(const {tri,fill} of rows)for(const v of tri){
-    const k=keyOf(v),e=shared.get(k)??[0,0];e[0]+=fill;e[1]++;shared.set(k,e);
+    let e=indexed?.get(v);
+    if(!e){
+      const k=keyOf(v);
+      e=shared.get(k)??[0,0];shared.set(k,e);indexed?.set(v,e);
+    }
+    e[0]+=fill;e[1]++;
     if(down){const h=v[0]*down[0]+v[1]*down[1]+v[2]*down[2];low=Math.min(low,h);high=Math.max(high,h);}
   }
   const positions:number[]=[],colors:number[]=[],normals:number[]=[];
   for(const {tri} of rows)for(const vertex of tri){
-    const [sum,count]=shared.get(keyOf(vertex))!,fill=sum/count;
+    const [sum,count]=(indexed?.get(vertex)??shared.get(keyOf(vertex)))!,fill=sum/count;
     // 0 at the highest coated point, 1 at the lowest (along gravity).
     const lowness=down&&high>low?(vertex[0]*down[0]+vertex[1]*down[1]+vertex[2]*down[2]-low)/(high-low):0;
     const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,Math.cbrt(capacity)*fill*(1+2.5*lowness));
