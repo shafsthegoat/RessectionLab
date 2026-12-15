@@ -1172,8 +1172,10 @@ minimum of its extensions, with +127 outside their support. A gap row never
 opens a different tissue. The pial clip, head clips and tetrahedral march all
 use these samples. Older streams retain the inward walk and one-sided head
 extrapolation. The native weld reports `rimVertices` and `rimFallbacks`, the
-number of copied edge vertices and how many lacked an explicit distance at
-any of their tetrahedron's four nodes.
+number of clipped loop vertices (including unmatched loops) and how many
+lacked an explicit distance at any of their tetrahedron's four nodes.
+A native gap distance can round to zero. Incident edges then share a single
+vertex at that node, avoiding degenerate triangles that break loop winding.
 The wall copies the clipped source edge by face and barycentric weights.
 A reversed source winding reverses the copied loop. If the nearest-step walk gets stuck
 at an indentation, a native retry minimises total squared bridge length over monotone

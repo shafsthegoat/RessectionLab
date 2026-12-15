@@ -19,14 +19,14 @@ const init={n,shape,spacingMm:1,labels:new Uint16Array(24*16*16).fill(7),pialReg
 const request=rows=>({rows,quantumMm,uncutQuantumMm:.5/127,law:'pia-clipped-v2',nativeFront:true,digest:'rim'});
 const centreX=(x,len)=>Math.min(8+len,Math.max(8-len,x));
 const vector=([x,y,z],len)=>[centreX(x,len)-x,8.12-y,7.68-z];
-function removal(len,radius) {
+function removal(len,radius,gapRows=false) {
   const rows=[];
   for(let x=3;x<=13;x++)for(let y=5;y<=11;y++)for(let z=5;z<=11;z++){
     const front=new Int8Array(64),pia=new Int8Array(64),words=[0,0];
     for(let s=0;s<64;s++){
       const a=x+(s>>4)/4-.375,b=y+(s>>2&3)/4-.375,c=z+(s&3)/4-.375;
       const d=Math.hypot(...vector([a,b,c],len))-radius;
-      front[s]=Math.max(-127,Math.min(127,Math.round(d*254))) || (d>0?1:-1);
+      front[s]=Math.max(-127,Math.min(127,Math.round(d*254))) || (gapRows && z>=7+(x&1) ? 0 : d>0?1:-1);
       pia[s]=Math.max(-127,Math.min(127,Math.round((height(a,b)-c)/quantumMm)));
       if(pia[s]>0&&d>0)words[s>>5]|=1<<(s&31);
     }
@@ -40,13 +40,13 @@ function patchPoint(patch,v){
   return [0,1,2].map(a=>[0,1,2].reduce((s,k)=>s+patch.bary[3*v+k]*positions[3*triangles[3*patch.face[v]+k]+a],0));
 }
 const point=(p,v)=>Array.from(p.subarray(3*v,3*v+3));
-for(const gapRows of [false,true])for(const [len,r] of [[0,1.84],[1.66,1.42]])
-  test('native '+(len?'capsule':'sphere')+' intersects the curved sheet on a common rim'+(gapRows?' across a label gap':''),t=>{
+for(const gapRows of [false,true])for(const [len,r] of [[0,1.84],[1.66,1.42],[1.66,1.25]])
+  test('native '+(len?'capsule':'sphere')+' R='+r+' intersects the curved sheet on a common rim'+(gapRows?' across a label gap':''),t=>{
   // Leave a staggered gap of other tissue and empty cells under the drawn
   // sheet. Only FIELD 6 companion distances describe the opening there.
   const labels=init.labels.slice();
   if(gapRows)for(let c=0;c<labels.length;c++)if(c%16>=7+((c>>4)&1))labels[c]=(c>>8)&1?0:6;
-  const rows=removal(len,r).flatMap(row=>{
+  const rows=removal(len,r,gapRows).flatMap(row=>{
     if(labels[row[0]]===7)return [row];
     return row[4]?[[-1-row[0],7,null,null,row[4]]]:[];
   });

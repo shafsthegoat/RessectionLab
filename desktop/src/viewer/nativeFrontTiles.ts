@@ -268,6 +268,11 @@ export class NativeFrontTiles {
     result.nativeUpdate={reset:this.reset,tiles,clip,rim,rebuiltRims};
     this.reset=false;this.dirty.clear();this.clip=new Map();
     const stats=result.stats;
+    // A tile-only edit leaves the displayed rims in place.
+    if(!rim)for(const part of this.rims.values()){
+      stats.rimVertices=(stats.rimVertices??0)+(part.stats.rimVertices??0);
+      stats.rimFallbacks=(stats.rimFallbacks??0)+(part.stats.rimFallbacks??0);
+    }
     stats.rows=clip.size;stats.latticePoints=points;
     for(const tile of tiles.values())if(tile){
       stats.vertices+=tile.stats.vertices;stats.wallTriangles+=tile.stats.wallTriangles;

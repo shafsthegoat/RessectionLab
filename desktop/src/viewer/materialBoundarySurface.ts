@@ -1170,8 +1170,16 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   };
   const latticeVertex = (a: number, b: number) => {
     if (a > b) [a, b] = [b, a];
-    const key = edgeKey(a, b);
+    // A native gap distance can round to exactly zero. All edges meeting there share
+    // the same vertex. Distinct coincident endpoints give zero-area triangles with
+    // arbitrary winding and break directedLoops at the restriction. Slot 7 is free.
+    const zero = input.nativeFront ? uncut[a] === 0 ? a : uncut[b] === 0 ? b : -1 : -1;
+    const key = zero >= 0 ? 8 * zero + 7 : edgeKey(a, b);
     let v = edgeVertex.get(key);
+    if (zero >= 0) {
+      if (v < 0) { v = addVertex([zero], [1]); edgeVertex.set(key, v); }
+      return v;
+    }
     if (v < 0) {
       const slot = wc ? wc.edges.get(key) : -1, R = wc?.records;
       if (slot >= 0 && R![10 * slot + 9] >= wc!.edgeAt[a] && R![10 * slot + 9] >= wc!.edgeAt[b]) {
@@ -1627,26 +1635,28 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         }
       return {vertex: best, distance};
     };
-    // Copies move with the sheet. On native fronts interpolate the outward
-    // wall gradient, so the two surfaces can meet at a sharp crease.
-    const copyLoop = (loop: number[], rim: number[][]) => {
+    // Measure the entire clipped edge before matching. Even an unmatched loop
+    // has a sheet rim. Its missing distances must not disappear from the count.
+    const rimGradient = (p: number[]) => {
+      const local = lattice.local(p, [0,0,0]), [x,y,z] = local.map(Math.floor);
+      const fraction = [local[0]-x,local[1]-y,local[2]-z], nn = [0,0,0];
+      let node = lattice.index(x,y,z);
+      let measured = !!L.sampled?.[node];
+      for (const a of [0,1,2].sort((a,b)=>fraction[b]-fraction[a])) {
+        nn[a] = uncut[node]-uncut[node+step[a]];
+        node += step[a];
+        measured &&= !!L.sampled?.[node];
+      }
+      rimVertices++;
+      if (!measured) rimFallbacks++;
+      return nn;
+    };
+    // Copies move with the sheet. Native fronts keep the gradient of the cut.
+    const copyLoop = (loop: number[], rim: number[][], gradients?: number[][]) => {
       for (let i = 0; i < loop.length; i++) {
         const v = loop[i], f = patchFace[v], w = [patchBary[3 * v], patchBary[3 * v + 1], patchBary[3 * v + 2]];
-        const nn = [0, 0, 0];
-        if (input.nativeFront) {
-          const local = lattice.local(rim[i], [0,0,0]), [x,y,z] = local.map(Math.floor);
-          // Differentiate the very same affine piece used in the bisection.
-          const fraction = [local[0]-x,local[1]-y,local[2]-z];
-          let node = lattice.index(x,y,z);
-          let measured = !!L.sampled?.[node];
-          for (const a of [0,1,2].sort((a,b)=>fraction[b]-fraction[a])) {
-            nn[a] = uncut[node]-uncut[node+step[a]];
-            node += step[a];
-            measured &&= !!L.sampled?.[node];
-          }
-          rimVertices++;
-          if (!measured) rimFallbacks++;
-        } else for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
+        const nn = gradients?.[i] ?? [0, 0, 0];
+        if (!gradients) for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
         const l = Math.hypot(nn[0], nn[1], nn[2]) || 1;
         VN.push(-1, -1, -1, -1); VW.push(0, 0, 0, 0); VP.push(...rim[i]); VS.push(0); VNor.push(nn[0] / l, nn[1] / l, nn[2] / l);
         extraFace.push(f); extraBary.push(...w);
@@ -1657,11 +1667,13 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     for (const loop of ordered) {
       if (loop.length < 3) continue;
       const c = centroid(loop, patchPoint);
+      const gradients: number[][] | undefined = input.nativeFront ? [] : undefined;
       const votes = new Map<number, {count: number; distance: number}>();
       const p = [0, 0, 0];
       let radius = 0;
       for (const v of loop) {
         patchPoint(v, p);
+        gradients?.push(rimGradient(p));
         radius = Math.max(radius, Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]));
         const near = nearestWall(p);
         if (near.vertex < 0) continue;
@@ -1683,6 +1695,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         // A reflected source affine or the inner table can reverse the
         // sheet winding. Traverse its copy in the direction of the cut.
         loop.reverse();
+        gradients?.reverse();
         if (input.nativeFront) weldReport[weldReport.length - 1].flipped = true;
       }
       const rim = loop.map(v => patchPoint(v, [0, 0, 0]));
@@ -1714,7 +1727,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
           else strip.push(p, w, ring[(start + ++j) % k]);
         }
       }
-      copyLoop(loop, rim);
+      copyLoop(loop, rim, gradients);
       for (const v of strip) wallTris.push(v);
       weldTriangles += strip.length / 3;
       used.add(best);
