@@ -192,6 +192,13 @@ def test_native_head_start_edits_round_trip_through_episode_field(monkeypatch):
     base, records = publisher.records(1)
     assert consumer.take(physics_episode._field_payload(1, base, records, {}, False, None)) == 1
     keys, rows = consumer.buffers[stream.WALL][1]
+    # A second bore crosses the two neighbours. Its companion rows must
+    # coexist with the first edit's own material fronts on the wire.
+    gaps = (keys < 0) & ((rows[:, 0] & 65535) == 2)
+    assert sorted((-1-keys[gaps]) % 3) == [0, 2]
+    assert (rows[gaps, 19:].copy().view(np.int8) < 0).all()
+    assert len(keys[keys < 0]) == 6  # three separate labels, two neighbours each
+    keys, rows = keys[keys >= 0], rows[keys >= 0]
     assert keys.tolist() == [0, 1, 2] and rows.shape == (3, 35)
     assert rows[:, 0].tolist() == [0x20001, 0x20002, 0x20003]
     assert rows[:, 1:3].tolist() == [[0x33333333] * 2, [0, 0], [0x33333333] * 2]
@@ -200,6 +207,73 @@ def test_native_head_start_edits_round_trip_through_episode_field(monkeypatch):
     assert (front[0] > 0).tolist() == _bools(0x3333333333333333).tolist()
     assert (front[1] < 0).all() and np.array_equal(front[0], front[2])
     assert consumer.buffers[stream.REMOVED_CELLS][1][0].tolist() == [1]
+
+
+@pytest.mark.parametrize('end', [[4., 4., 3.], [6., 3., 3.]], ids=['sphere', 'capsule'])
+def test_gap_distances_cross_empty_and_other_label_without_cutting_them(end):
+    labels = np.ones(SHAPE, np.uint16)
+    labels[:, :, 4] = 0
+    labels[:, :, 5:] = 2
+    scene = native.Scene(labels, np.eye(4), [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'bone'}],
+                         [], _material(startEmptied=np.empty(0, np.int64), piaCells=np.empty(0, np.int64),
+                                       piaValues=np.empty((0, 64), np.int8)))
+    world = native.World(scene)
+    grid, pub, fields = world.grid, native.Publication(), {}
+    baseline = world.snapshot()
+    world.publish(pub, 0, True)
+    _apply(fields, pub.take())
+    a, b, radius = np.array([4., 4., 3.]), np.array(end), 2.12
+    grid.clear_solid({'kind': 'capsule', 'a': a.tolist(), 'b': b.tolist(), 'radius': radius}, ['soft_tissue'])
+    world.publish(pub, 1, False)
+    _apply(fields, pub.take())
+    assert fields['materialBoundaryV1'] == _wall_dict(grid)
+    keys, rows = grid.wall_rows()
+    cells = np.arange(labels.size)
+    p, d = _centres(scene, cells), b-a
+    t = np.clip((p-a) @ d / max(d @ d, 1e-12), 0., 1.)
+    sdf = np.linalg.norm(p-a-t[..., None]*d, axis=-1)-radius
+    q = grid.uncut_quantum
+    near = np.abs(sdf) < 127*q
+    assert set(labels.ravel()[near.any(axis=1)]) == {0, 1, 2}
+    front = np.full(sdf.shape, np.nan)
+    for key, row in zip(keys, rows):
+        if (row[0] & 65535) != 1 or row[0] & (1 << 18):
+            continue
+        cell = (-1-key) % labels.size if key < 0 else key
+        assert (key < 0) == (labels.ravel()[cell] != 1)
+        front[cell] = row[19:].view(np.int8)*q
+    assert np.max(np.abs(front[near] - sdf[near])) <= q + 1e-12
+    other = cells[labels.ravel() != 1]
+    np.testing.assert_array_equal(grid.mask(other), grid.rest_mask(other))
+    assert all(labels.ravel()[c] == 1 for c in grid.changes_since(0)[0])
+    saved, wall = world.snapshot(), _wall_dict(grid)
+    world.restore(baseline)
+    world.publish(pub, 2, False)
+    assert not _apply(fields, pub.take())['materialBoundaryV1']
+    world.restore(saved)
+    assert _wall_dict(grid) == wall and world.snapshot() == saved
+
+
+def test_pre_gap_grid_archives_load_without_companions():
+    import struct
+    world = _world()
+    world.grid.clear(65, 1)
+    snapshot = world.snapshot()
+    # A v2 payload ends before the empty gap table, v1 before both front tables.
+    for version in (2, 1):
+        legacy = bytearray(snapshot)
+        header = legacy.index(b'materialGrid') + len(b'materialGrid')
+        parent = legacy.index(b'families') + len(b'families')
+        size = struct.unpack_from('<Q', legacy, header+4)[0]
+        end = header + 12 + size
+        n = (3-version)*8
+        assert legacy[end-n:end] == bytes(n)
+        del legacy[end-n:end]
+        struct.pack_into('<I', legacy, header, version)
+        for offset in (parent+4, header+4):
+            struct.pack_into('<Q', legacy, offset, struct.unpack_from('<Q', legacy, offset)[0]-n)
+        world.restore(bytes(legacy))
+        assert world.snapshot() == snapshot
 
 
 def test_continuous_front_sphere_capsule_union_archive_and_dirty_halo():

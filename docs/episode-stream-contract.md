@@ -160,8 +160,8 @@ set cannot describe partial cuts. The existing Python episode and the 35-word la
 Native episodes declare view v2, `pia-clipped-v2`, with `nativeCutFront: 1`. The rest pia retains its
 v1 bytes and `pialDistanceQuantumMm`. Words 19–34 hold signed int8 distances in **independent**
 `uncutDistanceQuantumMm` units (twice the largest sub-sample spacing divided by 127). Bit 18 means
-no stored front, bytes +127. Use the mask fallback for an old opening with no front. Grid archive v2
-stores the sparse rows in cell order and reads v1 with an empty front. Distances decrease by minimum
+no stored front, bytes +127. Use the mask fallback for an old opening with no front. Grid archive v3
+reads v2 with its material fronts and no gap rows, and v1 with neither table. Distances decrease by minimum
 over cuts. At material samples retained bits stay positive and cleared bits negative, including tied
 samples at the capacity limit. Moving tools sample the deformed positions before removal. The face
 depth is limited by the stroke and suction draw and the midpoint of the last taken and first untaken
@@ -169,6 +169,17 @@ samples. A moving sharp edge samples the sweep to the paid pose, including the t
 closing jaws (at the reached aperture) and failure fronts are geometric estimates constrained by the actual mask.
 The mask still decides occupancy, contact and accounting. This declaration makes no polytope contact
 claim. An edit can dirty neighbouring wall rows without changing their masks or physical journals.
+
+**Native gap rows.** With `nativeGapRows: 1`, negative FIELD 6 keys are distance-only
+companions. The target cell is `(-1 - key) % (nx * ny * nz)`. Different slots at the same
+cell distinguish overlapping extensions. Bits 0–15 identify the removed label that supplies
+the distance, bits 16 and 17 are set (no mask or pia), and words 19–34 carry that label's
+signed cut bytes. Only nonnegative keys describe physical material. The grid samples across
+other labels and empty space within the opening probe's reach (4 mm or the declared band,
+whichever is greater, rounded up per axis). An all-positive clamp needs no row. Each
+extension follows its donor's deformation and never enters the stroke limit or contact.
+Archive v3 saves these rows in key order. Restore replaces the table and republishes FULL.
+Reset to an uncut start therefore drops every extension.
 
 For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.
 

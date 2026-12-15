@@ -1240,7 +1240,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
             std::vector<std::int64_t> keys;
             if (cells.is_none()) {
                 py::gil_scoped_release release;
-                keys = g.band();
+                keys = g.wall_keys();
             } else {
                 auto a = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(cells);
                 if (!a) throw py::value_error("MATERIAL_QUERY_INVALID: cells");

@@ -703,7 +703,7 @@ class NativeEpisodeRunner:
             wall.metadata.update(
                 schema=boundary.VIEW_SCHEMA_2, materialBoundary=boundary.LAW_2,
                 declaration={**wall.metadata['declaration'], 'materialBoundary': boundary.LAW_2},
-                nativeCutFront=1, uncutDistanceQuantumMm=2. * wall.tab.h / 127.,
+                nativeCutFront=1, nativeGapRows=1, uncutDistanceQuantumMm=2. * wall.tab.h / 127.,
                 uncutDistanceEncoding='int8, value*q mm, positive in uncut material; clamp +-127; null = +127',
                 interpolation='linear on the six-tetrahedron split of each sub-sample lattice cube')
             intervals['materialBoundaryV1'] = 1. / rate

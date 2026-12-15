@@ -56,18 +56,23 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
                 }
     }
     Front out;
-    out.reserve(cells.size());
+    // Keep extension samples out of the paid stroke calculation. Deform
+    // them with the donating tissue, never the intervening layer.
+    const auto gaps = cause == CAUSE_TEAR ? std::vector<Gap>{} : gap_cells(edits);
+    out.reserve(cells.size() + gaps.size());
+    for (const auto cell : cells) out.push_back({cell, {}});
+    for (const auto& [cell, donor] : gaps) out.push_back({cell, {}, donor});
     std::vector<Vec3> points;
-    points.reserve(cells.size() * GRID_SAMPLES);
-    for (const auto cell : cells) {
-        out.push_back({cell, {}});
+    points.reserve(out.size() * GRID_SAMPLES);
+    for (const auto& sample : out) {
+        const auto cell = sample.cell;
         std::vector<Vec3> row;
         row.reserve(GRID_SAMPLES);
         for (int s = 0; s < GRID_SAMPLES; ++s) row.push_back(sample_centre(cell, s));
         if (soft && cause != CAUSE_TEAR)
             for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
                 const auto& labels = soft->region_input(r).labels;
-                if (std::binary_search(labels.begin(), labels.end(), label(cell))) {
+                if (std::binary_search(labels.begin(), labels.end(), sample.donor ? sample.donor : label(cell))) {
                     row = soft->deformed(r, row);
                     break;
                 }
@@ -113,7 +118,7 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
         const double rim = parameter(params, "ultrasonicStrokeMm") * amplitude + .5*h;
         const double mouth = rim + parameter(params, "suctionDrawMm") * aspiration;
         double last = -std::numeric_limits<double>::infinity(), next = std::numeric_limits<double>::infinity();
-        for (std::size_t i = 0; i < out.size(); ++i) {
+        for (std::size_t i = 0; i < cells.size(); ++i) {
             const auto cell = out[i].cell; const auto bits = taken.find(cell) == taken.end() ? 0ULL : taken.at(cell);
             const auto retained = mask(cell);
             for (int s = 0; s < GRID_SAMPLES; ++s) {
