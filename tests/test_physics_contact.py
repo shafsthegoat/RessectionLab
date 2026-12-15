@@ -835,3 +835,9 @@ def test_prepared_insertion_including_install_and_failure_ticks():
               f'late {sum(a["late"] for a in sample)}, prepared graphs {sum(a["prepared"] for a in sample)}')
         for key in ('wall', 'soft', 'fringe', 'prepare', 'wait', 'topology', 'setup', 'project', 'cg', 'rounds', 'pcg'):
             print(key, 'p50 p95 max', np.round(np.percentile([a[key] for a in sample], [50, 95, 100]), 3))
+
+
+def test_instrument_numbers_include_numpy_float64():
+    tool = dict(id='probe', couplingForceCapN=np.float64(.25), flag=True)
+    scene = scene_of((2, 2, 2), tools=[tool])
+    assert scene.instruments[0]['numbers'] == {'couplingForceCapN': .25}

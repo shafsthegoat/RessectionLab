@@ -9,7 +9,7 @@
 //   Ddev = diag(2, 2, 2, 1, 1, 1) - 2/3 m m^T (engineering shear strains), times the shear modulus mu.
 // * Bulk: mean dilatation, Kvol = V div div^T (div the centre shape gradients), times the bulk modulus kappa; a
 //   rank-one product, so it never locks as Poisson's ratio approaches 1/2.
-// * Corotation: R, the polar rotation of the centre deformation gradient F = I + sum_c u_c (x) g_c, lagged one tick.
+// * Corotation: R, the polar rotation of the centre deformation gradient F = I + sum_c u_c (x) g_c, initially lagged.
 //   The corotated corner displacement is d = R^T (X + u - mean u) - X (X the corners about the centre).
 // * Internal force: f = R [(mu_eff Kdev + kappa Kvol) d] - sum_b gamma_b mu_b R Kdev z_b, the tangent action
 //   y = R (mu_eff Kdev + kappa Kvol) R^T x with mu_eff = mu + sum_b gamma_b mu_b, gamma_b = tau_b / (tau_b + h);
@@ -345,6 +345,50 @@ inline M3 strain(const Reference& ref, const M3& r, const double u[24]) {
         for (int j = 0; j < 3; ++j) e[3 * i + j] = (g[3 * i + j] + g[3 * j + i]) / 2.;
     return e;
 }
+
+// Positive part of the polar derivative at the element centre. In the principal frame of U = R^T F,
+// dR_ij = (dF_ij - dF_ji)/(stretch_i + stretch_j). Differentiating R S adds the skew-mode
+// energy V (stress_i + stress_j)/(2 (stretch_i + stretch_j)) (dF_ij - dF_ji)^2 to the
+// frozen-R tangent. Compressive modes are omitted to keep CG positive definite. This is a
+// quasi-Newton correction only (no change to internal force or to the Prony constitutive law).
+struct SpinTangent {
+    double row[3][24] = {};
+
+    void build(const Reference& ref, const M3& r, const double u[24], double mu, double bulk) {
+        double eps[3];
+        M3 v;
+        sym_eigen(strain(ref, r, u), eps, &v);
+        const M3 rv = mul3(r, v);
+        const double pressure = (bulk - 2. * mu / 3.) * (eps[0] + eps[1] + eps[2]);
+        for (int k = 0; k < 3; ++k) {
+            const int i = (k + 1) % 3, j = (k + 2) % 3;
+            const double sum = eps[i] + eps[j];
+            const double stress = pressure + mu * sum;
+            const double scale = stress > 0. && sum > -2. ? std::sqrt(ref.volume * stress / (2. + sum)) : 0.;
+            for (int c = 0; c < 8; ++c) {
+                const auto grad = [&](int a) {
+                    return ref.div[3*c]*v[a] + ref.div[3*c+1]*v[3+a] + ref.div[3*c+2]*v[6+a];
+                };
+                for (int a = 0; a < 3; ++a)
+                    row[k][3*c+a] = scale * (rv[3*a+i] * grad(j) - rv[3*a+j] * grad(i));
+            }
+        }
+    }
+
+    void add(const double x[24], double y[24]) const {
+        for (const auto& b : row) {
+            double d = 0.;
+            for (int i = 0; i < 24; ++i) d += b[i] * x[i];
+            for (int i = 0; i < 24; ++i) y[i] += b[i] * d;
+        }
+    }
+
+    void assemble(std::array<double, 576>& A) const {
+        for (const auto& b : row)
+            for (int i = 0; i < 24; ++i)
+                for (int j = 0; j < 24; ++j) A[24*i+j] += b[i] * b[j];
+    }
+};
 
 // Trilinear weights of the 8 corners at element-local coordinates t in [0, 1]^3.
 inline void corner_weights(const double t[3], double w[8]) {

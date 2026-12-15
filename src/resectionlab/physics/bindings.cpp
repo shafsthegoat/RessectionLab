@@ -460,7 +460,7 @@ NumericMap sorted_numbers(const py::dict& d, const std::set<std::string>& skip) 
     for (auto item : d) {
         if (!py::isinstance<py::str>(item.first)) continue;
         const auto key = item.first.cast<std::string>();
-        if (skip.count(key) || !is_number(item.second)) continue;
+        if (skip.count(key) || !real(item.second, false)) continue;
         map.emplace_back(key, item.second.cast<double>());
     }
     std::sort(map.begin(), map.end());
@@ -1351,6 +1351,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["tolerance"] = p.tolerance;
                 d["maxIterations"] = p.maxIterations;
                 d["contactRounds"] = p.contactRounds;
+                d["lawRevision"] = p.lawRevision;
                 d["maxElements"] = p.maxElements;
                 d["workers"] = p.workers;
                 d["permuteTasks"] = p.permuteTasks;
@@ -1364,6 +1365,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                         throw py::value_error("PHYSICS_SOFT_INVALID: gravity is the world's one vector (the scene posture)");
                     else if (key == "tolerance") p.tolerance = item.second.cast<double>();
                     else if (key == "maxIterations") p.maxIterations = item.second.cast<std::int32_t>();
+                    else if (key == "lawRevision") p.lawRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
                     else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
                     else if (key == "workers") p.workers = item.second.cast<std::int32_t>();
@@ -1496,6 +1498,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["iterations"] = r.iterations; d["totalIterations"] = r.totalIterations; d["residual"] = r.residual;
                 d["rounds"] = r.rounds; d["topologyChanged"] = r.topologyChanged; d["elements"] = r.elements;
                 d["roundIterations"] = r.roundIterations;
+                d["rotationIterations"] = r.rotationIterations;
+                d["rotationIncrement"] = r.rotationIncrement;
                 d["fringeAdded"] = r.fringeAdded; d["fringeRemoved"] = r.fringeRemoved;
                 d["budgetDropped"] = r.budgetDropped;
                 d["installTick"] = r.installTick; d["installed"] = r.installed;

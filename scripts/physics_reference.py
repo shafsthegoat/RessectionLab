@@ -163,7 +163,7 @@ def cube_world(n, h, young, nu, prony, rate):
                          'prony': [list(p) for p in prony], 'cellsPerElement': 1, 'slidingLabels': []}]}
     scene = nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], EMPTY_GRID, soft)
     world = nat.World(scene, None, rate)
-    world.soft.set_parameters({'workers': WORKERS})
+    world.soft.set_parameters({'workers': WORKERS, 'lawRevision': 2})
     L = n * h
     world.soft.declare('brain', (L / 2,) * 3, (L / 2 + 1.,) * 3)
     return world, L
@@ -201,7 +201,7 @@ def a1_curve(mode, young, *, h=1., rate=40., scale=1., cycles=3, ideal=False):
         nodes = np.flatnonzero(np.any((rest < 1e-9) | (rest > L - 1e-9), axis=1))
         rest = rest[nodes]
     steps = int(round(abs(peak) * H / speed * rate))
-    legs, bad, worst = [], 0, 0.
+    legs, bad, worst, corrections = [], 0, 0., 0
     last = (0., 0.)                               # (abscissa, stress) where the previous leg ended
     for cycle in range(cycles):
         for leg in (0, 1):
@@ -219,6 +219,7 @@ def a1_curve(mode, young, *, h=1., rate=40., scale=1., cycles=3, ideal=False):
                 r = soft.report('brain')
                 bad += not r['converged']
                 worst = max(worst, r['residual'])
+                corrections += r['rotationIterations']
                 if nodes is not None:
                     react = r['dirichlet']
                     force = sum(react[100000 + int(k)][0] for k, p in zip(nodes, rest) if p[2] > L - 1e-9)
@@ -230,7 +231,7 @@ def a1_curve(mode, young, *, h=1., rate=40., scale=1., cycles=3, ideal=False):
             if cycle == cycles - 1:
                 legs.append((np.asarray(xs), np.asarray(ys)))
     return {'loading': legs[0], 'unloading': legs[1], 'unconvergedTicks': bad,
-            'maxResidual': worst, 'elements': n ** 3, 'ticksPerLeg': steps}
+            'maxResidual': worst, 'rotationIterations': corrections, 'elements': n ** 3, 'ticksPerLeg': steps}
 
 
 def a1_elastic_at(curve, xs):
@@ -297,7 +298,7 @@ def a1_case(key, fast=False):
                  resolution={'element_mm': 1., 'elements': base['elements'], 'dt_s': 1 / 40.,
                              'solverTolerance': 1e-8, 'loadingRate': '2 mm/min crosshead', 'ticksPerLeg': base['ticksPerLeg'],
                              'cycles': 3, 'unconvergedTicks': base['unconvergedTicks'],
-                             'maxResidual': base['maxResidual']},
+                             'maxResidual': base['maxResidual'], 'softLawRevision': 2, 'rotationIterations': base['rotationIterations']},
                  refinement=refinement(f'elastic stress at strain {xs[np.argmax(np.abs(ref))]:g}', runs) if not fast else None,
                  parameters=[{'name': f'youngsModulusPa.{cls}', 'value': young, 'evidence': provenance[f'youngsModulusPa.{cls}']},
                              {'name': 'poissonRatio', 'value': law['poissonRatio'], 'evidence': provenance['poissonRatio']},
@@ -373,7 +374,7 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
                       {'regions': [region]})
     world = nat.World(scene, None, rate)
     soft = world.soft
-    soft.set_parameters({'workers': WORKERS, 'maxElements': 40000})
+    soft.set_parameters({'workers': WORKERS, 'maxElements': 40000, 'lawRevision': 2})
     centre = [d / 2 for d in dims]
     soft.declare(layer, centre, [d / 2 + 1. for d in dims])
     speed = float(re.search(r'crosshead ([\d.]+) mm/min', CASES['A2a']['loading']['rate'])[1]) / 60.
@@ -382,23 +383,27 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
     moving = ([dims[0], centre[1], centre[2]], fixed[1])
     soft.set_dirichlet(layer, 1, *fixed, (0., 0., 0.))
     gauge = np.array([[dims[0] / 4, centre[1], centre[2]], [3 * dims[0] / 4, centre[1], centre[2]]])
-    rows, bad, onset = [], 0, None
+    rows, bad, onset, corrections, bending = [], 0, None, 0, 0.
     for i in range(1, steps + 1):
         u = stretch * dims[0] * i / steps
         soft.set_dirichlet(layer, 2, *moving, (u, 0., 0.))
         world.tick()
         r = soft.report(layer)
         bad += not r['converged']
+        corrections += r['rotationIterations']
         d = soft.displacement_at(layer, gauge)
         dic = float((d[1][0] - d[0][0]) / (gauge[1][0] - gauge[0][0]))
         rows.append((u / dims[0], dic, r['dirichlet'][2][0] / (dims[1] * dims[2])))
-        # A strip in pure tension has no out-of-plane motion; more than 5 % of its thickness marks a spurious state.
-        if onset is None and np.abs(np.asarray(soft.nodes(layer)['u'])[:, 2]).max() > .05 * dims[2]:
+        # Symmetric thinning is physical. Measure flexure at the gauge mid-plane.
+        nodes = soft.nodes(layer)
+        mid = np.isclose(nodes['rest'][:, 2], centre[2])
+        bending = max(bending, float(np.abs(nodes['u'][mid, 2]).max(initial=0.)))
+        if onset is None and bending > .05 * dims[2]:
             onset = u / dims[0]
     ledger = world.cutting.ledger()
     return {'rows': np.array(rows), 'dims': dims, 'elements': int(np.prod(n)), 'unconvergedTicks': bad,
             'lacerated': len(ledger['lacerated']), 'region': region, 'numbers': numbers, 'steps': steps,
-            'outOfPlaneOnsetStrain': onset}
+            'outOfPlaneOnsetStrain': onset, 'rotationIterations': corrections, 'maxMidplaneMm': bending}
 
 
 def tensile_case(key, layer, fast=False):
@@ -439,9 +444,9 @@ def tensile_case(key, layer, fast=False):
               f'(reference {S_ref} MPa at {eps_ref:.0%}; {strength_status}): the tear law acts only on elements under a '
               f'tool\'s contact rows or held in a grasp, so a clamped strip never fails; the declared tear strain '
               f'{tear} implies {modulus * tear:.2f} MPa if a tool were there ({pct(modulus * tear, S_ref):+.0f} %). '
-              f'SOLVER: a spurious out-of-plane state appears in pure tension from nominal strain '
-              f'{", ".join(f"{k} {v:.3f}" if v else f"{k} none" for k, v in onsets.items())} (step- and mesh-dependent): '
-              f'the curve beyond it is not a result')
+              f'SOLVER: onset of mid-plane motion over 5 % of thickness at nominal strain '
+              f'{", ".join(f"{k} {v:.3f}" if v else f"{k} none" for k, v in onsets.items())}. '
+              f'Rotation corrections {r["rotationIterations"]}')
     rows = r['rows']
     return record(key, metric='modulus (linear part, DIC strain 1-5 %) and tensile strength error', value=round(e_mod, 2),
                   gate=f'<= {g["peak"]} % (modulus and strength)', status=status, reason=reason,
@@ -451,7 +456,8 @@ def tensile_case(key, layer, fast=False):
                                       'dicStrain': rows[::max(1, len(rows) // 20), 1].round(4).tolist(),
                                       'stressMPa': rows[::max(1, len(rows) // 20), 2].round(4).tolist()},
                             'impliedStrengthAtTearStrainMPa': round(modulus * tear, 3),
-                            'outOfPlaneOnsetStrain': onsets},
+                            'outOfPlaneOnsetStrain': onsets, 'maxMidplaneMm': r['maxMidplaneMm'],
+                            'rotationIterations': r['rotationIterations']},
                   reference={'elasticModulus_MPa': ref['elasticModulus_MPa'], S_key: ref[S_key],
                              'strainAtMaxForce_percent': ref['strainAtMaxForce_percent']},
                   resolution={'element_mm': base_h, 'elements': r['elements'], 'dt_s': 1 / 40.,

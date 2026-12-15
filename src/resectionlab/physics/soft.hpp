@@ -30,6 +30,8 @@
 // at u: (M / h^2 + K(R) + S) u' = f_rot + f_mem + f_ext + M / h^2 (u + h v) + M g + S t, solved to the declared
 // relative residual by conjugate gradients with a piece-aware multigrid preconditioner (soft_solver.hpp), warm-started
 // from the Galerkin projection on u + h v and the last four solutions (kept in the state). Then v = (u' - u) / h, the Prony memories update, the exposure ledger accumulates.
+// lawRevision 2 checks the resulting polar rotations and re-solves above a 0.001 chord, with a positive
+// geometric tangent on the corrections. The step advances velocity, memory and exposure only once.
 // An unconverged step is accepted and flagged in the tick report (and counted in the state).
 //
 // WEIGHT (phase 3). Gravity is the world's one vector (``World::gravity()``, the scene's posture in RAS; never the
@@ -113,6 +115,7 @@ constexpr const char* FIELD_PIAL = "sourcePialBoundaryV1";
 constexpr const char* FIELD_DEFORMATION = "deformation";
 
 struct SoftParameters {
+    std::uint32_t lawRevision = 1;  // 1: S5, 2: within-step rotation consistency
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
     std::int32_t contactRounds = 24;  // at most six predictors, then settle the pressure set
@@ -165,6 +168,8 @@ struct RegionReport {
     std::int32_t totalIterations = 0;
     double residual = 0.;
     std::int32_t rounds = 0;
+    std::int32_t rotationIterations = 0;
+    double rotationIncrement = 0.;  // largest final chord 2 sin(angle/2)
     std::vector<std::int32_t> roundIterations;
     bool topologyChanged = false;
     std::int64_t fringeAdded = 0, fringeRemoved = 0, budgetDropped = 0;
@@ -208,13 +213,13 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 9;   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 10;  // 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
 
     std::string name() const override { return "soft"; }
-    std::uint32_t version() const override { return VERSION; }
+    std::uint32_t version() const override { return params_.lawRevision == 1 ? 9 : VERSION; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void before_hands(World& world, double dt) override;

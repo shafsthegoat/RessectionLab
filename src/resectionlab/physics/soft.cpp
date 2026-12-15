@@ -1452,6 +1452,7 @@ struct Soft::Impl {
     // ---------------------------------------------------------------------------------------------------- step
 
     struct System {
+        std::vector<hex8::SpinTangent> spin;
         std::vector<double> pmu, pkappa;            // per piece: effective shear and bulk moduli
         std::vector<std::uint8_t> fixed;            // per dof
         std::vector<double> diag;                   // per node: M / h^2 + far field (isotropic)
@@ -1494,6 +1495,7 @@ struct Soft::Impl {
             const auto& piece = R.pieces[p];
             gather(R, piece, x, xl);
             hex8::apply(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], xl, yl);
+            if (!S.spin.empty()) S.spin[p].add(xl, yl);
             scatter(piece, yl, y);
         }
         for (auto ni : nodes) {
@@ -1780,24 +1782,31 @@ struct Soft::Impl {
         std::vector<double> rhs(3 * N, 0.);
         // Rotations and element forces in parallel (each piece writes its own outputs), scattered in piece order.
         std::vector<double> force(24 * P);
-        pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
-            double local[24];
-            std::vector<double> mu_b(B);
-            for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
-                const auto& piece = R.pieces[p];
-                gather(R, piece, R.u, local);
-                R.rot[p] = hex8::rotation(R.ref, local);
-                S.pmu[p] = piece.mu + gsum * piece.mu;
-                S.pkappa[p] = piece.kappa;
-                for (std::size_t b = 0; b < B; ++b) mu_b[b] = R.ratios[b] * piece.mu;
-                // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
-                const double zero[24] = {};
-                double* f = &force[24 * p];
-                hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
-                                     mu_b.data(), piece.z.data(), f);
-                for (int k = 0; k < 24; ++k) f[k] = -f[k];
-            }
-        });
+        const auto linearize = [&](const std::vector<double>& at) {
+            pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+                double local[24];
+                std::vector<double> mu_b(B);
+                for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
+                    const auto& piece = R.pieces[p];
+                    gather(R, piece, at, local);
+                    R.rot[p] = hex8::rotation(R.ref, local);
+                    S.pmu[p] = piece.mu + gsum * piece.mu;
+                    S.pkappa[p] = piece.kappa;
+                    for (std::size_t b = 0; b < B; ++b) mu_b[b] = R.ratios[b] * piece.mu;
+                    // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
+                    const double zero[24] = {};
+                    double* f = &force[24 * p];
+                    hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
+                                         mu_b.data(), piece.z.data(), f);
+                    for (int k = 0; k < 24; ++k) f[k] = -f[k];
+                    if (!S.spin.empty()) {
+                        S.spin[p].build(R.ref, R.rot[p], local, S.pmu[p], S.pkappa[p]);
+                        S.spin[p].add(local, f);   // G (x - at), so the fixed point has exactly the original force
+                    }
+                }
+            });
+        };
+        linearize(R.u);
         for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24 * p], rhs);
         const double h2 = dt * dt;
         S.supportScale = 1. + gsum;
@@ -1934,114 +1943,151 @@ struct Soft::Impl {
         std::vector<M3> nodeMatrix(N);
         for (std::size_t n = 0; n < N; ++n)
             for (int k = 0; k < 9; ++k) nodeMatrix[n][static_cast<std::size_t>(k)] = S.supportScale * R.slide[n][static_cast<std::size_t>(k)];
-        // Active-set rounds of the contact rows around one solve each.
-        for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
-            std::vector<double> b = rhs;
-            std::vector<softsolve::Rank> ranks;
-            for (std::size_t h = 0; h < holds.size(); ++h) {
-                if (S.holdEmb[h].piece < 0) continue;
-                softsolve::Rank rk;
-                rk.piece = S.holdEmb[h].piece;
-                for (int c = 0; c < 8; ++c) rk.w[c] = S.holdEmb[h].w[c];
-                rk.k = holds[h].stiffness;
-                ranks.push_back(rk);
-            }
-            for (std::size_t c = 0; c < R.contacts.size(); ++c) {
-                if (!S.contactActive[c]) continue;
-                const auto& e = S.contactEmb[c];
-                const auto& row = R.contacts[c];
-                const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-                for (int k = 0; k < 8; ++k) {
-                    const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
-                    const double s = -row.stiffness * row.gap * e.w[k];
-                    b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
+        // Every Newton iterate sees the same beginning-of-tick state, loads and memory.
+        // A chord of 1e-3 bounds the false axial strain from a frozen rotation by 5e-7.
+        constexpr double rotationTolerance = 1e-3;
+        constexpr int maxCorrections = 12;
+        for (;;) {
+            // Active-set rounds of the contact rows around one solve each.
+            for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
+                std::vector<double> b = rhs;
+                std::vector<softsolve::Rank> ranks;
+                for (std::size_t h = 0; h < holds.size(); ++h) {
+                    if (S.holdEmb[h].piece < 0) continue;
+                    softsolve::Rank rk;
+                    rk.piece = S.holdEmb[h].piece;
+                    for (int c = 0; c < 8; ++c) rk.w[c] = S.holdEmb[h].w[c];
+                    rk.k = holds[h].stiffness;
+                    ranks.push_back(rk);
                 }
-                softsolve::Rank rk;
-                rk.piece = e.piece;
-                for (int k = 0; k < 8; ++k) rk.w[k] = e.w[k];
-                rk.k = row.stiffness;
-                rk.directional = true;
-                rk.n[0] = row.normal.x; rk.n[1] = row.normal.y; rk.n[2] = row.normal.z;
-                ranks.push_back(rk);
-            }
-            const double tSetup = now_ms();
-            softsolve::Values values;
-            values.rot = &R.rot;
-            values.mu = &S.pmu;
-            values.kappa = &S.pkappa;
-            values.nodeScalar = &S.diag;
-            values.nodeMatrix = &nodeMatrix;
-            values.ranks = &ranks;
-            values.fixed = &S.fixed;
-            values.reference = fullRebuild;
-            values.powerBounds = powerBounds;
-            values.singleGramSchmidt = singleGramSchmidt;
-            values.previous = &R.u;
-            for (std::size_t c = 0; c < anchored.size(); ++c) {
-                const auto& nodes = R.compNodes[c];
-                if (!supported[c] && !carried[c] && anchored[c] && nodes.size() <= 64 &&
-                    std::all_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] == 0.; }))
-                    values.floating.push_back(&nodes);
-            }
-            R.solver->setup(values, *pool, round > 0 && !fullRounds && !fullRebuild);
-            rep.setupMs += now_ms() - tSetup;
-            // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
-            std::vector<const std::vector<double>*> history;
-            if (!round)
-                for (const auto& h : R.history) history.push_back(&h);
-            // Contact active set: activate penetrating rows, release rows that pull.
-            const auto update = [&](bool commit) {
-                bool changed = false;
                 for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                    if (!S.contactActive[c]) continue;
                     const auto& e = S.contactEmb[c];
-                    if (e.piece < 0) continue;
                     const auto& row = R.contacts[c];
                     const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-                    double un = 0.;
                     for (int k = 0; k < 8; ++k) {
                         const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
-                        un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
+                        const double s = -row.stiffness * row.gap * e.w[k];
+                        b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
                     }
-                    // A floating fragment can satisfy a row at exactly zero force by translation.
-                    // Keep its current side of the kink within the roundoff of the eight 3D products,
-                    // or releasing it restores the old translation and toggles the row forever.
-                    const double gap = un + row.gap;
-                    if (!supported[R.component[piece.nodes[0]]] &&
-                        std::fabs(gap) <= 32 * std::numeric_limits<double>::epsilon() * (std::fabs(un) + std::fabs(row.gap)))
-                        continue;
-                    const bool want = gap < 0.;
-                    if (want != static_cast<bool>(S.contactActive[c])) {
-                        if (!commit) return true;
-                        S.contactActive[c] = want;
-                        changed = true;
-                    }
+                    softsolve::Rank rk;
+                    rk.piece = e.piece;
+                    for (int k = 0; k < 8; ++k) rk.w[k] = e.w[k];
+                    rk.k = row.stiffness;
+                    rk.directional = true;
+                    rk.n[0] = row.normal.x; rk.n[1] = row.normal.y; rk.n[2] = row.normal.z;
+                    ranks.push_back(rk);
                 }
-                return changed;
-            };
-            std::function<bool()> restart;
-            constexpr int predictors = 6;
-            if (!fullRounds && !R.contacts.empty() && round < predictors && round + 2 < params.contactRounds)
-                restart = [&] { return update(false); };
-            // Globalise the fully solved Newton steps after the predictor budget is spent.
-            const auto from = round >= predictors ? x : std::vector<double>{};
-            const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool, restart);
-            rep.iterations = result.iterations;
-            rep.roundIterations.push_back(result.iterations);
-            rep.totalIterations += result.totalIterations;
-            rep.residual = result.residual;
-            rep.converged = result.converged;
-            rep.levels = result.levels;
-            if (!round) {
-                rep.historyUsed = result.history;
-                rep.initialResidual = result.initialResidual;
+                const double tSetup = now_ms();
+                softsolve::Values values;
+                values.spin = S.spin.empty() ? nullptr : &S.spin;
+                values.rot = &R.rot;
+                values.mu = &S.pmu;
+                values.kappa = &S.pkappa;
+                values.nodeScalar = &S.diag;
+                values.nodeMatrix = &nodeMatrix;
+                values.ranks = &ranks;
+                values.fixed = &S.fixed;
+                values.reference = fullRebuild;
+                values.powerBounds = powerBounds;
+                values.singleGramSchmidt = singleGramSchmidt;
+                values.previous = &R.u;
+                for (std::size_t c = 0; c < anchored.size(); ++c) {
+                    const auto& nodes = R.compNodes[c];
+                    if (!supported[c] && !carried[c] && anchored[c] && nodes.size() <= 64 &&
+                        std::all_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] == 0.; }))
+                        values.floating.push_back(&nodes);
+                }
+                R.solver->setup(values, *pool, round > 0 && !fullRounds && !fullRebuild);
+                rep.setupMs += now_ms() - tSetup;
+                // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
+                std::vector<const std::vector<double>*> history;
+                if (!round && !rep.rotationIterations)
+                    for (const auto& h : R.history) history.push_back(&h);
+                // Contact active set: activate penetrating rows, release rows that pull.
+                const auto update = [&](bool commit) {
+                    bool changed = false;
+                    for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                        const auto& e = S.contactEmb[c];
+                        if (e.piece < 0) continue;
+                        const auto& row = R.contacts[c];
+                        const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+                        double un = 0.;
+                        for (int k = 0; k < 8; ++k) {
+                            const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
+                            un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
+                        }
+                        // A floating fragment can satisfy a row at exactly zero force by translation.
+                        // Keep its current side of the kink within the roundoff of the eight 3D products,
+                        // or releasing it restores the old translation and toggles the row forever.
+                        const double gap = un + row.gap;
+                        if (!supported[R.component[piece.nodes[0]]] &&
+                            std::fabs(gap) <= 32 * std::numeric_limits<double>::epsilon() * (std::fabs(un) + std::fabs(row.gap)))
+                            continue;
+                        const bool want = gap < 0.;
+                        if (want != static_cast<bool>(S.contactActive[c])) {
+                            if (!commit) return true;
+                            S.contactActive[c] = want;
+                            changed = true;
+                        }
+                    }
+                    return changed;
+                };
+                std::function<bool()> restart;
+                constexpr int predictors = 6;
+                if (!fullRounds && !R.contacts.empty() && round < predictors && round + 2 < params.contactRounds)
+                    restart = [&] { return update(false); };
+                // Globalise the fully solved Newton steps after the predictor budget is spent.
+                const auto from = round >= predictors ? x : std::vector<double>{};
+                const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool, restart);
+                rep.iterations = result.iterations;
+                rep.roundIterations.push_back(result.iterations);
+                rep.totalIterations += result.totalIterations;
+                rep.residual = result.residual;
+                rep.converged = result.converged;
+                rep.levels = result.levels;
+                if (!round && !rep.rotationIterations) {
+                    rep.historyUsed = result.history;
+                    rep.initialResidual = result.initialResidual;
+                }
+                rep.projectMs += result.projectMs;
+                rep.cgMs += result.cgMs;
+                ++rep.rounds;
+                const bool damped = !from.empty() && result.converged && update(false) && damp(R, S, b, from, x);
+                if (!update(true) && !damped) break;
+                // A converged linear solve for a stale active set is not a converged contact step.
+                rep.converged = false;
             }
-            rep.projectMs += result.projectMs;
-            rep.cgMs += result.cgMs;
-            rep.rounds = round + 1;
-            const bool damped = !from.empty() && result.converged && update(false) && damp(R, S, b, from, x);
-            if (!update(true) && !damped) break;
-            // A converged linear solve for a stale active set is not a converged contact step.
-            rep.converged = false;
+            if (params.lawRevision == 1 || statics || !rep.converged) break;
+            std::vector<double> increments((P + PIECE_CHUNK - 1) / PIECE_CHUNK);
+            pool->run(increments.size(), [&](std::size_t t) {
+                double u[24], largest = 0.;
+                for (auto p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
+                    gather(R, R.pieces[p], x, u);
+                    const auto next = hex8::rotation(R.ref, u);
+                    double d = 0.;
+                    for (int k = 0; k < 9; ++k) {
+                        const double a = next[k] - R.rot[p][k];
+                        d += a * a;
+                    }
+                    largest = std::max(largest, d);
+                }
+                increments[t] = largest;
+            });
+            rep.rotationIncrement = std::sqrt(.5 * *std::max_element(increments.begin(), increments.end()));
+            if (rep.rotationIncrement <= rotationTolerance) break;
+            if (rep.rotationIterations == maxCorrections) {
+                rep.converged = false;
+                break;
+            }
+            ++rep.rotationIterations;
+            S.spin.resize(P);
+            for (std::size_t p = 0; p < P; ++p) {
+                for (int k = 0; k < 24; ++k) force[24*p+k] = -force[24*p+k];
+                scatter(R.pieces[p], &force[24*p], rhs);
+            }
+            linearize(x);
+            for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24*p], rhs);
         }
         // Reactions (the matrix-free operator: exact, and only needed for the Dirichlet rows).
         if (!R.dirichlet.empty()) {
@@ -2104,7 +2150,7 @@ struct Soft::Impl {
             rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap));
         }
         if (!rep.converged) ++R.unconverged;
-        // Commit: velocity, memories (with the lagged rotations), displacement.
+        // Commit: velocity, memories (with the final linearization), displacement.
         for (std::size_t i = 0; i < 3 * N; ++i) {
             if (!keepVelocity[i / 3]) R.v[i] = statics ? 0. : (x[i] - R.u[i]) / dt;
         }
@@ -2494,7 +2540,7 @@ struct Soft::Impl {
         rep.anatomyMs = R.anatomyMs;
     }
 
-    // Peaks and the strain-seconds dose per cell (the revision 4 ledger), from the lagged rotations.
+    // Peaks and the strain-seconds dose per cell (the revision 4 ledger), from the final linearization.
     void exposure(Region& R, double dt) {
         embeddings(R);
         const std::size_t P = R.pieces.size();
@@ -2752,9 +2798,12 @@ auto& region_at(Regions& regions, int region) {
 const SoftRegionInput& Soft::region_input(int region) const { return *region_at(impl_->regions, region).in; }
 
 void Soft::set_parameters(const SoftParameters& p) {
+    if (p.lawRevision < 1 || p.lawRevision > 2) invalid("law revision");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
+    if (p.lawRevision != params_.lawRevision)
+        for (auto& R : impl_->regions) R.atRest = R.restHeld = R.restAdopt = false;
     if (params_.maxElements != p.maxElements)
         for (auto& R : impl_->regions) R.pending = {};
     params_ = p;
@@ -3428,6 +3477,7 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
 // ------------------------------------------------------------------------------------------------------ archive
 
 void Soft::save(Writer& w) const {
+    if (version() >= 10) w.u32(params_.lawRevision);
     w.f64(params_.tolerance);
     w.u32(static_cast<std::uint32_t>(params_.maxIterations));
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
@@ -3524,6 +3574,9 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
+    params.lawRevision = version >= 10 ? r.u32() : 1;
+    if (version >= 10 && params.lawRevision != 2)
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
     params.contactRounds = static_cast<std::int32_t>(r.u32());

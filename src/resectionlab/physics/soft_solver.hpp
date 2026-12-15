@@ -55,6 +55,7 @@ struct Rank {
 
 // The values of one tick's system (the topology is given to ``Solver::topology``).
 struct Values {
+    const std::vector<hex8::SpinTangent>* spin = nullptr;
     const std::vector<M3>* rot = nullptr;           // per piece
     const std::vector<double>* mu = nullptr;        // per piece: effective shear modulus
     const std::vector<double>* kappa = nullptr;     // per piece: bulk modulus

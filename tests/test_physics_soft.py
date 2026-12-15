@@ -930,3 +930,40 @@ def test_opposing_contacts_on_a_free_piece_still_solve_for_compression():
         assert r['heldNodes'] == 0 and r['activeContacts'] == 2
         a, b = r['contactForces']
         assert a > 0. and a == pytest.approx(b, rel=1e-8)
+
+
+def test_rotation_consistency_in_tension_and_legacy_restore():
+    """Q2. A clamped strip contracts on both faces. Only motion of the mid-plane is bending."""
+    def pull(size, revision, workers, permute=False):
+        world, soft = coupon(size, spacing=.34, cells_per_element=1, young=70e6, nu=.45)
+        old = world.snapshot()
+        soft.set_parameters({'lawRevision': revision, 'workers': workers, 'permuteTasks': permute})
+        declare_all(soft, size, .34)
+        soft.set_dirichlet('brain', 1, *face_box(size, 0, 0, .34), (0., 0., 0.))
+        moving = face_box(size, 0, 1, .34)
+        peak = extra = 0
+        for i in range(1, 131):
+            soft.set_dirichlet('brain', 2, *moving, (.11 * .34 * size[0] * i / 130., 0., 0.))
+            world.tick()
+            r = soft.report('brain')
+            assert r['converged']
+            if revision == 2:
+                assert r['rotationIncrement'] <= .001
+            extra += r['rotationIterations']
+            nodes = soft.nodes('brain')
+            mid = np.isclose(nodes['rest'][:, 2], .17 * size[2])
+            peak = max(peak, np.abs(nodes['u'][mid, 2]).max(initial=0.))
+            if i == 85:
+                checkpoint = world.snapshot()
+                world.restore(old)
+                assert soft.parameters['lawRevision'] == 1 and world.snapshot() == old
+                world.restore(checkpoint)
+                assert soft.parameters['lawRevision'] == revision
+        return peak, extra, world.digest()
+
+    assert pull((1, 1, 1), 2, 1)[:2] == (0., 0)
+    size = (29, 12, 2)
+    assert pull(size, 1, 2)[0] > .1
+    peak, extra, digest = pull(size, 2, 1)
+    assert peak < .005 and 0 < extra < 130
+    assert pull(size, 2, 4, True) == (peak, extra, digest)
