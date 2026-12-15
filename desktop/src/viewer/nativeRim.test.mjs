@@ -104,6 +104,20 @@ test('a local rim edit reuses the distant opening and equals a full native build
   assert.deepEqual(empty.stats.nativeCache,{cells:0,gaps:0,fronts:0,rims:0,tissueTiles:0,tissueBytes:0});
 });
 
+test('an incomplete signed rim uses measured parallel edges for lighting and keeps the raw miss count',()=>{
+  const rows=removal(0,1.84,true);
+  const buildWithout=(x,y)=>new MaterialBandCore(init).build({
+    ...request(rows.filter(row=>row[0]!==id(x,y,8))),nativeGapRows:true});
+  const near=buildWithout(6,8);
+  assert.ok(near.stats.rimFallbacks>0);
+  assert.equal(near.stats.rimEstimatedNormals,near.stats.rimFallbacks);
+  assert.equal(near.stats.weldedLoops,1);
+  assert.ok(near.normals.every(Number.isFinite));
+  const far=buildWithout(7,7);
+  assert.ok(far.stats.rimEstimatedNormals>0&&far.stats.rimEstimatedNormals<far.stats.rimFallbacks,
+    'a larger unsupported gap is still missing');
+});
+
 test('a reflected native source still welds the cut to every clipped edge',()=>{
   const triangles=pial.triangles.slice();
   for(let i=0;i<triangles.length;i+=3)[triangles[i],triangles[i+1]]=[triangles[i+1],triangles[i]];
@@ -371,17 +385,18 @@ test('under load the patch and every native wall piece share one RAS displacemen
   assert.ok(faces>1000&&pairs>100&&gap<1e-5&&error<1e-5&&stretch<1.1&&aspectChange<1.25);
 });
 
-test('a narrow weld spanning a displacement kink keeps its winding and its tile copy',async()=>{
+for(const altitude of [.001,.06,.12,.15])test('a weld spanning a displacement kink keeps its winding and tile copy at '+altitude,async()=>{
   const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
   const field={};
   for(let y=6;y<=10;y++)for(let z=6;z<=10;z++)field[id(8,y,z)]=[0,1,0];
   const motion=new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],field,()=>true);
-  const part={positions:Float32Array.of(7.5,8,8,8.5,8,8,8,7.999,8),
+  const part={positions:Float32Array.of(7.5,8,8,8.5,8,8,8,8-altitude,8),
     wall:Uint32Array.of(0,1,2),normals:new Float32Array(9)};
   const raw=motion.pose(part).current;
-  assert.ok(raw[7]>raw[1]);
+  assert.equal(raw[7]>raw[1],altitude<.125);
   motion.protect([part]);
   const posed=motion.pose(part).current;
+  if(altitude>.125)assert.deepEqual(posed,raw);
   assert.ok(posed[7]<posed[1]&&posed[1]===posed[4]);
   assert.deepEqual(motion.pose({positions:part.positions.slice(6),normals:new Float32Array(3)}).current,posed.slice(6));
 });

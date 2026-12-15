@@ -3321,7 +3321,7 @@ export class OperativeSourceScene {
     const {stats} = result;
     this.materialBandStats = {rows: stats.rows, shellCells: stats.shellCells, vertices: stats.vertices, wallTriangles: stats.wallTriangles,
       patchTriangles: stats.patchTriangles, hiddenTriangles: stats.hiddenTriangles, weldTriangles: stats.weldTriangles, pialLoops: stats.pialLoops,
-      rimVertices: stats.rimVertices ?? 0, rimFallbacks: stats.rimFallbacks ?? 0,
+      rimVertices: stats.rimVertices ?? 0, rimFallbacks: stats.rimFallbacks ?? 0, rimEstimatedNormals: stats.rimEstimatedNormals ?? 0,
       wallLoops: stats.wallLoops, weldedLoops: stats.weldedLoops, flippedLoops: stats.flippedLoops, carvedSamples: stats.carvedSamples,
       depthQueries: stats.depthQueries, piaVsFieldN: stats.piaVsField.n, piaVsFieldP95Mm: stats.piaVsField.p95 ?? NaN, piaVsFieldMaxMm: stats.piaVsField.max ?? NaN,
       workerMs: stats.ms.total, mainApplyMs: performance.now() - started, updates: (this.materialBandStats?.updates ?? 0) + 1};

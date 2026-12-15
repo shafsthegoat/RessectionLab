@@ -227,7 +227,7 @@ export interface BandSurface {
   carvedRegion?: {lo: number[]; hi: number[]};
   stats: {rows: number; shellCells: number; latticePoints: number; vertices: number; wallTriangles: number; patchTriangles: number;
     hiddenTriangles: number; weldTriangles: number; pialLoops: number; wallLoops: number; weldedLoops: number; cappedLoops: number; capTriangles: number; flippedLoops: number;
-    depthQueries: number; carvedSamples: number; rimVertices?: number; rimFallbacks?: number;
+    depthQueries: number; carvedSamples: number; rimVertices?: number; rimFallbacks?: number; rimEstimatedNormals?: number;
     nativeCache?: {cells:number; gaps:number; fronts:number; rims:number; tissueTiles:number; tissueBytes:number};
     /** Drawn pia (source mesh vertices in the band) against the engine's lattice pia (piecewise-linear phi_pia), mm. */
     piaVsField: {n: number; p50: number | null; p95: number | null; max: number | null};
@@ -1622,7 +1622,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   // (c) The weld: zipper corresponding pial and wall boundary loops (restriction crossings).
   const wallLoops = directedLoops(wallTris, v => VS[v] === 0);
   const extraFace: number[] = [], extraBary: number[] = [];
-  let rimVertices = 0, rimFallbacks = 0;
+  let rimVertices = 0, rimFallbacks = 0, rimEstimatedNormals = 0;
   const weldReport: Array<{pial: number; radius: number; wall: number; centreDistance: number; centre: number[]; flipped?: boolean}> = [];
   const firstExtra = VS.length;
   const wallVertex = input.nativeFront && !input.sourceShell && input.pial ? new Int32Array(patchFace.length).fill(-1) : undefined;
@@ -1676,14 +1676,42 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       const local = lattice.local(p, [0,0,0]), [x,y,z] = local.map(Math.floor);
       const fraction = [local[0]-x,local[1]-y,local[2]-z], nn = [0,0,0];
       let node = lattice.index(x,y,z);
-      let measured = !!L.sampled?.[node];
+      let missing = 0;
       for (const a of [0,1,2].sort((a,b)=>fraction[b]-fraction[a])) {
         nn[a] = uncut[node]-uncut[node+step[a]];
+        if (!L.sampled?.[node] || !L.sampled[node+step[a]]) missing |= 1 << a;
         node += step[a];
-        measured &&= !!L.sampled?.[node];
       }
       rimVertices++;
-      if (!measured) rimFallbacks++;
+      if (missing) {
+        // Keep the original coverage count. An absent corner can be a
+        // saturated block or a mask-only opening. Differencing against
+        // its default +127 gives a false steep facet. For shading only,
+        // use the closest parallel signed differences across this cube
+        // and its one-sample halo. Do not fill the distance or change
+        // the clipped edge, and require real support on every axis.
+        rimFallbacks++;
+        const estimate = nn.slice(), nearest = nn.map((_,a) => missing & (1 << a) ? Infinity : 0);
+        if (L.sampled) for (let i = Math.max(0,x-1); i <= Math.min(x+2,lattice.size[0]-1); i++)
+          for (let j = Math.max(0,y-1); j <= Math.min(y+2,sy-1); j++)
+            for (let k = Math.max(0,z-1); k <= Math.min(z+2,sz-1); k++) {
+              const v = lattice.index(i,j,k);
+              if (!L.sampled[v]) continue;
+              const q = [i,j,k], d = [i-local[0],j-local[1],k-local[2]];
+              for (let a = 0; a < 3; a++) {
+                if (q[a]+1 >= lattice.size[a] || !L.sampled[v+step[a]]) continue;
+                const r2 = d[0]**2+d[1]**2+d[2]**2+d[a]+.25;
+                if (r2 < nearest[a]) {
+                  nearest[a] = r2;
+                  estimate[a] = uncut[v]-uncut[v+step[a]];
+                }
+              }
+            }
+        if (nearest.every(r => r <= 4) && Math.hypot(...estimate) > 0) {
+          rimEstimatedNormals++;
+          return estimate;
+        }
+      }
       return nn;
     };
     // Copies move with the sheet. Native fronts keep the gradient of the cut.
@@ -1806,7 +1834,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     hidden: Uint32Array.from(hidden), weldReport, carved: {values: carved, size: [sx, sy, sz], origin: latticeOrigin, step: 1 / n},
     stats: {rows: rows.length, shellCells, latticePoints: points, vertices: vertexCount, wallTriangles: wallTris.length / 3,
       patchTriangles: patchTris.length / 3, hiddenTriangles: hidden.length, weldTriangles, pialLoops: piaLoops.length, wallLoops: wallLoops.length,
-      ...(input.nativeFront ? {rimVertices, rimFallbacks} : {}),
+      ...(input.nativeFront ? {rimVertices, rimFallbacks, rimEstimatedNormals} : {}),
       weldedLoops: welded, cappedLoops: 0, capTriangles: 0, flippedLoops: weldReport.filter(w=>w.flipped).length, depthQueries, carvedSamples,
       piaVsField: {n: piaGap.length, p50: percentile(piaGap, .5), p95: percentile(piaGap, .95), max: piaGap.length ? Math.max(...piaGap) : null},
       ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0, march: tMarch - t1, compact: t5 - t4},

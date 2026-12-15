@@ -385,6 +385,7 @@ export class NativeFrontTiles {
         stats[key]+=part.stats[key];
       stats.rimVertices=(stats.rimVertices??0)+(part.stats.rimVertices??0);
       stats.rimFallbacks=(stats.rimFallbacks??0)+(part.stats.rimFallbacks??0);
+      stats.rimEstimatedNormals=(stats.rimEstimatedNormals??0)+(part.stats.rimEstimatedNormals??0);
     }
     stats.rows=clip.size;stats.latticePoints=points;
     for(const tile of tiles.values())if(tile){
@@ -406,6 +407,7 @@ function joinRims(parts:BandSurface[]){
   for(const part of parts){
     result.stats.rimVertices=(result.stats.rimVertices??0)+(part.stats.rimVertices??0);
     result.stats.rimFallbacks=(result.stats.rimFallbacks??0)+(part.stats.rimFallbacks??0);
+    result.stats.rimEstimatedNormals=(result.stats.rimEstimatedNormals??0)+(part.stats.rimEstimatedNormals??0);
     vertices+=part.owners.length;nodes+=part.nodes.owners.length;
     faces+=part.patch.face.length;hidden+=part.hidden.length;
     for(const key of ['vertices','wallTriangles','patchTriangles','hiddenTriangles','weldTriangles','pialLoops','wallLoops','weldedLoops','flippedLoops'] as const)

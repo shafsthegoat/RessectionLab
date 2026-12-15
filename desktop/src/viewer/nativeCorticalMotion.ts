@@ -27,7 +27,7 @@ function neighbours(hidden:Uint32Array,triangles:Uint32Array,{offsets,faces}:Ver
 }
 
 type Wall=Pick<MaterialBandResult,'positions'|'wall'>;
-type Sliver={a:Vector3;b:Vector3;c:Vector3;t:number;limit:number};
+type Sliver={a:Vector3;b:Vector3;c:Vector3;t:number;limit:number;normal?:Vector3};
 const constraints=new WeakMap<Float32Array,Sliver[]>();
 /** A nearly collinear triangle can reverse under an arbitrarily small
  * curvature. Record the short altitude and its foot on the long edge. */
@@ -55,8 +55,11 @@ function slivers({positions:p,wall}:Wall){
     const a=points[start],b=points[(start+1)%3],c=points[(start+2)%3];
     e.subVectors(b,a);f.subVectors(c,a);
     const t=e.dot(f)/longest,h=f.addScaledVector(e,-t).length();
-    if(h*h<.0025*longest)list.push({a:corner(wall[i+start],a),b:corner(wall[i+(start+1)%3],b),
-      c:corner(wall[i+(start+2)%3],c),t,limit:h*.45});
+    // At a voxel boundary even a 1:8 weld can turn over. Keep the
+    // tighter bend bound for slivers. For wider faces test orientation
+    // before changing any displacement.
+    if(h*h<=longest/64)list.push({a:corner(wall[i+start],a),b:corner(wall[i+(start+1)%3],b),
+      c:corner(wall[i+(start+2)%3],c),t,limit:h*.45,normal:h*h<.0025*longest?undefined:e.clone().cross(f)});
   }
   constraints.set(p,list);
   return list;
@@ -174,13 +177,18 @@ export class NativeCorticalMotion {
       delta.set(p,d);
       return d;
     };
-    const foot=new Vector3(),bend=new Vector3();
+    const foot=new Vector3(),bend=new Vector3(),edge=new Vector3(),side=new Vector3();
     for(let pass=0;pass<12;pass++){
       let count=0;
-      for(const {a,b,c,t,limit} of edges){
+      for(const {a,b,c,t,limit,normal} of edges){
         foot.copy(read(a)).lerp(read(b),t);
         bend.subVectors(read(c),foot);
         if(bend.lengthSq()<=limit*limit)continue;
+        if(normal){
+          edge.subVectors(b,a).add(read(b)).sub(read(a));
+          side.subVectors(c,a).add(read(c)).sub(read(a));
+          if(edge.cross(side).dot(normal)>0)continue;
+        }
         const d=this.correction(c.x,c.y,c.z)??new Vector3();
         d.copy(foot).add(bend.setLength(limit*.95));
         if(!this.correction(c.x,c.y,c.z)){

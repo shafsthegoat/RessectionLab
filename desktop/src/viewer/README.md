@@ -1265,10 +1265,17 @@ field, including vertices missing from the sparse sheet packet. Six more
 rings blend smoothly back to that packet. The outer patch boundary keeps
 the interpolation of its unsplit source edge. For a face with an altitude
 below 5% of its longest edge the displacement relative to that edge is
-limited to 45% of the altitude. The correction is shared at identical rest
+limited to 45% of the altitude. Up to one eighth of the longest edge, a
+wider face gets this correction only if its predicted normal would turn
+through at least 90 degrees. The correction is shared at identical rest
 coordinates across tiles. This is a bounded iteration, with no guarantee
 of injectivity for arbitrary displacements. A tile-only edit reports the
-loops still on screen, including any missing distances. This reconstruction
+loops still on screen, including any missing distances. For an incomplete
+tetrahedron the original `rimFallbacks` count remains. For lighting, an
+unsupported axis can use a parallel pair of signed samples with midpoint
+within two sample spacings. `rimEstimatedNormals` counts these estimates
+only if all axes have support and the result is nonzero. No missing
+distance is populated and the cut and clipped edge do not move. This reconstruction
 is for display only. It cannot recover a split element from cell averages.
 
 The renderer holds the installed sheet, patch and tiles until the result
