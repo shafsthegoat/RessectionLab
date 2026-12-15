@@ -7674,6 +7674,71 @@ On the same 772 unheld edited cuts without installation, total CG time was 6,495
 The remaining costs include repeated clearance probes within each sweep and V-cycles on changing
 pressure sets. Replay excludes desktop contention; the live rate and tick gates remain FAIL.
 
+##### Over-budget ticks, S7 (December 15)
+
+Same recordings, runner and median-p95 convention as S6; scratch in `s7/`. The S6 baseline reran on `cd536c9c`
+at loads 4.33/4.82/5.03 to 573 ticks over 25 ms and 4,760 excess ms (S6: 559/4,603), with all digests equal.
+
+**Cut with a topology change.** A probe build timed each V-cycle level and setup part on these ticks (S5 programme,
+257 ticks, 9,313 iterations). The preconditioner is not weaker after an edit:
+
+- The contraction per iteration matches ordinary single-round solves (log10 −0.23 to −0.25 against −0.22 to −0.24).
+- So does the cost: about 0.31 ms per iteration at 3,300 nodes. Level-0 products already stream their blocks at about 165 GB/s.
+- The Chebyshev bound 8 lies 12 % above λmax(D⁻¹A) = 7.14 (60 power steps). A rigorous block-Gershgorin bound exceeds 8 on every level.
+- One worker costs 1.4–2.2× more per iteration, so synchronisation is not the cost either.
+
+An edit tick costs more because its solve starts further from the solution: initial relative residual 0.04–0.7
+after the warm start against 1e-4 to 1e-5. It also runs more rounds: about 4 per tick, of which about 3 are three-iteration predictor
+restarts, then one or two full solves of 16–41 iterations. That is about 36 iterations per tick, against 12 on an ordinary tick.
+Fewer iterations would change the bytes and need a declared solver revision; see options below.
+
+What an edit tick spent outside the solve was the soft-row scan: 4.8 ms per tick (1,245 ms over 257 ticks). Any edit
+inside the active elements' box, and any tool motion, rescanned the whole box. `f0b068e4` visits only the voxel box of the
+capsules' reach (the eight corners of each capsule's RAS box, plus one cell), with the same cells in the same order.
+
+**Moving without soft rows.** `f0b068e4` also culls each sweep substep's admissibility test exactly:
+
+- Clearance is 1-Lipschitz, and a pose is a rigid image of a reference pose. A sample can therefore fail only once the tool's
+  motion bound |dx| + θ(|p − x_R| + |dx|) reaches its slack at the reference (CULL_EPS_MM = 1e-6).
+- Only 3.5 % of sample tests still need a clearance evaluation. The reference is renewed when more than a quarter do.
+
+What remained was fresh gathers (about 950 of 1,055 ms). A tool sliding within a chunk of its target gathered afresh
+for every chunk. S6's cover is exact for any travel up to a chunk, and `332348bd` reads it on every chunk after the first.
+Substep and sample counts are unchanged.
+
+Old paths: `RESECTIONLAB_REFERENCE_PATHS=contact-full-scan,contact-full-admissible,contact-long-cover` (the app episode
+with all three replays to its digest).
+
+Ticks over 25 ms / summed excess ms, median-p95 pass. Loads (cut, programme, app):
+4.33/4.82/5.03 → 4.19/3.73/3.55 → 2.68/4.27/3.87 → 4.39/4.17/4.45.
+
+| Situation | Baseline | Scan | Sweep cull | Cover | Main stage |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Cut, edit | 329/1963 | 329/1792 | 321/1737 | 326/1766 | CG, cutting |
+| Region install | 45/1012 | 45/1005 | 46/979 | 45/1187 | CG (dura rounds), dura first settle |
+| Moving without soft rows | 88/995 | 88/1001 | 83/657 | 61/366 | Stiff sweep, CG |
+| Hold + cut, edit | 42/333 | 42/319 | 42/311 | 44/332 | CG |
+| Hold + free motion | 24/247 | 17/156 | 16/158 | 16/163 | CG |
+| Hold alone | 12/71 | 12/63 | 11/61 | 12/70 | CG |
+| Other | 33/139 | 28/133 | 28/111 | 30/123 | CG |
+| Total | 573/4760 | 561/4469 | 547/4013 | 534/4006 | CG |
+
+Over 25 ms by recording: 34/331/208 → 38/309/187. Summed iterations and rounds are unchanged; all 12 digests match.
+The install row's last column includes one noisy 226 ms instance of tick 917. The paced model of the app episode
+misses the first fixed 10 s window by one tick (395). Its worst rolling window holds 387 ticks (38.7/s), ending at tick 410:
+302 of 369 excess ms are brain cut ticks with a topology change.
+
+**Remaining over budget, with options:**
+
+- **Cut ticks with a topology change (CG, cutting family 7 ms):** cutting is outside this unit. Solver options all need a
+  declared, opt-in solver revision replayed by override:
+  - a single-precision copy of the level matrices for the V-cycle (about 72 % of CG streams them);
+  - Krylov recycling across contact rounds (round systems differ by a few rank terms);
+  - inexact solves of the full rounds until the active set settles, with a final round to 1e-8.
+- **Installs:** the dura's 6–10 full contact rounds of about 45 iterations on 200–300 elements, and its first settle
+  (79 ms on two ticks).
+- **Holds:** CG.
+
 ##### Native frame delivery, A2 (December 14)
 
 With `RESSECTIONLAB_EPISODE_LATENCY=1`, the [stream record](episode-stream-contract.md#preparation-and-reader-backpressure)
