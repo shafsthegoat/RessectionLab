@@ -269,9 +269,9 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
     const v = indices[i];
     top = Math.max(top, rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2]);
   }
-  const depth = new Float32Array(count), open = new Float32Array(count);
+  const depth = result.depthMm ?? new Float32Array(count), open = new Float32Array(count);
   for (let v = 0; v < count; v++) {
-    depth[v] = Number.isFinite(top) ? (top - (rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2])) * spacing : 0;
+    if (!result.depthMm) depth[v] = Number.isFinite(top) ? (top - (rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2])) * spacing : 0;
     open[v] = normals[3 * v] * o[0] + normals[3 * v + 1] * o[1] + normals[3 * v + 2] * o[2];
   }
   const wall = new THREE.BufferGeometry();

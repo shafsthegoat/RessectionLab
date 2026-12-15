@@ -6,7 +6,7 @@
  * - Mouth: the wall is drawn only under the pia (`cavityKeep` ≥ 0, per fragment).
  *
  * - Depth: the rim shadows the floor and the coaxial lamp falls off, so the wall darkens with depth
- *   below the cavity mouth (`cavityDepth`, mm along the exterior normal).
+ *   below the cavity mouth (`cavityDepth`, mm along the exterior normal or local depth below pia for native fronts).
  * - Wet, slightly irregular parenchyma: a band-limited rest-space relief changes shading normals and
  *   reflectance according to the existing material weights.
  * - Bleeding from the engine's ooze cells: an active site is a small glistening red spot feeding a thin
@@ -79,6 +79,8 @@ export const WALL_AO_RADII = [.7, 1.5] as const, WALL_AO_AMBIENT = .55, WALL_AO_
 /** Light the lamp leaves inside the cavity after scattering off its tissue walls (corridor fill, relative to
  * the lamp's diffuse light on a facing wall): steep walls the coaxial lamp grazes still read, never black. */
 export const CORRIDOR_FILL = .45;
+/** Native aperture transmission at depth and the wall/floor gains for direct light and fill. */
+export const NATIVE_WALL_LIGHT = {deep:.40, decayPerMm:.56, grazing:.72, wallFill:.62, floorFill:.95} as const;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
@@ -330,6 +332,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
   material.userData.cavityWallFinish = true;
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
   const ao = !!field;
+  const front = materialBoundary === 'front', light = NATIVE_WALL_LIGHT;
   const binaryBand = materialBoundary === 'field' && ao;
   const fall = `smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth)`;
   // Per-tissue parameter: weights (white, grey, rim, core) and the vessel remainder.
@@ -466,7 +469,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             wallTissueAt(vWallRest-vec3(0,h,0))-wallTissueAt(vWallRest+vec3(0,h,0)),wallTissueAt(vWallRest-vec3(0,0,h))-wallTissueAt(vWallRest+vec3(0,0,h)));
           if(dot(g,g)>1e-6){vec3 fn=normalize(vWallToView*g);if(dot(fn,normal)<0.)fn=-fn;normal=normalize(mix(normal,fn,.6));}
         }` : ''}
-        float height=dot(wallBands,vec2(${mixP(WALL_RELIEF_MM[0])},${mixP(WALL_RELIEF_MM[1])}))${binaryBand ? '*.5' : ''};
+        float height=dot(wallBands,vec2(${mixP(WALL_RELIEF_MM[0])},${mixP(WALL_RELIEF_MM[1])}))${front ? '*.32' : binaryBand ? '*.5' : ''};
         vec3 reliefGradient=wallGradient(normal,-vViewPosition,height)*(1.-liningCover);
         vec3 wetNormal=normalize(normal-1.25*reliefGradient);
         normal=normalize(normal-.74*reliefGradient);`)
@@ -548,16 +551,18 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             wetSpec+=dot(directionalLights[i].color,LUM)*lampWhite*ndl*D*Vis*F;
           }
           #endif
-          ${materialBoundary === 'front' ? `// Occluded lamp and scattered light in a narrow opening.
-          // Suppress the coaxial return from a facing floor, including
+          ${front ? `// Occluded lamp and scattered light in a narrow opening.
+          // Suppress the coaxial specular return from a facing floor, including
           // the clear coat and the separate narrow wet lobe. Leave the
           // shallow, grazing lip illuminated and preserve recorded blood.
-          float apertureLight=.24+.76*exp(-.82*max(vCavityDepth,0.));
+          float apertureLight=${f(light.deep)}+${f(1-light.deep)}*exp(-${f(light.decayPerMm)}*max(vCavityDepth,0.));
           float facing=smoothstep(.18,.9,max(open,ndv));
-          float diffuseGain=apertureLight*mix(1.,.44,facing);
-          float glossGain=apertureLight*mix(.32,.008,facing);
+          // Preserve the lamp's directional response. Attenuating a facing
+          // floor cancelled most of its increased Lambert irradiance.
+          float diffuseGain=apertureLight*mix(${f(light.grazing)},1.,open);
+          float glossGain=apertureLight*mix(.18,.008,facing);
           reflectedLight.directDiffuse*=diffuseGain;
-          reflectedLight.indirectDiffuse*=apertureLight;
+          reflectedLight.indirectDiffuse*=apertureLight*mix(${f(light.wallFill)},${f(light.floorFill)},open);
           reflectedLight.directSpecular*=glossGain;
           reflectedLight.indirectSpecular*=glossGain;
           wetSpec*=mix(.15,1.,recordedFilm);
@@ -579,6 +584,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v12' + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
+  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v13' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }

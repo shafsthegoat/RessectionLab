@@ -149,3 +149,99 @@ for(const kerf of [false,true])test('pial union of a sphere and '+(kerf?'a cross
   assert.deepEqual([rimFallbacks,pialLoops,wallLoops,weldedLoops],[0,1,1,1]);
   for(const key of ['positions','wall','patch','hidden'])assert.deepEqual(band[key],expected[key]);
 });
+
+test('native shading across a spherical section is continuous through tile, cell and sub-sample planes',async t=>{
+  const {NativeFrontTiles}=await import('./nativeFrontTiles.ts');
+  const {NATIVE_WALL_LIGHT:light,CAVITY_STEEP_AMBIENT,CORRIDOR_FILL,LAMP_WORKING_DISTANCE_MM:distance,
+    WALL_WRAP,WALL_SCATTER_TINT,CAVITY_LAMP_WHITE,CAVITY_DEPTH_FALLOFF_MM}=await import('./cavityWallFinish.ts');
+  const {PialDepthIndex}=await import('./pialDepthIndex.ts');
+  const {TissueClassField,wallTissueAttributes}=await import('./cavityTissue.ts');
+  const field=new TissueClassField(init.labels.map((_,c)=>(c>>8)<7?7:(c>>8)<9?8:9),shape,
+    [...init.regions,{id:8,name:'White matter',material:'soft_tissue'},{id:9,name:'Tumour rim',material:'tumor'}]);
+  const tiles=new NativeFrontTiles(init,quantumMm,new PialDepthIndex(pial.positions,pial.normals,pial.triangles),true);
+  const positions=[],inward=[];
+  // 0.01 mm arc steps from a grazing wall through the floor to the opposite wall.
+  for(let s=-290;s<=290;s++){
+    const a=.01*s/2,x=Math.sin(a),z=-Math.cos(a);
+    positions.push(8+2*x,8,8+2*z);inward.push(x,0,z);
+  }
+  const pos=Float32Array.from(positions),depth=tiles.depths(pos);
+  const {tint,tissue}=wallTissueAttributes(field,pos,Float32Array.from(inward),undefined,undefined,true);
+  // Native diffuse terms under a unit coaxial lamp, before local occlusion, relief and specular.
+  const mix=(a,b,t)=>a+(b-a)*t;
+  let step=0,first,prev,floor;
+  for(let v=0;v<depth.length;v++){
+    const open=-inward[3*v+2],d=depth[v],w=tissue.subarray(4*v,4*v+4);
+    const wrap=w.reduce((s,x,i)=>s+x*WALL_WRAP[i],0);
+    const wrapGain=Math.min(2.2,(open+wrap)/((1+wrap)*open));
+    const aperture=mix(light.deep,1,Math.exp(-light.decayPerMm*d))*(distance/(distance+d))**2;
+    const t=Math.max(0,(d-.3)/(CAVITY_DEPTH_FALLOFF_MM-.3)),fall=t*t*(3-2*t);
+    const fill=CORRIDOR_FILL*mix(1,.75,fall)*mix(CAVITY_STEEP_AMBIENT,1,open)*mix(light.wallFill,light.floorFill,open);
+    const rgb=Array.from(tint.subarray(3*v,3*v+3),(x,k)=>{
+      const scatter=w.reduce((s,a,i)=>s+a*WALL_SCATTER_TINT[i][k],0);
+      return x*CAVITY_LAMP_WHITE[k]*aperture*(open*mix(light.grazing,1,open)*mix(1,wrapGain,scatter)+fill);
+    });
+    if(prev)step=Math.max(step,...rgb.map((x,k)=>Math.abs(x-prev[k])));
+    if(!v)first=rgb;
+    if(v===290)floor=rgb;
+    prev=rgb;
+  }
+  t.diagnostic(JSON.stringify({step,first,floor}));
+  assert.ok(step<.01,'less than 1% linear RGB per 0.01 mm');
+  assert.ok(floor[0]>first[0]*1.5);
+  // Split at an arbitrary tile seam. Duplicated vertices have exactly the same inputs.
+  const band=new MaterialBandCore(init).build(request(removal(0,1.84))),seen=new Map();
+  let shared=0;
+  for(const part of [band,...band.nativeUpdate.tiles.values()])if(part)for(const v of new Set(part.wall)){
+    const key=point(part.positions,v).join(),attributes=[part.depthMm[v],...point(part.tint,v),...point(part.normals,v)];
+    if(seen.has(key)){assert.deepEqual(attributes,seen.get(key));shared++;}
+    seen.set(key,attributes);
+  }
+  assert.ok(shared>100);
+});
+
+test('a stroke-limited shaft keeps every sample and rounds the pinned inner silhouette',t=>{
+  const x0=8.08,y0=8.06,radius=1.78,rows=[],raw=new Map();
+  const pia=new Map(removal(0,radius).map(row=>[row[0],row[3]]));
+  for(let x=5;x<=11;x++)for(let y=5;y<=11;y++)for(let z=2;z<=10;z++){
+    const front=new Int8Array(64),mask=[0,0];
+    for(let s=0;s<64;s++){
+      const a=x+(s>>4)/4-.375,b=y+((s>>2)&3)/4-.375,h=z+(s&3)/4-.375;
+      const d=Math.max(3.43-h,Math.hypot(a-x0,b-y0)-radius);
+      // The moving tube reached farther than the samples paid for by the stroke.
+      front[s]=Math.max(-127,Math.min(127,Math.round((d-.44)*254)));
+      if(d>0){mask[s>>5]|=1<<(s&31);front[s]=Math.max(1,front[s]);}
+    }
+    const cell=id(x,y,z);
+    raw.set(cell,front);
+    rows.push([cell,7,mask.map(w=>w>>>0),pia.get(cell)??null,Buffer.from(front).toString('base64')]);
+  }
+  const core=new MaterialBandCore(init),band=core.build({...request(rows),nativeGapRows:true});
+  assert.equal(band.stats.rimFallbacks,0);
+  let changed=0;
+  for(const [cell,front] of band.nativeUpdate.clip)if(front)front.forEach((d,s)=>{
+    const src=raw.get(cell)[s];
+    assert.equal(Math.sign(d),Math.sign(src));
+    if(src!==d)changed++;
+  });
+  const error=result=>{
+    let worst=0,count=0;
+    for(const tile of result.nativeUpdate.tiles.values())if(tile)for(const v of new Set(tile.wall)){
+      const [x,y,z]=point(tile.positions,v);
+      if(z>4.5&&z<7){
+        count++;worst=Math.max(worst,Math.abs(Math.hypot(x-x0,y-y0)-radius));
+      }
+    }
+    assert.ok(count>100);
+    return worst;
+  };
+  const before=error(new MaterialBandCore(init).build(request(rows))),after=error(band);
+  t.diagnostic(JSON.stringify({changed,before,after}));
+  assert.ok(changed>0&&after<before/2);
+  assert.ok(after<.125,'silhouette within half a sub-sample');
+  // Retiring a row must also restore its neighbours' interpolation stencils.
+  const drop=[id(6,8,6)],delta=core.apply({...request([]),set:[],drop});
+  const full=new MaterialBandCore(init).build({...request(rows.filter(r=>r[0]!==drop[0])),nativeGapRows:true});
+  for(const [key,tile] of delta.nativeUpdate.tiles)for(const attr of ['positions','wall','normals','tint'])
+    assert.deepEqual(tile?.[attr],full.nativeUpdate.tiles.get(key)?.[attr]);
+});

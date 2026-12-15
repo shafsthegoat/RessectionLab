@@ -19,7 +19,7 @@ export interface MaterialBandInit {
 export interface MaterialBandRequest {nativeFront?:boolean; nativeGapRows?:boolean; uncutQuantumMm?: number; rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
 /** Row edits against the rows of the core's last request (`MaterialBandBuilder`), for the band of `digest`. */
 export type MaterialBandEdit = BandEdit & {digest: string};
-export type MaterialBandResult = BandSurface & {nativeUpdate?:NativeUpdate; headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
+export type MaterialBandResult = BandSurface & {depthMm?:Float32Array; nativeUpdate?:NativeUpdate; headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
 
 /** Labels the band surface draws: brain parenchyma, tumour and vessels. Scalp, bone and the dura have their own
  * layers (and the craniotomy removed them whole), so inside the band they are outside the drawn material. */
@@ -46,6 +46,7 @@ export class MaterialBandCore {
     const result=this.native!.build((s,key)=>{
       this.tissueHeld=this.nativeTissue.get(key)??null;
       const part=this.finish(s,digest,true);
+      if(this.depthIndex)part.depthMm=this.native!.depths(s.positions);
       if(s.positions.length)this.nativeTissue.set(key,this.tissueHeld);
       this.tissueHeld=null;
       return part;
@@ -152,7 +153,7 @@ export class MaterialBandCore {
     if (missing.length) {
       const m = missing.length, mp = new Float32Array(3 * m), mn = new Float32Array(3 * m);
       for (let j = 0; j < m; j++) for (let k = 0; k < 3; k++) { mp[3 * j + k] = positions[3 * missing[j] + k]; mn[3 * j + k] = -normals[3 * missing[j] + k]; }
-      const out = wallTissueAttributes(this.tissueField, mp, mn);
+      const out = wallTissueAttributes(this.tissueField, mp, mn, undefined, undefined, surface.nativeFront);
       for (let j = 0; j < m; j++) {
         const v = missing[j];
         for (let k = 0; k < 3; k++) tint[3 * v + k] = out.tint[3 * j + k];

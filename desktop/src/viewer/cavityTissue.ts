@@ -7,6 +7,7 @@
  * below 10⁻⁴ of a cell), sampled trilinearly just inside the wall (`TISSUE_PROBE_CELLS` along the wall's
  * tissue-side normal) and sharpened about its half level (`TISSUE_EDGE`), so the drawn boundary lies where
  * the smoothed label boundary lies and the transition between two tissues is about 0.4 mm wide.
+ * Native distance fronts keep the unsharpened transition at label resolution.
  * Labels never change, so the smoothed indicators are computed once per 8³-cell block, on demand.
  *
  * Classes: white matter (and tracts, brainstem), grey matter (cortex, deep grey, cerebellum), tumour rim
@@ -48,6 +49,8 @@ export class TissueClassField {
   private readonly classOf: Int8Array;
   private readonly blocks = new Map<number, Float32Array>();
   private readonly kernel: Float32Array;
+  private readonly mass: number;
+  private readonly deeper = new Float32Array(K);
   private readonly radius: number;
   constructor(owner: Uint16Array, shape: readonly [number, number, number], regions: ReadonlyArray<{id: number; name: string; material: string}>) {
     this.owner = owner; this.shape = shape;
@@ -58,7 +61,8 @@ export class TissueClassField {
     this.radius = Math.ceil(3 * TISSUE_SIGMA_CELLS);
     this.kernel = new Float32Array(2 * this.radius + 1);
     for (let i = -this.radius; i <= this.radius; i++) this.kernel[i + this.radius] = Math.exp(-(i * i) / (2 * TISSUE_SIGMA_CELLS ** 2));
-    // Unnormalised on purpose: weights are normalised over the classes present (non-tissue carries none).
+    // The three separable passes use an unnormalised kernel.
+    this.mass = this.kernel.reduce((a, b) => a + b, 0) ** 3;
   }
   /** Smoothed indicators of one block (K values per cell, cell-major). */
   private block(bx: number, by: number, bz: number) {
@@ -113,7 +117,22 @@ export class TissueClassField {
   }
   /** Sharpened, normalised class weights at the wall point `p` with tissue-side unit normal `q` (voxel units);
    * false where no tissue label is near (the caller keeps its fallback). */
-  weights(px: number, py: number, pz: number, qx: number, qy: number, qz: number, out: Float32Array) {
+  weights(px: number, py: number, pz: number, qx: number, qy: number, qz: number, out: Float32Array, nativeFront = false) {
+    if (nativeFront) {
+      // Keep the label field continuous even where the retained side has little support.
+      // A second, deeper probe fades in as the first loses coverage.
+      this.sample(px + TISSUE_PROBE_CELLS*qx, py + TISSUE_PROBE_CELLS*qy, pz + TISSUE_PROBE_CELLS*qz, out);
+      let sum = out.reduce((s, w) => s + w, 0);
+      if (sum < this.mass) {
+        const deeper = this.sample(px + qx, py + qy, pz + qz, this.deeper);
+        const gain = 1 - sum / this.mass;
+        for (let c = 0; c < K; c++) { out[c] += gain * deeper[c]; sum += gain * deeper[c]; }
+        const grey = Math.max(0, .05 * this.mass - sum);
+        out[TISSUE_CLASSES.indexOf('grey')] += grey; sum += grey;
+      }
+      for (let c = 0; c < K; c++) out[c] /= sum;
+      return true;
+    }
     for (const t of [TISSUE_PROBE_CELLS, 1, 1.8]) {
       this.sample(px + t * qx, py + t * qy, pz + t * qz, out);
       let sum = 0;
@@ -139,11 +158,11 @@ export const WALL_TISSUE_LINEAR = TISSUE_CLASSES.map(c => linearOf(WALL_TISSUE_S
 /** Per-vertex tint (linear RGB, 3 per vertex) and tissue weights (white, grey, rim, core: 4 per vertex; vessel
  * is the remainder) of wall vertices; `normals` point into the retained tissue. */
 export function wallTissueAttributes(field: TissueClassField, positions: Float32Array, normals: Float32Array,
-  tint = new Float32Array(positions.length), tissue = new Float32Array(positions.length / 3 * 4)) {
+  tint = new Float32Array(positions.length), tissue = new Float32Array(positions.length / 3 * 4), nativeFront = false) {
   const w = new Float32Array(K), count = positions.length / 3, fallback = TISSUE_CLASSES.indexOf('grey');
   for (let v = 0; v < count; v++) {
     const qx = normals[3 * v], qy = normals[3 * v + 1], qz = normals[3 * v + 2], l = Math.hypot(qx, qy, qz) || 1;
-    if (!field.weights(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2], qx / l, qy / l, qz / l, w)) { w.fill(0); w[fallback] = 1; }
+    if (!field.weights(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2], qx / l, qy / l, qz / l, w, nativeFront)) { w.fill(0); w[fallback] = 1; }
     let r = 0, g = 0, b = 0;
     for (let c = 0; c < K; c++) { const col = WALL_TISSUE_LINEAR[c]; r += w[c] * col[0]; g += w[c] * col[1]; b += w[c] * col[2]; }
     tint[3 * v] = r; tint[3 * v + 1] = g; tint[3 * v + 2] = b;

@@ -3521,7 +3521,7 @@ export class OperativeSourceScene {
       if(!tile)continue;
       const {wall,top}=materialWallGeometry(tile,transport,grid,[...this.outwardVoxel],spacing,this.shape);
       const depth=wall.getAttribute('cavityDepth');
-      if(Number.isFinite(top)&&mb.mouth!==undefined)for(let i=0;i<depth.count;i++)depth.setX(i,depth.getX(i)+(mb.mouth-top)*spacing);
+      if(!tile.depthMm&&Number.isFinite(top)&&mb.mouth!==undefined)for(let i=0;i<depth.count;i++)depth.setX(i,depth.getX(i)+(mb.mouth-top)*spacing);
       const piece=this.piece(wall,layer,this.cavityLayerKinds.get(layer)??'cortex','cavity',new Int32Array(),'brain',mb.wallMaterial,false);
       const mesh=piece.mesh;
       mesh.name='source-cavity-wall';
@@ -4019,11 +4019,12 @@ export class OperativeSourceScene {
   /** Native episodes (viewer/nativeWorld.ts): the existing wall films from the native world's wounds and coagulation.
    * An open wound is an active site at its current position (rate: its outflow); a sealed wound and every coagulated
    * cell (thermal damage integral at or above 1, `coagulationV1`) are stopped sites with the bipolar code, which the
-   * wall finish draws as the blanched, charred coagulated bed (`clotFilm`). Applied to each native cavity tile. */
+   * wall finish draws as the blanched, charred coagulated bed (`clotFilm`). Sample the rim and interior with the same sites. */
   private nativeFilmsKey = '';
   private updateNativeBleeding(view: SurgicalView) {
     const tiles = this.materialBand?.tiles;
-    if (!tiles?.size) return;
+    const rim = this.materialBand?.wall;
+    if (!tiles || !rim) return;
     const started = performance.now();
     const wounds = nativeWounds(view.woundsV1), coag = view.coagulationV1;
     const gravity = view.nativeWorldV1?.gravityRasUnit;
@@ -4034,12 +4035,12 @@ export class OperativeSourceScene {
       const c = coag.keys[i];
       sites.push({point: [Math.floor(c / (ny * nz)), Math.floor(c / nz) % ny, c % nz], active: false, rate: 0, stop: 1});
     }
-    const key = JSON.stringify([sites, gravity, [...tiles.keys()], [...tiles.values()].map(t => t.piece.mesh.id)]);
+    const key = JSON.stringify([sites, gravity, rim.mesh.id, ...Array.from(tiles.values(), t => t.piece.mesh.id)]);
     if (key === this.nativeFilmsKey) return;
     this.nativeFilmsKey = key;
     const down = gravity ? directionToVoxel(gravity as Point3, this.affine) : this.outwardVoxel.map(v => -v);
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    for (const {piece} of tiles.values()) {
+    for (const piece of [rim, ...Array.from(tiles.values(), t => t.piece)]) {
       const g = piece.mesh.geometry, blood = g.getAttribute('bloodFilm') as THREE.BufferAttribute | undefined, clot = g.getAttribute('clotFilm') as THREE.BufferAttribute | undefined;
       if (!blood || !clot) continue;
       const films = bleedingFilms(g.getAttribute('position').array as Float32Array, sites, down, spacing);

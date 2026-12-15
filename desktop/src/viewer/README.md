@@ -1236,10 +1236,29 @@ The binary `pia-clipped-v1` material band uses the posed field gradients already
 0.25 mm samples for lighting. Python distance-row bands shade with the normals of their posed triangles.
 The native front uses its interpolated field normals. At a shared rim the sheet supplies the
 motion but the wall keeps its own normal, the negative gradient of the signed cut in the
-intersected tetrahedron. Inside the cortical opening the native finish reduces diffuse light
-with rest depth in mm and suppresses the coaxial highlight on a facing floor, including
-the clear coat and wet lobe. The final facing-floor colour approaches the diffuse
-component after the clear coat and sheen have been added. A recorded film retains more gloss than dry tissue. No lighting mode moves the geometry or changes the clip. The carved texture still provides
+intersected tetrahedron. A stroke limit can leave a volume of retained samples clamped
+to +1 even though the swept tube reached farther. Reading that sign constraint
+as a precise distance pinned crossings to a row of corners, a toothed
+silhouette against the deeper floor. In native gap mode, for interior cortical
+rows without a pia channel, the display detects a +1 sample with a +1 neighbour
+on each axis. Within one lattice step of that plateau it estimates magnitudes
+from signed occupancy with a separable [1,4,6,4,1] kernel, preserving every
+sample sign. The tile, normals and clip use the same result. A changed sample
+invalidates the neighbouring stencils too. This can shift the crossing along
+its existing edge. It changes neither physical rows nor the grid archive.
+The [shaft regression](nativeRim.test.mjs) bounds silhouette error to half a
+sub-sample and checks incremental edits against fresh builds.
+
+Rim and tiles share a trilinear field of signed rest-space distances to pia
+sampled at cell centres (8 mm search, saturated at that depth if unavailable).
+The native finish interpolates the smoothed class weights without sharpening.
+A deeper tissue probe fades in as label coverage falls. The floor receives
+the lamp's directional diffuse light, with aperture transmission decreasing
+smoothly with depth. Grazing walls receive less fill. The facing floor still
+suppresses the coaxial highlight from sheen, clear coat and the wet lobe.
+Recorded films use the same sites on the rim and interior. The analytic section
+test bounds the change in diffuse linear RGB to 0.01 per 0.01 mm before
+local occlusion, texture and specular. The carved texture still provides
 local obscurance and clips the deeper layers. The renderer links the wall material at opening, before the
 first cut. Both December 12 timing packages carry four removal
 samples per 1 mm cell axis, giving 0.25 mm sample spacing. PTNT_9458 corridor 1 supplies the

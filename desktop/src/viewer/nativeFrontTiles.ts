@@ -22,6 +22,41 @@ const SHIFT=1, SIDE=1<<SHIFT, N=4;
 const zeros=()=>[0,0,0] as Point;
 const point=(c:number,[,ny,nz]:readonly number[]):Point=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
 
+/** A limited stroke can leave a volume of retained samples at the smallest
+ * positive byte. These are sign constraints, not 0.004 mm measurements of
+ * the wall. Interpolating them against deep negative samples pins a crossing
+ * to the retained corner. Reconstruct magnitudes only beside such plateaux.
+ * The 8³ stencil is one 4³ row with a two-sample halo on each side. */
+function clampedFront(front:Int8Array, stencil:Int8Array){
+  const near=new Uint8Array(512);
+  let plateau=false;
+  for(let x=1;x<=6;x++)for(let y=1;y<=6;y++)for(let z=1;z<=6;z++){
+    const i=x*64+y*8+z;
+    // A single planar layer of quantized distances is not a plateau.
+    if(stencil[i]!==1||(stencil[i-1]!==1&&stencil[i+1]!==1)||
+      (stencil[i-8]!==1&&stencil[i+8]!==1)||(stencil[i-64]!==1&&stencil[i+64]!==1))continue;
+    plateau=true;
+    for(let a=i-64;a<=i+64;a+=64)for(let b=a-8;b<=a+8;b+=8)near.fill(1,b-1,b+2);
+  }
+  if(!plateau)return front;
+  const out=front.slice(),w=[1,4,6,4,1];
+  for(let s=0;s<64;s++){
+    const i=(2+(s>>4))*64+(2+((s>>2)&3))*8+2+(s&3);
+    if(!near[i]||!front[s])continue;
+    // Binomial average of the signed occupancy. At a plane the slope of
+    // the Gaussian-smoothed sign is sqrt(2/pi) per sample (63.5 bytes).
+    let sum=0;
+    for(let x=0;x<5;x++)for(let y=0;y<5;y++){
+      const j=i+(x-2)*64+(y-2)*8;
+      sum+=w[x]*w[y]*(Math.sign(stencil[j-2])+4*Math.sign(stencil[j-1])+6*Math.sign(stencil[j])+
+        4*Math.sign(stencil[j+1])+Math.sign(stencil[j+2]));
+    }
+    const d=Math.round(sum*(127/2*Math.sqrt(Math.PI/2)/4096));
+    out[s]=front[s]>0?Math.max(1,d):Math.min(-1,d);
+  }
+  return out;
+}
+
 export class NativeFrontTiles {
   private cells=new Map<number,Cell>();
   private gaps=new Map<number,Map<number,Int8Array>>();
@@ -49,6 +84,29 @@ export class NativeFrontTiles {
       if(!d.some(Boolean)||seen.has(d.join()))continue;
       seen.add(d.join());this.rays.push(d);
     }
+  }
+  // One depth field in rest space for every piece, including tiles retained through a
+  // change of rim. Interpolate signed distances before clamping at the surface.
+  private depthCache=new Map<number,number>();
+  depths(positions:Float32Array){
+    const depth=new Float32Array(positions.length/3),[,ny,nz]=this.base.shape;
+    const spacing=this.base.spacingMm,reach=8/spacing;
+    for(let v=0;v<depth.length;v++){
+      const x=positions[3*v],y=positions[3*v+1],z=positions[3*v+2];
+      const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
+      let d=0;
+      for(let a=i;a<=i+1;a++)for(let b=j;b<=j+1;b++)for(let c=k;c<=k+1;c++){
+        const key=(a*(ny+2)+b)*(nz+2)+c;
+        let h=this.depthCache.get(key);
+        if(h===undefined){
+          h=this.index?.depth(a,b,c,reach)??reach;
+          this.depthCache.set(key,h);
+        }
+        d+=h*(1-Math.abs(x-a))*(1-Math.abs(y-b))*(1-Math.abs(z-c));
+      }
+      depth[v]=Math.max(0,d*spacing);
+    }
+    return depth;
   }
   private update(cell:number,row?:MaterialBoundaryRow){
     if(cell<0){
@@ -82,6 +140,23 @@ export class NativeFrontTiles {
     }else this.cells.delete(cell);
     if(!front&&!old?.front)return;
     this.affected.add(cell);
+  }
+  private interiorFront(cell:number,front:Int8Array){
+    const [x,y,z]=point(cell,this.base.shape),[nx,ny,nz]=this.base.shape;
+    const neighbours=[];
+    let limited=false;
+    for(let a=x-1;a<=x+1;a++)for(let b=y-1;b<=y+1;b++)for(let c=z-1;c<=z+1;c++){
+      const row=a>=0&&a<nx&&b>=0&&b<ny&&c>=0&&c<nz?this.cells.get((a*ny+b)*nz+c):undefined;
+      if(row?.front?.includes(1))limited=true;
+      neighbours.push(row?.front);
+    }
+    if(!limited)return front;
+    const stencil=new Int8Array(512);
+    for(let a=0;a<8;a++)for(let b=0;b<8;b++)for(let c=0;c<8;c++){
+      const row=neighbours[((a+2)>>2)*9+((b+2)>>2)*3+((c+2)>>2)];
+      stencil[64*a+8*b+c]=row?.[((a+2)&3)*16+((b+2)&3)*4+((c+2)&3)]??127;
+    }
+    return clampedFront(front,stencil);
   }
   private mark(cell:number,front:Int8Array|null){
     const [,ny,nz]=this.base.shape;
@@ -130,6 +205,17 @@ export class NativeFrontTiles {
     const [nx,ny,nz]=this.base.shape;
     const {exterior}=openingSteps(this.base.spacingMm,N);
     const candidates=new Set(this.affected);
+    // A changed sign can affect a neighbouring row's reconstructed magnitudes.
+    if(this.gapRows&&this.base.pial)for(const cell of this.affected){
+      if(!this.base.brainLabels?.has(this.base.labels[cell]))continue;
+      const [x,y,z]=point(cell,this.base.shape);
+      for(let a=Math.max(0,x-1);a<=Math.min(nx-1,x+1);a++)
+        for(let b=Math.max(0,y-1);b<=Math.min(ny-1,y+1);b++)
+          for(let c=Math.max(0,z-1);c<=Math.min(nz-1,z+1);c++){
+            const id=(a*ny+b)*nz+c;
+            if(this.cells.get(id)?.front)candidates.add(id);
+          }
+    }
     if(!this.gapRows)for(const cell of this.affected){
       const [x,y,z]=point(cell,this.base.shape);
       for(const [i,j,k] of this.rays){
@@ -146,6 +232,9 @@ export class NativeFrontTiles {
       const row=this.cells.get(cell);
       const gap=this.gaps.get(cell);
       if(gap){this.mark(cell,unionFront(gap.values())!);continue;}
+      if(this.gapRows&&this.base.pial&&row?.sampled&&row.front&&!row.pia){
+        this.mark(cell,this.interiorFront(cell,row.front));continue;
+      }
       if(row?.sampled||!this.rays.length||this.drawn(cell)&&!row?.pia){this.mark(cell,row?.front??null);continue;}
       const p=this.restPia(cell),[x,y,z]=point(cell,this.base.shape);
       let front=row?.front?.slice()??null;
