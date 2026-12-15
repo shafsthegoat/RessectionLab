@@ -7750,6 +7750,13 @@ The next native band may now start in that interval, provided the installed targ
 one awaiting its fence. This leaves the old scene intact and records `queued-band-prefetch`
 when the worker accepts a request. Newer demand still counts as stale immediately.
 
+**Session teardown**
+
+In the first follow-up the native run ended cleanly but the Sandbox restarted its idle
+episode during the terminal harvest. The hidden session now clears the run intent when
+stopping the last native episode and waits for the renderer to finish processing its endpoint
+before teardown. This sends no pause command and changes no measured window or Reset.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

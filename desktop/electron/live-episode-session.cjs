@@ -2119,8 +2119,16 @@ async function sandboxSession(ctx) {
     out.stop = {episodeId: lastRun?.id ?? null, clean: false, error: null};
     if (lastRun?.id) {
       try {
-        await js(`globalThis.__resectionlabEpisode?.stop('Sandbox session ended by the harness')`);
+        if (drain) {
+          await js(`void globalThis.__resectionlabEndSession('Sandbox session ended by the harness').then(
+            ()=>{window.__sandboxSession.endpoint='ready'},err=>{window.__sandboxSession.endpoint=String(err)})`);
+        } else await js(`globalThis.__resectionlabEpisode?.stop('Sandbox session ended by the harness')`);
         await wait(() => js(`window.__episodeHarness.ends.some(e=>e.episodeId===${q(lastRun.id)})`), 'episode end', 90000);
+        if (drain) {
+          await wait(() => js('!!window.__sandboxSession.endpoint'), 'episode endpoint', 90000);
+          const endpoint = await js('window.__sandboxSession.endpoint');
+          if (endpoint !== 'ready') throw new Error(endpoint);
+        }
         out.stop.clean = await js(`(()=>{const e=window.__episodeHarness.ends.find(e=>e.episodeId===${q(lastRun.id)});return !!e&&!e.failure&&e.summary?.status==='stopped'})()`);
       } catch (error) { out.stop.error = String(error.message ?? error).split('\n')[0]; }
     }

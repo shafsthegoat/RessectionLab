@@ -686,7 +686,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     setEpisodeStatus({episodeId:owner.run.id,message:null,behind:false,last:null,paused:false,simulatedS:null});
     lastEnd.current={at:0,clean:true,started:performance.now()};
     // The hidden harness reads the episode's own record (inputs, poses, applied fields, goal ends).
-    if(measure)(globalThis as {__resectionlabEpisode?:EpisodeRun}).__resectionlabEpisode=owner.run;
+    if(measure){
+      const harness=globalThis as {__resectionlabEpisode?:EpisodeRun;__resectionlabEndSession?:(reason:string)=>Promise<void>};
+      harness.__resectionlabEpisode=owner.run;
+      harness.__resectionlabEndSession=async reason=>{
+        if(!ownsEpisode(owner))throw new Error('Session no longer owns its episode');
+        // End without a pause command or a subsequent idle restart. Let the endpoint install.
+        sandboxIntent.current='paused';
+        await stopEpisode(reason);
+      };
+    }
     liveDetail('surgical-episode-start',{episodeId:owner.run.id,stateId:r.view.stateId,at:performance.now()});
     owner.ended=owner.run.run(source.caseHash,backendResult.current?.view.stateId??r.view.stateId,r.practiceEpisode.episodeId).then(summary=>finishEpisode(owner,summary));
     return owner;
