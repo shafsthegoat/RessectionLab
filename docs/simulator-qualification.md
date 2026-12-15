@@ -177,6 +177,9 @@ live caps are unchanged, and physical/physiological RL gates remain open.
 
 ## Sandbox reference cases A to E (frozen December 14, 2026)
 
+For the later readings of A2b, A4a, A4b and E4b and the separate burr and seal comparisons,
+see the [December 15 evidence amendment](#q5-evidence-amendment-december-15).
+
 The [frozen manifest](../manifests/physics-reference-cases-v1.json)
 (`resectionlab.physics-reference-cases.v1`) fixes the fixtures, units, parameters,
 loading and tolerances of the independent reference cases for the Sandbox physics
@@ -678,10 +681,10 @@ An unconverged trace is diagnostic only. None of these cases establishes clinica
 | A1c | held out | NRMSE, shear to γ 0.2 (cortex) | 44.5 % (peak −88 %) | ≤ 20 % | **FAIL** | same | 0.006, 2.9 % | verified (fit) |
 | A1d | none | flat 1 mm needle at 2 mm/s | 243 of 420 ticks unconverged | none | **NOT MEASURED** | 0.5 mm, box half 4 mm (manifest asks 0.125 mm) | invalid baseline | NOT MEASURED |
 | A2a | calibration | modulus, peak stress, gauge strain | 68.93 MPa, 7.013 MPa, 10.17% | ≤ 20%, refinement ≤ 5% | **FAIL** (refinement) | 0.34 mm, two elements through 0.68 mm | 0.19%, 9.19% (both 10.09%) | verified |
-| A2b | held out, not eligible | peak over the 4 mm stroke with deformable backing | 27G 2.857 N, 25G invalid | not gated | **NOT MEASURED** | 0.34 mm sheet mesh, 0.68 mm brain mesh | 78.86% (FAIL), h/2 invalid | verified, weak (porcine) |
+| A2b | held out, not eligible | peak over the 4 mm stroke with deformable backing | 27G 2.857 N, 25G invalid | not gated | **NOT MEASURED** | 0.34 mm sheet mesh, 0.68 mm brain mesh | 78.86% (FAIL), h/2 invalid | Q5 verified seven porcine means and SDs. Tip dimensions and aperture missing |
 | A3 | calibration | modulus, peak stress, gauge strain | 22.23 MPa, 3.945 MPa (+23.27%), 17.71% | ≤ 20% | **FAIL** (strength) | 1 mm, two elements through 2 mm | 0.001%, 1.77% | verified |
-| A4a | calibration (planned) | force and energy in bending | — | ≤ 20 % | **NOT MEASURED** | — | — | design only |
-| A4b | held out | rule failure load | 94.7 N per mm of width | ≤ 20 % | **NOT MEASURED** | closed form | — | verified; width missing, parameter taken from A4b |
+| A4a | calibration (planned) | force and energy in bending | — | ≤ 20 % | **NOT MEASURED** | — | — | Q5 verified Table 2. No paired geometry or elastic bending |
+| A4b | held out | rule failure load | 946.6 N at 10 mm width (+48.4%, consistency only) | ≤ 20 % | **NOT MEASURED** | closed form | — | Q5 verified width. Strength taken from A4b |
 | A5 | none | stack force-depth, flat 2 mm probe | deepest 4.057 mm in scalp, 166 of 380 ticks unconverged | none | **NOT MEASURED** | 0.5 mm, 20 × 20 mm | not run | thicknesses only |
 | B1 | analytic | pre-cut, one bridge, severed | 3.6 N, 1.8 N, < 0.000001 N | ≤ 1% error, ≤ 1% transmission | **PASS** | 0.5 mm, rigid grips | both < 0.000001% | analytic |
 | B2 (a) | fixture | scalpel drawn at 30/45°: bone never through, scalp control through at 5 N | as required | as stated | **PASS** | 1 mm cells, 0.25 mm sub-samples | outcome and kerfs unchanged | grounding verified |
@@ -696,7 +699,7 @@ An unconverged trace is diagnostic only. None of these cases establishes clinica
 | E2 | analytic | bleeding law and bled volume | 0.19 % | ≤ 1 % | **PASS** | law per substep | not applicable | analytic; in vivo NOT MEASURED |
 | E3 | analytic | suction law and drawn volume | 0.000 % | ≤ 1 % | **PASS** | same | not applicable | analytic; device NOT MEASURED |
 | E4a | calibration | burst at full dose, three 35 N groups (Q3; P5a fitted the 1–6 mm group alone) | +4.4, +3.4, −8.9 % | ≤ 20 % | **PASS** | closed form | not applicable | verified |
-| E4b | held out, evaluated twice | burst by calibre (first evaluation +138, −72, −74 %) | +148.9, −70.6, −72.3 % | none: dispersion not readable | **NOT GATEABLE** | closed form | not applicable | verified means; SD not readable |
+| E4b | held out, evaluated twice | burst by calibre (first evaluation +138, −72, −74 %) | +148.9, −70.6, −72.3 % | none without SD | **NOT GATEABLE** | closed form | not applicable | Q5 verified means and absence of group SDs in full text |
 | Indentation | numerical | flat punch and Hertz, 2 → 1 → 0.5 mm | up to 15.96% and 17.90% | ≤ 5% | **FAIL** | box half 10 mm, 500 to 32,000 elements | elastic | analytic |
 
 Of 24 rows including both B2 readings, **11 PASS, 7 FAIL, 5 NOT MEASURED, 1 NOT GATEABLE**.
@@ -704,6 +707,50 @@ One of the seven failures is the non-gating wedge. The separate indentation bloc
 After Q3 (`2ac20e7a`, before Q2) these counts were 10, 8, 5 and 1. Q1 had 10, 9 and 5 with
 E4b classified as FAIL. Q2 changes the B1 result. Dura strength can now be measured, but fails
 the spatial refinement gate. The scalp strength fails the material gate.
+
+#### Q5 evidence amendment, December 15
+
+The [manifest](../manifests/physics-reference-cases-v1.json) records the source tables and locators in
+`q5EvidenceDec15`. The new readings supersede the earlier access notes below. The 24 frozen rows keep
+their counts, splits and tolerances. The three comparisons below are outside those counts pending a
+separate freeze. No parameters changed.
+
+**A2b.** [Figure 2](https://journals.plos.org/plosone/article/figure/image?size=large&id=10.1371/journal.pone.0247346.g002)
+prints the porcine peak means and SDs for 20 punctures per needle type. Cutting means span 0.23–0.42 N,
+pencil points 0.66–1.00 N and the open end reaches 1.63 ± 0.23 N. The [objective experiment](https://doi.org/10.1371/journal.pone.0247346)
+used pinned 40 mm squares. Neither the exact tip dimensions nor the support aperture can be recovered.
+The reported 125–485 µm thickness range excludes the 0.68 mm human proxy. Q1's through-sheet peak
+changed by 24% and 567% under dt/2 and h/2. Q2's backed stroke peak changed by 78.86% under dt/2
+and the finer mesh failed to converge. Neither qualifies as a first evaluation.
+
+**A4a.** [Table 2, p. 2132](https://www.academia.edu/18980905/The_mechanical_properties_of_cranial_bone_The_effect_of_loading_rate_and_cranial_sampling_position)
+gives means and SDs for nine site and rate groups, 60 of 63 beams after slip exclusions. The manifest
+records peak load, shear-corrected modulus, rupture stress, work per volume and strain rate. One frontal
+trace at 2.5 m/s went off scale for rupture stress and work density. Table 3 groups thickness by skull.
+The simulator lacks elastic bending and the paired geometry needed to compare force and work.
+
+**A4b.** The [beam preparation and results](https://pmc.ncbi.nlm.nih.gov/articles/PMC8167104/)
+give width b = 10 mm, span L = 13 mm and pooled temporal thickness t = 4.34 mm. With σ = 98 N/mm²,
+2σbt²/(3L) gives 946.61 N against the 2.5 m/s temporal median 638 N (IQR 519 N, n = 14).
+This +48.37% difference is a consistency check only. The strength is the same study's all-site
+median at 2.5 m/s, and the thickness pools all three rates. The held-out label conveys no independence here.
+
+**E4b.** [Table 1 and Results, p. 1229](https://www.academia.edu/105694790/Comparison_of_ultrasonic_energy_bipolar_thermal_energy_and_vascular_clips_for_the_hemostasis_of_small_medium_and_large_sized_arteries)
+give the three EBVS means and comparison p-values. Neither group SDs nor individual pressures are printed.
+Table 2 concerns thermal spread. The two historical evaluations stand.
+
+| Separate comparison | Verified reference | Simulator response |
+| --- | --- | --- |
+| [E-Caiman-OD1-2](https://pmc.ncbi.nlm.nih.gov/articles/PMC4029388/), Table 1 | Bovine uterine arteries, 1–2 mm outer diameter (OD), mean OD 1.9 ± 0.3 mm, n = 85. Peak at wall leak or seal burst 1015 ± 536 mmHg | First evaluation at full seal, 419.1 mmHg (−595.9 mmHg, **−58.7%**) |
+| [D-temporal-climb-20deg](https://pmc.ncbi.nlm.nih.gov/articles/PMC3761064/), Table A1 | Human temporal cortex, 5 mm fluted burr, 20° to surface, 80,000 rpm, 2 mm/s, 1 mm depth. Mean resultant after full engagement 1.01 ± 0.294 N over eight trials | NOT MEASURED. Axial peak thrust cannot supply the mean resultant. Irrigation flow is unspecified |
+| [D-flood-grinding-stroke5](https://pmc.ncbi.nlm.nih.gov/articles/PMC4108487/), Figs. 3–4 and Results | Bovine cortex under 22 °C flood, five 100 µm strokes. Higher of two sensors 530 µm below the initial surface at 5 Hz, shifted to start at 20 °C. Final peak 27.8 ± 0.9 °C over four tests | NOT MEASURED. Turnaround timing is unspecified. The 30 µm final clearance and cooling require a matched run |
+
+The Caiman 5 prototype used opposing electrodes on a 5 mm laparoscopic instrument and one feedback-controlled
+Lektrafuse activation before division. The 150 W rating describes generator capacity. Delivered power and
+duration for this group are unknown. The 3.9 s average belongs to the in vivo experiment. The native
+`full_dose_burst_mmhg(1.9)` check (build `2406f9fe`) takes the mean flattened OD as lumen diameter,
+so r = 0.95 mm in P = S/r with Q3's E4a-only S = 0.0530847 N/mm. This tests a single full-seal pressure
+at the mean diameter. Individual lumen radii, thermal dose and sub-millimetre cortical performance remain unknown.
 
 #### Q2 solver and contact measurements
 
@@ -978,7 +1025,8 @@ The Q2 measurements above supersede the earlier tension, contact and bridge resu
   Options: (1) a contact-row area integral independent of the sub-sample count (the row force is pressure × the row's
   own area); (2) mortar or segment contact; (3) a finer region around the tool only.
 
-**Not gated and why.** A1d and A5 have NOT MEASURED references. A2b is not eligible until per-needle means and tip
+**Not gated and why (Q1, before the [Q5 readings](#q5-evidence-amendment-december-15)).**
+A1d and A5 have NOT MEASURED references. A2b is not eligible until per-needle means and tip
 geometry exist. A4a's values were never read. For A4b the specimen width is not in the manifest; the rule gives
 94.7 N per mm of width (the 638 N temporal median would need 6.7 mm). The rule's 98 MPa bending strength is also A4b's
 own 2.5 m/s median, so A4b is no longer independent of that parameter. Elastic skull bending is not represented, since

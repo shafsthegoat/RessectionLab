@@ -5468,6 +5468,116 @@
    "date": "2026-12-14",
    "summary": "B1 now uses the specified rigid end blocks. Impose axial displacement on the two bridge faces, leaving transverse contraction free with symmetry pins on each bridge. The earlier soft blocks inflated the pre-cut force by 2.36 %. B2 uses interpretation (a), the scalpel drawn in its plane at 30 and 45 degrees. Keep (b), the literal wedge across the width, as a non-gating variant.",
    "status": "Owner-approved fixture clarification. Reference loads, material inputs, tolerances and splits are unchanged."
+  },
+  {
+   "id": "q5EvidenceDec15",
+   "date": "2026-12-15",
+   "summary": "Full texts and figure labels resolve missing reference statistics and geometry. This supplements the December 14 access notes, NOT READ entries and diagnoses. No case, split, gate, parameter or earlier evaluation changed. The three named comparisons are outside the frozen counts and have no gate.",
+   "A2b": {
+    "source": "utsumi2021",
+    "locator": "Objective experiments, Fig. 1b, Fig. 2 lower panel (orange PDM columns only), Discussion on thickness",
+    "url": "https://journals.plos.org/plosone/article/figure/image?size=large&id=10.1371/journal.pone.0247346.g002",
+    "sourceQuote": "Peak force (N) (±SD)",
+    "evidence": "verified-from-source",
+    "fixture": "20 punctures per type, 40 x 40 mm pinned porcine spinal dura-arachnoid, 90 degrees at 200 mm/min. Reported thickness range 125-485 um. These are printed peak statistics, distinct from the largest force drop and the film results.",
+    "layout": ["manufacturer", "gauge", "tip", "meanPeak_N", "sdPeak_N"],
+    "peaks": [
+     ["Unisis", 27, "cutting", 0.23, 0.03],
+     ["Unisis", 25, "cutting", 0.25, 0.04],
+     ["B. Braun", 25, "cutting", 0.42, 0.06],
+     ["Unisis", 27, "pencil-point", 0.66, 0.11],
+     ["Unisis", 25, "pencil-point", 0.70, 0.10],
+     ["B. Braun", 25, "pencil-point", 1.00, 0.20],
+     ["Dr. Japan", 25, "open-end", 1.63, 0.23]
+    ],
+    "status": "NOT MEASURED. Held out. Exact tip dimensions by needle and the support aperture are missing. The round tips, 0.68 mm human sheet, 10 mm opening and brain backing are proxies. Q1 refinement changed the peak by 23.88% (dt/2) and 566.57% (h/2). Q2 changed the stroke peak by 78.86% (dt/2) and failed to converge at h/2. No eligible evaluation."
+   },
+   "A4a": {
+    "source": "motherway2009",
+    "url": "https://www.academia.edu/18980905/The_mechanical_properties_of_cranial_bone_The_effect_of_loading_rate_and_cranial_sampling_position",
+    "locator": "Author copy, sections 2.1-2.4, Eq. 3 and Table 2 p. 2132 including footnote a",
+    "sourceQuote": "Calculated mechanical properties of human cranial bone in three-point bending. Standard deviation in parentheses.",
+    "evidence": "verified-from-source",
+    "fixture": "Thawed 60 x 10 mm human cranial beams, epoxy ends, effective span 30 mm, support radius 4 mm, impactor radius 6 mm. Three of 63 slipped and were excluded.",
+    "layout": ["site", "speed_m_s", "n", "maxForce_N", "E_GPa", "ruptureStress_MPa", "U0_kN_m_per_m3", "strainRate_per_s"],
+    "statistics": "Each pair is [mean, SD]. RP and LP are right and left parietal, F frontal. E includes the shear correction. U0 is work to failure divided by volume. At F 2.5 m/s one off-scale trace is excluded from rupture stress and U0 (n = 4 for those two values).",
+    "rows": [
+     ["RP", 0.5, 8, [734.6, 323.7], [10.33, 7.04], [84.50, 27.37], [105.53, 47.41], [21.09, 4.89]],
+     ["RP", 1, 9, [793.7, 378.6], [9.44, 5.98], [82.98, 25.46], [99.45, 49.21], [30.83, 8.02]],
+     ["RP", 2.5, 9, [1161.9, 565.1], [12.80, 5.50], [123.12, 43.53], [153.61, 73.58], [109.43, 29.17]],
+     ["LP", 0.5, 6, [721.7, 379.3], [5.70, 1.73], [82.13, 26.33], [106.93, 52.79], [20.85, 10.16]],
+     ["LP", 1, 6, [584.3, 243.5], [17.69, 13.37], [78.15, 18.31], [76.06, 36.42], [26.00, 8.50]],
+     ["LP", 2.5, 8, [1228.6, 461.8], [18.12, 14.36], [133.61, 55.03], [198.37, 149.11], [106.70, 29.15]],
+     ["F", 0.5, 4, [1062.3, 275.6], [4.35, 1.71], [90.80, 13.34], [182.70, 47.84], [21.77, 5.69]],
+     ["F", 1, 5, [1035.7, 461.7], [4.87, 1.93], [102.60, 36.20], [193.19, 91.30], [26.28, 6.64]],
+     ["F", 2.5, 5, [1315.9, 643.8], [16.34, 10.18], [126.91, 48.76], [138.66, 42.76], [103.98, 18.85]]
+    ],
+    "status": "Planned calibration evidence only. Simulator response NOT MEASURED. Table 3 thicknesses by skull are unpaired with Table 2, and rigid bone cannot supply elastic bending work."
+   },
+   "A4b": {
+    "source": "zwirner2021dynamic",
+    "locator": "Methods, beam preparation before allocation to velocity groups, drop tower setup and Results (Fig. 2 and pooled thickness)",
+    "sourceQuote": "The samples were cut into beams with a uniform width of 10 mm",
+    "evidence": "verified-from-source",
+    "width_mm": 10,
+    "consistencyCheck": "2 sigma b t^2 / (3 span) = 946.61 N with sigma 98 N/mm^2, b 10 mm, pooled temporal t 4.34 mm and span 13 mm. +48.37% against the temporal 2.5 m/s median 638 N (IQR 519 N, n = 14).",
+    "status": "NOT MEASURED for independent qualification. Held-out designation retained. The 98 MPa strength comes from this study's all-site median at 2.5 m/s and thickness is pooled across rates. No paired prediction or elastic bending response."
+   },
+   "E4b": {
+    "source": "harold2003",
+    "url": "https://www.academia.edu/105694790/Comparison_of_ultrasonic_energy_bipolar_thermal_energy_and_vascular_clips_for_the_hemostasis_of_small_medium_and_large_sized_arteries",
+    "locator": "Author copy p. 1229, Table 1 EBVS row and Results",
+    "sourceQuote": "Mean burst pressure (mmHg) based on vessel size",
+    "evidence": "verified-from-source",
+    "dispersion": "NOT GATEABLE. Full text confirms means 128, 601 and 442 mmHg (16 per size) but gives no group SDs or individual pressures. The p-values compare devices. Table 2 measures thermal spread. Neither supplies the missing dispersion.",
+    "evaluations": 2
+   },
+   "comparisons": {
+    "E-Caiman-OD1-2": {
+     "doi": "10.1186/1750-1164-7-15",
+     "pmcid": "PMC4029388",
+     "locator": "Methods on the EBVS system and ex vivo burst testing, Table 1 OD small",
+     "sourceQuote": "OD small (n = 85)",
+     "evidence": "verified-from-source",
+     "fixture": "Bovine uterine arteries at 25-37 C, OD assessed approximately flat. Methods report freezing and thawing, Results say unfrozen. First-generation Caiman 5 prototype (5 mm laparoscopic instrument, opposing electrodes), Lektrafuse feedback, one activation then division. 150 W is generator capability. Ex vivo delivered power, duration and electrode width are unreported. The 3.9 s mean is in vivo.",
+     "endpoint": "Water at 15 or 47 mL/min by needle size, at least 5 mm from seal. Maximum pressure at wall leak or seal burst.",
+     "n": 85,
+     "outerDiameter_mm": {"range": [1, 2], "mean": 1.9, "sd": 0.3},
+     "burst_mmHg": {"mean": 1015, "sd": 536},
+     "firstEvaluation": {
+      "method": "tests/test_physics_fluid.py full_dose_burst_mmhg(1.9), q3SealDec14 unchanged, S = 0.0530847 N/mm from E4a only. Assume full seal and substitute the measured mean OD for lumen diameter. P = S / 0.95 mm. This is one prediction at the group mean, without modelling thermal delivery or averaging individual predictions.",
+      "buildSha256": "2406f9fe38ada37b5d108b0b8f061b1ee86816bf999d327a493789e886b82909",
+      "prediction_mmHg": 419.124,
+      "signedError_mmHg": -595.876,
+      "signedError_percent": -58.707,
+      "status": "Unfrozen comparison only. No fit or gate. Sub-mm cortical sealing remains NOT MEASURED."
+     }
+    },
+    "D-temporal-climb-20deg": {
+     "doi": "10.1097/MAO.0b013e318291c76b",
+     "pmcid": "PMC3761064",
+     "locator": "Methods, drill angle experiment and force analysis, Appendix Table A1, 20 degrees",
+     "sourceQuote": "Mean (Std) 1.01 (0.294)",
+     "evidence": "verified-from-source",
+     "fixture": "Defrosted formalin-fixed human temporal cortex potted in urethane. Climb milling with 5 mm fluted burr at 20 degrees to the surface, 80000 rpm, 2 mm/s, 1 mm depth. Irrigation flow unreported.",
+     "endpoint": "Mean resultant force magnitude after full engagement, entry transient excluded. Do not use axial thrust, peak force or the separate Table A2 series.",
+     "trials": 8,
+     "force_N": {"mean": 1.01, "sd": 0.294},
+     "simulatorResponse": "NOT MEASURED. Unfrozen, no matched resultant-force run."
+    },
+    "D-flood-grinding-stroke5": {
+     "doi": "10.1055/s-0034-1368098",
+     "pmcid": "PMC4108487",
+     "locator": "Methods, Figs. 2-4 and Results, flood condition",
+     "sourceQuote": "The peak temperature (mean ± standard deviation) was highest for flood irrigation (27.8 ± 0.9°C).",
+     "evidence": "verified-from-source",
+     "fixture": "Bovine femoral cortex 25 x 25 x 4 mm, 3 mm TN30MCD diamond burr at 30 degrees, 70000 rpm, 90 mm/min. Five alternating strokes starting in reverse, 100 um each. Continuous flood at about 800 mL/h and 22 C.",
+     "endpoint": "Higher of two K thermocouple responses under the path at 5 Hz, peak on stroke five. Middle holes 5 mm apart, 530 um below initial surface, nominal final clearance 30 um. Profiles shifted to start at 20 C. Report absolute shifted temperature.",
+     "tests": 4,
+     "peak_C": {"mean": 27.8, "sd": 0.9},
+     "simulatorResponse": "NOT MEASURED. Unfrozen. Stroke turnaround timing is unspecified. No matched cooling or sensor run at this clearance."
+    }
+   }
   }
  ]
 }

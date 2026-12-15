@@ -755,6 +755,9 @@ def events(trace, tops):
     return contact, out
 
 
+Q5_EVIDENCE = next(a for a in MANIFEST['amendments'] if a.get('id') == 'q5EvidenceDec15')
+
+
 def a2b_case(fast=False):
     case = CASES['A2b']
     t0 = time.time()
@@ -817,20 +820,17 @@ def a2b_case(fast=False):
                    'firstRupture': r['first'], 'ruptures': len(r['events']), 'unconvergedTicks': r['unconvergedTicks'],
                    'forceDepth': [[round(x[0], 3), round(x[1], 5)] for x in r['trace'][::2]]} for g, r in rows.items()}
     return record('A2b', metric='peak force over the 4 mm insertion (NOT GATED)', value=round(base['peakN'], 4),
-                  gate='<= 20 % per needle once per-needle means exist', status=NM,
-                  reason=(f'NOT GATED (manifest: not eligible until per-needle means and tip geometry are extracted; '
-                          f'porcine spinal, not human cranial). Blunt round tips of the 27G and 25G outer radii on a '
+                  gate='<= 20 % per needle (ineligible)', status=NM,
+                  reason=(f'Fig. 2 gives seven porcine spinal peak means and SDs. Exact tip dimensions are missing. '
+                          f'Blunt round tips of the 27G and 25G outer radii on a '
                           f'{thickness} mm human-parameter dura (E 70 MPa, puncture 7 MPa, tear 0.11) pinned over a '
                           f'{opening:g} mm opening filled with deformable brain. All solves converged: {valid}. '
                           f'Peaks from failed runs are diagnostic only. Peak over the full stroke '
                           f'27G {rows["27G"]["peakN"]:.3f} N, 25G {rows["25G"]["peakN"]:.3f} N. '
                           f'First rupture peaks {rows["27G"]["peakBeforeRuptureN"]:.3f} and '
-                          f'{rows["25G"]["peakBeforeRuptureN"]:.3f} N '
-                          f'against the paper\'s per-needle maxima {ref["pencilPointNeedles_PDM_N"]} N (pencil point) '
-                          f'and {ref["cuttingNeedles_PDM_N"]} N (cutting); the same sheet with the scalp\'s parameters '
-                          f'{swap["peakN"]:.3f} N. MISSING: needle tip geometry (pencil-point and cutting '
-                          f'bevels are not in the tool set), per-needle means, porcine dura parameters, the opening'),
-                  response=summary, reference=ref,
+                          f'{rows["25G"]["peakBeforeRuptureN"]:.3f} N. Scalp parameter swap {swap["peakN"]:.3f} N. '
+                          f'Porcine material parameters and the support aperture are also unknown.'),
+                  response=summary, reference={**ref, 'perNeedle': Q5_EVIDENCE['A2b']},
                   seriesCheck=[layer_series(e, d) for e, d in [(1000., .1), (70e6, .1), (70e6, -.1)]],
                   resolution={'softLawRevision': 4, 'contactLawRevision': PROBE_CONTACT_REVISION,
                               'element_mm': thickness / 2, 'elementsThroughThickness': 2, 'elements': base['elements'],
@@ -844,7 +844,7 @@ def a2b_case(fast=False):
                               physics_world.LAYER_PARAMETERS['dura'].items() if k in ('youngPa', 'tensileTearStrain')]
                   + [{'name': 'dura punctureStrengthMPa', 'value': physics_world.CUTTING_PARAMETERS['dura']['punctureStrengthMPa'][0],
                       'evidence': physics_world.CUTTING_PARAMETERS['dura']['punctureStrengthMPa'][1]}],
-                  dispersion='range over needle types wider than 20 %; per-needle SD not extracted',
+                  dispersion='Fig. 2 PDM peak SD in N for each needle in reference.perNeedle.peaks',
                   seconds=round(time.time() - t0, 1), converged=valid,
                   swapScalpParameters={'unconvergedTicks': swap['unconvergedTicks'],
                                        'peakN': round(swap['peakN'], 5), 'peakBeforeFirstRuptureN': round(swap['peakBeforeRuptureN'], 5),
@@ -1085,29 +1085,29 @@ def a5_case(fast=False):
 # =====================================================================================================================
 
 def a4_cases(fast=False):
-    a4a, a4b = CASES['A4a'], CASES['A4b']
+    a4a, a4b = Q5_EVIDENCE['A4a'], CASES['A4b']
     sigma, why = physics_world.CUTTING_PARAMETERS['bone']['bendingStrengthMPa']
     out = [record('A4a', metric='maximum force and energy in three-point bending', value=None, gate='<= 20 %',
-                  status=NM, reason='reference values NOT MEASURED (Motherway 2009 numbers were not read); the '
-                                    'elastic bending response is NOT REPRESENTED (bone is rigid until a failure '
-                                    'rule removes it)',
+                  status=NM, reason=a4a['status'], reference=a4a, referenceEvidence=a4a['evidence'],
                   refinement={'keyOutput': 'none', 'status': 'NOT APPLICABLE', 'note': 'nothing to refine'},
-                  dispersion='NOT MEASURED', converged=None)]
+                  dispersion=a4a['statistics'], converged=None)]
     geometry = a4b['geometry']
     span = float(re.search(r'span ([\d.]+) mm', geometry['tool'])[1])
     t = float(re.search(r'temporal median ([\d.]+) mm', geometry['specimen'])[1])
     per_width = 2. * sigma * t * t / (3. * span)          # F = 2 sigma b t^2 / (3 S): sigma = M c / I at mid-span
     ref = a4b['reference']['values']['Fmax_N_2.5mps_temporal']
+    width = Q5_EVIDENCE['A4b']['width_mm']
+    load = per_width * width
+    error = pct(load, ref['median'])
     out.append(record('A4b', metric='failure load of the bending-strength rule against the median Fmax',
                       value=None, gate='<= 20 %', status=NM,
-                      reason=(f'NOT MEASURED: (1) the specimen width is not in the manifest, so the rule gives only '
-                              f'{per_width:.1f} N per mm of width (sigma {sigma} MPa, temporal t {t} mm, span {span} mm; '
-                              f'the 2.5 m/s temporal median {ref["median"]} N would need b = {ref["median"] / per_width:.1f} mm); '
-                              f'(2) the rule\'s bending strength is A4b\'s own 2.5 m/s median ("{why[:60]}..."), so A4b '
-                              f'is no longer independent of the parameter; (3) elastic bending is NOT REPRESENTED '
-                              f'(rigid bone)'),
-                      response={'ruleFailureLoadNPerMmWidth': round(per_width, 2)},
-                      reference={'Fmax_N_2.5mps_temporal': ref,
+                      reason=(f'Consistency only: {load:.2f} N ({error:+.2f}% vs temporal median {ref["median"]} N). '
+                              f'The {sigma:g} MPa strength comes from A4b itself at 2.5 m/s. Temporal thickness '
+                              f'{t} mm pools all rates. Rigid bone has no elastic bending response.'),
+                      response={'ruleFailureLoadNPerMmWidth': round(per_width, 2),
+                                'consistencyOnly': {'loadN': load, 'signedErrorPercent': error}},
+                      reference={'widthMm': width, 'spanMm': span, 'pooledTemporalThicknessMm': t,
+                                 'Fmax_N_2.5mps_temporal': ref,
                                  'bendingStrength_MPa': a4b['reference']['values']['bendingStrength_MPa_at_2.5_3.0_3.5mps']},
                       refinement={'keyOutput': 'closed form', 'status': 'NOT APPLICABLE',
                                   'note': 'the rule is evaluated in closed form for the specimen; no world run'},
@@ -1591,9 +1591,9 @@ def e_cases(fast=False):
     if held:
         errors = [float(r[4]) for r in held]
         out.append(record('E4b', metric='burst pressure error by calibre group (held out, second evaluation)',
-                          value=max(abs(e) for e in errors), gate='none: dispersion not readable (comparison only)',
+                          value=max(abs(e) for e in errors), gate='none: SD not reported (comparison only)',
                           status=NG,
-                          reason=('comparison, not a gate (no standard deviation readable; the EBVS means rise and then '
+                          reason=('comparison only (Table 1 omits group SDs. The EBVS means rise and then '
                                   'fall with calibre, which no monotone calibre law follows): ' +
                                   '; '.join(f'{r[0]} ({r[1]} mm) {float(r[2]):.1f} against {r[3]} mmHg ({r[4]} %)'
                                             for r in held) + '; first evaluation +138, -72, -74 %'),
@@ -1601,8 +1601,7 @@ def e_cases(fast=False):
                           resolution={'dt_s': 1 / 40., 'cell_mm': 1.},
                           refinement={'keyOutput': 'burst pressure', 'status': 'NOT APPLICABLE',
                                       'note': 'closed-form Laplace burst of the declared calibre'},
-                          dispersion='standard deviations NOT READ (Harold 2003 full text not accessible; abstract '
-                                     'gives means only)',
+                          dispersion=Q5_EVIDENCE['E4b']['dispersion'],
                           seconds=0., converged=True))
     return out
 
