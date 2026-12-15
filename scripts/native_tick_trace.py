@@ -39,6 +39,11 @@ CG, rounds, iterations, elements, pieces, nodes, active contacts, whether the re
 (never state); ``--restore-at T`` snapshots the world after tick T and continues the log in a fresh world restored
 from that snapshot; ``--repeat N`` replays N times and reports the per-statistic medians.
 
+For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` selects soft revision 2, revision 2
+with Ogden brain, or revision 4 with Ogden brain, respectively. Each override also runs with a different worker count,
+opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
+and expectations are left alone.
+
 Scenarios run on a fork of the package's saved state, as ``tests/test_surgical_episode_tool_matrix.py`` opens it:
 ``idle`` advances with empty hands; ``cut`` (a prepared start with ``registered-site.json`` beside it) activates
 the CUSA at its stand-off, cuts 2 mm into the registered site at 1 mm/s, deactivates and idles.
@@ -46,6 +51,7 @@ the CUSA at its stand-off, cuts 2 mm into the registered site at 1 mm/s, deactiv
 from __future__ import annotations
 
 import argparse
+import math
 import json
 import statistics
 import sys
@@ -295,15 +301,21 @@ def archive_sections(data):
     return out
 
 
-def expected_final(recording):
+def expectation_path(recording, override):
+    return Path(recording) / (f'expected-{override}.json' if override else 'expected.json')
+
+
+def expected_final(recording, override=None):
     """The digest and sections a replay of ``recording`` must end on: the last rebaseline (``expected.json``, written by
     ``--rebaseline`` when a declared change of the physics changes the session) or else the recorded final state."""
     recording = Path(recording)
     meta = json.loads((recording / 'recording.json').read_text())
-    expected = recording / 'expected.json'
+    expected = expectation_path(recording, override)
     if expected.exists():
         entry = json.loads(expected.read_text())['baselines'][-1]
         return entry['digest'], entry['sections'], 'rebaseline ' + entry['commit']
+    if override:
+        return None, {}, 'no expectation yet for ' + override
     return meta['finalDigest'], archive_sections((recording / 'final.bin').read_bytes()), 'recorded'
 
 
@@ -342,7 +354,67 @@ def situation(world, removed):
     return ('hold/' if hold else 'none/') + other, hands
 
 
-def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True):
+def override_start(original, inputs, meta, override):
+    """Recreate a zero-tick baseline with the new scene and fresh constitutive state.
+
+    Carry forward the recorded grid (including owners), hands and other families.
+    Re-prime iff the recording already had active elements. A linear-law history
+    cannot be read as Gauss-point stresses. Never modify a recording in place.
+    """
+    import struct
+    from resectionlab import physics_world
+    native = physics_world.module()
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers'):
+        raise ValueError('unknown law override')
+    if original.ticks:
+        raise ValueError('law override requires a zero-tick recording')
+    if override == 'rotation':
+        original.soft.set_parameters({'lawRevision': 2})
+        return None, original.snapshot()
+    primed = any(len(original.soft.nodes(name)['u']) for name in original.soft.regions)
+    regions = inputs[5]['regions']
+    index = next(i for i, r in enumerate(regions) if r['name'] == 'brain')
+    regions[index] = physics_world.ogden_brain(regions[index], inputs[2])
+    scene = native.Scene(*inputs)
+    world = native.World(scene, meta['hands'], float(meta['rateHz']))
+    world.soft.set_parameters({**original.soft.parameters, 'lawRevision': 4 if override == 'ogden-1-layers' else 2})
+
+    # Parse only the tagged envelope (world.cpp). The binding validates
+    # original before this operation and validates the new archive on restore.
+    def split(data):
+        def section(at):
+            n, = struct.unpack_from('<Q', data, at)
+            tag = data[at+8:at+8+n].decode()
+            size, = struct.unpack_from('<Q', data, at+12+n)
+            return tag, at+20+n, at+20+n+size
+
+        _, _, header = section(12)
+        _, _, clock = section(header)
+        _, _, hands = section(clock)
+        tag, body, end = section(hands)
+        if tag != 'families' or end != len(data):
+            raise ValueError('unexpected native archive')
+        blocks = {}
+        at = body + 8
+        while at < end:
+            name, _, stop = section(at)
+            blocks[name] = data[at:stop]
+            at = stop
+        return data[:header], data[header:body-8], data[body:body+8], blocks
+
+    prefix, _, _, new = split(world.snapshot())
+    _, middle, count, old = split(original.snapshot())
+    if 'soft' not in old:
+        raise ValueError('recording has no soft region')
+    old['soft'] = new['soft']
+    body = count + b''.join(old.values())
+    world.restore(prefix + middle + struct.pack('<Q', len(body)) + body)
+    if primed:
+        world.prime()
+    return scene, world.snapshot()
+
+
+def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None):
     """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
     import pickle
     import time
@@ -368,6 +440,11 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         return world
 
     world = fresh(baseline)
+    if override:
+        changed_scene, baseline = override_start(world, inputs, meta, override)
+        if changed_scene is not None:
+            scene = changed_scene
+        world = fresh(baseline)
     by_revision = {}
     for revision, seq, command in meta['log']:
         by_revision.setdefault(int(revision), []).append((int(seq), command))
@@ -390,7 +467,10 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         if stopped or revision == int(meta['revision']):
             break
         if restore_at is not None and revision == int(restore_at):
-            world = fresh(world.snapshot())
+            snapshot = world.snapshot()
+            world = fresh(snapshot)
+            if override and world.snapshot() != snapshot:
+                raise SystemExit(f'law override restore changed state at tick {revision}')
             full = True
         result, ms = world.tick_timed(publication, revision + 1, full)
         publication.take()
@@ -409,6 +489,11 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                 rep = world.soft.report(name)
                 soft.append({'region': name, 'solved': rep['solved'], 'atRest': rep['rounds'] == 0,
                              'converged': rep['converged'], 'rounds': rep['rounds'],
+                             'materialLaw': rep['materialLaw'], 'corrections': rep['rotationIterations'],
+                             'invalidTrials': rep['invalidTrials'], 'backtracks': rep['backtracks'],
+                             'layerRows': rep['layerRows'],
+                             'residual': rep['residual'] if math.isfinite(rep['residual']) else None,
+                             'trialRounds': rep['trialRounds'], 'trialIterations': rep['trialIterations'],
                              'iterations': rep['totalIterations'], 'roundIterations': rep['roundIterations'],
                              'levels': rep['levels'], 'historyUsed': rep['historyUsed'],
                              'initialResidual': rep['initialResidual'], 'elements': rep['elements'],
@@ -451,6 +536,23 @@ def summarize_replay(ticks):
         entry = {'ticks': len(rows), 'tickMs': _stats([r['ms']['tickMs'] for r in rows]),
                  'families': {f: _stats([r['ms'].get(f, 0.) for r in rows]) for f in families},
                  'over25ms': sum(1 for r in rows if r['ms']['tickMs'] > 25.)}
+        entry['iterationsPerTick'] = {key: _stats([sum(x[key] for x in r.get('soft', ())) for r in rows])
+                                      for key in ('rounds', 'iterations', 'corrections', 'backtracks', 'invalidTrials',
+                                                  'trialRounds', 'trialIterations')}
+        entry['unconvergedTicks'] = sum(any(not x['converged'] for x in r.get('soft', ())) for r in rows)
+        # Attribute slow ticks by the largest measured family, then the largest
+        # measured soft stage. These are timing observations, not causal claims.
+        slow = {}
+        for r in rows:
+            if r['ms']['tickMs'] <= 25:
+                continue
+            dominant = max(families, key=lambda key: r['ms'].get(key, 0.))
+            if dominant == 'soft' and r.get('soft'):
+                parts = {k: sum(x['ms'][k] for x in r['soft']) for k in ('topology', 'setup', 'project', 'cg')}
+                parts['other'] = r['ms']['soft'] - sum(parts.values())
+                dominant += '/' + max(parts, key=parts.get)
+            slow[dominant] = slow.get(dominant, 0) + 1
+        entry['over25Dominant'] = slow
         regions = {}
         for r in rows:
             for rep in r.get('soft', ()):
@@ -466,11 +568,11 @@ def summarize_replay(ticks):
     return out
 
 
-def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None):
+def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None):
     runs = []
-    digest_expected, sections_expected, source = expected_final(recording)
+    digest_expected, sections_expected, source = expected_final(recording, override)
     for _ in range(max(1, repeat)):
-        ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at)
+        ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override)
         sections = archive_sections(final)
         ok, differing, extra = compare_sections(sections_expected, sections)
         runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks), 'sections': sections,
@@ -486,6 +588,20 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None)
               'exactDigest': all(r['digest'] == digest_expected for r in runs),
               'differingSections': sorted({k for r in runs for k in r['differing']}),
               'extraSections': sorted({k for r in runs for k in r['extra']})}
+    if override:
+        report['lawOverride'] = override
+        # Always compare full bytes across a second execution configuration.
+        # A new expectation is only written after this independent replay.
+        check_workers = 2 if workers != 2 else 4
+        boundary = len(ticks) // 2
+        _, other, _, _ = replay_once(recording, check_workers, not permute, boundary, detail=False, override=override)
+        report['determinism'] = dict(workers=check_workers, permute=not permute, restoreAt=boundary,
+                                     digest=other, identical=all(other == r['digest'] for r in runs))
+        if not report['determinism']['identical']:
+            report['matches'] = False
+            rebaseline = None
+        else:
+            report['matches'] = digest_expected is None or report['exactDigest']
     if rebaseline is not None:
         import datetime
         import subprocess
@@ -495,7 +611,7 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None)
                                     capture_output=True, text=True).stdout.strip())
         if len({r['digest'] for r in runs}) != 1:
             raise SystemExit('--rebaseline: the replays disagree; nothing written')
-        path = Path(recording) / 'expected.json'
+        path = expectation_path(recording, override)
         book = json.loads(path.read_text()) if path.exists() else {
             'schema': 'resectionlab.native-replay-expected.v1',
             'baselines': [{'commit': 'recorded', 'digest': recorded, 'reason': 'the app session as recorded',
@@ -546,16 +662,19 @@ def main(argv=None):
     parser.add_argument('--restore-at', type=int, default=None,
                         help='--replay: snapshot after this tick and continue in a fresh world restored from it')
     parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers'),
+                        help='replay the zero-tick start under a different law, check reordered workers and restore, '
+                             'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,
                         help='--replay: a declared change of the physics changed the session; append the replayed final '
                              'state (digest, sections, commit id, reason) to RECORDING/expected.json beside the recorded '
                              'one, and require it from then on')
     args = parser.parse_args(argv)
     if args.replay:
-        report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline)
+        report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline, args.law_override)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
-        print(json.dumps({k: report[k] for k in ('matches', 'exactDigest', 'differingSections', 'extraSections',
+        print(json.dumps({k: report[k] for k in ('matches', 'lawOverride', 'determinism', 'exactDigest', 'differingSections', 'extraSections',
                                                  'digests', 'expectedDigest', 'expectedSource', 'loadAverage',
                                                  'median') if k in report}, indent=1))
         return 0 if report['matches'] else 1
