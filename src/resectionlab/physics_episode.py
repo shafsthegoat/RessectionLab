@@ -661,7 +661,8 @@ class NativeEpisodeRunner:
         rate = float(engine.state['worldClockV2']['rateHz'])
         # S5: the scene and the settled baseline of this committed start, kept by the session (see the module notes).
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
-        start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record))
+        start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
+                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'))
         kept = None if _rebuild_reset() else starts.get(identity)
         if kept is not None and kept['key'] != start_key:
             kept = None

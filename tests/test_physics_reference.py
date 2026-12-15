@@ -116,3 +116,23 @@ def test_stack_requires_valid_solves_and_a_measured_bone_peak(monkeypatch, bad, 
     assert not row['response']['materialSpecificByEventForce']
     if not reached:
         assert row['response']['attribution']['baseline']['bonePeakN'] is None
+
+
+def test_ogden_frozen_shear_moduli_and_anatomical_assignment():
+    import numpy as np
+    native = Q.native()
+    frozen = next(a for a in Q.MANIFEST['amendments'] if a.get('id') == 'q4OgdenDec15')
+    fits = Q.CASES['A1a']['material']['simultaneousFit_protocol1_Table7']
+    for site, (mu, alpha) in physics_world.OGDEN_1.items():
+        assert [mu, alpha] == frozen['muKPa_alpha'][site] == [fits[site]['mu'], fits[site]['alpha']]
+        edges = np.eye(3)
+        rest = native.hex8_reference(edges)['rest']
+        _, k = native.hex8_ogden(edges, rest * 0, mu, alpha, 100 * mu, np.zeros((8, 3, 3)))
+        shear = np.zeros_like(rest)
+        shear[:, 0] = rest[:, 2]
+        assert shear.ravel() @ k @ shear.ravel() == pytest.approx(mu, rel=1e-12)
+    labels = [{'id': i, 'material': 'tumor' if i == 4 else 'brain', 'name': name}
+              for i, name in enumerate(('Cortex', 'White matter', 'Basal ganglia', 'Corpus callosum', 'Tumour'))]
+    region = physics_world.ogden_brain({'labels': range(5), 'poissonRatio': .495}, labels)
+    assert region['ogdenAlpha'] == [-19., -24.3, -18.7, -25.3, -19.]
+    assert np.asarray(region['youngPa']) / 2990 == pytest.approx([1.43, .66, .7, .35, 1.43 * 1038 / 866])

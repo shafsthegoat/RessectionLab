@@ -442,6 +442,41 @@ SOFT_MATERIALS = ('soft_tissue', 'brain', 'tumor')     # the Python Hex8's soft 
 SLIDING_MATERIALS = ('bone', 'dura')
 
 
+# Budday et al. Acta Biomaterialia 2017, Table 7 p.333, protocol 1 simultaneous
+# fit to cycle-three elastic averages. W = 2 mu/alpha² (sum lambda_bar^alpha - 3).
+# Units here are kPa. No SD of the simultaneous parameters was reported.
+OGDEN_1 = {'C': (1.43, -19.), 'CR': (.66, -24.3), 'BG': (.70, -18.7), 'CC': (.35, -25.3)}
+BRAIN_LAW_ENV = 'RESECTIONLAB_NATIVE_BRAIN_LAW'
+
+
+def ogden_brain(region, labels):
+    """Return an opt-in scene input. Only exact anatomical names override the existing grey/white classification."""
+    from .surgical_tissue_mechanics_v4 import tissue_class
+    by_id = {row['id']: row for row in labels}
+    young, alpha, evidence = [], [], []
+    for label in region['labels']:
+        row = by_id[label]
+        name = row.get('name', '').lower()
+        cls = tissue_class({**row, 'name': name})
+        sites = {'cerebral cortex': 'C', 'cortex': 'C', 'corona radiata': 'CR',
+                 'basal ganglia': 'BG', 'corpus callosum': 'CC'}
+        site = sites.get(name, 'CR' if cls == 'white' else 'C') if cls != 'tumour' else 'C'
+        mu, exponent = OGDEN_1[site]
+        if cls == 'tumour':
+            mu *= 1038. / 866.  # assumed transfer of the v4 indentation modulus ratio
+        young.append(2000. * (1. + region['poissonRatio']) * mu)
+        alpha.append(exponent)
+        evidence.append({'label': label, 'fit': site, 'muKPa': mu, 'alpha': exponent,
+                         'mapping': 'anatomical name' if name in sites and cls != 'tumour' else
+                         'assumed-research: cortex times 1038/866' if cls == 'tumour' else
+                         'assumed-research: ' + cls + ' proxy'})
+    provenance = {'materialLaw': 'ogden-1', 'parameters': evidence,
+                  'source': 'Budday Acta Biomater 2017 Table 7 simultaneous fit, verified-from-source',
+                  'prony': 'assumed-research, retained from scene', 'baseProvenance': region.get('provenanceJson')}
+    return dict(region, materialLaw='ogden-1', youngPa=young, ogdenAlpha=alpha,
+                provenanceJson=json.dumps(provenance, sort_keys=True))
+
+
 def soft_input(engine):
     """The soft-tissue scene inputs of a Python engine: the brain region and the registered pial vertices.
 
@@ -481,6 +516,11 @@ def soft_input(engine):
                 'tensileTearStrain': float(law['tensileTearStrain']),
                 'immersionDensityKgPerM3': CSF_DENSITY[0],
                 'provenanceJson': json.dumps(provenance, sort_keys=True)}] if soft else []
+    material_law = os.environ.get(BRAIN_LAW_ENV, 'linear-corotational')
+    if material_law not in ('linear-corotational', 'ogden-1'):
+        raise ValueError(f'{BRAIN_LAW_ENV} must be linear-corotational or ogden-1')
+    if regions and material_law == 'ogden-1':
+        regions[0] = ogden_brain(regions[0], scene.regions)
     out = {'regions': regions + layer_regions(engine, set(soft))}
     try:
         surface = pial._surface(scene)

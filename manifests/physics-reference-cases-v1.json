@@ -5452,6 +5452,18 @@
    "reading": "E4b's sealer and vessel bed give a burst that rises from 2-3 to 4-5 mm and falls at 6-7 mm; E4a's falls with calibre throughout. No monotone calibre law meets both, and neither covers sub-millimetre cortical vessels (NOT MEASURED)."
   },
   {
+   "id": "q4OgdenDec15",
+   "date": "2026-12-15",
+   "status": "Frozen before the first ogden-1 held-out evaluation. A1a is calibration. A1b and A1c remain held out for the solver only. The publication used all three modes. No change to any case or default.",
+   "law": "Wiso = 2 mu / alpha^2 (sum lambda_bar^alpha - 3), bulk from nu 0.495, mean J. QLV second Piola stress, backward Euler.",
+   "source": "A1a.material.simultaneousFit_protocol1_Table7 (budday2017, p.333). Use the simultaneous elastic-average fit, never a single-mode or separate finite Maxwell fit. No parameter SD. See A1a.material.perSpecimenMeans_mu_kPa for separate specimen scatter.",
+   "evidence": "verified-from-source fit, assumed-research transfer to equilibrium and unmeasured regions",
+   "muKPa_alpha": {"C": [1.43, -19.0], "CR": [0.66, -24.3], "CC": [0.35, -25.3], "BG": [0.70, -18.7]},
+   "mapping": "Exact named anatomy first. Otherwise CR for white, C for grey and other brain labels, C times 1038/866 in mu only for tumour. Volume-average mu and alpha within mixed pieces. Linear scalp and dura. Vessel labels stay static without a measured wall mask or human wall mapping.",
+   "prony": "Retain declared pairs (assumed-research defaults 1 at 0.3 s and 0.5 at 20 s).",
+   "independentComparison": "Rashid et al. doi 10.1016/j.jmbbm.2012.01.022 Fig. 5, porcine rapid compression at 30/60/90 per second. Transfer only, no gate, no fit."
+  },
+  {
    "id": "q2GripsDec14",
    "date": "2026-12-14",
    "summary": "B1 now uses the specified rigid end blocks. Impose axial displacement on the two bridge faces, leaving transverse contraction free with symmetry pins on each bridge. The earlier soft blocks inflated the pre-cut force by 2.36 %. B2 uses interpretation (a), the scalpel drawn in its plane at 30 and 45 degrees. Keep (b), the literal wedge across the width, as a non-gating variant.",
