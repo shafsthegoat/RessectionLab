@@ -703,6 +703,34 @@ of each case's file. Every soft solve converged unless a row says otherwise.
 
 Counts over the 24 manifest rows (B2 counted as its two interpretations, D2 included): **10 PASS, 8 FAIL, 5 NOT MEASURED, 1 NOT GATEABLE** (after Q3; Q1 had 10, 9, 5 with E4b as FAIL). The numerical indentation block also FAILs. Refinement fails for A1d, A2b and the indentation block; it passes for A1a–c, A2a, A3, B1 (space), B2 (a), C and D1. The D1, D2, E4a and E4b rows are Q3's (binary `2ac20e7a`); the others are Q1's.
 
+#### Q2 replay baselines
+
+The original cut (S3 recording used by S4) and S5 programme archives are untouched.
+Copies in `testcases/outputs/sandbox-20261214/q2/recordings/` retain the command logs and
+history. Restore the original baseline, enable soft law 4 and contact law 3, then snapshot
+the baseline again. The native trace runner’s `--rebaseline` records the expectation only
+in the copy. The law declarations change archive bytes and the new forces change motion,
+damage, detachment and rigid bodies. The verification build was `9654c966` at `ebb9f34a`.
+The history writer records the shared checkout’s HEAD and dirty flag at run completion.
+The isolated build matched all 44 committed native source hashes even during concurrent edits.
+
+| Recording | S5 SHA-256 | Q2 opt-in SHA-256 |
+| --- | --- | --- |
+| workload | `1179844a9f144b2befb23ef18c4de3703e42bc07091e8712356dbb5a314c12ba` | `9a1b885ce8d7a1464cfb70b8cf8296e0bbc6b5942f0b89ec41e6c3a589876c4b` |
+| t1440-a | `91f218986b1423808891c75179419d97d682e8cf6426095f41433a5e593cccdd` | `a7f3923c9b95f5b8de957a480fae50e3622cadf92583210fc88fcec56b8aa306` |
+| t1440-b | `7dd14fe15275ee77637adcf8bb505eec2d6ac312d932ebece15361d29b5c7de5` | `368cb2891fa20091ad5ec304de997d1bb99427ba63748d2866e210a17e096d55` |
+| t1050-a | `d510c8a6eab2cd000a3e8c3d83e47e66675abd3277635a9e9fc31d4e4b5855fa` | `9d65d7d813c8e177095632ae4e22fd17d75a67640076672528d931d7cb1e1c9a` |
+| t1050-b | `83920972c350a07f8b683166b95641333db6dab12674a0ffcf78c5543c90c3e0` | `06785696f2909ba847a6b67c3230ceed452ad40058328f1326e501da777f84c6` |
+
+With the original laws, the cut and both A runs reproduce S5 exactly. For both B runs,
+only the fluid section differs. The S5 build reproduced their recorded expectations. A
+diagnostic build of S5 with only the two fluid files from `5b1cf971` reproduced the full Q2
+default digests below, isolating the difference to intervening fluid work. No fluid
+baseline was changed by Q2. These builds predate the F4 displacement work.
+
+- t1440-b `107b093b5d113c35317d60c8c3da3dd4ef78e6eb56301311b0c2d54d8af096fa`
+- t1050-b `eeacca305d12bf030527fadee8b1a5545e6caddb659c1d067fad40d646763c91`
+
 **Diagnosis of each FAIL, cheapest option first.**
 
 - **A1a, A1c, brain law form.** The brain law is a corotational small-strain Hex8 with equilibrium moduli from
