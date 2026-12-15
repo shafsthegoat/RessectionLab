@@ -41,7 +41,7 @@ def inputs() -> list[Path]:
                if path.is_file() and "__pycache__" not in path.parts
                and (path.suffix in {".py", ".json", ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp"}
                     or "native-notices" in path.parts)
-               and path.name != "_geometry_cpp.build.json"]
+               and path.name not in {"_geometry_cpp.build.json", "_physics_cpp.build.json"}]
     configuration = [ROOT / name for name in ("pyproject.toml", "setup.py", "setup.cfg", "MANIFEST.in")
                      if (ROOT / name).is_file()]
     return sorted(set(package + configuration + [ROOT / "packaging" / "sidecar_entry.py",
@@ -50,7 +50,7 @@ def inputs() -> list[Path]:
 
 
 def build_package(snapshot: Path, output: Path, log) -> tuple[Path, Path]:
-    """Compile captured inputs once; freeze only the resulting wheel installation."""
+    """Build geometry in the wheel, then the resident world in that isolated installation."""
     wheels, installed = output / "wheels", output / "installed"
     wheels.mkdir(parents=True)
     environment = dict(os.environ)
@@ -63,6 +63,12 @@ def build_package(snapshot: Path, output: Path, log) -> tuple[Path, Path]:
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile",
                     "--target", str(installed), str(wheel)], cwd=output, env=environment,
                    stdout=log, stderr=subprocess.STDOUT, check=True)
+    # The wheel does not ship the optional world's sources. Keep them with its receipt
+    # in the frozen app so the loader can check every source and header there too.
+    shutil.copytree(snapshot / "src/resectionlab/physics", installed / "resectionlab/physics", dirs_exist_ok=True)
+    environment.pop("RESECTIONLAB_PHYSICS_STALE_SOURCES", None)
+    subprocess.run([sys.executable, "-m", "resectionlab.build_physics_native"],
+                   cwd=installed, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
     return wheel, installed
 
 
@@ -96,19 +102,21 @@ def capture_dependency_sources(snapshot: Path) -> list[dict]:
     return records
 
 
-def bind_frozen_binary(engine: Path) -> dict:
+def bind_frozen_binary(engine: Path, module: str = "_geometry_cpp") -> dict:
     """Bind the relocated/signed payload, retaining its original build identity."""
     package = engine.parent / "_internal" / "resectionlab"
-    path = package / "_geometry_cpp.build.json"
+    path = package / f"{module}.build.json"
     record = json.loads(path.read_text())
     binary = package / record["binaryName"]
-    if not binary.is_file() or binary.parent != package:
+    if not binary.is_file() or binary.parent != package or not binary.name.startswith(module + "."):
         raise RuntimeError("Frozen native manifest does not identify its packaged binary")
     wheel_digest = record["binarySha256"]
     record["binarySha256"] = digest(binary)
     path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    return {"binaryName": binary.name, "binarySha256": record["binarySha256"],
-            "wheelBinarySha256": wheel_digest, "buildIdentity": record["buildIdentity"]}
+    result = {"binaryName": binary.name, "binarySha256": record["binarySha256"]}
+    if module == "_physics_cpp":
+        return {**result, "originalBinarySha256": wheel_digest, "recipeSha256": record["recipeSha256"]}
+    return {**result, "wheelBinarySha256": wheel_digest, "buildIdentity": record["buildIdentity"]}
 
 
 def main() -> int:
@@ -141,10 +149,11 @@ def main() -> int:
         with (BUILD / "build.log").open("w") as output:
             wheel, installed = build_package(snapshot, snapshot / "package-build", output)
             package = installed / "resectionlab"
-            binaries = {path.name: digest(path) for path in package.glob("_geometry_cpp*")
+            binaries = {path.name: digest(path) for path in package.glob("_*_cpp.*")
                         if path.suffix in {".so", ".pyd", ".dylib"}}
-            if not binaries:
-                raise RuntimeError("Captured wheel did not contain the C++ extension")
+            for module in ("_geometry_cpp", "_physics_cpp"):
+                if not any(name.startswith(module + ".") for name in binaries):
+                    raise RuntimeError(f"Captured installation did not contain {module}")
             manifest.update(wheel={"path": str(wheel), "sha256": digest(wheel)},
                             native_binaries=binaries, architecture=platform.machine())
             manifest_path = snapshot / "BUILD_INPUT_MANIFEST.json"
@@ -156,19 +165,23 @@ def main() -> int:
             env = dict(os.environ, PYTHONPATH=str(installed), PYTHONNOUSERSITE="1")
             env.pop("PYTHONHOME", None)
             command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--console", "--name", "ressectionlab-engine", "--distpath", str(destination), "--workpath", str(BUILD / "work"), "--specpath", str(BUILD), "--paths", str(installed), "--target-architecture", platform.machine(), "--add-data", f"{manifest_path}:build_info", "--add-data", f"{data}:resectionlab", "--collect-binaries", "resectionlab", "--hidden-import", "resectionlab._geometry_cpp"]
-            for module in VTK_ARRAY_IMPORTS:
+            for module in ("resectionlab._physics_cpp", *VTK_ARRAY_IMPORTS):
                 command += ["--hidden-import", module]
             for item in dependency_sources:
                 command += ["--add-data", f"{snapshot / item['captured']}:{Path(item['destination']).parent}"]
             # Native cold-start meshes need VTK data/filter bindings. Keep the
             # umbrella import excluded; direct vtkmodules imports collect only
             # the geometry dependency closure, without a VTK/Qt display stack.
-            for module in ["PySide6", "PyQt6", "vtk", "dipy", "fury", "matplotlib", "pandas", "IPython", "pytest", "tkinter"]:
+            # The receipt reader shares a module with the developer compiler.
+            # pybind11 contributes headers at build time only (native-notices).
+            for module in ["pybind11", "PySide6", "PyQt6", "vtk", "dipy", "fury", "matplotlib", "pandas", "IPython", "pytest", "tkinter"]:
                 command += ["--exclude-module", module]
             command += [str(snapshot / "packaging" / "sidecar_entry.py")]
             subprocess.run(command, cwd=installed, env=env, stdout=output, stderr=subprocess.STDOUT, check=True)
         executable = destination / "ressectionlab-engine" / "ressectionlab-engine"
         manifest["frozen_native"] = bind_frozen_binary(executable)
+        manifest["frozen_physics"] = bind_frozen_binary(executable, "_physics_cpp")
+        subprocess.run([str(executable), "--physics-probe"], check=True)
         if captured != {relative: digest(snapshot / relative) for relative in captured}:
             raise RuntimeError("Captured sources changed during build")
         for item in dependency_sources:

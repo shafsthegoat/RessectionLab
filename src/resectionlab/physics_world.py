@@ -43,9 +43,14 @@ def _load():
         return None, 'no build receipt'
     if (build.get('schema') != recipe.SCHEMA or build.get('module') != MODULE or build.get('binaryName') != binary.name
             or build.get('binarySha256') != _digest(binary) or build.get('flags') != list(recipe.FLAGS)
-            or build.get('recipeSha256') != _digest(recipe.__file__)
+            # PyInstaller's module __file__ can name bytecode. The captured raw
+            # recipe sits beside the extension both in source and in the bundle.
+            or not (binary.parent / 'build_physics_native.py').is_file()
+            or build.get('recipeSha256') != _digest(binary.parent / 'build_physics_native.py')
             or build.get('physicsObjectsPythonSymbols') != 0):
         return None, 'binary does not match its build receipt'
+    if not (binary.parent / recipe.SOURCE_DIR).is_dir():
+        return None, 'missing physics sources'
     if build.get('sources') != recipe.source_digests(binary.parent) and os.environ.get(STALE_SOURCES) != '1':
         # Development only: several implementers edit physics/ in one checkout, so the sources can be ahead of the
         # last build while another process still wants the built world. Never set in the app or in a gate run.

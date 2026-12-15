@@ -19,11 +19,14 @@ def builder():
 def test_snapshot_includes_native_sources_headers_configuration_and_surface_policy(builder, tmp_path, monkeypatch):
     names = ["src/resectionlab/geometry.py", "src/resectionlab/geometry_native.cpp",
              "src/resectionlab/native/kernel.hpp", "src/resectionlab/surface_policy.json",
+             "src/resectionlab/physics/world.cpp", "src/resectionlab/physics/world.hpp",
+             "src/resectionlab/build_physics_native.py",
              "src/resectionlab/native-notices/pybind11-LICENSE", "setup.py", "setup.cfg",
              "MANIFEST.in", "pyproject.toml", "requirements-lock.txt", "packaging/sidecar_entry.py",
              "packaging/python_notices.py", "scripts/build_electron_sidecar.py"]
     stale = ["src/resectionlab/_geometry_cpp.cpython-312-darwin.so",
-             "src/resectionlab/_geometry_cpp.build.json", "src/resectionlab/__pycache__/cached.py"]
+             "src/resectionlab/_geometry_cpp.build.json", "src/resectionlab/__pycache__/cached.py",
+             "src/resectionlab/_physics_cpp.build.json", "src/resectionlab/_physics_cpp.cpython-312-darwin.so"]
     for name in names + stale:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,6 +56,20 @@ def test_vtk_geometry_dynamic_array_registrations_are_included_in_frozen_engine(
     required = {name for module in ('vtkCommonCore', 'vtkCommonDataModel', 'vtkCommonExecutionModel')
                 for name in vtkmodules.MODULE_MAPPER[module]}
     assert required <= set(builder.VTK_ARRAY_IMPORTS)
+
+
+def test_relocated_physics_receipt_changes_only_the_binary_digest(builder, tmp_path):
+    package = tmp_path / "_internal/resectionlab"
+    package.mkdir(parents=True)
+    binary = package / "_physics_cpp.test.so"
+    binary.write_bytes(b"relocated")
+    receipt = package / "_physics_cpp.build.json"
+    original = {"binaryName": binary.name, "binarySha256": "compiled", "recipeSha256": "recipe",
+                "sources": {"physics/world.cpp": "source"}, "physicsObjectsPythonSymbols": 0}
+    receipt.write_text(json.dumps(original))
+    report = builder.bind_frozen_binary(tmp_path / "ressectionlab-engine", "_physics_cpp")
+    assert report["originalBinarySha256"] == "compiled"
+    assert json.loads(receipt.read_text()) == {**original, "binarySha256": builder.digest(binary)}
 
 
 def test_snapshot_captures_raw_replay_dependency_source_not_extension_binary(builder, tmp_path, monkeypatch):

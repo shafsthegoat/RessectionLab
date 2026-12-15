@@ -44,7 +44,15 @@ node desktop/electron/verify-training.cjs --bundle
 
 The output is `desktop/release/RessectionLab-darwin-arm64/RessectionLab.app`.
 The packaged app uses only its bundled numerical engine. The development app
-uses `.venv/bin/python` and `src/` from the checkout. No loopback server is
+uses `.venv/bin/python` and `src/` from the checkout. `pnpm --dir desktop start`
+runs `scripts/ensure_physics_native.py` before Electron. With a missing or stale
+`_physics_cpp` it prints the reason, builds with pybind11 and the local C++17
+toolchain, then checks the receipt. A failed build stops that launch; on a Mac
+install the Command Line Tools and the locked Python environment above.
+The [Sandbox selector](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)
+still defaults to Python pending tray coverage. Starting Electron directly bypasses
+the build step; if native is selected but unavailable the sidecar logs why it uses Python.
+No loopback server is
 required for packaged operation. A browser-only preview at port 5173 is a
 separate development convenience. Preview patient arrays are not bundled.
 
@@ -66,6 +74,26 @@ generic extra-resource copy rewrote these links to absolute paths during the
 first experiment; the explicit final copy avoids that external dependency.
 Packaging verifies the new app in staging before archiving and replacing the
 previous build. A failed replacement build leaves the working app available.
+
+The sidecar builder excludes developer binaries and their receipts. Alongside the
+wheel's `_geometry_cpp` it builds `_physics_cpp` from the captured `physics/`
+sources in the isolated installation. The frozen payload includes those sources,
+the raw build recipe and the receipt. As for geometry, the build report preserves
+the pre-relocation digest and the receipt binds the packaged bytes. The engine's
+`--physics-probe` checks the bundled extension through the normal loader, with
+the stale-source override off, after freezing and again after app signing.
+`tests/test_build_electron_sidecar.py` covers capture and receipt rebinding.
+This build step does not enable the development-only binary state stream in the
+packaged app.
+
+**December 15 check (X1).** The frozen sidecar built and the resident physics
+probe passed both before and after ad-hoc signing in staging. App publication
+is blocked by the separate `--native-probe` assertion. In the source checkout
+`RESSECTIONLAB_NUMERICAL_BACKEND=cpp` also fails `native_runtime_probe.resident_probe`:
+`surgical_native_engine._stock` rejects the `@contextlib.contextmanager` wrapper
+of `_ledger_digest_scope` (its code is not the declared generator's code), so
+the public inspect step has no resident geometry actor. The packaging check
+still requires that actor.
 
 The current builder includes Torch and the captured Python source files used
 by the learning contract integrity checks. Frozen-engine validation exercises

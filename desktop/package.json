@@ -6,7 +6,7 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "start": "electron .",
+    "start": "../.venv/bin/python ../scripts/ensure_physics_native.py && electron .",
     "build": "tsc --noEmit && vite build",
     "package:mac": "node electron/package-macos.cjs",
     "test": "pnpm test:main && pnpm test:renderer && pnpm test:viewer",
