@@ -1805,3 +1805,9 @@ seam keys, normals, optical depth and fill weights follow the full-floor
 reference. Growing past capacity replaces the buffers. Inactive position
 rows repeat the first active point so sorting bounds do not include a
 previous pool. Clearing the field releases the allocation.
+
+During native Sandbox re-entry, the depth ray uses the same conservative
+triangle-run bounds on the displayed anatomy while the first cortical
+band or model stage builds. Pending meshes never answer the probe. A
+native wet-floor read samples only the guarded offsets. The separate
+full mirror revision remains due for picking and normal consumers.

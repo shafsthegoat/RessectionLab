@@ -9914,3 +9914,49 @@ checksums are under `testcases/outputs/sandbox-20261214/a6`.
 | 1050 | 3900 | 5.28 | `sha256:cd3875570c329ea242aabfdd8f433356b176a7adc3e88803ac720b2fa9552de2` |
 | 1050 | 5 | 5.28 | `sha256:4d338bdb4c5cb1b85186085d4b2ce903b057411cdb2d33dbb03a9c011b029b2e` |
 | 1050 | 2813 | 5.04 | `sha256:8c38ecd4a520bd00254befbaa5e8551a0fe020b6afe6c837ab9477da589db6e1` |
+
+##### Frames and visible response (A7, December 15)
+
+A6 reanalysis from the archived traces. Times below are milliseconds,
+median/p95. Both columns are indicative (one-minute load above 3).
+Frame time after submission is an upper bound to the successful fence
+poll. A6 did not capture individual GPU passes or GC pauses.
+
+| Worst fixed window, excluding pause and Reset as before | 1440 × 900, load 3.43 → 3.66, swap 1893 MiB | 1050 × 720, load 3.36 → 2.70, swap 1893 MiB |
+| --- | ---: | ---: |
+| Offset s, active s, completed FPS | 120, 2.14, 14.47 | 220, 8.17, 27.29 |
+| Programme | i → a, idle on Resume | g, return cut → j → x |
+| Native ticks, units sent/s | 83, 5.1 | 327, 18.8 |
+| Viewer installs, cost | 11, 1.9/142.8 | 162, 26.2/34.3 |
+| Inter-fence gaps containing multiple installs | 0/30 | 4/222 |
+| Band builds, worker time | 1, 195.2 | 36, 11.3/66.7 |
+| Submission CPU, fence wait (episode frames) | 3.4/214.3, 11.2/48.2 | 4.1/5.0, 31.4/48.5 |
+| Wet floor and liquid | 0.1/14.4 | 11.4/12.4 |
+
+The first unit after returning from Anatomy took 1668 ms at 1440
+(load 3.43 → 3.66, swap 1893 MiB, indicative). The wall and tumour rim
+were being rebuilt. The native window of one precludes a burst of
+queued successors. The hidden CPU profile with N4 controls and steps
+a,b,c,d,e,i at 1440 (load 2.76 → 3.86, swap 104 MiB, indicative)
+reproduced 8.5 FPS in the first two seconds after Resume. Nine consecutive
+153–155 ms tasks coincided with the depth probe's full mesh traversal
+(272 profile samples under surfaceAlong, longest main-thread GC slice
+1.79 ms). The same run spanned four stroke queries of 76–92 ms including
+12–24 ms restore. The publisher woke within 0.41 ms across all four.
+It sent 0/4, 4/4, 1/3 and 2/3 units per tick respectively. Every miss
+was blocked on credit. The query uses a separate view lock and stays
+on its existing path.
+
+The viewer now uses its native ray accelerator even while the first native
+wall is pending. The probe still intersects the displayed meshes. The wet
+floor reads guarded position offsets without computing inverse-transpose
+normals that it never uses. The same steps after those changes (1440,
+load 3.13 → 4.27, swap 96 MiB, indicative) reached 35.5 FPS over the
+first two seconds on return. One 209 ms task remained. CPU p95 for
+install, anatomy and slices was 0/3.7/0.2 ms with maxima 134.7/72.4/0.2.
+An instrumented build split the asynchronous GPU query into consecutive
+install, anatomy and slices intervals (p95 0.12/11.65/7.48 ms, only
+available queries). Longest GC slice in that interval was 1.63 ms.
+Across the filtered runs, wet-floor p95 on wet units was 10.2 ms before
+(load 2.76 → 3.86, swap 104 MiB) and 9.3 ms after (3.13 → 4.27, swap
+96 MiB). Both are indicative and include CPU and allocation sampling.

@@ -3753,9 +3753,13 @@ export class VolumeRenderer {
   private firstSurfaceHit(): THREE.Intersection | null {
     const planes = [...(this.extraClipPlanes ?? []), ...(this.clipPlane ? [this.clipPlane] : [])];
     const view=this.surgicalInteraction?.view,started=performance.now();
-    const hits=view?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets()):this.pickRay.intersectObjects(this.pickTargets(), false);
-    if(view?.nativeWorldV1)measureEpisodeField('native-surface-ray',started,
-      {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision,rows:hits.length});
+    // On return from Anatomy, depth probes start while the first native
+    // wall is still building. Accelerate the ray on the *displayed* meshes
+    // then too, without using the pending geometry for the answer.
+    const native=view?.nativeWorldV1?view:this.pendingCorticalState?.interaction.view??this.modelStage?.interaction?.view;
+    const hits=native?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets()):this.pickRay.intersectObjects(this.pickTargets(), false);
+    if(native?.nativeWorldV1)measureEpisodeField('native-surface-ray',started,
+      {episodeId:native.episodeDisplay?.episodeId,revision:native.episodeDisplay?.revision,rows:hits.length});
     return hits.find(item => item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0)) ?? null;
   }
   /** A click on displayed source MRI/surfaces updates the same RAS cursor. */

@@ -4237,7 +4237,7 @@ export class OperativeSourceScene {
     for(const {mesh} of this.cavityWalls){
       const position=mesh.geometry.getAttribute('position'),normals=mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
       const indices=mesh.geometry.getIndex(),keep=mesh.geometry.getAttribute('cavityKeep') as THREE.BufferAttribute|undefined;
-      syncNativeTile(mesh.geometry);
+      syncNativeTile(mesh.geometry,!!wet);
       const motion=mesh.geometry.getAttribute(CUT_WALL_MOTION);
       // A removal-field wall keeps vacated slots as degenerate triangles and spare capacity past its draw range.
       const end=indices?Math.min(indices.count,mesh.geometry.drawRange.count):0,live=(o:number)=>{const a=indices!.getX(o),b=indices!.getX(o+1),c=indices!.getX(o+2);return a!==b&&b!==c&&a!==c;};

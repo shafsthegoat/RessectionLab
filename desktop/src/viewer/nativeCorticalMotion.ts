@@ -300,6 +300,16 @@ export class NativeCorticalMotion {
     });
     return {indices,positions};
   }
+  /** The wet floor uses immutable owner normals. Sample only its positions,
+   * with the same guarded offset and float32 rounding as the full mirror. */
+  offsets(p:Float32Array,motion:Float32Array){
+    const d=new Vector3();
+    for(let i=0,j=0;i<p.length;i+=3,j+=4){
+      this.sample(p[i],p[i+1],p[i+2],d);
+      const moved=this.correction(p[i],p[i+1],p[i+2])??d;
+      motion[j]=moved.x;motion[j+1]=moved.y;motion[j+2]=moved.z;motion[j+3]=1;
+    }
+  }
   pose({positions:p,normals}:Pick<MaterialBandResult,'positions'|'normals'>,into?:MaterialWallPose):MaterialWallPose{
     const current=into?.current??new Float32Array(p.length),posedNormal=into?.posedNormal??normals.slice(),
       motion=into?.motion??new Float32Array(p.length/3*4);

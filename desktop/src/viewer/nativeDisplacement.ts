@@ -37,8 +37,8 @@ type Cube={at:number;x:number;y:number;z:number;refs:number};
 type Binding={cubes:Map<number,Cube>;overrides:number[];geometry:THREE.BufferGeometry};
 // Only the picker, inspection and liquid floor need CPU coordinates of
 // interior tiles. Resolve each at most once for the current publication.
-const readers=new WeakMap<THREE.BufferGeometry,()=>void>();
-export function syncNativeTile(g:THREE.BufferGeometry){readers.get(g)?.();}
+const readers=new WeakMap<THREE.BufferGeometry,(offsetsOnly:boolean)=>void>();
+export function syncNativeTile(g:THREE.BufferGeometry,offsetsOnly=false){readers.get(g)?.(offsetsOnly);}
 type Point=THREE.Vector3;
 const zero=new THREE.Vector3();
 
@@ -203,11 +203,18 @@ export class NativeDisplacement {
     g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
     this.bindings.set(g,{geometry:g,cubes,overrides});
     if(tile){
-      let at=-1;
-      readers.set(g,()=>{
-        if(at===this.revision)return;
+      let full=-1,offsets=-1;
+      readers.set(g,offsetsOnly=>{
+        if(full===this.revision)return;
+        if(offsetsOnly&&this.field){
+          if(offsets!==this.revision){
+            this.field.offsets(tile.positions,g.getAttribute('cutWallMotion').array as Float32Array);
+            offsets=this.revision;
+          }
+          return;
+        }
         this.mirror(g,tile,this.field);
-        at=this.revision;
+        full=this.revision;
       });
     }
     g.addEventListener('dispose',()=>{

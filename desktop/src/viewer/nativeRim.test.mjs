@@ -359,7 +359,13 @@ test('reusing sliver corners across motion and a cut gives the fresh guarded pos
       held.update(rows).protect(parts);
       const fresh=make(rows);
       fresh.protect(parts);
-      for(const part of parts)assert.deepEqual(held.pose(part),fresh.pose(part));
+      for(const part of parts){
+        const reference=fresh.pose(part);
+        assert.deepEqual(held.pose(part),reference);
+        const offsets=new Float32Array(reference.motion.length);
+        held.offsets(part.positions,offsets);
+        assert.deepEqual(offsets,reference.motion);
+      }
     }
   }
 });
