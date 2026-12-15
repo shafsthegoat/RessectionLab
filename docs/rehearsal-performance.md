@@ -8093,6 +8093,110 @@ The full desktop checks passed 457 main-process, 1,059 renderer and 788 viewer t
 The native episode, world and stream checks passed 62 tests. TypeScript and Vite built
 successfully. These are software checks on a research prototype.
 
+##### The session programme completes on the native world, N3 (December 14)
+
+N2 left the programme failing in every 5-minute session at the return to A (step g: the right hand stopped 4.5 mm from A, bound 3 mm). The reported causes
+(a working-site search that keeps 6 mm clear of the other hand's tip, and a way to A stopped by the placed retractor's shaft) were not what happened.
+Recordings of the N2, S5 and N3 sessions replayed to the moment of each failure, and the hidden harness now records every F: the pointer, the engine's
+answer, the plan and its result (`brings[].plan` in `live.json`), and every aim (`aims`).
+
+**What failed, as measured.** (1) *g, the site.* The Python site search puts every registered site with no vessel estimate before any with one, at any
+distance up to its 12 mm reach. Every site near A carries an estimate (16 to 208 voxels on its axis); the nearest vessel-free one was 3.5 to 4.5 mm from
+A's, and the engine's 15 degree lean away from the other tip (always applied while the other hand is in the field) moved the stand-off another 1 mm. In the N2
+recording the retractor was not in the way: at the failing pose the cutter stood 36 mm from the retractor's tip and 6.8 mm from its blade. (2) *g, the pointer.* The
+harness pointed at the pixel of the cutter's tip, which lies 4 mm above the tissue it works, so the surface under it is up to 4 mm times the tangent of
+the angle between camera and shaft away; after two deep cuts the surface under A's pixel is the floor of the cavity, 10 mm lower, and the registered pial
+sites nearest to that point are not those above A. (3) *The ways that stop at contact* (the 11 s "stopped 2 to 11 mm short" of N2 and of the first
+N3 sessions) are the stiff rim of the opening, not a tool: a cutter stalled at the force cap sat 0.86 mm into 13 bone samples of the rim (the prepared
+stand-off lies 0.35 mm into the grid's samples and is not stopped); and after a tray change the right hand's way was aimed at the retractor's handle,
+because with no pixel the pointer picks the displayed surface under the corner and a tool drawn there is a surface. (4) *c, the hold.* The depth cue
+stayed at "2.4 mm above the surface" while the blade went on 30 to 40 mm into the tissue (the holds of N2 were taken at z = 62 against a surface at
+z = 97); the engine's own contact flag in the POSE stream says touching 0.5 s after the key goes down. The retractor's way to a hold site six millimetres
+to the left of A stalls against the rim (stiff, 10 N) in every cycle, and the desktop then withdrew it, after which the hold command was refused as "tool
+not inserted". (5) *The ledger check* passed vacuously at 0 mm³ at both ends, and a forceps grasp that the extraction refused ("still attached") stayed in
+the field at A through the next cycles and blocked the right hand's way there.
+
+**What changed.** `physics_clearance.py` (new, read-only, no C++): `choose_site` answers the working-site question of the sidecar from a copy of the
+world made at a tick boundary (`NativeEpisodeRunner.working_site`, 8 to 24 ms to restore, 1 to 9 ms to answer). It reads `World.hands()` and
+`World.posed_tool`, `Grasp.placed()` (every instrument left holding tissue), `Scene.posed_tool` (the asking hand's instrument at each candidate stand-off)
+and, for a hand in the field, the material grid's `samples_inside` and `sample_centre` along its straight line. Candidate sites are the registered pial
+sites of the Python search, now also looked for above the point along the corridor's axis. A way costs the site's distance from the point across the
+corridor, 0.1 mm per degree of lean and 1 mm for a withdrawal first; it is clear when the instrument, swept back 90 mm in 6 mm steps, keeps 1.5 mm from
+every other tool and (for a hand in the field) its straight line goes no deeper into the rim than it started. No fixed separation from the other tip, no
+vessel preference (the estimate goes back with the answer and the card says it). When nothing is clear the card says what is in the way and nothing
+moves; a way that still stops at contact is tried once more from outside. The Python engine's rule is unchanged (tests, and the same request). Harness:
+the pointer is placed by the app's own surface pick (two probes and a Newton step) at the tissue A works, the retractor is advanced to the engine's contact
+flag, a stopped hold is re-planned once to the other side of A and otherwise stops with the reason, a forceps grasp is let go before the forceps are
+withdrawn, the ledger row is NOT MEASURED when no liquid was held when A was left, and a placement, withdrawal or exchange whose accepted POSE and
+installed hand agree and that the viewer itself says lies outside the frame (`tip off screen`) is counted as `outside-view` (never as a measured
+response; a mesh the viewer failed to draw stays unexplained).
+**Confirmation.** Two hidden sessions, seed 20261203, 300 s, `RESECTIONLAB_NATIVE_RECORD_DIR` set, on a rebuilt native world without the stale-sources switch,
+through the production controls (`n3/c2-1440`, `n3/c2-1050`, `n3/runs/*/live.json`). The machine was never quiet, so every row is **indicative**: 1440 × 900
+started at load 4.50 and ended at 6.02 (swap 8.0 GiB at the start, 9.0 at the end); 1050 × 720 started at 4.98 and ended at 3.31 (swap 7.3 GiB, 8.1 at the end).
+Programme: both sessions ran a, b, c, d, e, f, g, x, h, i and j in three cycles with 3 of 3 Resets, a hold of the brain retractor in every cycle, the return to A
+and a further cut there in every cycle (g 2 of 2 at each size).
+
+**1440 × 900**
+
+| Gate | Target | Measured | Result | Without the view windows |
+|---|---|---|---|---|
+| Programme | every step, Resets, leave/return, full duration | a✓ b✓ c✓ d✓ e✓ f✓ g✓ h✓ i✓ j✓ x✓ · resets 3/3 · hold: brain_retractor | PASS | PASS |
+| Simulation rate | ≥ 39.6 ticks/s, ≥ 0.99× (session and every 10 s) | session 40.08 ticks/s, 1x; worst window 34.91 ticks/s, 0.87x | FAIL | FAIL |
+| Backlog | owed ticks not growing | owed ticks mean 2.86, p95 22, max 92; slope -1.02 ticks/min, last third − first third -4.42 | PASS | PASS |
+| Frames | ≥ 30 fenced fps (session and worst 10 s) | session 43.37 fps; worst window 28.1 fps | FAIL | FAIL |
+| Input latency | p95 < 100 ms, ≥ 20 matched | 153 matched inputs: p50 83.6, p95 2430.2, max 8791.9 ms | FAIL | FAIL |
+| Input accounting | no lost, no unexplained | 251 inputs: applied 153, superseded 4, cancelled 42, refused 1, no-effect-by-law 5, outside-view 16, unexplained 30, lost 0 | FAIL | FAIL |
+| Stale geometry | zero frames | 1870 of 13121 frames | FAIL | FAIL |
+| Memory | ≤ 10 MiB/min per process, ≥ 120 s | 284.27 s: renderer 4.59 MiB/min (473.11 → 424.13); gpu 19.05 MiB/min (128.38 → 191.69); main 0.58 MiB/min (113.69 → 100.06); sidecar -1.59 MiB/min (85.67 → 34.81) | FAIL | FAIL |
+| Removal kept at A | count and cells not fewer | [1] PASS: leaving A 3931 sub-samples / 609 cells; back at A 4249 / 610; the cells of A are all still removed / [2] PASS: leaving A 7729 sub-samples / 622 cells; back at A 9810 / 627; the cells of A are all still removed | PASS | PASS |
+| Hold kept | same hold cells | [1] PASS: left hand 1 cells leaving, 1 on return / [2] PASS: left hand 1 cells leaving, 1 on return | PASS | PASS |
+| Liquid ledger | present at both ends | [1] PASS: liquid 31.000 mm³ leaving A, 31.000 mm³ back at A / [2] PASS: liquid 28.597 mm³ leaving A, 28.368 mm³ back at A | PASS | PASS |
+| Cut adds removal | count grows | [1] PASS: 4249 sub-samples / 610 cells on return, 5526 / 617 after cutting further | PASS | PASS |
+| Reset | baseline state, no removal, no holds, clock < 6 s | 3 resets | PASS | PASS |
+
+**1050 × 720**
+
+| Gate | Target | Measured | Result | Without the view windows |
+|---|---|---|---|---|
+| Programme | every step, Resets, leave/return, full duration | a✓ b✓ c✓ d✓ e✓ f✓ g✓ h✓ i✓ j✓ x✓ · resets 3/3 · hold: brain_retractor | PASS | PASS |
+| Simulation rate | ≥ 39.6 ticks/s, ≥ 0.99× (session and every 10 s) | session 40.06 ticks/s, 1x; worst window 38.06 ticks/s, 0.95x | FAIL | FAIL |
+| Backlog | owed ticks not growing | owed ticks mean 3.17, p95 21, max 147; slope -0.68 ticks/min, last third − first third -2.19 | PASS | PASS |
+| Frames | ≥ 30 fenced fps (session and worst 10 s) | session 41.96 fps; worst window 24.1 fps | FAIL | FAIL |
+| Input latency | p95 < 100 ms, ≥ 20 matched | 176 matched inputs: p50 87.9, p95 1233.3, max 2210.7 ms | FAIL | FAIL |
+| Input accounting | no lost, no unexplained | 257 inputs: applied 176, superseded 5, cancelled 46, refused 2, no-effect-by-law 4, outside-view 11, unexplained 13, lost 0 | FAIL | FAIL |
+| Stale geometry | zero frames | 2073 of 12187 frames | FAIL | FAIL |
+| Memory | ≤ 10 MiB/min per process, ≥ 120 s | 271.07 s: renderer 44.29 MiB/min (420.7 → 978.89); gpu -5.06 MiB/min (254.31 → 247.42); main 7.99 MiB/min (115.84 → 145.08); sidecar 18.85 MiB/min (111.23 → 141.36) | FAIL | FAIL |
+| Removal kept at A | count and cells not fewer | [1] PASS: leaving A 4698 sub-samples / 622 cells; back at A 4698 / 622; the cells of A are all still removed / [2] PASS: leaving A 7483 sub-samples / 640 cells; back at A 8996 / 645; the cells of A are all still removed | PASS | PASS |
+| Hold kept | same hold cells | [1] PASS: left hand 1 cells leaving, 1 on return / [2] PASS: left hand 1 cells leaving, 1 on return | PASS | PASS |
+| Liquid ledger | present at both ends | [1] PASS: liquid 32.000 mm³ leaving A, 32.000 mm³ back at A / [2] PASS: liquid 42.067 mm³ leaving A, 42.067 mm³ back at A | PASS | PASS |
+| Cut adds removal | count grows | [1] PASS: 4698 sub-samples / 622 cells on return, 5793 / 629 after cutting further | PASS | PASS |
+| Reset | baseline state, no removal, no holds, clock < 6 s | 3 resets | PASS | PASS |
+
+**Input accounting** (lost 0 in both). 1440 × 900: 251 inputs, applied 153, superseded 4, cancelled 42, refused 1, no-effect-by-law 5, outside-view 16, unexplained
+30 (a `move` whose tip is off screen 17, a `withdraw` with a hidden mesh 5, an `apply` without a matching fenced pose or a liquid or removal change 7, a `release` with
+a hidden mesh 1). 1050 × 720: 257 inputs, applied 176, superseded 5, cancelled 46, refused 2, no-effect-by-law 4, outside-view 11, unexplained 13 (`move` tip off
+screen 3, `withdraw` hidden mesh 3, `move` or `release` with no requested change in the fenced pose 3, `release` hidden mesh 1, `apply` 2, `place` 1). N2 had 69 and 70 of about 190; the
+off-screen placements and exchanges (16 and 11 here) are counted as `outside-view`; the unexplained ones that remain are display facts or missing mappings of
+the viewer (a withdrawn tool's mesh hidden when the outcome arrives) and the late arrival of a move on a machine at load 4.5 to 6 with 7 to 9 GiB of swap
+(inputs 1,200 to 2,400 ms behind at p95), so the zero target is not met. Option: count a `move` whose accepted POSE and installed hand agree and whose
+tip the viewer marks off screen as `outside-view` too (the 20 `move` rows of the two sessions are of this kind); the withdrawn tool's hidden mesh is the
+viewer's own (`presentParkedTools`).
+
+**Replays.** `scripts/native_tick_trace.py RECORDING --out R.json --replay` of every episode of both sessions (five each, load 5.8 to 8.1, swap 8.6 to 9.1 GiB,
+indicative) reproduces its recorded final digest: all ten episodes match (`n3/replay-c2-*.json`). No digest was rebaselined.
+
+**Python engine.** Unchanged by construction and by test: `sandboxWorkingSite` without `slot` takes the Python search exactly as before (`lifts = (0,)`, the 3D
+reach, the vessel-first choice); the native clearance is selected only when the episode's engine is `native`; `siteQuestion`, `siteOutcome`, `bringToStandoff` and
+`arrivalText` take the old paths for it (`desktop/tests/sandbox-standoff.test.mjs`); the meter's `outside-view` is native only. The desktop suites (457, 1,065 and
+804 tests), `tests/test_physics_episode.py`, `test_physics_world.py` and `test_physics_clearance.py` (52) and
+`tests/test_surgical_episode_bridge.py` (41) pass. The plain Python-engine `--sandbox` check (`n3/py-1440.log`, 1440 × 900) ran 60 steps ok and
+4 FAILED (`holdCardIsHonest`: a hold that ended at the tube contact limit, `trayWithdrawsThenExchanges`: a trailing `withdraw` after the bring, `noEffectReasonOnTheCard`,
+`graspCardIsHonest`); the December 13 run of the same check (`sandbox-20261213/msA/s1440.log`) had three other failures, and the requests of the Python path are the
+same as before the unit.
+
+**Disk.** The exploratory sessions' recordings (0.7 GiB) and `session-trace.json` files (0.5 GiB) were moved to the owner's drive (`qc/sandbox-20261214/n3/`, byte-compared)
+and removed locally; `n3/RESTORE.md` says how to bring one back.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

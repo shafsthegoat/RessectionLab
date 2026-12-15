@@ -74,6 +74,14 @@ A `cancelled` row for a cancel command names the goal it ended (`setSeq`).
 `NO_GOAL_TO_CANCEL` records an empty hand's cancel request. A goal displaced
 before sampling has its own `superseded` row.
 
+**Outside the view (N3).** A native placement, withdrawal or exchange whose
+accepted POSE and installed hand agree, and whose drawn hand the viewer itself
+marks `hidden: "tip off screen"` (the tip projects outside the frame), is
+classified `outside-view`: the engine applied it and the world holds the change,
+but no drawing can show it, so it is counted for what it is and never enters
+the response times. A hand with no stated reason, a `hidden mesh`, or any other
+kind of input (a move, an apply) stays `unexplained`.
+
 ### Native wet-field fields (P5a)
 
 On `started.engine === "native"` the fluid family publishes keyed F64 fields (changed rows only, FULL after a
