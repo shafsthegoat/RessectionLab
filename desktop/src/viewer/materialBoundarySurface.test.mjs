@@ -1077,3 +1077,30 @@ test('only a fully installed native band can overlap one successor with its fenc
     assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,fresh.cavity.uniforms.uCavity.value.image.data);
   } finally {scene.dispose();fresh.dispose();}
 });
+
+test('native wet coat equals a full floor for successive ledgers without narrowing the supported film',async()=>{
+  const {fluidCoat}=await import('./surgicalFieldOptics.ts');
+  const scene=materialScene(),base=materialView('wet');
+  const view={...base,nativeWorldV1:{},episodeDisplay:{episodeId:'native',revision:1,fieldRevisions:{materialBoundaryV1:1}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1}};
+  try{
+    scene.update(view);
+    const floor=scene.fluidFloorLazy(100000);
+    const cases=[[id(8,8,7)],[id(7,8,7),id(8,9,7)],[id(2,2,2)]].map(cells=>({
+      ...view,fluid:Object.fromEntries(cells.map((cell,i)=>[cell,.25+i*.5]))}));
+    const filtered=cases.map(v=>floor.get(v));
+    const full=floor.get();
+    assert.ok(full.triangles.length>0);
+    assert.equal(filtered[2].triangles.length,0);
+    for(const [i,v] of cases.entries()){
+      const a=fluidCoat(v,full,1,.25),b=fluidCoat(v,filtered[i],1,.25);
+      if(i===2){assert.equal(a,null);assert.equal(b,null);continue;}
+      assert.ok(a&&b);
+      assert.deepEqual(a.attached,b.attached);
+      for(const name of ['position','normal','color'])
+        assert.deepEqual(a.mesh.geometry.attributes[name].array,b.mesh.geometry.attributes[name].array);
+      for(const {mesh} of [a,b]){mesh.material.dispose();mesh.geometry.dispose();}
+    }
+    assert.equal(floor.get(),full);
+  }finally{scene.dispose();}
+});

@@ -572,6 +572,12 @@ and the cut walls whose vertices belong to a body's cells move rigidly with its 
 hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
 vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
 
+**Native wet film (A2).** When the wet coat requests the tiled native floor, the reader checks
+both ledger samples with the same rounded display positions and owner normals before copying
+each triangle. The full floor still determines the triangle budget. The filtered result is private
+to that wet ledger. The [film comparison](materialBoundarySurface.test.mjs) checks the attached cells and
+every position, normal and colour against the full floor, including a dry follow-up.
+
 **Preparing a successor (A2).** If the exact admitted view is already installed and its wall
 digest is drawn, the native scene can prepare a single subsequent wall while the admitted frame
 awaits its fence. A queued request cannot replace an in-flight or held band. The result stays

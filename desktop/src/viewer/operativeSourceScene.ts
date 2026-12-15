@@ -36,7 +36,7 @@ import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
-import {POOL_SURFACE_MIN_CELLS} from './surgicalFieldOptics.ts';
+import {POOL_SURFACE_MIN_CELLS,WET_COAT_REACH,type LazyFluidFloor} from './surgicalFieldOptics.ts';
 import {WallLining} from './wallLining.ts';
 import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
@@ -4037,17 +4037,23 @@ export class OperativeSourceScene {
   /** The displayed cavity floor as a `LazyFluidFloor`: the same object while the floor is unchanged (identity says
    * whether it changed), built only when a layer asks for it. Building it reads every wall vertex (about 100-200 ms
    * on a large removal-field wall); the wet coat, its only large consumer, is not drawn where liquid bodies are. */
-  fluidFloorLazy(limit=4096):{readonly lazy:true;get():FluidFloorSource|undefined}|undefined {
+  fluidFloorLazy(limit=4096):LazyFluidFloor|undefined {
     const first=this.cavityWalls[0]?.mesh;
     if(!first||!this.cavitySourceAt||!this.cavityInput||!this.fluidFloorVisible())return undefined;
     const grid=this.cavityPickShifts.get(first)?.grid??undefined,c=this.lazyFloor;
     if(c&&c.first===first&&c.grid===grid&&c.limit===limit)return c.value;
     let built=false,floor:FluidFloorSource|undefined;
-    const value={lazy:true as const,get:()=>{if(!built){floor=this.fluidFloorGeometry(limit);built=true;}return floor;}};
+    const value:LazyFluidFloor={lazy:true,get:coatView=>{
+      // A restricted floor belongs only to this coat. Never reuse it for a
+      // different liquid ledger or as the complete supported-film authority.
+      if(coatView?.nativeWorldV1&&this.materialBand?.tiles)return this.fluidFloorGeometry(limit,coatView);
+      if(!built){floor=this.fluidFloorGeometry(limit);built=true;}
+      return floor;
+    }};
     this.lazyFloor={first,grid,limit,value};
     return value;
   }
-  private lazyFloor?:{first:THREE.Mesh;grid:unknown;limit:number;value:{readonly lazy:true;get():FluidFloorSource|undefined}};
+  private lazyFloor?:{first:THREE.Mesh;grid:unknown;limit:number;value:LazyFluidFloor};
   /** True while the removal-field wall drawn is behind the newest admitted state (a worker update in flight or
    * waiting to be sent): the deferred tier of admission is not drained. */
   get fieldWallPending(){const fw=this.fieldWall;return this.episodePialPending||this.materialBandPending||!!fw&&(fw.inFlight>0||!!fw.target&&!this.fieldSent(fw));}
@@ -4075,7 +4081,7 @@ export class OperativeSourceScene {
   }
   /** The displayed cavity floor for fluid. The supported film's tile solver takes at most 4096 triangles;
    * the wet coat (`limit` larger) scales with a large debulking cavity. */
-  fluidFloorGeometry(limit=4096):FluidFloorSource|undefined {
+  fluidFloorGeometry(limit=4096,coatView?:SurgicalView):FluidFloorSource|undefined {
     const first=this.cavityWalls[0]?.mesh;
     const resolve=this.cavitySourceAt, input=this.cavityInput;
     if(!first||!resolve||!input||!this.fluidFloorVisible())return undefined;
@@ -4092,6 +4098,8 @@ export class OperativeSourceScene {
       }
     }
     const triangles:FluidFloorTriangle[]=[];
+    const wet=coatView?.nativeWorldV1&&this.materialBand?.tiles?coatView.fluid:undefined;
+    const [nx,ny,nz]=this.shape;
     const rest=new THREE.Vector3(),normal=new THREE.Vector3(),display=new THREE.Vector3(),delta=new THREE.Vector3();
     for(const {mesh} of this.cavityWalls){
       const position=mesh.geometry.getAttribute('position'),normals=mesh.userData.cavityOwnerNormals as THREE.BufferAttribute;
@@ -4110,6 +4118,21 @@ export class OperativeSourceScene {
           const a=I[offset],b=I[offset+1],c=I[offset+2];
           if(a===b||b===c||a===c)continue;
           if(K&&!(K[ks*a]>=0||K[ks*b]>=0||K[ks*c]>=0))continue;
+          if(wet){
+            // Same float32 display positions, mean owner normal and both probes
+            // as fluidCoat. Only allocate a triangle if the coat could attach.
+            const x=(Math.fround(P[3*a]+M[ms*a])+Math.fround(P[3*b]+M[ms*b])+Math.fround(P[3*c]+M[ms*c]))/3;
+            const y=(Math.fround(P[3*a+1]+M[ms*a+1])+Math.fround(P[3*b+1]+M[ms*b+1])+Math.fround(P[3*c+1]+M[ms*c+1]))/3;
+            const z=(Math.fround(P[3*a+2]+M[ms*a+2])+Math.fround(P[3*b+2]+M[ms*b+2])+Math.fround(P[3*c+2]+M[ms*c+2]))/3;
+            const dx=(N[3*a]+N[3*b]+N[3*c])/3,dy=(N[3*a+1]+N[3*b+1]+N[3*c+1])/3,dz=(N[3*a+2]+N[3*b+2]+N[3*c+2])/3;
+            const length=Math.hypot(dx,dy,dz)||1;
+            let hit=false;
+            for(const reach of WET_COAT_REACH){
+              const i=Math.round(x-reach*dx/length),j=Math.round(y-reach*dy/length),k=Math.round(z-reach*dz/length);
+              if(i>=0&&i<nx&&j>=0&&j<ny&&k>=0&&k<nz&&wet[(i*ny+j)*nz+k]>0){hit=true;break;}
+            }
+            if(!hit)continue;
+          }
           const triangle=[a,b,c].map(index=>[Math.fround(P[3*index]+M[ms*index]),Math.fround(P[3*index+1]+M[ms*index+1]),Math.fround(P[3*index+2]+M[ms*index+2]),
             P[3*index],P[3*index+1],P[3*index+2],N[3*index],N[3*index+1],N[3*index+2]] as FluidFloorVertex) as FluidFloorTriangle;
           triangles.push(triangle);
@@ -4129,7 +4152,7 @@ export class OperativeSourceScene {
       const target=moved.get(owner)??owner;
       return resolve(target)===owner?sourceVoxel(target,this.shape):null;
     }};
-    this.fluidFloor={first,grid,value,limit};
+    if(!wet)this.fluidFloor={first,grid,value,limit};
     return value;
   }
 

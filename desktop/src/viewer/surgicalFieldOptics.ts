@@ -319,6 +319,7 @@ function poolSurfaceMaterial(shared:Record<string,THREE.IUniform>,f:number,up:TH
 /** Normal ripple of the wet coat: enough to break a flat facet's highlight, not the wall's own shading (a
  * stronger ripple drew worm-shaped glints over the cavity). */
 export const WET_COAT_RIPPLE=.08;
+export const WET_COAT_REACH=[.6,1.2] as const;
 export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null){
   const [nx,ny,nz]=view.scene.shape;
   const amount=(p:number[])=>{
@@ -341,7 +342,7 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
     const n=[0,1,2].map(a=>(triangle[0][6+a]+triangle[1][6+a]+triangle[2][6+a])/3),len=Math.hypot(...n)||1;
     // The owner normal points into tissue: the wet cell lies on the other side.
     let best=0,cell=-1;
-    for(const reach of [.6,1.2]){
+    for(const reach of WET_COAT_REACH){
       const [v,id]=amount(c.map((x,a)=>x-reach*n[a]/len));
       if(v>best){best=v;cell=id;}
     }
@@ -582,9 +583,10 @@ function releaseComponent(component:FieldComponent){
 
 /** A displayed cavity floor built only when a layer needs it (`OperativeSourceScene.fluidFloorLazy`): the same
  * object while the floor is unchanged, so identity still says whether the floor changed. */
-export type LazyFluidFloor={readonly lazy:true;get():FluidFloorSource|undefined};
+export type LazyFluidFloor={readonly lazy:true;get(coatView?:SurgicalView):FluidFloorSource|undefined};
 type FloorInput=FluidFloorSource|LazyFluidFloor;
-const resolveFloor=(floor:FloorInput|undefined)=>floor&&'lazy' in floor?floor.get():floor;
+const resolveFloor=(floor:FloorInput|undefined,view:SurgicalView)=>floor&&'lazy' in floor
+  ?view.nativeWorldV1?floor.get(view):floor.get():floor;
 const poolDrawsBodies=(pool:THREE.Group|undefined)=>!!(pool?.userData.bodies as {drawnMm3:number}[]|undefined)?.some(b=>b.drawnMm3>0);
 
 /** One current component per ledger on the installed source grid. Ownership
@@ -855,7 +857,7 @@ export class SurgicalFieldResources {
     // fluidCoat rejects every triangle without a positive ledger sample.
     // A dry wall needs no CPU copy of its geometry.
     if(!view?.fluid||!Object.values(view.fluid).some(v=>v>0))return;
-    const resolved=resolveFloor(floor);
+    const resolved=resolveFloor(floor,view);
     const grid=new THREE.Matrix4().fromArray(view!.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
     this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,knownBloodFraction(view!))??undefined:undefined;
     if(this.coat)this.work.coatBuilds++;

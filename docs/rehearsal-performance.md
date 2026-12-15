@@ -7773,6 +7773,15 @@ following admission. The successor inherits all pending native edits, and the su
 is now logged and its slot freed. The test compares the tile attributes, indices, visibility and
 clip with a fresh installation before checking that another prefetch can start.
 
+**Liquid in the second follow-up**
+
+The second short run retained 31.5 mm³ of liquid after the return, where the first retained none.
+In its lowest-FPS window (100–110 s, 21.1 FPS) all 54 long tasks overlapped installation. The
+liquid and floor stage alone took 57.2 ms p95. The CPU profile attributed 6.1 s to the film
+builder and its two probe helpers. Native tiled floors now probe the same cells before copying
+triangle records for the coat. The complete wall still counts against the pre-existing limit,
+the supported film still receives the whole floor and no filtered result is cached across ledgers.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
