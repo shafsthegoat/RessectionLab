@@ -8,8 +8,10 @@
 // removes it at the tools and wounds, integrates the thermal damage and decides the seals.
 //
 // 1. LIQUID IN OPEN SPACE. A cell's capacity is its open sub-samples (those the grid does not retain; a cell owned by a
-//    moved body is open) times QUANTA_PER_SAMPLE integer quanta, so the liquid surface, the cut surface and the
-//    collision surface are one geometry; soft tissue displaced across a face of a liquid cell changes the capacity
+//    moved body is open) less the union of posed solids in solidDisplacementRevision 1, times QUANTA_PER_SAMPLE
+//    integer quanta. Hand tools, parked tools and rigid bodies occupy sub-sample centres at their actual poses.
+//    Liquid displaced by a change of mask finds room through connected faces before transport. Soft tissue
+//    displaced across a face of a liquid cell changes the capacity
 //    by the face's open area times the normal displacement. Volumes are integer quanta per species (blood, irrigant,
 //    cerebrospinal fluid): conservation is exact. Liquid lives in the TRACKED REGION: the declared box joined with the
 //    box of every grid edit grown by ``regionMarginMm`` (the opening, followed as it grows); sparse (only cells
@@ -238,7 +240,7 @@ private:
     bool in_region(const std::array<std::int64_t, 3>& ijk) const;
     void deposit(World& world, std::int64_t cell, const Quanta& q);
     std::int64_t open_cell_near(World& world, Vec3 point) const;
-    void settle_excess(World& world, std::int64_t cell, std::vector<std::int64_t>* touched);
+    void settle_excess(World& world, std::int64_t cell);
     Quanta take(std::int64_t cell, std::int64_t amount);
     struct Sink {
         std::int64_t cell = -1, demand = 0;
@@ -263,11 +265,14 @@ private:
     void electrodes(World& world, double dt);
     void coagulation(World& world, double dt);
     void deformation(World& world, std::vector<std::int64_t>* displaced);
+    void solids(World& world, std::vector<std::int64_t>* displaced);
+    std::uint64_t open_mask(const MaterialGrid& grid, std::int64_t cell) const;
     void annotate(World& world);
 
     std::shared_ptr<const Scene> scene_;
     const FluidSceneInput* input_ = nullptr;
     std::shared_ptr<const Geometry> geo_;   // the open space's geometry under the scene's gravity (immutable)
+    bool displacement_ = false;   // scene declaration solidDisplacementRevision 1 (F4)
     std::int64_t pad_ = 0;                  // the region margin in cells
     double quantum_mm3_ = 0.;   // mm^3 per quantum
 

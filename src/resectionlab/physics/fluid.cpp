@@ -12,6 +12,8 @@
 
 #include "contact.hpp"
 #include "cutting.hpp"
+#include "grasp.hpp"
+#include "rigid.hpp"
 #include "soft.hpp"
 #include "tools.hpp"
 
@@ -59,6 +61,7 @@ const NumericMap& defaults() {
         {"regionMarginMm", 8.},
         {"retainedFilmMm", .05},
         {"sealStrengthNPerMm", .0530847},   // Q3: E4a, three groups (physics_world.SEAL_STRENGTH_N_PER_MM)
+        {"solidDisplacementRevision", 0.},
         {"venousPressureMmHg", 10.},
         {"woundJoinMm", 2.},
     };
@@ -120,7 +123,11 @@ struct Fluid::Geometry {
     int upAxis = 2, upSign = 1;
     std::array<std::array<std::uint64_t, 4>, 3> layer{};   // sub-sample layer masks per axis
     std::array<int, 3> subStride{16, 4, 1};
-    double cellMm3 = 1.;
+    double cellMm3 = 1., reach = 0.;
+
+    int open_pairs(std::uint64_t low, std::uint64_t high, int axis) const {
+        return popcount(low & layer[axis][3] & ((high & layer[axis][0]) << (3 * subStride[axis])));
+    }
 
     explicit Geometry(const Scene& scene) {
         shape = scene.shape();
@@ -141,6 +148,7 @@ struct Fluid::Geometry {
             const int i = s / 16, j = (s / 4) % 4, k = s % 4;
             const Vec3 off = col[0] * ((i + .5) / 4. - .5) + col[1] * ((j + .5) / 4. - .5) + col[2] * ((k + .5) / 4. - .5);
             eoff[s] = -dot(down, off);
+            reach = std::max(reach, norm(off));
             layer[0][i] |= std::uint64_t(1) << s;
             layer[1][j] |= std::uint64_t(1) << s;
             layer[2][k] |= std::uint64_t(1) << s;
@@ -159,6 +167,119 @@ struct Fluid::Geometry {
         }
     }
 };
+
+namespace {
+
+using Masks = std::unordered_map<std::int64_t, std::uint64_t>;
+using Bounds = std::array<std::int64_t, 6>;
+
+// Each object owns a sparse raster, independent of the editable anatomy. Only a change
+// in its geometry or the tracked bounds needs another raster. A body id can be reused.
+struct Occupant {
+    bool present = false;
+    const ToolShape* shape = nullptr;
+    std::array<double, 8> pose{};
+    std::vector<Solid> parts;
+    std::vector<CellBits> sources;   // the vacated cells of a detached body
+    std::optional<Vec3> plane;
+    Masks masks;
+
+    bool matches(const RigidBody& body) const {
+        if (bool(plane) != bool(body.plane) || (plane && any_nonzero(*plane - *body.plane))) return false;
+        // Byte identity suffices for reuse. A different representation only costs a new raster.
+        return sources.size() == body.cells.size() &&
+               (sources.empty() || !std::memcmp(sources.data(), body.cells.data(), sources.size() * sizeof(CellBits))) &&
+               parts.size() == body.parts.size() &&
+               (parts.empty() || !std::memcmp(parts.data(), body.parts.data(), parts.size() * sizeof(Solid)));
+    }
+};
+
+// Centre-in-solid, boundary included as in MaterialGrid. The inverse rows bound a
+// RAS sphere even for oblique grids. Cull entire cells before testing their samples.
+struct Raster {
+    const Scene& scene;
+    const MaterialGrid& grid;
+    Bounds clip;
+    double reach;
+    Masks& masks;
+
+    template<class Contains>
+    void paint(Bounds box, Contains contains) const {
+        for (auto i = box[0]; i <= box[1]; ++i)
+            for (auto j = box[2]; j <= box[3]; ++j)
+                for (auto k = box[4]; k <= box[5]; ++k) {
+                    const auto centre = scene.to_ras({double(i), double(j), double(k)});
+                    if (!contains(centre, reach)) continue;
+                    const auto cell = grid.cell_of(i, j, k);
+                    std::uint64_t bits = 0;
+                    for (int sub = 0; sub < GRID_SAMPLES; ++sub)
+                        if (contains(grid.sample_centre(cell, sub), 0.)) bits |= std::uint64_t(1) << sub;
+                    if (bits) masks[cell] |= bits;
+                }
+    }
+
+    Bounds bounds(Vec3 a, Vec3 b, double radius) const {
+        const auto& inv = scene.inverse();
+        auto box = clip;
+        if (clip[0] > clip[1]) return box;
+        for (int d = 0; d < 3; ++d) {
+            const Vec3 row{inv[4*d], inv[4*d+1], inv[4*d+2]};
+            const double u = dot(row, a) + inv[4*d+3], v = dot(row, b) + inv[4*d+3];
+            const double pad = radius * norm(row) + .5;
+            box[2*d] = std::clamp(std::ceil(std::min(u, v) - pad), double(clip[2*d]), double(clip[2*d+1] + 1));
+            box[2*d+1] = std::clamp(std::floor(std::max(u, v) + pad), double(clip[2*d] - 1), double(clip[2*d+1]));
+        }
+        return box;
+    }
+
+    void round_part(const ToolSolid& part) const {
+        const auto axis = part.b - part.a;
+        const double dd = dot(axis, axis);
+        paint(bounds(part.a, part.b, part.radius), [&](Vec3 p, double pad) {
+            const double t = dd ? dot(p - part.a, axis) / dd : 0.;
+            if (part.tube && !pad && (t < 0. || t > 1.)) return false;
+            const auto v = p - (part.a + std::clamp(t, 0., 1.) * axis);
+            const double r2 = dot(v, v), outer = part.radius + pad;
+            return r2 <= outer * outer && (pad || r2 >= part.inner * part.inner);
+        });
+    }
+
+    void tool(const ToolShape& shape, const Pose& pose, double aperture) const {
+        // Contact closes the lumen to tissue. Liquid can enter an explicitly open bore.
+        for (const auto& part : tool_solids(shape, pose, aperture))
+            if (!part.tube) round_part(part);
+        for (const auto& local : {shape.flatTube, shape.suctionMouth}) {
+            if (!local) continue;
+            const auto t = posed(*local, pose);
+            round_part({true, t.start, t.end, t.outerRadius, t.openBore ? t.innerRadius : 0.});
+        }
+    }
+
+    void rigid(const RigidBody& body) const {
+        const auto pos = body.pose.position;
+        const auto q = body.pose.quaternion;
+        if (body.plane)
+            paint(clip, [&](Vec3 p, double pad) { return dot(p - pos, *body.plane) <= pad; });
+        for (const auto& part : body.parts) {
+            if (part.kind == SolidKind::Capsule) {
+                const auto& c = part.capsule;
+                round_part({false, pos + rotate(q, c.a), pos + rotate(q, c.b), c.radius});
+            } else {
+                // Voxel bodies are already packed into exact boxes, including partial masks.
+                const auto& b = part.box;
+                const auto centre = pos + rotate(q, b.centre);
+                const auto x = rotate(q, b.axes[0]), y = rotate(q, b.axes[1]), z = rotate(q, b.axes[2]);
+                paint(bounds(centre, centre, norm(b.half)), [&](Vec3 p, double pad) {
+                    const auto v = p - centre;
+                    return std::abs(dot(v, x)) <= b.half.x + pad && std::abs(dot(v, y)) <= b.half.y + pad &&
+                           std::abs(dot(v, z)) <= b.half.z + pad;
+                });
+            }
+        }
+    }
+};
+
+}  // namespace
 
 struct Fluid::System {
     std::unordered_map<std::int64_t, std::int32_t> index;
@@ -189,6 +310,15 @@ struct Fluid::System {
     std::vector<std::vector<Contact>> contactBy;
     std::vector<std::vector<Vec3>> contactAt;
     std::vector<std::vector<double>> restingField;   // exact nodal inputs of the last resting deformation
+    Bounds clip{};
+    std::map<std::pair<int, std::uint64_t>, Occupant> objects;
+    Masks occupied, previous;
+    // One tick's displacement searches share the reachable faces and unfilled room.
+    struct Passage {
+        std::uint64_t open = 0;
+        std::int64_t room = 0, visitedFrom = -1;
+    };
+    std::unordered_map<std::int64_t, Passage> passages;
 
     void clear() {
         index.clear();
@@ -252,6 +382,9 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     quantum_mm3_ = geo_->cellMm3 / (64. * QUANTA_PER_SAMPLE);
     const auto sp = scene_->spacing();
     pad_ = static_cast<std::int64_t>(std::ceil(number("regionMarginMm") / std::min({sp.x, sp.y, sp.z})));
+    const auto revision = number("solidDisplacementRevision");
+    if (revision != 0. && revision != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: solid displacement");
+    displacement_ = revision == 1.;
     build_segments();
 }
 
@@ -402,7 +535,7 @@ void Fluid::load(Reader& r, std::uint32_t version) {
         }
 }
 
-void Fluid::restored(World&) {
+void Fluid::restored(World& world) {
     coupledEpoch_ = coupledRevision_ = ~std::uint64_t(0);
     regionValid_ = false;
     rest_ = false;
@@ -414,6 +547,13 @@ void Fluid::restored(World&) {
     deformValid_ = false;
     touched_.clear();
     sys_->clear();
+    sys_->occupied.clear();
+    sys_->objects.clear();
+    if (displacement_ && world.clock().ticks && world.find<MaterialGrid>()) {
+        std::vector<std::int64_t> ignored;
+        solids(world, &ignored);
+        sys_->previous.clear();
+    }
     timing_ = Timing();
 }
 
@@ -462,12 +602,10 @@ std::array<std::int64_t, 6> Fluid::region(const World& world) {
     update_region(const_cast<World&>(world));
     auto out = declared_;
     if (auto_[0] <= auto_[1]) {
-        const auto sp = scene_->spacing();
-        const auto pad = static_cast<std::int64_t>(std::ceil(number("regionMarginMm") / std::min({sp.x, sp.y, sp.z})));
         std::array<std::int64_t, 6> grown = auto_;
         for (int a = 0; a < 3; ++a) {
-            grown[2 * a] = std::max<std::int64_t>(0, grown[2 * a] - pad);
-            grown[2 * a + 1] = std::min<std::int64_t>(scene_->shape()[a] - 1, grown[2 * a + 1] + pad);
+            grown[2 * a] = std::max<std::int64_t>(0, grown[2 * a] - pad_);
+            grown[2 * a + 1] = std::min<std::int64_t>(scene_->shape()[a] - 1, grown[2 * a + 1] + pad_);
         }
         if (out[0] > out[1]) return grown;
         for (int a = 0; a < 3; ++a) {
@@ -485,11 +623,23 @@ std::int64_t Fluid::capacity(const World& world, std::int64_t cell) const {
     return cap(*grid, cell);
 }
 
+std::uint64_t Fluid::open_mask(const MaterialGrid& grid, std::int64_t cell) const {
+    const auto open = ~(grid.owner(cell) ? 0 : grid.mask(cell));
+    if (!open || sys_->occupied.empty()) return open;
+    const auto it = sys_->occupied.find(cell);
+    return it == sys_->occupied.end() ? open : open & ~it->second;
+}
+
 std::int64_t Fluid::cap(const MaterialGrid& grid, std::int64_t cell) const {
-    const auto mask = grid.owner(cell) ? 0 : grid.mask(cell);
-    std::int64_t cap = static_cast<std::int64_t>(64 - popcount(mask)) * QUANTA_PER_SAMPLE;
+    const auto open = open_mask(grid, cell);
+    std::int64_t cap = popcount(open) * QUANTA_PER_SAMPLE;
     const auto it = intrusion_.find(cell);
-    if (it != intrusion_.end()) cap = std::clamp<std::int64_t>(cap - it->second, 0, 64 * QUANTA_PER_SAMPLE);
+    if (it != intrusion_.end()) {
+        // Even receding tissue cannot free space inside a posed solid.
+        const auto occupied = sys_->occupied.find(cell);
+        const auto blocked = occupied == sys_->occupied.end() ? 0 : popcount(occupied->second);
+        cap = std::clamp<std::int64_t>(cap - it->second, 0, (GRID_SAMPLES - blocked) * QUANTA_PER_SAMPLE);
+    }
     return cap;
 }
 
@@ -498,7 +648,7 @@ double Fluid::head(const World& world, std::int64_t cell) const {
     const auto* grid = world.find<MaterialGrid>();
     const auto ijk = grid->index(cell);
     const double e = -dot(geo.down, scene_->to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])}));
-    const auto open = ~(grid->owner(cell) ? 0 : grid->mask(cell));
+    const auto open = open_mask(*grid, cell);
     double lo = INF, hi = -INF;
     for (auto bits = open; bits; bits &= bits - 1) {
         const int s = __builtin_ctzll(bits);
@@ -556,40 +706,76 @@ std::int64_t Fluid::open_cell_near(World& world, Vec3 point) const {
 }
 
 // Liquid above a cell's capacity rises into, then spreads through, the nearest cells with room (breadth first: up,
-// the four sides, down); what finds no room within 16 steps is spilled.
-void Fluid::settle_excess(World& world, std::int64_t cell, std::vector<std::int64_t>* touched) {
+// the four sides, down). Solid displacement searches the connected region before spilling.
+// Other sources retain the original 16-step bound.
+void Fluid::settle_excess(World& world, std::int64_t cell) {
     auto it = liquid_.find(cell);
     if (it == liquid_.end()) return;
     std::int64_t excess = sum(it->second) - capacity(world, cell);
     if (excess <= 0) return;
     const Geometry& geo = *geo_;
     const auto* grid = world.find<MaterialGrid>();
+    const auto& previous = sys_->previous;
+    const bool pushing = previous.count(cell);
+    // During a push the old openings let liquid escape a thick swept volume.
+    // The ensuing transport and all sources see only the final faces.
+    auto passage = [&](std::int64_t c) -> System::Passage& {
+        auto [it, added] = sys_->passages.try_emplace(c);
+        auto& entry = it->second;
+        if (added) {
+            entry.open = open_mask(*grid, c);
+            const auto old = previous.find(c);
+            if (old != previous.end()) entry.open |= old->second;
+            if (entry.open) {
+                const auto held = liquid_.find(c);
+                entry.room = capacity(world, c) - (held == liquid_.end() ? 0 : sum(held->second));
+            }
+        }
+        return entry;
+    };
     const int order[6][2] = {{geo.upAxis, geo.upSign}, {(geo.upAxis + 1) % 3, 1}, {(geo.upAxis + 1) % 3, -1},
                              {(geo.upAxis + 2) % 3, 1}, {(geo.upAxis + 2) % 3, -1}, {geo.upAxis, -geo.upSign}};
     std::deque<std::pair<std::int64_t, int>> queue{{cell, 0}};
-    std::set<std::int64_t> seen{cell};
+    std::set<std::int64_t> seen;
+    if (pushing) passage(cell).visitedFrom = cell;
+    else seen.insert(cell);
     while (!queue.empty() && excess > 0) {
         const auto [at, depth] = queue.front();
         queue.pop_front();
-        if (depth >= 16) continue;
+        if (!pushing && depth >= 16) continue;
+        const auto here = pushing ? passage(at).open : displacement_ ? open_mask(*grid, at) : 0;
         const auto ijk = grid->index(at);
         for (const auto& [ax, sgn] : order) {
             auto q = ijk;
             q[ax] += sgn;
             if (q[ax] < 0 || q[ax] >= geo.shape[ax]) continue;
             const auto nb = grid->cell_of(q[0], q[1], q[2]);
-            if (!seen.insert(nb).second || !in_region(q)) continue;
-            const auto cap = capacity(world, nb);
-            if (cap <= 0) continue;
-            const auto have = liquid_.count(nb) ? sum(liquid_[nb]) : 0;
-            const auto room = cap - have;
+            if (!in_region(q)) continue;
+            auto* path = pushing ? &passage(nb) : nullptr;
+            if (path ? path->visitedFrom == cell : seen.count(nb)) continue;
+            if (displacement_) {
+                const auto there = path ? path->open : open_mask(*grid, nb);
+                const auto low = sgn > 0 ? here : there, high = sgn > 0 ? there : here;
+                if (!geo.open_pairs(low, high, ax)) continue;
+            }
+            std::int64_t room;
+            if (path) {
+                path->visitedFrom = cell;
+                room = path->room;
+            } else {
+                seen.insert(nb);
+                const auto cap = capacity(world, nb);
+                if (cap <= 0) continue;
+                const auto held = liquid_.find(nb);
+                room = cap - (held == liquid_.end() ? 0 : sum(held->second));
+            }
             if (room > 0) {
                 const auto part = take(cell, std::min(room, excess));
                 auto& dst = liquid_[nb];
                 for (int s = 0; s < SPECIES; ++s) dst[s] += part[s];
                 excess -= sum(part);
+                if (path) path->room -= sum(part);
                 mark(nb);
-                if (touched) touched->push_back(nb);
                 if (!excess) break;
             }
             queue.push_back({nb, depth + 1});
@@ -610,7 +796,7 @@ void Fluid::deposit(World& world, std::int64_t cell, const Quanta& q) {
     auto& dst = liquid_[cell];
     for (int s = 0; s < SPECIES; ++s) dst[s] += q[s];
     mark(cell);
-    settle_excess(world, cell, nullptr);
+    settle_excess(world, cell);
 }
 
 std::int64_t Fluid::add(World& world, const std::vector<std::int64_t>& cells, const std::vector<std::int64_t>& quanta,
@@ -642,7 +828,7 @@ std::int64_t Fluid::fill_below(World& world, const std::array<std::int64_t, 6>& 
         for (auto j = std::max<std::int64_t>(0, box[2]); j <= std::min(box[3], geo.shape[1] - 1); ++j)
             for (auto k = std::max<std::int64_t>(0, box[4]); k <= std::min(box[5], geo.shape[2] - 1); ++k) {
                 const auto cell = grid->cell_of(i, j, k);
-                const auto open = ~(grid->owner(cell) ? 0 : grid->mask(cell));
+                const auto open = open_mask(*grid, cell);
                 if (!open) continue;
                 const double e = -dot(geo.down, scene_->to_ras({double(i), double(j), double(k)}));
                 std::int64_t n = 0;
@@ -777,9 +963,16 @@ void Fluid::after_families(World& world, double dt) {
     coagulation(world, dt);
     std::vector<std::int64_t> displaced;
     const double d0 = now_ms();
+    solids(world, &displaced);
+    const auto solidCount = displaced.size();
     deformation(world, &displaced);
     timing_.deformMs = now_ms() - d0;
-    for (auto cell : displaced) settle_excess(world, cell, nullptr);
+    // Settle solid intrusion first, while all searches share the swept geometry.
+    for (std::size_t i = 0; i < solidCount; ++i) settle_excess(world, displaced[i]);
+    sys_->passages.clear();
+    for (std::size_t i = solidCount; i < displaced.size(); ++i)
+        if (!sys_->previous.count(displaced[i])) settle_excess(world, displaced[i]);
+    sys_->previous.clear();
     // Wound positions follow the tissue (the soft family's displacement of the rest point).
     if (const auto* soft = world.find<Soft>()) {
         for (auto& w : wounds_) {
@@ -1138,7 +1331,7 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
     s.index.emplace(cell, i);
     const auto ijk = grid.index(cell);
     const double e = -dot(geo.down, scene_->to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])}));
-    const std::uint64_t open = ~(grid.owner(cell) ? 0 : grid.mask(cell));
+    const std::uint64_t open = open_mask(grid, cell);
     double floor = e, ceil = e;
     if (open == ~std::uint64_t(0)) {
         floor = e - geo.halfCell;
@@ -1182,13 +1375,13 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
                     nb_open = s.open[static_cast<std::size_t>(j)];
                 } else {
                     if (in_region(q3)) continue;   // joins when that cell does
-                    nb_open = ~(grid.owner(nb) ? 0 : grid.mask(nb));
+                    nb_open = open_mask(grid, nb);
                     if (!nb_open) continue;
                 }
             }
             // Open cross-section: sub-sample pairs open on both sides (the low cell's layer 3 against the high's 0).
             const std::uint64_t lowOpen = sgn > 0 ? open : nb_open, highOpen = sgn > 0 ? nb_open : open;
-            const int pairs = popcount((lowOpen & geo.layer[ax][3]) & ((highOpen & geo.layer[ax][0]) << (3 * geo.subStride[ax])));
+            const int pairs = geo.open_pairs(lowOpen, highOpen, ax);
             if (!pairs) continue;
             if (ax == geo.upAxis) {
                 const auto upper = sgn == geo.upSign ? j : i;
@@ -1914,6 +2107,121 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     return moved;
 }
 
+// Merge only the cells entered or left. A second object covering the same sample
+// keeps it closed. The previous masks let a newly covered cell expel its contents.
+void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
+    if (!displacement_) return;
+    auto& s = *sys_;
+    const auto& grid = *world.find<MaterialGrid>();
+    auto clip = region(world);
+    // Include the outside cell of each potential spill face.
+    for (int a = 0; a < 3; ++a) {
+        auto& lo = clip[2 * a];
+        auto& hi = clip[2 * a + 1];
+        if (lo > hi || lo >= geo_->shape[a] || hi < 0) {
+            clip = {0, -1, 0, -1, 0, -1};
+            break;
+        }
+        lo = lo <= 0 ? 0 : lo - 1;
+        hi = hi >= geo_->shape[a] - 1 ? geo_->shape[a] - 1 : hi + 1;
+    }
+    const bool resized = s.clip != clip;
+    s.clip = clip;
+    for (auto& [key, obj] : s.objects) obj.present = false;
+    std::vector<std::int64_t> changed;
+    auto diff = [&](const Masks& from, const Masks& to) {
+        for (const auto& [cell, bits] : from) {
+            const auto it = to.find(cell);
+            if (it == to.end() || it->second != bits) changed.push_back(cell);
+        }
+    };
+    // Rigid::remove returns detached cells to the grid unless they were excised.
+    // Their old voids can hold liquid, far from the body's last pose.
+    auto returned = [&](const Occupant& obj) {
+        for (const auto& source : obj.sources) {
+            const auto c = source.cell;
+            if (grid.owner(c) || !grid.mask(c)) continue;
+            const auto old = s.occupied.find(c);
+            s.previous.emplace(c, old == s.occupied.end() ? GRID_FULL : ~old->second);
+            if (liquid_.count(c)) displaced->push_back(c);
+        }
+    };
+    enum { HandTool, Parked, Body };
+    auto update = [&](int kind, std::uint64_t id, const Pose& pose, double aperture,
+                      const ToolShape* shape, const RigidBody* body) {
+        auto [it, added] = s.objects.try_emplace(std::make_pair(kind, id));
+        auto& obj = it->second;
+        obj.present = true;
+        const auto p = pose.position;
+        const auto q = pose.quaternion;
+        const std::array<double, 8> key{p.x, p.y, p.z, q.x, q.y, q.z, q.w, aperture};
+        if (!added && !resized && obj.shape == shape && obj.pose == key && (!body || obj.matches(*body))) return;
+        obj.shape = shape;
+        obj.pose = key;
+        Masks next;
+        Raster raster{*scene_, grid, clip, geo_->reach, next};
+        if (body) {
+            if (added || !obj.matches(*body)) {
+                returned(obj);
+                obj.sources = body->cells;
+                obj.parts = body->parts;
+            }
+            obj.plane = body->plane;
+            raster.rigid(*body);
+        } else raster.tool(*shape, pose, aperture);
+        diff(obj.masks, next);
+        diff(next, obj.masks);
+        obj.masks.swap(next);
+    };
+    for (int slot : {LEFT, RIGHT}) {
+        const auto& h = world.hands().hand[slot];
+        if (!h.inserted) continue;
+        const auto& shape = world.tool_shape(slot);
+        update(HandTool, slot, world.tool_pose(slot), h.aperture(shape), &shape, nullptr);
+    }
+    if (const auto* grasp = world.find<Grasp>())
+        for (const auto& p : grasp->placed())
+            if (!p.attached) update(Parked, p.id, p.pose, p.aperture, &scene_->instrument(p.instrument)->shape, nullptr);
+    if (const auto* rigid = world.find<Rigid>())
+        for (const auto& [id, body] : rigid->bodies()) update(Body, id, body.pose, 0., nullptr, &body);
+    for (auto it = s.objects.begin(); it != s.objects.end();) {
+        if (it->second.present) { ++it; continue; }
+        returned(it->second);
+        diff(it->second.masks, {});
+        it = s.objects.erase(it);
+    }
+    std::sort(changed.begin(), changed.end());
+    changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
+    for (auto cell : changed) {
+        std::uint64_t bits = 0;
+        for (const auto& [key, obj] : s.objects) {
+            const auto it = obj.masks.find(cell);
+            if (it != obj.masks.end()) bits |= it->second;
+        }
+        const auto old = s.occupied.find(cell);
+        const auto before = old == s.occupied.end() ? 0 : old->second;
+        if (bits == before) continue;
+        if (bits) s.occupied[cell] = bits;
+        else s.occupied.erase(cell);
+        const auto vacant = ~(grid.owner(cell) ? 0 : grid.mask(cell));
+        if (!((bits ^ before) & vacant) || liquid_.empty()) continue;
+        const auto inserted = s.previous.emplace(cell, vacant & ~before).second;
+        const bool wet = liquid_.count(cell);
+        if (wet && inserted) displaced->push_back(cell);
+        // Opening a dry neighbour (including an exit) can wake a resting pool.
+        bool near = wet;
+        const auto ijk = grid.index(cell);
+        for (int a = 0; a < 3 && !near; ++a)
+            near = (ijk[a] && liquid_.count(cell - geo_->stride[a])) ||
+                   (ijk[a] + 1 < geo_->shape[a] && liquid_.count(cell + geo_->stride[a]));
+        if (near) {
+            rest_ = false;
+            deformValid_ = false;
+            coupledEpoch_ = ~std::uint64_t(0);
+        }
+    }
+}
+
 // Soft tissue displaced across a face of a liquid cell takes (or gives) room: the face's open area times the
 // displacement of the tissue cell's centre along the face normal into the liquid cell (the soft family's map).
 void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
@@ -1953,7 +2261,7 @@ void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
             points.assign(soft->region_count(), {});
             for (const auto& [cell, q] : liquid_) {
                 const auto ijk = grid->index(cell);
-                const auto open = ~(grid->owner(cell) ? 0 : grid->mask(cell));
+                const auto open = open_mask(*grid, cell);
                 for (int ax = 0; ax < 3; ++ax)
                     for (int sgn : {-1, 1}) {
                         auto q3 = ijk;
@@ -2187,7 +2495,7 @@ double Fluid::submerged_fraction(World& world, int soft_region) const {
                         q3[ax] += sgn;
                         if (q3[ax] < box[2 * ax] || q3[ax] > box[2 * ax + 1]) continue;
                         const auto nb = cell + sgn * geo.stride[ax];
-                        const auto open = ~(grid->owner(nb) ? 0 : grid->mask(nb));
+                        const auto open = open_mask(*grid, nb);
                         const std::uint64_t mine = mask & geo.layer[ax][sgn > 0 ? 3 : 0];
                         const std::uint64_t theirs = open & geo.layer[ax][sgn > 0 ? 0 : 3];
                         const int shift = 3 * geo.subStride[ax];

@@ -1046,3 +1046,193 @@ def test_no_fluid_rule_names_an_instrument_or_a_material():
     # Hand and number keys (irrigationMlPerMin, ...) are parameters; no string is an instrument or material name.
     assert not [s for s in strings if s in names or any(n in s for n in materials)]
     assert not re.search(r'(instrument|\.id|\.name|material)\s*==', code)
+
+
+# --- F4: solid displacement -------------------------------------------------------------------------------------------
+
+F4 = {'numbers': {'solidDisplacementRevision': physics_world.FLUID_PARAMETERS['solidDisplacementRevision'][0]}}
+
+
+def displacement_pool(brim=False):
+    shape = (12, 12, 12 if brim else 18)
+    tool = nozzle()
+    tool['toolShape']['parts'][0]['radius'] = 1.
+    _, scene = cavity_block(shape, ((2, 10), (2, 10), (2, shape[2])), tools=[tool, sucker()], fluid=F4)
+    world = native.World(scene, hands(left=('irrigator', (5.5, 5.5, 14.)), active=False))
+    f = world.fluid
+    f.declare(whole(shape))
+    assert f.fill_below(world, whole(shape), 99. if brim else 9.75, 'irrigant') == (640. if brim else 528.)
+    return world
+
+
+def lower_capsule(world, z):
+    world.set_goal(dict(kind='move', slot='left', pose=dict(position=[5.5, 5.5, z], quaternion=DOWN),
+                        speedMmPerSecond=15.))
+    for _ in range(30):
+        world.tick()
+        assert world.fluid.ledger()['residualQuanta'] == 0 and no_negative(world.fluid)
+    assert world.hands()[0]['position'][2] == pytest.approx(z)
+    assert run_until_rest(world, 100)
+
+
+def test_capsule_displacement_at_three_depths_rest_and_withdrawal():
+    world = displacement_pool()
+    f = world.fluid
+    for z in (8.5, 6.25, 4.):
+        lower_capsule(world, z)
+        # 64 (level - 9.75) = pi (level - z) + 2 pi / 3, including the distal hemisphere.
+        expected = (64 * 9.75 + math.pi * (2 / 3 - z)) / (64 - math.pi)
+        surface = surface_heads(world, f)
+        print(f'[F4 z={z}] level {np.median(surface):.6f} mm, analytic {expected:.6f} mm')
+        assert abs(np.median(surface) - expected) < .25
+        assert f.ledger()['spilledQuanta'] == 0
+    before = f.liquid()
+    for _ in range(40):
+        world.tick()
+        timing = f.timing()
+        assert f.at_rest and timing['skipped'] and timing['substeps'] == timing['iterations'] == 0
+    for a, b in zip(before, f.liquid()):
+        np.testing.assert_array_equal(a, b)
+    lower_capsule(world, 14.)
+    np.testing.assert_allclose(surface_heads(world, f), 9.75, atol=.001)
+
+
+def test_brim_spills_exactly_the_submerged_capsule_samples():
+    world = displacement_pool(brim=True)
+    # Independent centre-in-capsule count to the rim at 11.5 mm. Each sample holds 1000 quanta.
+    x, y, h = np.ogrid[1.625:9.5:.25, 1.625:9.5:.25, 1.625:11.5:.25]
+    for z in (8.5, 6.25, 4.):
+        lower_capsule(world, z)
+        count = np.count_nonzero((x - 5.5)**2 + (y - 5.5)**2 + np.maximum(z - h, 0.)**2 <= 1.)
+        led = world.fluid.ledger()
+        print(f'[F4 brim z={z}] spilled {led["spilledMm3"]:.6f} mm³, displaced {count / 64:.6f} mm³')
+        assert led['spilledQuanta'] == count * 1000
+        assert led['residualQuanta'] == 0
+
+
+def test_voxel_block_drops_into_liquid_then_rests():
+    shape = (12, 12, 20)
+    labels = np.ones(shape, np.uint16)
+    labels[2:10, 2:10, 2:] = 0
+    labels[4:8, 4:8, 13:16] = 2
+    scene = box_scene(labels, regions=[dict(id=1, material='bone'), dict(id=2, material='bone')], fluid=F4)
+    world = native.World(scene)
+    world.rigid.make_body_from_cells(1, np.flatnonzero(labels == 2), {2: 1800.})
+    f = world.fluid
+    f.declare(whole(shape))
+    assert f.fill_below(world, whole(shape), 9.75, 'irrigant') == 528.
+    for _ in range(50):
+        world.tick()
+        assert f.ledger()['residualQuanta'] == 0
+    assert world.rigid.state(1)['position'][2] == pytest.approx(3.)
+    assert f.capacity(world, cell_of(shape, 5, 5, 3)) == 0.
+    assert f.ledger()['spilledQuanta'] == 0
+    for _ in range(20):
+        world.tick()
+        assert f.at_rest and f.timing()['skipped']
+        assert f.head(world, cell_of(shape, 3, 3, 10)) == pytest.approx(9.75 + 48 / 64, abs=.001)
+
+
+def test_capsule_plugs_a_drain_and_unplugging_wakes_the_pool():
+    shape = (11, 11, 15)
+    labels = np.ones(shape, np.uint16)
+    labels[2:9, 2:9, 2:] = 0
+    labels[5, 5, :2] = 0
+    tool = nozzle()
+    tool['toolShape']['parts'][0]['radius'] = .57
+    scene = box_scene(labels, tools=[tool], fluid=F4)
+    world = native.World(scene, hands(left=('irrigator', (5., 5., .75)), active=False))
+    f = world.fluid
+    f.declare(whole(shape))
+    world.tick()
+    drain = cell_of(shape, 5, 5, 1)
+    assert f.capacity(world, drain) == 0.
+    f.fill_below(world, [2, 8, 2, 8, 2, 14], 9.75, 'irrigant')
+    for _ in range(40):
+        world.tick()
+        assert f.ledger()['spilledQuanta'] == 0
+    assert f.at_rest
+    world.set_goal(dict(kind='move', slot='left', pose=dict(position=[5., 5., 14.], quaternion=DOWN),
+                        speedMmPerSecond=15.))
+    for _ in range(20):
+        world.tick()
+    assert f.capacity(world, drain) == 1.
+    assert f.ledger()['spilledMm3'] > 100. and f.ledger()['residualQuanta'] == 0
+
+
+def test_displacement_restore_mid_motion_and_parked_tool():
+    def run(world, restore):
+        world.set_goal(dict(kind='move', slot='left', pose=dict(position=[5.5, 5.5, 4.], quaternion=DOWN),
+                            speedMmPerSecond=15.))
+        for _ in range(20):
+            world.tick()
+        cell = cell_of((12, 12, 18), 5, 5, 8)
+        cap = world.fluid.capacity(world, cell)
+        assert 0. < cap < 1.
+        if restore:
+            snap = world.snapshot()
+            for _ in range(25):
+                world.tick()
+            world.restore(snap)
+            assert world.snapshot() == snap and world.fluid.capacity(world, cell) == cap
+        for _ in range(25):
+            world.tick()
+        world.set_goal(dict(kind='hold', slot='left'))
+        world.tick()
+        world.set_goal(dict(kind='exchange', slot='left', instrument='sucker'))
+        world.tick()
+        assert not world.grasp.placed()[0]['attached']
+        assert world.fluid.capacity(world, cell) == cap
+        parked = world.digest()
+        world.set_goal(dict(kind='release', slot='left'))
+        world.tick()
+        assert not world.grasp.placed() and world.fluid.capacity(world, cell) == 1.
+        assert run_until_rest(world, 100)
+        np.testing.assert_allclose(surface_heads(world, world.fluid), 9.75, atol=.001)
+        return parked, world.digest()
+
+    assert run(displacement_pool(), True) == run(displacement_pool(), False)
+
+
+def test_open_bore_and_overlapping_analytic_solids_use_the_union():
+    shape = (9, 9, 15)
+    scene = box_scene(np.zeros(shape, np.uint16), tools=[sucker(bore=1.)], fluid=F4)
+    world = native.World(scene, hands(right=('sucker', (4., 4., 2.5)), active=False))
+    f = world.fluid
+    f.declare(whole(shape))
+    world.tick()
+    cell = cell_of(shape, 4, 4, 5)
+    assert f.capacity(world, cell) == .75  # four corners per layer in the tube wall
+    assert f.capacity(world, cell_of(shape, 4, 4, 2)) == 1.  # flat end
+    for key in (1, 2):
+        world.rigid.add(key, 1., np.eye(3), [dict(kind='sphere', centre=[0., 0., 0.], radius=.3)],
+                        position=[4., 4., 5.], motion='static')
+        world.tick()
+        assert f.capacity(world, cell) == .625
+    world.rigid.remove(1)
+    world.tick()
+    assert f.capacity(world, cell) == .625
+    world.rigid.remove(2)
+    world.tick()
+    assert f.capacity(world, cell) == .75
+
+
+def test_returning_detached_material_pushes_the_liquid_in_its_source_cells():
+    shape = (10, 10, 12)
+    labels = np.zeros(shape, np.uint16)
+    labels[4:6, 4:6, 4:6] = 1
+    world = native.World(box_scene(labels, gravity=None, fluid=F4))
+    source = np.flatnonzero(labels)
+    world.rigid.make_body_from_cells(1, source, {1: 1800.}, position=[4.5, 4.5, 9.5])
+    f = world.fluid
+    f.declare(whole(shape))
+    world.tick()
+    for species, amount in [('irrigant', .75), ('blood', .25)]:
+        assert f.add(world, source, [amount] * len(source), species) == amount * len(source)
+    world.tick()
+    world.rigid.remove(1)
+    world.tick()
+    assert not set(source).intersection(f.liquid()[0])
+    led = f.ledger()
+    assert led['held'] == {'irrigant': 6., 'blood': 2., 'csf': 0.}
+    assert led['residualQuanta'] == led['spilledQuanta'] == 0

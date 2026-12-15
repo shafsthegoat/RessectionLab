@@ -763,6 +763,7 @@ def hands_from_engine(engine):
 # (mbar -> N/mm^2: x 1e-4): S = sum a_i / sum a_i^2, a_i = 1 / (r_i P_i). The fit is in tests/test_physics_fluid.py.
 SEAL_STRENGTH_N_PER_MM = .0530847
 FLUID_PARAMETERS = {
+    'solidDisplacementRevision': (1., 'F4: exclude posed solids at sub-sample centres, including open tube walls'),
     'bloodDensityKgPerM3': (1060., 'fixture constant of E2/E3 (manifest), not verified in this task'),
     'bloodViscosityPaS': (.0035, 'fixture constant of E2/E3 (manifest; Newtonian, outside the Pries 1994 microvessel '
                                  'regime)'),
