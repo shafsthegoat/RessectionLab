@@ -78,6 +78,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       h.exchanges.push({trusted:e.isTrusted,inputAt:e.timeStamp,instrument:e.target.value});
   },true);
   document.addEventListener('surgical-episode-goal',e=>h.goals.push({...e.detail,at:performance.now()}));
+  h.strokes=[];document.addEventListener('surgical-episode-stroke',e=>h.strokes.push(e.detail));
   h.bring=[];for(const name of ['surgical-episode-working-site','surgical-bring-plan','surgical-bring-result'])document.addEventListener(name,e=>h.bring.push({event:name,...e.detail}));
   document.addEventListener('surgical-accepted-field',e=>{h.lastView=e.detail.view;});
   h.readRun=()=>{
@@ -645,6 +646,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
       await delay(1500);
       const after = await removal();
       const effect = {label, dragMm: dragged, contact, engineRemovalEffects: (await removalEffects()) - effects0, removedSubSamples: (after?.subSamples ?? 0) - (before?.subSamples ?? 0), removedCells: (after?.cells ?? 0) - (before?.cells ?? 0), before, after};
+      if (out.start.engine === 'native') effect.stroke = await js('window.__episodeHarness.strokes.at(-1)');
       out.steps.push({name: label, ...effect});
       return effect;
     };
@@ -1545,7 +1547,7 @@ async function sandboxSession(ctx) {
   };
   /** Advance with W held until the hand's depth cue says touching (or inside), as a surgeon would before taking a hold: the key stays down and the cue is
    * read every 120 ms, so the tip is not left waiting on chunks of 450 ms plus pauses. */
-  const advanceToTouching = async (slot, maxMs = 30000) => {
+  const advanceToTouching = async (slot, maxMs = 30000, keepAdvancing = false) => {
     const began = Date.now(), seen = [];
     await key('KeyW', true);
     try {
@@ -1563,7 +1565,7 @@ async function sandboxSession(ctx) {
         if (Date.now() - began > maxMs) return {ok: false, state, trace: seen, ms: Date.now() - began};
         await delay_(120);
       }
-    } finally { await key('KeyW', false); }
+    } finally { if (!keepAdvancing) await key('KeyW', false); }
   };
   /** The pane pixel of a RAS point in the operative camera, and the camera's image axes (for placing the pointer). */
   /** The tissue a cutter standing at `ref` works: the engine's stand-off (4 mm) ahead of the tip along its shaft. */
@@ -1617,6 +1619,22 @@ async function sandboxSession(ctx) {
     catch (error) { if (error instanceof SessionOver) throw error; return {px: pixelOf(await camera(), target), aimed: false, error: String(error.message ?? error).split('\n')[0]}; }
   };
   const effectText = slot => card(slot[0].toUpperCase() + slot.slice(1), 'last effect');
+  // Space asks the native world before moving. Give the actual stroke its entire
+  // requested duration and preserve a refused query as the step's failure.
+  let native = false;
+  const startCut = async () => {
+    const at = await now();
+    await key('Space', true);
+    if (!native) return 0;
+    const read = () => js(`window.__episodeHarness.strokes.find(e=>e.slot==='right'&&e.at>=${at})??null`);
+    await wait(async () => !!await read(), 'native stroke answer', 10000);
+    const query = await read();
+    (out.strokes ??= []).push(query);
+    if (query.answer?.status !== 'stroke') throw new Error(query.answer?.reason ?? 'the engine could not check the stroke');
+    // At 5 mm/s the first fragmentable sample can be deeper than a timed nudge.
+    // Keep every requested interval and extend it when necessary to reach that face.
+    return Math.ceil(1000 * Math.min(query.answer.travelMm, query.answer.firstMm + .25) / 5);
+  };
   /** One CUSA stroke: a nudge by drag, an advance with Space held from 0.6 s (the proven cut of the Sandbox check), a lateral sweep, a dwell, a back-out
    * of the same length so the tip returns toward its standoff. Nothing here waits on the engine's poses, which can be seconds behind. */
   const stroke = async spec => {
@@ -1627,12 +1645,12 @@ async function sandboxSession(ctx) {
     const forwardMs = 2000 + spec.advanceMs;
     await key('KeyW', true);
     await delay_(600);
-    await key('Space', true);
-    await delay_(forwardMs - 600);
+    const feedMs = Math.max(forwardMs - 600, await startCut());
+    await delay_(feedMs);
     await key('KeyW', false);
     await holdKeyWith(arrowFor(spec.azimuthDeg), spec.sweepMs);
     await delay_(Math.round(spec.dwellMs * .7));
-    await key('KeyS', true); await delay_(Math.round(forwardMs * .85)); await key('KeyS', false);
+    await key('KeyS', true); await delay_(Math.round((600 + feedMs) * .85)); await key('KeyS', false);
     await key('Space', false);
     await delay_(Math.round(spec.restMs * .7));
     const after = await removal();
@@ -1654,13 +1672,14 @@ async function sandboxSession(ctx) {
     guard();
     const rad = spec.azimuthDeg * Math.PI / 180, began = await now();
     await dragField(Math.round(Math.cos(rad) * spec.nudgePx), -Math.round(Math.sin(rad) * spec.nudgePx));
-    const reach = await advanceToTouching('right', spec.approachMs);
+    const reach = await advanceToTouching('right', spec.approachMs, native);
     const tReach = Date.now();
     let removed = {subSamples: 0, cells: 0}, tries = 0;
-    await key('KeyW', true); await key('Space', true);
+    if (!native) await key('KeyW', true);
+    const feedMs = Math.max(spec.deepenMs, await startCut());
     try {
       for (; tries < 2; tries++) {
-        await delay_(spec.deepenMs);
+        await delay_(tries ? spec.deepenMs : feedMs);
         removed = await js(`window.__sandboxSession.removedSince(${began},'right')`);
         if (removed.subSamples > 0 || removed.cells > 0) { tries++; break; }
       }
@@ -1807,6 +1826,16 @@ async function sandboxSession(ctx) {
       const swapped = await trayExchange('right', cutterId.value);
       await takeHand('right');
       if (!swapped.skipped) out.cutterEntry = await enterField('right');
+      if (native && siteState.A0 && out.cycles.at(-1)?.index > 0) {
+        // A tray change can return to the previous tool's last working point,
+        // which need not be the original entry above A.
+        const start = await pose('right');
+        if (norm3(sub3(start.position, siteState.A0.position)) > 1.) {
+          const aim = await aimAt(workSurface(siteState.A0), siteState.A0);
+          const arrival = await bringAt('right', aim.px);
+          if (!arrival.ok) throw new Error(arrival.stopped ?? 'could not return to the entry at A');
+        }
+      }
       // One wheel-depth gesture in every cycle: a few notches in, the same out, with the pointer over the field.
       { await wheel(-100); await wheel(-100); await wheel(100); await wheel(100); out.wheelGesture = true; out.wheelGestures = (out.wheelGestures ?? 0) + 1; }
       return strokes(spec.siteA, 'A strokes');
@@ -1850,12 +1879,14 @@ async function sandboxSession(ctx) {
               (out.aims ??= []).push({step: 'c', cycle: out.cycles.at(-1)?.index, side, target, ...aimed});
               return bringAt('left', aimed.px).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms, side})).catch(e => ({error: String(e.message ?? e).split('\n')[0], side}));
             };
-            row.holdPoint = await holdAt(-1);
+            // The image-left entry at this exposure repeatedly stalls on the rim.
+            const firstSide = native ? 1 : -1;
+            row.holdPoint = await holdAt(firstSide);
             // A retractor that the bring stopped (what stopped it is on the card: the engine's contact limit, or the clearance query's own refusal) is
             // drawn back out by the app. It is never asked to hold from outside the head: the sequence re-plans once to the other side of A, and when
             // that site is not reachable either it stops with the reason.
             if (!row.holdPoint.ok) {
-              row.replanned = await holdAt(1);
+              row.replanned = await holdAt(-firstSide);
               if (!row.replanned.ok) throw new Error('no reachable hold site beside A: ' + [row.holdPoint, row.replanned].map(r => r.stopped ?? r.error ?? 'stopped').join(' / '));
             }
           }
@@ -1938,7 +1969,18 @@ async function sandboxSession(ctx) {
       const rad = spec.siteB.azimuthDeg * Math.PI / 180;
       // B is a seeded distance from A in the image plane: F with the pointer over the surface there brings the cutter to its stand-off.
       const cam = await camera();
-      const siteB3 = ref.position.map((v, i) => v + spec.siteB.distanceMm * (Math.cos(rad) * cam.right[i] + Math.sin(rad) * cam.up[i]));
+      // Keep B at the seeded radius. With a retained blade take the transverse
+      // direction across its line to A. Reflecting straight away from the blade
+      // hit the opposite rim. Prefer the anterior side of the exposed corridor.
+      let radial = cam.right.map((v,i) => Math.cos(rad) * v + Math.sin(rad) * cam.up[i]);
+      const mate = native ? await pose('left') : null;
+      if (mate?.inserted && (mate.held || mate.grip)) {
+        const [x,y,z] = sub3(mate.position, ref.position);
+        const across = [y*axis[2]-z*axis[1], z*axis[0]-x*axis[2], x*axis[1]-y*axis[0]];
+        const length = norm3(across);
+        if (length > .01) radial = across.map(v => v * (across[1] < 0 ? -1 : 1) / length);
+      }
+      const siteB3 = ref.position.map((v, i) => v + spec.siteB.distanceMm * radial[i]);
       const aimed = await aimAt(siteB3, ref);
       (out.aims ??= []).push({step: 'f', cycle: out.cycles.at(-1)?.index, target: siteB3, ...aimed});
       const brought = await bringAt('right', aimed.px);
@@ -1947,6 +1989,7 @@ async function sandboxSession(ctx) {
       result.requestedMm = spec.siteB.distanceMm;
       const moved = {ok: brought.ok, errorMm: Math.abs(result.reachedMm - spec.siteB.distanceMm), reason: brought.stopped ?? undefined};
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
+      if (native && !moved.ok) throw new Error(moved.reason ?? 'the cutter did not reach B');
       if (!moved.ok) return;
       const r = await strokes(spec.siteB.strokes, 'B strokes');
       result.gain = r.gain;
@@ -1968,7 +2011,28 @@ async function sandboxSession(ctx) {
       const aimed = await aimAt(workSurface(ref), ref);
       (out.aims ??= []).push({step: 'g', cycle: out.cycles.at(-1)?.index, target: workSurface(ref), ...aimed});
       const brought = await bringAt('right', aimed.px);
-      const pa = (await pose('right'))?.position, errMm = pa ? norm3(lateralOf(sub3(pa, ref.position), shaft(ref.quaternion))) : null;
+      // A pixel can land on the cavity wall beside A. Correct that lateral
+      // miss at the stand-off, before W would carry the face onto a vessel.
+      // Use the camera axes and the native held-key speed. Measure the result
+      // from the hand itself, including any resistance during the correction.
+      let pa = (await pose('right'))?.position;
+      const axis = shaft(ref.quaternion);
+      if (native && brought.ok && pa) {
+        const delta = lateralOf(sub3(ref.position, pa), axis);
+        const offset = arrowSolve(lateralOf(cam.right, axis), lateralOf(cam.up, axis), delta);
+        if (offset && norm3(delta) > .4 && norm3(delta) <= 3) {
+          const correction = {cycle: out.cycles.at(-1)?.index, before: pa, offset};
+          (out.returnCorrections ??= []).push(correction);
+          for (const [mm, plus, minus] of [[offset.right, 'ArrowRight', 'ArrowLeft'], [offset.up, 'ArrowUp', 'ArrowDown']]) {
+            if (Math.abs(mm) < .25) continue;
+            await holdKey(mm > 0 ? plus : minus, Math.round(Math.abs(mm) * 1000 / 5));
+            await delay_(150);
+          }
+          pa = (await freshPose('right', 8000))?.position;
+          correction.after = pa;
+        }
+      }
+      const errMm = pa ? norm3(lateralOf(sub3(pa, ref.position), axis)) : null;
       const moved = {ok: brought.ok && errMm !== null && errMm <= 3, errorMm: errMm, reason: brought.stopped ?? (errMm > 3 ? 'F brought it ' + errMm.toFixed(1) + ' mm from A' : undefined)};
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
       views.back = await viewDigest('back-at-A');
@@ -2178,7 +2242,8 @@ async function sandboxSession(ctx) {
     // Wait for the first accepted pose to identify native reliably. Only
     // the action verifier uses practicePerformance for findCompletion.
     // EpisodeResponseMeter continues to record every frame and fence.
-    await js(`if(globalThis.__resectionlabEpisode.log.started.engine==='native')window.practicePerformance.active=false`);
+    native = await js(`globalThis.__resectionlabEpisode.log.started.engine==='native'`);
+    if (native) await js('window.practicePerformance.active=false');
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay_(1500);
     out.environmentStart = environment();

@@ -12,6 +12,8 @@ boundary (``physics_episode._Publication.working_site`` restores the runner's sn
 * ``choose_site`` takes the registered pial sites near the pointer (the Python engine's search, unchanged) and returns the nearest one
   from which some approach, the corridor's own axis first, then cones about it, is clear, or says in words what is in the way.
 
+* ``choose_stroke`` checks the native ultrasonic face and the retained samples along a powered inward stroke.
+
 Nothing here changes a physical law or writes to a world.
 """
 from __future__ import annotations
@@ -153,6 +155,8 @@ def anatomy_penetration(world, rows, tip, classes=STIFF_CLASSES):
         solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': float(row[6])}
         cells, bits = grid.samples_inside(solid, names)
         for cell, mask in zip(cells, bits):
+            if hasattr(grid, "owner") and grid.owner(int(cell)):
+                continue  # the resting samples of a displaced flap are not in the opening
             mask = int(mask)
             for sub in range(64):
                 if (mask >> sub) & 1:
@@ -217,7 +221,7 @@ def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, 
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
 
 
-def approaches(outward, away_from=None):
+def approaches(outward, away_from=None, *, tilts=TILTS_DEG):
     """Approach axes (toward the tissue), the corridor's own first. ``outward`` points out of the opening, so the tool's shaft runs back out
     along ``-axis``. Then cones of ``TILTS_DEG`` about it, those whose shaft leans away from the other tool first (``away_from``: the vector from
     the other tool to the site, taken across the corridor)."""
@@ -225,7 +229,7 @@ def approaches(outward, away_from=None):
     out = [(base, 0.)]
     e1 = _unit(np.cross(base, [0., 0., 1.]) if abs(base[2]) < .95 else np.cross(base, [1., 0., 0.]))
     e2 = np.cross(base, e1)
-    for tilt in TILTS_DEG:
+    for tilt in tilts:
         for azimuth in np.arange(0., 360., AZIMUTH_STEP_DEG):
             lean = math.cos(math.radians(azimuth)) * e1 + math.sin(math.radians(azimuth)) * e2
             axis = _unit(base * math.cos(math.radians(tilt)) + lean * math.sin(math.radians(tilt)))
@@ -307,3 +311,134 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
         return None, tried, 'no registered site within reach'
     what = ' and '.join(names) if names else 'something'
     return None, tried, f'the way to every site near that point is blocked by the {what}'
+
+
+# A held advance is 5 mm/s. Look ahead through one working stroke, including the stand-off.
+STROKE_MM = 20.
+STROKE_TILTS = (5., 10., 15.)
+
+
+def _stroke_samples(scene, world, labels, tip, axis, radius):
+    """Retained sub-samples in the cone, in RAS mm. As in Cutting::gather, exclude detached
+    owners and transport each active soft region's samples before testing mouth and rim."""
+    grid, soft = world.grid, world.soft
+    regions = soft.regions if soft else ()
+    pad = max((soft.report(r)['maxDisplacementMm'] for r in regions), default=0.)
+    span = STROKE_MM + radius
+    solid = dict(kind='capsule', a=tip.tolist(), b=(tip + axis * span).tolist(),
+                 radius=radius + pad + span * math.sin(math.radians(max(STROKE_TILTS))))
+    cells, masks = grid.samples_inside(solid)
+    # Each sub-sample offset is identical in every cell of this affine grid.
+    available = np.array([not grid.owner(int(c)) for c in cells], dtype=bool)
+    cells, masks = cells[available], masks[available]
+    rows, subs = np.nonzero((masks[:, None] >> np.arange(64, dtype=np.uint64)) & 1)
+    centres = np.array([grid.sample_centre(int(c), 0) for c in cells]).reshape(-1, 3)
+    offsets = np.array([grid.sample_centre(0, i) for i in range(64)])
+    points = centres[rows] + (offsets - offsets[0])[subs]
+    ids = labels.ravel()[cells]
+    for region in regions:
+        info = soft.region_input(region)
+        active = soft.active(region)
+        if not len(active):
+            continue
+        size = info['cellsPerElement']
+        shape = (np.array(scene.shape) + size - 1) // size
+        gids = np.ravel_multi_index(np.array(np.unravel_index(cells, scene.shape)) // size, shape)
+        selected = (np.isin(ids, info['labels']) & np.isin(gids, active))[rows]
+        if selected.any():
+            points[selected] = soft.deformed(region, points[selected])
+    rates = {r['label']: r['properties'].get('fragmentationRelativeRate', 0.) for r in scene.label_table}
+    fragments = np.array([rates.get(i, 0.) > 0 for i in ids], dtype=bool)
+    vessel = np.array([grid.material_classes[grid.material_class(int(c))] == 'vessel' for c in cells], dtype=bool)
+    return points - tip, fragments[rows], vessel[rows]
+
+
+def _stroke_limit(scene, world, hand, axis, quaternion, others, distance):
+    """Sweep the turn and feed. Return the last clear depth and the limiting obstacle.
+    Sweep short intervals with the scene's enclosing capsules, including the proximal shaft.
+    A shallow existing rim contact may persist, but a vessel in the tube path blocks the feed."""
+    p = np.array(hand['position'])
+    q = np.array(hand['quaternion'])
+    angle = math.degrees(math.acos(np.clip(shaft_axis(q) @ axis, -1., 1.)))
+    shape = scene.tool_shape(hand['instrument'])
+    aperture = hand.get('jawOpeningMm', shape['defaultAperture'])
+    tube = shape['flatTube']
+    start = dict(position=p.tolist(), quaternion=q.tolist())
+    # Native move approaches the orientation at 30 degrees/s while advancing at 5 mm/s.
+    turn = min(distance, angle * 5. / 30.)
+    end = 0.
+    # Bound each step of the turn separately. Once aligned, a half-mm axial
+    # step has just a quarter mm of sweep inflation.
+    turn_steps = np.linspace(0., turn, math.ceil(angle / .5) + 1)[1:]
+    feed_steps = np.linspace(turn, distance, math.ceil((distance - turn) / .5) + 1)[1:]
+    for depth in np.concatenate([turn_steps, feed_steps]):
+        t = min(1., depth / turn) if turn else 1.
+        pose = dict(position=(p + axis * depth).tolist(), quaternion=_unit(q + (quaternion - q) * t).tolist())
+        rows = np.asarray(scene.swept_tool(hand['instrument'], start, pose, aperture, aperture)['capsules'])
+        # The capsule cover of an ultrasonic working end omits most of the
+        # open tube. Include its full length, conservatively capped at both ends.
+        if 'start' in tube:
+            mid = p + axis * ((end + depth) / 2.)
+            direction = shaft_axis(_unit(np.asarray(start['quaternion']) + pose['quaternion']))
+            length = tube['length']
+            allowance = (depth - end) / 2. + (length * math.radians(.25) if depth <= turn else 0.)
+            rows = np.vstack([rows, [*(mid - direction * length), *mid, tube['outerRadius'] + allowance]])
+        for name, other in others:
+            if rows_gap(rows, other) <= 0.:
+                return end, f'the stroke is blocked by the {name}'
+        if anatomy_penetration(world, rows, p) > ROUTE_PENETRATION_MM:
+            return end, 'the shaft meets bone, a vessel or a membrane'
+        start, end = pose, float(depth)
+    return end, None
+
+
+def choose_stroke(scene, world, slot, labels, parameters, outward=None):
+    """Plan the native ultrasonic stroke from the actual inserted tip. No world is ticked.
+    Return the first reachable sample and available feed on the nearest clear axis, or a reason."""
+    hand = next(h for h in world.hands() if h['slot'] == slot)
+    name = hand['instrument']
+    tube = scene.tool_shape(name).get('flatTube')
+    if not hand['inserted']:
+        return None, 'the instrument is withdrawn. Bring it to the working point first (F)'
+    if not tube or world.grid is None:
+        return None, 'there is no ultrasonic cutting region here'
+    law = next(i['numbers'] for i in scene.instruments if i['id'] == name)
+    settings = {**hand.get('parameters', {}), **parameters}
+    amplitude = settings.get('amplitude', law['defaultAmplitude'])
+    aspiration = settings.get('aspiration', law['defaultAspiration'])
+    if min(amplitude, aspiration) <= 0.:
+        return None, 'the cutter needs positive amplitude and aspiration'
+    rim = law['ultrasonicStrokeMm'] * amplitude + min(scene.spacing) / 8.
+    mouth = rim + law['suctionDrawMm'] * aspiration
+    tip = np.array(hand['position'])
+    shaft = shaft_axis(hand['quaternion'])
+    others = other_tools(scene, world, slot)
+    points, acts, vessel = _stroke_samples(scene, world, labels, tip, shaft, tube['outerRadius'] + mouth)
+    tol = world.contact.parameters()['stiffToleranceMm'] if world.contact else .05
+    reason = None
+    for axis, tilt in approaches(-shaft, tilts=STROKE_TILTS):
+        if tilt and outward is not None and -axis @ outward < math.cos(math.radians(max(TILTS_DEG))):
+            continue
+        z = np.einsum('ij,j->i', points, axis)
+        radial = np.linalg.norm(points - z[:, None] * axis, axis=1)
+        in_path = (z >= -tol) & (radial <= tube['outerRadius'])
+        reach = np.where(radial < tube['innerRadius'], mouth, rim)
+        # Until the turn finishes the face is not normal to this axis. A sample
+        # left behind during the turn cannot qualify a neighbouring stroke.
+        aligned = tilt * 5. / 30.
+        distances = (z - reach)[in_path & acts & (z >= aligned - tol)]
+        first = max(aligned, float(distances.min())) if len(distances) else math.inf
+        veins = z[in_path & vessel]
+        limit = min(STROKE_MM, max(0., float(veins.min()) - tol)) if len(veins) else STROKE_MM
+        if first > limit:
+            if len(veins) and veins.min() <= STROKE_MM:
+                reason = reason or 'a vessel blocks the cutter before it can reach tissue it can fragment'
+            continue
+        q = quaternion_about(axis, hand['quaternion'])
+        end, blocked = _stroke_limit(scene, world, hand, axis, q, others, limit)
+        if end < first:
+            reason = reason or blocked
+            continue
+        return dict(axis=axis.tolist(), quaternion=q.tolist(), start=tip.tolist(), firstMm=first,
+                    travelMm=end, tiltDeg=tilt, limit=blocked), None
+    return None, reason or 'no tissue the cutter can fragment is within reach'

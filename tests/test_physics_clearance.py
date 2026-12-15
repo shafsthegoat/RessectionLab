@@ -193,3 +193,66 @@ def test_a_straight_way_through_the_rim_is_blocked_and_one_beside_it_is_not():
     assert through['clear'] is False and through['blocker'].startswith('bone, vessel or dura')
     beside = pc.route_clearance(scene, world, 'cusa', {'position': [8., 6., 2.], 'quaternion': down}, {'position': [0., 6., 2.], 'quaternion': down}, [])
     assert beside['clear'] is True
+
+
+class StrokeScene(FakeScene):
+    spacing = [1., 1., 1.]
+    instruments = [dict(id='cusa', numbers=dict(defaultAmplitude=.5, defaultAspiration=.5,
+                                               ultrasonicStrokeMm=.355, suctionDrawMm=.5))]
+    label_table = [dict(label=1, properties=dict(fragmentationRelativeRate=.4)), dict(label=2, properties={})]
+
+    def tool_shape(self, name):
+        return dict(defaultAperture=0., flatTube=dict(outerRadius=1., innerRadius=.785))
+
+    def swept_tool(self, name, start, end, prior, aperture):
+        return self.posed_tool(name, end, aperture)
+
+
+class StrokeGrid(FakeGrid):
+    def __init__(self, centres, labels, detached):
+        super().__init__(centres)
+        self.labels, self.detached = labels, detached
+
+    def owner(self, cell):
+        return int(cell in self.detached)
+
+    def material_class(self, cell):
+        return self.material_classes.index('vessel' if self.labels[cell] == 2 else 'soft_tissue')
+
+    def samples_inside(self, solid, names=None):
+        cells = np.array([i for i in range(len(self.centres)) if not names or
+                          self.material_classes[self.material_class(i)] in names], np.int64)
+        return cells, np.ones(len(cells), dtype=np.uint64)
+
+
+def _stroke(samples, mate=(100., 0., 0.), detached=(), **settings):
+    scene = StrokeScene()
+    world = FakeWorld(scene, dict(position=mate, quaternion=Q0))
+    labels = np.array([label for _, label in samples])
+    world.grid = StrokeGrid([np.asarray(p, float) for p, _ in samples], labels, detached)
+    world.soft = world.contact = None
+    return pc.choose_stroke(scene, world, 'right', labels, settings)
+
+
+def test_native_stroke_uses_the_mouth_and_rim_and_excludes_a_displaced_body():
+    result, why = _stroke([([0., 0., 62.], 1), ([0., 0., 65.], 1)], detached=(0,))
+    assert why is None and result['tiltDeg'] == 0.
+    assert result['firstMm'] == pytest.approx(5. - .5525)
+    edge, _ = _stroke([([.9, 0., 65.], 1)])
+    assert edge['firstMm'] == pytest.approx(5. - .3025)
+    assert 'aspiration' in _stroke([([0., 0., 62.], 1)], aspiration=0.)[1]
+
+
+def test_native_stroke_rejects_zero_rate_tissue_and_checks_the_whole_feed():
+    assert 'vessel' in _stroke([([0., 0., 62.], 2), ([0., 0., 69.], 1)])[1]
+    assert 'within reach' in _stroke([([0., 0., 90.], 1)])[1]
+    assert 'retractor' in _stroke([([0., 0., 67.], 1)], mate=(0., 0., 65.))[1]
+    tilted, why = _stroke([([1.5, 0., 70.], 1)])
+    assert why is None and tilted['tiltDeg'] == 5.
+
+
+def test_a_neighbour_must_clear_the_vessel_and_a_straight_stroke_stops_before_it():
+    beside, _ = _stroke([([0., 0., 68.], 2), ([2., 0., 72.], 1)])
+    assert beside['tiltDeg'] == 10.
+    before, _ = _stroke([([0., 0., 68.], 2), ([0., 0., 63.], 1)])
+    assert before['tiltDeg'] == 0. and before['travelMm'] == pytest.approx(7.95)

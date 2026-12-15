@@ -984,8 +984,24 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     // given every other tool in the field now, so no fixed separation from the other tip is asked. The Python engine keeps its rule.
     const roll=mine?.quaternion??handMemory.current.site?.quaternion;
     const reply=await ask({caseHash:owner.source.caseHash,...siteQuestion(owner.run.log.started?.engine==='native',slot,target.point,mate,roll)}).catch(()=>null);
+    if(reply?.status==='stroke')return null;
     liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
     return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
+  }
+  async function cuttingStroke(slot:EpisodeSlot,parameters:Record<string,number>,signal:AbortSignal){
+    const owner=episode.current,ask=current.current.api?.sandboxWorkingSite;
+    if(!owner||owner.run.log.started?.engine!=='native'||!ask)return null;
+    const hand=handNow(owner,slot),stale=staleSince();
+    if(!hand)return null;
+    const {amplitude,aspiration}=parameters;
+    const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,
+      stroke:{...(amplitude===undefined?{}:{amplitude}),...(aspiration===undefined?{}:{aspiration})}}).catch(()=>null);
+    if(signal.aborted||stale()||owner!==episode.current||owner.run.paused||owner.run.finished||toolBusy.current.has(slot))return null;
+    const answer=reply?.status==='stroke'?reply:null;
+    const reason=reply?.status==='refused'?reply.reason:'the engine could not check the stroke';
+    setToolChange(slot,answer?null:{stage:null,to:'',message:`Cannot cut here. ${reason}. Point nearby and press F.`});
+    liveDetail('surgical-episode-stroke',{slot,answer:reply,at:performance.now()});
+    return answer;
   }
   /** One tool sequence at a time: a request made while another hand is still moving says so on its card, never nothing. */
   function refuseBusy(slot:EpisodeSlot,to:string){
@@ -1318,7 +1334,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     playbackVersion,startPlayback,runPlayback,stopPlayback,showFlowTransfers,setShowFlowTransfers,setPlaybackDisplay,
     runLiveLoop,liveInput,setLivePose,liveLoopAvailable:!!api?.surgicalLiveLoop&&!!api.liveInput&&!!api.onEvent,
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
-    sandbox:{native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
+    sandbox:{cuttingStroke,native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
       chooseTool,bring:bringHand,graspAtGrip,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},

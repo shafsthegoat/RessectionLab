@@ -146,11 +146,13 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
     world's own: the nearest site from which the asking hand's tool has a clear approach given every other tool in the field now
     (``physics_clearance``), the corridor's own axis first; there is no fixed separation from the other tool's tip, and when no
     site near the point has a clear approach the refusal ``NO_CLEAR_APPROACH`` says what is in the way.
+    With ``stroke`` the native query starts at the hand in the restored world and returns the clear inward
+    feed and first actionable depth, or ``NO_CLEAR_STROKE``. Neither query posts a world goal.
     """
     from . import surgical_patch_centre as centre
     from . import surgical_pial_boundary as pial
     from .surgical_exposure_geometry import PROPERTY as EXPOSURE
-    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion"})
+    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion", "stroke"})
     identity = _string(args.get("caseHash"), "caseHash", maximum=128)
     point = _sandbox_point(args.get("pointRasMm"), "pointRasMm")
     avoid = _sandbox_point(args["avoidRasMm"], "avoidRasMm") if args.get("avoidRasMm") is not None else None
@@ -169,6 +171,16 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
     exposure = scene.properties.get(EXPOSURE) or {}
     dura = (exposure.get("bodies") or {}).get("dura") or {}
     outward = dura.get("outward")
+    if "stroke" in args:
+        stroke = args["stroke"]
+        if native_clearance is None or args.get("slot") not in ("left", "right"):
+            return refused("NO_NATIVE_HAND", "the native hand is unavailable")
+        if not isinstance(stroke, dict) or any(k not in ("amplitude", "aspiration") or isinstance(v, bool)
+                                               or not isinstance(v, (float, int)) or not 0 <= v <= 1 for k, v in stroke.items()):
+            raise BridgeError("INVALID_ARGUMENT", "stroke settings must be fractions")
+        axis = np.asarray(outward, float) if outward is not None else None
+        return native_clearance([], point, axis, args["slot"], None, stroke=stroke) or refused(
+            "NO_NATIVE_HAND", "the native hand is unavailable")
     if pial.PROPERTY not in scene.properties or not dura.get("cells") or outward is None:
         return refused("NO_REGISTERED_PIA", "this start declares no registered pia under a dural opening")
     status = ((engine.state.get(EXPOSURE) or {}).get("bodies") or {}).get("dura", {}).get("status")

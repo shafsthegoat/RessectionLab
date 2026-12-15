@@ -599,6 +599,12 @@ def test_the_working_site_of_a_native_episode_is_chosen_by_clearance_from_the_wo
         assert isinstance(answer['routeViaExterior'], bool)
         # the tool comes down the corridor's own axis (toward the tissue), the stand-off is on it
         assert np.dot(-np.asarray(answer['approachRasUnit']), -np.asarray(answer['outwardRasUnit'])) > .999
+        stroke = sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': point, 'slot': 'right',
+                                                'stroke': {'aspiration': .5, 'amplitude': .5}}, runner.working_site)
+        assert stroke['status'] == 'stroke' and 0. < stroke['firstMm'] <= stroke['travelMm'], stroke
+        assert stroke['tiltDeg'] == 0. and np.allclose(stroke['start'], right['position'])
+        assert sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': point, 'slot': 'right',
+                                              'stroke': {}})['status'] == 'refused'
         # the Python rule is untouched when no clearance is given
         plain = sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': point})
         assert plain['status'] == 'site' and 'clearance' not in plain

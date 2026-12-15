@@ -487,11 +487,22 @@ class NativeEpisodeRunner:
         self._epoch_start = time.time()
 
     # --- mailbox: any thread -------------------------------------------------------------------------------------
-    def working_site(self, found, point, outward, slot, roll):
+    def working_site(self, found, point, outward, slot, roll, *, stroke=None):
         """The clearance answer of the running episode (``_Publication.working_site``), or None before the world exists."""
         publication = self._publication
         if publication is None or publication.scene is None or self._stop is not None:
             return None
+        if stroke is not None:
+            from .physics_clearance import choose_stroke
+            began = time.perf_counter()
+            with publication.view_lock:
+                world = publication._restored_view_world()
+                restored = time.perf_counter()
+                chosen, why = choose_stroke(publication.scene, world, slot, publication.engine.scene.labels, stroke, outward)
+            spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1)}
+            if chosen is None:
+                return {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': spent}
+            return {'status': 'stroke', **chosen, 'clearance': spent}
         return publication.working_site(found, point, outward, slot, roll)
 
     def post(self, command, **payload):
