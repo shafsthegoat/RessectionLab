@@ -8246,6 +8246,82 @@ the same as before the unit.
 **Disk.** The exploratory and confirmation sessions' recordings (0.9 GiB), `session-trace.json` files (0.6 GiB) and full replay reports (0.3 GiB) were moved to the owner's drive (`qc/sandbox-20261214/n3/`, byte-compared)
 and removed locally; `n3/RESTORE.md` says how to bring one back.
 
+##### Plain Sandbox check and tray coverage (X1, December 15)
+
+The plain `--sandbox` check is distinct from `--sandbox --session`. The four Python failures in N3's
+`n3/runs/py-1440/live.json` are explained by the earlier controls and checks:
+
+* `holdCardIsHonest`: the stroke stopped at the tube contact limit without a hold. The card correctly said
+  “Nothing was held: tube contact limit.” (`84f8cc24`). The check looks for lowercase `nothing was held`
+  or `Refused`, case sensitive.
+* `trayWithdrawsThenExchanges`: the goals were withdraw, exchange, place, move, **withdraw**. The first
+  pair is the exchange. `bringWithApproaches` (`5bf32c59`, `67c9a21f`) withdraws after even the last failed approach;
+  the check counts that withdrawal too.
+* `noEffectReasonOnTheCard` and `graspCardIsHonest`: stills `10-bipolar-space` and `11b-grasp` show
+  the failed bring messages (retained tissue collision and unsupported tissue respectively).
+  `handCardModel` (`5bf32c59`) suppresses the last effect while a stop message is present. The bipolar
+  effect row says “No compatible structure intersected by the working tip”; the grasp ended without a grip.
+
+The checks date to `bbe0bcec` and `fdbd9027`. In `4e01b580` through `b0154a7a` the new pointer and hold sequences belong to the session programme;
+the plain checks above did not change. The Python request still asks for 6 mm separation when the other
+tool is inserted, and the bridge uses the original 3D reach and vessel-first ranking. Only native
+episodes ask for clearance, route via the exterior or retry the registered approach. No N3 leak found.
+
+**Decision: keep Python as the default.** The tray is `toolGroups(view.catalog)` from the episode's
+`started.instruments`, including the scene's navigation pointer. `test_native_tray_outcomes` on
+PTNT_9458 exchanged and placed all 22 tools, then applied each for 0.1 s in air at RAS (1, 2, 300) mm
+with the catalogue defaults and `handKeys` jaw closure. An accepted exchange, movement or a `done`
+goal is not evidence of the advertised action. **NYN** means `NOT_YET_NATIVE` in the effect rows;
+17 Space actions gave it. The same code covers both absent actions and laws that report no reason in air.
+
+| Tray instrument | Space in air | Other native outcome or missing family |
+| --- | --- | --- |
+| CUSA, scalpel, micro scissors, dural scissors | `NO_TISSUE_IN_CUTTING_REGION` | No tissue within cutting reach. The app also cut with the CUSA. |
+| Irrigation | Liquid changed | `flowMm3PerSecond` already maps to mL/min. |
+| Cranial drill, craniotome | NYN | Rotary removal with feed: 12,392 and 6,576 sub-samples on synthetic coupons. Stationary drive has no reported reason. |
+| Brain retractor | NYN | G placed the arm, release accepted. Moving contact and retained hold differ from stationary Space. |
+| Frazier suction | NYN | G activated, mouth unsealed (`MOUTH_UNSEALED`), deactivation accepted. Aspiration with liquid present on the coupon. |
+| Bipolar forceps | NYN | Heat on contact (0.25 J on the coupon). No per-input energy or dry-contact reason in the native outcome. |
+| Tumor forceps, bone flap holder, membrane forceps | NYN | G: no material between jaws. Extract: not grasping. Release: not holding. These are native refusals, not retained grasps inferred from Space. |
+| Dissector, periosteal elevator | NYN | Blunt contact exists; separation of tissue planes and instrument-driven release of attachments need soft tissue / attachment laws. A scripted release is not a tool action. |
+| Cortical and subcortical probes | NYN | No functional stimulation/mapping family. The cortical electrodes can instead deliver heat (0.5 J on the coupon); that is not stimulation. |
+| Navigation pointer | NYN | No registered navigation reading or its error model (navigation/observation). |
+| Raney clip applier, dressing forceps | NYN | No clip placement with hemostasis or dressing placement/interaction (field objects, vessels and fluid). |
+| Needle driver, fixation driver | NYN | No suture approximation or bone fixation (closure, soft and rigid constraints). |
+
+The additional measurements used unpaced native `Runner` goals with the operative tool profiles
+(`x1/coupons.py`, `native-base.txt`, `electrodes.txt`). Rotary: 4 mm at 4 mm/s on a 3 mm
+`test_physics_bone.SYNTH` specimen. Electrical: four ticks with the tip at z = 3.5 mm on
+`test_physics_fluid.cavity_block`; subcortical 0 J. Suction: the same block filled with irrigant.
+These are software observations, not calibrated responses. A cumulative electrical ledger cannot
+attribute heat to a particular hand or input. Converting a momentary apply to a retained hold or
+grasp would change its semantics. None of the absent actions has an equivalent command to rename.
+
+**Commands.** `setGoal` covers exchange, place, apply, activate, deactivate, hold, grasp, release
+and extract above. The native mailbox/pose test also advances a move, steers the other hand, cancels
+it (`cancelGoal`) and withdraws. The native episode tests and hidden check exercise `episodeAck`
+(advance the FIELD base), `requestView` (slots and persistence from the native state), `pauseEpisode`
+(clock frozen, goals ended), `resumeEpisode` (no catch-up), `stopEpisode` (final FIELD and END),
+and Reset (`resetPractice`, new episode at baseline). `saveEpisode` is outside Sandbox and refused
+with `EPISODE_SAVE_NOT_NATIVE`. The first tray run's entire `unsupportedFields` was
+`{fluidLedgerV1: 5, injuryV1: 1}`. Both now travel unchanged as [keyed FIELD records](episode-stream-contract.md#native-wet-field-fields-p5a);
+the tray test and all eight finished native episodes below reported `{}`. Unknown fields are still counted.
+
+**Plain check** (`x1/` under `testcases/outputs/sandbox-20261214`, `windowShown: false`, 64 checks,
+one-minute load and used swap in MiB at start → finish). No check was relaxed.
+
+| Engine | Size | Passed | Load / swap | Failures |
+| --- | --- | ---: | --- | --- |
+| Python, selector unset | 1440 × 900 | 60 | 7.82 / 6296 → 7.72 / 7893 | Same four as N3 above: tube limit, trailing withdrawal, no bipolar effect text, no grasp effect text (`Grasp tissue first (G), then X extracts it.`). |
+| Python, selector unset | 1050 × 720 | 63 | 4.97 / 7797 → 5.54 / 6026 | `holdCardIsHonest`: contact limit, no hold or effect line; card shows retained tissue collision. |
+| Native, selector set | 1440 × 900 | 62 | 3.92 / 1989 → 3.68 / 1989 | `holdCardIsHonest`: hold refused, effect line absent; card says “The left instrument stopped 2 mm short of the working point at contact.” `graspGoalAcceptedByTheEngine`: “Refused: no material between jaws.” |
+| Native, selector set | 1050 × 720 | 62 | 2.81 / 1981 → 2.60 / 1965 | Same two failures and messages. |
+
+Each native check's bipolar Space also recorded NYN (input 4264 / 4502). An earlier native launch with
+the old renderer (`index-DV_Xasaq.js`) ended after one tick: `sessionCompleted`, “Timed out waiting for
+viewer settled” (1.40 / 2045 → 1.26 / 1989). The complete runs used the rebuilt reader and writer.
+See the [Native tick gate](current-status.md#sandbox-december-13-2026) for the separate traces.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
