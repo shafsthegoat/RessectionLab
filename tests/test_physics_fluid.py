@@ -932,6 +932,22 @@ def skull_dura_brain(gravity=(0., 0., -G)):
     return world, shape
 
 
+def test_resting_liquid_wakes_on_soft_motion_without_a_grid_edit():
+    world, shape = skull_dura_brain(gravity=None)
+    f, soft = world.fluid, world.soft
+    soft.declare('brain', (10., 10., 10.), (7., 7., 7.))
+    f.fill_below(world, [5, 16, 5, 16, 5, 16], 99., 'irrigant')
+    assert run_until_rest(world, 10)
+    world.tick()
+    assert f.timing()['skipped']
+    cell = cell_of(shape, 16, 10, 10)
+    before = f.capacity(world, cell)
+    soft.set_dirichlet('brain', 1, (10., 10., 10.), (7., 7., 7.), (.25, 0., 0.))
+    world.tick()
+    assert not f.timing()['skipped'] and f.capacity(world, cell) < before
+    assert f.ledger()['residualQuanta'] == 0
+
+
 def test_csf_drains_through_the_dura_only_downhill_and_the_brain_loses_its_immersion():
     rows = {}
     for where, k in (('top', range(16, 22)), ('lowest point', range(0, 6))):

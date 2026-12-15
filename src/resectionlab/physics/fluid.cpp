@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <cstdio>
@@ -187,6 +188,7 @@ struct Fluid::System {
     struct Contact { std::int64_t liquid, tissue; int axis, sign; double area; };
     std::vector<std::vector<Contact>> contactBy;
     std::vector<std::vector<Vec3>> contactAt;
+    std::vector<std::vector<double>> restingField;   // exact nodal inputs of the last resting deformation
 
     void clear() {
         index.clear();
@@ -838,6 +840,13 @@ void Fluid::after_families(World& world, double dt) {
     timing_.substeps = substeps;
     velocity_ = vmax;
     rest_ = !moved && !sourcing;
+    if (rest_ && deformEpoch_ == liquidEpoch_) {
+        if (const auto* soft = world.find<Soft>()) {
+            sys_->restingField.resize(sys_->contactAt.size());
+            for (std::size_t r = 0; r < sys_->contactAt.size(); ++r)
+                if (!sys_->contactAt[r].empty()) sys_->restingField[r] = soft->field(static_cast<int>(r));
+        }
+    }
     restRevision_ = world.find<MaterialGrid>()->revision();
     const double c0 = now_ms();
     couple_immersion(world);
@@ -1292,6 +1301,10 @@ bool Fluid::fall(const MaterialGrid& grid, double h) {
         const double fill = s.cap[i] > 0 ? std::min(1., double(sum(s.q[i])) / double(s.cap[i])) : 0.;
         return s.floor[i] + fill * (s.ceil[i] - s.floor[i]);
     };
+    auto wet = [&](int i) { return i >= 0 && sum(s.q[i]) > 0; };
+    auto full = [&](int i) {
+        return wet(i) && sum(s.q[i]) >= s.cap[i] - std::max<std::int64_t>(64, s.cap[i] / 1000);
+    };
     // Room below: what brings the lower cell's surface up to the upper cell's floor (0: in contact); an exit has room.
     auto room_under = [&](std::size_t upper, std::int64_t lower) -> std::int64_t {
         if (lower < 0) return std::numeric_limits<std::int64_t>::max();
@@ -1310,10 +1323,6 @@ bool Fluid::fall(const MaterialGrid& grid, double h) {
         const auto n = s.cell.size();
         s.supported.assign(n, 0);
         s.pressurized.assign(n, 0);
-        auto wet = [&](int i) { return i >= 0 && sum(s.q[i]) > 0; };
-        auto full = [&](int i) {
-            return wet(i) && sum(s.q[i]) >= s.cap[i] - std::max<std::int64_t>(64, s.cap[i] / 1000);
-        };
         for (std::size_t i = 0; i < n; ++i)
             if (wet(i) && (s.down[i] == -2 || s.farea[s.downFace[i]] < geo.faceArea[ua]))
                 s.supported[i] = 1;   // solid bearing area, including the lip of a constriction
@@ -1358,6 +1367,7 @@ bool Fluid::fall(const MaterialGrid& grid, double h) {
         for (std::size_t u = 0; u < s.cell.size(); ++u) {
             const int lower = s.down[u], f = s.downFace[u];
             if (f < 0 || !sum(s.q[u]) || s.pressurized[u]) continue;
+            if (lower >= 0 && s.supported[lower] && full(lower)) continue;
             if (room_under(u, lower) <= 0 && (s.supported[u] || lower < 0 || s.supported[lower])) continue;
             s.cand.push_back(static_cast<std::int32_t>(u));
             // Volume Courant number of the face over the whole substep: its flux over the upper cell's capacity.
@@ -1455,7 +1465,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         const auto upper = geo.upSign > 0 ? hi : lo, lower = geo.upSign > 0 ? lo : hi;
         // A nearly full supported cell can transmit pressure up into the next dry cell. Integer
         // truncation a quantum below the ceiling must not break a communicating vessel.
-        if (!s.vol[upper] && s.supported[lower] &&
+        if (s.supported[lower] &&
             s.vol[lower] >= s.cap[lower] - std::max<std::int64_t>(64, s.cap[lower] / 1000)) return false;
         return !s.pressurized[upper] && s.phi0[lower] < s.floor[upper];
     };
@@ -1484,7 +1494,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         if (s.fj[f] >= 0) {
             const auto j = static_cast<std::size_t>(s.fj[f]);
             up_cell = s.phi0[i] >= s.phi0[j] ? i : j;
-            if (!s.vol[up_cell] && s.fax[f] == geo.upAxis) {
+            if (s.fax[f] == geo.upAxis && (!s.vol[up_cell] || !s.supported[up_cell])) {
                 const auto lower = geo.upSign > 0 ? i : j;
                 if (s.supported[lower] && s.vol[lower] >= s.cap[lower] - std::max<std::int64_t>(64, s.cap[lower] / 1000))
                     up_cell = lower;
@@ -1914,8 +1924,27 @@ void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
         const Geometry& geo = *geo_;
         auto& by_region = sys_->contactBy;
         auto& points = sys_->contactAt;
-        if (!deformValid_ || grid->revision() != deformRevision_ || liquidEpoch_ != deformEpoch_ ||
-            by_region.size() != soft->region_count()) {
+        const bool rebuild = !deformValid_ || grid->revision() != deformRevision_ || liquidEpoch_ != deformEpoch_ ||
+                             by_region.size() != soft->region_count();
+        // The canonical nodal field and its interpolation topology determine displacement_at exactly.
+        // Compare bytes, not a motion tolerance: a single changed node can cross a rounding boundary.
+        if (rest_ && !rebuild && sys_->restingField.size() == points.size()) {
+            bool same = true;
+            for (std::size_t r = 0; r < points.size() && same; ++r) {
+                if (points[r].empty()) continue;
+                const int region = static_cast<int>(r);
+                const auto& u = soft->field(region);
+                const auto& last = sys_->restingField[r];
+                same = !soft->report(region).topologyChanged && u.size() == last.size() &&
+                       (u.empty() || std::memcmp(u.data(), last.data(), u.size() * sizeof(double)) == 0);
+            }
+            if (same) return;
+            // Even if displacement rounds to the same intrusion, the old field is no
+            // longer a valid key after a topology change. Refresh it on this tick.
+            for (std::size_t r = 0; r < points.size(); ++r)
+                if (!points[r].empty()) sys_->restingField[r] = soft->field(static_cast<int>(r));
+        }
+        if (rebuild) {
             std::unordered_map<std::uint16_t, int> region_of;
             for (std::size_t r = 0; r < soft->region_count(); ++r)
                 for (auto label : soft->region_input(static_cast<int>(r)).labels) region_of.emplace(label, static_cast<int>(r));
