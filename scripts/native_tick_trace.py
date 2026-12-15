@@ -539,6 +539,12 @@ def summarize_replay(ticks):
         entry['iterationsPerTick'] = {key: _stats([sum(x[key] for x in r.get('soft', ())) for r in rows])
                                       for key in ('rounds', 'iterations', 'corrections', 'backtracks', 'invalidTrials',
                                                   'trialRounds', 'trialIterations')}
+        # Layer predictors contribute to corrections already. Their CG work
+        # is separate in the native report to preserve the Q2 counters.
+        entry['iterationsPerTick']['newton'] = _stats([
+            sum(x['corrections'] for x in r.get('soft', ()) if x['materialLaw'] == 'ogden-1') for r in rows])
+        entry['iterationsPerTick']['allCG'] = _stats([
+            sum(x['iterations'] + x['trialIterations'] for x in r.get('soft', ())) for r in rows])
         entry['unconvergedTicks'] = sum(any(not x['converged'] for x in r.get('soft', ())) for r in rows)
         # Attribute slow ticks by the largest measured family, then the largest
         # measured soft stage. These are timing observations, not causal claims.
@@ -569,6 +575,8 @@ def summarize_replay(ticks):
 
 
 def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None):
+    from resectionlab import physics_world
+    build = (physics_world.receipt() or {}).get('binarySha256')
     runs = []
     digest_expected, sections_expected, source = expected_final(recording, override)
     for _ in range(max(1, repeat)):
@@ -580,7 +588,7 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     import os
     report = {'schema': 'resectionlab.native-replay.v1', 'recording': str(recording), 'workers': workers,
               'permute': permute, 'restoreAt': restore_at, 'repeat': len(runs), 'loadAverage': os.getloadavg(),
-              'recordedDigest': recorded, 'expectedDigest': digest_expected, 'expectedSource': source,
+              'build': build, 'recordedDigest': recorded, 'expectedDigest': digest_expected, 'expectedSource': source,
               'digests': [r['digest'] for r in runs],
               # Every section the expectation holds is reproduced; families it lacks (an optional family added since,
               # in its registration state when the session was recorded) are listed apart and do not fail it.
@@ -618,7 +626,7 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
                            'sections': archive_sections((Path(recording) / 'final.bin').read_bytes())}]}
         book['baselines'].append({'commit': commit + ('+dirty' if dirty else ''), 'digest': runs[0]['digest'],
                                   'date': datetime.datetime.now().isoformat(timespec='seconds'),
-                                  'reason': rebaseline, 'sections': runs[0]['sections'],
+                                  'reason': rebaseline, 'build': build, 'sections': runs[0]['sections'],
                                   'previous': digest_expected})
         path.write_text(json.dumps(book, indent=1))
         report['rebaselined'] = book['baselines'][-1]['commit']
