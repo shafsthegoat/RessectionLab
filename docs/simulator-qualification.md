@@ -274,11 +274,10 @@ B2 was run with the scalpel drawn along its plane (a) and with the literal wedge
 In (b) the stroke runs across the blade's plane, so the wedge plows rather than cuts. Only the push cuts, and a stuck wedge
 holds the hand at its cap.
 
-B1, with free lateral contraction at the clamps: the retained bridge carries 1.842 N (+2.3 %) and the severed one 0.0 %
-(PASS). The pre-cut force is +2.36 % above analytic (FAIL against the 1 % gate). Clamped faces gave +4.5 %. A free bar of the
-same law is +2.0–2.2 % at 0.5 and 0.25 mm meshes, so the remainder is the solver's finite-strain response at 2 % stretch, not
-the boundary. Q1 does not confirm this: the error is the same at 0.2 % strain, and one bridge without the end blocks is
-exact ([diagnosis](#qualification-status-q1-december-14)).
+In the historical soft-block B1 fixture, the retained bridge carried 1.842 N (+2.3 %) and the severed one 0.0 %
+(PASS). The pre-cut force was +2.36 % above analytic (FAIL against the 1 % gate). Restricting lateral contraction across both grip faces gave
++4.5 %. An isolated bridge is exact. The excess came from the soft end blocks restraining contraction.
+[Q2](#q2-solver-and-contact-measurements) applies the displacement at the rigid grips.
 
 In the historical P2b2 run on PTNT_9458's intact start, the scalpel was drawn 10 mm per pass, pressed with 4 N, under its own 10 N cap:
 
@@ -666,28 +665,27 @@ manifest's metric, the status with its reason, the resolution, the change under 
 with their evidence, and the experimental dispersion. The dispersion sits beside the error and never widens a gate.
 Results go to `testcases/outputs/sandbox-20261214/q1/` (git-ignored); `--merge` assembles `results.json` and
 `results.md`. [`tests/test_physics_reference.py`](../tests/test_physics_reference.py) asserts today's status of the
-fast cases, so a regression or an improvement fails it. No law, default or tolerance was changed and nothing was tuned.
-Every number below was taken on the build of the committed physics sources (binary `d9da6a23`). Other
-implementers rebuilt the extension during the runs. A5 and A1d were rerun on two later builds (`29513dc4`, `2985d5f2`)
-that held another implementer's uncommitted contact and soft edits, and their values were identical. The A5 rerun
-reports a stale receipt, so it was taken with `RESECTIONLAB_PHYSICS_STALE_SOURCES=1`. `results.json` lists the binary
-of each case's file. Every soft solve converged unless a row says otherwise.
+fast cases and both tensile refinements. This table includes Q2 for groups A and B and indentation,
+and Q3 for D1, D2, E4a and E4b. The original Q1 numbers and diagnoses remain below. Q1 used
+`d9da6a23`. A5 and A1d also reproduced on two then-uncommitted builds (`29513dc4`, `2985d5f2`),
+including an A5 run with the stale-source override. Q2 used matching builds without that override.
+An unconverged trace is diagnostic only. None of these cases establishes clinical validity.
 
 | Case | Role | Metric | Value | Gate | Status | Resolution | Change dt/2, h/2 | Reference evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A1a | calibration | NRMSE, bonded cube to −10 % (CR) | 35.9 % (peak −83 %) | ≤ 20 % | **FAIL** | 1 mm Hex8, 125 elements, 1/40 s, tol 1e-8 | 0.003, 2.3 % | verified (fit; derivation checked) |
 | A1b | held out | NRMSE, tension to +10 % (CR) | 14.7 % (peak −8.5 %) | ≤ 20 % | **PASS** | same | 0.007, 1.4 % | verified (fit) |
 | A1c | held out | NRMSE, shear to γ 0.2 (cortex) | 44.5 % (peak −88 %) | ≤ 20 % | **FAIL** | same | 0.006, 2.9 % | verified (fit) |
-| A1d | none | force-depth, flat 1 mm needle, 0.2/2/10 mm/s | peak 1.6/2.4/4.5 mN; material-specific yes | none | **NOT MEASURED** | 0.5 mm, box half 4 mm (manifest asks 0.125 mm) | 16, 57 % (FAIL) | NOT MEASURED |
-| A2a | calibration | modulus; strength | 68.9 MPa (−1.5 %); no failure | ≤ 20 % | **FAIL** (strength) | 0.34 mm, two elements through 0.68 mm | 0.0004, 0.09 % | verified |
-| A2b | held out, not eligible | maximum force until through, 27G / 25G round tips | 0.61 / 1.74 N | not gated | **NOT MEASURED** | 0.34 mm, sub-sample 0.085 mm | 24, 567 % (FAIL) | verified, weak (porcine) |
-| A3 | calibration | modulus; strength | 22.2 MPa (−1.2 %); no failure | ≤ 20 % | **FAIL** (strength) | 1 mm, two elements through 2 mm | 0.0001, 0.08 % | verified |
+| A1d | none | flat 1 mm needle at 2 mm/s | 243 of 420 ticks unconverged | none | **NOT MEASURED** | 0.5 mm, box half 4 mm (manifest asks 0.125 mm) | invalid baseline | NOT MEASURED |
+| A2a | calibration | modulus, peak stress, gauge strain | 68.93 MPa, 7.013 MPa, 10.17% | ≤ 20%, refinement ≤ 5% | **FAIL** (refinement) | 0.34 mm, two elements through 0.68 mm | 0.19%, 9.19% (both 10.09%) | verified |
+| A2b | held out, not eligible | peak over the 4 mm stroke with deformable backing | 27G 2.857 N, 25G invalid | not gated | **NOT MEASURED** | 0.34 mm sheet mesh, 0.68 mm brain mesh | 78.86% (FAIL), h/2 invalid | verified, weak (porcine) |
+| A3 | calibration | modulus, peak stress, gauge strain | 22.23 MPa, 3.945 MPa (+23.27%), 17.71% | ≤ 20% | **FAIL** (strength) | 1 mm, two elements through 2 mm | 0.001%, 1.77% | verified |
 | A4a | calibration (planned) | force and energy in bending | — | ≤ 20 % | **NOT MEASURED** | — | — | design only |
 | A4b | held out | rule failure load | 94.7 N per mm of width | ≤ 20 % | **NOT MEASURED** | closed form | — | verified; width missing, parameter taken from A4b |
-| A5 | none | stack force-depth, flat 2 mm probe | stops on the outer table at 6.61 mm | none | **NOT MEASURED** | 0.5 mm, 20 × 20 mm | not run | thicknesses verified |
-| B1 | analytic | pre-cut error; severed transmission | +2.36 %; 0.0 % | ≤ 1 %; ≤ 1 % | **FAIL** (pre-cut) | 0.5 mm | elastic, —; 0.19 % | analytic |
+| A5 | none | stack force-depth, flat 2 mm probe | deepest 4.057 mm in scalp, 166 of 380 ticks unconverged | none | **NOT MEASURED** | 0.5 mm, 20 × 20 mm | not run | thicknesses only |
+| B1 | analytic | pre-cut, one bridge, severed | 3.6 N, 1.8 N, < 0.000001 N | ≤ 1% error, ≤ 1% transmission | **PASS** | 0.5 mm, rigid grips | both < 0.000001% | analytic |
 | B2 (a) | fixture | scalpel drawn at 30/45°: bone never through, scalp control through at 5 N | as required | as stated | **PASS** | 1 mm cells, 0.25 mm sub-samples | outcome and kerfs unchanged | grounding verified |
-| B2 (b) | fixture | literal 5 mm wedge | scalp control not through (about 15 N needed) | as stated | **FAIL** | same | not run | grounding verified |
+| B2 (b) | non-gating variant | literal 5 mm wedge | scalp control not through (about 15 N needed) | excluded | **FAIL** (diagnostic) | same | not run | grounding verified |
 | C1 | analytic | free fall position and speed at 0.1 s | 2.0e-11 % | ≤ 1 % | **PASS** | exact primitives | dt 1, 0.5, 0.1 ms all PASS; no mesh | analytic |
 | C2 | analytic | hinge torque, released acceleration | 7.6e-9 % | ≤ 1 % | **PASS** | same | same | analytic |
 | C3 | analytic | collision velocity, momentum, energy | 2.5e-8 % | ≤ 1 % | **PASS** | same | same | analytic |
@@ -699,9 +697,197 @@ of each case's file. Every soft solve converged unless a row says otherwise.
 | E3 | analytic | suction law and drawn volume | 0.000 % | ≤ 1 % | **PASS** | same | not applicable | analytic; device NOT MEASURED |
 | E4a | calibration | burst at full dose, three 35 N groups (Q3; P5a fitted the 1–6 mm group alone) | +4.4, +3.4, −8.9 % | ≤ 20 % | **PASS** | closed form | not applicable | verified |
 | E4b | held out, evaluated twice | burst by calibre (first evaluation +138, −72, −74 %) | +148.9, −70.6, −72.3 % | none: dispersion not readable | **NOT GATEABLE** | closed form | not applicable | verified means; SD not readable |
-| Indentation | numerical | change 2 → 1 → 0.5 mm, flat punch and Hertz | up to 44.9 % and 18.3 % | ≤ 5 % | **FAIL** | box half 10 mm; 500 to 32,000 elements | dt not applicable (elastic) | analytic |
+| Indentation | numerical | flat punch and Hertz, 2 → 1 → 0.5 mm | up to 15.96% and 17.90% | ≤ 5% | **FAIL** | box half 10 mm, 500 to 32,000 elements | elastic | analytic |
 
-Counts over the 24 manifest rows (B2 counted as its two interpretations, D2 included): **10 PASS, 8 FAIL, 5 NOT MEASURED, 1 NOT GATEABLE** (after Q3; Q1 had 10, 9, 5 with E4b as FAIL). The numerical indentation block also FAILs. Refinement fails for A1d, A2b and the indentation block; it passes for A1a–c, A2a, A3, B1 (space), B2 (a), C and D1. The D1, D2, E4a and E4b rows are Q3's (binary `2ac20e7a`); the others are Q1's.
+Of 24 rows including both B2 readings, **11 PASS, 7 FAIL, 5 NOT MEASURED, 1 NOT GATEABLE**.
+One of the seven failures is the non-gating wedge. The separate indentation block fails too.
+After Q3 (`2ac20e7a`, before Q2) these counts were 10, 8, 5 and 1. Q1 had 10, 9 and 5 with
+E4b classified as FAIL. Q2 changes the B1 result. Dura strength can now be measured, but fails
+the spatial refinement gate. The scalp strength fails the material gate.
+
+#### Q2 solver and contact measurements
+
+Q2 keeps the S5 laws as defaults. Set `world.soft.set_parameters({'lawRevision': 4})` and
+`world.contact.set_parameters({'lawRevision': 3})` before declaring a field to exercise both changes.
+The soft revisions are cumulative. Revision 2 checks the rotation, 3 adds material failure, and 4 adds
+coupled interfaces and the exact solution for an unloaded clamped component. They write soft archive 10.
+Contact laws 2 and 3 write contact archive 3. The loaders continue soft 9 and contact 2 under their original
+laws, including their original archive bytes. Earlier supported versions retain their existing migrations.
+The runner selects revisions by fixture. Cubes and indentation use soft 2. The tensile strips
+and needle use soft 3, and the layered fixtures and bridge use soft 4. Indentation and the probes
+use contact 3. Results under `testcases/outputs/sandbox-20261214/q2/results/` are from the matching native
+receipts. Native builds were checked against the 44 sources of each revision. Group A cubes,
+strips, bending and group B used `1f72d94f` at `b6117ae9`. Indentation and the needle used
+`9654c966` at `ebb9f34a`. The coupled probes used `fc77f4f6` at `f4ff567d` after the display
+distance changes. There is no change to material parameters, gates or splits.
+
+**Rotation and failure.** A fully gripped single Hex8 stayed planar through 20% extension. On the
+29 × 12 × 2 dura strip at 0.34 mm, the lagged solve displaced the mid-plane by 0.0259 mm at 6.75%
+nominal extension and 0.705 mm at 7.59%. Repeating the lagged solve eight times per increment made
+the instability earlier (0.808 mm by 5.9%). The scalp's original 14.7% warning also counted ordinary
+symmetric thinning. The runner now measures the intact mid-plane. Above a polar chord of 0.001
+(about 0.057°, spurious axial strain at most 5 × 10⁻⁷), the same Hex8 solve relinearizes with the
+positive tensile spin tangent. Twelve corrections are allowed, then the step is flagged. The
+`rotationIterations` counter includes trials. Velocity, Prony history and injury advance once.
+On the one-element control there were no corrections. The corrected strip stays within 0.005 mm
+through 11% in the independent pull test and gives identical digests across worker counts and restore.
+The cube results still require the nonlinear constitutive law.
+
+After a converged solve, a connected zone above the material's tensile limit nucleates at its peak.
+One section normal to the dominant tensile axis advances per tick, each element opening on its
+principal plane. The grid clears the affected sub-samples and records tear cause 8 without a hand.
+Redistribution determines subsequent failure. There is no cell-count cap. Grips ignore virtual copies
+across a crack. In a uniform 8 × 2 × 2 strip exactly four elements split, unloading the grip below
+1% on the next step with no further tear. In a reduced gauge the 2 mm neck narrowed by 15.2%
+against 5.6% at a 6 mm shoulder. At 21.3% nominal strain the local maximum reached 34.037%
+against a 34% threshold. Four cells opened in one section of the gauge and the grip unloaded.
+The narrowing is elastic. This is a local initiation criterion with a lattice front,
+without a calibrated fracture energy or regularized damage length.
+
+**Tool contact.** No indentation run reached the 16,384-row budget. The closest-point law could
+keep loading oblique rim samples while the face moved down. At 1 mm punch depth on 1 mm elements the
+lowest node reached −1.645 mm in the diagnostic. The first change, moving quadrature to actual
+exposed sub-sample faces and integrating their areas, still gave a 43.42% refinement change.
+Projecting the profile along the normal on aligned faces reduced the overshoot to −1.086 mm.
+Oblique faces keep closest-point contact. Areas add when rows merge. All 18 runs settled and
+converged. A diagnostic on a full instrument also found a reversed handle segment 194 mm away
+that shared the face footprint. Projecting its plane through the tissue on tick 315 produced a
+spurious 164 mm displacement. Contact revision 3 bounds that projection at the proximal end.
+The same step then converged in two corrections at 0.801 mm. Forces in mN and absolute changes from the preceding mesh follow.
+
+| Tool | Depth (mm) | Analytic | Sandbox 2 mm | 1 mm | 0.5 mm | 2 → 1 | 1 → 0.5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| flat | 0.25 | 1.3204 | 1.5771 | 1.3773 | 1.2891 | 12.67% | 6.40% |
+| flat | 0.5 | 2.6409 | 3.0815 | 2.6625 | 2.4712 | 13.60% | 7.19% |
+| flat | 1 | 5.2827 | 5.8589 | 4.9236 | 4.4846 | 15.96% | 8.92% |
+| sphere | 0.25 | 0.3119 | 0.3500 | 0.3393 | 0.3007 | 3.05% | 11.37% |
+| sphere | 0.5 | 0.8818 | 0.9089 | 0.9198 | 0.7552 | 1.20% | 17.90% |
+| sphere | 1 | 2.4930 | 2.4405 | 2.0856 | 1.7536 | 14.54% | 15.92% |
+
+No mesh pair passes 5% across depths and tools. Some forces cross the analytic value, then move
+farther away. The 2 mm Sandbox uncertainty remains unresolved. A segment contact integral with
+moving overlap or a local `cellsPerElement` refinement study in the same family is still needed.
+The analytic column uses the depth achieved on the 2 mm mesh. Driver compliance changes
+the analytic value by less than 0.1% across meshes. The finite box and finite strains also
+affect comparison with half-space theory. No local refinement was enabled.
+
+**Soft interfaces.** On initially adjacent active faces use one midpoint per intact cell face or
+one per surviving opposing sub-sample pair. The higher instantaneous modulus supplies a predicted
+obstacle for unilateral, frictionless rows. Their reactions return as opposite point loads in the
+same tick. For contrasts below 1,000 to 1, relax the force by the stiffer share of the two moduli
+until the maximum change is at most 10⁻¹⁰ N plus 0.001 times the peak row force (12 sweeps or
+flag non-convergence). Larger contrasts use one prediction and correction. `layerResidualMm`
+reports the actual change of the predicted normal displacement. These are paired rest faces,
+so sliding into a new neighbour and contact between initially distant regions remain open.
+
+Two 4 × 4 × 2 mm blocks at ν = 0 compressed by 0.1 mm gave 0.399005 mN against 0.400000
+at 1 kPa each (three sweeps), and 0.796020 against 0.799989 at 70 MPa on 1 kPa (one sweep).
+The largest penetration was 0.000497 mm and the largest splitting error 0.00000143 mm.
+Separation gave zero transmitted force. The check also compares a restored, permuted run.
+Vessel cells remain static. A deformable inclusion needs sourced wall moduli by vessel class,
+calibre and wall thickness, a wall mask distinct from lumen, and a declared mapping into the
+brain region's per-label moduli and tied nodes. Pressure and prestress need separate declarations.
+The manifest supplies no measured wall stiffness for these vessels.
+
+**Bridges and scalpel.** Amendment `q2GripsDec14` applies the prescribed displacement to the
+ends of the two 10 mm bridges, with independent pins for free lateral contraction. The old
+soft blocks caused the 2.36% excess. A severed clamp with exactly zero free right-hand side
+could inherit a 2.37 × 10⁻¹⁵² N residual from projected history. Squaring it in CG lost precision.
+The solver now checks every entry before taking the exact zero free solution on such a component.
+At 40 and 80 Hz and 0.5 and 0.25 mm the forces were 3.6 N, 1.8 N and effectively zero, with
+less than 0.000001 N from the first step after severing. Both the instantaneous grid cut and
+the separate blade stroke pass. B2 gates the drawn scalpel at 30° and 45°. The literal wedge
+remains a reported non-gating failure.
+
+**Calibration strips.** The dura first tore at tick 114, 11.070% principal strain, and the scalp
+at tick 198, 18.318%. Each began with eight cells. Maximum pre-tear mid-plane motion was
+0.00172 mm and below 10⁻⁷ mm respectively. The strips used 23 and 4 extra rotation solves
+over their whole runs. The post-tear stresses fell below 0.000001 MPa.
+
+| Strip | Modulus vs reference, MPa | Strength vs reference, MPa | Gauge strain at peak vs reference | Largest change under dt/2, h/2, both |
+| --- | ---: | ---: | ---: | ---: |
+| Dura | 68.93 vs 70 | 7.013 vs 7 (+0.19%) | 10.17% vs 11% | 0.19%, 9.19%, 10.09% |
+| Scalp | 22.23 vs 22.5 | 3.945 vs 3.2 (+23.27%) | 17.71% vs 18.3% | 0.001%, 1.77%, 1.77% |
+
+The dura meets the baseline material limits, but the finer mesh gives 6.368 MPa at 9.25%
+gauge strain. The 5% invariance requirement fails. The current pointwise threshold and rectangular
+gripped gauge need a localization study, including the measured gauge geometry. The scalp meets
+the strain and refinement limits but the linear law is too strong at that strain. Neither strength
+was fitted. The status tests run the refinements for both strips.
+
+**Puncture.** The assumed 10 mm aperture now contains 5.44 mm of base-fixed deformable brain.
+A brain reaction persists after the sheet loses contact, so the 4 mm stroke peak is reported
+separately from the first brain-only reaction. For 27G the stroke peak was 2.857 N and the
+maximum normal interface load 22.32 mN. At half the timestep these fell to 0.604 N and
+6.94 mN. The 25G and 27G half-mesh runs flagged 14 and 27 unconverged ticks. Their logged
+peaks (20.87 and 23.25 N) are invalid. The scalp swap also failed to converge on 18 ticks. The first rupture on the baseline 27G and 25G occurred
+before a positive hand reaction was reported. Event depths classify by the tip position and cannot
+identify a rupturing layer once failure can occur away from a tool. These are diagnostic runs.
+The porcine fixture, missing tip geometry and missing per-needle means still prevent qualification.
+
+**Needle and stack.** The 2 mm/s needle reached 10 mm and returned. The 3.065 mN peak
+cannot qualify a curve with 243 failed ticks out of 420. Runs with 80% and 120% of the modulus and
+double diameter had 148, 158 and 156 failed ticks out of 210. At 10 mm/s, 76 of 84 ticks failed.
+The 80 Hz insertion at 2 mm/s also failed on 283 of 420 ticks. The manifest asks for elements no larger
+than 0.125 mm, four times finer than the diagnostic baseline. There is no qualifying
+human reference. Probe runs resumed at complete tick boundaries after verifying the
+restored snapshot byte for byte. The needle used two workers before the pause and four
+after it. The merged result uses the completed `--fast --cases A1d` run. The 0.2 mm/s
+run reached 6.53 mm (1,406 of 4,200 ticks, 486 unconverged) and the 0.25 mm mesh reached
+3.95 mm (89 of 210 insertion ticks, 59 unconverged) before the time limit. Both are partial
+diagnostics. No peak or refinement value is inferred from them.
+
+In A5 the 2 mm flat probe alternated between losing contact and pushing against the
+200 N driver limit. The maximum recorded depth was 4.057 mm in the scalp, with 166 of
+380 ticks unconverged. The commanded stroke was 9 mm of the frozen 25 mm and the lateral
+extent was 20 mm of 60 mm, matching the earlier diagnostic. The 256 active dura and
+brain interface rows carried zero force because the probe never reached the skull.
+A missing bone peak cannot support the attribution check. The probe driver and contact
+need a joint equilibrium solve or a smaller-step study before interpreting these traces.
+
+**Replay cost.** Whole native tick p50/p95 in ms, including publication, with the one-minute
+load average in parentheses. The cut has 1,397 ticks and the 1440-a programme has 5,579.
+The S5 build and the final Q2 build under the original laws give identical digests. Both workloads
+used five alternating pairs of runs of the two builds, with load ranges shown. The combined
+revision also used five replays per workload. Each intermediate revision used one replay per workload. Each law can change subsequent motion and cuts,
+so differences between rows include those effects. Iterations sum the largest per-component
+CG count in each reported round over regions and ticks. They exclude any unreported trial
+rounds. The two default builds agree on every tick's iteration sequence in both workloads.
+
+| Laws | Cut | Programme | CG iterations | Extra rotation solves | Failed ticks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| S5 | 5.06/13.94 (4.30–4.89) | 8.69/23.14 (4.36–5.93) | 13,191 / 89,540 | 0 / 0 | 0 / 0 |
+| Q2 with S5 defaults | 4.98/13.97 (4.33–4.85) | 8.59/22.93 (4.72–7.68) | 13,191 / 89,540 | 0 / 0 | 0 / 0 |
+| Soft 2 | 5.08/23.99 (3.11) | 7.19/38.48 (3.70) | 22,324 / 85,547 | 527 / 1681 | 2 / 8 |
+| Soft 2 + contact 3 | 4.47/97.31 (6.29) | 12.53/55.16 (4.96) | 68,538 / 243,421 | 1639 / 3964 | 50 / 72 |
+| Soft 3 + contact 3 | 4.48/130.07 (5.16) | 10.78/76.01 (4.68) | 158,672 / 181,377 | 4212 / 4100 | 279 / 97 |
+| Soft 4 + contact 3 | 17.61/81.80 (5.52) | 11.06/69.02 (5.74) | 112,376 / 213,881 | 1506 / 3505 | 34 / 77 |
+
+The last three columns give cut / programme counts. An earlier unpaired programme comparison
+gave 8.99/25.48 ms (load 6.67) and 9.26/26.27 ms (5.76). The 0.038 ms cut p95 increase on the
+default path is smaller than the spread within either build. The new laws **fail** the time budget. Even without a rotation correction the coupled
+cut solves against layer rows. The cut has coupled faces on all 1,397 ticks and the programme
+on 1,467. In the median-p95 replay, 430 and 1,263 ticks needed rotation corrections.
+The cut's largest interface penetration was 0.0229 mm.
+In a failed CUSA step the brain's maximum displacement reached 29.7 mm. These trajectories
+are reproducibility and timing evidence only. They should not be used for force prediction.
+
+The separate interface solve predicts the stiff side then applies the returned load. A fresh
+unilateral set on the soft side can require several contact rounds even at an almost stationary
+hold. Candidates for follow-up include starting from the previous active set, testing rest
+under paired loads and using a line search for rotations near inversion. The reference
+law remains the default. Opt-in replay copies were made with the matching `9654c966` build.
+Long runs were split at complete tick boundaries using the native trace runner's restore path.
+Each resumed world had to reserialize to identical bytes. Timing covers tick calls and excludes
+checkpoint I/O. The load value is the one reported at completion. The opt-in cut and
+programme were also replayed with restore at tick 751, two workers and permuted tasks.
+Both final digests matched.
+
+**Regression checks.** The seven requested suites on the rebuilt `f4ff567d` physics sources
+gave 190 passes, 6 skips and 6 failures. Each failure also reproduced on the S5 sources
+(`ac780b96`). They concern the prepared press against a fresh solve, the tool tear threshold,
+and four incision depth checks (0° at 17 N/mm, 60° at 2.79 N/mm and 120° at both values).
+The new tensile, interface, contact projection and fixture tests passed. No tolerance changed.
 
 #### Q2 replay baselines
 
@@ -731,7 +917,10 @@ baseline was changed by Q2. These builds predate the F4 displacement work.
 - t1440-b `107b093b5d113c35317d60c8c3da3dd4ef78e6eb56301311b0c2d54d8af096fa`
 - t1050-b `eeacca305d12bf030527fadee8b1a5545e6caddb659c1d067fad40d646763c91`
 
-**Diagnosis of each FAIL, cheapest option first.**
+#### Earlier diagnoses and options (Q1 and Q3)
+
+The A and B diagnoses below describe Q1, including its 44.9% and 18.3% indentation changes.
+The Q2 measurements above supersede the earlier tension, contact and bridge results.
 
 - **A1a, A1c, brain law form.** The brain law is a corotational small-strain Hex8 with equilibrium moduli from
   intraoperative indentation (white 842 Pa, grey 866 Pa, ν 0.495) and assumed Prony terms (1.0 at 0.3 s, 0.5 at 20 s).
