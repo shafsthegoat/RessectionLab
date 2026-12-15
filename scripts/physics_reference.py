@@ -43,6 +43,7 @@ MANIFEST = json.loads(MANIFEST_PATH.read_text())
 CASES = {case['id'].split('-')[0]: case for case in MANIFEST['cases']}
 OUT = ROOT / 'testcases/outputs/sandbox-20261214/q1'
 WORKERS = 2
+PROBE_CONTACT_REVISION = 3
 PROGRESS = False
 T0 = time.time()
 PASS, FAIL, NM, NR, NG = 'PASS', 'FAIL', 'NOT MEASURED', 'NOT RUN', 'NOT GATEABLE'
@@ -581,7 +582,7 @@ def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, regio
     nat = native()
     world = nat.World(scene, C.hands(right=('probe', (0., 0., start))), rate)
     world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000, 'lawRevision': 4 if interface is not None else 3})
-    world.contact.set_parameters({'lawRevision': 3})
+    world.contact.set_parameters({'lawRevision': PROBE_CONTACT_REVISION})
     if region_half is None:
         world.contact.set_parameters({'autoRegion': False})
     else:
@@ -709,7 +710,8 @@ def a2b_case(fast=False):
                           f'bevels are not in the tool set), per-needle means, porcine dura parameters, the opening'),
                   response=summary, reference=ref,
                   seriesCheck=[layer_series(e, d) for e, d in [(1000., .1), (70e6, .1), (70e6, -.1)]],
-                  resolution={'element_mm': thickness / 2, 'elementsThroughThickness': 2, 'elements': base['elements'],
+                  resolution={'softLawRevision': 4, 'contactLawRevision': PROBE_CONTACT_REVISION,
+                              'element_mm': thickness / 2, 'elementsThroughThickness': 2, 'elements': base['elements'],
                               'dt_s': 1 / 40., 'subSample_mm': thickness / 8, 'speed_mm_s': round(speed, 4),
                               'brainElement_mm': thickness, 'backingDepthMm': 8 * thickness,
                               'note': 'Assumed aperture and base-fixed brain backing. brainOnlyMm is the first '
@@ -804,7 +806,8 @@ def a1d_case(fast=False):
                             'rawPeakN': {key: r['peakInsertionN'] for key, r in mesh.items()},
                             'responsesPresentAndMaterialSpecific': bool(present and monotonic)},
                   reference=case['reference'],
-                  resolution={'element_mm': .5, 'dt_s': 1 / 40., 'activeBoxHalf_mm': 4.,
+                  resolution={'softLawRevision': 3, 'contactLawRevision': PROBE_CONTACT_REVISION,
+                              'element_mm': .5, 'dt_s': 1 / 40., 'activeBoxHalf_mm': 4.,
                               'manifestBaseline': 'tip element edge <= needle radius / 4 = 0.125 mm: NOT REACHED '
                                                   '(0.5 mm baseline, 0.25 mm refined; 0.125 mm would need about '
                                                   '260,000 elements in the box)'},
@@ -944,7 +947,8 @@ def a5_case(fast=False):
                             'responsesPresentAndMaterialSpecific': bool(specific),
                             'materialSpecificByEventForce': by_event, 'materialSpecificByMeanReaction': by_mean},
                   reference=CASES['A5']['reference'],
-                  resolution={'element_mm': .5, 'lateral_mm': 20., 'lateralNote': '20 x 20 mm instead of the '
+                  resolution={'softLawRevision': 4, 'contactLawRevision': PROBE_CONTACT_REVISION,
+                              'element_mm': .5, 'lateral_mm': 20., 'lateralNote': '20 x 20 mm instead of the '
                               'manifest\'s 60 x 60 mm (cost); the active box (half 4 mm) ends in the Robin far field',
                               'dt_s': 1 / 40., 'layersMm': [max(1, int(round(t / .5))) * .5 for _, t, _, _ in a5_layers()], 'meshNote': '0.34 mm cells (dura and interna two cells) were too slow for this run (over 10 min for 9 mm)'},
                   refinement={'keyOutput': 'scalp first rupture force', 'status': NR,
@@ -1004,10 +1008,11 @@ def indentation_block(fast=False):
         size = tuple(int(round(v / spacing)) for v in (48., 48., 32.))
         tool = dict(id='tool', toolShape=C.punch(a) if kind == 'flat' else C.sphere(a))
         scene = C.scene_of(size, spacing=spacing, cpe=cpe, tools=[tool])
-        top = 32.  # contact revision 2 integrates on exposed faces, half a sample above Q1's centres
+        top = 32.  # the face quadrature integrates on exposed faces, half a sample above Q1's centres
         centre = np.array([24., 24., top])
         world = nat.World(scene, C.hands(right=('tool', centre + [0., 0., 1.])))
-        world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient, 'lawRevision': 3})
+        world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient,
+                                      'lawRevision': PROBE_CONTACT_REVISION})
         world.soft.set_parameters({'maxElements': 40000, 'workers': WORKERS, 'lawRevision': 2})
         world.soft.declare('brain', centre, (half, half, half))
         C.place(world, 'right', centre - [0., 0., d])
@@ -1041,7 +1046,8 @@ def indentation_block(fast=False):
     table = {}
     for r in rows:
         table.setdefault((r['kind'], r['d']), {})[r['h']] = r['forceN']
-    valid = {(r['kind'], r['d'], r['h']): r['settled'] and r['converged'] for r in rows}
+    valid = {(r['kind'], r['d'], r['h']): r['settled'] and r['converged'] and not r['unconvergedTicks']
+             for r in rows}
     changes = []
     for (kind, d), by in table.items():
         for a_, b_ in ((2., 1.), (1., .5)):
@@ -1065,7 +1071,8 @@ def indentation_block(fast=False):
                       + (', '.join(f'{r["kind"]} d {r["d"]} mm h {r["h"]} mm' for r in rows if not r['settled']) or 'none')
                       + '; refinement gate per pair of meshes (2 -> 1 mm, 1 -> 0.5 mm): ' + ', '.join(
                 f'{to:g} mm {"PASS" if all(v) else "FAIL"}' for to, v in sorted(passing.items(), reverse=True)),
-            'resolution': {'softLawRevision': 2, 'contactLawRevision': 2, 'punchRadius_mm': a, 'activeBoxHalf_mm': half, 'dt_s': 1 / 40., 'penaltyCoefficient': 25.,
+            'resolution': {'softLawRevision': 2, 'contactLawRevision': PROBE_CONTACT_REVISION,
+                           'punchRadius_mm': a, 'activeBoxHalf_mm': half, 'dt_s': 1 / 40., 'penaltyCoefficient': 25.,
                            'solverTolerance': 1e-8, 'quasiStatic': 'elastic law without Prony: dt does not enter'},
             'gate': f'<= {limit} % change h -> h/2', 'value': max(c['changePercent'] for c in changes)}
 
