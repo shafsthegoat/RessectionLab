@@ -182,8 +182,10 @@ A session runs on one engine or the other and no state is mirrored. The world ha
 
 **Persistence views.** `requestView` of `removed`, `holds`, `fluid`, `cusaV4` or `nativeWorldV1` is answered from a copy of the native world made at a tick boundary, never from the committed engine ([contract](episode-stream-contract.md#6-requested-views)): the removed cells and sub-samples of the material grid, each retained hold (a placed instrument keeps its hold across its hand changing tool), the liquid the world holds and its ledger, and the world's digest with the baseline's. What only the committed Python engine models (vessel rods and membranes, `operativeExposureV1` bodies) is absent from native views. A native session is not saveable: `saveEpisode` is refused (`EPISODE_SAVE_NOT_NATIVE`), and ending the Sandbox leaves the committed practice endpoint exactly as it was before the session (nothing the native hands did is written back). `RESECTIONLAB_NATIVE_TICK_TRACE=1` adds the Native gate's per-thread evidence to the episode summary, and `scripts/native_tick_trace.py PACKAGE --out R.json --native` runs the gate on a native episode.
 
-**Checking native coverage.** Run without a selector. The plain hidden check records `sandbox.start.engine` and, for ended
-episodes, `sandbox.episodes` (engine, ticks and `unsupportedFields`). The Python stream omits the engine
+**Checking native coverage.** Run without a selector. The plain hidden check verifies the status
+label and engine across resets. It records `sandbox.start.engine` and, for ended episodes,
+`sandbox.episodes` (engine, ticks, `unsupportedFields` and `nativeGate` when tracing).
+The Python stream omits the engine
 tag; the harness labels that stream `python`. Run `pytest -s tests/test_physics_episode.py -k native_tray`
 with the prepared start to see the catalogue and per-action outcomes. See the
 [coverage table](rehearsal-performance.md#plain-sandbox-check-and-tray-coverage-x1-december-15).

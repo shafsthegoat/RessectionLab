@@ -8566,6 +8566,23 @@ All eight were native with no unsupported fields and no Python entries on the ti
   The card used the old default “Coagulated tissue.” It now also reads `noRemovalReason` when
   motion is present, rather than inferring a thermal effect from the instrument name.
 
+**Confirmation after the card fix** (same options, still no selector). Both runs showed
+“Running · real time · C++ engine” and “Nothing happened: the electrodes delivered no heat.”
+Each passed 64/65 checks, including `holdCardIsHonest` and every check the selector-set native
+baseline passed. Each failed only `graspGoalAcceptedByTheEngine`: the forceps were withdrawn
+(`TOOL_NOT_INSERTED`). The engine refused and the card said so. No extraction was sent.
+
+| Run | Native ticks by ended episode | Hold card | One-minute load / used swap MiB |
+| --- | --- | --- | --- |
+| `confirm1440` | 4587, 920, 480, 112 | Refused: the instrument is withdrawn. Bring it to the working point first (F). | 2.35 → 3.37 / 1925 |
+| `confirm1050` | 2540, 440, 457, 100 | Holding tissue · Hold taken. The retractor stayed in the field after exchange. | 2.52 → 2.92 / 1925 |
+
+All eight ended episodes reported `unsupportedFields: {}` and passed the per-thread Native gate.
+The separate `--native` trace (`gate.json`, load 3.91, swap 1933 MiB) counted 0 tick-thread
+Python calls in 242 ticks, 14,668 on the publisher and 51 on the mailbox; the committed
+practice endpoint was unchanged. The Python baseline before the switch (`x1/idle.json`,
+`x1/cut.json`) passed 0/80 idle ticks and 0/245 ticks in the cutting scenario.
+
 **Before the switch** (`x1/` under `testcases/outputs/sandbox-20261214`, `windowShown: false`, 64 checks,
 one-minute load and used swap in MiB at start → finish). No check was relaxed.
 
