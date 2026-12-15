@@ -1317,7 +1317,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     playbackVersion,startPlayback,runPlayback,stopPlayback,showFlowTransfers,setShowFlowTransfers,setPlaybackDisplay,
     runLiveLoop,liveInput,setLivePose,liveLoopAvailable:!!api?.surgicalLiveLoop&&!!api.liveInput&&!!api.onEvent,
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
-    sandbox:{incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
+    sandbox:{native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
       chooseTool,bring:bringHand,graspAtGrip,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},

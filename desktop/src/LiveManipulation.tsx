@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
+import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, heldVelocity, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
 import type {CompletedDrag, PlanarEndpointBinding} from './live-manipulation';
 import {liveManipulationMaxSeconds, liveLoopQuantumSeconds} from './surgical-live-loop';
 import type {SurgicalPose} from './surgical-types';
@@ -49,7 +49,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   const live = useRef({request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
     drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
     owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
-    gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
+    velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
   const view = c.view, slot = view?.slots[c.slot];
   // Revision 2: the gesture loops of the sidecar; revision 3: goals of the persistent episode (use-surgical routes them).
   const available = (!!c.liveLoopAvailable && view?.steppingModelV1?.revision === 2) ||
@@ -81,6 +81,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   function clearRequest() {
     const s = live.current;
     s.request = null;
+    s.velocity = null;
     s.lineDepth = null;
     if (!s.ghost) return;
     s.ghost = null;
@@ -138,6 +139,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const here = accepted(), onLine = !!c.sandbox.incisionLine && c.view?.slots[c.slot]?.instrument === 'scalpel' && !!here &&
       !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
     const intent = steerIntent(c.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
+    if (s.velocity) {
+      intent.velocityMmPerSecond = s.velocity;
+      delete intent.target;
+    }
     if (finish) intent.finishGesture = true;
     const key = JSON.stringify(intent);
     if (s.owner) {
@@ -232,6 +237,17 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         return;
       }
       if (moving || movedByPointer || s.wheel) {
+        // The native world integrates held translations on its clock. Advancing a pose target on every
+        // display frame resends the same key, even when contact prevents the hand reaching it.
+        if (c.sandbox.native && moving && !s.drag && !s.wheelAt && !s.pivot && !dirs.roll &&
+            !s.keys.has('ShiftLeft') && !s.keys.has('ShiftRight') && !(c.sandbox.incisionLine && c.view?.slots[c.slot]?.instrument === 'scalpel')) {
+          if (s.rebase || !s.velocity) s.velocity = heldVelocity(pose, m.basis, dirs);
+          s.request = pose;
+          s.rebase = false;
+          publish(now, force);
+          return;
+        }
+        s.velocity = null;
         s.request = steerTarget(s.rebase ? pose : s.request ?? pose, pose, {dragPx: s.dragPx,
           tilt: !!s.drag?.tilt || s.keys.has('ShiftLeft') || s.keys.has('ShiftRight'), wheel: s.wheel,
           planar: dirs.planar, axial: dirs.axial, roll: dirs.roll, seconds}, m.basis, m.mmPerPx, s.pivot);

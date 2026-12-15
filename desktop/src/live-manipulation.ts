@@ -100,6 +100,13 @@ export function planarEndpointIsCurrent(press: PlanarEndpointBinding,
     current.stateId === press.stateId && current.context === press.context && current.projection === press.projection;
 }
 
+/** A native held translation has one velocity in RAS until the direction changes. */
+export function heldVelocity(pose: SurgicalPose, basis: MicroscopeBasis, dirs: ReturnType<typeof heldDirections>): [number, number, number] {
+  return axisOf(new Quaternion(...pose.quaternion)).multiplyScalar(dirs.axial)
+    .addScaledVector(basis.right, dirs.planar[0]).addScaledVector(basis.up, dirs.planar[1])
+    .normalize().multiplyScalar(steerLimits.speedMmPerSecond).toArray();
+}
+
 /** The next requested pose: the previous request moved by this input, then held within the leash of the accepted pose. */
 export function steerTarget(request: SurgicalPose, accepted: SurgicalPose, input: SteerInput, basis: MicroscopeBasis,
   mmPerPx: number, pivot: number[] | null): SurgicalPose {

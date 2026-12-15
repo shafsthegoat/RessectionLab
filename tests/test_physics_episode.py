@@ -1046,3 +1046,28 @@ def test_ordered_native_units_keep_a_sent_base_across_stalls_and_pause(thermal, 
         last = revision
     assert _deliver(consumer, frames[-2:]) == summaries[0]['ticks'] + 1
     assert stream.parse_header(frames[window][1])[3] >= window + 3
+
+
+def test_zero_travel_move_requires_unchanged_native_orientation_and_position():
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='e', _measure_latency=False, _lock=threading.Lock(),
+                                _pending_cancels={}, _seqmap={})
+    pub.sampled = set()
+    events = []
+    pub.emit = events.append
+    hand = dict(slot='right', instrument='cusa', position=[1., 2., 3.], quaternion=Q)
+    outcome = dict(slot='right', operation='move', status='accepted', inputSeq=2, reasonCode=None, movedMm=0.)
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+
+    def report(before):
+        pub._report(frame, before)
+        return events[-1]['effects'][0]
+
+    assert 'noEffectReason' not in report(None)
+    assert report(frame)['noEffectReason'] == 'NO_POSE_CHANGE'
+    hand['contact'] = True
+    assert report(frame)['noEffectReason'] == 'CONTACT_NO_TRAVEL'
+    rotation = report({'hands': [dict(hand, quaternion=[1., 0., 0., 0.])]})
+    assert rotation['rotated'] and 'noEffectReason' not in rotation
+    outcome.update(status='partial', reasonCode='CONTACT_FORCE_LIMIT')
+    assert report(frame)['noEffectReason'] == 'CONTACT_FORCE_LIMIT'

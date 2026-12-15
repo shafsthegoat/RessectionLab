@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion, Vector3} from 'three';
-import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
+import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, heldVelocity, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
 import {checkedLiveEndpoint, liveState, LIVE_LOOP_SCHEMA, needsLiveEndpointInspection} from '../src/surgical-live-loop.ts';
 
 // A microscope looking down -S at a focus 160 mm below it, image up = +A, image right = +R.
@@ -188,4 +188,13 @@ test('disarming the surfaces (aborting the signal) removes every interruption li
   rig.surfaceA.dispatchEvent(focusOut(null));
   rig.surfaceA.dispatchEvent(pointerEvent('pointercancel',1));
   assert.equal(rig.stops.length,0);
+});
+
+test('held native translation is independent of tip drift and respects the speed cap', () => {
+  const velocity = (p, ...keys) => heldVelocity(pose(p), microscopeBasis(camera), heldDirections(new Set(keys)));
+  const first = velocity([0, 0, 0], 'KeyW');
+  assert(close(first, [0, 0, -5]));
+  assert.deepEqual(first, velocity([0, 0, -3], 'KeyW'));
+  const diagonal = velocity([0, 0, -3], 'KeyW', 'ArrowRight');
+  assert(diagonal[0] > 0 && diagonal[2] < 0 && Math.abs(Math.hypot(...diagonal) - 5) < 1e-9);
 });

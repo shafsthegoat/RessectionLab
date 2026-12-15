@@ -81,6 +81,11 @@ A `cancelled` row for a cancel command names the goal it ended (`setSeq`).
 `NO_GOAL_TO_CANCEL` records an empty hand's cancel request. A goal displaced
 before sampling has its own `superseded` row.
 
+On the native world a zero-distance move can still rotate the tool. The publisher compares
+adjacent native frames of the same instrument. It reports rotation separately and only gives
+an unchanged pose a reason (the native code if present, else `CONTACT_NO_TRAVEL` with contact
+or `NO_POSE_CHANGE` without it). A missing previous frame supplies no such evidence.
+
 **Outside the view (N3).** A native placement, withdrawal or exchange whose
 accepted POSE and installed hand agree, and whose drawn hand the viewer itself
 marks `hidden: "tip off screen"` (the tip projects outside the frame), is

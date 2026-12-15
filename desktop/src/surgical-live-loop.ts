@@ -19,7 +19,7 @@ export type LiveIntentKind='advance'|'retract'|'apply'|'pose'|'steer'|'grip';
 // 'steer' (live manipulation, live-manipulation.ts): target is the REQUESTED pose; the loop moves toward it within
 // speedMmPerSecond and angularDegPerSecond; apply makes each quantum an apply; pivot is a remote centre of motion.
 export interface LiveIntent {kind:LiveIntentKind;slot:string;parameters:Record<string,number>;speedMmPerSecond?:number;target?:SurgicalPose;
-  angularDegPerSecond?:number;apply?:boolean;pivot?:number[];gesture?:number;holdPosition?:true;finishGesture?:true}
+  velocityMmPerSecond?:[number,number,number];angularDegPerSecond?:number;apply?:boolean;pivot?:number[];gesture?:number;holdPosition?:true;finishGesture?:true}
 export interface LiveQuantum {quantum:number;inputSeq:number;kind:LiveIntentKind;status:string;stateId:string;startS:number;endS:number;
   stepMs:number;simulatedS:number;worldTicks:number;lagS:number;startEpochMs:number;operation?:string;stop?:string|null;targetGapMm?:number;
   acceptedTipRasMm?:number[];neutralCheckMs?:number}

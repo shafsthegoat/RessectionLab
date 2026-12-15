@@ -718,6 +718,8 @@ export function goalOfIntent(intent:Intent):EpisodeGoal|null|undefined{
   const parameters=intent.parameters??{};
   const suction=intent.kind==='grip';
   if(!suction&&intent.kind!=='steer'&&intent.kind!=='pose')return undefined;
+  if(intent.velocityMmPerSecond)return {kind:'steer',slot,velocityMmPerSecond:intent.velocityMmPerSecond,
+    speedMmPerSecond:intent.speedMmPerSecond,apply:!suction&&!!intent.apply,parameters};
   if(intent.target&&!intent.holdPosition)return {kind:'move',slot,pose:poseOf(intent.target),apply:!suction&&!!intent.apply,parameters,
     ...(intent.speedMmPerSecond!==undefined?{speedMmPerSecond:intent.speedMmPerSecond}:{}),
     ...(intent.angularDegPerSecond!==undefined?{angularDegPerSecond:intent.angularDegPerSecond}:{}),

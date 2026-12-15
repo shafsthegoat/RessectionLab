@@ -440,6 +440,8 @@ const codedWords: Record<string, (detail: string) => string> = {
   OPERATIVE_CARRIED_BODY_TOOL_COLLISION: detail => `the carried flap would hit ${otherHand(detail)}`,
 };
 const codeWords: Record<string, string> = {
+  CONTACT_NO_TRAVEL: 'the instrument made contact and did not move',
+  NO_POSE_CHANGE: 'the instrument stayed in the same position and orientation',
   NO_CUTTER_FEED: 'the cutter did not advance',
   NO_TISSUE_WITHIN_REACH: 'no tissue within reach',
   NO_LIQUID_AT_MOUTH: 'no liquid at the suction mouth',

@@ -1000,6 +1000,7 @@ class _Publication:
         self.stats['skippedFrames'] += skipped
         self.serial = frame['serial']
         self.stats['frames'] += 1
+        previous = self.frame
         self.frame = frame
         applied = owner.applied_sequence(frame['lastAppliedInputSeq'])
         self.input_seq = applied
@@ -1022,7 +1023,7 @@ class _Publication:
                 self._pose(frame, applied, skipped)
         else:
             self.stats['controlFrames'] += 1
-        self._report(frame)
+        self._report(frame, previous if not skipped else None)
         if self.unit_window:
             # A pause can replace an unread final tick at the same revision.
             self.revision = revision
@@ -1147,7 +1148,7 @@ class _Publication:
             self.emit({'schema': EPISODE_STREAM, 'episodeId': self.owner.episode_id, 'kind': 'inputEffects',
                        'revision': revision, 'effects': effects})
 
-    def _report(self, frame):
+    def _report(self, frame, previous=None):
         """Goal events, input effects and input timing of one frame, from the native outcomes and goal events."""
         owner = self.owner
         revision = frame['revision'] if not frame['control'] and frame['revision'] > 0 else None
@@ -1212,6 +1213,13 @@ class _Publication:
                 row['contactStop'] = code          # the hand's force cap held the tool: it moved less than asked
             elif code:
                 row['noEffectReason'] = code
+            if outcome['operation'] == 'move' and not row['movedMm'] and previous and revision is not None:
+                before = next((h for h in previous['hands'] if h['slot'] == hand['slot']), None)
+                if before and before['instrument'] == hand['instrument']:
+                    if before['quaternion'] != hand['quaternion']:
+                        row['rotated'] = True
+                    elif before['position'] == hand['position'] and status in ('accepted', 'partial'):
+                        row['noEffectReason'] = code or ('CONTACT_NO_TRAVEL' if hand.get('contact') else 'NO_POSE_CHANGE')
             effects.append(row)
         for event in frame['goalEvents']:
             set_native, end_native = event['inputSeq'], event['endSeq']

@@ -1028,3 +1028,13 @@ test('a lazy native wall does not retain the chain of earlier keyed buffers',asy
   const current=wall.view(consumer.buffers.get(6),'wall-14');
   assert.equal(Buffer.from(current.rows[0][4],'base64')[0],14);
 });
+
+test('a native key held at contact sends one steer until direction or power changes', () => {
+  const sender = new EpisodeGoalSender(() => true);
+  const key = (z, apply) => goalOfIntent({kind:'steer', slot:'right', velocityMmPerSecond:[0,0,z], speedMmPerSecond:5, apply});
+  for (let i=0; i<40; i++) sender.frame({right:key(-5,false)});
+  sender.frame({right:key(-5,true)});
+  sender.frame({right:key(5,true)});
+  sender.frame({right:null});
+  assert.deepEqual(sender.sent.map(s=>s.goal?.kind ?? s.command), ['steer','steer','steer','cancelGoal']);
+});
