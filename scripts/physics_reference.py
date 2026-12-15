@@ -581,7 +581,7 @@ def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, regio
     nat = native()
     world = nat.World(scene, C.hands(right=('probe', (0., 0., start))), rate)
     world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000, 'lawRevision': 4 if interface is not None else 3})
-    world.contact.set_parameters({'lawRevision': 2})
+    world.contact.set_parameters({'lawRevision': 3})
     if region_half is None:
         world.contact.set_parameters({'autoRegion': False})
     else:
@@ -679,13 +679,15 @@ def a2b_case(fast=False):
     for gauge, radius in gauges.items():
         rows[gauge] = run(radius, thickness / 2)
     base = rows['27G']
-    runs = {'baseline': base['peakN']}
+    runs = {'baseline': None if base['unconvergedTicks'] else base['peakN']}
     first_cell = {'baseline': base['peakBeforeRuptureN']}
     if not fast:
         for name, (hh, rate) in {'dt/2': (thickness / 2, 80.), 'h/2': (thickness / 4, 40.)}.items():
             rows[name] = r = run(gauges['27G'], hh, rate)
-            runs[name], first_cell[name] = r['peakN'], r['peakBeforeRuptureN']
+            runs[name] = None if r['unconvergedTicks'] else r['peakN']
+            first_cell[name] = r['peakBeforeRuptureN']
     swap = run(gauges['27G'], thickness / 2, layer='scalp')
+    valid = not swap['unconvergedTicks'] and all(not r['unconvergedTicks'] for r in rows.values())
     ref = case['reference']['values']
     summary = {g: {'peakBeforeFirstRuptureN': round(r['peakBeforeRuptureN'], 5), 'peakN': round(r['peakN'], 5),
                    'brainOnlyMm': r['brainOnlyMm'], 'interface': r['interface'],
@@ -696,7 +698,8 @@ def a2b_case(fast=False):
                   reason=(f'NOT GATED (manifest: not eligible until per-needle means and tip geometry are extracted; '
                           f'porcine spinal, not human cranial). Blunt round tips of the 27G and 25G outer radii on a '
                           f'{thickness} mm human-parameter dura (E 70 MPa, puncture 7 MPa, tear 0.11) pinned over a '
-                          f'{opening:g} mm opening filled with deformable brain. Peak over the full stroke '
+                          f'{opening:g} mm opening filled with deformable brain. All solves converged: {valid}. '
+                          f'Peaks from failed runs are diagnostic only. Peak over the full stroke '
                           f'27G {rows["27G"]["peakN"]:.3f} N, 25G {rows["25G"]["peakN"]:.3f} N. '
                           f'First rupture peaks {rows["27G"]["peakBeforeRuptureN"]:.3f} and '
                           f'{rows["25G"]["peakBeforeRuptureN"]:.3f} N '
@@ -718,8 +721,9 @@ def a2b_case(fast=False):
                   + [{'name': 'dura punctureStrengthMPa', 'value': physics_world.CUTTING_PARAMETERS['dura']['punctureStrengthMPa'][0],
                       'evidence': physics_world.CUTTING_PARAMETERS['dura']['punctureStrengthMPa'][1]}],
                   dispersion='range over needle types wider than 20 %; per-needle SD not extracted',
-                  seconds=round(time.time() - t0, 1), converged=all(r['unconvergedTicks'] == 0 for r in rows.values()),
-                  swapScalpParameters={'peakN': round(swap['peakN'], 5), 'peakBeforeFirstRuptureN': round(swap['peakBeforeRuptureN'], 5),
+                  seconds=round(time.time() - t0, 1), converged=valid,
+                  swapScalpParameters={'unconvergedTicks': swap['unconvergedTicks'],
+                                       'peakN': round(swap['peakN'], 5), 'peakBeforeFirstRuptureN': round(swap['peakBeforeRuptureN'], 5),
                                        'firstRupture': swap['first']})
 
 
@@ -775,7 +779,7 @@ def a1d_case(fast=False):
     if not fast:
         mesh['dt/2'] = run(2., rate=80., retract=False)
         mesh['h/2'] = run(2., h=.25, retract=False)
-    runs = {key: r['peakInsertionN'] for key, r in mesh.items()}
+    runs = {key: None if r['unconvergedTicks'] else r['peakInsertionN'] for key, r in mesh.items()}
     bad = {key: r['unconvergedTicks'] for key, r in {**sensitivity, **mesh}.items()}
     valid = not any(bad.values()) and all(r['unconvergedTicks'] == 0 for r in by_speed.values())
     monotonic = sens['E x0.8'] < mid['peakInsertionN'] < sens['E x1.2'] and sens['diameter x2'] > mid['peakInsertionN']
@@ -797,6 +801,7 @@ def a1d_case(fast=False):
                           + ' (frictionless, non-adhesive contact: the Casanova friction stress is not represented)'),
                   response={'bySpeed': {f'{v:g} mm/s': r for v, r in by_speed.items()}, 'sensitivity': sens,
                             'unconvergedTicks': bad,
+                            'rawPeakN': {key: r['peakInsertionN'] for key, r in mesh.items()},
                             'responsesPresentAndMaterialSpecific': bool(present and monotonic)},
                   reference=case['reference'],
                   resolution={'element_mm': .5, 'dt_s': 1 / 40., 'activeBoxHalf_mm': 4.,
