@@ -8207,6 +8207,158 @@ projection and dependent tiles. An empty rebuilt rim releases its tissue
 columns. The test checks the worker's front, rim and tissue counts after all
 rows retire. This was separate from the live gap-row path.
 
+**Final contact and withdrawn stills.** Hidden native PTNT_9458, same
+prepared field and world clock, three CUSA tracks to 10 mm from the start
+along the tool axis. The first two join. The last advances under a 0.55 mm/s
+steering request. Each size has a separate 12 s contact window and a 3 s
+draw diagnostic. There was no reduction in anatomy, pass count or resolution.
+An earlier axial camera looked into the shaft and a lateral view hit the skull.
+The results below use the visible approach at 24° and azimuth 75°.
+The load and swap in the column heading apply to every entry, times in ms
+p50/p95. The smaller size is indicative.
+
+| Contact measure | 1440 × 900, load 2.87 → 2.97, swap 1941 MiB | 1050 × 720, load 3.24 → 3.68, swap 1941 MiB |
+| --- | --- | --- |
+| Contact / submitted, stale flag | 627 / 627, 106 | 633 / 633, 107 |
+| Worst 10 s completed FPS | 46.9 | 47.5 |
+| Frame interval | 15.1/41.3 | 14.9/41.0 |
+| Viewer install, wall pose | 23.5/27.5, 6.5/8.0 | 23.7/28.5, 6.5/8.5 |
+| Render CPU, whole-frame GPU | 2.4/3.3, 7.19/10.22 | 2.4/3.3, 7.01/9.81 |
+| Wall draws CPU, GPU | 0.2/0.3, 8.81/13.17 | 0.2/0.4, 6.97/9.14 |
+| Rim | 0/0.1, 4.14/6.08 | 0/0, 3.32/4.75 |
+| Pial patch | 0/0.1, 1.04/1.35 | 0/0.1, 0.69/0.94 |
+| Pial source | 0/0, 3.64/6.17 | 0/0, 2.91/4.05 |
+| Shadow | 0.1/0.2, 0.55/0.80 | 0.1/0.2, 0.52/0.96 |
+| Transmission | No transmitting draws | No transmitting draws |
+| Orthographic post to screen | 0/0.1, 4.77/7.14 | 0/0.1, 3.53/6.38 |
+| Other draws | 1/1.2, 8.92/10.81 | 1/1.3, 6.31/8.75 |
+| Deep vertices, inverted faces | 24913, 0 | 24913, 0 |
+| Missing rim samples, welded loops | 0/275, 2/2 | 0/275, 2/2 |
+
+Draw CPU covers renderBufferDirect. GPU elapsed queries rotate one category
+per sampled frame over consecutive draw groups. Timers perturb GPU scheduling
+and can include overlapping work. Even one group can exceed the uninterrupted
+whole-frame measurement. Do not sum them. CPU zeros are below timer precision.
+The throughput result includes stale frames. Frame freshness still fails.
+
+The saved stills are under `testcases/outputs/sandbox-20261214/a3/{1440x900,1050x720}/`.
+Both withdrawn states have inserted and contact false. In both sizes, compared
+with the corresponding V4 stills, `inspect.png` still reads as red-pink floor
+inside tan edges, smoother and lighter here, with a scalloped left edge.
+In `profile.png` the shaded wall descends to a red floor as before, with visible
+terracing on the left. In `deep.png` the grey shaft enters the right opening
+and hides its own tip. It is difficult to judge depth from that image alone.
+
+The original V5 trajectory was unavailable. These captures cannot verify the
+exact historical failures. A synthetic displacement kink inverted a weld with
+altitude 6% of its longest edge. The normal test now protects it and the 12%
+case while leaving a correctly oriented 15% case unchanged. The incomplete-row
+test keeps the original distance misses visible and tests nearby signed support
+for shading. It does not manufacture signed distances.
+
+**Ten warmed Resets and the repeat diagnostic.** An engine check before
+the first accepted pose was too early. The second snapshot run (load
+3.62 → 5.92, swap 1941 MiB) still added 2104 copies of the scene metrics.
+The first ten-Reset run (4.34 → 3.80, swap 1941 MiB) confirmed the unwanted
+trace was still recording. Its last sample had over 7500 frames. Moving
+the check to the first accepted pose held that count at 50 in the repeat
+diagnostic (3.93 → 3.86, swap 1941 MiB). Snapshot self-size rose from
+859.04 to 862.85 MiB, about half the previous growth. Backing stores
+stayed at 719548912 bytes. These profiles are indicative.
+
+The final `--reset-cycles 10` check used normal collection and no snapshots.
+1440 × 900, load 2.62 → 3.84, swap 1941 MiB throughout, indicative.
+All twelve episodes were native. Each return showed the baseline digest,
+600 initially empty cells, zero removed sub-samples and no holds. The
+action verifier stayed at 49 startup frames. None of the session inputs
+was unexplained or lost. Total includes main and utility. Delta is against
+the warm-up, all memory in MiB.
+
+| Cycle | Visible ms | Renderer | GPU | Sidecar | Total | Delta |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 833 | 2352 | 1243 | 1150 | 4870.2 | 0.0 |
+| 1 | 794 | 1959 | 1255 | 1047 | 4363.2 | -507.0 |
+| 2 | 706 | 1926 | 1245 | 834 | 4105.2 | -765.0 |
+| 3 | 726 | 2225 | 1240 | 844 | 4409.1 | -461.1 |
+| 4 | 728 | 1992 | 1241 | 849 | 4185.1 | -685.1 |
+| 5 | 773 | 1913 | 1255 | 731 | 4001.1 | -869.1 |
+| 6 | 766 | 2105 | 1244 | 734 | 4184.1 | -686.1 |
+| 7 | 746 | 2015 | 1240 | 735 | 4092.1 | -778.1 |
+| 8 | 723 | 1879 | 1251 | 737 | 3973.1 | -897.1 |
+| 9 | 732 | 1748 | 1253 | 745 | 3853.1 | -1017.1 |
+| 10 | 759 | 2048 | 1243 | 751 | 4147.1 | -723.1 |
+
+The largest Reset after warm-up was 794 ms. Total fell by 723.1 MiB
+from warm-up and 216.1 MiB from cycle one. The job ended after its fixed
+cycles at 143.3 s. The generic 300 s completion check failed. Its working-set
+slope window was only 112.58 s, with renderer +51.6, GPU +2.08, main +10.13
+and engine −69.07 MiB/min. This is distinct from the retained footprint
+check. The worker released all its tissue columns (peak 907348 bytes),
+publisher field columns fell from a peak of 4091912 bytes to 1040924,
+and decoded fields finished at two bases and 1017 KiB. The main process
+heap ranged from 7.2 to 40.2 MiB.
+
+**Five-minute confirmations.** Both hidden sessions completed a–j and x,
+including leave and return. Each recorded five native episodes. The summary's
+video recording flag was off. The one-minute load exceeded 3 at least once
+in each pair of readings. Both sessions are indicative, and neither is the
+owner's quiet ten-minute qualification. Use the load and swap in the headings
+for every measurement in the column.
+
+| Gate or diagnostic | 1440 × 900, load 2.82 → 3.53, swap 1941 MiB | 1050 × 720, load 4.11 → 4.00, swap 1941 MiB |
+| --- | --- | --- |
+| Programme, seconds | PASS 307.1 | PASS 306.0 |
+| Tick/s, session and worst 10 s | FAIL 40.00 / 38.52 | FAIL 40.06 / 31.66 |
+| Backlog slope, ticks/min | PASS +0.08 | PASS −0.23 |
+| Fenced FPS, session and worst 10 s | PASS 42.82 / 31.5 | PASS 44.44 / 34.3 |
+| Matched / total, visible p50/p95 ms | FAIL 187/254, 67.7/554.1 | FAIL 193/267, 73.5/724.1 |
+| Lost / unexplained | FAIL 0 / 8 | FAIL 0 / 8 |
+| Stale / fenced | FAIL 890/12688 | FAIL 934/13138 |
+| Wall older than POSE / compared, of which unflagged | 1438/12685, 1017 | 1565/13110, 1124 |
+| Peak physical MiB | PASS 4545.1 | PASS 4717.2 |
+| Renderer, GPU, main, sidecar slopes MiB/min | PASS −40.47, −23.87, +2.65, −59.45 | PASS −38.03, −21.76, +0.28, −106.75 |
+| Removal, hold and liquid on return | PASS all | PASS all |
+| Further removal at A, sub-samples | FAIL 8058 → 8058 | PASS 5163 → 6365 |
+| Baseline Resets, slowest ms | PASS 3/3, 949 | PASS 3/3, 888 |
+
+For exchange the later POSE p95 was 849.6 and 1396.3 ms respectively.
+The longest hold delays were already present at effect, 1084.3 and
+1553.4 ms. Cut p95 was 334.2 and 579 ms, with no wait for a later FIELD.
+Inspect hold acquisition and the revisit contact in the recorded worlds.
+The smaller run also has about 19 ms of offset between clocks, visible as
+negative pipe times. Use the renderer's end-to-end time for the gate.
+
+The native sources changed between the two builds in the shared checkout
+(Cutting v7). These are independent confirmations. They do not isolate
+the effect of window size. Native extension SHA-256, in column order,
+`749f19486b54a20c0fae47b4c001cf32cdf8a1c8a8af0eb7a71bf89c7327bbf6`
+and `58b22d63113c8c01dd356dd1ba7428a232f73ee4aedf453d39142dc1c7748f3d`.
+The drive's `qc/sandbox-20261214/a3/` contains the corresponding
+`ext/full1440.tgz` and `ext/full1050.tgz`, recording folders, raw traces,
+replays and methods. Rebuilds and the TypeScript and Vite builds preceded
+the captures. Desktop checks passed (457 main, 1067 renderer, 809 viewer).
+The episode, world and grid suites passed 68 tests including the Python
+endpoint comparison after the concurrent grid archive fix in `43815539`.
+
+**Replays.** Each episode replayed against the native build used to
+record it. The recorded, expected and replayed digests matched exactly.
+No rebaseline. Rows follow the app's episode order. The one-minute loads
+are from before replay and at digest collection. Loads above 3 are
+indicative. Swap is in MiB.
+
+| Width | Episode | Ticks | Load | Swap | Digest |
+| --- | --- | --- | --- | --- | --- |
+| 1440 | 1 | 5955 | 3.59 → 3.63 | 1941 | `sha256:97f3ce796495a050e8af6d7b1f963938252af8194d63a7bb8e3fe1f4dbac3dd0` |
+| 1440 | 2 | 1 | 3.42 → 3.42 | 1941 | `sha256:1833b130274cfd562f5000f16d6bbea1034f296d290f409990e15cc80c3824aa` |
+| 1440 | 3 | 8 | 3.42 → 3.42 | 1941 | `sha256:b077d38411a02f677ff457d3d34f981e3918c121405013784c851565516d641d` |
+| 1440 | 4 | 4434 | 3.42 → 3.49 | 1941 | `sha256:14e0fcc75799db576def173a41bb2d6ac2305d67b41e83a6aeb68b451029b399` |
+| 1440 | 5 | 1411 | 3.29 → 3.53 | 1941 | `sha256:62c1193cd3af17a50e82b547a008929d115e7e83691d94130028d376f1d0be7c` |
+| 1050 | 1 | 5006 | 3.71 → 4.33 | 1941 | `sha256:c2abe101b18bcf3f82d6cae94d812c843d65c95555950077b5692e56261cac8e` |
+| 1050 | 2 | 3958 | 3.99 → 3.92 | 1941 | `sha256:c49e073293191c110cfd5e45e6fb73286bf4dc4e1f08cdc7719b4e783c38c3af` |
+| 1050 | 3 | 5 | 3.69 → 3.69 | 1941 | `sha256:00771c246cbc05576c5a4e85b435a052f89e42acb000e1fbb208fe3b41431f9d` |
+| 1050 | 4 | 905 | 3.69 → 3.69 | 1941 | `sha256:95d835eb89263125063a9478cc3f9d54af7a198c2c4625a59d34d354b538deb1` |
+| 1050 | 5 | 1901 | 3.69 → 3.29 | 1941 | `sha256:bff3af28b6ebad34a4758695296219eec9265d70fce17899051daf2ca7ab72b8` |
+
 ##### The session programme completes on the native world, N3 (December 14)
 
 N2 left the programme failing in every 5-minute session at the return to A (step g: the right hand stopped 4.5 mm from A, bound 3 mm). The reported causes
