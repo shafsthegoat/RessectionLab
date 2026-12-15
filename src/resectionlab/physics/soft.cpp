@@ -1987,7 +1987,7 @@ struct Soft::Impl {
         double scale = 0.;
         // -dPi/du on free DOFs. Project the contact set directly from the
         // candidate configuration, including when a paired face is newly added.
-        const auto evaluate = [&]() {
+        const auto evaluate = [&](bool assemble = true) {
             const auto start = now_ms();
             std::vector<std::uint8_t> bad(P);
             pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
@@ -1995,7 +1995,7 @@ struct Soft::Impl {
                     double u[24];
                     gather(R, R.pieces[p], x, u);
                     bad[p] = !hex8::ogden(R.ref, u, S.pmu[p], R.pieces[p].alpha, S.pkappa[p],
-                                          memory[p], stress[p], &force[24*p], &S.tangent[p]);
+                                          memory[p], stress[p], &force[24*p], assemble ? &S.tangent[p] : nullptr);
                 }
             });
             rep.setupMs += now_ms() - start;
@@ -2060,8 +2060,19 @@ struct Soft::Impl {
                     for (int k = 0; k < 72; ++k)
                         memory[p][k/9][k%9] += piece.mu * R.ratios[b] * gamma[b] * piece.z[72*b+k];
             }
-            for (std::size_t i = 0; i < x.size(); ++i) if (!S.fixed[i]) x[i] = R.u[i];
-            const double norm = evaluate();
+            // Retain the velocity predictor for smooth prescribed motion.
+            // At contact use the last accepted field, since a row may have
+            // switched sides or a cut changed its embedding.
+            const bool predict = !statics && R.contacts.empty() && !R.dirichlet.empty();
+            const auto last = [&] {
+                for (std::size_t i = 0; i < x.size(); ++i) if (!S.fixed[i]) x[i] = R.u[i];
+            };
+            if (!predict) last();
+            double norm = evaluate();
+            if (predict && !std::isfinite(norm)) {
+                last();
+                norm = evaluate();
+            }
             valid = std::isfinite(norm);
             accept(norm);
         }
@@ -2203,10 +2214,14 @@ struct Soft::Impl {
                 bool improved = false;
                 for (double step = 1.; step >= 1./4096.; step *= .5) {
                     for (std::size_t i = 0; i < x.size(); ++i) x[i] = from[i] + step*delta[i];
-                    const double norm = evaluate();
+                    // Near quadratic convergence the final force evaluation
+                    // needs no Hessian. Always assemble before the next solve.
+                    const bool assemble = step == 1. && rep.residual > std::sqrt(params.tolerance);
+                    const double norm = evaluate(assemble);
                     if (std::isfinite(norm) && (norm < rep.newtonResiduals.back() ||
                         std::inner_product(delta.begin(), delta.end(), residual.begin(), 0.) >= 0.)) {
                         accept(norm);
+                        if (!rep.converged && !assemble) evaluate();
                         improved = true;
                         break;
                     }
@@ -2214,7 +2229,7 @@ struct Soft::Impl {
                 }
                 if (!improved) {
                     x = from;
-                    evaluate();
+                    evaluate(false);
                     break;
                 }
                 continue;
@@ -2739,7 +2754,7 @@ struct Soft::Impl {
                 const SoftParameters& params, Vec3 gravity) {
         std::vector<Region*> order;
         std::vector<std::size_t> ext(regions.size()), base(regions.size());
-        std::vector<int> trialRotations(regions.size());
+        std::vector<int> trialRotations(regions.size()), trialCG(regions.size()), trialRounds(regions.size());
         std::vector<double> trialMs(regions.size());
         bool iterate = false;
         for (const auto& f : faces) iterate |= f.relaxation < 1000./1001.;
@@ -2778,6 +2793,8 @@ struct Soft::Impl {
             if (trial) {
                 R.u.swap(x);
                 trialRotations[&R-regions.data()] += R.report.rotationIterations;
+                trialCG[&R-regions.data()] += R.report.totalIterations;
+                trialRounds[&R-regions.data()] += R.report.rounds;
                 trialMs[&R-regions.data()] += R.report.stepMs;
             }
             R.contacts.resize(base[&R-regions.data()]);
@@ -2804,6 +2821,8 @@ struct Soft::Impl {
             R->report.loads.resize(R->loads.size());
             R->report.layerIterations = rounds;
             R->report.rotationIterations += trialRotations[R-regions.data()];
+            R->report.trialIterations = trialCG[R-regions.data()];
+            R->report.trialRounds = trialRounds[R-regions.data()];
             R->report.stepMs += trialMs[R-regions.data()];
             if (!ok && R->report.converged) { ++R->unconverged; R->report.converged = false; }
         }

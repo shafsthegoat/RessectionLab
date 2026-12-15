@@ -1508,6 +1508,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["materialLaw"] = r.materialLaw;
                 d["newtonResiduals"] = r.newtonResiduals;
                 d["invalidTrials"] = r.invalidTrials;
+                d["trialIterations"] = r.trialIterations;
+                d["trialRounds"] = r.trialRounds;
                 d["backtracks"] = r.backtracks;
                 d["rotationIterations"] = r.rotationIterations;
                 d["rotationIncrement"] = r.rotationIncrement;

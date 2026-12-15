@@ -172,7 +172,7 @@ struct RegionReport {
     double layerForceN = 0., layerPenetrationMm = 0., layerResidualMm = 0.;
     std::string materialLaw = "linear-corotational";
     std::vector<double> newtonResiduals;  // free equilibrium residual norms (N), accepted iterates
-    std::int32_t invalidTrials = 0, backtracks = 0;
+    std::int32_t invalidTrials = 0, backtracks = 0, trialIterations = 0, trialRounds = 0;
     std::int32_t rotationIterations = 0;
     double rotationIncrement = 0.;  // largest final chord 2 sin(angle/2)
     std::vector<std::int32_t> roundIterations;
