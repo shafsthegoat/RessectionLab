@@ -197,6 +197,18 @@ export function applyMatrix(m:readonly number[],p:readonly number[]):Vec3{
   return [m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]];
 }
 
+// A native tick unit replaces its moved-cell array on edits. Index it once
+// for both film and effect readers. Unregistered (possibly mutable) inputs
+// retain the ordinary fresh Map semantics.
+type Moves=ReadonlyArray<readonly [number,number]>;
+const nativeMoves=new WeakMap<Moves,ReadonlyMap<number,number>>();
+export function indexNativeMoves(rows:Moves){
+  if(!nativeMoves.has(rows))nativeMoves.set(rows,new Map(rows));
+}
+export function movedDestinations(rows:Moves):ReadonlyMap<number,number>{
+  return nativeMoves.get(rows)??new Map(rows);
+}
+
 // The view owns its rows, while the consumer buffers are reused on the next delivery. Share a
 // snapshot of just their numeric keys across the native sheet and registered surface readers.
 const rowKeys=new WeakMap<object,Int32Array>();

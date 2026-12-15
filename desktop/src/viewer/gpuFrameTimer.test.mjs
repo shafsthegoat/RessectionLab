@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {GpuFrameTimer} from './gpuFrameTimer.ts';
-import {geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate.ts';
+import {GeometryByteCounter,geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate.ts';
 import * as THREE from 'three';
 function fixture(supported=true){
   let counter=0,disjoint=false,lost=false;const callbacks=new Map(),deleted=[],samples=[],queries=[];
@@ -30,4 +30,19 @@ test('GPU allocation estimates count distinct attribute uploads, deduplicate sha
   b.setAttribute('position',a.getAttribute('position'));assert.equal(geometryBufferBytes([a,b]),data.byteLength);
   const target=new THREE.WebGLRenderTarget(10,20,{type:THREE.HalfFloatType,depthBuffer:true});target.depthTexture=new THREE.DepthTexture(10,20,THREE.UnsignedIntType);
   assert.equal(renderTargetBytes(target),10*20*(8+4));target.dispose();a.dispose();b.dispose();
+});
+
+test('frame counters re-read shared interleaved and replaced attributes on each generation',()=>{
+  const counter=new GeometryByteCounter(),a=new THREE.BufferGeometry(),b=new THREE.BufferGeometry();
+  const interleaved=new THREE.InterleavedBuffer(new Float32Array(18),6);
+  a.setAttribute('position',new THREE.InterleavedBufferAttribute(interleaved,3,0));
+  b.setAttribute('normal',new THREE.InterleavedBufferAttribute(interleaved,3,3));
+  a.setIndex([0,1,2]);
+  counter.reset();counter.add(a);counter.add(b);counter.add(a);
+  assert.equal(counter.bytes,interleaved.array.byteLength+a.index.array.byteLength);
+  counter.reset();counter.add(b);
+  assert.equal(counter.bytes,interleaved.array.byteLength);
+  b.setAttribute('normal',new THREE.BufferAttribute(new Float32Array(9),3));
+  counter.reset();counter.add(b);
+  assert.equal(counter.bytes,36);
 });

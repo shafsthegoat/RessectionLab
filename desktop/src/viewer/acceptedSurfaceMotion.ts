@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {displacementKeys} from './nativeWorld.ts';
+import {displacementKeys,movedDestinations} from './nativeWorld.ts';
 import type {SurgicalView} from '../surgical-types';
 import type {Point3,Shape3} from './coordinates';
 import {sameArray,sameFieldEntries,sameSurgicalGrid} from './surgicalDisplayInputs.ts';
@@ -65,7 +65,7 @@ export class AcceptedSurfaceMotion {
   constructor(view:SurgicalView,owner:Uint16Array){
     this.shape=view.scene.shape;
     this.reportVesselMotion=view.physics?.brain?.assignment?.vesselMotionModel==='retained-source-segments-v1';
-    const shape=view.scene.shape, destinations=new Map(view.moved), cleared=new Set([...view.removed,...destinations.keys()]);
+    const shape=view.scene.shape, destinations=movedDestinations(view.moved), cleared=new Set([...view.removed,...destinations.keys()]);
     const incoming=new Map<number,number[]>();
     for(const [source,to] of destinations){
       const list=incoming.get(to)??[]; list.push(source); incoming.set(to,list);

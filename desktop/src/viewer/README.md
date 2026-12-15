@@ -1437,6 +1437,20 @@ scheduling. A keyed cut's lazy full-wall getter must capture only its
 own buffer, digest, row cache and static metadata. Sharing a closure
 context with the previous wall comparison can retain all older walls.
 
+The ordered native decoder also registers each immutable moved-cell
+array once. Effect markers, accepted surfaces and fluid-floor lookups
+share its destination index. Replacing the array creates a new index.
+Unregistered inputs still get a fresh map. The volume memo follows
+the raster inputs of `modeledVolume` (source, episode, scene, physics,
+moved, removed, partial progress, cuts, vessels and exposure), so a
+pose or deformation alone can reuse the same volume. Keep that dependency
+list aligned with the volume key.
+
+Frame evidence visits all current geometries on every frame. The
+resource counter tags each WebGL upload by read generation in a weak
+map. Views of different attributes still count separately, shared
+interleaved storage counts once, and a replaced attribute is read again.
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view

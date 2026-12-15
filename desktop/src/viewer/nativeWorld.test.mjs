@@ -2,7 +2,7 @@ import {NativeHeatFinish} from './sourceCutFace.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {containerDrawnVolumeMm3} from './liquidLevel.ts';
-import {NativeDeformation,applyMatrix,bodyMatrix,nativeBleedingRecord,nativeBodyCells,nativeBodyPoses,nativeFluidBodies,
+import {indexNativeMoves,movedDestinations,NativeDeformation,applyMatrix,bodyMatrix,nativeBleedingRecord,nativeBodyCells,nativeBodyPoses,nativeFluidBodies,
   nativeRestCentre,nativeWounds,nativeHeatBox,thermalTone,WALL_FULL} from './nativeWorld.ts';
 
 // A spherical cavity (radius R, centre C, voxel index = RAS mm) carved from solid material in an N^3 grid, as the native
@@ -346,4 +346,17 @@ test('native heat follows rest cells in separate channels, with no finish before
   finish.set(null);
   assert.equal(shader.uniforms.uHeatOn.value, false);
   assert.equal(shader.uniforms.uHeat.value, null);
+});
+
+test('native units share a destination lookup only for the same registered immutable array',()=>{
+  const a=[[1,2],[3,4],[1,5]],b=[[1,6]],mutable=[[1,2]];
+  indexNativeMoves(a);
+  const old=movedDestinations(a);
+  indexNativeMoves(a);indexNativeMoves(b);
+  assert.equal(movedDestinations(a),old);
+  assert.deepEqual([...old],[[1,5],[3,4]]);
+  assert.equal(movedDestinations(b).get(1),6);
+  assert.equal(movedDestinations(mutable).get(1),2);
+  mutable[0][1]=7;
+  assert.equal(movedDestinations(mutable).get(1),7);
 });

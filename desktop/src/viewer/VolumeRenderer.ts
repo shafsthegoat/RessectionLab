@@ -30,7 +30,7 @@ import {SliceFrameCache} from './sliceFrameCache';
 import {GpuFrameTimer} from './gpuFrameTimer';
 import {EngineFrameTrace,type DrawnSlot,type EngineChangeKind} from './engineFrameTrace';
 import {renderAnatomyPng} from './anatomyExport';
-import {geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate';
+import {GeometryByteCounter,geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate';
 import {SurfaceInteractionRenderer} from './surfaceInteractionRenderer';
 import {VesselSlabContext} from './vesselSlabContext';
 import {VesselDepthSeparation} from './vesselDepthSeparation';
@@ -3828,8 +3828,10 @@ export class VolumeRenderer {
     return transformPoint(this.affine,[Math.floor(cell/(ny*nz)),Math.floor(cell/nz)%ny,cell%nz]);
   }
 
+  private readonly geometryCounter=new GeometryByteCounter();
   private estimateAllocation(){
-    const geometries=new Set<THREE.BufferGeometry>();
+    const geometries=this.geometryCounter;
+    geometries.reset();
     const instances=new Set<THREE.BufferAttribute>();
     const gather=(root:THREE.Object3D)=>root.traverse(object=>{const geometry=(object as THREE.Mesh).geometry;if(geometry)geometries.add(geometry);
       if(object instanceof THREE.InstancedMesh){instances.add(object.instanceMatrix);if(object.instanceColor)instances.add(object.instanceColor);}
@@ -3844,7 +3846,7 @@ export class VolumeRenderer {
     const corticalTextures=Array.from(this.corticalSignals.values(),signal=>signal.texture);
     const textures=[...(retainedField?.texture?[retainedField.texture]:[]),...corticalTextures,...(this.scanVolume.supportTexture?[this.scanVolume.supportTexture]:[]),this.mriTexture,this.labelTexture,this.fusionTexture,this.removedTexture,this.proposalTexture,
       this.diagnosticStateTexture,this.diagnosticCoverageTexture,this.priorTexture,this.priorCoverageTexture];
-    const geometryBytes=geometryBufferBytes(geometries),textureBytes=[...new Set(textures)].reduce((sum,texture)=>{
+    const geometryBytes=geometries.bytes,textureBytes=[...new Set(textures)].reduce((sum,texture)=>{
       const data=texture.image?.data as ArrayBufferView|undefined;return sum+(data?.byteLength??0);
     },0);
     const targetBytes=this.scanVolume.estimatedTargetBytes+this.surfaceInteraction.estimatedTargetBytes+this.vesselDepthSeparation.bytes+

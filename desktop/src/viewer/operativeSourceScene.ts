@@ -55,7 +55,7 @@ import {nativeBandEdits,hasBandRows,labelBoundaryRow,materialBoundaryOf, type Ma
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {NativeCorticalMotion} from './nativeCorticalMotion.ts';
-import {displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
+import {movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
@@ -4289,7 +4289,7 @@ export class OperativeSourceScene {
         return [...display.toArray().map(Math.fround),...rest.toArray(),...normal.toArray()] as FluidFloorVertex;
       }) as FluidFloorTriangle);
     }
-    const moved=new Map(input.moved);
+    const moved=movedDestinations(input.moved);
     const value:FluidFloorSource={triangles,destination:owner=>{
       const target=moved.get(owner)??owner;
       return resolve(target)===owner?sourceVoxel(target,this.shape):null;

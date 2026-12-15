@@ -1236,7 +1236,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!slice)return;
     void run('fullCase',{scenario:slice.scenario,maxActions:slice.maxActions}).then(ok=>{computation.settled(slice.epoch,ok);setFullCaseVersion(n=>n+1);});
   },[fullCaseVersion,result,pending,enabled,displayFailed]);
-  const volume=useMemo(()=>source&&desiredView?modeledVolume(source,desiredView):null,[source,desiredView]);
+  // Ordered native units retain each immutable raster input until it changes.
+  // Match modeledVolume's stateKey dependencies. A new pose/deformation alone
+  // needn't serialize the entire moved-cell list to find the same volume.
+  const raster=desiredView?.episodeDisplay?.episodeId===episode.current?.run.id&&episode.current?.run.orderedUnits
+    ?desiredView:null;
+  const volume=useMemo(()=>source&&desiredView?modeledVolume(source,desiredView):null,
+    [source,raster?raster.episodeDisplay?.episodeId:desiredView,raster?.scene,raster?.physics,raster?.moved,raster?.removed,
+      raster?.cusaProgressV1,raster?.cutEdges,raster?.transectedEdges,raster?.vesselMechanics,raster?.operativeExposureV1]);
   const previewVolume=useMemo(()=>source&&activePreview?modeledVolume(source,activePreview):null,[source,activePreview]);
   const displayGeneration=generation.current,displaySource=source?.caseHash,displaySourceObject=source;
   const displayTicket=displayAdmission.current.expect(displaySource??'',displayGeneration,requestedView);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {movedDestinations} from './nativeWorld.ts';
 import {annularInstrumentShell,checkedCusaShaft,operativeInstrument} from './operativeInstrument.ts';
 import type {SurgicalTool,SurgicalSlot} from '../surgical-types';
 function cusaTipKey(slot:SurgicalSlot){
@@ -221,7 +222,7 @@ export const surgicalMarkerRadiusPx=(marker:SurgicalEffectMarker,pixelsPerMm:num
 export function surgicalEffectMarkers(view:import('../surgical-types').SurgicalView,outcome?:import('../surgical-types').SurgicalOutcome|null):SurgicalEffectMarker[]{
   const result:SurgicalEffectMarker[]=[],[nx,ny,nz]=view.scene.shape,a=view.scene.affine;
   if(![nx,ny,nz].every(n=>Number.isInteger(n)&&n>0)||a.length!==4||a.some(row=>row.length!==4||row.some(n=>!Number.isFinite(n))))return result;
-  const count=nx*ny*nz,moved=new Map(view.moved);
+  const count=nx*ny*nz,moved=movedDestinations(view.moved);
   const point=(id:number,material:boolean):import('./coordinates').Point3|null=>{
     if(material)id=moved.get(id)??id;
     if(!Number.isInteger(id)||id<0||id>=count)return null;

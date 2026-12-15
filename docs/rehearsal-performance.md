@@ -9525,3 +9525,33 @@ passed at load 3.21 → 2.94, swap 1893 MiB.
 | 1050 | 3965 | 4.42 | `sha256:97062b3fc46d2dbb622d474d357f615340a3ee44a9af8404c7fa1cd4a2d705a6` |
 | 1050 | 6 | 4.23 | `sha256:dbadc434be5b74d0c6f8ff40fcfa5b56a04627764e780f1a614fc6a99d826e05` |
 | 1050 | 3062 | 4.26 | `sha256:b2a3a95eb04d8b14493a2e4b20bf36a06a63d1c081cd3d88d0219a3830702b45` |
+
+###### Allocation pressure after native delivery
+
+Sample renderer allocations every 256 KiB with the debugger's heap
+profiler, including objects collected by minor and major GC. Hidden native
+1440 × 900, steps a–g and j, 145 s requested, through the return and Reset.
+These are sampled cumulative allocations over different live sessions.
+Only the ordinary sessions qualify the working-set gate.
+
+| Diagnostic | Load / swap MiB | Wall s, units / fences | Total MiB | Volume key | Map constructor insertions | Working set MiB |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| allocBefore | 3.89 → 3.29 / 1893 | 153.7, 4605/6002 | 36336.8 | 2506 | 2059 | 2057–2980 |
+| allocAfter | 2.62 → 3.15 / 1893 | 146.7, 4626/6470 | 28955.8 | 17 | 278 | 1911–2692 |
+
+The first run attributed 806 MiB just to insertions in the geometry
+counter's Set. The second change tags current uploads by generation
+with weak keys. It still reads every attribute on every instrumented
+frame. The native episode also indexes each immutable moved-cell array
+once for the registered surface, wet floor and surgical effect readers.
+The volume memo uses the inputs to the raster key so motion alone no
+longer serializes the entire raster on every tick. The repeat still
+attributed 2869 MiB to coating updates, 2067 MiB to accepted surface
+motion, 1253 MiB to its rest stencil and 1200 MiB to field overlays.
+Both profiles are indicative. The profiler measures churn. It cannot
+ascribe the working-set slope to the harness.
+
+Desktop checks after this change (load 4.26 → 8.20, swap 1893 MiB,
+indicative) passed 458 Electron, 1074 renderer and 814 viewer tests,
+TypeScript and the Vite production build. Tests cover shared interleaved
+uploads, replaced attributes and isolation of the immutable native index.
