@@ -121,3 +121,31 @@ test('the bounded walk can backtrack at a notch but cannot span a missing edge',
   d[0][2]=.251;
   assert.equal(walk(),null);
 });
+
+for(const kerf of [false,true])test('pial union of a sphere and '+(kerf?'a crossing capsule':'an overlapping sphere')+' ignores a vessel extension',t=>{
+  const labels=init.labels.map((_,c)=>c%16<7?7:6);
+  const scene={...init,labels,regions:[...init.regions,{id:13,name:'Vein',material:'vessel'}]};
+  const edits=[];
+  for(let x=3;x<=13;x++)for(let y=4;y<=12;y++)for(let z=5;z<=10;z++){
+    const cell=id(x,y,z),gap=labels[cell]!==7;
+    const front=new Int8Array(64),words=[0,0];
+    for(let s=0;s<64;s++){
+      const a=x+(s>>4)/4-.375,b=y+(s>>2&3)/4-.375,c=z+(s&3)/4-.375;
+      const sphere=Math.hypot(a-7.34,b-8,c-7.7)-1.75;
+      const second=kerf?Math.hypot(a-centreX(a,2.8),b-8.23,c-8)-.85:Math.hypot(a-9.1,b-8.1,c-7.6)-1.49;
+      const d=Math.min(sphere,second);
+      front[s]=Math.max(-127,Math.min(127,Math.round(d*254))) || (gap?0:d>0?1:-1);
+      if(d>0)words[s>>5]|=1<<(s&31);
+    }
+    if(!front.every(d=>d===127))edits.push([gap?-1-cell:cell,7,gap?null:words.map(w=>w>>>0),null,Buffer.from(front).toString('base64')]);
+  }
+  const build=rows=>new MaterialBandCore(scene).build({...request(rows),nativeGapRows:true});
+  const expected=build(edits);
+  const vessel=[-1-id(6,8,8)-labels.length,13,null,null,Buffer.alloc(64,129).toString('base64')];
+  const band=build([...edits,vessel]);
+  const {rimVertices,rimFallbacks,pialLoops,wallLoops,weldedLoops}=band.stats;
+  t.diagnostic(JSON.stringify({rimVertices,rimFallbacks,pialLoops,wallLoops,weldedLoops}));
+  assert.ok(rimVertices>100);
+  assert.deepEqual([rimFallbacks,pialLoops,wallLoops,weldedLoops],[0,1,1,1]);
+  for(const key of ['positions','wall','patch','hidden'])assert.deepEqual(band[key],expected[key]);
+});

@@ -57,7 +57,9 @@ export class NativeFrontTiles {
       // cortical label contributed a distance in the same cell.
       if(this.base.brainLabels?.has(this.base.labels[target]))return;
       let sources=this.gaps.get(target);
-      if(row?.[4]&&this.base.brainLabels?.has(row[1])){
+      // A vessel may cross dura without opening pia. Its own physical row
+      // still cuts the vessel, but it cannot donate a pial extension.
+      if(row?.[4]&&this.base.pialRegions.has(row[1])&&this.base.brainLabels?.has(row[1])){
         if(!sources)this.gaps.set(target,sources=new Map());
         sources.set(cell,decodeBase64(row[4]));
       }else if(!sources?.delete(cell))return;

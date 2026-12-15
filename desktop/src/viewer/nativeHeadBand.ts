@@ -171,8 +171,11 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
       if (first<0) first = k;
       last = k+n-1;
     }
-    if (first<0) continue;
     const ij = i*ny+j;
+    // A vessel or air may replace the entire label column of the thin dura.
+    // The registered sheet and its thickness still bound the companion cut.
+    // Leave ownership unknown where there is no physical sample to borrow.
+    if (first<0 && !(gapRows && kind==='dura' && Number.isFinite(top.height[ij]))) continue;
     let roof = top.height[ij], floor = bottom?.height[ij] ?? NaN;
     if (!Number.isFinite(roof)) roof = Math.max(height[first],height[last])+.5/n;
     if (kind==='dura') floor = roof - source.duraThicknessMm/spacingMm;
@@ -190,7 +193,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     for (let k=nz-1;k>=0;k--) {
       const q = start+k*stride[z];
       if (nodeOwner[q]>=0) next = k;
-      else {
+      else if (first>=0) {
         const near = column[k]<0 || (next>=0 && next-k<k-column[k]) ? next : column[k];
         const from = start+near*stride[z];
         let distance = uncut[from];

@@ -253,3 +253,28 @@ test('native head edit rebuilds only touched sheet openings through changes and 
     previous=local;
   }
 });
+
+test('overlapping native openings weld across a whole missing dura column',async t=>{
+  const {NativeHeadCuts}=await import('./nativeHeadBand.ts');
+  const owner=labels.slice(),set=[];
+  for(let x=2;x<=10;x++)for(let y=2;y<=10;y++)for(let z=1;z<=4;z++){
+    const c=id(x,y,z);
+    if(x===8&&y===6&&z===2)owner[c]=13;
+    const front=new Int8Array(64),words=[0,0];
+    for(let s=0;s<64;s++){
+      const a=x+(s>>4)/4-.375,b=y+(s>>2&3)/4-.375;
+      const d=Math.min(Math.hypot(a-5,b-6),Math.hypot(a-7,b-6))-1.27;
+      front[s]=Math.max(-127,Math.min(127,Math.round(d*254)));
+      if(d>0)words[s>>5]|=1<<(s&31);
+    }
+    const physical=owner[c]===5;
+    if(!front.every(d=>d===127))set.push([physical?c:-1-c,5,physical&&!words.every(w=>w===-1)?words.map(w=>w>>>0):null,null,Buffer.from(front).toString('base64')]);
+  }
+  const head=new NativeHeadCuts({...base,labels:owner},source,regions,.5/127,true);
+  head.stage({set,drop:[]});
+  const [cut]=head.build().values();
+  t.diagnostic(JSON.stringify([cut.rimVertices,cut.rimFallbacks,cut.rims,cut.welded]));
+  assert.ok(cut.rimVertices>100);
+  assert.deepEqual([cut.rimFallbacks,cut.rims,cut.welded],[0,1,1]);
+  assert.equal(directedLoops(cut.wall.wall,()=>true).length,2);
+});
