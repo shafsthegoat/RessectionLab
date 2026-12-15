@@ -31,3 +31,6 @@ export function poolLampDirection(cameraPosition:THREE.Vector3,target:THREE.Vect
   const t=THREE.MathUtils.degToRad(POOL_LAMP_OFF_AXIS_DEG);
   return out.copy(axis).multiplyScalar(Math.cos(t)).addScaledVector(right,Math.sin(t)).normalize();
 }
+
+/** Existing clear layer tints, shared with the native level reflection. */
+export const CLEAR_FLUID='#eef3f2', CLEAR_POOL='#a8bdc1';

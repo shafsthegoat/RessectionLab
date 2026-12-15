@@ -272,3 +272,40 @@ test('native sheet bins match the full pose at seams, with changed support, a cl
     if (x === 12) g = g.clone(); // inherits both posed and rest coordinates
   }
 });
+
+test('native level transmits the floor through clear solution, then a mixture, then dark red blood',async()=>{
+  const {LevelLiquid}=await import('./liquidLevel.ts');
+  const liquid=new LevelLiquid(),fluid={};
+  for(let i=5;i<10;i++)for(let j=5;j<10;j++)fluid[(i*N+j)*N+6]=.8;
+  const keys=Int32Array.from(Object.keys(fluid),Number);
+  const samples=[];
+  for(const f of [0,.5,1]){
+    const species={keys,width:3,rows:Float64Array.from([...keys].flatMap(()=>[.8*f,.8*(1-f),0]))};
+    const record=nativeFluidBodies({shape,affine,gravityRasUnit:[0,0,-1],fluid,species});
+    liquid.update({scene:{shape,affine},nativeWorldV1:{}},record,null);
+    const [absorption,surface]=liquid.group.children.map(m=>m.material);
+    assert.equal(absorption.defines.NATIVE_POOL,1);
+    assert.equal(surface.defines.NATIVE_POOL,1);
+    const u=surface.uniforms;
+    assert.equal(u.uShare.value,f);
+    // Evaluate the two passes at a normal view through 2 mm, away from
+    // the meniscus and the lamp hotspot, over the same dark tissue.
+    const d=2, floor=u.uNativeFloor.value.toArray().map((v,i)=>v*Math.exp(-2*d*f*u.uExtinction.value.getComponent(i)));
+    const depth=u.uDepthLoss.value;
+    const rgb=u.uNativeMirror.value.toArray().map((v,i)=>.02*v+.08*floor[i]+
+      u.uScatter.value.getComponent(i)*(1-Math.exp(-3*d*f))*Math.exp(-depth*d));
+    samples.push({floor,rgb,depth});
+    assert.match(absorption.fragmentShader,/floorLight\*=uNativeFloor/);
+    assert.match(surface.fragmentShader,/exp\(-uDepthLoss\*path\)/);
+    liquid.update({scene:{shape,affine}},record,null);
+    assert.equal(liquid.group.children[0].material.defines.NATIVE_POOL,undefined);
+  }
+  const [clear,mixed,blood]=samples;
+  assert.ok(clear.floor.every(v=>v>.8)&&blood.floor.every(v=>v<.001));
+  assert.ok(clear.rgb[2]>clear.rgb[0] && blood.rgb[0]>10*blood.rgb[1]);
+  const red=s=>s.rgb[0]/s.rgb[1];
+  assert.ok(red(clear)<red(mixed)&&red(mixed)<red(blood));
+  assert.ok(clear.rgb[1]>mixed.rgb[1]&&mixed.rgb[1]>blood.rgb[1]);
+  assert.ok(blood.depth>mixed.depth&&mixed.depth>clear.depth&&clear.depth===0);
+  liquid.dispose();
+});

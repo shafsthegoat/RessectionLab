@@ -6,7 +6,7 @@ import {placeInSourceFrame} from './sceneGeometry.ts';
 import {liquidBodies,LIQUID_BODY_STEP,liquidBodyBackend,type LiquidBodies,type LiquidBodyBackend,type LiquidBodyBackendFactory} from './liquidBody.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
 import {FRESH_FILM_BACKSCATTER,FRESH_FILM_TRANSMITTANCE,LAMP_DEPTH_GAIN} from './cavityWallFinish.ts';
-import {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
+import {CLEAR_FLUID,CLEAR_POOL,WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
 export {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
 import {LevelLiquid,fluidBodiesV2,levelLiquidEnabled} from './liquidLevel.ts';
 import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
@@ -49,12 +49,12 @@ function acceptsModeledBlood(view:SurgicalView):boolean{
 export function fieldLiquidAppearance(share:number|null){
   // Unknown local composition: irrigation and CSF are clear, so draw it clear (not grey).
   if(share===null)return {color:new THREE.Color(CLEAR_FLUID),opacity:1,opaque:false};
-  const blood=new THREE.Color('#7e1f1a'),clear=new THREE.Color('#a8bdc1');
+  const blood=new THREE.Color('#7e1f1a'),clear=new THREE.Color(CLEAR_POOL);
   const opaque=share>=.5;
   return {color:clear.lerp(blood,Math.min(1,share*1.6)),opacity:opaque?1:.57+.4*share,opaque};
 }
 /** Clear fluid (irrigation, CSF): a faint cool white seen through its own sheen. */
-export const CLEAR_FLUID='#eef3f2';
+export {CLEAR_FLUID} from './liquidOptics.ts';
 /** Colour of a clear fluid layer `depthMm` deep holding a blood fraction `fraction` (Beer-Lambert). */
 export function fluidTint(fraction:number,depthMm:number){
   const clear=new THREE.Color(CLEAR_FLUID),f=Math.max(0,Math.min(1,fraction)),d=Math.max(0,depthMm);

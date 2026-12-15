@@ -555,6 +555,17 @@ volume equals the ledger to 1e-6 mm³ and the level agrees with the exact sub-sa
 within 0.125 mm (half a sub-sample; measured 0.125, 0.005 and 0.002 mm), and the same volume stands at the same height
 above the centre whichever way gravity points.
 
+**Native pool finish (V3).** Clear solution has zero blood extinction, so the
+old surface transmitted the dark floor with little added light off the lamp axis.
+For a native body with measured species the level shader keeps that transmission,
+tints it with the existing clear-fluid colour and adds a broad cool reflection
+scaled by view Fresnel and the non-blood fraction. Whole blood retains its
+red-cell extinction and backscatter. The scattered light fades with path length
+at 0.24 per mm times blood fraction, so a deep pool is darker. These are
+illustrative display choices. The level, contact curve, film admission and
+species accounting stay unchanged. [Native tests](nativeWorld.test.mjs) cover
+0, 50 and 100 percent blood and the return to an ordinary episode.
+
 **Wounds and coagulation.** A native wound is drawn by what the engine does with it: the cell holding an open wound
 (`woundsV1`, at its current position, carried by the tissue) is a blood inflow cell of its liquid body, and on native
 cavity tiles the existing wall films apply: an open wound is an active site at its outflow, and a sealed wound and
