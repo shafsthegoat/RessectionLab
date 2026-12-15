@@ -1984,6 +1984,19 @@ PYBIND11_MODULE(_physics_cpp, m) {
             d["centre"] = div; d["rest"] = rest;
             return d;
         }, py::arg("edges"));
+        m.def("hex8_ogden", [m3_of, corners_of, corners_array](Array edges, Array u, double mu, double alpha,
+                                                                  double bulk, Array history) {
+            hex8::StressField memory{}, stress;
+            if (history.size() != 72 || !std::isfinite(alpha) || alpha == 0.) throw py::value_error("invalid Ogden input");
+            for (int q = 0; q < 8; ++q) std::copy_n(history.data() + 9*q, 9, memory[q].begin());
+            double force[24];
+            hex8::Tangent k;
+            if (!hex8::ogden(hex8::make_reference(m3_of(edges)), corners_of(u, "u").data(), mu, alpha,
+                             bulk, memory, stress, force, &k)) throw py::value_error("invalid deformation");
+            py::array_t<double> tangent({py::ssize_t(24), py::ssize_t(24)});
+            std::copy(k.begin(), k.end(), tangent.mutable_data());
+            return py::make_tuple(corners_array(force), tangent);
+        });
         m.def("hex8_polar", [m3_of, m3_array](Array f) { return m3_array(hex8::polar(m3_of(f))); }, py::arg("f"));
         m.def("hex8_rotation", [m3_of, m3_array, corners_of](Array edges, Array u) {
             const auto ref = hex8::make_reference(m3_of(edges));

@@ -346,6 +346,136 @@ inline M3 strain(const Reference& ref, const M3& r, const double u[24]) {
     return e;
 }
 
+// Budday 2017 Table 7: Wiso = 2 mu / alpha² (sum (lambda J^-1/3)^alpha - 3).
+// Fung QLV on the isochoric second Piola stress (Berjamin et al., 2021, eqs 4,17).
+// Memory is the low-pass filtered Siso/mu, in the material frame, per branch and Gauss point.
+// Its contribution to P is -F Z, so the history also contributes to the geometric stiffness.
+using StressField = std::array<M3, 8>;
+using Tangent = std::array<double, 576>;
+
+inline void relax(double* z, const StressField& stress, double gamma) {
+    for (const auto& s : stress)
+        for (double v : s) {
+            *z = gamma * *z + (1. - gamma) * v;
+            ++z;
+        }
+}
+
+// mean J from the same quadrature. V kappa/2 (mean J - 1)^2 gives both a rank-one
+// term and p d(cof F). Return false on inversion or an unrepresentable trial state.
+inline bool ogden(const Reference& ref, const double u[24], double mu, double alpha, double bulk,
+                  const StressField& memory, StressField& stress, double force[24], Tangent* tangent) {
+    M3 grad[8]{};
+    double J[8], mean = 0., volumeRow[24]{};
+    const double w = ref.volume / 8.;
+    for (int q = 0; q < 8; ++q) {
+        const auto& g = ref.gauss[q];
+        for (int a = 0; a < 8; ++a)
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    grad[q][3*i+j] += u[3*a+i] * g[3*a+j];
+        M3 f = grad[q];
+        for (int i = 0; i < 3; ++i) f[4*i] += 1.;
+        J[q] = det3(f);
+        if (!(J[q] > 0.) || !std::isfinite(J[q])) return false;
+        mean += (J[q] - 1.) / 8.;
+    }
+    for (int k = 0; k < 24; ++k) force[k] = 0.;
+    if (tangent) tangent->fill(0.);
+    for (int q = 0; q < 8; ++q) {
+        const auto& g = ref.gauss[q];
+        const M3& h = grad[q];
+        M3 C = mul3(transpose3(h), h), V, F = h;
+        for (int i = 0; i < 9; ++i) C[i] += h[i] + transpose3(h)[i]; // C-I for relative accuracy
+        for (int i = 0; i < 3; ++i) F[4*i] += 1.;
+        double e[3], s[3], logS[3], power[3], d[3];
+        sym_eigen(C, e, &V);
+        M3 U = mul3(F, V);
+        double avg = 0., sum = 0.;
+        for (int i = 0; i < 3; ++i) {
+            if (!(e[i] > -1.)) return false;
+            s[i] = std::sqrt(1. + e[i]);
+            logS[i] = .5 * std::log1p(e[i]);
+            avg += logS[i] / 3.;
+            for (int k = 0; k < 3; ++k) U[3*k+i] /= s[i];
+        }
+        for (int i = 0; i < 3; ++i) {
+            power[i] = std::expm1(alpha * (logS[i] - avg));
+            sum += power[i] / 3.;
+        }
+        M3 D = V;
+        for (int i = 0; i < 3; ++i) {
+            d[i] = 2. / alpha * (power[i] - sum);
+            for (int k = 0; k < 3; ++k) D[3*k+i] *= d[i] / (1. + e[i]);
+        }
+        stress[q] = mul3(D, transpose3(V));
+        const double pj = bulk * mean * J[q];
+        M3 S = stress[q];
+        for (int i = 0; i < 9; ++i) S[i] = mu * S[i] - memory[q][i];
+        M3 P = mul3(F, S);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k)
+                    P[3*i+j] += pj * U[3*i+k] * V[3*j+k] / s[k];
+        for (int a = 0; a < 8; ++a)
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) force[3*a+i] += w * P[3*i+j] * g[3*a+j];
+        if (!tangent) continue;
+
+        // In the singular frame H = U^T deltaF V. Diagonal response A_ij H_jj,
+        // off-diagonal B_ij H_ij + T_ij H_ji. The divided difference of Kirchhoff
+        // stresses tends to mu * power / lambda² as the two stretches coincide.
+        double A[3][3], B[3][3]{}, T[3][3]{};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                const double ij = s[i] * s[j];
+                const double projected = (i == j ? 1. + power[i] : 0.) +
+                                         (sum - power[i] - power[j] - 1.) / 3.;
+                A[i][j] = (2. * mu * projected + (i == j ? -mu*d[i] : pj)) / ij;
+                if (i == j) continue;
+                B[i][j] = std::fabs(e[i]-e[j]) <= 1e-7 * ij
+                    ? mu * (1. + .5*(power[i]+power[j])) / ij
+                    : mu * (d[i]-d[j]) / (e[i]-e[j]);
+                T[i][j] = (B[i][j] * (1. + e[j]) - mu*d[j] - pj) / ij;
+            }
+        double G[24], Z[24];
+        rotate_t(V, g.data(), G);
+        rotate(memory[q], g.data(), Z);
+        for (int a = 0; a < 8; ++a) {
+            const auto* x = G + 3*a;
+            for (int i = 0; i < 3; ++i)
+                for (int k = 0; k < 3; ++k)
+                    volumeRow[3*a+i] += J[q] * U[3*i+k] * x[k] / (8. * s[k]);
+            for (int b = a; b < 8; ++b) {
+                const auto* y = G + 3*b;
+                M3 block{};
+                double z = 0.;
+                for (int i = 0; i < 3; ++i) {
+                    z += g[3*a+i] * Z[3*b+i];
+                    for (int j = 0; j < 3; ++j) {
+                        block[3*i+j] += A[i][j]*x[i]*y[j] + T[i][j]*x[j]*y[i];
+                        block[4*i] += B[i][j]*x[j]*y[j];
+                    }
+                }
+                const M3 K = mul3(mul3(U, block), transpose3(U));
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        (*tangent)[24*(3*a+i)+3*b+j] += w * (K[3*i+j] - (i == j ? z : 0.));
+            }
+        }
+    }
+    for (int i = 0; i < 24; ++i) {
+        if (!std::isfinite(force[i])) return false;
+        if (tangent)
+            for (int j = i; j < 24; ++j) {
+                const double k = (*tangent)[24*i+j] + ref.volume * bulk * volumeRow[i] * volumeRow[j];
+                if (!std::isfinite(k)) return false;
+                (*tangent)[24*i+j] = (*tangent)[24*j+i] = k;
+            }
+    }
+    return true;
+}
+
 // Positive part of the polar derivative at the element centre. In the principal frame of U = R^T F,
 // dR_ij = (dF_ij - dF_ji)/(stretch_i + stretch_j). Differentiating R S adds the skew-mode
 // energy V (stress_i + stress_j)/(2 (stretch_i + stretch_j)) (dF_ij - dF_ji)^2 to the

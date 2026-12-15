@@ -1034,3 +1034,43 @@ def test_reduced_gauge_necks_and_tears_at_the_local_material_limit():
     world.tick()
     assert world.cutting.ledger()['lacerated'] == tears
     assert abs(soft.report('brain')['dirichlet'][2][0]) < .01 * report['dirichlet'][2][0]
+
+
+@pytest.mark.parametrize('alpha', [-25.3, -24.3, -18.7, -19., 2., 5.])
+def test_ogden_consistent_tangent_and_small_strain_limit(alpha):
+    edges = np.array([[1., .18, 0.], [0., .8, -.2], [.04, .1, 1.3]])
+    ref = native.hex8_reference(edges)
+    mu, nu = 1.43, .495
+    bulk = 2 * mu * (1 + nu) / (3 * (1 - 2 * nu))
+    rng = np.random.default_rng(174)
+    memory = np.zeros((8, 3, 3))
+
+    def law(u):
+        f, k = native.hex8_ogden(edges, u, mu, alpha, bulk, memory)
+        return f.reshape(-1), k
+
+    def rel(a, b):
+        return np.linalg.norm(a - b) / np.linalg.norm(b)
+
+    rest = ref['rest']
+    linear = mu * ref['kdev'] + bulk * ref['kvol']
+    u = 1e-6 * rest[:, [1, 2, 0]]
+    fp, kp = law(u)
+    fm, km = law(-u)
+    # Extract the linear term at +/- 1e-6. The one-sided stress also has a quadratic term.
+    df = rel(.5 * (fp - fm), linear @ u.ravel())
+    dk = rel(.5 * (kp + km), linear)
+    assert max(df, dk) < 1e-9
+    print('alpha, centred F/K, one-sided F/K', alpha, df, dk, rel(fp, linear @ u.ravel()), rel(kp, linear))
+    memory = rng.normal(0, .1, memory.shape)
+    memory += memory.transpose(0, 2, 1).copy()
+    errors = []
+    for u in [rest * 0, rest * [.04, .04, -.08], *(rng.normal(0, .07, rest.shape) for _ in range(4))]:
+        _, k = law(u)
+        columns = [(law(u + h)[0] - law(u - h)[0]) / 2e-6 for h in np.eye(24).reshape(24, 8, 3) * 1e-6]
+        errors.append(rel(k, np.array(columns).T))
+        assert np.array_equal(k, k.T)
+    print('worst FD', max(errors))
+    assert max(errors) < 1e-6
+    with pytest.raises(ValueError, match='invalid deformation'):
+        law(rest * [-2, 0, 0])
