@@ -199,6 +199,8 @@ def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, 
     length = float(np.linalg.norm(b - a))
     count = max(1, int(math.ceil(length / step_mm)))
     min_gap, blocker, at = math.inf, None, None
+    # Where the hand already is, it already is: only a way that goes deeper into stiff anatomy than its start (and than the limit) is blocked.
+    allowed = max(ROUTE_PENETRATION_MM, anatomy_penetration(world, tool_rows(scene, instrument, start_pose), a) + .25)
     for i in range(count + 1):
         t = i / count
         pose = {'position': (a + (b - a) * t).tolist(), 'quaternion': _unit(qa + (qb - qa) * t).tolist()}
@@ -208,7 +210,7 @@ def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, 
             min_gap = min(min_gap, gap)
             if gap < CLEARANCE_MARGIN_MM and blocker is None:
                 blocker, at = name, t * length
-        if blocker is None and anatomy_penetration(world, rows, np.asarray(pose['position'], float)) > ROUTE_PENETRATION_MM:
+        if blocker is None and anatomy_penetration(world, rows, np.asarray(pose['position'], float)) > allowed:
             blocker, at = 'bone, vessel or dura of the opening', t * length
         if blocker is not None:
             break
