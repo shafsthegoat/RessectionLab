@@ -653,6 +653,7 @@ struct Soft::Impl {
 
     std::int64_t maxElements = 8000;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
+    bool serialCoarseProducts = false;
     bool rowsAct = true;   // S5: rest under acting rows (RESECTIONLAB_REFERENCE_PATHS=soft-unheld-rest: S4's rule)
     // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
@@ -2132,6 +2133,7 @@ struct Soft::Impl {
                 values.ranks = &ranks;
                 values.fixed = &S.fixed;
                 values.reference = fullRebuild;
+                values.serialCoarseProducts = serialCoarseProducts;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.previous = &R.u;
@@ -3104,6 +3106,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
+        impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;
         impl_->rowsAct = names.find(",soft-unheld-rest,") == std::string::npos && !impl_->wakeRows;

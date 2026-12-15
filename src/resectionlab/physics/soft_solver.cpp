@@ -421,9 +421,15 @@ struct Solver::Impl {
     template <class Emit>
     void product(const Level& L, const double* b, const std::vector<double>& x, bool mask, Pool& pool, Emit emit) const {
         const bool use = mask && !freeMask.empty() && &L == &levels[0];
-        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
-            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
-            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+        // Each V-cycle streams the same block rows four times per nonterminal level.
+        // The first coarse level often has fewer than 600 nodes but thousands of
+        // 3x3 blocks. Split these products by whole rows, independently of the
+        // much cheaper vector loops. Never change a reduction's chunk boundaries.
+        const bool split = !values.serialCoarseProducts && !values.reference && L.col.size() >= 4096;
+        const std::size_t chunk = split ? 64 : NODE_CHUNK;
+        const auto rows = [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * chunk);
+            for (std::size_t n = t * chunk; n < end; ++n) {
                 double s0 = 0., s1 = 0., s2 = 0.;
                 for (auto k = L.ptr[n]; k < L.ptr[n + 1]; ++k) {
                     const double* v = &L.val[9 * static_cast<std::size_t>(k)];
@@ -445,7 +451,9 @@ struct Solver::Impl {
                 }
                 emit(n, s0, s1, s2);
             }
-        });
+        };
+        if (split) pool.run(ntasks(L.N, chunk), rows);
+        else run_level(L, pool, ntasks(L.N, chunk), rows);
     }
 
     void spmv(const Level& L, const double* b, const std::vector<double>& x, std::vector<double>& out, bool mask,
