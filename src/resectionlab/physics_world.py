@@ -156,6 +156,8 @@ def _instrument_input(engine, name, tool):
 
         # This resolves the operative revision, navigation alias and removal-field override in one place.
         params = engine.parameters({'instrument': name, 'parameters': {}})
+        if tool['effect'] in ('dissect', 'elevate'):
+            entry['bluntSeparation'] = 1.
         if tool['effect'] in ('probe', 'navigate'):
             entry['readoutRadiusMm'] = params['radiusMm']
             entry['mappingReadout'] = float(tool['effect'] == 'probe')
@@ -214,6 +216,17 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
 # follow manifests/physics-reference-cases-v1.json; anything not verified there is assumed-research. A class without
 # a value is never cut by that law (missing evidence is not zero resistance).
 ASSUMED = 'assumed-research'
+# Ordered pair: the first label supplies the one-sample opening, the second stays intact.
+# Replace by work per detached area from hydrated, rate-matched peel coupons (subtract
+# bending and friction). No separate periosteum in the host: scalp is the tied layer.
+INTERFACE_ENERGY_N_PER_MM = {
+    ('scalp', 'bone'): (.1, ASSUMED + ': pericranial interface proxy'),
+    ('dura', 'bone'): (.05, ASSUMED + ': inner table'),
+    ('membrane', 'brain'): (.002, ASSUMED + ': arachnoid plane'),
+    ('membrane', 'dura'): (.002, ASSUMED + ': arachnoid plane'),
+    ('tumour', 'brain'): (.001, ASSUMED + ': label interface only'),
+}
+INTERFACE_CLASSES = ('scalp', 'bone', 'dura', 'membrane', 'brain', 'tumour')
 # The edge law's numbers per class (cutting.hpp, law 1): Gc in N/mm (= kJ/m^2) matched to the mode of the measurement
 # (blade or wire cutting, not tearing), and H, the indentation hardness of the wedge term H x t (MPa). For soft tissue the
 # opening of a cut is elastic and recoverable, so no plastic work is done on the flanks: H is 0 by declaration. Owner
@@ -379,6 +392,12 @@ def cutting_properties(engine):
         if cls == 'bone' and any(word in str(region.get('name', '')).lower() for word in ('diplo', 'cancellous')):
             cls = 'diploe'
         numbers = {}
+        interface = 'bone' if cls == 'diploe' else cls
+        if interface in INTERFACE_CLASSES:
+            numbers['interfaceClass'] = 1 + INTERFACE_CLASSES.index(interface)
+            for (layer, support), (energy, _) in INTERFACE_ENERGY_N_PER_MM.items():
+                if layer == interface:
+                    numbers[f'peelNPerMm{1 + INTERFACE_CLASSES.index(support)}'] = energy
         for key, (value, _) in CUTTING_PARAMETERS.get(cls, {}).items():
             if value is None and key == 'wedgeResistanceMPa':
                 value = float(law['youngsModulusPa'][v4.tissue_class(region)] * law['modulusScale']) * 1e-6

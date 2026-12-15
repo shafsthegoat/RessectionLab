@@ -58,7 +58,7 @@
 //    one-sample-thick slab of its cells through its centre normal to the principal direction. Both are booked as lacerations.
 //
 // LEDGER (state, archived): injured cells with a cause bit each (edge 1, fragmentation 2, puncture 4, tear 8, rotary 16, fracture 32,
-// coagulation 64 booked by the fluid family), cut
+// coagulation 64 booked by the fluid family, interface separation 128), cut
 // vessel cells, removed sub-samples by label, by tool flag and by fragmentation kind. Published as ``injuryV1``
 // keyed by cell (U32 rows of 2: cause bits, vessel flag).
 //
@@ -81,7 +81,7 @@ namespace resectionlab::physics {
 
 constexpr const char* FIELD_INJURY = "injuryV1";
 constexpr std::uint32_t CAUSE_EDGE = 1, CAUSE_FRAGMENTATION = 2, CAUSE_PUNCTURE = 4, CAUSE_TEAR = 8,
-                        CAUSE_ROTARY = 16, CAUSE_BREAK = 32;
+                        CAUSE_ROTARY = 16, CAUSE_BREAK = 32, CAUSE_SEPARATION = 128;
 constexpr const char* NO_TISSUE_IN_CUTTING_REGION = "NO_TISSUE_IN_CUTTING_REGION";
 constexpr const char* BELOW_CUTTING_LOAD = "BELOW_CUTTING_LOAD";
 
@@ -128,7 +128,7 @@ struct HandCut {
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 6;
+    static constexpr std::uint32_t VERSION = 7;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }
@@ -173,7 +173,10 @@ public:
     const Timing& timing() const { return timing_; }
 
 private:
-    std::uint32_t revision_ = VERSION;  // v5: centre strain; v6: local tensile stretch under a tool
+    std::uint32_t revision_ = VERSION;  // v5: centre strain; v6: local tensile stretch; v7: interface work
+    // One directed bond per retained sample and outward face. Fraction of its fracture work already supplied.
+    std::map<std::int64_t, double> peeled_;
+    std::map<std::pair<std::uint16_t, std::uint16_t>, double> interfaces_;
     bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
     struct Point {
         std::int64_t cell = 0;
@@ -189,6 +192,7 @@ private:
     static std::vector<CellBits> edits_of(std::vector<std::pair<std::int64_t, int>> taken);
     void rotary(World& world, int slot);
     void sharp_edges(World& world, int slot);
+    void blunt_edges(World& world, int slot);
     void closing_jaws(World& world, int slot);
     void fragmentation(World& world, int slot, double dt);
     void failure(World& world);

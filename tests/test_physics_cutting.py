@@ -527,6 +527,80 @@ def test_an_edge_below_the_required_load_indents_soft_tissue_and_clears_nothing(
     assert world.cutting.ledger()['removedByLabel'] == {}
 
 
+@pytest.mark.parametrize('name', ['dissector', 'periosteal_elevator'])
+def test_blunt_tray_tip_opens_only_the_tied_side(name):
+    from types import SimpleNamespace
+    from scipy.spatial.transform import Rotation
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+    from resectionlab.surgical_tools import TOOLS
+    params = dict(operativeToolProfileV1=PROFILE_INDEX[name], operativeToolAssemblyRevision=2, jawOpeningMm=0.)
+    engine = SimpleNamespace(_operative=True, parameters=lambda slot: params)
+    tool = physics_world._instrument_input(engine, name, TOOLS[name])
+    scene = coupon_scene(dict(peelNPerMm2=.1), support=dict(interfaceClass=2.), tools=[tool])
+    q = Rotation.from_euler('y', 90, degrees=True).as_quat()
+    z = .6 if name == 'dissector' else 0.  # angled tip, not shaft centre, on the plane
+    w = native.World(scene, hands(right=(name, (-.8, 5., z), q)))
+    w.tick()
+    steer(w, 'right', (5., 0., 0.))
+    for _ in range(16):
+        w.tick()
+    assert set(w.cutting.ledger()['removedByLabel']) == {1}
+    retained = occupancy(w, (26, 16, 10), (3, 3, 5), (23, 13, 7))
+    assert retained[:, :, 1:].all() and not retained[:, :, 0].all()
+
+
+def peel_coupon(cap, z=0., energy=.1):
+    """One mm wide, one sample thick blunt rake, inserted from the free edge of the bonded plane."""
+    tool = blade(cap=cap)
+    tool['bluntSeparation'] = 1.
+    shape = tool['toolShape']
+    shape['parts'] = [dict(a0=[-1., y, 0.], b0=[0., y, 0.], a1=[0.]*3, b1=[0.]*3,
+                           role='working', form='paddle-strip', radius=.125)
+                      for y in (-.375, -.125, .125, .375)]
+    shape['distalCount'] = len(shape['parts'])
+    scene = coupon_scene(dict(peelNPerMm2=energy), support=dict(interfaceClass=2.), tools=[tool])
+    w = native.World(scene, hands(right=('blade', (-.125, 5., z))))
+    w.tick()
+    steer(w, 'right', (5., 0., 0.))
+    return w
+
+
+@pytest.mark.parametrize('energy', [.025, .1])
+def test_blunt_interface_work_threshold_and_restore(energy):
+    predicted = energy * 1.  # G times the 1 mm deployed edge
+    for cap, z in [(.98 * predicted, 0.), (1.02 * predicted, 1.)]:
+        w = peel_coupon(cap, z, energy)
+        for _ in range(20):
+            w.tick()
+        assert not w.grid.removed_sub_samples
+        assert w.cutting.hand('right')['workTotalNmm'] == 0.
+    w = peel_coupon(1.02 * predicted, energy=energy)
+    rows = []
+    for i in range(20):
+        result = w.tick()
+        c, cut = w.contact.hand('right'), w.cutting.hand('right')
+        rows.append((np.array(c['position']), np.array(c['forceN']), cut['workTotalNmm'], cut['areaTotalMm2']))
+        if i == 6:
+            snapshot, mid = w.snapshot(), w.digest()
+        if cut['removedSubSamples']:
+            assert result['outcomes'][0]['effect'] == 'bluntSeparation'
+    assert set(w.cutting.ledger()['removedByLabel']) == {1}
+    assert rows[-1][1][0] == pytest.approx(predicted, rel=.05)
+    area = rows[-1][3] - rows[1][3]
+    assert area == pytest.approx(rows[-1][0][0] - rows[1][0][0], rel=.05)
+    assert hand_work(rows, 1, 19) == pytest.approx(energy * area, rel=.05)
+    end = w.digest()
+    w.restore(snapshot)
+    assert w.digest() == mid
+    for _ in range(13):
+        w.tick()
+    assert w.digest() == end
+    fresh = peel_coupon(1.02 * predicted, energy=energy)
+    for _ in range(20):
+        fresh.tick()
+    assert fresh.digest() == end
+
+
 def test_restore_mid_cut_continues_identically():
     numbers = params('brain', young_mpa=866e-6)
     scene = coupon_scene(numbers, tools=[blade(cap=1.)])

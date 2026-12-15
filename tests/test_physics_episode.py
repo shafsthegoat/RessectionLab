@@ -814,6 +814,8 @@ def test_native_tray_outcomes(tmp_path):
             reasons = send('apply', parameters=params, seconds=.1)
             if name in in_air:
                 assert reasons == {'NO_TISSUE_IN_CUTTING_REGION'}
+            elif name in ('dissector', 'periosteal_elevator'):
+                assert reasons == {'NO_INTERFACE_SWEPT'}
             elif name == 'irrigation':
                 assert 'liquid' in reasons
             if 'NOT_YET_NATIVE' in reasons:
@@ -833,7 +835,7 @@ def test_native_tray_outcomes(tmp_path):
         # Fail on new gaps, not on a family gaining an outcome. An exchange
         # alone must never qualify a newly added instrument.
         assert missing <= {
-            'cranial_drill', 'craniotome', 'brain_retractor', 'periosteal_elevator', 'dissector',
+            'cranial_drill', 'craniotome', 'brain_retractor',
             'frazier_suction', 'bipolar_forceps', 'tumor_forceps', 'bone_flap_holder', 'membrane_forceps',
             'raney_clip_applier',
             'dressing_forceps', 'needle_driver', 'fixation_driver',

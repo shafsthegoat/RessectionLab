@@ -194,6 +194,13 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         auto& m = materials_[entry.label];
         const auto& p = entry.properties;
         m.density = number(p, "densityKgPerM3", 0.);
+        for (const auto& adjacent : scene_->label_table()) {
+            const double group = number(adjacent.properties, "interfaceClass", 0.);
+            if (!(group > 0. && group <= 65535.) || adjacent.label == entry.label) continue;
+            const double cost = number(p, ("peelNPerMm" + std::to_string(int(group))).c_str(), 0.);
+            if (cost < 0.) invalid("negative interface toughness");
+            if (cost > 0.) interfaces_[{entry.label, adjacent.label}] = cost;
+        }
         m.energy = number(p, "specificCuttingEnergyJPerMm3", 0.);
         m.feedMPa = number(p, "feedCoefficientMPa", 0.);
         m.exponent = number(p, "chipExponent", 1.);
@@ -250,6 +257,10 @@ void Cutting::save(Writer& w) const {
         w.i64(kind);
         w.u64(n);
     }
+    if (revision_ >= 7) {
+        w.u64(peeled_.size());
+        for (const auto& [face, paid] : peeled_) { w.i64(face); w.f64(paid); }
+    }
 }
 
 void Cutting::load(Reader& r, std::uint32_t version) {
@@ -281,6 +292,15 @@ void Cutting::load(Reader& r, std::uint32_t version) {
     for (auto n = r.count(16); n; --n) {
         const auto kind = static_cast<std::int32_t>(r.i64());
         byKind[kind] = r.u64();
+    }
+    peeled_.clear();
+    if (version >= 7) {
+        for (auto n = r.count(16); n; --n) {
+            const auto face = r.i64();
+            const double paid = r.f64();
+            if (face < 0 || std::size_t(face / (6 * GRID_SAMPLES)) >= scene_->labels().size() ||
+                !(paid > 0. && paid < 1.) || !peeled_.emplace(face, paid).second) invalid("interface work");
+        }
     }
     revision_ = std::max(5u, version);
     thermal_ = std::move(thermal);
@@ -661,6 +681,144 @@ std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vect
 
 // After the hands moved (called by the contact family before its sweep): the kerf the hand can pay for, from the tool's
 // actual pose toward this tick's command, and the pose the tool goes to.
+// Tangential work on retained label faces. Each distal cap sweeps a strip on the
+// interface. Integrate its resistance over the projected lattice pitch, splitting
+// the stroke where a face starts or finishes. A completed bond opens one sample
+// on the compliant side through the same grid journal as a sharp kerf.
+void Cutting::blunt_edges(World& world, int slot) {
+    const auto& hand = world.hands().hand[slot];
+    auto* contact = world.find<Contact>();
+    const auto* entry = scene_->instrument(hand.instrument);
+    if (!hand.inserted || !contact || !entry || !number(entry->numbers, "bluntSeparation", 0.)) return;
+    const auto& c = contact->hand(slot);
+    if (!c.tracking || c.instrument != hand.instrument || interfaces_.empty()) return;
+    auto& h = hands_[slot];
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto sp = scene_->spacing();
+    const double pitch[] = {sp.x / GRID_N, sp.y / GRID_N, sp.z / GRID_N};
+    const double step = std::min({pitch[0], pitch[1], pitch[2]});
+    Pose start = c.actual;
+    // Contact can lag the cohesive front by one sample until the bond opens.
+    if (h.frontValid && h.frontInstrument == hand.instrument &&
+        norm(h.front.position - start.position) <= step + contact->parameters().stiffToleranceMm &&
+        dot(h.front.position - start.position, hand.pose().position - start.position) > 0.)
+        start.position = h.front.position;
+    h.frontValid = false;
+    const Vec3 delta = hand.pose().position - start.position;
+    const double drive = norm(delta);
+    if (drive < 1e-10) return;
+    const Vec3 dir = unit(delta);
+    const double travel = std::min(drive, step + contact->parameters().stiffToleranceMm -
+                                          norm(start.position - c.actual.position));
+    if (travel <= 1e-10) {
+        h.frontValid = true;
+        h.reason = "SEPARATION_CONTACT_LIMIT";
+        return;
+    }
+    const auto& shape = world.tool_shape(slot);
+    const auto caps = posed(shape, start, hand.aperture(shape));
+    std::vector<std::pair<Vec3, Vec3>> paths;
+    double radius = 0.;
+    for (std::size_t i = 0; i < caps.size(); ++i) {
+        if (shape.parts[i].role != Role::Working || tool_flag(shape.parts[i].form) != ToolFlag::Blunt) continue;
+        paths.emplace_back(caps[i].b, caps[i].b + dir * travel);
+        radius = std::max(radius, caps[i].radius);
+    }
+    if (paths.empty()) return;
+    const Vec3 origin = scene_->to_ras({});
+    const Vec3 axis[] = {unit(scene_->to_ras({1,0,0}) - origin), unit(scene_->to_ras({0,1,0}) - origin),
+                         unit(scene_->to_ras({0,0,1}) - origin)};
+    struct Strip { std::int64_t key; double begin, end, width, cost, length; };
+    std::vector<Strip> strips;
+    std::vector<double> stops{0., travel};
+    const int stride[] = {GRID_N * GRID_N, GRID_N, 1};
+    for (const auto& p : gather(world, paths, radius + norm(Vec3{pitch[0], pitch[1], pitch[2]}))) {
+        for (int a = 0; a < 3; ++a) {
+            const int s = p.sub / stride[a] % GRID_N;
+            if (s && s != GRID_N - 1) continue;
+            const int sign = s ? 1 : -1;
+            auto ijk = grid.index(p.cell);
+            ijk[a] += sign;
+            if (ijk[a] < 0 || ijk[a] >= scene_->shape()[a]) continue;
+            const auto other = grid.cell_of(ijk[0], ijk[1], ijk[2]);
+            const auto match = interfaces_.find({grid.label(p.cell), grid.label(other)});
+            if (match == interfaces_.end() || grid.owner(other) ||
+                !(grid.mask(other) >> (p.sub - sign * (GRID_N - 1) * stride[a]) & 1u)) continue;
+            const Vec3 normal = axis[a] * sign;
+            const Vec3 along = dir - normal * dot(dir, normal);
+            const double speed = norm(along);
+            if (speed < 1e-8) continue;
+            const Vec3 tangent = unit(along), across = cross(normal, tangent);
+            const Vec3 face = p.p + normal * (.5 * pitch[a]);
+            const int b = (a + 1) % 3, d = (a + 2) % 3;
+            const double length = (pitch[b] * std::abs(dot(axis[b], tangent)) +
+                                   pitch[d] * std::abs(dot(axis[d], tangent))) / speed;
+            const auto key = (p.cell * GRID_SAMPLES + p.sub) * 6 + 2 * a + (sign > 0);
+            const auto prior = peeled_.find(key);
+            const double paid = prior == peeled_.end() ? 0. : prior->second;
+            double begin = INF;
+            for (std::size_t i = 0; i < caps.size(); ++i) {
+                if (shape.parts[i].role != Role::Working || tool_flag(shape.parts[i].form) != ToolFlag::Blunt) continue;
+                const Vec3 offset = face - caps[i].b;
+                const double z = dot(offset, normal), y = dot(offset, across);
+                const double r2 = caps[i].radius * caps[i].radius - z * z;
+                if (r2 <= 0. || y * y >= r2) continue;
+                const double at = (dot(offset, tangent) - std::sqrt(r2 - y * y)) / speed;
+                if (at < -.5 * length - 1e-9) continue;
+                begin = std::min(begin, std::max(0., at - .5 * length));
+            }
+            if (begin >= travel) continue;
+            const double end = begin + (1. - paid) * length;
+            strips.push_back({key, begin, end, pitch[b] * pitch[d] / length, match->second, length});
+            stops.push_back(begin);
+            stops.push_back(std::min(end, travel));
+        }
+    }
+    if (strips.empty()) return;
+    std::sort(stops.begin(), stops.end());
+    const auto k = coupling_of(entry);
+    double advance = 0.;
+    for (double stop : stops) {
+        if (stop <= advance + 1e-12) continue;
+        double load = 0., width = 0.;
+        for (const auto& f : strips) if (f.begin < stop - 1e-12 && f.end > advance + 1e-12) {
+            load += f.cost * f.width;
+            width += f.width;
+        }
+        const double force = std::min(k.forceCap, k.stiffness * (drive - advance));
+        h.edgeForce = dir * std::min(force, load);
+        h.edgeLengthMm = width;
+        if (width > 0.) { h.requiredNPerMm = load / width; h.lineLoadNPerMm = force / width; }
+        if (force < load) break;
+        advance = std::min(stop, drive - load / k.stiffness);
+        if (advance < stop - 1e-12) break;
+    }
+    std::vector<std::pair<std::int64_t, int>> taken;
+    for (const auto& f : strips) {
+        const double swept = std::min(f.end, advance) - f.begin;
+        if (swept <= 0.) continue;
+        h.areaMm2 += f.width * swept;
+        h.workNmm += f.cost * f.width * swept;
+        if (advance >= f.end - 1e-12) {
+            taken.emplace_back(f.key / 6 / GRID_SAMPLES, f.key / 6 % GRID_SAMPLES);
+            peeled_.erase(f.key);
+        } else peeled_[f.key] += swept / f.length;
+    }
+    h.areaTotalMm2 += h.areaMm2;
+    h.workTotalNmm += h.workNmm;
+    h.advanceMm = advance;
+    h.front = hand.pose();
+    h.front.position = start.position + dir * advance;
+    h.frontValid = true;
+    h.frontInstrument = hand.instrument;
+    contact->set_target(slot, h.front);
+    if (taken.empty()) h.reason = "BELOW_SEPARATION_WORK";
+    else {
+        h.law = "bluntSeparation";
+        book(world, slot, edits_of(std::move(taken)), CAUSE_SEPARATION, static_cast<int>(ToolFlag::Blunt));
+    }
+}
+
 void Cutting::sharp_edges(World& world, int slot) {
     const auto* contact = world.find<Contact>();
     const auto& grid = *world.find<MaterialGrid>();
@@ -1150,6 +1308,9 @@ void Cutting::failure(World& world) {
                 const auto& src = sources[i];
                 const auto& m = materials_[grid.label(src.cell)];
                 if (!m.punctures || !(forces[i] / (src.area > 0. ? src.area : area) > m.punctureMPa)) continue;
+                const auto* entry = scene_->instrument(world.hands().hand[src.slot].instrument);
+                if (revision_ >= 7 && !src.placedId && entry && number(entry->numbers, "bluntSeparation", 0.))
+                    continue;  // no point puncture; bulk failure still uses tensile tear below
                 // The samples of the row's cell along the tool's face: within one sub-sample of the tool solids.
                 const auto bits = grid.mask(src.cell);
                 std::vector<Vec3> rest;
@@ -1287,6 +1448,7 @@ void Cutting::edges(World& world) {
     if (!world.find<MaterialGrid>()) return;
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         sharp_edges(world, slot);
+        if (revision_ >= 7) blunt_edges(world, slot);
         rotary(world, slot);
     }
     timing_.edgeMs += now_ms() - t0;
@@ -1319,6 +1481,8 @@ void Cutting::after_families(World& world, double dt) {
         bool law = shape.flatTube && entry && number(entry->numbers, "ultrasonicBaseRateMm3PerSecond", 0.) > 0.;
         for (const auto& part : shape.parts) law |= tool_flag(part.form) == ToolFlag::SharpEdge;
         if (law) h.reason = contact && contact->hand(slot).contact ? BELOW_CUTTING_LOAD : NO_TISSUE_IN_CUTTING_REGION;
+        else if (revision_ >= 7 && entry && number(entry->numbers, "bluntSeparation", 0.))
+            h.reason = "NO_INTERFACE_SWEPT";
     }
     // The hand's outcome of this tick carries what it removed.
     auto& outcomes = world.pending().outcomes;

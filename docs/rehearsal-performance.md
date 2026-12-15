@@ -8350,11 +8350,19 @@ Rows marked P6 describe subsequent native outcomes.
 | Frazier suction | NYN | G activated, mouth unsealed (`MOUTH_UNSEALED`), deactivation accepted. Aspiration with liquid present on the coupon. |
 | Bipolar forceps | NYN | Heat on contact (0.25 J on the coupon). No per-input energy or dry-contact reason in the native outcome. |
 | Tumor forceps, bone flap holder, membrane forceps | NYN | G: no material between jaws. Extract: not grasping. Release: not holding. These are native refusals, not retained grasps inferred from Space. |
-| Dissector, periosteal elevator | NYN | Blunt contact exists; separation of tissue planes and instrument-driven release of attachments need soft tissue / attachment laws. A scripted release is not a tool action. |
+| Dissector, periosteal elevator | P6: `NO_INTERFACE_SWEPT` | `bluntSeparation` after the hand pays for the swept interface; below threshold `BELOW_SEPARATION_WORK`. |
 | Cortical and subcortical probes | P6: mapping readout | Native tip, contact classes and retained cells; publisher uses supplied probe/site evidence first, then declared model estimates, otherwise unknown. New sensing profiles have zero coagulation power. |
 | Navigation pointer | P6: navigation readout | Actual tip in patient RAS, contact classes and cells, registered preoperative image position and assumed registration error. No shift compensation. |
 | Raney clip applier, dressing forceps | NYN | No clip placement with hemostasis or dressing placement/interaction (field objects, vessels and fluid). |
 | Needle driver, fixation driver | NYN | No suture approximation or bone fixation (closure, soft and rigid constraints). |
+
+P6: `INTERFACE_ENERGY_N_PER_MM` in `physics_world.py` declares assumed-research values only:
+scalp (pericranial proxy)–bone 0.1, dura–bone 0.05, membrane–brain and membrane–dura 0.002,
+tumour–brain 0.001 N/mm. Replace with rate-matched hydrated peel work per released area after
+subtracting friction and bending. No label pair means no interface law. The discretisation opens
+a one-sample kerf rather than a zero-thickness split; the interface normal is the original grid
+face normal. On a 1 mm edge the 0.025 and 0.1 N/mm coupons opened at 102% of predicted force,
+not at 98%, with hand work within 5%. Both tray tips opened the compliant side only.
 
 The additional measurements used unpaced native `Runner` goals with the operative tool profiles
 (`x1/coupons.py`, `native-base.txt`, `electrodes.txt`). Rotary: 4 mm at 4 mm/s on a 3 mm

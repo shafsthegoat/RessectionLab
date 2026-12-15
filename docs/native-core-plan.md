@@ -34,6 +34,7 @@ the command log with the tick at which each command was applied; replay must giv
 | Rigid bodies | detached stiff components (bone flap, fragments), contact and impact | | phases 3 and 4 |
 | Structures | vessels and membranes embedded in the tissue | centrelines, lumen sections, arachnoid sheet | pressure network and wounds (phase 5) |
 | Fluid and heat | liquid in open space, heat in tissue and bone | the conserved integer ledger | transient transport, bleeding, calibrated bone work and heat (phases 4 and 5) |
+| Cutting: blunt interfaces (P6) | Cutting v7 archives partially paid face work; earlier revisions keep their laws | no declared attachment IDs | Tangential translation of each distal cap sweeps adjacent retained label faces. Resistance is the sum of interface toughness × swept width. Full work opens one sub-sample on the compliant side through the cut journal (injury bit 128); no point puncture, bulk tensile tearing still applies. |
 | Injury | dose ledgers per cell and vessel | the dose semantics | |
 
 **Order.** Real time, persistence and the architecture first; physical complexity after.
