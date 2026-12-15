@@ -375,19 +375,28 @@ def record(field, revision, buffer, held=None):
         return {'field': field, 'op': RANGES, 'revision': revision, 'base': base_revision, 'rows': len(buffer),
                 'ranges': _runs(index), 'data': np.ascontiguousarray(buffer[index])}
     (old_keys, old_rows), (keys, rows) = old, buffer
+    if keys is old_keys:
+        # The native publisher reuses the immutable key column when only values change.
+        # Compare the exact bits, including signed zero, in row order without a second join.
+        upsert = _bits(old_rows) != _bits(rows) if width and len(keys) else np.zeros(len(keys), bool)
+        deleted = keys[:0]
+    else:
+        upsert, deleted = _key_changes(old_keys, old_rows, keys, rows, width)
+    if int(upsert.sum()) * 2 > len(keys) + len(deleted):
+        return {'field': field, 'op': FULL, 'revision': revision, 'base': 0, 'buffer': buffer, **dimensions}
+    return {'field': field, 'op': KEYED, 'revision': revision, 'base': base_revision, 'rows': len(keys),
+            'keys': keys[upsert], 'data': np.ascontiguousarray(rows[upsert]), 'deleted': deleted.astype('<i4'),
+            **dimensions}
+
+
+def _key_changes(old_keys, old_rows, keys, rows, width):
     at = np.searchsorted(old_keys, keys)
     present = at < len(old_keys)
     present[present] = old_keys[at[present]] == keys[present]
     same = np.zeros(len(keys), bool)
     if present.any():
         same[present] = True if width == 0 else _bits(old_rows[at[present]]) == _bits(rows[present])
-    upsert = ~same
-    deleted = old_keys[~np.isin(old_keys, keys, assume_unique=True)]
-    if int(upsert.sum()) * 2 > len(keys) + len(deleted):
-        return {'field': field, 'op': FULL, 'revision': revision, 'base': 0, 'buffer': buffer, **dimensions}
-    return {'field': field, 'op': KEYED, 'revision': revision, 'base': base_revision, 'rows': len(keys),
-            'keys': keys[upsert], 'data': np.ascontiguousarray(rows[upsert]), 'deleted': deleted.astype('<i4'),
-            **dimensions}
+    return ~same, old_keys[~np.isin(old_keys, keys, assume_unique=True)]
 
 
 def _record_section(rec):
@@ -697,6 +706,34 @@ class StreamWriter:
         sample = (self.clock(), self._queue.qsize()) if self._trace else None
         self._queue.put((kind, job, on_written, sample))
 
+    def native_delivery(self):
+        """One native episode. Only a complete hands snapshot and a cumulative FIELD may supersede
+        unsent work. Each queue ticket takes the oldest surviving sample, preserving publication order.
+        A write in progress owns its bytes. END follows both tickets on the ordinary FIFO.
+        """
+        pending = {}
+        lock = threading.Lock()
+        coalesced = {'pose': 0, 'field': 0}
+
+        def take():
+            with lock:
+                return pending.pop(next(iter(pending)))
+
+        def offer(kind, data):
+            if kind not in (POSE, FIELD):
+                self.put(kind, data)
+                return
+            with lock:
+                sample = (self.clock(), len(pending)) if self._trace else None
+                if kind in pending:
+                    del pending[kind]
+                    coalesced['pose' if kind == POSE else 'field'] += 1
+                else:
+                    self._queue.put(take)
+                pending[kind] = (kind, data, None, sample)
+
+        return offer, coalesced
+
     def flush(self, timeout=30.):
         done = threading.Event()
         self._queue.put((None, None, done.set, None))
@@ -711,7 +748,7 @@ class StreamWriter:
             item = self._queue.get()
             if item is None:
                 return
-            kind, job, on_written, sample = item
+            kind, job, on_written, sample = item() if callable(item) else item
             if kind is None:
                 on_written()
                 continue

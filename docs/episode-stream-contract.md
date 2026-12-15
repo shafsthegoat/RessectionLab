@@ -187,6 +187,15 @@ sample. A changed wall is immediately due, even with another FIELD outstanding. 
 still includes all changes since its acknowledged base. Motion alone can coalesce while the
 reader is busy.
 
+The native sidecar alone can supersede an unsent POSE or FIELD while its pipe is busy. One
+whole hands snapshot and one cumulative FIELD can wait behind a write in progress. Each
+replacement goes to the back of this pair, preserving the order of the surviving publications.
+Every FIELD still transforms the acknowledged base into the entire sampled state, including
+erasures. Stable key columns can be shared across immutable buffers. The terminal FIELD
+precedes END, which drains both lanes. The summary counts these replacements separately as
+`pipeCoalesced.pose` and `pipeCoalesced.field`. Input effects, goal events, tick recording,
+and the Python episode FIFO are independent of this queue.
+
 The desktop releases IPC storage on consumption. It acknowledges a complete cut FIELD after
 merging the buffers, even if the view is queued. The acknowledgement names a retained decoder
 base. It says nothing about a GPU fence. A motion-only FIELD keeps its fence acknowledgement.

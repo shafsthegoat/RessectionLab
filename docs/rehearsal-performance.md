@@ -7687,6 +7687,16 @@ The native sheet test checks every float32 position and normal against a full pa
 changes of support, inherited geometry and reset. The registered-surface test compares all displayed
 attributes and bounds with the ordinary path through a changing rigid guard and removal ledger.
 
+**Native publisher and pipe**
+
+The baseline had a 19-frame writer queue during a 1.27 s binary write. A separate delivery
+queue per native episode now supersedes only unsent snapshots, with one POSE and one cumulative
+FIELD waiting at most. END drains both. A blocked writer test offers 101 poses and 100 fields,
+then verifies both latest samples in publication order and the exact counts superseded.
+Stable keyed columns now pass unchanged through ingest and encoding. A 60-revision test with
+replacements, sparse updates, signed zeros, additions and erasures compares every record byte
+with the full key join and checks that retained snapshots never change.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

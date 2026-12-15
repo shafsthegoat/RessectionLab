@@ -2977,12 +2977,16 @@ def runtime_episode_job(runtime, runner, args, request):
                 runtime.emit({'id': request.request_id, 'event': 'live', 'live': payload})
 
     writer = runtime.stream if args.get('stateStream') is True else None
+    send = writer.put if writer is not None else None
+    coalesced = None
+    if getattr(runner, 'engine', None) == 'native' and hasattr(writer, 'native_delivery'):
+        send, coalesced = writer.native_delivery()
 
     def emit_binary(kind, job):
         if writer.failure is not None:
             raise RuntimeError('STREAM_FAILED: ' + str(writer.failure))
         if not request.terminal:
-            writer.put(kind, job)
+            send(kind, job)
     try:
         # BridgeRuntime accepts custom Python emitters in tests and embedded clients. The sidecar's own
         # encoder only receives detached wire data and executes on the worker that owns the scene.
@@ -2996,6 +3000,8 @@ def runtime_episode_job(runtime, runner, args, request):
                              _exclusive_scene=stock_emit)
         if writer is not None:
             writer.flush()
+            if coalesced is not None:
+                summary['pipeCoalesced'] = coalesced
             # Attribute writer samples to this episode and release them at END.
             if hasattr(writer, 'stats'):
                 if 'nativeLatency' in summary:

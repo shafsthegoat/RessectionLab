@@ -111,6 +111,14 @@ def _native_goal(goal):
     return {**goal, 'parameters': {**parameters, 'irrigationMlPerMin': float(flow) * MM3_PER_S_TO_ML_PER_MIN}}
 
 
+def _existing_rows(old_keys, keys):
+    """Positions of a sparse update that changes neither the sorted key column nor its length."""
+    at = np.searchsorted(old_keys, keys)
+    if np.all(at < len(old_keys)) and np.array_equal(old_keys[at], keys):
+        return at
+    return None
+
+
 class NativeFields:
     """The keyed field rows the native world published, as the stream encoder's buffers.
 
@@ -146,17 +154,23 @@ class NativeFields:
         if (keys.size and (keys.min() < -2**31 or keys.max() >= 2**31)) or (deleted.size and (
                 deleted.min() < -2**31 or deleted.max() >= 2**31)):
             raise ValueError('EPISODE_FIELD_KEY: a native field key does not fit the stream\'s int32 keys')
-        held = None if delta['full'] else self.rows.get(field)
-        if held is None:
-            merged_keys, merged_rows = keys, rows
+        held = self.rows.get(field)
+        if held is not None and not deleted.size and np.array_equal(held[0], keys):
+            # Stable support (a relaxing region). Never mutate an acknowledged or in-flight snapshot.
+            self.rows[field] = (held[0], rows)
+        elif delta['full'] or held is None:
+            self.rows[field] = (keys.astype('<i4'), rows)
+        elif not deleted.size and (at := _existing_rows(held[0], keys)) is not None:
+            updated = held[1].copy()
+            updated[at] = rows
+            self.rows[field] = (held[0], updated)
         else:
             old_keys, old_rows = held
             keep = ~np.isin(old_keys, np.concatenate((keys, deleted)))
             merged_keys = np.concatenate((old_keys[keep], keys))
             merged_rows = np.concatenate((old_rows[keep], rows)) if keep.any() or len(keys) else old_rows[keep]
             order = np.argsort(merged_keys, kind='stable')
-            merged_keys, merged_rows = merged_keys[order], merged_rows[order]
-        self.rows[field] = (merged_keys.astype('<i4'), merged_rows)
+            self.rows[field] = (merged_keys[order].astype('<i4'), merged_rows[order])
         self.revisions[field] = int(delta['revision'])
         return field
 

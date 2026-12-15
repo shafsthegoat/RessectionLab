@@ -714,3 +714,72 @@ def test_irrigating_adds_liquid_to_the_ledger_a_view_reads(tmp_path):
         assert not any(row.get('noEffectReason') == 'NOT_YET_NATIVE' for row in rows)
     finally:
         session.close()
+
+
+def test_native_stalled_writer_holds_one_successor_per_lane_and_drains_before_end(monkeypatch):
+    import os
+
+    monkeypatch.setenv('RESSECTIONLAB_EPISODE_LATENCY', '1')
+    read, write = os.pipe()
+    waiting, release = threading.Event(), threading.Event()
+    writer = stream.StreamWriter(write)
+
+    def block():
+        waiting.set()
+        assert release.wait(5)
+        return b'busy '
+
+    try:
+        writer.put(stream.POSE, block)
+        assert waiting.wait(5)
+        send, skipped = writer.native_delivery()
+        for n in range(100):
+            send(stream.POSE, f'P{n} '.encode())
+            send(stream.FIELD, f'F{n} '.encode())
+        send(stream.POSE, b'P100 ')
+        assert writer._queue.qsize() == 2
+        send(stream.END, b'end')
+        release.set()
+        writer.flush()
+        assert writer.failure is None
+        assert os.read(read, 1024) == b'busy F99 P100 end'
+        assert skipped == {'pose': 100, 'field': 99}
+        assert max(row['depth'] for row in writer.stats) <= 2
+    finally:
+        release.set()
+        writer.close()
+        os.close(read)
+        os.close(write)
+
+
+def test_native_stable_keys_match_full_join_bytes_and_never_change_the_old_base():
+    fields = NativeFields()
+    field = stream.DEFORMATION_ROWS
+    rng = np.random.default_rng(77)
+    reference = {}
+    for revision in range(1, 61):
+        full = revision % 10 == 1
+        ids = np.arange(100) if full or revision % 5 == 2 else np.sort(rng.choice(100, 24, replace=False))
+        deleted = np.setdiff1d([0, 4, 9], ids) if revision % 5 == 4 else np.array([], dtype=int)
+        values = rng.normal(size=(len(ids), 3))
+        values[0, 0] = -0. if revision % 2 else 0.
+        held = fields.rows.get(field)
+        before = None if held is None else tuple(a.tobytes() for a in held)
+        assert fields.take(dict(name='deformation', revision=revision, keys=ids, deleted=deleted,
+                                type='f64', rows=values, width=3, full=full)) == field
+        if full:
+            reference.clear()
+        for i in deleted:
+            reference.pop(i, None)
+        reference.update(zip(ids, values))
+        keys, rows = fields.buffer(field)
+        assert keys.tolist() == sorted(reference)
+        assert rows.tobytes() == np.array([reference[i] for i in keys]).tobytes()
+        if held is None:
+            continue
+        assert tuple(a.tobytes() for a in held) == before
+        if np.array_equal(held[0], keys) and not deleted.size:
+            assert keys is held[0]
+        fast = stream.record(field, revision, (keys, rows), (revision - 1, held))
+        joined = stream.record(field, revision, (keys.copy(), rows), (revision - 1, held))
+        assert stream._record_section(fast) == stream._record_section(joined)
