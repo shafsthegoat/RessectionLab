@@ -9068,3 +9068,139 @@ Checks after the coating change on the shared checkout (load 3.41 →
 3.87, swap 1901 MiB, indicative): 457 main, 1071 renderer and 812
 viewer tests passed. TypeScript and Vite production build passed. The
 focused physics episode, world and grid suites passed all 69 tests.
+
+###### Confirmation of native presentation, A5
+
+The coating follow-up (`alloc3`, hidden native 1440 × 900, steps a–e,
+85 s requested, allocation sampling on, load 2.75 → 3.00, swap 1901
+MiB) attributed 536 MiB of allocations to the coating update and
+316 MiB to sliver reads. Renderer working set still ranged 1650–2246
+MiB, used heap 193–575, backing 706–875 and consumer rows 1.0–2.6.
+These are different live sessions. No zero-allocation claim follows.
+Seam keys, accepted-surface sampling, floor triangles, mask copies
+and overlay dictionaries still allocate. Worker layout, physics,
+presentation and response meters were unchanged for confirmation.
+
+Hidden native 1440 × 900, 120 s requested for each short run.
+These step filters are not full programmes. Passing an individual
+threshold here does not qualify a session.
+
+* `move`, `--steps m`, load 2.22 → 1.31, swap 1901 MiB. Both meters
+  gave 53.2/73.7/77.2 ms (p50/p95/max, 188 matches, 188 cancellations,
+  no loss or unexplained input). The p50/p95 hops were 0.6/26.5 to
+  intent, 3.6/17.6 in mailbox, 1.5/1.9 tick, 1.3/2.3 publication,
+  0.1/0.2 admission, 11.3/19.8 to frame, 4.1/5 CPU and 20.9/22.4
+  fence. Worst 10 s 39.99 ticks/s and 39.8 fenced FPS. Held 69/5504
+  frames for 30.1/63.1/87.3 ms. Stale flag 9/5479, older wall 0/5479.
+  No owed ticks. Renderer slope +119.74 MiB/min over 89.31 s.
+* `contact`, `--steps a,b,c,d,e,f,g,x`, load 2.94 → 3.28, swap 1901
+  MiB (indicative). Steps f and g failed to remove more tissue. Removal,
+  hold and liquid persisted. Worst 10 s 39.98 ticks/s and 35.3 fenced
+  FPS. First visible 132.4/649.1 ms, A3 128.7/649.1, unexplained 4/5,
+  lost 0. Stale 425/5264, older wall 0/5264. Held 3466/5311 frames,
+  wait 52.1/328.3/1275.6 ms. Renderer slope +300.57 MiB/min over
+  89.28 s. This run had 502 displacement-only installs at 4.8/7.6 ms
+  including accepted surfaces 1/2.8, pia 0.9/1.6, sliver guard 0.6/0.7,
+  texture 0.3/0.3 and no eager tile pose. Cut installs 15.3/35.7 ms
+  (91), wet installs 19.1/22.6 ms (636). **FAIL** on the 2 ms target.
+
+Matched first-visible stages, p50/p95 ms, same 120 s step filter.
+A4 prog1 load 2.18 → 2.65, swap 1933 MiB. A5 contact load 2.94 →
+3.28, swap 1901 MiB (indicative). Inputs and physical paths vary.
+
+| Class | Intent | Mailbox | Tick | Publication | Later POSE or cut worker | POSE admission or cut install | Ready to frame | CPU | Fence | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A4 move, 52 | 7.7/105.4 | 10.5/25 | 5/21.8 | 1.4/1.8 | 0/957.7 | 35.3/53.7 | 0/11.1 | 3.3/4.4 | 20.5/22.5 | 126.5/1020.7 |
+| A5 move, 37 | 7.4/199.9 | 8.9/20.5 | 4.6/7.3 | 1.4/2.1 | 0/202.4 | 18.5/85.8 | 0/8.7 | 3.3/11.9 | 21.5/23 | 101.8/349.8 |
+| A4 cut, 14 | 1.8/71.8 | 21.3/56 | 24.3/54.3 | 72.7/323.9 | 33.6/61.9 | 40.8/60.2 | 65.1/151.7 | 4.3/65.2 | 19/22.5 | 231.3/578.7 |
+| A5 cut, 10 | 16.7/37.3 | 12.6/28.4 | 19.9/29.9 | 28.7/425.2 | 10/70.5 | 15.6/32.7 | 49.3/228.5 | 3.7/37.1 | 14.8/22.8 | 160.6/728.6 |
+
+Steady contact is a separate diagnostic. Use the last 700 ms before
+the hold check only when all eight 100 ms probes and the final sample
+report both hold and contact. Count the ordinary held frames and fences
+in the interval, and released waits by release time. In `contact`
+(load 2.94 → 3.28, swap 1901 MiB, indicative) this gave 15/28 held,
+38.1/65 ms over 28 releases. **FAIL** against 5% and one frame.
+
+**Full five-minute programmes.** The native selector was unset and both
+captures rebuilt the extension. All five episodes per size were native.
+Both used desktop `d1aaef1d` and the same shared native build, SHA-256
+`cd536c9cfbd0d1365b4307ad7151bf2ccf64c4b5e5f7f0531e80f134ba18d3d2`.
+The extension included concurrent soft-solver work. The frozen extension,
+sources and recordings are under `qc/sandbox-20261214/a5` on the owner's
+drive. These are recorded, indicative sessions, not a quiet ten-minute
+qualification. Environment in the headers applies to all rows.
+NM means the official meter returned NOT MEASURED.
+
+| Gate or diagnostic | 1440 × 900, load 2.68 → 3.27, swap 1901 MiB | 1050 × 720, load 3.76 → 3.14, swap 1901 MiB |
+| --- | --- | --- |
+| Programme | FAIL f, 3/3 resets, 300.3 s | PASS a–j and x, 3/3 resets, 301.3 s |
+| Simulation ticks/s, all / worst 10 s | FAIL 40.01 / 38.84 | FAIL 40.01 / 37.47 |
+| Backlog slope, ticks/min, peak, owed at every end | NM +0.17, 46, 0 | PASS +0.01, 40, 0 |
+| Fenced FPS, all / worst 10 s | NM 45.35 / 32.6 | PASS 48.44 / 39.5 |
+| First visible, matches, p50/p95/max ms | FAIL 203, 119.7/679.9/1681.5 | FAIL 190, 113.9/1023.2/1968.3 |
+| Tip in view (A3), matches, p50/p95/max ms | FAIL 190, 118.9/706.5/2503.5 | FAIL 179, 113.3/702.6/2113 |
+| Input count, unexplained first / A3, lost | FAIL 262, 3/9, 0 | FAIL 252, 6/10, 0 |
+| Original stale flag | FAIL 1203/13115 | FAIL 1215/14013 |
+| Wall older than drawn POSE | 0/13088 | 0/13972 |
+| Held frames, released wait p50/p95/max ms | 7638/13309, 47/241.4/1313.1 | 8041/14241, 44.4/170.5/1331 |
+| Steady contact, held, wait p50/p95 ms, three probe intervals | FAIL 61/92, 34.8/65.7 | FAIL 61/101, 41.6/71.9 |
+| Memory slopes, renderer / GPU / main / sidecar, MiB/min | FAIL +220.35/+1.77/+12.19/+36.98 | FAIL +200.05/+7.66/+1.42/+27.56 |
+| Renderer working-set range, used heap, backing storage, MiB | 1527–2719, 170–707, 705–1475 | 1465–2673, 185–653, 706–1293 |
+| Peak sampled total physical footprint, MiB | 4681.2 | 4646.2 |
+| Removal, hold and liquid persisted | PASS all three | PASS all three |
+| Further cutting added removal, sub-samples | PASS 6096 → 7463 | PASS 4699 → 6379 |
+| Resets, visible ms | PASS 828, 669, 704 | PASS 916, 648, 659 |
+
+At 1440 the first visit to B removed nothing and the second reached
+3.8 mm from A, short of the 6–10 mm requested. This disqualifies
+the programme even though the raw frame rate cleared the threshold.
+The renderer slopes are worse than A4. Sampled estimated geometry
+storage was 251–288 MiB at both sizes and consumer rows never exceeded
+3 MiB, far smaller than the working-set swing. Distinguishing temporary
+masked volumes, superseded views, worker ownership and capacity retained
+by V8 needs a separate heap retention trace across the return and reset.
+The reset result alone does not settle the session memory gate.
+
+| Stage p50/p95 ms or input count | 1440 × 900, load 2.68 → 3.27, swap 1901 MiB | 1050 × 720, load 3.76 → 3.14, swap 1901 MiB |
+| --- | --- | --- |
+| Deformation-only install, texture prep | 1344, 5.7/11.8, 0.3/0.4 | 1510, 5.4/11.8, 0.3/0.5 |
+| All cut installs | 340, 22.3/48.2 | 307, 24.5/50.1 |
+| Wet installs | 1569, 18.3/27.7 | 1396, 21.3/25.8 |
+| Move first visible | 99, 95.2/332.2 | 94, 88.2/721.3 |
+| Move wait for later POSE, receipt to admission | 0/275, 19.7/66.7 | 0/671, 22.7/48 |
+| Cut first visible | 41, 196.8/611.4 | 31, 215.6/343.5 |
+| Cut intent, mailbox, tick | 2.4/42.4, 13/42.6, 22.5/48.9 | 11.2/48.3, 13.4/54.9, 22.3/44 |
+| Cut publication, decode | 34.2/161.1, 3/5.4 | 34/120.3, 3.4/7.6 |
+| Cut worker, matched install | 13.6/43.6, 26.8/47.9 | 32.4/86.3, 33.2/64.4 |
+| Cut ready to frame, CPU, fence | 45.6/86.9, 3.8/54, 15.6/23.9 | 62/130.9, 4.2/69, 17.6/20.5 |
+| Responses ≥100 ms, parked only / off screen only / both | 130, 10/14/4 | 110, 12/14/2 |
+| Remaining first-visible p50/p95, diagnostic only | 175, 110.7/270.2 | 162, 101.3/266.2 |
+
+Tail attribution uses only matched first-visible inputs. Between command
+dispatch and its matching frame, inspect completed frames at or beyond
+the effect revision. Count a hidden uninserted exchanged hand as parked
+and a tip off screen with `inView === false` as outside. Exclude liquid
+and removal effects from both labels. Their union overlaps 28/130 and
+28/110 slow responses. A frame can also be held, so this is not a
+causal partition. No parked-tool display, framing or meter was changed.
+
+**Replay.** All five episodes per size matched the native episode IDs,
+tick counts and exact final SHA-256 digests from the original recordings.
+No rebaseline or law override was used. In session order, the replays
+covered 11,554 ticks at 1440 (load 2.70 → 3.98) and 11,585 at 1050
+(load 3.83 → 4.01). Swap was 1901 MiB throughout. Timing under load
+above 3 is indicative.
+
+| Capture width | Ticks | Replay load at end | Exact recorded SHA-256 |
+| --- | ---: | ---: | --- |
+| 1440 | 4960 | 3.22 | `sha256:2745b239824ceacbd471b3fd77698c86f751d2b2ea90b128197281e59a425cc5` |
+| 1440 | 4014 | 3.65 | `sha256:1184820f3f070dab67f4a034f2f1ebe062a83c49640b8f831c4203eadca136c9` |
+| 1440 | 5 | 3.76 | `sha256:4d338bdb4c5cb1b85186085d4b2ce903b057411cdb2d33dbb03a9c011b029b2e` |
+| 1440 | 907 | 3.76 | `sha256:a846f368bc5b111aed2d256c1e1a5ab21e443c1f3d41805f09bc468f064c1d66` |
+| 1440 | 1668 | 3.98 | `sha256:0aa40a9dfdb308f33a81b9c032d5c4e015b38f83169a170ff6de7676df87c9f1` |
+| 1050 | 4925 | 3.79 | `sha256:1731721a8a5005b420eb23b3a7c0e01de9409d4471dab135a426c4403d81cabe` |
+| 1050 | 4416 | 4.41 | `sha256:ab1422a116887059af0161ea2fc45f3c93b20443606d5fbb94d821e3ba0a78eb` |
+| 1050 | 5 | 4.41 | `sha256:4d338bdb4c5cb1b85186085d4b2ce903b057411cdb2d33dbb03a9c011b029b2e` |
+| 1050 | 823 | 4.3 | `sha256:55c64ef797b2a9efce814bccb97348daf56c1493bbccf89d846e35020e8db195` |
+| 1050 | 1416 | 4.01 | `sha256:b4d3c12091fffa87cececea461f36e540ea7bfe57bad584c891071bb6f0d8d2a` |
