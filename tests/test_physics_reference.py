@@ -98,3 +98,21 @@ def test_bridge_unloads_and_only_the_in_plane_scalpel_gates(results):
     assert abs(run['firstThreeN'][2]) <= .01 * run['preN']
     assert results['B2 (a)']['gating']
     assert not results['B2 (b)']['gating']
+
+
+@pytest.mark.parametrize('bad, reached', [(1, True), (0, False)])
+def test_stack_requires_valid_solves_and_a_measured_bone_peak(monkeypatch, bad, reached):
+    """A plausible scalp trend cannot validate a missing bone comparison or a failed sensitivity solve."""
+    def stack(*, depth, overrides=None, drop=()):
+        scalp = (overrides or {}).get('scalp', {})
+        peak = scalp.get('youngPa', Q.physics_world.LAYER_PARAMETERS['scalp']['youngPa'][0])
+        return {'trace': [(1., peak)], 'events': [], 'deepestTipMm': 3. if 'tensileTearStrain' in scalp else 4.,
+                'unconvergedTicks': bad if drop else 0, 'interface': {'layerForceN': 0.}, 'capped': False,
+                'perLayer': {'3:bone': {'reached': reached, 'peakN': float(reached), 'plateau': {'repeatShare': 0.}}}}
+
+    monkeypatch.setattr(Q, 'a5_run', stack)
+    row = Q.a5_case()
+    assert row['status'] == NM and row['converged'] == (not bad)
+    assert not row['response']['materialSpecificByEventForce']
+    if not reached:
+        assert row['response']['attribution']['baseline']['bonePeakN'] is None

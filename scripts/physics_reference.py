@@ -767,30 +767,36 @@ def a1d_case(fast=False):
 
     by_speed = {v: run(v) for v in (speeds if not fast else [2.])}
     mid = by_speed[2.]
-    sens = {'E x0.8': run(2., scale=.8, retract=False)['peakInsertionN'],
-            'E x1.2': run(2., scale=1.2, retract=False)['peakInsertionN'],
-            'diameter x2': run(2., d=2 * diameter, retract=False)['peakInsertionN']}
-    runs = {'baseline': mid['peakInsertionN']}
+    sensitivity = {'E x0.8': run(2., scale=.8, retract=False),
+                   'E x1.2': run(2., scale=1.2, retract=False),
+                   'diameter x2': run(2., d=2 * diameter, retract=False)}
+    sens = {key: r['peakInsertionN'] for key, r in sensitivity.items()}
+    mesh = {'baseline': mid}
     if not fast:
-        runs['dt/2'] = run(2., rate=80., retract=False)['peakInsertionN']
-        runs['h/2'] = run(2., h=.25, retract=False)['peakInsertionN']
+        mesh['dt/2'] = run(2., rate=80., retract=False)
+        mesh['h/2'] = run(2., h=.25, retract=False)
+    runs = {key: r['peakInsertionN'] for key, r in mesh.items()}
+    bad = {key: r['unconvergedTicks'] for key, r in {**sensitivity, **mesh}.items()}
+    valid = not any(bad.values()) and all(r['unconvergedTicks'] == 0 for r in by_speed.values())
     monotonic = sens['E x0.8'] < mid['peakInsertionN'] < sens['E x1.2'] and sens['diameter x2'] > mid['peakInsertionN']
     retraction_ok = all(r['retractionMaxAbsN'] is not None and r['retractionMaxAbsN'] <= r['peakInsertionN']
                         for r in by_speed.values())
-    present = all(r['firstRupture'] is not None for r in by_speed.values())
+    present = valid and all(r['firstRupture'] is not None for r in by_speed.values())
     return record('A1d', metric='force-depth of a flat 1 mm needle in a cortex block (qualitative; NOT GATED)',
                   value=round(mid['peakInsertionN'], 6), gate='none (reference NOT MEASURED)', status=NM,
                   reason=(f'reference NOT MEASURED (no human brain puncture force-depth with stated geometry). '
-                          f'Responses present and material-specific: {present and monotonic}; first rupture at '
+                          f'All runs converged: {valid}. Responses present and material-specific: {present and monotonic}. '
+                          f'First rupture at '
                           + ', '.join(f'{v:g} mm/s {r["forceAtFirstRuptureN"]} N / {r["firstRupture"]["depthMm"] if r["firstRupture"] else None} mm'
                                       for v, r in by_speed.items())
                           + '; peak ' + ', '.join(f'{v:g} mm/s {r["peakInsertionN"]:.5f} N' for v, r in by_speed.items())
                           + '; '
-                          f'monotonic in E +/-20 % and diameter: {monotonic}; on retraction the push decays to zero and '
+                          f'monotonic in E +/-20 % and diameter: {monotonic}. Retraction bounded by peak: {retraction_ok}. '
                           f'the largest pull is ' + ', '.join(f'{v:g} mm/s {-min(0., r["retractionMinN"] or 0.):.5f} N'
                                                             for v, r in by_speed.items())
                           + ' (frictionless, non-adhesive contact: the Casanova friction stress is not represented)'),
                   response={'bySpeed': {f'{v:g} mm/s': r for v, r in by_speed.items()}, 'sensitivity': sens,
+                            'unconvergedTicks': bad,
                             'responsesPresentAndMaterialSpecific': bool(present and monotonic)},
                   reference=case['reference'],
                   resolution={'element_mm': .5, 'dt_s': 1 / 40., 'activeBoxHalf_mm': 4.,
@@ -803,7 +809,7 @@ def a1d_case(fast=False):
                               {'name': 'brain youngPa (grey)', 'value': brain_law()[0]['youngsModulusPa']['grey'],
                                'evidence': brain_law()[1]['youngsModulusPa.grey']}],
                   dispersion='NOT MEASURED', seconds=round(time.time() - t0, 1),
-                  converged=all(r['unconvergedTicks'] == 0 for r in by_speed.values()))
+                  converged=valid)
 
 
 STACK_CLASS = {'scalp skin': 'scalp', 'subcutis': 'scalp', 'tabula externa': 'bone', 'diploe': 'diploe',
@@ -878,8 +884,7 @@ def a5_run(*, h=.5, lateral=20., depth=25., speed=1., rate=40., overrides=None, 
 
 def a5_case(fast=False):
     t0 = time.time()
-    # The frozen probe stops on the skull's outer table (about 6.7 mm); past it the driver only presses at its cap,
-    # at about 1 s per tick, so the insertion is run to 9 mm instead of the frozen 25 mm.
+    # Repeat Q1's abbreviated stroke. Determine the deepest reached layer from this run.
     base = a5_run(depth=9.)
     scalp_e = physics_world.LAYER_PARAMETERS['scalp']['youngPa'][0]
     dura = physics_world.LAYER_PARAMETERS['dura']
@@ -900,18 +905,22 @@ def a5_case(fast=False):
         return {'scalpMeanN': round(float(np.mean([x[1] for x in seg])), 4) if seg else None,
                 'scalpPeakN': round(max((x[1] for x in seg), default=0.), 4), 'scalpRuptures': len(scalp),
                 'deepestTipMm': r['deepestTipMm'],
-                'bonePeakN': next((x['peakN'] for k2, x in r['perLayer'].items() if k2.endswith(':bone')), None)}
+                'unconvergedTicks': r['unconvergedTicks'],
+                'bonePeakN': next((x['peakN'] for k2, x in r['perLayer'].items()
+                                   if k2.endswith(':bone') and x['reached']), None)}
 
     attribution = {k: scalp_signature(v) for k, v in variants.items()}
     attribution['baseline'] = scalp_signature(base)
     scalp_plateau = [v['plateau'] for k, v in base['perLayer'].items() if 'scalp' in k]
     reached = [k for k, v in base['perLayer'].items() if v['reached']]
     a = attribution
-    common = (not fast and a['scalp removed']['scalpRuptures'] == 0
+    valid = all(x['unconvergedTicks'] == 0 for x in a.values())
+    common = (valid and not fast and a['scalp removed']['scalpRuptures'] == 0
               and a['scalp given the dura parameters']['deepestTipMm'] != a['baseline']['deepestTipMm']
               and all(x['plateau']['repeatShare'] in (None, 0.) for x in base['perLayer'].values()))
     # The manifest's attribution check: the layer's event force moves with its modulus, the other layers' do not.
-    by_event = bool(common and a['scalp E x0.8']['scalpPeakN'] < a['baseline']['scalpPeakN'] < a['scalp E x1.2']['scalpPeakN']
+    bone = all(a[k]['bonePeakN'] is not None for k in ('scalp E x0.8', 'baseline', 'scalp E x1.2') if k in a)
+    by_event = bool(common and bone and a['scalp E x0.8']['scalpPeakN'] < a['baseline']['scalpPeakN'] < a['scalp E x1.2']['scalpPeakN']
                     and abs(a['scalp E x0.8']['bonePeakN'] - a['baseline']['bonePeakN']) <= .01 * a['baseline']['bonePeakN']
                     and abs(a['scalp E x1.2']['bonePeakN'] - a['baseline']['bonePeakN']) <= .01 * a['baseline']['bonePeakN'])
     by_mean = bool(common and all(a[key]['scalpMeanN'] is not None for key in ('scalp E x0.8', 'baseline', 'scalp E x1.2'))
@@ -921,16 +930,10 @@ def a5_case(fast=False):
                   value=base['deepestTipMm'], gate='none (reference NOT MEASURED)', status=NM,
                   reason=(f'reference NOT MEASURED. The frozen non-rotating flat 2 mm probe at 1 mm/s reached '
                           f'{reached}; deepest tip {base["deepestTipMm"]} mm; driver cap reached: {base["capped"]} '
-                          f'(insertion run to 9 mm, not the frozen 25 mm: the probe stops on the outer table and only presses at the '
-                          f'driver cap beyond it; a non-rotating probe has no failure law in bone: bone fails only by rotary cutting or '
-                          f'the bending rule of a bridge between emptied cells, so skull breakthrough, dura and brain '
-                          f'are NOT REACHED by this probe). Responses present and material-specific (scalp): '
-                          f'{specific} by the manifest\'s event criterion (the scalp\'s peak reaction moves monotonically '
-                          f'with E +/-20 % while the bone\'s does not, removing the scalp removes its ruptures, the '
-                          f'dura\'s parameters on the scalp stop the probe elsewhere, no repeated force values within a '
-                          f'layer); {by_mean} by the stricter mean-reaction criterion (the puncture and tear sequence '
-                          f'may change the mean). The dura and brain are both active. Peak interface force '
-                          f'{base["interface"]["layerForceN"]:.6g} N.'),
+                          f'(commanded 9 mm of the frozen 25 mm). Unconverged baseline ticks: {base["unconvergedTicks"]}. '
+                          f'All runs converged: {valid}. Material specificity by scalp event and unchanged bone peak: '
+                          f'{specific}. Specificity by mean scalp force: {by_mean}. Events grouped by tip depth. '
+                          f'The dura and brain are active. Peak interface force {base["interface"]["layerForceN"]:.6g} N.'),
                   response={'baseline': {k: v for k, v in base.items() if k != 'trace'}, 'attribution': attribution,
                             'scalpPlateau': scalp_plateau,
                             'responsesPresentAndMaterialSpecific': bool(specific),
@@ -942,7 +945,7 @@ def a5_case(fast=False):
                   refinement={'keyOutput': 'scalp first rupture force', 'status': NR,
                               'note': 'not run: the qualitative stack has no gate; the constituent refinement is in '
                                       'A2a, A3, A2b and A1d'},
-                  dispersion='NOT MEASURED', seconds=round(time.time() - t0, 1), converged=base['unconvergedTicks'] == 0)
+                  dispersion='NOT MEASURED', seconds=round(time.time() - t0, 1), converged=valid)
 
 
 # =====================================================================================================================
