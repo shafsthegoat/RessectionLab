@@ -116,6 +116,7 @@ constexpr const char* FIELD_DEFORMATION = "deformation";
 
 struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
+    std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
     std::int32_t contactRounds = 24;  // at most six predictors, then settle the pressure set
@@ -218,13 +219,15 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 11;  // 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 12;  // 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
 
     std::string name() const override { return "soft"; }
-    std::uint32_t version() const override { return nonlinear_ ? VERSION : (params_.lawRevision == 1 ? 9 : 10); }
+    std::uint32_t version() const override {
+        return nonlinear_ ? 11 : params_.solverRevision >= 2 ? 12 : (params_.lawRevision == 1 ? 9 : 10);
+    }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void before_hands(World& world, double dt) override;
@@ -279,7 +282,8 @@ public:
     // false in ``ok`` where it does not converge to ``tolerance`` mm or leaves the active pieces.
     std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,
                               int iterations = 32, double tolerance = 1e-9) const;
-    std::vector<ElementStrain> strains(int region) const;
+    // S8: with ``only`` (ascending element ids), the strain of the other pieces is left at zero (gid and anchor set).
+    std::vector<ElementStrain> strains(int region, const std::vector<std::int64_t>* only = nullptr) const;
     bool contains_sample(int region, std::size_t piece, int x, int y, int z) const;
     // One simultaneous advance of every connected over-threshold zone, on the solved material.
     std::vector<std::pair<std::int64_t, int>> tear_front(int region, const MaterialGrid& grid) const;

@@ -40,7 +40,8 @@ CG, rounds, iterations, elements, pieces, nodes, active contacts, whether the re
 from that snapshot; ``--repeat N`` replays N times and reports the per-statistic medians.
 
 For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` selects soft revision 2, revision 2
-with Ogden brain, or revision 4 with Ogden brain, respectively. Each override also runs with a different worker count,
+with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8) declares the soft family's solver
+revision 2 (contact rounds decided by inexact solves) on the recorded baseline. Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
 
@@ -364,10 +365,13 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2'):
         raise ValueError('unknown law override')
     if original.ticks:
         raise ValueError('law override requires a zero-tick recording')
+    if override == 'solver-2':
+        original.soft.set_parameters({'solverRevision': 2})
+        return None, original.snapshot()
     if override == 'rotation':
         original.soft.set_parameters({'lawRevision': 2})
         return None, original.snapshot()
@@ -670,7 +674,7 @@ def main(argv=None):
     parser.add_argument('--restore-at', type=int, default=None,
                         help='--replay: snapshot after this tick and continue in a fresh world restored from it')
     parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers'),
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2'),
                         help='replay the zero-tick start under a different law, check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,

@@ -189,6 +189,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         globalPad_ = names.find(",cutting-global-pad,") != std::string::npos;
+        allStrains_ = names.find(",cutting-all-strains,") != std::string::npos;
     }
     materials_.assign(65536, CutMaterial());
     for (const auto& entry : scene_->label_table()) {
@@ -1378,7 +1379,8 @@ void Cutting::failure(World& world) {
         std::sort(under.begin(), under.end());
         under.erase(std::unique(under.begin(), under.end()), under.end());
         if (under.empty()) continue;
-        auto strains = soft->strains(region);
+        // S8: only the pieces under a row are read below (``cutting-all-strains``: every piece, as before).
+        auto strains = soft->strains(region, allStrains_ ? nullptr : &under);
         std::vector<Vec3> origins(strains.size());
         if (revision_ >= 6) {
             // A small indenter bends a piece. Opposite stretches can cancel in the centre

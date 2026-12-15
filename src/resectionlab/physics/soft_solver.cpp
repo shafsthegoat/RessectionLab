@@ -104,6 +104,7 @@ struct Level {
     std::vector<std::array<std::size_t, 2>> tasks[8];   // per colour: ranges of colorPieces (whole elements)
     // values
     std::vector<double> val;
+    std::vector<float> valf;                            // S8: the blocks rounded to float for the V-cycle (revision 2)
     std::vector<M3> dinv;
     std::vector<Mat24> A;                               // levels >= 1
     double hi = 1., lo = .1;
@@ -137,6 +138,7 @@ void run_level(const Level& L, Pool& pool, std::size_t tasks, F&& f) {
 
 struct Solver::Impl {
     hex8::Reference ref;
+    bool inCycle = false;   // S8: inside the preconditioner (products may read the float blocks)
     std::vector<Level> levels;
     std::array<Mat24, 8> refDev{}, refVol{};   // unit-modulus Galerkin projections of a child at each position
     bool ready = false;
@@ -427,17 +429,28 @@ struct Solver::Impl {
         // much cheaper vector loops. Never change a reduction's chunk boundaries.
         const bool split = !values.serialCoarseProducts && !values.reference && L.col.size() >= 4096;
         const std::size_t chunk = split ? 64 : NODE_CHUNK;
+        if (inCycle && !L.valf.empty()) {
+            product_of(L, L.valf.data(), b, x, use, chunk, split, pool, emit);
+            return;
+        }
+        product_of(L, L.val.data(), b, x, use, chunk, split, pool, emit);
+    }
+
+    // The rows of A x (or b - A x) from block values of type T, summed in double in the same order for either type.
+    template <class T, class Emit>
+    void product_of(const Level& L, const T* val, const double* b, const std::vector<double>& x, bool use,
+                    std::size_t chunk, bool split, Pool& pool, Emit& emit) const {
         const auto rows = [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * chunk);
             for (std::size_t n = t * chunk; n < end; ++n) {
                 double s0 = 0., s1 = 0., s2 = 0.;
                 for (auto k = L.ptr[n]; k < L.ptr[n + 1]; ++k) {
-                    const double* v = &L.val[9 * static_cast<std::size_t>(k)];
+                    const T* v = &val[9 * static_cast<std::size_t>(k)];
                     const std::size_t j = 3 * static_cast<std::size_t>(L.col[static_cast<std::size_t>(k)]);
                     const double x0 = x[j], x1 = x[j + 1], x2 = x[j + 2];
-                    s0 += v[0] * x0 + v[1] * x1 + v[2] * x2;
-                    s1 += v[3] * x0 + v[4] * x1 + v[5] * x2;
-                    s2 += v[6] * x0 + v[7] * x1 + v[8] * x2;
+                    s0 += double(v[0]) * x0 + double(v[1]) * x1 + double(v[2]) * x2;
+                    s1 += double(v[3]) * x0 + double(v[4]) * x1 + double(v[5]) * x2;
+                    s2 += double(v[6]) * x0 + double(v[7]) * x1 + double(v[8]) * x2;
                 }
                 if (b) {
                     s0 = b[3 * n] - s0;
@@ -1057,6 +1070,20 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly) {
     }
     for (std::size_t l = 0; l + 1 < I.levels.size(); ++l) I.bound(I.levels[l], pool);
     I.factor_coarsest(I.levels.back(), pool);
+    // S8: float copies of the non-coarsest levels' blocks for the V-cycle (the coarsest level is solved densely).
+    for (std::size_t l = 0; l < I.levels.size(); ++l) {
+        Level& L = I.levels[l];
+        if (!values.singleCycle || l + 1 == I.levels.size()) {
+            L.valf.clear();
+            continue;
+        }
+        L.valf.resize(L.val.size());
+        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
+            for (auto k = 9 * static_cast<std::size_t>(L.ptr[t * NODE_CHUNK]); k < 9 * static_cast<std::size_t>(L.ptr[end]); ++k)
+                L.valf[k] = static_cast<float>(L.val[k]);
+        });
+    }
 }
 
 void Solver::apply(const std::vector<double>& x, std::vector<double>& y, Pool& pool) const {
@@ -1128,7 +1155,8 @@ static void solve_fragment(const Level& L, const std::vector<std::int32_t>& node
 
 SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
-                          Pool& pool, const std::function<bool()>& restart, bool exactUnloaded) {
+                          Pool& pool, const std::function<bool()>& restart, bool exactUnloaded,
+                          const std::vector<double>* milestones, bool predictorRound) {
     auto& I = *impl_;
     SolveReport out;
     out.levels = static_cast<std::int32_t>(I.levels.size());
@@ -1261,12 +1289,20 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     // the contact rounds before resolving the pressure distribution. Also finish short solves
     // when already halfway to the residual target in digits: restarting them can amplify small
     // differences in a weakly constrained component. Neither choice changes the stopping test.
-    const bool predict = restart && !(I.levels.size() >= 5 && I.ref.volume <= 1.) &&
+    const bool predict = restart && predictorRound && !(I.levels.size() >= 5 && I.ref.volume <= 1.) &&
                          out.initialResidual > std::sqrt(tolerance);
+    // S8 (solver revision 2): in a round without the fixed-iteration predictor, the caller's test of its assumed
+    // contact set when the largest relative residual of the components first falls below each milestone.
+    std::size_t milestone = 0;
+    const bool milestoned = restart && milestones && !predict;
+    if (milestoned)
+        while (milestone < milestones->size() && !(out.initialResidual < (*milestones)[milestone])) ++milestone;
     const auto precondition = [&]() {
         // The V-cycle reads the fine RHS without modifying it.
         r.swap(L0.b);
+        I.inCycle = true;
         I.vcycle(0, pool);
+        I.inCycle = false;
         r.swap(L0.b);
     };
     if (any) {
@@ -1323,6 +1359,17 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
             // An intermediate iterate may already disprove the assumed contact set. Only the caller
             // can discard that system. A stable set always runs to the requested residual.
             if (predict && (iteration == 2 || iteration == 6 || iteration == 12) && restart()) break;
+            if (milestoned && milestone < milestones->size()) {
+                double worst = 0.;
+                for (std::size_t c = 0; c < C; ++c)
+                    if (present[c] && !direct[c]) worst = std::max(worst, res[c]);
+                bool crossed = false;
+                while (milestone < milestones->size() && worst < (*milestones)[milestone]) {
+                    ++milestone;
+                    crossed = true;
+                }
+                if (crossed && restart()) break;
+            }
             precondition();
             std::vector<double> rzNew;
             comp_sums(r, z, rzNew);

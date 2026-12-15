@@ -178,6 +178,7 @@ private:
     std::map<std::int64_t, double> peeled_;
     std::map<std::pair<std::uint16_t, std::uint16_t>, double> interfaces_;
     bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
+    bool allStrains_ = false;   // reference (S8): the failure test computes every piece's strain
     struct Point {
         std::int64_t cell = 0;
         int sub = 0;

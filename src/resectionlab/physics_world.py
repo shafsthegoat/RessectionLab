@@ -491,6 +491,7 @@ SLIDING_MATERIALS = ('bone', 'dura')
 # Units here are kPa. No SD of the simultaneous parameters was reported.
 OGDEN_1 = {'C': (1.43, -19.), 'CR': (.66, -24.3), 'BG': (.70, -18.7), 'CC': (.35, -25.3)}
 BRAIN_LAW_ENV = 'RESECTIONLAB_NATIVE_BRAIN_LAW'
+SOFT_SOLVER_ENV = 'RESECTIONLAB_NATIVE_SOFT_SOLVER'   # S8: '2' declares the soft family's solver revision 2
 
 
 def ogden_brain(region, labels):
@@ -566,6 +567,11 @@ def soft_input(engine):
     if regions and material_law == 'ogden-1':
         regions[0] = ogden_brain(regions[0], scene.regions)
     out = {'regions': regions + layer_regions(engine, set(soft))}
+    solver = os.environ.get(SOFT_SOLVER_ENV, '1')
+    if solver not in ('1', '2'):
+        raise ValueError(f'{SOFT_SOLVER_ENV} must be 1 or 2')
+    if solver == '2':   # absent for revision 1, so earlier scenes keep their digest
+        out['solverRevision'] = 2
     try:
         surface = pial._surface(scene)
     except (AttributeError, KeyError, ValueError):

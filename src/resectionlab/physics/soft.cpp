@@ -654,6 +654,9 @@ struct Soft::Impl {
     std::int64_t maxElements = 8000;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool serialCoarseProducts = false;
+    // Solver revision 2 without one of its parts (RESECTIONLAB_REFERENCE_PATHS=soft-solver2-exact-rounds: no deciding
+    // rounds; soft-solver2-double-cycle: the V-cycle in double precision), to measure each part alone.
+    bool exactRounds2 = false, doubleCycle2 = false;
     bool rowsAct = true;   // S5: rest under acting rows (RESECTIONLAB_REFERENCE_PATHS=soft-unheld-rest: S4's rule)
     // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
@@ -2136,6 +2139,7 @@ struct Soft::Impl {
                 values.serialCoarseProducts = serialCoarseProducts;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
+                values.singleCycle = params.solverRevision >= 2 && !ogden && !doubleCycle2;
                 values.previous = &R.u;
                 if (!ogden) for (std::size_t c = 0; c < anchored.size(); ++c) {
                     const auto& nodes = R.compNodes[c];
@@ -2180,7 +2184,13 @@ struct Soft::Impl {
                 };
                 std::function<bool()> restart;
                 constexpr int predictors = 6;
-                if (!ogden && !fullRounds && !R.contacts.empty() && round < predictors && round + 2 < params.contactRounds)
+                // S8, solver revision 2: every round up to DECIDING_ROUNDS tests its contact set as its residual falls
+                // through each decade (MILESTONES) and ends as soon as an iterate disproves it; the next round starts
+                // from that iterate. A round whose set survives runs on to the tolerance, and the step ends, as in
+                // revision 1, only on a solve converged to the tolerance whose set update(true) leaves unchanged.
+                const bool deciding = params.solverRevision >= 2 && !ogden && !exactRounds2;
+                if (!ogden && !fullRounds && !R.contacts.empty() && round + 2 < params.contactRounds &&
+                    round < (deciding ? DECIDING_ROUNDS : predictors))
                     restart = [&] { return update(false); };
                 // Globalise the fully solved Newton steps after the predictor budget is spent.
                 const auto from = round >= predictors ? x : std::vector<double>{};
@@ -2192,7 +2202,8 @@ struct Soft::Impl {
                     tol = std::max(params.tolerance, std::min(rep.residual, .1));
                 }
                 const auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, *pool, restart,
-                    params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty());
+                    params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty(), deciding ? &MILESTONES : nullptr,
+                    round < predictors);
                 rep.iterations = result.iterations;
                 rep.roundIterations.push_back(result.iterations);
                 rep.totalIterations += result.totalIterations;
@@ -2390,6 +2401,9 @@ struct Soft::Impl {
     // Static equilibrium under the body force: fixed-point passes of the static step with the rotations lagged, until
     // the largest change of a nodal displacement is at most 1e-6 of the largest displacement (or 1e-9 mm), at most
     // SETTLE_PASSES. Velocities end at zero; the region is then at rest until something acts on it.
+    // S8, solver revision 2: the rounds that may end early, and the relative residuals at which they test their set.
+    static constexpr int DECIDING_ROUNDS = 16;
+    static inline const std::vector<double> MILESTONES{1e-3};
     static constexpr int SETTLE_PASSES = 32;
     static constexpr double SETTLE_FLOOR_MM = 1e-9;   // below the solve's noise on a stiff layer's micrometre sag
     // REST (S4): tool rows that do not act leave a resting region at rest. A row acts when its warm-start flag is set
@@ -2985,6 +2999,9 @@ struct Soft::Impl {
 void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_t>& labels,
                       const std::vector<std::uint16_t>& declared) {
     (void)labels;
+    if (soft.solverRevision < 1 || soft.solverRevision > 2) invalid("solver revision");
+    if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
+        invalid("solver revision 2 is declared for the linear law only");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
     for (std::size_t r = 0; r < soft.regions.size(); ++r) {
         const auto& g = soft.regions[r];
@@ -3078,6 +3095,10 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
             w.u32(bits);
         }
     }
+    if (soft.solverRevision != 1) {   // S8: only a declared revision enters the digest
+        w.str("solverRevision");
+        w.u32(soft.solverRevision);
+    }
     w.end(mark);
 }
 
@@ -3111,7 +3132,10 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;
         impl_->rowsAct = names.find(",soft-unheld-rest,") == std::string::npos && !impl_->wakeRows;
         impl_->unrelaxedSettle = names.find(",soft-unrelaxed-settle,") != std::string::npos;
+        impl_->exactRounds2 = names.find(",soft-solver2-exact-rounds,") != std::string::npos;
+        impl_->doubleCycle2 = names.find(",soft-solver2-double-cycle,") != std::string::npos;
     }
+    params_.solverRevision = input->solverRevision;
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
         impl_->delayMs = std::clamp(std::atoi(delay), 0, 10000);
     const auto& affine = scene_->affine();
@@ -3210,10 +3234,12 @@ const SoftRegionInput& Soft::region_input(int region) const { return *region_at(
 
 void Soft::set_parameters(const SoftParameters& p) {
     if (p.lawRevision < 1 || p.lawRevision > 4) invalid("law revision");
+    if (p.solverRevision < 1 || p.solverRevision > 2 || (nonlinear_ && p.solverRevision != 1)) invalid("solver revision");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
     if ((p.lawRevision >= 4) != (params_.lawRevision >= 4)) Impl::layer_labels(impl_->regions, p.lawRevision >= 4);
+    // A rest state is a fixed point of either solver revision: changing only the solver keeps it.
     if (p.lawRevision != params_.lawRevision)
         for (auto& R : impl_->regions) R.atRest = R.restHeld = R.restAdopt = false;
     if (params_.maxElements != p.maxElements)
@@ -3728,16 +3754,20 @@ bool Soft::contains_sample(int region, std::size_t piece, int x, int y, int z) c
     return Impl::bit(R.pieces.at(piece).bits, Impl::local(R, x, y, z));
 }
 
-std::vector<ElementStrain> Soft::strains(int region) const {
+std::vector<ElementStrain> Soft::strains(int region, const std::vector<std::int64_t>* only) const {
     const auto& R = region_at(impl_->regions, region);
     std::vector<ElementStrain> out;
     double ul[24];
     for (std::size_t p = 0; p < R.pieces.size(); ++p) {
-        impl_->gather(R, R.pieces[p], R.u, ul);
-        const auto rot = hex8::rotation(R.ref, ul);
         ElementStrain s;
         s.gid = R.pieces[p].gid;
         s.anchor = R.pieces[p].anchor;
+        if (only && !std::binary_search(only->begin(), only->end(), s.gid)) {
+            out.push_back(s);
+            continue;
+        }
+        impl_->gather(R, R.pieces[p], R.u, ul);
+        const auto rot = hex8::rotation(R.ref, ul);
         s.strain = hex8::strain(R.ref, rot, ul);
         double lam[3];
         hex8::sym_eigen(s.strain, lam);
@@ -3977,6 +4007,7 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
 
 void Soft::save(Writer& w) const {
     if (version() >= 10) w.u32(params_.lawRevision);
+    if (version() >= 12) w.u32(params_.solverRevision);
     w.f64(params_.tolerance);
     w.u32(static_cast<std::uint32_t>(params_.maxIterations));
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
@@ -4075,8 +4106,11 @@ void Soft::load(Reader& r, std::uint32_t version) {
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
     params.lawRevision = version >= 10 ? r.u32() : 1;
-    if ((version == 11) != nonlinear_ || (version >= 10 && (params.lawRevision < (nonlinear_ ? 1u : 2u) || params.lawRevision > 4)))
+    if ((version == 11) != nonlinear_ ||
+        (version >= 10 && (params.lawRevision < (nonlinear_ || version >= 12 ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
+    params.solverRevision = version >= 12 ? r.u32() : 1;
+    if (params.solverRevision != (version >= 12 ? 2u : 1u)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
     params.contactRounds = static_cast<std::int32_t>(r.u32());

@@ -70,6 +70,7 @@ struct Values {
     bool reference = false;   // separate sparse products and row updates for differential tests
     bool serialCoarseProducts = false;  // S5 sparse product scheduling
     bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
+    bool singleCycle = false;   // S8 (solver revision 2): the V-cycle's sparse products read float copies of the blocks
 };
 
 struct SolveReport {
@@ -105,7 +106,8 @@ public:
     // solutions (same numbering), newest first.
     SolveReport solve(const std::vector<double>& b, std::vector<double>& x,
                       const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
-                      Pool& pool, const std::function<bool()>& restart = {}, bool exactUnloaded = false);
+                      Pool& pool, const std::function<bool()>& restart = {}, bool exactUnloaded = false,
+                      const std::vector<double>* milestones = nullptr, bool predictorRound = true);
 
     struct Impl;
 

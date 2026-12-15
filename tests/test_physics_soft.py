@@ -1146,7 +1146,7 @@ RESTORE_WINDOWS = [
 ]
 
 
-@pytest.mark.parametrize('solver', [1])
+@pytest.mark.parametrize('solver', [1, 2])
 @pytest.mark.parametrize('window', RESTORE_WINDOWS, ids=['cut', 'app'])
 def test_restore_at_every_tick_of_a_recorded_session(window, solver):
     """Each tick of the window taken three ways from the same archive: straight on; after restoring the world from its

@@ -51,6 +51,9 @@ struct PialSceneInput {
 struct SoftSceneInput {
     std::vector<SoftRegionInput> regions;
     PialSceneInput pial;
+    // S8: the declared solver revision new worlds start with (1: S5's contact rounds; 2: rounds decided by inexact
+    // solves, then one solve of the settled set to the tolerance). Absent (1) keeps the scene digest of earlier scenes.
+    std::uint32_t solverRevision = 1;
 };
 
 // Validation (throws std::invalid_argument) and the scene digest's bytes of the soft inputs (defined in soft.cpp).

@@ -560,6 +560,7 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
         if (r.contains("provenanceJson")) g.provenanceJson = r["provenanceJson"].cast<std::string>();
         soft.regions.push_back(std::move(g));
     }
+    if (d.contains("solverRevision")) soft.solverRevision = d["solverRevision"].cast<std::uint32_t>();
     if (d.contains("pialVertices") && !d["pialVertices"].is_none()) {
         auto v = py::array_t<std::uint32_t, py::array::c_style | py::array::forcecast>::ensure(d["pialVertices"]);
         auto x = py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(d["pialIjk"]);
@@ -1378,6 +1379,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["maxIterations"] = p.maxIterations;
                 d["contactRounds"] = p.contactRounds;
                 d["lawRevision"] = p.lawRevision;
+                d["solverRevision"] = p.solverRevision;
                 d["maxElements"] = p.maxElements;
                 d["workers"] = p.workers;
                 d["permuteTasks"] = p.permuteTasks;
@@ -1392,6 +1394,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "tolerance") p.tolerance = item.second.cast<double>();
                     else if (key == "maxIterations") p.maxIterations = item.second.cast<std::int32_t>();
                     else if (key == "lawRevision") p.lawRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "solverRevision") p.solverRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
                     else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
                     else if (key == "workers") p.workers = item.second.cast<std::int32_t>();
