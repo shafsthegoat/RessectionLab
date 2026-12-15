@@ -258,12 +258,18 @@ Contact::PlaneSet* Contact::planes_for(std::uint64_t owner, int region) {
 }
 
 void Contact::set_parameters(const ContactParameters& p) {
+    if (p.lawRevision < 1 || p.lawRevision > 2) invalid("law revision");
     if (!(p.stiffToleranceMm > 0. && p.stiffToleranceMm <= .1) || !(p.rowMarginMm >= 0.) || !(p.searchMarginMm > 0.) ||
         !(p.penaltyCoefficient > 0.) || p.rowBudget < 1 || !(p.recentreMm >= 0.) || !(p.regionHalfMm.x > 0.) ||
         !(p.regionHalfMm.y > 0.) || !(p.regionHalfMm.z > 0.) || !(p.planeToleranceMm >= 0.) ||
         !std::isfinite(p.rowMarginMm + p.searchMarginMm + p.penaltyCoefficient + p.recentreMm + p.regionHalfMm.x +
                        p.regionHalfMm.y + p.regionHalfMm.z + p.planeToleranceMm))
         invalid("parameters");
+    if (p.lawRevision != params_.lawRevision) {
+        scans_.clear();
+        rowCache_.clear();
+        planes_.clear();
+    }
     params_ = p;
 }
 
@@ -279,6 +285,7 @@ const std::vector<Contact::RowSource>& Contact::row_sources(int region) const {
 }
 
 void Contact::save(Writer& w) const {
+    if (version() >= 3) w.u32(params_.lawRevision);
     w.f64(params_.stiffToleranceMm);
     w.f64(params_.rowMarginMm);
     w.f64(params_.searchMarginMm);
@@ -316,8 +323,11 @@ void Contact::save(Writer& w) const {
 }
 
 void Contact::load(Reader& r, std::uint32_t version) {
-    if (version != VERSION && version != 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
+    if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
+    p.lawRevision = version >= 3 ? r.u32() : 1;
+    if (version >= 3 && p.lawRevision != 2)
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact law revision");
     p.stiffToleranceMm = r.f64();
     p.rowMarginMm = r.f64();
     p.searchMarginMm = r.f64();
@@ -789,6 +799,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         cells.push_back(cell);
         surface.push_back(m & ~(pa & ma & pb & mb & pc & mc));
         retainedBits.push_back(m);
+        if (params_.lawRevision >= 2) scan.faces.push_back({m & ~ma, m & ~pa, m & ~mb, m & ~pb, m & ~mc, m & ~pc});
             }
     scan.valid = true;
     if (cells.empty()) return;
@@ -818,18 +829,54 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
             if (best > reach) continue;
             // A cell the tool may overlap offers every retained sub-sample, so material the tool has gone past the
             // surface of still pushes back (a thin blade or wall the surface sub-samples slipped around does not tunnel).
-            take[n] = best < cell_reach + .5 ? retainedBits[n] : surface[n];
+            take[n] = best < cell_reach + .5 && (params_.lawRevision == 1 || !surface[n])
+                      ? retainedBits[n] : surface[n];
         }
     });
     std::vector<Vec3> rest;
     std::vector<std::int64_t> owner;
     std::vector<std::int32_t> subs;
+    std::vector<double> areas;
+    std::vector<Vec3> inward;
+    const auto& af = scene_->affine();
+    Vec3 edge[3];
+    double area[3];
+    Vec3 faceNormal[3];
+    for (int i = 0; i < 3; ++i) edge[i] = Vec3{af[i], af[4+i], af[8+i]} * (1. / GRID_N);
+    for (int i = 0; i < 3; ++i) {
+        const auto a = cross(edge[(i + 1) % 3], edge[(i + 2) % 3]);
+        area[i] = norm(a);
+        faceNormal[i] = unit(a) * (dot(a, edge[i]) > 0. ? 1. : -1.);
+    }
     std::vector<std::uint8_t> inner;   // an interior sub-sample: a row only while it lies inside the tool
     for (std::size_t n = 0; n < cells.size(); ++n) {
         const std::uint64_t bits = take[n];
         if (!bits) continue;
         for (int sub = 0; sub < GRID_SAMPLES; ++sub)
             if (bits >> sub & 1u) {
+                if (params_.lawRevision >= 2) {
+                    // An embedded solid still excludes material in a cell with no exposed face.
+                    // Interior samples are eligible only while inside (the S5 anti-tunnelling rule).
+                    if (!surface[n]) {
+                        rest.push_back(grid.sample_centre(cells[n], sub));
+                        owner.push_back(cells[n]);
+                        subs.push_back(6 * sub);
+                        areas.push_back(ds * ds);
+                        inward.push_back({});
+                        inner.push_back(true);
+                        continue;
+                    }
+                    for (int f = 0; f < 6; ++f) {
+                        if (!(scan.faces[n][f] >> sub & 1u)) continue;
+                        rest.push_back(grid.sample_centre(cells[n], sub) + edge[f / 2] * (f % 2 ? .5 : -.5));
+                        owner.push_back(cells[n]);
+                        subs.push_back(6 * sub + f);
+                        areas.push_back(area[f / 2]);
+                        inward.push_back(faceNormal[f / 2] * (f % 2 ? -1. : 1.));
+                        inner.push_back(false);
+                    }
+                    continue;
+                }
                 rest.push_back(grid.sample_centre(cells[n], sub));
                 owner.push_back(cells[n]);
                 subs.push_back(sub);
@@ -854,7 +901,18 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
             Vec3 normal;
             for (const auto& s : solids) {
                 Vec3 nn;
-                const double cl = clearance(s, deformed[n], &nn);
+                double cl;
+                // Small-sliding projection on a face normal to a solid's axis. Integrate
+                // the axial gap over the footprint, free of tangential tractions. A
+                // point near the rim stays on the face even on a deep first step.
+                if (!inward.empty() && !inner[n] && dot(inward[n], s.b - s.a) > (1. - 1e-12) * norm(s.b - s.a)) {
+                    nn = inward[n];
+                    const auto d = rest[n] - s.b;
+                    const auto radial = d - dot(d, nn) * nn;
+                    const auto disc = s.radius * s.radius - dot(radial, radial);
+                    if (disc < 0.) continue;
+                    cl = dot(deformed[n] - s.b, nn) - (s.tube ? 0. : std::sqrt(disc));
+                } else cl = clearance(s, deformed[n], &nn);
                 if (cl < best) {
                     best = cl;
                     normal = nn;
@@ -889,10 +947,10 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         row.rest = rest[n];
         row.normal = plane ? plane->normal : unit(normal);
         row.gap = best - dot(row.normal, deformed[n] - rest[n]);
-        row.stiffness = stiffness;
+        row.stiffness = areas.empty() ? stiffness : stiffness * areas[n] / (ds * ds);
         row.active = best < 0.;
         mine.push_back(row);
-        where.push_back({slot, owner[n], deformed[n], row.normal});
+        where.push_back({slot, owner[n], deformed[n], row.normal, 0, areas.empty() ? 0. : areas[n]});
         if (planes)
             planes->planes.push_back({owner[n], subs[n], row.normal, plane ? plane->offset : dot(row.normal, deformed[n]) - best});
     }
@@ -906,12 +964,13 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
             std::size_t b = a;
             ContactRow row;
             Vec3 normal, at;
-            double gap = 0.;
+            double gap = 0., patch = 0.;
             while (b < mine.size() && where[b].cell == where[a].cell) {
                 row.rest = row.rest + mine[b].rest;
                 normal = normal + mine[b].normal;
                 at = at + where[b].world;
                 gap += mine[b].gap + dot(mine[b].normal, where[b].world - mine[b].rest);   // the clearance
+                patch += where[b].area;
                 row.stiffness += mine[b].stiffness;
                 row.active = row.active || mine[b].active;
                 ++b;
@@ -922,7 +981,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
             row.normal = any_nonzero(normal) ? unit(normal) : mine[a].normal;
             row.gap = gap / count - dot(row.normal, at - row.rest);
             merged.push_back(row);
-            mergedWhere.push_back({slot, where[a].cell, at, row.normal});
+            mergedWhere.push_back({slot, where[a].cell, at, row.normal, 0, patch});
             a = b;
         }
         c.mergedRows += static_cast<std::int32_t>(mine.size() - merged.size());

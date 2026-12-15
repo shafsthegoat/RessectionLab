@@ -841,3 +841,28 @@ def test_instrument_numbers_include_numpy_float64():
     tool = dict(id='probe', couplingForceCapN=np.float64(.25), flag=True)
     scene = scene_of((2, 2, 2), tools=[tool])
     assert scene.instruments[0]['numbers'] == {'couplingForceCapN': .25}
+
+
+def test_projected_face_rows_keep_the_flat_punch_rim_and_restore():
+    scene = scene_of((24, 24, 16), cpe=1, tools=[dict(id='tool', toolShape=punch(2.))])
+    world = native.World(scene, hands(right=('tool', (12., 12., 17.))))
+    old = world.snapshot()
+    world.contact.set_parameters({'autoRegion': False, 'lawRevision': 2})
+    world.soft.set_parameters({'lawRevision': 2})
+    world.soft.declare('brain', (12., 12., 16.), (6., 6., 6.))
+    place(world, 'right', (12., 12., 15.))
+    for _ in range(3):
+        world.tick()
+    assert world.soft.report('brain')['converged']
+    assert world.soft.nodes('brain')['u'][:, 2].min() > -1.15
+    reaction = world.contact.hand('right')['softForceN']
+    assert np.linalg.norm(reaction[:2]) < 1e-9 and reaction[2] > 0.
+    checkpoint = world.snapshot()
+    world.tick()
+    digest = world.digest()
+    world.restore(old)
+    assert world.contact.parameters()['lawRevision'] == 1 and world.snapshot() == old
+    world.restore(checkpoint)
+    assert world.contact.parameters()['lawRevision'] == 2
+    world.tick()
+    assert world.digest() == digest

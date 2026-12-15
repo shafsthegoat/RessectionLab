@@ -1610,6 +1610,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 py::dict d;
                 d["stiffToleranceMm"] = p.stiffToleranceMm; d["rowMarginMm"] = p.rowMarginMm;
                 d["searchMarginMm"] = p.searchMarginMm; d["penaltyCoefficient"] = p.penaltyCoefficient;
+                d["lawRevision"] = p.lawRevision;
                 d["rowBudget"] = p.rowBudget; d["autoRegion"] = p.autoRegion;
                 d["regionHalfMm"] = vec_tuple(p.regionHalfMm); d["recentreMm"] = p.recentreMm;
                 d["planeToleranceMm"] = p.planeToleranceMm;
@@ -1623,6 +1624,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "rowMarginMm") p.rowMarginMm = item.second.cast<double>();
                     else if (key == "searchMarginMm") p.searchMarginMm = item.second.cast<double>();
                     else if (key == "penaltyCoefficient") p.penaltyCoefficient = item.second.cast<double>();
+                    else if (key == "lawRevision") p.lawRevision = item.second.cast<std::uint32_t>();
                     else if (key == "rowBudget") p.rowBudget = item.second.cast<std::int64_t>();
                     else if (key == "autoRegion") p.autoRegion = item.second.cast<bool>();
                     else if (key == "regionHalfMm") p.regionHalfMm = vec_of(item.second, "region half widths");

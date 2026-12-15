@@ -1148,7 +1148,7 @@ void Cutting::failure(World& world) {
             for (std::size_t i = 0; i < sources.size(); ++i) {
                 const auto& src = sources[i];
                 const auto& m = materials_[grid.label(src.cell)];
-                if (!m.punctures || !(forces[i] / area > m.punctureMPa)) continue;
+                if (!m.punctures || !(forces[i] / (src.area > 0. ? src.area : area) > m.punctureMPa)) continue;
                 // The samples of the row's cell along the tool's face: within one sub-sample of the tool solids.
                 const auto bits = grid.mask(src.cell);
                 std::vector<Vec3> rest;

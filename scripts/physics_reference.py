@@ -543,7 +543,8 @@ def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, regio
     import test_physics_contact as C
     nat = native()
     world = nat.World(scene, C.hands(right=('probe', (0., 0., start))), rate)
-    world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000})
+    world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000, 'lawRevision': 2})
+    world.contact.set_parameters({'lawRevision': 2})
     if region_half is None:
         world.contact.set_parameters({'autoRegion': False})
     else:
@@ -941,16 +942,20 @@ def indentation_block(fast=False):
         size = tuple(int(round(v / spacing)) for v in (48., 48., 32.))
         tool = dict(id='tool', toolShape=C.punch(a) if kind == 'flat' else C.sphere(a))
         scene = C.scene_of(size, spacing=spacing, cpe=cpe, tools=[tool])
-        top = 32. - spacing / 8.                 # the outermost sub-sample centres
+        top = 32.  # contact revision 2 integrates on exposed faces, half a sample above Q1's centres
         centre = np.array([24., 24., top])
         world = nat.World(scene, C.hands(right=('tool', centre + [0., 0., 1.])))
-        world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient})
-        world.soft.set_parameters({'maxElements': 40000, 'workers': WORKERS})
+        world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient, 'lawRevision': 2})
+        world.soft.set_parameters({'maxElements': 40000, 'workers': WORKERS, 'lawRevision': 2})
         world.soft.declare('brain', centre, (half, half, half))
         C.place(world, 'right', centre - [0., 0., d])
         previous, n, settled = None, 0, False
+        corrections = bad = 0
         for n in range(1, 61):
             world.tick()
+            report = world.soft.report('brain')
+            corrections += report['rotationIterations']
+            bad += not report['converged']
             force = world.contact.hand('right')['softForceN'][2]
             if previous is not None and abs(force - previous) < 1e-3 * abs(force):
                 settled = True
@@ -962,7 +967,9 @@ def indentation_block(fast=False):
                     else 4. / 3. * C.e_star() * math.sqrt(a) * depth ** 1.5)
         return dict(kind=kind, h=h, d=d, forceN=force, analyticN=analytic, errorPercent=pct(force, analytic),
                     ticks=n, elements=report['elements'], converged=bool(report['converged']), settled=settled,
-                    residual=report['residual'])
+                    residual=report['residual'], rotationIterations=corrections, unconvergedTicks=bad,
+                    activeRows=report['activeContacts'], mergedRows=world.contact.hand('right')['mergedRows'],
+                    minUzMm=float(world.soft.nodes('brain')['u'][:, 2].min()))
 
     hs = (2., 1.) if fast else (2., 1., .5)
     for kind in ('flat', 'sphere'):
@@ -972,29 +979,31 @@ def indentation_block(fast=False):
     table = {}
     for r in rows:
         table.setdefault((r['kind'], r['d']), {})[r['h']] = r['forceN']
+    valid = {(r['kind'], r['d'], r['h']): r['settled'] and r['converged'] for r in rows}
     changes = []
     for (kind, d), by in table.items():
         for a_, b_ in ((2., 1.), (1., .5)):
             if a_ in by and b_ in by:
                 changes.append({'kind': kind, 'depthMm': d, 'from_mm': a_, 'to_mm': b_,
-                                'changePercent': round(change(by[a_], by[b_]), 2)})
+                                'settled': valid[kind, d, a_] and valid[kind, d, b_],
+                                'changePercent': change(by[a_], by[b_])})
     limit = gates()['refine']
     passing = {}
     for c in changes:
-        passing.setdefault(c['to_mm'], []).append(c['changePercent'] <= limit)
+        passing.setdefault(c['to_mm'], []).append(c['settled'] and c['changePercent'] <= limit)
     return {'id': 'IND', 'caseId': 'contact-analytic-indentation (tests/test_physics_contact.py, not a manifest case)',
             'group': 'verification', 'role': 'numerical verification', 'referenceEvidence': 'analytic-exact',
             'metric': 'force error against the analytic flat punch (F = 2 a E* d) and Hertz (4/3 E* sqrt(R) d^1.5); '
                       'change under h -> h/2',
-            'rows': [{k: (round(v, 5) if isinstance(v, float) else v) for k, v in r.items()} for r in rows],
+            'rows': rows,
             'refinementChanges': changes,
-            'status': PASS if all(c['changePercent'] <= limit for c in changes) else FAIL,
+            'status': PASS if all(all(v) for v in passing.values()) else FAIL,
             'unsettled': [f'{r["kind"]} d {r["d"]} h {r["h"]}' for r in rows if not r['settled']],
             'reason': 'force not settled to 0.1 % within 60 ticks (not a result): '
                       + (', '.join(f'{r["kind"]} d {r["d"]} mm h {r["h"]} mm' for r in rows if not r['settled']) or 'none')
                       + '; refinement gate per pair of meshes (2 -> 1 mm, 1 -> 0.5 mm): ' + ', '.join(
                 f'{to:g} mm {"PASS" if all(v) else "FAIL"}' for to, v in sorted(passing.items(), reverse=True)),
-            'resolution': {'punchRadius_mm': a, 'activeBoxHalf_mm': half, 'dt_s': 1 / 40., 'penaltyCoefficient': 25.,
+            'resolution': {'softLawRevision': 2, 'contactLawRevision': 2, 'punchRadius_mm': a, 'activeBoxHalf_mm': half, 'dt_s': 1 / 40., 'penaltyCoefficient': 25.,
                            'solverTolerance': 1e-8, 'quasiStatic': 'elastic law without Prony: dt does not enter'},
             'gate': f'<= {limit} % change h -> h/2', 'value': max(c['changePercent'] for c in changes)}
 

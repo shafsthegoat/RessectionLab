@@ -26,6 +26,9 @@
 // where the hand's spring balances it along the reaction direction, with the tissue's measured secant stiffness K
 // (a damped admittance, gain k / (k + K)), and stops its advance where the reaction reaches the cap.
 //
+// Revision 2 integrates over exposed sub-cell faces at their physical centres, with their own areas.
+// A face perpendicular to the solid axis uses small-sliding normal projection onto the distal profile.
+// Oblique faces keep closest-point sliding. Cells with no exposed face keep S5 interior exclusion.
 // No rule names an instrument or a material: the inputs are the tool's solids (T1 capsules and exact tubes), the
 // grid's occupancy and owners, the soft regions and their solve, and the coupling parameters.
 #pragma once
@@ -60,6 +63,7 @@ struct Coupling {
 Coupling coupling_of(const InstrumentEntry* entry);
 
 struct ContactParameters {
+    std::uint32_t lawRevision = 1;
     double stiffToleranceMm = .05;    // sweep target for stiff penetration (the gate is 0.1 mm)
     double rowMarginMm = .5;          // soft rows for samples closer than this to a tool solid
     double searchMarginMm = 8.;       // rest-frame search radius of soft samples around the tool solids
@@ -115,11 +119,11 @@ struct HandContact {
 
 class Contact : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 2;   // 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 3;  // 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return VERSION; }
+    std::uint32_t version() const override { return params_.lawRevision == 1 ? 2 : VERSION; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
@@ -150,6 +154,7 @@ public:
         Vec3 world;                   // the sample's deformed position when the row was made
         Vec3 normal;                  // the row's normal
         std::uint64_t placedId = 0;   // a self-retained tool after exchange, slot is its last owner
+        double area = 0.;             // mm² of the quadrature patch (0 in the legacy point law)
     };
     const std::vector<RowSource>& row_sources(int region) const;
     // This tick's target of a hand's tool in place of its command (the cutting family's edge law, set by ``edges``
@@ -225,6 +230,7 @@ private:
         std::uint64_t gridRevision = 0;
         std::vector<std::int64_t> cells;
         std::vector<std::uint64_t> surface, retained;
+        std::vector<std::array<std::uint64_t, 6>> faces;
         std::vector<Vec3> centres;    // the cells' rest centres (RAS)
     };
     mutable std::map<std::pair<std::uint64_t, std::int32_t>, ScanCache> scans_;
