@@ -1330,6 +1330,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["name"] = g.name;
                 d["labels"] = g.labels;
                 d["youngPa"] = g.youngPa;
+                d["materialLaw"] = g.materialLaw;
+                if (g.ogden()) d["ogdenAlpha"] = g.ogdenAlpha;
                 d["poissonRatio"] = g.poissonRatio;
                 py::list prony;
                 for (const auto& [ratio, tau] : g.prony) prony.append(py::make_tuple(ratio, tau));

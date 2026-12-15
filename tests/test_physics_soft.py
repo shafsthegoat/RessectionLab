@@ -1084,7 +1084,8 @@ def test_ogden_newton_restore_and_invalid_trial():
     report = soft.report('brain')
     history = report['newtonResiduals']
     print('loaded block Newton residuals', history)
-    assert report['materialLaw'] == 'ogden-1'
+    assert report['materialLaw'] == soft.region_input('brain')['materialLaw'] == 'ogden-1'
+    assert soft.region_input('brain')['ogdenAlpha'] == [-19.]
     assert report['converged'] and report['residual'] <= 1e-8
     assert len(history) >= 3 and history[-1] / history[0] < 1e-8
     snapshot = world.snapshot()
@@ -1103,3 +1104,32 @@ def test_ogden_newton_restore_and_invalid_trial():
     assert np.array_equal(soft.nodes('brain')['u'], before)
     with pytest.raises(ValueError):
         coupon(size, alpha=0.)
+
+
+def test_ogden_rigid_rotation_and_material_history_are_objective():
+    edges = np.diag([1., 2., 1.5])
+    rest = native.hex8_reference(edges)['rest']
+    rotation = np.array([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]])
+    u = rest * [.03, -.01, .02]
+    memory = np.tile(np.diag([.1, -.1, 0.]), (8, 1, 1))
+
+    def force(displacement, z):
+        return native.hex8_ogden(edges, displacement, 1., -19., 100., z)[0]
+
+    assert np.linalg.norm(force(rest @ rotation - rest, memory * 0)) < 1e-12
+    assert np.allclose(force((rest + u) @ rotation - rest, memory), force(u, memory) @ rotation, atol=1e-12, rtol=0)
+
+
+def test_ogden_rest_is_exact_and_snapshots_are_scene_bound():
+    world, soft = coupon(alpha=-19., prony=PRONY)
+    declare_all(soft, (8, 8, 8))
+    tick(world)
+    u = soft.nodes('brain')['u']
+    assert np.array_equal(u, np.zeros_like(u))
+    tick(world, 20)
+    assert np.array_equal(soft.nodes('brain')['u'], u)
+    assert soft.report('brain')['rounds'] == 0
+    for alpha in (None, -18.7):
+        other, _ = coupon(alpha=alpha, prony=PRONY)
+        with pytest.raises(ValueError, match='another scene'):
+            other.restore(world.snapshot())

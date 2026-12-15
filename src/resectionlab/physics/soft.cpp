@@ -2042,7 +2042,7 @@ struct Soft::Impl {
             }
             return std::sqrt(norm2);
         };
-        bool valid = true;
+        bool valid = true, safeguard = false;
         const auto accept = [&](double norm) {
             rep.newtonResiduals.push_back(norm);
             rep.residual = scale > 0. ? norm / scale : norm;
@@ -2113,7 +2113,16 @@ struct Soft::Impl {
                 }
                 const double tSetup = now_ms();
                 softsolve::Values values;
-                if (ogden) values.tangent = &S.tangent;
+                if (ogden) {
+                    if (!safeguard) values.tangent = &S.tangent;
+                    else {
+                        // The Hessian of a compressed trial can be indefinite.
+                        // Use the undeformed tangent as a positive metric for
+                        // one descent direction. The residual and line search
+                        // always use the true stress and the same tolerance.
+                        std::fill(R.rot.begin(), R.rot.end(), M3{1.,0.,0.,0.,1.,0.,0.,0.,1.});
+                    }
+                }
                 values.spin = S.spin.empty() ? nullptr : &S.spin;
                 values.rot = &R.rot;
                 values.mu = &S.pmu;
@@ -2207,7 +2216,11 @@ struct Soft::Impl {
                 const double slope = std::inner_product(delta.begin(), delta.end(), residual.begin(), 0.);
                 rep.converged = false;
                 rep.residual = scale > 0. ? rep.newtonResiduals.back() / scale : rep.newtonResiduals.back();
-                if (!(slope > 0.) || !std::isfinite(slope)) break;
+                if (!(slope > 0.) || !std::isfinite(slope)) {
+                    if (safeguard) break;
+                    safeguard = true;
+                    continue;
+                }
                 // A contact kink may raise the residual norm while the potential
                 // still decreases. Accept a descending step before the first
                 // directional zero, or a reduction of the actual residual.
@@ -2230,8 +2243,9 @@ struct Soft::Impl {
                 if (!improved) {
                     x = from;
                     evaluate(false);
-                    break;
+                    if (safeguard) break;
                 }
+                safeguard = !improved;
                 continue;
             }
             if (params.lawRevision == 1 || statics || !rep.converged) break;
