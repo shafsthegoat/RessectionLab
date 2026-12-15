@@ -559,8 +559,8 @@ above the centre whichever way gravity points.
 old surface transmitted the dark floor with little added light off the lamp axis.
 For a native body with measured species the level shader keeps that transmission,
 tints it with the existing clear-fluid colour and adds a broad cool reflection
-scaled by view Fresnel and the non-blood fraction. Whole blood retains its
-red-cell extinction and backscatter. The scattered light fades with path length
+scaled by view Fresnel, lamp angle and the squared non-blood fraction. Whole blood
+retains its red-cell extinction and backscatter. The scattered light fades with path length
 at 0.24 per mm times blood fraction, so a deep pool is darker. These are
 illustrative display choices. The level, contact curve, film admission and
 species accounting stay unchanged. [Native tests](nativeWorld.test.mjs) cover
@@ -651,10 +651,11 @@ The model is unvalidated for injury. Colours have no clinical interpretation and
 - Its dose from 20 to 180 degree-seconds above 37 °C gives 0 to 1 only if the cell has spent time at or above 47 °C.
 - `coagulationV1` gives 0 below Ω = 1 and 0.5 to 1 from Ω = 1 to 3.
 
-A cropped two-channel texture interpolates bone and soft tissue separately at rest cell centres, with the tables
-using their inset bone clip points. Bone browns up to half strength and blackens above it. Soft tissue darkens
-and loses saturation over its existing finish, including the coagulated bed. Cells lose the tint when their
-published rows disappear. No field means no finish. Python episodes keep the teaching markers only.
+A cropped two-channel texture interpolates bone and soft tissue separately at rest cell centres, with additional
+bone samples 0.65 cell along either face normal to reach the retained material. Bone browns up to
+half strength and blackens above it. Soft tissue darkens and loses saturation over its existing finish,
+including the coagulated bed. Cells lose the tint when their published rows disappear.
+No field means no finish. Python episodes keep the teaching markers only.
 [Tests](nativeWorld.test.mjs) check the ramps, placement, separate channels and removal on Reset.
 
 ### Transport at a locally deformed cut

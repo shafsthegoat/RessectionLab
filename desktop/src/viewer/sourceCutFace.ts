@@ -195,7 +195,12 @@ export class NativeHeatFinish {
           vec3 uvw = (vHeatRest-uHeatOrigin+.5)/vec3(textureSize(uHeat,0));
           float tone = texture(uHeat,uvw).${bone ? 'g' : 'r'};
           ${bone ? `
-          vec3 brown = outgoingLight*vec3(.51,.212,.077);
+          // The table can lie just outside its labelled cells. Sample the retained side
+          // without choosing a voxel by nearest owner or assuming a winding.
+          vec3 face = cross(dFdx(vHeatRest),dFdy(vHeatRest));
+          vec3 stepUv = .65*face/max(length(face),1.e-10)/vec3(textureSize(uHeat,0));
+          tone = max(tone,.9*max(texture(uHeat,uvw+stepUv).g,texture(uHeat,uvw-stepUv).g));
+          vec3 brown = outgoingLight*vec3(.45,.22,.105);
           outgoingLight = mix(outgoingLight, brown, smoothstep(0.,.5,tone));
           outgoingLight = mix(outgoingLight, brown*vec3(.08,.14,.22), smoothstep(.5,1.,tone));` : `
           float grey = dot(outgoingLight,vec3(.2126,.7152,.0722));

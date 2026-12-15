@@ -104,7 +104,7 @@ export const LEVEL_INFLOW_SHARE=.85;
  * backscatter, attenuated further with optical path through a deep pool. */
 export function nativeLevelFinish(share:number) {
   const clear=1-share;
-  const mirror=new THREE.Color(CLEAR_POOL).multiplyScalar(4*clear);
+  const mirror=new THREE.Color(CLEAR_POOL).multiplyScalar(14*clear*clear);
   const floor=new THREE.Color(CLEAR_FLUID).lerp(new THREE.Color(1,1,1),share);
   return {mirror,floor,depthLoss:.24*share};
 }
@@ -486,7 +486,8 @@ function levelSurfaceMaterial(shared:Record<string,THREE.IUniform>,body:Record<s
         vec3 mirror=mix(vec3(${LEVEL_WALL_MIRROR.map(f3).join(',')}),vec3(uSurround),smoothstep(0.,${f3(LEVEL_WALL_MIRROR_MM)},dWall));
         #ifdef NATIVE_POOL
         // The broad reflection is visible even off the narrow lamp axis.
-        mirror+=uNativeMirror*mix(.35,1.,smoothstep(0.,${f3(LEVEL_WALL_MIRROR_MM)},dWall));
+        float broad=.8+.55*exp(-t*t/.045);
+        mirror+=uNativeMirror*broad*mix(.22,1.,smoothstep(0.,${f3(LEVEL_WALL_MIRROR_MM)},dWall));
         body*=exp(-uDepthLoss*path);
         #endif
         vec3 surround=shade*mirror*Fv;

@@ -1912,12 +1912,12 @@ export class OperativeSourceScene {
   }
   private bindNativeHeat() {
     if (!this.heatInputs) return;
-    // The tables can sit outside the labelled bone. Reuse their inset clip coordinates. Moving surfaces
-    // otherwise use the pose pass's rest attribute (aliased to position until the first displacement).
+    // sourceBoneVoxel can jump to a remote owner cell on a smooth table. Keep heat in continuous rest
+    // coordinates, aliased to position until the first displacement.
     const head = (mesh: THREE.Mesh) => {
       const g = mesh.geometry;
       const bone = mesh.name.endsWith(':bone') || mesh.name.endsWith(':skullInner') || mesh.name.endsWith(':skullOuter');
-      g.setAttribute('heatRest', g.getAttribute('sourceBoneVoxel') ?? g.getAttribute(REST_POSITION) ?? g.getAttribute('position'));
+      g.setAttribute('heatRest', g.getAttribute(REST_POSITION) ?? g.getAttribute('position'));
       this.heat.install(mesh.material as THREE.Material, bone, 'heatRest');
     };
     for (const name of ['skin', 'skullOuter', 'skullInner', 'dura'] as const) {
