@@ -572,6 +572,18 @@ and the cut walls whose vertices belong to a body's cells move rigidly with its 
 hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
 vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
 
+**Native displacement installation (A2).** The episode overlay snapshots the numeric key column once,
+before the decoder reuses its buffer. The head reader keeps rows belonging to intact head tissues and
+indexes each geometry by four-voxel bins of immutable rest positions. The current support includes the
+1.5-voxel halo for the normal stencil and all body cells. Previous support is restored in the same call,
+including all vertices on first use of an inherited patch. Only changed attributes need upload and
+pending ranges survive hidden frames. No triangles, displacement components or normal samples are removed.
+The [registered surface reader](acceptedSurfaceMotion.ts) uses the same keys on native identity rasters,
+building the 27-cell guard and residual only for stencils the displayed surfaces query. The raw signal
+reader needs only the unknown flag on that path. Raster transfers and attached vessels keep their full
+transport rules. [Sheet](nativeWorld.test.mjs) and [registered surface](acceptedSurfaceMotion.test.mjs)
+tests compare with the full calculation, including the restoration of positions and normals.
+
 **Deforming sheets.** Every other vertex of those sheets, edges and walls moves by the `deformation` field
 (RAS displacement of displaced cell centres), interpolated trilinearly over the eight cell centres around its rest
 position, counting only the cells of its own tissue (scalp for the skin and scalp walls, dura for the dura; a cell of

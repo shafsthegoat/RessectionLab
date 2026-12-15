@@ -2307,10 +2307,10 @@ export class VolumeRenderer {
       motion={...view,moved:view.moved.filter(([source])=>!bodySources.has(source))};
     }
     const fieldStart=performance.now();
-    const field=owner&&motion&&!motion.planarBladeManeuver&&(motion.moved.length||Object.keys(motion.deformation??{}).length)
+    const field=owner&&motion&&!motion.planarBladeManeuver&&(motion.moved.length||(motion.nativeWorldV1?!!motion.deformation:Object.keys(motion.deformation??{}).length))
       ?new AcceptedSurfaceMotion(motion,owner):null;
     if(view?.nativeWorldV1)measureEpisodeField('accepted-field-build',fieldStart,
-      {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision,rows:field?.cells.size});
+      {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision,rows:field?.rowCount});
     for(const layer of this.volume?.compartments??[]){
       const pair=this.surfaceGeometry?.get(layer.name);if(!pair)continue;
       const mesh=this.surfaces.get(layer.name),signal=mesh?.userData.corticalSignalEnabled;

@@ -197,12 +197,31 @@ export function applyMatrix(m:readonly number[],p:readonly number[]):Vec3{
   return [m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]];
 }
 
+// The view owns its rows, while the consumer buffers are reused on the next delivery. Share a
+// snapshot of just their numeric keys across the native sheet and registered surface readers.
+const rowKeys=new WeakMap<object,Int32Array>();
+export function indexNativeDisplacements(rows:object,keys:Int32Array,count:number){
+  rowKeys.set(rows,keys.slice(0,count));
+}
+export function displacementKeys(rows:object|undefined){
+  return rows ? rowKeys.get(rows)??Object.keys(rows).map(Number) : [];
+}
+
 /** The deformation field: cell -> RAS displacement of its centre (cells without a row are at rest). */
 export class NativeDeformation {
   readonly cells:Map<number,Vec3>;
   private readonly shape:readonly number[];
-  constructor(rows:Record<string,readonly number[]>|undefined,shape:readonly number[]){
-    this.shape=shape;this.cells=new Map();for(const [key,v] of Object.entries(rows??{}))this.cells.set(Number(key),[v[0],v[1],v[2]]);
+  readonly rowCount:number;
+  constructor(rows:Record<string,readonly number[]>|undefined,shape:readonly number[],include?:(cell:number)=>boolean){
+    this.shape=shape;
+    this.cells=new Map();
+    const keys=displacementKeys(rows);
+    this.rowCount=keys.length;
+    for(const cell of keys){
+      if(include&&!include(cell))continue;
+      const v=rows![cell];
+      this.cells.set(cell,[v[0],v[1],v[2]]);
+    }
   }
   get empty(){return this.cells.size===0;}
   /** The displacement at continuous voxel index p (cell centres at integers): trilinear over the eight centres. With
@@ -302,29 +321,94 @@ export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number
   const l=Math.hypot(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;
   return true;
 }
-/** Pose a geometry in place from its rest attributes (created from its current positions on first use). Returns the
- * number of vertices away from rest. A geometry that never moved keeps no rest copy. */
+// Bucket rest vertices once, including the seam vertices of newly clipped patches. A body can reach .75
+// cells from a centre, trilinear interpolation one, and the normal stencil another half cell.
+const sheetBin=(x:number)=>Math.floor(x/4);
+const sheetKey=(x:number,y:number,z:number)=>x+4096*(y+4096*z);
+interface SheetIndex {
+  rest:Float32Array;
+  normal?:Float32Array;
+  bins:Map<number,number[]>;
+  active:Set<number>;
+}
+const sheetIndices=new WeakMap<import('three').BufferGeometry,SheetIndex>();
+function sheetBins(pose:NativePose|null,tissue?: (cell:number)=>boolean){
+  const bins=new Set<number>();
+  if(!pose)return bins;
+  const [,ny,nz]=pose.shape;
+  function add(cell:number){
+    const [x,y,z]=ijkOf(cell,ny,nz);
+    for(let i=sheetBin(x-1.5);i<=sheetBin(x+1.5);i++)
+      for(let j=sheetBin(y-1.5);j<=sheetBin(y+1.5);j++)
+        for(let k=sheetBin(z-1.5);k<=sheetBin(z+1.5);k++)bins.add(sheetKey(i,j,k));
+  }
+  for(const cell of pose.cellBody.keys())add(cell);
+  if(tissue!==NO_TISSUE)for(const cell of pose.deformation.cells.keys())if(!tissue||tissue(cell))add(cell);
+  return bins;
+}
+
+/** Pose a geometry in place from its rest attributes (created from its current positions on first use).
+ * Evaluate all current support and restore prior support that left it, in the same installation. */
 export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:NativePose|null,make:(array:Float32Array)=>import('three').BufferAttribute,
   tissue?:(cell:number)=>boolean){
   const position=geometry.getAttribute('position'),normal=geometry.getAttribute('normal');
   if(!position)return 0;
+  const next=sheetBins(pose,tissue);
   let rest=geometry.getAttribute(REST_POSITION),restN=geometry.getAttribute(REST_NORMAL);
+  const inherited=!!rest;
   if(!rest){
-    if(!pose||(!pose.bodyBox&&!pose.deformBox))return 0;
+    if(!next.size)return 0;
     rest=make(Float32Array.from(position.array as Float32Array));geometry.setAttribute(REST_POSITION,rest);
     if(normal){restN=make(Float32Array.from(normal.array as Float32Array));geometry.setAttribute(REST_NORMAL,restN);}
   }
   const P=position.array as Float32Array,N=normal?.array as Float32Array|undefined,R=rest.array as Float32Array,RN=restN?.array as Float32Array|undefined;
-  const x=[0,0,0],n=[0,0,1],o=[0,0,0],on=[0,0,0];let moved=0;
-  for(let v=0;v<position.count;v++){
-    x[0]=R[3*v];x[1]=R[3*v+1];x[2]=R[3*v+2];
-    if(RN){n[0]=RN[3*v];n[1]=RN[3*v+1];n[2]=RN[3*v+2];}
-    const m=pose?poseVertex(pose,x,n,o,on,tissue):false;
-    if(m)moved++;
-    P[3*v]=m?o[0]:x[0];P[3*v+1]=m?o[1]:x[1];P[3*v+2]=m?o[2]:x[2];
-    if(N&&RN){N[3*v]=m?on[0]:n[0];N[3*v+1]=m?on[1]:n[1];N[3*v+2]=m?on[2]:n[2];}
+  let index=sheetIndices.get(geometry);
+  if(!index||index.rest!==R||index.normal!==RN){
+    const bins=new Map<number,number[]>();
+    for(let i=0;i<R.length;i+=3){
+      const key=sheetKey(sheetBin(R[i]),sheetBin(R[i+1]),sheetBin(R[i+2]));
+      let list=bins.get(key);
+      if(!list)bins.set(key,list=[]);
+      list.push(i);
+    }
+    // A new patch can inherit posed coordinates as well as rest attributes. Restore all of it once.
+    index={rest:R,normal:RN,bins,active:new Set(inherited?bins.keys():[])};
+    sheetIndices.set(geometry,index);
   }
-  position.needsUpdate=true;if(normal)normal.needsUpdate=true;
-  geometry.computeBoundingSphere();
+  const visit=index.active;
+  for(const key of next)visit.add(key);
+  index.active=next;
+  const x=[0,0,0],n=[0,0,1],o=[0,0,0],on=[0,0,0];
+  let moved=0,lo=P.length,hi=0;
+  for(const key of visit){
+    const list=index.bins.get(key);
+    if(!list)continue;
+    for(const i of list){
+      x[0]=R[i];x[1]=R[i+1];x[2]=R[i+2];
+      if(RN){n[0]=RN[i];n[1]=RN[i+1];n[2]=RN[i+2];}
+      const m=pose&&next.has(key)&&poseVertex(pose,x,n,o,on,tissue);
+      if(m)moved++;
+      for(let j=0;j<3;j++){
+        const p=Math.fround(m?o[j]:x[j]),q=Math.fround(m?on[j]:n[j]);
+        if(Object.is(P[i+j],p)&&(!N||!RN||Object.is(N[i+j],q)))continue;
+        P[i+j]=p;
+        if(N&&RN)N[i+j]=q;
+        lo=Math.min(lo,i);hi=Math.max(hi,i+3);
+      }
+    }
+  }
+  if(hi>lo){
+    // Include pending writes on an invisible sheet until Three uploads it.
+    for(const attr of [position,normal]){
+      if(!attr)continue;
+      if('addUpdateRange' in attr){
+        for(const r of attr.updateRanges){lo=Math.min(lo,r.start);hi=Math.max(hi,r.start+r.count);}
+        attr.clearUpdateRanges();
+        attr.addUpdateRange(lo,hi-lo);
+      }
+      attr.needsUpdate=true;
+    }
+    geometry.computeBoundingSphere();
+  }
   return moved;
 }

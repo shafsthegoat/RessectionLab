@@ -242,3 +242,33 @@ test('native deformation: a sheet on its tissue\'s surface takes the full displa
   const partly = new NativeDeformation(rows, shape).at([4.5, 4.5, 5.5], [0, 0, 0], scalp);
   assert.ok(Math.abs(partly[2] - 3) < 1e-12);   // three of its four scalp neighbours lifted
 });
+
+import {poseVertex} from './nativeWorld.ts';
+
+test('native sheet bins match the full pose at seams, with changed support, a clipped patch and a reset', () => {
+  const points = [];
+  for (let x = -.25; x < 16; x += .5) for (let y = .5; y < 16; y += .5) points.push([x,y,4.125]);
+  const normal = [0,0,1];
+  let g = sheet(points, normal);
+  for (const x of [3,4,4,12,0,null]) {
+    const rows = {}, eligible = id => Math.floor(id / N) % N !== 5;
+    if (x !== null) for (let y = 3; y <= 6; y++) rows[(x*N+y)*N+4] = [.25,y/100,x/5];
+    const field = new NativeDeformation(rows, shape, eligible);
+    const pose = field.empty ? null : nativePose(shape, affine, field, new Map(), new Map(), new Map());
+    const reference = nativePose(shape, affine, new NativeDeformation(rows, shape), new Map(), new Map(), new Map());
+    const expected = [], normals = [];
+    let moved = 0;
+    for (const p of points) {
+      const a = [], n = [];
+      if (poseVertex(reference,p,normal,a,n,eligible)) moved++;
+      expected.push(...a);
+      normals.push(...n);
+    }
+    const version = g.attributes.position.version;
+    assert.equal(poseNativeGeometry(g,pose,attribute,eligible),moved);
+    assert.deepEqual(g.attributes.position.array,Float32Array.from(expected));
+    assert.deepEqual(g.attributes.normal.array,Float32Array.from(normals));
+    if (x === 4 && version === 2) assert.equal(g.attributes.position.version,version);
+    if (x === 12) g = g.clone(); // inherits both posed and rest coordinates
+  }
+});

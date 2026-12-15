@@ -1841,11 +1841,18 @@ export class OperativeSourceScene {
     this.nativePoseView = view;
     const sheets = (['skin', 'skullOuter', 'skullInner', 'dura'] as const).map(name => this.headPiece(name)?.mesh).filter((m): m is THREE.Mesh => !!m);
     const meshes = [...sheets, ...this.headPatches.map(p => p.patch), ...[...this.headWalls.values()].map(w => w.piece.mesh)];
-    const key = [view.deformation, view.rigidBodies, view.detachedCells, ...meshes.map(m => m.geometry)];
+    const key = [view.deformation, view.rigidBodies, view.detachedCells, view.removed, this.owner, view.scene.regions, ...meshes.map(m => m.geometry)];
     if (key.length === this.nativePoseKey.length && key.every((k, i) => k === this.nativePoseKey[i])) return;
     this.nativePoseKey = key;
     const started = performance.now();
-    const deformation = new NativeDeformation(view.deformation as Record<string, number[]> | undefined, this.shape);
+    const kinds = new Map<number, string | undefined>(view.scene.regions.map(r => [r.id, headKind(r)]));
+    const removed = new Set(view.removed ?? []), owner = this.owner;
+    // Cortex displacements cannot contribute to the scalp or dura stencil. Cells at rest still count
+    // in its denominator through the tissue predicate below.
+    const deformation = new NativeDeformation(view.deformation, this.shape, cell => {
+      const kind = owner && kinds.get(owner[cell]);
+      return !!kind && kind !== 'bone' && !removed.has(cell);
+    });
     const trace = {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision};
     measureEpisodeField('native-deformation', started, {...trace,rows:deformation.cells.size});
     const bodyStart = performance.now();
@@ -1865,8 +1872,6 @@ export class OperativeSourceScene {
     const pose: NativePose | null = deformation.empty && !cells.size ? null : nativePose(this.shape, this.affine, deformation, poses, cells, rest);
     // Each sheet deforms with its own tissue's cells (scalp or dura; bone only moves with a body), never across a
     // removed cell. The sheet edge and the wall rim of one tissue use the same rule, so they stay welded.
-    const kinds = new Map<number, string | undefined>(view.scene.regions.map(r => [r.id, headKind(r)]));
-    const removed = new Set(view.removed ?? []), owner = this.owner;
     const tissue = (kind: string | undefined) => kind === 'bone' || !kind || !owner ? NO_TISSUE
       : (cell: number) => kinds.get(owner[cell]) === kind && !removed.has(cell);
     const sheetKind = (name: string) => name.endsWith(':skin') ? 'scalp' : name.endsWith(':dura') ? 'dura' : 'bone';
@@ -1885,7 +1890,7 @@ export class OperativeSourceScene {
       if (n) mesh.frustumCulled = false;
     }
     measureEpisodeField('native-sheets', sheetStart, {...trace,rows:moved});
-    this.nativePoseStats = {posedVertices: moved, bodies: poses.size, deformedCells: deformation.cells.size, poseMs: performance.now() - started};
+    this.nativePoseStats = {posedVertices: moved, bodies: poses.size, deformedCells: deformation.rowCount, poseMs: performance.now() - started};
   }
   /** The wall field's raw rows of a native view, for rest centres (retained masks), when the view still holds them. */
   private nativeWallRows(view: SurgicalView) {

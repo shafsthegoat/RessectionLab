@@ -163,3 +163,35 @@ test('route morph normals stay perpendicular to deformed tangents across interme
     close(p.clone().addScaledVector(vec(g.morphAttributes.position[0],0),t),deform(p,t));
   }
 });
+
+import {indexNativeDisplacements} from './nativeWorld.ts';
+
+test('native sparse residuals preserve positions, cofactors and registered signal through guard changes and reset',()=>{
+  const owner=storage(Uint16Array),mask=storage(Uint8Array),points=[];
+  owner.fill(1);
+  owner[id(4,4,4)]=2;
+  for(let i=0;i<owner.length;i++)mask[i]=Number(i%4===0);
+  for(let x=-.5;x<=11.5;x+=.5)for(let y=0;y<=11;y+=.75)points.push([x,y,4.25]);
+  const cases=[false,true].flatMap(registered=>[false,true].map(move=>({registered,move,slow:geometry(points),fast:geometry(points)})));
+  for(const centre of [4,5,8,11,0,null]){
+    const rows={};
+    if(centre!==null)for(let x=Math.max(0,centre-1);x<=Math.min(11,centre+1);x++)
+      for(let y=0;y<=11;y++)rows[id(x,y,4)]=y===1?[0,0,0]:y===2?[3,0,0]:[.1,.15,x/25];
+    const input=view(rows);
+    if(centre===5)input.removed=[id(4,4,4)];
+    const keys=Int32Array.from([...Object.keys(rows),12345]);
+    indexNativeDisplacements(rows,keys,keys.length-1);
+    keys.fill(-1);
+    const fast=new AcceptedSurfaceMotion({...input,nativeWorldV1:{}},owner),slow=new AcceptedSurfaceMotion(input,owner);
+    assert.equal(fast.rowCount,slow.cells.size);
+    assert.deepEqual(fast.buckets,slow.buckets);
+    for(const pair of cases){
+      applyAcceptedSurfaceMotion(pair.slow,slow,mask,pair.move,pair.registered);
+      applyAcceptedSurfaceMotion(pair.fast,fast,mask,pair.move,pair.registered);
+      for(const attr of ['position','normal','corticalUnknown','corticalRestOffset'])
+        assert.deepEqual(pair.fast.attributes[attr]?.array,pair.slow.attributes[attr]?.array);
+      assert.deepEqual(pair.fast.boundingBox,pair.slow.boundingBox);
+      assert.deepEqual(pair.fast.boundingSphere,pair.slow.boundingSphere);
+    }
+  }
+});

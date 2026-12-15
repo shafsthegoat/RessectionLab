@@ -7676,6 +7676,17 @@ For the two slow inputs, mailbox to tick took 58–100 ms, tick 30–68, effect 
 FIELD to apply 2–8, ready to frame start 74–77, frame CPU 5 and fence 10–12.
 The last two rows of the table cover all frames/tasks during those waits, including unrelated work.
 
+**Native displacement application**
+
+In that baseline 983 head poses moved between one and 489 vertices per pose but scanned every sheet,
+including both bone surfaces. The head pass took 13.44 s and the independent registered-surface
+pass 11.23 s of 33.08 s installing views. The [native viewer](../desktop/src/viewer/README.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2)
+now shares the numeric displacement keys between these passes, restores disappearing support and
+visits head bins with a full normal stencil. Registered surfaces evaluate residuals on demand.
+The native sheet test checks every float32 position and normal against a full pass across seams,
+changes of support, inherited geometry and reset. The registered-surface test compares all displayed
+attributes and bounds with the ordinary path through a changing rigid guard and removal ledger.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

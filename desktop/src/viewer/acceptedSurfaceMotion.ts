@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {displacementKeys} from './nativeWorld.ts';
 import type {SurgicalView} from '../surgical-types';
 import type {Point3,Shape3} from './coordinates';
 import {sameArray,sameFieldEntries,sameSurgicalGrid} from './surgicalDisplayInputs.ts';
@@ -55,6 +56,11 @@ export class AcceptedSurfaceMotion {
   readonly voxelToWorldLinear:THREE.Matrix3;
   readonly reportVesselMotion:boolean;
   private hasRasterTransport=false;
+  private resolveRest?:(id:number)=>Cell|undefined;
+  private restRows=0;
+  get rowCount(){return this.resolveRest?this.restRows:this.cells.size;}
+  get nativeRest(){return !!this.resolveRest;}
+  private cell(id:number){return this.resolveRest?this.resolveRest(id):this.cells.get(id);}
   constructor(view:SurgicalView,owner:Uint16Array){
     this.shape=view.scene.shape;
     this.reportVesselMotion=view.physics?.brain?.assignment?.vesselMotionModel==='retained-source-segments-v1';
@@ -77,16 +83,13 @@ export class AcceptedSurfaceMotion {
       if(!guard||guard.labels!==labels||guard.shape!==shape.join(',')){
         guard={labels,shape:shape.join(','),fixed:new Map()};guards.set(owner,guard);
       }
-      for(const key in view.deformation){
-        const id=+key;
-        if(cleared.has(id)||!owner[id])continue;
-        const delta=view.deformation[id];if(!delta.some(Boolean))continue;
-        const x=Math.floor(id/(ny*nz)),y=Math.floor(id/nz)%ny,z=id%nz;
+      const fixedGuard=guard.fixed;
+      const residualAt=(id:number,x:number,y:number,z:number,delta:Point3)=>{
         let residual=zero;
         if(soft.has(owner[id])){
           vector.set(...delta).applyMatrix3(inverse);
           if(Math.max(Math.abs(vector.x),Math.abs(vector.y),Math.abs(vector.z))<=.500001){
-            let nearby=guard.fixed.get(id);
+            let nearby=fixedGuard.get(id);
             if(nearby===undefined){
               nearby=[];
               for(let a=Math.max(0,x-1);a<=Math.min(nx-1,x+1);a++)
@@ -95,12 +98,50 @@ export class AcceptedSurfaceMotion {
                     const i=(a*ny+b)*nz+c;
                     if(owner[i]&&!soft.has(owner[i]))nearby.push(i);
                   }
-              guard.fixed.set(id,nearby.length?nearby:null);
+              fixedGuard.set(id,nearby.length?nearby:null);
             }
             if(!nearby||nearby.every(i=>cleared.has(i)))residual=vector.toArray();
           }
         }
-        this.cells.set(id,{shift:zero,residual,ambiguous:false});
+        return {shift:zero,residual,ambiguous:false};
+      };
+      if(view.nativeWorldV1){
+        // The sparse field includes the whole volume. Resolve the guard and RAS transform only
+        // for cells in the displayed stencils. The cache belongs to this one immutable view.
+        const rows=view.deformation;
+        this.resolveRest=id=>{
+          const delta=rows?.[id];
+          if(!delta||!owner[id]||cleared.has(id))return;
+          let cell=this.cells.get(id);
+          if(!cell){
+            if(!(delta[0]||delta[1]||delta[2]))return;
+            cell=residualAt(id,Math.floor(id/(ny*nz)),Math.floor(id/nz)%ny,id%nz,delta);
+            this.cells.set(id,cell);
+          }
+          return cell;
+        };
+        const keys=displacementKeys(rows);
+        for(let i=0;i<keys.length;i++){
+          const id=keys[i],delta=rows![id];
+          if(!owner[id]||cleared.has(id)||!(delta[0]||delta[1]||delta[2]))continue;
+          this.restRows++;
+          const x=Math.floor(id/(ny*nz)),y=Math.floor(id/nz)%ny,z=id%nz;
+          this.bounds.expandByPoint(vector.set(x,y,z));
+          // Duplicate corners in the same bucket have identical support.
+          for(let a=Math.floor((x-1)/bucketSize);a<=Math.floor((x+1)/bucketSize);a++)
+            for(let b=Math.floor((y-1)/bucketSize);b<=Math.floor((y+1)/bucketSize);b++)
+              for(let c=Math.floor((z-1)/bucketSize);c<=Math.floor((z+1)/bucketSize);c++)
+                this.buckets.add(bucket(a*bucketSize,b*bucketSize,c*bucketSize,shape));
+        }
+        this.bounds.expandByScalar(1);
+        return;
+      }
+      for(const key in view.deformation){
+        const id=+key;
+        if(cleared.has(id)||!owner[id])continue;
+        const delta=view.deformation[id];if(!delta.some(Boolean))continue;
+        const x=Math.floor(id/(ny*nz)),y=Math.floor(id/nz)%ny,z=id%nz;
+        this.cells.set(id,residualAt(id,x,y,z,delta));
         this.bounds.expandByPoint(vector.set(x,y,z));
         for(let a=x-1;a<=x+1;a+=2)for(let b=y-1;b<=y+1;b+=2)for(let c=z-1;c<=z+1;c+=2)this.buckets.add(bucket(a,b,c,shape));
       }
@@ -150,7 +191,7 @@ export class AcceptedSurfaceMotion {
   }
   /** Allocation-free version of the same C1 stencil for an unmoved
    * raster. All reverse mappings are identity and only residuals vary. */
-  sampleRest(p:Point3,mask:Uint8Array,out:Point3,g:Float64Array){
+  sampleRest(p:Point3,mask:Uint8Array,out:Point3,g:Float64Array,onlyUnknown=false){
     const [x,y,z]=p,ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
     const tx=x-ix,ty=y-iy,tz=z-iz;
     const hx=tx*tx*(3-2*tx),hy=ty*ty*(3-2*ty),hz=tz*tz*(3-2*tz);
@@ -163,9 +204,14 @@ export class AcceptedSurfaceMotion {
       const wx=a?hx:1-hx,wy=b?hy:1-hy,wz=c?hz:1-hz,w=wx*wy*wz;
       if(!w)continue;
       const id=((ix+a)*ny+iy+b)*nz+iz+c;
-      if(mask[id])mapped=true;
-      const cell=this.cells.get(id);if(!cell)continue;
+      if(mask[id]){
+        if(onlyUnknown)return false;
+        mapped=true;
+      }
+      if(onlyUnknown&&affected)continue;
+      const cell=this.cell(id);if(!cell)continue;
       affected=true;
+      if(onlyUnknown)continue;
       for(let j=0;j<3;j++){
         const d=cell.residual[j];
         out[j]+=w*d;
@@ -193,7 +239,7 @@ export class AcceptedSurfaceMotion {
       if(x<0||x>=shape[0]||y<0||y>=shape[1]||z<0||z>=shape[2])continue;
       const wx=dx?h[0]:1-h[0],wy=dy?h[1]:1-h[1],wz=dz?h[2]:1-h[2],weight=wx*wy*wz;
       if(!weight)continue;
-      const id=index(x,y,z,shape),cell=this.cells.get(id);
+      const id=index(x,y,z,shape),cell=this.cell(id);
       if(mask[id]){
         const gridShift=cell?.shift??zero;
         if(cell?.ambiguous||mapped?.some((v,j)=>v!==gridShift[j]))ambiguous=true;
@@ -234,7 +280,7 @@ export class AcceptedSurfaceMotion {
           for(let z=Math.max(0,base[2]-1);z<=Math.min(shape[2]-1,Math.ceil(position[2])+1);z++){
             const id=index(x,y,z,shape);
             if(!mask[id])continue;
-            const neighbor=this.cells.get(id);
+            const neighbor=this.cell(id);
             if(neighbor?.ambiguous||mapped.some((v,j)=>v!==(neighbor?.shift[j]??0))){ambiguous=true;break;}
           }
     }
@@ -262,7 +308,7 @@ export function acceptedVesselSurfaceMotion(geometry:THREE.BufferGeometry){
 export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:AcceptedSurfaceMotion|null,
   mask:Uint8Array,moveGeometry:boolean,registered:boolean,vesselRegion?:number){
   let state=states.get(geometry);
-  if(!field?.cells.size)field=null;
+  if(!field?.rowCount)field=null;
   if((!state&&!field)||state?.field===field)return;
   if(!state){
     const base=attr(geometry,'position');if(!base)return;
@@ -284,14 +330,14 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
   }
   const old=state.changed;state.changed=[];state.field=field;
   state.vesselMotion=undefined;
-  if(field){
+  if(field&&(!field.nativeRest||moveGeometry||registered)){
     const n=new THREE.Vector3(),matrix=new THREE.Matrix3(),offset=new THREE.Vector3();
     let movedVertices=0,maxSubvoxelVertexOffsetMm=0;
     const direct=field.identityRaster&&vesselRegion===undefined;
     const p:Point3=[0,0,0],scratch={shift:[0,0,0] as Point3,gradient:new Float64Array(9),sourceShift:zero,ambiguous:false};
     for(const key of field.buckets)for(const i of state.buckets.get(key)??[]){
       p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);
-      if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient);
+      if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient,field.nativeRest&&!moveGeometry);
       const {shift,gradient:g,sourceShift,ambiguous}=direct?scratch:field.sample(p,mask,registered,vesselRegion);
       const deform=moveGeometry&&(shift.some(Boolean)||g.some(Boolean));
       if(!deform&&!(registered&&(ambiguous||sourceShift.some(Boolean))))continue;
