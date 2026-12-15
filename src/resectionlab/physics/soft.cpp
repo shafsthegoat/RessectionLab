@@ -46,7 +46,8 @@ struct Piece {
     std::int32_t slot = -1;
     std::vector<std::pair<int, std::int32_t>> links;   // (positive axis, neighbour slot)
     unsigned farFaces = 0, slidingFaces = 0, tiedFaces = 0;
-    std::vector<double> z;            // branches x 24
+    double alpha = 0.;
+    std::vector<double> z;            // branches x (24 corner displacements or 8 x 9 material stresses)
 };
 
 struct Embedding {
@@ -343,6 +344,12 @@ struct Soft::Impl {
         }
         p.stiffness = stiffness;
         p.mu = (p.count ? mu_sum / static_cast<double>(p.count) : 0.) * stiffness;
+        if (R.in->ogden()) {
+            // One effective exponent per piece, volume average on mixed-label elements.
+            p.alpha = 0.;
+            for (const auto& l : p.labels) p.alpha += R.in->ogdenAlpha[l.slot] * l.count;
+            p.alpha /= p.count;
+        }
         p.kappa = hex8::lame_to_bulk(p.mu, R.in->poissonRatio);
         mass(R, p);
     }
@@ -730,7 +737,7 @@ struct Soft::Impl {
                 if (entering) {
                     measure(R, p);
                     p.nodes.fill(-1);
-                    p.z.assign(R.ratios.size() * 24, 0.);
+                    p.z.assign(R.in->memorySize(), 0.);
                     continue;
                 }
                 auto parent = std::find_if(range.first, range.second, [&](const Piece& old) { return bit(old.bits, p.anchor); });
@@ -834,7 +841,7 @@ struct Soft::Impl {
 
     // Replace the pieces, carrying u, v and the Prony memories by parent piece (the old piece that held the anchor).
     void install(Region& R, const MaterialGrid& grid, std::vector<Piece> next) {
-        const std::size_t branches = R.ratios.size();
+        const auto memorySize = R.in->memorySize();
         std::vector<std::int32_t> parent(next.size(), -1);
         for (std::size_t p = 0; p < next.size(); ++p) {
             const auto range = by_gid(R.pieces, next[p].gid);
@@ -847,7 +854,7 @@ struct Soft::Impl {
         for (std::size_t p = 0; p < next.size(); ++p) {
             measure(R, next[p]);
             if (parent[p] >= 0) next[p].z = R.pieces[static_cast<std::size_t>(parent[p])].z;
-            if (next[p].z.size() != branches * 24) next[p].z.assign(branches * 24, 0.);
+            if (next[p].z.size() != memorySize) next[p].z.assign(memorySize, 0.);
         }
         std::vector<std::int64_t> lattice, rep;
         std::vector<std::vector<std::int32_t>> members;
@@ -1175,7 +1182,7 @@ struct Soft::Impl {
             const auto [first, last] = by_gid(R.pieces, p.gid);
             auto parent = std::find_if(first, last, [&](const Piece& q) { return bit(q.bits, p.anchor); });
             if (parent == last) {
-                p.z.assign(24 * T.ratios.size(), 0.);
+                p.z.assign(T.in->memorySize(), 0.);
                 continue;
             }
             p.z = parent->z;
@@ -1454,6 +1461,7 @@ struct Soft::Impl {
     // ---------------------------------------------------------------------------------------------------- step
 
     struct System {
+        std::vector<hex8::Tangent> tangent;
         std::vector<hex8::SpinTangent> spin;
         std::vector<double> pmu, pkappa;            // per piece: effective shear and bulk moduli
         std::vector<std::uint8_t> fixed;            // per dof
@@ -1492,7 +1500,8 @@ struct Soft::Impl {
         const auto& nodes = R.compNodes[static_cast<std::size_t>(comp)];
         for (auto n : nodes) y[3 * static_cast<std::size_t>(n)] = y[3 * static_cast<std::size_t>(n) + 1] = y[3 * static_cast<std::size_t>(n) + 2] = 0.;
         double xl[24], yl[24];
-        for (auto pi : R.compPieces[static_cast<std::size_t>(comp)]) {
+        // Nonlinear residuals assemble the internal force separately.
+        if (S.tangent.empty()) for (auto pi : R.compPieces[static_cast<std::size_t>(comp)]) {
             const auto p = static_cast<std::size_t>(pi);
             const auto& piece = R.pieces[p];
             gather(R, piece, x, xl);
@@ -1733,6 +1742,8 @@ struct Soft::Impl {
         auto& rep = R.report;
         rep = RegionReport();
         rep.region = R.in->name;
+        const bool ogden = R.in->ogden();
+        rep.materialLaw = R.in->materialLaw;
         rep.fringeAdded = R.added;
         rep.fringeRemoved = R.removed;
         rep.budgetDropped = R.dropped;
@@ -1813,7 +1824,7 @@ struct Soft::Impl {
                 }
             });
         };
-        linearize(R.u);
+        if (!ogden) linearize(R.u);
         for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24 * p], rhs);
         const double h2 = dt * dt;
         S.supportScale = 1. + gsum;
@@ -1970,11 +1981,98 @@ struct Soft::Impl {
         // Every Newton iterate sees the same beginning-of-tick state, loads and memory.
         // A chord of 1e-3 bounds the false axial strain from a frozen rotation by 5e-7.
         constexpr double rotationTolerance = 1e-3;
-        constexpr int maxCorrections = 12;
+        const int maxCorrections = ogden ? std::max(12, params.contactRounds) : 12;
+        std::vector<hex8::StressField> memory, stress;
+        std::vector<double> residual, delta;
+        double scale = 0.;
+        // -dPi/du on free DOFs. Project the contact set directly from the
+        // candidate configuration, including when a paired face is newly added.
+        const auto evaluate = [&]() {
+            const auto start = now_ms();
+            std::vector<std::uint8_t> bad(P);
+            pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+                for (auto p = t*PIECE_CHUNK; p < std::min(P, (t+1)*PIECE_CHUNK); ++p) {
+                    double u[24];
+                    gather(R, R.pieces[p], x, u);
+                    bad[p] = !hex8::ogden(R.ref, u, S.pmu[p], R.pieces[p].alpha, S.pkappa[p],
+                                          memory[p], stress[p], &force[24*p], &S.tangent[p]);
+                }
+            });
+            rep.setupMs += now_ms() - start;
+            if (std::find(bad.begin(), bad.end(), 1) != bad.end()) {
+                ++rep.invalidTrials;
+                return std::numeric_limits<double>::infinity();
+            }
+            std::fill(S.contactActive.begin(), S.contactActive.end(), 0);
+            residual.resize(x.size());
+            apply(R, S, holds, x, residual);
+            for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24*p], residual);
+            for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                const auto& e = S.contactEmb[c];
+                if (e.piece < 0) continue;
+                const auto& piece = R.pieces[e.piece];
+                const auto& row = R.contacts[c];
+                double gap = row.gap;
+                for (int k = 0; k < 8; ++k) {
+                    const auto i = 3 * piece.nodes[k];
+                    gap += e.w[k] * (row.normal.x*x[i] + row.normal.y*x[i+1] + row.normal.z*x[i+2]);
+                }
+                if (gap >= 0.) continue;
+                S.contactActive[c] = 1;
+                for (int k = 0; k < 8; ++k) {
+                    const auto i = 3 * piece.nodes[k];
+                    const double f = e.w[k]*row.stiffness*gap;
+                    residual[i] += f*row.normal.x;
+                    residual[i+1] += f*row.normal.y;
+                    residual[i+2] += f*row.normal.z;
+                }
+            }
+            double norm2 = 0., reactions2 = 0.;
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                const double r = rhs[i] - residual[i];
+                residual[i] = S.fixed[i] ? 0. : r;
+                if (S.fixed[i]) reactions2 += r*r;
+                else norm2 += r*r;
+            }
+            if (rep.newtonResiduals.empty()) {
+                // Scale by the initial imbalance or the actual forces being
+                // balanced (including prescribed reactions on a loaded hold).
+                double normF = std::inner_product(force.begin(), force.end(), force.begin(), 0.);
+                scale = std::sqrt(std::max({norm2, reactions2, normF}));
+            }
+            return std::sqrt(norm2);
+        };
+        bool valid = true;
+        const auto accept = [&](double norm) {
+            rep.newtonResiduals.push_back(norm);
+            rep.residual = scale > 0. ? norm / scale : norm;
+            rep.converged = std::isfinite(norm) && rep.residual <= params.tolerance;
+        };
+        if (ogden) {
+            S.tangent.resize(P);
+            memory.resize(P);
+            stress.resize(P);
+            for (std::size_t p = 0; p < P; ++p) {
+                const auto& piece = R.pieces[p];
+                S.pmu[p] = piece.mu * (1. + gsum);
+                S.pkappa[p] = piece.kappa;
+                for (std::size_t b = 0; b < B; ++b)
+                    for (int k = 0; k < 72; ++k)
+                        memory[p][k/9][k%9] += piece.mu * R.ratios[b] * gamma[b] * piece.z[72*b+k];
+            }
+            for (std::size_t i = 0; i < x.size(); ++i) if (!S.fixed[i]) x[i] = R.u[i];
+            const double norm = evaluate();
+            valid = std::isfinite(norm);
+            accept(norm);
+        }
+
         for (;;) {
-            // Active-set rounds of the contact rows around one solve each.
+            if (ogden && (!valid || rep.converged || rep.rotationIterations >= maxCorrections)) break;
+            // The Ogden residual already includes the unilateral forces. Its active
+            // set is refreshed at each accepted iterate, never in a nested solve.
+            // The original linear path retains its pressure predictors.
             for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
-                std::vector<double> b = rhs;
+                std::vector<double> b = ogden ? residual : rhs;
                 std::vector<softsolve::Rank> ranks;
                 for (std::size_t h = 0; h < holds.size(); ++h) {
                     if (S.holdEmb[h].piece < 0) continue;
@@ -1989,7 +2087,7 @@ struct Soft::Impl {
                     const auto& e = S.contactEmb[c];
                     const auto& row = R.contacts[c];
                     const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-                    for (int k = 0; k < 8; ++k) {
+                    if (!ogden) for (int k = 0; k < 8; ++k) {
                         const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
                         const double s = -row.stiffness * row.gap * e.w[k];
                         b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
@@ -2004,6 +2102,7 @@ struct Soft::Impl {
                 }
                 const double tSetup = now_ms();
                 softsolve::Values values;
+                if (ogden) values.tangent = &S.tangent;
                 values.spin = S.spin.empty() ? nullptr : &S.spin;
                 values.rot = &R.rot;
                 values.mu = &S.pmu;
@@ -2016,7 +2115,7 @@ struct Soft::Impl {
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.previous = &R.u;
-                for (std::size_t c = 0; c < anchored.size(); ++c) {
+                if (!ogden) for (std::size_t c = 0; c < anchored.size(); ++c) {
                     const auto& nodes = R.compNodes[c];
                     if (!supported[c] && !carried[c] && anchored[c] && nodes.size() <= 64 &&
                         std::all_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] == 0.; }))
@@ -2026,7 +2125,7 @@ struct Soft::Impl {
                 rep.setupMs += now_ms() - tSetup;
                 // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
                 std::vector<const std::vector<double>*> history;
-                if (!round && !rep.rotationIterations)
+                if (!ogden && !round && !rep.rotationIterations)
                     for (const auto& h : R.history) history.push_back(&h);
                 // Contact active set: activate penetrating rows, release rows that pull.
                 const auto update = [&](bool commit) {
@@ -2059,11 +2158,18 @@ struct Soft::Impl {
                 };
                 std::function<bool()> restart;
                 constexpr int predictors = 6;
-                if (!fullRounds && !R.contacts.empty() && round < predictors && round + 2 < params.contactRounds)
+                if (!ogden && !fullRounds && !R.contacts.empty() && round < predictors && round + 2 < params.contactRounds)
                     restart = [&] { return update(false); };
                 // Globalise the fully solved Newton steps after the predictor budget is spent.
                 const auto from = round >= predictors ? x : std::vector<double>{};
-                const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool, restart,
+                // Inexact Newton: solve for an increment, forcing term falls
+                // with the residual. The final nonlinear gate stays at tolerance.
+                double tol = params.tolerance;
+                if (ogden) {
+                    delta.assign(x.size(), 0.);
+                    tol = std::max(params.tolerance, std::min(rep.residual, .1));
+                }
+                const auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, *pool, restart,
                     params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty());
                 rep.iterations = result.iterations;
                 rep.roundIterations.push_back(result.iterations);
@@ -2078,10 +2184,40 @@ struct Soft::Impl {
                 rep.projectMs += result.projectMs;
                 rep.cgMs += result.cgMs;
                 ++rep.rounds;
+                if (ogden) break;
                 const bool damped = !from.empty() && result.converged && update(false) && damp(R, S, b, from, x);
                 if (!update(true) && !damped) break;
                 // A converged linear solve for a stale active set is not a converged contact step.
                 rep.converged = false;
+            }
+            if (ogden) {
+                ++rep.rotationIterations;
+                const auto from = x;
+                const double slope = std::inner_product(delta.begin(), delta.end(), residual.begin(), 0.);
+                rep.converged = false;
+                rep.residual = scale > 0. ? rep.newtonResiduals.back() / scale : rep.newtonResiduals.back();
+                if (!(slope > 0.) || !std::isfinite(slope)) break;
+                // A contact kink may raise the residual norm while the potential
+                // still decreases. Accept a descending step before the first
+                // directional zero, or a reduction of the actual residual.
+                bool improved = false;
+                for (double step = 1.; step >= 1./4096.; step *= .5) {
+                    for (std::size_t i = 0; i < x.size(); ++i) x[i] = from[i] + step*delta[i];
+                    const double norm = evaluate();
+                    if (std::isfinite(norm) && (norm < rep.newtonResiduals.back() ||
+                        std::inner_product(delta.begin(), delta.end(), residual.begin(), 0.) >= 0.)) {
+                        accept(norm);
+                        improved = true;
+                        break;
+                    }
+                    ++rep.backtracks;
+                }
+                if (!improved) {
+                    x = from;
+                    evaluate();
+                    break;
+                }
+                continue;
             }
             if (params.lawRevision == 1 || statics || !rep.converged) break;
             if (params.lawRevision >= 3) R.solvedRot.resize(P);
@@ -2116,10 +2252,22 @@ struct Soft::Impl {
             linearize(x);
             for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24*p], rhs);
         }
+        if (ogden) {
+            if (!valid) x = R.u;
+            if (params.lawRevision >= 3) R.solvedRot.resize(P);
+            for (std::size_t p = 0; p < P; ++p) {
+                double u[24];
+                gather(R, R.pieces[p], x, u);
+                R.rot[p] = hex8::rotation(R.ref, u);
+                if (params.lawRevision >= 3) R.solvedRot[p] = R.rot[p];
+            }
+        }
         // Reactions (the matrix-free operator: exact, and only needed for the Dirichlet rows).
         if (!R.dirichlet.empty()) {
             std::vector<double> y(3 * N);
             apply(R, S, holds, x, y);
+            if (ogden && valid)
+                for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24*p], y);
             std::vector<double> b = rhs;
             for (std::size_t c = 0; c < R.contacts.size(); ++c) {
                 if (!S.contactActive[c]) continue;
@@ -2188,6 +2336,11 @@ struct Soft::Impl {
                 for (std::size_t pi = t * PIECE_CHUNK; pi < std::min(P, (t + 1) * PIECE_CHUNK); ++pi) {
                     auto& piece = R.pieces[pi];
                     gather(R, piece, x, local);
+                    if (ogden) {
+                        if (valid) for (std::size_t b = 0; b < B; ++b)
+                            hex8::relax(piece.z.data() + b*72, stress[pi], gamma[b]);
+                        continue;
+                    }
                     hex8::prony_update(R.ref, R.rot[pi], local, static_cast<int>(B), gamma.data(), piece.z.data());
                 }
             });
@@ -2362,6 +2515,14 @@ struct Soft::Impl {
                 for (std::size_t p = t * PIECE_CHUNK; p < std::min(R.pieces.size(), (t + 1) * PIECE_CHUNK); ++p) {
                     auto& piece = R.pieces[p];
                     gather(R, piece, R.u, local);
+                    if (R.in->ogden()) {
+                        hex8::StressField stress;
+                        double f[24];
+                        if (hex8::ogden(R.ref, local, piece.mu, piece.alpha, piece.kappa, {}, stress, f, nullptr))
+                            for (std::size_t b = 0; b < R.ratios.size(); ++b)
+                                hex8::relax(piece.z.data() + b*72, stress, 0.);
+                        continue;
+                    }
                     hex8::prony_update(R.ref, hex8::rotation(R.ref, local), local, static_cast<int>(R.ratios.size()),
                                        zeros.data(), piece.z.data());
                 }
@@ -2370,7 +2531,7 @@ struct Soft::Impl {
         // The passes' solutions are near-duplicates; the rank-revealing warm start (soft_solver.cpp) drops the
         // directions that are only roundoff. The single Gram-Schmidt reference keeps the settled solution alone.
         if (singleGramSchmidt && !R.history.empty()) R.history.resize(1);
-        R.atRest = true;
+        R.atRest = !R.in->ogden() || R.report.converged;
         R.restHeld = false;
         R.settleMs = now_ms() - start;
     }
@@ -2796,6 +2957,11 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
         for (std::size_t q = 0; q < r; ++q)
             if (soft.regions[q].name == g.name) invalid("duplicate region " + g.name);
         if (g.labels.empty()) invalid("region " + g.name + " has no labels");
+        if (!g.ogden() && g.materialLaw != "linear-corotational") invalid("unknown materialLaw");
+        if (g.ogdenAlpha.size() != (g.ogden() ? g.labels.size() : 0)) invalid("one exponent per Ogden label");
+        for (double alpha : g.ogdenAlpha)
+            if (!std::isfinite(alpha) || alpha == 0. || std::signbit(alpha) != std::signbit(g.ogdenAlpha.front()))
+                invalid("Ogden exponents must be finite, nonzero and of one sign per region");
         if (g.youngPa.size() != g.labels.size()) invalid("region " + g.name + ": one modulus per label");
         for (std::size_t i = 0; i < g.labels.size(); ++i) {
             if (!g.labels[i] || (i && g.labels[i - 1] >= g.labels[i]) || !known(g.labels[i]))
@@ -2832,7 +2998,8 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
     // Version 2 carries the gravity inputs (immersion fluid); a scene without them keeps its version 1 digest.
     bool layered = false;
     for (const auto& g : soft.regions) layered |= g.immersionDensityKgPerM3 != 0. || !g.tiedLabels.empty();
-    const auto mark = w.begin("soft", layered ? 2 : 1);
+    const bool nonlinear = std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g){ return g.ogden(); });
+    const auto mark = w.begin("soft", nonlinear ? 3 : (layered ? 2 : 1));
     w.u64(soft.regions.size());
     for (const auto& g : soft.regions) {
         w.str(g.name);
@@ -2856,7 +3023,11 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
         w.f64(g.contusionDoseStrainSeconds);
         w.f64(g.tensileTearStrain);
         w.str(g.provenanceJson);
-        if (layered) {
+        if (nonlinear) {
+            w.str(g.materialLaw);
+            for (double a : g.ogdenAlpha) w.f64(a);
+        }
+        if (layered || nonlinear) {
             w.f64(g.immersionDensityKgPerM3);
             w.f64(g.tiedPenaltyRatio);
             w.u64(g.tiedLabels.size());
@@ -2910,6 +3081,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     const auto& affine = scene_->affine();
     for (const auto& g : input->regions) {
         Impl::Region R;
+        nonlinear_ |= g.ogden();
         R.in = &g;
         R.s = g.cellsPerElement;
         R.m = 4 * R.s;
@@ -3279,6 +3451,7 @@ void Soft::after_hands(World& world, double dt) {
             const double peak = R.report.maxDisplacementMm;
             R.report = RegionReport();
             R.report.region = R.in->name;
+            R.report.materialLaw = R.in->materialLaw;
             R.report.solved = true;
             R.report.elements = R.elements;
             R.report.pieces = static_cast<std::int64_t>(R.pieces.size());
@@ -3769,6 +3942,7 @@ void Soft::save(Writer& w) const {
     w.u64(impl_->regions.size());
     for (const auto& R : impl_->regions) {
         w.str(R.in->name);
+        if (nonlinear_) w.str(R.in->materialLaw);
         w.u64(R.density.size());
         for (double d : R.density) w.f64(d);
         w.boolean(R.submerged);
@@ -3859,7 +4033,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
     params.lawRevision = version >= 10 ? r.u32() : 1;
-    if (version >= 10 && (params.lawRevision < 2 || params.lawRevision > 4))
+    if ((version == 11) != nonlinear_ || (version >= 10 && (params.lawRevision < (nonlinear_ ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
@@ -3870,6 +4044,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     std::vector<Impl::Region> regions = impl_->regions;
     for (auto& R : regions) {
         if (r.str() != R.in->name) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft region name");
+        if (nonlinear_ && r.str() != R.in->materialLaw) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft material");
         const auto nd = r.count(8);
         if (nd != R.density.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft density");
         for (auto& d : R.density) d = r.f64();
@@ -3902,14 +4077,13 @@ void Soft::load(Reader& r, std::uint32_t version) {
         R.centre = r.vec3();
         R.half = r.vec3();
         const auto np = r.count(12);
-        const std::size_t B = R.ratios.size();
         std::vector<Piece> pieces(np);
         for (auto& p : pieces) {
             p.gid = r.i64();
             p.anchor = static_cast<std::int32_t>(r.u32());
             p.bits.resize(static_cast<std::size_t>(R.words));
             for (auto& word : p.bits) word = r.u64();
-            p.z.resize(B * 24);
+            p.z.resize(R.in->memorySize());
             for (auto& v : p.z) v = r.f64();
             impl_->measure(R, p);
         }

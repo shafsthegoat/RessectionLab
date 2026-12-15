@@ -36,7 +36,7 @@ E_GREY = 866.
 # --- coupons ---------------------------------------------------------------------------------------------------------
 
 def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=.495, prony=(), margin=4,
-           extra_labels=None, sliding=(), pial=None, gravity=None):
+           extra_labels=None, sliding=(), pial=None, gravity=None, alpha=None):
     """A world whose label 1 fills a block of ``size`` cells (aligned to elements of 1, 2 and 4 cells) starting at
     ``margin``; RAS = (voxel + .5 - margin) * spacing, so the block spans [0, size * spacing] mm. Returns (world, soft)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -55,6 +55,8 @@ def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=
     soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': nu,
                          'prony': [list(p) for p in prony], 'cellsPerElement': cells_per_element,
                          'slidingLabels': list(sliding)}]}
+    if alpha is not None:
+        soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     if pial is not None:
         soft.update(pialVertices=np.arange(len(pial), dtype=np.uint32), pialIjk=pial)
     scene = native.Scene(labels, affine, regions, [], material, soft, gravity)
@@ -1074,3 +1076,30 @@ def test_ogden_consistent_tangent_and_small_strain_limit(alpha):
     assert max(errors) < 1e-6
     with pytest.raises(ValueError, match='invalid deformation'):
         law(rest * [-2, 0, 0])
+
+
+def test_ogden_newton_restore_and_invalid_trial():
+    size = (4, 4, 4)
+    world, soft = uniaxial(size, strain=-.03, alpha=-19., prony=PRONY)
+    report = soft.report('brain')
+    history = report['newtonResiduals']
+    print('loaded block Newton residuals', history)
+    assert report['materialLaw'] == 'ogden-1'
+    assert report['converged'] and report['residual'] <= 1e-8
+    assert len(history) >= 3 and history[-1] / history[0] < 1e-8
+    snapshot = world.snapshot()
+    tick(world, 4)
+    other, restored = coupon(size, alpha=-19., prony=PRONY)
+    other.restore(snapshot)
+    assert other.snapshot() == snapshot
+    restored.set_parameters({'workers': 2, 'permuteTasks': True})
+    tick(other, 4)
+    assert other.snapshot() == world.snapshot()
+    soft.set_dirichlet('brain', 20, *face_box(size, 2, 1), (0., 0., -5.), 4)
+    before = soft.nodes('brain')['u']
+    tick(world)
+    report = soft.report('brain')
+    assert not report['converged'] and report['invalidTrials']
+    assert np.array_equal(soft.nodes('brain')['u'], before)
+    with pytest.raises(ValueError):
+        coupon(size, alpha=0.)

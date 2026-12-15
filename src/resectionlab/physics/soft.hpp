@@ -170,6 +170,9 @@ struct RegionReport {
     std::int32_t rounds = 0;
     std::int32_t layerRows = 0, layerIterations = 0;
     double layerForceN = 0., layerPenetrationMm = 0., layerResidualMm = 0.;
+    std::string materialLaw = "linear-corotational";
+    std::vector<double> newtonResiduals;  // free equilibrium residual norms (N), accepted iterates
+    std::int32_t invalidTrials = 0, backtracks = 0;
     std::int32_t rotationIterations = 0;
     double rotationIncrement = 0.;  // largest final chord 2 sin(angle/2)
     std::vector<std::int32_t> roundIterations;
@@ -215,13 +218,13 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 10;  // 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 11;  // 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
 
     std::string name() const override { return "soft"; }
-    std::uint32_t version() const override { return params_.lawRevision == 1 ? 9 : VERSION; }
+    std::uint32_t version() const override { return nonlinear_ ? VERSION : (params_.lawRevision == 1 ? 9 : 10); }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void before_hands(World& world, double dt) override;
@@ -311,6 +314,7 @@ public:
 
 private:
     std::shared_ptr<const Scene> scene_;
+    bool nonlinear_ = false;
     SoftParameters params_;
     std::unique_ptr<Impl> impl_;
 };

@@ -621,7 +621,8 @@ struct Solver::Impl {
                 Mat24 A;
                 for (std::size_t i = L.tasks[c][t][0]; i < L.tasks[c][t][1]; ++i) {
                     const auto p = static_cast<std::size_t>(L.colorPieces[i]);
-                    element_matrix(ref, rot[p], mu[p], kappa[p], A);
+                    if (values.tangent) A = (*values.tangent)[p];
+                    else element_matrix(ref, rot[p], mu[p], kappa[p], A);
                     if (values.spin) (*values.spin)[p].assemble(A);
                     scatter_matrix(L, p, A);
                 }
@@ -702,7 +703,7 @@ struct Solver::Impl {
                 bool any = false;
                 for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
                     const auto p = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(k)]);
-                    if (pieceFixed[p] || values.spin) continue;
+                    if (pieceFixed[p] || values.spin || values.tangent) continue;
                     any = true;
                     const auto& e = F.elem[p];
                     const int s = static_cast<int>((e[0] & 1) * 4 + (e[1] & 1) * 2 + (e[2] & 1));
@@ -726,8 +727,9 @@ struct Solver::Impl {
                 }
                 for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
                     const auto p = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(k)]);
-                    if (!pieceFixed[p] && !values.spin) continue;
-                    element_matrix(ref, rot[p], mu[p], kappa[p], E);
+                    if (!pieceFixed[p] && !values.spin && !values.tangent) continue;
+                    if (values.tangent) E = (*values.tangent)[p];
+                    else element_matrix(ref, rot[p], mu[p], kappa[p], E);
                     if (values.spin) (*values.spin)[p].assemble(E);
                     for (int a = 0; a < 24; ++a)
                         if (fixed[3 * static_cast<std::size_t>(F.pieces[p][static_cast<std::size_t>(a / 3)]) + static_cast<std::size_t>(a % 3)])

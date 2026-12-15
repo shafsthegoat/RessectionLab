@@ -517,6 +517,8 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
             if (l < 1 || l > 65535) throw py::value_error("PHYSICS_SCENE_INVALID: soft label");
             g.labels.push_back(static_cast<std::uint16_t>(l));
         }
+        if (r.contains("materialLaw")) g.materialLaw = r["materialLaw"].cast<std::string>();
+        if (r.contains("ogdenAlpha")) g.ogdenAlpha = r["ogdenAlpha"].cast<std::vector<double>>();
         g.youngPa = r["youngPa"].cast<std::vector<double>>();
         if (r.contains("poissonRatio")) g.poissonRatio = r["poissonRatio"].cast<double>();
         if (r.contains("prony"))
@@ -1503,6 +1505,10 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["layerIterations"] = r.layerIterations;
                 d["layerPenetrationMm"] = r.layerPenetrationMm;
                 d["layerResidualMm"] = r.layerResidualMm;
+                d["materialLaw"] = r.materialLaw;
+                d["newtonResiduals"] = r.newtonResiduals;
+                d["invalidTrials"] = r.invalidTrials;
+                d["backtracks"] = r.backtracks;
                 d["rotationIterations"] = r.rotationIterations;
                 d["rotationIncrement"] = r.rotationIncrement;
                 d["fringeAdded"] = r.fringeAdded; d["fringeRemoved"] = r.fringeRemoved;

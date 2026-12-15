@@ -17,6 +17,10 @@ struct SoftRegionInput {
     std::string name;
     std::vector<std::uint16_t> labels;        // ascending, distinct
     std::vector<double> youngPa;              // equilibrium Young's modulus per label (parallel to labels)
+    std::string materialLaw = "linear-corotational";
+    std::vector<double> ogdenAlpha;          // one per label for ogden-1, empty for linear
+    bool ogden() const { return materialLaw == "ogden-1"; }
+    std::size_t memorySize() const { return prony.size() * (ogden() ? 72 : 24); }
     double poissonRatio = .495;
     std::vector<std::pair<double, double>> prony;   // (shear modulus / equilibrium shear modulus, tau seconds)
     double robinCoefficient = 1.5;            // far-field support k = c mu A / r on retained cut faces of the region
