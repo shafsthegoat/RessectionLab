@@ -7674,6 +7674,146 @@ On the same 772 unheld edited cuts without installation, total CG time was 6,495
 The remaining costs include repeated clearance probes within each sweep and V-cycles on changing
 pressure sets. Replay excludes desktop contention; the live rate and tick gates remain FAIL.
 
+##### Over-budget ticks, S8 (December 15)
+
+Same recordings, runner and median-p95 convention as S7; scratch in `s8/`.
+
+**Restore at any tick (stage 0).** A replay that restores before every tick differed first at tick 4,345 of the A4
+full1050 episode, in the fluid family only. The fluid's tissue intrusion (the capacity displaced tissue takes from each
+liquid cell) was not archived and a restore cleared it. The next tick then saw the intrusion change, woke the pool and
+settled cells the uninterrupted run left alone. `370e3b16` archives it as fluid version 3, written only while it is not
+empty, so every recorded digest is unchanged.
+
+Every tick's archive is identical across S4 cut, S5 programme ticks 800–1,400 and A4 for both tested restores:
+restore before the tick, and a discarded tick followed by a restore. Recorded final digests are reproduced.
+`test_restore_at_every_tick_of_a_recorded_session` covers cut ticks 320–420 and A4 ticks 4,330–4,360 under both solver
+revisions.
+
+**Cutting family (stage 2).** On the programme's 249 over-budget cut ticks with an edit, the family took 1,361 ms:
+
+| Step | ms |
+| --- | ---: |
+| `failure()` | 1,262 |
+| jaws and fragmentation | 52 |
+| bridges | 47 |
+| thermal | 0 |
+| readout | 0.2 |
+
+`failure()` computed a polar decomposition, strain and eigenvalues for every piece of each region. Its tear test reads
+only pieces under a contact row, so the same commit computes only those
+(`RESECTIONLAB_REFERENCE_PATHS=cutting-all-strains` restores the former path). Cutting-family totals fell
+6,337 → 3,732 ms on the programme, 2,748 → 1,881 on A4 and 2,648 → 2,114 on the cut. Cut ticks with an edit fell
+3,049 → 2,666 ms on the programme: removal and kerf booking remain. All digests are unchanged.
+
+**Solver revision 2 (stage 1).** `solverRevision` is a soft parameter (archive version 12, linear law only). It is
+declared through the scene input (`RESECTIONLAB_NATIVE_SOFT_SOLVER=2` in `physics_world.soft_input`) and replayed with
+`native_tick_trace.py --law-override solver-2`, whose separate baseline is `expected-solver-2.json`.
+
+Revision 1 archives, recordings and digests are unchanged. A rest state is kept when only the solver changes.
+
+Revision 2 has two parts:
+
+- **(a) Deciding rounds.** A probe recorded, in every contact round, the residual at which the round's final set change
+  first became visible. Converged full rounds whose set then changed held 8,077 programme iterations and 14,142 A4 iterations.
+  Breaking at 1e-3 would save up to 6,606 and 9,295 iterations, with 49 and 26 false alarms. Testing at every decade
+  instead was worse (+12 % iterations, +81 % rounds on 500 cut ticks). So rounds without the fixed-iteration predictor
+  test their set once, at a relative residual of 1e-3. The step still ends only on a solve converged to 1e-8 whose set
+  `update(true)` leaves unchanged; otherwise it is flagged as before.
+- **(c) Single-precision V-cycle.** Float copies of the non-coarsest level blocks are summed in double. Outer CG,
+  residuals and convergence tests remain double.
+- **(b) Krylov recycling: not built.** After a round's set change, the residual is local to the changed rows. The
+  previous round's Krylov space was built for another residual, and the [3, 3, 3, 22] pattern leaves 9 short
+  predictor directions for most edit ticks.
+
+`soft-solver2-exact-rounds` and `soft-solver2-double-cycle` in `RESECTIONLAB_REFERENCE_PATHS` remove (a) or (c).
+
+Ticks over 25 ms / summed excess ms. Revision 1 and (a)+(c) are median-p95 of three; single parts are one pass. Real-start tests under revision 2 used `RESECTIONLAB_NATIVE_SOFT_SOLVER=2`; synthetic coupons stay on revision 1.
+Loads (cut, programme, A4):
+
+- revision 1: 7.73/5.92/4.52
+- (a)+(c): 4.75/5.04/4.94
+- (a): 6.21/6.48/5.68
+- (c): 4.11/3.61/3.17
+
+| Situation | Revision 1 | (a)+(c) | (a) | (c) |
+| --- | ---: | ---: | ---: | ---: |
+| Cut, edit | 315/1721 | 366/2618 | 316/1746 | 333/2081 |
+| Region install | 46/995 | 48/1136 | 48/1032 | 47/1083 |
+| Hold + cut, edit | 42/310 | 44/402 | 42/332 | 42/363 |
+| Moving without soft rows | 58/296 | 63/380 | 59/322 | 59/381 |
+| Hold + free motion | 18/182 | 18/251 | 16/171 | 18/231 |
+| Other | 40/190 | 55/264 | 40/186 | 46/240 |
+| Total | 519/3694 | 594/5053 | 521/3788 | 545/4379 |
+
+Per recording, p50/p95/max ms and ticks over 25 ms:
+
+| Recording | Revision 1 | (a)+(c) | (a) |
+| --- | --- | --- | --- |
+| Cut | 4.34/21.54/49.78, 31 | 4.58/22.84/68.37, 44 | 4.43/22.02/50.15, 36 |
+| Programme | 7.62/25.72/77.21, 308 | 7.95/27.17/116.41, 348 | 7.74/25.88/80.84, 303 |
+| A4 | 2.80/17.58/85.02, 180 | 2.92/18.42/96.36, 202 | 2.82/17.59/93.13, 182 |
+
+CG iterations:
+
+| Recording | Revision 1 | (a)+(c) | (a) |
+| --- | ---: | ---: | ---: |
+| Cut | 27,260 | 28,122 | 27,275 |
+| Programme | 140,053 | 138,457 | 135,729 |
+| A4 | 171,520 | 175,283 | 171,393 |
+
+Brain cut ticks with an edit averaged 74.1 → 78.0 → 74.0 iterations and 3.68 → 3.71 → 3.71 rounds on the programme.
+The paced A4 model's worst rolling 10 s window was 387 ticks (38.7/s) under revision 1 and 381 (38.1/s) under (a)+(c),
+both ending at tick 410.
+
+**Accuracy evidence (revision 2, two worlds in lockstep on every tick).**
+
+| Recording | Max displacement difference (largest displacement) | Max row-force difference (largest force) |
+| --- | --- | --- |
+| Cut | 3.0e-7 mm (6.44 mm) | 1.4e-10 N |
+| Programme | 1.6e-6 mm (5.54 mm) | 1.8e-10 N (2.9e-3 N) |
+| A4 | 2.9e-6 mm (5.94 mm) | 1.7e-10 N (2.7e-3 N) |
+
+- Declared band: 1e-5 mm and 1e-6 N, well below one sub-sample (0.17 mm) and the force resolution of the rows.
+- The contact rows were identical on every tick.
+- Every revision 1 and revision 2 solve reached the declared 1e-8 relative residual (worst 9.9997e-9 and 9.9998e-9).
+  The step-acceptance criterion applies unchanged, with zero unconverged ticks under both revisions.
+- Revision 2 gives one digest across three passes, two workers, reversed task order and a mid-session restore on each
+  recording.
+
+**Decision.** Revision 2 should not become the default:
+
+| Row | Result |
+| --- | --- |
+| Accuracy in the band | PASS |
+| Determinism (1–4 workers, order, restore) | PASS |
+| Every-tick restore | PASS |
+| Tests under revision 2 | FAIL: 153 passed, 1 failed (`test_intact_start_off_plan_scalp_incisions_pass_by_pass[120.0-2.79]`: the second scalpel pass ends 1.8 mm shallower than the first; it passes under revision 1) |
+| Edit tick toward an ordinary tick (about 12 iterations, one round) | FAIL: 74 → 78 (a+c), 74 (a) |
+| Excess at most half of 4,006 ms | FAIL: 5,053 (a+c), 3,788 (a) |
+| Programme p95 ≤ 25 ms | FAIL: 27.17 (a+c), 25.88 (a) |
+| No paced rolling window below 39.6/s | FAIL: 38.1/s |
+
+(a) is neutral: 3 % fewer iterations on the programme only. (c) alone (545/4,379; iterations 28,176, 142,781 and 175,381; worst rolling window 38.6/s) is a net loss: per-round float copies and conversion cost
+more than the halved block traffic saves; blocks of these regions stay cache-resident.
+
+**Installs (stage 3).** Under (a) the dura's install ticks are unchanged (48/1,032 against 46/995 ms). Its full rounds
+mostly change their set only at the converged end, where no earlier test can see the change. The 79 ms first settle is
+unchanged.
+
+**Remaining over budget, with options:**
+
+- Brain cut ticks with an edit: about 74 iterations over 3.7 rounds on the programme, and the cutting family's remaining
+  removal step.
+- Installs.
+- Hold ticks.
+
+All are CG time per iteration × iterations. A faster contraction is left (S7 measured 0.59 per iteration):
+
+- a stronger smoother, such as Chebyshev degree 3–4 or one Gauss-Seidel sweep on the finest level;
+- exact level-1 Galerkin products in place of the rotated reference projections.
+
+Each of these would itself be a declared revision measured by `--law-override`.
+
 ##### Over-budget ticks, S7 (December 15)
 
 Same recordings, runner and median-p95 convention as S6; scratch in `s7/`. The S6 baseline reran on `cd536c9c`
