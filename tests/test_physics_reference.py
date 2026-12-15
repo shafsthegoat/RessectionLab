@@ -2,7 +2,7 @@
 
 Asserts the gate STATUS each frozen case has today (PASS, FAIL or NOT MEASURED), not that everything passes: a
 regression or an improvement changes a status and fails here, and the expected value is then updated on purpose with
-the qualification table in docs/simulator-qualification.md. Slow cases (A1d, A2b, A5, B1, B2, D1 and the analytic
+the qualification table in docs/simulator-qualification.md. Slow cases (A1d, A2b, A5, D1 and the analytic
 indentation block) and every refinement run are in the script only. Skipped when the extension is not built.
 """
 from __future__ import annotations
@@ -23,6 +23,7 @@ import physics_reference as Q  # noqa: E402
 PASS, FAIL, NM = Q.PASS, Q.FAIL, Q.NM
 STATUS_TODAY = {
     'A1a': FAIL, 'A1b': PASS, 'A1c': FAIL, 'A2a': PASS, 'A3': FAIL, 'A4a': NM, 'A4b': NM,
+    'B1': PASS, 'B2 (a)': PASS, 'B2 (b)': FAIL,
     'C1': PASS, 'C2': PASS, 'C3': PASS, 'C4': PASS,
     'D2': FAIL, 'E1': PASS, 'E2': PASS, 'E3': PASS, 'E4a': PASS, 'E4b': Q.NG,
 }
@@ -30,7 +31,8 @@ STATUS_TODAY = {
 
 @pytest.fixture(scope='module')
 def results():
-    return {r['id']: r for r in Q.run(set(STATUS_TODAY), fast=True, log=lambda *_: None)}
+    keys = {k.split()[0] for k in STATUS_TODAY}
+    return {r['id']: r for r in Q.run(keys, fast=True, log=lambda *_: None)}
 
 
 @pytest.mark.parametrize('key', sorted(STATUS_TODAY))
@@ -82,3 +84,11 @@ def test_two_layer_series_agrees_with_analytic_force_and_releases(young, compres
     assert result['transmittedN'] == pytest.approx(result['analyticN'], rel=.01)
     for key in ('topReactionN', 'baseReactionN'):
         assert result[key] == pytest.approx(result['transmittedN'], abs=1e-10)
+
+
+def test_bridge_unloads_and_only_the_in_plane_scalpel_gates(results):
+    run = results['B1']['response']['runs']['baseline']
+    assert run['converged']
+    assert abs(run['firstThreeN'][2]) <= .01 * run['preN']
+    assert results['B2 (a)']['gating']
+    assert not results['B2 (b)']['gating']

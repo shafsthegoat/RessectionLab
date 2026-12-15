@@ -280,14 +280,16 @@ def b1_scene(young, *, spacing=.5):
     shape = (n(14) + 2 * margin, n(6) + 2 * margin, n(2) + 2 * margin)
     labels = np.zeros(shape, np.uint16)
     o = margin
-    labels[o:o + n(2), o:o + n(6), o:o + n(2)] = 1
-    labels[o + n(12):o + n(14), o:o + n(6), o:o + n(2)] = 1
     labels[o:o + n(14), o:o + n(2), o:o + n(2)] = 1
     labels[o:o + n(14), o + n(4):o + n(6), o:o + n(2)] = 1
+    # Rigid grips. Only the two gauge lengths belong to the Hex8 region.
+    labels[o:o + n(2), o:o + n(6), o:o + n(2)] = 2
+    labels[o + n(12):o + n(14), o:o + n(6), o:o + n(2)] = 2
     affine = np.eye(4) * spacing
     affine[3, 3] = 1.
     affine[:3, 3] = (.5 - margin) * spacing
-    regions = [{'id': 1, 'material': 'soft_tissue', 'cuttingToughnessNPerMm': .1, 'wedgeResistanceMPa': 0.}]
+    regions = [{'id': 1, 'material': 'soft_tissue', 'cuttingToughnessNPerMm': .1, 'wedgeResistanceMPa': 0.},
+               {'id': 2, 'material': 'bone'}]
     material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
                 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
                 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
@@ -335,7 +337,8 @@ def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothin
     for row, x, u in ((1, 2., 0.), (2, 12., stretch)):
         world.soft.set_dirichlet('strip', row, (x, 3., 1.), (.01, 3.5, 1.5), (u, 0., 0.), 1)
         world.soft.set_dirichlet('strip', row + 2, (x, 3., 1.), (.01, 3.5, .01), (0., 0., 0.), 4)
-        world.soft.set_dirichlet('strip', row + 4, (x, 3., 1.), (.01, .01, .01), (0., 0., 0.), 2)
+        for offset, y in [(4, 1.), (6, 5.)]:
+            world.soft.set_dirichlet('strip', row + offset, (x, y, 1.), (.01, .01, .01), (0., 0., 0.), 2)
     before = b1_force(world)
     one = b1_cut(world, 1.)
     after_one = b1_force(world)
@@ -352,11 +355,11 @@ def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothin
           f'severed transmission {abs(after_two) / before:.4%} (limit {limit:.0%}): '
           f'{"PASS" if abs(after_two) / before <= limit else "FAIL"}')
     assert one > 0 and two > 0
-    assert after_one / before == pytest.approx(ref['ratio_after_one_cut'], rel=.05)   # the retained bridge
+    allowed = case['tolerance']['retained_bridge_load_error_percent_max'] / 100.
+    assert after_one == pytest.approx(ref['F_after_bridge1_cut_N'], rel=allowed)
     assert abs(after_two) / before <= limit
-    # A free 2 x 2 x 10 mm bar of the same law at 2 % stretch is 2.0-2.2 % above E A strain at 0.5 and 0.25 mm: the
-    # solver's finite-strain response, not the clamps (clamped faces gave +4.5 %).
-    assert abs(error) < .03
+    assert abs(error) <= allowed
+    assert world.soft.report('strip')['converged']
 
 
 # --- the sharp-edge law: energy bookkeeping, draw depth, an edge resting in a kerf, below the required load -----------

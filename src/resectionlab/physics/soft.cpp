@@ -2063,7 +2063,8 @@ struct Soft::Impl {
                     restart = [&] { return update(false); };
                 // Globalise the fully solved Newton steps after the predictor budget is spent.
                 const auto from = round >= predictors ? x : std::vector<double>{};
-                const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool, restart);
+                const auto result = R.solver->solve(b, x, history, params.tolerance, params.maxIterations, *pool, restart,
+                    params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty());
                 rep.iterations = result.iterations;
                 rep.roundIterations.push_back(result.iterations);
                 rep.totalIterations += result.totalIterations;

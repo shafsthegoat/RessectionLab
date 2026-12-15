@@ -103,7 +103,7 @@ public:
     // solutions (same numbering), newest first.
     SolveReport solve(const std::vector<double>& b, std::vector<double>& x,
                       const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
-                      Pool& pool, const std::function<bool()>& restart = {});
+                      Pool& pool, const std::function<bool()>& restart = {}, bool exactUnloaded = false);
 
     struct Impl;
 

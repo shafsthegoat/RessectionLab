@@ -1118,7 +1118,7 @@ static void solve_fragment(const Level& L, const std::vector<std::int32_t>& node
 
 SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
-                          Pool& pool, const std::function<bool()>& restart) {
+                          Pool& pool, const std::function<bool()>& restart, bool exactUnloaded) {
     auto& I = *impl_;
     SolveReport out;
     out.levels = static_cast<std::int32_t>(I.levels.size());
@@ -1224,6 +1224,17 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     for (const auto* nodes : I.values.floating) {
         solve_fragment(L0, *nodes, *I.values.previous, b, x, r);
         direct[comp[nodes->front()]] = 1;
+    }
+    // A severed clamped component with exactly zero free RHS has the
+    // exact free solution zero. Projected history can leave a tiny nonzero
+    // residual (observed 2.37e-152 N), whose square underflows in CG.
+    // Inspect every entry: a vanishing dot product alone is insufficient.
+    if (exactUnloaded && std::find(normB.begin(), normB.end(), 0.) != normB.end()) {
+        auto loaded = direct;
+        for (std::size_t i = 0; i < D; ++i)
+            if (rb[i] != 0.) loaded[comp[i / 3]] = 1;
+        for (std::size_t i = 0; i < D; ++i)
+            if (!loaded[comp[i / 3]] && (mask.empty() || mask[i] != 0.)) x[i] = r[i] = 0.;
     }
     comp_sums(r, r, rr);
     bool any = false;

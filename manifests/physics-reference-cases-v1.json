@@ -5450,6 +5450,12 @@
     "status": "NOT GATEABLE (dispersion not readable); as a comparison every group lies outside 20 %"
    },
    "reading": "E4b's sealer and vessel bed give a burst that rises from 2-3 to 4-5 mm and falls at 6-7 mm; E4a's falls with calibre throughout. No monotone calibre law meets both, and neither covers sub-millimetre cortical vessels (NOT MEASURED)."
+  },
+  {
+   "id": "q2GripsDec14",
+   "date": "2026-12-14",
+   "summary": "B1 now uses the specified rigid end blocks. Impose axial displacement on the two bridge faces, leaving transverse contraction free with symmetry pins on each bridge. The earlier soft blocks inflated the pre-cut force by 2.36 %. B2 uses interpretation (a), the scalpel drawn in its plane at 30 and 45 degrees. Keep (b), the literal wedge across the width, as a non-gating variant.",
+   "status": "Owner-approved fixture clarification. Reference loads, material inputs, tolerances and splits are unchanged."
   }
  ]
 }

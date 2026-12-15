@@ -1121,27 +1121,47 @@ def c_cases(fast=False):
 # Group B: cutting (tests/test_physics_cutting.py)
 # =====================================================================================================================
 
-def b1_precut(strain, spacing, *, clamped=False):
-    """The B1 pre-cut force through the unit's fixture (two bridges, free lateral contraction at the clamps) at a
-    given stretch and mesh; ``clamped`` holds the end faces in every component."""
-    import test_physics_cutting as CUT
-    nat = native()
-    E = CASES['B1']['material']['E_Pa']
-    world = nat.World(CUT.b1_scene(E, spacing=spacing), CUT.hands(right=('blade', (7., 1., 30.), CUT.ACROSS)))
+def bridge_run(spacing, rate, *, strain=.02, clamped=False, precut_only=False):
+    """The prescribed B1 ramp and holds, with instantaneous cuts through the material grid."""
+    import test_physics_cutting as cut
+    case = CASES['B1']
+    scene = cut.b1_scene(case['material']['E_Pa'], spacing=spacing)
+    world = native().World(scene, cut.hands(right=('blade', (7., 1., 30.), cut.ACROSS)), rate)
     world.contact.set_parameters({'autoRegion': False})
-    world.soft.set_parameters({'maxElements': 60000, 'workers': WORKERS})
-    world.soft.declare('strip', (7., 3., 1.), (8., 4., 2.))
-    stretch = 10. * strain
-    for row, x, u in ((1, 2., 0.), (2, 12., stretch)):
-        if clamped:
-            world.soft.set_dirichlet('strip', row, (x, 3., 1.), (.01, 3.5, 1.5), (u, 0., 0.), 7)
-        else:
-            world.soft.set_dirichlet('strip', row, (x, 3., 1.), (.01, 3.5, 1.5), (u, 0., 0.), 1)
-            world.soft.set_dirichlet('strip', row + 2, (x, 3., 1.), (.01, 3.5, .01), (0., 0., 0.), 4)
-            world.soft.set_dirichlet('strip', row + 4, (x, 3., 1.), (.01, .01, .01), (0., 0., 0.), 2)
-    force = CUT.b1_force(world)
-    analytic = E * 1e-6 * 8. * strain          # E A strain, A = two 2 x 2 mm bridges
-    return force, analytic, world.soft.report('strip')['converged']
+    soft = world.soft
+    soft.set_parameters({'maxElements': 60000, 'workers': WORKERS, 'lawRevision': 4})
+    soft.declare('strip', (7., 3., 1.), (8., 4., 2.))
+    for row, x in ((1, 2.), (2, 12.)):
+        if not clamped:
+            soft.set_dirichlet('strip', row + 2, (x, 3., 1.), (.01, 3.5, .01), (0., 0., 0.), 4)
+            for offset, y in [(4, 1.), (6, 5.)]:
+                soft.set_dirichlet('strip', row + offset, (x, y, 1.), (.01, .01, .01), (0., 0., 0.), 2)
+    soft.set_dirichlet('strip', 1, (2., 3., 1.), (.01, 3.5, 1.5), (0., 0., 0.), 7 if clamped else 1)
+
+    def step():
+        world.tick()
+        return soft.report('strip')['dirichlet'][2][0]
+
+    ticks = int(rate)
+    ramp = 1 if precut_only else ticks
+    for i in range(ramp):
+        soft.set_dirichlet('strip', 2, (12., 3., 1.), (.01, 3.5, 1.5),
+                           (10. * strain * (i + 1) / ramp, 0., 0.), 7 if clamped else 1)
+        step()
+    pre = [step() for _ in range(2 if precut_only else ticks)][-1]
+    if precut_only:
+        return pct(pre, case['material']['E_Pa'] * 1e-6 * 8. * strain)
+    after = []
+    for y in (1., 5.):
+        world.grid.clear_solid({'kind': 'box', 'centre': [7., y, 1.], 'half': [.13, 1.1, 1.1],
+                                'axes': np.eye(3).tolist()}, None)
+        after.append([step() for _ in range(ticks)])
+    one, both = after
+    ref = case['reference']['values']
+    errors = [abs(pct(pre, ref['F_pre_cut_two_bridges_N'])), abs(pct(one[-1], ref['F_after_bridge1_cut_N']))]
+    return {'preN': pre, 'retainedN': one[-1], 'severedN': both[-1], 'firstThreeN': both[:3],
+            'peakTransmissionFromStepThreePercent': 100. * max(map(abs, both[2:])) / pre,
+            'maxAnalyticErrorPercent': max(errors), 'converged': not soft.report('strip')['unconvergedTicks']}
 
 
 def free_bar(strain, spacing):
@@ -1174,44 +1194,36 @@ def b_cases(fast=False):
     case = CASES['B1']
     t0 = time.time()
     ok, text, why = unit(CUT.test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothing)
-    pre = floats(r'analytic error of the pre-cut force ([+-][\d.]+)%', text)
-    retained = floats(r'retained bridge ([+-][\d.]+)%', text)
-    severed = floats(r'severed transmission ([\d.]+)%', text)
-    study = {}
-    for strain in (.002, .01, .02):
-        for spacing in (.5, .25):
-            f, a, conv = b1_precut(strain, spacing)
-            study[f'strain {strain:g}, h {spacing:g} mm'] = {'errorPercent': round(pct(f, a), 3), 'converged': conv}
-    f, a, _ = b1_precut(.02, .5, clamped=True)
-    study['strain 0.02, h 0.5 mm, clamped faces'] = {'errorPercent': round(pct(f, a), 3)}
-    for strain in (.002, .02):
-        for spacing in (.5, .25):
-            study[f'one free bridge without the end blocks, B1 face constraints, strain {strain:g}, h {spacing:g} mm'] = {
-                'errorPercent': round(free_bar(strain, spacing), 4)}
-    status = PASS if (pre and abs(pre[0]) <= gates()['analytic'] and ok) else FAIL
-    runs = {'baseline': b1_precut(.02, .5)[0]}
+    study = {f'strain {strain:g}, h {h:g} mm': bridge_run(h, 40, strain=strain, precut_only=True)
+             for strain in (.002, .01, .02) for h in (.5, .25)}
+    study['fully clamped, strain 0.02, h 0.5 mm'] = bridge_run(.5, 40, clamped=True, precut_only=True)
+    study['free bar, strain 0.02, h 0.5 mm'] = free_bar(.02, .5)
+    runs = {'baseline': bridge_run(.5, 40)}
     if not fast:
-        runs['h/2'] = b1_precut(.02, .25)[0]
-        runs['dt/2'] = None
-    out.append(record('B1', metric='pre-cut force analytic error; severed transmission (<= 1 %)',
-                      value=pre[0] if pre else None, gate=f'<= {gates()["analytic"]} % analytic; severed <= 1 %',
-                      status=status,
-                      reason=(f'pre-cut {pre[0] if pre else None:+.2f} % (FAIL against 1 %); retained bridge '
-                              f'{retained[0] if retained else None:+.2f} %; severed transmission '
-                              f'{severed[0] if severed else None} % (PASS). Cause, by measurement (response.study): the error does not '
-                              f'scale with the strain (+2.34 % at 0.2 %, +2.36 % at 2 %) and falls slightly with h '
-                              f'(+2.14 % at 0.25 mm); one bridge without the end blocks under the same face '
-                              f'constraints is exact (0.000 %). The end blocks, part of the soft mesh, restrain the '
-                              f'bridges\' lateral contraction at the clamp planes: the FIXTURE, not the solver\'s '
-                              f'finite-strain response (that earlier diagnosis is not confirmed)'),
-                      response={'study': study, 'unitAssertionsHold': ok},
-                      reference=case['reference']['values'],
-                      resolution={'element_mm': .5, 'dt_s': 1 / 40., 'quasiStatic': 'elastic, no Prony: dt does not enter'},
-                      refinement=refinement('pre-cut force (N)', runs,
-                                            note='time: NOT APPLICABLE (rate-independent elastic solve, no Prony)')
-                      if not fast else None,
+        for key, h, rate in [('h/2', .25, 40), ('dt/2', .5, 80), ('both', .25, 80)]:
+            runs[key] = bridge_run(h, rate)
+    base = runs['baseline']
+    # The zero-load target has no relative change. Gate its residual against the pre-cut load at each resolution.
+    changes = {k: max(change(base[field], r[field]) for field in ('preN', 'retainedN'))
+               for k, r in runs.items() if k != 'baseline'}
+    converged = all(r['converged'] for r in runs.values())
+    stable = all(v <= gates()['refine'] for v in changes.values())
+    passed = ok and converged and stable and all(
+        r['maxAnalyticErrorPercent'] <= gates()['analytic'] and
+        r['peakTransmissionFromStepThreePercent'] <= case['tolerance']['severed_transmission_percent_max']
+        for r in runs.values())
+    out.append(record('B1', metric='maximum analytic load error (%) before and after cut 1',
+                      value=base['maxAnalyticErrorPercent'], gate='<= 1 %, transmission <= 1 % by step 3',
+                      status=PASS if passed else FAIL,
+                      reason=(f'Rigid grips with free transverse contraction. Pre-cut {base["preN"]:.6g} N, '
+                              f'retained {base["retainedN"]:.6g} N, maximum transmitted from step 3 '
+                              f'{base["peakTransmissionFromStepThreePercent"]:.6g} %. Blade integration check {ok}.'),
+                      response={'runs': runs, 'controlErrorsPercent': study, 'unitAssertionsHold': ok, 'failure': why},
+                      reference=case['reference']['values'], resolution={'element_mm': .5, 'dt_s': 1 / 40.},
+                      refinement={'keyOutput': 'maximum change of pre-cut and retained forces',
+                                  'changePercent': changes, 'status': PASS if stable else FAIL} if not fast else None,
                       parameters=[{'name': 'E_Pa', 'value': case['material']['E_Pa'], 'evidence': 'fixture (A3 modulus)'}],
-                      dispersion='none (analytic)', seconds=round(time.time() - t0, 1), converged=True))
+                      dispersion='none (analytic)', seconds=round(time.time() - t0, 1), converged=converged))
     # B2: the unit's two interpretations and two scalp toughness values (gate lines printed by the unit).
     t0 = time.time()
     ok, text, why = unit(CUT.test_b2_two_interpretations_two_scalp_toughness_values)
@@ -1229,12 +1241,12 @@ def b_cases(fast=False):
     for tag, hows, text in (('(a)', ('30', '45'), 'the scalpel drawn along its plane at 30 and 45 deg'),
                             ('(b)', ('wedge',), 'the literal 5 mm wedge across the width')):
         mine = [r for r in rows if r['interpretation'] in hows]
-        bone_ok = all(r['status'] == PASS for r in mine if r['subject'] == 'bone')
-        soft_ok = all(r['status'] == PASS for r in mine if r['subject'] == 'scalp Gc 2.79')
+        passed = ok and all(any(r['interpretation'] == how and r['subject'] == subject and r['status'] == PASS
+                                for r in mine) for how in hows for subject in ('bone', 'scalp Gc 2.79'))
         out.append(record('B2', id=f'B2 {tag}', metric=f'B2 {text}: bone never through at 0.1-5 N; scalp control '
                                                       f'(Gc 2.79) through at 5 N', value=None,
-                          gate='bone never through; soft control through at 5 N',
-                          status=PASS if bone_ok and soft_ok else FAIL,
+                          gate='bone never through, soft through at 5 N' if tag == '(a)' else 'non-gating wedge variant',
+                          status=PASS if passed else FAIL, gating=tag == '(a)',
                           reason='; '.join(f'{r["interpretation"]} {r["subject"]}: {r["status"]}' for r in mine)
                           + ('' if tag == '(a)' else '. Dragged across its own plane the wedge plows: only a push cuts, '
                              'about 15 N (Gc x the 5.5 mm outline) at Gc 2.79')
