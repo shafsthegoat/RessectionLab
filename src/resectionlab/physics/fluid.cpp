@@ -74,6 +74,8 @@ Quanta split(std::int64_t amount, const Quanta& from) {
     for (auto q : from) total += q;
     if (amount <= 0 || total <= 0) return out;
     if (amount >= total) return from;
+    for (int s = 0; s < SPECIES; ++s)
+        if (from[s] == total) { out[s] = amount; return out; }
     std::int64_t given = 0;
     for (int s = 0; s < SPECIES; ++s) {
         out[s] = static_cast<std::int64_t>((static_cast<__int128>(amount) * from[s]) / total);
@@ -162,7 +164,7 @@ struct Fluid::System {
     std::vector<std::int64_t> cell, cap;
     std::vector<std::uint64_t> open;
     std::vector<double> floor, ceil, warm;
-    std::vector<std::int32_t> up;
+    std::vector<std::int32_t> up, down, downFace;
     std::vector<std::uint8_t> expanded;
     std::vector<Quanta> q;
     // faces: a pair (fj >= 0, fi the lower cell) or a sink to an open cell outside the region (fj < 0)
@@ -172,7 +174,8 @@ struct Fluid::System {
     // per-substep scratch
     std::vector<std::int64_t> vol, sinkq, out, in, net, flux;
     std::vector<double> fill, phi0, store, rho, mu, kf, diag, rhs, x, r, z, p, ap, d;
-    std::vector<std::uint8_t> saturated, fixed, pressurized;
+    std::vector<std::uint8_t> saturated, fixed, pressurized, supported;
+    std::vector<std::int32_t> adjSplit;
     std::vector<std::int32_t> adjStart, adjNode, adjFace, touchStart, touchFace, order, changed;
     std::vector<double> adjK, xc, rc, zc, pc, apc, dc, diagc;
     std::vector<std::int32_t> cand, newly, act, cidx;
@@ -191,6 +194,8 @@ struct Fluid::System {
         open.clear();
         for (auto* v : {&floor, &ceil, &warm}) v->clear();
         up.clear();
+        down.clear();
+        downFace.clear();
         expanded.clear();
         q.clear();
         fi.clear();
@@ -1147,24 +1152,11 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
     const auto kept = std::lower_bound(heads_.begin(), heads_.end(), std::make_pair(cell, -INF));
     s.warm.push_back(kept != heads_.end() && kept->first == cell ? kept->second : std::numeric_limits<double>::quiet_NaN());
     s.up.push_back(-1);
+    s.down.push_back(-2);   // no open downward face: floor (-1 is an open exit)
+    s.downFace.push_back(-1);
     s.expanded.push_back(0);
     const auto held = liquid_.find(cell);
     s.q.push_back(held == liquid_.end() ? Quanta{} : held->second);
-    // The cell above (along -g) and below: saturation follows the liquid column.
-    {
-        auto u = ijk;
-        u[geo.upAxis] += geo.upSign;
-        if (u[geo.upAxis] >= 0 && u[geo.upAxis] < geo.shape[geo.upAxis]) {
-            const auto f = s.index.find(cell + geo.upSign * geo.stride[geo.upAxis]);
-            if (f != s.index.end()) s.up[static_cast<std::size_t>(i)] = f->second;
-        }
-        auto b = ijk;
-        b[geo.upAxis] -= geo.upSign;
-        if (b[geo.upAxis] >= 0 && b[geo.upAxis] < geo.shape[geo.upAxis]) {
-            const auto f = s.index.find(cell - geo.upSign * geo.stride[geo.upAxis]);
-            if (f != s.index.end()) s.up[static_cast<std::size_t>(f->second)] = i;
-        }
-    }
     // Faces to the nodes already present, and sinks to open cells outside the region.
     for (int ax = 0; ax < 3; ++ax)
         for (int sgn : {-1, 1}) {
@@ -1189,6 +1181,15 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
             const std::uint64_t lowOpen = sgn > 0 ? open : nb_open, highOpen = sgn > 0 ? nb_open : open;
             const int pairs = popcount((lowOpen & geo.layer[ax][3]) & ((highOpen & geo.layer[ax][0]) << (3 * geo.subStride[ax])));
             if (!pairs) continue;
+            if (ax == geo.upAxis) {
+                const auto upper = sgn == geo.upSign ? j : i;
+                const auto lower = sgn == geo.upSign ? i : j;
+                if (upper >= 0) {
+                    s.down[upper] = lower;
+                    s.downFace[upper] = static_cast<std::int32_t>(s.fi.size());
+                    if (lower >= 0) s.up[lower] = upper;
+                }
+            }
             const double area = double(pairs) / 16. * geo.faceArea[ax];
             if (j >= 0) {
                 s.fi.push_back(sgn > 0 ? i : j);
@@ -1276,9 +1277,7 @@ void Fluid::end_system() {
 // min(V_upper, the room that brings the lower surface up to the upper floor, trunc(Q h_s / q)) integer quanta (exact,
 // species split in proportion), so a quantum moves at most one cell per sweep and no cell goes negative or over its
 // capacity: conservative and monotone at any sweep length. n = ceil(max Q h / V_upper) sweeps per substep (the volume
-// Courant number of the fastest face at the start of the substep), at most ``maxFallSweeps``. Liquid fed down a column
-// of wet cells by a saturated cell (a jet under a pool) or in contact with the liquid below stays in the implicit
-// solve: a pool drains through an orifice under its own head. The implicit solve leaves the fall faces out.
+// Courant number of the fastest face at the start of the substep), at most ``maxFallSweeps``.
 bool Fluid::fall(const MaterialGrid& grid, double h) {
     System& s = *sys_;
     const Geometry& geo = *geo_;
@@ -1289,35 +1288,9 @@ bool Fluid::fall(const MaterialGrid& grid, double h) {
     const double qpm = 1. / quantum_mm3_;
     const double rho_s[3] = {number("bloodDensityKgPerM3"), number("irrigantDensityKgPerM3"), number("csfDensityKgPerM3")};
     const double mu_s[3] = {number("bloodViscosityPaS"), number("irrigantViscosityPaS"), number("csfViscosityPaS")};
-    auto full = [&](std::size_t i) {
-        const auto v = sum(s.q[i]);
-        return s.cap[i] <= 0 || v >= s.cap[i] - std::max<std::int64_t>(64, s.cap[i] / 1000);
-    };
-    auto saturated = [&](std::size_t i) {
-        const auto u = s.up[i];
-        return full(i) && u >= 0 && sum(s.q[static_cast<std::size_t>(u)]) > 0;
-    };
-    // Liquid fed from a saturated cell straight above (down a column of wet cells) is a pressurized jet, not a fall.
-    auto pressurized = [&](std::size_t i) {
-        for (int guard = 0; guard < 4096 && sum(s.q[i]) > 0; ++guard) {
-            if (saturated(i)) return true;
-            const auto u = s.up[i];
-            if (u < 0) return false;
-            i = static_cast<std::size_t>(u);
-        }
-        return false;
-    };
     auto head = [&](std::size_t i) {
         const double fill = s.cap[i] > 0 ? std::min(1., double(sum(s.q[i])) / double(s.cap[i])) : 0.;
         return s.floor[i] + fill * (s.ceil[i] - s.floor[i]);
-    };
-    // (upper node, lower node or -1 for a downward exit from the region) of a fall face, or upper -1.
-    auto ends = [&](std::size_t f) -> std::pair<std::int64_t, std::int64_t> {
-        if (s.fax[f] != ua) return {-1, -1};
-        const auto i = static_cast<std::size_t>(s.fi[f]);
-        if (s.fj[f] < 0) return s.fsink[f] < s.floor[i] ? std::make_pair(std::int64_t(i), std::int64_t(-1)) : std::make_pair(std::int64_t(-1), std::int64_t(-1));
-        const auto j = static_cast<std::size_t>(s.fj[f]);
-        return geo.upSign > 0 ? std::make_pair(std::int64_t(j), std::int64_t(i)) : std::make_pair(std::int64_t(i), std::int64_t(j));
     };
     // Room below: what brings the lower cell's surface up to the upper cell's floor (0: in contact); an exit has room.
     auto room_under = [&](std::size_t upper, std::int64_t lower) -> std::int64_t {
@@ -1331,6 +1304,38 @@ bool Fluid::fall(const MaterialGrid& grid, double h) {
         if (level <= 0.) return 0;
         return std::max<std::int64_t>(0, static_cast<std::int64_t>(level * double(s.cap[b])) - v);
     };
+    // Classify from the instantaneous state. Support climbs a continuous column from a floor. A saturated pool
+    // spanning a drain also bears on its adjacent floor cells; its jet stays coupled to the pressure solve.
+    auto classify = [&]() {
+        const auto n = s.cell.size();
+        s.supported.assign(n, 0);
+        s.pressurized.assign(n, 0);
+        auto wet = [&](int i) { return i >= 0 && sum(s.q[i]) > 0; };
+        auto full = [&](int i) {
+            return wet(i) && sum(s.q[i]) >= s.cap[i] - std::max<std::int64_t>(64, s.cap[i] / 1000);
+        };
+        for (std::size_t i = 0; i < n; ++i)
+            if (wet(i) && (s.down[i] == -2 || s.farea[s.downFace[i]] < geo.faceArea[ua]))
+                s.supported[i] = 1;   // solid bearing area, including the lip of a constriction
+        for (std::size_t f = 0; f < s.fi.size(); ++f) {
+            if (s.fax[f] == ua || s.fj[f] < 0) continue;
+            const int i = s.fi[f], j = s.fj[f];
+            if (s.down[i] == -2 && full(i) && wet(j)) s.supported[j] = 1;
+            if (s.down[j] == -2 && full(j) && wet(i)) s.supported[i] = 1;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!s.supported[i]) continue;
+            for (int j = s.up[i]; wet(j) && !s.supported[j] &&
+                 (full(s.down[j]) || room_under(j, s.down[j]) == 0); j = s.up[j])
+                s.supported[j] = 1;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!s.supported[i] || !full(i) || !wet(s.up[i])) continue;
+            for (int j = static_cast<int>(i); wet(j) && !s.pressurized[j]; j = s.down[j])
+                s.pressurized[j] = 1;
+        }
+    };
+    classify();
     auto rate = [&](std::size_t f, std::size_t upper, std::int64_t lower) {   // Q (mm^3/s), the solve's own law
         const auto& q = s.q[upper];
         const auto v = sum(q);
@@ -1350,12 +1355,11 @@ bool Fluid::fall(const MaterialGrid& grid, double h) {
     for (int pass = 0; pass < sweeps; ++pass) {
         s.cand.clear();
         double courant = 0.;
-        for (std::size_t f = 0; f < s.fi.size(); ++f) {
-            const auto [upper, lower] = ends(f);
-            if (upper < 0) continue;
-            const auto u = static_cast<std::size_t>(upper);
-            if (!sum(s.q[u]) || room_under(u, lower) <= 0 || pressurized(u)) continue;
-            s.cand.push_back(static_cast<std::int32_t>(f));
+        for (std::size_t u = 0; u < s.cell.size(); ++u) {
+            const int lower = s.down[u], f = s.downFace[u];
+            if (f < 0 || !sum(s.q[u]) || s.pressurized[u]) continue;
+            if (room_under(u, lower) <= 0 && (s.supported[u] || lower < 0 || s.supported[lower])) continue;
+            s.cand.push_back(static_cast<std::int32_t>(u));
             // Volume Courant number of the face over the whole substep: its flux over the upper cell's capacity.
             if (pass == 0 && s.cap[u] > 0) courant = std::max(courant, rate(f, u, lower) * h * qpm / double(s.cap[u]));
         }
@@ -1363,18 +1367,14 @@ bool Fluid::fall(const MaterialGrid& grid, double h) {
         if (pass == 0) sweeps = std::clamp(static_cast<int>(std::ceil(courant)), 1, most);
         const double hs = h / sweeps;
         std::sort(s.cand.begin(), s.cand.end(), [&](std::int32_t a, std::int32_t b) {
-            const auto ua_ = static_cast<std::size_t>(ends(static_cast<std::size_t>(a)).first);
-            const auto ub_ = static_cast<std::size_t>(ends(static_cast<std::size_t>(b)).first);
-            return s.floor[ua_] != s.floor[ub_] ? s.floor[ua_] < s.floor[ub_] : s.cell[ua_] < s.cell[ub_];
+            return geo.upSign > 0 ? s.cell[a] < s.cell[b] : s.cell[a] > s.cell[b];
         });
         s.newly.clear();
-        for (const auto fc : s.cand) {
-            const auto f = static_cast<std::size_t>(fc);
-            const auto [upper, lower] = ends(f);
-            const auto u = static_cast<std::size_t>(upper);
+        for (const auto u : s.cand) {
+            const int f = s.downFace[u], lower = s.down[u];
             const auto v = sum(s.q[u]);
             const auto room = room_under(u, lower);
-            if (v <= 0 || room <= 0 || pressurized(u)) continue;
+            if (v <= 0 || room <= 0) continue;
             const double want = std::min(rate(f, u, lower) * hs * qpm, 9e15);
             const auto m = std::min({v, room, static_cast<std::int64_t>(want)});
             if (m <= 0) continue;
@@ -1396,8 +1396,11 @@ bool Fluid::fall(const MaterialGrid& grid, double h) {
         for (const auto i : s.newly) {
             expand(grid, i);
             s.nodeChanged.resize(s.cell.size(), 0);
+            s.pressurized.resize(s.cell.size(), 0);
+            s.supported.resize(s.cell.size(), 0);
         }
     }
+    if (moved) classify();
     timing_.fallMs += now_ms() - f0;
     return moved;
 }
@@ -1450,13 +1453,17 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         }
         const auto lo = static_cast<std::size_t>(s.fi[f]), hi = static_cast<std::size_t>(s.fj[f]);
         const auto upper = geo.upSign > 0 ? hi : lo, lower = geo.upSign > 0 ? lo : hi;
+        // A nearly full supported cell can transmit pressure up into the next dry cell. Integer
+        // truncation a quantum below the ceiling must not break a communicating vessel.
+        if (!s.vol[upper] && s.supported[lower] &&
+            s.vol[lower] >= s.cap[lower] - std::max<std::int64_t>(64, s.cap[lower] / 1000)) return false;
         return !s.pressurized[upper] && s.phi0[lower] < s.floor[upper];
     };
-    // Saturated cells: full under liquid. Their head is the surface of the liquid column above them.
+    // Only a supported column transmits pressure. A fed but unsupported stack can be completely full.
     for (std::size_t i = 0; i < n; ++i) {
         const auto u = s.up[i];
         // Full within a thousandth (truncation leaves full cells a few quanta short): saturated, and it takes its room.
-        s.saturated[i] = s.vol[i] > 0 && s.vol[i] >= s.cap[i] - std::max<std::int64_t>(64, s.cap[i] / 1000) && u >= 0 &&
+        s.saturated[i] = s.pressurized[i] && s.vol[i] >= s.cap[i] - std::max<std::int64_t>(64, s.cap[i] / 1000) && u >= 0 &&
                          s.vol[static_cast<std::size_t>(u)] > 0;
     }
     for (std::size_t i = 0; i < n; ++i) {
@@ -1466,16 +1473,6 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         while (s.saturated[j] && s.up[j] >= 0 && guard++ < 4096) j = static_cast<std::size_t>(s.up[j]);
         s.phi0[i] = std::max(s.phi0[i], s.phi0[j]);
         s.store[i] = 0.;
-    }
-    // Pressurized: wet and fed down a column of wet cells by a saturated cell (a jet under a pool), or saturated.
-    s.pressurized.assign(n, 0);
-    for (std::size_t i = 0; i < n; ++i) {
-        std::size_t j = i;
-        for (int guard = 0; guard < 4096 && s.vol[j] > 0; ++guard) {
-            if (s.saturated[j]) { s.pressurized[i] = 1; break; }
-            if (s.up[j] < 0) break;
-            j = static_cast<std::size_t>(s.up[j]);
-        }
     }
     // Mobility and upwind wetted share (lagged heads): w = c^2 + (1 - c^2) f_up^2, c = |n . g^|.
     const double film = number("retainedFilmMm");
@@ -1487,10 +1484,16 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         if (s.fj[f] >= 0) {
             const auto j = static_cast<std::size_t>(s.fj[f]);
             up_cell = s.phi0[i] >= s.phi0[j] ? i : j;
+            if (!s.vol[up_cell] && s.fax[f] == geo.upAxis) {
+                const auto lower = geo.upSign > 0 ? i : j;
+                if (s.supported[lower] && s.vol[lower] >= s.cap[lower] - std::max<std::int64_t>(64, s.cap[lower] / 1000))
+                    up_cell = lower;
+            }
         } else if (s.phi0[i] <= s.fsink[f]) {
             continue;
         }
         if (s.vol[up_cell] == 0) continue;
+        if (!s.supported[up_cell] && !s.pressurized[up_cell]) continue;
         const double c = geo.across[s.fax[f]];
         // A film thinner than the retained film is held on its floor by surface tension: it does not spread sideways.
         // Its contact line advances onto a dry cell only when the film is at least twice the retained film (an equal
@@ -1533,27 +1536,35 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         }
     const auto m = s.act.size();
     timing_.coupled = std::max<std::int64_t>(timing_.coupled, static_cast<std::int64_t>(m));
-    // Adjacency of the coupled nodes (compact indices, both directions).
+    // Split each row into its strict lower and upper triangles once, outside the CG loop.
     s.adjStart.assign(m + 1, 0);
+    s.adjSplit.assign(m, 0);
     for (std::size_t f = 0; f < nf; ++f) {
         if (!(s.kf[f] > 0.) || s.fj[f] < 0) continue;
-        ++s.adjStart[static_cast<std::size_t>(s.cidx[static_cast<std::size_t>(s.fi[f])]) + 1];
-        ++s.adjStart[static_cast<std::size_t>(s.cidx[static_cast<std::size_t>(s.fj[f])]) + 1];
+        const auto i = s.cidx[s.fi[f]], j = s.cidx[s.fj[f]];
+        ++s.adjStart[i + 1];
+        ++s.adjStart[j + 1];
+        ++s.adjSplit[std::max(i, j)];
     }
     for (std::size_t c = 0; c < m; ++c) s.adjStart[c + 1] += s.adjStart[c];
     s.adjNode.resize(static_cast<std::size_t>(s.adjStart[m]));
     s.adjK.resize(static_cast<std::size_t>(s.adjStart[m]));
     {
         std::vector<std::int32_t>& fillAt = s.adjFace;
-        fillAt.assign(s.adjStart.begin(), s.adjStart.end() - 1);
+        fillAt.resize(m);
+        for (std::size_t i = 0; i < m; ++i) {
+            fillAt[i] = s.adjStart[i] + s.adjSplit[i];
+            s.adjSplit[i] = s.adjStart[i];
+        }
         for (std::size_t f = 0; f < nf; ++f) {
             if (!(s.kf[f] > 0.) || s.fj[f] < 0) continue;
             const auto ci = static_cast<std::size_t>(s.cidx[static_cast<std::size_t>(s.fi[f])]);
             const auto cj = static_cast<std::size_t>(s.cidx[static_cast<std::size_t>(s.fj[f])]);
-            s.adjNode[static_cast<std::size_t>(fillAt[ci])] = static_cast<std::int32_t>(cj);
-            s.adjK[static_cast<std::size_t>(fillAt[ci]++)] = s.kf[f];
-            s.adjNode[static_cast<std::size_t>(fillAt[cj])] = static_cast<std::int32_t>(ci);
-            s.adjK[static_cast<std::size_t>(fillAt[cj]++)] = s.kf[f];
+            const auto lo = std::min(ci, cj), hi = std::max(ci, cj);
+            s.adjNode[fillAt[lo]] = static_cast<std::int32_t>(hi);
+            s.adjK[fillAt[lo]++] = s.kf[f];
+            s.adjNode[s.adjSplit[hi]] = static_cast<std::int32_t>(lo);
+            s.adjK[s.adjSplit[hi]++] = s.kf[f];
         }
     }
     for (const auto& sink : *sinks) {   // quanta the suction sinks ask of each node this substep
@@ -1576,9 +1587,9 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         s.dc.assign(m, 0.);
         for (std::size_t i = 0; i < m; ++i) {
             double di = dg[i];
-            for (auto e = s.adjStart[i]; e < s.adjStart[i + 1]; ++e) {
+            for (auto e = s.adjStart[i]; e < s.adjSplit[i]; ++e) {
                 const auto k = static_cast<std::size_t>(s.adjNode[static_cast<std::size_t>(e)]);
-                if (k < i) di -= s.adjK[static_cast<std::size_t>(e)] * s.adjK[static_cast<std::size_t>(e)] / s.dc[k];
+                di -= s.adjK[e] * s.adjK[e] / s.dc[k];
             }
             s.dc[i] = di > 1e-12 * dg[i] ? di : dg[i];
         }
@@ -1586,18 +1597,12 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     auto precondition = [&](const std::vector<double>& r, std::vector<double>& z) {
         for (std::size_t i = 0; i < m; ++i) {
             double y = r[i];
-            for (auto e = s.adjStart[i]; e < s.adjStart[i + 1]; ++e) {
-                const auto k = static_cast<std::size_t>(s.adjNode[static_cast<std::size_t>(e)]);
-                if (k < i) y += s.adjK[static_cast<std::size_t>(e)] * z[k];
-            }
+            for (auto e = s.adjStart[i]; e < s.adjSplit[i]; ++e) y += s.adjK[e] * z[s.adjNode[e]];
             z[i] = y / s.dc[i];
         }
         for (std::size_t i = m; i-- > 0;) {
             double y = 0.;
-            for (auto e = s.adjStart[i]; e < s.adjStart[i + 1]; ++e) {
-                const auto k = static_cast<std::size_t>(s.adjNode[static_cast<std::size_t>(e)]);
-                if (k > i) y += s.adjK[static_cast<std::size_t>(e)] * z[k];
-            }
+            for (auto e = s.adjSplit[i]; e < s.adjStart[i + 1]; ++e) y += s.adjK[e] * z[s.adjNode[e]];
             z[i] += y / s.dc[i];
         }
     };

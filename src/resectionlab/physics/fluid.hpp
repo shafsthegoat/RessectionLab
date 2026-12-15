@@ -30,7 +30,9 @@
 //    limiter shrinks fluxes until no cell is negative or over capacity (each face's integer applied to both sides:
 //    exact). The system is the wet cells and their open in-region face neighbours, built once per active tick from the
 //    state and grown as liquid reaches new cells, so the cost follows the wet set, not the region.
-//    FALL ROUTING: liquid with a free surface (not fed down a column of wet cells by a saturated cell) over an air gap
+//    FALL ROUTING: support starts on a closed or partly solid floor, or across a drain beside a full floor cell,
+//    and climbs open faces in contact with supported liquid (full to the saturation tolerance also counts).
+//    Only supported saturated columns and their wet downstream jets transmit pressure. Unsupported liquid over an air gap
 //    (the surface of the cell below lies under its floor) falls through the face along the axis nearest gravity by
 //    explicit upwind sweeps of the same flux, Q = K_f (Phi_upper - Phi_lower) (a downward exit from the region spills):
 //    each sweep visits those faces from the lowest up and moves min(V_upper, the room up to the upper floor,

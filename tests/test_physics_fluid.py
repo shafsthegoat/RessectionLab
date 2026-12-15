@@ -250,6 +250,47 @@ def test_a_pool_levels_perpendicular_to_gravity_and_relevels_when_the_posture_ro
               f'{spread:.2e} mm (gate 0.25), pool centroid x {centroid:.2f} mm: PASS')
 
 
+def test_fed_column_needs_support_and_falls_when_its_floor_is_removed():
+    shape = (3, 3, 20)
+    labels = np.ones(shape, np.uint16)
+    labels[1, 1, :] = 0
+    labels[1, 1, 8] = 1
+    world = native.World(box_scene(labels))
+    f = world.fluid
+    f.declare(whole(shape))
+    cells = [cell_of(shape, 1, 1, z) for z in range(9, 14)]
+    f.add(world, cells, [1.] * len(cells), 'irrigant')
+    world.tick()
+    assert f.timing()['fallQuanta'] == 0 and f.timing()['coupled'] >= len(cells)
+    assert f.at_rest
+    world.external_cut([cell_of(shape, 1, 1, 8)], [(1 << 64) - 1])
+    for tick in range(3):
+        if tick:
+            f.add(world, cells, [1.] * len(cells), 'irrigant')
+        world.tick()
+        assert f.timing()['fallQuanta'] > 0
+        assert f.ledger()['residualQuanta'] == 0 and no_negative(f)
+    assert f.ledger()['spilledMm3'] > 0
+
+
+def test_supported_liquid_rises_in_the_other_arm_of_a_connected_vessel():
+    shape = (9, 3, 14)
+    labels = np.ones(shape, np.uint16)
+    labels[1:8, 1, 1] = labels[1, 1, 1:] = labels[7, 1, 1:] = 0
+    world = native.World(box_scene(labels))
+    f = world.fluid
+    f.declare(whole(shape))
+    cells = [cell_of(shape, i, 1, 1) for i in range(1, 8)]
+    cells += [cell_of(shape, 1, 1, k) for k in range(2, 9)]
+    f.add(world, cells, [1.] * len(cells), 'irrigant')
+    world.tick()
+    assert f.timing()['fallQuanta'] == 0 and f.timing()['coupled'] >= len(cells)
+    assert run_until_rest(world, 400)
+    for i in (1, 7):
+        assert abs(f.head(world, cell_of(shape, i, 1, 5)) - 5.) < .25
+    assert f.ledger()['residualQuanta'] == 0
+
+
 def barenblatt_front(volume_per_width, kappa, t):
     """Front of the long-time similarity solution of h_t = kappa (h h_x)_x (the diffusion-wave law of a pool of
     stacked square ducts, kappa = rho g a^2 / (28.45 mu)) for ``volume_per_width`` mm^2 released against a wall
