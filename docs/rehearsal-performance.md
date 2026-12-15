@@ -7746,9 +7746,12 @@ position change, an index change, a layer change and a custom raycast.
 
 In the 1440 baseline 221 of 232 worker builds had been queued. In 217 the previous install
 had already returned on receipt. Queue wait for these 221 was 14.2 / 44.2 ms median / p95.
-The next native band may now start in that interval, provided the installed target is the
-one awaiting its fence. This leaves the old scene intact and records `queued-band-prefetch`
-when the worker accepts a request. Newer demand still counts as stale immediately.
+An experiment started the next native band during that interval and recorded
+`queued-band-prefetch`. Newer demand counted as stale immediately. In the second short
+run 142 of 157 such builds were superseded, taking 1,425 worker ms. Fourteen installed
+builds could overlap at most 94 ms of queue time in total. One request has no separate
+completion in the trace. The experiment was removed before confirmation. The newest
+complete successor waits until admission as before. Superseded builds remain instrumented.
 
 **Session teardown**
 

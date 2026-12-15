@@ -578,10 +578,9 @@ each triangle. The full floor still determines the triangle budget. The filtered
 to that wet ledger. The [film comparison](materialBoundarySurface.test.mjs) checks the attached cells and
 every position, normal and colour against the full floor, including a dry follow-up.
 
-**Preparing a successor (A2).** If the exact admitted view is already installed and its wall
-digest is drawn, the native scene can prepare a single subsequent wall while the admitted frame
-awaits its fence. A queued request cannot replace an in-flight or held band. The result stays
-private until admission, where a newer complete successor may supersede it. The new delta inherits
+**Superseded native builds (A2).** Preparation starts at admission. A waiting successor does
+not compete with the admitted frame for worker time. When a newer request supersedes a held
+result, the new delta inherits
 the skipped tiles and clip before the held result is released and logged as stale. [Band tests](materialBoundarySurface.test.mjs)
 verify the intervening wall and clip and compare the final installation against a fresh build.
 

@@ -711,8 +711,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     // The acknowledged geometry is owed as soon as the FIELD is applied, including for a queued view.
     const queued=owner.run.nativeFront&&!!owner.drawing;
     if(queuedAt===undefined||owner.run.nativeFront)
-      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued,
-        drawingId:queued?owner.drawing?.stateId:undefined});
+      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued});
     // Finish the admitted native build even under an uninterrupted stream of
     // cuts. Its one successor is always the newest complete consumer view.
     if(queued){owner.queued={view,at:arrivedAt};return;}

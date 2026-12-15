@@ -3149,13 +3149,9 @@ export class OperativeSourceScene {
    * the view merge, the React transition and a frame: 50-440 ms on scenario-11). Its result is held until that state
    * is installed and drawn with it, so no frame shows the band of a state whose other fields are not drawn. Only as
    * edits to a band of the same scene and law under the incremental protocol; false when not sent. */
-  prefetchMaterialBand(view: SurgicalView, awaitingFenceId?: string) {
+  prefetchMaterialBand(view: SurgicalView) {
     const mb = this.materialBand;
     if (!mb?.target || !mb.sentRows || mb.owner !== this.owner || materialBandReference()) return false;
-    // Only after the admitted sample has installed every wall tile may its fence overlap
-    // one successor. Never displace a held result or an admitted build still in progress.
-    if (awaitingFenceId !== undefined && (!view.nativeWorldV1 || mb.target.view.stateId !== awaitingFenceId ||
-      mb.drawn?.result.digest !== mb.target.material.bandDigest || mb.inFlight || mb.held || mb.ahead.length)) return false;
     const material = materialBoundaryOf(view);
     if (!material || !hasBandRows(material) || material.labelBoundary || material.materialBoundary !== mb.target.material.materialBoundary ||
       material.pialDistanceQuantumMm !== mb.target.material.pialDistanceQuantumMm || material.bandDigest === mb.sentDigest) return false;

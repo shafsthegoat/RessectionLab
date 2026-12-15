@@ -1039,7 +1039,7 @@ test('native rest clip is shared by lamp, colour and picks, including growth and
   release();assert.equal(mesh.customDepthMaterial,undefined);
 });
 
-test('only a fully installed native band can overlap one successor with its fence', () => {
+test('late replies carry skipped native tiles and release the held band', () => {
   const scene = materialScene(), fresh = materialScene(), base = materialView('a');
   const view = revision => ({...base, stateId: 'v' + revision, nativeWorldV1:{},
     episodeDisplay:{episodeId:'native',revision,fieldRevisions:{materialBoundaryV1:revision}},
@@ -1049,10 +1049,7 @@ test('only a fully installed native band can overlap one successor with its fenc
   try {
     scene.update(a);
     const clip = scene.cavity.uniforms.uCavity.value.image.data.slice();
-    assert.equal(scene.prefetchMaterialBand(b,'not installed'),false);
-    assert.equal(scene.prefetchMaterialBand({...b,nativeWorldV1:undefined},a.stateId),false);
-    assert.equal(scene.prefetchMaterialBand(b,a.stateId),true);
-    assert.equal(scene.prefetchMaterialBand(c,a.stateId),false);
+    assert.equal(scene.prefetchMaterialBand(b),true);
     assert.equal(scene.materialBandParts.result.digest,'b1');
     assert.equal(scene.episodeWallStatus.wallRevision,1);
     assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
@@ -1071,7 +1068,7 @@ test('only a fully installed native band can overlap one successor with its fenc
     ]));
     assert.ok(fresh.materialBand.tiles.size);
     assert.deepEqual(tiles(scene),tiles(fresh));
-    assert.equal(scene.prefetchMaterialBand(view(4),c.stateId),true);
+    assert.equal(scene.materialBand.held,undefined);
     assert.equal(scene.asyncLog.filter(r=>r.outcome==='stale'&&r.stateId===b.stateId).length,1);
     assert.deepEqual(scene.pialSourceMesh.geometry.index.array,fresh.pialSourceMesh.geometry.index.array);
     assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,fresh.cavity.uniforms.uCavity.value.image.data);
