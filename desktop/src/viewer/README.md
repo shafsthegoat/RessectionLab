@@ -1718,3 +1718,10 @@ In native **Operative Steps**, **Operative microscope** approaches the saved ent
 **Field evidence** offers two geometric aspiration paths. **Overlapping passes** is the default. **Original spiral** replays the earlier path. Switching paths pauses playback at the current timeline position. Model-derived unclassified vessels use the matte plum **Vascular estimate** swatch. Other unclassified labels use **Unclassified vessel label**. Identified artery, vein and sinus classes retain their own materials. A model-derived dural layer is labeled **Dural estimate**, and a proxy-only layer is labeled **Dural proxy**. **Field voxel faces** shows the cells of the sampled display grid, including the full dural label thickness. Click a tissue surface, or focus the canvas and press Enter, to inspect its source and rest-space coordinates.
 
 For an engine recording with a verified approach, **View down approach** frames the opening from the entry side. **Inspect recorded corridor** places a longitudinal display cut through the recorded entry and target. Both use the currently displayed engine state. The whole-head pane and source slice beside it remain intact references. **Inspect result in 3D** opens the cavity and residual from the displayed engine observation. The geometric preview and the engine recording retain separate histories.
+
+The hidden harness records [native install costs](../../../docs/rehearsal-performance.md#native-field-installation-a5-december-15).
+`native-pia` counts changed position rows and logical position plus normal
+bytes. `native-protect` reports wall vertex count and the equivalent CPU
+pose scratch size (40 bytes per vertex). `native-tiles` distinguishes an
+unchanged band, a tile edit and a rim replacement, with the prior tile
+count, changed keys including erasures, rim position bytes and patch size.

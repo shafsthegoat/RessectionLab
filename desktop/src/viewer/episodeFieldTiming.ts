@@ -4,6 +4,8 @@ export type EpisodeFieldSpan = {
   revision?: number;
   family?: string | number;
   rows?: number;
+  changedTiles?: number;
+  patchVertices?: number;
   bytes?: number;
   workerMs?: number;
   sampleRevision?: number;

@@ -8814,3 +8814,37 @@ Not met: idle p95 15 ms (every tenth idle tick carries the 4 Hz cortex sample of
 raster on the writer thread), `right:apply` p50 25 ms and session p95 40 ms. Largest remaining exclusive stages (stage mode): `hex8Tick`,
 `touched`, `fieldPublisher`, `hex8Solve`, `keyedOccupancy`. The carve-tick spikes come from the per-scene pial table's cold cells
 (`materialPiaNearest`); removing them exactly means warming that table ahead of the cut.
+
+##### Native field installation, A5 (December 15)
+
+Hidden PTNT_9458, 1440 × 900, steps a–e for 70 s with CPU profiling,
+native, load 3.21 → 5.48, swap 1909 MiB throughout (indicative for this
+whole table). Two installs at the median of their classes, in ms. Bytes
+are logical payloads from counts and attribute widths, not driver traffic.
+Stages nest. See the session trace in `sandbox-20261214/a5/runs/profile`.
+
+| Main thread | Motion 1422 | Cut with rim 1514 |
+| --- | ---: | ---: |
+| Flush, bytes | 0.5, 91,952 | 1.5, 241,440 |
+| Accepted surfaces including guarded raster sampling, displacement rows | 4.8, 2487 | 7.0, 7291 |
+| Shared pia including packet, rings, indexed normals, position + normal bytes | 2.1, 43,140 | 3.4, 69,000 |
+| Sliver protection | 1.1 | 2.6 |
+| Repose retained tiles, previous live count | 1.2, 33 | 1.3, 45 |
+| Total wall vertices including rim, pose scratch bytes | 8659, 346,360 | 12211, 488,440 |
+| Changed tile keys, patch vertices | 0, 379 | 32, 822 |
+| Cavity including pia, protection, tiles and patch | 4.6 | 10.1 |
+| Other native sheets, vertices | 0.8, 390 | 1.0, 527 |
+| Source appearance | 1.1 | 1.1 |
+| Effects | 1.6 | 1.6 |
+| Entire viewer install | 13.2 | 21.5 |
+
+Motion replaces zero wall geometries and materials but allocates current
+position, offset and normal arrays for each piece. It uploads changed
+offsets and normals, the patch attributes and changed sheet ranges. The
+patch box and sphere are recomputed. The cut replaces the rim and patch,
+builds buffers and bounds for nonempty changed tiles and reuses the wall
+material. Picking materializes a posed mesh on query. Neither install
+rebuilds a shadow mesh. The worker welds affected opening groups.
+Across 793 unchanged bands, 55 rim edits and 25 tile edits the respective
+install p50/p95 were 13.2/30.1, 21.5/39.9 and 22.2/36.8 ms. The first
+class includes wet frames (liquid surface and floor 0/13.2 ms).

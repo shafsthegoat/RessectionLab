@@ -1,4 +1,4 @@
-import {measureEpisodeField} from './episodeFieldTiming.ts';
+import {episodeFieldTimingEnabled, measureEpisodeField} from './episodeFieldTiming.ts';
 /** Source-resolution surfaces of a host rehearsal, drawn under the engine's state.
  *
  * The asset (`operative-source-surfaces.npz`) carries smooth skin, skull,
@@ -3396,6 +3396,7 @@ export class OperativeSourceScene {
     if (!mb?.target || !result || (!mb.target.view.episodeDisplay&&(mb.target.material.labelBoundary||materialBandReference()) &&
       (mb.inFlight || result.digest !== mb.target.material.bandDigest))) return;
     const {view} = mb.target;
+    const piaStart=performance.now();
     const native=!!(view.nativeWorldV1 && result.nativeUpdate);
     const deformation=native?view.deformation:undefined,removed=native?view.removed:undefined;
     const field=deformation && displacementKeys(deformation).length ? new NativeCorticalMotion(this.shape,this.affine,deformation,
@@ -3415,6 +3416,11 @@ export class OperativeSourceScene {
     if (sameBandPose(drawn, target)) return;
     const started = performance.now();
     const trace = {episodeId: view.episodeDisplay?.episodeId, revision: view.episodeDisplay?.revision};
+    if(native && episodeFieldTimingEnabled()){
+      const admission=this.pialAdmission;
+      measureEpisodeField('native-pia',piaStart,{...trace,rows:admission?.changed,
+        bytes:12*((admission?.changed??0)+(admission?.renormalised??0))});
+    }
     const pial = this.pialSource();
     const ready = prepared && sameBandPose(prepared.target, target) ? prepared : undefined;
     if (!result.nativeUpdate && view.episodeDisplay && view.episodeDisplay.corticalRevision===undefined && !ready) {
@@ -3435,12 +3441,22 @@ export class OperativeSourceScene {
       if(mb.tiles)for(const [key,tile] of mb.tiles)if(!incoming?.has(key))pieces.push(tile.result);
       if(incoming)for(const part of incoming.values())if(part)pieces.push(part);
       field.protect(pieces);
+      if(episodeFieldTimingEnabled()){
+        const vertices=pieces.reduce((n,p)=>n+p.positions.length/3,0);
+        measureEpisodeField('native-protect',stageAt,{...trace,rows:vertices,bytes:vertices*40});
+      }
     }
+    const tilesStart=performance.now();
     if (mb.tiles && drawn && (field||drawn.grid!==grid||drawn.packet!==packet||drawn.deformation!==deformation||drawn.removed!==removed)) {
       for(const [key,{piece,result:tile}] of mb.tiles){
         if(result!==drawn.result && result.nativeUpdate?.tiles.has(key))continue;
         poseMaterialWallInPlace(piece.mesh.geometry,tile,transport,grid,this.shape,undefined,undefined,field?.pose(tile));
       }
+    }
+    if(native && episodeFieldTimingEnabled()){
+      const update=result!==drawn?.result?result.nativeUpdate:undefined;
+      measureEpisodeField('native-tiles',tilesStart,{...trace,rows:mb.tiles?.size,bytes:result.positions.byteLength,
+        family:update?.rim?'rim':update?'tiles':'motion',changedTiles:update?.tiles.size??0,patchVertices:result.patch.face.length});
     }
     if (drawn?.result === result && mb.wall) {
       // The same band under a new transport, shift or pia: re-pose the drawn wall in place (motion and posed normal
