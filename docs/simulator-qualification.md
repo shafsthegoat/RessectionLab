@@ -584,11 +584,44 @@ reuse of the exact intrusion. Prescribed soft motion alone wakes the liquid. A l
 fast faces and pressure columns on the fine step and integrated slow faces over the remaining interval
 after a pilot step. Drain changes of 18.70 and 26.05 % failed the 5 % gate; the trial was discarded.
 
-Solids still overlap liquid. In an unshipped prototype an 8 × 8 mm pool rose from 9.75 to 10.087 mm
-around a 1 mm radius capsule lowered to z = 4 mm (analytic 10.08 mm including its hemisphere) and
-returned to 9.75 mm. A dropped 4 × 4 × 3 mm block raised it to 10.50 mm without spill. Both ledgers
-closed. Moving the capsule at 10 mm/s cost 1.15 ms p95 (load 6.11; solve alone 0.56 ms) versus
-0.001 ms without displacement (load 4.72), above the 0.30 ms increment allowed.
+<a id="solid-displacement-f4"></a>
+
+**F4, solid displacement (December 15, `750561ef`).** Newly prepared native scenes declare
+`solidDisplacementRevision` 1 in the fluid inputs. Recordings without it keep the previous law.
+Each tool at its contact pose, parked instrument and rigid body excludes the sub-sample centres it
+covers. The union counts overlaps once. An open tube excludes its wall and admits liquid in the bore.
+The grid's open mask less this union sets capacity, surface heights and conducting face pairs. A changed
+pose or region updates the object's raster. Only changed samples affect the union. Excess leaves through
+connected faces, including those just covered by a thick body, with a shared search for room during that
+tick. If the connected region has no room left, the ledger books the excess as spill.
+A stationary plug closes the drain and withdrawal wakes the pool.
+This coupling is one-way. It adds no fluid force on the solid. Resolution is still four samples per axis.
+
+In an 8 × 8 mm cavity initially at 9.75 mm, a vertical capsule of radius 1 mm with distal hemisphere
+centred at z = 8.5, 6.25 and 4 mm gave levels 9.853, 9.973 and 10.094 mm. Solving
+64 (H − 9.75) = π (H − z) + 2π/3 gives 9.849, 9.965 and 10.081 mm. Withdrawal restored 9.75 mm.
+At a full 11.5 mm rim, cumulative spill equalled the independently counted submerged samples exactly
+(11.9375, 19.25 and 26.5625 mm³). A dropped 48 mm³ voxel block raised the surface to 10.50 mm without
+spill. With the capsule still, the solver skipped 40 ticks. Restore during insertion reproduced the
+parked and released digests. With F4 enabled, E1 closed at zero quanta at all three steps. The
+falling-level error at the mouth top was 4.58 % (gate 5 %), and at the mouth centre 14.87 % (ungated).
+
+On PTNT_9458, an 8 × 8 mm test cavity cleared in the prepared grid (i = 77–84, j = 72–79, k = 77–95)
+held 528 mm³ of irrigant. A 1 mm radius capsule travelled twice down and up between k = 88 and 79.
+Moving samples include the part of each stroke below k = 85.75 at the distal centre. Still samples follow
+settling. The separate rigid trial dropped a sphere of radius 1.5 mm. Clean build `2406f9fe`,
+five paired runs, median fluid p50/p95 in ms (median one-minute load). All still samples skipped transport.
+
+| PTNT_9458 | Ticks/run | Revision 0 | Revision 1 | Added p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Capsule at 5 mm/s | 214 | 0.002/0.706 (5.38) | 0.991/1.079 (5.59) | +0.373 |
+| Capsule at 15 mm/s | 70 | 0.002/1.021 (5.59) | 1.051/1.489 (5.80) | +0.468 |
+| Still in liquid | 80 | 0.0022/0.0024 (5.59) | 0.0028/0.0030 (5.80) | +0.0006 |
+| Still above the pool | 80 | 0.0020/0.0022 (5.59) | 0.0026/0.0028 (5.80) | +0.0006 |
+| Resting rigid sphere | 80 | 0.0005/0.0005 (5.59) | 0.0006/0.0007 (5.80) | +0.0002 |
+
+At the speed cap the added p95 was 0.468 ms against 1.5 ms. The stationary cost includes checking poses.
+These measurements cover the fluid family in this pool. The separate pour and irrigation budgets remain open.
 
 | Case | Result | Gate |
 | --- | --- | --- |
