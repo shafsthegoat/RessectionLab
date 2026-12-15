@@ -1534,6 +1534,44 @@ async function sandboxSession(ctx) {
     const x = (cam.rect[0] + cam.rect[2]) / 2 + dot3(rel, cam.right) * scale, y = (cam.rect[1] + cam.rect[3]) / 2 - dot3(rel, cam.up) * scale;
     return {x: Math.min(cam.rect[2] - 30, Math.max(cam.rect[0] + 30, x)), y: Math.min(cam.rect[3] - 30, Math.max(cam.rect[1] + 30, y))};
   };
+  /** The displayed operative surface under a pixel (RAS mm), as the app's own probe answers it (the F key takes this point as the working point), or null. */
+  const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
+  /** The pixel to point at so that the surface under it lies at `target` across the corridor (the tool comes down the shaft axis of `ref`, so only the
+   * position across that axis is aimed at): the pixel of the target to begin with, then Newton steps on two probes of the app's own surface pick, as a
+   * hand would steer a cursor until what is under it is the place it means. A pixel is never invented: with no surface to read it returns the first guess. */
+  const aimAtInner = async (target, ref, {tolMm = 0.7, steps = 3} = {}) => {
+    const axis = shaft(ref.quaternion), origin = workSurface(ref);
+    const e1 = norm3(lateralOf([1, 0, 0], axis)) > 1e-3 ? lateralOf([1, 0, 0], axis) : lateralOf([0, 1, 0], axis);
+    const u = e1.map(v => v / norm3(e1)), w = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2], axis[0] * u[1] - axis[1] * u[0]];
+    const across = p => [dot3(sub3(p, origin), u), dot3(sub3(p, origin), w)];
+    const want = across(target), cam = await camera();
+    let px = pixelOf(cam, target);
+    const first = {...px}, trace = [];
+    const pickAcross = async at => { const p = await surfaceAt(Math.round(at.x), Math.round(at.y)); return p ? across(p) : null; };
+    let q = await pickAcross(px);
+    if (!q) return {px: first, aimed: false, trace};
+    let best = {px, err: Math.hypot(q[0] - want[0], q[1] - want[1])};
+    trace.push({px: [Math.round(px.x), Math.round(px.y)], err: best.err});
+    const d = 24, qx = await pickAcross({x: px.x + d, y: px.y}), qy = await pickAcross({x: px.x, y: px.y + d});
+    if (!qx || !qy) return {px: first, aimed: false, trace};
+    const J = [[(qx[0] - q[0]) / d, (qy[0] - q[0]) / d], [(qx[1] - q[1]) / d, (qy[1] - q[1]) / d]], det = J[0][0] * J[1][1] - J[0][1] * J[1][0];
+    if (!(Math.abs(det) > 1e-6)) return {px: first, aimed: false, trace};
+    for (let i = 0; i < steps && best.err > tolMm; i++) {
+      const r = [want[0] - q[0], want[1] - q[1]];
+      px = {x: px.x + (J[1][1] * r[0] - J[0][1] * r[1]) / det, y: px.y + (-J[1][0] * r[0] + J[0][0] * r[1]) / det};
+      px = {x: Math.min(cam.rect[2] - 30, Math.max(cam.rect[0] + 30, px.x)), y: Math.min(cam.rect[3] - 30, Math.max(cam.rect[1] + 30, px.y))};
+      q = await pickAcross(px);
+      if (!q) break;
+      const err = Math.hypot(q[0] - want[0], q[1] - want[1]);
+      trace.push({px: [Math.round(px.x), Math.round(px.y)], err});
+      if (err < best.err) best = {px: {...px}, err};
+    }
+    return {px: best.px, aimed: true, errMm: best.err, trace};
+  };
+  const aimAt = async (target, ref, options) => {
+    try { return await aimAtInner(target, ref, options); }
+    catch (error) { if (error instanceof SessionOver) throw error; return {px: pixelOf(await camera(), target), aimed: false, error: String(error.message ?? error).split('\n')[0]}; }
+  };
   const effectText = slot => card(slot[0].toUpperCase() + slot.slice(1), 'last effect');
   /** One CUSA stroke: a nudge by drag, an advance with Space held from 0.6 s (the proven cut of the Sandbox check), a lateral sweep, a dwell, a back-out
    * of the same length so the tip returns toward its standoff. Nothing here waits on the engine's poses, which can be seconds behind. */
@@ -1732,8 +1770,12 @@ async function sandboxSession(ctx) {
             // stays 6 mm on both engines; the blocked entries are recorded, not hidden.
             const holdOffsetMm = 6;
             row.holdOffsetMm = holdOffsetMm;
-            const holdAt = side => bringAt('left', pixelOf(cam, workSurface(siteState.A0).map((v, i) => v + side * holdOffsetMm * cam.right[i])))
-              .then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms, side})).catch(e => ({error: String(e.message ?? e).split('\n')[0], side}));
+            const holdAt = async side => {
+              const target = workSurface(siteState.A0).map((v, i) => v + side * holdOffsetMm * cam.right[i]);
+              const aimed = await aimAt(target, siteState.A0);
+              (out.aims ??= []).push({step: 'c', cycle: out.cycles.at(-1)?.index, side, target, ...aimed});
+              return bringAt('left', aimed.px).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms, side})).catch(e => ({error: String(e.message ?? e).split('\n')[0], side}));
+            };
             row.holdPoint = await holdAt(-1);
             // A retractor that the bring stopped (what stopped it is on the card: the engine's contact limit, or the clearance query's own refusal) is
             // drawn back out by the app. It is never asked to hold from outside the head: the sequence re-plans once to the other side of A, and when
@@ -1823,7 +1865,9 @@ async function sandboxSession(ctx) {
       // B is a seeded distance from A in the image plane: F with the pointer over the surface there brings the cutter to its stand-off.
       const cam = await camera();
       const siteB3 = ref.position.map((v, i) => v + spec.siteB.distanceMm * (Math.cos(rad) * cam.right[i] + Math.sin(rad) * cam.up[i]));
-      const brought = await bringAt('right', pixelOf(cam, siteB3));
+      const aimed = await aimAt(siteB3, ref);
+      (out.aims ??= []).push({step: 'f', cycle: out.cycles.at(-1)?.index, target: siteB3, ...aimed});
+      const brought = await bringAt('right', aimed.px);
       const p = (await pose('right')).position;
       result.reachedMm = norm3(lateralOf(sub3(p, ref.position), axis));
       result.requestedMm = spec.siteB.distanceMm;
@@ -1847,7 +1891,9 @@ async function sandboxSession(ctx) {
       const cam = await camera();
       // A is the tissue the cutter worked, which is the stand-off clear of the tip (the same 4 mm the engine's site answer keeps): the pixel of the tip itself
       // lies along the camera ray 4 mm above that tissue and the surface under it is up to 4 mm tan(angle to the shaft) from A.
-      const brought = await bringAt('right', pixelOf(cam, workSurface(ref)));
+      const aimed = await aimAt(workSurface(ref), ref);
+      (out.aims ??= []).push({step: 'g', cycle: out.cycles.at(-1)?.index, target: workSurface(ref), ...aimed});
+      const brought = await bringAt('right', aimed.px);
       const pa = (await pose('right'))?.position, errMm = pa ? norm3(lateralOf(sub3(pa, ref.position), shaft(ref.quaternion))) : null;
       const moved = {ok: brought.ok && errMm !== null && errMm <= 3, errorMm: errMm, reason: brought.stopped ?? (errMm > 3 ? 'F brought it ' + errMm.toFixed(1) + ' mm from A' : undefined)};
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};

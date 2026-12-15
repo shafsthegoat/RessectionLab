@@ -1000,7 +1000,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const aimed=!grip&&(!graspsFlap||!pointer)?openingTarget(current.current.plan,tool,pointer):null;
       const sited=grip||aimed?null:await engineSitePlan(owner,slot,pointer,lastWorked(slot));
       if(sited&&'refused' in sited){setToolChange(slot,{stage:null,to:'',message:sited.refused});return false;}
-      const planned=aimed?{ok:true as const,plan:targetBringPlan(aimed),alternatives:[] as Array<()=>BringPlan>}:sited?{ok:true as const,plan:sited.plan,alternatives:[] as Array<()=>BringPlan>}:planBring(slot,{pointer,grip,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
+      // On the native world a way that stopped at contact is tried once more from outside: the hand is drawn out by the sequence, placed behind the stand-off and
+      // brought down the corridor (the stop was against the rim of the opening, or a tool the clearance query could not see; a second stop says so in words).
+      const retry:Array<()=>BringPlan>=sited&&'plan' in sited&&owner.run.log.started?.engine==='native'&&mine?.inserted?[()=>sited.plan]:[];
+      const planned=aimed?{ok:true as const,plan:targetBringPlan(aimed),alternatives:[] as Array<()=>BringPlan>}:sited?{ok:true as const,plan:sited.plan,alternatives:retry}:planBring(slot,{pointer,grip,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
         otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[slot],admitted:handMemory.current.admitted[slot],inserted:!!mine?.inserted,
         site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}

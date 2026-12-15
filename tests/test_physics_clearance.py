@@ -158,3 +158,38 @@ def test_a_hand_in_the_field_goes_straight_when_that_line_is_clear_and_comes_in_
     # a hand outside the field has no straight line to take
     outside = FakeWorld(scene, mate, right_inserted=False)
     assert 'direct' not in pc.choose_site(scene, outside, 'right', [site], np.zeros(3), np.array([0., 0., 1.]), down)[1][0]
+
+
+class FakeGrid:
+    material_classes = ['bone', 'membrane', 'soft_tissue', 'tumor', 'vessel']
+
+    def __init__(self, centres):
+        self.centres = centres
+
+    def samples_inside(self, solid, names):
+        a, b = np.asarray(solid['a']), np.asarray(solid['b'])
+        hit = [i for i, c in enumerate(self.centres) if np.linalg.norm(np.cross(c - a, b - a)) / np.linalg.norm(b - a) <= solid['radius']]
+        return np.array(hit, dtype=np.int64), np.array([1] * len(hit), dtype=np.uint64)
+
+    def sample_centre(self, cell, sub):
+        return tuple(self.centres[cell])
+
+
+def test_a_tool_driven_into_stiff_anatomy_penetrates_by_the_radius_less_the_distance_of_the_sample():
+    rows = np.array([[0., 0., 0., 0., 0., 10., 1.], [100., 0., 0., 100., 0., 10., 1.]])
+    world = SimpleNamespace(grid=FakeGrid([np.array([0.3, 0., 5.]), np.array([100.2, 0., 5.])]))
+    # the second capsule is farther than DISTAL_MM from the tip: it is the handle, outside the head
+    assert pc.anatomy_penetration(world, rows, np.zeros(3)) == pytest.approx(0.7)
+    assert pc.anatomy_penetration(SimpleNamespace(grid=None), rows, np.zeros(3)) == 0.
+    assert pc.anatomy_penetration(SimpleNamespace(grid=FakeGrid([])), rows, np.zeros(3)) == 0.
+
+
+def test_a_straight_way_through_the_rim_is_blocked_and_one_beside_it_is_not():
+    scene = FakeScene()
+    down = pc.quaternion_about([0., 0., -1.]).tolist()
+    rim = FakeGrid([np.array([4., 0., 2.])])
+    world = SimpleNamespace(grid=rim)
+    through = pc.route_clearance(scene, world, 'cusa', {'position': [8., 0., 2.], 'quaternion': down}, {'position': [0., 0., 2.], 'quaternion': down}, [])
+    assert through['clear'] is False and through['blocker'].startswith('bone, vessel or dura')
+    beside = pc.route_clearance(scene, world, 'cusa', {'position': [8., 6., 2.], 'quaternion': down}, {'position': [0., 6., 2.], 'quaternion': down}, [])
+    assert beside['clear'] is True

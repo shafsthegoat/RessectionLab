@@ -28,6 +28,16 @@ CLEARANCE_MARGIN_MM = 1.5
 # The straight approach is checked from the stand-off back this far in steps of this (the controls place the tool at 30 to 220 mm).
 SWEEP_BACK_MM = 90.
 SWEEP_STEP_MM = 6.
+# The straight way of a hand already in the field is also tested against stiff anatomy: a tool that is driven 0.86 mm into the bone rim of the opening
+# was measured at the hand's force cap (the world's contact law stops it there), while the prepared start's own stand-off pose lies 0.35 mm into the
+# grid's samples and is not stopped. The stand-off poses themselves are not tested: the contact law, not the sample count, decides what a tool touches.
+ROUTE_PENETRATION_MM = 0.7
+STIFF_CLASSES = ('bone', 'vessel', 'membrane')
+# Only the part of the instrument near its tip meets the field; the handle lies outside the head.
+DISTAL_MM = 70.
+# What a way costs, in millimetres of distance from the point asked for: a lean from the corridor's axis, and a withdrawal before coming in from outside.
+TILT_COST_MM_PER_DEG = 0.1
+EXTERIOR_COST_MM = 1.
 # Cones about the corridor's axis, tried when the axis itself is blocked: (tilt degrees, azimuth degrees).
 TILTS_DEG = (10., 20., 30.)
 AZIMUTH_STEP_DEG = 45.
@@ -126,13 +136,39 @@ def _words(instrument):
     return str(instrument).replace('_', ' ')
 
 
+def anatomy_penetration(world, rows, tip, classes=STIFF_CLASSES):
+    """How far the posed capsules reach into the material grid's samples of ``classes`` (mm: the capsule radius less the distance of a sample's centre
+    from its axis, the largest over the samples inside); 0 when none is inside or the world has no grid. Only capsules within ``DISTAL_MM`` of ``tip``."""
+    grid = getattr(world, 'grid', None)
+    if grid is None:
+        return 0.
+    names = [c for c in classes if c in grid.material_classes]
+    worst = 0.
+    for row in rows:
+        if row[6] <= 0. or float(np.linalg.norm(row[:3] - tip)) > DISTAL_MM:
+            continue
+        a, b = row[:3], row[3:6]
+        ab = b - a
+        span = float(ab @ ab)
+        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': float(row[6])}
+        cells, bits = grid.samples_inside(solid, names)
+        for cell, mask in zip(cells, bits):
+            mask = int(mask)
+            for sub in range(64):
+                if (mask >> sub) & 1:
+                    centre = np.asarray(grid.sample_centre(int(cell), sub), float)
+                    t = 0. if span < 1e-12 else float(np.clip((centre - a) @ ab / span, 0., 1.))
+                    worst = max(worst, float(row[6]) - float(np.linalg.norm(centre - (a + ab * t))))
+    return worst
+
+
 def approach_clearance(scene, world, slot, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM):
     """Sweep the tool along its straight approach: poses from ``back_mm`` behind the stand-off (along ``-axis``) to the stand-off.
 
     Returns ``{'clear', 'minGapMm', 'blocker', 'at'}``: the smallest gap to the other tools over the sweep, the name of the tool (or ``bone``)
     that blocks it and the distance behind the stand-off where it first does. The tool is clear when every pose keeps at least
-    ``CLEARANCE_MARGIN_MM`` from every other tool. Anatomy is not tested here: the world's contact law meets it, and the prepared
-    start's own stand-off pose lies among samples of its material grid.
+    ``CLEARANCE_MARGIN_MM`` from every other tool. Anatomy is not tested here: the prepared start's own stand-off pose lies among samples of
+    its material grid, and the contact law decides what a tool touches.
     """
     position = np.asarray(standoff_pose['position'], float)
     quaternion = list(standoff_pose['quaternion'])
@@ -152,7 +188,7 @@ def approach_clearance(scene, world, slot, instrument, standoff_pose, axis, othe
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
 
 
-def route_clearance(scene, instrument, start_pose, goal_pose, others, *, step_mm=1.5):
+def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, step_mm=1.5):
     """The straight way a hand already in the field takes to ``goal_pose`` (the controls' ``move`` goal: position and orientation turn together
     along the line): the smallest gap to the other tools over poses every ``step_mm``, and the blocker and distance along the way where it first
     is closer than ``CLEARANCE_MARGIN_MM``. Same answer shape as ``approach_clearance``."""
@@ -172,6 +208,8 @@ def route_clearance(scene, instrument, start_pose, goal_pose, others, *, step_mm
             min_gap = min(min_gap, gap)
             if gap < CLEARANCE_MARGIN_MM and blocker is None:
                 blocker, at = name, t * length
+        if blocker is None and anatomy_penetration(world, rows, np.asarray(pose['position'], float)) > ROUTE_PENETRATION_MM:
+            blocker, at = 'bone, vessel or dura of the opening', t * length
         if blocker is not None:
             break
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
@@ -206,13 +244,17 @@ def _nearness(offset, outward):
 
 
 def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=None, *, max_sites=8):
-    """The registered site nearest ``point`` from which the hand's tool has a clear approach.
+    """The registered site, and the way to it, that the hand's tool can take at the least cost.
 
-    ``candidates``: dicts with ``site`` (RAS mm) and ``veins`` (the engine's estimate of vessel voxels on the site's axis), sorted here by distance
-    from ``point`` across the corridor (``_nearness``) alone. The Python search puts every site with no vessel estimate before any with one, which moved the working point up to the
-    12 mm of its reach (N3: a return to A stopped 4.0 to 4.5 mm away because the only vessel-free site was that far). Where a tool can work is
-    a question of reach; the estimate goes back with the answer and the card says it. Returns ``(chosen, tried, why)``: ``chosen`` has ``site``, ``axis`` (toward the tissue),
-    ``tiltDeg``, ``minGapMm`` and ``viaExterior`` (a hand in the field whose straight way to the stand-off is blocked comes in from outside); ``tried`` lists what was checked, each with its blocker; ``why`` is a sentence when nothing is clear.
+    ``candidates``: dicts with ``site`` (RAS mm) and ``veins`` (the engine's estimate of vessel voxels on the site's axis). A way costs the site's
+    distance from ``point`` across the corridor (``_nearness``), ``TILT_COST_MM_PER_DEG`` for each degree the approach leans from the corridor's own axis
+    and ``EXTERIOR_COST_MM`` when a hand in the field has to be drawn out and come in from outside; the least cost wins, so a clear way down the
+    corridor from a site a millimetre or two away is taken before a steep lean at the nearest one (N3: the rim of the opening stops the shaft of a tool
+    that comes in leaning at the sites next to A). The vessel estimate does not enter: the Python search puts every site with no estimate before any
+    with one, which moved the working point up to the 12 mm of its reach (a return to A stopped 4.0 to 4.5 mm away because the only vessel-free site
+    was that far); the estimate goes back with the answer and the card says it. Returns ``(chosen, tried, why)``: ``chosen`` has ``site``, ``axis``
+    (toward the tissue), ``tiltDeg``, ``minGapMm``, ``costMm`` and ``viaExterior``; ``tried`` lists what was checked, each with its blocker; ``why``
+    is a sentence when nothing is clear.
     """
     hand = next(h for h in world.hands() if h['slot'] == slot)
     instrument = hand['instrument']
@@ -225,10 +267,15 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
         away = away - (away @ _unit(outward)) * _unit(outward)
         away = None if np.linalg.norm(away) < 1e-6 else away
     ordered = sorted(candidates, key=lambda c: _nearness(np.asarray(c['site'], float) - point, outward))[:max_sites]
-    tried, blockers = [], []
+    tried, blockers, best = [], [], None
     for candidate in ordered:
         site = np.asarray(candidate['site'], float)
+        across = _nearness(site - point, outward)[0] * .5
+        if best is not None and across >= best['costMm']:
+            break   # every later site is no nearer and every way costs at least its distance
         for axis, tilt in approaches(outward, away):
+            if best is not None and across + TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
+                continue
             standoff = site - axis * STANDOFF_MM
             pose = {'position': standoff.tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
             result = approach_clearance(scene, world, slot, instrument, pose, axis, others)
@@ -237,18 +284,22 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
                 blockers.append(result['blocker'])
                 continue
             # A hand already in the field goes straight to the stand-off (a ``move`` goal); when that line is blocked and the way down the corridor is
-            # clear, the hand is drawn out first and comes in that way (``viaExterior``). Nothing in the field blocks neither: the next approach.
+            # clear, the hand is drawn out first and comes in that way (``viaExterior``).
             via_exterior = False
             gap = result['minGapMm']
             if inserted:
-                direct = route_clearance(scene, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+                direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
                 tried[-1]['direct'] = direct
                 if direct['clear']:
                     gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
                 else:
                     via_exterior = True
-            return {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': gap, 'veins': candidate['veins'], 'viaExterior': via_exterior,
-                    'normal': np.asarray(candidate['normal'], float).tolist() if candidate.get('normal') is not None else None}, tried, None
+            cost = across + TILT_COST_MM_PER_DEG * tilt + (EXTERIOR_COST_MM if via_exterior else 0.)
+            if best is None or cost < best['costMm']:
+                best = {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': gap, 'veins': candidate['veins'], 'viaExterior': via_exterior,
+                        'costMm': cost, 'normal': np.asarray(candidate['normal'], float).tolist() if candidate.get('normal') is not None else None}
+    if best is not None:
+        return best, tried, None
     names = sorted({b for b in blockers if b})
     if not ordered:
         return None, tried, 'no registered site within reach'
