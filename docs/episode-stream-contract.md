@@ -208,7 +208,10 @@ base. It says nothing about a GPU fence. A motion-only FIELD keeps its fence ack
 The launch view at revision zero has no FIELD. Once admitted, one sample finishes
 through its own fence, and only the newest complete successor waits. Newer demand counts as
 stale immediately, but cannot displace an active build or prevent its fence from releasing
-the slot. The band is prepared before the new sample is installed. POSE remains independent.
+the slot. The band is prepared before the new sample is installed. Once the admitted native
+wall is drawn, the single waiting successor can start its worker build during the fence.
+The result stays private. This neither acknowledges a frame nor changes the stale interval.
+POSE remains independent.
 Older native streams without that declaration retain their settled-fence acknowledgement.
 
 With `RESSECTIONLAB_EPISODE_LATENCY=1` native rate events and the final summary include `nativeLatency` batches.

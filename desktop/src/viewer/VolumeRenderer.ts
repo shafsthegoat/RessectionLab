@@ -448,10 +448,17 @@ export class VolumeRenderer {
   private episodeGeometryDemand:EpisodeDisplay|null=null;
   private pendingCorticalState:{next:ViewerVolume;interaction:SurgicalInteraction;sourceOnly:boolean}|null=null;
   private readonly onEpisodeGeometryDemand=(event:Event)=>{
-    const {display,sceneId,view,queued}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView;queued?:boolean}>).detail;
+    const {display,sceneId,view,queued,drawingId}=(event as CustomEvent<{
+      display:EpisodeDisplay;sceneId:string;view:SurgicalView;queued?:boolean;drawingId?:string}>).detail;
     if(this.surgicalInteraction?.view?.scene.sceneId!==sceneId)return;
     this.episodeGeometryDemand=display;
-    if(!queued&&display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view);
+    if(display?.corticalRevision!==undefined)return;
+    if(!queued)this.sourceScene?.prefetchMaterialBand(view);
+    else if(view.nativeWorldV1&&drawingId&&drawingId===this.surgicalInteraction?.view?.stateId){
+      const start=performance.now();
+      if(this.sourceScene?.prefetchMaterialBand(view,drawingId))
+        measureEpisodeField('queued-band-prefetch',start,{episodeId:display.episodeId,revision:display.revision});
+    }
   };
   private restoreEpisodeUploads?:()=>void;
   private readonly onAcceptedField=(event:Event)=>{

@@ -1038,3 +1038,34 @@ test('native rest clip is shared by lamp, colour and picks, including growth and
   assert.equal(clip.field,null);
   release();assert.equal(mesh.customDepthMaterial,undefined);
 });
+
+test('only a fully installed native band can overlap one successor with its fence', () => {
+  const scene = materialScene(), fresh = materialScene(), base = materialView('a');
+  const view = revision => ({...base, stateId: 'v' + revision, nativeWorldV1:{},
+    episodeDisplay:{episodeId:'native',revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1,bandDigest:'b'+revision,
+      rows:carveRows({centre:[6+revision,6,7],radius:1.6,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})}});
+  const a = view(1), b = view(2), c = view(3);
+  try {
+    scene.update(a);
+    const clip = scene.cavity.uniforms.uCavity.value.image.data.slice();
+    assert.equal(scene.prefetchMaterialBand(b,'not installed'),false);
+    assert.equal(scene.prefetchMaterialBand({...b,nativeWorldV1:undefined},a.stateId),false);
+    assert.equal(scene.prefetchMaterialBand(b,a.stateId),true);
+    assert.equal(scene.prefetchMaterialBand(c,a.stateId),false);
+    assert.equal(scene.materialBandParts.result.digest,'b1');
+    assert.equal(scene.episodeWallStatus.wallRevision,1);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
+    // At admission the newest complete successor wins, including every skipped tile.
+    assert.equal(scene.prefetchMaterialBand(c),true);
+    scene.update(c);fresh.update(c);
+    const tiles = source => new Map([...source.materialBand.tiles].map(([key,{piece:{mesh}}]) => [
+      key, {visible:mesh.visible, index:mesh.geometry.index.array,
+        attributes:Object.fromEntries(Object.entries(mesh.geometry.attributes).map(([name,a])=>[name,a.array]))},
+    ]));
+    assert.ok(fresh.materialBand.tiles.size);
+    assert.deepEqual(tiles(scene),tiles(fresh));
+    assert.deepEqual(scene.pialSourceMesh.geometry.index.array,fresh.pialSourceMesh.geometry.index.array);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,fresh.cavity.uniforms.uCavity.value.image.data);
+  } finally {scene.dispose();fresh.dispose();}
+});

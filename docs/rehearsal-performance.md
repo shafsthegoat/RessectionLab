@@ -7742,6 +7742,14 @@ now rejects runs of faces outside the ray and records the entire call as `native
 The picking test compares the complete ordered hits, including coincident objects, after a
 position change, an index change, a layer change and a custom raycast.
 
+**Preparing the next wall during a fence**
+
+In the 1440 baseline 221 of 232 worker builds had been queued. In 217 the previous install
+had already returned on receipt. Queue wait for these 221 was 14.2 / 44.2 ms median / p95.
+The next native band may now start in that interval, provided the installed target is the
+one awaiting its fence. This leaves the old scene intact and records `queued-band-prefetch`
+when the worker accepts a request. Newer demand still counts as stale immediately.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
