@@ -61,7 +61,9 @@ class SurgicalEpisodeIpc {
     if(!run||frame.loopId!==run.id)return false;
     if(!this.canSend(run))return true;
     if(run.discardDisplay&&frame.kind!=='end')return true;
-    if(frame.kind==='pose')this.deliver(run,'research:stream',frame);
+    // Native UNITs form a reliable delta chain bounded by install credits at the publisher.
+    // Neither the one-waiter FIELD lane nor a decode acknowledgement may retire one.
+    if(frame.kind==='pose'||frame.kind==='unit')this.deliver(run,'research:stream',frame);
     else if(frame.kind==='end'){
       run.end=frame;
       this.pump(run);

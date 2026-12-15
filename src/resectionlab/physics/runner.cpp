@@ -379,14 +379,26 @@ void Runner::publish(std::shared_ptr<Frame> frame) {
 void Runner::publish_fields(std::uint64_t revision, bool full) {
     world_->publish(staging_, revision, full);
     if (staging_.empty()) return;
-    std::lock_guard<std::mutex> lock(fields_mu_);
+    std::lock_guard<std::mutex> lock(frame_mu_);
     fields_.merge(staging_);
+    fields_revision_ = revision;
+}
+
+std::shared_ptr<const Frame> Runner::wait_sample(std::uint64_t after, double timeout_s, Publication& rows) {
+    std::unique_lock<std::mutex> lock(frame_mu_);
+    const auto ready = [&] { return frame_ && frame_->serial > after && frame_->revision >= fields_revision_; };
+    frame_cv_.wait_for(lock, std::chrono::duration<double>(std::clamp(timeout_s, 0., 86400.)),
+                       [&] { return ready() || stopped_; });
+    if (!ready()) return {};
+    delivered_ = frame_->serial;
+    std::swap(rows, fields_);  // flatten after dropping the lock
+    return frame_;
 }
 
 std::vector<FieldDelta> Runner::take_fields() {
     Publication taken;
     {
-        std::lock_guard<std::mutex> lock(fields_mu_);
+        std::lock_guard<std::mutex> lock(frame_mu_);
         std::swap(taken, fields_);
     }
     return taken.take();

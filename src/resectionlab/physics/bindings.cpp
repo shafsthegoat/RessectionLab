@@ -2094,6 +2094,18 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
         .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
         .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })
+        .def("wait_sample", [](Runner& r, std::uint64_t after, double timeout_s) -> py::object {
+            std::shared_ptr<const Frame> f;
+            Publication rows;
+            std::vector<FieldDelta> deltas;
+            {
+                py::gil_scoped_release release;
+                f = r.wait_sample(after, timeout_s, rows);
+                if (f) deltas = rows.take();
+            }
+            if (!f) return py::none();
+            return py::make_tuple(frame_dict(f), deltas_list(deltas));
+        }, py::arg("after_serial"), py::arg("timeout_s") = 1.)
         .def("take_fields", [](Runner& r) {
             std::vector<FieldDelta> deltas;
             {

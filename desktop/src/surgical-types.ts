@@ -220,6 +220,8 @@ export interface SurgicalRequest {retainBaseline?:true;checkpointSeal?:string;ex
 export interface SurgicalInteraction {
   /** The episode endpoint has to complete a frame with all deferred geometry installed. */
   requireSettledGeometry?:boolean;
+  /** Native delivery credit. This is an installation, never proof of a presented frame. */
+  onUnitInstalled?:(view:SurgicalView)=>void;
   practiceHud?:{episodeId:string;originalTargetVolumeMm3?:number|null;nonTargetBrainRemovedMm3?:number|null};
   materialSection?:{
     identity:MaterialSectionIdentity;

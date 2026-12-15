@@ -49,7 +49,8 @@ type LiveLoopRun = {id:string;seq:number;caseHash:string;source:ViewerVolume;gen
 type EpisodeOwner = {run:EpisodeRun;source:ViewerVolume;generation:number;origin:SurgicalResponse;ended:Promise<void>;
   /** A reset or an ended Sandbox is replacing this episode's state: its endpoint is not inspected or shown. */
   discarded?:boolean;
-  // A removal view can replace an in-flight request. Other updates keep one queued successor.
+  // A unit window preserves every view. Separate FIELD lanes need only the newest successor.
+  units?:Array<{view:SurgicalView;at:number}>;
   drawing?:SurgicalView; queued?:{view:SurgicalView;at:number};
   endpoint?:{response:SurgicalResponse;settle:(shown:boolean)=>void};
   gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void}>};
@@ -715,11 +716,15 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       episodeDisplay.elapsedSeconds=sessionClock.current.read(episodeDisplay.elapsedSeconds)??episodeDisplay.elapsedSeconds;
     const arrivedAt=performance.now();
     // The acknowledged geometry is owed as soon as the FIELD is applied, including for a queued view.
-    const queued=owner.run.nativeFront&&!!owner.drawing;
-    if(queuedAt===undefined||owner.run.nativeFront)
-      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued});
-    // Finish the admitted native build even under an uninterrupted stream of
-    // cuts. Its one successor is always the newest complete consumer view.
+    const ordered=owner.run.orderedUnits;
+    const queued=(ordered||owner.run.nativeFront)&&!!owner.drawing;
+    if(queuedAt===undefined||owner.run.nativeFront&&!ordered)
+      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued,ordered});
+    // A cut in progress owns its worker result. Keep later units in decode order.
+    if(queued&&ordered){
+      (owner.units??=[]).push({view,at:arrivedAt});
+      return;
+    }
     if(queued){owner.queued={view,at:arrivedAt};return;}
     if(owner.drawing){
       const pending=owner.drawing.episodeDisplay?.fieldRevisions;
@@ -734,9 +739,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     owner.run.admitDisplay(view);
     const next={...owner.origin,view} as SurgicalResponse;
     const handedAt=performance.now();
-    if(queuedAt!==undefined)measureEpisodeField('view-queue',queuedAt,{episodeId:owner.run.id,revision:episodeDisplay?.revision});
+    if(queuedAt!==undefined)measureEpisodeField(ordered?'unit-queue':'view-queue',queuedAt,{episodeId:owner.run.id,revision:episodeDisplay?.revision});
     document.dispatchEvent(new CustomEvent('surgical-accepted-field',{detail:{loopId:owner.run.id,quantum:episodeDisplay?.revision??0,
-      stateId:view.stateId,view,receivedAt:handedAt,handedAt}}));
+      stateId:view.stateId,view,receivedAt:handedAt,handedAt,queuedUnit:ordered&&queuedAt!==undefined}}));
     const displayed=current.current.result?.view.episodeDisplay;
     if(episodeGeometryPending(displayed,episodeDisplay??null))setDesiredResult(next);
     else startTransition(()=>setDesiredResult(next));
@@ -1232,6 +1237,13 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const displayTicket=displayAdmission.current.expect(displaySource??'',displayGeneration,requestedView);
   const currentDisplay=(reported:SurgicalView|null)=>enabled&&generation.current===displayGeneration&&current.current.source===displaySourceObject&&
     desired.current.result?.caseHash===displaySource&&reported===(desired.current.preview??desired.current.result?.view);
+  function onUnitInstalled(reported:SurgicalView){
+    const owner=episode.current;
+    if(!owner||owner.drawing!==reported||!ownsEpisode(owner)||!owner.run.unitInstalled(reported))return;
+    owner.drawing=undefined;
+    const next=owner.units?.shift();
+    if(next)showEpisodeView(owner,next.view,next.at);
+  }
   function onDisplayReady(reported:SurgicalView|null){
     if(!reported||retiredLiveView.current===reported||!currentDisplay(reported))return;
     if(!displayAdmission.current.isCurrent(displayTicket,reported))return;
@@ -1251,7 +1263,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(reported===desired.current.preview){setPreview(reported);setPreviewOutcome(desired.current.previewOutcome);if(desired.current.previewOutcome?.reason)setError(desired.current.previewOutcome.reason);return;}
     const next=desired.current.result!;acceptedResponseSource.current=displaySourceObject;setResult(next);setPreview(null);setPreviewOutcome(null);
     const owner=episode.current;
-    if(owner&&owner.drawing===reported){
+    if(owner&&!owner.run.orderedUnits&&owner.drawing===reported){
       owner.run.displayReady(reported);
       const queued=owner.queued;
       owner.drawing=owner.queued=undefined;
@@ -1318,6 +1330,6 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     cancel:()=>{clearPreview();setPath([]);const t=result?.view.slots[slot];if(t){setRawPose({position:t.position,quaternion:t.quaternion});setParameters({...t.parameters});}},
     interaction:{materialSection,requireSettledGeometry:!!desiredView&&(episode.current?.endpoint?.response.view===desiredView||
         !!episode.current?.run.awaitingDisplay(desiredView)),
-      practiceHud:!recordingOnly&&desiredResult?.practiceEpisode&&!activePreview?{episodeId:desiredResult.practiceEpisode.episodeId,...desiredResult.practiceMetrics}:undefined,planningOverlay:planningOverlayForView(planningOverlay,result,desiredView)??recordedOverlay,playbackDisplay:!activePreview&&desiredResult?.playback?{...playbackDisplay,playing:playbackDisplay.playing&&replayLane.current!.active,startSeconds:desiredResult.playback.frames[Math.max(0,desiredResult.playback.frameIndex-1)].observedTimeSeconds,endSeconds:desiredResult.playback.observedTimeSeconds}:undefined,view:desiredView,preview:activePreview,recordedFrame:!activePreview&&desiredResult?.playback?{branchId:desiredResult.playback.branchId,position:desiredResult.playback.position,frameIndex:desiredResult.playback.frameIndex}:undefined,flowDisplay:!activePreview&&showFlowTransfers?desiredResult?.playback?.flowDisplay:undefined,outcome:activePreview?desiredPreviewOutcome:desiredResult?.outcome??null,readOnly,effectiveActivation:desiredResult?.playback?.effectiveActivation,pose:viewportMode==='steer'?livePose!:pose,path,parameters,selectedSlot:slot,mode:viewportMode,onPose:setPose,onStroke,onDisplayReady,onDisplayError} as SurgicalInteraction};
+      practiceHud:!recordingOnly&&desiredResult?.practiceEpisode&&!activePreview?{episodeId:desiredResult.practiceEpisode.episodeId,...desiredResult.practiceMetrics}:undefined,planningOverlay:planningOverlayForView(planningOverlay,result,desiredView)??recordedOverlay,playbackDisplay:!activePreview&&desiredResult?.playback?{...playbackDisplay,playing:playbackDisplay.playing&&replayLane.current!.active,startSeconds:desiredResult.playback.frames[Math.max(0,desiredResult.playback.frameIndex-1)].observedTimeSeconds,endSeconds:desiredResult.playback.observedTimeSeconds}:undefined,view:desiredView,preview:activePreview,recordedFrame:!activePreview&&desiredResult?.playback?{branchId:desiredResult.playback.branchId,position:desiredResult.playback.position,frameIndex:desiredResult.playback.frameIndex}:undefined,flowDisplay:!activePreview&&showFlowTransfers?desiredResult?.playback?.flowDisplay:undefined,outcome:activePreview?desiredPreviewOutcome:desiredResult?.outcome??null,readOnly,effectiveActivation:desiredResult?.playback?.effectiveActivation,pose:viewportMode==='steer'?livePose!:pose,path,parameters,selectedSlot:slot,mode:viewportMode,onPose:setPose,onStroke,onDisplayReady,onDisplayError,...(episode.current?.run.orderedUnits?{onUnitInstalled}:{})} as SurgicalInteraction};
 }
 export type SurgicalController=ReturnType<typeof useSurgical>;

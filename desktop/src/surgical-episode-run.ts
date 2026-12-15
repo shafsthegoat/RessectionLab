@@ -6,7 +6,7 @@
 import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type EpisodeInputEffect,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
-import {FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_WOUNDS} from './surgical-state-stream.ts';
+import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import {indexNativeDisplacements,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
@@ -72,6 +72,9 @@ export class EpisodeRun {
   private wallDigest:{revision:number;digest:string}|null=null;
   private displaySerial=0;
   private pendingField:StreamFrame|null=null;
+  private earlyUnits:StreamFrame[]=[];
+  private installingUnits=new Map<number,number>();
+  get orderedUnits(){return this.log.started?.engine==='native'&&!!this.log.started.unitWindow;}
   private pendingFieldAt=0;
   private drawnHands='';
   private scheduled:ReturnType<typeof setTimeout>|null=null;
@@ -127,6 +130,7 @@ export class EpisodeRun {
       this.viewRequest=null;
       this.offs.splice(0).forEach(off=>off());
       this.pendingField=null;
+      this.installingUnits.clear();this.earlyUnits=[];
       this.consumer.release();
       this.fieldsView={};
       this.wall=undefined;
@@ -354,14 +358,17 @@ export class EpisodeRun {
         this.instruments=episodeInstruments(live,this.base.catalog??[]);
         const wall=episodeWall(live.materialBoundary);
         this.nativeFront=live.engine==='native'&&!!wall?.nativeCutFront;
+        if(live.unitWindow!==undefined&&(!this.orderedUnits||![1,2,3].includes(Number(live.unitWindow))))
+          throw Error('EPISODE_STREAM_BASE: invalid unit window');
         // The native world's display constants (gravity) ride with the view, so the renderer can draw its families.
         if(live.engine==='native'&&live.nativeWorld&&typeof live.nativeWorld==='object')this.fieldsView.nativeWorldV1=live.nativeWorld;
         if(wall)this.wallSubSamples=wall.subSamplesPerAxis;
         if(wall){this.wallWidth=wall.wallRowWords;this.wall=new EpisodeMaterialWall(live.engine==='native' && wall.wallLayout==='material-mask-v1'
           ? {...wall,nativeBaselineRemoved:this.base.removed} : wall);}
+        for(const frame of this.earlyUnits.splice(0))this.frame(frame);
       }
       catch(cause){this.protocolError(cause);return;}
-      this.schedule();
+      if(!this.orderedUnits||this.pendingField)this.schedule();
     }
     else if(kind==='inputEffects'&&(this.measure||this.onEffects)){
       try{
@@ -442,14 +449,29 @@ export class EpisodeRun {
       if(event.slot==='left'||event.slot==='right')this.advanceTransition(event.slot);
     }
   }
-  private frame(frame:StreamFrame){
+  private frame(frame:StreamFrame,receivedAt?:number){
     if(this.finished&&frame.kind!=='field')return;
     if(this.discarded){if(frame.kind==='field')this.fieldConsumed(frame);return;}
-    const at=performance.now();
+    const at=receivedAt??performance.now();
+    if(frame.kind==='unit'){
+      // stdout and fd 3 may deliver started and the first units in either order.
+      if(!this.log.started){
+        if(this.earlyUnits.length>=3)throw Error('EPISODE_STREAM_BASE: too many early units');
+        this.earlyUnits.push(frame);return;
+      }
+      if(!this.orderedUnits||this.installingUnits.size>=Number(this.log.started.unitWindow))
+        throw Error('EPISODE_STREAM_BASE: unexpected unit');
+      const {pose,field}=decodeEpisodeUnit(frame);
+      if(this.measure)this.meter.publication('field',frame.seq,{publishedEpochMs:frame.publishedEpochMs,
+        mainReceivedEpochMs:frame.mainReceivedEpochMs,rendererAt:at});
+      this.flush({pose,field,at});
+      return;
+    }
     if(this.measure&&frame.kind!=='end')
       this.meter.publication(frame.kind,frame.seq,{publishedEpochMs:frame.publishedEpochMs,
         mainReceivedEpochMs:frame.mainReceivedEpochMs,rendererAt:at});
     if(frame.kind==='pose'){
+      if(this.orderedUnits&&receivedAt===undefined)throw Error('EPISODE_STREAM_BASE: separate pose in unit stream');
       const previous=this.poses.newest;
       const pose=this.poses.take(frame,at);
       if(!pose)return;
@@ -469,7 +491,7 @@ export class EpisodeRun {
       this.advanceTransition('left');this.advanceTransition('right');
       // A hand whose instrument, activation or insertion changed needs a new view (the pose packet keeps them).
       const hands=JSON.stringify(Object.entries(pose.slots).map(([n,s])=>[n,s.instrument,s.active,s.inserted,s.grip,s.held,!!s.placed]));
-      if(hands!==this.drawnHands){this.drawnHands=hands;this.schedule();}
+      if(hands!==this.drawnHands){this.drawnHands=hands;if(receivedAt===undefined)this.schedule();}
       return;
     }
     if(frame.kind==='field'){
@@ -533,15 +555,32 @@ export class EpisodeRun {
   private fieldConsumed(frame:StreamFrame){
     void this.api.episodeFieldConsumed?.({episodeId:this.id,revision:frame.seq}).catch(cause=>this.protocolError(cause));
   }
-  private flush(){
+  /** Called only after the viewer installed this exact view, including a cut's worker result. */
+  unitInstalled(view:SurgicalView){
+    const display=view.episodeDisplay;
+    if(!this.orderedUnits||this.finished||this.discarded||display?.episodeId!==this.id)return false;
+    const revision=display.revision,at=this.installingUnits.get(revision);
+    if(at===undefined||this.installingUnits.keys().next().value!==revision)return false;
+    this.installingUnits.delete(revision);
+    measureEpisodeField('unit-install',at,{episodeId:this.id,revision});
+    this.sender.ack(revision);
+    return true;
+  }
+  private flush(unit?:{pose:StreamFrame;field:StreamFrame;at:number}){
     // stdout and fd 3 are independent. A FIELD record may reach IPC before the metadata in started.
     if(!this.log.started||this.discarded)return;
     const flushStarted=performance.now();
-    const frame=this.pendingField;this.pendingField=null;
+    const frame=unit?.field??this.pendingField;
+    if(!unit)this.pendingField=null;
+    else this.pendingFieldAt=unit.at;
+    // Geometry refreshes and the wall digest ride the next complete unit.
+    if(this.orderedUnits&&!frame)return;
     let acknowledgement:number|undefined,cut=false;
     if(frame){
       try{
       const started=performance.now(),message=decodeEpisodeField(frame,this.wallWidth);
+      if(this.orderedUnits&&(message.base!==this.consumer.revision||message.revision<=message.base||message.final===!!unit))
+        throw Error('EPISODE_STREAM_BASE: missing or out-of-order unit');
       const first=this.consumer.revision===0;
       const previousCortex=this.consumer.cortex;
       const taken=this.consumer.take(message);
@@ -593,7 +632,11 @@ export class EpisodeRun {
         cut=this.nativeFront&&(taken.changed.includes(FIELD_MATERIAL_WALL)||taken.changed.includes(FIELD_REMOVED));
         if(!this.finished&&!message.final)acknowledgement=taken.revision;
       }
-      }finally{this.fieldConsumed(frame);}
+      }finally{if(!unit)this.fieldConsumed(frame);}
+    }
+    if(unit){
+      this.installingUnits.set(unit.pose.seq,unit.at);
+      this.frame(unit.pose,unit.at);
     }
     // Revision zero is the launch view. It has no geometry to settle, and
     // pinning it would prevent the first actual sample from being installed.
@@ -617,9 +660,9 @@ export class EpisodeRun {
     // Limit signed topology work to the display's consumption rate. Older
     // native writers can still supersede a cut and expect a decoder ack.
     const waitForDisplay=this.log.started.engine==='native'&&(!cut||this.log.started.fenceCutFields===true);
-    if(acknowledgement!==undefined)this.pendingDisplayAck=waitForDisplay?acknowledgement:null;
+    if(!unit&&acknowledgement!==undefined)this.pendingDisplayAck=waitForDisplay?acknowledgement:null;
     this.onView(view,pose);
-    if(!waitForDisplay&&acknowledgement!==undefined)this.sender.ack(acknowledgement);
+    if(!unit&&!waitForDisplay&&acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});
     if(frame)measureEpisodeField('field-flush',flushStarted,{episodeId:this.id,revision:frame.seq,bytes:frame.bytes.byteLength});
   }

@@ -1419,6 +1419,17 @@ draws both. Until then the tools stay at the older tick with the older geometry.
 counts those frames and the waits, and the input meter counts the hold in the latency of the held
 tick's inputs. A Python-engine episode sends `geometryRevision` 0 and is never held.
 
+### Ordered native presentation (A6, December 15)
+
+With [native tick units](../../../docs/episode-stream-contract.md#ordered-native-tick-units-a6)
+the viewer sees every received pose and demand at decode. Its hold and stale
+checks still see a queued successor. The React controller admits the head
+view until the material worker result, pial rows and deferred scene agree.
+`VolumeRenderer.creditInstalledUnit` then releases eligible hands in the same
+turn and invokes `onUnitInstalled`. This callback can release the next view
+before GPU submission. Only the matching completed fence invokes the existing
+display-ready callback. The two callbacks must remain independent.
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view

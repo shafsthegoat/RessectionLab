@@ -132,6 +132,8 @@ public:
     // Like ``wait_frame`` but on the publication serial, which a control frame (a command batch applied while paused,
     // or a reset) also advances: a paused runner reports a pause's cancellations and a reset's restored hands.
     std::shared_ptr<const Frame> wait_serial(std::uint64_t after_serial, double timeout_s) const;
+    // One atomic publication. If the next tick already staged its rows, wait for its frame as well.
+    std::shared_ptr<const Frame> wait_sample(std::uint64_t after_serial, double timeout_s, Publication& rows);
     // Every field change published since the last call, coalesced per field (the newest row of each key); the first
     // call returns each field in full. Thread safe; holds the tick for the time of a pointer swap at most.
     std::vector<FieldDelta> take_fields();
@@ -187,8 +189,8 @@ private:
     mutable std::uint64_t delivered_ = 0;   // the newest serial a reader has been handed (under frame_mu_)
     bool stopped_ = false;   // under frame_mu_
 
-    std::mutex fields_mu_;
-    Publication fields_;     // pending for the reader, under fields_mu_
+    Publication fields_;     // pending for the reader, under frame_mu_
+    std::uint64_t fields_revision_ = 0;  // newest tick merged into fields_, possibly still publishing its frame
     Publication staging_;    // the tick thread's own (no lock)
 
     mutable std::mutex log_mu_;   // command log and stats

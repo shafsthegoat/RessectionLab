@@ -171,6 +171,12 @@ function deliveryStages(dir, firstVisible = false) {
   let additional = 0, compared = 0;
   for (const e of latency.episodes) {
     const publications = [...(e.native ?? []), e.tail].flatMap(batch => batch?.frames ?? []);
+    // A coalesced tick has no POSE packet. Its original committed timestamp still
+    // exists in the native trace. Attribute only missing spans, never a new match.
+    const tickEnd = new Map();
+    for (const batch of [...(e.native ?? []), e.tail]) for (const tick of batch?.ticks ?? [])
+      tickEnd.set(tick.revision, batch.epochMs + tick.endWall * 1000);
+    const units = publications.filter(f => f.unitBytes);
     const frames = new Map(publications.filter(f => !f.control).map(f => [f.revision, f]));
     // A busy reader may not have received the next edit yet. Compare with
     // the publisher at the drawn POSE as well as the ordinary stale flag.
@@ -199,6 +205,11 @@ function deliveryStages(dir, firstVisible = false) {
       const family = match.effect === 'removal' ? 'materialBoundaryV1' : 'fluid';
       const first = field && publications.find(f => f.fields?.[family]?.revision >= match.revision);
       const laterField = first && s.field?.publishedEpochMs != null ? s.field.publishedEpochMs - first.fieldPublishedEpochMs : null;
+      const effectEnd = units.length ? tickEnd.get(match.revision) : null;
+      const coverage = field ? first : units.find(u => u.revision >= match.revision);
+      const waitForUnit = coverage && effectEnd != null ? coverage.fieldPublishedEpochMs - effectEnd : null;
+      const laterUnit = coverage && !field && s.drawnPose?.publishedEpochMs != null
+        ? s.drawnPose.publishedEpochMs - coverage.fieldPublishedEpochMs : null;
       const hidden = !field && e.completed?.filter(f => f.poseRevision >= match.revision && f.at >= command?.sentAt &&
         f.serial < match.frameSerial && f.slots?.[input.slot]?.hidden === 'tip off screen').length;
       const kind = match.kind === 'hold' ? 'hold' : match.effect === 'removal' ? 'cut'
@@ -206,9 +217,11 @@ function deliveryStages(dir, firstVisible = false) {
         ? 'irrigate' : match.kind === 'steer' ? 'move' : match.kind;
       rows.push({kind, episode: e.episodeId, seq: input.seq, offScreenFrames: hidden || 0, ms: {
         intent: h.inputToIntent, dispatch: h.intentToSend, ipc: h.sendToMailbox, mailbox: h.mailboxToTick, tick: h.tick,
-        effect: h.consumedToEffect, publication: field ? (laterField == null || h.effectToFieldPublish == null ? null : h.effectToFieldPublish - laterField) : h.effectToPosePublish,
+        effect: h.consumedToEffect ?? (effectEnd != null && s.input?.tickEndEpochMs != null ? effectEnd - s.input.tickEndEpochMs : null),
+        publication: field ? (laterField == null || h.effectToFieldPublish == null ? waitForUnit : h.effectToFieldPublish - laterField)
+          : h.effectToPosePublish ?? waitForUnit,
         laterField,
-        laterPose: field ? null : h.effectToDrawnPosePublish, encode: field ? publication?.fieldMs : publication?.poseMs,
+        laterPose: field ? null : h.effectToDrawnPosePublish ?? laterUnit, encode: field ? publication?.fieldMs : publication?.poseMs,
         pipe: h.publishToMain, relay: h.mainToRenderer, decode: field ? h.fieldToApply : h.poseToAdmission,
         worker: band?.workerMs, install: install?.ms, readyToFrame: h.readyToFrameStart,
         submit: h.frameCpu, fence: h.submitToFence, total: match.ms,
@@ -226,7 +239,11 @@ function summarizeSession(dir, run) {
   const gates = s.gates ?? scenarioLib.evaluateSessionGates({completed: false, error: 'no gate block in the receipt', programme: {steps: {}}});
   const env = [s.environmentStart, s.environmentEnd];
   const quiet = !s.indicative;
-  return {dir, delivery: deliveryStages(dir), firstDelivery: deliveryStages(dir, true), firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
+  const units = (s.ends ?? []).flatMap(({summary: e}) => e?.unitWindow ? [{
+    window: e.unitWindow, units: e.poses, hz: e.unitRateHz,
+    ticksPerUnit: e.poses ? e.ticks / e.poses : null, occupancy: e.unitOccupancy,
+  }] : []);
+  return {dir, units, delivery: deliveryStages(dir), firstDelivery: deliveryStages(dir, true), firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
     passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
     machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
     timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToSettledMs: r.settledMs}))},
@@ -271,6 +288,8 @@ function sessionText(row) {
     lines.push(`  accounting by first visible response: ${JSON.stringify(row.firstVisibleAccounting.counts)} lost ${row.firstVisibleAccounting.lost}, unexplained ${row.firstVisibleAccounting.unexplained}`);
     for (const u of row.firstVisibleAccounting.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   }
+  for (const u of row.units) lines.push(`  UNIT window ${u.window} · ${u.units} sends · ${f(u.hz, 2)}/s · ${f(u.ticksPerUnit, 3)} ticks/unit · occupied before send decision (0 through full) ${u.occupancy.join('/')}`);
+  if (row.total?.poseHold) lines.push('  PRESENTATION HOLD ' + JSON.stringify(row.total.poseHold));
   if (row.delivery) {
     lines.push('  WALL AT DRAWN POSE ' + JSON.stringify(row.delivery.wallAtPose));
     lines.push('  MATCHED INPUTS (median/p95 ms, overlapping spans)');

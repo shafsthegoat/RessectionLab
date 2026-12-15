@@ -996,3 +996,53 @@ def test_native_signed_wall_folds_edits_until_the_display_fence():
     keys, values = reader.buffers[stream.WALL][1]
     assert keys.tolist() == [0, 1, 2]
     assert np.all(values == 3)
+
+
+@pytest.mark.parametrize('window', [1, 2, 3])
+def test_ordered_native_units_keep_a_sent_base_across_stalls_and_pause(thermal, monkeypatch, window):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', str(window))
+    monkeypatch.setenv('RESSECTIONLAB_EPISODE_LATENCY', '1')
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner = NativeEpisodeRunner('ordered')
+    runners.append(runner)
+    events, frames, summaries = [], [], []
+    args = dict(caseHash=identity, expectedEpisodeId=reply['branchId'], expectedStateId=reply['view']['stateId'],
+                stateStream=True)
+    thread = threading.Thread(target=lambda: summaries.append(runner.run(
+        session, args, events.append, lambda kind, data: frames.append((kind, data)))))
+    thread.start()
+    wait_for(lambda: len(frames) >= window)
+    assert next(e for e in events if e['kind'] == 'started')['unitWindow'] == window
+    wait_for(lambda: runner._runner.revision >= window + 3)
+    assert len(frames) == window
+    runner.post('episodeAck', revision=999999)
+    runner.post('episodeAck', revision=stream.parse_header(frames[0][1])[3])
+    runner.post('episodeAck', revision=stream.parse_header(frames[0][1])[3])
+    wait_for(lambda: len(frames) > window)
+    runner.post('pauseEpisode')
+    wait_for(lambda: any(e['kind'] == 'paused' for e in events))
+    assert len(frames) == window + 1
+    runner.post('episodeAck', revision=stream.parse_header(frames[1][1])[3])
+    runner.post('resumeEpisode')
+    wait_for(lambda: len(frames) >= window + 2)
+    runner.post('stopEpisode')
+    thread.join(30)
+    assert summaries[0]['status'] == 'stopped' and summaries[0]['unitOccupancy'][window] > 0
+    assert [k for k, _ in frames[-2:]] == [stream.FIELD, stream.END]
+    consumer = EpisodeConsumer()
+    last = 0
+    for kind, data in frames[:-2]:
+        assert kind == stream.UNIT
+        _, offset, _, revision, quantum, seq, episode = stream.parse_header(data)
+        assert revision == quantum and revision > last
+        pose = stream.parse_header(data, offset)
+        assert pose[0] == stream.POSE and pose[3:] == (revision, quantum, seq, episode)
+        field = data[offset + pose[1] + pose[2]:]
+        head = stream.parse_header(field)
+        assert head[0] == stream.FIELD and head[3:] == pose[3:]
+        assert consumer.take(field[head[1]:]) == revision
+        last = revision
+    assert _deliver(consumer, frames[-2:]) == summaries[0]['ticks'] + 1
+    assert stream.parse_header(frames[window][1])[3] >= window + 3

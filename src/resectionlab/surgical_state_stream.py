@@ -31,7 +31,7 @@ import numpy as np
 
 SCHEMA = 'resectionlab.state-stream.v1'
 MAGIC = b'RLS1'
-POSE, FIELD, END = 1, 2, 3
+POSE, FIELD, END, UNIT = 1, 2, 3, 4
 MAX_PAYLOAD = 64 * 1024 * 1024
 _HEADER = struct.Struct('<4sHHIIIHHQ')          # 32 bytes, then the loop id
 _POSE = struct.Struct('<dddddIBBBB32sII')        # 88 bytes, then slots
@@ -129,7 +129,7 @@ def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms
 def parse_header(data, offset=0):
     """``(kind, header_bytes, payload_bytes, seq, quantum, input_seq, loop_id)`` of the frame at ``offset``."""
     magic, kind, header_bytes, payload, seq, quantum, loop_bytes, _, input_seq = _HEADER.unpack_from(data, offset)
-    if magic != MAGIC or kind not in (POSE, FIELD, END) or header_bytes < _HEADER.size + loop_bytes or payload > MAX_PAYLOAD:
+    if magic != MAGIC or kind not in (POSE, FIELD, END, UNIT) or header_bytes < _HEADER.size + loop_bytes or payload > MAX_PAYLOAD:
         raise ValueError('STATE_STREAM_INVALID: frame header')
     loop = bytes(data[offset + _HEADER.size:offset + _HEADER.size + loop_bytes]).decode('utf-8')
     return kind, header_bytes, payload, seq, quantum, input_seq, loop

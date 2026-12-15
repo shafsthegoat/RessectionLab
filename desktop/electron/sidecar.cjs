@@ -24,7 +24,7 @@ const MAX_RESPONSE_LINE_BYTES=32*1024*1024;
 const STREAM_MAGIC=Buffer.from('RLS1');
 const STREAM_HEADER_BYTES=32;
 const MAX_STREAM_PAYLOAD_BYTES=64*1024*1024;
-const STREAM_KINDS=new Map([[1,'pose'],[2,'field'],[3,'end']]);
+const STREAM_KINDS=new Map([[1,'pose'],[2,'field'],[3,'end'],[4,'unit']]);
 // A live loop's terminal result waits this long for the END frame of its stream (the two pipes are independent).
 const STREAM_END_WAIT_MS=2000;
 

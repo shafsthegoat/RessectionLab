@@ -229,6 +229,44 @@ Before the pacing clock starts, the episode validates the scene source and prepa
 
 With a binary reader the writer coalesces FIELD work while a sent frame awaits acknowledgement. It can postpone an entire cortical sample until the acknowledgement or the 20-tick resend interval. A first cut can request the next cortical sample earlier than its usual cadence. The newest buffers are compared with the acknowledged base, and the resend remains cumulative. All accepted POSE revisions still travel, and each typed record retains its own content revision. The terminal FIELD samples the committed endpoint and precedes END even when the reader has already acknowledged all displayed values. `episode-field-coalescing` restores immediate sends on each field change.
 
+#### Ordered native tick units (A6)
+
+A real-time native Sandbox on the desktop binary stream declares
+`started.unitWindow` (1–3). Python episodes and Rehearse keep their previous
+protocol. `RESECTIONLAB_REFERENCE_PATHS=episode-units` selects the previous
+native lanes. `RESECTIONLAB_NATIVE_UNIT_WINDOW` selects the credit count (default 1).
+
+* Frame kind 4 (UNIT) has the ordinary RLS1 header. Its payload is exactly
+  one complete POSE frame followed by one complete FIELD frame, including
+  their headers. The episode, sequence, quantum and input sequence agree
+  across all three headers. Sequence and quantum are the tick revision.
+  The outer publication timestamp applies to both. Existing row formats,
+  per-field revisions and the frame size limit are unchanged.
+* The native reader takes the latest frame and the accumulated row edits
+  under one lock. If a later tick has staged edits it waits for that frame.
+  Every live unit advances the decoder base, even a pose with no changed
+  records. The first base is zero. Subsequently it is the previous **sent**
+  unit, never a credit. Sequence gaps are expected when no slot is free.
+  A missing base, mismatched pair or overflow stops the stream.
+* Neither the writer nor Electron replaces an enqueued unit. The reader
+  decodes synchronously in order and queues complete views for installation.
+  It announces demand and the received pose at once. A4 still counts newer
+  poses waiting for the current geometry. The head cut starts preparation
+  at handoff. Later cuts cannot supersede its worker result. A credit is
+  `episodeAck` naming the installed revision, once its geometry and hands
+  are together. The completed GPU fence is still required for evidence of
+  first visible response and for display publication.
+* The publisher holds at most the declared number of uncredited revisions.
+  With no slot it continues ingesting native edits and reporting every
+  input effect. The next send differences the newest buffers against the
+  last sent base, including erasures. Duplicate and unknown credits free
+  nothing. Pause can flush an unsent last tick when a slot is available.
+  The terminal full-state difference uses the last sent base and the
+  existing final FIELD followed by END. It needs no install credit.
+  Discarding the episode retires its entire lane.
+
+#### Separate lanes (native reference and earlier writers)
+
 For a native episode with `nativeCutFront: 1`, the grid and pial rows are sampled on each
 native tick (1/rate seconds). The serial wait wakes on publication. Its 20 ms timeout services
 the mailbox while idle. The publisher reads pending acknowledgements before encoding the next

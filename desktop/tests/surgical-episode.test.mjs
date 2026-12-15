@@ -957,3 +957,52 @@ test('fenced native cuts release only the matching admitted view and leave no pe
     assert.deepEqual(acks(),[1]);
   }finally{await f.stop();}
 });
+
+function nativeUnit(revision,base,records,poseRevision=revision){
+  const pose=poseFrame(poseRevision,0,[revision,0,0]),field=fieldFrame(revision,base,records);
+  return {...frame(4,revision,0,Buffer.concat([pose.bytes,field.bytes])),kind:'unit'};
+}
+
+test('native units before started and during a cut install in order, one credit per installed pair',async()=>{
+  const f=episodeFixture();
+  try{
+    f.field(nativeUnit(1,0,[removedRecord(1,{full:[5]})]));
+    f.field(nativeUnit(3,1,[removedRecord(3,{keys:[8],rows:2,base:1})]));
+    assert.equal(f.views.length,0);
+    f.event({kind:'started',engine:'native',unitWindow:2});
+    const ack=()=>f.posted.filter(p=>p.command==='episodeAck').map(p=>p.revision);
+    assert.deepEqual(f.views.map(v=>[v.episodeDisplay.revision,v.slots.right.position[0],v.removed]),[[1,1,[5]],[3,3,[5,8]]]);
+    assert.deepEqual(f.consumed,[]);
+    assert.deepEqual(ack(),[]);
+    assert.equal(f.run.unitInstalled(f.views[1]),false);
+    assert.equal(f.run.unitInstalled(f.views[0]),true);
+    assert.equal(f.run.unitInstalled(f.views[0]),false);
+    f.field(nativeUnit(4,3,[]));
+    assert.equal(f.run.unitInstalled(f.views[1]),true);
+    assert.equal(f.run.unitInstalled(f.views[2]),true);
+    f.run.displayReady(f.views[0]);
+    assert.deepEqual(ack(),[1,3,4]);
+    f.field(fieldFrame(5,4,[],{final:true}));
+    await new Promise(r=>setTimeout(r,0));
+    assert.equal(f.run.consumer.revision,5);
+    assert.deepEqual(f.consumed,[5]);
+  }finally{await f.stop();}
+});
+
+test('ordered delivery rejects unequal ticks, an unannounced stream, gaps in the base and overflow',async()=>{
+  for(const [engine,unit,match] of [
+    ['native',nativeUnit(2,1,[],3),/unit tick/],
+    ['python',nativeUnit(1,0,[]),/unexpected unit/],
+    ['native',nativeUnit(3,0,[]),/missing or out-of-order/],
+    ['native',nativeUnit(4,3,[]),/unexpected unit/],
+  ]){
+    const f=episodeFixture();
+    try{
+      f.event({kind:'started',engine,...(engine==='native'?{unitWindow:2}:{})});
+      if(engine==='native')f.field(nativeUnit(1,0,[]));
+      if(unit.seq===4)f.field(nativeUnit(3,1,[]));
+      f.field(unit);
+      assert.match(f.run.failed,match);
+    }finally{await f.stop();}
+  }
+});

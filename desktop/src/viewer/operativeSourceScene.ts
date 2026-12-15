@@ -3213,8 +3213,11 @@ export class OperativeSourceScene {
    * the view merge, the React transition and a frame: 50-440 ms on scenario-11). Its result is held until that state
    * is installed and drawn with it, so no frame shows the band of a state whose other fields are not drawn. Only as
    * edits to a band of the same scene and law under the incremental protocol; false when not sent. */
-  prefetchMaterialBand(view: SurgicalView) {
+  prefetchMaterialBand(view: SurgicalView, ordered = false) {
     const mb = this.materialBand;
+    // An ordered cut can overlap an earlier motion install, never another cut.
+    // Its admission retries after the preceding worker result is consumed.
+    if (ordered && mb && (mb.inFlight || mb.held || mb.ahead.length)) return false;
     if (!mb?.target || !mb.sentRows || mb.owner !== this.owner || materialBandReference()) return false;
     const material = materialBoundaryOf(view);
     if (!material || !hasBandRows(material) || material.labelBoundary || material.materialBoundary !== mb.target.material.materialBoundary ||

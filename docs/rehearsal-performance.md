@@ -9229,3 +9229,56 @@ in 3418 ticks, with 1967 frames blocked and a 39.9/133.19 ms round trip.
 The earlier A5 1440 × 900 control failure (load 2.68 → 3.27, swap
 1901 MiB, indicative) was `step f: the engine reported no removal for
 its strokes; reached 3.8 mm from A, not 6 to 10`. The programme is unchanged.
+
+###### Install credits and ordered units
+
+The [contract](episode-stream-contract.md#ordered-native-tick-units-a6)
+applies to real-time native binary desktop episodes. A serial wait and an
+independent field drain could mix a frame with the following tick's edits.
+The runner now offers a paired read. The binary writer passes UNIT through
+its FIFO. Only the publisher coalesces, before send. Electron and the
+renderer preserve the sent base. The install callback checks the same
+settled geometry as A4, independently of completed-frame publication.
+The summary uses the recorded native tick end to fill missing stage spans
+when a coalesced tick has no separate pose timestamp. Input membership,
+matches and the completed frame timestamp do not change.
+
+Hidden native 1440 × 900, steps a–e, 76 s requested, swap 1901 MiB throughout.
+The following tables share these environments. Load over 3 is indicative.
+The same extension served all three window sizes. Live strokes differ,
+including which move first removes tissue. Hz uses running wall time. The
+baseline counts FIELDs other than the terminal flush. Occupancy counts
+publication decisions at each depth from zero to full, before sending.
+Wait is p50/p95/max ms. Move and cut are first-visible p50/p95 ms.
+
+| Run | Load | Sends/s | Ticks/send | Occupancy | Held | Wait | Stale | Older wall | Move | Cut |
+| --- | --- | ---: | ---: | --- | --- | --- | --- | --- | --- | --- |
+| baseline | 3.97 → 2.4 | 13.13 | 3.046 | — | 2312/3847 | 44.7/245/1148.1 | 304/3823 | 0/3823 | 105.2/244.4 | 197.3/1177.8 |
+| w1 | 5.14 → 4.46 | 30.44 | 1.314 | 2386/750 | 449/3468 | 12/28.7/116.5 | 449/3448 | 0/3448 | 66.3/144.3 | 137.5/193.2 |
+| w2 | 2.9 → 2.99 | 36.05 | 1.11 | 2316/563/315 | 546/3567 | 9.8/48.5/316.7 | 546/3543 | 0/3543 | 51.9/140.2 | 294.4/1601.9 |
+| w3 | 5.21 → 6.79 | 35.44 | 1.129 | 1576/180/1021/358 | 1282/3445 | 13.6/82.9/190 | 1282/3423 | 0/3423 | 67/182.7 | 1547.8/3448.7 |
+
+Matched cut stages, p50/p95 ms, including the wait for a later field when
+the first covering one could not be counted by the settled-frame meter.
+
+| Run | Tick | Consumed to effect | Publication | Later field | Worker | Install | Ready to frame | Fence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| baseline | 19.8/50.4 | 0/0 | 52.8/450.6 | 0/500.1 | 12.2/62.1 | 29.8/51.5 | 58.9/168.8 | 22.1/25.9 |
+| w1 | 23/46.1 | 0/0 | 3.1/69.7 | 0/0 | 8.3/58 | 14/29.4 | 24.5/94.5 | 21.6/24.2 |
+| w2 | 21.3/36.8 | 0/1462.7 | 22.1/126.4 | 51/349.9 | 13.4/19.1 | 14/30.9 | 57/158.4 | 22.8/71.8 |
+| w3 | 27.4/32.1 | 0/0 | 3.3/32.2 | 1356.4/3282.7 | 9.6/9.6 | 11.4/11.8 | 34.7/60.6 | 31.8/70.8 |
+
+In steady contact w1 sent 28 units in 700 ms, all single ticks,
+with zero holds in 27 fenced frames and 12.5/14.6 ms released waits.
+The 14.11/16.43 ms send-to-credit delay ended before the GPU fence.
+The w2 hold had no sustained contact and gives no steady interval.
+Its full-run queued waits were 25.1/78.2 ms over 169 samples. In w3
+there were 28 steady sends in 700 ms and no holds in 28 frames,
+13.3/14.1 ms released waits. Over its run 1045 queued samples waited
+23.9/74.2 ms. The higher windows often had another FIELD waiting when
+the frame started, so the ordinary stale check fired even when no wall
+was older than the drawn pose. Most of w3's cut tail was the wait for a
+later settled FIELD. In w2 one cut took 1462.7 ms from command consumption
+until removal. Use **one install credit** by default. It minimizes the
+queue and had the shortest cut p95. All windows fail the move and cut
+targets. These short runs are diagnostic.

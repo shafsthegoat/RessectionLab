@@ -457,6 +457,7 @@ class NativeEpisodeRunner:
             raise ValueError('EPISODE_INVALID: episode id')
         self.episode_id = episode_id
         self.real_time = bool(real_time)
+        self.unit_window = 0
         self.max_wall_seconds = _number(max_wall_seconds, 'maxWallSeconds', 0., EPISODE_MAX_WALL_S)
         self.clock = clock
         self._measure_latency = os.environ.get('RESSECTIONLAB_EPISODE_LATENCY') == '1'
@@ -691,6 +692,13 @@ class NativeEpisodeRunner:
         timings['sceneMs'] = (self.clock() - mark) * 1e3
         mark = self.clock()
         started_event = self._started_event(engine, state_id, start_actions, rate)
+        if (emit_binary is not None and args.get('stateStream') and self.real_time and
+                not reference_paths.use_reference('episode-units')):
+            self.unit_window = int(os.environ.get('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1'))
+            if self.unit_window not in (1, 2, 3):
+                raise ValueError('EPISODE_INVALID: native unit window')
+            started_event.pop('fenceCutFields', None)
+            started_event['unitWindow'] = self.unit_window
         timings['startedEventMs'] = (self.clock() - mark) * 1e3
         self.wall = None
         if 'materialBoundary' in started_event:
@@ -868,6 +876,10 @@ class _Publication:
         self.last_tick_wall = 0.
         self.timings = []
         self.credits = []
+        self.unit_window = getattr(owner, 'unit_window', 0)
+        self.outstanding = set()
+        self.occupancy = [0] * (self.unit_window + 1)
+        self.envelope_bytes = 0
 
     def _retained_fields(self):
         # Acknowledged and sent bases often share the very same arrays.
@@ -893,7 +905,11 @@ class _Publication:
     def serve(self, started_wall):
         owner, runner = self.owner, self.runner
         while True:
-            if owner.real_time:
+            rows = None
+            if self.unit_window:
+                sample = runner.wait_sample(self.serial, WAIT_S)
+                frame, rows = sample if sample is not None else (None, None)
+            elif owner.real_time:
                 frame = runner.wait_serial(self.serial, WAIT_S)
             else:
                 # Unpaced (tests, deterministic runs): this thread drains the mailbox and runs one tick per turn.
@@ -904,7 +920,7 @@ class _Publication:
                 # Use acknowledgements that arrived during wait_serial for this tick's base.
                 # View requests still need the frame published before they can be served.
                 self._mail(acks_only=True)
-                self._on_frame(frame)
+                self._on_frame(frame, rows)
             self._mail()    # after the frame: a view request answers at the newest revision this thread has published
             if owner._stop is not None and (not runner.running if owner.real_time else self._stop_applied()):
                 return
@@ -953,7 +969,14 @@ class _Publication:
             if command == 'episodeAck':
                 if arrived is not None:
                     self.credits.append([payload['revision'], arrived * 1000., time.time() * 1000.])
-                self.publisher.ack(payload['revision'])
+                if self.unit_window:
+                    if payload['revision'] not in self.outstanding:
+                        continue
+                    self.outstanding.remove(payload['revision'])
+                    if self.frame and self.frame['paused'] and self.frame['revision'] > self.publisher.last_sent:
+                        self._unit(self.frame, self.input_seq)
+                else:
+                    self.publisher.ack(payload['revision'])
             elif command == 'requestView':
                 self._request_view(seq, payload['fields'])
             elif command == 'refuseWhilePaused':
@@ -971,7 +994,7 @@ class _Publication:
                    'setSeq': seq, **_goal_outcome('refused', 'EPISODE_PAUSED')})
 
     # -- a frame ----------------------------------------------------------------------------------------------------
-    def _on_frame(self, frame):
+    def _on_frame(self, frame, rows=None):
         owner, started = self.owner, self.owner.clock()
         skipped = max(0, frame['revision'] - self.revision - 1) if not frame['control'] else 0
         self.stats['skippedFrames'] += skipped
@@ -983,23 +1006,29 @@ class _Publication:
         revision = frame['revision']
         if owner._measure_latency:
             self.timings.append({'revision': revision, 'control': frame['control'], 'skipped': skipped,
-                                 'mailDepth': len(owner._pymail), 'pendingFields': len(self.publisher.sent.keys() -
-                                                                                   {self.publisher.base[0]}),
+                                 'mailDepth': len(owner._pymail),
+                                 'pendingFields': (len(self.outstanding) if self.unit_window else
+                                                   len(self.publisher.sent.keys() - {self.publisher.base[0]})),
                                  'wakeupMs': (time.time() - owner._epoch_start - frame['tickEndWall']) * 1000.,
                                  'tickQueue': int(self.runner.revision > revision)})
-        fields_changed = self._take_fields(revision)
+        fields_changed = self._take_fields(revision) if rows is None else self.ingest(rows, revision)
         if owner._measure_latency:
             self.timings[-1]['fieldChanged'] = fields_changed
             self.timings[-1]['ingestMs'] = (owner.clock() - started) * 1000.
         if not frame['control']:
             self.revision = revision
             self.last_tick_wall = frame['tickEndWall']
-            self._pose(frame, applied, skipped)
-            self.stats['controlFrames'] += 0
+            if not self.unit_window:
+                self._pose(frame, applied, skipped)
         else:
             self.stats['controlFrames'] += 1
         self._report(frame)
-        if not frame['control']:
+        if self.unit_window:
+            # A pause can replace an unread final tick at the same revision.
+            self.revision = revision
+            if not frame['control'] or (frame['paused'] and revision > self.publisher.last_sent):
+                self._unit(frame, applied)
+        elif not frame['control']:
             publisher = self.publisher
             if owner._measure_latency:
                 self.timings[-1].update(waitingForAck=publisher.waiting_for_reader(revision) and
@@ -1013,6 +1042,34 @@ class _Publication:
         if not frame['control']:
             self._rate(frame, spent)
         self._pauses(frame)
+
+    def _unit(self, frame, applied):
+        revision = frame['revision']
+        occupied = len(self.outstanding)
+        if not frame['control']:
+            self.occupancy[occupied] += 1
+        if self.owner._measure_latency and self.timings:
+            self.timings[-1].update(waitingForAck=occupied >= self.unit_window,
+                                    wallRevision=self.publisher.current.get(stream.WALL, (0,))[0])
+        if occupied >= self.unit_window:
+            self.publisher.coalesced_frames += 1
+            return
+        pose = self._pose(frame, applied, 0)
+        field = self._send_fields(revision, bundled=True)
+        published = time.time() * 1000. if self.owner._measure_latency else None
+        data = stream.frame(stream.UNIT, self.owner.episode_id, revision, revision, applied,
+                            pose + field, published_epoch_ms=published)
+        self.emit_binary(stream.UNIT, data)
+        # On this reliable ordered lane only the previous send is a legal reconstruction base.
+        # An install credit retires a number, never a snapshot.
+        if not self.publisher.ack(revision):
+            raise RuntimeError('EPISODE_STREAM_BASE: unit revision did not advance')
+        self.outstanding.add(revision)
+        envelope = len(data) - len(pose) - len(field)
+        self.envelope_bytes += envelope
+        self.window['bytes'] += envelope
+        if self.owner._measure_latency:
+            self.timings[-1].update(fieldPublishedEpochMs=published, unitBytes=len(data))
 
     def _pauses(self, frame):
         owner = self.owner
@@ -1078,11 +1135,12 @@ class _Publication:
                                published_epoch_ms=time.time() * 1000. if owner._measure_latency else None)
         if owner._measure_latency:
             self.timings[-1]['poseMs'] = (owner.clock() - started) * 1000.
-        if self.emit_binary is not None:
+        if self.emit_binary is not None and not getattr(self, 'unit_window', 0):
             self.emit_binary(stream.POSE, payload)
         self.stats['poseBytes'] += len(payload)
         self.window['bytes'] += len(payload)
         self.stats['poses'] += 1
+        return payload
 
     def _effects(self, revision, effects):
         if effects:
@@ -1225,7 +1283,7 @@ class _Publication:
                     publisher.last_tissue_change = publisher.last_change
         return changed
 
-    def _send_fields(self, revision, *, final=False):
+    def _send_fields(self, revision, *, final=False, bundled=False):
         owner, publisher = self.owner, self.publisher
         if owner._measure_latency:
             started = owner.clock()
@@ -1245,11 +1303,12 @@ class _Publication:
                                     fields={stream.TYPED[r['field']][0]: dict(_section_cost(r, sizes),
                                                                              encodeMs=encode_ms[r['field']])
                                             for r in records})
-        if self.emit_binary is not None:
+        if self.emit_binary is not None and not bundled:
             self.emit_binary(stream.FIELD, data)
         self.stats['fieldBytes'] += len(data)
         self.stats['fieldMessages'] += 1
         self.window['bytes'] += len(data)
+        return data
 
     def _flush_fields(self, frame):
         """A paused (or reset) world: send what the acknowledged base lacks, under the next message number."""
@@ -1448,7 +1507,9 @@ class _Publication:
                    'controlFrames': self.stats['controlFrames'],
                    'coalescedFieldTicks': self.publisher.coalesced_frames,
                    'unsupportedFields': dict(owner.fields.unsupported),
-                   'bytesPerSecond': (self.stats['poseBytes'] + self.stats['fieldBytes']) / running,
+                   'bytesPerSecond': (self.stats['poseBytes'] + self.stats['fieldBytes'] + self.envelope_bytes) / running,
+                   **({'unitWindow': self.unit_window, 'unitOccupancy': self.occupancy,
+                       'unitRateHz': self.stats['poses'] / running} if self.unit_window else {}),
                    'commits': 0, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'saves': [],
                    'goalEnds': self.goal_ends, 'stateId': self.state_id, 'position': self.start_actions,
                    'startPosition': self.start_actions, 'installedStateId': None,

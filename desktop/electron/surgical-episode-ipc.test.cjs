@@ -125,3 +125,12 @@ test('only a native owner discarding the display can bypass an outstanding FIELD
     assert.equal(f.sent.at(-1).frame.kind,'end');
   }
 });
+
+test('every unit travels in order without an IPC consumption ack and END follows the final FIELD',async()=>{
+  const f=fixture();
+  for(const [seq,kind] of ['unit','unit','unit','field','end'].entries())f.ipc.frame({loopId:'ep',kind,seq:seq+1});
+  assert.deepEqual(f.sent.map(s=>s.frame.seq),[1,2,3,4]);
+  assert.equal(f.ipc.consumed(f.owner,'ep',4),true);
+  assert.deepEqual(f.sent.map(s=>s.frame.seq),[1,2,3,4,5]);
+  f.finish();await f.done;
+});

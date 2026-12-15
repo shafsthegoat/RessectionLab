@@ -480,21 +480,21 @@ export class VolumeRenderer {
   private episodeGeometryDemand:EpisodeDisplay|null=null;
   private pendingCorticalState:{next:ViewerVolume;interaction:SurgicalInteraction;sourceOnly:boolean}|null=null;
   private readonly onEpisodeGeometryDemand=(event:Event)=>{
-    const {display,sceneId,view,queued}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView;queued?:boolean}>).detail;
+    const {display,sceneId,view,queued,ordered}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView;queued?:boolean;ordered?:boolean}>).detail;
     if(this.surgicalInteraction?.view?.scene.sceneId!==sceneId)return;
     this.episodeGeometryDemand=display;
-    if(!queued&&display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view);
+    if((!queued||ordered)&&display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view,ordered);
   };
   private restoreEpisodeUploads?:()=>void;
   private readonly onAcceptedField=(event:Event)=>{
-    const view=(event as CustomEvent<{view?:SurgicalView}>).detail?.view;
+    const {view,queuedUnit}=(event as CustomEvent<{view?:SurgicalView;queuedUnit?:boolean}>).detail??{};
     if(!view)return;
     if(view.episodeDisplay&&episodeFieldTimingEnabled()&&!this.restoreEpisodeUploads)
       this.restoreEpisodeUploads=traceEpisodeUploads(this.renderer.getContext(),()=>{
         const display=this.surgicalInteraction?.view?.episodeDisplay;
         return {episodeId:display?.episodeId,revision:display?.revision};
       });
-    if(!view.episodeDisplay)this.sourceScene?.prefetchMaterialBand(view);
+    if(!view.episodeDisplay||queuedUnit)this.sourceScene?.prefetchMaterialBand(view,queuedUnit);
   };
   /** Hidden A/B check of the material band build (verify-live-practice --band-ab): rebuild the held band. */
   private readonly onRebuildBand=()=>{if(this.sourceScene?.rebuildMaterialBand())this.requestRender();};
@@ -1148,12 +1148,20 @@ export class VolumeRenderer {
     const interaction=this.initialSurgicalInteraction;this.initialSurgicalInteraction=null;
     this.setSurgical(interaction);this.queueSurgicalPublication(interaction);
   }
+  private creditInstalledUnit(){
+    const interaction=this.pendingSurgicalPublication,view=interaction?.view,display=view?.episodeDisplay;
+    if(!interaction?.onUnitInstalled||!view||!display||interaction.preview||this.surgicalInteraction?.view!==view||
+      (this.settledEpisodeRevision(display.episodeId)??-1)<display.revision)return;
+    // Install the corresponding hands in the same turn, before accepting a successor.
+    this.releaseHeldPoses();
+    interaction.onUnitInstalled(view);
+  }
   private queueSurgicalPublication(interaction:SurgicalInteraction|null){
     if(!interaction){this.pendingSurgicalPublication=null;this.publishedSurgicalView=null;this.publishedSurgicalInteraction=null;this.publishedSettledGeometry=false;return;}
     const target=interaction.preview??interaction.view;
     if(target===this.publishedSurgicalView&&target===this.lastSubmittedSurgicalView&&!this.pendingSurgicalPublication&&!this.graphicsLost&&
       (!interaction.requireSettledGeometry||this.publishedSettledGeometry)){this.publishedSurgicalInteraction=interaction;interaction.onDisplayReady?.(target);return;}
-    this.pendingSurgicalPublication=interaction;this.requestRender();
+    this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestRender();
   }
   /** Only a successfully fenced submission may publish its captured request.
    * Never certify a newer pending view with an older frame's completion. */
@@ -1342,7 +1350,7 @@ export class VolumeRenderer {
     // exact failed request stopped; an explicit new view/seek may retry it.
     if(this.failedModelState?.next===next&&this.failedModelState.target===target)return false;
     this.failedModelState=null;
-    if(preparedMotion===undefined&&interaction?.view&&!interaction.preview)this.showAcceptedPoses(interaction);
+    if(preparedMotion===undefined&&interaction?.view&&!interaction.preview&&!interaction.onUnitInstalled)this.showAcceptedPoses(interaction);
     try{
       const a=modeledAnatomy(this.volume),b=modeledAnatomy(next),owner=a?.source??this.volume,nextOwner=b?.source??next;
       if(owner!==nextOwner||next.mri!==this.volume.mri||next.caseHash!==this.volume.caseHash||
@@ -3947,6 +3955,7 @@ export class VolumeRenderer {
     const installMs=performance.now()-installStart;
     // After the stage commit: the cavity box the shadow covers is the one drawn in this frame.
     this.fitOperativeShadowCamera();
+    this.creditInstalledUnit();
     this.releaseHeldPoses();
     const surgicalAnimationActive=this.advanceSurgicalAnimation(performance.now());
     this.fadeOccludingTools(this.panes.anatomy.clientWidth,this.panes.anatomy.clientHeight);

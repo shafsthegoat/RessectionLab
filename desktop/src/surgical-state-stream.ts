@@ -8,7 +8,7 @@
 export const STATE_STREAM_SCHEMA='resectionlab.state-stream.v1';
 // A FIELD frame is handed to the live-state path under the live loop's own schema (surgical-live-loop.ts).
 export const LIVE_STREAM_SCHEMA_CHECK='resectionlab.live-loop.v1';
-export const STREAM_POSE=1,STREAM_FIELD=2,STREAM_END=3;
+export const STREAM_POSE=1,STREAM_FIELD=2,STREAM_END=3,STREAM_UNIT=4;
 const HEADER_BYTES=32,POSE_BYTES=88,SLOT_BYTES=112,FIELD_BYTES=64,SECTION_BYTES=16;
 const REPLY_JSON=1,REMOVED_ADDED=19,REMOVED_DROPPED=20,REMOVAL_ROWS=23,RECORD=32;
 const STATUS=['accepted','partial','rejected'] as const;
@@ -19,7 +19,7 @@ export const POSE_FINAL=1,POSE_RELEASE_CHECKED=2,POSE_BEHIND=4,POSE_CONTACT=8;
 const PIAL='sourcePialBoundaryV1',PIAL_FIELD='positionsByVertexLE';
 
 /** A frame as the main process forwards it (desktop/electron/sidecar.cjs StreamFrameReader). */
-export interface StreamFrame {loopId:string;kind:'pose'|'field'|'end';seq:number;quantum:number;inputSeq:number;bytes:Uint8Array;mainReceivedEpochMs?:number;publishedEpochMs?:number}
+export interface StreamFrame {loopId:string;kind:'pose'|'field'|'end'|'unit';seq:number;quantum:number;inputSeq:number;bytes:Uint8Array;mainReceivedEpochMs?:number;publishedEpochMs?:number}
 export interface AcceptedSlotPose {instrument:string;position:[number,number,number];quaternion:[number,number,number,number];
   active:boolean;inserted:boolean;grip:boolean;held:boolean;
   /** Native episodes: an instrument of this hand was left in the field (a placed hold survives the hand changing tool). */
@@ -55,6 +55,33 @@ function header(frame:StreamFrame){
   if(headerBytes+payload!==b.byteLength)fail('frame size');
   return {kind,payload:b.subarray(headerBytes),seq:view.getUint32(12,true),quantum:view.getUint32(16,true),
     inputSeq:Number(view.getBigUint64(24,true))};
+}
+
+/** Native UNIT contains exactly two ordinary frames in order. Slice views of the IPC
+ * allocation and retain the envelope's publication/receipt times for both meters. */
+export function decodeEpisodeUnit(frame:StreamFrame){
+  const outer=header(frame);
+  if(outer.kind!==STREAM_UNIT||frame.seq!==outer.seq||frame.quantum!==frame.seq||
+    outer.quantum!==frame.seq||outer.inputSeq!==frame.inputSeq)fail('unit header');
+  const size=new DataView(frame.bytes.buffer,frame.bytes.byteOffset,frame.bytes.byteLength).getUint16(20,true);
+  if(size>128||text.decode(frame.bytes.subarray(HEADER_BYTES,HEADER_BYTES+size))!==frame.loopId)fail('unit episode');
+  let offset=0;
+  const part=(kind:'pose'|'field',code:number):StreamFrame=>{
+    const bytes=outer.payload.subarray(offset);
+    if(bytes.length<HEADER_BYTES)return fail('truncated unit');
+    const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const start=v.getUint16(6,true),end=start+v.getUint32(8,true),n=v.getUint16(20,true);
+    if(n>128||start<HEADER_BYTES+n||start%8||end>bytes.length||
+      text.decode(bytes.subarray(HEADER_BYTES,HEADER_BYTES+n))!==frame.loopId)return fail('unit size or episode');
+    const inner={...frame,kind,bytes:bytes.subarray(0,end)},h=header(inner);
+    if(h.kind!==code||h.seq!==frame.seq||h.quantum!==frame.seq||h.inputSeq!==frame.inputSeq)
+      return fail('unit tick');
+    offset+=end;
+    return inner;
+  };
+  const pose=part('pose',STREAM_POSE),field=part('field',STREAM_FIELD);
+  if(offset!==outer.payload.length)fail('unit tail');
+  return {pose,field};
 }
 
 /** The accepted pose of a POSE frame. */
