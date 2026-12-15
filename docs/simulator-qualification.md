@@ -545,7 +545,7 @@ Stability: backward Euler on the head system is unconditionally stable and monot
 chosen for the front, h = min(1/40 s, L/v) with v the previous substep's largest face velocity (at most 16
 substeps per tick). Results (all on the built extension, load 2.7–3.2):
 
-Transport after F2 (December 14). The implicit solve runs on the wet cells and their open in-region
+Transport after F3 (December 14). The implicit solve runs on the wet cells and their open in-region
 face neighbours only, built once per active tick from the state and grown as liquid arrives. Nodes that
 no conducting face couples are solved by a division. The others use conjugate gradients with an
 incomplete Cholesky preconditioner, which needs no fill on the bipartite voxel face graph. The tolerance
@@ -556,11 +556,18 @@ cell below lies under the upper cell's floor. The flux is the solve's own law, Q
 these faces from the lowest cell up. Each moves min(V_upper, room up to the upper floor, trunc(Q h_s/q))
 integer quanta, with species split exactly. A quantum moves at most one cell per sweep, and no cell can go
 negative or over capacity. The scheme is therefore conservative and monotone for any sweep length. Each
-substep has n = ⌈max Q h / V⌉ sweeps, at most `maxFallSweeps` (32). Two kinds of liquid stay implicit,
-so a pool drains through an orifice under its own head:
+substep has n = ⌈max Q h / V⌉ sweeps, at most `maxFallSweeps` (32).
 
-- a jet fed down a column of wet cells by a saturated cell;
-- liquid in contact with the liquid below.
+F3 distinguishes support from supply. A wet cell bears on a closed or partly obstructed downward
+face, or spans an opening beside a full cell on a closed floor. Support propagates up open faces
+through touching liquid. A supported cell within max(64 quanta, 0.1% of capacity) of full counts as
+touching: treating that last quantum as an air gap can stop liquid rising in a communicating vessel
+or make the two solvers exchange it indefinitely. A full supported cell with liquid above transmits
+pressure, including down its contiguous wet jet through a drain. Support is evaluated before routing
+and again after movement. An unsupported stack, even if fed full, routes from the bottom up as room
+opens; it supplies no implicit outflow. Removing the floor of a standing column switches it to fall
+without a source flag. The connected-vessel test levels both arms within a sub-sample. Splitting the
+CG rows into lower and upper triangles removes the neighbour comparison from the triangular solves.
 
 The substep rule is unchanged: CFL 1 on the implicit faces' largest velocity. Routed liquid does not count.
 A front-only rule failed the drain gate (9–11 %). CFL 2 passed it (2.7, 4.2 %), but doubled the dam-break
@@ -571,8 +578,17 @@ cases: E1 identical in quanta (residual 0 at h = 25, 12.5 and 5 ms); dam-break f
 1, 2 and 4 s (gate 20); drain time 2.1 and 3.0 % at h/2 and h/4 (gate 5); tilted pools level within
 1.5e-4 mm (gate one sub-sample, 0.25 mm). A pool at rest skips its ticks. It drains through a later cut
 and re-levels when carried into a rotated posture. The falling level is 0.00 % at half and 0.24 % at the
-mouth top. Its thin last film lags by 14.6 % (13 % before; not gated). Solids do not displace liquid yet:
-a tool or rigid body in open space still overlaps it.
+mouth top. Its thin last film lags by 8.27 % (14.6 % after F2; not gated). At rest, unchanged grid and
+liquid, unchanged interpolation topology and byte-identical nodal fields of contacting regions allow
+reuse of the exact intrusion. Prescribed soft motion alone wakes the liquid. A local-step trial kept
+fast faces and pressure columns on the fine step and integrated slow faces over the remaining interval
+after a pilot step. Drain changes of 18.70 and 26.05 % failed the 5 % gate; the trial was discarded.
+
+Solids still overlap liquid. In an unshipped prototype an 8 × 8 mm pool rose from 9.75 to 10.087 mm
+around a 1 mm radius capsule lowered to z = 4 mm (analytic 10.08 mm including its hemisphere) and
+returned to 9.75 mm. A dropped 4 × 4 × 3 mm block raised it to 10.50 mm without spill. Both ledgers
+closed. Moving the capsule at 10 mm/s cost 1.15 ms p95 (load 6.11; solve alone 0.56 ms) versus
+0.001 ms without displacement (load 4.72), above the 0.30 ms increment allowed.
 
 | Case | Result | Gate |
 | --- | --- | --- |
