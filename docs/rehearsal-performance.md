@@ -9204,3 +9204,28 @@ above 3 is indicative.
 | 1050 | 5 | 4.41 | `sha256:4d338bdb4c5cb1b85186085d4b2ce903b057411cdb2d33dbb03a9c011b029b2e` |
 | 1050 | 823 | 4.3 | `sha256:55c64ef797b2a9efce814bccb97348daf56c1493bbccf89d846e35020e8db195` |
 | 1050 | 1416 | 4.01 | `sha256:b4d3c12091fffa87cececea461f36e540ea7bfe57bad584c891071bb6f0d8d2a` |
+
+##### Native tick units, A6 (December 15)
+
+**Protocol check.** Hidden native PTNT_9458 at 1440 × 900, steps a–e,
+76 s requested, load 3.97 → 2.40, swap 1901 MiB throughout (indicative).
+In the same steady-contact interval as A5 (eight positive probes and the
+final positive sample, last 700 ms) all 28 ticks changed fields. The
+publisher sent 13 FIELDs, 18.57/s against 40 ticks/s. Mean 2.15 changed
+ticks per message, p50/p95 2/3. On 15 ticks it waited for an ack. The
+viewer held 15 of 28 frames and released waits of 37.3/44 ms.
+
+Join by episode and FIELD revision. The new latency-only credits array
+gives revision, mailbox arrival and publisher handling in epoch ms.
+From send to mailbox arrival, p50/p95 was 41.97/67.83 ms over the 13
+messages. Send to renderer was within clock error at the median (−0.31
+ms, p95 0.69). Scheduling 0/1, flush 0.8/1, wait for viewer 2.4/3.1,
+install 11.2/11.6, wait for frame 1.7/2.3, frame CPU 3.3/3.6, fence
+21.7/22.4, return 1.08/26.77. A further 7.28/13.29 ms passed before
+the publisher handled the ack. Quantiles do not add. Even at the median
+the round trip outlasted a tick. Over the run there were 1123 sends
+in 3418 ticks, with 1967 frames blocked and a 39.9/133.19 ms round trip.
+
+The earlier A5 1440 × 900 control failure (load 2.68 → 3.27, swap
+1901 MiB, indicative) was `step f: the engine reported no removal for
+its strokes; reached 3.8 mm from A, not 6 to 10`. The programme is unchanged.

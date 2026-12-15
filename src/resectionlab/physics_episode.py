@@ -495,7 +495,7 @@ class NativeEpisodeRunner:
     def post(self, command, **payload):
         """Queue one command (EPISODE_COMMANDS); returns the sequence it was assigned (the stream's ``inputSeq`` once
         applied), or False once the episode is stopping. Native commands go to the native mailbox at once."""
-        arrived = time.time() if self._measure_latency and command == 'setGoal' else None
+        arrived = time.time() if self._measure_latency and command in ('setGoal', 'episodeAck') else None
         if command not in EPISODE_COMMANDS:
             raise ValueError('EPISODE_INVALID: command')
         if command == 'setGoal':
@@ -867,6 +867,7 @@ class _Publication:
         self.input_seq = 0
         self.last_tick_wall = 0.
         self.timings = []
+        self.credits = []
 
     def _retained_fields(self):
         # Acknowledged and sent bases often share the very same arrays.
@@ -884,8 +885,9 @@ class _Publication:
         if not self.owner._measure_latency:
             return {}
         frames, self.timings = self.timings, []
+        credits, self.credits = self.credits, []
         return {'nativeLatency': {'epochMs': self.owner._epoch_start * 1000., 'ticks': self.runner.take_timings(),
-                                  'frames': frames, 'retained': self._retained_fields()}}
+                                  'frames': frames, 'credits': credits, 'retained': self._retained_fields()}}
 
     # -- loop -------------------------------------------------------------------------------------------------------
     def serve(self, started_wall):
@@ -949,6 +951,8 @@ class _Publication:
                     return
                 seq, command, payload, arrived = owner._pymail.popleft()
             if command == 'episodeAck':
+                if arrived is not None:
+                    self.credits.append([payload['revision'], arrived * 1000., time.time() * 1000.])
                 self.publisher.ack(payload['revision'])
             elif command == 'requestView':
                 self._request_view(seq, payload['fields'])
@@ -985,6 +989,7 @@ class _Publication:
                                  'tickQueue': int(self.runner.revision > revision)})
         fields_changed = self._take_fields(revision)
         if owner._measure_latency:
+            self.timings[-1]['fieldChanged'] = fields_changed
             self.timings[-1]['ingestMs'] = (owner.clock() - started) * 1000.
         if not frame['control']:
             self.revision = revision
