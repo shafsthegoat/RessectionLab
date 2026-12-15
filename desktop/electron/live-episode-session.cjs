@@ -2176,24 +2176,34 @@ async function sandboxSession(ctx) {
   };
 
   // ---- ten warmed resets (--reset-cycles N): the same short scripted cut (step b) before each Reset, every process measured after each one ----
-  const footprintMiB = pid => {
+  // Sampling every process synchronously stopped the Electron relay
+  // (including install credits) for the full duration of each sample.
+  const footprint = require('node:util').promisify(require('node:child_process').execFile);
+  const footprintMiB = async pid => {
     try {
-      const text = execFileSync('/usr/bin/footprint', ['-p', String(pid)], {encoding: 'utf8', timeout: 30000});
+      const {stdout: text} = await footprint('/usr/bin/footprint', ['-p', String(pid)], {encoding: 'utf8', timeout: 30000});
       const m = /Footprint:\s*([\d.]+)\s*(KB|MB|GB)/.exec(text);
       return m ? Number(m[1]) * ({KB: 1 / 1024, MB: 1, GB: 1024}[m[2]]) : null;
     } catch { return null; }
   };
-  const processFootprints = () => {
+  const processFootprints = async () => {
     const p = ctx.processes?.() ?? {app: [], sidecar: []}, byType = {};
-    const add = (type, pid) => { const v = footprintMiB(pid); if (v !== null) byType[type] = (byType[type] ?? 0) + v; };
-    for (const proc of p.app) add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
-    for (const pid of p.sidecar) add('sidecar', pid);
+    const add = async (type, pid) => { const v = await footprintMiB(pid); if (v !== null) byType[type] = (byType[type] ?? 0) + v; };
+    for (const proc of p.app) await add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
+    for (const pid of p.sidecar) await add('sidecar', pid);
     const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
     return {...rounded, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
   };
   // Physical footprint (macOS `footprint`, the owner's gate: app plus engine) of every process, at the start, every 30 s and at the end.
   out.footprints = [];
-  const sampleFootprint = () => { try { out.footprints.push({at: Date.now(), ...processFootprints()}); } catch { /* the measure is optional */ } };
+  let sampling = Promise.resolve();
+  const sampleFootprint = () => {
+    const at = Date.now();
+    sampling = sampling.then(async () => {
+      try { out.footprints.push({at, ...await processFootprints()}); } catch { /* the measure is optional */ }
+    });
+    return sampling;
+  };
   const resetCycles = async count => {
     const spec = programme[0];
     out.resetCycles = [];
@@ -2213,7 +2223,8 @@ async function sandboxSession(ctx) {
           baselineDigest: view?.native?.baselineDigest ?? null, digest: view?.native?.digest ?? null};
       } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; await recoverState(); }
       await delay_(2500);
-      row.footprint = processFootprints();
+      await sampling;
+      row.footprint = await processFootprints();
       row.workingSet = appMetrics();
       row.retained = await retained();
       // Snapshotting forces collection. Only a separate diagnostic run may do this.
@@ -2339,7 +2350,7 @@ async function sandboxSession(ctx) {
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
     await sampleMemory().catch(() => {});
     out.environmentEnd = environment();
-    sampleFootprint();
+    await sampleFootprint();
     // Key-up can post a final goal and cancellation. Keep the native meter alive until their
     // outcomes drain. Frame collection still stops when this run finishes.
     const drain = await js(`(()=>{const run=globalThis.__resectionlabEpisode;

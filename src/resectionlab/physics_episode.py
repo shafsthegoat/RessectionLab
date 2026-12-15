@@ -921,7 +921,11 @@ class _Publication:
         while True:
             rows = None
             if self.unit_window:
-                sample = runner.wait_sample(self.serial, WAIT_S)
+                # The native wait wakes on ticks, not on Python mailbox
+                # arrivals. Bound the credit check only while a complete
+                # newer sample is blocked. Otherwise keep the normal wait.
+                pending = self.frame and self.frame['revision'] > self.publisher.last_sent
+                sample = runner.wait_sample(self.serial, .002 if pending else WAIT_S)
                 frame, rows = sample if sample is not None else (None, None)
             elif owner.real_time:
                 frame = runner.wait_serial(self.serial, WAIT_S)
@@ -987,8 +991,12 @@ class _Publication:
                     if payload['revision'] not in self.outstanding:
                         continue
                     self.outstanding.remove(payload['revision'])
-                    if self.frame and self.frame['paused'] and self.frame['revision'] > self.publisher.last_sent:
-                        self._unit(self.frame, self.input_seq)
+                    # With a new sample already in hand, publish that one
+                    # after ingestion. Between samples the current frame
+                    # and publisher rows still form one complete unit.
+                    if self.frame and self.frame['revision'] > self.publisher.last_sent and (
+                            self.frame['paused'] or not acks_only and not self.frame['control']):
+                        self._unit(self.frame, self.input_seq, retry=True)
                 else:
                     self.publisher.ack(payload['revision'])
             elif command == 'requestView':
@@ -1058,12 +1066,18 @@ class _Publication:
             self._rate(frame, spent)
         self._pauses(frame)
 
-    def _unit(self, frame, applied):
+    def _unit(self, frame, applied, *, retry=False):
         revision = frame['revision']
         occupied = len(self.outstanding)
-        if not frame['control']:
+        if not frame['control'] and not retry:
             self.occupancy[occupied] += 1
-        if self.owner._measure_latency and self.timings:
+        if retry:
+            self.publisher.coalesced_frames -= 1
+            # A rate event may already have drained the original blocked
+            # row. Keep its publication timestamps in the next batch.
+            if self.owner._measure_latency and not self.timings:
+                self.timings.append({'revision': revision, 'control': frame['control'], 'creditRetry': True})
+        if not retry and self.owner._measure_latency and self.timings:
             self.timings[-1].update(waitingForAck=occupied >= self.unit_window,
                                     wallRevision=self.publisher.current.get(stream.WALL, (0,))[0])
         if occupied >= self.unit_window:

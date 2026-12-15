@@ -268,7 +268,13 @@ native lanes. `RESECTIONLAB_NATIVE_UNIT_WINDOW` selects the credit count (defaul
   With no slot it continues ingesting native edits and reporting every
   input effect. The next send differences the newest buffers against the
   last sent base, including erasures. Duplicate and unknown credits free
-  nothing. Pause can flush an unsent last tick when a slot is available.
+  nothing. If a credit arrives between ticks, the publisher can release
+  its newest complete unsent sample immediately. While blocked it checks
+  the mailbox at most 2 ms into a native wait. A newly returned sample
+  takes priority over the waiting sample. Occupancy counts the original
+  tick decision once. A later send after draining its rate window has a
+  separate `creditRetry` timing record, with no second tick.
+  Pause can flush an unsent last tick when a slot is available.
   The terminal full-state difference uses the last sent base and the
   existing final FIELD followed by END. It needs no install credit.
   Discarding the episode retires its entire lane.

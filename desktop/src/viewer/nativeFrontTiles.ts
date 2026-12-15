@@ -70,6 +70,7 @@ export class NativeFrontTiles {
   private clip=new Map<number,Int8Array|null>();
   private boundary=new Map<number,number[]>();
   private rims=new Map<string,BandSurface>();
+  private clips=new WeakMap<BandSurface,Pick<BandLattice,'lattice'|'uncut'|'pialClip'>>();
   private walks=new WeakMap<BandSurface,RimWalk[]>();
   private live=new Map<number,TileStencil>();
   private reset=true;
@@ -319,6 +320,24 @@ export class NativeFrontTiles {
     const now=performance.now();
     return bandSurface({...this.base,walks,nativeFront:true,pial:rim?this.base.pial:undefined,law:'pia-clipped-v2',quantumMm:this.q,rows:[]},L,now,now);
   }
+  // Native pia-clipped-v2 reads the uncut samples with known=1. Reuse
+  // face clips only in the same lattice coordinates. Enlarge the dirty
+  // box for the two outer samples of a crease edge.
+  private prepareClip(L:BandLattice,held?:BandSurface){
+    const prev=held&&this.clips.get(held),{size,g0}=L.lattice;
+    if(!prev?.pialClip||size.some((n,i)=>n!==prev.lattice.size[i]||g0[i]!==prev.lattice.g0[i])){
+      L.pialClip={faces:new Map(),dirty:null};
+      return;
+    }
+    const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
+    const [,sy,sz]=size,halo=L.crease?2:0;
+    for(let i=0;i<L.uncut.length;i++)if(L.uncut[i]!==prev.uncut[i]){
+      const x=Math.floor(i/(sy*sz)),y=Math.floor(i/sz)%sy,z=i%sz;
+      low[0]=Math.min(low[0],x-halo);low[1]=Math.min(low[1],y-halo);low[2]=Math.min(low[2],z-halo);
+      high[0]=Math.max(high[0],x+halo);high[1]=Math.max(high[1],y+halo);high[2]=Math.max(high[2],z+halo);
+    }
+    L.pialClip={faces:prev.pialClip.faces,dirty:[low,high]};
+  }
   build(finish:(s:BandSurface,key:number)=>MaterialBandResult){
     const start=performance.now(),{shape}=this.base,[,ny,nz]=shape;
     this.project();
@@ -379,10 +398,13 @@ export class NativeFrontTiles {
         cubes.sort((a,b)=>a-b);
         points+=L.uncut.length;
         const walks:RimWalkCache={previous:held?this.walks.get(held)??[]:[],next:[],hits:0};
+        this.prepareClip(L,held);
         const part=this.surface(L,cubes,true,walks);
+        const clip={lattice,uncut:L.uncut,pialClip:L.pialClip};
         this.walks.set(part,walks.next);
         reusedWalks+=walks.hits;
-        if(held&&sameRim(held,part)){next.set(id,held);continue;}
+        if(held&&sameRim(held,part)){this.clips.set(held,clip);next.set(id,held);continue;}
+        this.clips.set(part,clip);
         for(const key of ['wall','pia','weld'] as const)phases[key]+=part.stats.ms[key];
         next.set(id,part);rebuiltRims++;
       }

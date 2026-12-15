@@ -177,6 +177,8 @@ function deliveryStages(dir, firstVisible = false) {
     for (const batch of [...(e.native ?? []), e.tail]) for (const tick of batch?.ticks ?? [])
       tickEnd.set(tick.revision, batch.epochMs + tick.endWall * 1000);
     const units = publications.filter(f => f.unitBytes);
+    const creditAt = new Map([...(e.native ?? []), e.tail].flatMap(b => b?.credits ?? []).map(([r, at]) => [r, at]));
+    const precedingCredit = new Map(units.map((u, i) => [u.revision, creditAt.get(units[i - 1]?.revision)]));
     const frames = new Map(publications.filter(f => !f.control).map(f => [f.revision, f]));
     // A busy reader may not have received the next edit yet. Compare with
     // the publisher at the drawn POSE as well as the ordinary stale flag.
@@ -190,6 +192,8 @@ function deliveryStages(dir, firstVisible = false) {
       }
     }
     const installs = latency.stages.filter(s => s.stage === 'viewer-install' && s.episodeId === e.episodeId);
+    const installed = new Map(latency.stages.filter(s => s.stage === 'unit-install' && s.episodeId === e.episodeId)
+      .map(s => [s.revision, s.at + s.ms]));
     const applied = i => (firstVisible ? i.firstVisibleClassification : i.classification) === 'applied';
     for (const input of inputs.filter(i => i.episode === e.episodeId && applied(i))) {
       // sessionInputRows groups commands by episode, hand and input time.
@@ -201,6 +205,12 @@ function deliveryStages(dir, firstVisible = false) {
       if (!match) continue;
       const {hops: h, stamps: s, fieldRevision, poseRevision} = match.timing;
       const field = match.effect === 'removal' || match.effect === 'liquid';
+      // readyToFrame starts at decoder apply for a FIELD. The install credit
+      // follows both worker preparation and admission. A credit issued in
+      // render() itself has no intervening wait for that same frame.
+      const credited = installed.get(field ? fieldRevision : poseRevision);
+      const installedToFrame = credited <= s.submittedAt && s.frameStartedAt != null
+        ? Math.max(0, s.frameStartedAt - credited) : null;
       const publication = frames.get(field ? fieldRevision : poseRevision);
       const install = field && installs.find(i => i.revision === fieldRevision && i.at >= s.field?.rendererAt && i.at <= s.submittedAt);
       const band = field && latency.bands.find(b => b.kind === 'band' && b.outcome === 'applied' &&
@@ -212,6 +222,9 @@ function deliveryStages(dir, firstVisible = false) {
       const effectEnd = units.length ? tickEnd.get(match.revision) : null;
       const coverage = field ? first : units.find(u => u.revision >= match.revision);
       const waitForUnit = coverage && effectEnd != null ? coverage.fieldPublishedEpochMs - effectEnd : null;
+      const credit = precedingCredit.get(coverage?.revision);
+      const blocked = credit != null && effectEnd != null && credit <= coverage.fieldPublishedEpochMs
+        ? Math.max(0, credit - effectEnd) : null;
       const laterUnit = coverage && !field && s.drawnPose?.publishedEpochMs != null
         ? s.drawnPose.publishedEpochMs - coverage.fieldPublishedEpochMs : null;
       const hidden = !field && e.completed?.filter(f => f.poseRevision >= match.revision && f.at >= command?.sentAt &&
@@ -224,11 +237,13 @@ function deliveryStages(dir, firstVisible = false) {
         effect: h.consumedToEffect ?? (effectEnd != null && s.input?.tickEndEpochMs != null ? effectEnd - s.input.tickEndEpochMs : null),
         publication: field ? (laterField == null || h.effectToFieldPublish == null ? waitForUnit : h.effectToFieldPublish - laterField)
           : h.effectToPosePublish ?? waitForUnit,
-        laterField,
+        priorCredit: blocked, afterCredit: blocked != null ? waitForUnit - blocked : null, laterField,
         laterPose: field ? null : h.effectToDrawnPosePublish ?? laterUnit, encode: field ? publication?.fieldMs : publication?.poseMs,
         pipe: h.publishToMain, relay: h.mainToRenderer, decode: field ? h.fieldToApply : h.poseToAdmission,
-        worker: band?.workerMs, install: install?.ms, readyToFrame: h.readyToFrameStart,
-        submit: h.frameCpu, fence: h.submitToFence, total: match.ms,
+        worker: band?.workerMs, install: install?.ms, readyToFrame: h.readyToFrameStart, installedToFrame,
+        submit: h.frameCpu, fence: h.submitToFence,
+        effectToFence: effectEnd != null && latency.clock?.valid && s.fenceAt != null
+          ? s.fenceAt + latency.clock.offset - effectEnd : null, total: match.ms,
       }});
     }
   }

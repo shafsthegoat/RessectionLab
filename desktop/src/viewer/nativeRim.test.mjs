@@ -455,3 +455,18 @@ for(const altitude of [.001,.06,.12,.15])test('a weld spanning a displacement ki
   assert.ok(posed[7]<posed[1]&&posed[1]===posed[4]);
   assert.deepEqual(motion.pose({positions:part.positions.slice(6),normals:new Float32Array(3)}).current,posed.slice(6));
 });
+
+test('incremental pial clipping matches fresh clips across local edits and shrinking rims',()=>{
+  for(const gap of [false,true]){
+    const core=new MaterialBandCore(init);
+    let held=core.build(request(removal(0,1.4,gap)));
+    for(const radius of [1.41,1.43,1.65,1.32,1.33]){
+      const rows=removal(0,radius,gap);
+      const delta=core.apply({...request([]),set:rows,drop:[]});
+      if(delta.nativeUpdate.rim)held=delta;
+      const full=new MaterialBandCore(init).build(request(rows),{reference:true});
+      for(const key of ['positions','wall','normals','patch','hidden','pialFace','pialBary'])
+        assert.deepEqual(held[key],full[key],key);
+    }
+  }
+});

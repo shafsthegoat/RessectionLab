@@ -1811,3 +1811,9 @@ triangle-run bounds on the displayed anatomy while the first cortical
 band or model stage builds. Pending meshes never answer the probe. A
 native wet-floor read samples only the guarded offsets. The separate
 full mirror revision remains due for picking and normal consumers.
+
+For a native cut, the worker can reuse pial face clips of the preceding
+rim at the same lattice origin and extent. It invalidates them from the
+changed uncut samples, including the crease stencil. A new extent starts
+empty. Full-build comparisons cover shifting signed samples, expansion
+and contraction. See [the credit and install measurements](../../../docs/rehearsal-performance.md#the-first-cut-and-the-install-credit).

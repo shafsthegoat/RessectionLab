@@ -9960,3 +9960,53 @@ available queries). Longest GC slice in that interval was 1.63 ms.
 Across the filtered runs, wet-floor p95 on wet units was 10.2 ms before
 (load 2.76 → 3.86, swap 104 MiB) and 9.3 ms after (3.13 → 4.27, swap
 96 MiB). Both are indicative and include CPU and allocation sampling.
+
+###### The first cut and the install credit
+
+The original `readyToFrame` starts at FIELD **decoder apply** and includes
+worker preparation and installation. The new `installedToFrame` starts
+at the end of the matched unit's install span, counting zero intervening
+wait when installation finishes within its own frame. On A6 the latter
+p95 was 1.5 ms (1440, load 3.43 → 3.66, swap 1893 MiB) and 1.2 ms
+(1050, load 3.36 → 2.70, swap 1893 MiB), both indicative. There was
+little to win by changing the frame scheduler.
+
+For the native worker the pial clip of a source face depends on its
+lattice neighbourhood. An unchanged rim lattice now carries one map of
+face clips forward, invalidated by the bounding box of all changed
+signed samples with a further halo for crease interpolation. Crossing,
+weld and tile order stay the same. A fresh build is the test oracle.
+
+Publication has two intervals with the default single credit. A6 p95
+time from first removal tick to the preceding install credit was 37.2
+and 83.6 ms, then 26.8 and 27.4 ms from credit or tick end (whichever
+was later) to first covering unit. Same indicative environments as above.
+The publisher was sleeping until the next tick or mailbox poll even with
+a complete waiting unit. It now checks for credit while blocked and can
+release the last complete sample before another tick. No part of a
+newer sample can enter that unit. The control query is unchanged.
+
+A hidden 120 s a,b,c,d,e,f,g,x check at 1440 with N4 (load 3.72 → 3.95,
+swap 88 MiB, indicative) gave 4.0 ms p95 for the post-credit interval.
+But a cut waited 374.8 ms for credit. Gaps between sends began 5, 30361,
+60387 and 90382 ms into the session and lasted 365–420 ms. The harness
+started physical footprint sampling at 0, 30364, 60371 and 90377 ms
+relative to its initial sample. It ran macOS footprint synchronously in
+Electron main, blocking the state relay. Acquisition is now asynchronous
+and serialized. The processes, sampling period, Reset waits and final
+sample remain in place. Step g in the original run failed with “a vessel
+blocks the cutter before it can reach tissue it can fragment”. No
+programme, control or drawing choice changed.
+
+The repeat with asynchronous sampling (same filter at 1440, load 3.41 →
+5.17, swap 1503 → 1852 MiB, indicative) took six physical samples,
+including the final sample, with no gap between active sends over
+250 ms. Cut p95 was still 1064.4 ms with 912.1 ms from consumption to
+first removal. Publication p95 was 55.1 ms (53.5 awaiting credit,
+4.5 after), worker 71.5, install 32.9, installed to frame 2.1, submit
+37.9, fence 27.2, removal to fence 145.8. Percentiles overlap and do not
+add. Worst window 28.6 FPS. Step f timed out waiting for native stroke
+answer, g reported the same vessel. Neither the interaction nor cut
+latency gate passed. A next experiment would partition changing rim
+loops before surface extraction. Shorter physical travel to the first
+cut is a controls question and would change the experiment.

@@ -1098,3 +1098,19 @@ def test_native_dry_suction_keeps_the_fluid_reason_during_passive_contact_motion
     outcome.update(inputSeq=2, liquidChanged=True)
     pub._report(frame)
     assert 'noEffectReason' not in events[-1]['effects'][0]
+
+
+@pytest.mark.parametrize('new_sample_ready', [False, True])
+def test_install_credit_between_ticks_releases_only_the_current_complete_sample(new_sample_ready):
+    from collections import deque
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(_lock=threading.Lock(), _pymail=deque([
+        (9, 'episodeAck', {'revision': r}, None) for r in (2, 3, 3)]))
+    pub.outstanding, pub.unit_window = {3}, 1
+    pub.publisher = SimpleNamespace(last_sent=3)
+    pub.frame, pub.input_seq = dict(revision=6, control=False, paused=False), 5
+    sent = []
+    pub._unit = lambda frame, seq, retry=False: sent.append((frame['revision'], seq, retry))
+    pub._mail(acks_only=new_sample_ready)
+    assert sent == ([] if new_sample_ready else [(6, 5, True)])
+    assert not pub.outstanding
