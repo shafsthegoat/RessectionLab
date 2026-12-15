@@ -742,6 +742,7 @@ void Grasp::after_hands(World& world, double dt) {
 }
 
 void Grasp::after_families(World& world, double) {
+    loaded_.clear();
     close_devices(world);
     const auto* soft = world.find<Soft>();
     const auto* contact = world.find<Contact>();
@@ -765,6 +766,7 @@ void Grasp::after_families(World& world, double) {
             for (const auto& p : g.points) if (p.region == r)
                 elements.insert(element(*world.find<MaterialGrid>(), world.scene(), p.cell, in.cellsPerElement));
             if (elements.empty()) continue;
+            for (auto gid : elements) loaded_.emplace(r, gid);
             for (const auto& f : soft->report(r).holds) {
                 if (f.id > spring(slot, 0) || f.id < spring(slot, g.points.size()-1)) continue;
                 if ((-1-f.id)%2 == slot) g.reaction = g.reaction - f.force;

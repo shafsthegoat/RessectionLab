@@ -128,7 +128,7 @@ struct HandCut {
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 7;
+    static constexpr std::uint32_t VERSION = 8;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }

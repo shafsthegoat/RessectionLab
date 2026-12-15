@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 #include "contact.hpp"
+#include "grasp.hpp"
 #include "soft.hpp"
 #include "tools.hpp"
 
@@ -1378,9 +1379,13 @@ void Cutting::failure(World& world) {
             auto ref = hex8::make_reference(edges);
             const auto& field = soft->field(region);
             const auto pieces = soft->pieces(region);
+            const auto* grip = revision_ >= 8 ? world.find<Grasp>() : nullptr;
             for (std::size_t p = 0; p < pieces.size(); ++p) {
                 auto& e = strains[p];
                 if (!std::binary_search(under.begin(), under.end(), e.gid)) continue;
+                // A distributed hold already has a tensile gauge in Grasp. Use that
+                // same centre strain for damage, not a second point-indenter test.
+                if (grip && grip->loaded(region, e.gid)) continue;
                 double u[24];
                 for (int i = 0; i < 8; ++i)
                     std::copy_n(field.data() + 3 * pieces[p].nodes[i], 3, u + 3*i);

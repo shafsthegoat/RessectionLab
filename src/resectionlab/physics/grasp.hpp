@@ -8,6 +8,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 
 #include "attach.hpp"
 
@@ -73,8 +74,11 @@ public:
     const auto& placed() const { return placed_; }
     const PlacedTool* attached(int slot) const;
     std::uint64_t tears() const { return tears_; }
+    // The distributed spring patch uses the element strain for both release and damage.
+    bool loaded(int region, std::int64_t gid) const { return loaded_.count({region, gid}) != 0; }
 
 private:
+    std::set<std::pair<int, std::int64_t>> loaded_;  // this solve, including the breaking tick
     std::uint32_t revision_ = 5;
     std::vector<PlacedClamp> clamps_;
     void close_devices(World&);
