@@ -201,7 +201,7 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
             lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
             found.append({"site": site, "normal": np.asarray(hit[1], float),
                           "veins": int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.)))})
-    if native_clearance is not None and args.get("slot") in ("left", "right"):
+    if native_clearance is not None and found and args.get("slot") in ("left", "right"):
         roll = args.get("rollQuaternion")
         if roll is not None and (not isinstance(roll, (list, tuple)) or len(roll) != 4
                                  or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in roll)):

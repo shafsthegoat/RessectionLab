@@ -799,6 +799,8 @@ export interface BringPlan {
   marginFraction: number | null;
   /** Degrees from the approach the hand would otherwise have taken. */
   deviationDeg: number;
+  /** The engine's estimate of vessel voxels on the site's axis, told on the card by the native world (it does not move the site there); absent elsewhere. */
+  vesselVoxels?: number;
 }
 
 // --- G1: an approach that keeps the field visible -------------------------------------------------------------------------------
@@ -1021,12 +1023,17 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 }
 /** What the engine's answer means for a bring: a plan, the sentence for a hand with no clear way to the point (the control says it on the card and
  * moves nothing), or null where the start answers another refusal and the rules of `planBring` apply. */
-export function siteOutcome(slot: string, reply: {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]}
-  | {status: 'refused'; code: string; reason: string} | null | undefined, roll: readonly number[] | null | undefined): {plan: BringPlan} | {refused: string} | null {
+export function siteOutcome(slot: string, reply: {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number}
+  | {status: 'refused'; code: string; reason: string} | null | undefined, roll: readonly number[] | null | undefined, native = false): {plan: BringPlan} | {refused: string} | null {
   if (reply?.status === 'refused' && reply.code === 'NO_CLEAR_APPROACH')
     return {refused: `There is no clear way to the working point: ${reply.reason}. Move the ${otherSlot(slot)} instrument away or point at another place, then press F.`};
   const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll) : null;
+  if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   return plan ? {plan} : null;
+}
+/** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel under it. */
+export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number): string {
+  return `At the working point · ${workingSourceText[source]} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
 }
 
 export type BringStage = 'switching-off' | 'placing' | 'moving';

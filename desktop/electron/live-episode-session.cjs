@@ -1510,6 +1510,10 @@ async function sandboxSession(ctx) {
         const state = await depthStateOf(slot), text = await card(cap(slot), 'depth');
         if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
         if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
+        // The engine's own per-hand contact flag in the POSE stream says touching too. On the native world the card's cue can stay at "above the surface" while the
+        // blade goes on into the tissue (the December 14 holds were taken 30 to 40 mm below the surface): the flag is what the world reports, so it ends the advance.
+        const flagged = await pose(slot);
+        if (Date.now() - began > 300 && flagged?.inserted && flagged.contact) return {ok: true, state: 'contact', trace: seen, ms: Date.now() - began};
         // The engine's own stop at a contact limit is touching too (the cue reads the displayed surface and can still say "above" for a wide blade).
         if (Date.now() - began > 1500 && /Contact limit reached|Stopped at contact/.test(await effectText(slot) ?? '')) return {ok: true, state: 'contact-limit', trace: seen, ms: Date.now() - began};
         if (Date.now() - began > maxMs) return {ok: false, state, trace: seen, ms: Date.now() - began};
@@ -1787,9 +1791,12 @@ async function sandboxSession(ctx) {
         result[key_ + 'Entry'] = await enterField('right');
         await holdKey('KeyW', approachMs);
         await key('Space', true); await delay_(spaceMs);
-        result[key_] = {effect: await effectText('right'), pose: (await pose('right'))?.active};
+        result[key_] = {effect: await effectText('right'), pose: (await pose('right'))?.active, tip: (await pose('right'))?.position};
         await key('Space', false);
         await delay_(300);
+        // The liquid the world holds after this tool (the ledger the revisit check reads), so a check that read 0 mm³ at both ends can be told from irrigant that
+        // was never held: read directly, not as a phase of its own.
+        result[key_].ledgerMm3 = await js(`window.__sandboxSession.view(['fluid','nativeWorldV1']).then(v=>v.fluidMm3??null,()=>null)`).catch(() => null);
       }
       const back = await trayExchange('right', cutterId.value);
       await takeHand('right');

@@ -118,3 +118,11 @@ def test_a_retractor_left_in_the_field_blocks_like_a_held_one():
     world = NoHand(scene, None, placed=placed)
     names = [name for name, _ in pc.other_tools(scene, world, 'right')]
     assert names == ['left brain retractor left in the field']
+
+
+def test_the_nearest_site_is_chosen_whatever_its_vessel_estimate_and_the_estimate_goes_back():
+    scene = FakeScene()
+    mate = {'position': [40., 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()}
+    near, far = dict(_site([0.5, 0., 0.]), veins=66), dict(_site([4., 0., 0.]), veins=0)
+    chosen, _, why = pc.choose_site(scene, FakeWorld(scene, mate), 'right', [far, near], np.zeros(3), np.array([0., 0., 1.]), Q0)
+    assert why is None and chosen['site'] == [0.5, 0., 0.] and chosen['veins'] == 66

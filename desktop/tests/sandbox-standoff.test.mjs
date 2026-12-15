@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,siteOutcome,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -313,4 +313,13 @@ test('a site is a plan, no clear approach is a sentence for the card that names 
   assert.match(siteOutcome('left',{status:'refused',code:'NO_CLEAR_APPROACH',reason:'x'},null).refused,/Move the right instrument away/);
   assert.equal(siteOutcome('right',{status:'refused',code:'CORTEX_NOT_EXPOSED',reason:'the dura is attached'},null),null);
   assert.equal(siteOutcome('right',null,null),null);
+});
+
+test('the native world tells a vessel estimate under the site on the card and does not move the site for it; the Python engine says nothing new',()=>{
+  const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],veinEstimateVoxels:66};
+  assert.equal(siteOutcome('right',site,null,true).plan.vesselVoxels,66);
+  assert.equal(siteOutcome('right',site,null,false).plan.vesselVoxels,undefined);
+  assert.equal(siteOutcome('right',{...site,veinEstimateVoxels:0},null,true).plan.vesselVoxels,undefined);
+  assert.equal(arrivalText('registered-site',4.2),'At the working point · registered cortex site · 4 mm clear');
+  assert.equal(arrivalText('registered-site',4,66),'At the working point · registered cortex site · 4 mm clear · vessel estimated under it (66 voxels)');
 });

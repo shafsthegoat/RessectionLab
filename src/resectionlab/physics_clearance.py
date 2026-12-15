@@ -24,7 +24,7 @@ import numpy as np
 STANDOFF_MM = 4.
 # A tool is clear of another when the surface to surface gap is at least this much (the world's contact law acts below zero; the margin
 # keeps a hand from being brought to a pose that touches).
-CLEARANCE_MARGIN_MM = 0.75
+CLEARANCE_MARGIN_MM = 1.5
 # The straight approach is checked from the stand-off back this far in steps of this (the controls place the tool at 30 to 220 mm).
 SWEEP_BACK_MM = 90.
 SWEEP_STEP_MM = 6.
@@ -174,8 +174,10 @@ def approaches(outward, away_from=None):
 def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=None, *, max_sites=8):
     """The registered site nearest ``point`` from which the hand's tool has a clear approach.
 
-    ``candidates``: dicts with ``site`` (RAS mm) and ``veins`` (the engine's estimate; sites with none first, as the Python search), sorted
-    here by that and by distance from ``point``. Returns ``(chosen, tried, why)``: ``chosen`` has ``site``, ``axis`` (toward the tissue),
+    ``candidates``: dicts with ``site`` (RAS mm) and ``veins`` (the engine's estimate of vessel voxels on the site's axis), sorted here by distance
+    from ``point`` alone. The Python search puts every site with no vessel estimate before any with one, which moved the working point up to the
+    12 mm of its reach (N3: a return to A stopped 4.0 to 4.5 mm away because the only vessel-free site was that far). Where a tool can work is
+    a question of reach; the estimate goes back with the answer and the card says it. Returns ``(chosen, tried, why)``: ``chosen`` has ``site``, ``axis`` (toward the tissue),
     ``tiltDeg``, ``minGapMm``; ``tried`` lists what was checked, each with its blocker; ``why`` is a sentence when nothing is clear.
     """
     hand = next(h for h in world.hands() if h['slot'] == slot)
@@ -187,7 +189,7 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
         away = np.asarray(point, float) - np.mean(np.concatenate([rows[:, :3] for rows in mate_rows]), axis=0)
         away = away - (away @ _unit(outward)) * _unit(outward)
         away = None if np.linalg.norm(away) < 1e-6 else away
-    ordered = sorted(candidates, key=lambda c: (c['veins'] > 0, float(np.linalg.norm(np.asarray(c['site'], float) - point))))[:max_sites]
+    ordered = sorted(candidates, key=lambda c: float(np.linalg.norm(np.asarray(c['site'], float) - point)))[:max_sites]
     tried, blockers = [], []
     for candidate in ordered:
         site = np.asarray(candidate['site'], float)

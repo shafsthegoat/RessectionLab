@@ -557,9 +557,11 @@ function evaluatePersistence({baseline = null, leave = null, back = null, after 
     return {status: lost.length ? 'FAIL' : 'PASS', text: leaveHolds.map(([slot, cells]) => `${slot} hand ${cells.length} cells leaving, ${(back.holds?.[slot] ?? []).length} on return`).join('; ')};
   })()) : {status: 'NOT MEASURED', text: 'the session did not go A → B → A'};
   rows.push(row('persistence-hold', 'The retained hold is still retained on return', 'same hold cells', holdHeld.status, holdHeld.text));
+  // Zero at both ends proves nothing (it passed vacuously in the December 14 sessions): without liquid held when A was left the row is not measured.
   const ledger = leave && back && Number.isFinite(leave.fluidMm3) && Number.isFinite(back.fluidMm3) ? (() => {
-    const ok = leave.fluidMm3 <= 0 ? back.fluidMm3 >= 0 : back.fluidMm3 > 0;
-    return {status: ok ? 'PASS' : 'FAIL', text: `liquid ${leave.fluidMm3.toFixed(3)} mm³ leaving A, ${back.fluidMm3.toFixed(3)} mm³ back at A`};
+    const text = `liquid ${leave.fluidMm3.toFixed(3)} mm³ leaving A, ${back.fluidMm3.toFixed(3)} mm³ back at A`;
+    if (!(leave.fluidMm3 > 0)) return {status: 'NOT MEASURED', text: `no liquid was held when A was left (${text})`};
+    return {status: back.fluidMm3 > 0 ? 'PASS' : 'FAIL', text};
   })() : {status: 'NOT MEASURED', text: 'no liquid ledger at both ends'};
   rows.push(row('persistence-liquid', 'The liquid ledger is continuous across the revisit', 'present at both ends, not reset', ledger.status, ledger.text));
   const grows = back && after ? (() => {

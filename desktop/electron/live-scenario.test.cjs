@@ -245,6 +245,10 @@ test('persistence: a smaller count, a different cell set, a lost hold or no grow
   assert.equal(noHold.find(r => r.id === 'persistence-hold').status, 'NOT MEASURED');
   const nothingRemoved = s.evaluatePersistence({leave: view({removed: [], removedSubSamples: 0}), back: view()});
   assert.equal(nothingRemoved.find(r => r.id === 'persistence-removal').status, 'NOT MEASURED');
+  const dry = s.evaluatePersistence({leave: view({fluidMm3: 0}), back: view({fluidMm3: 0})});
+  assert.equal(dry.find(r => r.id === 'persistence-liquid').status, 'NOT MEASURED');
+  assert.match(dry.find(r => r.id === 'persistence-liquid').measured, /no liquid was held when A was left/);
+  assert.equal(s.evaluatePersistence({leave: view(), back: view({fluidMm3: 0})}).find(r => r.id === 'persistence-liquid').status, 'FAIL');
   const flat = s.evaluatePersistence({back: view(), after: view()});
   assert.equal(flat.find(r => r.id === 'persistence-growth').status, 'FAIL');
   assert.equal(s.evaluatePersistence({}).every(r => r.status === 'NOT MEASURED'), true);
