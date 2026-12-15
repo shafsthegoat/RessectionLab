@@ -214,7 +214,7 @@ export interface BandSurface {
   /** Lattice nodes used by the wall: rest voxel position and owner cell (the node is that cell's sub-sample). */
   nodes: {positions: Float32Array; owners: Int32Array};
   /** The clipped pial patch: per vertex a source pial triangle and barycentric weights; its triangles. */
-  patch: {face: Int32Array; bary: Float32Array; triangles: Uint32Array; sourceFaces: Uint32Array};
+  patch: {/** Native cortical patch vertex -> wall copy, or -1. */ wallVertex?: Int32Array; face: Int32Array; bary: Float32Array; triangles: Uint32Array; sourceFaces: Uint32Array};
   /** Source pial triangles replaced by the patch (hidden in the drawn pial mesh). */
   hidden: Uint32Array;
   /** Per pial loop: its size, the candidate wall loop's size and mean voting distance (voxels). */
@@ -1591,6 +1591,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   let rimVertices = 0, rimFallbacks = 0;
   const weldReport: Array<{pial: number; radius: number; wall: number; centreDistance: number; centre: number[]; flipped?: boolean}> = [];
   const firstExtra = VS.length;
+  const wallVertex = input.nativeFront && !input.sourceShell && input.pial ? new Int32Array(patchFace.length).fill(-1) : undefined;
   let weldTriangles = 0, welded = 0;
   const maxBridge = .5 / spacingMm, maxBridge2 = maxBridge ** 2;
   if (input.pial && piaLoops.length) {
@@ -1659,6 +1660,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         if (!gradients) for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
         const l = Math.hypot(nn[0], nn[1], nn[2]) || 1;
         VN.push(-1, -1, -1, -1); VW.push(0, 0, 0, 0); VP.push(...rim[i]); VS.push(0); VNor.push(nn[0] / l, nn[1] / l, nn[2] / l);
+        if (wallVertex) wallVertex[v] = VS.length - 1;
         extraFace.push(f); extraBary.push(...w);
       }
     };
@@ -1766,7 +1768,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     wall: Uint32Array.from(wallTris), nodes: {positions: nodePositions, owners: nodeOwners},
     ...(L.carriers?{labelSamplesPerAxis:n,labelRestPositions:Float64Array.from(VP),skin:Uint32Array.from(labelSkin),skinOwners:Int32Array.from(skinOwners),
       wallOwners:Int32Array.from(wallOwners)}:{}),
-    patch: {face: Int32Array.from(patchFace), bary: Float32Array.from(patchBary), triangles: Uint32Array.from(patchTris), sourceFaces: Uint32Array.from(patchSourceFaces)},
+    patch: {...(wallVertex ? {wallVertex} : {}), face: Int32Array.from(patchFace), bary: Float32Array.from(patchBary), triangles: Uint32Array.from(patchTris), sourceFaces: Uint32Array.from(patchSourceFaces)},
     hidden: Uint32Array.from(hidden), weldReport, carved: {values: carved, size: [sx, sy, sz], origin: latticeOrigin, step: 1 / n},
     stats: {rows: rows.length, shellCells, latticePoints: points, vertices: vertexCount, wallTriangles: wallTris.length / 3,
       patchTriangles: patchTris.length / 3, hiddenTriangles: hidden.length, weldTriangles, pialLoops: piaLoops.length, wallLoops: wallLoops.length,

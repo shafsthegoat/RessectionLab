@@ -1215,6 +1215,26 @@ until the corresponding view is installed. Only a matching native digest draws. 
 sample prepares the wall before installation, then updates the pial positions and cut
 transport in the same turn as the wall. One active sample reaches its own fence. Later
 samples coalesce to the newest complete view. See the [FIELD acknowledgement rule](../../../docs/episode-stream-contract.md#preparation-and-reader-backpressure).
+
+**Native motion at a cortical opening.** The [cortical sampler](nativeCorticalMotion.ts)
+uses the accepted FIELD's rest-cell displacements in RAS mm. A separable
+[1,2,1] average over retained brain cells extends them into the cut, counting
+an absent row on retained tissue as rest. The inverse linear affine converts
+the average to voxels. One trilinear map and its analytic inverse-transpose
+normal transform pose every wall tile and weld vertex. The opened edge of
+the pial patch copies the wall's float32 sum of rest position and offset.
+Uncut source faces keep the registered pial positions. This reconstruction
+is for display only. It cannot recover a split element from cell averages.
+
+The renderer holds the installed sheet, patch and tiles until the result
+digest matches the admitting view. A new deformation can certify unchanged
+wall rows with an older content revision. Every held tile then moves in
+the same display task, even when no rim or tile was rebuilt. The
+[delayed-reply test](materialBoundarySurface.test.mjs) checks both cases.
+The [loaded sphere](nativeRim.test.mjs) checks a 2.1 mm displacement with
+shear, welded edges within 0.00001 mm, positive face orientation, edge
+stretch below 1.10 and longest-edge-to-altitude ratio growth below 1.25.
+
 The modeled tumour retains its already
 smoothed launch mesh. Colour, shadow and picking clip it in the same rest coordinates as the
 interior tissue, which the distance wall supplies. Neither the source label mask nor measurement

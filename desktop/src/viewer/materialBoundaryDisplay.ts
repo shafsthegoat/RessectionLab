@@ -294,7 +294,7 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
 }
 
 /** Write (or create) the patch geometry: each attribute of the drawn pia at the patch's barycentric points. */
-export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry) {
+export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry, wallCurrent?:Float32Array) {
   const {face, bary, triangles} = result.patch, count = face.length;
   const geometry = into ?? new THREE.BufferGeometry();
   for (const [name, source] of Object.entries(pial.geometry.attributes)) {
@@ -307,6 +307,11 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: P
     const out = target.array as Float32Array;
     for (let v = 0; v < count; v++) {
       const f = face[v];
+      const wallVertex = result.patch.wallVertex?.[v] ?? -1;
+      if (name === 'position' && wallCurrent && wallVertex >= 0) {
+        for (let c=0;c<3;c++) out[3*v+c]=wallCurrent[3*wallVertex+c];
+        continue;
+      }
       for (let c = 0; c < size; c++) {
         let value = 0;
         for (let k = 0; k < 3; k++) value += bary[3 * v + k] * from[size * pial.triangles[3 * f + k] + c];

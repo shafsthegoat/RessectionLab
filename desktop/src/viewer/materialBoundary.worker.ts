@@ -20,6 +20,7 @@ const post = ({seq, result, build, edits, oldestWaitMs}: MaterialBandPost) => {
     ...(result.skin&&result.skinOwners&&result.wallOwners&&result.labelRestPositions?
       [result.skin,result.skinOwners,result.wallOwners,result.labelRestPositions]:[])]
     .map(a => a.buffer as ArrayBuffer);
+  if(result.patch.wallVertex)transfer.push(result.patch.wallVertex.buffer as ArrayBuffer);
   if(result.depthMm)transfer.push(result.depthMm.buffer as ArrayBuffer);
   if(result.nativeUpdate)for(const tile of result.nativeUpdate.tiles.values())if(tile){
     if(tile.depthMm)transfer.push(tile.depthMm.buffer as ArrayBuffer);

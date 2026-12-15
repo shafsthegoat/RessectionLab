@@ -1075,6 +1075,56 @@ test('late replies carry skipped native tiles and release the held band', () => 
   } finally {scene.dispose();fresh.dispose();}
 });
 
+test('a delayed native band holds the old wall, sheet and pose together until the next complete FIELD', () => {
+  const scene = materialScene(), base = materialView('a');
+  const view = revision => ({...base, stateId: 'v' + revision, nativeWorldV1:{},
+    episodeDisplay:{episodeId:'native',revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1,nativeGapRows:1,bandDigest:'b'+revision,
+      rows:carveRows({centre:[6+revision,6,7],radius:1.6,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})}});
+  const a = view(1), b = view(2), c = view(3);
+  c.materialBoundaryV1.rows=rows(true);
+  const moved=new Uint32Array(4);
+  new Float32Array(moved.buffer).set([pial.positions[0],pial.positions[1],pial.positions[2]-.45],1);
+  c.sourcePialBoundaryV1={schema:'resectionlab.source-pial-boundary.v1',positionsSha256:'p',trianglesSha256:'t',ownersSha256:'o',
+    episodeRows:{data:moved,sparse:true}};
+  const loaded=z=>Object.fromEntries(Array.from(labels.keys(),id=>[id,[0,0,z]]));
+  c.deformation=loaded(-.45);
+  const drawn=()=>[scene.pialSourceMesh.geometry,scene.materialBand.patch.geometry,scene.materialBand.wall.mesh.geometry,
+    ...Array.from(scene.materialBand.tiles.values(),t=>t.piece.mesh.geometry)].map(g=>
+      (g.attributes.cutWallMotion??g.attributes.position).array.slice());
+  try {
+    scene.update(a);
+    const clip = scene.cavity.uniforms.uCavity.value.image.data.slice();
+    assert.equal(scene.prefetchMaterialBand(b),true);
+    assert.equal(scene.materialBandParts.result.digest,'b1');
+    assert.equal(scene.episodeWallStatus.wallRevision,1);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
+    // At admission the newest complete successor wins, including every skipped tile.
+    const backend=scene.materialBand.backend,build=backend.build.bind(backend);
+    let answer;
+    backend.build=job=>{answer=()=>build(job);};
+    assert.equal(scene.prefetchMaterialBand(c),true);
+    const prior=drawn();
+    scene.update(c);
+    assert.deepEqual(drawn(),prior,'a blocked band holds the entire installed pose');
+    assert.equal(scene.admittedCutWall(c),false);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
+    answer();
+
+    assert.notDeepEqual(drawn()[0],prior[0]);
+    assert.equal(scene.admittedCutWall(c),true);
+    // A newer field may certify an unchanged wall and pial packet.
+    const relaxed={...c,stateId:'relaxed',deformation:loaded(-.15),
+      episodeDisplay:{...c.episodeDisplay,revision:4,fieldRevisions:{materialBoundaryV1:3,deformation:4}}};
+    const old=drawn();
+    scene.update(relaxed);
+    const next=drawn();
+    assert.equal(scene.materialBandStats.weldedLoops,1);
+    for(let i=1;i<next.length;i++)if(next[i].length)assert.notDeepEqual(old[i],next[i]);
+    assert.equal(scene.admittedCutWall(relaxed),true);
+  } finally {scene.dispose();}
+});
+
 test('native wet coat equals a full floor for successive ledgers without narrowing the supported film',async()=>{
   const {fluidCoat}=await import('./surgicalFieldOptics.ts');
   const scene=materialScene(),base=materialView('wet');

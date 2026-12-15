@@ -399,7 +399,8 @@ function joinRims(parts:BandSurface[]){
   result.wall=new Uint32Array(3*result.stats.wallTriangles);
   result.nodes={positions:new Float32Array(3*nodes),owners:new Int32Array(nodes)};
   result.hidden=new Uint32Array(hidden);
-  result.patch={face:new Int32Array(faces),bary:new Float32Array(3*faces),
+  const wallVertex=new Int32Array(faces).fill(-1);
+  result.patch={wallVertex,face:new Int32Array(faces),bary:new Float32Array(3*faces),
     triangles:new Uint32Array(3*result.stats.patchTriangles),sourceFaces:new Uint32Array(result.stats.patchTriangles)};
   result.weldReport=[];
   let v=0,n=0,f=0,h=0,w=0,t=0;
@@ -413,6 +414,7 @@ function joinRims(parts:BandSurface[]){
     }
     for(let i=0;i<p.wall.length;i++)result.wall[w++]=p.wall[i]+v;
     result.hidden.set(p.hidden,h);
+    if(p.patch.wallVertex)p.patch.wallVertex.forEach((i,j)=>{if(i>=0)wallVertex[f+j]=i+v;});
     result.patch.face.set(p.patch.face,f);result.patch.bary.set(p.patch.bary,3*f);
     result.patch.sourceFaces.set(p.patch.sourceFaces,t/3);
     for(let i=0;i<p.patch.triangles.length;i++)result.patch.triangles[t++]=p.patch.triangles[i]+f;

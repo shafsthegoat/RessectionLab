@@ -245,3 +245,62 @@ test('a stroke-limited shaft keeps every sample and rounds the pinned inner silh
   for(const [key,tile] of delta.nativeUpdate.tiles)for(const attr of ['positions','wall','normals','tint'])
     assert.deepEqual(tile?.[attr],full.nativeUpdate.tiles.get(key)?.[attr]);
 });
+
+test('under load the patch and every native wall piece share one RAS displacement field',async t=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {posePialPatch}=await import('./materialBoundaryDisplay.ts');
+  const {BufferGeometry,BufferAttribute,Vector3}=await import('three');
+  const rows=removal(0,1.84,true);
+  const band=new MaterialBandCore(init).build({...request(rows),nativeGapRows:true});
+  const {rimVertices,rimFallbacks,pialLoops,wallLoops,weldedLoops}=band.stats;
+  assert.deepEqual([rimFallbacks,pialLoops,wallLoops,weldedLoops],[0,1,1,1]);
+  const affine=[[0,-1,0,10],[1,0,0,11],[0,0,1,12],[0,0,0,1]],field={};
+  const delta=(x,y,z)=>[.03*(z-8),-.04*(x-8),-2.1+.05*(y-8)];
+  for(let i=0;i<24;i++)for(let j=0;j<16;j++)for(let k=0;k<16;k++){
+    const [x,y,z]=delta(i,j,k);
+    field[id(i,j,k)]=[-y,x,z];
+  }
+  const motion=new NativeCorticalMotion(shape,affine,field,()=>true);
+  const geometry=new BufferGeometry();
+  const positions=pial.positions.slice();
+  for(let i=0;i<positions.length;i+=3){
+    const d=delta(...positions.subarray(i,i+3));
+    for(let a=0;a<3;a++)positions[i+a]+=d[a];
+  }
+  geometry.setAttribute('position',new BufferAttribute(positions,3));
+  const {current}=motion.pose(band);
+  const patch=posePialPatch(band,{geometry,triangles:pial.triangles},undefined,current);
+  const edge=patch.attributes.position.array;
+  let pairs=0,gap=0,error=0,stretch=1,aspectChange=1,faces=0;
+  band.patch.wallVertex.forEach((i,j)=>{
+    if(i<0)return;
+    pairs++;
+    gap=Math.max(gap,new Vector3().fromArray(edge,3*j).distanceTo(new Vector3().fromArray(current,3*i)));
+  });
+  assert.equal(pairs,rimVertices);
+  const triangle=(a,b,c)=>{
+    const u=b.clone().sub(a),v=c.clone().sub(a),n=u.clone().cross(v);
+    const longest=Math.max(u.lengthSq(),v.lengthSq(),b.distanceToSquared(c));
+    return {n,aspect:longest/n.length()};
+  };
+  for(const part of [band,...band.nativeUpdate.tiles.values()])if(part){
+    const {current:q}=motion.pose(part),p=part.positions;
+    for(let i=0;i<p.length;i+=3){
+      const rest=new Vector3().fromArray(p,i),expected=rest.add(new Vector3(...delta(rest.x,rest.y,rest.z)));
+      error=Math.max(error,expected.distanceTo(new Vector3().fromArray(q,i)));
+    }
+    for(let i=0;i<part.wall.length;i+=3){
+      const vertices=array=>Array.from(part.wall.subarray(i,i+3),v=>new Vector3().fromArray(array,v*3));
+      const a=vertices(p),b=vertices(q),before=triangle(...a),after=triangle(...b);
+      faces++;
+      assert.ok(before.n.dot(after.n)>0);
+      aspectChange=Math.max(aspectChange,after.aspect/before.aspect);
+      for(let k=0;k<3;k++){
+        const l=(k+1)%3;
+        stretch=Math.max(stretch,b[k].distanceTo(b[l])/a[k].distanceTo(a[l]));
+      }
+    }
+  }
+  t.diagnostic(JSON.stringify({faces,pairs,gap,error,stretch,aspectChange}));
+  assert.ok(faces>1000&&pairs>100&&gap<1e-5&&error<1e-5&&stretch<1.1&&aspectChange<1.25);
+});

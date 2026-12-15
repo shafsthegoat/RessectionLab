@@ -53,6 +53,7 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {nativeBandEdits,hasBandRows,labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
+import {NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
@@ -1011,10 +1012,11 @@ function materialBandRecorder(init: MaterialBandInit): MaterialBandRecord | unde
   return record;
 }
 type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean; wallRevision?:number; cortical?:boolean};
-type BandPoseTarget = {result:MaterialBandResult;packet:SurgicalView['cutBoundaryTransportV1'];
+type BandPoseTarget = {deformation?:SurgicalView['deformation'];removed?:SurgicalView['removed'];result:MaterialBandResult;packet:SurgicalView['cutBoundaryTransportV1'];
   grid:BrainShiftGrid|null|undefined;pia?:SourcePialBoundaryView;moved?:SurgicalView['moved']};
 const sameBandPose = (a: BandPoseTarget | undefined, b: BandPoseTarget) => !!a &&
-  a.result === b.result && a.packet === b.packet && a.grid === b.grid && a.pia === b.pia && a.moved === b.moved;
+  a.result === b.result && a.packet === b.packet && a.grid === b.grid && a.pia === b.pia && a.moved === b.moved &&
+  a.deformation === b.deformation && a.removed === b.removed;
 type MaterialBandState = {
   wallMaterial?: THREE.MeshStandardMaterial;
   nativeFront?:boolean;
@@ -1748,7 +1750,7 @@ export class OperativeSourceScene {
       return performance.now();
     };
     // Install a prepared native rim with its own sheet positions in the same turn.
-    this.updateSharedPia((view as SurgicalView & {sourcePialBoundaryV1?: SourcePialBoundaryView}).sourcePialBoundaryV1,nativeFront);
+    if(!nativeFront)this.updateSharedPia(view.sourcePialBoundaryV1);
     let at = stage('shared-pia', started, 'sourcePialBoundaryV1');
     const exposure = view.operativeExposureV1;
     const last = this.admitted;
@@ -2065,7 +2067,7 @@ export class OperativeSourceScene {
       const update = applyMovedVertices(geometry, next, candidates, this.pialAdjacency, pristine);
       if (update) {
         containMovedVertices(geometry, attribute.array as Float32Array, update.changedVertices);
-        if (update.changed) this.reposeDrawnPialPatch();
+        if (update.changed && !nativeFront) this.reposeDrawnPialPatch();
         this.pialAdmission = {incremental: 1, changed: update.changed, renormalised: update.renormalised, ms: performance.now() - started};
         return;
       }
@@ -2087,7 +2089,7 @@ export class OperativeSourceScene {
     }
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
-    this.reposeDrawnPialPatch();
+    if(!nativeFront)this.reposeDrawnPialPatch();
     this.pialAdmission = {incremental: 0, changed: attribute.count, renormalised: attribute.count, ms: performance.now() - started};
   }
   private pialNormalsComputed = false;
@@ -2799,6 +2801,7 @@ export class OperativeSourceScene {
     if (owner && material && hasBandRows(material) && (streamed||(field?.declaration as {materialBoundary?: string} | undefined)?.materialBoundary === material.materialBoundary) &&
       !(this.failedBand?.owner === owner && this.failedBand.digest === material.bandDigest) && materialBoundaryEnabled()) { this.updateMaterialBand(view, material, owner); return; }
     if (this.materialBand) this.dropMaterialBand();
+    if (material?.nativeCutFront && view.episodeDisplay) this.updateSharedPia(view.sourcePialBoundaryV1,true);
     if (field && owner && removalFieldWallEnabled()) { this.updateFieldCavity(view, removed, field, owner); return; }
     if (this.fieldWall) this.dropFieldWall();
     const include = (cell: number) => !owner || this.brainRegions.has(owner[cell]) || this.vesselRegions.has(owner[cell]);
@@ -3380,10 +3383,18 @@ export class OperativeSourceScene {
     if (!mb?.target || !result || (!mb.target.view.episodeDisplay&&(mb.target.material.labelBoundary||materialBandReference()) &&
       (mb.inFlight || result.digest !== mb.target.material.bandDigest))) return;
     const {view} = mb.target;
+    // An asynchronous reply may be overtaken even after prefetch. Hold
+    // positions, patch, wall and retained tiles until this FIELD is complete.
+    if(mb.target.material.nativeCutFront && view.episodeDisplay){
+      if(result.digest!==mb.target.material.bandDigest)return;
+      this.updateSharedPia(view.sourcePialBoundaryV1,true);
+    }
     const packet = view.cutBoundaryTransportV1, grid = this.cutWallShift?.grid, pia = this.pialBoundaryPacket;
     const moved=result.labelSamplesPerAxis?view.moved:undefined;
     const drawn = mb.drawn;
-    const target = {result,packet,grid,pia,moved};
+    const native=!!(view.nativeWorldV1 && result.nativeUpdate);
+    const deformation=native?view.deformation:undefined,removed=native?view.removed:undefined;
+    const target = {result,packet,grid,pia,moved,deformation,removed};
     if (sameBandPose(drawn, target)) return;
     const started = performance.now();
     const trace = {episodeId: view.episodeDisplay?.episodeId, revision: view.episodeDisplay?.revision};
@@ -3401,18 +3412,24 @@ export class OperativeSourceScene {
     measureEpisodeField('cut-transport-decode', started, {...trace, family: 'cutBoundaryTransportV1'});
     let stageAt = performance.now();
     const spacing = Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1;
-    if (mb.tiles && drawn && (drawn.grid!==grid||drawn.packet!==packet)) {
-      for(const {piece,result:tile} of mb.tiles.values())poseMaterialWallInPlace(piece.mesh.geometry,tile,transport,grid,this.shape);
+    const field=deformation ? new NativeCorticalMotion(this.shape,this.affine,deformation,
+      cell=>this.brainRegions.has(mb.owner[cell])&&!this.removedSourceCells.has(cell)) : undefined;
+    if (mb.tiles && drawn && (drawn.grid!==grid||drawn.packet!==packet||drawn.deformation!==deformation||drawn.removed!==removed)) {
+      for(const [key,{piece,result:tile}] of mb.tiles){
+        if(result!==drawn.result && result.nativeUpdate?.tiles.has(key))continue;
+        poseMaterialWallInPlace(piece.mesh.geometry,tile,transport,grid,this.shape,undefined,undefined,field?.pose(tile));
+      }
     }
     if (drawn?.result === result && mb.wall) {
       // The same band under a new transport, shift or pia: re-pose the drawn wall in place (motion and posed normal
       // rewritten where they changed, uploaded by sub-range) and the patch on the current pia.
       const geometry = mb.wall.mesh.geometry as THREE.BufferGeometry;
-      const {bound, boundNodes, changed} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved,ready?.pose);
+      const {bound, boundNodes, changed,current} = poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved,field?.pose(result)??ready?.pose);
+      if(native&&mb.patch&&pial)posePialPatch(result,pial,mb.patch.geometry,current);
       measureEpisodeField('wall-pose', stageAt, {...trace, family: 'materialBoundaryV1'});
       this.fluidFloor = undefined; this.lazyFloor = undefined;
       this.updateBleeding(view);
-      mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
+      mb.drawn = {...target,transport,wallRevision:mb.resultWallRevision};
       mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
       this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
         workerMs: ready?.workerMs,
@@ -3423,13 +3440,16 @@ export class OperativeSourceScene {
     if(result.nativeUpdate&&!result.nativeUpdate.rim&&drawn&&mb.wall&&mb.wallMaterial){
       const update=result.nativeUpdate;
       const installed={...drawn.result,digest:result.digest,nativeUpdate:update,stats:result.stats};
-      this.installNativeTiles(mb,update,spacing,mb.wall.layer,grid,transport);
+      this.installNativeTiles(mb,update,spacing,mb.wall.layer,grid,transport,field);
       mb.result=installed;
-      mb.drawn={result:installed,packet,transport,grid,pia,moved,wallRevision:mb.resultWallRevision};
-      this.reposeDrawnPialPatch();
+      mb.drawn={...target,result:installed,transport,wallRevision:mb.resultWallRevision};
+      if(native){
+        const {current}=poseMaterialWallInPlace(mb.wall.mesh.geometry,installed,transport,grid,this.shape,pial,moved,field?.pose(installed));
+        if(mb.patch&&pial)posePialPatch(installed,pial,mb.patch.geometry,current);
+      }else this.reposeDrawnPialPatch();
       return;
     }
-    const {wall, top, bound, boundNodes} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial,moved,ready?.pose);
+    const {wall, top, bound, boundNodes,current} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial,moved,field?.pose(result)??ready?.pose);
     measureEpisodeField('wall-mesh-build', stageAt, {...trace, family: 'materialBoundaryV1'});
     if (mb.wall) this.removePiece(mb.wall, true);
     const regions = this.cavityInput?.regions ?? [];
@@ -3468,7 +3488,7 @@ export class OperativeSourceScene {
     if (pial && this.pialMesh) {
       if (mb.patch && mb.patch.geometry.getIndex()?.array !== result.patch.triangles) { mb.patch.removeFromParent(); mb.patch.geometry.dispose(); mb.patch = undefined; }
       if (!mb.patch) {
-        const patch = new THREE.Mesh(posePialPatch(result, pial), this.pialMesh.material);
+        const patch = new THREE.Mesh(posePialPatch(result, pial,undefined,field?current:undefined), this.pialMesh.material);
         patch.name = 'source-surface:pial-patch';
         patch.userData.materialBoundary = true;
         patch.userData.sourceSurface = true;
@@ -3478,7 +3498,7 @@ export class OperativeSourceScene {
         patch.frustumCulled = false;
         this.pialMesh.add(patch);
         mb.patch = patch;
-      } else posePialPatch(result, pial, mb.patch.geometry);
+      } else posePialPatch(result, pial, mb.patch.geometry,field?current:undefined);
     }
     measureEpisodeField('pial-patch-mesh', stageAt, {...trace, family: 'sourcePialBoundaryV1'});
     // The wall, clipped pia and cavity texture become visible together. The worker's dirty
@@ -3486,7 +3506,7 @@ export class OperativeSourceScene {
     stageAt = performance.now();
     if (result.headCuts) { this.installHeadCuts(result.headCuts); this.poseNativeHead(); }
     if(result.nativeUpdate&&Number.isFinite(top))mb.mouth=top;
-    const cavityUpload = result.nativeUpdate?this.installNativeTiles(mb,result.nativeUpdate,spacing,layer,grid,transport):this.cavity.set(result.headCuts && !result.carved.values.length ? null : result.carved, .5, !materialBandReference() && !mb.target.material.labelBoundary,
+    const cavityUpload = result.nativeUpdate?this.installNativeTiles(mb,result.nativeUpdate,spacing,layer,grid,transport,field):this.cavity.set(result.headCuts && !result.carved.values.length ? null : result.carved, .5, !materialBandReference() && !mb.target.material.labelBoundary,
       mb.drawnClipSeq === mb.resultBaseSeq && this.cavity.field === drawn?.result.carved ? result.carvedRegion : undefined);
     const cavityAt = performance.now();
     const index = pial?.geometry.index;
@@ -3499,14 +3519,14 @@ export class OperativeSourceScene {
       clot: wall.getAttribute('clotFilm') as THREE.BufferAttribute, key: ''};
     this.fluidFloor = undefined; this.lazyFloor = undefined;
     this.updateBleeding(view);
-    mb.drawn = {result, packet, transport, grid, pia,moved,wallRevision:mb.resultWallRevision};
+    mb.drawn = {...target,transport,wallRevision:mb.resultWallRevision};
     mb.stats = {bound, boundNodes, vertices: result.positions.length / 3, poseMs: performance.now() - started};
     this.logAsync({kind: 'band-pose', outcome: 'applied', stateId: view.stateId, doneAt: performance.now(), mainMs: mb.stats.poseMs,
       workerMs: ready?.workerMs, mainStages, cavityUpload,
       vertices: mb.stats.vertices, triangles: wall.index ? wall.index.count / 3 : 0, rebuilt: 'mesh',
       cause: [drawn?.result !== result && 'band', drawn?.packet !== packet && 'transport', drawn?.grid !== grid && 'shift', drawn?.pia !== pia && 'pia'].filter(Boolean).join('+')});
   }
-  private installNativeTiles(mb:MaterialBandState,update:NonNullable<MaterialBandResult['nativeUpdate']>,spacing:number,layer:string,grid:BrainShiftGrid|null|undefined,transport?:CutBoundaryTransport){
+  private installNativeTiles(mb:MaterialBandState,update:NonNullable<MaterialBandResult['nativeUpdate']>,spacing:number,layer:string,grid:BrainShiftGrid|null|undefined,transport?:CutBoundaryTransport,field?:NativeCorticalMotion){
     const held=mb.tiles??=new Map();
     if(update.reset)this.clearHeadCuts();
     if(update.head)this.updateHeadCuts(update.head);
@@ -3519,7 +3539,7 @@ export class OperativeSourceScene {
       const old=held.get(key);
       if(old){this.removePiece(old.piece,true);held.delete(key);}
       if(!tile)continue;
-      const {wall,top}=materialWallGeometry(tile,transport,grid,[...this.outwardVoxel],spacing,this.shape);
+      const {wall,top}=materialWallGeometry(tile,transport,grid,[...this.outwardVoxel],spacing,this.shape,undefined,undefined,field?.pose(tile));
       const depth=wall.getAttribute('cavityDepth');
       if(!tile.depthMm&&Number.isFinite(top)&&mb.mouth!==undefined)for(let i=0;i<depth.count;i++)depth.setX(i,depth.getX(i)+(mb.mouth-top)*spacing);
       const piece=this.piece(wall,layer,this.cavityLayerKinds.get(layer)??'cortex','cavity',new Int32Array(),'brain',mb.wallMaterial,false);
@@ -4102,7 +4122,7 @@ export class OperativeSourceScene {
         material?.sceneId === view.scene.sceneId && material.materialBoundary === mb.target.material.materialBoundary &&
         drawn.result.digest === material.bandDigest && drawn.transport?.packet === view.cutBoundaryTransportV1 &&
         drawn.packet === view.cutBoundaryTransportV1 && drawn.pia === this.pialBoundaryPacket &&
-        drawn.grid === this.cutWallShift?.grid && !this.materialBandPending);
+        (!view.nativeWorldV1||drawn.deformation===view.deformation) && drawn.grid === this.cutWallShift?.grid && !this.materialBandPending);
     }
     const fw=this.fieldWall,cut=fw?.cut;
     return !!(fw?.piece&&fw.target?.stateId===view.stateId&&cut?.drawn&&cut.drawn.transport===cut.transport&&
