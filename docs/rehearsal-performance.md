@@ -9555,3 +9555,165 @@ Desktop checks after this change (load 4.26 → 8.20, swap 1893 MiB,
 indicative) passed 458 Electron, 1074 renderer and 814 viewer tests,
 TypeScript and the Vite production build. Tests cover shared interleaved
 uploads, replaced attributes and isolation of the immutable native index.
+
+###### Final A6 programmes and replay
+
+Desktop `ed0296b1`, hidden app, selector unset, one installation credit.
+No sampler or forced collection. The Python-engine repeat at 1440 × 900
+(load 2.81 → 2.66, swap 1893 MiB) used the same A5 stills (load 2.75,
+swap 1901 MiB). I inspected both `stillsFinal/python{520,640}-1440x900.png`
+pairs in the local A6 directory. At both matching tick/revision pairs,
+four of 1424 × 1556 pixels differed, max channel delta 3. They are the
+outer two pixels of each rounded bottom corner, on the final two rows.
+Every interior pixel matched. Neither build hit the first pause target.
+
+**Reset check.** Hidden 1440 × 900, load 2.25 → 3.92, swap 1893 MiB
+(indicative). Twelve native episodes. Same baseline digest, 600 removed
+cells, zero removed sub-samples, no holds after every Reset. Cycle 0
+warms up. Peak physical footprint 4463.3 MiB, maximum subsequent
+Reset-to-visible 742 ms. The tenth total was 331.1 MiB below warm-up
+while the renderer component was 150 MiB above. **PASS** on the Reset
+criteria for the whole app. This filtered run still reports incomplete
+programme evidence (exit 2). All memory columns are MiB.
+
+| Cycle | Visible ms | Renderer | GPU | Sidecar | Total | Since warm-up |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 747 | 2131 | 1070 | 1151 | 4463.3 | 0.0 |
+| 1 | 705 | 1958 | 1053 | 1172 | 4293.3 | -170.0 |
+| 2 | 742 | 1966 | 1060 | 1193 | 4323.4 | -139.9 |
+| 3 | 722 | 1909 | 1060 | 1202 | 4272.2 | -191.1 |
+| 4 | 728 | 2336 | 1053 | 665 | 4157.2 | -306.1 |
+| 5 | 706 | 2165 | 1053 | 666 | 3991.2 | -472.1 |
+| 6 | 712 | 2100 | 1052 | 668 | 3924.2 | -539.1 |
+| 7 | 712 | 2081 | 1065 | 670 | 3923.2 | -540.1 |
+| 8 | 720 | 2021 | 1060 | 676 | 3864.2 | -599.1 |
+| 9 | 712 | 1924 | 1065 | 682 | 3783.2 | -680.1 |
+| 10 | 719 | 2281 | 1055 | 689 | 4132.2 | -331.1 |
+
+**Filtered steps, 120 s requested at 1440 × 900.** With `--steps m`,
+load 1.98 → 1.30, swap 1893 MiB, 189 matches on both meters at
+46.8/67.3/74 ms p50/p95/max, 189 cancelled, none lost or unexplained.
+Worst 10 s 39.97 ticks/s and 42 fenced FPS. Sent 39.38 units/s,
+1.016 ticks/unit, 77/4899 occupied, no owed ticks. Held 0/5774,
+released waits 6.7/7.7/74.6 ms. Stale 0/5751, older wall 0/5751.
+
+With `--steps a,b,c,d,e,f,g,x`, load 4.54 → 3.12, swap 1893 MiB
+(indicative), 31.52 units/s, 1.269 ticks/unit, 1166/5505 occupied,
+zero owed at end. Worst 10 s 38.77 ticks/s and 33.2 fenced FPS.
+First visible 73.2/579.6 ms, A3 71.6/566.3, both 4 unexplained and
+zero lost. Step f reported no removal. Stale 522/5667, older wall
+0/5667, held 523/5690, released waits 15.3/31.6/127.2 ms. Renderer
++96.7 MiB/min over 104.67 s. Of 36 slow matches the parked only,
+outside only and both counts were 4/8/2. Displacement-only installs
+6.6/16 ms (1748, texture 0.3/0.6), cut installs 14.2/34.7 (276),
+wet 16.2/19.8 (1091). In steady contact, 28 changed ticks at 40 Hz,
+27 sends at 38.57 Hz, 1.037 ticks/send. Install-credit round trip
+12.78/15.22 ms, GPU fence 21.6/33.3 ms. Held 0/27, released waits
+11.4/13/13.4 ms.
+
+| Same contact run, p50/p95 ms | Intent | Mailbox | Tick | Publication | Later POSE or cut worker | POSE admission or cut install | Ready to frame | CPU | Fence | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Move, 50 | 1.4/37.2 | 12.6/27.8 | 3.8/19.5 | 1.3/1.9 | 0/272.4 | 11.9/25.4 | 2.5/21.3 | 3.1/4.2 | 21.4/38.5 | 68/345.1 |
+| Cut, 16 | 2/50.3 | 20.4/110.7 | 20.3/59.4 | 2.9/59.9 | 8.4/58.6 | 20.6/41 | 32.6/91.8 | 3.5/45.8 | 21.8/29.6 | 138.9/254.5 |
+
+**Five-minute programmes.** Both used native extension
+`e2efd66b17fb6cab00d9f0d0c7ec6b0bc267abaebdc53381939c53d8ae966d12`.
+All episodes were native and both sessions stopped cleanly. Both
+environments are indicative. NM means NOT MEASURED. The harness
+requires three Resets for the programme. At each size one of two
+visits to B had the reason `step f: the engine reported no removal
+for its strokes` and the other succeeded. No change to step f.
+
+| Gate or diagnostic | 1440 × 900, load 3.43 → 3.66, swap 1893 MiB | 1050 × 720, load 3.36 → 2.70, swap 1893 MiB |
+| --- | --- | --- |
+| Programme | PASS a–j and x, 3/3 resets, 303.75 s | NM a–j and x, 2/3 resets, 300.96 s |
+| Simulation ticks/s, all / worst 10 s | FAIL 40.01 / 39.41 | FAIL 40 / 38.92 |
+| Owed ticks slope/min, peak, end | PASS +0.12, 37, 0 | NM −0.05, 36, 0 |
+| Fenced FPS, all / worst 10 s | FAIL 44.78 / 14.47 | FAIL 43.36 / 27.29 |
+| Worst window start, active s and frames | 120, 2.14, 31 (pause) | 220, 8.17, 223 (cut) |
+| Units, units/s, mean ticks/unit | 8915, 30.55, 1.310 | 8835, 30.47, 1.313 |
+| Window free / occupied, % occupied | 8914/2761, 23.6% | 8834/2764, 23.8% |
+| First visible, matches, p50/p95/max ms | FAIL 194, 85.9/1147.2/8324.1 | FAIL 193, 86.7/590.6/1295.5 |
+| Tip in view (A3), matches, p50/p95/max ms | FAIL 181, 90.8/561.9/9046.5 | FAIL 188, 86.7/656.8/1449.3 |
+| Input count, unexplained first / A3, lost | FAIL 252, 7/9, 0 | FAIL 256, 7/7, 0 |
+| Original stale flag | FAIL 1034/13073 | FAIL 999/12613 |
+| Wall older than drawn POSE | 0/13073 | 0/12578 |
+| Held frames, wait p50/p95/max ms | 1068/13273, 14.7/32.5/1663.3 | 1044/12742, 14.6/32.8/1734.9 |
+| Steady contact, held, wait p50/p95 ms | PASS 0/85, 12.4/22.3 | PASS 1/84, 11.1/22.1 |
+| Memory slopes, renderer / GPU / main / sidecar, MiB/min | FAIL +187.36/−4.67/+11.34/+33.45 | FAIL +31.10/−19.23/+12.91/−54.06 |
+| Renderer working set, used heap, backing storage ranges, MiB | 1584–3090, 190–797, 704–1415 | 2077–2802, 201–774, 704–1245 |
+| Peak sampled total physical footprint, MiB | PASS 5169.1 | PASS 4604.1 |
+| Removal, hold and liquid persisted | PASS all three | PASS all three |
+| Further cutting at A, sub-samples | PASS 4634 → 6059 | PASS 4104 → 5334 |
+| Completed resets, visible ms | PASS 830, 958, 649 | PASS 817, 632 |
+
+The worst official window includes the active portion around Pause at
+1440. The next worst had 305 frames in 10 s. At 1050 the next worst had
+282 in 10 s. These windows still count. The queue never exceeded the
+one-credit limit and all episodes ended at zero owed ticks. The 5% hold
+criterion is met in steady contact only. It covers the three A5 probe
+intervals per size. For the full session the held shares were 8.0% and
+8.2%. The original stale flag still catches frames while work is pending.
+
+| First-visible stages p50/p95 ms or input count | 1440 × 900, load 3.43 → 3.66, swap 1893 MiB | 1050 × 720, load 3.36 → 2.70, swap 1893 MiB |
+| --- | --- | --- |
+| All moves | 95, 67.9/1095.7 | 93, 65.9/533.2 |
+| Later POSE, receipt to admission | 0/1053.9, 13.1/28.4 | 0/475.9, 15.4/32.3 |
+| Cuts | 31, 157.2/291.2 | 30, 176.7/290 |
+| Cut intent, mailbox, tick | 1.2/61.4, 22.3/43.5, 23.4/60.4 | 1.1/40.1, 24.3/55.8, 24.4/60.2 |
+| Consumption to removal, publication, later FIELD | 0/0, 3.6/59.1, 0/0 | 0/0, 32.1/101.4, 0/0 |
+| Cut decode, worker, matched install | 2.1/4.1, 12.5/62.3, 23.6/42.1 | 2.8/4.1, 11.6/58.1, 25.3/47.3 |
+| Cut ready to frame, CPU, fence | 35.1/105.4, 3/47.1, 18.4/40.9 | 45.9/82.5, 4/53.1, 19/44.3 |
+| ≥100 ms, parked only / outside only / both | 78, 12/14/2 | 81, 13/10/2 |
+| Remaining matches, diagnostic only | 166, 71.8/175.7 | 168, 71.1/240.1 |
+| Moving hand in contact, input count and p50/p95 | 6, 95.3/155.2 | 5, 97.1/155.5 |
+| Either hand in contact | 52, 89/162.7 | 46, 88.7/144.5 |
+| Install credit RTT over run | 14.2/34.4 | 11.81/34.63 |
+| Steady units/s, mean ticks/unit, occupied | 34.76, 1.137, 11/84 | 26.67, 1.518, 28/84 |
+| Steady install credit RTT | 14.01/26.57 | 12.31/26.9 |
+| Displacement-only installs, texture prep | 4053, 8.8/18.3, 0.4/0.6 | 2795, 7.3/17, 0.3/0.7 |
+| All cut installs | 607, 21.5/39.3 | 461, 24/43.6 |
+| Wet installs | 1915, 17.7/23.2 | 1938, 18.8/25.9 |
+
+Use the capture environments above for this breakdown. The steady
+intervals use send time for rate and the revision gap to the preceding
+send for ticks/unit, even if it was just outside the interval. For
+the contact split the moving hand had native contact rows both at
+the effect and on the immediately preceding tick. These small subsets
+have p95 equal to the maximum. The slowest such move at 1440 took
+37.7 ms to the matched intent, 61.1 ms for the tick, 25.3 ms for
+pose admission and 16.6 ms for the fence. At 1050 those spans were
+45.5, 54.8, 25.5 and 19.9 ms. The parked and off-screen overlap
+was 28/78 and 25/81 of the slow tail. Most slow responses remain
+outside those labels. Their diagnostic exclusion still misses 100 ms.
+
+After the retention and allocation changes, the working-set gate
+still **fails**. The matched working-set interval gave used JS heap
+slopes +7.35/+18.14, heap capacity +58.13/+66.56 and backing storage
++13.01/+27.96 MiB/min. The deleted wall chain and the meter's temporary
+sets were real costs. Neither explains the remaining process growth.
+A next measurement could separate worker heaps, resident mapped pages
+and allocator capacity in a process trace across a Reset. For latency,
+separate repeated intent dispatch from long contact ticks, then measure
+the time between worker completion and the next eligible settled frame.
+The credit return itself can also wait nearly a tick for the publisher
+to service it. The parked-tool and camera choices remain open.
+
+**Final replay.** From the recorded builds `again1440` and `again1050`
+on the owner's drive, all nine episodes matched the original episode IDs,
+tick counts and final digests. No rebaseline, stale build or law override.
+The replay totals were 11677 ticks at load 2.69 → 3.88 and 11603 at
+4.06 → 4.64, swap 1893 MiB throughout (indicative). Local summaries and
+checksums are under `testcases/outputs/sandbox-20261214/a6`.
+
+| Width | Ticks | Replay load at end | Exact recorded SHA-256 |
+| --- | ---: | ---: | --- |
+| 1440 | 4786 | 3.25 | `sha256:4c70445e65d1d0fcef6661fd731c4f602d8ef381f135b531a00862f7a86ea333` |
+| 1440 | 4337 | 3.94 | `sha256:7dcfe6433ff6d09c03954ec24024a8b2eb7977436df4b43645da60e61672a99e` |
+| 1440 | 5 | 3.86 | `sha256:4d338bdb4c5cb1b85186085d4b2ce903b057411cdb2d33dbb03a9c011b029b2e` |
+| 1440 | 1160 | 3.86 | `sha256:4cfb9e6583e8fc35bfa245ea94b3bc647f50f1ee8062f3b20c7420214a2f3972` |
+| 1440 | 1389 | 3.96 | `sha256:d1e0d2ccba3dd30a9845455349698b49bb340725056ada4bc310784c2f3e730f` |
+| 1050 | 4885 | 4.79 | `sha256:7dfc736c9162605e59401692a0eff33cc6afe6db830f2cc3f1a2420b202ab66c` |
+| 1050 | 3900 | 5.28 | `sha256:cd3875570c329ea242aabfdd8f433356b176a7adc3e88803ac720b2fa9552de2` |
+| 1050 | 5 | 5.28 | `sha256:4d338bdb4c5cb1b85186085d4b2ce903b057411cdb2d33dbb03a9c011b029b2e` |
+| 1050 | 2813 | 5.04 | `sha256:8c38ecd4a520bd00254befbaa5e8551a0fe020b6afe6c837ab9477da589db6e1` |
