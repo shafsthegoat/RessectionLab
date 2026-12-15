@@ -1885,6 +1885,22 @@ struct Soft::Impl {
                     in = std::fabs(along) <= h;
                 }
                 if (!in) continue;
+                // A split creates virtual copies of the eight corners. A grip cannot
+                // constrain the far copy across the crack. At a split require one
+                // incident piece that still contains its sample at this corner.
+                if (params.lawRevision >= 3 && rep.splitElements) {
+                    bool retained = false;
+                    for (const auto& [slot, c] : R.incident[R.nodeSlot[n]]) {
+                        const auto& p = R.pieces[R.pieceIndex[slot]];
+                        const auto range = by_gid(R.pieces, p.gid);
+                        const auto at = [&, corner = c](int a) { return hex8::CORNER[corner][a] * (R.m - 1); };
+                        if (range.second - range.first == 1 || bit(p.bits, local(R, at(0), at(1), at(2)))) {
+                            retained = true;
+                            break;
+                        }
+                    }
+                    if (!retained) continue;
+                }
                 anchored[static_cast<std::size_t>(R.component[n])] = 1;
                 const double value[3] = {row.displacement.x, row.displacement.y, row.displacement.z};
                 for (int i = 0; i < 3; ++i)

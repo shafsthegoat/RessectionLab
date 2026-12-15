@@ -967,3 +967,30 @@ def test_rotation_consistency_in_tension_and_legacy_restore():
     peak, extra, digest = pull(size, 2, 1)
     assert peak < .005 and 0 < extra < 130
     assert pull(size, 2, 4, True) == (peak, extra, digest)
+
+
+def test_tensile_tear_without_tool_is_a_single_plane_and_unloads_after_split():
+    size = (8, 2, 2)
+    world, soft = coupon(size, cells_per_element=1, nu=0.)
+    soft.set_parameters({'lawRevision': 3})
+    declare_all(soft, size)
+    soft.set_dirichlet('brain', 1, *face_box(size, 0, 0), (0., 0., 0.))
+    moving = face_box(size, 0, 1)
+    limit = soft.region_input('brain')['tensileTearStrain']
+    soft.set_dirichlet('brain', 2, *moving, ((limit - .001) * size[0], 0., 0.))
+    world.tick()
+    assert not world.cutting.ledger()['lacerated']
+    soft.set_dirichlet('brain', 2, *moving, ((limit + .001) * size[0], 0., 0.))
+    before = world.snapshot()
+    world.tick()
+    force = soft.report('brain')['dirichlet'][2][0]
+    causes = world.cutting.ledger()['lacerated']
+    assert force > 0. and len(causes) == 4 and set(causes.values()) == {8}
+    world.tick()
+    assert soft.report('brain')['splitElements'] == 4
+    assert abs(soft.report('brain')['dirichlet'][2][0]) < .01 * force
+    assert world.cutting.ledger()['lacerated'] == causes
+    digest = world.digest()
+    world.restore(before)
+    tick(world, 2)
+    assert world.digest() == digest
