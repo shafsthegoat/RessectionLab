@@ -1935,6 +1935,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["limiterPasses"] = t.limiterPasses; d["assemblyMs"] = t.assemblyMs; d["wet"] = t.wet;
                 d["coupled"] = t.coupled; d["fallSweeps"] = t.fallSweeps; d["fallQuanta"] = t.fallQuanta;
                 d["fallMs"] = t.fallMs; d["deformMs"] = t.deformMs; d["coupleMs"] = t.coupleMs;
+                d["factorMs"] = t.factorMs; d["cgMs"] = t.cgMs; d["graphMs"] = t.graphMs;
+                d["displacementMs"] = t.displacementMs; d["publishMs"] = t.publishMs;
                 return d;
             });
         world_class.def_property_readonly("fluid", [](World& w) { return w.find<Fluid>(); },

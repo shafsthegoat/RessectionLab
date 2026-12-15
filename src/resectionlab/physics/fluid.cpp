@@ -973,6 +973,7 @@ void Fluid::after_families(World& world, double dt) {
     for (std::size_t i = solidCount; i < displaced.size(); ++i)
         if (!sys_->previous.count(displaced[i])) settle_excess(world, displaced[i]);
     sys_->previous.clear();
+    timing_.displacementMs = now_ms() - d0;
     // Wound positions follow the tissue (the soft family's displacement of the rest point).
     if (const auto* soft = world.find<Soft>()) {
         for (auto& w : wounds_) {
@@ -1014,7 +1015,9 @@ void Fluid::after_families(World& world, double dt) {
     bool moved = false;
     double vmax = 0.;
     const bool transport = geo.g > 0.;
+    const double graphStart = now_ms();
     if (transport) begin_system(world);
+    timing_.graphMs = now_ms() - graphStart;
     for (int i = 0; i < substeps; ++i) {
         bool changed = false;
         const double s0 = now_ms();
@@ -1840,7 +1843,10 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             dg[c] = s.diag[i];
             xc[c] = x[i];
         }
+        const double factorStart = now_ms();
         factor();
+        const double cgStart = now_ms();
+        timing_.factorMs += cgStart - factorStart;
         apply(xc, ap);
         double worst = 0.;
         for (std::size_t c = 0; c < m; ++c) {
@@ -1876,6 +1882,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
                 for (std::size_t c = 0; c < m; ++c) p[c] = z[c] + beta * p[c];
             }
         }
+        timing_.cgMs += now_ms() - cgStart;
         for (std::size_t c = 0; c < m; ++c) x[static_cast<std::size_t>(s.act[c])] = xc[c];
         if (picard == 3) break;
         auto& net = s.p;   // net inflow over the substep (quanta), reusing the scratch
@@ -2514,6 +2521,7 @@ double Fluid::submerged_fraction(World& world, int soft_region) const {
 
 // --- publication --------------------------------------------------------------------------------------------------------
 void Fluid::publish(World&, Publication& out, std::uint64_t revision, bool full) {
+    const double start = now_ms();
     auto rows_for = [&](const std::vector<std::int64_t>& keys, std::vector<double>* vol, std::vector<double>* sp) {
         for (auto cell : keys) {
             const auto& q = liquid_.at(cell);
@@ -2586,6 +2594,7 @@ void Fluid::publish(World&, Publication& out, std::uint64_t revision, bool full)
         else out.upsert(FIELD_COAGULATION, RowType::F64, 1, keys.data(), rows.data(), keys.size(), revision);
     }
     published_ = true;
+    timing_.publishMs += now_ms() - start;
 }
 
 }  // namespace resectionlab::physics

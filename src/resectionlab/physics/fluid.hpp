@@ -214,6 +214,8 @@ public:
 
     struct Timing {
         double ms = 0., solveMs = 0., limiterMs = 0., sourcesMs = 0., assemblyMs = 0., fallMs = 0., deformMs = 0.;
+        // assemblyMs includes fallMs; solveMs includes factorMs and cgMs. Publication follows ms.
+        double graphMs = 0., factorMs = 0., cgMs = 0., displacementMs = 0., publishMs = 0.;
         double coupleMs = 0.;   // S5: the soft regions' immersion from their liquid
         std::int64_t nodes = 0, substeps = 0, iterations = 0, movedQuanta = 0, limiterPasses = 0, wet = 0;
         std::int64_t coupled = 0, fallSweeps = 0, fallQuanta = 0;
