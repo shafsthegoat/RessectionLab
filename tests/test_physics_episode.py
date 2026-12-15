@@ -1071,3 +1071,24 @@ def test_zero_travel_move_requires_unchanged_native_orientation_and_position():
     assert rotation['rotated'] and 'noEffectReason' not in rotation
     outcome.update(status='partial', reasonCode='CONTACT_FORCE_LIMIT')
     assert report(frame)['noEffectReason'] == 'CONTACT_FORCE_LIMIT'
+
+
+def test_native_dry_suction_keeps_the_fluid_reason_during_passive_contact_motion():
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='e', _measure_latency=False, _lock=threading.Lock(),
+                                _pending_cancels={}, _seqmap={}, _apply_only={2})
+    pub.sampled = set()
+    events = []
+    pub.emit = events.append
+    hand = dict(slot='right', instrument='frazier_suction', position=[1., 2., 3.], quaternion=Q)
+    outcome = dict(slot='right', operation='apply', status='accepted', inputSeq=2, reasonCode=None,
+                   movedMm=.00015, effectReason='NO_LIQUID_AT_MOUTH')
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+    pub._report(frame)
+    assert events[-1]['effects'][0]['noEffectReason'] == 'NO_LIQUID_AT_MOUTH'
+    outcome.update(inputSeq=3)
+    pub._report(frame)
+    assert 'noEffectReason' not in events[-1]['effects'][0]  # a moving hand
+    outcome.update(inputSeq=2, liquidChanged=True)
+    pub._report(frame)
+    assert 'noEffectReason' not in events[-1]['effects'][0]

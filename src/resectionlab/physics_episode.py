@@ -469,6 +469,7 @@ class NativeEpisodeRunner:
         self._stop = None
         self._stop_seq = None
         self._paused = False                # the mailbox view: a pauseEpisode was posted and no resumeEpisode after it
+        self._apply_only = set()            # stationary apply goals, distinct from powered movement
         self._seqmap = {}                   # native sequence -> the stream's inputSeq
         self._entry_native, self._entry_python = [0], [0]   # ordered: input sequence applied once native seq applied
         self._pymail = collections.deque()  # commands the publisher thread serves: (seq, command, payload, arrived)
@@ -576,6 +577,8 @@ class NativeEpisodeRunner:
         for command in commands:
             native = self._runner.post({k: v for k, v in command.items() if k != 'internal'})
             self._seqmap[native] = seq
+            if command['command'] == 'setGoal' and command['goal']['kind'] == 'apply':
+                self._apply_only.add(native)
             if command['command'] == 'cancelGoal' and not command.get('internal'):
                 self._pending_cancels[native] = (seq, command['slot'])
             if command['command'] in ('pause', 'resume'):
@@ -1207,7 +1210,10 @@ class _Publication:
                 elif why is None:
                     # A tool without a native law: an honest no-effect, never a silent one.
                     code = row['noEffectReason'] = NOT_YET_NATIVE
-                elif not row['movedMm']:
+                elif not row['movedMm'] or (why in ('NO_LIQUID_AT_MOUTH', 'NO_LIQUID_ASPIRATED')
+                                            and native in owner._apply_only):
+                    # A dry suction mouth did not aspirate. Small contact corrections
+                    # of an apply-only hand were not a request to steer it.
                     code = row['noEffectReason'] = why
             elif code == CONTACT_FORCE_LIMIT:
                 row['contactStop'] = code          # the hand's force cap held the tool: it moved less than asked

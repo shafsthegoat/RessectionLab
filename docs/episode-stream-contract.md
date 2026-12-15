@@ -85,6 +85,9 @@ On the native world a zero-distance move can still rotate the tool. The publishe
 adjacent native frames of the same instrument. It reports rotation separately and only gives
 an unchanged pose a reason (the native code if present, else `CONTACT_NO_TRAVEL` with contact
 or `NO_POSE_CHANGE` without it). A missing previous frame supplies no such evidence.
+For stationary suction the native fluid result `NO_LIQUID_AT_MOUTH` or `NO_LIQUID_ASPIRATED`
+also explains an apply when contact moved the hand passively. This requires an apply-only goal
+and no liquid or material effect. A moving goal retains its own travel evidence.
 
 **Outside the view (N3).** A native placement, withdrawal or exchange whose
 accepted POSE and installed hand agree, and whose drawn hand the viewer itself
