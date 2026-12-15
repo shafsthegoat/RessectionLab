@@ -7793,6 +7793,306 @@ and computes that key once per vertex. A synthetic wet 8,450-triangle floor went
 43.4 ms to 19.8 ms (ten warm samples, upper median). The test compares the resulting colours,
 normals, positions and attached cells with the ordinary full-floor reader.
 
+**Repeat measurements**
+
+All runs were hidden on the prepared Sandbox start at 40 Hz, seed 20261203, with the
+episode latency trace and a renderer CPU profile. The Reset-only run omitted the CPU
+profile. Commands use the [N2 protocol](#the-session-programme-on-the-native-world-n2-december-14) with
+`RESECTIONLAB_SANDBOX_WORLD=native`. The three short runs requested 120 s and
+`--steps a,b,c,d,e,f,g,x`. Full runs requested 300 s without a step filter. No native
+confirmation used the stale-source override. The harness's “unrecorded” label concerns
+the separate `--record` option. The native recorder wrote the scene, baseline, commands and
+final state for each full-programme episode. Replays used the exact extension from their respective
+sessions. No digest was rebaselined.
+
+All measurements are **indicative**. Load or swap remained above the quiet limits after
+three retries. Compare individual costs with care. The shared solver changed between
+iterations and the real controls reached different holds, liquid states and camera views.
+Each programme followed the states the engine reached.
+
+| 1440 × 900 short session | Baseline | First follow-up | Second follow-up |
+| --- | ---: | ---: | ---: |
+| Initial load / swap MiB | 5.61 / 3839 | 4.50 / 4752 | 3.21 / 4637 |
+| Ingest / FIELD encode p95 ms | 3.83 / 4.11 | 1.34 / 2.07 | 0.97 / 1.67 |
+| Deformation / wall encode p95 ms | 1.79 / 3.52 | 0.36 / 1.99 | 0.59 / 1.28 |
+| Native deformation / sheets p95 ms | 4.2 / 15.2 | 0.2 / 0.7 | 0.2 / 1.0 |
+| Registered surfaces / field build p95 ms | 22.7 / 11.1 | 14.1 / 2.4 | 11.3 / 2.0 |
+| Total install / fence p95 ms | 51.3 / 52.3 | 21.5 / 27.1 | 66.0 / 32.2 |
+| Depth probe sampled seconds | 9.46 | 12.73 | 1.08 |
+| Completed FPS / lowest window | 35.33 / 25.7 | 45.61 / 26.4 | 38.77 / 21.1 |
+| Matched p50 / p95 ms | 77 / 311 | 72 / 384 | 73 / 413 |
+| Unexplained / inputs (none lost) | 50 / 110 | 32 / 95 | 6 / 99 |
+| Stale / completed | 1035 / 4647 | 1640 / 5536 | 847 / 4981 |
+
+The first follow-up replaced 26 POSEs and 14 FIELDs before writing. More work reached
+the renderer, with 271 field deliveries and 114 installs in the 20–30 s window versus
+201 and 86 before. Stale frames rose there from 279 to 382. The second run used the
+faster probe, the registered-surface follow-up and the speculative build experiment.
+It failed to form a hold but reached liquid. Only one long task was attributed to a probe.
+
+**Full programmes before sharing film corners**
+
+Both sizes missed the return to site A. Neither lost an input. The 1440 and 1050 runs
+included four and five native episodes. All 11,945 and 11,509 ticks respectively were
+joined to replay by episode and revision. All nine digests matched exactly.
+
+| Measure | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Initial load / swap MiB | 6.52 / 3263 | 4.79 / 3760 |
+| Replay initial load / swap MiB | 4.05 / 3752 | 4.36 / 3736 |
+| Live tick p50 / p95 ms | 5.37 / 28.71 | 10.48 / 33.83 |
+| Replay tick p50 / p95 ms | 4.79 / 25.53 | 9.62 / 30.15 |
+| Simulation rate / worst window | 1.00 / 0.85 | 1.00 / 0.78 |
+| FPS / worst window | 45.87 / 30.6 | 43.02 / 22.9 |
+| Input p50 / p95 ms | 177.9 / 2033.2 | 75.9 / 835.8 |
+| Unexplained / inputs | 88 / 251 | 17 / 213 |
+| Stale / completed | 3009 / 13762 | 2948 / 12412 |
+| Reset to visible ms | 855, 721 | 912, 699, 1062 |
+| Renderer working set slope MiB/min | +160.98 | +84.30 |
+| Liquid and floor p95 ms, session / worst FPS window | 28.2 / 58.3 | 28.6 / 48.6 |
+
+Of the unexplained inputs, 60 / 8 had an off-screen tip, 24 / 5 a hidden mesh,
+two / one no matching pose change, one / two a fence without the requested change,
+one / zero no eligible fence and zero / one a mismatch between installed and accepted
+hands. The 1440 low-FPS window had replay p95 21.37 ms and install p95 90.3 ms.
+Its low-rate window had replay p95 42.88 ms, including soft mechanics p95 36.21 ms.
+At 1050 the worst FPS window had replay p95 28.31 ms and install p95 67.4 ms.
+
+**Ten warmed Resets**
+
+At 1440 × 900, load 4.90 and swap 3760 MiB, `--reset-cycles 10` ran one warm-up and
+ten identical cut and Reset cycles. The eleven checks each showed 600 initially empty
+cells, zero removed sub-samples, no holds and the same baseline digest. Warm-up took
+898 ms. Subsequent visible times in ms were 752, 780, 827, 819, 803, 741, 754, 781,
+855 and 791. The median was 786 ms, maximum 855 ms. All twelve episodes were native.
+The fixed cycles finished after 144 s. The separate full-session duration check reported
+incomplete against the 300 s budget and the harness exited nonzero. These measurements
+use the completed cycle rows only.
+
+Total physical footprint grew from 4140.3 to 4173.2 MiB after warm-up (+32.9 MiB),
+including renderer 2214 to 2236 MiB. Relative to cycle one, growth was 104.9 MiB.
+The warm-up comparison is inside the 100 MiB target but that alternative starting
+point is outside it. Renderer working-set slope was −86.78 MiB/min over 113.18 s,
+shorter than the 120 s required for the memory gate.
+
+**Final native confirmations**
+
+The two hidden 300 s programmes used the same binary. The figures below use the
+summariser's actual windows including probes. “NOT MEASURED” remains the recorded
+status where a qualifying run was absent. The input counts follow the order applied,
+superseded, cancelled, refused, no effect by law, unexplained and lost. The linearly interpolated raw tick
+percentiles pool every tick across the recorded episodes. The rate report instead
+aggregates one-second summaries. The replay columns cover the same revisions unpaced.
+
+| Measure | 1440 × 900 | 1050 × 720 |
+| --- | ---: | ---: |
+| Initial load / swap MiB | 8.17 / 3696 | 9.29 / 3680 |
+| Replay initial load / swap MiB | 6.43 / 3656 | 5.73 / 3616 |
+| Episodes / replayed ticks | 5 / 11903 | 4 / 12559 |
+| Programme | a✓ b✓ c✓ d✓ e✓ f✓ g✗ h✓ i✓ j✓ x✓ / resets 3/3 / hold brain_retractor · FAIL | a✓ b✓ c✓ d✓ e✓ f✓ g✗ h✓ i✓ j✓ x✓ / resets 2/3 / hold brain_retractor · FAIL |
+| Session ticks/s / rate / minimum rate | 40.06 / 1 / 0.73 · FAIL | 40.05 / 1 / 0.8 · FAIL |
+| Live p50 / p95 ms, raw ticks | 11.63 / 37.21 | 4.93 / 33.56 |
+| Live p95 ms, rate summaries | 53.58 | 54.03 |
+| Replay p50 / p95 ms | 11.34 / 33.8 | 4.52 / 30.07 |
+| Owed ticks p95 / max / slope per min | 128 / 153 / 5.49 · FAIL | 48 / 192 / 5.25 · FAIL |
+| Completed FPS / worst | 41.26 / 23.2 · FAIL | 40.57 / 28.7 · FAIL |
+| Input p50 / p95 / max ms | 77.8 / 1271.3 / 3432.7 · FAIL | 89.8 / 753 / 3406.8 · FAIL |
+| Input counts | 145 / 4 / 39 / 2 / 4 / 15 / 0 · FAIL | 181 / 3 / 44 / 1 / 3 / 17 / 0 · FAIL |
+| Stale / completed | 3297 / 12321 · FAIL | 2577 / 12796 · FAIL |
+| MiB/min renderer / GPU / main / sidecar | 74.68 / 0.57 / 9.44 / 11.67 · FAIL | -2.17 / -35.67 / -9.39 / -8.92 · NOT MEASURED |
+| Removal / hold / liquid / further cut | PASS / PASS / PASS / NOT MEASURED | PASS / PASS / PASS / NOT MEASURED |
+| Reset baseline and visible times in ms | 817, 766, 1099 · PASS | 869, 790 · PASS |
+
+**Reading the misses**
+
+Each final episode reached a clean stop. Both runs used the native writer and matched the
+recorded digest exactly for each episode. A health ping after teardown logged “Local research
+engine is not running” after saving the results. No extra idle episode started. The 1440 run
+missed site A by 3.6 and 8.2 mm on its two returns. At 1050 those distances were 3.6 and 6.0 mm.
+The second size reached two of the three scheduled Resets. A return cut was not assessed at
+either size. The three completed Resets at 1440 and two at 1050 each passed the baseline check.
+
+Every one of the 15 / 17 unexplained inputs had an engine effect. None were lost or silently
+credited as superseded. The counts below are by the last unmet condition in the frame matcher.
+
+| Missing visible evidence | 1440 | 1050 |
+| --- | ---: | ---: |
+| Placement with tip off screen | 6 | 8 |
+| Mesh hidden on move | 2 | 2 |
+| Mesh hidden on activation, deactivation or release | 3 | 3 |
+| Mesh hidden on withdrawal | 1 | 0 |
+| Mounted instrument did not agree with the accepted placement | 1 | 1 |
+| Apply with `NOT_YET_NATIVE` and motion below 0.001 mm | 1 | 1 |
+| Accepted move with zero reported displacement and no qualifying pose change | 1 | 2 |
+
+The first five rows are display misses under the visibility rule. The last two have no
+demonstrable visible response. A motion flag without a visible change and a zero displacement
+without an explicit disposition both stay unexplained.
+
+At 1440 the slowest eight matches comprised four exchanges, three moves and a withdrawal.
+For all seven exchanges and moves, every earlier eligible frame had a hidden mesh or an
+off-screen tip. Before the 3,433 ms withdrawal there were 134 visible frames following an
+initial force limit. First POSE publication took at most 1.1 ms after the effect, yet reaching
+the pose that was visibly drawn took up to 3,363 ms. At 1050 the slowest ten matches were
+two withdrawals, two exchanges and six removals. The 3,407 ms withdrawal began at a force
+limit, with 196 intervening visible frames. The exchanges waited for visibility. For the
+removals, the longest consumption-to-effect interval was 1,864 ms and the longest
+effect-to-FIELD interval 846 ms. FIELD to apply took at most 4.1 ms in that group.
+
+The publisher coalesced 5,329 / 6,315 FIELD ticks and skipped one publication per size.
+The writer superseded 37 / 95 unsent POSEs and 6 / 15 FIELDs. No completed band was
+superseded in either final session. The native head sheet, body and wet-film stages run on
+the renderer thread. Head, pia, wall and weld entries in the band row refer to worker
+phases. A missing phase cannot be timed. The final wet stage reached 20.8 / 19.3 ms p95
+after the earlier 28.2 / 28.6 ms. Changing workloads preclude attributing that entire
+difference to corner sharing.
+
+In the 1440 hold window at 110–120 s both sides missed their budgets. Replay p95
+was 40.06 ms, with soft mechanics at 23.13 ms. Viewer installation took 52 ms,
+including the wet stage at 30.5 ms, and submission to fence took 70.1 ms. At 280–290 s,
+the most stale window, 266 FIELD deliveries led to 120 viewer installs. Worker p95
+was 36 ms and replay p95 39.55 ms. Neither the newest complete field nor its fence
+could routinely finish within a 25 ms interval.
+
+At 1050 the lowest-FPS window (210–220 s) was display limited. Replay p95 was
+19.10 ms but the band worker took 82.8 ms, the view waited 138.5 ms and submission
+to fence took 36.8 ms. At 60–70 s, the most stale window, 290 FIELD deliveries and
+76 viewer installs coincided with a 50.4 ms fence p95. Replay p95 was 27.37 ms.
+The slowest simulation window (250–260 s) was engine limited, with replay p95
+63.07 ms and contact p95 42.26 ms. Further work on visible response needs to
+distinguish hand visibility and contact-limited motion from waiting for the
+complete wall and film. Faster binary writes alone cannot address those delays.
+
+**Per-stage record**
+
+The first window is the lowest FPS and the second has the most stale frames. Slow inputs
+combine the intervals of the slowest 5% of matched inputs, counting a shared interval
+once. Durations are p95 ms at each stage, including the main-to-renderer wait, and
+are not additive. The stage tables use nearest-rank percentiles. For each named field the five values are encode ms, wire bytes,
+decode ms, merge ms and overlay ms. A dash means no sample. Rounded zero denotes
+work below the tracing resolution. Counts use each stage's own clock, so receipt or
+installation can cross a window boundary. Viewer installs include pose-only reapplications.
+The synchronous send includes Electron's clone cost. Long-task attribution uses the
+largest overlapping measured stage, then the sampled stack. GC is sampled total ms.
+
+**Baseline including per-field wire costs**
+
+| Stage | Session | hold 30–40 s | hold 20–30 s | Slow inputs |
+| --- | ---: | ---: | ---: | ---: |
+| Publisher samples / skipped / waiting for ack | 5271 / 54 / 2509 | 187 / 0 / 76 | 206 / 0 / 0 | 23 / 0 / 12 |
+| FIELD built / relayed / received / viewer installs | 1436 / 1311 / 1307 / 1010 | 111 / 87 / 86 / 64 | 206 / 200 / 201 / 86 | 11 / 12 / 12 / 6 |
+| Tick / publisher ingest / FIELD encode | 52.75 / 3.83 / 4.11 | 113.6 / 10.49 / 6.88 | 97.79 / 5.57 / 4.86 | 68.39 / 3.42 / 11.33 |
+| FIELD bytes / pending / mailbox depth | 532224 / 2 / 0 | 564392 / 7 / 0 | 519504 / 2 / 0 | 361040 / 1 / 0 |
+| Writer depth / wait / write | 0 / 0.65 / 0.53 | 3 / 136.08 / 3.98 | 0 / 2.09 / 2.0 | 0 / 0.32 / 1.35 |
+| Relay wait / send / main receipt to renderer | 0.01 / 0.15 / 46.17 | 0.01 / 0.23 / 47.8 | 9.68 / 0.22 / 43.63 | 22.64 / 0.25 / 109.88 |
+| FIELD flush / view queue | 5.4 / 65.1 | 6.2 / 44.8 | 6.5 / 43.4 | 5.2 / 23.3 |
+| Install / accepted surfaces / field build | 51.3 / 22.7 / 11.1 | 70.1 / 31.4 / 15.2 | 56.1 / 25.4 / 13.5 | 62.9 / 18.4 / 9.6 |
+| Native deformation / sheets / cavity | 4.2 / 15.2 / 4.7 | 7 / 17.7 / 3.9 | 5.1 / 15.3 / 6.2 | 3.2 / 14.8 / 9 |
+| Body pose / films / liquid record / floor | 0.3 / 0.8 / 0.1 / 0.1 | 0.5 / 1.1 / 0.1 / 0.2 | 0.5 / 0.5 / 0.1 / 0.1 | 0.3 / 0.2 / 0.1 / 0.1 |
+| Shared pia / wall rows / depth probe | 1.6 / 2.2 / — | 1.4 / 3.2 / — | 1.4 / 3.2 / — | 1.5 / 1.3 / — |
+| Band / superseded / reposed / speculative (counts) | 232 / 0 / 834 / 0 | 32 / 0 / 32 / 0 | 86 / 0 / 10 / 0 | 6 / 0 / 2 / 0 |
+| Band / wall / weld / head / pia / tissue | 86.1 / 44.2 / 4.8 / — / 22.9 / 11.8 | 69.7 / 48 / 0 / — / 0 / 9.0 | 37.9 / 24.5 / 1.1 / — / 6.7 / 7.3 | 35.9 / 14.2 / 1.1 / — / 6.8 / 7.2 |
+| Frame CPU / submit to fence | 5.9 / 52.3 | 8.6 / 109.4 | 6.8 / 60.5 | 71.9 / 59.1 |
+| Long tasks / install / probe / sampled GC ms | 221 / 73 / 46 / 1010 | 32 / 18 / 10 / 174 | 24 / 23 / 0 / 236 | 2 / 2 / 0 / 5 |
+| sourcePialBoundaryV1 | 0.09 / 52880 / 0.1 / 0.1 / 0 | 0.13 / 33456 / 0.1 / 0 / 0 | 0.08 / 36784 / 0.1 / 0.1 / 0 | 0.23 / 41888 / 0.1 / 0.1 / 0 |
+| removed | 0.32 / 56 / 0.1 / 0.1 / 0 | — | 0.07 / 56 / 0 / 0 / 0 | 0.08 / 56 / 0 / 0 / 0 |
+| moved | — | — | — | — |
+| deformation | 1.79 / 519816 / 0.1 / 0.1 / 2.3 | 2.83 / 519816 / 0.1 / 0.2 / 2.9 | 2.44 / 490752 / 0.1 / 0.1 / 3.4 | 3.89 / 303488 / 0.3 / 0.2 / 2.6 |
+| fluid | 0.01 / 48 / 0 / 0 / 0 | — | — | — |
+| materialBoundaryV1 | 3.52 / 28136 / 0.1 / 0.8 / 0 | 5.87 / 40368 / 0.1 / 1.2 / 0 | 2.57 / 16328 / 0.1 / 0.7 / 0 | 6.81 / 15176 / 0.1 / 1.7 / 0 |
+| fluidSpeciesV1 | 0.0 / 48 / 0 / 0 / 0 | — | — | — |
+| woundsV1 | 0.0 / 48 / 0 / 0 / 0 | — | — | — |
+| coagulationV1 | 0.02 / 48 / 0 / 0.1 / 0.1 | — | — | — |
+| rigidBodies | 0.08 / 264 / 0.1 / 0.1 / 0 | — | 0.05 / 264 / 0 / 0 / 0 | — |
+| detachedCells | 1.13 / 112 / 0 / 0 / 0 | — | 1.13 / 96 / 0 / 0 / 0 | — |
+| temperatureV1 | 0.0 / 48 / 0 / 0 / 0 | — | — | — |
+
+
+**1440 × 900**
+
+| Stage | Session | hold 110–120 s | hold 280–290 s | Slow inputs |
+| --- | ---: | ---: | ---: | ---: |
+| Publisher samples / skipped / waiting for ack | 11912 / 1 / 5329 | 290 / 0 / 34 | 300 / 0 / 35 | 465 / 0 / 260 |
+| FIELD built / relayed / received / viewer installs | 4960 / 4827 / 4823 / 3269 | 256 / 232 / 232 / 56 | 265 / 265 / 266 / 120 | 205 / 205 / 207 / 217 |
+| Tick / publisher ingest / FIELD encode | 37.22 / 1.22 / 1.79 | 47.07 / 1.89 / 2.25 | 48.74 / 1.41 / 2.51 | 19.49 / 0.85 / 0.32 |
+| FIELD bytes / pending / mailbox depth | 594784 / 1 / 0 | 591088 / 2 / 0 | 599784 / 1 / 0 | 362304 / 1 / 0 |
+| Writer depth / wait / write | 0 / 0.13 / 0.29 | 0 / 0.17 / 0.46 | 0 / 0.24 / 0.49 | 0 / 0.11 / 0.21 |
+| Relay wait / send / main receipt to renderer | 0.01 / 0.17 / 22.92 | 14.06 / 0.21 / 70.55 | 0.01 / 0.22 / 21.31 | 0.0 / 0.13 / 4.74 |
+| FIELD flush / view queue | 5.5 / 45.9 | 9.3 / 35.4 | 4.5 / 35.4 | 3.9 / 27.6 |
+| Install / accepted surfaces / field build | 39.1 / 12.2 / 2.5 | 52 / 12.3 / 2.6 | 21.4 / 12.9 / 2.6 | 14.5 / 8.6 / 1.4 |
+| Native deformation / sheets / cavity | 0.3 / 0.9 / 4.6 | 0.3 / 0.5 / 35.2 | 0.3 / 0.3 / 3.6 | 0.2 / 0.6 / 0.7 |
+| Body pose / films / liquid record / floor | 0.1 / 0.5 / 2.9 / 20.8 | 0.2 / 0.5 / 3.2 / 30.5 | 0.1 / 0.6 / 0.1 / 0.1 | 0.1 / — / 2.6 / 0.2 |
+| Shared pia / wall rows / depth probe | 1.3 / 0.7 / 17.2 | 1.4 / 3.6 / — | 1.1 / 0.3 / — | 1.1 / 0 / — |
+| Band / superseded / reposed / speculative (counts) | 834 / 0 / 2605 / 0 | 48 / 0 / 8 / 0 | 110 / 0 / 11 / 0 | 0 / 0 / 209 / 0 |
+| Band / wall / weld / head / pia / tissue | 42.3 / 24.0 / 2.4 / — / 12.7 / 7.4 | 40.3 / 29.6 / 0 / — / 0 / 8.5 | 36 / 25.6 / 0 / — / 0 / 6.2 | — / — / — / — / — / — |
+| Frame CPU / submit to fence | 4.5 / 32.5 | 25.8 / 70.1 | 4.4 / 34.5 | 3.8 / 27.4 |
+| Long tasks / install / probe / sampled GC ms | 64 / 27 / 8 / 3776 | 18 / 18 / 0 / 246 | 1 / 1 / 0 / 220 | 0 / 0 / 0 / 107 |
+| sourcePialBoundaryV1 | 0.08 / 47280 / 0.1 / 0.1 / 0 | 0.04 / 40960 / 0 / 0 / 0 | 0.05 / 36992 / 0 / 0 / 0 | 0.06 / 32672 / 0 / 0 / 0 |
+| removed | 0.09 / 2448 / 0 / 0.1 / 0.1 | — | — | — |
+| moved | — | — | — | — |
+| deformation | 0.43 / 575336 / 0.1 / 0.1 / 1.9 | 0.23 / 573128 / 0.2 / 0.2 / 2.1 | 0.22 / 575336 / 0.1 / 0.1 / 2.7 | 0.13 / 328768 / 0.1 / 0.1 / 1.2 |
+| fluid | 0.09 / 1056 / 0 / 0 / 0.1 | 0.15 / 1080 / 0 / 0.1 / 0.1 | — | 0.03 / 928 / 0 / 0 / 0.1 |
+| materialBoundaryV1 | 1.6 / 13584 / 0.1 / 0.7 / 0 | 1.68 / 14888 / 0.1 / 0.7 / 0 | 2.24 / 13736 / 0.1 / 0.8 / 0 | — |
+| fluidSpeciesV1 | 0.06 / 2400 / 0 / 0 / 0 | 0.11 / 2456 / 0 / 0 / 0 | — | 0.02 / 2096 / 0 / 0 / 0 |
+| woundsV1 | 0.0 / 48 / 0 / 0 / 0 | — | — | — |
+| coagulationV1 | 0.13 / 4080 / 0.1 / 0.1 / 0 | — | — | — |
+| rigidBodies | 0.05 / 1024 / 0 / 0 / 0 | — | — | — |
+| detachedCells | 0.05 / 224 / 0 / 0.1 / 0.1 | — | — | — |
+| temperatureV1 | 0.09 / 9456 / 0 / 0 / 0 | — | — | — |
+
+
+**1050 × 720**
+
+| Stage | Session | bipolar 210–220 s | hold-cut 60–70 s | Slow inputs |
+| --- | ---: | ---: | ---: | ---: |
+| Publisher samples / skipped / waiting for ack | 12568 / 1 / 6315 | 402 / 0 / 267 | 401 / 0 / 71 | 517 / 0 / 286 |
+| FIELD built / relayed / received / viewer installs | 4731 / 4501 / 4498 / 3441 | 135 / 131 / 132 / 108 | 330 / 290 / 290 / 76 | 231 / 220 / 220 / 185 |
+| Tick / publisher ingest / FIELD encode | 33.57 / 1.18 / 1.84 | 22.21 / 0.98 / 1.45 | 29.18 / 2.37 / 2.02 | 35.68 / 1.25 / 1.97 |
+| FIELD bytes / pending / mailbox depth | 548792 / 1 / 0 | 291368 / 2 / 0 | 512184 / 3 / 0 | 404832 / 1 / 0 |
+| Writer depth / wait / write | 0 / 0.14 / 0.26 | 1 / 0.21 / 0.19 | 0 / 0.14 / 0.3 | 0 / 0.11 / 0.26 |
+| Relay wait / send / main receipt to renderer | 0.01 / 0.14 / 35.27 | 0.01 / 0.11 / 33.26 | 0.01 / 0.19 / 71.55 | 0.01 / 0.13 / 43.95 |
+| FIELD flush / view queue | 5.9 / 53.5 | 4.8 / 138.5 | 3.7 / 53.7 | 6.8 / 75.3 |
+| Install / accepted surfaces / field build | 33.3 / 10.6 / 2.2 | 27.4 / 8.1 / 1.1 | 37.1 / 12.3 / 2.1 | 32.1 / 9.5 / 1.5 |
+| Native deformation / sheets / cavity | 0.2 / 1 / 10.8 | 0.2 / 0.7 / 13.6 | 0.2 / 0.6 / 6.3 | 0.2 / 1 / 17.4 |
+| Body pose / films / liquid record / floor | 0.1 / 0.6 / 4.1 / 19.3 | 0.1 / 0.2 / 1.5 / 12.7 | 0.2 / 0.2 / 0.1 / 0.1 | 0.1 / 0.4 / 4.2 / 14 |
+| Shared pia / wall rows / depth probe | 1.3 / 1.4 / 17.4 | 1.3 / 1.9 / 14.1 | 1.2 / 1.4 / 13.8 | 1.3 / 2.4 / 16.2 |
+| Band / superseded / reposed / speculative (counts) | 527 / 0 / 2805 / 0 | 8 / 0 / 100 / 0 | 54 / 0 / 25 / 0 | 18 / 0 / 178 / 0 |
+| Band / wall / weld / head / pia / tissue | 60.4 / 27.9 / 6.4 / 14.7 / 25.9 / 7.0 | 82.8 / 35.0 / 5.7 / — / 26.2 / 8.2 | 26.5 / 18.9 / 0.9 / — / 3 / 5.9 | 68.3 / 25.8 / 9.3 / — / 34.5 / 9.8 |
+| Frame CPU / submit to fence | 21.8 / 33.9 | 23.2 / 36.8 | 36.8 / 50.4 | 22.6 / 34.7 |
+| Long tasks / install / probe / sampled GC ms | 66 / 35 / 2 / 4037 | 0 / 0 / 0 / 160 | 1 / 1 / 0 / 124 | 5 / 5 / 0 / 111 |
+| sourcePialBoundaryV1 | 0.07 / 41888 / 0.1 / 0.1 / 0 | 0.05 / 40784 / 0.1 / 0.1 / 0 | 0.06 / 41568 / 0.1 / 0.1 / 0 | 0.07 / 40160 / 0.1 / 0.1 / 0 |
+| removed | 0.09 / 56 / 0 / 0.1 / 0.1 | — | 0.09 / 56 / 0 / 0.1 / 0 | 0.07 / 56 / 0.1 / 0 / 0 |
+| moved | — | — | — | — |
+| deformation | 0.53 / 508840 / 0.1 / 0.1 / 1.7 | 0.14 / 235840 / 0.1 / 0.1 / 0.9 | 0.89 / 480056 / 0.1 / 0.1 / 1.7 | 0.23 / 348144 / 0.1 / 0.1 / 1.4 |
+| fluid | 0.12 / 2016 / 0.1 / 0.1 / 0.1 | 0.09 / 1992 / 0.1 / 0.1 / 0.1 | — | 0.11 / 2152 / 0 / 0.1 / 0.1 |
+| materialBoundaryV1 | 1.56 / 14448 / 0 / 0.7 / 0 | 1.57 / 14160 / 0 / 0.6 / 0 | 1.13 / 13448 / 0 / 0.6 / 0 | 2.06 / 13448 / 0 / 0.7 / 0 |
+| fluidSpeciesV1 | 0.09 / 4640 / 0 / 0.1 / 0.1 | 0.08 / 4584 / 0 / 0.1 / 0.1 | — | 0.09 / 4952 / 0 / 0.1 / 0.1 |
+| woundsV1 | 0.0 / 48 / 0 / 0 / 0 | — | — | — |
+| coagulationV1 | 0.16 / 3768 / 0.2 / 0.1 / 0.1 | — | — | — |
+| rigidBodies | 0.05 / 264 / 0 / 0.1 / 0 | — | 0.04 / 264 / 0 / 0 / 0 | — |
+| detachedCells | 0.53 / 688 / 0.1 / 0 / 0.1 | — | 0.03 / 64 / 0 / 0 / 0 | — |
+| temperatureV1 | 0.13 / 8728 / 0 / 0 / 0 | — | — | — |
+
+**Reproduction and scope**
+
+The hidden session summaries, retry logs, individual input classifications and live-to-replay
+joins are in `testcases/outputs/sandbox-20261214/a2/`. The run names are `baseline`,
+`local`, `ray`, `final1440` and `final1050` (before corner sharing), `resets`, then `coat1440`
+and `coat1050` (final). The corresponding trace and profile in `runs/`, engine recordings in
+`recordings/`, per-tick reports in `replays/` and build snapshots in `ext/` are under
+`qc/sandbox-20261214/a2/` on the owner's data drive. Reproduction on the matching native
+build uses `scripts/native_tick_trace.py RECORDING --out R.json --replay` for each episode.
+Load, swap and process working sets are properties of the measurement machine. The renderer
+slope includes profiling and retained evidence. It does not by itself identify a leak.
+
+The Python-engine episode keeps its FIFO and normal acknowledgement. Native display paths
+require the native view or record, and the meter's new matches require the native engine.
+The shared unchanged-key branch is covered by byte comparisons with a fresh join. The
+viewer checks compare geometry, shading attributes, clip, picks and film attachments.
+The full desktop checks passed 457 main-process, 1,059 renderer and 788 viewer tests.
+The native episode, world and stream checks passed 62 tests. TypeScript and Vite built
+successfully. These are software checks on a research prototype.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
