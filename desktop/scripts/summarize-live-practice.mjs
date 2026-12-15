@@ -192,8 +192,12 @@ function deliveryStages(dir, firstVisible = false) {
     const installs = latency.stages.filter(s => s.stage === 'viewer-install' && s.episodeId === e.episodeId);
     const applied = i => (firstVisible ? i.firstVisibleClassification : i.classification) === 'applied';
     for (const input of inputs.filter(i => i.episode === e.episodeId && applied(i))) {
-      const match = (firstVisible ? e.firstVisible : e.matches).find(m => m.seq === input.seq && m.slot === input.slot && m.inputAt === input.inputAt &&
-        m.ms === (firstVisible ? input.firstVisibleMs : input.ms));
+      // sessionInputRows groups commands by episode, hand and input time.
+      // Its seq is the tip-in-view winner. The first-visible winner of that
+      // very same input can be another command, with its own trace and fence.
+      const match = firstVisible
+        ? e.firstVisible?.find(m => m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.firstVisibleMs)
+        : e.matches.find(m => m.seq === input.seq && m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.ms);
       if (!match) continue;
       const {hops: h, stamps: s, fieldRevision, poseRevision} = match.timing;
       const field = match.effect === 'removal' || match.effect === 'liquid';
@@ -201,7 +205,7 @@ function deliveryStages(dir, firstVisible = false) {
       const install = field && installs.find(i => i.revision === fieldRevision && i.at >= s.field?.rendererAt && i.at <= s.submittedAt);
       const band = field && latency.bands.find(b => b.kind === 'band' && b.outcome === 'applied' &&
         b.stateId?.startsWith(`episode:${e.episodeId}:${fieldRevision}:`) && b.doneAt <= s.submittedAt);
-      const command = e.commands.find(c => c.seq === input.seq);
+      const command = e.commands.find(c => c.seq === match.seq);
       const family = match.effect === 'removal' ? 'materialBoundaryV1' : 'fluid';
       const first = field && publications.find(f => f.fields?.[family]?.revision >= match.revision);
       const laterField = first && s.field?.publishedEpochMs != null ? s.field.publishedEpochMs - first.fieldPublishedEpochMs : null;
@@ -215,7 +219,7 @@ function deliveryStages(dir, firstVisible = false) {
       const kind = match.kind === 'hold' ? 'hold' : match.effect === 'removal' ? 'cut'
         : match.effect === 'liquid' && command?.first?.acceptedHand?.instrument === 'irrigation'
         ? 'irrigate' : match.kind === 'steer' ? 'move' : match.kind;
-      rows.push({kind, episode: e.episodeId, seq: input.seq, offScreenFrames: hidden || 0, ms: {
+      rows.push({kind, episode: e.episodeId, seq: match.seq, offScreenFrames: hidden || 0, ms: {
         intent: h.inputToIntent, dispatch: h.intentToSend, ipc: h.sendToMailbox, mailbox: h.mailboxToTick, tick: h.tick,
         effect: h.consumedToEffect ?? (effectEnd != null && s.input?.tickEndEpochMs != null ? effectEnd - s.input.tickEndEpochMs : null),
         publication: field ? (laterField == null || h.effectToFieldPublish == null ? waitForUnit : h.effectToFieldPublish - laterField)
