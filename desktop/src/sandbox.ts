@@ -445,6 +445,7 @@ const codeWords: Record<string, string> = {
   NO_LIQUID_AT_MOUTH: 'no liquid at the suction mouth',
   NO_ELECTRODE_HEAT_DELIVERED: 'the electrodes delivered no heat',
   NO_MATERIAL_BETWEEN_JAWS: 'no material between jaws',
+  TOOL_NOT_INSERTED: 'the instrument is withdrawn. Bring it to the working point first (F)',
   OPERATIVE_EXTERIOR_REQUIRED: 'the whole instrument must be clear above the entry surface',
   OPERATIVE_EXTERIOR_OCCUPIED: 'something is in the way outside the head',
   WITHDRAW_BEFORE_PLACE: 'the instrument is still inside the field',
@@ -481,7 +482,9 @@ const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulat
 /** The last effect of a hand's engine effect row in plain words, or null when the row says nothing worth showing (a plain move). */
 export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool, 'effect'>): {text: string; tone: NoteTone} | null {
   if (effect.status === 'superseded' || effect.status === 'cancelled') return null;
-  const reason = effect.noEffectReason ?? null;
+  // A driven tool can move while its working end achieves nothing.
+  // In that case the native row keeps the reason alongside the motion.
+  const reason = effect.noEffectReason ?? (effect.operation === 'apply' ? effect.noRemovalReason : null);
   if (effect.status === 'refused' || effect.status === 'rejected') {
     if (reason && quietReasons.has(reason)) return null;
     return {text: sentence('Refused: ' + plainReason(reason)), tone: 'refused'};

@@ -8546,7 +8546,26 @@ with `EPISODE_SAVE_NOT_NATIVE`. The first tray run's entire `unsupportedFields` 
 `{fluidLedgerV1: 5, injuryV1: 1}`. Both now travel unchanged as [keyed FIELD records](episode-stream-contract.md#native-wet-field-fields-p5a);
 the tray test and all eight finished native episodes below reported `{}`. Unknown fields are still counted.
 
-**Plain check** (`x1/` under `testcases/outputs/sandbox-20261214`, `windowShown: false`, 64 checks,
+**After the switch** (`x1/switched/`, selector unset, hidden, `RESECTIONLAB_NATIVE_TICK_TRACE=1`).
+`sandboxEngine` now checks the status label and the engine in every completed episode summary.
+All eight were native with no unsupported fields and no Python entries on the tick thread.
+`default1440` passed 64/65 checks (load 1.44 → 2.90, swap 1933 MiB); `default1050` passed
+64/65 (2.45 → 2.69, swap 1933 MiB). Both passed every check the native selector passed below.
+
+* `holdCardIsHonest` exposed a display defect. The failed Bring left the instrument withdrawn,
+  and its stop message hid the subsequent G refusal. The native hand now shows the newer outcome:
+  “Refused: the instrument is withdrawn. Bring it to the working point first (F).” Both checks pass.
+  Neither run took that hold.
+* `graspGoalAcceptedByTheEngine` still fails. It requires a non-refused goal end, not a particular
+  wording. The command reached the engine. At 1440 the hand was withdrawn (`TOOL_NOT_INSERTED`,
+  same card as above); at 1050 the jaws closed on nothing (`NO_MATERIAL_BETWEEN_JAWS`, “Refused:
+  no material between jaws.”). The card and extraction guard both passed. Unlike a Python
+  `done` without purchase, these are explicit refusals. The scripted approach did not prove a grasp.
+* The bipolar rows in these runs recorded no delivered heat alongside slight tool movement.
+  The card used the old default “Coagulated tissue.” It now also reads `noRemovalReason` when
+  motion is present, rather than inferring a thermal effect from the instrument name.
+
+**Before the switch** (`x1/` under `testcases/outputs/sandbox-20261214`, `windowShown: false`, 64 checks,
 one-minute load and used swap in MiB at start → finish). No check was relaxed.
 
 | Engine | Size | Passed | Load / swap | Failures |

@@ -681,7 +681,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
     const pose = async slot => (await episode())?.newest?.[slot];
     const goalsSince = at => js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?r.log.sent.filter(s=>s.at>=${at}&&s.command==='setGoal'&&s.slot).map(s=>({slot:s.slot,kind:s.goal.kind,instrument:s.goal.instrument??null,hasPath:!!s.goal.path,hasStroke:!!s.goal.pose,refused:!!s.refused,refusal:s.refusalReason??null})):[]})()`);
-    const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass}))`);
+    const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass,reason:g.reason??null}))`);
     const watch = (selector, key) => js(`(()=>{window.__watch??={};const seen=window.__watch[${q(key)}]=new Set();(window.__watchStop??={})[${q(key)}]?.();
       const read=()=>{const e=document.querySelector(${q(selector)});if(e)seen.add(e.textContent.trim())};
       const observer=new MutationObserver(read);observer.observe(document.body,{subtree:true,childList:true,characterData:true});
@@ -888,7 +888,11 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
   } catch (error) { out.error = String(error.stack ?? error); check('sessionCompleted', false, out.error); }
   // A requested native run can fall back to Python. Keep the actual engine and field omissions across resets.
   out.episodes = await js(`window.__episodeHarness.ends.map(({episodeId,summary})=>({episodeId,
-    engine:summary?(summary.engine??'python'):null,ticks:summary?.ticks??null,unsupportedFields:summary?.unsupportedFields??null}))`).catch(() => null);
+    engine:summary?(summary.engine??'python'):null,ticks:summary?.ticks??null,unsupportedFields:summary?.unsupportedFields??null,
+    nativeGate:summary?.nativeGate??null}))`).catch(() => null);
+  const expected = process.env.RESECTIONLAB_SANDBOX_WORLD === 'python' ? 'python' : 'native';
+  check('sandboxEngine', out.start?.engine === expected && out.start.ui.text.includes(expected === 'native' ? 'C++ engine' : 'Python engine') &&
+    out.episodes?.length > 0 && out.episodes.every(e => e.engine === expected), {expected, started: out.start?.engine});
   out.passed = !out.error && Object.values(out.checks).every(Boolean);
   return out;
 }

@@ -613,7 +613,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(current.current.sandbox!==false){
         const reason=event.reason??owner.run.effectOf(event.setSeq)?.noEffectReason??null;
         const instrument=owner.run.poses.newest?.slots[event.slot]?.instrument,toolEffect=current.current.result?.view.catalog.find(t=>t.id===instrument)?.effect;
-        if(handNotes.current.take(event.slot,goalNote({...event,reason},noPurchase,toolEffect),performance.now()))setNotesVersion(n=>n+1);
+        const note=goalNote({...event,reason},noPurchase,toolEffect);
+        // A failed bring leaves its explanation on the card. A later G has
+        // its own outcome, even when the hand was left outside the head.
+        if(note&&owner.run.log.started?.engine==='native'&&(event.goal==='hold'||event.goal==='grasp')&&!toolBusy.current.has(event.slot))
+          setToolChange(event.slot,null);
+        if(handNotes.current.take(event.slot,note,performance.now()))setNotesVersion(n=>n+1);
       }
     };
     let clockAt=0;
