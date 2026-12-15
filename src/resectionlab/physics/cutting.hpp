@@ -128,7 +128,7 @@ struct HandCut {
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 8;
+    static constexpr std::uint32_t VERSION = 9;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }
@@ -173,7 +173,7 @@ public:
     const Timing& timing() const { return timing_; }
 
 private:
-    std::uint32_t revision_ = VERSION;  // v5: centre strain; v6: local tensile stretch; v7: interface work
+    std::uint32_t revision_ = VERSION;  // v6: local tension; v7: interface work; v8: grip gauge; v9: blunt split
     // One directed bond per retained sample and outward face. Fraction of its fracture work already supplied.
     std::map<std::int64_t, double> peeled_;
     std::map<std::pair<std::uint16_t, std::uint16_t>, double> interfaces_;

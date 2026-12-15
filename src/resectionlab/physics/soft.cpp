@@ -3719,6 +3719,12 @@ std::vector<Vec3> Soft::rest_of(int region, const std::vector<Vec3>& world, std:
     return out;
 }
 
+bool Soft::contains_sample(int region, std::size_t piece, int x, int y, int z) const {
+    const auto& R = region_at(impl_->regions, region);
+    if (x < 0 || x >= R.m || y < 0 || y >= R.m || z < 0 || z >= R.m) return false;
+    return Impl::bit(R.pieces.at(piece).bits, Impl::local(R, x, y, z));
+}
+
 std::vector<ElementStrain> Soft::strains(int region) const {
     const auto& R = region_at(impl_->regions, region);
     std::vector<ElementStrain> out;

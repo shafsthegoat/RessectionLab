@@ -1361,14 +1361,25 @@ void Cutting::failure(World& world) {
         }
         // Under a tool: the elements holding a cell of a contact row of this tick.
         std::vector<std::int64_t> under;
+        // Revision 9 localises blunt indentation failure. Sharp contacts retain
+        // the v8 element split coupled to the swept edge and its kerf ledger.
+        std::array<bool, 2> sharp{};
+        std::unordered_set<std::int64_t> indent;
+        if (revision_ >= 9) {
+            for (int slot : {LEFT, RIGHT})
+                for (const auto& part : world.tool_shape(slot).parts)
+                    sharp[slot] |= tool_flag(part.form) == ToolFlag::SharpEdge;
+        }
         for (const auto& src : sources) {
             const auto ijk = grid.index(src.cell);
             under.push_back((ijk[0] / s * Ej + ijk[1] / s) * Ek + ijk[2] / s);
+            if (revision_ >= 9 && !src.placedId && !sharp[src.slot]) indent.insert(under.back());
         }
         std::sort(under.begin(), under.end());
         under.erase(std::unique(under.begin(), under.end()), under.end());
         if (under.empty()) continue;
         auto strains = soft->strains(region);
+        std::vector<Vec3> origins(strains.size());
         if (revision_ >= 6) {
             // A small indenter bends a piece. Opposite stretches can cancel in the centre
             // gradient; test the same principal engineering strain at the Hex8 quadrature
@@ -1380,33 +1391,49 @@ void Cutting::failure(World& world) {
             const auto& field = soft->field(region);
             const auto pieces = soft->pieces(region);
             const auto* grip = revision_ >= 8 ? world.find<Grasp>() : nullptr;
+            // The quadrature points are the corners scaled about the centre by 1/sqrt(3).
+            const int lo = static_cast<int>(.5 * GRID_N * s * (1. - 1. / std::sqrt(3.)));
+            const int hi = GRID_N * s - 1 - lo;
             for (std::size_t p = 0; p < pieces.size(); ++p) {
                 auto& e = strains[p];
                 if (!std::binary_search(under.begin(), under.end(), e.gid)) continue;
                 // A distributed hold already has a tensile gauge in Grasp. Use that
                 // same centre strain for damage, not a second point-indenter test.
                 if (grip && grip->loaded(region, e.gid)) continue;
+                const bool local = indent.count(e.gid);
                 double u[24];
                 for (int i = 0; i < 8; ++i)
                     std::copy_n(field.data() + 3 * pieces[p].nodes[i], 3, u + 3*i);
-                for (const auto& gradient : ref.gauss) {
-                    ref.div = gradient;
+                for (int point = 0; point < 8; ++point) {
+                    // Virtual corners extend the interpolation through a cut or beyond
+                    // the pia. An extrapolated maximum there cannot initiate a tear.
+                    if (local && !soft->contains_sample(region, p, point & 4 ? hi : lo,
+                                                         point & 2 ? hi : lo, point & 1 ? hi : lo)) continue;
+                    ref.div = ref.gauss[point];
                     const auto strain = hex8::strain(ref, hex8::rotation(ref, u), u);
                     double values[3];
                     hex8::sym_eigen(strain, values);
                     if (values[2] > e.tensile) {
                         e.tensile = values[2];
                         e.strain = strain;
+                        if (local)
+                            origins[p] = Vec3{ref.rest[3*point], ref.rest[3*point+1], ref.rest[3*point+2]} *
+                                         (1. / std::sqrt(3.));
                     }
                 }
             }
         }
-        for (const auto& e : strains) {
+        for (std::size_t p = 0; p < strains.size(); ++p) {
+            const auto& e = strains[p];
             if (!(e.tensile > in.tensileTearStrain) || !std::binary_search(under.begin(), under.end(), e.gid)) continue;
             double value = 0.;
             const Vec3 n = principal(e.strain, &value);
             const std::int64_t ea = e.gid / (Ej * Ek), eb = (e.gid / Ek) % Ej, ec = e.gid % Ek;
-            const Vec3 centre = scene_->to_ras({ea * s + .5 * (s - 1), eb * s + .5 * (s - 1), ec * s + .5 * (s - 1)});
+            // The plane passes through the failure site in this piece, not through
+            // the middle of a different fragment sharing the element.
+            const Vec3 centre = scene_->to_ras({ea * s + .5 * (s - 1), eb * s + .5 * (s - 1),
+                                                ec * s + .5 * (s - 1)}) + origins[p];
+            const bool local = indent.count(e.gid);
             for (std::int64_t i = ea * s; i < std::min(shape[0], ea * s + s); ++i)
                 for (std::int64_t j = eb * s; j < std::min(shape[1], eb * s + s); ++j)
                     for (std::int64_t k = ec * s; k < std::min(shape[2], ec * s + s); ++k) {
@@ -1414,9 +1441,13 @@ void Cutting::failure(World& world) {
                         if (!std::binary_search(in.labels.begin(), in.labels.end(), grid.label(cell)) || grid.owner(cell))
                             continue;
                         const auto bits = grid.mask(cell);
-                        for (int sub = 0; sub < GRID_SAMPLES; ++sub)
-                            if ((bits >> sub & 1u) && std::fabs(dot(grid.sample_centre(cell, sub) - centre, n)) <= .5 * hs + 1e-9)
-                                torn.emplace_back(cell, sub);
+                        for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
+                            if (!(bits >> sub & 1u) ||
+                                std::fabs(dot(grid.sample_centre(cell, sub) - centre, n)) > .5 * hs + 1e-9) continue;
+                            if (local && !soft->contains_sample(region, p, (i - ea*s)*GRID_N + (sub >> 4),
+                                (j - eb*s)*GRID_N + ((sub >> 2) & 3), (k - ec*s)*GRID_N + (sub & 3))) continue;
+                            torn.emplace_back(cell, sub);
+                        }
                     }
         }
         if (!torn.empty()) {

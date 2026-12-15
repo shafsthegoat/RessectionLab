@@ -280,6 +280,7 @@ public:
     std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,
                               int iterations = 32, double tolerance = 1e-9) const;
     std::vector<ElementStrain> strains(int region) const;
+    bool contains_sample(int region, std::size_t piece, int x, int y, int z) const;
     // One simultaneous advance of every connected over-threshold zone, on the solved material.
     std::vector<std::pair<std::int64_t, int>> tear_front(int region, const MaterialGrid& grid) const;
     // Source cells (unsorted) of the active elements whose rest centre lies within ``reach`` plus the element's largest
