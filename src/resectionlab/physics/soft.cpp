@@ -150,6 +150,9 @@ struct Soft::Impl {
         // ``emptyRevision``; edits invalidate the elements of their cells through the grid's journal.
         std::unordered_map<std::int64_t, bool> emptyCache;
         std::uint64_t emptyRevision = 0;
+        // S5 (derived, from the immutable labels): one bit per element of the lattice that holds a cell of the region's
+        // labels. An element without one is empty for ever (edits only clear), so the cover never needs to test it.
+        std::vector<std::uint64_t> labelBits;
         bool topoValid = false, fullCheck = true;
         std::int64_t elements = 0;
         std::uint64_t syncedRevision = 0;
@@ -367,7 +370,25 @@ struct Soft::Impl {
 
     // --------------------------------------------------------------------------------------------- active set
 
-    void candidates_of(Region& R) const {
+    void label_bits(Region& R) const {
+        if (!R.labelBits.empty()) return;
+        const auto total = R.E[0] * R.E[1] * R.E[2];
+        R.labelBits.assign(static_cast<std::size_t>(total / 64 + 1), 0);
+        const auto& sh = scene->shape();
+        const auto& labels = scene->labels();
+        for (std::int64_t i = 0; i < sh[0]; ++i)
+            for (std::int64_t j = 0; j < sh[1]; ++j)
+                for (std::int64_t k = 0; k < sh[2]; ++k)
+                    if (R.slot[labels[static_cast<std::size_t>(cell_of(i, j, k))]] >= 0) {
+                        const auto gid = gid_of(R, i / R.s, j / R.s, k / R.s);
+                        R.labelBits[static_cast<std::size_t>(gid >> 6)] |= std::uint64_t(1) << (gid & 63);
+                    }
+    }
+    static bool labelled(const Region& R, std::int64_t gid) {
+        return R.labelBits[static_cast<std::size_t>(gid >> 6)] >> (gid & 63) & 1u;
+    }
+
+    void candidates_of(Region& R, bool labelledOnly = false) const {
         R.candidates.clear();
         if (!R.declared) return;
         // Element centres inside the RAS box: scan the voxel bounding box of the box's corners.
@@ -390,6 +411,7 @@ struct Soft::Impl {
         for (std::int64_t a = from[0]; a <= to[0]; ++a)
             for (std::int64_t b = from[1]; b <= to[1]; ++b)
                 for (std::int64_t c = from[2]; c <= to[2]; ++c) {
+                    if (labelledOnly && !labelled(R, gid_of(R, a, b, c))) continue;
                     const Vec3 centre = scene->to_ras({(a + .5) * R.s - .5, (b + .5) * R.s - .5, (c + .5) * R.s - .5});
                     if (std::fabs(centre.x - R.centre.x) <= R.half.x && std::fabs(centre.y - R.centre.y) <= R.half.y &&
                         std::fabs(centre.z - R.centre.z) <= R.half.z)
@@ -412,7 +434,10 @@ struct Soft::Impl {
     // Conservative centre test: the farthest corner encloses the whole element, including on a sheared grid.
     void cover(Region& R, const MaterialGrid& grid, const std::vector<Capsule>& tools,
                const std::vector<Capsule>& ahead, const std::vector<std::int64_t>& old) const {
-        candidates_of(R);
+        // S5: elements holding none of the region's labels are left out from the start (the emptiness filter below
+        // removed them anyway), so a thin layer (the dura's one-cell elements) costs its own elements, not its windows.
+        label_bits(R);
+        candidates_of(R, true);
         const auto& inv = scene->inverse();
         double radius = 0.;
         for (int i : {-1, 1})
@@ -433,7 +458,7 @@ struct Soft::Impl {
                 for (auto j = lo[1]; j < hi[1]; ++j)
                     for (auto k = lo[2]; k < hi[2]; ++k) {
                         const auto gid = gid_of(R, i, j, k);
-                        if (distance(element_centre(R, gid), tool) <= margin + radius) R.candidates.push_back(gid);
+                        if (labelled(R, gid) && distance(element_centre(R, gid), tool) <= margin + radius) R.candidates.push_back(gid);
                     }
         };
         // S5: the tools' elements are marked in a window of the element lattice (box and tool ranges), each tested once
@@ -484,7 +509,8 @@ struct Soft::Impl {
                         for (auto j = rg[1]; j < rg[4]; ++j)
                             for (auto k = rg[2]; k < rg[5]; ++k) {
                                 auto& m = mark[at(i, j, k)];
-                                if (!m && distance(element_centre(R, gid_of(R, i, j, k)), tools[t]) <= margin + radius) m = 1;
+                                if (!m && labelled(R, gid_of(R, i, j, k)) &&
+                                    distance(element_centre(R, gid_of(R, i, j, k)), tools[t]) <= margin + radius) m = 1;
                             }
                 }
                 R.candidates.clear();
