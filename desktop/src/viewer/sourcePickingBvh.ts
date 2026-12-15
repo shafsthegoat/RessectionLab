@@ -178,3 +178,68 @@ export class SourcePickingBvh {
     this.queue=[];
   }
 }
+
+/** Native depth probes must query the displayed triangles, including surfaces posed too frequently
+ * for an asynchronous BVH. Reject runs of faces only when the ray misses their entire local box.
+ * Keep the original face order, side, normals, UVs, distance limits and clip filtering in Three. */
+const probeRun=96*3;
+interface ProbeBoxes {
+  position:THREE.BufferAttribute;version:number;index:THREE.BufferAttribute|null;indexVersion?:number;
+  positions:THREE.BufferAttribute['array'];indices?:THREE.BufferAttribute['array'];boxes:Float32Array;
+}
+const probeBoxes=new WeakMap<THREE.BufferGeometry,ProbeBoxes>();
+
+function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribute,count:number){
+  const index=geometry.index,prior=probeBoxes.get(geometry);
+  if(prior?.position===position&&prior.version===position.version&&prior.positions===position.array&&
+     prior.index===index&&prior.indexVersion===index?.version&&prior.indices===index?.array)
+    return prior.boxes;
+  const p=position.array,ids=index?.array,boxes=new Float32Array(6*Math.ceil(count/probeRun));
+  for(let start=0,b=0;start<count;start+=probeRun,b+=6){
+    let lx=Infinity,ly=Infinity,lz=Infinity,hx=-Infinity,hy=-Infinity,hz=-Infinity;
+    const end=Math.min(start+probeRun,count);
+    for(let i=start;i<end;i++){
+      const k=3*(ids?ids[i]:i),x=p[k],y=p[k+1],z=p[k+2];
+      lx=Math.min(lx,x);ly=Math.min(ly,y);lz=Math.min(lz,z);
+      hx=Math.max(hx,x);hy=Math.max(hy,y);hz=Math.max(hz,z);
+    }
+    boxes[b]=lx;boxes[b+1]=ly;boxes[b+2]=lz;boxes[b+3]=hx;boxes[b+4]=hy;boxes[b+5]=hz;
+  }
+  probeBoxes.set(geometry,{position,positions:p,version:position.version,index,indices:ids,indexVersion:index?.version,boxes});
+  return boxes;
+}
+
+export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D[]){
+  const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),box=new THREE.Box3();
+  for(const object of targets){
+    if(!object.layers.test(raycaster.layers))continue;
+    const mesh=object as THREE.Mesh,geometry=mesh.geometry,position=geometry?.getAttribute?.('position');
+    const count=geometry?.index?.count??position?.count??0;
+    if(!(object instanceof THREE.Mesh)||object.raycast!==THREE.Mesh.prototype.raycast||
+      count<probeRun*8||geometry.drawRange.start!==0||geometry.drawRange.count!==Infinity||
+      !(position instanceof THREE.BufferAttribute)||!(position.array instanceof Float32Array)||
+      position.itemSize!==3||position.normalized||geometry.morphAttributes.position||Array.isArray(mesh.material)){
+      object.raycast(raycaster,hits);
+      continue;
+    }
+    const boxes=probeBounds(geometry,position,count);
+    local.copy(raycaster.ray).applyMatrix4(inverse.copy(object.matrixWorld).invert());
+    let first=-1;
+    // As in cursor picking, restrict the synchronous query only. Restore the original draw range
+    // before rendering, including when a raycast throws.
+    try{
+      for(let b=0,i=0;b<=boxes.length;b+=6,i+=probeRun){
+        if(b<boxes.length){
+          box.min.fromArray(boxes,b);box.max.fromArray(boxes,b+3);
+          box.expandByScalar(1e-5);
+          if(local.intersectsBox(box)){if(first<0)first=i;continue;}
+        }
+        if(first<0)continue;
+        geometry.setDrawRange(first,Math.min(i,count)-first);
+        object.raycast(raycaster,hits);
+        first=-1;
+      }
+    }finally{geometry.setDrawRange(0,Infinity);}
+  }
+  return hits.sort((a,b)=>a.distance-b.distance);
+}

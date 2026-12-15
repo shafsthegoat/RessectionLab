@@ -43,7 +43,7 @@ import {occludesWorkingPoint} from '../sandbox.ts';
 import {SectionCap} from './sectionCap';
 import {modeledAnatomy} from './modeledAnatomy';
 import {maskSurface} from './surface';
-import {SourcePickingBvh} from './sourcePickingBvh';
+import {nativeProbeHits, SourcePickingBvh} from './sourcePickingBvh';
 import {prepareOperativeVessel,type PreparedSurface} from './prepareSurface';
 import type {PreparedDisplaySurface} from './displaySurfaceNormals';
 import type {IncrementalSurfaceRequest} from './incrementalSurface';
@@ -3655,7 +3655,11 @@ export class VolumeRenderer {
   private flight?: {frame: number};
   private firstSurfaceHit(): THREE.Intersection | null {
     const planes = [...(this.extraClipPlanes ?? []), ...(this.clipPlane ? [this.clipPlane] : [])];
-    return this.pickRay.intersectObjects(this.pickTargets(), false).find(item => item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0)) ?? null;
+    const view=this.surgicalInteraction?.view,started=performance.now();
+    const hits=view?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets()):this.pickRay.intersectObjects(this.pickTargets(), false);
+    if(view?.nativeWorldV1)measureEpisodeField('native-surface-ray',started,
+      {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision,rows:hits.length});
+    return hits.find(item => item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0)) ?? null;
   }
   /** A click on displayed source MRI/surfaces updates the same RAS cursor. */
   pick(clientX: number, clientY: number, onLayer?: (name: string | null) => void): Point3 | null {

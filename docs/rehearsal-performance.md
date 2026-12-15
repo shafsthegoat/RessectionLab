@@ -7732,6 +7732,16 @@ for a matching visible mesh and expires at the next exchange. Any removal needs 
 wall and liquid needs a changed drawing. The end harvest waits for the terminal events. A cap
 with motion, a hidden hand or a missing fence stays unexplained without evidence of another effect.
 
+**Synchronous depth probes**
+
+In the baseline 9.46 s of CPU profile samples had `firstSurfaceHit` on the stack.
+Ten of the 32 long tasks in the slowest window overlapped no install or flush and were
+dominated by depth probes. Most sampled intersections came through ordinary Three meshes.
+The native-only [picking path](../desktop/src/viewer/README.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2)
+now rejects runs of faces outside the ray and records the entire call as `native-surface-ray`.
+The picking test compares the complete ordered hits, including coincident objects, after a
+position change, an index change, a layer change and a custom raycast.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

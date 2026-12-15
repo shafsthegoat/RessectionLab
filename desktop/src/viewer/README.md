@@ -572,6 +572,14 @@ and the cut walls whose vertices belong to a body's cells move rigidly with its 
 hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
 vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
 
+**Native depth probes (A2).** The two Sandbox read-only rays query the displayed geometry.
+For ordinary large float32 triangle meshes they intersect the local bounds of consecutive runs
+of 96 faces first. Bounds are reused only for the same position and index attributes, arrays
+and versions. Three intersects every surviving run in face order, including back surfaces
+needed by clip planes. The original draw range is restored before the synchronous call
+returns. Custom raycasts, restricted ranges, morphs, multi-material meshes and cursor picks
+keep their original paths. See [picking tests](sourcePickingBvh.test.mjs).
+
 **Native visibility evidence (A2).** An episode frame reports the instrument of the actual mounted
 mesh even during a descriptor change. It distinguishes a hidden mesh, a tip outside the projected
 view and a missing main pass. The fluid revision travels beside the level or film evidence already

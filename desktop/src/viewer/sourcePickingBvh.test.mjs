@@ -7,11 +7,11 @@ import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import * as THREE from 'three';
 
-let server,cache,SourcePickingBvh,buildSourcePickingBvh;
+let server,cache,SourcePickingBvh,nativeProbeHits,buildSourcePickingBvh;
 before(async()=>{
   cache=await fs.mkdtemp(path.join(os.tmpdir(),'source-bvh-'));
   server=await createServer({root:fileURLToPath(new URL('../../',import.meta.url)),cacheDir:cache,logLevel:'error',optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
-  ({SourcePickingBvh}=await server.ssrLoadModule('/src/viewer/sourcePickingBvh.ts'));
+  ({SourcePickingBvh,nativeProbeHits}=await server.ssrLoadModule('/src/viewer/sourcePickingBvh.ts'));
   ({buildSourcePickingBvh}=await server.ssrLoadModule('/src/viewer/sourcePickingBvhBuild.ts'));
 });
 after(async()=>{await server?.close();if(cache)await fs.rm(cache,{recursive:true,force:true});});
@@ -176,4 +176,36 @@ test('every received active-job completion publishes settled worker/queue teleme
     workers[0].complete();assert.equal(snapshots.length,2);assert.equal(snapshots[1].activeJobs,0);assert.equal(snapshots[1].pendingGeometryRefs,0);
     assert.equal(owner.stats().activeJobs,0);owner.dispose();
   }
+});
+
+test('native depth probes preserve all ordered hits and refit after position and index changes',()=>{
+  const g=new THREE.SphereGeometry(8,80,48),material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+  const first=new THREE.Mesh(g,material),second=new THREE.Mesh(g.toNonIndexed(),material);
+  const duplicate=new THREE.Mesh(g,material);
+  const targets=[first,second,duplicate];
+  for(const mesh of targets){
+    mesh.position.set(-2,.5,1.5);
+    mesh.scale.set(.75,1.1,.8);
+    mesh.rotation.set(.25,.125,.75);
+    mesh.updateMatrixWorld();
+  }
+  const check=()=>{
+    for(const offset of [-20,-7,-4,-2,0,2,4,6,8,20]){
+      const ray=new THREE.Raycaster(new THREE.Vector3(offset,1,20),new THREE.Vector3(0,0,-1));
+      const simple=hits=>hits.map(({object,point,distance,faceIndex,uv,normal})=>[object.id,point.toArray(),distance,faceIndex,uv?.toArray(),normal?.toArray()]);
+      assert.deepEqual(simple(nativeProbeHits(ray,targets)),simple(ray.intersectObjects(targets,false)));
+    }
+    assert.deepEqual(g.drawRange,{start:0,count:Infinity});
+  };
+  check();
+  g.translate(14,0,0);
+  check();
+  g.index.array.reverse();g.index.needsUpdate=true;
+  check();
+  let custom=0;
+  const ordinary=second.raycast;
+  second.raycast=function(ray,hits){custom++;ordinary.call(this,ray,hits);};
+  duplicate.layers.set(3);
+  check();assert.equal(custom,20);
+  g.dispose();second.geometry.dispose();material.dispose();
 });
