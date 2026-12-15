@@ -94,6 +94,8 @@ def _keys(args: dict, allowed: set[str]) -> None:
 
 SANDBOX_SITE_REACH_MM = 12.
 SANDBOX_SITE_STANDOFF_MM = 4.
+# Native episodes also look for sites above the point along the corridor's axis (the point may lie on a cavity floor): heights of the anchors, mm.
+SANDBOX_SITE_NATIVE_LIFTS_MM = (0., 4., 8., 12., 16.)
 # With another instrument standing in the opening, the approach leans away from its tip by this much (the engine tests' hold axis, `holdAxis`):
 # measured on the prepared start with the CUSA at its stand-off, parallel shafts 6 and 10 mm apart were refused TOOL_COLLISION, 10-25 degrees away admitted.
 SANDBOX_SITE_TILT_AWAY_DEG = 15.
@@ -184,23 +186,29 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
         vessel_xyz = scene.points(np.flatnonzero(np.isin(scene.labels.ravel(), vessel))) if vessel else np.zeros((0, 3))
         scene._sandbox_vessel_xyz = vessel_xyz
     found, seen = [], set()
-    for radius in (0., 2., 4., 6., 8., 10., SANDBOX_SITE_REACH_MM):
-        for degrees in ((0,) if radius == 0. else range(0, 360, 30)):
-            direction = np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2
-            anchor = point + radius * direction
-            hit = next(centre.registered_sites(scene, {"corticalContactRasMm": anchor.tolist()}), None)
-            if hit is None:
-                continue
-            site = np.asarray(hit[0], float)
-            key = tuple(np.round(site, 1))
-            if key in seen or np.linalg.norm(site - point) > SANDBOX_SITE_REACH_MM:
-                continue
-            seen.add(key)
-            rel = vessel_xyz - site
-            height = rel @ outward
-            lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
-            found.append({"site": site, "normal": np.asarray(hit[1], float),
-                          "veins": int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.)))})
+    # On a native episode the point may be a pick on the floor of a cavity the session cut: deeper along the corridor than the pial site above it, which
+    # is then not among the sites nearest the point. The anchors are also lifted along the corridor's axis, and the reach is measured across it.
+    lifts = SANDBOX_SITE_NATIVE_LIFTS_MM if native_clearance is not None else (0.,)
+    for lift in lifts:
+        for radius in (0., 2., 4., 6., 8., 10., SANDBOX_SITE_REACH_MM):
+            for degrees in ((0,) if radius == 0. else range(0, 360, 30)):
+                direction = np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2
+                anchor = point + lift * outward + radius * direction
+                hit = next(centre.registered_sites(scene, {"corticalContactRasMm": anchor.tolist()}), None)
+                if hit is None:
+                    continue
+                site = np.asarray(hit[0], float)
+                key = tuple(np.round(site, 1))
+                offset = site - point
+                reach = np.linalg.norm(offset - (offset @ outward) * outward) if native_clearance is not None else np.linalg.norm(offset)
+                if key in seen or reach > SANDBOX_SITE_REACH_MM:
+                    continue
+                seen.add(key)
+                rel = vessel_xyz - site
+                height = rel @ outward
+                lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
+                found.append({"site": site, "normal": np.asarray(hit[1], float),
+                              "veins": int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.)))})
     if native_clearance is not None and found and args.get("slot") in ("left", "right"):
         roll = args.get("rollQuaternion")
         if roll is not None and (not isinstance(roll, (list, tuple)) or len(roll) != 4
