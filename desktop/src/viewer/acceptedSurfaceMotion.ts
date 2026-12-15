@@ -56,6 +56,7 @@ export class AcceptedSurfaceMotion {
   readonly voxelToWorldLinear:THREE.Matrix3;
   readonly reportVesselMotion:boolean;
   private hasRasterTransport=false;
+  private hasRest?:(id:number)=>boolean;
   private resolveRest?:(id:number)=>Cell|undefined;
   private restRows=0;
   get rowCount(){return this.resolveRest?this.restRows:this.cells.size;}
@@ -109,6 +110,10 @@ export class AcceptedSurfaceMotion {
         // The sparse field includes the whole volume. Resolve the guard and RAS transform only
         // for cells in the displayed stencils. The cache belongs to this one immutable view.
         const rows=view.deformation;
+        this.hasRest=id=>{
+          const d=rows?.[id];
+          return !!(d&&owner[id]&&!cleared.has(id)&&(d[0]||d[1]||d[2]));
+        };
         this.resolveRest=id=>{
           const hit=this.cells.get(id);
           if(hit)return hit;
@@ -205,6 +210,12 @@ export class AcceptedSurfaceMotion {
       if(mask[id]){
         if(onlyUnknown)return false;
         mapped=true;
+      }
+      if(onlyUnknown&&this.hasRest){
+        // Unknown depends on support, never on the guarded residual.
+        // Avoid constructing the cell vector and guard for a mask-only query.
+        affected ||= this.hasRest(id);
+        continue;
       }
       if(onlyUnknown&&affected)continue;
       const cell=this.cell(id);if(!cell)continue;

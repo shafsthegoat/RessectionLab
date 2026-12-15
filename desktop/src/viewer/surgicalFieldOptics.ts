@@ -339,12 +339,97 @@ function coatMaterial(){
   return material;
 }
 
+// The native floor is already filtered to potentially wet triangles. Use
+// scalar probes and one resident non-indexed draw buffer. Keep draw order
+// and the original decimal seam keys, also for coincident tile vertices.
+class NativeCoat {
+  private mesh?:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
+  private triangles:FluidFloorTriangle[]=[];
+  private shared=new Map<string,[number,number]>();
+  private indexed=new Map<readonly number[],[number,number]>();
+  private attached=new Set<number>();
+  private clear=new THREE.Color(CLEAR_FLUID);
+  update(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null,
+    material:THREE.MeshPhysicalMaterial|undefined,down:number[]|null){
+    const {triangles,attached,indexed,shared,clear}=this;
+    const [nx,ny,nz]=view.scene.shape,fluid=view.fluid;
+    attached.clear();indexed.clear();shared.clear();
+    let low=Infinity,high=-Infinity,count=0;
+    for(const tri of floor.triangles){
+      const a=tri[0],b=tri[1],c=tri[2];
+      const x=(a[0]+b[0]+c[0])/3,y=(a[1]+b[1]+c[1])/3,z=(a[2]+b[2]+c[2])/3;
+      const dx=(a[6]+b[6]+c[6])/3,dy=(a[7]+b[7]+c[7])/3,dz=(a[8]+b[8]+c[8])/3;
+      const len=Math.hypot(dx,dy,dz)||1;
+      let best=0,cell=-1;
+      for(const reach of WET_COAT_REACH){
+        const i=Math.round(x-reach*dx/len),j=Math.round(y-reach*dy/len),k=Math.round(z-reach*dz/len);
+        if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
+        const id=(i*ny+j)*nz+k,value=fluid?.[id]??0;
+        if(value>best){best=value;cell=id;}
+      }
+      if(!best)continue;
+      attached.add(cell);
+      triangles[count++]=tri;
+      const fill=Math.min(1,best/capacity);
+      for(let j=0;j<3;j++){
+        const v=tri[j];
+        let entry=indexed.get(v);
+        if(!entry){
+          const key=`${v[0].toFixed(3)},${v[1].toFixed(3)},${v[2].toFixed(3)}`;
+          entry=shared.get(key);
+          if(!entry)shared.set(key,entry=[0,0]);
+          indexed.set(v,entry);
+        }
+        entry[0]+=fill;entry[1]++;
+        if(down){
+          const h=v[0]*down[0]+v[1]*down[1]+v[2]*down[2];
+          low=Math.min(low,h);high=Math.max(high,h);
+        }
+      }
+    }
+    triangles.length=count;
+    if(!count)return null;
+    const vertices=3*count;
+    if(!this.mesh||this.mesh.geometry.getAttribute('position').count<vertices){
+      const limit=this.mesh?Math.max(vertices,this.mesh.geometry.getAttribute('position').count*2):vertices;
+      this.mesh?.geometry.dispose();
+      const g=new THREE.BufferGeometry();
+      for(const [name,width] of [['position',3],['normal',3],['color',4]] as const)
+        g.setAttribute(name,new THREE.BufferAttribute(new Float32Array(limit*width),width).setUsage(THREE.DynamicDrawUsage));
+      this.mesh=new THREE.Mesh(g,material??coatMaterial());
+      this.mesh.name='field:wet-coat';this.mesh.raycast=()=>{};this.mesh.renderOrder=2;
+    }
+    const mesh=this.mesh,g=mesh.geometry,p=g.getAttribute('position') as THREE.BufferAttribute;
+    const n=g.getAttribute('normal') as THREE.BufferAttribute,color=g.getAttribute('color') as THREE.BufferAttribute;
+    const f=Math.max(0,Math.min(1,fraction??0)),depth=Math.cbrt(capacity),mu=WHOLE_BLOOD_ABSORPTION_PER_MM;
+    for(let i=0;i<count;i++)for(let j=0;j<3;j++){
+      const v=triangles[i][j],e=indexed.get(v)!,fill=e[0]/e[1];
+      const lowPoint=down&&high>low?(v[0]*down[0]+v[1]*down[1]+v[2]*down[2]-low)/(high-low):0;
+      const d=depth*fill*(1+2.5*lowPoint),shade=1-.25*fill-.2*lowPoint;
+      const m=Math.hypot(v[6],v[7],v[8])||1,k=3*i+j;
+      p.setXYZ(k,v[0]-.12*v[6]/m,v[1]-.12*v[7]/m,v[2]-.12*v[8]/m);
+      n.setXYZ(k,-v[6]/m,-v[7]/m,-v[8]/m);
+      color.setXYZW(k,clear.r*Math.exp(-mu[0]*f*d)*shade,clear.g*Math.exp(-mu[1]*f*d)*shade,
+        clear.b*Math.exp(-mu[2]*f*d)*shade,.05+.17*fill+.12*lowPoint);
+    }
+    // Keep spare rows out of the bounds used to sort transparent objects.
+    for(let k=vertices;k<p.count;k++)p.setXYZ(k,p.getX(0),p.getY(0),p.getZ(0));
+    g.setDrawRange(0,vertices);g.computeBoundingSphere();
+    for(const attr of [p,n,color]){
+      attr.clearUpdateRanges();attr.addUpdateRange(0,vertices*attr.itemSize);attr.needsUpdate=true;
+    }
+    placeInSourceFrame(mesh,view.scene.affine);
+    return {mesh,attached};
+  }
+  dispose(){this.mesh?.geometry.dispose();}
+}
+
 /** A thin film of pooled fluid coating the displayed cavity floor and wall where the engine holds
  * fluid: each floor triangle whose cavity-side cell is wet is copied 0.12 cell into the cavity, with an
  * opacity and darkening growing with that cell's fill and a Beer-Lambert tint of the known blood
  * fraction (clear when unknown). No volume, no flat faces: a wet meniscus on the tissue. */
 export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null,
-  retainedMaterial?:THREE.MeshPhysicalMaterial){
+  retainedMaterial?:THREE.MeshPhysicalMaterial,resident?:NativeCoat){
   const [nx,ny,nz]=view.scene.shape;
   const amount=(p:number[])=>{
     const [i,j,k]=p.map(Math.round);
@@ -360,6 +445,7 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
     const m=new THREE.Matrix3().set(affine[0][0],affine[0][1],affine[0][2],affine[1][0],affine[1][1],affine[1][2],affine[2][0],affine[2][1],affine[2][2]).invert();
     down=new THREE.Vector3(...gravity).applyMatrix3(m).normalize().toArray();
   }
+  if(view.nativeWorldV1)return (resident??new NativeCoat()).update(view,floor,capacity,fraction,retainedMaterial,down);
   const rows:{tri:FluidFloorTriangle;n:number[];len:number;fill:number}[]=[],attached=new Set<number>();
   for(const triangle of floor.triangles){
     const c=[0,1,2].map(a=>(triangle[0][a]+triangle[1][a]+triangle[2][a])/3);
@@ -377,22 +463,15 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   // Per-vertex fill averaged over the triangles sharing a position: no triangle edges in the film.
   const keyOf=(v:readonly number[])=>`${v[0].toFixed(3)},${v[1].toFixed(3)},${v[2].toFixed(3)}`;
   const shared=new Map<string,[number,number]>();
-  // Retain the exact decimal seam key across tiles, but compute it only once
-  // per indexed native vertex. Every corner still contributes in draw order.
-  const indexed=view.nativeWorldV1?new Map<readonly number[],[number,number]>():undefined;
   let low=Infinity,high=-Infinity;
   for(const {tri,fill} of rows)for(const v of tri){
-    let e=indexed?.get(v);
-    if(!e){
-      const k=keyOf(v);
-      e=shared.get(k)??[0,0];shared.set(k,e);indexed?.set(v,e);
-    }
+    const k=keyOf(v),e=shared.get(k)??[0,0];shared.set(k,e);
     e[0]+=fill;e[1]++;
     if(down){const h=v[0]*down[0]+v[1]*down[1]+v[2]*down[2];low=Math.min(low,h);high=Math.max(high,h);}
   }
   const positions:number[]=[],colors:number[]=[],normals:number[]=[];
   for(const {tri} of rows)for(const vertex of tri){
-    const [sum,count]=(indexed?.get(vertex)??shared.get(keyOf(vertex)))!,fill=sum/count;
+    const [sum,count]=shared.get(keyOf(vertex))!,fill=sum/count;
     // 0 at the highest coated point, 1 at the lowest (along gravity).
     const lowness=down&&high>low?(vertex[0]*down[0]+vertex[1]*down[1]+vertex[2]*down[2]-low)/(high-low):0;
     const tint=fraction===null?new THREE.Color(CLEAR_FLUID):fluidTint(fraction,Math.cbrt(capacity)*fill*(1+2.5*lowness));
@@ -626,6 +705,7 @@ export class SurgicalFieldResources {
   private filmRemainder:FieldComponent=null;
   // Releasing the last owner on each wet FIELD makes Three delete the
   // linked program. Only geometry and per-vertex wetness vary on this path.
+  private nativeCoat?:NativeCoat;
   private nativeCoatMaterial?:THREE.MeshPhysicalMaterial;
   private coat?:{mesh:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;attached:Set<number>};
   private pool?:THREE.Group;
@@ -877,7 +957,8 @@ export class SurgicalFieldResources {
     const resolved=resolveFloor(floor,view);
     const grid=new THREE.Matrix4().fromArray(view!.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
     this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,
-      knownBloodFraction(view!),view?.nativeWorldV1?(this.nativeCoatMaterial??=coatMaterial()):undefined)??undefined:undefined;
+      knownBloodFraction(view!),view?.nativeWorldV1?(this.nativeCoatMaterial??=coatMaterial()):undefined,
+      view?.nativeWorldV1?(this.nativeCoat??=new NativeCoat()):undefined)??undefined:undefined;
     if(this.coat)this.work.coatBuilds++;
   }
   private cancelPool(){if(this.liquidInFlight)this.liquidInFlight.cancelled=true;this.liquidQueued=null;}
@@ -904,8 +985,10 @@ export class SurgicalFieldResources {
 
   private releaseCoat(){
     if(this.coat){
-      this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();
-      if(this.coat.mesh.material!==this.nativeCoatMaterial)this.coat.mesh.material.dispose();
+      this.coat.mesh.removeFromParent();
+      if(this.coat.mesh.material!==this.nativeCoatMaterial){
+        this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();
+      }
     }
     this.coat=undefined;
   }
@@ -922,6 +1005,7 @@ export class SurgicalFieldResources {
 
   clear(){
     this.cancelPool();
+    this.nativeCoat?.dispose();this.nativeCoat=undefined;
     this.nativeCoatMaterial?.dispose();
     this.releaseFilm();this.releaseCoat();this.nativeCoatMaterial=undefined;this.dropPool();this.coatFloor=undefined;this.coatView=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
     this.level?.dispose();this.level=undefined;this.levelActive=false;this.wetContactKey='';this.wetContactLedger=undefined;

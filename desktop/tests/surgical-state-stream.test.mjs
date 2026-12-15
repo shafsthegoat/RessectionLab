@@ -64,6 +64,22 @@ test('typed field records edit one persistent buffer per field in place, by rang
   assert.deepEqual(Array.from(decoder.buffers.get(FIELD_REMOVED).keys),[3,5,8]);
 });
 
+test('keyed replacements allocate only the live rows and preserve their acknowledged base',()=>{
+  const field=FIELD_DEFORMATION,width=3;
+  const base=applyRecord(undefined,{field,width,op:RECORD_FULL,revision:1,base:0,rows:2,
+    keys:Int32Array.of(4,9),data:Float64Array.of(1,2,3,4,5,6)});
+  const edit={field,width,op:RECORD_KEYED,revision:2,base:1,rows:2,keys:Int32Array.of(4,8),
+    data:Float64Array.of(9,8,7,6,5,4),deleted:Int32Array.of(9)};
+  const next=applyRecord({...base},edit);
+  assert.deepEqual(next.keys,edit.keys);
+  assert.deepEqual(next.data,edit.data);
+  assert.equal(next.keys.buffer.byteLength,8);
+  assert.equal(next.data.buffer.byteLength,48);
+  assert.deepEqual(base.keys,Int32Array.of(4,9));
+  assert.deepEqual(base.data.subarray(0,6),Float64Array.of(1,2,3,4,5,6));
+  for(const rows of [1,3,0xffffffff])assert.throws(()=>applyRecord({...base},{...edit,rows}),/record key count/);
+});
+
 test('coalesced records equal applying them in order (union of ranges or keys, latest rows)',()=>{
   let seed=7;const rand=n=>{seed=(seed*1103515245+12345)%2147483648;return seed%n;};
   const dense=(field,w,rows)=>{const data=new (field===FIELD_PIAL_POSITIONS?Uint32Array:Int32Array)(rows*w);for(let i=0;i<data.length;i++)data[i]=rand(9);return data;};

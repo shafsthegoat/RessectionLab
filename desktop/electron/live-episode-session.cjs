@@ -1725,6 +1725,9 @@ async function sandboxSession(ctx) {
   const memory = [];
   const retained = async () => ({
     mainProcess: process.memoryUsage(),
+    // Unlike performance.memory this separates ArrayBuffer backing storage
+    // from the inspected renderer heap and does not force a collection.
+    v8: await ctx.heapUsage?.(),
     ...await js(`({heap:performance.memory?{used:performance.memory.usedJSHeapSize}:null,at:performance.now(),
       actionTraceFrames:window.practicePerformance?.frames.length??null,
       fields:globalThis.__resectionlabEpisode?.consumer.retainedFields??null,resources:window.__episodeHarness.resources??null})`),

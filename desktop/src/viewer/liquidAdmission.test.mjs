@@ -329,7 +329,7 @@ test('a retained dressing is a sheet over its recorded footprint; retrieved ones
   assert.ok(at([7, 7, 7], 1) > .5 && at([7, 7, 7], 0) === 0, 'the patty is its own channel');
 });
 
-test('native wet coats keep the shader across floor changes, replace geometry and release on clear', () => {
+test('native wet coats keep the shader and geometry across floor changes and release on clear', () => {
   const resources = new SurgicalFieldResources();
   const view = {...poolView(1),nativeWorldV1:{},displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[]}};
   const draw = x => {
@@ -340,12 +340,15 @@ test('native wet coats keep the shader across floor changes, replace geometry an
   let releases=0,disposed=0;
   first.material.addEventListener('dispose',()=>releases++);
   first.geometry.addEventListener('dispose',()=>disposed++);
+  const before=first.geometry.attributes.position.array.slice();
   const next = draw(4.2);
   assert.equal(next.material,first.material);
-  assert.notDeepEqual(next.geometry.attributes.position.array,first.geometry.attributes.position.array);
-  assert.equal(disposed,1);
+  assert.equal(next.geometry,first.geometry);
+  assert.notDeepEqual(next.geometry.attributes.position.array,before);
+  assert.equal(disposed,0);
   assert.equal(releases,0);
   resources.clear();
   resources.dispose();
+  assert.equal(disposed,1);
   assert.equal(releases,1);
 });

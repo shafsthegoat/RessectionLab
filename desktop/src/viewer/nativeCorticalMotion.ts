@@ -27,7 +27,14 @@ function neighbours(hidden:Uint32Array,triangles:Uint32Array,{offsets,faces}:Ver
 }
 
 type Wall=Pick<MaterialBandResult,'positions'|'wall'>;
-type Sliver={a:Vector3;b:Vector3;c:Vector3;t:number;limit:number;normal?:Vector3};
+// Sample each corner once per protect call. A tile can survive replacement
+// of the motion field, so use a pass id shared across fields.
+let nextPass=0;
+class Corner extends Vector3 {
+  pass=0;
+  delta=new Vector3();
+}
+type Sliver={a:Corner;b:Corner;c:Corner;t:number;limit:number;normal?:Vector3};
 const constraints=new WeakMap<Float32Array,Sliver[]>();
 /** A nearly collinear triangle can reverse under an arbitrarily small
  * curvature. Record the short altitude and its foot on the long edge. */
@@ -37,10 +44,10 @@ function slivers({positions:p,wall}:Wall){
   const list:Sliver[]=[],points=[new Vector3(),new Vector3(),new Vector3()];
   // Adjacent slivers often use the same corner. Intern by vertex within
   // this immutable tile so protect() samples its displacement just once.
-  const corners=new Map<number,Vector3>();
+  const corners=new Map<number,Corner>();
   const corner=(index:number,point:Vector3)=>{
     let value=corners.get(index);
-    if(!value){value=point.clone();corners.set(index,value);}
+    if(!value){value=new Corner().copy(point);corners.set(index,value);}
     return value;
   };
   const e=new Vector3(),f=new Vector3();
@@ -128,7 +135,7 @@ export class NativeCorticalMotion {
   // Refresh the live vectors in place so cubes and binding lists stay valid.
   private readonly stencils:{value:Vector3;weights:number[];total:number}[]=[];
   update(rows:Record<string,readonly number[]>){
-    this.adjusted.clear();
+    this.pass=++nextPass;
     this.rows=rows;
     for(const {value,weights,total} of this.stencils){
       value.set(0,0,0);
@@ -180,48 +187,81 @@ export class NativeCorticalMotion {
       m[6]+=dz*d.x;m[7]+=dz*d.y;m[8]+=dz*d.z;
     }
   }
-  private readonly adjusted=new Map<number,{p:Vector3;d:Vector3}[]>();
+  private pass=0;
+  private readonly adjusted=new Map<number,{p:Vector3;d:Vector3;pass:number}[]>();
+  private topology:Float32Array[]=[];
+  private edges:Sliver[]=[];
+  private retry:Sliver[]=[];
+  private foot=new Vector3();
+  private bend=new Vector3();
+  private edge=new Vector3();
+  private side=new Vector3();
   correction(x:number,y:number,z:number){
-    const entries=this.adjusted.get(x);
-    if(entries)for(const {p,d} of entries)if(p.y===y&&p.z===z)return d;
+    if(!this.adjusted.size)return;
+    const entries=this.adjusted.get(Math.trunc(x*65536));
+    if(entries)for(let i=0;i<entries.length;i++){
+      const row=entries[i];
+      if(row.pass===this.pass&&row.p.x===x&&row.p.y===y&&row.p.z===z)return row.d;
+    }
+  }
+  private read(p:Corner){
+    const known=this.correction(p.x,p.y,p.z);
+    if(known)return known;
+    if(p.pass!==this.pass){
+      this.sample(p.x,p.y,p.z,p.delta);
+      p.pass=this.pass;
+    }
+    return p.delta;
+  }
+  private adjust(p:Corner){
+    const key=Math.trunc(p.x*65536);
+    let entries=this.adjusted.get(key);
+    if(!entries)this.adjusted.set(key,entries=[]);
+    for(const row of entries)if(row.p.x===p.x&&row.p.y===p.y&&row.p.z===p.z){
+      row.pass=this.pass;
+      return row.d;
+    }
+    const d=new Vector3();
+    entries.push({p,d,pass:this.pass});
+    return d;
   }
   /** Limit transverse motion relative to the long edge only on slivers.
    * Key by rest position, so copies on different tiles cannot separate. */
   protect(parts:Wall[]){
-    let edges=parts.flatMap(slivers);
-    const delta=new Map<Vector3,Vector3>();
-    const read=(p:Vector3)=>{
-      const known=this.correction(p.x,p.y,p.z)??delta.get(p);
-      if(known)return known;
-      const d=new Vector3();
-      this.sample(p.x,p.y,p.z,d);
-      delta.set(p,d);
-      return d;
-    };
-    const foot=new Vector3(),bend=new Vector3(),edge=new Vector3(),side=new Vector3();
+    this.pass=++nextPass;
+    if(this.topology.length!==parts.length||parts.some((p,i)=>p.positions!==this.topology[i])){
+      this.topology=parts.map(p=>p.positions);
+      this.edges=parts.flatMap(slivers);
+      this.adjusted.clear();
+      this.retry=[];
+    }
+    const {foot,bend,edge,side,retry}=this;
+    let edges=this.edges;
     for(let pass=0;pass<12;pass++){
       let count=0;
-      for(const {a,b,c,t,limit,normal} of edges){
-        foot.copy(read(a)).lerp(read(b),t);
-        bend.subVectors(read(c),foot);
+      for(let i=0;i<edges.length;i++){
+        const {a,b,c,t,limit,normal}=edges[i];
+        foot.copy(this.read(a)).lerp(this.read(b),t);
+        bend.subVectors(this.read(c),foot);
         if(bend.lengthSq()<=limit*limit)continue;
         if(normal){
-          edge.subVectors(b,a).add(read(b)).sub(read(a));
-          side.subVectors(c,a).add(read(c)).sub(read(a));
+          edge.subVectors(b,a).add(this.read(b)).sub(this.read(a));
+          side.subVectors(c,a).add(this.read(c)).sub(this.read(a));
           if(edge.cross(side).dot(normal)>0)continue;
         }
-        const d=this.correction(c.x,c.y,c.z)??new Vector3();
-        d.copy(foot).add(bend.setLength(limit*.95));
-        if(!this.correction(c.x,c.y,c.z)){
-          const entries=this.adjusted.get(c.x)??[];
-          entries.push({p:c,d});
-          this.adjusted.set(c.x,entries);
-        }
+        this.adjust(c).copy(foot).add(bend.setLength(limit*.95));
         count++;
       }
       if(!count)break;
-      if(pass===0)edges=edges.filter(({a,b,c})=>this.correction(a.x,a.y,a.z)||
-        this.correction(b.x,b.y,b.z)||this.correction(c.x,c.y,c.z));
+      if(pass===0){
+        let n=0;
+        for(const item of edges){
+          const {a,b,c}=item;
+          if(this.correction(a.x,a.y,a.z)||this.correction(b.x,b.y,b.z)||this.correction(c.x,c.y,c.z))retry[n++]=item;
+        }
+        retry.length=n;
+        edges=retry;
+      }
     }
   }
   private source?:{rest:Float32Array;triangles:Uint32Array};

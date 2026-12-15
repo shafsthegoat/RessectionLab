@@ -344,6 +344,26 @@ test('a stroke-limited shaft keeps every sample and rounds the pinned inner silh
     assert.deepEqual(tile?.[attr],full.nativeUpdate.tiles.get(key)?.[attr]);
 });
 
+test('reusing sliver corners across motion and a cut gives the fresh guarded pose',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const load={};
+  for(let i=0;i<24*16*16;i++)load[i]=[Math.sin(i),Math.cos(i),Math.sin(3*i)];
+  const make=rows=>new NativeCorticalMotion(shape,affine,rows,()=>true);
+  const held=make({});
+  const core=new MaterialBandCore(init);
+  for(const radius of [1.31,1.64]){
+    const band=core.build(request(removal(0,radius)));
+    const parts=[band,...band.nativeUpdate.tiles.values()].filter(Boolean);
+    for(const rows of [load,{},load]){
+      held.update(rows).protect(parts);
+      const fresh=make(rows);
+      fresh.protect(parts);
+      for(const part of parts)assert.deepEqual(held.pose(part),fresh.pose(part));
+    }
+  }
+});
+
 test('under load the patch and every native wall piece share one RAS displacement field',async t=>{
   const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
   const {posePialPatch}=await import('./materialBoundaryDisplay.ts');

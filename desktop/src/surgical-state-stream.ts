@@ -205,18 +205,30 @@ export function applyRecord(held:FieldBuffer|undefined,rec:FieldRecord):FieldBuf
   }
   // KEYED: merge the ascending upserts into the ascending held keys, then drop the deleted keys.
   const oldKeys=held.keys!,oldRows=held.data,up=rec.keys!,rows=rec.data!,del=rec.deleted!;
-  const n=held.rows,keys=new Int32Array(n+up.length),data=typed(spec.dtype,(n+up.length)*w);
+  const n=held.rows;
+  // Bound a malformed advertised count before allocating. An upsert often
+  // replaces almost every key, so n + up.length can be twice the live size.
+  if(rec.rows>n+up.length)fail('record key count');
+  const keys=new Int32Array(rec.rows),data=typed(spec.dtype,rec.rows*w);
   let i=0,j=0,d=0,k=0;
   const deleted=(key:number)=>{while(d<del.length&&del[d]<key)d++;return d<del.length&&del[d]===key;};
   while(i<n||j<up.length){
     const takeUp=j<up.length&&(i>=n||up[j]<=oldKeys[i]);
     const key=takeUp?up[j]:oldKeys[i];
     if(takeUp){if(i<n&&oldKeys[i]===key)i++;}
-    if(!deleted(key)){keys[k]=key;data.set(takeUp?rows.subarray(j*w,(j+1)*w):oldRows.subarray(i*w,(i+1)*w),k*w);k++;}
+    if(!deleted(key)){
+      if(k===rec.rows)fail('record key count');
+      keys[k]=key;
+      // Keep acknowledged bases immutable without allocating a typed view
+      // for every surviving row of the displacement and material tables.
+      const source=takeUp?rows:oldRows,offset=(takeUp?j:i)*w;
+      for(let c=0;c<w;c++)data[k*w+c]=source[offset+c];
+      k++;
+    }
     if(takeUp)j++;else i++;
   }
   if(k!==rec.rows)fail('record key count');
-  held.keys=keys.subarray(0,k);held.data=data.subarray(0,k*w) as Rows;held.rows=k;held.revision=rec.revision;return held;
+  held.keys=keys;held.data=data;held.rows=k;held.revision=rec.revision;return held;
 }
 
 /** One record equal to ``first`` then ``second`` (same field; ``second`` edits ``first``'s revision): union of

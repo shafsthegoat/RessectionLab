@@ -1756,3 +1756,20 @@ ordered pair of loops, with indices relative to the current rings. It
 still samples lighting again. If every drawable row compares equal, the
 worker sends no replacement patch. Changed wall buffers move through the
 transfer list. The worker keeps the comparison data separately.
+
+Sliver protection keeps the current edge list, per-corner working
+vectors and retry list across motion samples. A pass id expires previous
+corrections, including when another field uses a retained tile. Integer
+buckets narrow the search, with exact rest coordinates deciding equality.
+A topology change releases obsolete rows. Native raw signal masks need
+only the presence of an eligible displaced owner to distinguish unknown
+from known, so those tests do not construct residual vectors. The keyed
+decoder allocates exactly the new row count, validating it against the
+merged keys. Earlier acknowledged snapshots remain immutable.
+
+A native liquid update keeps one wet-coat mesh and material. Its draw
+range covers exactly the wet triangles in the original order. Probes,
+seam keys, normals, optical depth and fill weights follow the full-floor
+reference. Growing past capacity replaces the buffers. Inactive position
+rows repeat the first active point so sorting bounds do not include a
+previous pool. Clearing the field releases the allocation.

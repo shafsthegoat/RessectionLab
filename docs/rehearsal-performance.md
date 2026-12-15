@@ -8947,3 +8947,79 @@ did not meet the response target. **FAIL** after two attempts. Keep
 the completed-fence acknowledgement. Further work could put worker
 preparation on an independent preview of the acknowledged base, with
 a byte comparison before reuse, and trace the two clocks at publication.
+
+###### Allocation diagnosis
+
+The session now records DevTools `Runtime.getHeapUsage` at memory samples
+and warmed resets without collecting. Its backing storage and used heap
+are separate from process footprint. A separate diagnostic used allocation
+sampling every 256 KiB including objects collected during the run. Totals
+below are sampled cumulative allocations, not retained memory.
+
+In `alloc` (native, hidden 1440 × 900, 85 s requested a–e, load
+3.32 → 3.16, swap 1901 MiB, indicative, hold not formed, experimental
+submission ack), the renderer working set ranged 1671–2401 MiB. Used
+heap ranged 166–522 MiB and backing storage 705–1241 MiB. The live
+consumer buffers represented just 1.0–4.2 MiB of rows. Sliver protection
+accounted for approximately 3799 MiB plus 973 MiB in its Map insertions.
+The guard rebuilt a displacement map and vectors for every sliver corner
+at every install. The registered-surface pass, effect owner enumeration
+and FIELD overlay also allocated repeatedly. This identifies allocation
+pressure, not the owners of every retained byte.
+
+The first memory change reuses sliver sample vectors and retry storage,
+keeps keyed arrays at their live length and avoids repeated body filtering
+and allocation of unused signal displacements. In `alloc2` (same setup,
+completion ack, load 3.36 → 3.19, swap 1901 MiB, indicative) the sliver
+read site accounted for 278 MiB. Renderer 1746–2426 MiB, used heap
+192–495, backing 706–1047, consumer rows 1.0–3.8. The run reached
+irrigation, where the coating alone accounted for 5169 MiB plus colour
+parsing. The next change probes with scalar coordinates and updates
+a resident draw buffer. The full-floor comparison checks every position,
+normal, colour, cell and the dry case.
+
+For Python Sandbox, two ordinary running screenshots showed different
+times and clearance labels. To remove that ambiguity the hidden harness
+requested Pause at matching ticks in separate builds. Vite read the old
+renderer sources from `29781d37` and the new ones from the primary checkout.
+The Python engine was shown in both controls. The settled operative
+crops at pose 520 / FIELD 521 and pose 640 / FIELD 641 are bit identical
+(0 changed RGB pixels out of 1424 × 1556 each). I inspected
+`stills/python520-1440x900.png` and `stills/python640-1440x900.png`.
+Before load 3.83 → 3.22 (indicative), after 2.75 → 2.75, swap 1901 MiB.
+The first pause missed the requested tick in one build and is excluded.
+
+###### Ten warmed resets with resident coating
+
+Native 1440 × 900, `--reset-cycles 10`, normal collection, no snapshots.
+Load 2.30 → 3.62, swap 1901 MiB throughout (indicative for this table).
+All twelve episodes reported native. Cycle zero is warm-up. Every reset
+returned to the same baseline digest, 600 removed cells, zero removed
+sub-samples and no holds. Total includes the main and utility processes.
+Memory in MiB, measured by process footprint.
+
+| Cycle | Visible ms | Renderer | GPU | Sidecar | Total | Since warm-up |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 739 | 2088 | 1254 | 1147 | 4605.3 | 0.0 |
+| 1 | 693 | 1982 | 1268 | 1168 | 4519.3 | -86.0 |
+| 2 | 683 | 1877 | 1265 | 1181 | 4428.4 | -176.9 |
+| 3 | 727 | 2129 | 1250 | 1203 | 4684.3 | 79.0 |
+| 4 | 709 | 2031 | 1252 | 996 | 4380.3 | -225.0 |
+| 5 | 704 | 1876 | 1262 | 679 | 3924.3 | -681.0 |
+| 6 | 715 | 2196 | 1249 | 701 | 4249.3 | -356.0 |
+| 7 | 711 | 2053 | 1253 | 704 | 4116.3 | -489.0 |
+| 8 | 706 | 1854 | 1263 | 705 | 3930.2 | -675.1 |
+| 9 | 723 | 2155 | 1267 | 707 | 4239.2 | -366.1 |
+| 10 | 715 | 1978 | 1255 | 708 | 4052.2 | -553.1 |
+
+**PASS** on reset latency (maximum 727 ms after warm-up), total growth
+(−553.1 MiB at the tenth reset, peak +79 MiB) and sampled footprint
+(maximum 4684.3 MiB). The renderer alone ended 110 MiB below warm-up.
+The separate working-set slope still **FAILS** at +34.65 MiB/min for
+the renderer over the 112.06 s measured interval. The full programme
+is the longer test of this gate.
+
+Checks after the coating change on the shared checkout (load 3.41 →
+3.87, swap 1901 MiB, indicative): 457 main, 1071 renderer and 812
+viewer tests passed. TypeScript and Vite production build passed. The
+focused physics episode, world and grid suites passed all 69 tests.

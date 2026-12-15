@@ -2328,6 +2328,7 @@ export class VolumeRenderer {
   private planarDeclaration?:string;
   private planarRemainder=new Map<string,THREE.Mesh>();
   private motionView?:SurgicalView;
+  private nativeMoved?:{bodies:object;source:SurgicalView['moved'];filtered:SurgicalView['moved']};
   private motionVolume?:ViewerVolume;
   private scanRemovalView?:SurgicalView;
   private scanRemovalVolume?:ViewerVolume;
@@ -2350,9 +2351,17 @@ export class VolumeRenderer {
     if(view?.operativeExposureV1&&view.moved.length){
       // These retained bodies have their own continuous surfaces. Their
       // raster destinations must not deform or texture neighboring brain.
-      const bodySources=new Set(Object.values(view.operativeExposureV1.bodies).flatMap(body=>body.cells));
-      motion={...view,moved:view.moved.filter(([source])=>!bodySources.has(source))};
+      const bodies=view.operativeExposureV1.bodies,prior=this.nativeMoved;
+      if(view.nativeWorldV1&&prior?.bodies===bodies&&prior.source===view.moved){
+        motion={...view,moved:prior.filtered};
+      }else{
+        const bodySources=new Set(Object.values(bodies).flatMap(body=>body.cells));
+        const filtered=view.moved.filter(([source])=>!bodySources.has(source));
+        if(view.nativeWorldV1)this.nativeMoved={bodies,source:view.moved,filtered};
+        motion={...view,moved:filtered};
+      }
     }
+    if(!view?.nativeWorldV1)this.nativeMoved=undefined;
     const fieldStart=performance.now();
     const field=owner&&motion&&!motion.planarBladeManeuver&&(motion.moved.length||(motion.nativeWorldV1?!!motion.deformation:Object.keys(motion.deformation??{}).length))
       ?new AcceptedSurfaceMotion(motion,owner):null;
