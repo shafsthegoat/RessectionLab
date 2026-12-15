@@ -46,6 +46,7 @@ export interface MaterialBoundaryView {
   /** Native episode only. Already absent at the authored start, so the exposure still owns these openings. */
   nativeBaselineRemoved?: readonly number[];
   nativeCutFront?: 1;
+  nativeGapRows?: 1;
   uncutDistanceQuantumMm?: number;
   schema: string; materialBoundary: string; sceneId: string; shape: Shape3; affine: number[][];
   subSamplesPerAxis: number; wordBits: number; pialDistanceQuantumMm: number; bandMm: number; bandDigest: string;
@@ -226,7 +227,7 @@ export interface BandSurface {
   carvedRegion?: {lo: number[]; hi: number[]};
   stats: {rows: number; shellCells: number; latticePoints: number; vertices: number; wallTriangles: number; patchTriangles: number;
     hiddenTriangles: number; weldTriangles: number; pialLoops: number; wallLoops: number; weldedLoops: number; cappedLoops: number; capTriangles: number; flippedLoops: number;
-    depthQueries: number; carvedSamples: number;
+    depthQueries: number; carvedSamples: number; rimVertices?: number; rimFallbacks?: number;
     /** Drawn pia (source mesh vertices in the band) against the engine's lattice pia (piecewise-linear phi_pia), mm. */
     piaVsField: {n: number; p50: number | null; p95: number | null; max: number | null};
     ms: {lattice: number; wall: number; pia: number; weld: number; head?: number; total: number; march?: number; compact?: number; tissue?: number};
@@ -289,6 +290,8 @@ export interface BandLattice {
   lattice: Lattice; rowOf: ReadonlyMap<number, MaterialBoundaryRow>; half: number;
   pia: Float32Array; uncut: Float32Array; known: Uint8Array; carved: Float32Array; material: Uint8Array; nodeOwner: Int32Array; shade: Float32Array;
   shellCells: number; carvedSamples: number; depthQueries: number;
+  /** Native only. A set byte indicates an explicit distance at the lattice node. */
+  sampled?: Uint8Array;
   /** Ascending base indices of the cubes whose eight nodes are known and whose uncut values change sign (absent:
    * phase (b) visits every cube of the box). */
   cubes?: Int32Array;
@@ -1577,6 +1580,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   // (c) The weld: zipper corresponding pial and wall boundary loops (restriction crossings).
   const wallLoops = directedLoops(wallTris, v => VS[v] === 0);
   const extraFace: number[] = [], extraBary: number[] = [];
+  let rimVertices = 0, rimFallbacks = 0;
   const weldReport: Array<{pial: number; radius: number; wall: number; centreDistance: number; centre: number[]; flipped?: boolean}> = [];
   const firstExtra = VS.length;
   let weldTriangles = 0, welded = 0;
@@ -1634,10 +1638,14 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
           // Differentiate the very same affine piece used in the bisection.
           const fraction = [local[0]-x,local[1]-y,local[2]-z];
           let node = lattice.index(x,y,z);
+          let measured = !!L.sampled?.[node];
           for (const a of [0,1,2].sort((a,b)=>fraction[b]-fraction[a])) {
             nn[a] = uncut[node]-uncut[node+step[a]];
             node += step[a];
+            measured &&= !!L.sampled?.[node];
           }
+          rimVertices++;
+          if (!measured) rimFallbacks++;
         } else for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
         const l = Math.hypot(nn[0], nn[1], nn[2]) || 1;
         VN.push(-1, -1, -1, -1); VW.push(0, 0, 0, 0); VP.push(...rim[i]); VS.push(0); VNor.push(nn[0] / l, nn[1] / l, nn[2] / l);
@@ -1749,6 +1757,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     hidden: Uint32Array.from(hidden), weldReport, carved: {values: carved, size: [sx, sy, sz], origin: latticeOrigin, step: 1 / n},
     stats: {rows: rows.length, shellCells, latticePoints: points, vertices: vertexCount, wallTriangles: wallTris.length / 3,
       patchTriangles: patchTris.length / 3, hiddenTriangles: hidden.length, weldTriangles, pialLoops: piaLoops.length, wallLoops: wallLoops.length,
+      ...(input.nativeFront ? {rimVertices, rimFallbacks} : {}),
       weldedLoops: welded, cappedLoops: 0, capTriangles: 0, flippedLoops: weldReport.filter(w=>w.flipped).length, depthQueries, carvedSamples,
       piaVsField: {n: piaGap.length, p50: percentile(piaGap, .5), p95: percentile(piaGap, .95), max: piaGap.length ? Math.max(...piaGap) : null},
       ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0, march: tMarch - t1, compact: t5 - t4},

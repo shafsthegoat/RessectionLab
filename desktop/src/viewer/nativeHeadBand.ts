@@ -2,7 +2,7 @@
  * source meshes supply only its two anatomical limits and the original faces at the rim.
  * Reuse the cortical band's tetrahedra, gradient normals, triangle subdivision and weld. */
 import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NORMAL_SIGMA, type BandBase, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
-import {cutRegions} from './nativeCutRegions.ts';
+import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
 import type {CutFaceKind} from './sourceCutFace.ts';
 
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
@@ -13,7 +13,7 @@ export interface HeadCut {
   wall: Pick<BandSurface, 'positions' | 'normals' | 'wall' | 'owners'>;
   depth: Float32Array; total: Float32Array;
   patches: {sheet: HeadSheet; patch: BandSurface['patch']; hidden: Uint32Array}[];
-  rims: number; welded: number;
+  rims: number; welded: number; rimVertices:number; rimFallbacks:number;
   /** Outer-surface footprint for trimming the existing planning ink. */
   opening: {axis:number; from:number[]; size:number[]; n:number; removed:Uint8Array};
 }
@@ -99,7 +99,7 @@ function sheetSection(sheet: Sheet, lattice: Lattice, z: number, sign: number, c
 
 /** A scalp cut ends at bone without cutting it. Only the bone band clips both tables. */
 function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: MaterialBoundaryRow[],
-  labels: Set<number>, quantumMm: number): HeadCut | undefined {
+  labels: Set<number>, quantumMm: number, gapRows=false): HeadCut | undefined {
   const topSheet = source.sheets[outer[kind]], lower = inner[kind], bottomSheet = lower && source.sheets[lower];
   if (!topSheet) return;
   const {shape, n, spacingMm, outward} = base, [, sy, sz] = shape;
@@ -107,14 +107,25 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
   const x = (z+1)%3, y = (z+2)%3, sign = Math.sign(outward[z]) || 1;
   const lo = [...shape], hi = [0,0,0], masks = new Map<number, number[]>();
   const fronts = new Map<number, Int8Array>();
+  const gaps = new Map<number,Int8Array[]>();
   for (const row of rows) {
     const [cell,,mask] = row;
+    if (cell<0 && row[4]) {
+      const target=gapCell(cell,shape);
+      if (!labels.has(base.labels[target])) {
+        let values=gaps.get(target);
+        if(!values)gaps.set(target,values=[]);
+        values.push(decodeBase64(row[4]));
+      }
+      continue;
+    }
     if (!labelBoundaryRow(row) && row[4]) fronts.set(cell, decodeBase64(row[4]));
     if (!Array.isArray(mask)) continue;
     masks.set(cell, mask);
     const q = [Math.floor(cell/(sy*sz)), Math.floor(cell/sz)%sy, cell%sz];
     for (let a=0; a<3; a++) { lo[a] = Math.min(lo[a], q[a]); hi[a] = Math.max(hi[a], q[a]); }
   }
+  for(const [cell,values] of gaps)fronts.set(cell,unionFront(values)!);
   const centre = sign*(hi[z]+lo[z])/2;
   // Include empty space between the label and its registered sheet, particularly the assumed dura.
   const margin = [2,2,2]; margin[z] = Math.ceil(5 / spacingMm);
@@ -133,6 +144,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
   const cellStride = [sy*sz,sz,1], bitStride = [n*n,n,1];
   const column = new Int32Array(nz), height = new Float32Array(nz);
   for (let k=0;k<nz;k++) height[k] = sign*lattice.coordinate(k,z);
+  const sampled = new Uint8Array(count);
   const removed = new Uint8Array(nx*ny);
   let carvedSamples = 0;
   for (let i=0;i<nx;i++) for (let j=0;j<ny;j++) {
@@ -143,15 +155,19 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     let first = -1, last = -1;
     for (let k=0;k<nz;k+=n) {
       const c = low[z]+k/n, cell = offset+c*cellStride[z];
-      if (c<0 || c>=shape[z] || !labels.has(base.labels[cell])) continue;
+      if (c<0 || c>=shape[z]) continue;
+      const physical=labels.has(base.labels[cell]);
+      if (!physical && !gaps.has(cell)) continue;
       const mask = masks.get(cell), front = fronts.get(cell);
       for (let l=0;l<n;l++) {
         const q = start+(k+l)*stride[z], s = bit+l*bitStride[z];
-        nodeOwner[q] = cell;
+        if(front)sampled[q]=1;
+        if(physical)nodeOwner[q] = cell;
         const lost = mask && !(mask[s>>>5] & (1 << (s&31)));
         if (lost) carvedSamples++;
         uncut[q] = front ? front[s]*quantumMm : lost ? -half : half;
       }
+      if(!physical)continue;
       if (first<0) first = k;
       last = k+n-1;
     }
@@ -182,7 +198,8 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
         // Copying the nearest value makes the lip follow jumps in the label
         // height. Use the one-sided derivative only where it is measured.
         const step = Math.sign(near-k), behind = from + step*stride[z];
-        if (fronts.has(nodeOwner[from]) && Math.abs(distance)<half*.99 &&
+        if (sampled[q] || gapRows) distance = uncut[q];
+        else if (fronts.has(nodeOwner[from]) && Math.abs(distance)<half*.99 &&
             near+step>=0 && near+step<nz && fronts.has(nodeOwner[behind]) && Math.abs(uncut[behind])<half*.99) {
           const slope = distance-uncut[behind];
           const projected = distance+Math.abs(near-k)*slope;
@@ -204,7 +221,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     for (let i=0;i<count;i++) uncut[i] = uncut[i]<0 ? Math.min(-.08*half,shade[i]) : Math.max(.08*half,shade[i]);
   }
   const now = performance.now();
-  const result = bandSurface({...base, rows, quantumMm, law:fronts.size ? "pia-clipped-v2" : undefined, pial, sourceShell:true, nativeFront:!!fronts.size}, {lattice, uncut, known, pia, nodeOwner, shade, half,
+  const result = bandSurface({...base, rows, quantumMm, law:fronts.size ? "pia-clipped-v2" : undefined, pial, sourceShell:true, nativeFront:!!fronts.size}, {lattice, uncut, known, sampled, pia, nodeOwner, shade, half,
     carvedSamples, material: new Uint8Array(0), carved: new Float32Array(0), rowOf: new Map(), shellCells:0, depthQueries:0}, now, now);
   const {positions, normals, wall, owners, patch, hidden} = result;
   const depth = new Float32Array(owners.length), total = new Float32Array(owners.length);
@@ -241,7 +258,8 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
   add(outer[kind],top.faces,0);
   if (both) add('skullInner',both.faces,top.faces.length);
   const opening = {axis:z, from:[low[x],low[y]], size:[nx,ny], n, removed};
-  return {kind, opening, wall:{positions,normals,wall,owners}, depth,total,patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops};
+  return {kind, opening, wall:{positions,normals,wall,owners}, depth,total,patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
+    rimVertices:result.stats.rimVertices??0,rimFallbacks:result.stats.rimFallbacks??0};
 }
 
 export function buildHeadCuts(base: BandBase, source: HeadSource, regions: {id:number; material:string; name:string}[],
@@ -303,8 +321,10 @@ export class NativeHeadCuts {
   private readonly base:BandBase;
   private readonly source:HeadSource;
   private readonly quantum:number;
+  private readonly gapRows:boolean;
   private readonly held=new Map<string,number[]>();
-  constructor(base:BandBase, source:HeadSource, regions:{id:number;material:string;name:string}[], quantum:number) {
+  constructor(base:BandBase, source:HeadSource, regions:{id:number;material:string;name:string}[], quantum:number, gapRows=false) {
+    this.gapRows=gapRows;
     this.base=base;this.source=source;this.quantum=quantum;
     this.baseline=new Set(source.baseline);
     this.axis=[0,1,2].reduce((a,b)=>Math.abs(base.outward[a])>Math.abs(base.outward[b])?a:b);
@@ -325,7 +345,10 @@ export class NativeHeadCuts {
     const delta=new Map<string,HeadCut|null>();
     if(!this.changed.size)return delta;
     const [,ny,nz]=this.base.shape,axis=this.axis;
-    const column=(c:number)=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz].filter((_,a)=>a!==axis);
+    const column=(key:number)=>{
+      const c=gapCell(key,this.base.shape);
+      return [Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz].filter((_,a)=>a!==axis);
+    };
     const retired=new Set(this.held.keys());
     for(const [kind,labels] of this.layers){
       const cells=[];
@@ -335,7 +358,7 @@ export class NativeHeadCuts {
         retired.delete(id);
         if(prior&&prior.length===keys.length&&keys.every((c,i)=>prior[i]===c&&!this.changed.has(c)))continue;
         const rows=keys.map(c=>this.rows.get(c)!);
-        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum):undefined;
+        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum,this.gapRows):undefined;
         if(result||prior)delta.set(id,result??null);
         this.held.set(id,keys);
       }

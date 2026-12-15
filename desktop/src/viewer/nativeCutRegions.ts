@@ -1,3 +1,17 @@
+/** FIELD 6 distance-only rows use a negative slot key. Several removed labels
+ * may supply the same gap on one sheet. Combine their solids by minimum. */
+export function gapCell(key:number, shape:readonly number[]) {
+  return key < 0 ? (-1-key) % (shape[0]*shape[1]*shape[2]) : key;
+}
+export function unionFront(rows: Iterable<Int8Array>) {
+  let result:Int8Array|undefined;
+  for (const row of rows) {
+    if (!result) result=row.slice();
+    else for (let i=0;i<row.length;i++) result[i]=Math.min(result[i],row[i]);
+  }
+  return result;
+}
+
 /** Closed loops must be zipped as a unit. Group the overlapping clip boxes
  * of a sheet, in source order, leaving distant cuts independent. Merge to
  * a fixed point because a union can itself enclose another box. */

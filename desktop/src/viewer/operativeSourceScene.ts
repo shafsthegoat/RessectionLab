@@ -2993,7 +2993,7 @@ export class OperativeSourceScene {
         'wall',wall.owners,'head');
       cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind);
       piece.mesh.name = 'source-native-wall:'+kind;
-      piece.mesh.userData.rims = {rims,welded};
+      piece.mesh.userData.rims = {rims,welded,rimVertices:cut.rimVertices,rimFallbacks:cut.rimFallbacks};
       piece.mesh.castShadow = false;
       piece.mesh.visible = this.visibility(layer);
       this.headWalls.set(key,{piece,kind,opening});
@@ -3114,7 +3114,7 @@ export class OperativeSourceScene {
     if (mb.inFlight && (reference || !mb.sentRows)) return;
     const nativeFront=!!material.nativeCutFront&&material.subSamplesPerAxis===4;
     if(nativeFront!==!!mb.nativeFront){mb.sentRows=null;mb.nativeFront=nativeFront;}
-    const request: MaterialBandRequest = {nativeFront, get rows(){return material.rows;}, quantumMm: pialDistanceQuantumMm,
+    const request: MaterialBandRequest = {nativeFront, nativeGapRows:!!material.nativeGapRows, get rows(){return material.rows;}, quantumMm: pialDistanceQuantumMm,
       uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
     const delta=nativeBandEdits.get(material);
     let edit: MaterialBandEdit | undefined;
@@ -3143,7 +3143,7 @@ export class OperativeSourceScene {
       reference,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0,
       cortical:view?.episodeDisplay?.corticalRevision!==undefined||!!(nativeFront&&view?.episodeDisplay)});
     mb.backend.build({seq: mb.seq, request, edit, reference});
-    mb.record?.requests.push({rows:material.rows, nativeFront, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
+    mb.record?.requests.push({rows:material.rows, nativeFront, nativeGapRows:!!material.nativeGapRows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
   }
   /** A live state's band, sent to the worker when the state is received, before it is installed (the install waits for
    * the view merge, the React transition and a frame: 50-440 ms on scenario-11). Its result is held until that state
@@ -3268,6 +3268,7 @@ export class OperativeSourceScene {
     const {stats} = result;
     this.materialBandStats = {rows: stats.rows, shellCells: stats.shellCells, vertices: stats.vertices, wallTriangles: stats.wallTriangles,
       patchTriangles: stats.patchTriangles, hiddenTriangles: stats.hiddenTriangles, weldTriangles: stats.weldTriangles, pialLoops: stats.pialLoops,
+      rimVertices: stats.rimVertices ?? 0, rimFallbacks: stats.rimFallbacks ?? 0,
       wallLoops: stats.wallLoops, weldedLoops: stats.weldedLoops, flippedLoops: stats.flippedLoops, carvedSamples: stats.carvedSamples,
       depthQueries: stats.depthQueries, piaVsFieldN: stats.piaVsField.n, piaVsFieldP95Mm: stats.piaVsField.p95 ?? NaN, piaVsFieldMaxMm: stats.piaVsField.max ?? NaN,
       workerMs: stats.ms.total, mainApplyMs: performance.now() - started, updates: (this.materialBandStats?.updates ?? 0) + 1};

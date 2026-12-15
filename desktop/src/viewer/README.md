@@ -133,9 +133,9 @@ mask at rest. A cleared bit in one tissue cannot open a neighbouring layer.
 Python episodes retain the authored seam, flap, kerf and vacancy paths.
 
 [The native head band](nativeHeadBand.ts) uses one signed field per
-tissue. In the prepared grid, a sample outside that label takes the nearest
-sample of the same tissue along the dominant exterior axis, so an uncut
-surface sample stops the opening. Intersections with the source triangles
+tissue. Native gap rows carry the removed label's cut distance through
+the space between label and sheet. Older streams extend the nearest sample
+along the dominant exterior axis. Intersections with the source triangles
 bound the wall between skin and skull or between the two skull tables. Dura
 uses the displayed sheet and its assumed thickness. Interpolation uses the
 local material fraction while preserving each sample's sign, including a
@@ -1143,10 +1143,16 @@ on every uncut byte and both clamps. The scale cancels in an edge's zero crossin
 normalised gradient. Scalp, bone and dura use the declared distance in millimetres at every
 sample, including fully retained cells beside a cut. Their sheet clips and wall march share the
 same field. Rows without a stored distance still have the occupancy fallback. An authored
-opening stays with its exposure. A measured front outside the pial mask still
-locates the intersection. Only unsampled gaps use the inward walk. At the head
-sheets the one-sided slope continues the front across a label gap where both
-distances are within the clamp. A retained surface sample stops the opening.
+opening stays with its exposure. When `nativeGapRows: 1` is declared, the
+[negative FIELD 6 keys](../../../docs/episode-stream-contract.md#1-material-wall-field-record)
+extend the removed label's signed distance through air and other labels.
+Within a sheet's labels the physical row wins. Elsewhere the sheet uses the
+minimum of its extensions, with +127 outside their support. A gap row never
+opens a different tissue. The pial clip, head clips and tetrahedral march all
+use these samples. Older streams retain the inward walk and one-sided head
+extrapolation. The native weld reports `rimVertices` and `rimFallbacks`, the
+number of copied edge vertices and how many lacked an explicit distance at
+any of their tetrahedron's four nodes.
 The wall copies the clipped source edge by face and barycentric weights.
 A reversed source winding reverses the copied loop. If the nearest-step walk gets stuck
 at an indentation, a native retry minimises total squared bridge length over monotone
@@ -1163,8 +1169,8 @@ FIELD 6 upserts and drops with their base digest. Only a worker holding that bas
 directly. A different base, recovery or an audit can still read the full canonical rows. A native
 cortical worker keeps [two-cell tiles](nativeFrontTiles.ts) in rest coordinates. The low sample owns
 each lattice cube. A changed sample invalidates the crossing stencil and its two-node gradient halo.
-A ray through the undrawn gap to the registered pia reads the first material sample, including the
-positive distances on the retained side. Retained tissue stops the ray. The existing six-tetrahedron
+Companion upserts and drops dirty the same stencil at the decoded target cell.
+A legacy ray through the gap stops at the first retained material sample. The existing six-tetrahedron
 march, pial clipping, loop weld, tissue weights and cut transport still apply. The
 [tile and clip tests](materialBoundarySurface.test.mjs) compare edits with fresh builds across a
 seam and an isolated edit, and check the clip through growth and reset.

@@ -16,7 +16,7 @@ export interface MaterialBandInit {
   /** Rest registered pia in voxel coordinates (triangles indexed, the pristine source triangles). */
   pial: {positions: Float32Array; normals: Float32Array; triangles: Uint32Array} | null;
 }
-export interface MaterialBandRequest {nativeFront?:boolean; uncutQuantumMm?: number; rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
+export interface MaterialBandRequest {nativeFront?:boolean; nativeGapRows?:boolean; uncutQuantumMm?: number; rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
 /** Row edits against the rows of the core's last request (`MaterialBandBuilder`), for the band of `digest`. */
 export type MaterialBandEdit = BandEdit & {digest: string};
 export type MaterialBandResult = BandSurface & {nativeUpdate?:NativeUpdate; headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
@@ -75,8 +75,8 @@ export class MaterialBandCore {
     this.head=undefined;
     if(request.nativeFront){
       const base=this.base();
-      this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex);
-      if(this.init.head)this.head=new NativeHeadCuts(base,this.init.head,this.init.regions,request.uncutQuantumMm??request.quantumMm);
+      this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex,request.nativeGapRows);
+      if(this.init.head)this.head=new NativeHeadCuts(base,this.init.head,this.init.regions,request.uncutQuantumMm??request.quantumMm,request.nativeGapRows);
       this.stage({set:request.rows,drop:[],quantumMm:request.quantumMm,digest:request.digest});
       return this.finishNative(request.digest);
     }

@@ -40,8 +40,17 @@ function patchPoint(patch,v){
   return [0,1,2].map(a=>[0,1,2].reduce((s,k)=>s+patch.bary[3*v+k]*positions[3*triangles[3*patch.face[v]+k]+a],0));
 }
 const point=(p,v)=>Array.from(p.subarray(3*v,3*v+3));
-for(const [len,r] of [[0,1.84],[1.66,1.42]])test('native '+(len?'capsule':'sphere')+' intersects the curved sheet on a common rim',t=>{
-  const band=new MaterialBandCore(init).build(request(removal(len,r)));
+for(const gapRows of [false,true])for(const [len,r] of [[0,1.84],[1.66,1.42]])
+  test('native '+(len?'capsule':'sphere')+' intersects the curved sheet on a common rim'+(gapRows?' across a label gap':''),t=>{
+  // Leave a staggered gap of other tissue and empty cells under the drawn
+  // sheet. Only FIELD 6 companion distances describe the opening there.
+  const labels=init.labels.slice();
+  if(gapRows)for(let c=0;c<labels.length;c++)if(c%16>=7+((c>>4)&1))labels[c]=(c>>8)&1?0:6;
+  const rows=removal(len,r).flatMap(row=>{
+    if(labels[row[0]]===7)return [row];
+    return row[4]?[[-1-row[0],7,null,null,row[4]]]:[];
+  });
+  const band=new MaterialBandCore({...init,labels}).build({...request(rows),nativeGapRows:gapRows});
   let lowest=1,count=0;
   for(const part of [band,...band.nativeUpdate.tiles.values()])if(part){
     for(const v of new Set(part.wall)){
@@ -61,6 +70,8 @@ for(const [len,r] of [[0,1.84],[1.66,1.42]])test('native '+(len?'capsule':'spher
   const wallEdge=walls[0].map(v=>point(band.positions,v));
   assert.ok(sheetEdge.length>50);
   assert.equal(wallEdge.length,sheetEdge.length);
+  assert.equal(band.stats.rimVertices,wallEdge.length);
+  assert.equal(band.stats.rimFallbacks,0);
   const gap=Math.max(...sheetEdge.map(p=>Math.min(...wallEdge.map(q=>Math.hypot(...p.map((x,a)=>x-q[a]))))));
   const all=sheetEdge.concat(wallEdge);
   const front=Math.max(...all.map(residual)),surface=Math.max(...all.map(([x,y,z])=>Math.abs(height(x,y)-z)));

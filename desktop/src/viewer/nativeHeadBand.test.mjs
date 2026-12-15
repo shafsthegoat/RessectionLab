@@ -162,6 +162,41 @@ test('the signed distance, including the full cells beyond a bore, clips both sk
   }
 });
 
+test('the native bore and kerf use measured nodes at both skull tables, skin and dura',async t=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const init={...base,regions,pial:null,pialRegions:[],head:{...source,bandMm:2}};
+  const core=new MaterialBandCore(init);
+  const request={nativeFront:true,nativeGapRows:true,quantumMm:quantum,uncutQuantumMm:.5/127,digest:'front'};
+  for(const half of [0,1.18]){
+    const rows=[];
+    for(const [label,lo,hi] of [[1,8,11],[3,4,7],[5,2,2]]){
+      for(let x=2;x<=10;x++)for(let y=3;y<=9;y++)for(let z=lo-2;z<=hi+2;z++){
+        const cell=id(x,y,z),front=new Int8Array(64),mask=[0,0];
+        for(let k=0;k<64;k++){
+          const u=x+(k>>4)/4-.375,v=y+(k>>2&3)/4-.375,w=z+(k&3)/4-.375;
+          const d=Math.hypot(Math.max(0,Math.abs(u-6)-half),v-6-.15*(w-hi))-1.28;
+          if(d>0)mask[k>>5]|=1<<(k&31);
+          front[k]=Math.max(-127,Math.min(127,Math.round(d*254)))||(d>0?1:-1);
+        }
+        if(front.every(x=>x===127))continue;
+        const bytes=Buffer.from(front).toString('base64');
+        if(z>=lo&&z<=hi)rows.push([cell,labels[cell],mask.every(w=>w===-1)?null:mask.map(w=>w>>>0),null,bytes]);
+        else rows.push([-1-cell-label*labels.length,label,null,null,bytes]);
+      }
+    }
+    const result=core.build({...request,rows});
+    assert.equal(result.nativeUpdate.head.size,3);
+    for(const cut of result.nativeUpdate.head.values()){
+      assert.equal(cut.welded,cut.kind==='bone'?2:1);
+      assert.ok(cut.rimVertices>50);
+      assert.equal(cut.rimFallbacks,0);
+      t.diagnostic(JSON.stringify({half,kind:cut.kind,vertices:cut.rimVertices,fallbacks:cut.rimFallbacks}));
+    }
+    const reset=core.apply({...request,set:[],drop:rows.map(r=>r[0])});
+    assert.deepEqual([...reset.nativeUpdate.head.values()],[null,null,null]);
+  }
+});
+
 test('every signed wall and weld normal faces the bore or the round-ended kerf', t=>{
   const q=.5/127;
   for(const [half,r] of [[0,1.53],[1.42,.62]]){

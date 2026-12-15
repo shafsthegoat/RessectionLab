@@ -4,7 +4,7 @@
 import {bandSurface, decodeBase64, emptyBand, openingSteps, Lattice, type BandBase, type BandLattice, type BandSurface,
   type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.ts';
-import {cutRegions} from './nativeCutRegions.ts';
+import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
 import type {HeadCut} from './nativeHeadBand.ts';
 import type {PialDepthIndex} from './pialDepthIndex.ts';
 
@@ -24,6 +24,8 @@ const point=(c:number,[,ny,nz]:readonly number[]):Point=>[Math.floor(c/(ny*nz)),
 
 export class NativeFrontTiles {
   private cells=new Map<number,Cell>();
+  private gaps=new Map<number,Map<number,Int8Array>>();
+  private gapRows:boolean;
   private dirty=new Set<number>();
   private projected=new Map<number,Int8Array>();
   private exteriorPia=new Map<number,Int8Array>();
@@ -36,9 +38,10 @@ export class NativeFrontTiles {
   private base:BandBase;
   private index?:PialDepthIndex;
   private q:number;
-  constructor(base:BandBase,q:number,index?:PialDepthIndex){
+  constructor(base:BandBase,q:number,index?:PialDepthIndex,gapRows=false){
+    this.gapRows=gapRows;
     this.base=base;this.index=index;this.q=q;
-    if(!base.pial)return;
+    if(!base.pial||gapRows)return;
     const {total}=openingSteps(base.spacingMm,N),length=Math.hypot(...base.outward)||1;
     const seen=new Set<string>();
     for(let t=1;t<=total;t++){
@@ -48,7 +51,21 @@ export class NativeFrontTiles {
     }
   }
   private update(cell:number,row?:MaterialBoundaryRow){
-    const old=this.cells.get(cell),[,ny,nz]=this.base.shape;
+    if(cell<0){
+      const target=gapCell(cell,this.base.shape);
+      // An actual brain sample always wins, even when a neighbouring
+      // cortical label contributed a distance in the same cell.
+      if(this.base.brainLabels?.has(this.base.labels[target]))return;
+      let sources=this.gaps.get(target);
+      if(row?.[4]&&this.base.brainLabels?.has(row[1])){
+        if(!sources)this.gaps.set(target,sources=new Map());
+        sources.set(cell,decodeBase64(row[4]));
+      }else if(!sources?.delete(cell))return;
+      if(!sources.size)this.gaps.delete(target);
+      this.affected.add(target);
+      return;
+    }
+    const old=this.cells.get(cell);
     let front:Int8Array|null=null,pia:Int8Array|null=null;
     if(row&&this.base.brainLabels?.has(row[1])){
       if(row[3])pia=decodeBase64(row[3]);
@@ -111,7 +128,7 @@ export class NativeFrontTiles {
     const [nx,ny,nz]=this.base.shape;
     const {exterior}=openingSteps(this.base.spacingMm,N);
     const candidates=new Set(this.affected);
-    for(const cell of this.affected){
+    if(!this.gapRows)for(const cell of this.affected){
       const [x,y,z]=point(cell,this.base.shape);
       for(const [i,j,k] of this.rays){
         for(let a=x-(i+3>>2);a<=x-(i>>2);a++)for(let b=y-(j+3>>2);b<=y-(j>>2);b++)
@@ -125,6 +142,8 @@ export class NativeFrontTiles {
     this.affected.clear();
     for(const cell of candidates){
       const row=this.cells.get(cell);
+      const gap=this.gaps.get(cell);
+      if(gap){this.mark(cell,unionFront(gap.values())!);continue;}
       if(row?.sampled||!this.rays.length||this.drawn(cell)&&!row?.pia){this.mark(cell,row?.front??null);continue;}
       const p=this.restPia(cell),[x,y,z]=point(cell,this.base.shape);
       let front=row?.front?.slice()??null;
@@ -154,6 +173,7 @@ export class NativeFrontTiles {
     const lattice=new Lattice(g0,size,N),count=size[0]*size[1]*size[2];
     const half=this.q*127,uncut=new Float32Array(count).fill(half),pia=new Float32Array(count).fill(-half);
     const nodeOwner=new Int32Array(count).fill(-1),known=new Uint8Array(count).fill(1);
+    const sampled=new Uint8Array(count);
     let carvedSamples=0;
     for(let x=Math.max(0,lo[0]-1);x<Math.min(nx,hi[0]+1);x++)
       for(let y=Math.max(0,lo[1]-1);y<Math.min(ny,hi[1]+1);y++)
@@ -161,11 +181,13 @@ export class NativeFrontTiles {
           const cell=(x*ny+y)*nz+z,row=this.cells.get(cell);
           const inside=this.drawn(cell),d=this.projected.get(cell);
           if(!inside&&!d)continue;
+          const measured=row?.sampled||this.gaps.has(cell);
           const p=inside?row?.pia:this.restPia(cell);
           for(let a=0;a<N;a++)for(let b=0;b<N;b++){
             let i=lattice.index(N*x-g0[0]+a,N*y-g0[1]+b,N*z-g0[2]);
             for(let k=(a*N+b)*N,c=0;c<N;c++,k++,i++){
               nodeOwner[i]=cell;
+              if(measured)sampled[i]=1;
               pia[i]=p?p[k]*this.q:half;
               // Unlike binary occupancy, the distance is defined across the
               // restriction, including samples outside the registered pia.
@@ -173,7 +195,7 @@ export class NativeFrontTiles {
             }
           }
         }
-    return {lattice,half,pia,uncut,known,shade:uncut,nodeOwner,rowOf:new Map(),material:new Uint8Array(0),
+    return {lattice,half,pia,uncut,known,sampled,shade:uncut,nodeOwner,rowOf:new Map(),material:new Uint8Array(0),
       carved:new Float32Array(0),depthQueries:0,carvedSamples,shellCells:0};
   }
   private surface(L:BandLattice,cubes:number[],rim:boolean){
@@ -264,6 +286,8 @@ function joinRims(parts:BandSurface[]){
   result.nativeFront=true;
   let vertices=0,nodes=0,faces=0,hidden=0;
   for(const part of parts){
+    result.stats.rimVertices=(result.stats.rimVertices??0)+(part.stats.rimVertices??0);
+    result.stats.rimFallbacks=(result.stats.rimFallbacks??0)+(part.stats.rimFallbacks??0);
     vertices+=part.owners.length;nodes+=part.nodes.owners.length;
     faces+=part.patch.face.length;hidden+=part.hidden.length;
     for(const key of ['vertices','wallTriangles','patchTriangles','hiddenTriangles','weldTriangles','pialLoops','wallLoops','weldedLoops','flippedLoops'] as const)
