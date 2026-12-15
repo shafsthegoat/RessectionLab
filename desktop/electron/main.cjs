@@ -504,7 +504,8 @@ function bindOperations() {
   // until stopped; its JSON events are 'live' research events and its POSE and FIELD frames the binary stream. Goals,
   // acknowledgements, save and stop are episodeInput messages to its mailbox (never waiting for the engine).
   handle('surgicalEpisode', async (owner,args) => {
-    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream']);
+    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream','sandbox']);
+    if('sandbox' in args&&typeof args.sandbox!=='boolean')throw Error('sandbox must be a boolean');
     if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
     return episodeIpc.run(owner,args);
   },true);

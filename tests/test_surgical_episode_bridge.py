@@ -434,16 +434,21 @@ class Sidecar:
     """The real sidecar entry (``python -m resectionlab.desktop_bridge``) speaking its JSONL protocol, with the
     binary state stream on an inherited pipe, as Electron main runs it."""
 
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, *, world='python'):
         import json
         import os
         import subprocess
         self.json = json
+        env = os.environ.copy()
+        if world is None:
+            env.pop('RESECTIONLAB_SANDBOX_WORLD', None)
+        else:
+            env['RESECTIONLAB_SANDBOX_WORLD'] = world
         self.read_fd, write_fd = os.pipe()
         self.process = subprocess.Popen(
             [sys.executable, '-u', '-m', 'resectionlab.desktop_bridge', '--transfer-dir', str(tmp_path / 'transfer'),
              '--stream-fd', str(write_fd)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            pass_fds=(write_fd,))
+            pass_fds=(write_fd,), env=env)
         os.close(write_fd)
         self.messages, self.frames, self.cond, self.seq = [], [], threading.Condition(), 0
         self.input_seqs = []      # the input seq of each frame's header, in arrival order
@@ -507,6 +512,33 @@ class Sidecar:
         self.send('shutdown')
         self.process.stdin.close()
         self.process.wait(30)
+
+
+@pytest.mark.parametrize('world,sandbox', [(None, True), ('python', True), ('native', True),
+                                           ('native', None), (None, None), ('native', False)])
+def test_only_sandbox_requests_select_the_native_world(thermal, tmp_path, world, sandbox):
+    from resectionlab import physics_world
+    sidecar = Sidecar(tmp_path, world=world)
+    try:
+        identity = sidecar.call('loadCase', path=str(tmp_path / 'parent.ressectionlab'))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                             practiceHistory='selected', steppingRevision=3, worldClockHz=40)
+        args = dict(caseHash=identity, expectedEpisodeId=reply['branchId'], expectedStateId=reply['view']['stateId'],
+                    practiceHistory='selected', stateStream=True)
+        invalid = sidecar.wait(sidecar.send('surgicalEpisode', **args, sandbox=1))
+        assert invalid['error']['code'] == 'INVALID_ARGUMENT'
+        if sandbox is not None:
+            args['sandbox'] = sandbox
+        episode = sidecar.send('surgicalEpisode', **args)
+        sidecar.episode = episode
+        wait_for(lambda: any(e['kind'] == 'started' for e in sidecar.live(episode)))
+        started = next(e for e in sidecar.live(episode) if e['kind'] == 'started')
+        expected = 'native' if sandbox and world != 'python' and physics_world.available() else 'python'
+        assert started.get('engine', 'python') == expected
+        sidecar.call('episodeInput', episodeId=episode, command='stopEpisode', reason='selection test')
+        assert sidecar.wait(episode)['result'].get('engine', 'python') == expected
+    finally:
+        sidecar.close()
 
 
 def test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_request_stops_it_first(thermal, tmp_path):

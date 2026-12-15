@@ -12,6 +12,13 @@ label boundary as the renderer reads them, and the engine functions that produce
 
 These additions use the existing JSON event envelope and binary stream schemas.
 
+Only a Sandbox start sends `sandbox: true` on `surgicalEpisode`. An omitted or false flag
+uses the Python runner even with `RESECTIONLAB_SANDBOX_WORLD=native`; non-booleans are invalid.
+For Sandbox the qualified native build is the default, with `RESECTIONLAB_SANDBOX_WORLD=python`
+as an override. Read `started.engine` (`native`, absent for Python) rather than inferring the
+engine from the request. Native bipolar inputs report `electricalJ` when heat was delivered;
+this measures energy, not successful coagulation.
+
 ### 2. Mailbox sequence
 
 An `episodeInput` result is `{episodeId, accepted, inputSeq}`. An accepted command gets a positive integer sequence scoped to this episode. A request for a missing or stopping episode gets `accepted: false` and `inputSeq: null`. Invalid command arguments still return an error.

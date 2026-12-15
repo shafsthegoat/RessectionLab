@@ -12,7 +12,7 @@ import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import {indexNativeDisplacements,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
 export interface EpisodeApi {
-  surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true}):Promise<EpisodeSummary|null>;
+  surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true;sandbox?:true}):Promise<EpisodeSummary|null>;
   episodeInput(args:{episodeId:string;command:EpisodeCommand['command']}&Record<string,unknown>):Promise<EpisodeInputReceipt>;
   episodeFieldConsumed?(args:{episodeId:string;revision:number}):Promise<boolean>;
   onEvent(callback:(event:{id:string;event:string;live?:Record<string,unknown>})=>void):()=>void;
@@ -90,10 +90,12 @@ export class EpisodeRun {
   paused=false;
   /** A discarded run applies nothing to the display: its remaining FIELD frames are only acknowledged until it ends. */
   discarded=false;
-  constructor(options:{api:EpisodeApi;base:SurgicalView;onView:(view:SurgicalView,pose:AcceptedPose|null)=>void;onPose:(pose:AcceptedPose)=>void;
+  private readonly sandbox:boolean;
+  constructor(options:{api:EpisodeApi;base:SurgicalView;sandbox?:boolean;onView:(view:SurgicalView,pose:AcceptedPose|null)=>void;onPose:(pose:AcceptedPose)=>void;
     onGoal:(event:EpisodeGoalEvent)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
     this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onControl=options.onControl;this.onEffects=options.onEffects;
     this.id=options.id??'surgical-'+crypto.randomUUID();
+    this.sandbox=options.sandbox===true;
     this.measure=options.measure??true;
     this.sender=new EpisodeGoalSender((command,entry)=>this.post(command,entry));
     this.meter=new EpisodeResponseMeter(this.sender,this.base.slots,this.id,this.base.removed.length);
@@ -107,7 +109,8 @@ export class EpisodeRun {
       try{this.frame(frame);}catch(cause){this.protocolError(cause);}
     }));
     try{
-      const summary=await this.api.surgicalEpisode({requestId:this.id,caseHash,expectedStateId,expectedEpisodeId,practiceHistory:'selected',realTime,stateStream:true});
+      const summary=await this.api.surgicalEpisode({requestId:this.id,caseHash,expectedStateId,expectedEpisodeId,practiceHistory:'selected',realTime,stateStream:true,
+        ...(this.sandbox?{sandbox:true as const}:{})});
       this.log.summary=summary;
       if(summary?.status!=='failed'&&this.log.started)this.flush();
       return summary;

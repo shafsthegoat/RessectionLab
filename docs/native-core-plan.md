@@ -15,8 +15,9 @@ build the replacements directly in C++, in the goal's order.
 `python -m resectionlab.build_physics_native`) owns every mutable physical quantity and its own tick thread. Its
 physics translation units include no Python header and reference no Python symbol (checked at build); only the
 binding does. Python posts commands to a mailbox and reads published frames: I/O and thin bindings only. The Python
-engine is unchanged, replays every old recording and stays the Sandbox's engine until the native world covers its
-tools; a Sandbox session runs on one or the other, never both, and no state is mirrored between them.
+engine replays old recordings and runs Rehearse. Sandbox uses the qualified native world by default
+(`RESECTIONLAB_SANDBOX_WORLD=python` for the legacy engine); a session runs on one or the other,
+never both, and no state is mirrored between them.
 
 **One tick.** Commands drained at the tick boundary, hands left then right, then the families in a fixed order, then
 the clock: exactly one period of 1/40 s, never shortened, skipped or rescaled. Pause freezes simulated time, Resume

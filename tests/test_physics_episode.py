@@ -63,14 +63,22 @@ def committed_id(session, identity):
     return session.surgical_sessions[identity][1].state_id
 
 
-def test_the_selector_picks_the_native_runner_only_when_set_and_built(monkeypatch):
+def test_sandbox_defaults_to_a_qualified_native_build(monkeypatch, capsys):
     from resectionlab import physics_episode
     monkeypatch.delenv(physics_episode.SELECTOR, raising=False)
-    assert physics_episode.selected() is False
+    assert physics_episode.selected() is True
     monkeypatch.setenv(physics_episode.SELECTOR, 'native')
     assert physics_episode.selected() is physics_world.available()
     monkeypatch.setenv(physics_episode.SELECTOR, 'python')
     assert physics_episode.selected() is False
+    monkeypatch.delenv(physics_episode.SELECTOR)
+    monkeypatch.setattr(physics_episode, '_warned', [])
+    monkeypatch.setattr(physics_world, 'available', lambda: False)
+    monkeypatch.setattr(physics_world, 'unavailable_reason', lambda: 'sources changed since the build')
+    assert not physics_episode.selected()
+    monkeypatch.setenv(physics_episode.SELECTOR, 'native')
+    assert not physics_episode.selected()
+    assert capsys.readouterr().err.count('Python engine runs the Sandbox: sources changed since the build') == 1
 
 
 def test_started_carries_every_key_the_python_episode_sends_but_the_material_wall(thermal):

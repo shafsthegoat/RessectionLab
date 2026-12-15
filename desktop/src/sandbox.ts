@@ -128,20 +128,21 @@ export const exitReady = (watch: ExitWatch, now: number, lastInputAt: number) =>
 
 export type SandboxRun = 'starting' | 'running' | 'pausing' | 'paused' | 'resetting' | 'ending' | 'failed';
 
-/** The status line: only whether the session is running or paused, the session clock and, when it is true, that the
- * engine is slower than real time. What a hand just did is shown on its own card (HandNotes). */
+/** Name the actual engine only after the sidecar has answered. The legacy started event has no engine tag. */
 export function sandboxStatus(state: {episode: {paused?: boolean; behind: boolean; simulatedS?: number | null} | null; intent: 'run' | 'paused';
+  started?: Record<string,unknown> | null;
   pausing: boolean; resetting: boolean; ending: boolean; clockS?: number | null; fault?: boolean}): {run: SandboxRun; text: string; clock: string | null} {
   const e = state.episode;
+  const engine = !state.started ? '' : state.started.engine === 'native' ? ' · C++ engine' : ' · Python engine';
   const seconds = state.clockS !== undefined ? state.clockS : e?.simulatedS;
   const clock = seconds != null && Number.isFinite(seconds) ? sandboxClockText(seconds) : null;
   if (state.ending) return {run: 'ending', text: 'Ending…', clock};
   if (state.resetting) return {run: 'resetting', text: 'Resetting…', clock: null};
   if (state.fault) return {run: 'failed', text: 'Stopped', clock};
-  if (e?.paused) return {run: 'paused', text: 'Paused', clock};
+  if (e?.paused) return {run: 'paused', text: 'Paused' + engine, clock};
   if (state.pausing) return {run: 'pausing', text: 'Pausing…', clock};
   if (!e) return state.intent === 'paused' ? {run: 'paused', text: 'Paused', clock} : {run: 'starting', text: 'Starting…', clock};
-  return {run: 'running', text: e.behind ? 'Running · slower than real time' : 'Running · real time', clock};
+  return {run: 'running', text: (e.behind ? 'Running · slower than real time' : 'Running · real time') + engine, clock};
 }
 
 /** The Sandbox clock of one session. Its origin is the engine's cumulative clock at the prepared start: the first pose of the

@@ -46,6 +46,8 @@ test('the status line follows the engine state and is honest about time',()=>{
   const status=(episode,over={})=>sandboxStatus({episode,intent:'run',pausing:false,resetting:false,ending:false,...over});
   assert.deepEqual(status(null),{run:'starting',text:'Starting…',clock:null});
   assert.equal(status({paused:false,behind:false,simulatedS:12.34}).text,'Running · real time');
+  assert.equal(status({behind:false},{started:{}}).text,'Running · real time · Python engine');
+  assert.equal(status({paused:true,behind:false},{started:{engine:'native'}}).text,'Paused · C++ engine');
   assert.equal(status({paused:false,behind:false,simulatedS:12.34}).clock,'12.3 s simulated');
   assert.equal(status({paused:false,behind:true,simulatedS:1}).text,'Running · slower than real time');
   assert.equal(status({paused:true,behind:false,simulatedS:3}).run,'paused');

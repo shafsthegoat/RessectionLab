@@ -2433,7 +2433,10 @@ class BridgeRuntime:
                 if operation == "surgicalEpisode":
                     from .surgical_live_loop import EpisodeRunner
                     _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "practiceHistory", "realTime",
-                                        "maxWallSeconds", "stateStream"})
+                                        "maxWallSeconds", "stateStream", "sandbox"})
+                    sandbox = copied_args.pop("sandbox", False)
+                    if type(sandbox) is not bool:
+                        raise BridgeError("INVALID_ARGUMENT", "sandbox must be a boolean")
                     if "stateStream" in copied_args and (copied_args["stateStream"] is not True or self.stream is None):
                         raise BridgeError("INVALID_ARGUMENT", "The binary state stream is unavailable")
                     if copied_args.get("practiceHistory") != "selected" or not isinstance(copied_args.get("expectedEpisodeId"), str):
@@ -2441,10 +2444,9 @@ class BridgeRuntime:
                     if "realTime" in copied_args and type(copied_args["realTime"]) is not bool:
                         raise BridgeError("INVALID_ARGUMENT", "realTime must be a boolean")
                     try:
-                        # RESECTIONLAB_SANDBOX_WORLD=native runs the episode on the resident native physics world
-                        # (physics_episode.py) when its build qualifies; otherwise the Python engine, as always.
+                        # The very same practice state can be opened in Rehearse. Only Sandbox opts into this choice.
                         from .physics_episode import NativeEpisodeRunner, selected
-                        episode_runner = (NativeEpisodeRunner if selected() else EpisodeRunner)(
+                        episode_runner = (NativeEpisodeRunner if sandbox and selected() else EpisodeRunner)(
                             request_id, real_time=copied_args.get("realTime", True),
                             max_wall_seconds=copied_args.get("maxWallSeconds", 3600.))
                     except ValueError as exc:

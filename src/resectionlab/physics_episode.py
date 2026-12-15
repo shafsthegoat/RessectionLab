@@ -2,8 +2,8 @@
 
 ``surgical_live_loop.EpisodeRunner`` ticks the Python engine; this runner has the same sidecar interface (``post``,
 ``stop``, ``wait_finished``, ``run``) and the same stream contract (docs/episode-stream-contract.md) but the physics
-is the native world's own tick thread, which never runs Python. The sidecar selects it with
-``RESECTIONLAB_SANDBOX_WORLD=native`` when ``physics_world.available()``; otherwise nothing changes. A session runs on
+is the native world's own tick thread, which never runs Python. The sidecar selects it for Sandbox starts
+when ``physics_world.available()`` unless ``RESECTIONLAB_SANDBOX_WORLD=python``. A session runs on
 one engine or the other, never both, and no physical state is mirrored between them:
 
 * the native world is built once from the session's committed practice engine (its scene, hands and tool catalogue);
@@ -78,17 +78,14 @@ _warned = []
 
 
 def selected():
-    """Whether the sidecar runs its Sandbox episodes on the native world (the selector is set and the build qualifies).
-
-    With the selector set and no qualified build the Python engine runs, as without the selector; the reason goes once to
-    stderr (the sidecar's log), because a measurement must not mistake one engine for the other."""
-    if os.environ.get(SELECTOR) != 'native':
+    """Sandbox only. A missing or stale build is visible in status and logged once per sidecar."""
+    if os.environ.get(SELECTOR) == 'python':
         return False
     if physics_world.available():
         return True
     if not _warned:
         _warned.append(True)
-        print(f'{SELECTOR}=native ignored, the Python engine runs the Sandbox: {physics_world.unavailable_reason()}',
+        print(f'Native physics unavailable, the Python engine runs the Sandbox: {physics_world.unavailable_reason()}',
               file=sys.stderr, flush=True)
     return False
 
