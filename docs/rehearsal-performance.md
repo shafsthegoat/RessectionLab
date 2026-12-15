@@ -7629,6 +7629,51 @@ desktop's *renderer did not consume an episode FIELD*), no hold formed (the retr
 load 8.9), input p95 727 ms, resets 0.9 to 1.1 s, g failed as in N2. What remains above budget: cutting ticks (3–4 contact rounds, the
 soft solve 9–14 ms with the suction tube or the CUSA's 1,000–2,000 unmerged rows) and the first seconds of a placed hold.
 
+##### Over-budget ticks, S6 (December 15)
+
+`scripts/native_tick_trace.py RUN --out R.json --replay --repeat 3`, four workers, default linear law.
+Use S4's `s3/recordings/workload` (the two app captures in `s4/recordings` already differ in C1),
+`s5/recordings/t1440-a` and A4 full1050 episode `d816655b` on the owner's drive. The
+[gate table](current-status.md#sandbox-december-13-2026) uses the median-p95 pass of each triple,
+so every count and excess can be traced to the same ticks. In `s6/before/`, `classified.json`
+joins the family, region, round and contact reports to a separate timer build by recording and tick.
+On the 350 slow unheld cuts with a topology change and no install, V-cycles took 2,758 of 3,770 ms
+of CG (probe loads 2.94, 3.98, 4.42). Later rounds already start from the preceding solution.
+
+At A4 tick 938 the retractor advanced 0.26 mm yet the stiff sweep took 705 substeps and gathered
+69,353 samples. `f8bdb89e` shares a half-millimetre candidate skin within that hand's sweep, invalidated
+by endpoint travel; each chunk recomputes its exact mask in order. First burst (ticks 921–960,
+over 100 substeps): stiff median 101.05 → 29.85 ms at loads 3.67 → 4.08. `34cdec73` schedules
+products with at least 4,096 blocks in 64-row tasks, including coarse levels formerly serial below
+600 nodes. Reduction order and convergence tests stay fixed. Select the old paths independently with
+`RESECTIONLAB_REFERENCE_PATHS=contact-fresh-sweep,soft-serial-coarse-products`.
+
+Ticks over 25 ms / summed excess ms (rounded independently). Installs take precedence, then the
+trace situation; edit means a region reported topology change. Stage assigns the excess to the
+largest family then its largest measured part, not a counterfactual saving. No fluid-dominant ticks.
+Loads (cut, programme, app): 3.86/3.81/3.67 → 3.67/4.09/4.08 → 3.42/4.59/3.16.
+
+| Situation | Baseline | Sweep | Products | Main stage |
+| --- | ---: | ---: | ---: | --- |
+| Moving without soft rows | 100/4154 | 96/1106 | 88/1020 | Stiff sweep |
+| Cut, edit | 350/2153 | 344/2158 | 321/1847 | CG, cutting |
+| Region install | 48/1318 | 48/1169 | 47/1019 | CG |
+| Hold + cut, edit | 46/368 | 45/371 | 42/332 | CG |
+| Hold + free motion | 27/260 | 17/206 | 17/172 | CG |
+| Still, no hold | 5/242 | 3/39 | 3/38 | Stiff sweep, other soft |
+| Hold alone | 15/148 | 12/96 | 12/73 | CG |
+| Hold + indent | 8/55 | 7/21 | 6/17 | CG |
+| Indent | 6/52 | 6/53 | 5/39 | CG |
+| Hold + cut, no edit | 14/38 | 13/39 | 14/33 | CG, cutting |
+| Cut, no edit | 6/19 | 7/22 | 4/14 | CG |
+| Total | 625/8807 | 598/5278 | 559/4603 | Stiff sweep → CG |
+
+Over-budget counts by recording: 39/348/238 → 38/327/233 → 32/314/213. All 27 digests match.
+Summed component iterations / region rounds remain 27,260/1,699, 140,053/7,929 and 171,520/5,999.
+On the same 772 unheld edited cuts without installation, total CG time was 6,495 → 6,473 → 6,044 ms.
+The remaining costs include repeated clearance probes within each sweep and V-cycles on changing
+pressure sets. Replay excludes desktop contention; the live rate and tick gates remain FAIL.
+
 ##### Native frame delivery, A2 (December 14)
 
 With `RESSECTIONLAB_EPISODE_LATENCY=1`, the [stream record](episode-stream-contract.md#preparation-and-reader-backpressure)
