@@ -961,7 +961,8 @@ def test_rotation_consistency_in_tension_and_legacy_restore():
                 assert soft.parameters['lawRevision'] == revision
         return peak, extra, world.digest()
 
-    assert pull((1, 1, 1), 2, 1)[:2] == (0., 0)
+    for revision in (1, 2):
+        assert pull((1, 1, 1), revision, 1)[:2] == (0., 0)
     size = (29, 12, 2)
     assert pull(size, 1, 2)[0] > .1
     peak, extra, digest = pull(size, 2, 1)
@@ -994,3 +995,42 @@ def test_tensile_tear_without_tool_is_a_single_plane_and_unloads_after_split():
     world.restore(before)
     tick(world, 2)
     assert world.digest() == digest
+
+
+def test_reduced_gauge_necks_and_tears_at_the_local_material_limit():
+    """A 2 mm gauge between 6 mm shoulders concentrates the tensile strain without any hand."""
+    size = (12, 6, 2)
+    margin = 4
+
+    def narrow(labels):
+        # Four cells along the gauge, two across and two through.
+        gauge = labels[margin + 4:margin + 8, margin:margin + 6, :]
+        gauge[:, :2, :] = gauge[:, 4:, :] = 0
+
+    world, soft = coupon(size, cells_per_element=1, nu=.45, margin=margin, extra_labels=narrow)
+    soft.set_parameters({'lawRevision': 3})
+    declare_all(soft, size)
+    soft.set_dirichlet('brain', 1, *face_box(size, 0, 0), (0., 0., 0.))
+    moving = face_box(size, 0, 1)
+    limit = soft.region_input('brain')['tensileTearStrain']
+    for step in range(1, 251):
+        nominal = .001 * step
+        soft.set_dirichlet('brain', 2, *moving, (nominal * size[0], 0., 0.))
+        world.tick()
+        report = soft.report('brain')
+        assert report['converged']
+        strain = soft.strains('brain')['tensile'].max()
+        tears = world.cutting.ledger()['lacerated']
+        if tears:
+            break
+        assert strain <= limit
+    assert nominal < limit < strain < limit + .002
+    points = np.array([[6., 2., 1.], [6., 4., 1.], [2., 0., 1.], [2., 6., 1.]])
+    y = soft.displacement_at('brain', points)[:, 1]
+    assert (y[0] - y[1]) / 2 > (y[2] - y[3]) / 6 > 0.
+    assert len(tears) == 4 and set(tears.values()) == {8}
+    ijk = np.array(np.unravel_index(list(tears), np.array(size) + 2 * margin)) - margin
+    assert len(set(ijk[0])) == 1 and 4 <= ijk[0, 0] < 8
+    world.tick()
+    assert world.cutting.ledger()['lacerated'] == tears
+    assert abs(soft.report('brain')['dirichlet'][2][0]) < .01 * report['dirichlet'][2][0]
