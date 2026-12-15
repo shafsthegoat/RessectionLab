@@ -737,6 +737,9 @@ def coalesce(first, second):
 
 
 # --- transport ------------------------------------------------------------------------------------------------
+_NATIVE_UNTRACED = object()
+
+
 class StreamWriter:
     """Writes frames to one binary file descriptor from its own thread; the simulation thread only enqueues.
 
@@ -771,11 +774,14 @@ class StreamWriter:
                 return pending.pop(next(iter(pending)))
 
         def offer(kind, data):
+            # Only a traced native episode exports pipe rows at END. Ordinary
+            # live-loop writers still need their per-kind timing reports.
             if kind not in (POSE, FIELD):
-                self.put(kind, data)
+                sample = (self.clock(), self._queue.qsize()) if self._trace else _NATIVE_UNTRACED
+                self._queue.put((kind, data, None, sample))
                 return
             with lock:
-                sample = (self.clock(), len(pending)) if self._trace else None
+                sample = (self.clock(), len(pending)) if self._trace else _NATIVE_UNTRACED
                 if kind in pending:
                     del pending[kind]
                     coalesced['pose' if kind == POSE else 'field'] += 1
@@ -810,12 +816,14 @@ class StreamWriter:
                 view = memoryview(data)
                 while view:
                     view = view[os.write(self.fd, view):]
-                self.stats.append({'kind': kind, 'bytes': len(data), 'encodeMs': (encoded - started) * 1000,
-                                   'writeMs': (self.clock() - encoded) * 1000})
-                if sample is not None:
-                    queued, depth = sample
-                    self.stats[-1].update(depth=depth, queueMs=(started - queued) * 1000.,
-                                          revision=struct.unpack_from('<I', data, 12)[0] if len(data) >= 16 else None)
+                if sample is not _NATIVE_UNTRACED:
+                    row = {'kind': kind, 'bytes': len(data), 'encodeMs': (encoded - started) * 1000,
+                           'writeMs': (self.clock() - encoded) * 1000}
+                    if sample is not None:
+                        queued, depth = sample
+                        row.update(depth=depth, queueMs=(started - queued) * 1000.,
+                                   revision=struct.unpack_from('<I', data, 12)[0] if len(data) >= 16 else None)
+                    self.stats.append(row)
                 if on_written is not None:
                     on_written(len(data))
             except Exception as error:  # noqa: BLE001 - reported once; the loop ends its stream

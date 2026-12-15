@@ -278,6 +278,10 @@ native lanes. `RESECTIONLAB_NATIVE_UNIT_WINDOW` selects the credit count (defaul
   The terminal full-state difference uses the last sent base and the
   existing final FIELD followed by END. It needs no install credit.
   Discarding the episode retires its entire lane.
+* Native pipe timing rows are collected only with
+  `RESSECTIONLAB_EPISODE_LATENCY=1`. END still reports every traced write.
+  Untraced native writes keep no per-frame timing history. See the
+  [writer measurement](rehearsal-performance.md#native-session-memory-m1-december-15).
 
 #### Presented hand and depth evidence (A7)
 

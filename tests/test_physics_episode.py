@@ -912,6 +912,31 @@ def test_irrigating_adds_liquid_to_the_ledger_a_view_reads(tmp_path):
         session.close()
 
 
+def test_native_untraced_writer_retains_no_per_unit_history(monkeypatch):
+    import os
+
+    monkeypatch.delenv('RESSECTIONLAB_EPISODE_LATENCY', raising=False)
+    read, write = os.pipe()
+    writer = stream.StreamWriter(write)
+    try:
+        send, _ = writer.native_delivery()
+        for _ in range(100):
+            send(stream.UNIT, b'u')
+        send(stream.FIELD, b'f')
+        send(stream.END, b'e')
+        writer.flush()
+        assert writer.failure is None
+        assert os.read(read, 1024) == b'u' * 100 + b'fe'
+        assert writer.stats == []
+        writer.put(stream.POSE, b'p')  # a subsequent ordinary loop still reports its timings
+        writer.flush()
+        assert [r['kind'] for r in writer.stats] == [stream.POSE]
+    finally:
+        writer.close()
+        os.close(read)
+        os.close(write)
+
+
 def test_native_stalled_writer_holds_one_successor_per_lane_and_drains_before_end(monkeypatch):
     import os
 

@@ -10392,3 +10392,24 @@ and 3.94 / 4014 for TypeScript and the production build. The 76 tests
 in `test_physics_episode.py`, `test_physics_world.py` and
 `test_physics_grid.py` passed at load 2.74 → 3.78, swap 4006 MiB.
 All test environments are indicative.
+
+##### Native session memory (M1, December 15)
+
+**Sidecar writer.** The normal native pipe accumulated one Python dictionary per
+frame until END. Only a traced native episode uses that history. Send 16,800
+64-byte UNITs through `StreamWriter.native_delivery` to the null device,
+flushing every 400. Count the list, dictionaries and numeric payloads with
+`sys.getsizeof`, excluding shared keys, kind, depth and length. Load 6.66
+before and 6.13 → 6.04 after, swap 4640 MiB throughout, indicative.
+
+| Writer history | Start bytes | End bytes | MiB/min at 40 Hz | Scales with |
+| --- | ---: | ---: | ---: | --- |
+| Untraced, before | 56 | 4,034,232 | 0.55 | Units |
+| Untraced, after | 56 | 56 | 0 | Constant |
+| Latency trace, both | 56 | 6,386,232 | 0.87 | Units |
+
+The writer now skips unused native samples. The latency trace still gets all
+16,800 rows and ordinary live-loop timing reports remain available. This
+small allocation cannot explain the lead's sidecar RSS slope. App runs with
+`RESSECTIONLAB_EPISODE_LATENCY=1` include its full cost even with native
+recording off. See `tests/test_physics_episode.py -k writer`.
