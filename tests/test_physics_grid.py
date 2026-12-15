@@ -7,11 +7,15 @@ the extension is not built (``python -m resectionlab.build_physics_native``).
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -252,6 +256,74 @@ def test_gap_distances_cross_empty_and_other_label_without_cutting_them(end):
     assert not _apply(fields, pub.take())['materialBoundaryV1']
     world.restore(saved)
     assert _wall_dict(grid) == wall and world.snapshot() == saved
+
+
+def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
+    from resectionlab import physics_episode, surgical_state_stream as stream
+    from resectionlab.surgical_live_loop import EpisodeConsumer, FieldPublisher
+
+    labels = np.ones((15, 14, 12), np.uint16)
+    labels[7:] = 2
+    labels[:, :, 6:] = 0
+    labels[:, :, 8:] = 3
+    regions = [dict(id=1, name='Cortex', material='soft_tissue'), dict(id=2, name='Tumour', material='tumor'),
+               dict(id=3, name='Skull', material='bone')]
+    scene = native.Scene(labels, np.eye(4), regions, [], _material(
+        piaCells=np.array([812], np.int64), piaValues=np.full((1, 64), 31, np.int8),
+        startEmptied=np.empty(0, np.int64)))
+    world, pub = native.World(scene), native.Publication()
+    start = world.snapshot()
+    fields = physics_episode.NativeFields(SimpleNamespace(labels=labels, regions=regions))
+    publisher, consumer = FieldPublisher(), EpisodeConsumer()
+    frames, old = [], {}
+
+    def body(record):
+        section = stream._record_section(record)
+        return base64.b64encode(section[16:16+int.from_bytes(section[4:8], 'little')]).decode()
+
+    # Overlapping, then crossing cuts. The second donor cannot erase a nearer first donor.
+    for revision, (a, b, radius) in enumerate([(5, 5, 2.42), (8, 8, 2.35), (4, 10, 1.9), (0, 0, 0)], 1):
+        if radius:
+            y = 8 if a != b else 7
+            world.grid.clear_solid(dict(kind='capsule', a=[a, y, 5.2], b=[b, y, 5.2], radius=radius),
+                                   ['soft_tissue', 'tumor'])
+        else:
+            world.restore(start)
+        world.publish(pub, revision, revision == 1)
+        for delta in pub.take():
+            if fields.take(delta) == stream.WALL:
+                publisher.current[stream.WALL] = (revision, fields.buffer(stream.WALL), None)
+        base, records = publisher.records(revision)
+        payload = physics_episode._field_payload(revision, base, records, {}, False, None)
+        assert consumer.take(payload) == revision
+        publisher.ack(revision)
+        keys, rows = consumer.buffers[stream.WALL][1]
+        full_keys, full_rows = world.grid.wall_rows()
+        assert np.array_equal(rows[keys >= 0], full_rows[full_keys >= 0])
+        if radius:
+            assert 0 < (keys < 0).sum() < (full_keys < 0).sum()
+        else:
+            assert not len(keys)
+        for key, row in zip(keys[keys < 0], rows[keys < 0]):
+            cell = (-1-int(key)) % labels.size
+            assert labels.flat[cell] in (0, 3)
+            donors = (full_keys < 0) & ((-1-full_keys) % labels.size == cell)
+            expected = full_rows[donors, 19:].view(np.int8).min(axis=0)
+            np.testing.assert_array_equal(row[19:].view(np.int8), expected)
+        record, = records
+        assert record['packedWall']
+        current = {k: r.tobytes() for k, r in zip(keys, rows)}
+        if old:
+            assert record['op'] == stream.KEYED
+            assert set(record['keys']) == {k for k, r in current.items() if old.get(k) != r}
+        old = current
+        frames.append([body(stream.record(stream.WALL, revision, (full_keys, full_rows))), body(record)])
+    # The desktop reader must produce the same installed meshes as the unreduced rows.
+    node = shutil.which('node')
+    if node:
+        subprocess.run([node, '--experimental-strip-types', 'desktop/src/viewer/nativeWallCrossStack.mjs'],
+                       input=json.dumps(dict(labels=labels.ravel().tolist(), shape=labels.shape, regions=regions,
+                                             frames=frames)), text=True, cwd=ROOT, check=True)
 
 
 def test_pre_gap_grid_archives_load_without_companions():

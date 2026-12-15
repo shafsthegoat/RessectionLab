@@ -171,15 +171,30 @@ The mask still decides occupancy, contact and accounting. This declaration makes
 claim. An edit can dirty neighbouring wall rows without changing their masks or physical journals.
 
 **Native gap rows.** With `nativeGapRows: 1`, negative FIELD 6 keys are distance-only
-companions. The target cell is `(-1 - key) % (nx * ny * nz)`. Different slots at the same
-cell distinguish overlapping extensions. Bits 0–15 identify the removed label that supplies
-the distance, bits 16 and 17 are set (no mask or pia), and words 19–34 carry that label's
-signed cut bytes. Only nonnegative keys describe physical material. The grid samples across
-other labels and empty space within the opening probe's reach (4 mm or the declared band,
-whichever is greater, rounded up per axis). An all-positive clamp needs no row. Each
-extension follows its donor's deformation and never enters the stroke limit or contact.
-Archive v3 saves these rows in key order. Restore replaces the table and republishes FULL.
-Reset to an uncut start therefore drops every extension.
+companions. The target cell is `(-1 - key) % (nx * ny * nz)`. Only nonnegative keys
+describe physical material. Archive v3 keeps each label's distances through other labels and
+empty space within 4 mm or the band radius of lost samples, whichever is greater, rounded up
+per axis. A uniformly positive clamp needs no row. These extensions never enter contact or
+the stroke limit. Restore replaces the table and republishes FULL to the episode.
+
+The native episode projects these rows before comparing with the acknowledged FIELD. A
+target already in the same sheet reads its own physical row. At other targets only the
+minimum signed byte per sample across the sheet's donors is used. A vessel can be cut but
+does not extend a cortical opening. One slot per target and sheet suffices, with keys
+`-1 - target - slot * cellCount` for scalp, bone, dura and pia (slots 0–3). Bits 0–15 hold a
+representative sheet label for routing only. Bits 16 and 17 are set and words 19–34 hold the
+minimum. Older per-label companions decode through the same union. Monotone deltas include
+prior minima until the next grid FULL. A reset to an uncut start drops every extension.
+
+**Sparse native wall records.** For the native 35-word mask only, bit 7 of the record op
+modifies FULL or KEYED. Keys and their padding are unchanged. The data starts with all
+word-zero flags in row order, then three blocks in order (mask, pia, uncut). Within a block,
+concatenate the words of just the present rows in key order, without padding. Each null flag
+omits its block for that row. Wire-only bit 19 omits an uncut block of all −127, mutually
+exclusive with bit 18. Strip bit 19 and restore the canonical words before applying the
+record. KEYED deletions follow the data as usual. After a base is acknowledged even large
+updates send only changed keys. A recovery FULL remains self-contained. Python-engine
+records retain their original encoding.
 
 For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.
 

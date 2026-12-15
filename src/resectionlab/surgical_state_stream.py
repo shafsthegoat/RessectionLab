@@ -354,6 +354,24 @@ def _runs(index):
     return np.column_stack((index[starts], ends - starts)).astype('<u4')
 
 
+class NativeWallBuffer(tuple):
+    """Canonical (keys, rows) with native-only sparse transmission on the binary lane."""
+
+
+_PACKED_WALL = 0x80  # op modifier, material-mask-v1 at n=4 only
+_WALL_BLOCKS = ((1 << 16, 1, 3), (1 << 17, 3, 19), (3 << 18, 19, 35))
+
+
+def _packed_wall(rows):
+    """Flag column followed by each non-null block in row order. Omit uniform negative clamps too."""
+    flags = rows[:, 0].copy()
+    flags[np.all(rows[:, 19:] == 0x81818181, axis=1)] |= 1 << 19
+    blocks = [flags.tobytes()]
+    for skip, lo, hi in _WALL_BLOCKS:
+        blocks.append(rows[(flags & skip) == 0, lo:hi].tobytes())
+    return b''.join(blocks)
+
+
 def record(field, revision, buffer, held=None):
     """The record turning ``held`` ((revision, buffer) or None) into ``buffer``: (op, base, ranges/keys, data)."""
     name, kind, dtype, width = TYPED[field]
@@ -363,6 +381,9 @@ def record(field, revision, buffer, held=None):
         if width not in _WALL_WIDTHS:
             raise ValueError('STATE_STREAM_INVALID: wall record width')
     dimensions = {'width': width} if variable else {}
+    packed = field == WALL and width == 35 and isinstance(buffer, NativeWallBuffer)
+    if packed:
+        dimensions['packedWall'] = True
     if held is None or (variable and held[1][1].shape[1] != width):
         return {'field': field, 'op': FULL, 'revision': revision, 'base': 0, 'buffer': buffer, **dimensions}
     base_revision, old = held
@@ -382,7 +403,7 @@ def record(field, revision, buffer, held=None):
         deleted = keys[:0]
     else:
         upsert, deleted = _key_changes(old_keys, old_rows, keys, rows, width)
-    if int(upsert.sum()) * 2 > len(keys) + len(deleted):
+    if not packed and int(upsert.sum()) * 2 > len(keys) + len(deleted):
         return {'field': field, 'op': FULL, 'revision': revision, 'base': 0, 'buffer': buffer, **dimensions}
     return {'field': field, 'op': KEYED, 'revision': revision, 'base': base_revision, 'rows': len(keys),
             'keys': keys[upsert], 'data': np.ascontiguousarray(rows[upsert]), 'deleted': deleted.astype('<i4'),
@@ -405,6 +426,13 @@ def _record_section(rec):
     if width is None:
         width = rec.get('width', 0)  # ABSENT has no row width
     item = _DTYPE[dtype]
+    packed = rec.get('packedWall', False)
+    wire_op = op | _PACKED_WALL if packed else op
+
+    def keyed_data(data):
+        rows = np.ascontiguousarray(data, item)
+        return _packed_wall(rows) if packed else rows.tobytes()
+
     if op == ABSENT:
         head, parts = _RECORD.pack(field, op, dtype, width, 0, rec['revision'], rec['base'], 0, 0), []
     elif op == FULL:
@@ -414,23 +442,27 @@ def _record_section(rec):
             head = _RECORD.pack(field, op, dtype, width, rows, rec['revision'], 0, 0, 0)
         else:
             keys, data = rec['buffer']
-            parts = [keys.astype('<i4').tobytes(), b'\0' * _pad(4 * len(keys)), np.ascontiguousarray(data, item).tobytes()]
-            head = _RECORD.pack(field, op, dtype, width, len(keys), rec['revision'], 0, len(keys), 0)
+            parts = [keys.astype('<i4').tobytes(), b'\0' * _pad(4 * len(keys)), keyed_data(data)]
+            head = _RECORD.pack(field, wire_op, dtype, width, len(keys), rec['revision'], 0, len(keys), 0)
     elif op == RANGES:
         ranges = rec['ranges']
         parts = [ranges.astype('<u4').tobytes(), np.ascontiguousarray(rec['data'], item).tobytes()]
         head = _RECORD.pack(field, op, dtype, width, rec['rows'], rec['revision'], rec['base'], len(ranges), 0)
     else:
         keys, deleted = rec['keys'], rec['deleted']
-        parts = [keys.astype('<i4').tobytes(), b'\0' * _pad(4 * len(keys)), np.ascontiguousarray(rec['data'], item).tobytes(),
+        parts = [keys.astype('<i4').tobytes(), b'\0' * _pad(4 * len(keys)), keyed_data(rec['data']),
                  deleted.astype('<i4').tobytes(), b'\0' * _pad(4 * len(deleted))]
-        head = _RECORD.pack(field, op, dtype, width, rec['rows'], rec['revision'], rec['base'], len(keys), len(deleted))
+        head = _RECORD.pack(field, wire_op, dtype, width, rec['rows'], rec['revision'], rec['base'], len(keys), len(deleted))
     body = b''.join((head, *parts))
     return _raw_section(RECORD, U8, len(body), body)
 
 
 def _parse_record(body):
     field, op, dtype, width, rows, revision, base, count, deleted = _RECORD.unpack_from(body, 0)
+    packed = op & _PACKED_WALL
+    op &= ~_PACKED_WALL
+    if packed and (field != WALL or width != 35 or op not in (FULL, KEYED)):
+        raise ValueError('STATE_STREAM_INVALID: packed wall')
     spec = TYPED.get(field)
     exact_width = ((width == 0 if op == ABSENT else width in _WALL_WIDTHS) if field == WALL
                    else spec is not None and spec[3] == width)
@@ -454,12 +486,28 @@ def _parse_record(body):
     def skip_pad():
         nonlocal offset
         offset += _pad(offset)
+
+    def keyed_data():
+        if not packed:
+            return take(count * width, item).reshape(count, width).copy()
+        flags = take(count, item)
+        if np.any(flags >= (1 << 20)) or np.any((flags & (3 << 18)) == (3 << 18)):
+            raise ValueError('STATE_STREAM_INVALID: packed wall flags')
+        data = np.full((count, width), 0x7f7f7f7f, item)
+        data[:, 0] = flags & 0x7ffff
+        data[:, 1:3] = 0
+        data[(flags & (1 << 19)) != 0, 19:] = 0x81818181
+        for skip, lo, hi in _WALL_BLOCKS:
+            present = (flags & skip) == 0
+            data[present, lo:hi] = take(int(present.sum()) * (hi-lo), item).reshape(-1, hi-lo)
+        return data
+
     if op == FULL and kind == 'dense':
         rec['buffer'] = take(rows * width, item).reshape(-1, width).copy()
     elif op == FULL:
         keys = take(count, np.dtype('<i4')).copy()
         skip_pad()
-        rec['buffer'] = keys, take(count * width, item).reshape(count, width).copy()
+        rec['buffer'] = keys, keyed_data()
     elif op == RANGES:
         rec['ranges'] = take(2 * count, np.dtype('<u4')).reshape(-1, 2).copy()
         n = int(rec['ranges'][:, 1].sum()) if count else 0
@@ -467,7 +515,7 @@ def _parse_record(body):
     elif op == KEYED:
         rec['keys'] = take(count, np.dtype('<i4')).copy()
         skip_pad()
-        rec['data'] = take(count * width, item).reshape(count, width).copy()
+        rec['data'] = keyed_data()
         rec['deleted'] = take(deleted, np.dtype('<i4')).copy()
         offset += _pad(4 * deleted)
     if offset != len(body):

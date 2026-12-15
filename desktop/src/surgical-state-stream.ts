@@ -121,24 +121,47 @@ export interface FieldBuffer {field:number;revision:number;width:number;rows:num
 export function parseRecord(body:Uint8Array,wallWidth?:number):FieldRecord {
   if(body.byteLength<RECORD_BYTES)fail('record header');
   const v=new DataView(body.buffer,body.byteOffset,body.byteLength);
-  const field=v.getUint16(0,true),op=body[2],dtype=body[3],width=v.getUint32(4,true),rows=v.getUint32(8,true);
+  const field=v.getUint16(0,true),packed=body[2]&128,op=body[2]&127,dtype=body[3],width=v.getUint32(4,true),rows=v.getUint32(8,true);
   const revision=v.getUint32(12,true),base=v.getUint32(16,true),count=v.getUint32(20,true),deleted=v.getUint32(24,true);
   const spec=SPEC[field];
+  if(packed&&(field!==FIELD_MATERIAL_WALL||width!==35||(op!==RECORD_FULL&&op!==RECORD_KEYED)))fail('packed wall');
   const declaredWidth=field===FIELD_MATERIAL_WALL&&wallWidth!==undefined?(op===RECORD_ABSENT?0:wallWidth):spec?.width;
   if(!spec||spec.dtype!==dtype||declaredWidth!==width||op>RECORD_ABSENT||
     (field===FIELD_MATERIAL_WALL&&op===RECORD_RANGES))fail('record header');
   const item=ITEM[dtype];let o=RECORD_BYTES;
   const take=(n:number,size:number)=>{const b=own(body,o,n*size);if(b.byteLength!==n*size)fail('record size');o+=n*size;return b;};
   const align=()=>{o+=pad8(o);};
+  // Native mask walls omit null blocks and all-negative clamped distances.
+  // Expand once, before the ordinary revision and key merge.
+  const keyedData=()=>{
+    if(!packed)return view(dtype,take(count*width,item));
+    const flags=new Uint32Array(take(count,4)),data=new Uint32Array(count*width);
+    for(let i=0;i<count;i++){
+      if(flags[i]>=(1<<20)||(flags[i]&(3<<18))===(3<<18))fail('packed wall flags');
+      data[i*width]=flags[i]&0x7ffff;
+    }
+    for(const [skip,lo,hi] of [[1<<16,1,3],[1<<17,3,19],[3<<18,19,35]]){
+      for(let i=0;i<count;i++){
+        const at=i*width;
+        if(flags[i]&skip){
+          if(lo!==1)data.fill(lo===19&&(flags[i]&(1<<19))?0x81818181:0x7f7f7f7f,at+lo,at+hi);
+        }else{
+          if(o+4*(hi-lo)>body.byteLength)fail('record size');
+          for(let j=lo;j<hi;j++,o+=4)data[at+j]=v.getUint32(o,true);
+        }
+      }
+    }
+    return data;
+  };
   const rec:FieldRecord={field,op,width,rows,revision,base};
   if(op===RECORD_FULL&&spec.kind==='dense')rec.data=view(dtype,take(rows*width,item));
-  else if(op===RECORD_FULL){rec.keys=new Int32Array(take(count,4));align();rec.data=view(dtype,take(count*width,item));}
+  else if(op===RECORD_FULL){rec.keys=new Int32Array(take(count,4));align();rec.data=keyedData();}
   else if(op===RECORD_RANGES){
     rec.ranges=new Uint32Array(take(2*count,4));
     let n=0;for(let i=0;i<count;i++)n+=rec.ranges[2*i+1];
     rec.data=view(dtype,take(n*width,item));
   }else if(op===RECORD_KEYED){
-    rec.keys=new Int32Array(take(count,4));align();rec.data=view(dtype,take(count*width,item));
+    rec.keys=new Int32Array(take(count,4));align();rec.data=keyedData();
     rec.deleted=new Int32Array(take(deleted,4));o+=pad8(deleted*4);
   }
   if(o!==body.byteLength)fail('record size');

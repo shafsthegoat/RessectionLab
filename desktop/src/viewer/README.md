@@ -1169,7 +1169,14 @@ opening stays with its exposure. When `nativeGapRows: 1` is declared, the
 [negative FIELD 6 keys](../../../docs/episode-stream-contract.md#1-material-wall-field-record)
 extend the removed label's signed distance through air and other labels.
 Within a sheet's labels the physical row wins. Elsewhere the sheet uses the
-minimum of its extensions, with +127 outside their support. Only pial tissue labels can extend a cut across the pial gap. A vessel's
+minimum of its extensions, with +127 outside their support. The native
+episode now sends that minimum once per sheet and cell, omitting empty
+blocks on the wire. The representative label routes the distance and
+never assigns physical ownership. [The cross-stack check](nativeWallCrossStack.mjs)
+runs from `tests/test_physics_grid.py` with Node installed. It compares
+the desktop mesh arrays for full grid rows and reduced FIELD updates
+over overlapping and crossing cuts and a reset.
+Only pial tissue labels can extend a cut across the pial gap. A vessel's
 physical row still describes the cut to that vessel. Its extension cannot
 open pia when the vessel is cut in dura. A whole missing dural column
 uses the registered roof and assumed thickness where the sheet exists,
