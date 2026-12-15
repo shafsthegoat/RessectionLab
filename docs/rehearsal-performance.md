@@ -10023,3 +10023,60 @@ effect to fence (13.6 decode to pose admission, 3.2 submission and
 control law. Replay reproduced all 4908 ticks, digest
 `eb1e195c9964c323a80a9c24428f0b6843ad24f24606afaf92ee44da6ea5930b`
 (replay launch load 3.77, sampled 9.29, swap 88 → 185 MiB, indicative).
+
+###### Field or card and the two renderer sizes
+
+The additional A7 row uses [committed hand and depth evidence](episode-stream-contract.md#presented-hand-and-depth-evidence-a7).
+For motion outside the field it can count changed depth, for a parked
+exchange a changed mounted tool, and for insertion, withdrawal or power
+a changed hand state. These are the only visible responses available
+before the instrument enters the field. In-view commands (even with only
+the shaft in view), removal, liquid and hold keep A4. A3 and A4 remain
+separate gates. In particular an exchange requested while the previous
+tool is still visible keeps A4 even if the exchange later finishes at
+the tray. The card subscribes to native accepted poses. A new sequence
+outside the view also samples depth without waiting for the periodic
+ray. The meter requires changed committed text, matching episode, pose
+revision and applied sequence, an engine effect and the frame fence.
+
+The A6 recordings have process samples and resource counts, without
+allocation stacks. Their renderer working-set slopes at 1440 and 1050
+were +187.36 and +31.10 MiB/min. Corresponding known targets occupied
+84–85 and 57 MiB and geometry 251–287 MiB in both (load 3.43 → 3.66
+and 3.36 → 2.70, swap 1893 MiB, indicative). Re-profile the same
+a,b,c,d,e,i filter for 110 s at each size with CPU and allocation
+sampling, including reclaimed objects. The table counts cumulative
+MiB, with self allocations in the two wet loops. Targets include
+known render attachments. The session takes no regular image readbacks.
+
+| Profile | Load / swap MiB | Units / frames sampled | Target changes | Total MiB | Floor | Coat |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| mem1440 | 3.91 → 4.08 / 2635 → 2619 | 3538 / 4588 | 2 | 38726 | 3921 | 3403 |
+| mem1050 | 2.91 → 4.17 / 1766 → 2299 | 3419 / 4608 | 1 | 39420 | 4466 | 2239 |
+| wet1440 after reuse | 2.06 → 2.77 / 2323 → 2315 | 3615 / 4677 | 2 | 34138 | 2548 | 2723 |
+
+A second pair at 1440 without profilers used normal instrumentation
+and then disabled the latency batches, field observer and expensive
+frame detail. The latter is diagnostic only. Both kept the same
+programme, process sampling, drawn content and fences. These short
+windows and all four elevated-load runs are indicative.
+
+| Run | Launch load / swap MiB | Session load / swap MiB | Trace MiB | Fit s | Renderer MiB/min | Physical renderer MiB/min over all samples |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| normal | 3.93 / 2115 | 4.88 → 4.95 / 2107 → 2651 | 40.44 | 99.9 | −5.52 | +135.19 |
+| reduced | 3.97 / 2531 | 4.29 → 5.85 / 2515 → 2483 | 0.42 | 88.8 | +225.53 | +98.60 |
+
+Detailed recording does consume memory. Positive slopes persist without
+it. Neither recording nor render-target size explains the difference
+between sessions. Physical and resident trends can even disagree under
+swap. No forced collection or adjustment to the memory gate was used.
+
+
+The app now borrows corner and triangle storage for one synchronous
+native coat update and reuses the winning ledger cell instead of
+probing twice. On the same filter, cumulative allocation under
+refreshCoat fell from 10589 MiB (mem1440) to 7342 MiB (wet1440),
+with the environments in the table. The latter short working-set
+slope was −49.74 MiB/min. Counts and load differed, so use the full
+sessions for the gate. The full-floor test compares position, normal
+and colour arrays on successive ledgers including a dry cavity.

@@ -36,7 +36,7 @@ import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {NativeHeatFinish, boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
-import {POOL_SURFACE_MIN_CELLS,WET_COAT_REACH,type LazyFluidFloor} from './surgicalFieldOptics.ts';
+import {POOL_SURFACE_MIN_CELLS,WET_COAT_REACH,type LazyFluidFloor,type WetFloorBuffer} from './surgicalFieldOptics.ts';
 import {WallLining} from './wallLining.ts';
 import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
 import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
@@ -4176,10 +4176,10 @@ export class OperativeSourceScene {
     const grid=this.cavityPickShifts.get(first)?.grid??undefined,c=this.lazyFloor;
     if(c&&c.first===first&&c.grid===grid&&c.limit===limit)return c.value;
     let built=false,floor:FluidFloorSource|undefined;
-    const value:LazyFluidFloor={lazy:true,get:coatView=>{
+    const value:LazyFluidFloor={lazy:true,get:(coatView,buffer)=>{
       // A restricted floor belongs only to this coat. Never reuse it for a
       // different liquid ledger or as the complete supported-film authority.
-      if(coatView?.nativeWorldV1&&this.materialBand?.tiles)return this.fluidFloorGeometry(limit,coatView);
+      if(coatView?.nativeWorldV1&&this.materialBand?.tiles)return this.fluidFloorGeometry(limit,coatView,buffer);
       if(!built){floor=this.fluidFloorGeometry(limit);built=true;}
       return floor;
     }};
@@ -4214,7 +4214,7 @@ export class OperativeSourceScene {
   }
   /** The displayed cavity floor for fluid. The supported film's tile solver takes at most 4096 triangles;
    * the wet coat (`limit` larger) scales with a large debulking cavity. */
-  fluidFloorGeometry(limit=4096,coatView?:SurgicalView):FluidFloorSource|undefined {
+  fluidFloorGeometry(limit=4096,coatView?:SurgicalView,buffer?:WetFloorBuffer):FluidFloorSource|undefined {
     const first=this.cavityWalls[0]?.mesh;
     const resolve=this.cavitySourceAt, input=this.cavityInput;
     if(!first||!resolve||!input||!this.fluidFloorVisible())return undefined;
@@ -4230,8 +4230,10 @@ export class OperativeSourceScene {
         if(faces>limit)return undefined;
       }
     }
-    const triangles:FluidFloorTriangle[]=[];
     const wet=coatView?.nativeWorldV1&&this.materialBand?.tiles?coatView.fluid:undefined;
+    const scratch=wet?buffer:undefined;
+    scratch?.reset();
+    const triangles:FluidFloorTriangle[]=scratch?.triangles??[];
     const [nx,ny,nz]=this.shape;
     const rest=new THREE.Vector3(),normal=new THREE.Vector3(),display=new THREE.Vector3(),delta=new THREE.Vector3();
     for(const {mesh} of this.cavityWalls){
@@ -4249,8 +4251,10 @@ export class OperativeSourceScene {
       if(motion&&plain(position)&&plain(normals)&&plain(motion)&&(!keep||plain(keep))&&plain(indices)&&position.itemSize===3&&normals.itemSize===3){
         const I=indices.array,P=position.array,N=normals.array,M=motion.array,ms=motion.itemSize,K=keep?.array,ks=keep?.itemSize??1;
         // A tile's indexed corners share one immutable sample during this coat build.
-        const sampled=wet?new Map<number,FluidFloorVertex>():undefined;
+        scratch?.tile();
+        const sampled=wet&&!scratch?new Map<number,FluidFloorVertex>():undefined;
         const vertex=(index:number):FluidFloorVertex=>{
+          if(scratch)return scratch.vertex(index,P,M,ms,N);
           const prior=sampled?.get(index);
           if(prior)return prior;
           const v:FluidFloorVertex=[Math.fround(P[3*index]+M[ms*index]),Math.fround(P[3*index+1]+M[ms*index+1]),Math.fround(P[3*index+2]+M[ms*index+2]),
@@ -4270,17 +4274,23 @@ export class OperativeSourceScene {
             const z=(Math.fround(P[3*a+2]+M[ms*a+2])+Math.fround(P[3*b+2]+M[ms*b+2])+Math.fround(P[3*c+2]+M[ms*c+2]))/3;
             const dx=(N[3*a]+N[3*b]+N[3*c])/3,dy=(N[3*a+1]+N[3*b+1]+N[3*c+1])/3,dz=(N[3*a+2]+N[3*b+2]+N[3*c+2])/3;
             const length=Math.hypot(dx,dy,dz)||1;
-            let hit=false;
+            let best=0,cell=-1;
             for(const reach of WET_COAT_REACH){
               const i=Math.round(x-reach*dx/length),j=Math.round(y-reach*dy/length),k=Math.round(z-reach*dz/length);
-              if(i>=0&&i<nx&&j>=0&&j<ny&&k>=0&&k<nz&&wet[(i*ny+j)*nz+k]>0){hit=true;break;}
+              if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
+              const id=(i*ny+j)*nz+k,value=wet[id];
+              if(value>best){cell=id;best=value;}
             }
-            if(!hit)continue;
+            if(cell<0)continue;
+            if(scratch){scratch.add(vertex(a),vertex(b),vertex(c),cell);continue;}
           }
           triangles.push([vertex(a),vertex(b),vertex(c)]);
         }
         continue;
       }
+      // An interleaved tile has no probe cache. Resolve the complete
+      // floor independently so the coat never reads partial cell data.
+      if(scratch)return this.fluidFloorGeometry(limit,coatView);
       for(let offset=0;offset<end;offset+=3)if(live(offset)&&(!keep||[0,1,2].some(k=>keep.getX(indices.getX(offset+k))>=0)))triangles.push([0,1,2].map(vertex=>{
         const index=indices.getX(offset+vertex);
         rest.fromBufferAttribute(position,index);normal.fromBufferAttribute(normals,index);display.copy(rest);

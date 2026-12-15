@@ -1174,7 +1174,8 @@ test('a delayed native band holds the old wall, sheet and pose together until th
 });
 
 test('native wet coat equals a full floor for successive ledgers without narrowing the supported film',async()=>{
-  const {fluidCoat}=await import('./surgicalFieldOptics.ts');
+  const {fluidCoat,SurgicalFieldResources}=await import('./surgicalFieldOptics.ts');
+  const resources=new SurgicalFieldResources();
   const scene=materialScene(),base=materialView('wet');
   const view={...base,nativeWorldV1:{},episodeDisplay:{episodeId:'native',revision:1,fieldRevisions:{materialBoundaryV1:1}},
     materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1}};
@@ -1184,6 +1185,22 @@ test('native wet coat equals a full floor for successive ledgers without narrowi
     const cases=[[id(8,8,7)],[id(7,8,7),id(8,9,7)],[id(2,2,2)]].map(cells=>({
       ...view,fluid:Object.fromEntries(cells.map((cell,i)=>[cell,.25+i*.5]))}));
     const filtered=cases.map(v=>floor.get(v));
+    let first;
+    const pooled=cases.map((v,i)=>{
+      const ledger={...v,displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[]},stateId:String(i)};
+      const mesh=resources.update(ledger,'wet',false,undefined,{lazy:true,get:(view,buffer)=>{
+        const source=floor.get(view,buffer);
+        assert.equal(source.triangles,buffer.triangles);
+        if(i===0)first=source.triangles[0];
+        if(i===1)assert.equal(source.triangles[0],first);
+        return source;
+      }}).group.getObjectByName('field:wet-coat');
+      if(!mesh)return null;
+      const g=mesh.geometry;
+      return Object.fromEntries(['position','normal','color'].map(k=>[k,g.attributes[k].array.slice(0,g.drawRange.count*g.attributes[k].itemSize)]));
+    });
+    resources.dispose();
+    assert.equal(pooled[2],null);
     const full=floor.get();
     assert.ok(full.triangles.length>0);
     assert.equal(filtered[2].triangles.length,0);
@@ -1192,9 +1209,12 @@ test('native wet coat equals a full floor for successive ledgers without narrowi
       if(i===2){assert.equal(a,null);assert.equal(b,null);continue;}
       assert.ok(a&&b);
       assert.deepEqual(a.attached,b.attached);
-      for(const name of ['position','normal','color'])
+      const reference=fluidCoat({...v,nativeWorldV1:undefined},full,1,null);
+      for(const name of ['position','normal','color']){
         assert.deepEqual(a.mesh.geometry.attributes[name].array,b.mesh.geometry.attributes[name].array);
-      for(const {mesh} of [a,b]){mesh.material.dispose();mesh.geometry.dispose();}
+        assert.deepEqual(pooled[i][name],reference.mesh.geometry.attributes[name].array);
+      }
+      for(const {mesh} of [a,b,reference]){mesh.material.dispose();mesh.geometry.dispose();}
     }
     assert.equal(floor.get(),full);
   }finally{scene.dispose();}

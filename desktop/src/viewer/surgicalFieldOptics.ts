@@ -9,7 +9,7 @@ import {FRESH_FILM_BACKSCATTER,FRESH_FILM_TRANSMITTANCE,LAMP_DEPTH_GAIN} from '.
 import {CLEAR_FLUID,CLEAR_POOL,WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
 export {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
 import {LevelLiquid,fluidBodiesV2,levelLiquidEnabled} from './liquidLevel.ts';
-import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
+import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle,type FluidFloorVertex} from './supportedFluidFilm.ts';
 import {hydrostaticContactFrame,WET_CONTACT_REACH_MM,type HydrostaticContactFrame} from './hydrostaticWetContact.ts';
 
 /** Display the current native free-cell inventories. Reservoirs have no spatial
@@ -339,10 +339,42 @@ function coatMaterial(){
   return material;
 }
 
+/** Borrowed only for one synchronous native wet-coat update. Keep the
+ * high-water storage on the coat so a new ledger never retains a scene,
+ * a tile or a previous view. Other floor readers get independent values. */
+export class WetFloorBuffer {
+  readonly triangles:FluidFloorTriangle[]=[];
+  readonly cells:number[]=[];
+  private readonly pool:FluidFloorTriangle[]=[];
+  private readonly vertices:FluidFloorVertex[]=[];
+  private readonly slots:number[]=[];
+  private count=0;
+  private first=0;
+  reset(){this.count=0;this.triangles.length=0;this.slots.fill(-1);}
+  tile(){this.first=this.count;}
+  vertex(i:number,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>){
+    const old=this.slots[i];
+    if(old>=this.first)return this.vertices[old];
+    const index=this.slots[i]=this.count++;
+    const v=this.vertices[index]??=[0,0,0,0,0,0,0,0,0];
+    for(let j=0;j<3;j++){
+      v[j]=Math.fround(p[3*i+j]+m[width*i+j]);
+      v[j+3]=p[3*i+j];v[j+6]=n[3*i+j];
+    }
+    return v;
+  }
+  add(a:FluidFloorVertex,b:FluidFloorVertex,c:FluidFloorVertex,cell:number){
+    const i=this.triangles.length,face=this.pool[i]??=[a,b,c];
+    face[0]=a;face[1]=b;face[2]=c;
+    this.cells[i]=cell;this.triangles.push(face);
+  }
+}
+
 // The native floor is already filtered to potentially wet triangles. Use
 // scalar probes and one resident non-indexed draw buffer. Keep draw order
 // and the original decimal seam keys, also for coincident tile vertices.
 class NativeCoat {
+  readonly floor=new WetFloorBuffer();
   private mesh?:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
   private triangles:FluidFloorTriangle[]=[];
   private shared=new Map<string,[number,number]>();
@@ -355,17 +387,21 @@ class NativeCoat {
     const [nx,ny,nz]=view.scene.shape,fluid=view.fluid;
     attached.clear();indexed.clear();shared.clear();
     let low=Infinity,high=-Infinity,count=0;
-    for(const tri of floor.triangles){
-      const a=tri[0],b=tri[1],c=tri[2];
-      const x=(a[0]+b[0]+c[0])/3,y=(a[1]+b[1]+c[1])/3,z=(a[2]+b[2]+c[2])/3;
-      const dx=(a[6]+b[6]+c[6])/3,dy=(a[7]+b[7]+c[7])/3,dz=(a[8]+b[8]+c[8])/3;
-      const len=Math.hypot(dx,dy,dz)||1;
-      let best=0,cell=-1;
-      for(const reach of WET_COAT_REACH){
-        const i=Math.round(x-reach*dx/len),j=Math.round(y-reach*dy/len),k=Math.round(z-reach*dz/len);
-        if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
-        const id=(i*ny+j)*nz+k,value=fluid?.[id]??0;
-        if(value>best){best=value;cell=id;}
+    const sampled=floor.triangles===this.floor.triangles;
+    for(let row=0;row<floor.triangles.length;row++){
+      const tri=floor.triangles[row];
+      let cell=sampled?this.floor.cells[row]:-1,best=cell>=0?fluid?.[cell]??0:0;
+      if(!sampled){
+        const a=tri[0],b=tri[1],c=tri[2];
+        const x=(a[0]+b[0]+c[0])/3,y=(a[1]+b[1]+c[1])/3,z=(a[2]+b[2]+c[2])/3;
+        const dx=(a[6]+b[6]+c[6])/3,dy=(a[7]+b[7]+c[7])/3,dz=(a[8]+b[8]+c[8])/3;
+        const len=Math.hypot(dx,dy,dz)||1;
+        for(const reach of WET_COAT_REACH){
+          const i=Math.round(x-reach*dx/len),j=Math.round(y-reach*dy/len),k=Math.round(z-reach*dz/len);
+          if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
+          const id=(i*ny+j)*nz+k,value=fluid?.[id]??0;
+          if(value>best){best=value;cell=id;}
+        }
       }
       if(!best)continue;
       attached.add(cell);
@@ -676,10 +712,10 @@ function releaseComponent(component:FieldComponent){
 
 /** A displayed cavity floor built only when a layer needs it (`OperativeSourceScene.fluidFloorLazy`): the same
  * object while the floor is unchanged, so identity still says whether the floor changed. */
-export type LazyFluidFloor={readonly lazy:true;get(coatView?:SurgicalView):FluidFloorSource|undefined};
+export type LazyFluidFloor={readonly lazy:true;get(coatView?:SurgicalView,buffer?:WetFloorBuffer):FluidFloorSource|undefined};
 type FloorInput=FluidFloorSource|LazyFluidFloor;
-const resolveFloor=(floor:FloorInput|undefined,view:SurgicalView)=>floor&&'lazy' in floor
-  ?view.nativeWorldV1?floor.get(view):floor.get():floor;
+const resolveFloor=(floor:FloorInput|undefined,view:SurgicalView,buffer?:WetFloorBuffer)=>floor&&'lazy' in floor
+  ?view.nativeWorldV1?floor.get(view,buffer):floor.get():floor;
 const poolDrawsBodies=(pool:THREE.Group|undefined)=>!!(pool?.userData.bodies as {drawnMm3:number}[]|undefined)?.some(b=>b.drawnMm3>0);
 
 /** One current component per ledger on the installed source grid. Ownership
@@ -954,11 +990,12 @@ export class SurgicalFieldResources {
     // fluidCoat rejects every triangle without a positive ledger sample.
     // A dry wall needs no CPU copy of its geometry.
     if(!view?.fluid||!Object.values(view.fluid).some(v=>v>0))return;
-    const resolved=resolveFloor(floor,view);
+    const native=view.nativeWorldV1?(this.nativeCoat??=new NativeCoat()):undefined;
+    const resolved=resolveFloor(floor,view,native?.floor);
     const grid=new THREE.Matrix4().fromArray(view!.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
     this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,
       knownBloodFraction(view!),view?.nativeWorldV1?(this.nativeCoatMaterial??=coatMaterial()):undefined,
-      view?.nativeWorldV1?(this.nativeCoat??=new NativeCoat()):undefined)??undefined:undefined;
+      native)??undefined:undefined;
     if(this.coat)this.work.coatBuilds++;
   }
   private cancelPool(){if(this.liquidInFlight)this.liquidInFlight.cancelled=true;this.liquidQueued=null;}

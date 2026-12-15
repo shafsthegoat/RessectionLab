@@ -1257,8 +1257,13 @@ the average to voxels. One trilinear map and its analytic inverse-transpose
 normal transform pose every wall tile and weld vertex. The sampler caches
 eight corner references per voxel for this FIELD only. Sliver constraints
 share corners within an immutable tile. The native wet coat keeps its shader
-material until the field resources are cleared. It replaces its geometry
-and wetness on a changed floor. The opened edge of
+material until the field resources are cleared. A changed floor rewrites
+the resident draw buffer, growing it only when needed. During synchronous
+native coating the filtered floor borrows one pool of corner and face
+tuples. It records the wetter of the same two cell probes (first wins a
+tie) while testing coverage. Tile indices are local, so corner reuse ends
+at each tile boundary. Ordinary floor readers, including the supported
+film solver, never borrow these tuples. The opened edge of
 the pial patch copies the wall's float32 sum of rest position and offset.
 The patch interior and six adjacent rings of source faces use the same
 field, including vertices missing from the sparse sheet packet. Six more
