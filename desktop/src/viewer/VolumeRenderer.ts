@@ -2303,7 +2303,9 @@ export class VolumeRenderer {
       prior.operativeExposureV1===view.operativeExposureV1&&prior.planarBladeManeuver===view.planarBladeManeuver&&
       prior.vesselMechanics===view.vesselMechanics&&prior.physics===view.physics&&
       prior.cutEdges===view.cutEdges&&prior.transectedEdges===view.transectedEdges;
-    const sameInputs=prior===view||sameEpisodeInputs||(!!owner&&!anatomy?.vesselSurfaces?.size&&sameAcceptedMotion(prior,view));
+    // The native consumer retains unchanged records. Comparing two new deformation
+    // dictionaries would enumerate both full volumes before reapplying the field.
+    const sameInputs=prior===view||sameEpisodeInputs||(!view?.nativeWorldV1&&!!owner&&!anatomy?.vesselSurfaces?.size&&sameAcceptedMotion(prior,view));
     if(this.motionVolume===this.volume&&sameInputs){this.motionView=view;return false;}
     this.motionView=view;this.motionVolume=this.volume;
     let motion=view;

@@ -7757,6 +7757,15 @@ episode during the terminal harvest. The hidden session now clears the run inten
 stopping the last native episode and waits for the renderer to finish processing its endpoint
 before teardown. This sends no pause command and changes no measured window or Reset.
 
+**Registered surface follow-up**
+
+In the first follow-up the CPU profile attributed 13.0 s to registered surfaces, including 6.1 s
+in the rest sampler and its cell lookup. Caching all eight corners plus six weights per touched
+vertex was a poor trade. On a 12,800-vertex sheet with 35,200 rows the raw pass went from 0.95
+to 1.28 ms and the moving pass from 6.88 to 5.74 ms (median over 50 iterations). That cache was
+discarded. The retained native path checks the per-view cache first, avoids enumerating two
+large deformation dictionaries to establish that they differ and skips unused work on raw vertices.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

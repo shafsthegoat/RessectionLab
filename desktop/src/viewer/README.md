@@ -599,7 +599,9 @@ indexes each geometry by four-voxel bins of immutable rest positions. The curren
 including all vertices on first use of an inherited patch. Only changed attributes need upload and
 pending ranges survive hidden frames. No triangles, displacement components or normal samples are removed.
 The [registered surface reader](acceptedSurfaceMotion.ts) uses the same keys on native identity rasters,
-building the 27-cell guard and residual only for stencils the displayed surfaces query. The raw signal
+building the 27-cell guard and residual only for stencils the displayed surfaces query. Native
+views reuse unchanged records by identity and check the per-view residual cache before consulting
+the removal ledger. A new view always gets a fresh cache when motion inputs change. The raw signal
 reader needs only the unknown flag on that path. Raster transfers and attached vessels keep their full
 transport rules. [Sheet](nativeWorld.test.mjs) and [registered surface](acceptedSurfaceMotion.test.mjs)
 tests compare with the full calculation, including the restoration of positions and normals.

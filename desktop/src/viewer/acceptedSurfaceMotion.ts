@@ -110,14 +110,12 @@ export class AcceptedSurfaceMotion {
         // for cells in the displayed stencils. The cache belongs to this one immutable view.
         const rows=view.deformation;
         this.resolveRest=id=>{
+          const hit=this.cells.get(id);
+          if(hit)return hit;
           const delta=rows?.[id];
-          if(!delta||!owner[id]||cleared.has(id))return;
-          let cell=this.cells.get(id);
-          if(!cell){
-            if(!(delta[0]||delta[1]||delta[2]))return;
-            cell=residualAt(id,Math.floor(id/(ny*nz)),Math.floor(id/nz)%ny,id%nz,delta);
-            this.cells.set(id,cell);
-          }
+          if(!delta||!owner[id]||cleared.has(id)||!(delta[0]||delta[1]||delta[2]))return;
+          const cell=residualAt(id,Math.floor(id/(ny*nz)),Math.floor(id/nz)%ny,id%nz,delta);
+          this.cells.set(id,cell);
           return cell;
         };
         const keys=displacementKeys(rows);
@@ -198,7 +196,7 @@ export class AcceptedSurfaceMotion {
     const ax=6*tx*(1-tx),ay=6*ty*(1-ty),az=6*tz*(1-tz);
     const [nx,ny,nz]=this.shape;
     let mapped=false,affected=false;
-    out.fill(0);g.fill(0);
+    if(!onlyUnknown){out.fill(0);g.fill(0);}
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
       if(ix+a<0||ix+a>=nx||iy+b<0||iy+b>=ny||iz+c<0||iz+c>=nz)continue;
       const wx=a?hx:1-hx,wy=b?hy:1-hy,wz=c?hz:1-hz,w=wx*wy*wz;
@@ -339,8 +337,12 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
       p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);
       if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient,field.nativeRest&&!moveGeometry);
       const {shift,gradient:g,sourceShift,ambiguous}=direct?scratch:field.sample(p,mask,registered,vesselRegion);
-      const deform=moveGeometry&&(shift.some(Boolean)||g.some(Boolean));
-      if(!deform&&!(registered&&(ambiguous||sourceShift.some(Boolean))))continue;
+      // No raster shift is possible in the native rest path. Avoid callbacks on
+      // each vertex, including the many registered vertices that are stationary.
+      const deform=moveGeometry&&(field.nativeRest
+        ?!!(shift[0]||shift[1]||shift[2]||g[0]||g[1]||g[2]||g[3]||g[4]||g[5]||g[6]||g[7]||g[8])
+        :shift.some(Boolean)||g.some(Boolean));
+      if(!deform&&!(registered&&(ambiguous||(!field.nativeRest&&sourceShift.some(Boolean)))))continue;
       if(deform){
         if(!state.positions){state.positions=base.clone();geometry.setAttribute('position',state.positions);}
         state.positions.setXYZ(i,p[0]+shift[0],p[1]+shift[1],p[2]+shift[2]);
