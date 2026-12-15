@@ -45,6 +45,7 @@ import bisect
 import collections
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -119,6 +120,68 @@ def _existing_rows(old_keys, keys):
     return None
 
 
+class _WallSheets:
+    """Project archived per-label extensions to the sheets that use them, before FIELD differencing.
+
+    The grid already limits the search to 4 mm or the band radius from lost samples. Within
+    that neighbourhood the renderer ignores same-sheet extensions. Only the minimum across
+    the remaining donors at each target can enter its clip or its gradient stencil.
+    """
+
+    def __init__(self, scene):
+        self.labels = np.asarray(scene.labels).reshape(-1)
+        self.sheet = np.full(65536, -1, np.int8)
+        self.donor = self.sheet.copy()
+        self.representative = np.full(4, 65535, np.uint16)
+        # Match headKind and brainLabelsOf in the native band. Vessels have a
+        # physical row in the cortical band but do not extend through pia.
+        for region in scene.regions:
+            label, name, material = int(region['id']), region.get('name', ''), region['material']
+            if material == 'bone':
+                group = 1
+            elif re.search('dura', name, re.I):
+                group = 2
+            elif re.search('scalp|galea|subcutaneous|head tissue|skin|muscle|fat|fascia', name, re.I):
+                group = 0
+            elif material in ('soft_tissue', 'functional_region', 'tumor', 'vessel'):
+                group = 3
+            else:
+                continue
+            self.sheet[label] = group
+            if material != 'vessel':
+                self.donor[label] = group
+                self.representative[group] = min(self.representative[group], label)
+
+    def project(self, keys, rows, held):
+        n = int(np.searchsorted(keys, 0))
+        if not n:
+            return keys, rows
+        target = (-1 - keys[:n]) % self.labels.size
+        group = self.donor[rows[:n, 0] & 65535]
+        keep = (group >= 0) & (self.sheet[self.labels[target]] != group)
+        # One stable slot per sheet. The low word names a representative
+        # label for routing only, never the physical owner of the sample.
+        slots = -1 - target[keep] - group[keep].astype(np.int64) * self.labels.size
+        if not len(slots):
+            return keys[n:], rows[n:]
+        order = np.argsort(slots)
+        first = np.r_[0, np.flatnonzero(np.diff(slots[order])) + 1]
+        unique = slots[order[first]]
+        indices = np.flatnonzero(keep)[order]
+        gaps = rows[indices]
+        merged = gaps[first]
+        merged[:, 0] = 0x30000 | self.representative[group[indices[first]]].astype(np.uint32)
+        front = merged[:, 19:].view(np.int8)
+        front[:] = np.minimum.reduceat(gaps[:, 19:].view(np.int8), first, axis=0)
+        # Between FULLs all edits are monotone. An older donor may still
+        # win where this delta carries only a different donor's new cut.
+        if held is not None and len(held[0]):
+            old = np.searchsorted(held[0], unique).clip(max=len(held[0])-1)
+            match = held[0][old] == unique
+            front[match] = np.minimum(front[match], held[1][old[match], 19:].view(np.int8))
+        return np.concatenate((unique, keys[n:])), np.concatenate((merged, rows[n:]))
+
+
 class NativeFields:
     """The keyed field rows the native world published, as the stream encoder's buffers.
 
@@ -127,7 +190,8 @@ class NativeFields:
     the stream carries as keyed rows (``unsupported`` names those; they are never silently renamed).
     """
 
-    def __init__(self):
+    def __init__(self, wall_scene=None):
+        self.wall_sheets = _WallSheets(wall_scene) if wall_scene is not None else None
         self.rows = {}                  # stream field -> (keys int32 [n], rows [n, width])
         self.revisions = {}
         self.unsupported = collections.Counter()
@@ -151,6 +215,10 @@ class NativeFields:
             return None
         else:
             rows = np.ascontiguousarray(delta['rows'], stream._DTYPE[dtype]).reshape(len(keys), delta['width'])
+        if field == stream.WALL and self.wall_sheets is not None:
+            if deleted.size:
+                raise ValueError('EPISODE_WALL: grid restore requires FULL')
+            keys, rows = self.wall_sheets.project(keys, rows, None if delta['full'] else self.rows.get(field))
         if (keys.size and (keys.min() < -2**31 or keys.max() >= 2**31)) or (deleted.size and (
                 deleted.min() < -2**31 or deleted.max() >= 2**31)):
             raise ValueError('EPISODE_FIELD_KEY: a native field key does not fit the stream\'s int32 keys')
@@ -192,6 +260,8 @@ class NativeFields:
         return field
 
     def buffer(self, field):
+        if field == stream.WALL and self.wall_sheets is not None:
+            return stream.NativeWallBuffer(self.rows[field])
         if field == stream.PIAL_POSITIONS:
             return self.rows[field][1]
         return self.rows[field]
@@ -609,6 +679,7 @@ class NativeEpisodeRunner:
         timings['startedEventMs'] = (self.clock() - mark) * 1e3
         self.wall = None
         if 'materialBoundary' in started_event:
+            self.fields = NativeFields(engine.scene)
             self.wall = started_event.pop('materialBoundary')
             started_event['materialBoundary'] = self.wall.metadata
         # A Sandbox visit that ends (leaving the tab, a pause that the app ends the episode for) continues in the next
@@ -1228,7 +1299,8 @@ class _Publication:
         if chosen is None:
             return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why, 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'] or [0., 0., 1.],
-                'veins': chosen['veins'], 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
+                'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'],
+                'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def _native_view_locked(self):
         """The persistence fields from the native world, read from a copy: the snapshot the runner takes at a tick

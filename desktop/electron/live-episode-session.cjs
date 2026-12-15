@@ -150,7 +150,7 @@ function reversePressMs(requested, start, displayed) {
   return advance<4 ? Math.min(200,requested) : requested;
 }
 
-const classes = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'unexplained'];
+const classes = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'outside-view', 'unexplained'];
 
 /** Classify the same inputs used for latency and keep the evidence for every command sharing their timestamp. */
 function classifyEpisodeInputs(evidence) {
@@ -1893,7 +1893,18 @@ async function sandboxSession(ctx) {
         await holdKey('KeyX', 120); await delay_(1500);
         result.extract = {sent: (await goalEnds(x0)).filter(g => g.goal === 'extract'), heldAfter: !!(await pose('left'))?.held, effect: await effectText('left')};
       } else result.extract = {sent: [], notApplicable: true, reason: `nothing was grasped (${result.effect ?? result.holding ?? 'no effect text'}), so there is nothing to extract and X was not sent`};
-      await clearHand('left');
+      // A grasp the extraction did not take (the engine refuses X while the tissue is still attached) is let go (G) before the forceps are withdrawn: the
+      // withdrawal is refused while the hand holds, and forceps left holding at A block the other hand's way to it in every later cycle.
+      const holding = await pose('left');
+      if (holding?.held || holding?.grip) {
+        const r1 = await now();
+        await holdKey('KeyG', 120);
+        try { await wait(async () => (await goalEnds(r1)).some(g => g.slot === 'left' && g.goal === 'release'), 'release goal ended', 20000); } catch { /* reported below */ }
+        await poseAtLeast((await goalEnds(r1)).find(g => g.slot === 'left' && g.goal === 'release')?.revision);
+        await delay_(300);
+        result.releasedAfter = !(await pose('left'))?.held;
+      }
+      result.cleared = await clearHand('left');
     });
     out.graspExtract = result;
     out.graspExtracts = (out.graspExtracts ?? []).concat([{cycle: out.cycles.at(-1)?.index ?? null, held: result.held, notApplicable: !!result.extract?.notApplicable, reason: result.extract?.reason ?? null,

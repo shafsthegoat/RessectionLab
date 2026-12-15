@@ -57,12 +57,12 @@ class FakeScene:
 
 
 class FakeWorld:
-    def __init__(self, scene, mate_pose, mate_slot='left', placed=()):
-        self.scene, self.mate_slot, self.mate_pose = scene, mate_slot, mate_pose
+    def __init__(self, scene, mate_pose, mate_slot='left', placed=(), right_inserted=True):
+        self.scene, self.mate_slot, self.mate_pose, self.right_inserted = scene, mate_slot, mate_pose, right_inserted
         self.grasp = SimpleNamespace(placed=lambda: list(placed))
 
     def hands(self):
-        return [{'slot': 'right', 'instrument': 'cusa', 'inserted': True},
+        return [{'slot': 'right', 'instrument': 'cusa', 'inserted': self.right_inserted, 'position': [0., 0., 60.], 'quaternion': Q0},
                 {'slot': self.mate_slot, 'instrument': 'brain_retractor', 'inserted': True}]
 
     def posed_tool(self, slot):
@@ -114,7 +114,8 @@ def test_a_retractor_left_in_the_field_blocks_like_a_held_one():
 
     class NoHand(FakeWorld):
         def hands(self):
-            return [{'slot': 'right', 'instrument': 'cusa', 'inserted': True}, {'slot': 'left', 'instrument': 'frazier_suction', 'inserted': False}]
+            return [{'slot': 'right', 'instrument': 'cusa', 'inserted': True, 'position': [0., 0., 60.], 'quaternion': Q0},
+                    {'slot': 'left', 'instrument': 'frazier_suction', 'inserted': False}]
     world = NoHand(scene, None, placed=placed)
     names = [name for name, _ in pc.other_tools(scene, world, 'right')]
     assert names == ['left brain retractor left in the field']
@@ -126,3 +127,34 @@ def test_the_nearest_site_is_chosen_whatever_its_vessel_estimate_and_the_estimat
     near, far = dict(_site([0.5, 0., 0.]), veins=66), dict(_site([4., 0., 0.]), veins=0)
     chosen, _, why = pc.choose_site(scene, FakeWorld(scene, mate), 'right', [far, near], np.zeros(3), np.array([0., 0., 1.]), Q0)
     assert why is None and chosen['site'] == [0.5, 0., 0.] and chosen['veins'] == 66
+
+
+def test_sites_are_ordered_across_the_corridor_before_in_space():
+    """A point picked on a cavity floor lies deeper along the axis than the pial site above it: that site is nearest across the corridor."""
+    scene = FakeScene()
+    mate = {'position': [40., 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()}
+    above, beside = _site([0.2, 0., 6.]), _site([2., 0., 0.5])
+    chosen, _, why = pc.choose_site(scene, FakeWorld(scene, mate), 'right', [beside, above], np.zeros(3), np.array([0., 0., 1.]), Q0)
+    assert why is None and chosen['site'] == [0.2, 0., 6.]
+
+
+def test_a_hand_in_the_field_goes_straight_when_that_line_is_clear_and_comes_in_from_outside_when_it_is_not():
+    scene = FakeScene()
+    down = pc.quaternion_about([0., 0., -1.]).tolist()
+    site = _site([0., 0., 0.])
+    # the other tool stands beside the site (clear of the corridor above it, 4 mm off the stand-off) at the height where a sideways move would cross it
+    mate = {'position': [6., 0., 8.], 'quaternion': down}
+    world = FakeWorld(scene, mate)
+    world.hands = lambda: [{'slot': 'right', 'instrument': 'cusa', 'inserted': True, 'position': [12., 0., 6.], 'quaternion': down},
+                           {'slot': 'left', 'instrument': 'brain_retractor', 'inserted': True}]
+    chosen, tried, why = pc.choose_site(scene, world, 'right', [site], np.zeros(3), np.array([0., 0., 1.]), down)
+    assert why is None and chosen['viaExterior'] is True and tried[0]['clear'] is True and tried[0]['direct']['clear'] is False
+    assert tried[0]['direct']['blocker'].startswith('left instrument')
+    # the same hand on the other side of nothing goes straight
+    world.hands = lambda: [{'slot': 'right', 'instrument': 'cusa', 'inserted': True, 'position': [-12., 0., 6.], 'quaternion': down},
+                           {'slot': 'left', 'instrument': 'brain_retractor', 'inserted': True}]
+    chosen, tried, why = pc.choose_site(scene, world, 'right', [site], np.zeros(3), np.array([0., 0., 1.]), down)
+    assert why is None and chosen['viaExterior'] is False
+    # a hand outside the field has no straight line to take
+    outside = FakeWorld(scene, mate, right_inserted=False)
+    assert 'direct' not in pc.choose_site(scene, outside, 'right', [site], np.zeros(3), np.array([0., 0., 1.]), down)[1][0]

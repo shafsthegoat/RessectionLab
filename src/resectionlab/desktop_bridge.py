@@ -216,7 +216,7 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
                     "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
                     "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
                     "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": answer["veins"],
-                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"]}
+                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
     chosen = choose_working_site(found, point, avoid, separation)
     if chosen is None:
         return refused("NO_SITE_NEAR", f"no registered pia within {SANDBOX_SITE_REACH_MM:g} mm of the point"

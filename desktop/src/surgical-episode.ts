@@ -462,6 +462,10 @@ export class EpisodeResponseMeter {
       const inWindow=(pose:AcceptedPose|undefined):pose is AcceptedPose=>!!pose&&pose.loopId===episodeId&&seq!==null&&
         pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null;
+      // A placement, withdrawal or exchange whose accepted POSE and installed hand agree and that the viewer itself says lies outside the frame ('tip off
+      // screen'): the engine applied it and the world holds the change, but no drawing can show it. Counted for what it is (outside the view), never as a
+      // measured response, and never for a mesh the viewer failed to draw ('hidden mesh' stays a display miss).
+      let outsideView:string|null=null;
       if(seq!==null&&!s.refused&&before&&outcome?.status!=='refused'){
         const add=(f:typeof fenced[number],effect:PhysicalEffect,revision:number)=>{
           const elapsed=f.fenceAt-s.inputAt;
@@ -489,7 +493,13 @@ export class EpisodeResponseMeter {
             }
             const visibleBefore=beforeFrame?.slots?.[slot]?.visible;
             if(kind==='withdraw'&&!hand.inserted&&before.inserted&&(this.native?visibleBefore===true:visibleBefore!==false))return true;
-            if(this.native?hand.visible!==true:hand.visible===false){miss=hand.hidden??'hand not visible';return false;}
+            if(this.native?hand.visible!==true:hand.visible===false){
+              miss=hand.hidden??'hand not visible';
+              if(this.native&&hand.hidden==='tip off screen'&&!outsideView&&(kind==='place'?hand.inserted&&(!before.inserted||toolMoved(hand,before)):
+                kind==='withdraw'?!hand.inserted&&before.inserted:kind==='exchange'?hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument:false))
+                outsideView=hand.hidden;
+              return false;
+            }
             miss='fenced pose without the requested physical change';
             if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
             if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
@@ -548,6 +558,7 @@ export class EpisodeResponseMeter {
         disposition||s.disposition?{classification:disposition?.status??s.disposition,reason:disposition?.noEffectReason??'RENDERER_SAFETY_QUEUE'}:
         stopped?{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'}:
         !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
+        outsideView?{classification:'outside-view',reason:'the accepted POSE and the installed hand agree, and the tool lies outside the view (tip off screen)'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,reason,
         ...(this.hasInputEffects?{classificationEvidence,engineEffects}:{}),

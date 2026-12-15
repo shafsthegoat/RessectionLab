@@ -152,6 +152,31 @@ def approach_clearance(scene, world, slot, instrument, standoff_pose, axis, othe
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
 
 
+def route_clearance(scene, instrument, start_pose, goal_pose, others, *, step_mm=1.5):
+    """The straight way a hand already in the field takes to ``goal_pose`` (the controls' ``move`` goal: position and orientation turn together
+    along the line): the smallest gap to the other tools over poses every ``step_mm``, and the blocker and distance along the way where it first
+    is closer than ``CLEARANCE_MARGIN_MM``. Same answer shape as ``approach_clearance``."""
+    a, b = np.asarray(start_pose['position'], float), np.asarray(goal_pose['position'], float)
+    qa, qb = _unit(start_pose['quaternion']), _unit(goal_pose['quaternion'])
+    if float(np.dot(qa, qb)) < 0.:
+        qb = -qb
+    length = float(np.linalg.norm(b - a))
+    count = max(1, int(math.ceil(length / step_mm)))
+    min_gap, blocker, at = math.inf, None, None
+    for i in range(count + 1):
+        t = i / count
+        pose = {'position': (a + (b - a) * t).tolist(), 'quaternion': _unit(qa + (qb - qa) * t).tolist()}
+        rows = tool_rows(scene, instrument, pose)
+        for name, other in others:
+            gap = rows_gap(rows, other)
+            min_gap = min(min_gap, gap)
+            if gap < CLEARANCE_MARGIN_MM and blocker is None:
+                blocker, at = name, t * length
+        if blocker is not None:
+            break
+    return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
+
+
 def approaches(outward, away_from=None):
     """Approach axes (toward the tissue), the corridor's own first. ``outward`` points out of the opening, so the tool's shaft runs back out
     along ``-axis``. Then cones of ``TILTS_DEG`` about it, those whose shaft leans away from the other tool first (``away_from``: the vector from
@@ -171,17 +196,27 @@ def approaches(outward, away_from=None):
     return out
 
 
+def _nearness(offset, outward):
+    """The order of sites around a point: how far apart they are across the corridor (the tool comes down its axis), in steps of half a millimetre,
+    then in space. A point picked on a cavity floor lies deeper along the axis than the pial site above it; measured in space the site nearest
+    to it can lie to the side (N3: a return to A after a deep cut was 3.0 mm off)."""
+    axis = _unit(outward)
+    across = offset - float(np.dot(offset, axis)) * axis
+    return (round(float(np.linalg.norm(across)) / .5), float(np.linalg.norm(offset)))
+
+
 def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=None, *, max_sites=8):
     """The registered site nearest ``point`` from which the hand's tool has a clear approach.
 
     ``candidates``: dicts with ``site`` (RAS mm) and ``veins`` (the engine's estimate of vessel voxels on the site's axis), sorted here by distance
-    from ``point`` alone. The Python search puts every site with no vessel estimate before any with one, which moved the working point up to the
+    from ``point`` across the corridor (``_nearness``) alone. The Python search puts every site with no vessel estimate before any with one, which moved the working point up to the
     12 mm of its reach (N3: a return to A stopped 4.0 to 4.5 mm away because the only vessel-free site was that far). Where a tool can work is
     a question of reach; the estimate goes back with the answer and the card says it. Returns ``(chosen, tried, why)``: ``chosen`` has ``site``, ``axis`` (toward the tissue),
-    ``tiltDeg``, ``minGapMm``; ``tried`` lists what was checked, each with its blocker; ``why`` is a sentence when nothing is clear.
+    ``tiltDeg``, ``minGapMm`` and ``viaExterior`` (a hand in the field whose straight way to the stand-off is blocked comes in from outside); ``tried`` lists what was checked, each with its blocker; ``why`` is a sentence when nothing is clear.
     """
     hand = next(h for h in world.hands() if h['slot'] == slot)
     instrument = hand['instrument']
+    inserted = bool(hand['inserted'])
     others = other_tools(scene, world, slot)
     away = None
     mate_rows = [rows for _, rows in others]
@@ -189,7 +224,7 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
         away = np.asarray(point, float) - np.mean(np.concatenate([rows[:, :3] for rows in mate_rows]), axis=0)
         away = away - (away @ _unit(outward)) * _unit(outward)
         away = None if np.linalg.norm(away) < 1e-6 else away
-    ordered = sorted(candidates, key=lambda c: float(np.linalg.norm(np.asarray(c['site'], float) - point)))[:max_sites]
+    ordered = sorted(candidates, key=lambda c: _nearness(np.asarray(c['site'], float) - point, outward))[:max_sites]
     tried, blockers = [], []
     for candidate in ordered:
         site = np.asarray(candidate['site'], float)
@@ -198,10 +233,22 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
             pose = {'position': standoff.tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
             result = approach_clearance(scene, world, slot, instrument, pose, axis, others)
             tried.append({'site': site.tolist(), 'tiltDeg': tilt, **result})
-            if result['clear']:
-                return {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': result['minGapMm'], 'veins': candidate['veins'],
-                        'normal': np.asarray(candidate['normal'], float).tolist() if candidate.get('normal') is not None else None}, tried, None
-            blockers.append(result['blocker'])
+            if not result['clear']:
+                blockers.append(result['blocker'])
+                continue
+            # A hand already in the field goes straight to the stand-off (a ``move`` goal); when that line is blocked and the way down the corridor is
+            # clear, the hand is drawn out first and comes in that way (``viaExterior``). Nothing in the field blocks neither: the next approach.
+            via_exterior = False
+            gap = result['minGapMm']
+            if inserted:
+                direct = route_clearance(scene, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+                tried[-1]['direct'] = direct
+                if direct['clear']:
+                    gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
+                else:
+                    via_exterior = True
+            return {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': gap, 'veins': candidate['veins'], 'viaExterior': via_exterior,
+                    'normal': np.asarray(candidate['normal'], float).tolist() if candidate.get('normal') is not None else None}, tried, None
     names = sorted({b for b in blockers if b})
     if not ordered:
         return None, tried, 'no registered site within reach'

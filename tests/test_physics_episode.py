@@ -581,6 +581,7 @@ def test_the_working_site_of_a_native_episode_is_chosen_by_clearance_from_the_wo
                                                 'rollQuaternion': right['quaternion']}, runner.working_site)
         assert answer['status'] == 'site' and answer['distanceFromPointMm'] < 6., answer
         assert answer['clearance']['tiltDeg'] == 0. and answer['clearance']['checked'] >= 0
+        assert answer['routeViaExterior'] is False, 'the hand stands at the site: the straight way is clear'
         # the tool comes down the corridor's own axis (toward the tissue), the stand-off is on it
         assert np.dot(-np.asarray(answer['approachRasUnit']), -np.asarray(answer['outwardRasUnit'])) > .999
         # the Python rule is untouched when no clearance is given

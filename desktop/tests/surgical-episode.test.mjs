@@ -797,6 +797,38 @@ test('native placement and activation require the changed state in a visible, co
   }
 });
 
+test('a placement or exchange the viewer says lies outside the frame is counted as outside the view, never as a measured response',()=>{
+  const classOf=meter=>meter.summary().commandEvidence[0].classificationEvidence.classification;
+  const offScreen={visible:false,hidden:'tip off screen'};
+  for(const [kind,params,changes] of [['place',{},{inserted:true,position:[0,0,1]}],['exchange',{instrument:'frazier_suction'},{instrument:'frazier_suction'}]]){
+    const {meter,effect,draw}=nativeMeter(kind,params);
+    effect(kind==='place'?{movedMm:1}:{toolStateChanged:true});
+    if(kind==='exchange')meter.goal({inputSeq:1,setSeq:1,status:'done',revision:1});
+    draw(1,1,changes,offScreen);
+    assert.equal(meter.summary().measured,0,'no response is measured from a drawing nobody can see');
+    assert.equal(classOf(meter),'outside-view',kind);
+    // a mesh the viewer failed to draw, or a hand with no stated reason, stays a display miss
+    const missing=nativeMeter(kind,params);
+    missing.effect(kind==='place'?{movedMm:1}:{toolStateChanged:true});
+    if(kind==='exchange')missing.meter.goal({inputSeq:1,setSeq:1,status:'done',revision:1});
+    missing.draw(1,1,changes,{visible:false,hidden:'hidden mesh'});
+    assert.equal(classOf(missing.meter),'unexplained',kind+' hidden mesh');
+    const plain=nativeMeter(kind,params);
+    plain.effect(kind==='place'?{movedMm:1}:{toolStateChanged:true});
+    if(kind==='exchange')plain.meter.goal({inputSeq:1,setSeq:1,status:'done',revision:1});
+    plain.draw(1,1,changes);
+    assert.equal(classOf(plain.meter),'unexplained',kind+' parked mesh');
+    // and a later visible frame measures it as an ordinary applied input
+    draw(2,1,changes,{visible:true});
+    assert.equal(classOf(meter),'applied',kind+' when drawn');
+  }
+  // a move outside the frame is not a placement: it stays unexplained
+  const move=nativeMeter('move',{pose:{position:[0,0,1],quaternion:[0,0,0,1]}});
+  move.effect({movedMm:1});
+  move.draw(1,1,{inserted:true,position:[0,0,1]},offScreen);
+  assert.equal(classOf(move.meter),'unexplained');
+});
+
 test('native exchange waits through placement until the correct instrument mesh is visible',()=>{
   const {meter,sender,effect,draw}=nativeMeter('exchange',{instrument:'frazier_suction'});
   effect({toolStateChanged:true});

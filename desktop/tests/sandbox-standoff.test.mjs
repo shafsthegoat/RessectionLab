@@ -123,6 +123,21 @@ test('an inserted hand is only moved; an active one is switched off first',async
   assert.deepEqual(e.calls.map(c=>c.kind),['deactivate','move']);assert.deepEqual(stages,['switching-off','moving']);
 });
 
+test('a hand in the field whose straight way is blocked is drawn out first and comes in down the corridor; a refused withdrawal stops it with the reason',async()=>{
+  let e=engine({start:{inserted:true,position:[0,0,-3]}});const stages=[];
+  const result=await bringToStandoff(e.port,'left',{...plan0,viaExterior:true},s=>stages.push(s));
+  assert.equal(result.ok,true);
+  assert.deepEqual(e.calls.map(c=>c.kind),['withdraw','place','move'],'drawn out, placed behind the stand-off, moved in');
+  assert.deepEqual(stages,['placing','placing','moving']);
+  e=engine({start:{inserted:true,position:[0,0,-3]},results:{withdraw:()=>({ok:false,status:'refused',reason:'CONTACT_FORCE_LIMIT'})}});
+  const refused=await bringToStandoff(e.port,'left',{...plan0,viaExterior:true},()=>{});
+  assert.equal(refused.ok,false);assert.equal(refused.cause,'refused');assert.match(refused.message,/could not be drawn back out before taking the clear way in/);
+  assert.deepEqual(e.calls.map(c=>c.kind),['withdraw'],'nothing else is sent');
+  // a hand outside the head is only placed, as before
+  e=engine();await bringToStandoff(e.port,'left',{...plan0,viaExterior:true},()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['place','move']);
+});
+
 test('the entry-surface guard is answered with a longer placement until it accepts; any other refusal stops with the hand where it is',async()=>{
   const e=engine({results:{place:(goal,calls)=>calls.filter(c=>c.kind==='place').length<3?{ok:false,status:'refused',reason:'OPERATIVE_EXTERIOR_REQUIRED: clear the full instrument above the entry surface'}:undefined}});
   const result=await bringToStandoff(e.port,'left',plan0,()=>{});
@@ -322,4 +337,11 @@ test('the native world tells a vessel estimate under the site on the card and do
   assert.equal(siteOutcome('right',{...site,veinEstimateVoxels:0},null,true).plan.vesselVoxels,undefined);
   assert.equal(arrivalText('registered-site',4.2),'At the working point · registered cortex site · 4 mm clear');
   assert.equal(arrivalText('registered-site',4,66),'At the working point · registered cortex site · 4 mm clear · vessel estimated under it (66 voxels)');
+});
+
+test('the native answer says when a hand in the field has to come in from outside',()=>{
+  const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],routeViaExterior:true};
+  assert.equal(siteOutcome('right',site,null,true).plan.viaExterior,true);
+  assert.equal(siteOutcome('right',site,null,false).plan.viaExterior,undefined,'the Python engine never draws a hand out for it');
+  assert.equal(siteOutcome('right',{...site,routeViaExterior:false},null,true).plan.viaExterior,undefined);
 });

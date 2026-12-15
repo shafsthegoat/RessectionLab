@@ -325,7 +325,7 @@ if (require.main === module) {
 // a Reset until the field runs again, the harness's own reads) are not simulation time and are left out of every rate.
 const SESSION_RATE_HZ = 40;
 const SESSION_WINDOW_MS = 10000;
-const INPUT_CLASSES = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'unexplained'];
+const INPUT_CLASSES = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'outside-view', 'unexplained'];
 
 function mergeRanges(ranges) {
   const rows = ranges.map(([a, b]) => [a, b]).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a).sort((x, y) => x[0] - y[0]);

@@ -801,6 +801,9 @@ export interface BringPlan {
   deviationDeg: number;
   /** The engine's estimate of vessel voxels on the site's axis, told on the card by the native world (it does not move the site there); absent elsewhere. */
   vesselVoxels?: number;
+  /** A hand already in the field whose straight way to the stand-off is blocked by another tool, while the way down the corridor is clear (native world): it is
+   * drawn out first and comes in from outside (`bringToStandoff`). */
+  viaExterior?: boolean;
 }
 
 // --- G1: an approach that keeps the field visible -------------------------------------------------------------------------------
@@ -1023,12 +1026,13 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 }
 /** What the engine's answer means for a bring: a plan, the sentence for a hand with no clear way to the point (the control says it on the card and
  * moves nothing), or null where the start answers another refusal and the rules of `planBring` apply. */
-export function siteOutcome(slot: string, reply: {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number}
+export function siteOutcome(slot: string, reply: {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean}
   | {status: 'refused'; code: string; reason: string} | null | undefined, roll: readonly number[] | null | undefined, native = false): {plan: BringPlan} | {refused: string} | null {
   if (reply?.status === 'refused' && reply.code === 'NO_CLEAR_APPROACH')
     return {refused: `There is no clear way to the working point: ${reply.reason}. Move the ${otherSlot(slot)} instrument away or point at another place, then press F.`};
   const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll) : null;
   if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
+  if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
   return plan ? {plan} : null;
 }
 /** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel under it. */
@@ -1058,8 +1062,17 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
     const off = await port.send({kind: 'deactivate', slot});
     if (!off.ok) return {ok: false, message: `${refusalSentence(slot, 'switch-off', off.reason, other())} The ${name} tool is still on.`, cause: 'refused'};
   }
-  let where = 'where it was';
-  if (!(port.hand(slot)?.inserted ?? now.inserted)) {
+  let where = 'where it was', drawnOut = false;
+  if (plan.viaExterior && (port.hand(slot)?.inserted ?? now.inserted)) {
+    // The straight way to the stand-off meets another tool (the world's own clearance said so): draw the hand out and come in down the corridor.
+    progress('placing');
+    const out = await port.send({kind: 'withdraw', slot});
+    if (!out.ok) return {ok: false, cause: out.status === 'cancelled' || out.status === 'replaced' ? 'stopped' : 'refused',
+      message: `The ${name} instrument could not be drawn back out before taking the clear way in: ${plainReason(out.reason)}.`};
+    where = 'outside the head';
+    drawnOut = true;
+  }
+  if (drawnOut || !(port.hand(slot)?.inserted ?? now.inserted)) {
     progress('placing');
     const from = port.hand(slot)?.position ?? now.position;
     let last: GoalResult | null = null;
