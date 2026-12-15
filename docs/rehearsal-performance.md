@@ -8896,6 +8896,23 @@ and 41 ms of install. A move with nothing else happening meets the target. The o
 counts frames in which a newer FIELD waits behind the build. No presented frame drew a pose newer than its
 geometry.
 
+##### Native cutting strokes and grasp approach, N4 (December 15)
+
+The plain check previously exchanged the loaded retractor, leaving it in the field.
+The working-site answer named both that blade and the right bipolar as blockers
+of every approach from the last tip. The exchange ended, no placement began
+and G returned `TOOL_NOT_INSERTED` (64/65 at 1440 × 900, load 2.37 → 3.33,
+swap 1893 MiB). After the retained-hold, swap and leave/return checks the
+native script now takes the left hand with Tab and releases the retractor with G
+before the idle bipolar’s Withdraw button takes keyboard focus. It requires
+the replacement forceps to be inserted. The old line then gave
+`NO_MATERIAL_BETWEEN_JAWS` at 1050 × 720 (load 3.10 → 3.45, swap 1885 MiB).
+The check steers beside the cavity before the full advance, grasp and
+extraction checks. The receipt keeps the site decisions and hand poses in
+`twoHands.graspApproach`. A grasp accepted with purchase may lose it again.
+On native poses the card now retires “Grasp taken” when neither grip nor hold
+remains. This preserves the original fade time and the engine’s event.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

@@ -658,6 +658,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           const memory=handMemory.current;
           for(const [name,hand] of Object.entries(pose.slots)){
             if(!hand.inserted)continue;
+            if(owner.run.log.started?.engine==='native'&&handNotes.current.reconcileGrasp(name,hand,now))setNotesVersion(n=>n+1);
             // The stand-off of the last bring stays the working point while the tool stays there, so pressing F again moves nothing.
             const anchor=memory.anchor[name];
             if(anchor&&Math.hypot(...hand.position.map((v,i)=>v-anchor.near[i]))>.5)memory.anchor[name]=null;

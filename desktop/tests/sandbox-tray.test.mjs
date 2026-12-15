@@ -290,3 +290,14 @@ test('a native force-capped stop is told as something in the way',()=>{
   const text=refusalSentence('right','move','CONTACT_FORCE_LIMIT',{inserted:true,holding:true});
   assert.match(text,/stopped against something in its way; the left instrument may be what it met/);
 });
+
+test('a later native pose can lose a grasp after a successful close',()=>{
+  const notes=new HandNotes();
+  notes.take('left',goalNote({goal:'grasp',status:'done',outcomeClass:'accepted'}),100);
+  assert.equal(notes.reconcileGrasp('left',{grip:true,held:false},125),false);
+  assert.equal(notes.reconcileGrasp('left',{grip:false,held:false},150),true);
+  assert.match(notes.get('left',150).text,/Grip lost/);
+  assert.equal(notes.get('left',100+HandNotes.fadeMs),null);
+  notes.take('left',goalNote({goal:'release',status:'done',outcomeClass:'accepted'}),7000);
+  assert.equal(notes.reconcileGrasp('left',{grip:false,held:false},7025),false);
+});

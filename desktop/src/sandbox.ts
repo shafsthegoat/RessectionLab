@@ -549,6 +549,15 @@ export class HandNotes {
     this.notes.set(slot, {...note, at: now});
     return before?.text !== note.text || before?.tone !== note.tone || now - before.at >= HandNotes.fadeMs;
   }
+  /** A native grasp can finish with purchase and then lose it under load. Keep the
+   * original fade time. A later release or extraction has its own goal note. */
+  reconcileGrasp(slot: string, hand: {held: boolean; grip: boolean}, now: number) {
+    if (hand.held || hand.grip) return false;
+    const note = this.get(slot, now);
+    if (note?.text !== 'Grasp taken.') return false;
+    this.notes.set(slot, {...note, tone: 'none', text: 'Grip lost · nothing was grasped securely.'});
+    return true;
+  }
   get(slot: string, now: number): HandNote | null {
     const note = this.notes.get(slot);
     return note && now - note.at < HandNotes.fadeMs ? note : null;

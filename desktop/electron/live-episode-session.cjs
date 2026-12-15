@@ -818,10 +818,32 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
     {
       await keyTo('Tab', true); await keyTo('Tab', false);
       await wait(async () => (await selectedHand()) === 'left hand', 'Tab selects the left hand for the grasp', 10000);
+      // After the retained-hold checks, clear the grasp corridor. Exchanging under load
+      // would leave the old blade at the very site the forceps are asked to enter.
+      // G belongs to the manipulation pad. Use it before the withdraw button takes focus.
+      if (out.start.engine === 'native' && (await pose('left')).held) {
+        await holdKey('KeyG', 120);
+        await wait(async () => !(await pose('left')).held, 'retractor released before grasp', 20000);
+      }
+      if (out.start.engine === 'native' && (await pose('right')).inserted) {
+        await press('Withdraw right hand');
+        await wait(async () => !(await pose('right')).inserted, 'bipolar withdrawn before grasp', 30000);
+        await wait(() => js(`!document.querySelector(".sandbox-hand-pick:disabled")`), 'withdrawal finished', 30000);
+      }
       const graspAt = await now();
       await press('Tumor forceps');
       await wait(async () => (await pose('left'))?.instrument === 'tumor_forceps', 'tumor forceps exchanged into the left hand from the tray', 60000);
       await wait(() => js(`!document.querySelector('[aria-label="Left hand progress"]')`), 'left tool change finished', 60000);
+      if (out.start.engine === 'native') {
+        out.twoHands.graspApproach = {sites: await js(`window.__episodeHarness.bring.filter(e=>e.at>=${graspAt})`), ends: await goalEnds(graspAt),
+          left: await pose('left'), right: await pose('right'), card: await handCard('Left', 'tool change stopped')};
+        assert.ok(out.twoHands.graspApproach.left.inserted, out.twoHands.graspApproach.card ?? 'forceps did not arrive');
+        // The old working line runs into the cavity just cut with the right hand.
+        // Move the open jaws to its neighbour before the full W advance and G.
+        await holdKey('ArrowUp', 600);
+        await delay(300);
+        out.twoHands.graspApproach.adjacent = await pose('left');
+      }
       await holdKey('KeyW', 2500);
       await delay(600);
       await holdKey('KeyG', 120);
@@ -829,6 +851,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
       await delay(800);
       const grasped = await pose('left'), graspSent = (await goalsSince(graspAt)).find(g => g.kind === 'grasp');
       const graspEnd = (await goalEnds(graspAt)).find(g => g.goal === 'grasp');
+      if (out.start.engine === 'native') out.twoHands.graspApproach.afterG = grasped;
       const extractAt = await now();
       await holdKey('KeyX', 120);
       await delay(1500);
