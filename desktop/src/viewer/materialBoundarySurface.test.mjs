@@ -1,3 +1,4 @@
+import {syncNativeTile} from './nativeDisplacement.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
@@ -1041,6 +1042,33 @@ test('native rest clip is shared by lamp, colour and picks, including growth and
   release();assert.equal(mesh.customDepthMaterial,undefined);
 });
 
+// Texture addresses depend on which tiles were retained. Compare the shader
+// result at each address, in addition to every source and CPU pose attribute.
+function shadedVertices(scene,g){
+  const data=scene.displacement.uniform.value.image.data;
+  const ref=g.attributes.nativeLookup,p=g.attributes.nativeBase??g.attributes.position;
+  const a=new Float32Array(3*p.count);
+  const f=Math.fround;
+  for(let i=0;i<p.count;i++){
+    const at=ref.getX(i),override=ref.getY(i)*4;
+    for(let axis=0;axis<3;axis++){
+      let d=0;
+      if(at<0)d=data[-4*at+axis];
+      else if(data[override+3])d=data[override+axis];
+      else for(let j=0;j<8;j++){
+        let w=1;
+        for(let k=0;k<3;k++){
+          const x=p.array[i*3+k],t=x-Math.floor(x);
+          w=f(w*(j&(4>>k)?t:1-t));
+        }
+        d=f(d+f(w*data[4*(at+j)+axis]));
+      }
+      a[3*i+axis]=p.array[3*i+axis]+d;
+    }
+  }
+  return a;
+}
+
 test('late replies carry skipped native tiles and release the held band', () => {
   const scene = materialScene(), fresh = materialScene(), base = materialView('a');
   const view = revision => ({...base, stateId: 'v' + revision, nativeWorldV1:{},
@@ -1064,10 +1092,13 @@ test('late replies carry skipped native tiles and release the held band', () => 
     assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
     answer();
     fresh.update(c);
-    const tiles = source => new Map([...source.materialBand.tiles].map(([key,{piece:{mesh}}]) => [
+    const tiles = source => new Map([...source.materialBand.tiles].map(([key,{piece:{mesh}}]) => {
+      syncNativeTile(mesh.geometry);
+      return [
       key, {visible:mesh.visible, index:mesh.geometry.index.array,
-        attributes:Object.fromEntries(Object.entries(mesh.geometry.attributes).map(([name,a])=>[name,a.array]))},
-    ]));
+        attributes:Object.fromEntries(Object.entries(mesh.geometry.attributes).map(([name,a])=>[name,
+          name==='nativeLookup'?shadedVertices(source,mesh.geometry):a.array]))},
+    ];}));
     assert.ok(fresh.materialBand.tiles.size);
     assert.deepEqual(tiles(scene),tiles(fresh));
     assert.equal(scene.materialBand.held,undefined);
@@ -1092,8 +1123,8 @@ test('a delayed native band holds the old wall, sheet and pose together until th
   const loaded=z=>Object.fromEntries(Array.from(labels.keys(),id=>[id,[0,0,z]]));
   c.deformation=loaded(-.45);
   const drawn=()=>[scene.pialSourceMesh.geometry,scene.materialBand.patch.geometry,scene.materialBand.wall.mesh.geometry,
-    ...Array.from(scene.materialBand.tiles.values(),t=>t.piece.mesh.geometry)].map(g=>
-      (g.attributes.cutWallMotion??g.attributes.position).array.slice());
+    ...Array.from(scene.materialBand.tiles.values(),t=>t.piece.mesh.geometry)].map(g=>{
+      syncNativeTile(g);return (g.attributes.cutWallMotion??g.attributes.position).array.slice();});
   try {
     scene.update(a);
     const clip = scene.cavity.uniforms.uCavity.value.image.data.slice();
@@ -1118,8 +1149,23 @@ test('a delayed native band holds the old wall, sheet and pose together until th
     // A newer field may certify an unchanged wall and pial packet.
     const relaxed={...c,stateId:'relaxed',deformation:loaded(-.15),
       episodeDisplay:{...c.episodeDisplay,revision:4,fieldRevisions:{materialBoundaryV1:3,deformation:4}}};
-    const old=drawn();
+    const old=drawn(),texture=scene.displacement.uniform.value;
+    const binding=scene.materialBand.wall.mesh.geometry.attributes.nativeLookup;
+    texture.onUpdate(texture); // simulate the initial WebGL upload
+    texture.clearUpdateRanges();
     scene.update(relaxed);
+    assert.equal(scene.displacement.uniform.value,texture);
+    assert.equal(scene.materialBand.wall.mesh.geometry.attributes.nativeLookup,binding);
+    assert.ok(texture.updateRanges.length);
+    const wall=shadedVertices(scene,scene.materialBand.wall.mesh.geometry);
+    const patch=shadedVertices(scene,scene.materialBand.patch.geometry);
+    let matches=0;
+    scene.materialBand.result.patch.wallVertex.forEach((w,i)=>{
+      if(w<0)return;
+      for(let a=0;a<3;a++)assert.equal(wall[3*w+a],patch[3*i+a]);
+      matches++;
+    });
+    assert.ok(matches>0);
     const next=drawn();
     assert.equal(scene.materialBandStats.weldedLoops,1);
     for(let i=1;i<next.length;i++)if(next[i].length)assert.notDeepEqual(old[i],next[i]);

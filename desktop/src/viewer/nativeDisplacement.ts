@@ -1,0 +1,258 @@
+import * as THREE from 'three';
+import type {MaterialWallPose} from './materialBoundaryDisplay.ts';
+import type {MaterialBandResult} from './materialBoundaryCore.ts';
+import type {NativeCorticalMotion} from './nativeCorticalMotion.ts';
+
+// Coordinates in this texture are integer texel numbers. Consecutive eight-texel
+// blocks are the filtered corners of a voxel in xyz order (z varies fastest).
+// A second index points at an optional sliver correction. Negative indices
+// identify the registered sheet's packet residual and indexed normal pair.
+const width=1024;
+const shader=`
+uniform highp sampler2D nativeField;
+attribute vec3 nativeLookup;
+vec4 nativeRead(int i){
+  return texelFetch(nativeField,ivec2(i%1024,i/1024),0);
+}
+vec3 nativeOffset(vec3 p,out mat3 J){
+  J=mat3(1.);
+  int base=int(nativeLookup.x);
+  if(base<0)return nativeRead(-base).xyz;
+  vec3 f=fract(p),d=vec3(0.);
+  for(int i=0;i<8;i++){
+    vec3 side=vec3(float(i>>2),float((i>>1)&1),float(i&1));
+    vec3 w=mix(1.-f,f,side),s=side*2.-1.;
+    vec3 c=nativeRead(base+i).xyz;
+    d+=c*(w.x*w.y*w.z);
+    J[0]+=c*(s.x*w.y*w.z);
+    J[1]+=c*(w.x*s.y*w.z);
+    J[2]+=c*(w.x*w.y*s.z);
+  }
+  vec4 fixup=nativeRead(int(nativeLookup.y));
+  return fixup.w>0.?fixup.xyz:d;
+}
+`;
+
+type Cube={at:number;x:number;y:number;z:number;refs:number};
+type Binding={cubes:Map<number,Cube>;overrides:number[];geometry:THREE.BufferGeometry};
+// Only the picker, inspection and liquid floor need CPU coordinates of
+// interior tiles. Resolve each at most once for the current publication.
+const readers=new WeakMap<THREE.BufferGeometry,()=>void>();
+export function syncNativeTile(g:THREE.BufferGeometry){readers.get(g)?.();}
+type Point=THREE.Vector3;
+const zero=new THREE.Vector3();
+
+/** Resident cortical field. Binding lifetimes follow topology, not publications.
+ * The CPU mirrors remain available for ray hits and wet-floor construction. */
+export class NativeDisplacement {
+  readonly uniform:{value:THREE.DataTexture};
+  private pixels:Float32Array;
+  private next:number;
+  private free:number[]=[];
+  private slots:number[]=[];
+  private cubes=new Map<number,Cube>();
+  private bindings=new Map<THREE.BufferGeometry,Binding>();
+  private materials=new Map<THREE.Material,()=>void>();
+  private dirty=new Map<number,{start:number;count:number}>();
+  private first=true;
+  private depth?:THREE.MeshDepthMaterial;
+  private sheet:THREE.Mesh;
+  private shape:readonly number[];
+  constructor(sheet:THREE.Mesh,shape:readonly number[]){
+    this.sheet=sheet;
+    this.shape=shape;
+    const g=sheet.geometry,n=g.getAttribute('position').count;
+    this.next=1+2*n;
+    this.pixels=new Float32Array(4*width*Math.ceil((this.next+65536)/width));
+    this.uniform={value:this.texture()};
+    const lookup=new Float32Array(n*3);
+    for(let i=0;i<n;i++){lookup[3*i]=-(1+2*i);lookup[3*i+2]=2+2*i;}
+    g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
+    g.setAttribute('nativeBase',g.getAttribute('sourcePialVoxel'));
+    this.install(sheet.material as THREE.Material,true);
+    if(!sheet.customDepthMaterial){
+      this.depth=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
+      sheet.customDepthMaterial=this.depth;
+    }
+    this.install(sheet.customDepthMaterial,true);
+    this.sheetRows(g);
+  }
+  private texture(){
+    const tex=new THREE.DataTexture(this.pixels,width,this.pixels.length/(4*width),THREE.RGBAFormat,THREE.FloatType);
+    // Several publications may be admitted before the first draw. Preserve
+    // a full upload until WebGL has actually populated the texture.
+    tex.onUpdate=()=>{this.first=false;};
+    tex.needsUpdate=true;
+    return tex;
+  }
+  private allocate(size:number){
+    const prior=(size===8?this.free:this.slots).pop();
+    if(prior!==undefined)return prior;
+    const at=this.next;
+    this.next+=size;
+    if(this.next*4>this.pixels.length){
+      const storage=new Float32Array(this.pixels.length*2);
+      storage.set(this.pixels);
+      this.pixels=storage;
+      this.uniform.value.dispose();
+      this.uniform.value=this.texture();
+      this.first=true;
+    }
+    return at;
+  }
+  private write(at:number,x:number,y:number,z:number,w:number){
+    const a=this.pixels,i=4*at;
+    x=Math.fround(x);y=Math.fround(y);z=Math.fround(z);
+    if(a[i]===x&&a[i+1]===y&&a[i+2]===z&&a[i+3]===w)return;
+    a[i]=x;a[i+1]=y;a[i+2]=z;a[i+3]=w;
+    if(this.first)return;
+    const row=Math.floor(at/width),range=this.dirty.get(row);
+    if(!range)this.dirty.set(row,{start:i,count:4});
+    else{
+      const end=Math.max(i+4,range.start+range.count);
+      range.start=Math.min(range.start,i);
+      range.count=end-range.start;
+    }
+  }
+  private install(material:THREE.Material,sheet:boolean){
+    if(this.materials.has(material))return;
+    const prior=material.onBeforeCompile,key=material.customProgramCacheKey,base=key.call(material);
+    material.onBeforeCompile=(program,renderer)=>{
+      prior.call(material,program,renderer);
+      program.uniforms.nativeField=this.uniform;
+      const setup=sheet?'vec3 nativePoint=nativeBase;':'vec3 nativePoint=position;';
+      program.vertexShader=shader+(sheet?'attribute vec3 nativeBase;\n':'')+program.vertexShader
+        .replace('void main() {',`void main() {
+          ${setup}
+          mat3 nativeJ;
+          vec3 nativeDelta=nativeOffset(nativePoint,nativeJ);`)
+        .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
+          ${sheet?'objectNormal=nativeRead(int(nativeLookup.z)).xyz;':
+          'if(determinant(nativeJ)>1.e-8)objectNormal=normalize(transpose(inverse(nativeJ))*objectNormal);'}`)
+        .replace(sheet?'#include <begin_vertex>':'#include <project_vertex>',sheet?
+          '#include <begin_vertex>\ntransformed=nativePoint+nativeDelta;':
+          'transformed+=nativeDelta;\n#include <project_vertex>');
+    };
+    material.customProgramCacheKey=()=>base+'/native-displacement-v1/'+sheet;
+    material.needsUpdate=true;
+    this.materials.set(material,()=>{
+      material.onBeforeCompile=prior;material.customProgramCacheKey=key;material.needsUpdate=true;
+    });
+  }
+  sheetRows(g:THREE.BufferGeometry,changed?:readonly number[]){
+    const p=g.getAttribute('position'),n=g.getAttribute('normal'),rest=g.getAttribute('nativeBase'),lookup=g.getAttribute('nativeLookup');
+    for(let j=0;j<(changed?.length??p.count);j++){
+      const i=changed?changed[j]:j,at=lookup.getZ(i)-1;
+      this.write(at,p.getX(i)-rest.getX(i),p.getY(i)-rest.getY(i),p.getZ(i)-rest.getZ(i),1);
+      this.write(at+1,n.getX(i),n.getY(i),n.getZ(i),1);
+    }
+  }
+  patch(g:THREE.BufferGeometry,wall:THREE.BufferGeometry,vertices?:Int32Array){
+    if(!g.hasAttribute('nativeLookup')){
+      const rest=g.getAttribute('sourcePialVoxel').clone(),lookup=new Float32Array(3*rest.count);
+      const binding=wall.getAttribute('nativeLookup'),p=wall.getAttribute('position');
+      for(let i=0;i<rest.count;i++){
+        const row=this.allocate(2),v=vertices?.[i]??-1;
+        lookup[3*i+2]=row+1;
+        if(v<0)lookup[3*i]=-row;
+        else{
+          // Identical rest point, cube, and protected offset on both sides.
+          rest.setXYZ(i,p.getX(v),p.getY(v),p.getZ(v));
+          lookup[3*i]=binding.getX(v);
+          lookup[3*i+1]=binding.getY(v);
+        }
+      }
+      g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
+      g.setAttribute('nativeBase',rest);
+      g.addEventListener('dispose',()=>{for(let i=0;i<rest.count;i++)this.slots.push(lookup[3*i+2]-1);});
+    }
+    this.sheetRows(g);
+  }
+  private mirrors=new WeakMap<THREE.BufferGeometry,MaterialWallPose>();
+  mirror(g:THREE.BufferGeometry,result:MaterialBandResult,field?:NativeCorticalMotion){
+    let pose=this.mirrors.get(g);
+    if(!pose){
+      pose={current:new Float32Array(result.positions.length),motion:g.getAttribute('cutWallMotion').array as Float32Array<ArrayBuffer>,
+        posedNormal:g.getAttribute('cutWallNormal').array as Float32Array<ArrayBuffer>,bound:result.positions.length/3,boundNodes:0};
+      this.mirrors.set(g,pose);
+    }
+    if(field)field.pose(result,pose);
+    else{pose.current.set(result.positions);pose.motion.fill(0);pose.posedNormal.set(result.normals);}
+    g.userData.nativePoseVersion=(g.userData.nativePoseVersion??0)+1;
+    return {...pose,changed:pose.bound};
+  }
+  private field?:NativeCorticalMotion;
+  private revision=0;
+  wall(mesh:THREE.Mesh,tile?:MaterialBandResult){
+    const g=mesh.geometry;
+    if(this.bindings.has(g))return;
+    this.install(mesh.material as THREE.Material,false);
+    const p=g.getAttribute('position'),lookup=new Float32Array(3*p.count);
+    const cubes=new Map<number,Cube>(),overrides:number[]=[];
+    for(let i=0;i<p.count;i++){
+      const x=Math.floor(p.getX(i)),y=Math.floor(p.getY(i)),z=Math.floor(p.getZ(i));
+      const k=((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
+      let cube=this.cubes.get(k);
+      if(!cube)this.cubes.set(k,cube={x,y,z,refs:0,at:this.allocate(8)});
+      if(!cubes.has(k)){cubes.set(k,cube);cube.refs++;}
+      lookup[3*i]=cube.at;
+      const at=this.allocate(2);
+      overrides.push(at);
+      lookup[3*i+1]=at;
+    }
+    g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
+    this.bindings.set(g,{geometry:g,cubes,overrides});
+    if(tile){
+      let at=-1;
+      readers.set(g,()=>{
+        if(at===this.revision)return;
+        this.mirror(g,tile,this.field);
+        at=this.revision;
+      });
+    }
+    g.addEventListener('dispose',()=>{
+      for(const [key,cube] of cubes)if(!--cube.refs){this.free.push(cube.at);this.cubes.delete(key);}
+      for(const at of overrides)this.slots.push(at);
+      readers.delete(g);
+      this.bindings.delete(g);
+    });
+  }
+  publish(field?:NativeCorticalMotion){
+    this.field=field;
+    this.revision++;
+    for(const {at,x,y,z} of this.cubes.values()){
+      const corners=field?.cube(x,y,z);
+      for(let i=0;i<8;i++){
+        const c=corners?.[i]??zero;
+        this.write(at+i,c.x,c.y,c.z,1);
+      }
+    }
+    for(const {geometry,overrides} of this.bindings.values()){
+      const p=geometry.getAttribute('position').array;
+      for(let i=0;i<overrides.length;i++){
+        const d:Point|undefined=field?.correction(p[3*i],p[3*i+1],p[3*i+2]);
+        this.write(overrides[i],d?.x??0,d?.y??0,d?.z??0,d?1:0);
+      }
+    }
+    const tex=this.uniform.value;
+    let bytes=0;
+    if(this.first)bytes=this.pixels.byteLength;
+    else if(this.dirty.size){
+      for(const range of this.dirty.values()){
+        tex.addUpdateRange(range.start,range.count);
+        bytes+=4*range.count;
+      }
+      tex.needsUpdate=true;
+    }
+    this.dirty.clear();
+    return bytes;
+  }
+  dispose(){
+    for(const restore of this.materials.values())restore();
+    this.uniform.value.dispose();
+    if(this.depth){this.depth.dispose();this.sheet.customDepthMaterial=undefined;}
+    const g=this.sheet.geometry;
+    g.deleteAttribute('nativeLookup');g.deleteAttribute('nativeBase');
+    for(const name of ['position','normal'])g.getAttribute(name).needsUpdate=true;
+  }
+}

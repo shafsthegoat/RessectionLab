@@ -2186,6 +2186,8 @@ export class VolumeRenderer {
     this.syncNativeRims();
     this.sourceScene?.dispose();
     this.sourceScene=scene;
+    // The incoming source asset changes which registered layers can draw.
+    this.motionVolume=undefined;
     if(!scene)return;
     this.scene.add(scene.group);
     // The removal-field wall arrives from its worker after the state is admitted: redraw, and re-sync the
@@ -2358,6 +2360,9 @@ export class VolumeRenderer {
       {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision,rows:field?.rowCount});
     for(const layer of this.volume?.compartments??[]){
       const pair=this.surfaceGeometry?.get(layer.name);if(!pair)continue;
+      // Replaced layers have no draw or pick pass (surfaceVisible). Their
+      // source-resolution equivalents are posed by OperativeSourceScene.
+      if(view?.nativeWorldV1&&this.sourceScene?.replaced?.has(layer.name))continue;
       const mesh=this.surfaces.get(layer.name),signal=mesh?.userData.corticalSignalEnabled;
       const vessel=anatomy?.vesselSurfaces?.get(layer.name);
       if(vessel){
@@ -2607,7 +2612,16 @@ export class VolumeRenderer {
     const effectStarted=performance.now();
     if(appearanceChanged){
       if(interaction.preview)this.displayWork.previewStateInstalls++;
-      const effects=surgicalEffectGroup(effectsOutsideExposure(view),!!interaction.preview,interaction.outcome);
+      const previous=this.surgicalEffectsView;
+      const reuse=!!this.surgicalEffects&&!!view.nativeWorldV1&&!!view.episodeDisplay&&
+        previous?.episodeDisplay?.episodeId===view.episodeDisplay.episodeId&&!interaction.preview&&!this.surgicalEffectsPreview&&
+        this.surgicalEffectsOutcome===interaction.outcome&&previous.scene===view.scene&&previous.physics===view.physics&&
+        previous.operativeExposureV1===view.operativeExposureV1&&previous.planarBladeManeuver===view.planarBladeManeuver&&
+        previous.moved===view.moved&&previous.removed===view.removed&&previous.contact===view.contact&&
+        previous.thermal===view.thermal&&previous.fluid===view.fluid&&previous.debris===view.debris&&
+        previous.drillingV2===view.drillingV2&&previous.cutEdges===view.cutEdges&&previous.cuts===view.cuts&&
+        previous.transectedEdges===view.transectedEdges&&previous.meshSeams===view.meshSeams&&previous.history===view.history;
+      const effects=reuse?this.surgicalEffects!:surgicalEffectGroup(effectsOutsideExposure(view),!!interaction.preview,interaction.outcome);
       const previousField=this.fieldOptics;
       try{
         const floorStart=performance.now();
@@ -2616,9 +2630,10 @@ export class VolumeRenderer {
           !this.scenarioAudit&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
           !this.scenarioAudit?this.wetCoatFloor():undefined);
         if(traceInstall)measureEpisodeField('liquid-surface-and-floor',floorStart,fieldScope);
-      }catch(error){disposeObject(effects);throw error;}
+      }catch(error){if(!reuse)disposeObject(effects);throw error;}
       previousField?.group.removeFromParent();
-      if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}
+      if(reuse){effects.name='surgical-effects:'+view.stateId;effects.userData.stateId=view.stateId;}
+      else if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}
       this.surgicalEffects=effects;
       if(this.fieldOptics){
         this.surgicalEffects.add(this.fieldOptics.group);
@@ -2627,7 +2642,7 @@ export class VolumeRenderer {
       this.surgicalEffects.traverse(object=>{if(object.name==='field:debris'||object.name==='effect:debris'){object.userData.sourceHidden=!!this.sourceScene;if(object.name==='field:debris')object.visible=!this.sourceScene;}});
       const body=this.surgicalEffects.getObjectByName('effect:planar-blade-q1-surface');
       if(body&&this.planarBladeSurfaceLayers?.size===1)body.userData.compartment=[...this.planarBladeSurfaceLayers][0];
-      this.surgicalGroup.add(this.surgicalEffects);this.displayWork.effectBuilds++;
+      if(!reuse){this.surgicalGroup.add(this.surgicalEffects);this.displayWork.effectBuilds++;}
       this.surgicalEffectsView=view;this.surgicalEffectsOutcome=interaction.outcome;this.surgicalEffectsPreview=!!interaction.preview;
     }
     this.updateFieldAppearance();

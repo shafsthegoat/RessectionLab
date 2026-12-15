@@ -1725,3 +1725,23 @@ bytes. `native-protect` reports wall vertex count and the equivalent CPU
 pose scratch size (40 bytes per vertex). `native-tiles` distinguishes an
 unchanged band, a tile edit and a rim replacement, with the prior tile
 count, changed keys including erasures, rim position bytes and patch size.
+
+The native episode with a registered pia and tiled front binds
+`NativeDisplacement` once. Its RGBA32F texture holds the eight filtered V5
+corners per occupied voxel, protected sliver offsets, and each registered
+vertex's displacement and indexed normal. The patch copies the wall binding
+at welded vertices. Both sides evaluate the same trilinear sum. The wall
+uses the inverse transpose of its analytic deformation gradient. The sheet
+and patch depth materials use the colour pass's lookup. The wall still does
+not cast shadows. There is no new wire format or Python-engine shader.
+
+A motion update refreshes the cached tent weights' values and uploads the
+changed span of each dirty texture row. Rest bindings, topology, materials
+and buffer objects stay resident. CPU sheet and patch mirrors serve the
+indexed normal calculation and ray tests. Interior tile mirrors refresh on
+demand for picking, inspection and the liquid floor. Their version also
+invalidates posed bounds. A cut releases the replaced tiles' slots and
+binds the worker's new pieces, including a new opening patch on rim edits.
+Only topology growth can resize the texture. The
+[install measurements](../../../docs/rehearsal-performance.md#native-field-installation-a5-december-15)
+include the remaining CPU guards, liquid surface and other anatomy.

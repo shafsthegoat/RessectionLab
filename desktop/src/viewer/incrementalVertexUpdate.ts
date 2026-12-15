@@ -90,9 +90,13 @@ export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32
     const x = sum[0], y = sum[1], z = sum[2], inverseLength = 1 / (Math.sqrt(x * x + y * y + z * z) || 1), i = 3 * v;
     normals[i] = x * inverseLength; normals[i + 1] = y * inverseLength; normals[i + 2] = z * inverseLength;
   }
-  addRuns(position, updateRuns(changed));
-  addRuns(normal, updateRuns(vertices));
-  return {changed: changed.length, renormalised: vertices.length, changedVertices: changed};
+  if(geometry.hasAttribute('nativeLookup')){
+    geometry.userData.nativePoseVersion=(geometry.userData.nativePoseVersion??0)+1;
+  }else{
+    addRuns(position, updateRuns(changed));
+    addRuns(normal, updateRuns(vertices));
+  }
+  return {changed: changed.length, renormalised: vertices.length, changedVertices: changed, normalVertices:vertices};
 }
 
 /** Move a resident target (rest plus the moved rows of a packet) from the previous packet's moved vertices

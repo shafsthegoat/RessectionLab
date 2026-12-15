@@ -8848,3 +8848,67 @@ rebuilds a shadow mesh. The worker welds affected opening groups.
 Across 793 unchanged bands, 55 rim edits and 25 tile edits the respective
 install p50/p95 were 13.2/30.1, 21.5/39.9 and 22.2/36.8 ms. The first
 class includes wet frames (liquid surface and floor 0/13.2 ms).
+
+For an exact deformation-only comparison, join the session's FIELD rows
+to the viewer stages by episode and revision. Require only fields 1 and 4
+(pial positions and displacement). The cut class includes field 6 and
+excludes the initial complete packet. The profile above then gives
+409 motion installs at 10.1/14.8 ms and 78 cut installs at 21.6/39.4 ms
+(load 3.21 → 5.48, swap 1909 MiB, indicative).
+
+The first attempt moved V5 evaluation to a resident texture while retaining
+eager CPU mirrors. Hidden native 1440 × 900, steps a–d, 65 s, load
+2.64 → 2.48, swap 1909 MiB throughout. Motion upload preparation took
+0.2/0.3 ms. The full install took 10.6/12.9 ms over 1059 samples. Cut
+installs took 22.6/37.6 ms over 44. Held 1628/3422 frames, wait
+35/114.8/425.7 ms. Cut response 173.3/298.1 ms over five matches.
+The programme did not reach the deep cut in this budget.
+
+For image comparison the hidden app paused with a hold and again with
+the tool in the opening. A temporary switch selected the CPU V5
+attribute path and the texture shader on exactly the same installed
+geometry and camera, checking the state id at each capture. The first
+attempt reused a cached program with a sampler error and was discarded.
+The repeated comparisons below used fresh programs and had zero GL
+errors. I inspected the paired PNGs under `sandbox-20261214/a5/stills`
+(CPU left, texture right). These compare pose evaluation, including
+normals, within the revised viewer. The later worker edits have separate
+byte comparisons. Each image is the harness's operative pane crop.
+
+| Native hidden pair, load and swap MiB (both indicative) | Paused ticks, hold / cut | Retractor, changed pixels | Cavity, changed pixels |
+| --- | --- | --- | --- |
+| 1440 × 900, 3.06 → 4.41, 1901 | 1587 / 1768 | `retractor-1440x900.png` 3 of 1424 × 1556 | `cavity-1440x900.png` 0 |
+| 1050 × 720, 4.58 → 4.32, 1901 | 1626 / 1814 | `retractor-1050x720.png` 6 of 958 × 1196 | `cavity-1050x720.png` 0 |
+
+Each changed RGB channel differed by one level. There is no visible
+change in the boundary, shading or tool contact in these pairs.
+
+The second attempt caches corner stencils, delays CPU interior tile
+mirrors until the floor or picker needs them and reuses unchanged effects.
+Hidden native 1440 × 900, steps a–e, 70 s requested, load 3.58 → 3.15,
+swap 1901 MiB (indicative for the following table and paragraph).
+Two representative installs at the median, ms and logical bytes.
+
+| Stage | Displacement only 1254 | Cut 1673 |
+| --- | ---: | ---: |
+| Flush, bytes | 0.2, 24304 | 1.2, 218288 |
+| Accepted build, rows | 0.2, 611 | 0.9, 6341 |
+| Pia, changed positions | 0.9, 528 | 2.5, 2809 |
+| Sliver guard, wall vertices | 0.7, 8696 | 2.2, 13139 |
+| Prior tiles, changed keys, patch vertices | 29, 0, 348 | 43, 29, 964 |
+| Texture preparation, upload spans in bytes | 0.3, 206160 | 0.4, 613088 |
+| Cavity including the above geometry | 2.1 | 8.3 |
+| Other native sheets, changed vertices | 0, 1 | 0.4, 159 |
+| Viewer install | 6.6 | 16.8 |
+
+Across 450 motion and 95 cut installs the p50/p95 were 6.6/11.9 and
+16.8/57 ms. Texture preparation was 0.2/0.3 and 0.4/0.7 ms. No wall
+or patch buffer or material replacement on motion. Held 1976 of 3544
+frames, wait 46.8/340.9/1780.9 ms. **FAIL** on install and hold after
+both attempts. Accepted surfaces alone cost 2.8/6.7 ms on motion.
+Remaining options include moving the registered signal guard and indexed
+normal update to the worker, preserving the unknown mask, and caching
+the wet floor's candidate triangles (14.5/16.6 ms for liquid and floor
+on 258 wet installs). The cut's first visible p50/p95 was 181.2/1609.6
+ms including 29.4/402.4 waiting for publication, 17.5/64.9 worker and
+20.7/51.8 install. Stage quantiles do not add.

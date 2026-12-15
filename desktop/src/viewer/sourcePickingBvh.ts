@@ -45,7 +45,7 @@ export class SourcePickingBvh {
     const position=geometry.getAttribute('position'),index=geometry.getIndex();
     if(!(position instanceof THREE.BufferAttribute)||!(position.array instanceof Float32Array)||position.itemSize!==3||position.normalized)return null;
     if(index&&(!(index.array instanceof Uint16Array||index.array instanceof Uint32Array)||index.itemSize!==1||index.normalized))return null;
-    return {position,array:position.array,version:position.version,index,indexArray:index?.array as Uint16Array|Uint32Array|null??null,
+    return {position,array:position.array,version:position.version+(geometry.userData.nativePoseVersion??0),index,indexArray:index?.array as Uint16Array|Uint32Array|null??null,
       indexVersion:index?.version??0,layout:JSON.stringify([geometry.groups,geometry.drawRange])};
   }
   private current(entry:Entry):boolean {
@@ -191,7 +191,7 @@ const probeBoxes=new WeakMap<THREE.BufferGeometry,ProbeBoxes>();
 
 function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribute,count:number){
   const index=geometry.index,prior=probeBoxes.get(geometry);
-  if(prior?.position===position&&prior.version===position.version&&prior.positions===position.array&&
+  if(prior?.position===position&&prior.version===position.version+(geometry.userData.nativePoseVersion??0)&&prior.positions===position.array&&
      prior.index===index&&prior.indexVersion===index?.version&&prior.indices===index?.array)
     return prior.boxes;
   const p=position.array,ids=index?.array,boxes=new Float32Array(6*Math.ceil(count/probeRun));
@@ -205,7 +205,7 @@ function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribut
     }
     boxes[b]=lx;boxes[b+1]=ly;boxes[b+2]=lz;boxes[b+3]=hx;boxes[b+4]=hy;boxes[b+5]=hz;
   }
-  probeBoxes.set(geometry,{position,positions:p,version:position.version,index,indices:ids,indexVersion:index?.version,boxes});
+  probeBoxes.set(geometry,{position,positions:p,version:position.version+(geometry.userData.nativePoseVersion??0),index,indices:ids,indexVersion:index?.version,boxes});
   return boxes;
 }
 

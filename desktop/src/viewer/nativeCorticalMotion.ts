@@ -104,7 +104,7 @@ export class NativeCorticalMotion {
   // The tent-filtered corners depend on this FIELD only. Many fine
   // lattice vertices share their enclosing voxel and its eight lookups.
   private readonly cubes=new Map<number,Vector3[]>();
-  private cube(x:number,y:number,z:number){
+  cube(x:number,y:number,z:number){
     const key=((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
     let values=this.cubes.get(key);
     if(!values){
@@ -117,18 +117,37 @@ export class NativeCorticalMotion {
   private readonly inverse:Matrix3;
   private readonly shape:readonly number[];
   private readonly retained:(cell:number)=>boolean;
-  private readonly rows:Record<string,readonly number[]>;
+  private rows:Record<string,readonly number[]>;
   constructor(shape:readonly number[],affine:readonly (readonly number[])[],rows:Record<string,readonly number[]>,
     retained:(cell:number)=>boolean){
     this.shape=shape;this.rows=rows;this.retained=retained;
     const [a,b,c]=affine;
     this.inverse=new Matrix3().set(a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2]).invert();
   }
+  // Membership and integer tent weights depend only on retained topology.
+  // Refresh the live vectors in place so cubes and binding lists stay valid.
+  private readonly stencils:{value:Vector3;weights:number[];total:number}[]=[];
+  update(rows:Record<string,readonly number[]>){
+    this.adjusted.clear();
+    this.rows=rows;
+    for(const {value,weights,total} of this.stencils){
+      value.set(0,0,0);
+      for(let i=0;i<weights.length;i+=2){
+        const d=rows[weights[i]];
+        if(d){
+          const w=weights[i+1];
+          value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];
+        }
+      }
+      if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
+    }
+    return this;
+  }
   private centre(x:number,y:number,z:number){
     const [nx,ny,nz]=this.shape,key=((x+1)*(ny+2)+y+1)*(nz+2)+z+1;
     const held=this.cache.get(key);
     if(held)return held;
-    const value=new Vector3();
+    const value=new Vector3(),weights:number[]=[];
     // Normalized tent filter. Use the same support on both sides of
     // the last retained centre, including the quarter-cell gap samples.
     let total=0;
@@ -137,22 +156,24 @@ export class NativeCorticalMotion {
       const cell=(i*ny+j)*nz+k;
       if(!this.retained(cell))continue;
       const w=(i===x?2:1)*(j===y?2:1)*(k===z?2:1);
-      total+=w;
+      total+=w;weights.push(cell,w);
       const d=this.rows[cell];
       if(d){value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];}
     }
     if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
+    this.stencils.push({value,weights,total});
     this.cache.set(key,value);
     return value;
   }
-  sample(x:number,y:number,z:number,offset:Vector3,J:Matrix3){
+  sample(x:number,y:number,z:number,offset:Vector3,J?:Matrix3){
     const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
     const u=x-i,v=y-j,w=z-k;
     offset.set(0,0,0);
-    const m=J.identity().elements,corners=this.cube(i,j,k);
+    const m=J?.identity().elements,corners=this.cube(i,j,k);
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
       const d=corners[a*4+b*2+c],p=a?u:1-u,q=b?v:1-v,r=c?w:1-w;
       offset.addScaledVector(d,p*q*r);
+      if(!m)continue;
       const dx=(a?1:-1)*q*r,dy=p*(b?1:-1)*r,dz=p*q*(c?1:-1);
       m[0]+=dx*d.x;m[1]+=dx*d.y;m[2]+=dx*d.z;
       m[3]+=dy*d.x;m[4]+=dy*d.y;m[5]+=dy*d.z;
@@ -160,7 +181,7 @@ export class NativeCorticalMotion {
     }
   }
   private readonly adjusted=new Map<number,{p:Vector3;d:Vector3}[]>();
-  private correction(x:number,y:number,z:number){
+  correction(x:number,y:number,z:number){
     const entries=this.adjusted.get(x);
     if(entries)for(const {p,d} of entries)if(p.y===y&&p.z===z)return d;
   }
@@ -168,12 +189,12 @@ export class NativeCorticalMotion {
    * Key by rest position, so copies on different tiles cannot separate. */
   protect(parts:Wall[]){
     let edges=parts.flatMap(slivers);
-    const J=new Matrix3(),delta=new Map<Vector3,Vector3>();
+    const delta=new Map<Vector3,Vector3>();
     const read=(p:Vector3)=>{
       const known=this.correction(p.x,p.y,p.z)??delta.get(p);
       if(known)return known;
       const d=new Vector3();
-      this.sample(p.x,p.y,p.z,d,J);
+      this.sample(p.x,p.y,p.z,d);
       delta.set(p,d);
       return d;
     };
@@ -207,9 +228,9 @@ export class NativeCorticalMotion {
   patch(patch:Patch,out:Float32Array){
     if(!this.source)return;
     const {vertices,positions:p}=patchInterior(patch,this.source.rest,this.source.triangles);
-    const d=new Vector3(),J=new Matrix3();
+    const d=new Vector3();
     vertices.forEach((v,i)=>{
-      this.sample(p[3*i],p[3*i+1],p[3*i+2],d,J);
+      this.sample(p[3*i],p[3*i+1],p[3*i+2],d);
       for(let a=0;a<3;a++)out[3*v+a]=p[3*i+a]+d.getComponent(a);
     });
   }
@@ -222,7 +243,7 @@ export class NativeCorticalMotion {
     packet?.indices.forEach((id,i)=>rows.set(id,i));
     for(const id of rings.keys())if(!rows.has(id))rows.set(id,-1);
     const indices=Uint32Array.from(rows.keys()).sort(),positions=new Float32Array(3*indices.length);
-    const offset=new Vector3(),J=new Matrix3();
+    const offset=new Vector3();
     indices.forEach((id,i)=>{
       const ring=rings.get(id),j=rows.get(id)!;
       if(ring===undefined){
@@ -230,7 +251,7 @@ export class NativeCorticalMotion {
         return;
       }
       const at=3*id;
-      this.sample(rest[at],rest[at+1],rest[at+2],offset,J);
+      this.sample(rest[at],rest[at+1],rest[at+2],offset);
       const t=Math.max(0,(ring-6)/7),w=t*t*(3-2*t);
       for(let a=0;a<3;a++){
         const target=j<0?rest[at+a]:packet!.positions[3*j+a];
@@ -239,8 +260,9 @@ export class NativeCorticalMotion {
     });
     return {indices,positions};
   }
-  pose({positions:p,normals}:Pick<MaterialBandResult,'positions'|'normals'>):MaterialWallPose{
-    const current=new Float32Array(p.length),posedNormal=normals.slice(),motion=new Float32Array(p.length/3*4);
+  pose({positions:p,normals}:Pick<MaterialBandResult,'positions'|'normals'>,into?:MaterialWallPose):MaterialWallPose{
+    const current=into?.current??new Float32Array(p.length),posedNormal=into?.posedNormal??normals.slice(),
+      motion=into?.motion??new Float32Array(p.length/3*4);
     const d=new Vector3(),J=new Matrix3(),n=new Vector3();
     for(let i=0,j=0;i<p.length;i+=3,j+=4){
       this.sample(p[i],p[i+1],p[i+2],d,J);
@@ -252,6 +274,8 @@ export class NativeCorticalMotion {
       if(J.determinant()>1e-8){
         n.set(normals[i],normals[i+1],normals[i+2]).applyMatrix3(J.invert().transpose()).normalize();
         posedNormal[i]=n.x;posedNormal[i+1]=n.y;posedNormal[i+2]=n.z;
+      }else if(into){
+        posedNormal[i]=normals[i];posedNormal[i+1]=normals[i+1];posedNormal[i+2]=normals[i+2];
       }
     }
     return {motion,posedNormal,current,bound:p.length/3,boundNodes:0};

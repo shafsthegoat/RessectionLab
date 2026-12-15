@@ -220,6 +220,15 @@ export class AcceptedSurfaceMotion {
     }
     return affected&&!mapped;
   }
+  /** In an identity raster a raw signal vertex touching any cell of its
+   * mask always has a known owner. Cache this immutable half of sampleRest. */
+  knownAtRest(x:number,y:number,z:number,mask:Uint8Array){
+    const [nx,ny,nz]=this.shape;
+    for(let i=Math.floor(x);i<=Math.ceil(x);i++)for(let j=Math.floor(y);j<=Math.ceil(y);j++)
+      for(let k=Math.floor(z);k<=Math.ceil(z);k++)
+        if(i>=0&&i<nx&&j>=0&&j<ny&&k>=0&&k<nz&&mask[(i*ny+j)*nz+k])return true;
+    return false;
+  }
   get identityRaster(){return !this.hasRasterTransport;}
   /** C1 interpolation of accepted neighboring center remainders. At material
    * boundaries the MRI may be transported only when all contributing owners
@@ -288,7 +297,7 @@ export class AcceptedSurfaceMotion {
 
 type Attribute=THREE.BufferAttribute;
 type SurfaceMotionEvidence={movedVertices:number;maxSubvoxelVertexOffsetMm:number};
-type DisplayState={base:Attribute;normal?:Attribute;positions?:Attribute;normals?:Attribute;offset?:Attribute;unknown?:Attribute;
+type DisplayState={known?:{mask:Uint8Array;rows:Uint8Array};base:Attribute;normal?:Attribute;positions?:Attribute;normals?:Attribute;offset?:Attribute;unknown?:Attribute;
   bounds:THREE.Box3;sphere:THREE.Sphere;buckets:Map<number,number[]>;changed:number[];field:AcceptedSurfaceMotion|null;vesselMotion?:SurfaceMotionEvidence};
 const states=new WeakMap<THREE.BufferGeometry,DisplayState>();
 /** Same rest coordinates for a resident clip before and after the first motion. */
@@ -332,9 +341,17 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
     const n=new THREE.Vector3(),matrix=new THREE.Matrix3(),offset=new THREE.Vector3();
     let movedVertices=0,maxSubvoxelVertexOffsetMm=0;
     const direct=field.identityRaster&&vesselRegion===undefined;
+    const unknownOnly=direct&&field.nativeRest&&!moveGeometry;
+    if(unknownOnly&&state.known?.mask!==mask)state.known={mask,rows:new Uint8Array(base.count)};
+    const known=unknownOnly?state.known?.rows:undefined;
     const p:Point3=[0,0,0],scratch={shift:[0,0,0] as Point3,gradient:new Float64Array(9),sourceShift:zero,ambiguous:false};
     for(const key of field.buckets)for(const i of state.buckets.get(key)??[]){
+      if(known?.[i]===1)continue;
       p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);
+      if(known&&!known[i]){
+        known[i]=field.knownAtRest(p[0],p[1],p[2],mask)?1:2;
+        if(known[i]===1)continue;
+      }
       if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient,field.nativeRest&&!moveGeometry);
       const {shift,gradient:g,sourceShift,ambiguous}=direct?scratch:field.sample(p,mask,registered,vesselRegion);
       // No raster shift is possible in the native rest path. Avoid callbacks on

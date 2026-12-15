@@ -298,7 +298,9 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
 export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry, wallCurrent?:Float32Array, field?:NativeCorticalMotion) {
   const {face, bary, triangles} = result.patch, count = face.length;
   const geometry = into ?? new THREE.BufferGeometry();
+  const resident=geometry.hasAttribute('nativeLookup');
   for (const [name, source] of Object.entries(pial.geometry.attributes)) {
+    if(name==='nativeLookup'||name==='nativeBase'||(resident&&name!=='position'&&name!=='normal'))continue;
     const attribute = source as THREE.BufferAttribute, size = attribute.itemSize, from = attribute.array as ArrayLike<number>;
     let target = geometry.getAttribute(name) as THREE.BufferAttribute | undefined;
     if (!target || target.count !== count || target.itemSize !== size) {
@@ -324,8 +326,9 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: P
       }
     }
     if(name==='position')field?.patch(result.patch,out);
-    target.needsUpdate = true;
+    if(!resident)target.needsUpdate = true;
   }
+  if(resident)geometry.userData.nativePoseVersion=(geometry.userData.nativePoseVersion??0)+1;
   if (!into) geometry.setIndex(new THREE.BufferAttribute(triangles, 1));
   geometry.computeBoundingBox(); geometry.computeBoundingSphere();
   return geometry;

@@ -1,3 +1,4 @@
+import {syncNativeTile} from './nativeDisplacement.ts';
 /** Display transport of the documented retained cut support, in source IJK and RAS mm. */
 import * as THREE from 'three';
 import {sampleBrainShiftGrid,WallBackgroundShift,type BrainShiftGrid,type WallBackgroundShiftPacket} from './brainShiftField.ts';
@@ -503,11 +504,12 @@ const posed=new WeakMap<THREE.BufferGeometry,{
 /** Use the same Float32 offsets as the vertex shader for geometry queries.
  * The mesh's usual position buffer remains the immutable rest geometry. */
 export function posedCutWallGeometry(source:THREE.BufferGeometry) {
+  syncNativeTile(source);
   const offset=source.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute|undefined;
   if(!offset)return undefined;
   const position=source.getAttribute('position') as THREE.BufferAttribute,index=source.getIndex()!;
-  const cached=posed.get(source), count=source.drawRange.count;
-  if(cached&&cached.offsetVersion===offset.version&&cached.positionVersion===position.version&&
+  const cached=posed.get(source), count=source.drawRange.count,revision=offset.version+(source.userData.nativePoseVersion??0);
+  if(cached&&cached.offsetVersion===revision&&cached.positionVersion===position.version&&
     cached.indexVersion===index.version&&cached.count===count)return cached.geometry;
   const geometry=cached?.geometry??new THREE.BufferGeometry();
   if(!cached){
@@ -520,12 +522,12 @@ export function posedCutWallGeometry(source:THREE.BufferGeometry) {
   vertices.needsUpdate=true;
   geometry.setDrawRange(source.drawRange.start,count);
   geometry.computeBoundingSphere();
-  posed.set(source,{geometry,offsetVersion:offset.version,positionVersion:position.version,indexVersion:index.version,count});
+  posed.set(source,{geometry,offsetVersion:revision,positionVersion:position.version,indexVersion:index.version,count});
   return geometry;
 }
 
-export function installCutWallMesh(mesh:THREE.Mesh) {
-  for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])installCutWallMaterial(material);
+export function installCutWallMesh(mesh:THREE.Mesh,texturePose=false) {
+  if(!texturePose)for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])installCutWallMaterial(material);
   // The display geometry can extend beyond the source mesh's bounding sphere.
   mesh.frustumCulled=false;
   const original=mesh.geometry,raycast=mesh.raycast;
