@@ -198,7 +198,7 @@ test('each hand card has a Bring button (F) that asks for the working point; the
   c.view.episodeDisplay={hands:{left:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null},right:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null}}};
   c.view.physics={suctionTractionV1:{enabled:true,profile:{schema:'resectionlab.suction-traction.v2'}}};
   const cue={cue:{state:'above',text:'3.0 mm above the surface',mm:3},tip:null,material:null};
-  const tree=controls(c,[false,0,cue]);
+  const tree=controls(c,[false,0,null,cue]);
   const bring=find(tree,'button','Bring right hand to the working point');
   assert.ok(bring,'a Bring button on the right hand card');assert.ok(find(tree,'button','Bring left hand to the working point'));
   assert.equal(bring.props.disabled,false);
@@ -213,4 +213,19 @@ test('each hand card has a Bring button (F) that asks for the working point; the
   const busy=controller({bring(){},toolChanges:{right:{stage:'moving',to:'',message:null}}});
   busy.view.slots.right.inserted=true;
   assert.equal(text(find(controls(busy),'small','Right hand progress')),'Bringing it to the working point…','the bring says each step on the card');
+});
+
+test('only the current native episode can replace the displayed mounted tool and stamp its card',()=>{
+  const c=controller(),pose={loopId:'native',quantum:17,inputSeq:9,slots:{right:{instrument:'brain_retractor',inserted:true,active:false}}};
+  const card=()=>nodes(controls(c,[false,0,pose])).find(n=>n.props['data-hand']==='right');
+  c.view.episodeDisplay={episodeId:'native',hands:{}};
+  assert.equal(card().props['data-engine'],undefined);
+  assert.ok(byText(card(),'span','CUSA / ultrasonic aspirator'));
+  c.view.nativeWorldV1={};
+  const current=card();
+  assert.ok(byText(current,'span','Brain retractor'));
+  assert.deepEqual(['engine','revision','sequence'].map(k=>current.props['data-'+k]),['native',17,9]);
+  c.view.episodeDisplay.episodeId='after-reset';
+  assert.equal(card().props['data-engine'],undefined);
+  assert.ok(byText(card(),'span','CUSA / ultrasonic aspirator'));
 });

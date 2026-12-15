@@ -10220,3 +10220,175 @@ with the environments in the table. The latter short working-set
 slope was −49.74 MiB/min. Counts and load differed, so use the full
 sessions for the gate. The full-floor test compares position, normal
 and colour arrays on successive ledgers including a dry cavity.
+
+###### Confirmation of frames and visible response (A7)
+
+Hidden sessions at 1440 × 900 requested 120 s each with the normal meters.
+The guard admitted Electron only below load four. The harness measures its
+own start after loading the case. Load is the one-minute average throughout,
+swap is used MiB. Any reading above three makes a run indicative. The
+filtered steps do not qualify the programme gate. Times are ms, p95.
+
+| Steps | Launch load / swap | Session load / swap | Wall s | Worst FPS / ticks per s | A3 / A4 / A7 | Stale / checked | Older wall / checked | Held / presented | Held p95 |
+| --- | --- | --- | ---: | --- | --- | --- | --- | --- | ---: |
+| m | 2.74 / 2315 | 3.00 → 3.14 / 2315 → 2291 | 120.4 | 42.8 / 39.97 | 67.8 / 67.8 / 67.8 | 0/5741 | 0/5741 | 1/5766 | 8.2 |
+| a–g,x | 3.81 / 2043 | 5.16 → 5.92 / 2933 → 3285 | 121.5 | 28.9 / 39.87 | 1006.3 / 996.3 / 785.8 | 553/4934 | 0/4884 | 553/4962 | 38.3 |
+| a–e | 3.57 / 3241 | 3.89 → 4.55 / 3241 → 3246 | 124.2 | 32.3 / 39.26 | 742.7 / 593.8 / 568.5 | 502/5403 | 0/5362 | 503/5427 | 35.1 |
+
+In a–g,x steady contact had zero holds over 63 completed frames. Step f
+reported “Timed out waiting for native stroke answer”. In a–e, cut
+p95 was 1294.1, including a 1138.5 p95 interval from command tick to
+first removal. From removal to fence it was 174.6. Environments as in
+the table. The earlier a,b filter ran out of programme after four cycles
+and 56.6 s (launch 3.42 / 3269, session 3.22 → 4.55 / 3269 → 3261,
+indicative). Its 743.9 ms cut p95 is excluded from the 120 s results.
+No change was made to the programme.
+
+Both main programmes requested 420 s on the same rebuilt native extension
+(`daf884579915`), using N4 controls and the ordinary single credit.
+`RESECTIONLAB_NATIVE_RECORD_DIR` recorded every episode. The harness
+header's “unrecorded” refers to its separate optional session recording.
+The original IDs, ticks and digests are checked against the native logs
+below. These live results are indicative. Each column gives session
+load and swap MiB, also for the following breakdowns unless labelled A6.
+
+| Gate or check | 1440 × 900, 2.99 → 4.58 / 3261 → 3249 | 1050 × 720, 5.71 → 3.86 / 3238 → 4158 |
+| --- | --- | --- |
+| Load and swap at Electron launch | 3.09 / 3261 | 3.75 / 3238 |
+| Programme, wall s and Resets | PASS 422.9, 3/3 | PASS 430.1, 3/3 |
+| Session / worst 10 s ticks per second | PASS 40.01 / 39.78 | FAIL 40.02 / 37.24 |
+| Tick p50/p95 ms | 4.16/40 | 2.85/40.73 |
+| Backlog slope per min, owed at every end | PASS −0.02, zero | PASS −0.02, zero |
+| Units/s, ticks per unit, full credit decisions | 31.74, 1.261, 53.8% | 33.02, 1.211, 46.1% |
+| Session / worst 10 s fenced FPS | FAIL 43.11 / 24.96 | FAIL 43.19 / 26.2 |
+| A3 / A4 / A7 p95 ms | FAIL 919.2 / 1058.7 / 649 | FAIL 1222.5 / 1319.3 / 636.6 |
+| Inputs, lost in any meter, unexplained A3 / A4 / A7 | FAIL 349, 0, 8 / 6 / 6 | FAIL 271, 0, 9 / 6 / 5 |
+| Original stale | FAIL 1714/17539 | FAIL 1106/17919 |
+| Older wall at drawn pose | PASS 0/17353 | PASS 0/17772 |
+| All holds, wait p50/p95/max ms | 1936/17811, 14.5/41.8/1055.4 | 1244/18163, 16.5/41.8/801.7 |
+| Steady contact holds, wait p95 ms | FAIL 7/115 (6.1%), 28.5 | PASS 0/57, 21.5 |
+| Peak sampled physical MiB | PASS 4664.2 | PASS 5013.2 |
+| MiB/min renderer, GPU, main, sidecar | FAIL +37.72, −3.05, +0.82, +0.92 | FAIL +190.21, +2.93, +10.48, +28.54 |
+| Slowest settled Reset ms | 1892.8 | 1027 |
+| Removal, hold, liquid, further cutting, Reset persistence | all PASS | all PASS |
+
+The programme requires a successful instance of each step. At 1050 one
+of three c attempts failed with the exchange timeout for the brain
+retractor followed by suction gripping nothing. Two d attempts failed,
+once for no retained hold and once for the left retractor blocking the
+stroke. All f attempts passed in both full sessions. Of A7's unresolved
+inputs at 1440, three were releases and three applied tools without a
+verified visible change. At 1050 two were releases, two motion commands
+and one apply. None was counted as a response.
+
+Both worst windows now cover the return cut. At 1440 the window at
+210 s had 8.69 active seconds before Reset, 101 installs (p50/p95
+34.5/57.7 ms), 53 band builds (30.7/58.7) and a 981 ms long task.
+At 1050 the window at 390 s included f and g, 168 installs (26.9/42.3),
+56 builds (7.9/56.4) and a 533 ms long task. Only 1/216 and 2/261
+successive fence intervals contained two installs. CPU p95 for cavity
+update was 33.8/32.5 ms and for a surface ray 20.9/17 ms. No evidence
+for solving this with a larger queue. The original short Resume stall
+improved, while the whole-session FPS gate still fails.
+
+| Input p95 ms | 1440 A3 | A4 | A7 | 1050 A3 | A4 | A7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Move or steer | 475.8 | 377.2 | 147.3 | 995.5 | 830.4 | 141.4 |
+| Cut | 945.1 | 945.1 | 945.1 | 1131.3 | 1131.3 | 1131.3 |
+| Exchange | 2272.5 | 1930.4 | 649 | 2462.3 | 3603 | 764.3 |
+| Place | 116.2 | 1697.9 | 448.1 | 113 | 1656.1 | 656.9 |
+| Withdraw | 117.3 | 117.3 | 117.3 | 518.3 | 321.6 | 321.6 |
+| Activate | — | — | — | 51.5 | 51.5 | 51.5 |
+| Deactivate | — | — | — | 47.1 | 47.1 | 47.1 |
+| Hold | 1235.5 | 919.2 | 919.2 | 2063.3 | 73.8 | 73.8 |
+| Grasp | 121 | 121 | 121 | 101.7 | 101.7 | 101.7 |
+| Irrigate | 159.2 | 159.2 | 159.2 | 145.8 | 145.8 | 145.8 |
+| Apply | 173.7 | 173.7 | 173.7 | 132.6 | 132.6 | 132.6 |
+| All matched n | 268 | 278 | 278 | 201 | 212 | 213 |
+
+Use A7 for the operator response, with the per-class eligibility above.
+A4 remains 409.7/682.7 ms worse at p95. At input, 32 parked and 5 other
+out-of-frame hands accounted for 37/148 A4 responses of at least 100 ms
+at 1440, and 23 plus 4 for 27/123 at 1050. Under A6's distinct test
+of visibility *between effect and response*, parked-only / off-screen-only /
+both account for 21/14/3 and 12/14/5. Excluding those A6 subsets still
+gives 557.6 and 518.3 ms p95. No such exclusion is used in a gate.
+
+| Cut p95 ms | A6 1440, 3.43 → 3.66 / 1893 | A7 1440 | A6 1050, 3.36 → 2.70 / 1893 | A7 1050 |
+| --- | ---: | ---: | ---: | ---: |
+| Matched inputs | 31 | 66 | 30 | 56 |
+| Intent / mailbox / tick | 61.4/43.5/60.4 | 106.4/24.6/38.8 | 40.1/55.8/60.2 | 126.1/36.2/62.3 |
+| Consumption to removal | 0 | 837.5 | 0 | 935.9 |
+| Publication | 59.1 | 76.4 | 101.4 | 107 |
+| Of which waiting for prior credit / time after | 37.2/26.8 | 73.4/4.5 | 83.6/27.4 | 103.5/5.4 |
+| Decode / worker / install | 4.1/62.3/42.1 | 4.3/85.4/56.2 | 4.1/58.1/47.3 | 5.4/74/48.2 |
+| Decoder apply to frame / installed to frame | 105.4/1.5 | 120/2.9 | 82.5/1.2 | 101/1.8 |
+| Submission / fence | 47.1/40.9 | 61.5/38 | 53.1/44.3 | 56.5/48.8 |
+| Removal to fence | — | 235.9 | — | 255.9 |
+| Input to first visible cut | 291.2 | 945.1 | 290 | 1131.3 |
+
+These spans overlap. A6 preceded N4's held velocity. An input can now
+start well before its first removal. This is a different distribution
+of actions, so the increase cannot be attributed solely to the viewer.
+Even measuring from the first physical removal leaves the target unmet.
+
+The smaller window now has the larger renderer slope. Used V8 heap,
+heap capacity and backing-store slopes were +24.63/+28.77/+9.07 and
++15.52/+35.07/+15.01 MiB/min. Renderer physical footprint slopes
+over all samples were +74.86 and +110.83 MiB/min. The process growth
+remains unresolved. A next measurement would separate mapped and
+compressed pages, worker heaps and native allocation capacity while
+replaying the same stream at both sizes. The next latency tests would
+partition the changing wall and rim in the worker, and build a
+refittable spatial index for surface rays using the displayed positions.
+
+At 1440, six A4 moves had contact rows for their own hand in the
+effect tick and five also in the preceding tick. The actual p95
+steady sample took 132.2 ms. It spent 4.1 ms to intent, 1.3 in IPC,
+10.8 waiting for the tick and 6.7 in that tick. Delivery from the
+tick's end took 109.2 ms including 29.4 from receipt to admission,
+3.0 submission and 33.5 to the fence. Delivery alone missed the gate.
+The 1050 recording had **no qualifying move** at the effect tick.
+The input can begin before contact under N4. Neither the preceding
+short run nor an arbitrary move with the other hand holding tissue
+can substitute for the missing measurement. A6 steady p95 was
+155.2/155.5 ms (same A6 environments as the cut table).
+
+Every episode replayed to its exact recorded digest, without a
+rebaseline, stale build, worker change or model override. Replay
+load is launch → sampled at completion, swap MiB at launch.
+The archive under `qc/sandbox-20261214/a7` on the owner's drive
+holds the recordings, frozen native builds, runs and replays. Local
+summaries and SHA-256 lists are under `testcases/outputs/sandbox-20261214/a7`.
+
+| Width | Ticks | Replay load / swap MiB | Recorded and reproduced SHA-256 |
+| --- | ---: | --- | --- |
+| 1440 | 4438 | 3.66 → 4.5 / 4150 | `9b49ac9514a5de47350f7204f2898df5803364a1e42ec53f2d5a5a7551228969` |
+| 1440 | 4013 | 3.95 → 3.89 / 4142 | `892e08afe3b0fc46463ea6a58a84505f4cb32db211eafb7cbf65559cc8cea949` |
+| 1440 | 6 | 3.66 → 3.66 / 4142 | `dbadc434be5b74d0c6f8ff40fcfa5b56a04627764e780f1a614fc6a99d826e05` |
+| 1440 | 5481 | 3.66 → 5.28 / 4142 | `d89af575ae01f8b1b507452404d1850efbec2d7a392a08fcdafebdfab4564425` |
+| 1440 | 2380 | 3.89 → 4.39 / 4142 | `18bf6365ad134211a2fdd2ce752e66f53d932c0763ecbf21d516e7937db315ff` |
+| 1050 | 7960 | 2.98 → 3.34 / 4134 | `9e538f1320745ffbc1fe4496178863d1229af7f4e03e6b6ae6b99f02b15b3b7e` |
+| 1050 | 1 | 3.24 → 3.24 / 4118 | `2ef321bbd3f0915053c9ba3da678fb48d1f3a5e525ffc27908aaa7faf872a803` |
+| 1050 | 16 | 3.24 → 3.24 / 4118 | `a79b717a2fccb0690f7aade182cb878fe8c714b1c3c862328eb9eb377b5a3924` |
+| 1050 | 7764 | 3.24 → 3.91 / 4118 | `e79dc823485b1a72504b62c5606c372cafd6262c8e2f5e3619da201e42f22cb4` |
+| 1050 | 943 | 3.60 → 3.6 / 4110 | `65359daa6e9e625f3cdd908159a3af6a5da663d188e7da73642561193104a52b` |
+
+**Checks.** The Python engine still used separate pose and field delivery.
+The archived Python capture was double the current login's capture scale,
+so Vite read the changed renderer modules from `370e3b16` in memory
+for a same-scale reference, then rebuilt the current renderer. Both
+runs reported the Python engine paused at ticks 520 and 640, revisions
+521 and 641. Both 712 × 778 RGB field pairs have zero differing pixels,
+maximum channel difference zero, inspected side by side at 1440 × 900.
+The reference ran at load 3.13 → 2.87, swap 4006 → 3990 MiB (indicative),
+and A7 at load 2.43 → 2.45, swap 4102 MiB. Local pairs are
+`a7/stills/python520-1440x900.png` and `a7/stills/python640-1440x900.png`.
+
+After updating the panel hook fixture for card state, all tests passed.
+Launch load / swap MiB was 3.52 / 4070 for 458 Electron tests,
+3.48 / 4070 for 1080 renderer tests, 3.95 / 4038 for 815 viewer tests
+and 3.94 / 4014 for TypeScript and the production build. The 76 tests
+in `test_physics_episode.py`, `test_physics_world.py` and
+`test_physics_grid.py` passed at load 2.74 → 3.78, swap 4006 MiB.
+All test environments are indicative.
