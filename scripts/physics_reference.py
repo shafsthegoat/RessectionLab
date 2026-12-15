@@ -542,15 +542,45 @@ def column_scene(layers, *, lateral, h, tools, soft_regions, extra=None, more_la
     return scene, tops, [c * h for c in counts]
 
 
+def layer_series(young, compression, *, restore=False):
+    """Two 4 x 4 x 2 mm blocks in series. Zero Poisson ratio isolates normal compliance."""
+    regions = [brain_region([label], name=name, youngPa=[modulus], poissonRatio=0., prony=[],
+                            slidingLabels=[3 - label], tensileTearStrain=0.)
+               for label, name, modulus in ((1, 'top', young), (2, 'base', 1000.))]
+    scene, _, _ = column_scene([(label, 2., {'material': 'soft_tissue'}) for label in (1, 2)],
+                               lateral=4., h=1., tools=[], soft_regions=regions)
+    world = native().World(scene)
+    world.soft.set_parameters({'lawRevision': 4})
+    for name, z, u in [('top', 0., -compression), ('base', -4., 0.)]:
+        world.soft.declare(name, (0., 0., -2.), (3., 3., 3.))
+        world.soft.set_dirichlet(name, 1, (0., 0., z), (3., 3., .001), (0., 0., u))
+    if restore:
+        snap = world.snapshot()
+        world.tick()
+        digest = world.digest()
+        world = native().World(scene)
+        world.restore(snap)
+        world.soft.set_parameters({'workers': 3, 'permuteTasks': True})
+    world.tick()
+    if restore:
+        assert world.digest() == digest
+    a, b = (world.soft.report(name) for name in ('top', 'base'))
+    expected = 16e-6 * max(compression, 0.) / (2. / young + 2. / 1000.)
+    return {'topPa': young, 'compressionMm': compression, 'analyticN': expected,
+            'transmittedN': a['layerForceN'], 'topReactionN': -a['dirichlet'][1][2],
+            'baseReactionN': b['dirichlet'][1][2], 'converged': a['converged'] and b['converged'],
+            **{k: a[k] for k in ('layerRows', 'layerIterations', 'layerPenetrationMm', 'layerResidualMm')}}
+
+
 def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, region_half=None, declare=None,
-                pin=None, regions=()):
+                pin=None, regions=(), interface=None):
     """Advance the probe's command straight down at ``speed`` mm/s from ``start`` mm above the surface to ``depth``
     mm below it (then back out when ``retract``): per tick the tip depth, the hand force along the probe, the soft
     reaction and the cutting family's law and laceration count."""
     import test_physics_contact as C
     nat = native()
     world = nat.World(scene, C.hands(right=('probe', (0., 0., start))), rate)
-    world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000, 'lawRevision': 3})
+    world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000, 'lawRevision': 4 if interface is not None else 3})
     world.contact.set_parameters({'lawRevision': 2})
     if region_half is None:
         world.contact.set_parameters({'autoRegion': False})
@@ -570,8 +600,14 @@ def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, regio
             world.tick()
             hand = world.contact.hand('right')
             cut = world.cutting.hand('right')
-            for name in regions:
-                bad += not world.soft.report(name)['converged']
+            reports = [world.soft.report(name) for name in regions]
+            bad += any(not r['converged'] for r in reports)
+            if interface is not None:
+                sheet, brain = reports[-2:]
+                for key in ('layerRows', 'layerForceN', 'layerResidualMm', 'layerPenetrationMm'):
+                    interface[key] = max(interface.get(key, 0), sheet[key])
+                if any(brain['contactForces']) and not any(sheet['contactForces']):
+                    interface.setdefault('brainOnlyMm', -hand['position'][2])
             if PROGRESS and len(trace) % 40 == 0:
                 print(f'  [probe] tick {len(trace)} tip {-hand["position"][2]:.2f} mm force '
                       f'{-hand["forceN"][2]:.4f} N elements '
@@ -606,33 +642,37 @@ def a2b_case(fast=False):
 
     def run(radius, h, rate=40., layer='dura'):
         region, numbers = layer_region(layer, label=1, slidingLabels=[2])
-        support = {'material': 'bone'}
+        backing = 8 * thickness
+        brain = brain_region([3], cellsPerElement=2, slidingLabels=[1, 2])
 
-        def hole(labels, hh, margin, nxy, nz):   # the perforated rigid support under the sheet, opening at the centre
+        def hole(labels, hh, margin, nxy, nz):
             c = margin + nxy / 2
             i, j = np.meshgrid(np.arange(labels.shape[0]), np.arange(labels.shape[1]), indexing='ij')
-            open_ = ((i + .5 - c) ** 2 + (j + .5 - c) ** 2) * hh * hh <= (opening / 2) ** 2
-            under = labels[:, :, margin - 2:margin]
-            under[~open_] = 2
-            under[(i < margin) | (j < margin) | (i >= margin + nxy) | (j >= margin + nxy)] = 0
-            labels[:, :, margin - 2:margin] = under
+            outside = ((i + .5 - c) ** 2 + (j + .5 - c) ** 2) * hh * hh > (opening / 2) ** 2
+            under = labels[:, :, margin:margin + round(backing / hh)]
+            under[outside & (under[:, :, 0] == 3)] = 2
 
-        scene, tops, dims = column_scene([(1, thickness, {'material': 'soft_tissue', **numbers})], lateral=lateral, h=h,
-                                         tools=[probe_tool('round', radius)], soft_regions=[region], extra=hole,
+        scene, tops, dims = column_scene([(1, thickness, {'material': 'soft_tissue', **numbers}),
+                                          (3, backing, {'material': 'soft_tissue', **numbers_of('brain')})],
+                                         lateral=lateral, h=h, tools=[probe_tool('round', radius)],
+                                         soft_regions=[region, brain], extra=hole,
                                          more_labels=[{'id': 2, 'material': 'bone'}])
         half = round(lateral / h) * h / 2
         rim = [(layer, 10 + i, c, hw, 7) for i, (c, hw) in enumerate((
             ((-half, 0., -thickness / 2), (1e-6, half + 1e-6, thickness)), ((half, 0., -thickness / 2), (1e-6, half + 1e-6, thickness)),
             ((0., -half, -thickness / 2), (half + 1e-6, 1e-6, thickness)), ((0., half, -thickness / 2), (half + 1e-6, 1e-6, thickness))))]
+        interface = {}
+        rim.append(('brain', 20, (0., 0., -thickness - backing), (half, half, h + 1e-6), 7))
         world, trace, bad = drive_probe(scene, speed=speed, depth=4., rate=rate, start=.5,
-                                        declare=[(layer, (0., 0., -thickness / 2), (half + .5, half + .5, thickness))],
-                                        pin=rim, regions=[layer])
+                                        declare=[(layer, (0., 0., -thickness / 2), (half + .5, half + .5, thickness)),
+                                                 ('brain', (0., 0., -thickness - backing / 2), (half, half, backing))],
+                                        pin=rim, regions=[layer, 'brain'], interface=interface)
         contact, ev = events(trace, tops)
         first = ev[0] if ev else None
         peak = max(r[1] for r in trace[:first['tick'] + 1]) if first else max(r[1] for r in trace)
-        through = next((r[0] for r in trace if first and r[0] > first['depthMm'] and r[1] <= 1e-9), None)
+        through = interface.get('brainOnlyMm') if first else None
         return {'trace': trace, 'events': ev, 'first': first, 'peakBeforeRuptureN': peak, 'unconvergedTicks': bad,
-                'throughAtDepthMm': through, 'peakN': max(r[1] for r in trace),
+                'brainOnlyMm': through, 'interface': interface, 'peakN': max(r[1] for r in trace),
                 'elements': world.soft.report(layer)['elements']}
 
     rows = {}
@@ -643,35 +683,35 @@ def a2b_case(fast=False):
     first_cell = {'baseline': base['peakBeforeRuptureN']}
     if not fast:
         for name, (hh, rate) in {'dt/2': (thickness / 2, 80.), 'h/2': (thickness / 4, 40.)}.items():
-            r = run(gauges['27G'], hh, rate)
+            rows[name] = r = run(gauges['27G'], hh, rate)
             runs[name], first_cell[name] = r['peakN'], r['peakBeforeRuptureN']
     swap = run(gauges['27G'], thickness / 2, layer='scalp')
     ref = case['reference']['values']
     summary = {g: {'peakBeforeFirstRuptureN': round(r['peakBeforeRuptureN'], 5), 'peakN': round(r['peakN'], 5),
-                   'throughAtDepthMm': r['throughAtDepthMm'],
+                   'brainOnlyMm': r['brainOnlyMm'], 'interface': r['interface'],
                    'firstRupture': r['first'], 'ruptures': len(r['events']), 'unconvergedTicks': r['unconvergedTicks'],
                    'forceDepth': [[round(x[0], 3), round(x[1], 5)] for x in r['trace'][::2]]} for g, r in rows.items()}
-    return record('A2b', metric='maximum force until the tip is through the sheet (NOT GATED)', value=round(base['peakN'], 4),
+    return record('A2b', metric='peak force over the 4 mm insertion (NOT GATED)', value=round(base['peakN'], 4),
                   gate='<= 20 % per needle once per-needle means exist', status=NM,
                   reason=(f'NOT GATED (manifest: not eligible until per-needle means and tip geometry are extracted; '
                           f'porcine spinal, not human cranial). Blunt round tips of the 27G and 25G outer radii on a '
                           f'{thickness} mm human-parameter dura (E 70 MPa, puncture 7 MPa, tear 0.11) pinned over a '
-                          f'{opening:g} mm opening (fixture choice; the opening was not read): maximum force until the tip is '
-                          f'through 27G {rows["27G"]["peakN"]:.3f} N (through at {rows["27G"]["throughAtDepthMm"]:.2f} mm), '
-                          f'25G {rows["25G"]["peakN"]:.3f} N (through at {rows["25G"]["throughAtDepthMm"]:.2f} mm); the first '
-                          f'single-cell puncture at {rows["27G"]["peakBeforeRuptureN"]:.3f} and {rows["25G"]["peakBeforeRuptureN"]:.3f} N, '
-                          f'and under h/2 at {first_cell.get("h/2")} N (the row pressure f / s^2 scales with the '
-                          f'sub-sample area, so the first-puncture force is mesh-dependent) '
+                          f'{opening:g} mm opening filled with deformable brain. Peak over the full stroke '
+                          f'27G {rows["27G"]["peakN"]:.3f} N, 25G {rows["25G"]["peakN"]:.3f} N. '
+                          f'First rupture peaks {rows["27G"]["peakBeforeRuptureN"]:.3f} and '
+                          f'{rows["25G"]["peakBeforeRuptureN"]:.3f} N '
                           f'against the paper\'s per-needle maxima {ref["pencilPointNeedles_PDM_N"]} N (pencil point) '
                           f'and {ref["cuttingNeedles_PDM_N"]} N (cutting); the same sheet with the scalp\'s parameters '
                           f'{swap["peakN"]:.3f} N. MISSING: needle tip geometry (pencil-point and cutting '
                           f'bevels are not in the tool set), per-needle means, porcine dura parameters, the opening'),
                   response=summary, reference=ref,
+                  seriesCheck=[layer_series(e, d) for e, d in [(1000., .1), (70e6, .1), (70e6, -.1)]],
                   resolution={'element_mm': thickness / 2, 'elementsThroughThickness': 2, 'elements': base['elements'],
                               'dt_s': 1 / 40., 'subSample_mm': thickness / 8, 'speed_mm_s': round(speed, 4),
-                              'note': 'the puncture law compares a row pressure f / s^2 with the strength, s the '
-                                      'sub-sample spacing: the puncture force depends on s'},
-                  refinement=refinement('maximum force until through (27G)', runs,
+                              'brainElement_mm': thickness, 'backingDepthMm': 8 * thickness,
+                              'note': 'Assumed aperture and base-fixed brain backing. brainOnlyMm is the first '
+                                      'brain reaction without a sheet reaction, not proof of through-puncture.'},
+                  refinement=refinement('peak over 4 mm insertion (27G)', runs,
                                         note=f'first single-cell puncture force {first_cell}') if not fast else None,
                   parameters=[{'name': 'dura ' + k, 'value': v[0], 'evidence': v[1]} for k, v in
                               physics_world.LAYER_PARAMETERS['dura'].items() if k in ('youngPa', 'tensileTearStrain')]
@@ -811,8 +851,15 @@ def a5_run(*, h=.5, lateral=20., depth=25., speed=1., rate=40., overrides=None, 
         material = {'bone': 'bone', 'diploe': 'bone'}.get(cls, 'soft_tissue')
         table.append((label, t, {'material': material, **numbers}))
     scene, tops, dims = column_scene(table, lateral=lateral, h=h, tools=[probe_tool('flat', 1.)], soft_regions=regions)
+    # Keep both sides of the dura/brain interface active even when the outer table stops the tool.
+    interface = {}
+    declarations = []
+    for r in regions:
+        top = tops[r['labels'][0]][0]
+        centre = top - (3. if r['name'] in ('scalp', 'brain') else 0.)
+        declarations.append((r['name'], (0., 0., centre), (4., 4., 4.)))
     world, trace, bad = drive_probe(scene, speed=speed, depth=depth, rate=rate, start=.5, retract=retract,
-                                    region_half=(4., 4., 4.), regions=[r['name'] for r in regions])
+                                    declare=declarations, regions=[r['name'] for r in regions], interface=interface)
     n_in = int(round((depth + .5) / speed * rate))
     contact, ev = events(trace[:n_in], tops)
     names = {label: cls for label, _, cls, _ in layers}
@@ -825,7 +872,7 @@ def a5_run(*, h=.5, lateral=20., depth=25., speed=1., rate=40., overrides=None, 
             'ruptures': [e for e in ev if e['layer'] == label],
             'driverCapped': any(r[5] for r in seg), 'plateau': piecewise_constant(trace[:n_in], -top, -bottom)}
     stop = max(r[0] for r in trace[:n_in])
-    return {'perLayer': per_layer, 'events': ev, 'deepestTipMm': round(stop, 3), 'unconvergedTicks': bad, 'trace': trace,
+    return {'interface': interface, 'perLayer': per_layer, 'events': ev, 'deepestTipMm': round(stop, 3), 'unconvergedTicks': bad, 'trace': trace,
             'capped': any(r[5] for r in trace), 'curve': [[round(r[0], 3), round(r[1], 4)] for r in trace[::10]]}
 
 
@@ -867,7 +914,8 @@ def a5_case(fast=False):
     by_event = bool(common and a['scalp E x0.8']['scalpPeakN'] < a['baseline']['scalpPeakN'] < a['scalp E x1.2']['scalpPeakN']
                     and abs(a['scalp E x0.8']['bonePeakN'] - a['baseline']['bonePeakN']) <= .01 * a['baseline']['bonePeakN']
                     and abs(a['scalp E x1.2']['bonePeakN'] - a['baseline']['bonePeakN']) <= .01 * a['baseline']['bonePeakN'])
-    by_mean = bool(common and a['scalp E x0.8']['scalpMeanN'] < a['baseline']['scalpMeanN'] < a['scalp E x1.2']['scalpMeanN'])
+    by_mean = bool(common and all(a[key]['scalpMeanN'] is not None for key in ('scalp E x0.8', 'baseline', 'scalp E x1.2'))
+                   and a['scalp E x0.8']['scalpMeanN'] < a['baseline']['scalpMeanN'] < a['scalp E x1.2']['scalpMeanN'])
     specific = by_event
     return record('A5', metric='layered stack force-depth: events per layer (qualitative; NOT GATED)',
                   value=base['deepestTipMm'], gate='none (reference NOT MEASURED)', status=NM,
@@ -881,9 +929,8 @@ def a5_case(fast=False):
                           f'with E +/-20 % while the bone\'s does not, removing the scalp removes its ruptures, the '
                           f'dura\'s parameters on the scalp stop the probe elsewhere, no repeated force values within a '
                           f'layer); {by_mean} by the stricter mean-reaction criterion (the puncture and tear sequence '
-                          f'makes the mean non-monotonic in E). The first scalp puncture fires at first contact: a flat rim row\'s '
-                          f'pressure f / s^2 (s = 0.125 mm) reaches 3.2 MPa at about 0.05 N. Soft layers do not load each other (each region sees the others as static '
-                          f'support), so the stack is a sequence of constituents, not a coupled stack'),
+                          f'may change the mean). The dura and brain are both active. Peak interface force '
+                          f'{base["interface"]["layerForceN"]:.6g} N.'),
                   response={'baseline': {k: v for k, v in base.items() if k != 'trace'}, 'attribution': attribution,
                             'scalpPlateau': scalp_plateau,
                             'responsesPresentAndMaterialSpecific': bool(specific),

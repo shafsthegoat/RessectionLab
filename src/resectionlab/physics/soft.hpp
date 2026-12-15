@@ -115,7 +115,7 @@ constexpr const char* FIELD_PIAL = "sourcePialBoundaryV1";
 constexpr const char* FIELD_DEFORMATION = "deformation";
 
 struct SoftParameters {
-    std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears
+    std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
     std::int32_t contactRounds = 24;  // at most six predictors, then settle the pressure set
@@ -168,6 +168,8 @@ struct RegionReport {
     std::int32_t totalIterations = 0;
     double residual = 0.;
     std::int32_t rounds = 0;
+    std::int32_t layerRows = 0, layerIterations = 0;
+    double layerForceN = 0., layerPenetrationMm = 0., layerResidualMm = 0.;
     std::int32_t rotationIterations = 0;
     double rotationIncrement = 0.;  // largest final chord 2 sin(angle/2)
     std::vector<std::int32_t> roundIterations;

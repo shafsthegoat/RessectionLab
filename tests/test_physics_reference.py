@@ -72,3 +72,13 @@ def test_strip_tears_then_unloads(results, key, limit):
     assert abs(r['strainAtPeak'] / limit - 1.) < .2
     assert r['outOfPlaneOnsetStrain'] is None
     assert abs(r['finalStressMPa']) < .01 * r['strengthMPa']
+
+
+@pytest.mark.parametrize('young, compression', [(1000., .1), (70e6, .1), (70e6, -.1)])
+def test_two_layer_series_agrees_with_analytic_force_and_releases(young, compression):
+    result = Q.layer_series(young, compression, restore=True)
+    assert result['layerRows'] == 16 and result['converged']
+    assert result['layerResidualMm'] < 2e-6
+    assert result['transmittedN'] == pytest.approx(result['analyticN'], rel=.01)
+    for key in ('topReactionN', 'baseReactionN'):
+        assert result[key] == pytest.approx(result['transmittedN'], abs=1e-10)

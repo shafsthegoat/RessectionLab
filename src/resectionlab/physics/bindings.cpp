@@ -1498,6 +1498,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["iterations"] = r.iterations; d["totalIterations"] = r.totalIterations; d["residual"] = r.residual;
                 d["rounds"] = r.rounds; d["topologyChanged"] = r.topologyChanged; d["elements"] = r.elements;
                 d["roundIterations"] = r.roundIterations;
+                d["layerRows"] = r.layerRows;
+                d["layerForceN"] = r.layerForceN;
+                d["layerIterations"] = r.layerIterations;
+                d["layerPenetrationMm"] = r.layerPenetrationMm;
+                d["layerResidualMm"] = r.layerResidualMm;
                 d["rotationIterations"] = r.rotationIterations;
                 d["rotationIncrement"] = r.rotationIncrement;
                 d["fringeAdded"] = r.fringeAdded; d["fringeRemoved"] = r.fringeRemoved;
