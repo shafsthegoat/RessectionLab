@@ -378,6 +378,7 @@ class NativeEpisodeRunner:
         self._measure_latency = os.environ.get('RESSECTIONLAB_EPISODE_LATENCY') == '1'
         self._lock = threading.RLock()
         self._runner = None                 # the native Runner once ``run`` built it
+        self._publication = None            # the publisher thread's state once the world runs (working-site queries read its view world)
         self._early = []                    # commands posted before the runner existed: (python seq, command, payload)
         self._seq = 0
         self._stop = None
@@ -400,6 +401,13 @@ class NativeEpisodeRunner:
         self._epoch_start = time.time()
 
     # --- mailbox: any thread -------------------------------------------------------------------------------------
+    def working_site(self, found, point, outward, slot, roll):
+        """The clearance answer of the running episode (``_Publication.working_site``), or None before the world exists."""
+        publication = self._publication
+        if publication is None or publication.scene is None or self._stop is not None:
+            return None
+        return publication.working_site(found, point, outward, slot, roll)
+
     def post(self, command, **payload):
         """Queue one command (EPISODE_COMMANDS); returns the sequence it was assigned (the stream's ``inputSeq`` once
         applied), or False once the episode is stopping. Native commands go to the native mailbox at once."""
@@ -660,6 +668,7 @@ class NativeEpisodeRunner:
         view_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='native-episode-view')
         out = _Publication(self, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate,
                            scene=scene, hands=hands)
+        self._publication = out
         failure = None
         try:
             out.serve(started_wall)
@@ -748,6 +757,7 @@ class _Publication:
         self.owner, self.engine, self.runner = owner, engine, runner
         self.scene, self.hands = scene, hands
         self.view_world = None         # a second native world the view thread restores snapshots into (never ticked)
+        self.view_lock = threading.RLock()   # one reader of ``view_world`` at a time (persistence views, working-site queries)
         self.baseline_digest = None
         self.emit, self.emit_binary, self.view_pool = emit, emit_binary, view_pool
         self.state_id, self.start_actions, self.rate = state_id, start_actions, rate
@@ -1185,6 +1195,42 @@ class _Publication:
             self.emit(event)
 
     def _native_view(self):
+        with self.view_lock:
+            return self._native_view_locked()
+
+    def _restored_view_world(self):
+        """The native world as of a tick boundary, in the view world (caller holds ``view_lock``): the snapshot the runner takes through its
+        mailbox is restored into a second world built once and never ticked, so the tick thread is not touched."""
+        native = physics_world.module()
+        data = self.runner.snapshot()
+        if self.view_world is None:
+            self.view_world = native.World(self.scene, self.hands, self.rate)
+        world = self.view_world
+        if self.baseline_digest is None:
+            world.restore(self.runner.baseline())
+            self.baseline_digest = world.digest()
+        world.restore(data)
+        return world
+
+    def working_site(self, found, point, outward, slot, roll):
+        """N3: where the ``slot`` hand's tool can work near ``point`` given every other tool in the field now (``physics_clearance``).
+        ``found``: the registered pial sites near the point (the Python search, ``desktop_bridge.sandbox_working_site``). Read-only: the answer is
+        computed on a copy of the world made at a tick boundary. Returns ``{'status': 'site', ...}`` or ``{'status': 'refused', ...}``."""
+        from . import physics_clearance
+        began = time.perf_counter()
+        with self.view_lock:
+            world = self._restored_view_world()
+            restored = time.perf_counter()
+            chosen, tried, why = physics_clearance.choose_site(self.scene, world, slot, found, np.asarray(point, float),
+                                                               np.asarray(outward, float), roll)
+        spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
+                 'checked': len(tried)}
+        if chosen is None:
+            return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why, 'clearance': spent}
+        return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'] or [0., 0., 1.],
+                'veins': chosen['veins'], 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
+
+    def _native_view_locked(self):
         """The persistence fields from the native world, read from a copy: the snapshot the runner takes at a tick
         boundary is restored into a second world (built once, never ticked), so the tick thread is not touched. Fields
         keep the Python view's shapes (``removed``: emptied cells, ``holds``: {hand: {cells}}, ``fluid``: {name:
@@ -1195,17 +1241,7 @@ class _Publication:
         began = time.perf_counter()
         marks = []
         mark = lambda name: marks.append((name, round((time.perf_counter() - began) * 1e3, 1)))  # noqa: E731
-        data = self.runner.snapshot()      # at a tick boundary, through the runner's mailbox (one snapshot: the digest is read from the copy)
-        mark('snapshot')
-        if self.view_world is None:
-            self.view_world = native.World(self.scene, self.hands, self.rate)
-            mark('world')
-        world = self.view_world
-        if self.baseline_digest is None:
-            world.restore(self.runner.baseline())
-            self.baseline_digest = world.digest()
-            mark('baseline')
-        world.restore(data)
+        world = self._restored_view_world()   # at a tick boundary, through the runner's mailbox (one snapshot: the digest is read from the copy)
         digest = world.digest()
         mark('restore')
         grid, fluid, grasp = world.grid, world.fluid, world.grasp

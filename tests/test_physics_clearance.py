@@ -1,0 +1,120 @@
+"""Where a tool can physically work on the native world (physics_clearance, unit N3).
+
+The geometry is pure (capsule gaps, orientations, the order of approaches). ``choose_site`` is exercised against a small stand-in for the
+native scene and world, with one real-world check on the prepared Sandbox start when its local package exists.
+"""
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from resectionlab import physics_clearance as pc
+
+Q0 = [0., 0., 0., 1.]
+
+
+def test_gap_between_capsules_is_surface_to_surface_and_negative_when_they_overlap():
+    a = np.array([[0., 0., 0., 0., 0., 10., 1.]])
+    assert pc.rows_gap(a, np.array([[5., 0., 0., 5., 0., 10., 1.5]])) == pytest.approx(5. - 2.5)
+    assert pc.rows_gap(a, np.array([[1., 0., 0., 1., 0., 10., 1.]])) == pytest.approx(-1.)
+    # skew segments: the closest points are interior, 3 mm apart in y
+    assert pc.rows_gap(np.array([[-5., 0., 0., 5., 0., 0., 0.]]), np.array([[0., 3., -5., 0., 3., 5., 0.]])) == pytest.approx(3.)
+    assert pc.rows_gap(a, np.zeros((0, 7))) == math.inf
+
+
+def test_orientation_points_the_shaft_along_the_axis_and_keeps_the_roll():
+    for axis in ([0., 0., -1.], [.2, -.23, -.95], [1., 0., 0.], [0., 0., 1.]):
+        q = pc.quaternion_about(axis, None)
+        assert np.allclose(pc.shaft_axis(q), np.array(axis) / np.linalg.norm(axis), atol=1e-9)
+    # the prepared start's own pose is reproduced from its own axis (no roll change)
+    q0 = [0.9240750264153041, 0.3486479306039313, 0.05528770962150446, 0.14653748737425398]
+    assert np.allclose(pc.quaternion_about(pc.shaft_axis(q0), q0), q0, atol=1e-9)
+
+
+def test_approaches_start_with_the_corridor_axis_then_cones_leaning_away_first():
+    outward = np.array([0., 0., 1.])
+    ordered = pc.approaches(outward, away_from=np.array([1., 0., 0.]))
+    assert np.allclose(ordered[0][0], [0., 0., -1.]) and ordered[0][1] == 0.
+    tilts = [t for _, t in ordered[1:]]
+    assert tilts == sorted(tilts) and set(tilts) == set(pc.TILTS_DEG)
+    # within the first cone the axis whose shaft leans away from the other tool comes first: ``away_from`` points from the other tool to the site (+x),
+    # the shaft runs back out of the head along -axis, so the axis itself tilts toward -x
+    assert ordered[1][0][0] < 0.
+
+
+class FakeScene:
+    """A tool is one capsule along its shaft: a tip sphere at the pose and a 100 mm shaft back out of the head."""
+
+    def tool_shape(self, name):
+        return {'defaultAperture': 0.}
+
+    def posed_tool(self, name, pose, aperture):
+        q = pose['quaternion']
+        axis = pc.shaft_axis(q)
+        tip = np.asarray(pose['position'], float)
+        return {'capsules': np.array([[*tip, *(tip - axis * 100.), 1.]])}
+
+
+class FakeWorld:
+    def __init__(self, scene, mate_pose, mate_slot='left', placed=()):
+        self.scene, self.mate_slot, self.mate_pose = scene, mate_slot, mate_pose
+        self.grasp = SimpleNamespace(placed=lambda: list(placed))
+
+    def hands(self):
+        return [{'slot': 'right', 'instrument': 'cusa', 'inserted': True},
+                {'slot': self.mate_slot, 'instrument': 'brain_retractor', 'inserted': True}]
+
+    def posed_tool(self, slot):
+        return self.scene.posed_tool('brain_retractor', self.mate_pose, 0.)
+
+
+def _site(xyz):
+    return {'site': list(xyz), 'normal': [0., 0., 1.], 'veins': 0}
+
+
+def test_the_nearest_site_with_a_clear_approach_is_chosen_and_the_corridor_axis_comes_first():
+    scene = FakeScene()
+    # the other tool stands far from the sites: the nearest site, on the corridor's own axis
+    mate = {'position': [40., 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()}
+    chosen, tried, why = pc.choose_site(scene, FakeWorld(scene, mate), 'right', [_site([0., 0., 0.]), _site([3., 0., 0.])],
+                                        np.array([0.2, 0., 0.]), np.array([0., 0., 1.]), Q0)
+    assert why is None and chosen['tiltDeg'] == 0. and chosen['site'] == [0., 0., 0.] and len(tried) == 1
+    assert chosen['minGapMm'] > pc.CLEARANCE_MARGIN_MM
+
+
+def test_a_blocked_corridor_leans_away_and_a_blocked_site_gives_way_to_the_next():
+    scene = FakeScene()
+    # the other tool's shaft stands 1.2 mm from the nearest site's axis (gap 1.2 - 2 < margin) and 8 mm from the second site's
+    mate = {'position': [1.2, 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()}
+    world = FakeWorld(scene, mate)
+    chosen, tried, why = pc.choose_site(scene, world, 'right', [_site([0., 0., 0.]), _site([-8., 0., 0.])],
+                                        np.array([0., 0., 0.]), np.array([0., 0., 1.]), Q0)
+    assert why is None
+    assert chosen['site'] != [0., 0., 0.] or chosen['tiltDeg'] > 0.
+    assert tried[0]['clear'] is False and tried[0]['blocker'].startswith('left instrument')
+    assert chosen['minGapMm'] >= pc.CLEARANCE_MARGIN_MM
+
+
+def test_no_clear_site_says_what_is_in_the_way():
+    scene = FakeScene()
+    # a retractor lying across the whole field: 100 mm wide capsule along x just above every site
+    class Wall(FakeWorld):
+        def posed_tool(self, slot):
+            return {'capsules': np.array([[-50., 0., -2., 50., 0., -2., 40.]])}
+    chosen, tried, why = pc.choose_site(scene, Wall(scene, None), 'right', [_site([0., 0., 0.])], np.zeros(3), np.array([0., 0., 1.]), Q0)
+    assert chosen is None and why.startswith('the way to every site near that point is blocked by the left instrument')
+    assert pc.choose_site(scene, Wall(scene, None), 'right', [], np.zeros(3), np.array([0., 0., 1.]), Q0)[2] == 'no registered site within reach'
+
+
+def test_a_retractor_left_in_the_field_blocks_like_a_held_one():
+    scene = FakeScene()
+    placed = [{'owner': 'left', 'attached': False, 'instrument': 'brain_retractor', 'position': [1.2, 0., 0.],
+               'quaternion': pc.quaternion_about([0., 0., -1.]).tolist(), 'jawOpeningMm': 0.}]
+
+    class NoHand(FakeWorld):
+        def hands(self):
+            return [{'slot': 'right', 'instrument': 'cusa', 'inserted': True}, {'slot': 'left', 'instrument': 'frazier_suction', 'inserted': False}]
+    world = NoHand(scene, None, placed=placed)
+    names = [name for name, _ in pc.other_tools(scene, world, 'right')]
+    assert names == ['left brain retractor left in the field']

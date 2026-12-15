@@ -560,6 +560,40 @@ def test_the_real_start_runs_on_the_native_world_and_leaves_the_practice_endpoin
         session.close()
 
 
+@needs_real_start
+def test_the_working_site_of_a_native_episode_is_chosen_by_clearance_from_the_worlds_own_state(tmp_path):
+    """N3: ``sandboxWorkingSite`` on a native episode keeps no fixed separation from the other tip: the site is the nearest one from which the
+    hand's tool has a clear approach given the tools in the field now, and a start with the other hand's tool at the site still answers."""
+    from resectionlab import physics_clearance
+    from resectionlab.desktop_bridge import sandbox_working_site
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                        practiceHistory='selected', retainBaseline=True)
+        runner, thread, events, out = run_native(session, identity, reply)
+        view = runner.post('requestView', fields=['stateId', 'slots'])
+        wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == view for e in events), 120)
+        right = next(e for e in events if e['kind'] == 'view')['view']['slots']['right']
+        axis = physics_clearance.shaft_axis(right['quaternion'])
+        point = [float(v) for v in np.asarray(right['position']) + 4. * axis]
+        answer = sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': point, 'slot': 'right',
+                                                'rollQuaternion': right['quaternion']}, runner.working_site)
+        assert answer['status'] == 'site' and answer['distanceFromPointMm'] < 6., answer
+        assert answer['clearance']['tiltDeg'] == 0. and answer['clearance']['checked'] >= 0
+        # the tool comes down the corridor's own axis (toward the tissue), the stand-off is on it
+        assert np.dot(-np.asarray(answer['approachRasUnit']), -np.asarray(answer['outwardRasUnit'])) > .999
+        # the Python rule is untouched when no clearance is given
+        plain = sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': point})
+        assert plain['status'] == 'site' and 'clearance' not in plain
+        # a hand that names no slot gets the Python rule as well
+        assert 'clearance' not in sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': point}, runner.working_site)
+        runner.post('stopEpisode')
+        thread.join(60)
+    finally:
+        session.close()
+
+
 def test_scripted_start_setups_use_the_families_entry_points():
     """``RESECTIONLAB_NATIVE_START_EDITS`` setups (development only): a fill holds liquid below the level through its
     point, a class-restricted external cut clears only that class, damage and heat reach their families."""

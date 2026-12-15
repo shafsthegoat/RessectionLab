@@ -1,0 +1,207 @@
+"""Where a tool can physically work on the native world, asked of the world's own state (unit N3).
+
+The native world authors nothing: there are no published grip sites or approach corridors, so "bring the tool to the working point" has to find
+a pose the tool can reach given what is in the field now. This module answers that read-only, from a copy of the world made at a tick
+boundary (``physics_episode._Publication.working_site`` restores the runner's snapshot into the view world):
+
+* ``tool_rows`` poses an instrument (the scene's own shape, as the hand would carry it) and returns its capsules, one row per part
+  ``(ax, ay, az, bx, by, bz, radius)``;
+* ``rows_gap`` is the smallest gap between two sets of capsules (surface to surface; negative when they overlap), exact for capsules;
+* ``approach_clearance`` sweeps a tool along the straight line the production controls give it (an exterior placement behind the
+  stand-off, then a move to the stand-off) and reports the smallest gap to the other tools of the field;
+* ``choose_site`` takes the registered pial sites near the pointer (the Python engine's search, unchanged) and returns the nearest one
+  from which some approach, the corridor's own axis first, then cones about it, is clear, or says in words what is in the way.
+
+Nothing here changes a physical law or writes to a world.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+# The stand-off the controls keep between the tip and the working point (desktop sandbox.ts ``bringLimits.standoffMm``).
+STANDOFF_MM = 4.
+# A tool is clear of another when the surface to surface gap is at least this much (the world's contact law acts below zero; the margin
+# keeps a hand from being brought to a pose that touches).
+CLEARANCE_MARGIN_MM = 0.75
+# The straight approach is checked from the stand-off back this far in steps of this (the controls place the tool at 30 to 220 mm).
+SWEEP_BACK_MM = 90.
+SWEEP_STEP_MM = 6.
+# Cones about the corridor's axis, tried when the axis itself is blocked: (tilt degrees, azimuth degrees).
+TILTS_DEG = (10., 20., 30.)
+AZIMUTH_STEP_DEG = 45.
+
+
+def _unit(v):
+    v = np.asarray(v, float)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-12 else v
+
+
+def quaternion_about(axis, roll=None):
+    """The orientation (x, y, z, w) whose shaft (+z rotated) points along ``axis``, keeping the roll of ``roll`` (the shortest turn from
+    it): ``sandbox.ts orientAlong``."""
+    def rotate(q, v):
+        x, y, z, w = q
+        u = np.array([x, y, z])
+        return v + 2. * np.cross(u, np.cross(u, v) + w * v)
+
+    def multiply(a, b):
+        ax, ay, az, aw = a
+        bx, by, bz, bw = b
+        return np.array([aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+                         aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz])
+
+    base = np.array([0., 0., 0., 1.]) if roll is None else _unit(roll)
+    start = _unit(rotate(base, np.array([0., 0., 1.])))
+    end = _unit(axis)
+    cross = np.cross(start, end)
+    dot = float(np.dot(start, end))
+    if dot < -1. + 1e-9:
+        # Opposite: a half turn about any axis perpendicular to the start.
+        perpendicular = _unit(np.cross(start, [1., 0., 0.]) if abs(start[0]) < .9 else np.cross(start, [0., 1., 0.]))
+        turn = np.array([*perpendicular, 0.])
+    else:
+        turn = _unit(np.array([*cross, 1. + dot]))
+    return _unit(multiply(turn, base))
+
+
+def shaft_axis(quaternion):
+    """The direction of the tool's shaft toward the tip (the tool's +z) of an (x, y, z, w) quaternion."""
+    x, y, z, w = _unit(quaternion)
+    return np.array([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)])
+
+
+def tool_rows(scene, instrument, pose, aperture=None):
+    """The capsules of ``instrument`` posed at ``pose`` ({'position', 'quaternion'}), as an (n, 7) array."""
+    if aperture is None:
+        aperture = float(scene.tool_shape(instrument)['defaultAperture'])
+    rows = np.asarray(scene.posed_tool(instrument, pose, float(aperture))['capsules'], float)
+    return rows.reshape(-1, 7)
+
+
+def rows_gap(a, b):
+    """The smallest surface to surface gap between two capsule sets (mm; negative when they overlap), or ``inf`` for an empty set."""
+    if len(a) == 0 or len(b) == 0:
+        return math.inf
+    p0, p1, ra = a[:, None, :3], a[:, None, 3:6], a[:, None, 6]
+    q0, q1, rb = b[None, :, :3], b[None, :, 3:6], b[None, :, 6]
+    d1, d2, r = p1 - p0, q1 - q0, p0 - q0
+    aa, ee = np.sum(d1 * d1, -1), np.sum(d2 * d2, -1)
+    f, c, bb = np.sum(d2 * r, -1), np.sum(d1 * r, -1), np.sum(d1 * d2, -1)
+    den = aa * ee - bb * bb
+    safe_aa, safe_ee, safe_den = np.where(aa > 1e-12, aa, 1.), np.where(ee > 1e-12, ee, 1.), np.where(den > 1e-12, den, 1.)
+    s = np.where(den > 1e-12, np.clip((bb * f - c * ee) / safe_den, 0., 1.), 0.)
+    t = np.where(ee > 1e-12, (bb * s + f) / safe_ee, 0.)
+    t = np.clip(t, 0., 1.)
+    s = np.where(aa > 1e-12, np.clip((bb * t - c) / safe_aa, 0., 1.), 0.)
+    t = np.where(ee > 1e-12, np.clip((bb * s + f) / safe_ee, 0., 1.), 0.)
+    gap = np.linalg.norm((p0 + d1 * s[..., None]) - (q0 + d2 * t[..., None]), axis=-1) - ra - rb
+    return float(gap.min())
+
+
+def other_tools(scene, world, slot):
+    """The capsules of every tool in the field that is not the asking hand's own: the other hand's tool, and every placed instrument that
+    stays in the field (a retractor left holding tissue after its hand changed tool). Rows are tagged with a name for the reason."""
+    mate = 'left' if slot == 'right' else 'right'
+    found = []
+    hands = {h['slot']: h for h in world.hands()}
+    other = hands.get(mate)
+    if other and other['inserted']:
+        found.append((f'{mate} instrument ({_words(other["instrument"])})', np.asarray(world.posed_tool(mate)['capsules'], float).reshape(-1, 7)))
+    grasp = world.grasp
+    for tool in grasp.placed() if grasp is not None else ():
+        if tool['owner'] == slot and tool['attached']:
+            continue   # the asking hand's own tool
+        if tool['owner'] == mate and tool['attached']:
+            continue   # already counted as the other hand's tool
+        found.append((f'{tool["owner"]} {_words(tool["instrument"])} left in the field',
+                      tool_rows(scene, tool['instrument'], {'position': list(tool['position']), 'quaternion': list(tool['quaternion'])},
+                                tool.get('jawOpeningMm'))))
+    return found
+
+
+def _words(instrument):
+    return str(instrument).replace('_', ' ')
+
+
+def approach_clearance(scene, world, slot, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM):
+    """Sweep the tool along its straight approach: poses from ``back_mm`` behind the stand-off (along ``-axis``) to the stand-off.
+
+    Returns ``{'clear', 'minGapMm', 'blocker', 'at'}``: the smallest gap to the other tools over the sweep, the name of the tool (or ``bone``)
+    that blocks it and the distance behind the stand-off where it first does. The tool is clear when every pose keeps at least
+    ``CLEARANCE_MARGIN_MM`` from every other tool. Anatomy is not tested here: the world's contact law meets it, and the prepared
+    start's own stand-off pose lies among samples of its material grid.
+    """
+    position = np.asarray(standoff_pose['position'], float)
+    quaternion = list(standoff_pose['quaternion'])
+    distances = np.arange(0., back_mm + 1e-9, step_mm)
+    min_gap, blocker, at = math.inf, None, None
+    for back in distances:
+        pose = {'position': list(position - np.asarray(axis, float) * back), 'quaternion': quaternion}
+        rows = tool_rows(scene, instrument, pose)
+        for name, other in others:
+            gap = rows_gap(rows, other)
+            if gap < min_gap:
+                min_gap = gap
+            if gap < CLEARANCE_MARGIN_MM and blocker is None:
+                blocker, at = name, float(back)
+        if blocker is not None:
+            break
+    return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
+
+
+def approaches(outward, away_from=None):
+    """Approach axes (toward the tissue), the corridor's own first. ``outward`` points out of the opening, so the tool's shaft runs back out
+    along ``-axis``. Then cones of ``TILTS_DEG`` about it, those whose shaft leans away from the other tool first (``away_from``: the vector from
+    the other tool to the site, taken across the corridor)."""
+    base = -_unit(outward)
+    out = [(base, 0.)]
+    e1 = _unit(np.cross(base, [0., 0., 1.]) if abs(base[2]) < .95 else np.cross(base, [1., 0., 0.]))
+    e2 = np.cross(base, e1)
+    for tilt in TILTS_DEG:
+        for azimuth in np.arange(0., 360., AZIMUTH_STEP_DEG):
+            lean = math.cos(math.radians(azimuth)) * e1 + math.sin(math.radians(azimuth)) * e2
+            axis = _unit(base * math.cos(math.radians(tilt)) + lean * math.sin(math.radians(tilt)))
+            out.append((axis, tilt))
+    if away_from is not None:
+        away = _unit(np.asarray(away_from, float))
+        out[1:] = sorted(out[1:], key=lambda item: (item[1], float(np.dot(item[0], away))))
+    return out
+
+
+def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=None, *, max_sites=8):
+    """The registered site nearest ``point`` from which the hand's tool has a clear approach.
+
+    ``candidates``: dicts with ``site`` (RAS mm) and ``veins`` (the engine's estimate; sites with none first, as the Python search), sorted
+    here by that and by distance from ``point``. Returns ``(chosen, tried, why)``: ``chosen`` has ``site``, ``axis`` (toward the tissue),
+    ``tiltDeg``, ``minGapMm``; ``tried`` lists what was checked, each with its blocker; ``why`` is a sentence when nothing is clear.
+    """
+    hand = next(h for h in world.hands() if h['slot'] == slot)
+    instrument = hand['instrument']
+    others = other_tools(scene, world, slot)
+    away = None
+    mate_rows = [rows for _, rows in others]
+    if mate_rows:
+        away = np.asarray(point, float) - np.mean(np.concatenate([rows[:, :3] for rows in mate_rows]), axis=0)
+        away = away - (away @ _unit(outward)) * _unit(outward)
+        away = None if np.linalg.norm(away) < 1e-6 else away
+    ordered = sorted(candidates, key=lambda c: (c['veins'] > 0, float(np.linalg.norm(np.asarray(c['site'], float) - point))))[:max_sites]
+    tried, blockers = [], []
+    for candidate in ordered:
+        site = np.asarray(candidate['site'], float)
+        for axis, tilt in approaches(outward, away):
+            standoff = site - axis * STANDOFF_MM
+            pose = {'position': standoff.tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
+            result = approach_clearance(scene, world, slot, instrument, pose, axis, others)
+            tried.append({'site': site.tolist(), 'tiltDeg': tilt, **result})
+            if result['clear']:
+                return {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': result['minGapMm'], 'veins': candidate['veins'],
+                        'normal': np.asarray(candidate['normal'], float).tolist() if candidate.get('normal') is not None else None}, tried, None
+            blockers.append(result['blocker'])
+    names = sorted({b for b in blockers if b})
+    if not ordered:
+        return None, tried, 'no registered site within reach'
+    what = ' and '.join(names) if names else 'something'
+    return None, tried, f'the way to every site near that point is blocked by the {what}'

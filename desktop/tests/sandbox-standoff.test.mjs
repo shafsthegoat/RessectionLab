@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,siteOutcome,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -293,4 +293,24 @@ test('a site the engine answers is approached along the engine\'s own axis, with
   assert.ok(angle(shaftAxis(siteBringPlan('left',{siteRasMm:[1,2,3],outwardRasUnit:[0,0,1]},null).standoff),[0,0,-1])<1e-6,'without an approach axis the outward axis is used');
   assert.equal(siteBringPlan('left',{siteRasMm:[1,2],outwardRasUnit:[0,0,1]},null),null);
   assert.equal(siteBringPlan('left',{siteRasMm:[1,2,3],outwardRasUnit:[0,0,0]},null),null);
+});
+
+test('the native world is asked with the hand and its roll and no separation from the other tip; the Python engine keeps its fixed rule',()=>{
+  const roll=[.1,.2,.3,.9],other={inserted:true,position:[4,5,6]};
+  assert.deepEqual(siteQuestion(true,'right',[1,2,3],other,roll),{pointRasMm:[1,2,3],slot:'right',rollQuaternion:roll});
+  assert.deepEqual(siteQuestion(true,'left',[1,2,3],null,null),{pointRasMm:[1,2,3],slot:'left'});
+  assert.deepEqual(siteQuestion(false,'right',[1,2,3],other,roll),{pointRasMm:[1,2,3],avoidRasMm:[4,5,6],minSeparationMm:bringLimits.siteSeparationMm});
+  assert.deepEqual(siteQuestion(false,'right',[1,2,3],{inserted:false,position:[4,5,6]},roll),{pointRasMm:[1,2,3]});
+});
+
+test('a site is a plan, no clear approach is a sentence for the card that names the other hand, and any other refusal leaves the rules of F',()=>{
+  const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1]};
+  const outcome=siteOutcome('right',site,[0,0,0,1]);
+  assert.ok(outcome&&'plan' in outcome&&dist(outcome.plan.point,[1,2,3])<1e-9);
+  const refused=siteOutcome('right',{status:'refused',code:'NO_CLEAR_APPROACH',reason:'the way to every site near that point is blocked by the left instrument (brain retractor)'},null);
+  assert.ok(refused&&'refused' in refused);
+  assert.match(refused.refused,/^There is no clear way to the working point: the way to every site near that point is blocked by the left instrument \(brain retractor\)\. Move the left instrument away/);
+  assert.match(siteOutcome('left',{status:'refused',code:'NO_CLEAR_APPROACH',reason:'x'},null).refused,/Move the right instrument away/);
+  assert.equal(siteOutcome('right',{status:'refused',code:'CORTEX_NOT_EXPOSED',reason:'the dura is attached'},null),null);
+  assert.equal(siteOutcome('right',null,null),null);
 });

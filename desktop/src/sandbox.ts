@@ -1011,6 +1011,24 @@ export function siteBringPlan(slot: string, site: EngineSite, roll: readonly num
   return {source, approach: approach.source, point, standoff: standoffPose(point, approach), clear: null, marginFraction: null, deviationDeg: 0};
 }
 
+/** The arguments of the engine's working-site question. On the native world the choice of site is the world's own (`physics_clearance`): the nearest
+ * registered site from which this hand's tool has a clear approach given every other tool in the field now, so no separation from the other tip is
+ * asked and the hand's own roll goes with the question. The Python engine keeps its fixed rule (6 mm from the other tip, leaning away). */
+export function siteQuestion(native: boolean, slot: string, point: readonly number[], other: {inserted: boolean; position: readonly number[]} | null | undefined,
+  roll: readonly number[] | null | undefined): {pointRasMm: number[]; avoidRasMm?: number[]; minSeparationMm?: number; slot?: string; rollQuaternion?: number[]} {
+  if (native) return {pointRasMm: [...point], slot, ...(roll ? {rollQuaternion: [...roll]} : {})};
+  return {pointRasMm: [...point], ...(other?.inserted ? {avoidRasMm: [...other.position], minSeparationMm: bringLimits.siteSeparationMm} : {})};
+}
+/** What the engine's answer means for a bring: a plan, the sentence for a hand with no clear way to the point (the control says it on the card and
+ * moves nothing), or null where the start answers another refusal and the rules of `planBring` apply. */
+export function siteOutcome(slot: string, reply: {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]}
+  | {status: 'refused'; code: string; reason: string} | null | undefined, roll: readonly number[] | null | undefined): {plan: BringPlan} | {refused: string} | null {
+  if (reply?.status === 'refused' && reply.code === 'NO_CLEAR_APPROACH')
+    return {refused: `There is no clear way to the working point: ${reply.reason}. Move the ${otherSlot(slot)} instrument away or point at another place, then press F.`};
+  const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll) : null;
+  return plan ? {plan} : null;
+}
+
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
 export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…', ...bringText};

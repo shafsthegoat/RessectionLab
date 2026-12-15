@@ -78,6 +78,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       h.exchanges.push({trusted:e.isTrusted,inputAt:e.timeStamp,instrument:e.target.value});
   },true);
   document.addEventListener('surgical-episode-goal',e=>h.goals.push({...e.detail,at:performance.now()}));
+  h.bring=[];for(const name of ['surgical-episode-working-site','surgical-bring-plan','surgical-bring-result'])document.addEventListener(name,e=>h.bring.push({event:name,...e.detail}));
   document.addEventListener('surgical-accepted-field',e=>{h.lastView=e.detail.view;});
   h.readRun=()=>{
     const run=globalThis.__resectionlabEpisode;
@@ -1477,13 +1478,15 @@ async function sandboxSession(ctx) {
     await takeHand(slot);
     await releaseAll();
     const at = px ?? {x: 5, y: size[1] - 5}, t0 = await now();
+    const logFrom = await js('window.__episodeHarness?.bring?.length??0').catch(() => 0);
     await mouse('mouseMoved', Math.round(at.x), Math.round(at.y)); await delay_(150);
     await holdKey('KeyF', 60);
     await delay_(600);
     await wait(async () => !(await card(cap(slot), 'progress')), slot + ' brought to the working point', budgetMs);
     const stopped = await card(cap(slot), 'tool change stopped');
     const p = await freshPose(slot, 6000);
-    const row = {slot, pointer: px ? [Math.round(px.x), Math.round(px.y)] : null, ok: !stopped && !!p?.inserted, stopped, ms: (await now()) - t0, effect: await effectText(slot)};
+    const row = {slot, pointer: px ? [Math.round(px.x), Math.round(px.y)] : null, ok: !stopped && !!p?.inserted, stopped, ms: (await now()) - t0, effect: await effectText(slot),
+      plan: await js(`(window.__episodeHarness?.bring??[]).slice(${logFrom}).map(e=>({...e,at:Math.round(e.at)}))`).catch(() => null)};
     out.brings = (out.brings ?? []).concat([row]);
     return {...row, pose: p};
   };
@@ -1515,6 +1518,8 @@ async function sandboxSession(ctx) {
     } finally { await key('KeyW', false); }
   };
   /** The pane pixel of a RAS point in the operative camera, and the camera's image axes (for placing the pointer). */
+  /** The tissue a cutter standing at `ref` works: the engine's stand-off (4 mm) ahead of the tip along its shaft. */
+  const workSurface = ref => { const a = shaft(ref.quaternion); return ref.position.map((v, i) => v + 4 * a[i]); };
   const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
     const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
     const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
@@ -1723,7 +1728,16 @@ async function sandboxSession(ctx) {
             // stays 6 mm on both engines; the blocked entries are recorded, not hidden.
             const holdOffsetMm = 6;
             row.holdOffsetMm = holdOffsetMm;
-            row.holdPoint = await bringAt('left', pixelOf(cam, siteState.A0.position.map((v, i) => v - holdOffsetMm * cam.right[i]))).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms})).catch(e => ({error: String(e.message ?? e).split('\n')[0]}));
+            const holdAt = side => bringAt('left', pixelOf(cam, workSurface(siteState.A0).map((v, i) => v + side * holdOffsetMm * cam.right[i])))
+              .then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms, side})).catch(e => ({error: String(e.message ?? e).split('\n')[0], side}));
+            row.holdPoint = await holdAt(-1);
+            // A retractor that the bring stopped (what stopped it is on the card: the engine's contact limit, or the clearance query's own refusal) is
+            // drawn back out by the app. It is never asked to hold from outside the head: the sequence re-plans once to the other side of A, and when
+            // that site is not reachable either it stops with the reason.
+            if (!row.holdPoint.ok) {
+              row.replanned = await holdAt(1);
+              if (!row.replanned.ok) throw new Error('no reachable hold site beside A: ' + [row.holdPoint, row.replanned].map(r => r.stopped ?? r.error ?? 'stopped').join(' / '));
+            }
           }
           row.reach = await advanceToTouching('left', 12000);
           await handsNow('after reaching with the ' + tool);
@@ -1824,7 +1838,9 @@ async function sandboxSession(ctx) {
       result.entry = await ensureInField();
       // Back to A: F with the pointer over A's own pixel.
       const cam = await camera();
-      const brought = await bringAt('right', pixelOf(cam, ref.position));
+      // A is the tissue the cutter worked, which is the stand-off clear of the tip (the same 4 mm the engine's site answer keeps): the pixel of the tip itself
+      // lies along the camera ray 4 mm above that tissue and the surface under it is up to 4 mm tan(angle to the shaft) from A.
+      const brought = await bringAt('right', pixelOf(cam, workSurface(ref)));
       const pa = (await pose('right'))?.position, errMm = pa ? norm3(lateralOf(sub3(pa, ref.position), shaft(ref.quaternion))) : null;
       const moved = {ok: brought.ok && errMm !== null && errMm <= 3, errorMm: errMm, reason: brought.stopped ?? (errMm > 3 ? 'F brought it ' + errMm.toFixed(1) + ' mm from A' : undefined)};
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};

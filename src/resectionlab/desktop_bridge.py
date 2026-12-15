@@ -129,7 +129,7 @@ def choose_working_site(candidates: list, point: np.ndarray, avoid: np.ndarray |
     return min(usable, key=lambda c: (c['veins'] > 0, float(np.linalg.norm(c['site'] - point))))
 
 
-def sandbox_working_site(session: Any, args: dict) -> dict:
+def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None) -> dict:
     """The Sandbox's one question to the engine: where can a tool work on the exposed cortex?
 
     Read-only. It reads the open practice session's scene (labels, regions and the declared registered pia: immutable
@@ -139,11 +139,16 @@ def sandbox_working_site(session: Any, args: dict) -> dict:
     within ``SANDBOX_SITE_REACH_MM`` and at least ``minSeparationMm`` from ``avoidRasMm``, with the corridor's own
     outward axis, the approach axis (the outward axis, leaning ``SANDBOX_SITE_TILT_AWAY_DEG`` away from ``avoidRasMm``
     when given) and the stand-off point on the approach axis. A refusal is named, never a guess: the caller keeps its own rule.
+
+    On a native episode (``native_clearance``: ``NativeEpisodeRunner.working_site``) the choice among the registered sites is the
+    world's own: the nearest site from which the asking hand's tool has a clear approach given every other tool in the field now
+    (``physics_clearance``), the corridor's own axis first; there is no fixed separation from the other tool's tip, and when no
+    site near the point has a clear approach the refusal ``NO_CLEAR_APPROACH`` says what is in the way.
     """
     from . import surgical_patch_centre as centre
     from . import surgical_pial_boundary as pial
     from .surgical_exposure_geometry import PROPERTY as EXPOSURE
-    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm"})
+    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion"})
     identity = _string(args.get("caseHash"), "caseHash", maximum=128)
     point = _sandbox_point(args.get("pointRasMm"), "pointRasMm")
     avoid = _sandbox_point(args["avoidRasMm"], "avoidRasMm") if args.get("avoidRasMm") is not None else None
@@ -196,6 +201,22 @@ def sandbox_working_site(session: Any, args: dict) -> dict:
             lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
             found.append({"site": site, "normal": np.asarray(hit[1], float),
                           "veins": int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.)))})
+    if native_clearance is not None and args.get("slot") in ("left", "right"):
+        roll = args.get("rollQuaternion")
+        if roll is not None and (not isinstance(roll, (list, tuple)) or len(roll) != 4
+                                 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in roll)):
+            raise BridgeError("INVALID_ARGUMENT", "rollQuaternion must be four finite numbers")
+        answer = native_clearance(found, point, outward, args["slot"], roll)
+        if answer is not None:
+            if answer["status"] == "refused":
+                return answer
+            site = np.asarray(answer["site"], float)
+            approach = -np.asarray(answer["axis"], float)
+            return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": outward.tolist(),
+                    "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
+                    "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
+                    "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": answer["veins"],
+                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"]}
     chosen = choose_working_site(found, point, avoid, separation)
     if chosen is None:
         return refused("NO_SITE_NEAR", f"no registered pia within {SANDBOX_SITE_REACH_MM:g} mm of the point"
@@ -2327,9 +2348,11 @@ class BridgeRuntime:
                     return
                 if operation == "sandboxWorkingSite":
                     # A read of the scene, answered on its own thread: no engine writer, no mailbox, no episode stop.
-                    def answer(session=self.session, args=copied_args, request_id=request_id):
+                    def answer(session=self.session, args=copied_args, request_id=request_id, episode=self._episode):
                         try:
-                            self.emit({"id": request_id, "event": "result", "result": sandbox_working_site(session, args)})
+                            # A native episode answers from its own world (physics_episode.NativeEpisodeRunner.working_site).
+                            clearance = getattr(episode, "working_site", None) if getattr(episode, "engine", None) == "native" else None
+                            self.emit({"id": request_id, "event": "result", "result": sandbox_working_site(session, args, clearance)})
                         except BridgeError as exc:
                             self.emit({"id": request_id, "event": "error", "error": {"code": exc.code, "message": str(exc)}})
                         except Exception as exc:  # a failed query is a refusal, never a stopped sidecar
