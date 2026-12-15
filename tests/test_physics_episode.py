@@ -311,6 +311,7 @@ def test_latency_batches_cover_every_tick_and_every_encoded_frame(thermal, monke
     thread.join(30)
     summary = out['summary']
     batches = [e['nativeLatency'] for e in events if e['kind'] == 'rate'] + [summary['nativeLatency']]
+    assert all(set(b['retained']) == {'bases', 'columns', 'bytes'} for b in batches)
     ticks = [tick for batch in batches for tick in batch['ticks']]
     assert [t['revision'] for t in ticks] == list(range(1, summary['ticks'] + 1))
     for tick in ticks:
@@ -442,6 +443,9 @@ def test_native_field_latency_times_the_actual_sections_without_altering_their_p
     assert all(r['encodeMs'] >= 0 and r['bytes'] > 0 and r['rows'] == 1 for r in fields.values())
     result = [data[stream.parse_header(data)[1]:] for kind, data in frames]
     assert len(result) == 2 and result[0] == result[1]
+    assert out.publisher.ack(1)
+    # Two keyed fields. Acknowledgement shares both columns with current.
+    assert out._retained_fields() == {'bases': 1, 'columns': 4, 'bytes': 2 * 4 + 3 * 8 + 35 * 4}
 
 
 def test_native_cut_supersedes_an_unacknowledged_field_with_a_complete_sample():

@@ -228,6 +228,7 @@ export interface BandSurface {
   stats: {rows: number; shellCells: number; latticePoints: number; vertices: number; wallTriangles: number; patchTriangles: number;
     hiddenTriangles: number; weldTriangles: number; pialLoops: number; wallLoops: number; weldedLoops: number; cappedLoops: number; capTriangles: number; flippedLoops: number;
     depthQueries: number; carvedSamples: number; rimVertices?: number; rimFallbacks?: number;
+    nativeCache?: {cells:number; gaps:number; fronts:number; rims:number; tissueTiles:number; tissueBytes:number};
     /** Drawn pia (source mesh vertices in the band) against the engine's lattice pia (piecewise-linear phi_pia), mm. */
     piaVsField: {n: number; p50: number | null; p95: number | null; max: number | null};
     ms: {lattice: number; wall: number; pia: number; weld: number; head?: number; total: number; march?: number; compact?: number; tissue?: number};

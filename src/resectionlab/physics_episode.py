@@ -855,13 +855,24 @@ class _Publication:
         self.last_tick_wall = 0.
         self.timings = []
 
+    def _retained_fields(self):
+        # Acknowledged and sent bases often share the very same arrays.
+        # Count each column once without materializing or copying its rows.
+        publisher = self.publisher
+        arrays = {}
+        for fields in (publisher.current, publisher.base[1], *publisher.sent.values()):
+            for _, buffer, *_ in fields.values():
+                for a in buffer if isinstance(buffer, tuple) else (buffer,):
+                    arrays[id(a)] = a
+        return {'bases': len(publisher.sent), 'columns': len(arrays), 'bytes': sum(a.nbytes for a in arrays.values())}
+
     def _latency(self):
         """Drain by rate window, including ticks coalesced before the publisher saw them."""
         if not self.owner._measure_latency:
             return {}
         frames, self.timings = self.timings, []
         return {'nativeLatency': {'epochMs': self.owner._epoch_start * 1000., 'ticks': self.runner.take_timings(),
-                                  'frames': frames}}
+                                  'frames': frames, 'retained': self._retained_fields()}}
 
     # -- loop -------------------------------------------------------------------------------------------------------
     def serve(self, started_wall):

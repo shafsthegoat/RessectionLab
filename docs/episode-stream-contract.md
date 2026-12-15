@@ -253,6 +253,12 @@ the slot. The band is prepared before the new sample is installed. POSE remains 
 Older native streams without that declaration retain their settled-fence acknowledgement.
 
 With `RESSECTIONLAB_EPISODE_LATENCY=1` native rate events and the final summary include `nativeLatency` batches.
+`retained` counts outstanding sent bases, distinct NumPy columns by identity and their
+payload bytes across the current, acknowledged and sent fields. This excludes Python
+object overhead and the native world. The session samples the receiver's bases,
+WebGL geometries and textures, and the main process's Node memory counters alongside
+the ordinary process readings. Applied band tasks expose the worker's current row,
+front, rim and tissue tile counts and tissue column bytes.
 `ticks` records every revision, end wall time (seconds relative to `epochMs`), total ms and per-family ms.
 `frames` records skipped ticks, queue depths, ingestion and encoding ms and FIELD section sizes and row counts.
 `wakeupMs` estimates tick end to publisher entry from the shared epoch. `waitingForAck` reports a

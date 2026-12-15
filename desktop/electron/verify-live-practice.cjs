@@ -1849,6 +1849,10 @@ app.on('browser-window-created', (_, win) => {
           await until(selected, 10000);
         };
         if (sessionMode) {
+          // The action verifier uses practicePerformance for findCompletion.
+          // Sandbox sessions already observe every frame and fence through
+          // EpisodeResponseMeter. Nobody reads a second full scene log here.
+          await js('if(globalThis.__resectionlabEpisode?.meter.native)window.practicePerformance.active=false');
           // One normal-speed MP4 of the whole window (never frame dumps). A recorded session is not a timed run.
           let video = null;
           if (sessionRecord) {
@@ -1886,6 +1890,7 @@ app.on('browser-window-created', (_, win) => {
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord,
             resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
+            heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,
             launch: {toRunningS: report.launchToRunningS}, persist: partial => { report.sandboxSession = slim(partial); persist(); }});
           if (video) {
             video.stop = true; await video.done;

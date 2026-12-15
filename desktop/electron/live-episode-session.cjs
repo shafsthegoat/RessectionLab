@@ -1705,9 +1705,14 @@ async function sandboxSession(ctx) {
 
   // ---- memory, environment ----
   const memory = [];
+  const retained = async () => ({
+    mainProcess: process.memoryUsage(),
+    ...await js(`({heap:performance.memory?{used:performance.memory.usedJSHeapSize}:null,at:performance.now(),
+      fields:globalThis.__resectionlabEpisode?.consumer.retainedFields??null,resources:window.__episodeHarness.resources??null})`),
+  });
   const sampleMemory = async () => {
-    const renderer = await js(`({heap:performance.memory?{used:performance.memory.usedJSHeapSize}:null,at:performance.now()})`);
-    memory.push({...appMetrics(), at: renderer.at, jsHeapMiB: renderer.heap ? renderer.heap.used / 2 ** 20 : null});
+    const {heap, ...sample} = await retained();
+    memory.push({...appMetrics(), ...sample, jsHeapMiB: heap ? heap.used / 2 ** 20 : null});
   };
   const environment = () => {
     let swap = null;
@@ -2080,6 +2085,13 @@ async function sandboxSession(ctx) {
       await delay_(2500);
       row.footprint = processFootprints();
       row.workingSet = appMetrics();
+      row.retained = await retained();
+      // Snapshotting forces collection. Only a separate diagnostic run may do this.
+      if (ctx.heapSnapshot && (i === 0 || i === count)) {
+        out.heapDiagnostics = true;
+        out.indicative = true;
+        await ctx.heapSnapshot(i);
+      }
       out.resetCycles.push(row);
       note('reset-cycle', i, row.error ?? `visible ${Math.round(row.resetToVisibleMs)} ms, footprint ${row.footprint.sumMiB} MiB`);
       persist(out);

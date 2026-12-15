@@ -99,6 +99,9 @@ test('a local rim edit reuses the distant opening and equals a full native build
       assert.deepEqual(delta[key],full[key],key);
     prior=local;
   }
+  assert.ok(first.stats.nativeCache.tissueBytes>0);
+  const empty=core.apply({...request([]),set:[],drop:distant.map(r=>r[0])});
+  assert.deepEqual(empty.stats.nativeCache,{cells:0,gaps:0,fronts:0,rims:0,tissueTiles:0,tissueBytes:0});
 });
 
 test('a reflected native source still welds the cut to every clipped edge',()=>{

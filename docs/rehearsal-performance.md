@@ -8162,6 +8162,51 @@ are alignment error. Each row uses the machine readings above.
 | second irrigate 1 | 1.2/1.2 | 0.8/0.8 | 8.9/8.9 | 10.2/10.2 | 0/0 | 77.6/77.6 | 0/0 | — | 0.2/0.2 | -0.4/-0.4 | 0.3/0.3 | 2.9/2.9 | — | 45.6/45.6 | 53.2/53.2 | 24.4/24.4 | 22.1/22.1 | 201.1/201.1 |
 | second all 93 | 0.3/59 | 0.9/1.4 | 12.0/41.5 | 6.5/45.7 | 0/0 | 1.2/116.9 | 0/0 | 0/506.6 | 0.1/1.9 | -0.5/0.1 | 0.3/15.0 | 0.1/4.2 | 35.1/72.4 | 41.3/63 | 12.9/81.4 | 3.4/46.1 | 21.5/45.9 | 90.2/557.6 |
 
+**Deep contact.** The earlier V5 commands and load readings were unavailable.
+In a new hidden 1440 × 900 comparison the same steering script advanced at
+1.5 mm/s into the last of three cuts for a 12 s window and continued for
+a separate instrumented sample. The baseline Vite build read the two viewer
+modules from d1fee395. Both builds used the same native binary and FIELD rule.
+No pass, surface, material detail or sample was removed. Frame rate counts GPU
+completions. The stale column separately counts flags at submission. All deep
+submissions had contact. Times in this table are p50/p95 ms. The first run is
+indicative. This path does not reproduce the much slower V5 baseline.
+
+| Sample | 1 min load | Swap MiB | Submitted, flagged | Worst 10 s FPS | Frame interval | Render CPU | Wall pose | Viewer install |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| depthBase | 2.23 → 3.09 | 1941 | 526, 115 | 42.3 | 13.9/59.2 | 2.2/3.2 | 8.9/18.2 | 31.4/50.5 |
+| depth1 | 2.28 → 2.77 | 1941 | 582, 124 | 47.0 | 14.2/50.4 | 2.2/3.1 | 4.4/7.4 | 23.3/40.3 |
+
+Both runs ended with an unmatched opening (one wall loop, none welded).
+They establish throughput under this load, not successful closure of the rim.
+
+**Memory.** The hidden session was retaining the action verifier's separate
+practicePerformance scene history alongside the session meter. No session
+gate reads that history. Native sessions stop the duplicate recorder after
+startup. The episode meter still receives every frame, GPU fence and input.
+To reproduce the separate diagnostic use `--duration 240 --reset-cycles 3
+--heap-snapshots`. This snapshots the renderer after the warm-up and final
+cycle, forces collection and marks the result indicative. Read the physical
+footprints from the run without snapshots. A fixed cycle count can finish
+before the requested duration and fail the full-programme check.
+
+At load 2.66 → 2.63, swap 1941 MiB (heap), retained snapshot self-size rose
+860.24 → 867.41 MiB. There were 2048 additional copies each of the verifier
+frame, camera, resource, draw and allocation records. ArrayBuffer backing
+bytes stayed exactly 719544116. Field-stage and input traces are intentional
+session evidence and also grow. At each settled Reset there were 811 WebGL
+geometries, 39 textures and two decoded bases, 1017 KiB. Worker tissue
+columns peaked at 844428 bytes and returned to zero. The publisher's shared
+columns peaked at 4074816 bytes and finished at 1040924. Main process heap
+ranged from 7.3 to 29.9 MiB. This comparison cannot attribute all changes
+in process working sets to live JS objects.
+
+The local native row deletion test also found a stored projection surviving
+a dropped pia-only row on the older ray path. Deletion now retires the
+projection and dependent tiles. An empty rebuilt rim releases its tissue
+columns. The test checks the worker's front, rim and tissue counts after all
+rows retire. This was separate from the live gap-row path.
+
 ##### The session programme completes on the native world, N3 (December 14)
 
 N2 left the programme failing in every 5-minute session at the return to A (step g: the right hand stopped 4.5 mm from A, bound 3 mm). The reported causes

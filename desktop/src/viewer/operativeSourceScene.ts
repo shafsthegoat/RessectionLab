@@ -872,6 +872,7 @@ export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: '
   sentAt?: number; doneAt: number; workerMs?: number; mainMs?: number; vertices?: number; triangles?: number; chunks?: number; cells?: number;
   rebuilt?: 'mesh' | 'ranges'; cause?: string; phases?: Record<string, number>; latticePoints?: number; shellCells?: number; depthQueries?: number;
   superseded?: boolean; digest?: string; edited?: number | null; build?: string;
+  nativeCache?: MaterialBandResult['stats']['nativeCache'];
   /** band-pose in place: the most vertices rewritten in one attribute. */
   changed?: number;
   /** band applied: the renderer's follow-up after `doneAt` (`onAsyncChange`). */
@@ -3327,6 +3328,7 @@ export class OperativeSourceScene {
     const entry: SourceAsyncEntry = {kind: 'band', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: stats.ms.total, phases: {...stats.ms},
       mainMs: performance.now() - started, vertices: stats.vertices, triangles: stats.wallTriangles, cells: stats.rows, rebuilt: 'mesh',
       latticePoints: stats.latticePoints, shellCells: stats.shellCells, depthQueries: stats.depthQueries, superseded, digest: result.digest,
+      ...(stats.nativeCache ? {nativeCache: stats.nativeCache} : {}),
       edited: sent?.edited ?? null, build: sent?.reference ? 'reference' : build ? `${build.mode}:${build.cells}:${build.regionPoints}` : 'whole',
       ...(heldAt !== undefined ? {heldMs: started - heldAt} : {}),
       ...(merge ? {merge: {...merge, firstSentAt}} : {})};

@@ -88,6 +88,9 @@ export class NativeFrontTiles {
   // One depth field in rest space for every piece, including tiles retained through a
   // change of rim. Interpolate signed distances before clamping at the surface.
   private depthCache=new Map<number,number>();
+  retained(){
+    return {cells:this.cells.size,gaps:this.gaps.size,fronts:this.projected.size,rims:this.rims.size};
+  }
   depths(positions:Float32Array){
     const depth=new Float32Array(positions.length/3),[,ny,nz]=this.base.shape;
     const spacing=this.base.spacingMm,reach=8/spacing;
@@ -138,7 +141,9 @@ export class NativeFrontTiles {
       }
       this.cells.set(cell,{pia,front,sampled:!!row[4]});
     }else this.cells.delete(cell);
-    if(!front&&!old?.front)return;
+    // A row with no stored front can still own a projected one. When
+    // its pia restriction goes away retire that projection and its tiles.
+    if(!front&&!old?.front&&!this.projected.has(cell))return;
     this.affected.add(cell);
   }
   private interiorFront(cell:number,front:Int8Array){

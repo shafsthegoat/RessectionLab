@@ -58,6 +58,11 @@ export class MaterialBandCore {
       result.stats.ms.total+=result.stats.ms.head;
     }
     for(const [key,tile] of result.nativeUpdate!.tiles)if(!tile)this.nativeTissue.delete(key);
+    if(result.nativeUpdate!.rim&&!result.positions.length)this.nativeTissue.delete(-1);
+    // Count the worker's tissue columns, excluding the arrays transferred to the renderer.
+    let tissueBytes=0;
+    for(const held of this.nativeTissue.values())if(held)tissueBytes+=held.keys.byteLength+held.values.byteLength;
+    result.stats.nativeCache={...this.native!.retained(),tissueTiles:this.nativeTissue.size,tissueBytes};
     this.nativeBuild={mode:result.nativeUpdate!.reset?'full':'local',cells:result.stats.rows,regionPoints:result.stats.latticePoints};
     return result;
   }
