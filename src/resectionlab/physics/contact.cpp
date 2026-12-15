@@ -18,6 +18,7 @@ namespace {
 
 constexpr double INF = std::numeric_limits<double>::infinity();
 constexpr double SWEEP_CHUNK_MM = 1.;   // travel of the farthest tool point per gathered chunk of the sweep
+constexpr double CULL_EPS_MM = 1e-6;    // S7: roundoff allowance of the sweep's exact culling bound
 // Sub-sample bit masks (s = (a*4 + b)*4 + c): b == 0, b == 3, c == 0, c == 3.
 constexpr std::uint64_t B0 = 0x000F000F000F000Full, B3 = B0 << 12;
 constexpr std::uint64_t C0 = 0x1111111111111111ull, C3 = C0 << 3;
@@ -244,6 +245,8 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         p2aRows_ = names.find(",contact-p2a-rows,") != std::string::npos;
         freshSweep_ = names.find(",contact-fresh-sweep,") != std::string::npos;
+        fullScan_ = names.find(",contact-full-scan,") != std::string::npos;
+        fullAdmissible_ = names.find(",contact-full-admissible,") != std::string::npos;
     }
 }
 
@@ -593,7 +596,62 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
         *out = probe(tool_solids(shape, pose, aperture), stiff, other);
         return out->depth <= allowed && out->toolGap >= allowedTool - 1e-12;
     };
-    auto fits = [&](const Pose& pose) { return admissible(tool_solids(shape, pose, aperture), stiff, other, allowed, allowedTool); };
+    // S7: the same answer as admissible() on every stiff sample, from fewer clearance evaluations. A clearance (the
+    // capsule's distance minus its radius, the closed tube's distance function) is 1-Lipschitz in the point, and a pose
+    // P is the rigid image G of a reference pose R, so clearance(S_P, p) = clearance(S_R, G^-1 p) >= clearance(S_R, p)
+    // - |G^-1 p - p|, with |G^-1 p - p| <= |dx| + theta |p - x_P| <= |dx| + theta (|p - x_R| + |dx|) (dx the change of
+    // position, theta the rotation angle, both exact to roundoff). A sample whose slack at R (its least clearance over
+    // its solids plus ``allowed``) exceeds that bound by CULL_EPS_MM cannot fail at P and is not evaluated. The reference
+    // is the first pose tested and is renewed when more than a quarter of the samples need evaluating.
+    struct Cull {
+        bool valid = false;
+        Vec3 position;
+        Quat q;
+        std::vector<double> slack, dist;
+        std::vector<std::uint32_t> pending;
+    } cull;
+    const auto rebase = [&](const Pose& pose, const std::vector<ToolSolid>& solids) {
+        cull.valid = true;
+        cull.position = pose.position;
+        cull.q = unit(pose.quaternion);
+        cull.slack.resize(stiff.size());
+        cull.dist.resize(stiff.size());
+        for (std::size_t n = 0; n < stiff.size(); ++n) {
+            const auto& s = stiff[n];
+            double best = INF;
+            for (std::size_t i = 0; i < solids.size(); ++i) {
+                if (i < 32 && !(s.solids >> i & 1u)) continue;
+                best = std::min(best, clearance(solids[i], s.p, nullptr));
+            }
+            cull.slack[n] = best + allowed;
+            cull.dist[n] = norm(s.p - pose.position);
+        }
+    };
+    auto fits = [&](const Pose& pose) {
+        const auto solids = tool_solids(shape, pose, aperture);
+        if (fullAdmissible_ || stiff.size() < 64) return admissible(solids, stiff, other, allowed, allowedTool);
+        if (!cull.valid) rebase(pose, solids);
+        const Quat q = unit(pose.quaternion);
+        const Quat rel = qmul(q, Quat{-cull.q.x, -cull.q.y, -cull.q.z, cull.q.w});
+        const double theta = 2. * std::atan2(norm(Vec3{rel.x, rel.y, rel.z}), std::fabs(rel.w));
+        const double dx = norm(pose.position - cull.position);
+        cull.pending.clear();
+        for (std::size_t n = 0; n < stiff.size(); ++n)
+            if (!(cull.slack[n] - (dx + theta * (cull.dist[n] + dx)) > CULL_EPS_MM)) cull.pending.push_back(static_cast<std::uint32_t>(n));
+        if (4 * cull.pending.size() > stiff.size()) cull.valid = false;   // renew at the next pose; still exact here
+        for (const auto n : cull.pending) {
+            const auto& s = stiff[n];
+            for (std::size_t i = 0; i < solids.size(); ++i) {
+                if (i < 32 && !(s.solids >> i & 1u)) continue;
+                if (clearance(solids[i], s.p, nullptr) < -allowed) return false;
+            }
+        }
+        if (other)
+            for (const auto& a : solids)
+                for (const auto& b : *other)
+                    if (segment_distance(a.a, a.b, b.a, b.b) - a.radius - b.radius < allowedTool - 1e-12) return false;
+        return true;
+    };
     auto between = [&](const Pose& a, double f) {
         Pose p;
         p.position = a.position + (target.position - a.position) * f;
@@ -824,10 +882,39 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     auto& surface = scan.surface;
     auto& retainedBits = scan.retained;
     const auto& labels = scene_->labels();
+    // S7: only cells inside the index-space box of the capsules' reach can pass the test below. A cell centre within
+    // radius + cell_reach of a segment lies in that segment's RAS box grown by the same amount; the voxel box of its
+    // eight corners (the affine is linear) holds it, and one more cell absorbs rounding. The same cells are visited in
+    // the same order, so the scan is unchanged; an edit inside the elements' box no longer rescans all of it.
+    auto box = clip;
+    if (!reuse && !fullScan_) {
+        double lo[3] = {INF, INF, INF}, hi[3] = {-INF, -INF, -INF};
+        for (std::size_t n = 0; n < segments.size(); ++n) {
+            const double r = radii[n] + cell_reach;
+            const auto& [a, b] = segments[n];
+            const double mn[3] = {std::min(a.x, b.x) - r, std::min(a.y, b.y) - r, std::min(a.z, b.z) - r};
+            const double mx[3] = {std::max(a.x, b.x) + r, std::max(a.y, b.y) + r, std::max(a.z, b.z) + r};
+            for (int corner = 0; corner < 8; ++corner) {
+                const Vec3 v = scene_->to_voxel({corner & 4 ? mx[0] : mn[0], corner & 2 ? mx[1] : mn[1], corner & 1 ? mx[2] : mn[2]});
+                const double c[3] = {v.x, v.y, v.z};
+                for (int ax = 0; ax < 3; ++ax) {
+                    lo[ax] = std::min(lo[ax], c[ax]);
+                    hi[ax] = std::max(hi[ax], c[ax]);
+                }
+            }
+        }
+        for (int ax = 0; ax < 3; ++ax) {
+            const auto a = static_cast<std::size_t>(ax), z = static_cast<std::size_t>(3 + ax);
+            if (!(std::isfinite(lo[ax]) && std::isfinite(hi[ax]))) continue;   // keep the whole box
+            const double from = std::floor(lo[ax]) - 1., to = std::ceil(hi[ax]) + 1.;
+            if (from > static_cast<double>(box[a])) box[a] = from > static_cast<double>(box[z]) ? box[z] + 1 : static_cast<std::int64_t>(from);
+            if (to < static_cast<double>(box[z])) box[z] = to < static_cast<double>(box[a]) ? box[a] - 1 : static_cast<std::int64_t>(to);
+        }
+    }
     if (!reuse)
-    for (std::int64_t i = clip[0]; i <= clip[3]; ++i)
-        for (std::int64_t j = clip[1]; j <= clip[4]; ++j)
-            for (std::int64_t k = clip[2]; k <= clip[5]; ++k) {
+    for (std::int64_t i = box[0]; i <= box[3]; ++i)
+        for (std::int64_t j = box[1]; j <= box[4]; ++j)
+            for (std::int64_t k = box[2]; k <= box[5]; ++k) {
         const std::int64_t cell = (i * shp[1] + j) * shp[2] + k;
         if (!std::binary_search(in.labels.begin(), in.labels.end(), labels[static_cast<std::size_t>(cell)])) continue;
         const Vec3 centre = scene_->to_ras({static_cast<double>(i), static_cast<double>(j), static_cast<double>(k)});
