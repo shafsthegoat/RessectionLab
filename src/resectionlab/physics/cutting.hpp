@@ -128,11 +128,11 @@ struct HandCut {
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 5;
+    static constexpr std::uint32_t VERSION = 6;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }
-    std::uint32_t version() const override { return VERSION; }
+    std::uint32_t version() const override { return revision_; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void before_hands(World& world, double dt) override;
@@ -173,6 +173,7 @@ public:
     const Timing& timing() const { return timing_; }
 
 private:
+    std::uint32_t revision_ = VERSION;  // v5: centre strain; v6: local tensile stretch under a tool
     bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
     struct Point {
         std::int64_t cell = 0;

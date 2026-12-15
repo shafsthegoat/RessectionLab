@@ -282,6 +282,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
         const auto kind = static_cast<std::int32_t>(r.i64());
         byKind[kind] = r.u64();
     }
+    revision_ = std::max(5u, version);
     thermal_ = std::move(thermal);
     hands_ = hands;
     lacerated_ = std::move(lacerated);
@@ -1205,7 +1206,36 @@ void Cutting::failure(World& world) {
         std::sort(under.begin(), under.end());
         under.erase(std::unique(under.begin(), under.end()), under.end());
         if (under.empty()) continue;
-        for (const auto& e : soft->strains(region)) {
+        auto strains = soft->strains(region);
+        if (revision_ >= 6) {
+            // A small indenter bends a piece. Opposite stretches can cancel in the centre
+            // gradient; test the same principal engineering strain at the Hex8 quadrature
+            // points, retaining the most tensile plane per piece for the one split.
+            hex8::M3 edges{};
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) edges[3*i+j] = scene_->affine()[4*i+j] * s;
+            auto ref = hex8::make_reference(edges);
+            const auto& field = soft->field(region);
+            const auto pieces = soft->pieces(region);
+            for (std::size_t p = 0; p < pieces.size(); ++p) {
+                auto& e = strains[p];
+                if (!std::binary_search(under.begin(), under.end(), e.gid)) continue;
+                double u[24];
+                for (int i = 0; i < 8; ++i)
+                    std::copy_n(field.data() + 3 * pieces[p].nodes[i], 3, u + 3*i);
+                for (const auto& gradient : ref.gauss) {
+                    ref.div = gradient;
+                    const auto strain = hex8::strain(ref, hex8::rotation(ref, u), u);
+                    double values[3];
+                    hex8::sym_eigen(strain, values);
+                    if (values[2] > e.tensile) {
+                        e.tensile = values[2];
+                        e.strain = strain;
+                    }
+                }
+            }
+        }
+        for (const auto& e : strains) {
             if (!(e.tensile > in.tensileTearStrain) || !std::binary_search(under.begin(), under.end(), e.gid)) continue;
             double value = 0.;
             const Vec3 n = principal(e.strain, &value);
