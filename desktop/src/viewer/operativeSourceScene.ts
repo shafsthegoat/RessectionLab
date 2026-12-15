@@ -35,7 +35,7 @@ import {placeInSourceFrame} from './sceneGeometry.ts';
 import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, fillSmallHoles, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas,
   type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
-import {boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
+import {NativeHeatFinish, boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {POOL_SURFACE_MIN_CELLS,WET_COAT_REACH,type LazyFluidFloor} from './surgicalFieldOptics.ts';
 import {WallLining} from './wallLining.ts';
 import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
@@ -53,7 +53,7 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
 import {nativeBandEdits,hasBandRows,labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
-import {invertAffine, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
+import {invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
@@ -1823,6 +1823,7 @@ export class OperativeSourceScene {
     this.refreshVisibility();
     stage('source-visibility', at);
     this.poseNativeHead(view);
+    this.updateNativeHeat(view);
     this.timings.updateMs = performance.now() - started;
   }
 
@@ -1891,6 +1892,43 @@ export class OperativeSourceScene {
     }
     measureEpisodeField('native-sheets', sheetStart, {...trace,rows:moved});
     this.nativePoseStats = {posedVertices: moved, bodies: poses.size, deformedCells: deformation.rowCount, poseMs: performance.now() - started};
+  }
+  private heat = new NativeHeatFinish();
+  private heatInputs?: {temperature: SurgicalView['temperatureV1']; damage: SurgicalView['coagulationV1']; owner?: Uint16Array};
+  private updateNativeHeat(view: SurgicalView) {
+    const temperature = view.nativeWorldV1 ? view.temperatureV1 : undefined;
+    const damage = view.nativeWorldV1 ? view.coagulationV1 : undefined;
+    const owner = this.owner, last = this.heatInputs;
+    if (!owner || (!temperature?.keys.length && !damage?.keys.length)) {
+      if (last) this.heat.set(null);
+      this.heatInputs = undefined;
+      return;
+    }
+    if (!last || temperature !== last.temperature || damage !== last.damage || owner !== last.owner) {
+      this.heat.set(nativeHeatBox(this.shape, cell => this.boneRegions.has(owner[cell]), temperature, damage));
+      this.heatInputs = {temperature, damage, owner};
+    }
+    this.bindNativeHeat();
+  }
+  private bindNativeHeat() {
+    if (!this.heatInputs) return;
+    // The tables can sit outside the labelled bone. Reuse their inset clip coordinates. Moving surfaces
+    // otherwise use the pose pass's rest attribute (aliased to position until the first displacement).
+    const head = (mesh: THREE.Mesh) => {
+      const g = mesh.geometry;
+      const bone = mesh.name.endsWith(':bone') || mesh.name.endsWith(':skullInner') || mesh.name.endsWith(':skullOuter');
+      g.setAttribute('heatRest', g.getAttribute('sourceBoneVoxel') ?? g.getAttribute(REST_POSITION) ?? g.getAttribute('position'));
+      this.heat.install(mesh.material as THREE.Material, bone, 'heatRest');
+    };
+    for (const name of ['skin', 'skullOuter', 'skullInner', 'dura'] as const) {
+      const sheet = this.headPiece(name);
+      if (sheet) head(sheet.mesh);
+    }
+    for (const {patch} of this.headPatches) head(patch);
+    for (const {piece} of this.headWalls.values()) head(piece.mesh);
+    if (this.pialMesh) this.heat.install(this.pialMesh.material as THREE.Material, false,
+      this.pialMesh.geometry.hasAttribute('sourcePialVoxel') ? 'sourcePialVoxel' : 'position');
+    if (this.materialBand?.wallMaterial) this.heat.install(this.materialBand.wallMaterial, false);
   }
   /** The wall field's raw rows of a native view, for rest centres (retained masks), when the view still holds them. */
   private nativeWallRows(view: SurgicalView) {
@@ -3472,6 +3510,7 @@ export class OperativeSourceScene {
     const held=mb.tiles??=new Map();
     if(update.reset)this.clearHeadCuts();
     if(update.head)this.updateHeadCuts(update.head);
+    this.bindNativeHeat();
     if(update.reset){
       for(const {piece} of held.values())this.removePiece(piece,true);
       held.clear();
@@ -4422,6 +4461,7 @@ export class OperativeSourceScene {
   }
 
   dispose() {
+    this.heat.set(null);
     this.stopPialWorker();
     const materials = new Set<THREE.Material>();
     this.group.traverse((o) => {

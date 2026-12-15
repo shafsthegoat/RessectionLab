@@ -1,8 +1,9 @@
+import {NativeHeatFinish} from './sourceCutFace.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {containerDrawnVolumeMm3} from './liquidLevel.ts';
 import {NativeDeformation,applyMatrix,bodyMatrix,nativeBleedingRecord,nativeBodyCells,nativeBodyPoses,nativeFluidBodies,
-  nativeRestCentre,nativeWounds,WALL_FULL} from './nativeWorld.ts';
+  nativeRestCentre,nativeWounds,nativeHeatBox,thermalTone,WALL_FULL} from './nativeWorld.ts';
 
 // A spherical cavity (radius R, centre C, voxel index = RAS mm) carved from solid material in an N^3 grid, as the native
 // grid's wall rows record it: every cell the sphere's surface crosses has a row with its retained mask (4^3 samples, bit
@@ -308,4 +309,41 @@ test('native level transmits the floor through clear solution, then a mixture, t
   assert.ok(clear.rgb[1]>mixed.rgb[1]&&mixed.rgb[1]>blood.rgb[1]);
   assert.ok(blood.depth>mixed.depth&&mixed.depth>clear.depth&&clear.depth===0);
   liquid.dispose();
+});
+
+test('native heat requires the published thresholds, warm time alone never chars', () => {
+  assert.equal(thermalTone(47, 20, 1, .99), 0);
+  assert.equal(thermalTone(40, 200, 0, 0), 0);
+  assert.equal(thermalTone(70, 0, 0, 0), .5);
+  assert.equal(thermalTone(37, 100, 1, 0), .5);
+  assert.equal(thermalTone(37, 180, 1, 0), 1);
+  assert.equal(thermalTone(37, 0, 0, 1), .5);
+  assert.equal(thermalTone(37, 0, 0, 3), 1);
+});
+
+test('native heat follows rest cells in separate channels, with no finish before heat or after Reset', () => {
+  const bone = cell => cell === 0;
+  const temperature = {keys: Int32Array.of(0, 1), rows: Float64Array.of(70, 0, 0, 47, 0, 0), width: 3};
+  const damage = {keys: Int32Array.of(1), rows: Float64Array.of(3), width: 1};
+  assert.equal(nativeHeatBox(shape, bone), null);
+  assert.equal(nativeHeatBox(shape, bone, {...temperature, rows: new Float64Array(6)}), null);
+  const box = nativeHeatBox(shape, bone, temperature, damage);
+  assert.deepEqual(box.origin, [-1, -1, -1]);
+  assert.deepEqual(box.size, [3, 3, 4]);
+  assert.deepEqual([...box.data.entries()].filter(([, v]) => v), [[27, 128], [44, 255]]);
+  const finish = new NativeHeatFinish(), material = new THREE.MeshStandardMaterial();
+  const key = material.customProgramCacheKey();
+  finish.install(material, true);
+  assert.equal(material.customProgramCacheKey(), key);
+  finish.set(box);
+  finish.install(material, true, 'heatRest');
+  const shader = {...THREE.ShaderLib.standard, uniforms: {}};
+  material.onBeforeCompile(shader);
+  assert.match(shader.vertexShader, /vHeatRest=heatRest/);
+  assert.match(shader.fragmentShader, /texture\(uHeat,uvw\).g/);
+  assert.equal(shader.uniforms.uHeatOn.value, true);
+  assert.equal(shader.uniforms.uHeat.value.image.data, box.data);
+  finish.set(null);
+  assert.equal(shader.uniforms.uHeatOn.value, false);
+  assert.equal(shader.uniforms.uHeat.value, null);
 });

@@ -412,3 +412,45 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
   }
   return moved;
 }
+
+/** Display only. The native temperature row holds °C, accumulated degree-seconds above 37 °C and time at
+ * or above 47 °C. Do not turn long, mild warming into char. Ω is independently published by the fluid family. */
+export function thermalTone(celsius: number, degreeSeconds: number, seconds47: number, omega: number) {
+  const ramp = (v: number) => Math.min(1, Math.max(0, v));
+  return Math.max(.5 * ramp((celsius - 47) / 23),
+    seconds47 > 0 ? ramp((degreeSeconds - 20) / 160) : 0,
+    omega >= 1 ? .5 + .5 * ramp((omega - 1) / 2) : 0);
+}
+
+/** Tight RG8 box in rest voxels, zero border for linear filtering. Separate channels keep adjacent sheets
+ * from picking up each other's bone / soft-tissue finishes. No volume for empty or below-threshold fields. */
+export function nativeHeatBox(shape: readonly number[], bone: (cell: number) => boolean,
+  temperature?: NativeRows, coagulation?: NativeRows) {
+  const tones = new Map<number, number>();
+  const add = (cell: number, tone: number) => {
+    const value = Math.round(255 * tone);
+    if (value > (tones.get(cell) ?? 0)) tones.set(cell, value);
+  };
+  temperature?.keys.forEach((cell, i) => {
+    const t = temperature.rows, j = i * temperature.width;
+    add(cell, thermalTone(t[j], t[j + 1], t[j + 2], 0));
+  });
+  coagulation?.keys.forEach((cell, i) => add(cell, thermalTone(0, 0, 0, coagulation.rows[i])));
+  if (!tones.size) return null;
+  const origin = [...shape], high = [0, 0, 0];
+  for (const cell of tones.keys()) {
+    const p = ijkOf(cell, shape[1], shape[2]);
+    for (let i = 0; i < 3; i++) {
+      origin[i] = Math.min(origin[i], p[i] - 1);
+      high[i] = Math.max(high[i], p[i] + 1);
+    }
+  }
+  const size = high.map((h, i) => h - origin[i] + 1);
+  const data = new Uint8Array(2 * size[0] * size[1] * size[2]);
+  for (const [cell, value] of tones) {
+    const [x, y, z] = ijkOf(cell, shape[1], shape[2]);
+    const index = x - origin[0] + size[0] * (y - origin[1] + size[1] * (z - origin[2]));
+    data[2 * index + Number(bone(cell))] = value;
+  }
+  return {origin, size, data};
+}

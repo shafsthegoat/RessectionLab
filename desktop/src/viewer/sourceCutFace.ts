@@ -146,3 +146,64 @@ export function boneSurfaceFinish(material: THREE.MeshStandardMaterial) {
   material.customProgramCacheKey = () => key + '/bone-surface';
   material.needsUpdate = true;
 }
+
+/** One thermal field for all source sheets and cut faces. Install lazily (no program change on a cold start).
+ * The texture modulates the lit finish so the local grain, cut layers and coagulation marks are retained. */
+export class NativeHeatFinish {
+  private installed = new WeakSet<THREE.Material>();
+  private uniforms = {
+    uHeatOn: {value: false}, uHeat: {value: null as THREE.Data3DTexture | null},
+    uHeatOrigin: {value: new THREE.Vector3()},
+  };
+  set(box: ReturnType<typeof import('./nativeWorld.ts').nativeHeatBox>) {
+    const u = this.uniforms;
+    u.uHeatOn.value = !!box;
+    const old = u.uHeat.value;
+    if (!box) { old?.dispose(); u.uHeat.value = null; return; }
+    const [w, h, d] = box.size;
+    u.uHeatOrigin.value.fromArray(box.origin);
+    if (old && old.image.width === w && old.image.height === h && old.image.depth === d) {
+      old.image.data = box.data;
+      old.needsUpdate = true;
+      return;
+    }
+    old?.dispose();
+    const texture = new THREE.Data3DTexture(box.data, w, h, d);
+    texture.format = THREE.RGFormat;
+    texture.minFilter = texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+    u.uHeat.value = texture;
+  }
+  install(material: THREE.Material, bone: boolean, coordinate = 'position') {
+    if (!this.uniforms.uHeatOn.value || this.installed.has(material)) return;
+    this.installed.add(material);
+    const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
+    material.onBeforeCompile = (shader, renderer) => {
+      previous.call(material, shader, renderer);
+      Object.assign(shader.uniforms, this.uniforms);
+      const declaration = coordinate === 'position' || shader.vertexShader.includes('attribute vec3 '+coordinate)
+        ? '' : 'attribute vec3 '+coordinate+';\n';
+      shader.vertexShader = declaration + 'varying vec3 vHeatRest;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvHeatRest='+coordinate+';');
+      shader.fragmentShader = `
+        uniform bool uHeatOn;
+        uniform highp sampler3D uHeat;
+        uniform vec3 uHeatOrigin;
+        varying vec3 vHeatRest;
+      ` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+        if (uHeatOn) {
+          vec3 uvw = (vHeatRest-uHeatOrigin+.5)/vec3(textureSize(uHeat,0));
+          float tone = texture(uHeat,uvw).${bone ? 'g' : 'r'};
+          ${bone ? `
+          vec3 brown = outgoingLight*vec3(.51,.212,.077);
+          outgoingLight = mix(outgoingLight, brown, smoothstep(0.,.5,tone));
+          outgoingLight = mix(outgoingLight, brown*vec3(.08,.14,.22), smoothstep(.5,1.,tone));` : `
+          float grey = dot(outgoingLight,vec3(.2126,.7152,.0722));
+          outgoingLight = mix(outgoingLight,vec3(grey),.65*tone)*(1.-.76*tone);`}
+        }
+        #include <opaque_fragment>`);
+    };
+    material.customProgramCacheKey = () => key+'/native-heat/'+coordinate+'/'+bone;
+    material.needsUpdate = true;
+  }
+}

@@ -643,9 +643,19 @@ hinge or seam is read. The cortex keeps its pial rows.
 point (`name`, `focus`, `fieldMm`, `angle`, `azimuth`, `waitMs`) and saves the app and field stills with the frame
 rate, renderer memory and the native records the view holds; the scenes come from `RESECTIONLAB_NATIVE_START_EDITS`.
 
-**Heat.** The ordinary view has no heat or char finish for bone; the Python engine's `thermal` display is the
-orange point markers of the teaching effects. `temperatureV1` is carried to the view and not drawn; tissue the
-engine coagulates shows through `coagulationV1` above.
+**Native heat (V3).** The [thermal finish](sourceCutFace.ts) illustrates the published simulation state.
+The model is unvalidated for injury. Colours have no clinical interpretation and cannot establish necrosis.
+[Display thresholds](nativeWorld.ts) are the maximum of three ramps, clamped at their endpoints.
+
+- Current temperature in `temperatureV1` from 47 to 70 °C gives strength 0 to 0.5.
+- Its dose from 20 to 180 degree-seconds above 37 °C gives 0 to 1 only if the cell has spent time at or above 47 °C.
+- `coagulationV1` gives 0 below Ω = 1 and 0.5 to 1 from Ω = 1 to 3.
+
+A cropped two-channel texture interpolates bone and soft tissue separately at rest cell centres, with the tables
+using their inset bone clip points. Bone browns up to half strength and blackens above it. Soft tissue darkens
+and loses saturation over its existing finish, including the coagulated bed. Cells lose the tint when their
+published rows disappear. No field means no finish. Python episodes keep the teaching markers only.
+[Tests](nativeWorld.test.mjs) check the ramps, placement, separate channels and removal on Reset.
 
 ### Transport at a locally deformed cut
 
