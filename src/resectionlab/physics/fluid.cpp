@@ -2532,6 +2532,16 @@ void Fluid::annotate(World& world) {
             it->aspiratedMm3 = h.aspiratedMm3;
             it->irrigatedMm3 = h.irrigatedMm3;
             it->liquidChanged = h.aspiratedMm3 > 0. || h.irrigatedMm3 > 0.;
+            const auto& hand = world.hands().hand[slot];
+            const auto* entry = scene_->instrument(hand.instrument);
+            if (it->operation == "apply" && hand.inserted && entry && it->effectReason.empty()) {
+                if (entry->effect == "suction" && entry->shape.suctionMouth && !it->liquidChanged)
+                    it->effectReason = h.submergedShare > 0. ? "NO_LIQUID_ASPIRATED" : "NO_LIQUID_AT_MOUTH";
+                if (entry->effect == "coagulate") {
+                    it->electricalJ = h.electricalJ;
+                    if (!h.electricalJ) it->effectReason = "NO_ELECTRODE_HEAT_DELIVERED";
+                }
+            }
             break;
         }
     }

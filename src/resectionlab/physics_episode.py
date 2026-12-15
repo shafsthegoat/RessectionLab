@@ -1125,6 +1125,9 @@ class _Publication:
             if outcome['operation'] == 'exchange':
                 row['toolStateChanged'] = status == 'accepted'
             why = outcome.get('effectReason')
+            if outcome.get('electricalJ'):
+                row['electricalJ'] = outcome['electricalJ']
+                row['materialChanged'] = True
             if outcome.get('effect') in ('fixation', 'suture', 'clip', 'dressing'):
                 row['placedDevice'] = outcome['effect']
                 row['toolStateChanged'] = True
@@ -1133,7 +1136,7 @@ class _Publication:
             if why and not removed:
                 row['noRemovalReason'] = why       # a tool with a native law that removed nothing says why
             if outcome['operation'] == 'apply' and not code and not removed and not holding:
-                if 'readout' in row or 'placedDevice' in row or outcome.get('liquidChanged'):
+                if 'readout' in row or 'placedDevice' in row or 'electricalJ' in row or outcome.get('liquidChanged'):
                     pass
                 elif why is None:
                     # A tool without a native law: an honest no-effect, never a silent one.

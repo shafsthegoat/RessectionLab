@@ -247,6 +247,7 @@ py::dict outcome_dict(const Outcome& o) {
     d["aspiratedMm3"] = o.aspiratedMm3;
     d["irrigatedMm3"] = o.irrigatedMm3;
     d["liquidChanged"] = o.liquidChanged;
+    if (o.electricalJ > 0.) d["electricalJ"] = o.electricalJ;
     if (o.sample) {
         const auto& s = *o.sample;
         py::dict sample;

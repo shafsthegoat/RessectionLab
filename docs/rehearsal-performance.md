@@ -8485,23 +8485,24 @@ the plain checks above did not change. The Python request still asks for 6 mm se
 tool is inserted, and the bridge uses the original 3D reach and vessel-first ranking. Only native
 episodes ask for clearance, route via the exterior or retry the registered approach. No N3 leak found.
 
-**Decision: keep Python as the default.** The tray is `toolGroups(view.catalog)` from the episode's
+**Initial decision before P6: keep Python as the default.** The tray is `toolGroups(view.catalog)` from the episode's
 `started.instruments`, including the scene's navigation pointer. `test_native_tray_outcomes` on
 PTNT_9458 exchanged and placed all 22 tools, then applied each for 0.1 s in air at RAS (1, 2, 300) mm
 with the catalogue defaults and `handKeys` jaw closure. An accepted exchange, movement or a `done`
 goal is not evidence of the advertised action. **NYN** means `NOT_YET_NATIVE` in the effect rows;
 17 Space actions gave it at X1. The same code covers both absent actions and laws that report no reason in air.
-Rows marked P6 describe subsequent native outcomes.
+P6 supplied nine actions. The remaining eight now report the family's own result on the input's tick,
+including the energy delivered by the electrodes. The test requires the NYN set to be empty.
 
 | Tray instrument | Space in air | Other native outcome or missing family |
 | --- | --- | --- |
 | CUSA, scalpel, micro scissors, dural scissors | `NO_TISSUE_IN_CUTTING_REGION` | No tissue within cutting reach. The app also cut with the CUSA. |
 | Irrigation | Liquid changed | `flowMm3PerSecond` already maps to mL/min. |
-| Cranial drill, craniotome | NYN | Rotary removal with feed: 12,392 and 6,576 sub-samples on synthetic coupons. Stationary drive has no reported reason. |
-| Brain retractor | NYN | G placed the arm, release accepted. Moving contact and retained hold differ from stationary Space. |
-| Frazier suction | NYN | G activated, mouth unsealed (`MOUTH_UNSEALED`), deactivation accepted. Aspiration with liquid present on the coupon. |
-| Bipolar forceps | NYN | Heat on contact (0.25 J on the coupon). No per-input energy or dry-contact reason in the native outcome. |
-| Tumor forceps, bone flap holder, membrane forceps | NYN | G: no material between jaws. Extract: not grasping. Release: not holding. These are native refusals, not retained grasps inferred from Space. |
+| Cranial drill, craniotome | `NO_CUTTER_FEED` | Rotary removal with feed: 12,392 and 6,576 sub-samples on synthetic coupons. |
+| Brain retractor | `NO_TISSUE_WITHIN_REACH` | G placed the arm, release accepted. Moving contact and retained hold differ from stationary Space. |
+| Frazier suction | `NO_LIQUID_AT_MOUTH` | G activated, mouth unsealed (`MOUTH_UNSEALED`), deactivation accepted. Aspiration with liquid present on the coupon. |
+| Bipolar forceps | `NO_ELECTRODE_HEAT_DELIVERED` | Heat on contact (0.25 J on the coupon); `electricalJ` reports heat, not proof of coagulation. |
+| Tumor forceps, bone flap holder, membrane forceps | `NO_MATERIAL_BETWEEN_JAWS` | G: no material between jaws. Extract: not grasping. Release: not holding. These are native refusals, not retained grasps inferred from Space. |
 | Dissector, periosteal elevator | P6: `NO_INTERFACE_SWEPT` | `bluntSeparation` after the hand pays for the swept interface; below threshold `BELOW_SEPARATION_WORK`. |
 | Cortical and subcortical probes | P6: mapping readout | Native tip, contact classes and retained cells; publisher uses supplied probe/site evidence first, then declared model estimates, otherwise unknown. New sensing profiles have zero coagulation power. |
 | Navigation pointer | P6: navigation readout | Actual tip in patient RAS, contact classes and cells, registered preoperative image position and assumed registration error. No shift compensation. |

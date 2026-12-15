@@ -105,6 +105,9 @@ test('the last effect of a hand reads what physically happened, from the engine 
   assert.deepEqual(effectNote(row({noEffectReason:'No compatible structure intersected by the working tip'}),{effect:'coagulate'}),
     {text:'Nothing happened: No compatible structure intersected by the working tip.',tone:'none'});
   assert.equal(effectNote(row({noEffectReason:'NO_TISSUE_IN_CUTTING_REGION'}),{effect:'remove'}).text,'Nothing happened: no tissue in the cutting region.');
+  assert.equal(effectNote(row({noEffectReason:'NO_CUTTER_FEED'})).text,'Nothing happened: the cutter did not advance.');
+  assert.equal(effectNote(row({noEffectReason:'NO_LIQUID_AT_MOUTH'})).text,'Nothing happened: no liquid at the suction mouth.');
+  assert.equal(effectNote(row({electricalJ:.125,materialChanged:true}),{effect:'coagulate'}).text,'Delivered 0.125 J of heat.');
   assert.equal(effectNote(row({status:'refused',noEffectReason:'EPISODE_PAUSED',operation:undefined})).text,'Refused: the session is paused.');
   assert.equal(effectNote(row({status:'refused',noEffectReason:'The hand must be withdrawn before an exchange',operation:'exchange'})).tone,'refused');
   assert.equal(effectNote(row({operation:'move',movedMm:.4,contactStop:'Contact limit reached.'})).text,'Stopped at contact.');

@@ -708,6 +708,12 @@ void Grasp::after_hands(World& world, double dt) {
         const bool grasp = o && o->operation == "grasp";
         if (!g.holding() && (grasp || (o && aperture < previous_[slot]))) {
             const auto reason = close(world, slot, previous_[slot]);
+            // Space closes the jaws but is not a retained grasp request.
+            // Publish the actual miss without ending the stroke or changing the grip.
+            if (o && o->operation == "apply" && !reason.empty()) {
+                const auto* entry = scene_.instrument(h.instrument);
+                if (entry && entry->effect == "grasp") o->effectReason = reason;
+            }
             if (grasp && !reason.empty()) {
                 const auto& spec = h.goal->spec;
                 if (reason == "NO_MATERIAL_BETWEEN_JAWS" && spec.stroke() && o->reasonCode.empty() &&
@@ -715,6 +721,12 @@ void Grasp::after_hands(World& world, double dt) {
                 finish(h, *o, o->status == "partial" ? "" : reason);
                 continue;
             }
+        }
+        if (o && o->operation == "apply" && h.inserted && !g.holding() && o->effectReason.empty()) {
+            const auto* entry = scene_.instrument(h.instrument);
+            if (entry && entry->effect == "grasp")
+                o->effectReason = aperture <= entry->shape.minAperture && !world.find<Contact>()->hand(slot).contact
+                    ? "NO_MATERIAL_BETWEEN_JAWS" : "JAWS_NOT_CLOSING";
         }
         if (g.kind == "jaw") {
             const auto& params = scene_.instrument(h.instrument)->numbers;

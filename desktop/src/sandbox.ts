@@ -439,6 +439,11 @@ const codedWords: Record<string, (detail: string) => string> = {
   OPERATIVE_CARRIED_BODY_TOOL_COLLISION: detail => `the carried flap would hit ${otherHand(detail)}`,
 };
 const codeWords: Record<string, string> = {
+  NO_CUTTER_FEED: 'the cutter did not advance',
+  NO_TISSUE_WITHIN_REACH: 'no tissue within reach',
+  NO_LIQUID_AT_MOUTH: 'no liquid at the suction mouth',
+  NO_ELECTRODE_HEAT_DELIVERED: 'the electrodes delivered no heat',
+  NO_MATERIAL_BETWEEN_JAWS: 'no material between jaws',
   OPERATIVE_EXTERIOR_REQUIRED: 'the whole instrument must be clear above the entry surface',
   OPERATIVE_EXTERIOR_OCCUPIED: 'something is in the way outside the head',
   WITHDRAW_BEFORE_PLACE: 'the instrument is still inside the field',
@@ -481,6 +486,7 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
     return {text: sentence('Refused: ' + plainReason(reason)), tone: 'refused'};
   }
   const parts: string[] = [];
+  if (effect.electricalJ) parts.push(`Delivered ${effect.electricalJ.toPrecision(3)} J of heat`);
   if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) parts.push('Removed tissue');
   if ((effect.aspiratedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'a' : 'A'}spirated ${effect.aspiratedMm3!.toFixed(2)} mm³`);
   if ((effect.irrigatedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'i' : 'I'}rrigated ${effect.irrigatedMm3!.toFixed(2)} mm³`);

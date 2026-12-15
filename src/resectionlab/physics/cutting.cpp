@@ -1494,10 +1494,19 @@ void Cutting::after_families(World& world, double dt) {
             it->removedSubSamples = h.removedSubSamples;
             it->removedCells = h.emptiedCells;
             if (it->effect.empty()) it->effect = h.law;
-            it->effectReason = h.reason;
+            if (!h.reason.empty()) it->effectReason = h.reason;
             const auto& hand = world.hands().hand[slot];
             const auto* entry = scene_->instrument(hand.instrument);
             if (hand.inserted && it->operation == "apply" && entry && contact) {
+                // Only annotate the transient outcome. A stationary apply has no
+                // cutting report for an idle spindle, closed jaws or a paddle.
+                if (!h.removedSubSamples && it->effect.empty() && it->effectReason.empty()) {
+                    const bool touching = contact->hand(slot).contact;
+                    if (number(entry->numbers, "rotaryRevision", 0.))
+                        it->effectReason = !it->movedMm && !h.rotary.feed ? "NO_CUTTER_FEED" : NO_TISSUE_IN_CUTTING_REGION;
+                    else if (entry->effect == "retract")
+                        it->effectReason = touching ? "NO_RETRACTION_MOVEMENT" : "NO_TISSUE_WITHIN_REACH";
+                }
                 double radius = number(entry->numbers, "readoutRadiusMm", 0.);
                 if (radius <= 0.) break;
                 auto& sample = it->sample.emplace();

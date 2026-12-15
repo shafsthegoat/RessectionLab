@@ -744,6 +744,20 @@ def test_native_probe_contact_without_coagulation(name):
     assert world.fluid.ledger()['electricalJ'] == 0.
 
 
+def test_native_bipolar_outcome_reports_each_ticks_delivered_heat():
+    from test_physics_fluid import bipolar, cavity_block, hands
+    tool = {**bipolar(), 'effect': 'coagulate'}
+    _, scene = cavity_block(tools=[tool])
+    world = physics_world.module().World(scene, hands(right=(tool['id'], [12., 12., 3.5]), active=False))
+    world.set_goal(dict(kind='apply', slot='right', seconds=.1))
+    delivered = 0.
+    for _ in range(4):
+        row = world.tick()['outcomes'][0]
+        assert not row['effectReason']
+        delivered += row.get('electricalJ', 0.)
+    assert delivered > 0 and delivered == pytest.approx(world.fluid.ledger()['electricalJ'])
+
+
 def test_native_tip_readout_supplied_site_and_missing_evidence():
     from resectionlab.physics_episode import _tip_readout
     evidence = {'cell': 42, 'probe': 'cortical', 'result': 'positive', 'uncertainty': 'fixture'}
@@ -814,6 +828,16 @@ def test_native_tray_outcomes(tmp_path):
             reasons = send('apply', parameters=params, seconds=.1)
             if name in in_air:
                 assert reasons == {'NO_TISSUE_IN_CUTTING_REGION'}
+            elif name in ('cranial_drill', 'craniotome'):
+                assert reasons == {'NO_CUTTER_FEED'}
+            elif effect == 'grasp':
+                assert reasons == {'NO_MATERIAL_BETWEEN_JAWS'}
+            elif name == 'brain_retractor':
+                assert reasons == {'NO_TISSUE_WITHIN_REACH'}
+            elif name == 'frazier_suction':
+                assert reasons == {'NO_LIQUID_AT_MOUTH'}
+            elif name == 'bipolar_forceps':
+                assert reasons == {'NO_ELECTRODE_HEAT_DELIVERED'}
             elif name in ('dissector', 'periosteal_elevator'):
                 assert reasons == {'NO_INTERFACE_SWEPT'}
             elif name in ('needle_driver', 'raney_clip_applier'):
@@ -838,12 +862,7 @@ def test_native_tray_outcomes(tmp_path):
         assert out['summary']['unsupportedFields'] == {}
         print('NOT_YET_NATIVE', sorted(missing))
         assert in_air | {'irrigation'} <= tools.keys()
-        # Fail on new gaps, not on a family gaining an outcome. An exchange
-        # alone must never qualify a newly added instrument.
-        assert missing <= {
-            'cranial_drill', 'craniotome', 'brain_retractor',
-            'frazier_suction', 'bipolar_forceps', 'tumor_forceps', 'bone_flap_holder', 'membrane_forceps',
-        }
+        assert not missing
     finally:
         session.close()
 

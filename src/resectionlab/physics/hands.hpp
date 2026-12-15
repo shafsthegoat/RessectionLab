@@ -162,6 +162,7 @@ struct Outcome {
     std::int64_t extractedSamples = 0, extractedCells = 0;
     // What the tool did to the liquid this tick (fluid.hpp): aspirated and irrigated volume, and whether it changed.
     double aspiratedMm3 = 0., irrigatedMm3 = 0.;
+    double electricalJ = 0.;  // this input's heat, not the cumulative liquid ledger
     bool liquidChanged = false;
     std::optional<TipSample> sample = std::nullopt;
 };
