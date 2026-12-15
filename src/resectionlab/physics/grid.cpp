@@ -447,9 +447,10 @@ LabelCounts MaterialGrid::clear_cells(const std::vector<CellBits>& edits, const 
     for (const auto& row : front)
         if (!valid(row.cell)) throw std::invalid_argument("MATERIAL_EDIT_INVALID: front cell");
     auto counts = apply(edits);
-    if (counts.empty()) return counts;
+    if (counts.empty() || archiveVersion_ < 2) return counts;
     const double q = uncut_quantum();
     for (const auto& row : front) {
+        if (row.donor && archiveVersion_ < 3) continue;
         const auto cell = row.cell;
         // An extension belongs to the removed tissue alone. A neighbour's mask
         // must neither clamp its sign nor be changed by it.
@@ -561,11 +562,13 @@ void MaterialGrid::save(Writer& w) const {
         w.i64(cell);
         w.u32(body);
     }
+    if (archiveVersion_ < 2) return;
     w.u64(fronts_.size());
     for (const auto& [cell, bytes] : fronts_) {
         w.i64(cell);
         w.raw(bytes.data(), bytes.size());
     }
+    if (archiveVersion_ < 3) return;
     w.u64(gaps_.size());
     for (const auto& [key, gap] : gaps_) {
         w.i64(key);
@@ -647,6 +650,7 @@ void MaterialGrid::load(Reader& r, std::uint32_t version) {
         r.raw(gap.second.data(), gap.second.size());
         for (auto v : gap.second) if (v < -127) invalid("gap value");
     }
+    archiveVersion_ = version;
     gaps_ = std::move(gaps);
     fronts_ = std::move(fronts);
     edits_ = std::move(edits);

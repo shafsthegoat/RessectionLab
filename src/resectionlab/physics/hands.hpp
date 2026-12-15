@@ -140,6 +140,16 @@ struct Hand {
 };
 
 // One hand's result for a tick: a control that ran, a goal that ended without one, or a between-ticks action.
+// Transient publication data; the publisher can receive several ticks together.
+struct TipSample {
+    std::string instrument;
+    Vec3 tip;
+    NumericMap parameters;
+    std::uint32_t classes = 0;
+    bool contact = false;
+    std::vector<std::int64_t> cells, removed;
+};
+
 struct Outcome {
     std::string slot, operation, status, reasonCode;   // status: accepted, partial or refused
     double movedMm = 0.;
@@ -153,6 +163,7 @@ struct Outcome {
     // What the tool did to the liquid this tick (fluid.hpp): aspirated and irrigated volume, and whether it changed.
     double aspiratedMm3 = 0., irrigatedMm3 = 0.;
     bool liquidChanged = false;
+    std::optional<TipSample> sample = std::nullopt;
 };
 
 // A goal that ended (done, partial, refused, replaced or cancelled).

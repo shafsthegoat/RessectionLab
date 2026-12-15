@@ -112,6 +112,22 @@ def _native_goal(goal):
     return {**goal, 'parameters': {**parameters, 'irrigationMlPerMin': float(flow) * MM3_PER_S_TO_ML_PER_MIN}}
 
 
+def _tip_readout(engine, sample):
+    """Publisher only: resolve evidence for this outcome, never a newer pose or removal set."""
+    name = sample['instrument']
+    tip = np.asarray(sample['tipRasMm'], float)
+    if name == 'navigation_pointer':
+        from .surgical_navigation import pointer_screen, registration
+        reading = pointer_screen(engine, registration(engine).to_image(tip))
+    else:
+        from .surgical_effects import probe_observation
+        reader = SimpleNamespace(scene=engine.scene, _navigation=engine._navigation,
+                                 state={'removed': sample['removed']})
+        params = engine.parameters({'instrument': name, 'parameters': sample['parameters']})
+        reading = probe_observation(reader, name, tip, sample['cells'], params)
+    return {**reading, **{k: sample[k] for k in ('tipRasMm', 'contact', 'contactClasses', 'cells')}}
+
+
 def _existing_rows(old_keys, keys):
     """Positions of a sparse update that changes neither the sorted key column nor its length."""
     at = np.searchsorted(old_keys, keys)
@@ -1109,10 +1125,12 @@ class _Publication:
             if outcome['operation'] == 'exchange':
                 row['toolStateChanged'] = status == 'accepted'
             why = outcome.get('effectReason')
+            if 'tipSample' in outcome:
+                row['readout'] = _tip_readout(self.engine, outcome['tipSample'])
             if why and not removed:
                 row['noRemovalReason'] = why       # a tool with a native law that removed nothing says why
             if outcome['operation'] == 'apply' and not code and not removed and not holding:
-                if outcome.get('liquidChanged'):
+                if 'readout' in row or outcome.get('liquidChanged'):
                     pass                        # irrigation or suction changed the liquid: an effect, not a missing law
                 elif why is None:
                     # A tool without a native law: an honest no-effect, never a silent one.

@@ -345,7 +345,15 @@ def test_pre_gap_grid_archives_load_without_companions():
         for offset in (parent+4, header+4):
             struct.pack_into('<Q', legacy, offset, struct.unpack_from('<Q', legacy, offset)[0]-n)
         world.restore(bytes(legacy))
-        assert world.snapshot() == snapshot
+        # An existing recording continues in its declared format, including after edits.
+        assert world.snapshot() == bytes(legacy)
+        world.grid.clear(65, 2)
+        edited = world.snapshot()
+        assert struct.unpack_from('<I', edited, header)[0] == version
+        world.restore(edited)
+        assert world.snapshot() == edited
+    world.restore(snapshot)
+    assert world.snapshot() == snapshot
 
 
 def test_continuous_front_sphere_capsule_union_archive_and_dirty_halo():

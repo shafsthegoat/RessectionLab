@@ -727,6 +727,39 @@ def test_the_irrigators_flow_is_the_native_families_flow_and_nothing_else_is_ren
     physics_world.module().validate_goal(mapped)     # the native world takes the mapped goal
 
 
+@pytest.mark.parametrize('name', ['cortical_probe', 'subcortical_probe'])
+def test_native_probe_contact_without_coagulation(name):
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+    from resectionlab.surgical_tools import TOOLS
+    from test_physics_fluid import cavity_block, hands
+    params = dict(radiusMm=1., operativeToolProfileV1=PROFILE_INDEX[name],
+                  operativeToolAssemblyRevision=2, jawOpeningMm=0.)
+    engine = SimpleNamespace(_operative=True, parameters=lambda slot: params)
+    _, scene = cavity_block(tools=[physics_world._instrument_input(engine, name, TOOLS[name])])
+    world = physics_world.module().World(scene, hands(right=(name, [12., 12., 3.5]), active=False))
+    world.set_goal(dict(kind='apply', slot='right', seconds=.1))
+    for _ in range(4):
+        sample = world.tick()['outcomes'][0]['tipSample']
+        assert sample['contact'] and sample['contactClasses'] and sample['cells']
+    assert world.fluid.ledger()['electricalJ'] == 0.
+
+
+def test_native_tip_readout_supplied_site_and_missing_evidence():
+    from resectionlab.physics_episode import _tip_readout
+    evidence = {'cell': 42, 'probe': 'cortical', 'result': 'positive', 'uncertainty': 'fixture'}
+    engine = SimpleNamespace(scene=SimpleNamespace(properties={'functionalEvidence': [evidence]}),
+                             _navigation=None, parameters=lambda slot: slot['parameters'])
+    sample = dict(instrument='cortical_probe', tipRasMm=[1., 2., 3.], cells=[42], removed=[],
+                  parameters={'amplitudeMa': 3.}, contact=True, contactClasses=2)
+    reading = _tip_readout(engine, sample)
+    assert reading['evidence'] == [evidence] and reading['result'] == 'supplied_evidence'
+    assert reading['parameters'] == sample['parameters']
+    for change in ({'instrument': 'subcortical_probe'}, {'cells': []}):
+        assert _tip_readout(engine, {**sample, **change})['result'] == 'unknown'
+    engine.scene.properties.clear()
+    assert _tip_readout(engine, sample)['result'] == 'unknown'
+
+
 @needs_real_start
 def test_native_tray_outcomes(tmp_path):
     """Exercise Space for the entire started catalogue, including tools missing a native action.
@@ -752,6 +785,17 @@ def test_native_tray_outcomes(tmp_path):
             reasons = {r.get('noEffectReason') or r.get('gripReason') or r.get('holding') or
                        r.get('removalLaw') or ('liquid' if r.get('liquidChanged') else r['status']) for r in rows}
             print(name, kind, end['status'], sorted(reasons))
+            if kind == 'apply' and name in ('navigation_pointer', 'cortical_probe', 'subcortical_probe'):
+                for row in rows:
+                    reading = row['readout']
+                    assert reading['tipRasMm'] == [1., 2., 300.]
+                    assert not reading['contact'] and not reading['contactClasses'] and not reading['cells']
+                    if name == 'navigation_pointer':
+                        assert reading['kind'] == 'navigation' and len(reading['reportedImageRasMm']) == 3
+                        assert reading['registration']['evidenceClass'] == 'assumed-research'
+                    else:
+                        assert reading['probe'] == name.removesuffix('_probe')
+                        assert reading['kind'] == 'model-estimate' or reading['result'] == 'unknown'
             if kind in ('exchange', 'place'):
                 assert end['status'] == 'done'
             return reasons
@@ -791,7 +835,7 @@ def test_native_tray_outcomes(tmp_path):
         assert missing <= {
             'cranial_drill', 'craniotome', 'brain_retractor', 'periosteal_elevator', 'dissector',
             'frazier_suction', 'bipolar_forceps', 'tumor_forceps', 'bone_flap_holder', 'membrane_forceps',
-            'cortical_probe', 'subcortical_probe', 'navigation_pointer', 'raney_clip_applier',
+            'raney_clip_applier',
             'dressing_forceps', 'needle_driver', 'fixation_driver',
         }
     finally:

@@ -97,7 +97,7 @@ public:
     explicit MaterialGrid(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "materialGrid"; }
-    std::uint32_t version() const override { return VERSION; }
+    std::uint32_t version() const override { return archiveVersion_; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void restored(World&) override;
@@ -190,6 +190,7 @@ private:
     double cell_reach_ = 0.;                          // RAS distance from a cell centre to its farthest sample
 
     // state
+    std::uint32_t archiveVersion_ = VERSION;  // continue restored worlds in their original wall format
     std::unordered_map<std::int64_t, std::uint64_t> edits_;   // cells whose mask differs from rest
     using Uncut = std::array<std::int8_t, GRID_SAMPLES>;
     std::map<std::int64_t, Uncut> fronts_;   // canonical order for archive

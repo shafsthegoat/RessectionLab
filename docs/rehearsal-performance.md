@@ -8338,7 +8338,8 @@ episodes ask for clearance, route via the exterior or retry the registered appro
 PTNT_9458 exchanged and placed all 22 tools, then applied each for 0.1 s in air at RAS (1, 2, 300) mm
 with the catalogue defaults and `handKeys` jaw closure. An accepted exchange, movement or a `done`
 goal is not evidence of the advertised action. **NYN** means `NOT_YET_NATIVE` in the effect rows;
-17 Space actions gave it. The same code covers both absent actions and laws that report no reason in air.
+17 Space actions gave it at X1. The same code covers both absent actions and laws that report no reason in air.
+Rows marked P6 describe subsequent native outcomes.
 
 | Tray instrument | Space in air | Other native outcome or missing family |
 | --- | --- | --- |
@@ -8350,8 +8351,8 @@ goal is not evidence of the advertised action. **NYN** means `NOT_YET_NATIVE` in
 | Bipolar forceps | NYN | Heat on contact (0.25 J on the coupon). No per-input energy or dry-contact reason in the native outcome. |
 | Tumor forceps, bone flap holder, membrane forceps | NYN | G: no material between jaws. Extract: not grasping. Release: not holding. These are native refusals, not retained grasps inferred from Space. |
 | Dissector, periosteal elevator | NYN | Blunt contact exists; separation of tissue planes and instrument-driven release of attachments need soft tissue / attachment laws. A scripted release is not a tool action. |
-| Cortical and subcortical probes | NYN | No functional stimulation/mapping family. The cortical electrodes can instead deliver heat (0.5 J on the coupon); that is not stimulation. |
-| Navigation pointer | NYN | No registered navigation reading or its error model (navigation/observation). |
+| Cortical and subcortical probes | P6: mapping readout | Native tip, contact classes and retained cells; publisher uses supplied probe/site evidence first, then declared model estimates, otherwise unknown. New sensing profiles have zero coagulation power. |
+| Navigation pointer | P6: navigation readout | Actual tip in patient RAS, contact classes and cells, registered preoperative image position and assumed registration error. No shift compensation. |
 | Raney clip applier, dressing forceps | NYN | No clip placement with hemostasis or dressing placement/interaction (field objects, vessels and fluid). |
 | Needle driver, fixation driver | NYN | No suture approximation or bone fixation (closure, soft and rigid constraints). |
 

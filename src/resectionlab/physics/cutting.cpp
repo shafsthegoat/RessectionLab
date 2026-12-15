@@ -1331,6 +1331,30 @@ void Cutting::after_families(World& world, double dt) {
             it->removedCells = h.emptiedCells;
             it->effect = h.law;
             it->effectReason = h.reason;
+            const auto& hand = world.hands().hand[slot];
+            const auto* entry = scene_->instrument(hand.instrument);
+            if (hand.inserted && it->operation == "apply" && entry && contact) {
+                double radius = number(entry->numbers, "readoutRadiusMm", 0.);
+                if (radius <= 0.) break;
+                auto& sample = it->sample.emplace();
+                sample.instrument = hand.instrument;
+                sample.parameters = hand.parameters;
+                sample.tip = world.tool_pose(slot).position;
+                sample.classes = contact->hand(slot).classes;
+                sample.contact = contact->hand(slot).contact;
+                const auto sp = scene_->spacing();
+                if (!number(entry->numbers, "mappingReadout", 0.))
+                    radius += .5 * std::max({sp.x, sp.y, sp.z});
+                else
+                    sample.removed = world.find<MaterialGrid>()->emptied();
+                if (sample.classes) {
+                    radius += .5 * norm(Vec3{sp.x, sp.y, sp.z}) / GRID_N;
+                    for (const auto& point : gather(world, {{sample.tip, sample.tip}}, radius))
+                        if (norm(point.p - sample.tip) <= radius &&
+                            (sample.cells.empty() || sample.cells.back() != point.cell))
+                            sample.cells.push_back(point.cell);
+                }
+            }
             break;
         }
     }

@@ -247,6 +247,18 @@ py::dict outcome_dict(const Outcome& o) {
     d["aspiratedMm3"] = o.aspiratedMm3;
     d["irrigatedMm3"] = o.irrigatedMm3;
     d["liquidChanged"] = o.liquidChanged;
+    if (o.sample) {
+        const auto& s = *o.sample;
+        py::dict sample;
+        sample["instrument"] = s.instrument;
+        sample["tipRasMm"] = std::vector<double>{s.tip.x, s.tip.y, s.tip.z};
+        sample["parameters"] = numbers_dict(s.parameters);
+        sample["contact"] = s.contact;
+        sample["contactClasses"] = s.classes;
+        sample["cells"] = s.cells;
+        sample["removed"] = s.removed;
+        d["tipSample"] = sample;
+    }
     return d;
 }
 

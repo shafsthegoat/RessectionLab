@@ -156,6 +156,11 @@ def _instrument_input(engine, name, tool):
 
         # This resolves the operative revision, navigation alias and removal-field override in one place.
         params = engine.parameters({'instrument': name, 'parameters': {}})
+        if tool['effect'] in ('probe', 'navigate'):
+            entry['readoutRadiusMm'] = params['radiusMm']
+            entry['mappingReadout'] = float(tool['effect'] == 'probe')
+            # Sensing electrodes are not powered coagulators.
+            entry['electrodePowerW'] = 0.
         index = params['operativeToolProfileV1']
         shape = tool_shape_input(index, params.get('operativeToolAssemblyRevision', 1), params['jawOpeningMm'])
         if index == flat.profile_index():
