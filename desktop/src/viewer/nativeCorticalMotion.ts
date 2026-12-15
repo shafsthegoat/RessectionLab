@@ -35,6 +35,14 @@ function slivers({positions:p,wall}:Wall){
   const prior=constraints.get(p);
   if(prior)return prior;
   const list:Sliver[]=[],points=[new Vector3(),new Vector3(),new Vector3()];
+  // Adjacent slivers often use the same corner. Intern by vertex within
+  // this immutable tile so protect() samples its displacement just once.
+  const corners=new Map<number,Vector3>();
+  const corner=(index:number,point:Vector3)=>{
+    let value=corners.get(index);
+    if(!value){value=point.clone();corners.set(index,value);}
+    return value;
+  };
   const e=new Vector3(),f=new Vector3();
   for(let i=0;i<wall.length;i+=3){
     for(let k=0;k<3;k++)points[k].fromArray(p,3*wall[i+k]);
@@ -47,7 +55,8 @@ function slivers({positions:p,wall}:Wall){
     const a=points[start],b=points[(start+1)%3],c=points[(start+2)%3];
     e.subVectors(b,a);f.subVectors(c,a);
     const t=e.dot(f)/longest,h=f.addScaledVector(e,-t).length();
-    if(h*h<.0025*longest)list.push({a:a.clone(),b:b.clone(),c:c.clone(),t,limit:h*.45});
+    if(h*h<.0025*longest)list.push({a:corner(wall[i+start],a),b:corner(wall[i+(start+1)%3],b),
+      c:corner(wall[i+(start+2)%3],c),t,limit:h*.45});
   }
   constraints.set(p,list);
   return list;
@@ -89,6 +98,19 @@ function patchInterior(patch:Patch,rest:Float32Array,triangles:Uint32Array){
  * so all tiles and the weld interpolate exactly the same eight vectors. */
 export class NativeCorticalMotion {
   private readonly cache=new Map<number,Vector3>();
+  // The tent-filtered corners depend on this FIELD only. Many fine
+  // lattice vertices share their enclosing voxel and its eight lookups.
+  private readonly cubes=new Map<number,Vector3[]>();
+  private cube(x:number,y:number,z:number){
+    const key=((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
+    let values=this.cubes.get(key);
+    if(!values){
+      values=[];
+      for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++)values.push(this.centre(x+a,y+b,z+c));
+      this.cubes.set(key,values);
+    }
+    return values;
+  }
   private readonly inverse:Matrix3;
   private readonly shape:readonly number[];
   private readonly retained:(cell:number)=>boolean;
@@ -124,9 +146,9 @@ export class NativeCorticalMotion {
     const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
     const u=x-i,v=y-j,w=z-k;
     offset.set(0,0,0);
-    const m=J.identity().elements;
+    const m=J.identity().elements,corners=this.cube(i,j,k);
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
-      const d=this.centre(i+a,j+b,k+c),p=a?u:1-u,q=b?v:1-v,r=c?w:1-w;
+      const d=corners[a*4+b*2+c],p=a?u:1-u,q=b?v:1-v,r=c?w:1-w;
       offset.addScaledVector(d,p*q*r);
       const dx=(a?1:-1)*q*r,dy=p*(b?1:-1)*r,dz=p*q*(c?1:-1);
       m[0]+=dx*d.x;m[1]+=dx*d.y;m[2]+=dx*d.z;
@@ -136,7 +158,8 @@ export class NativeCorticalMotion {
   }
   private readonly adjusted=new Map<number,{p:Vector3;d:Vector3}[]>();
   private correction(x:number,y:number,z:number){
-    return this.adjusted.get(x)?.find(({p})=>p.y===y&&p.z===z)?.d;
+    const entries=this.adjusted.get(x);
+    if(entries)for(const {p,d} of entries)if(p.y===y&&p.z===z)return d;
   }
   /** Limit transverse motion relative to the long edge only on slivers.
    * Key by rest position, so copies on different tiles cannot separate. */
@@ -213,11 +236,15 @@ export class NativeCorticalMotion {
     const d=new Vector3(),J=new Matrix3(),n=new Vector3();
     for(let i=0,j=0;i<p.length;i+=3,j+=4){
       this.sample(p[i],p[i+1],p[i+2],d,J);
-      (this.correction(p[i],p[i+1],p[i+2])??d).toArray(motion,j);
+      const moved=this.correction(p[i],p[i+1],p[i+2])??d;
+      motion[j]=moved.x;motion[j+1]=moved.y;motion[j+2]=moved.z;
       motion[j+3]=1;
       // Same rounding as the position + offset in the vertex shader.
       for(let a=0;a<3;a++)current[i+a]=p[i+a]+motion[j+a];
-      if(J.determinant()>1e-8)n.fromArray(normals,i).applyMatrix3(J.invert().transpose()).normalize().toArray(posedNormal,i);
+      if(J.determinant()>1e-8){
+        n.set(normals[i],normals[i+1],normals[i+2]).applyMatrix3(J.invert().transpose()).normalize();
+        posedNormal[i]=n.x;posedNormal[i+1]=n.y;posedNormal[i+2]=n.z;
+      }
     }
     return {motion,posedNormal,current,bound:p.length/3,boundNodes:0};
   }

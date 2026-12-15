@@ -1254,7 +1254,11 @@ uses the accepted FIELD's rest-cell displacements in RAS mm. A separable
 [1,2,1] average over retained brain cells extends them into the cut, counting
 an absent row on retained tissue as rest. The inverse linear affine converts
 the average to voxels. One trilinear map and its analytic inverse-transpose
-normal transform pose every wall tile and weld vertex. The opened edge of
+normal transform pose every wall tile and weld vertex. The sampler caches
+eight corner references per voxel for this FIELD only. Sliver constraints
+share corners within an immutable tile. The native wet coat keeps its shader
+material until the field resources are cleared. It replaces its geometry
+and wetness on a changed floor. The opened edge of
 the pial patch copies the wall's float32 sum of rest position and offset.
 The patch interior and six adjacent rings of source faces use the same
 field, including vertices missing from the sparse sheet packet. Six more

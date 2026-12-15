@@ -312,15 +312,39 @@ function poolSurfaceMaterial(shared:Record<string,THREE.IUniform>,f:number,up:TH
       }`});
 }
 
-/** A thin film of pooled fluid coating the displayed cavity floor and wall where the engine holds
- * fluid: each floor triangle whose cavity-side cell is wet is copied 0.12 cell into the cavity, with an
- * opacity and darkening growing with that cell's fill and a Beer-Lambert tint of the known blood
- * fraction (clear when unknown). No volume, no flat faces: a wet meniscus on the tissue. */
 /** Normal ripple of the wet coat: enough to break a flat facet's highlight, not the wall's own shading (a
  * stronger ripple drew worm-shaped glints over the cavity). */
 export const WET_COAT_RIPPLE=.08;
 export const WET_COAT_REACH=[.6,1.2] as const;
-export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null){
+function coatMaterial(){
+  const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.3,metalness:0,
+    clearcoat:0,specularIntensity:.55,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+  // A fluid surface over irregular tissue: a fine normal ripple breaks the lamp's highlight into glints.
+  const previous=material.onBeforeCompile;
+  material.onBeforeCompile=(shader,renderer)=>{
+    previous.call(material,shader,renderer);
+    shader.vertexShader='varying vec3 vCoatRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvCoatRest=position;');
+    shader.fragmentShader=`#define COAT_RIPPLE ${WET_COAT_RIPPLE.toFixed(3)}\n`+'varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
+      'float coatNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(coatHash(c),coatHash(c+vec3(1,0,0)),f.x),mix(coatHash(c+vec3(0,1,0)),coatHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(coatHash(c+vec3(0,0,1)),coatHash(c+vec3(1,0,1)),f.x),mix(coatHash(c+vec3(0,1,1)),coatHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
+      shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      normal=normalize(normal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
+      // The clearcoat lobe uses the unperturbed geometry normal: ripple it too, or a flat floor facet
+      // reflects the lamp as a crisp square highlight.
+      .replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
+      #ifdef USE_CLEARCOAT
+      clearcoatNormal=normalize(clearcoatNormal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
+      #endif`);
+  };
+  material.customProgramCacheKey=()=>'field-wet-coat-v6';
+  return material;
+}
+
+/** A thin film of pooled fluid coating the displayed cavity floor and wall where the engine holds
+ * fluid: each floor triangle whose cavity-side cell is wet is copied 0.12 cell into the cavity, with an
+ * opacity and darkening growing with that cell's fill and a Beer-Lambert tint of the known blood
+ * fraction (clear when unknown). No volume, no flat faces: a wet meniscus on the tissue. */
+export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null,
+  retainedMaterial?:THREE.MeshPhysicalMaterial){
   const [nx,ny,nz]=view.scene.shape;
   const amount=(p:number[])=>{
     const [i,j,k]=p.map(Math.round);
@@ -387,25 +411,7 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));
   geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
-  const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.3,metalness:0,
-    clearcoat:0,specularIntensity:.55,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
-  // A fluid surface over irregular tissue: a fine normal ripple breaks the lamp's highlight into glints.
-  const previous=material.onBeforeCompile;
-  material.onBeforeCompile=(shader,renderer)=>{
-    previous.call(material,shader,renderer);
-    shader.vertexShader='varying vec3 vCoatRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvCoatRest=position;');
-    shader.fragmentShader=`#define COAT_RIPPLE ${WET_COAT_RIPPLE.toFixed(3)}\n`+'varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
-      'float coatNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(coatHash(c),coatHash(c+vec3(1,0,0)),f.x),mix(coatHash(c+vec3(0,1,0)),coatHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(coatHash(c+vec3(0,0,1)),coatHash(c+vec3(1,0,1)),f.x),mix(coatHash(c+vec3(0,1,1)),coatHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
-      shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
-      normal=normalize(normal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
-      // The clearcoat lobe uses the unperturbed geometry normal: ripple it too, or a flat floor facet
-      // reflects the lamp as a crisp square highlight.
-      .replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
-      #ifdef USE_CLEARCOAT
-      clearcoatNormal=normalize(clearcoatNormal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
-      #endif`);
-  };
-  material.customProgramCacheKey=()=>'field-wet-coat-v6';
+  const material=retainedMaterial??coatMaterial();
   const mesh=new THREE.Mesh(geometry,material);
   mesh.name='field:wet-coat';mesh.raycast=()=>{};mesh.renderOrder=2;
   placeInSourceFrame(mesh,view.scene.affine);
@@ -618,6 +624,9 @@ export class SurgicalFieldResources {
   private filmResolver=new SupportedFluidGeometry();
   private film?:SupportedField;
   private filmRemainder:FieldComponent=null;
+  // Releasing the last owner on each wet FIELD makes Three delete the
+  // linked program. Only geometry and per-vertex wetness vary on this path.
+  private nativeCoatMaterial?:THREE.MeshPhysicalMaterial;
   private coat?:{mesh:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;attached:Set<number>};
   private pool?:THREE.Group;
   private level?:LevelLiquid;
@@ -860,14 +869,15 @@ export class SurgicalFieldResources {
   private refreshCoat(wetContact=!!this.wetContactKey){
     const view=this.coatView,floor=this.coatFloor;
     const want=!!view&&!!floor&&!wetContact&&!poolDrawsBodies(this.pool)&&!(this.levelActive&&this.level?.drawn);
-    if(this.coat&&!want){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();this.coat=undefined;}
+    if(this.coat&&!want)this.releaseCoat();
     if(!want||this.coat)return;
     // fluidCoat rejects every triangle without a positive ledger sample.
     // A dry wall needs no CPU copy of its geometry.
     if(!view?.fluid||!Object.values(view.fluid).some(v=>v>0))return;
     const resolved=resolveFloor(floor,view);
     const grid=new THREE.Matrix4().fromArray(view!.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
-    this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,knownBloodFraction(view!))??undefined:undefined;
+    this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,
+      knownBloodFraction(view!),view?.nativeWorldV1?(this.nativeCoatMaterial??=coatMaterial()):undefined)??undefined:undefined;
     if(this.coat)this.work.coatBuilds++;
   }
   private cancelPool(){if(this.liquidInFlight)this.liquidInFlight.cancelled=true;this.liquidQueued=null;}
@@ -893,7 +903,10 @@ export class SurgicalFieldResources {
   }
 
   private releaseCoat(){
-    if(this.coat){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();}
+    if(this.coat){
+      this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();
+      if(this.coat.mesh.material!==this.nativeCoatMaterial)this.coat.mesh.material.dispose();
+    }
     this.coat=undefined;
   }
 
@@ -909,7 +922,8 @@ export class SurgicalFieldResources {
 
   clear(){
     this.cancelPool();
-    this.releaseFilm();this.releaseCoat();this.dropPool();this.coatFloor=undefined;this.coatView=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
+    this.nativeCoatMaterial?.dispose();
+    this.releaseFilm();this.releaseCoat();this.nativeCoatMaterial=undefined;this.dropPool();this.coatFloor=undefined;this.coatView=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
     this.level?.dispose();this.level=undefined;this.levelActive=false;this.wetContactKey='';this.wetContactLedger=undefined;
     releaseComponent(this.fluid);releaseComponent(this.debris);this.wet?.texture?.dispose();this.current?.group.removeFromParent();
     this.fluid=null;this.debris=null;this.wet=undefined;this.current=null;

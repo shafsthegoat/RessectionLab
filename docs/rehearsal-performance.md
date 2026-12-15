@@ -8097,13 +8097,14 @@ successfully. These are software checks on a research prototype.
 
 Hidden PTNT_9458, 1440 × 900, seed 20261203, 120 s requested, steps a–g and x.
 All runs here are indicative. Use the one-minute load and swap in each row for all
-measurements with that run name. The programme missed removal at B in both runs,
-and the return failed in the second. Neither is a qualifying session.
+measurements with that run name. The programme missed removal at B in all three runs.
+The return failed in first. None qualifies.
 
 | Run | Load start → end | Swap MiB start → end | Matched / inputs | p50 / p95 ms | Stale / fenced | Older wall at POSE / compared | Worst 10 s FPS |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | before | 2.32 → 3.87 | 1965 → 1965 | 94 / 128 | 79.5 / 900.6 | 801 / 4952 | 569 / 4951 | 23.3 |
 | first | 6.18 → 3.21 | 1957 → 1957 | 89 / 126 | 75.4 / 557.5 | 402 / 5497 | 438 / 5496 | 32.8 |
+| second | 2.96 → 3.31 | 1941 → 1941 | 93 / 126 | 90.2 / 557.6 | 396 / 5063 | 675 / 5062 | 28.4 |
 
 With an uninterrupted stream of superseding cuts the accepted wall could reach a
 fence but already owe another edit. The first covering publication took 2.5 ms p95
@@ -8114,7 +8115,19 @@ projection into view. The longest exchange mounted the right mesh at 96 ms, inse
 at 181 ms and entered view at 1220 ms. The camera, placements, goal speeds,
 physics, liquid and visibility criteria are unchanged. The new wall check compares
 the native wall revision at the drawn POSE even before FIELD receipt. It detected
-9 older walls without a stale marker before and 286 in first. Both checks fail.
+9 older walls without a stale marker before, 286 in first and 503 in second.
+Both checks fail. Backpressure alone shifts some waiting upstream.
+
+Second keeps the wet coat program and shares interpolation work within each
+native FIELD. Wall pose across all traced updates took 6.5/7.8 ms vs 13.5/15.2
+before. Profile samples in getProgramInfoLog fell from 5938 to 223 ms total.
+Of the five slowest visible responses, four were exchanges. For the slowest,
+six candidate frames had a hidden mesh and 27 an offscreen tip. Match p95
+still fails. There were four unexplained inputs and none lost. The worst
+window ran at 30.29 ticks/s. A further experiment could build surfaces in
+parallel with tick publication, keyed to the corresponding POSE, and test
+a visible approach with the operators. Neither hiding a wall mismatch nor
+counting an unseen tip would answer these gates.
 
 The session summarizer reads the adjacent latency trace. Values below are nearest-rank
 p50/p95 ms per winning input, including waits for later POSE or FIELD. Class n is
@@ -8140,6 +8153,14 @@ are alignment error. Each row uses the machine readings above.
 | first hold 1 | 0.4/0.4 | -0.8/-0.8 | 8.5/8.5 | 39.1/39.1 | 0/0 | 1.9/1.9 | 0/0 | — | 1.2/1.2 | 1.2/1.2 | 0.6/0.6 | 1.4/1.4 | 38.2/38.2 | 26.1/26.1 | 66.8/66.8 | 4.3/4.3 | 21.3/21.3 | 144.6/144.6 |
 | first irrigate 1 | 1.1/1.1 | -1.1/-1.1 | 1.9/1.9 | 4.9/4.9 | 0/0 | 34.5/34.5 | 0/0 | — | 0.2/0.2 | 2.2/2.2 | 3.5/3.5 | 3.7/3.7 | — | 48.9/48.9 | 53.8/53.8 | 26.4/26.4 | 21.9/21.9 | 152.7/152.7 |
 | first all 89 | 0.3/42.3 | -1.2/-0.0 | 12.1/48.1 | 4.9/38.6 | 0/0 | -0.6/35.4 | 0/0 | 0/505.6 | 0.1/1.5 | 1.7/3.0 | 0.2/7.7 | 0.1/2.1 | 28.7/87.2 | 30.1/48.9 | 10.6/66.8 | 3.4/12.6 | 20.9/34.6 | 75.4/557.5 |
+| second move 54 | 3.5/60.4 | 1.0/1.4 | 10.2/26.6 | 6.2/42.5 | 0/0 | 1.1/1.8 | — | 0/398.2 | 0.1/0.1 | -0.5/0.1 | 0.2/14.8 | 0.1/0.2 | — | — | 7.3/41.6 | 3.3/4.5 | 21.7/49.5 | 81.4/467.3 |
+| second cut 13 | 1.1/80 | 0.7/1.3 | 29.6/72.1 | 28.9/83.9 | 0/0 | 86.1/245.3 | 0/0 | — | 1.5/2.4 | -0.2/0.1 | 0.4/3.7 | 2/11.5 | 43.3/72.4 | 41.3/63 | 76.4/121.5 | 39.7/69.6 | 20.9/25.1 | 308.6/503.7 |
+| second exchange 6 | 0/0 | 0.8/1.4 | 11.6/20.4 | 3.5/4.4 | 0/0 | 0.9/1.6 | — | 502.0/1145.2 | 0.0/0.1 | -0.6/0.1 | 1.6/19.3 | 0.1/0.2 | — | — | 2.6/19.7 | 4.1/12.7 | 21.4/45.9 | 557.6/1232.5 |
+| second place 8 | 0/0 | 0.7/1.4 | 16.0/32.1 | 1.6/6.2 | 0/0 | 0.8/1.3 | — | 0/20.8 | 0.0/0.1 | -0.5/0.1 | 1.2/15.7 | 0.1/0.2 | — | — | 5.6/18.7 | 3.3/12.7 | 21/41.9 | 63.2/77.4 |
+| second withdraw 10 | 0/0 | 0.8/1.4 | 4.3/28.4 | 8.0/35.8 | 0/0 | 1.2/1.5 | — | 0/35.3 | 0.0/0.1 | -0.4/-0.1 | 0.1/5.8 | 0/0.2 | — | — | 8.7/20.4 | 3.1/4.4 | 20.6/52.6 | 56.2/133.1 |
+| second hold 1 | 0.4/0.4 | 0.6/0.6 | 0.8/0.8 | 11.6/11.6 | 16.8/16.8 | 36.0/36.0 | 0/0 | — | 1.2/1.2 | -0.2/-0.2 | 0.2/0.2 | 1.4/1.4 | 19.9/19.9 | 21.6/21.6 | 43.8/43.8 | 3.7/3.7 | 15.3/15.3 | 130.3/130.3 |
+| second irrigate 1 | 1.2/1.2 | 0.8/0.8 | 8.9/8.9 | 10.2/10.2 | 0/0 | 77.6/77.6 | 0/0 | — | 0.2/0.2 | -0.4/-0.4 | 0.3/0.3 | 2.9/2.9 | — | 45.6/45.6 | 53.2/53.2 | 24.4/24.4 | 22.1/22.1 | 201.1/201.1 |
+| second all 93 | 0.3/59 | 0.9/1.4 | 12.0/41.5 | 6.5/45.7 | 0/0 | 1.2/116.9 | 0/0 | 0/506.6 | 0.1/1.9 | -0.5/0.1 | 0.3/15.0 | 0.1/4.2 | 35.1/72.4 | 41.3/63 | 12.9/81.4 | 3.4/46.1 | 21.5/45.9 | 90.2/557.6 |
 
 ##### The session programme completes on the native world, N3 (December 14)
 
