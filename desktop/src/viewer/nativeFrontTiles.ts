@@ -185,11 +185,15 @@ export class NativeFrontTiles {
   }
   private drawn(cell:number){return this.cells.has(cell)||this.base.brainLabels?.has(this.base.labels[cell]);}
   private restPia(cell:number){
-    if(this.drawn(cell))return this.cells.get(cell)?.pia;
+    const row=this.cells.get(cell);
+    // A vessel may be cut in the scalp or dura. Its own front describes
+    // that vessel, but absence of a pia channel there cannot mean brain.
+    if(this.drawn(cell)&&(!this.gapRows||!this.index||row?.pia||
+      this.base.pialRegions.has(this.base.labels[cell])))return row?.pia;
     let p=this.exteriorPia.get(cell);
     if(p)return p;
     const [x,y,z]=point(cell,this.base.shape);
-    const centre=this.index?.depth(x,y,z,3);
+    const centre=this.index?.depth(x,y,z,this.drawn(cell)?Infinity:3);
     p=new Int8Array(64);
     if(centre==null||Math.abs(centre)>1.12)p.fill(centre!=null&&centre>0?127:-127);
     else for(let k=0;k<64;k++){
@@ -273,7 +277,7 @@ export class NativeFrontTiles {
           const inside=this.drawn(cell),d=this.projected.get(cell);
           if(!inside&&!d)continue;
           const measured=row?.sampled||this.gaps.has(cell);
-          const p=inside?row?.pia:this.restPia(cell);
+          const p=this.restPia(cell);
           for(let a=0;a<N;a++)for(let b=0;b<N;b++){
             let i=lattice.index(N*x-g0[0]+a,N*y-g0[1]+b,N*z-g0[2]);
             for(let k=(a*N+b)*N,c=0;c<N;c++,k++,i++){

@@ -124,6 +124,8 @@ test('the bounded walk can backtrack at a notch but cannot span a missing edge',
 
 for(const kerf of [false,true])test('pial union of a sphere and '+(kerf?'a crossing capsule':'an overlapping sphere')+' ignores a vessel extension',t=>{
   const labels=init.labels.map((_,c)=>c%16<7?7:6);
+  const outsideCell=id(6,8,13);
+  labels[outsideCell]=13;
   const scene={...init,labels,regions:[...init.regions,{id:13,name:'Vein',material:'vessel'}]};
   const edits=[];
   for(let x=3;x<=13;x++)for(let y=4;y<=12;y++)for(let z=5;z<=10;z++){
@@ -142,11 +144,35 @@ for(const kerf of [false,true])test('pial union of a sphere and '+(kerf?'a cross
   const build=rows=>new MaterialBandCore(scene).build({...request(rows),nativeGapRows:true});
   const expected=build(edits);
   const vessel=[-1-id(6,8,8)-labels.length,13,null,null,Buffer.alloc(64,129).toString('base64')];
-  const band=build([...edits,vessel]);
+  // A physical cut vein above the pia must not create its own cortical wall.
+  const external=[outsideCell,13,[0,0],null,Buffer.alloc(64,129).toString('base64')];
+  const band=build([...edits,vessel,external]);
   const {rimVertices,rimFallbacks,pialLoops,wallLoops,weldedLoops}=band.stats;
   t.diagnostic(JSON.stringify({rimVertices,rimFallbacks,pialLoops,wallLoops,weldedLoops}));
   assert.ok(rimVertices>100);
   assert.deepEqual([rimFallbacks,pialLoops,wallLoops,weldedLoops],[0,1,1,1]);
+  const distances=([x,y,z])=>[Math.hypot(x-7.34,y-8,z-7.7)-1.75,
+    kerf?Math.hypot(x-centreX(x,2.8),y-8.23,z-8)-.85:Math.hypot(x-9.1,y-8.1,z-7.6)-1.49];
+  // The offset solids are convex. Three corners in one prove the entire
+  // triangle is covered. Subdivide only where a face straddles the junction.
+  const midpoint=(a,b)=>a.map((x,i)=>(x+b[i])/2);
+  let bound=0,faces=0;
+  function check(a,b,c,level=0){
+    const d=[a,b,c].map(distances);
+    const excess=Math.min(...[0,1].map(i=>Math.max(...d.map(row=>row[i]))));
+    if(excess<.125){bound=Math.max(bound,excess);return;}
+    assert.ok(level<8,'wall more than half a substep outside both edits '+JSON.stringify({a,b,c}));
+    const ab=midpoint(a,b),bc=midpoint(b,c),ca=midpoint(c,a);
+    for(const sub of [[a,ab,ca],[b,bc,ab],[c,ca,bc],[ab,bc,ca]])check(...sub,level+1);
+  }
+  for(const part of [band,...band.nativeUpdate.tiles.values()])if(part){
+    for(let i=0;i<part.wall.length;i+=3){
+      check(...Array.from(part.wall.subarray(i,i+3),v=>point(part.positions,v)));
+      faces++;
+    }
+  }
+  t.diagnostic(JSON.stringify({faces,bound}));
+  assert.ok(faces>1000);
   for(const key of ['positions','wall','patch','hidden'])assert.deepEqual(band[key],expected[key]);
 });
 

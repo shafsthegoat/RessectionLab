@@ -1216,6 +1216,14 @@ sample prepares the wall before installation, then updates the pial positions an
 transport in the same turn as the wall. One active sample reaches its own fence. Later
 samples coalesce to the newest complete view. See the [FIELD acknowledgement rule](../../../docs/episode-stream-contract.md#preparation-and-reader-backpressure).
 
+**Native cuts crossing layers.** A cut vessel with no pia samples may be
+outside the brain. The cortical band checks the side of the registered pia
+before drawing a wall there. The physical vessel row is unchanged. In
+native cuts the translucent arachnoid sheet does not cast an opaque
+shadow through clipped regions. The [paired removal tests](nativeRim.test.mjs)
+subdivide faces spanning two cuts to bound the entire wall within 0.125 mm
+of the union of the two analytic solids.
+
 **Native motion at a cortical opening.** The [cortical sampler](nativeCorticalMotion.ts)
 uses the accepted FIELD's rest-cell displacements in RAS mm. A separable
 [1,2,1] average over retained brain cells extends them into the cut, counting

@@ -3053,6 +3053,7 @@ export class OperativeSourceScene {
     const pial = this.pialSource(), index = pial?.geometry.index;
     if (pial && index && mb.hidden?.length) hidePialTriangles(index, pial.triangles, mb.hidden, new Uint32Array(0));
     if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, true);
+    if (this.arachnoidMesh) this.arachnoidMesh.castShadow = !STATIC_SHADOWLESS.has('arachnoid');
     mb.backend.dispose();
     mb.poseWorker?.worker.terminate();
     this.bandSentAt.clear();
@@ -3121,6 +3122,9 @@ export class OperativeSourceScene {
     const mb = this.ensureMaterialBand(view,material,owner);
     // The registered pia is clipped by geometry (hidden triangles and the patch), not by the cavity texture.
     if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, false);
+    // Depth-only rendering ignores the transparent membrane's vertex alpha
+    // and the cavity discard. Its clipped-out islands must not occlude the lamp.
+    if (this.arachnoidMesh) this.arachnoidMesh.castShadow = !material.nativeCutFront;
     mb.target = {view, material};
     // States prefetched up to this one are installed (a coalesced state is never installed); a held result whose state
     // is now installed, or was passed over, is drawn now.
