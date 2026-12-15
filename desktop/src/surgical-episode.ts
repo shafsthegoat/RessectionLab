@@ -271,11 +271,12 @@ export function pendingGoal(sender:EpisodeGoalSender,slot:EpisodeSlot,drawnInput
 // --- measurement ----------------------------------------------------------------------------------------------------
 const quantile=(values:number[],q:number)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(q*s.length)-1))];};
 
-interface MeterFrame {episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
+interface MeterFrame {liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
-interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean}
+interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string}
 type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
 export interface EpisodeInputEffect {
+  acceptedHand?:EpisodeFrameSlot;
   inputSeq:number;slot:EpisodeSlot;revision:number|null;status:'accepted'|'partial'|'refused'|'rejected'|'superseded'|'cancelled';
   operation?:string;outcomeClass?:string|null;noEffectReason?:string|null;noRemovalReason?:string|null;contactStop?:string|null;
   movedMm?:number;rotated?:boolean;toolStateChanged?:boolean;removedSubSamples?:number;removedCells?:number;aspiratedMm3?:number;irrigatedMm3?:number;
@@ -290,6 +291,11 @@ export function decodeEpisodeInputEffects(message:Record<string,unknown>):Episod
     if(!effect||!['left','right'].includes(effect.slot)||!Number.isSafeInteger(effect.inputSeq)||effect.inputSeq<1||
       !inputEffectStatuses.has(effect.status))
       throw Error('EPISODE_INVALID: input effect identity');
+    const hand=effect.acceptedHand;
+    if(hand!==undefined&&(!hand||typeof hand.instrument!=='string'||typeof hand.inserted!=='boolean'||typeof hand.active!=='boolean'||
+      !Array.isArray(hand.position)||hand.position.length!==3||!hand.position.every(Number.isFinite)||
+      !Array.isArray(hand.quaternion)||hand.quaternion.length!==4||!hand.quaternion.every(Number.isFinite)))
+      throw Error('EPISODE_INVALID: accepted hand');
     for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3','irrigatedMm3']){
       const value=effect[key];
       if(value!==undefined&&(!Number.isFinite(value)||value<0||
@@ -311,7 +317,9 @@ const cutsMaterial=(effect:EpisodeInputEffect)=>!!(effect.removedSubSamples||eff
 const movesTool=(effect:EpisodeInputEffect)=>!!(effect.movedMm||effect.rotated);
 const physicalEffect=(effect:EpisodeInputEffect)=>cutsMaterial(effect)||movesTool(effect)||
   !!(effect.toolStateChanged||effect.materialChanged||(effect.liquidChanged??effect.aspiratedMm3));
-type PhysicalEffect='move'|'instrument'|'removal';
+type PhysicalEffect='move'|'instrument'|'removal'|'liquid';
+const sameHand=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>a.instrument===b.instrument&&a.active===b.active&&a.inserted===b.inserted&&
+  a.position.every((v,i)=>v===b.position[i])&&a.quaternion.every((v,i)=>v===b.quaternion[i]);
 type StreamTiming={publishedEpochMs?:number;mainReceivedEpochMs?:number;rendererAt:number};
 type InputTiming={revision:number;mailboxEpochMs:number;tickStartEpochMs:number;tickEndEpochMs:number;owedTicks:number|null};
 type ResponseMatch={episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;
@@ -333,6 +341,7 @@ export class EpisodeResponseMeter {
   private readonly inputTiming=new Map<number,InputTiming>();
   private readonly engineEffects=new Map<number,EpisodeInputEffect[]>();
   hasInputEffects=false;
+  native=false;
   rendererEpochOffset=performance.timeOrigin;
   private readonly poseTiming=new Map<number,StreamTiming>();
   private readonly fieldTiming=new Map<number,StreamTiming>();
@@ -384,7 +393,8 @@ export class EpisodeResponseMeter {
     const effectPose=this.poses.get(revision)?.pose;
     const drawnPose=this.poseTiming.get(f.poseRevision),publication=this.poseTiming.get(revision);
     const field=f.fieldRevision===null?undefined:this.fieldTiming.get(f.fieldRevision);
-    const primary=effect==='removal'?field:drawnPose;
+    const usesField=effect==='removal'||effect==='liquid';
+    const primary=usesField?field:drawnPose;
     const origin=this.rendererEpochOffset;
     const diff=(a:number|undefined,b:number|undefined)=>a===undefined||b===undefined?null:b-a;
     const rendererSendEpoch=s.dispatchedAt===undefined?undefined:origin+s.dispatchedAt;
@@ -402,13 +412,13 @@ export class EpisodeResponseMeter {
         consumedToEffect:diff(input?.tickEndEpochMs,effectEnd),
         effectToPosePublish:diff(effectEnd,publication?.publishedEpochMs),
         effectToDrawnPosePublish:diff(publication?.publishedEpochMs,drawnPose?.publishedEpochMs),
-        effectToFieldPublish:effect==='removal'?diff(effectEnd,field?.publishedEpochMs):null,
-        fieldToApply:effect==='removal'?diff(field?.rendererAt,readyField):null,
+        effectToFieldPublish:usesField?diff(effectEnd,field?.publishedEpochMs):null,
+        fieldToApply:usesField?diff(field?.rendererAt,readyField):null,
         publishToMain:diff(primary?.publishedEpochMs,primary?.mainReceivedEpochMs),
         mainToRenderer:diff(primary?.mainReceivedEpochMs,primary?origin+primary.rendererAt:undefined),
         poseToAdmission:diff(drawnPose?.rendererAt,f.poseAdmittedAt),
         interpolationDelay:drawnPose&&f.poseAdmittedAt!==undefined?0:null,
-        readyToFrameStart:diff(effect==='removal'?readyField??field?.rendererAt:f.poseAdmittedAt,f.frameStartedAt),
+        readyToFrameStart:diff(usesField?readyField??field?.rendererAt:f.poseAdmittedAt,f.frameStartedAt),
         frameCpu:diff(f.frameStartedAt,f.at),submitToFence:diff(f.at,f.fenceAt),
       }};
   }
@@ -437,9 +447,14 @@ export class EpisodeResponseMeter {
       const outcome=seq===null?null:this.outcomes.get(seq);
       const kind=s.goal?.kind??s.command;
       const engineEffects=seq===null?[]:(this.engineEffects.get(seq)??[]).filter(row=>row.slot===slot);
-      const firstPoseEffect=engineEffects.find(effect=>kind==='move'||kind==='steer'?movesTool(effect):
-        effect.toolStateChanged||kind==='withdraw'&&movesTool(effect));
       const firstCut=engineEffects.find(cutsMaterial);
+      const liquid=this.native&&engineEffects.find(e=>e.liquidChanged);
+      const nativePose=this.native&&!firstCut&&!liquid&&kind!=='cancelGoal';
+      const firstPoseEffect=engineEffects.find(effect=>nativePose?
+        (effect.status==='accepted'||effect.status==='partial')&&(movesTool(effect)||effect.toolStateChanged||
+          ['place','activate','deactivate','withdraw'].includes(kind)||!!effect.acceptedHand&&!!before&&rotated(effect.acceptedHand,before)):
+        kind==='move'||kind==='steer'?movesTool(effect):effect.toolStateChanged||kind==='withdraw'&&movesTool(effect));
+      let miss=this.native&&engineEffects.length?'effect without a matching pose change':'missing effect row';
       const measuredEffect=(effect:EpisodeInputEffect|undefined)=>!this.hasInputEffects||effect?.revision!=null;
       // Latched activation and an exchanged tool can first appear in a POSE after the goal event.
       const latched=outcome?.status==='done'&&(kind==='activate'||kind==='deactivate')||
@@ -453,14 +468,29 @@ export class EpisodeResponseMeter {
           matches.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:elapsed,frameSerial:f.serial,revision,timing:this.latency(s,firstIntentAt.get(input)!,f,effect,revision)});
           ms=Math.min(ms??elapsed,elapsed);
         };
-        if(!['apply','hold','cancelGoal'].includes(kind)&&measuredEffect(firstPoseEffect)){
+        if((this.native?nativePose:!['apply','hold','cancelGoal'].includes(kind))&&measuredEffect(firstPoseEffect)){
           const effect=kind==='move'||kind==='steer'?'move':'instrument';
+          // A withdrawn exchange persists through placement, but never through another exchange.
+          // A later goal cannot lend this input its motion. Outside the command window the exact
+          // accepted hand must still be present, including its orientation and activation.
+          const exchange=this.native&&kind==='exchange'&&firstPoseEffect?.toolStateChanged;
+          const until=this.native?orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&
+            (exchange?x.goal?.kind==='exchange':x.command!=='cancelGoal'))?.seq:undefined;
+          miss='effect without a fenced pose in its command window';
           const drawn=fenced.find(f=>{
             const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
-            if(f.at<s.at||!inWindow(pose)||f.poseRevision<(firstPoseEffect?.revision??0)||!hand||!sample||toolMoved(hand,sample)||hand.instrument!==sample.instrument||
-              hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
-            if(kind==='withdraw'&&!hand.inserted&&before.inserted&&beforeFrame?.slots?.[slot]?.visible!==false)return true;
-            if(hand.visible===false)return false;
+            if(f.at<s.at||f.poseRevision<(firstPoseEffect?.revision??0)||!pose||!hand||!sample)return false;
+            const persisted=this.native&&pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(until??Infinity)&&
+              (exchange||engineEffects.some(e=>e.acceptedHand&&e.revision!=null&&e.revision<=f.poseRevision&&sameHand(e.acceptedHand,sample)));
+            if(!persisted&&!inWindow(pose))return false;
+            if(toolMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted){
+              miss='installed hand differs from accepted POSE';
+              return false;
+            }
+            const visibleBefore=beforeFrame?.slots?.[slot]?.visible;
+            if(kind==='withdraw'&&!hand.inserted&&before.inserted&&(this.native?visibleBefore===true:visibleBefore!==false))return true;
+            if(this.native?hand.visible!==true:hand.visible===false){miss=hand.hidden??'hand not visible';return false;}
+            miss='fenced pose without the requested physical change';
             if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
             if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
             if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
@@ -473,14 +503,23 @@ export class EpisodeResponseMeter {
             }
             return toolMoved(hand,before);
           });
-          if(drawn)add(drawn,effect,drawn.poseRevision);
+          if(drawn)add(drawn,effect,this.native?firstPoseEffect?.revision??drawn.poseRevision:drawn.poseRevision);
         }
         const cutRevision=firstCut?.revision;
-        if(cuttingGoal(s)&&cutRevision!=null){
+        if((cuttingGoal(s)||this.native)&&cutRevision!=null){
+          miss='removal without a settled wall fence';
           const drawn=fenced.find(f=>f.at>=s.at&&f.poseRevision>=cutRevision&&f.fieldRevision!==null&&
             f.fieldRevision>=cutRevision&&(f.wallRevision!=null&&f.wallRevision>=cutRevision||
               !firstCut?.removedSubSamples&&f.wallRevision===undefined&&(f.removal?.revision??-1)>=cutRevision));
           if(drawn)add(drawn,'removal',cutRevision);
+        }
+        if(!firstCut&&liquid&&liquid.revision!=null){
+          const revision=liquid.revision;
+          miss='liquid effect without a changed settled liquid surface';
+          const prior=lastMatching(fenced,f=>f.at<s.at&&!!f.liquid)?.liquid;
+          const drawn=prior&&fenced.find(f=>f.at>=s.at&&f.fieldRevision!=null&&f.fieldRevision>=revision&&
+            f.liquid&&f.liquid.revision>=revision&&f.liquid.drawn!==prior.drawn);
+          if(drawn)add(drawn,'liquid',revision);
         }
         const oldCells=beforeFrame?.removal?.cells??this.startRemovedCells;
         if(!this.hasInputEffects&&cuttingGoal(s)&&oldCells!==undefined){
@@ -502,11 +541,14 @@ export class EpisodeResponseMeter {
       const refused=engineEffects.find(effect=>effect.status==='refused'||effect.status==='rejected');
       const disposition=engineEffects.find(effect=>effect.status==='cancelled'||effect.status==='superseded');
       const noEffect=engineEffects.length>0&&engineEffects.every(effect=>effect.noEffectReason)&&engineEffects[0];
+      const stopped=this.native&&engineEffects.length>0&&engineEffects.every(e=>e.contactStop==='CONTACT_FORCE_LIMIT'&&
+        !physicalEffect(e)&&(!e.acceptedHand||!!before&&sameHand(e.acceptedHand,before)));
       const classificationEvidence=ms!==null?{classification:'applied',reason:'matching physical change in a completed frame'}:
         refused||s.refused&&!s.disposition?{classification:'refused',reason:refused?.noEffectReason??s.refusalReason??'MAILBOX_REFUSED'}:
         disposition||s.disposition?{classification:disposition?.status??s.disposition,reason:disposition?.noEffectReason??'RENDERER_SAFETY_QUEUE'}:
+        stopped?{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'}:
         !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
-        {classification:'unexplained',reason:observedEffect?'engine reported an effect without a matching completed frame':reason};
+        {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,reason,
         ...(this.hasInputEffects?{classificationEvidence,engineEffects}:{}),
         outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,

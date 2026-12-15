@@ -346,6 +346,7 @@ export class EpisodeRun {
     if(kind==='started'){
       this.log.started=live;
       this.meter.hasInputEffects=live.inputEffects===true;
+      this.meter.native=live.engine==='native';
       try{
         this.instruments=episodeInstruments(live,this.base.catalog??[]);
         const wall=episodeWall(live.materialBoundary);

@@ -768,3 +768,93 @@ test('native uncut MASK delta stays sparse and a late reader can still recover a
   assert.deepEqual(b.rows.map(r=>r[0]),[12,13]);
   assert.equal(Buffer.from(b.rows[1][4],'base64')[0],13);
 });
+
+function nativeMeter(kind,params={}){
+  const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=sender.sent.length+1;return true;},()=>1);
+  const start={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:false,visible:false};
+  const meter=new EpisodeResponseMeter(sender,{right:start},'ep');
+  meter.hasInputEffects=true;
+  meter.native=true;
+  sender.once({kind,slot:'right',...params},0);
+  const effect=details=>meter.effect({inputSeq:1,revision:1,slot:'right',status:'accepted',operation:kind,...details});
+  const draw=(revision,seq,changes,shown={})=>{
+    const slot={...start,...changes};
+    meter.pose({loopId:'ep',quantum:revision,inputSeq:seq,slots:{right:slot},simulatedS:revision/40},revision*25);
+    meter.frame(revision,{episodeId:'ep',at:revision*25+2,poseRevision:revision,fieldRevision:revision,slots:{right:{...slot,...shown}},removal:null});
+    meter.fence(revision,revision*25+10);
+  };
+  return {sender,meter,effect,draw};
+}
+
+test('native placement and activation require the changed state in a visible, completed frame',()=>{
+  for(const kind of ['place','activate']){
+    const {meter,effect,draw}=nativeMeter(kind);
+    effect({movedMm:kind==='place'?1:0});
+    draw(1,1,{inserted:true,active:true,position:[0,0,1]});
+    assert.equal(meter.summary().measured,0,'parked mesh cannot prove a visible effect');
+    draw(2,1,{inserted:true,active:true,position:[0,0,1],visible:true});
+    assert.equal(meter.summary().responseMs.p50,60);
+  }
+});
+
+test('native exchange waits through placement until the correct instrument mesh is visible',()=>{
+  const {meter,sender,effect,draw}=nativeMeter('exchange',{instrument:'frazier_suction'});
+  effect({toolStateChanged:true});
+  meter.goal({inputSeq:1,setSeq:1,status:'done',revision:1});
+  draw(1,1,{instrument:'frazier_suction'});
+  sender.once({slot:'right',kind:'place'},20);
+  const inserted={instrument:'frazier_suction',inserted:true,visible:true};
+  draw(2,2,inserted,{instrument:'cusa'});
+  assert.equal(meter.summary().measured,0);
+  draw(3,2,inserted);
+  assert.equal(meter.summary().matches.find(row=>row.seq===1)?.ms,85);
+});
+
+test('native force cap without motion is explained, but cannot hide undrawn motion',()=>{
+  for(const movedMm of [0,.4]){
+    const {meter,effect}=nativeMeter('move');
+    effect({status:'partial',contactStop:'CONTACT_FORCE_LIMIT',movedMm});
+    const result=meter.summary();
+    assert.equal(result.measured,0);
+    assert.equal(result.commandEvidence[0].classificationEvidence.classification,movedMm?'unexplained':'no-effect-by-law');
+  }
+});
+
+test('native motion can survive cancellation but a later move cannot lend its pose to an earlier command',()=>{
+  for(const replacement of [true,false]){
+    const {meter,sender,effect,draw}=nativeMeter('move');
+    const acceptedHand={position:[0,0,2],quaternion:[0,0,0,1],active:false,inserted:true,instrument:'cusa'};
+    effect({acceptedHand,movedMm:2});
+    meter.goal({inputSeq:1,setSeq:1,status:'done',revision:1});
+    if(replacement)sender.once({slot:'right',kind:'move'},20);
+    else sender.frame({right:null},20);
+    draw(2,2,{...acceptedHand,visible:true});
+    assert.equal(meter.summary().matches.some(r=>r.seq===1),!replacement);
+  }
+});
+
+test('native removal takes precedence over movement and requires its own wall fence',()=>{
+  for(const kind of ['apply','hold','grasp']){
+    const {meter,effect,draw}=nativeMeter(kind);
+    const hand={visible:true,inserted:true,position:[0,0,2]};
+    effect({movedMm:2,removedSubSamples:1,materialChanged:true});
+    draw(1,1,hand);
+    assert.equal(meter.summary().measured,0);
+    meter.frame(2,{episodeId:'ep',at:53,poseRevision:1,fieldRevision:2,wallRevision:1,slots:{right:hand},removal:null});
+    meter.fence(2,65);
+    assert.equal(meter.summary().matches[0].effect,'removal');
+  }
+});
+
+test('a liquid command needs a changed, settled liquid drawing at or after its fluid revision',()=>{
+  const {meter,effect}=nativeMeter('apply');
+  effect({liquidChanged:true,irrigatedMm3:1});
+  const finish=(serial,revision,drawn)=>{
+    meter.frame(serial,{episodeId:'ep',at:serial*25-5,poseRevision:revision,fieldRevision:revision,liquid:{revision,drawn},slots:{},removal:null});
+    meter.fence(serial,serial*25);
+  };
+  finish(0,0,'dry');finish(1,0,'film');finish(2,1,'dry');
+  assert.equal(meter.summary().measured,0);
+  finish(3,2,'level');
+  assert.equal(meter.summary().matches[0].ms,75);
+});

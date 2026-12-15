@@ -7697,6 +7697,41 @@ Stable keyed columns now pass unchanged through ingest and encoding. A 60-revisi
 replacements, sparse updates, signed zeros, additions and erasures compares every record byte
 with the full key join and checks that retained snapshots never change.
 
+**Input accounting**
+
+The original S5 archives have the first effect but no individual fenced hands. Every one
+of the 47 / 59 unexplained inputs at 1440 / 1050 falls in these groups. The counts do not
+retroactively credit any of them.
+
+| S5 first evidence | 1440 | 1050 | What the original rule could miss |
+| --- | ---: | ---: | --- |
+| Accepted place | 15 | 18 | Placement had motion but no tool-state flag |
+| Exchange | 14 | 14 | Withdrawn hand first visible after the next goal |
+| Activate / deactivate | 4 | 2 | Accepted latch without an explicit tool-state flag |
+| Apply, liquid changed | 2 | 2 | No liquid test |
+| Apply, motion without removal or liquid | 2 | 4 | No motion test on apply |
+| Hold / grasp with removal | 0 | 3 | Removal checked only on cutting goals |
+| Grasp with motion, release | 0 | 2 | No visible motion or release established |
+| Move with motion | 8 | 8 | No eligible fenced change established |
+| Move or withdraw at zero reported displacement | 0 | 5 | Insertion or rotation unknown |
+| Force-limited withdraw at zero displacement | 0 | 1 | No stationary cap test |
+| Move and cancel without an effect at harvest | 2 | 0 | Key-up was read before final outcomes drained |
+
+A2's first trace has the fences. All 50 unexplained inputs had an effect row. In their windows,
+38 had only invisible hands (25 moves, five placements, four withdrawals, two exchanges, one
+release, one liquid apply) and one move had no fence. The other 11 are meter candidates. Three
+placements were visible, four exchanges first appeared after placement, one move was first
+drawn after completion, one hold removed material and one hold and one apply moved without
+removal. The baseline cannot distinguish a parked mesh from an off-screen tip or certify a
+pending instrument's mesh. Some of these are real display misses even with perfect accounting.
+
+The [native effect record](episode-stream-contract.md#input-effect-evidence) now lets the meter
+verify a pose retained through cancellation. A later move cannot supply the earlier input's effect.
+Native placement and activation still require a changed, visible hand. A withdrawn exchange waits
+for a matching visible mesh and expires at the next exchange. Any removal needs its own settled
+wall and liquid needs a changed drawing. The end harvest waits for the terminal events. A cap
+with motion, a hidden hand or a missing fence stays unexplained without evidence of another effect.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

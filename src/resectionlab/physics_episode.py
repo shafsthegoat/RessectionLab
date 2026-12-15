@@ -999,6 +999,10 @@ class _Publication:
                 row['irrigatedMm3'] = float(outcome.get('irrigatedMm3') or 0.)
                 row['liquidChanged'] = True
             hand = next(h for h in frame['hands'] if h['slot'] == outcome['slot'])
+            if owner._measure_latency and revision is not None and status in ('accepted', 'partial'):
+                # Independent of a later command's pose. The meter can verify that this exact
+                # hand survived a skipped POSE or a cancel arriving before the first fence.
+                row['acceptedHand'] = {k: hand[k] for k in ('instrument', 'position', 'quaternion', 'active', 'inserted')}
             holding = hand.get('holding')
             if holding or outcome['operation'] in ('hold', 'grasp', 'release', 'extract') or hand.get('gripReason'):
                 row.update(holding=holding, reactionN=hand['reactionN'], heldMaterial=hand['heldMaterial'],

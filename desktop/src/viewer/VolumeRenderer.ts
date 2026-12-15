@@ -2416,7 +2416,7 @@ export class VolumeRenderer {
   private surgicalFlowSource: SurgicalInteraction['flowDisplay'];
   private surgicalAnimation:{key:string;startedAt:number;speed:number;startSeconds:number;endSeconds:number}|null=null;
   private surgicalAnimationKey:string|null=null;
-  private surgicalSlots = new Map<string,{key:string;group:THREE.Group}>();
+  private surgicalSlots = new Map<string,{key:string;group:THREE.Group;instrument?:string}>();
   /** What the engine changed in the drawn picture since the last submitted frame (`engineFrameTrace.ts`). */
   private engineTraceState?:EngineFrameTrace;
   private engineTracedView?:SurgicalView;
@@ -2628,7 +2628,7 @@ export class VolumeRenderer {
       if(old?.key===key)updateSurgicalToolMesh(old.group,slot);
       else {
         if(old){disposeObject(old.group);this.surgicalGroup.remove(old.group);}
-        const group=surgicalToolMesh(tool,slot,false,selectiveCusa);this.surgicalSlots.set(name,{key,group});this.surgicalGroup.add(group);this.displayWork.toolBuilds++;
+        const group=surgicalToolMesh(tool,slot,false,selectiveCusa);this.surgicalSlots.set(name,{key,group,instrument:slot.instrument});this.surgicalGroup.add(group);this.displayWork.toolBuilds++;
       }
       // Latched slot activation alone does not prove that the observed
       // microstep applied a working part. Animate only explicit evidence.
@@ -2733,7 +2733,7 @@ export class VolumeRenderer {
         if(!persistentEpisode||!this.surgicalGroup)return;
         const group=surgicalToolMesh(tool,slot,false,selectiveCusa);
         disposeObject(entry.group);this.surgicalGroup.remove(entry.group);
-        this.surgicalGroup.add(group);entry.group=group;entry.key=key;this.displayWork.toolBuilds++;
+        this.surgicalGroup.add(group);entry.group=group;entry.key=key;entry.instrument=slot.instrument;this.displayWork.toolBuilds++;
       }
       updates.push([entry.group,slot]);
     }
@@ -2744,8 +2744,8 @@ export class VolumeRenderer {
     }
     this.displayWork.acceptedPoseUpdates++;
     const slots:Record<string,DrawnSlot>={};
-    for(const [name,{group}] of this.surgicalSlots){const slot=view.slots[name],effective=interaction.effectiveActivation?.[name];
-      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,instrument:slot.instrument,visible:group.visible};}
+    for(const [name,{group,instrument}] of this.surgicalSlots){const slot=view.slots[name],effective=interaction.effectiveActivation?.[name];
+      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,instrument:view.nativeWorldV1?instrument??slot.instrument:slot.instrument,visible:group.visible};}
     for(const [name,slot] of Object.entries(view.slots))slots[name]??={position:slot.position,quaternion:slot.quaternion,active:!!slot.active,inserted:!!slot.inserted,instrument:slot.instrument,visible:false};
     this.engineTrace.setPoses(view.stateId,slots,this.posePacket?.quantum??null);
     this.extendContinuous();
@@ -2759,7 +2759,8 @@ export class VolumeRenderer {
     for(const [name,slot] of Object.entries(pose?.slots??view.slots)){
       const effective=interaction.effectiveActivation?.[name];
       slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,
-        instrument:slot.instrument,visible:this.surgicalSlots.get(name)?.group.visible??false};
+        instrument:view.nativeWorldV1?this.surgicalSlots.get(name)?.instrument??slot.instrument:slot.instrument,
+        visible:this.surgicalSlots.get(name)?.group.visible??false};
     }
     const field=(view as {cusaV4?:{removalFieldV1?:{removedSubSamples?:number}}}).cusaV4?.removalFieldV1;
     // An episode view (surgical-episode.ts episodeView) names the POSE revision of its hands.
@@ -3964,7 +3965,9 @@ export class VolumeRenderer {
       const tip=new THREE.Vector3();
       engineFrame.slots=Object.fromEntries(Object.entries(engineFrame.slots).map(([name,slot])=>{
         tip.set(slot.position[0],slot.position[1],slot.position[2]).project(this.camera);
-        return [name,{...slot,visible:!!main&&slot.visible!==false&&[tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)}];
+        const hidden=!main?'no main pass':slot.visible===false?'hidden mesh':
+          ![tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)?'tip off screen':null;
+        return [name,{...slot,visible:!hidden,...(renderedView?.nativeWorldV1&&hidden?{hidden}:{})}];
       }));
     }
     const interactive=this.interacting,submittedAt=performance.now(),cpuMs=submittedAt-frameStarted,cameraState=this.getCameraState(),renderedTractIds=this.tractObjects?[...this.tractObjects].filter(([,object])=>object.visible&&(object.geometry.getAttribute('position')?.count??0)>0).map(([id])=>id):[];
@@ -3996,6 +3999,7 @@ export class VolumeRenderer {
       operativeVesselSurfaces:this.displayedOperativeVessels(),
       sourceSurfaces:this.sourceScene?this.sourceScene.summary():this.sourceAsset?{refused:this.sourceRefusal}:null,
       picking:this.picking?.stats()??null,
+      episodeFluidRevision:renderedView?.nativeWorldV1?renderedView.episodeDisplay?.fieldRevisions.fluid:undefined,
       episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));
     if(surgicalAnimationActive)this.needsFrame=true;
     const pulse=this.scenarios?.tick(performance.now(),!!this.microscopeTissueView());

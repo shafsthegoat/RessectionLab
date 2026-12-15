@@ -48,6 +48,12 @@ An exchange runs between ticks. Its row names the next POSE revision, where the
 committed exchange will first appear. Mailbox refusals, cancellation and
 replacement before sampling use a null revision.
 
+With native latency tracing, an accepted or partial outcome with a tick also carries
+`acceptedHand` (instrument, position, quaternion, active and inserted). This is the accepted
+hand at the effect, independently of POSE delivery. It cannot establish that the hand was
+drawn. The harness separately checks the installed mesh, the projected tip and GPU completion
+and records the reason when these do not match.
+
 A controlled tick reports `status`, `operation`, `outcomeClass`,
 `removedSubSamples`, `removedCells` (newly emptied source cells), `movedMm`
 (accepted tip displacement), `rotated`, `toolStateChanged`, `aspiratedMm3`, and

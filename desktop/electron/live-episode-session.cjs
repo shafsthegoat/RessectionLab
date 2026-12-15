@@ -48,6 +48,9 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
     run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
       fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,geometryStale:d.episodeGeometryStale,
+      ...(eng.settledStateId&&d.episodeFluidRevision!=null&&d.fieldOptics&&!d.fieldOptics.liquidPending?
+        {liquid:{revision:d.episodeFluidRevision,drawn:JSON.stringify((d.fieldOptics.levelBodies??[])
+          .map(b=>[b.id,b.drawn,b.levelMm,b.cells,b.bloodShare]))}}:{}),
       slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
     if(h.rightPoses&&eng.slots?.right)h.lastDrawnFrame={serial:d.serial,poseRevision:eng.poseRevision,
       wallRevision:d.episodeWall?.wallRevision,settled:!!eng.settledStateId,slots:eng.slots,removal:eng.removal};
@@ -928,7 +931,8 @@ function installSessionRecorder(latency = false) {
   document.addEventListener('surgical-episode-removal', e => { for (const r of e.detail.removed) s.removed.push([performance.now(), r.slot, r.subSamples, r.cells]); });
   s.removedSince = (at, slot) => s.removed.filter(r => r[0] >= at && (!slot || r[1] === slot)).reduce((a, r) => ({subSamples: a.subSamples + r[2], cells: a.cells + r[3]}), {subSamples: 0, cells: 0});
   s.read = () => {
-    const run = globalThis.__resectionlabEpisode;
+    const run = s.ending ?? globalThis.__resectionlabEpisode;
+    s.ending = null;
     if (!run) return null;
     const h = window.__episodeHarness, l = run.log;
     if (h.clock?.valid) run.meter.rendererEpochOffset = h.clock.offset;
@@ -2103,7 +2107,12 @@ async function sandboxSession(ctx) {
     await sampleMemory().catch(() => {});
     out.environmentEnd = environment();
     sampleFootprint();
-    await harvest('end');
+    // Key-up can post a final goal and cancellation. Keep the native meter alive until their
+    // outcomes drain. Frame collection still stops when this run finishes.
+    const drain = await js(`(()=>{const run=globalThis.__resectionlabEpisode;
+      if(!run?.meter.native)return false;
+      window.__sandboxSession.ending=run;return true;})()`);
+    if (!drain) await harvest('end');
     // End the session cleanly (G4d): the last episode is stopped through its own run (not paused first: `live_tick_profile.py --recorded` refuses a trace that holds a pauseEpisode command), so its terminal summary (with the control trace and
     // the publication profile when RESECTIONLAB_EPISODE_CONTROL_TRACE / _PUBLICATION_PROFILE are set) reaches the page and live.json before the sidecar is shut down.
     const lastRun = await episode().catch(() => null);
@@ -2115,6 +2124,7 @@ async function sandboxSession(ctx) {
         out.stop.clean = await js(`(()=>{const e=window.__episodeHarness.ends.find(e=>e.episodeId===${q(lastRun.id)});return !!e&&!e.failure&&e.summary?.status==='stopped'})()`);
       } catch (error) { out.stop.error = String(error.message ?? error).split('\n')[0]; }
     }
+    if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);
     const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
     const sessionEpisodes = [...episodes.values()];
@@ -2149,6 +2159,11 @@ async function sandboxSession(ctx) {
         return {native:window.__sandboxSession.native,work:window.__sandboxSession.work,clock:h.clock,bands:h.bandTasks,render:h.renderTasks,stages:h.fieldStages}})()`);
       out.rawTrace.latency = {...tasks, episodes: sessionEpisodes.map(e => ({episodeId:e.episodeId, ...e.latency,
         native:native[e.episodeId] ?? e.latency?.native, tail:out.ends.find(end => end.episodeId === e.episodeId)?.summary?.nativeLatency}))};
+      // Per-frame writer rows belong to the raw trace, not a second copy in the summary.
+      for (const end of out.ends) if (end.summary?.nativeLatency?.pipe) {
+        const {pipe, ...rest} = end.summary.nativeLatency;
+        end.summary.nativeLatency = {...rest, pipeFrames: pipe.length};
+      }
     }
     // persistence
     const toDigest = view => view && {removed: view.removed, removedSubSamples: view.removedSubSamples, holds: view.holds, fluidMm3: view.fluidMm3, clockS: view.clockS, stateId: view.stateId, native: view.native ? {digest: view.native.digest, baselineDigest: view.native.baselineDigest} : null};

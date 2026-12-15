@@ -572,6 +572,12 @@ and the cut walls whose vertices belong to a body's cells move rigidly with its 
 hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
 vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
 
+**Native visibility evidence (A2).** An episode frame reports the instrument of the actual mounted
+mesh even during a descriptor change. It distinguishes a hidden mesh, a tip outside the projected
+view and a missing main pass. The fluid revision travels beside the level or film evidence already
+collected for the visible field. The [meter tests](../../tests/surgical-episode.test.mjs) require
+the matching physical change and a completed frame.
+
 **Native displacement installation (A2).** The episode overlay snapshots the numeric key column once,
 before the decoder reuses its buffer. The head reader keeps rows belonging to intact head tissues and
 indexes each geometry by four-voxel bins of immutable rest positions. The current support includes the
