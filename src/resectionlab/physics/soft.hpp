@@ -115,7 +115,7 @@ constexpr const char* FIELD_PIAL = "sourcePialBoundaryV1";
 constexpr const char* FIELD_DEFORMATION = "deformation";
 
 struct SoftParameters {
-    std::uint32_t lawRevision = 1;  // 1: S5, 2: within-step rotation consistency
+    std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
     std::int32_t contactRounds = 24;  // at most six predictors, then settle the pressure set
@@ -275,6 +275,8 @@ public:
     std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,
                               int iterations = 32, double tolerance = 1e-9) const;
     std::vector<ElementStrain> strains(int region) const;
+    // One simultaneous advance of every connected over-threshold zone, on the solved material.
+    std::vector<std::pair<std::int64_t, int>> tear_front(int region, const MaterialGrid& grid) const;
     // Source cells (unsorted) of the active elements whose rest centre lies within ``reach`` plus the element's largest
     // nodal displacement of a segment: every deformed point of an element moves by at most that (a convex combination
     // of its nodes), so this holds every cell with a point within ``reach`` - cell reach (S4, the cutting family's

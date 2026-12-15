@@ -133,6 +133,8 @@ struct Soft::Impl {
         std::vector<std::vector<double>> history;   // the last solutions (newest first), 3 per node: the warm start
 
         // --- derived ---
+        std::vector<M3> solvedRot;              // exact polar rotations at the trial displacement
+        std::vector<std::size_t> overstretched;   // derived by exposure for this tick alone
         std::vector<std::int64_t> supportDirty;  // newly exposed or covered faces during preparation
         std::vector<std::int64_t> candidates;   // box elements, sorted
         // S5 (derived): the inputs of the last ``cover`` that left the candidates unchanged; the same inputs and the
@@ -2059,12 +2061,14 @@ struct Soft::Impl {
                 rep.converged = false;
             }
             if (params.lawRevision == 1 || statics || !rep.converged) break;
+            if (params.lawRevision >= 3) R.solvedRot.resize(P);
             std::vector<double> increments((P + PIECE_CHUNK - 1) / PIECE_CHUNK);
             pool->run(increments.size(), [&](std::size_t t) {
                 double u[24], largest = 0.;
                 for (auto p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
                     gather(R, R.pieces[p], x, u);
                     const auto next = hex8::rotation(R.ref, u);
+                    if (params.lawRevision >= 3) R.solvedRot[p] = next;
                     double d = 0.;
                     for (int k = 0; k < 9; ++k) {
                         const double a = next[k] - R.rot[p][k];
@@ -2170,7 +2174,7 @@ struct Soft::Impl {
         for (std::size_t n = 0; n < N; ++n)
             peak = std::max(peak, std::sqrt(R.u[3 * n] * R.u[3 * n] + R.u[3 * n + 1] * R.u[3 * n + 1] + R.u[3 * n + 2] * R.u[3 * n + 2]));
         rep.maxDisplacementMm = peak;
-        if (!statics) exposure(R, dt);
+        if (!statics) exposure(R, dt, params.lawRevision >= 3);
         else embeddings(R);
         rep.stepMs = now_ms() - tStep;
     }
@@ -2541,7 +2545,7 @@ struct Soft::Impl {
     }
 
     // Peaks and the strain-seconds dose per cell (the revision 4 ledger), from the final linearization.
-    void exposure(Region& R, double dt) {
+    void exposure(Region& R, double dt, bool materialFailure) {
         embeddings(R);
         const std::size_t P = R.pieces.size();
         std::vector<double> measure(P, 0.);
@@ -2553,14 +2557,17 @@ struct Soft::Impl {
                 bool moved = false;
                 for (double value : ul) moved |= value != 0.;
                 if (!moved) continue;
-                const auto e = hex8::strain(R.ref, R.rot[p], ul);
+                const auto e = hex8::strain(R.ref, materialFailure && R.report.converged ? R.solvedRot[p] : R.rot[p], ul);
                 double lam[3];
                 hex8::sym_eigen(e, lam);
                 peaks[p] = {lam[2], std::max(-lam[0], 0.), (lam[2] - lam[0]) / 2.};
                 measure[p] = std::max(peaks[p][1], peaks[p][2]);
             }
         });
-        for (const auto& pk : peaks) {
+        for (std::size_t p = 0; p < P; ++p) {
+            const auto& pk = peaks[p];
+            if (materialFailure && R.report.converged && R.in->tensileTearStrain > 0. && pk[0] > R.in->tensileTearStrain)
+                R.overstretched.push_back(p);
             R.exposure.peakTensile = std::max(R.exposure.peakTensile, pk[0]);
             R.exposure.peakCompressive = std::max(R.exposure.peakCompressive, pk[1]);
             R.exposure.peakShear = std::max(R.exposure.peakShear, pk[2]);
@@ -2798,7 +2805,7 @@ auto& region_at(Regions& regions, int region) {
 const SoftRegionInput& Soft::region_input(int region) const { return *region_at(impl_->regions, region).in; }
 
 void Soft::set_parameters(const SoftParameters& p) {
-    if (p.lawRevision < 1 || p.lawRevision > 2) invalid("law revision");
+    if (p.lawRevision < 1 || p.lawRevision > 3) invalid("law revision");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
@@ -3037,6 +3044,7 @@ void Soft::after_hands(World& world, double dt) {
     impl_->maxElements = params_.maxElements;
     const Vec3 g = world.gravity();
     for (auto& R : impl_->regions) {
+        R.overstretched.clear();
         bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
         // Pieces that came into the simulation (activation, growth, an edit) and have no support become fragments first.
         if (changed && impl_->adopt_free(world, R, static_cast<int>(&R - impl_->regions.data())))
@@ -3312,6 +3320,68 @@ std::vector<ElementStrain> Soft::strains(int region) const {
     return out;
 }
 
+std::vector<std::pair<std::int64_t, int>> Soft::tear_front(int region, const MaterialGrid& grid) const {
+    const auto& R = region_at(impl_->regions, region);
+    const auto& failed = R.overstretched;
+    std::vector<std::pair<std::int64_t, int>> out;
+    if (failed.empty() || !R.report.converged) return out;
+    // In a uniformly strained strip every cross-section crosses the threshold simultaneously.
+    // Nucleate at the largest principal strain in each connected zone (canonical tie break).
+    // Only the one layer through that nucleus opens this tick. Adjacent parallel sections
+    // must still be loaded after redistribution on the next tick. There is no count cap.
+    std::vector<int> parent(R.pieces.size(), -1);
+    std::vector<double> tensile(R.pieces.size());
+    std::vector<Vec3> normal(R.pieces.size());
+    for (auto p : failed) {
+        parent[p] = static_cast<int>(p);
+        double u[24], lam[3];
+        impl_->gather(R, R.pieces[p], R.u, u);
+        hex8::M3 axes;
+        hex8::sym_eigen(hex8::strain(R.ref, R.solvedRot[p], u), lam, &axes);
+        tensile[p] = lam[2];
+        normal[p] = {axes[2], axes[5], axes[8]};
+    }
+    const auto root = [&](int p) {
+        while (parent[p] != p) {
+            parent[p] = parent[parent[p]];
+            p = parent[p];
+        }
+        return p;
+    };
+    for (auto p : failed)
+        for (const auto& link : R.pieces[p].links) {
+            const int q = R.pieceIndex[link.second];
+            if (parent[q] < 0) continue;
+            int a = root(static_cast<int>(p)), b = root(q);
+            if (tensile[a] < tensile[b] || (tensile[a] == tensile[b] && a > b)) std::swap(a, b);
+            parent[b] = a;
+        }
+    const auto& sp = scene_->spacing();
+    const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    for (auto p : failed) {
+        const int peak = root(static_cast<int>(p));
+        const auto seed = impl_->eijk(R, R.pieces[peak].gid);
+        const auto& piece = R.pieces[p];
+        const auto e = impl_->eijk(R, piece.gid);
+        int axis = 0;
+        for (int a = 1; a < 3; ++a)
+            if (std::fabs(dot(normal[peak], R.normal[a])) > std::fabs(dot(normal[peak], R.normal[axis]))) axis = a;
+        if (e[axis] != seed[axis]) continue;
+        const auto centre = scene_->to_ras({e[0]*R.s + .5*(R.s-1), e[1]*R.s + .5*(R.s-1), e[2]*R.s + .5*(R.s-1)});
+        for (int x = 0; x < R.m; ++x)
+            for (int y = 0; y < R.m; ++y)
+                for (int z = 0; z < R.m; ++z) {
+                    if (!impl_->bit(piece.bits, impl_->local(R, x, y, z))) continue;
+                    const auto cell = impl_->sample_cell(R, e, x, y, z);
+                    const int sub = ((x % 4) * 4 + y % 4) * 4 + z % 4;
+                    if (!(grid.mask(cell) >> sub & 1u) || grid.owner(cell)) continue;
+                    const double distance = dot(grid.sample_centre(cell, sub) - centre, normal[p]);
+                    if (std::fabs(distance) <= .5 * hs + 1e-9) out.emplace_back(cell, sub);
+                }
+    }
+    return out;
+}
+
 void Soft::cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach,
                       std::vector<std::int64_t>& out) const {
     const auto& R = region_at(impl_->regions, region);
@@ -3575,7 +3645,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
     params.lawRevision = version >= 10 ? r.u32() : 1;
-    if (version >= 10 && params.lawRevision != 2)
+    if (version >= 10 && (params.lawRevision < 2 || params.lawRevision > 3))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
@@ -3730,6 +3800,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
         R.fullCheck = true;
         R.embValid = false;
         R.rot.clear();
+        R.overstretched.clear();
+        R.solvedRot.clear();
         R.solver = std::make_shared<softsolve::Solver>();
         R.solverTopo = false;
     }

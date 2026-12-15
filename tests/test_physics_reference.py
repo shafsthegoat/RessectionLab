@@ -22,7 +22,7 @@ import physics_reference as Q  # noqa: E402
 
 PASS, FAIL, NM = Q.PASS, Q.FAIL, Q.NM
 STATUS_TODAY = {
-    'A1a': FAIL, 'A1b': PASS, 'A1c': FAIL, 'A2a': FAIL, 'A3': FAIL, 'A4a': NM, 'A4b': NM,
+    'A1a': FAIL, 'A1b': PASS, 'A1c': FAIL, 'A2a': PASS, 'A3': FAIL, 'A4a': NM, 'A4b': NM,
     'C1': PASS, 'C2': PASS, 'C3': PASS, 'C4': PASS,
     'D2': FAIL, 'E1': PASS, 'E2': PASS, 'E3': PASS, 'E4a': PASS, 'E4b': Q.NG,
 }
@@ -63,3 +63,12 @@ def test_a1_reference_points_follow_the_quoted_strain_energy():
                     lam = 1 + x
                     value = 2 * mu / a * (lam ** (a - 1) - lam ** (-a / 2 - 1))
                 assert abs(value - y) < 1e-5
+
+
+@pytest.mark.parametrize('key, limit', [('A2a', .11), ('A3', .183)])
+def test_strip_tears_then_unloads(results, key, limit):
+    r = results[key]['response']
+    assert limit < r['firstTear']['principalStrain'] < limit + .002
+    assert abs(r['strainAtPeak'] / limit - 1.) < .2
+    assert r['outOfPlaneOnsetStrain'] is None
+    assert abs(r['finalStressMPa']) < .01 * r['strengthMPa']

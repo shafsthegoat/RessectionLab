@@ -1134,7 +1134,7 @@ void Cutting::failure(World& world) {
         const int region = static_cast<int>(r);
         const auto& report = soft->report(region);
         if (!report.solved) continue;
-        // Puncture: per row, pressure over one sub-sample face.
+        // Puncture uses the area represented by the row, one sub-sample face for the legacy law.
         const auto& sources = contact->row_sources(region);
         const auto& forces = report.contactForces;
         std::array<std::vector<std::pair<std::int64_t, int>>, 2> punctured;
@@ -1185,6 +1185,17 @@ void Cutting::failure(World& world) {
         std::vector<std::pair<std::int64_t, int>> torn;
         const std::int64_t s = in.cellsPerElement;
         const std::int64_t Ej = (shape[1] + s - 1) / s, Ek = (shape[2] + s - 1) / s;
+        if (soft->parameters().lawRevision >= 3) {
+            torn = soft->tear_front(region, grid);
+            if (!torn.empty()) {
+                for (const auto& src : sources) {
+                    auto& h = hands_[static_cast<std::size_t>(src.slot)];
+                    if (h.law.empty()) h.law = "tear";
+                }
+                book(world, -1, edits_of(std::move(torn)), CAUSE_TEAR, static_cast<int>(ToolFlag::Blunt));
+            }
+            continue;
+        }
         // Under a tool: the elements holding a cell of a contact row of this tick.
         std::vector<std::int64_t> under;
         for (const auto& src : sources) {

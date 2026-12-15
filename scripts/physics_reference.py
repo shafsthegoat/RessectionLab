@@ -374,7 +374,7 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
                       {'regions': [region]})
     world = nat.World(scene, None, rate)
     soft = world.soft
-    soft.set_parameters({'workers': WORKERS, 'maxElements': 40000, 'lawRevision': 2})
+    soft.set_parameters({'workers': WORKERS, 'maxElements': 40000, 'lawRevision': 3})
     centre = [d / 2 for d in dims]
     soft.declare(layer, centre, [d / 2 + 1. for d in dims])
     speed = float(re.search(r'crosshead ([\d.]+) mm/min', CASES['A2a']['loading']['rate'])[1]) / 60.
@@ -384,6 +384,7 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
     soft.set_dirichlet(layer, 1, *fixed, (0., 0., 0.))
     gauge = np.array([[dims[0] / 4, centre[1], centre[2]], [3 * dims[0] / 4, centre[1], centre[2]]])
     rows, bad, onset, corrections, bending = [], 0, None, 0, 0.
+    first = None
     for i in range(1, steps + 1):
         u = stretch * dims[0] * i / steps
         soft.set_dirichlet(layer, 2, *moving, (u, 0., 0.))
@@ -394,15 +395,21 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
         d = soft.displacement_at(layer, gauge)
         dic = float((d[1][0] - d[0][0]) / (gauge[1][0] - gauge[0][0]))
         rows.append((u / dims[0], dic, r['dirichlet'][2][0] / (dims[1] * dims[2])))
-        # Symmetric thinning is physical. Measure flexure at the gauge mid-plane.
-        nodes = soft.nodes(layer)
-        mid = np.isclose(nodes['rest'][:, 2], centre[2])
-        bending = max(bending, float(np.abs(nodes['u'][mid, 2]).max(initial=0.)))
-        if onset is None and bending > .05 * dims[2]:
-            onset = u / dims[0]
+        if first is None:
+            # Symmetric thinning is physical. Measure flexure in the intact gauge only.
+            nodes = soft.nodes(layer)
+            mid = np.isclose(nodes['rest'][:, 2], centre[2])
+            bending = max(bending, float(np.abs(nodes['u'][mid, 2]).max(initial=0.)))
+            if onset is None and bending > .05 * dims[2]:
+                onset = u / dims[0]
+            if world.cutting.ledger()['lacerated']:
+                first = {'tick': i, 'principalStrain': float(soft.strains(layer)['tensile'].max()),
+                         'gaugeStrain': dic, 'cells': len(world.cutting.ledger()['lacerated'])}
+        elif abs(rows[-1][2]) <= 1e-6 * max(row[2] for row in rows):
+            break  # mechanically separated
     ledger = world.cutting.ledger()
     return {'rows': np.array(rows), 'dims': dims, 'elements': int(np.prod(n)), 'unconvergedTicks': bad,
-            'lacerated': len(ledger['lacerated']), 'region': region, 'numbers': numbers, 'steps': steps,
+            'lacerated': len(ledger['lacerated']), 'region': region, 'numbers': numbers, 'steps': len(rows), 'first': first,
             'outOfPlaneOnsetStrain': onset, 'rotationIterations': corrections, 'maxMidplaneMm': bending}
 
 
@@ -421,50 +428,50 @@ def tensile_case(key, layer, fast=False):
     def measure(h, rate=40.):
         r = strip_test(layer, h=h, rate=rate, thickness=thickness, stretch=2 * eps_ref)
         rows = r['rows']
-        lin = (rows[:, 1] >= .01) & (rows[:, 1] <= .05)
-        modulus = float(np.polyfit(rows[lin, 1], rows[lin, 2], 1)[0])
-        stress_at_ref_strain = float(np.interp(eps_ref, rows[:, 1], rows[:, 2]))
-        return r, modulus, stress_at_ref_strain
+        intact = rows[:r['first']['tick']] if r['first'] else rows
+        lin = (intact[:, 1] >= .01) & (intact[:, 1] <= .05)
+        modulus = float(np.polyfit(intact[lin, 1], intact[lin, 2], 1)[0])
+        _, strain, strength = rows[np.argmax(rows[:, 2])]
+        return r, {'modulusMPa': modulus, 'strengthMPa': float(strength), 'strainAtPeak': float(strain)}
 
-    r, modulus, stress_eps = measure(base_h)
-    onsets = {'baseline': r['outOfPlaneOnsetStrain']}
-    runs = {'baseline': modulus}
+    r, metrics = measure(base_h)
+    runs = {'baseline': metrics}
+    valid = not r['unconvergedTicks'] and r['first'] is not None and r['outOfPlaneOnsetStrain'] is None
     if not fast:
         for name, (hh, rate) in {'dt/2': (base_h, 80.), 'h/2': (base_h / 2, 40.), 'both': (base_h / 2, 80.)}.items():
-            rr, runs[name], _ = measure(hh, rate)
-            onsets[name] = rr['outOfPlaneOnsetStrain']
-    e_mod = pct(modulus, E_ref)
-    failed = r['lacerated'] > 0
-    tear = r['region']['tensileTearStrain']
-    status_mod = PASS if abs(e_mod) <= g['peak'] else FAIL
-    strength_status = FAIL if not failed else (PASS if abs(pct(stress_eps, S_ref)) <= g['peak'] else FAIL)
-    status = FAIL if FAIL in (status_mod, strength_status) else PASS
-    reason = (f'calibration: modulus {modulus:.2f} MPa against {E_ref} MPa ({e_mod:+.1f} %, {status_mod}); '
-              f'strength: {"no failure" if not failed else "failure"} up to {2 * eps_ref:.0%} nominal strain '
-              f'(reference {S_ref} MPa at {eps_ref:.0%}; {strength_status}): the tear law acts only on elements under a '
-              f'tool\'s contact rows or held in a grasp, so a clamped strip never fails; the declared tear strain '
-              f'{tear} implies {modulus * tear:.2f} MPa if a tool were there ({pct(modulus * tear, S_ref):+.0f} %). '
-              f'SOLVER: onset of mid-plane motion over 5 % of thickness at nominal strain '
-              f'{", ".join(f"{k} {v:.3f}" if v else f"{k} none" for k, v in onsets.items())}. '
-              f'Rotation corrections {r["rotationIterations"]}')
+            rr, runs[name] = measure(hh, rate)
+            valid &= not rr['unconvergedTicks'] and rr['first'] is not None and rr['outOfPlaneOnsetStrain'] is None
+    studies = {k: refinement(k, {name: m[k] for name, m in runs.items()}) for k in metrics}
+    worst = {name: max(v['changePercent'][name] for v in studies.values()) for name in runs if name != 'baseline'}
+    refined = all(v <= g['refine'] for v in worst.values())
+    errors = {key: pct(metrics[key], ref_value) for key, ref_value in
+              [('modulusMPa', E_ref), ('strengthMPa', S_ref), ('strainAtPeak', eps_ref)]}
+    status = PASS if valid and refined and max(map(abs, errors.values())) <= g['peak'] else FAIL
+    reason = (f'calibration, modulus {metrics["modulusMPa"]:.2f} MPa vs {E_ref}, '
+              f'peak stress {metrics["strengthMPa"]:.3f} MPa vs {S_ref} ({errors["strengthMPa"]:+.2f} %), '
+              f'DIC strain at peak {metrics["strainAtPeak"]:.2%} vs {eps_ref:.2%}. '
+              f'First tear {r["first"]}. Converged intact gauge and subsequent tear in each run: {valid}.')
     rows = r['rows']
-    return record(key, metric='modulus (linear part, DIC strain 1-5 %) and tensile strength error', value=round(e_mod, 2),
-                  gate=f'<= {g["peak"]} % (modulus and strength)', status=status, reason=reason,
-                  response={'modulusMPa': round(modulus, 3), 'stressAtReferenceFailureStrainMPa': round(stress_eps, 3),
-                            'failed': failed, 'laceratedCells': r['lacerated'],
+    return record(key, metric='maximum absolute error in modulus, peak stress and DIC strain at peak (%)',
+                  value=round(max(map(abs, errors.values())), 3),
+                  gate=f'<= {g["peak"]} %, refinement <= {g["refine"]} %', status=status, reason=reason,
+                  response={**metrics, 'errorPercent': errors, 'firstTear': r['first'],
+                            'failed': r['first'] is not None, 'laceratedCells': r['lacerated'],
+                            'finalStressMPa': float(rows[-1, 2]),
                             'curve': {'nominalStrain': rows[::max(1, len(rows) // 20), 0].round(4).tolist(),
                                       'dicStrain': rows[::max(1, len(rows) // 20), 1].round(4).tolist(),
                                       'stressMPa': rows[::max(1, len(rows) // 20), 2].round(4).tolist()},
-                            'impliedStrengthAtTearStrainMPa': round(modulus * tear, 3),
-                            'outOfPlaneOnsetStrain': onsets, 'maxMidplaneMm': r['maxMidplaneMm'],
+                            'outOfPlaneOnsetStrain': r['outOfPlaneOnsetStrain'], 'maxMidplaneMm': r['maxMidplaneMm'],
                             'rotationIterations': r['rotationIterations']},
                   reference={'elasticModulus_MPa': ref['elasticModulus_MPa'], S_key: ref[S_key],
                              'strainAtMaxForce_percent': ref['strainAtMaxForce_percent']},
-                  resolution={'element_mm': base_h, 'elements': r['elements'], 'dt_s': 1 / 40.,
+                  resolution={'softLawRevision': 3, 'element_mm': base_h, 'elements': r['elements'], 'dt_s': 1 / 40.,
                               'specimen_mm': r['dims'], 'specimenNote': 'rectangular gauge strip (dog-bone not extracted); '
                               + ('thickness from the manifest' if layer == 'dura' else 'thickness 2 mm fixture choice'),
                               'unconvergedTicks': r['unconvergedTicks']},
-                  refinement=refinement('modulus (MPa)', runs) if not fast else None,
+                  refinement={'keyOutput': 'worst of modulus, peak stress and strain at peak', 'runs': runs,
+                              'changePercent': worst, 'studies': studies, 'status': PASS if refined else FAIL,
+                              'limitPercent': g['refine']} if not fast else None,
                   parameters=[{'name': k, 'value': v[0], 'evidence': v[1]} for k, v in
                               physics_world.LAYER_PARAMETERS[layer].items() if k in ('youngPa', 'poissonRatio',
                                                                                       'tensileTearStrain')],
@@ -543,7 +550,7 @@ def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, regio
     import test_physics_contact as C
     nat = native()
     world = nat.World(scene, C.hands(right=('probe', (0., 0., start))), rate)
-    world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000, 'lawRevision': 2})
+    world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000, 'lawRevision': 3})
     world.contact.set_parameters({'lawRevision': 2})
     if region_half is None:
         world.contact.set_parameters({'autoRegion': False})
