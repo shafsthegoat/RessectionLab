@@ -3,7 +3,7 @@
 Asserts the gate STATUS each frozen case has today (PASS, FAIL or NOT MEASURED), not that everything passes: a
 regression or an improvement changes a status and fails here, and the expected value is then updated on purpose with
 the qualification table in docs/simulator-qualification.md. Slow cases (A1d, A2b, A5, D1 and the analytic
-indentation block) and every refinement run are in the script only. Skipped when the extension is not built.
+indentation block) stay in the script. The tensile cases include refinement. Skipped when the extension is not built.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import physics_reference as Q  # noqa: E402
 
 PASS, FAIL, NM = Q.PASS, Q.FAIL, Q.NM
 STATUS_TODAY = {
-    'A1a': FAIL, 'A1b': PASS, 'A1c': FAIL, 'A2a': PASS, 'A3': FAIL, 'A4a': NM, 'A4b': NM,
+    'A1a': FAIL, 'A1b': PASS, 'A1c': FAIL, 'A2a': FAIL, 'A3': FAIL, 'A4a': NM, 'A4b': NM,
     'B1': PASS, 'B2 (a)': PASS, 'B2 (b)': FAIL,
     'C1': PASS, 'C2': PASS, 'C3': PASS, 'C4': PASS,
     'D2': FAIL, 'E1': PASS, 'E2': PASS, 'E3': PASS, 'E4a': PASS, 'E4b': Q.NG,
@@ -32,7 +32,11 @@ STATUS_TODAY = {
 @pytest.fixture(scope='module')
 def results():
     keys = {k.split()[0] for k in STATUS_TODAY}
-    return {r['id']: r for r in Q.run(keys, fast=True, log=lambda *_: None)}
+    # Dura passes at baseline but fails under spatial refinement.
+    strips = {'A2a', 'A3'}
+    rows = Q.run(keys - strips, fast=True, log=lambda *_: None)
+    rows += Q.run(strips, log=lambda *_: None)
+    return {r['id']: r for r in rows}
 
 
 @pytest.mark.parametrize('key', sorted(STATUS_TODAY))
@@ -69,7 +73,9 @@ def test_a1_reference_points_follow_the_quoted_strain_energy():
 
 @pytest.mark.parametrize('key, limit', [('A2a', .11), ('A3', .183)])
 def test_strip_tears_then_unloads(results, key, limit):
+    assert results[key]['refinement']['status'] == (FAIL if key == 'A2a' else PASS)
     r = results[key]['response']
+    assert (max(map(abs, r['errorPercent'].values())) <= Q.gates()['peak']) == (key == 'A2a')
     assert limit < r['firstTear']['principalStrain'] < limit + .002
     assert abs(r['strainAtPeak'] / limit - 1.) < .2
     assert r['outOfPlaneOnsetStrain'] is None
