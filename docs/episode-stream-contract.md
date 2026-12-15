@@ -228,7 +228,8 @@ backpressure. The publisher ingests every delta while one FIELD is outstanding. 
 its fence the next FIELD covers all intervening edits and erasures relative to the
 acknowledged base. The 20-tick resend, pause and terminal flush remain cumulative.
 POSE, commands and physics advance independently. Without the flag a changed wall
-remains immediately due even with an outstanding FIELD.
+remains immediately due even with an outstanding FIELD. A start without a material
+wall omits the flag.
 
 The native sidecar alone can supersede an unsent POSE or FIELD while its pipe is busy. One
 whole hands snapshot and one cumulative FIELD can wait behind a write in progress. Each
