@@ -80,7 +80,7 @@ export const WALL_AO_RADII = [.7, 1.5] as const, WALL_AO_AMBIENT = .55, WALL_AO_
  * the lamp's diffuse light on a facing wall): steep walls the coaxial lamp grazes still read, never black. */
 export const CORRIDOR_FILL = .45;
 /** Native aperture transmission at depth and the wall/floor gains for direct light and fill. */
-export const NATIVE_WALL_LIGHT = {deep:.40, decayPerMm:.56, grazing:.72, wallFill:.62, floorFill:.95} as const;
+export const NATIVE_WALL_LIGHT = {deep:.40, decayPerMm:.56, axial:.7, grazing:.62, wallFill:.55, floorFill:.95} as const;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
@@ -511,6 +511,9 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           reflectedLight.indirectDiffuse+=${CORRIDOR_FILL.toFixed(2)}*lampWhite*alb*mix(1.,.75,fall)*RECIPROCAL_PI*lampLum;
           // Light from the mouth: less on steep walls and down the corridor.
           float open=clamp(vCavityOpen,0.,1.);
+          ${front ? `// The coaxial lamp follows the viewer. Use the loaded normal
+          // for its facing, retaining the mouth direction for indirect light.
+          open=mix(open,ndv,.75);` : ''}
           reflectedLight.indirectDiffuse*=mix(${CAVITY_STEEP_AMBIENT.toFixed(2)},1.,open);
           ${ao ? `// Obscurance from the cavity field: the share of tissue in two shells of samples over the wall, on
           // the cavity side. A flat wall sees none; a crease, a pit or the wall under an overhang sees more.
@@ -556,6 +559,9 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           // the clear coat and the separate narrow wet lobe. Leave the
           // shallow, grazing lip illuminated and preserve recorded blood.
           float apertureLight=${f(light.deep)}+${f(1-light.deep)}*exp(-${f(light.decayPerMm)}*max(vCavityDepth,0.));
+          // A facing floor sees the lamp through the aperture. Depth
+          // occludes the grazing wall most strongly under the rim.
+          apertureLight=mix(apertureLight,1.,${f(light.axial)}*open*open);
           float facing=smoothstep(.18,.9,max(open,ndv));
           // Preserve the lamp's directional response. Attenuating a facing
           // floor cancelled most of its increased Lambert irradiance.
@@ -584,6 +590,6 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v13' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
+  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v14' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }

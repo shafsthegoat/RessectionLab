@@ -211,14 +211,24 @@ test('native shading across a spherical section is continuous through tile, cell
   const {tint,tissue}=wallTissueAttributes(field,pos,Float32Array.from(inward),undefined,undefined,true);
   // Native diffuse terms under a unit coaxial lamp, before local occlusion, relief and specular.
   const mix=(a,b,t)=>a+(b-a)*t;
-  let step=0,first,prev,floor;
+  let step=0,first,prev,floor,previousGain=0,peak=0;
   for(let v=0;v<depth.length;v++){
     const open=-inward[3*v+2],d=depth[v],w=tissue.subarray(4*v,4*v+4);
     const wrap=w.reduce((s,x,i)=>s+x*WALL_WRAP[i],0);
     const wrapGain=Math.min(2.2,(open+wrap)/((1+wrap)*open));
-    const aperture=mix(light.deep,1,Math.exp(-light.decayPerMm*d))*(distance/(distance+d))**2;
+    const apertureAt=depth=>mix(mix(light.deep,1,Math.exp(-light.decayPerMm*depth)),1,light.axial*open*open)*(distance/(distance+depth))**2;
+    const aperture=apertureAt(d);
     const t=Math.max(0,(d-.3)/(CAVITY_DEPTH_FALLOFF_MM-.3)),fall=t*t*(3-2*t);
     const fill=CORRIDOR_FILL*mix(1,.75,fall)*mix(CAVITY_STEEP_AMBIENT,1,open)*mix(light.wallFill,light.floorFill,open);
+    // Hold tissue class fixed on a hemispherical bowl under a planar
+    // opening. Isolate its lighting from the mixed-tissue continuity check.
+    const h=2*open,ratio=Math.max(0,(h-.3)/(CAVITY_DEPTH_FALLOFF_MM-.3));
+    const ambient=CORRIDOR_FILL*mix(1,.75,ratio*ratio*(3-2*ratio))*mix(CAVITY_STEEP_AMBIENT,1,open)*mix(light.wallFill,light.floorFill,open);
+    const diffuse=open*mix(light.grazing,1,open)*mix(1,Math.min(2.2,(open+WALL_WRAP[0])/((1+WALL_WRAP[0])*open)),WALL_SCATTER_TINT[0][0]);
+    const gain=apertureAt(h)*(diffuse+ambient);
+    assert.ok(v<=290?gain>previousGain:gain<previousGain);
+    if(v===290)peak=gain;
+    previousGain=gain;
     const rgb=Array.from(tint.subarray(3*v,3*v+3),(x,k)=>{
       const scatter=w.reduce((s,a,i)=>s+a*WALL_SCATTER_TINT[i][k],0);
       return x*CAVITY_LAMP_WHITE[k]*aperture*(open*mix(light.grazing,1,open)*mix(1,wrapGain,scatter)+fill);
@@ -228,7 +238,7 @@ test('native shading across a spherical section is continuous through tile, cell
     if(v===290)floor=rgb;
     prev=rgb;
   }
-  t.diagnostic(JSON.stringify({step,first,floor}));
+  t.diagnostic(JSON.stringify({step,first,floor,peak}));
   assert.ok(step<.01,'less than 1% linear RGB per 0.01 mm');
   assert.ok(floor[0]>first[0]*1.5);
   // Split at an arbitrary tile seam. Duplicated vertices have exactly the same inputs.

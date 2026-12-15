@@ -1234,6 +1234,14 @@ of 0.25 mm, the [overlap tests](nativeRim.test.mjs) check both analytic
 distances within 0.09 mm on the wall and 0.06 mm on the rim for vertices
 within 0.05 mm of equal distance. Subsample detail remains unresolved.
 
+**Native aperture lighting.** The [wall finish](cavityWallFinish.ts) uses
+the posed normal toward the viewer's lamp along with the mouth direction.
+The depth attenuation is strongest on grazing walls and weaker at a facing
+floor. Gloss suppression and the tissue and film channels stay in place.
+The [spherical section test](nativeRim.test.mjs) checks a monotone diffuse
+response up to the floor centre at fixed tissue class, separately from
+the mixed-tissue continuity check.
+
 **Native motion at a cortical opening.** The [cortical sampler](nativeCorticalMotion.ts)
 uses the accepted FIELD's rest-cell displacements in RAS mm. A separable
 [1,2,1] average over retained brain cells extends them into the cut, counting
