@@ -43,6 +43,7 @@ MANIFEST = json.loads(MANIFEST_PATH.read_text())
 CASES = {case['id'].split('-')[0]: case for case in MANIFEST['cases']}
 OUT = ROOT / 'testcases/outputs/sandbox-20261214/q1'
 WORKERS = 2
+BRAIN_LAW = 'linear-corotational'
 PROBE_CONTACT_REVISION = 3
 PROGRESS = False
 T0 = time.time()
@@ -150,7 +151,73 @@ def brain_law():
 REGION_CLASS = {'CR': 'white', 'CC': 'white', 'BG': 'grey', 'C': 'grey'}   # the law's two brain classes
 
 
-def cube_world(n, h, young, nu, prony, rate):
+def ogden_values(site='C', nu=.495):
+    mu, alpha = physics_world.OGDEN_1[site]
+    return 2000. * (1. + nu) * mu, alpha
+
+
+def block_checks(key):
+    """Stability, independent rate transfer and a relaxation hold, separate from the frozen cases."""
+    law, _ = brain_law()
+    rows = []
+    site = 'CR' if key == 'STABILITY' else 'C'
+    young, alpha = ogden_values(site)
+    if key == 'STABILITY':
+        trials = [(mode, peak, h, rate, rate) for mode, peak in (
+            ('compression', -.30), ('tension', .30), ('shear', .50)) for h in (2, 1) for rate in (40, 80)]
+    elif key == 'TRANSFER':
+        # Homogeneous frictionless axial response, no inertia. Thirty increments at each published rate.
+        trials = [('compression', -.3, 5, 100 * speed, 30) for speed in (30, 60, 90)]
+    else:
+        trials = [('shear', .05, 2, 40, 1)]
+    for mode, peak, h, rate, steps in trials:
+        world, L = cube_world(4 // h if key == 'STABILITY' else 1, h, young, law['poissonRatio'],
+                              law['prony'], rate, alpha)
+        soft = world.soft
+        if key == 'TRANSFER':
+            for axis in range(3):
+                soft.set_dirichlet('brain', axis + 10, *face(L, axis, 0), (0.,) * 3, 1 << axis)
+        else:
+            soft.set_dirichlet('brain', 1, *face(L, 2, 0), (0.,) * 3)
+        bad = invalid = backtracks = cg = newton = 0
+        curve = []
+        for i in range(1, steps + 1 + (800 if key == 'HOLD' else 0)):
+            move = L * peak * min(i / steps, 1.)
+            value = (move, 0., 0.) if mode == 'shear' else (0., 0., move)
+            soft.set_dirichlet('brain', 2, *face(L, 2, 1), value, 4 if key == 'TRANSFER' else 7)
+            world.tick()
+            rep = soft.report('brain')
+            bad += not rep['converged']
+            invalid += rep['invalidTrials']
+            backtracks += rep['backtracks']
+            cg += rep['totalIterations']
+            newton += rep['rotationIterations']
+            curve.append(1000. * rep['dirichlet'][2][0 if mode == 'shear' else 2] / L**2)
+        row = dict(mode=mode, hMm=h, rateHz=rate, ticks=i, peakStrain=peak, unconvergedTicks=bad,
+                   invalidTrials=invalid, backtracks=backtracks, newton=newton, cg=cg, nominalKPa=curve,
+                   lastResidual=rep['residual'])
+        if key == 'TRANSFER':
+            mean, sd = [(8.83, 1.94), (12.8, 3.10), (16., 1.41)][len(rows)]
+            row.update(ratePerS=rate / 100., meanKPa=mean, sdKPa=sd, errorPercent=pct(-min(curve), mean))
+        if key == 'HOLD':
+            mu, exponent = physics_world.OGDEN_1[site]
+            lam = (peak + math.sqrt(peak**2 + 4.)) / 2.
+            tau = 2 * mu / exponent * (lam**exponent - lam**-exponent) / math.sqrt(peak**2 + 4.)
+            ticks = np.arange(1, len(curve) + 1)
+            exact = tau * (1 + sum(r * np.exp(-ticks / (rate * t)) for r, t in law['prony']))
+            discrete = tau * (1 + sum(r * (t / (t + 1 / rate))**ticks for r, t in law['prony']))
+            row.update(maxContinuousErrorPercent=float(np.max(abs(curve / exact - 1)) * 100),
+                       maxDiscreteErrorPercent=float(np.max(abs(curve / discrete - 1)) * 100))
+        rows.append(row)
+    bad = sum(r['unconvergedTicks'] for r in rows)
+    return record(key, metric='unconverged ticks', value=bad, gate='0' if key == 'STABILITY' else None,
+                  referenceEvidence={'STABILITY': 'numerical', 'TRANSFER': 'Rashid 2012 Fig. 5, porcine, transfer only',
+                                     'HOLD': 'assumed Prony branches'}[key],
+                  status=(FAIL if bad else PASS) if key == 'STABILITY' else NG, rows=rows, converged=not bad,
+                  reason='Ogden ' + site + ' block, ' + str(sum(r['ticks'] for r in rows)) + ' ticks')
+
+
+def cube_world(n, h, young, nu, prony, rate, alpha=None):
     """A cube of n^3 one-cell elements of edge h (label 1, soft region 'brain') spanning [0, n h]^3 mm."""
     nat = native()
     margin = 2
@@ -162,6 +229,8 @@ def cube_world(n, h, young, nu, prony, rate):
     affine[:3, 3] = (.5 - margin) * h
     soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': float(nu),
                          'prony': [list(p) for p in prony], 'cellsPerElement': 1, 'slidingLabels': []}]}
+    if alpha is not None:
+        soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     scene = nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], EMPTY_GRID, soft)
     world = nat.World(scene, None, rate)
     world.soft.set_parameters({'workers': WORKERS, 'lawRevision': 2})
@@ -176,7 +245,7 @@ def face(L, axis, side):
     return centre, half
 
 
-def a1_curve(mode, young, *, h=1., rate=40., scale=1., cycles=3, ideal=False):
+def a1_curve(mode, young, *, h=1., rate=40., scale=1., cycles=3, ideal=False, alpha=None):
     """Three load-unload cycles of the bonded 5 mm cube at 2 mm/min (the manifest's fixture) through the soft family;
     returns the third cycle's loading, unloading and 'elastic' (their mean) nominal stress in kPa against strain (or
     amount of shear), and the solver's convergence. ``ideal``: the homogeneous field instead of the bonded plates
@@ -186,7 +255,7 @@ def a1_curve(mode, young, *, h=1., rate=40., scale=1., cycles=3, ideal=False):
     H = float(re.match(r'(\d+)', case['geometry']['specimen_mm'])[1])
     speed = float(re.match(r'([\d.]+) mm/min', case['loading']['rate'])[1]) / 60.
     n = int(round(H / h))
-    world, L = cube_world(n, h, young * scale, law['poissonRatio'], law['prony'], rate)
+    world, L = cube_world(n, h, young * scale, law['poissonRatio'], law['prony'], rate, alpha)
     soft = world.soft
     peak = {'compression': -.1, 'tension': .1, 'shear': .2}[mode]
     if not ideal or mode != 'shear':
@@ -256,11 +325,19 @@ def a1_case(key, fast=False):
     law, provenance = brain_law()
     cls = REGION_CLASS[region]
     young = law['youngsModulusPa'][cls] * law['modulusScale']
+    alpha = None
+    if BRAIN_LAW == 'ogden-1':
+        young, alpha = ogden_values(region, law['poissonRatio'])
+        provenance = {**provenance, f'youngsModulusPa.{cls}': 'derived: simultaneous Table 7, E = 2 mu (1 + nu)'}
+    checks = []
     xs, ref = (np.array(v) for v in zip(*case['reference']['points']))
     limit = case['tolerance']['nrmse_percent_max']
 
     def evaluate(**kw):
-        c = a1_curve(mode, young, **kw)
+        c = a1_curve(mode, young, alpha=alpha, **kw)
+        checks.append({k: v for k, v in c.items() if k not in ('loading', 'unloading')})
+        if PROGRESS:
+            print(key, kw, checks[-1], file=sys.stderr, flush=True)
         elastic, load = a1_elastic_at(c, xs)
         return c, elastic, load
 
@@ -274,7 +351,7 @@ def a1_case(key, fast=False):
         runs['dt/2'] = float(evaluate(rate=80.)[1][np.argmax(np.abs(ref))])
         runs['h/2'] = float(evaluate(h=.5)[1][np.argmax(np.abs(ref))])
         runs['both'] = float(evaluate(h=.5, rate=80.)[1][np.argmax(np.abs(ref))])
-    ideal = a1_elastic_at(a1_curve(mode, young, ideal=True), xs)[0]
+    ideal = a1_elastic_at(a1_curve(mode, young, ideal=True, alpha=alpha), xs)[0]
     # The linear small-strain response of the homogeneous field at the law's equilibrium modulus (no Prony): the
     # tangent the reference curve is compared against at small strain.
     mu = young / (2 * (1 + law['poissonRatio'])) * 1e-3     # kPa
@@ -306,6 +383,16 @@ def a1_case(key, fast=False):
                              {'name': 'prony', 'value': law['prony'], 'evidence': provenance['prony']}],
                  dispersion=dispersion, seconds=round(time.time() - t0, 1),
                  converged=base['unconvergedTicks'] == 0)
+    out.update(materialLaw=BRAIN_LAW, solverChecks=checks)
+    if alpha is not None:
+        out['parameters'].append({'name': 'ogdenAlpha', 'value': alpha, 'evidence': 'Budday 2017 Table 7 simultaneous'})
+        out['converged'] = all(c['unconvergedTicks'] == 0 for c in checks)
+        out['gate'] = 'NRMSE and peak <= 20%, refinement <= 5%, all ticks converged'
+        if (not out['converged'] or abs(pct(peak_sim, peak_ref)) > g['peak'] or
+                (not fast and out['refinement']['status'] != PASS)):
+            out['status'] = FAIL
+        elif fast and out['status'] == PASS:
+            out['status'] = 'PARTIAL'
     if 'inside experimental scatter' in case['metric'].get('experimentalUncertaintyRule', '') and status == FAIL:
         out['scatterNote'] = ('the reference is a fit; inter-specimen SD of mu is 30-45 % of the mean; the error is '
                               'reported beside it, the gate is not widened')
@@ -502,6 +589,9 @@ def brain_region(labels, **override):
               'slidingLabels': [], 'cellsPerElement': 1, 'contusionStrain': law['contusionStrain'],
               'contusionDoseStrainSeconds': law['contusionDoseStrainSeconds'],
               'tensileTearStrain': law['tensileTearStrain']}
+    if BRAIN_LAW == 'ogden-1' and override.get('name', 'brain') == 'brain':
+        young, alpha = ogden_values()
+        region.update(materialLaw=BRAIN_LAW, youngPa=[young] * len(labels), ogdenAlpha=[alpha] * len(labels))
     region.update(override)
     return region
 
@@ -541,6 +631,38 @@ def column_scene(layers, *, lateral, h, tools, soft_regions, extra=None, more_la
     table.extend(more_labels)
     scene = nat.Scene(labels, affine, table, list(tools), EMPTY_GRID, {'regions': soft_regions})
     return scene, tops, [c * h for c in counts]
+
+
+def vessel_hold():
+    """Retraction and a neighbouring grid cut. The vessel is a static excluded label, with no wall claim."""
+    def vessel(labels, h, margin, nxy, nz):
+        labels[margin + 3, margin:margin+nxy, margin + nz - 1] = 2
+
+    scene, _, _ = column_scene([(1, 8., {'material': 'soft_tissue'})], lateral=8., h=1., tools=[],
+                               soft_regions=[brain_region([1], cellsPerElement=2)], extra=vessel,
+                               more_labels=[{'id': 2, 'material': 'vessel', 'vesselWall': 1.}])
+    world = native().World(scene)
+    soft = world.soft
+    soft.set_parameters({'lawRevision': 4, 'workers': WORKERS})
+    soft.declare('brain', (0., 0., -4.), (5.,) * 3)
+    soft.set_dirichlet('brain', 1, (0., 0., -8.), (5., 5., .01), (0.,) * 3)
+    trace, bad, invalid = [], 0, 0
+    for tick in range(1, 81):
+        if tick == 41:
+            before = world.grid.removed_sub_samples
+            world.grid.clear_solid({'kind': 'box', 'centre': [.5, 0., -1.], 'half': [.13, 2., 1.],
+                                    'axes': np.eye(3).tolist()}, None)
+            removed = world.grid.removed_sub_samples - before
+        soft.set_hold('brain', 1, (1.5, 0., -.5), (1.5 + .5 * min(1., tick / 20.), 0., -.5), .01)
+        world.tick()
+        rep = soft.report('brain')
+        trace.append(float(np.linalg.norm(rep['holds'][1])))
+        bad += not rep['converged']
+        invalid += rep['invalidTrials']
+    return record('VESSEL', metric='unconverged ticks', value=bad, gate='0', referenceEvidence='static vessel label',
+                  status=PASS if not bad and removed and trace[39] > 0 else FAIL, reactionN=trace,
+                  removedSubSamples=removed, invalidTrials=invalid, converged=not bad,
+                  reason='Loaded hold beside an excluded vessel cell row, then a sub-cell cut at tick 41')
 
 
 def layer_series(young, compression, *, restore=False):
@@ -751,8 +873,8 @@ def a1d_case(fast=False):
     t0 = time.time()
 
     def run(speed, *, h=.5, rate=40., scale=1., d=diameter, retract=True):
-        law, _ = brain_law()
-        region = brain_region([1], youngPa=[law['youngsModulusPa']['grey'] * scale])
+        region = brain_region([1])
+        region['youngPa'][0] *= scale
         scene, tops, dims = column_scene([(1, block[2], {'material': 'soft_tissue', **numbers_of('brain')})],
                                          lateral=block[0], h=h, tools=[probe_tool('flat', d / 2)],
                                          soft_regions=[region])
@@ -814,8 +936,9 @@ def a1d_case(fast=False):
                   refinement=refinement('peak insertion force at 2 mm/s', runs) if not fast else None,
                   parameters=[{'name': 'brain punctureStrengthMPa', 'value': numbers_of('brain')['punctureStrengthMPa'],
                                'evidence': physics_world.CUTTING_PARAMETERS['brain']['punctureStrengthMPa'][1]},
-                              {'name': 'brain youngPa (grey)', 'value': brain_law()[0]['youngsModulusPa']['grey'],
-                               'evidence': brain_law()[1]['youngsModulusPa.grey']}],
+                              {'name': 'brain youngPa (grey)', 'value': brain_region([1])['youngPa'][0],
+                               'evidence': ('derived from Table 7 cortex' if BRAIN_LAW == 'ogden-1'
+                                            else brain_law()[1]['youngsModulusPa.grey'])}],
                   dispersion='NOT MEASURED', seconds=round(time.time() - t0, 1),
                   converged=valid)
 
@@ -1007,7 +1130,11 @@ def indentation_block(fast=False):
         spacing, cpe = (1., 2) if h == 2. else (h, 1)    # 2 mm elements are two 1 mm cells (the Sandbox's)
         size = tuple(int(round(v / spacing)) for v in (48., 48., 32.))
         tool = dict(id='tool', toolShape=C.punch(a) if kind == 'flat' else C.sphere(a))
-        scene = C.scene_of(size, spacing=spacing, cpe=cpe, tools=[tool])
+        options = {}
+        if BRAIN_LAW == 'ogden-1':
+            young, alpha = ogden_values()
+            options.update(young=young, alpha=alpha)
+        scene = C.scene_of(size, spacing=spacing, cpe=cpe, tools=[tool], **options)
         top = 32.  # the face quadrature integrates on exposed faces, half a sample above Q1's centres
         centre = np.array([24., 24., top])
         world = nat.World(scene, C.hands(right=('tool', centre + [0., 0., 1.])))
@@ -1032,6 +1159,8 @@ def indentation_block(fast=False):
         depth = top - world.contact.hand('right')['position'][2]
         analytic = (2. * a * C.e_star() * depth if kind == 'flat'
                     else 4. / 3. * C.e_star() * math.sqrt(a) * depth ** 1.5)
+        if options:
+            analytic *= options['young'] / C.E
         return dict(kind=kind, h=h, d=d, forceN=force, analyticN=analytic, errorPercent=pct(force, analytic),
                     ticks=n, elements=report['elements'], converged=bool(report['converged']), settled=settled,
                     residual=report['residual'], rotationIterations=corrections, unconvergedTicks=bad,
@@ -1542,6 +1671,12 @@ runner('E1', 'E2', 'E3', 'E4a', 'E4b')(e_cases)
 
 def run(keys=None, fast=False, log=print):
     results, done = [], set()
+    if keys is not None:
+        if 'VESSEL' in keys:
+            results.append(vessel_hold())
+        for k in ('STABILITY', 'TRANSFER', 'HOLD'):
+            if k in keys:
+                results.append(block_checks(k))
     order = [k for k in RUNNERS if keys is None or k in keys]
     for key in order:
         fn, slow = RUNNERS[key]
@@ -1565,19 +1700,36 @@ def main(argv=None):
                         help='assemble results.json / results.md from the per-selection files in --out (newest wins)')
     parser.add_argument('--progress', action='store_true', help='print probe progress to stderr')
     parser.add_argument('--calibration', action='store_true', help='also the labelled A1a calibration line')
+    parser.add_argument('--brain-law', choices=('linear-corotational', 'ogden-1', 'both'), default='linear-corotational')
     args = parser.parse_args(argv)
-    global PROGRESS
+    global PROGRESS, BRAIN_LAW
+    if args.brain_law == 'both':
+        if not args.cases:
+            parser.error('select cases to compare')
+        return [main(['--brain-law', law, '--cases', args.cases, '--out', args.out] +
+                     (['--fast'] if args.fast else []) + (['--progress'] if args.progress else []))
+                for law in ('linear-corotational', 'ogden-1')]
+    BRAIN_LAW = args.brain_law
+    if BRAIN_LAW == 'ogden-1':
+        args.out = str(Path(args.out) / 'ogden-1')
+        if not args.merge and not args.cases:
+            parser.error('select brain cases explicitly for ogden-1')
+    print('Brain law', BRAIN_LAW)
     PROGRESS = args.progress
     if args.merge:
         return merge(Path(args.out))
     native()
     keys = set(args.cases.split(',')) if args.cases else None
+    if keys and BRAIN_LAW == 'ogden-1' and keys - {'A1a', 'A1b', 'A1c', 'A1d', 'A2b', 'A5', 'IND', 'STABILITY', 'TRANSFER', 'HOLD', 'VESSEL'}:
+        parser.error('unsupported Ogden case')
+    if keys and BRAIN_LAW != 'ogden-1' and keys & {'STABILITY', 'TRANSFER', 'HOLD'}:
+        parser.error('these additional checks require --brain-law ogden-1')
     results = run(keys, args.fast)
     payload = {'schema': 'resectionlab.physics-reference-results.v1', 'manifest': str(MANIFEST_PATH.relative_to(ROOT)),
                'manifestFrozen': MANIFEST['frozen'], 'build': (physics_world.receipt() or {}).get('binarySha256'),
                'staleSources': stale_sources(),
-               'fast': args.fast, 'gates': gates(), 'results': results}
-    if args.calibration or (keys is None and not args.fast):
+               'brainLaw': BRAIN_LAW, 'fast': args.fast, 'gates': gates(), 'results': results}
+    if BRAIN_LAW == 'linear-corotational' and (args.calibration or (keys is None and not args.fast)):
         payload['a1Calibration'] = a1_calibration()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

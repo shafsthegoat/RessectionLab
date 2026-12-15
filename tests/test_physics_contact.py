@@ -59,7 +59,7 @@ def sphere(R):
                 distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.)
 
 
-def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None):
+def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None):
     """Label 1 (soft, region 'brain') fills a block of ``size`` cells; RAS = (voxel + .5 - margin) * spacing, so the
     block spans [0, size * spacing] mm. ``shape_labels(labels, margin)`` may rewrite the labels (label 2 is bone)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -78,6 +78,8 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
     soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': NU,
                          'prony': [list(p) for p in prony], 'cellsPerElement': cpe, 'slidingLabels': [2],
                          'tensileTearStrain': 0.}]}   # elastic coupons: no failure law (unit P2b tears above it)
+    if alpha is not None:
+        soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     return native.Scene(labels, affine, regions, list(tools), material, soft)
 
 
