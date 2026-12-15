@@ -255,4 +255,7 @@ def test_a_neighbour_must_clear_the_vessel_and_a_straight_stroke_stops_before_it
     beside, _ = _stroke([([0., 0., 68.], 2), ([2., 0., 72.], 1)])
     assert beside['tiltDeg'] == 10.
     before, _ = _stroke([([0., 0., 68.], 2), ([0., 0., 63.], 1)])
-    assert before['tiltDeg'] == 0. and before['travelMm'] == pytest.approx(7.95)
+    # The outer cap intersects the vessel on the last of 16 sweep intervals,
+    # before the tip centre reaches its 8 - .05 mm limit.
+    assert before['tiltDeg'] == 0. and before['travelMm'] == pytest.approx((8. - .05) * 15 / 16)
+    assert 'vessel' in before['limit'] and before['firstMm'] < before['travelMm'] < 8. - .05
