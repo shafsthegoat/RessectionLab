@@ -41,6 +41,9 @@ inline Step step(int sub, int axis, int dir) {
 }  // namespace
 
 Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
+    for (const auto& tool : scene_->instruments())
+        for (const auto& [key, value] : tool.numbers)
+            if ((key == "plateStrengthN" || key == "threadStrengthN") && value > 0.) revision_ = 3;
     // Read once per world, outside the tick (an execution choice, never archived).
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
@@ -74,12 +77,98 @@ std::int32_t Attach::group(std::int64_t cell, const MaterialGrid& grid) const {
     return -1 - grid.material_class(cell);
 }
 
-void Attach::before_hands(World&, double) {
+void Anchor::save(Writer& w) const { w.i64(cell); w.u32(sub); w.i64(region); }
+void Anchor::load(Reader& r, const Scene& scene) {
+    cell = r.i64(); sub = int(r.u32()); region = int(r.i64());
+    if (cell < 0 || std::size_t(cell) >= scene.labels().size() || sub < 0 || sub >= GRID_SAMPLES ||
+        region < -1 || (region >= 0 && (!scene.soft() || std::size_t(region) >= scene.soft()->regions.size())))
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: anchor");
+}
+Vec3 Anchor::point(World& w) const {
+    const auto rest = w.find<MaterialGrid>()->sample_centre(cell, sub);
+    return region < 0 ? rest : w.find<Soft>()->deformed(region, {rest}).front();
+}
+bool Anchor::retained(World& w) const {
+    const auto& grid = *w.find<MaterialGrid>();
+    return grid.occupied(cell, sub) && !grid.owner(cell);
+}
+
+bool Anchor::on_edge(World& w) const {
+    const auto& grid = *w.find<MaterialGrid>();
+    int exposed = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        for (int sign : {-1, 1}) {
+            const auto next = step(sub, axis, sign);
+            auto ijk = grid.index(cell);
+            ijk[axis] += next.cellOffset;
+            if (ijk[axis] >= 0 && ijk[axis] < w.scene().shape()[axis]) {
+                const auto other = grid.cell_of(ijk[0], ijk[1], ijk[2]);
+                if (!grid.owner(other) && grid.occupied(other, next.sub)) continue;
+            }
+            ++exposed;
+            break;
+        }
+    }
+    return exposed >= 2;
+}
+
+// Two midpoint springs in series: equal opposing tension k (distance - slack).
+// The midpoint follows the endpoints each step, not a prescribed world position.
+void Attach::tension(World& w, Bond& bond) {
+    const auto x = bond.a.point(w), y = bond.b.point(w);
+    const double len = norm(y - x);
+    bond.load = bond.stiffness * std::max(0., len - bond.slack);
+    auto* soft = w.find<Soft>();
+    for (int i = 0; i < 2; ++i) {
+        const auto& end = i ? bond.b : bond.a;
+        const auto id = 2LL * bond.id + i;
+        if (bond.load <= 0. || bond.load > bond.strength) soft->remove(end.region, id);
+        else {
+            const auto target = .5 * (x+y) + ((i ? .5 : -.5) * bond.slack / len) * (y-x);
+            soft->set_hold(end.region, {id, w.find<MaterialGrid>()->sample_centre(end.cell, end.sub),
+                                        target, 2. * bond.stiffness});
+        }
+    }
+}
+
+void Attach::join(World& w, Bond bond, Vec3 pivot) {
+    bond.id = nextBond_++;
+    if (bond.body) w.find<Rigid>()->add_hinge(bond.id, bond.body, pivot, {0,0,1}, 0, 0., 0.);
+    else tension(w, bond);
+    bonds_.push_back(bond);
+}
+
+void Attach::before_hands(World& w, double) {
+    for (auto& b : bonds_)
+        if (!b.body && b.a.retained(w) && b.b.retained(w)) tension(w, b);
     report_.entering = report_.adopted = report_.shared = 0;
     report_.adoptMs = 0.;
 }
 
-void Attach::after_families(World& world, double) { check(world); }
+void Attach::after_families(World& world, double) {
+    auto* rigid = world.find<Rigid>();
+    for (auto it = bonds_.begin(); it != bonds_.end();) {
+        auto& b = *it;
+        bool intact = b.a.retained(world);
+        if (b.body) {
+            if (!rigid->bodies().count(b.body) || !rigid->linked(b.body)) { it = bonds_.erase(it); continue; }
+            const auto& grid = *world.find<MaterialGrid>();
+            intact = intact && grid.owner(b.b.cell) == b.body && grid.occupied(b.b.cell, b.b.sub);
+            b.load = norm(rigid->hinge(b.id).forceN);
+        } else {
+            intact = intact && b.b.retained(world);
+            if (intact) b.load = b.stiffness * std::max(0., norm(b.b.point(world)-b.a.point(world))-b.slack);
+        }
+        if (intact && b.load <= b.strength) { ++it; continue; }
+        if (b.body) rigid->remove_hinge(b.id);
+        else {
+            world.find<Soft>()->remove(b.a.region, 2LL*b.id);
+            world.find<Soft>()->remove(b.b.region, 2LL*b.id+1);
+        }
+        it = bonds_.erase(it);
+    }
+    check(world);
+}
 
 void Attach::restored(World& world) {
     report_ = AttachReport();
@@ -93,6 +182,10 @@ void Attach::restored(World& world) {
 std::set<std::pair<std::int64_t, int>> Attach::held_samples(World& world) const {
     // Held samples (any grasp point) keep their component.
     std::set<std::pair<std::int64_t, int>> held;
+    for (const auto& b : bonds_) if (!b.body) {
+        held.insert({b.a.cell, b.a.sub});
+        held.insert({b.b.cell, b.b.sub});
+    }
     if (const auto* grasp = world.find<Grasp>())
         for (int slot = LEFT; slot <= RIGHT; ++slot)
             for (const auto& p : grasp->hand(slot).points) held.insert({p.cell, p.sub});
@@ -524,10 +617,19 @@ void Attach::save(Writer& w) const {
         w.vec3(d.velocity);
         w.boolean(d.entered);
     }
+    if (revision_ >= 3) {
+        w.u32(nextBond_); w.u64(bonds_.size());
+        for (const auto& b : bonds_) {
+            w.u32(b.id); w.u32(b.body); b.a.save(w); b.b.save(w);
+            w.f64(b.strength); w.f64(b.stiffness); w.f64(b.slack); w.f64(b.load);
+        }
+    }
 }
 
 void Attach::load(Reader& r, std::uint32_t version) {
-    if (version != 1 && version != 2) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach version");
+    if (version < 1 || version > 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach version");
+    revision_ = std::max(2u, version);
+    bonds_.clear();
     nextId_ = r.u32();
     deferred_.resize(r.count(8));
     for (auto& c : deferred_) c = r.i64();
@@ -543,6 +645,16 @@ void Attach::load(Reader& r, std::uint32_t version) {
         d.massKg = r.f64();
         d.velocity = r.vec3();
         d.entered = version >= 2 ? r.boolean() : false;
+    }
+    if (version >= 3) {
+        nextBond_ = r.u32(); bonds_.resize(r.count(80));
+        for (auto& b : bonds_) {
+            b.id = r.u32(); b.body = r.u32(); b.a.load(r, *scene_); b.b.load(r, *scene_);
+            b.strength = r.f64(); b.stiffness = r.f64(); b.slack = r.f64(); b.load = r.f64();
+            if (b.id >= nextBond_ || !(b.strength > 0.) || !(b.slack >= 0.) ||
+                (!b.body && (b.a.region < 0 || b.b.region < 0 || !(b.stiffness > 0.))))
+                throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: bond");
+        }
     }
 }
 

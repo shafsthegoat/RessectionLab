@@ -156,6 +156,7 @@ def _instrument_input(engine, name, tool):
 
         # This resolves the operative revision, navigation alias and removal-field override in one place.
         params = engine.parameters({'instrument': name, 'parameters': {}})
+        entry.update(CLOSURE_DEVICES.get(tool['effect'], {}))
         if tool['effect'] in ('dissect', 'elevate'):
             entry['bluntSeparation'] = 1.
         if tool['effect'] in ('probe', 'navigate'):
@@ -216,6 +217,14 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
 # follow manifests/physics-reference-cases-v1.json; anything not verified there is assumed-research. A class without
 # a value is never cut by that law (missing evidence is not zero resistance).
 ASSUMED = 'assumed-research'
+# Assumed-research device loads and geometry; replace with paired pull-out, jaw
+# force/footprint and wet-pad mass measurements. None is patient evidence.
+CLOSURE_DEVICES = {
+    'fixate': dict(plateStrengthN=10., plateReachMm=3.),
+    'approximate': dict(threadStrengthN=1., threadStiffnessNPerMm=.1, biteReachMm=2.),
+    'apply_clip': dict(clipForceN=.2, clipRadiusMm=1.),
+    'place_dressing': dict(padRadiusMm=.95, padThicknessMm=.4, padMassKg=1.e-6),
+}
 # Ordered pair: the first label supplies the one-sample opening, the second stays intact.
 # Replace by work per detached area from hydrated, rate-matched peel coupons (subtract
 # bending and friction). No separate periosteum in the host: scalp is the tied layer.
@@ -395,6 +404,12 @@ def cutting_properties(engine):
         interface = 'bone' if cls == 'diploe' else cls
         if interface in INTERFACE_CLASSES:
             numbers['interfaceClass'] = 1 + INTERFACE_CLASSES.index(interface)
+            if interface == 'bone':
+                numbers['platePurchase'] = 1.
+            if interface == 'scalp':
+                numbers['clipPurchase'] = 1.
+            if interface in ('scalp', 'dura', 'membrane'):
+                numbers['threadPurchase'] = 1.
             for (layer, support), (energy, _) in INTERFACE_ENERGY_N_PER_MM.items():
                 if layer == interface:
                     numbers[f'peelNPerMm{1 + INTERFACE_CLASSES.index(support)}'] = energy

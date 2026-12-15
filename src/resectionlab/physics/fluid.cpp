@@ -1298,6 +1298,7 @@ void Fluid::bleeding(World& world, double h, bool* changed) {
                     }
             }
         }
+        if (const auto* grips = world.find<Grasp>()) contact_pa += grips->clamp_pressure_pa(w.position);
         w.contactPa = contact_pa;
         w.backPa = rho_b * geo.g * depth * 1e-3 + contact_pa;
         const double calibre = w.segment >= 0 ? segments_[w.segment].calibreMm : std::min({sp.x, sp.y, sp.z});

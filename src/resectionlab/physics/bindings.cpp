@@ -1090,6 +1090,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
     // --- unit P3a: detachment of material cut free (attach.hpp) ---
     {
         py::class_<Attach>(m, "Attach")
+            .def("bonds", [](const Attach& a) {
+                py::list result;
+                for (const auto& b : a.bonds()) {
+                    py::dict d;
+                    d["id"] = b.id; d["body"] = b.body; d["strengthN"] = b.strength; d["loadN"] = b.load;
+                    result.append(d);
+                }
+                return result;
+            })
             .def_property_readonly("parameters", [](const Attach& a) {
                 const auto& p = a.parameters();
                 py::dict d;
@@ -1602,6 +1611,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
         // P2c: resident material attachments and their last load, including the breaking tick.
         py::class_<Grasp>(m, "Grasp")
+            .def_property_readonly("clamp_count", [](const Grasp& g){ return g.clamps().size(); })
             .def("hand", [vec_tuple](const Grasp& a, const std::string& slot) {
                 const auto& g = a.hand(parse_slot(slot));
                 py::dict d;

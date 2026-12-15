@@ -8353,8 +8353,10 @@ Rows marked P6 describe subsequent native outcomes.
 | Dissector, periosteal elevator | P6: `NO_INTERFACE_SWEPT` | `bluntSeparation` after the hand pays for the swept interface; below threshold `BELOW_SEPARATION_WORK`. |
 | Cortical and subcortical probes | P6: mapping readout | Native tip, contact classes and retained cells; publisher uses supplied probe/site evidence first, then declared model estimates, otherwise unknown. New sensing profiles have zero coagulation power. |
 | Navigation pointer | P6: navigation readout | Actual tip in patient RAS, contact classes and cells, registered preoperative image position and assumed registration error. No shift compensation. |
-| Raney clip applier, dressing forceps | NYN | No clip placement with hemostasis or dressing placement/interaction (field objects, vessels and fluid). |
-| Needle driver, fixation driver | NYN | No suture approximation or bone fixation (closure, soft and rigid constraints). |
+| Raney clip applier | P6: `NO_OPPOSED_PURCHASE` | A placed clamp follows two scalp samples at a free edge. Its jaw pressure contributes to local wound back-pressure until purchase is lost. |
+| Dressing forceps | P6: `NO_COVERED_SURFACE` | A rigid pad subject to gravity and contact. No absorption or automatic hemostasis. |
+| Needle driver | P6: `NO_OPPOSED_PURCHASE` | A tensile thread joins opposed active margins across an opening. It fails on overload or loss of an anchor. |
+| Fixation driver | P6: `NO_FIXED_PURCHASE` | A locked joint fixes a detached bone body to retained bone. It fails on overload or loss of purchase. |
 
 P6: `INTERFACE_ENERGY_N_PER_MM` in `physics_world.py` declares assumed-research values only:
 scalp (pericranial proxy)–bone 0.1, dura–bone 0.05, membrane–brain and membrane–dura 0.002,
@@ -8363,6 +8365,15 @@ subtracting friction and bending. No label pair means no interface law. The disc
 a one-sample kerf rather than a zero-thickness split; the interface normal is the original grid
 face normal. On a 1 mm edge the 0.025 and 0.1 N/mm coupons opened at 102% of predicted force,
 not at 98%, with hand work within 5%. Both tray tips opened the compliant side only.
+
+Closure (`CLOSURE_DEVICES`, assumed-research): fixation reach 3 mm per side, failure at
+10 N joint reaction; thread bite reach 2 mm, stiffness 0.1 N/mm, slack length half the initial
+span, failure at 1 N. The closure tests use weaker bonds to exercise overload. The clip's
+0.2 N over a circular pad of radius 1 mm contributes 63.66 kPa inside the jaw cylinder;
+the synthetic wound stops flowing and resumes on anchor loss. This is pressure, not a permanent
+thermal seal. The 1.9 × 1.9 × 0.4 mm dressing weighs 1 mg. These are lumped devices, without
+screw insertion, needle passage or pad chemistry. Replace assumptions with pull-out tests,
+force–extension curves, measured jaw force and contact area, and pad dimensions and mass.
 
 The additional measurements used unpaced native `Runner` goals with the operative tool profiles
 (`x1/coupons.py`, `native-base.txt`, `electrodes.txt`). Rotary: 4 mm at 4 mm/s on a 3 mm

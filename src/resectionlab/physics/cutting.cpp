@@ -1493,7 +1493,7 @@ void Cutting::after_families(World& world, double dt) {
             if (it->status == "refused") break;
             it->removedSubSamples = h.removedSubSamples;
             it->removedCells = h.emptiedCells;
-            it->effect = h.law;
+            if (it->effect.empty()) it->effect = h.law;
             it->effectReason = h.reason;
             const auto& hand = world.hands().hand[slot];
             const auto* entry = scene_->instrument(hand.instrument);

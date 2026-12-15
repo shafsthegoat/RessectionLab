@@ -9,7 +9,7 @@
 
 #include <map>
 
-#include "grid.hpp"
+#include "attach.hpp"
 
 namespace resectionlab::physics {
 
@@ -46,11 +46,20 @@ struct PlacedTool {
     Vec3 reaction;
 };
 
+struct PlacedClamp {
+    std::uint64_t id;
+    Anchor a, b;
+    Vec3 centre, axis;
+    double radius, force;
+};
+
 class Grasp final : public Family {
 public:
     explicit Grasp(const Scene& scene) : scene_(scene) {}
     std::string name() const override { return "grasp"; }
-    std::uint32_t version() const override { return 4; }
+    std::uint32_t version() const override { return revision_; }
+    double clamp_pressure_pa(Vec3 at) const;
+    const auto& clamps() const { return clamps_; }
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void before_hands(World&, double) override;
@@ -66,6 +75,10 @@ public:
     std::uint64_t tears() const { return tears_; }
 
 private:
+    std::uint32_t revision_ = 5;
+    std::vector<PlacedClamp> clamps_;
+    void close_devices(World&);
+    bool deploy(World&, int slot, Outcome&);
     void release(World&, int slot, const std::string& reason);
     std::string close(World&, int slot, double previous);
     void suction(World&, int slot);

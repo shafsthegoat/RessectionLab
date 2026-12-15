@@ -519,12 +519,155 @@ void Grasp::suction(World& world, int slot) {
     g = std::move(seal);
 }
 
+// A placed jaw follows the two material points, not the applier. The pressure
+// footprint is the finite cylinder between its opposing circular contact pads.
+double Grasp::clamp_pressure_pa(Vec3 at) const {
+    double pressure = 0.;
+    for (const auto& c : clamps_) {
+        const auto d = at-c.centre;
+        const double half = norm(c.axis);
+        if (half <= 0.) continue;
+        const auto n = unit(c.axis);
+        if (std::abs(dot(d,n)) <= half && norm(cross(d,n)) <= c.radius)
+            pressure += 1.e6*c.force/(M_PI*c.radius*c.radius);
+    }
+    return pressure;
+}
+
+void Grasp::close_devices(World& world) {
+    for (auto it = clamps_.begin(); it != clamps_.end();) {
+        auto& c = *it;
+        const bool keep = c.a.retained(world) && c.b.retained(world);
+        if (keep) {
+            const auto x = c.a.point(world), y = c.b.point(world);
+            c.centre = .5*(x+y);
+            c.axis = .5*(y-x);
+        }
+        for (int i = 0; i < 2; ++i) {
+            const auto& p = i ? c.b : c.a;
+            if (p.region < 0) continue;
+            const auto id = (1LL<<40) + 2*std::int64_t(c.id) + i;
+            if (!keep) world.find<Soft>()->remove(p.region, id);
+            else world.find<Soft>()->set_hold(p.region, {id, world.find<MaterialGrid>()->sample_centre(p.cell,p.sub),
+                c.centre, c.force/std::max(.1, norm(c.axis))});
+        }
+        if (!keep) it = clamps_.erase(it);
+        else ++it;
+    }
+}
+
+bool Grasp::deploy(World& w, int slot, Outcome& o) {
+    auto& h = w.hands().hand[slot];
+    const auto* tool = scene_.instrument(h.instrument);
+    if (!tool || !h.inserted) return false;
+    const auto& params = tool->numbers;
+    const double plate = number(params, "plateStrengthN", 0.), thread = number(params, "threadStrengthN", 0.);
+    const double clamp = number(params, "clipForceN", 0.), pad = number(params, "padRadiusMm", 0.);
+    if (!(plate || thread || clamp || pad)) return false;
+    auto fail = [&](const char* reason) { finish(h,o,reason); return true; };
+    auto placed = [&](const char* kind) { o.effect = kind; finish(h,o,{}); return true; };
+    if (grips_[slot].holding()) return fail("JAWS_OCCUPIED");
+    auto& rigid = *w.find<Rigid>();
+    const auto& grid = *w.find<MaterialGrid>();
+    const auto pose = w.tool_pose(slot);
+    const Vec3 x = pose.position;
+    const double reach = plate ? number(params,"plateReachMm",0.) : thread ? number(params,"biteReachMm",0.) :
+                         clamp ? number(params,"clipRadiusMm",0.) : pad;
+    auto accepts = [&](std::int64_t cell, const char* key) {
+        for (const auto& row : scene_.label_table())
+            if (row.label == grid.label(cell)) return number(row.properties,key,0.) > 0.;
+        return false;
+    };
+    const auto sites = candidates(w,x,reach);
+    if (plate) {
+        Bond bond;
+        double fixed = reach, free = reach;
+        for (const auto& p : sites) if (norm(p.position-x) < fixed && accepts(p.cell,"platePurchase")) {
+            fixed = norm(p.position-x);
+            bond.a = {p.cell,p.sub,-1};
+        }
+        if (bond.a.cell < 0) return fail("NO_FIXED_PURCHASE");
+        for (const auto& [id,b] : rigid.bodies()) {
+            if (b.motion != Motion::Dynamic || b.cells.empty() || rigid.linked(id) ||
+                norm(b.pose.position-x) > b.radius+reach) continue;
+            const auto origin = body_origin(b,grid);
+            for (const auto& [cell,bits] : b.cells) if (accepts(cell,"platePurchase"))
+                for (int s = 0; s < GRID_SAMPLES; ++s) if ((bits >> s) & 1u) {
+                    const double d = norm(global(b.pose,grid.sample_centre(cell,s)-origin)-x);
+                    if (d < free) { free = d; bond.body = id; bond.b = {cell,s,-1}; }
+                }
+        }
+        if (!bond.body) return fail("NO_FREE_PURCHASE");
+        bond.strength = plate;
+        w.find<Attach>()->join(w,bond,x);
+        return placed("fixation");
+    }
+    if (pad) {
+        if (std::none_of(sites.begin(),sites.end(),[&](const auto& s){return norm(s.position-x) <= pad;}))
+            return fail("NO_COVERED_SURFACE");
+        RigidBody b;
+        b.id = 0x60000000;
+        while (rigid.bodies().count(b.id)) ++b.id;
+        const double t = number(params,"padThicknessMm",.4);
+        b.mass = number(params,"padMassKg",1.e-6);
+        b.pose = pose;
+        Solid part;
+        part.kind = SolidKind::Box;
+        part.box.half = {pad,pad,.5*t};
+        b.parts.push_back(part);
+        const double i = b.mass*(4.*pad*pad+t*t)/12.;
+        b.inertia = {{{i,0,0},{0,i,0},{0,0,b.mass*2.*pad*pad/3.}}};
+        b.friction = .5;
+        rigid.add(b);
+        return placed("dressing");
+    }
+    // Find opposed purchases along the jaw axis. For a thread the intervening
+    // gap must be open; for a clip a free edge must be inside the jaws.
+    Anchor ends[2];
+    double best[2] = {reach,reach};
+    const double half = .5*std::min(h.aperture(tool->shape),2.*reach);
+    for (const auto& p : sites) {
+        if (norm(p.position-x) > reach || (thread && p.region < 0) ||
+            !accepts(p.cell,thread ? "threadPurchase" : "clipPurchase")) continue;
+        const Vec3 u = local(pose,p.position);
+        const int side = u.x > 0.;
+        const double d = norm(u-Vec3{(side ? 1 : -1)*half,0,0});
+        if (d < best[side]) {
+            best[side] = d;
+            ends[side] = {p.cell,p.sub,p.region};
+        }
+    }
+    if (ends[0].cell < 0 || ends[1].cell < 0) return fail("NO_OPPOSED_PURCHASE");
+    const Vec3 a = ends[0].point(w), b = ends[1].point(w);
+    const auto sp = scene_.spacing();
+    const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N;
+    if (thread) {
+        const Vec3 mid = .5*(a+b);
+        if (norm(a-b) < 2.*ds || std::any_of(sites.begin(),sites.end(),[&](const auto& p) {
+                return norm(mid-p.position) <= .5*norm(Vec3{sp.x,sp.y,sp.z})/GRID_N + 1e-8;
+            })) return fail("NO_OPEN_MARGIN");
+        Bond bond;
+        bond.a = ends[0]; bond.b = ends[1]; bond.strength = thread;
+        bond.stiffness = number(params,"threadStiffnessNPerMm",.1);
+        bond.slack = .5*norm(a-b);
+        if (bond.slack*bond.stiffness > thread) return fail("THREAD_OVERLOAD");
+        w.find<Attach>()->join(w,bond,mid);
+        return placed("suture");
+    }
+    // A planar surface has just one exposed axis. Require a second exposed
+    // direction on at least one jaw sample (an edge, including a cut edge).
+    if (!ends[0].on_edge(w) && !ends[1].on_edge(w)) return fail("NO_FREE_EDGE");
+    clamps_.push_back({nextId_++,ends[0],ends[1],.5*(a+b),.5*(b-a),reach,clamp});
+    return placed("clip");
+}
+
 void Grasp::after_hands(World& world, double dt) {
     for (int slot : {LEFT, RIGHT}) {
         auto& h = world.hands().hand[slot];
         auto& g = grips_[slot];
         auto* o = control(world, slot);
         const auto aperture = h.aperture(world.tool_shape(slot));
+        if (revision_ >= 5 && o && o->operation == "apply" && deploy(world,slot,*o)) continue;
         if (g.holding() && (!h.inserted || h.instrument != g.instrument ||
                             (g.kind == "jaw" && aperture > g.thickness)))
             release(world, slot, {});
@@ -587,6 +730,7 @@ void Grasp::after_hands(World& world, double dt) {
 }
 
 void Grasp::after_families(World& world, double) {
+    close_devices(world);
     const auto* soft = world.find<Soft>();
     const auto* contact = world.find<Contact>();
     for (auto& p : placed_) {
@@ -665,10 +809,18 @@ void Grasp::save(Writer& w) const {
             w.i64(p.cell); w.u32(p.sub); w.i64(p.region); w.vec3(p.local);
         }
     }
+    if (revision_ >= 5) {
+        w.u64(clamps_.size());
+        for (const auto& c : clamps_) {
+            w.u64(c.id); c.a.save(w); c.b.save(w); w.vec3(c.centre); w.vec3(c.axis); w.f64(c.radius); w.f64(c.force);
+        }
+    }
 }
 
 void Grasp::load(Reader& r, std::uint32_t v) {
-    if (v != version()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grasp version");
+    if (v < 4 || v > 5) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grasp version");
+    revision_ = v;
+    clamps_.clear();
     extracted_.clear();
     for (auto n = r.count(12); n; --n) {
         const auto label = r.u32();
@@ -700,6 +852,15 @@ void Grasp::load(Reader& r, std::uint32_t v) {
                 p.sub < 0 || p.sub >= GRID_SAMPLES || p.region < -1 || (p.region >= 0 &&
                 (!scene_.soft() || static_cast<std::size_t>(p.region) >= scene_.soft()->regions.size())))
                 throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grip point");
+        }
+    }
+    if (v >= 5) {
+        clamps_.resize(r.count(112));
+        for (auto& c : clamps_) {
+            c.id = r.u64(); c.a.load(r,scene_); c.b.load(r,scene_);
+            c.centre = r.vec3(); c.axis = r.vec3(); c.radius = r.f64(); c.force = r.f64();
+            if (!c.id || c.id >= nextId_ || !(c.radius > 0.) || !(c.force > 0.))
+                throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: clamp");
         }
     }
 }

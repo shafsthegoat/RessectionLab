@@ -121,6 +121,124 @@ def test_rigid_follows_then_falls():
     assert w.rigid.state(7)['position'][2] == pytest.approx(p[2] + .5 * G[2] * 1000/40**2)
 
 
+def device(name, **overrides):
+    from types import SimpleNamespace
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+    from resectionlab.surgical_tools import OPERATIVE_TOOLS
+    params = dict(operativeToolProfileV1=PROFILE_INDEX[name], operativeToolAssemblyRevision=2, jawOpeningMm=2.)
+    engine = SimpleNamespace(_operative=True, parameters=lambda slot: params)
+    return {**physics_world._instrument_input(engine, name, OPERATIVE_TOOLS[name]), **overrides}
+
+
+def test_plate_carries_gravity_then_fails_under_load():
+    from test_physics_fluid import box_scene
+    labels = np.zeros((14,14,14), np.uint16)
+    labels[1:6, 1:10, 1:6] = 1
+    labels[7,5,5] = 1
+    tool = device('fixation_driver', plateStrengthN=.001)
+    scene = box_scene(labels, tools=[tool], regions=[dict(id=1, material='bone', platePurchase=1.)])
+    w = native.World(scene, hands(right=(tool['id'], [6.,5.,6.5], DOWN)))
+    cell = int(np.ravel_multi_index((7,5,5), labels.shape))
+    w.rigid.make_body_from_cells(7, [cell], {1: 1200.})
+    assert goal(w,'apply')['outcomes'][0]['effect'] == 'fixation'
+    for _ in range(4):
+        w.tick()
+    assert w.attach.bonds()[0]['loadN'] == pytest.approx(1200.e-9*9.80665, rel=.01)
+    np.testing.assert_allclose(w.rigid.state(7)['position'], [7,5,5], atol=.001)
+    saved = w.snapshot()
+    def overload():
+        w.rigid.load(7, [0.,0.,-.002], [0.]*3)
+        w.tick()
+        assert not w.attach.bonds()
+        w.tick()
+        assert w.rigid.state(7)['position'][2] < 5.
+        return w.digest()
+    expected = overload()
+    w.restore(saved)
+    assert overload() == expected
+
+
+def test_suture_pulls_opposed_margins_and_releases_on_loss():
+    from test_physics_fluid import box_scene
+    labels = np.zeros((16,16,16), np.uint16)
+    labels[:, :, :8] = 1
+    labels[8,:,:] = 0
+    tool = device('needle_driver', threadStrengthN=.12)
+    soft = dict(regions=[dict(name='block', labels=[1], youngPa=[10000.], poissonRatio=.45, prony=[],
+                              cellsPerElement=2, slidingLabels=[])])
+    scene = box_scene(labels, tools=[tool], regions=[dict(id=1, material='coupon', threadPurchase=1.)],
+                      gravity=[0.]*3, soft=soft)
+    w = native.World(scene, hands(right=(tool['id'], [8.,8.,8.], DOWN)))
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.soft.declare('block', [8.,8.,7.], (5.,5.,5.))
+    w.tick()
+    assert goal(w,'apply')['outcomes'][0]['effect'] == 'suture'
+    assert 0 < w.attach.bonds()[0]['loadN'] < .12
+    saved = w.snapshot()
+    w.tick()
+    digest = w.digest()
+    w.restore(saved)
+    w.tick()
+    assert w.digest() == digest
+    for j in (7,8,9):
+        w.grid.clear(int(np.ravel_multi_index((7,j,7), labels.shape)), (1<<64)-1)
+    w.tick()
+    assert not w.attach.bonds()
+    w.restore(saved)
+    # Pull the still intact pieces apart. The loaded thread should break, not pin them.
+    for n, x in enumerate((7., 9.)):
+        w.soft.set_hold('block', n+1, (x,8.,7.25), (x+2.*(x-8.),8.,7.25), 2.)
+    for _ in range(4):
+        w.tick()
+    assert not w.attach.bonds()
+
+
+def test_clip_pressure_on_open_wound_persists_and_stops_when_edge_lost():
+    from test_physics_fluid import box_scene, cut, whole, MMHG
+    shape = (16,16,32)
+    labels = np.zeros(shape, np.uint16)
+    labels[:,:,:8] = 1
+    labels[2:15,8,7] = 2
+    fluid = dict(segments=[dict(id='row', kind=1, calibreMm=.5, lengthMm=2.,
+                                cells=np.flatnonzero(labels == 2))])
+    tool = device('raney_clip_applier')
+    scene = box_scene(labels, tools=[tool], regions=[dict(id=1, material='soft_tissue', clipPurchase=1.),
+                      dict(id=2, material='vessel', vesselWall=1.)], fluid=fluid)
+    q = [2**-.5,2**-.5,0.,0.]
+    w = native.World(scene,hands(right=(tool['id'], [8.,8.,7.9],q)))
+    w.fluid.declare(whole(shape))
+    cut(w,shape)
+    w.tick()
+    assert w.fluid.wounds()[0]['flowMm3PerS'] > 0.
+    assert goal(w,'apply')['outcomes'][0]['effect'] == 'clip'
+    assert w.grasp.clamp_count == 1
+    saved = w.snapshot()
+    w.restore(saved)
+    goal(w,'withdraw')
+    for _ in range(5):
+        w.tick()
+    assert w.fluid.wounds()[0]['flowMm3PerS'] == 0.
+    expected = tool['clipForceN'] * 1e6 / (np.pi * tool['clipRadiusMm']**2)
+    assert w.fluid.wounds()[0]['contactMmHg'] * MMHG == pytest.approx(expected)
+    w.grid.clear(int(np.ravel_multi_index((8,7,7),shape)),(1<<64)-1)
+    w.tick()
+    assert w.grasp.clamp_count == 0
+    assert w.fluid.wounds()[0]['flowMm3PerS'] > 0.
+
+
+def test_dressing_is_a_placed_rigid_body():
+    from test_physics_fluid import cavity_block
+    tool = device('dressing_forceps')
+    _, scene = cavity_block(tools=[tool])
+    w = native.World(scene,hands(right=(tool['id'], [12.,12.,4.1],DOWN)))
+    assert goal(w,'apply')['outcomes'][0]['effect'] == 'dressing'
+    snap = w.snapshot()
+    w.restore(snap)
+    pad = w.rigid.state(0x60000000)
+    assert pad['parts'] == 1 and pad['mass'] == pytest.approx(tool['padMassKg'])
+    assert np.linalg.norm(np.array(pad['position'])-[12.,12.,4.1]) < 2.
+
+
 def test_no_instrument_or_material_names_in_laws():
     path = Path(__file__).parents[1] / 'src/resectionlab/physics/grasp.cpp'
     assert not re.search(r'forceps|frazier|cusa|retractor|bone|scalp|cortex|dura|tumor|soft_tissue', path.read_text(), re.I)

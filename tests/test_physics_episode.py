@@ -816,6 +816,12 @@ def test_native_tray_outcomes(tmp_path):
                 assert reasons == {'NO_TISSUE_IN_CUTTING_REGION'}
             elif name in ('dissector', 'periosteal_elevator'):
                 assert reasons == {'NO_INTERFACE_SWEPT'}
+            elif name in ('needle_driver', 'raney_clip_applier'):
+                assert reasons == {'NO_OPPOSED_PURCHASE'}
+            elif name == 'fixation_driver':
+                assert reasons == {'NO_FIXED_PURCHASE'}
+            elif name == 'dressing_forceps':
+                assert reasons == {'NO_COVERED_SURFACE'}
             elif name == 'irrigation':
                 assert 'liquid' in reasons
             if 'NOT_YET_NATIVE' in reasons:
@@ -837,8 +843,6 @@ def test_native_tray_outcomes(tmp_path):
         assert missing <= {
             'cranial_drill', 'craniotome', 'brain_retractor',
             'frazier_suction', 'bipolar_forceps', 'tumor_forceps', 'bone_flap_holder', 'membrane_forceps',
-            'raney_clip_applier',
-            'dressing_forceps', 'needle_driver', 'fixation_driver',
         }
     finally:
         session.close()

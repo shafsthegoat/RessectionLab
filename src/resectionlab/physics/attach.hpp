@@ -86,11 +86,29 @@ struct AttachReport {
     double ms = 0., adoptMs = 0.;
 };
 
+struct Anchor {
+    std::int64_t cell = -1;
+    int sub = 0, region = -1;
+    void save(Writer&) const;
+    void load(Reader&, const Scene&);
+    Vec3 point(World&) const;
+    bool retained(World&) const;
+    bool on_edge(World&) const;
+};
+
+struct Bond {
+    std::uint32_t id = 0, body = 0;  // body != 0: locked joint to retained anatomy
+    Anchor a, b;
+    double strength = 0., stiffness = 0., slack = 0., load = 0.;
+};
+
 class Attach final : public Family {
 public:
     explicit Attach(std::shared_ptr<const Scene> scene);
     std::string name() const override { return "attach"; }
-    std::uint32_t version() const override { return 2; }   // 2: the ledger's ``entered``
+    std::uint32_t version() const override { return revision_; }
+    void join(World&, Bond, Vec3 pivot);
+    const auto& bonds() const { return bonds_; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void before_hands(World& world, double dt) override;
@@ -110,6 +128,9 @@ public:
     bool adopt(World& world, std::int32_t group, const std::map<std::int64_t, std::uint64_t>& bits);
 
 private:
+    std::uint32_t revision_ = 2, nextBond_ = 0x40000000;
+    std::vector<Bond> bonds_;
+    void tension(World&, Bond&);
     struct Component {
         std::int32_t group = 0;
         std::map<std::int64_t, std::uint64_t> bits;   // ascending cells

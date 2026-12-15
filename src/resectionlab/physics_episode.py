@@ -1125,13 +1125,16 @@ class _Publication:
             if outcome['operation'] == 'exchange':
                 row['toolStateChanged'] = status == 'accepted'
             why = outcome.get('effectReason')
+            if outcome.get('effect') in ('fixation', 'suture', 'clip', 'dressing'):
+                row['placedDevice'] = outcome['effect']
+                row['toolStateChanged'] = True
             if 'tipSample' in outcome:
                 row['readout'] = _tip_readout(self.engine, outcome['tipSample'])
             if why and not removed:
                 row['noRemovalReason'] = why       # a tool with a native law that removed nothing says why
             if outcome['operation'] == 'apply' and not code and not removed and not holding:
-                if 'readout' in row or outcome.get('liquidChanged'):
-                    pass                        # irrigation or suction changed the liquid: an effect, not a missing law
+                if 'readout' in row or 'placedDevice' in row or outcome.get('liquidChanged'):
+                    pass
                 elif why is None:
                     # A tool without a native law: an honest no-effect, never a silent one.
                     code = row['noEffectReason'] = NOT_YET_NATIVE
