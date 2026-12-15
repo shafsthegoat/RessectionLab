@@ -243,6 +243,7 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         p2aRows_ = names.find(",contact-p2a-rows,") != std::string::npos;
+        freshSweep_ = names.find(",contact-fresh-sweep,") != std::string::npos;
     }
 }
 
@@ -454,7 +455,53 @@ std::vector<std::int64_t> Contact::cells_near(const std::vector<std::pair<Vec3, 
 }
 
 std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vector<ToolSolid>& solids,
-                                                    double travel) const {
+                                                    double travel, SweepCover* cover) const {
+    // Long slides can visit essentially the same cells for all 64 chunks. Within one hand's
+    // sweep neither grid nor active region can change. Gather a skin once, then re-test the
+    // exact original distance and solid mask in cell/sub order at *each* chunk.
+    if (cover && !solids.empty() && solids.size() <= 32) {
+        constexpr double skin = .5;
+        const auto& sp = scene_->spacing();
+        const double h = std::min({sp.x, sp.y, sp.z});
+        const auto& inv = scene_->inverse();
+        // cells_near must be a conservative cover for both gathers. The nearest station
+        // is at most stride/2 along the axis; allow .375 voxel for the sample offset
+        // inside its cell. Keep ample roundoff slack below the box's extra voxel.
+        double scale = 0.;
+        for (int i = 0; i < 3; ++i)
+            scale = std::max(scale, norm(Vec3{inv[4*i], inv[4*i+1], inv[4*i+2]}));
+        double radius = 0.;
+        bool reuse = cover->axes.size() == solids.size();
+        for (std::size_t i = 0; i < solids.size(); ++i) {
+            const auto& s = solids[i];
+            radius = std::max(radius, s.radius);
+            if (reuse) {
+                const auto& a = cover->axes[i];
+                // Every point at parameter t moves at most the larger endpoint motion.
+                reuse = a.radius == s.radius && norm(a.a - s.a) < .9 * skin && norm(a.b - s.b) < .9 * skin;
+            }
+        }
+        const double r = radius + SWEEP_CHUNK_MM + skin + params_.stiffToleranceMm + .25;
+        if ((r + .5 * std::max(h, r)) * (scale - 1. / h) < .5) {
+            if (!reuse) {
+                cover->axes = solids;
+                cover->candidates = stiff_samples(world, solids, SWEEP_CHUNK_MM + skin);
+            }
+            std::vector<Sample> out;
+            out.reserve(cover->candidates.size());
+            const double margin = travel + params_.stiffToleranceMm + .25;
+            for (const auto& candidate : cover->candidates) {
+                std::uint32_t mask = 0;
+                for (auto bits = candidate.solids; bits; bits &= bits - 1) {
+                    const auto i = __builtin_ctz(bits);
+                    const auto& s = solids[i];
+                    if (point_segment(candidate.p, s.a, s.b - s.a) <= s.radius + margin) mask |= 1u << i;
+                }
+                if (mask) out.push_back({candidate.p, candidate.cls, mask});
+            }
+            return out;
+        }
+    }
     const auto& grid = *world.find<MaterialGrid>();
     const auto* soft = world.find<Soft>();
     const double margin = travel + params_.stiffToleranceMm + .25;
@@ -1146,6 +1193,7 @@ void Contact::after_hands(World& world, double dt) {
         // The sweep in chunks of at most SWEEP_CHUNK_MM of travel, each with the stiff samples its motion can reach:
         // a command held far ahead of a blocked tool does not gather the material of its whole offset.
         std::vector<Sample> stiff;
+        SweepCover cover;
         Pose cur = from;
         for (int chunk = 0; chunk < 64; ++chunk) {
             const auto solids = tool_solids(shape, cur, aperture);
@@ -1158,7 +1206,9 @@ void Contact::after_hands(World& world, double dt) {
                 goal.quaternion = turn_toward(cur.quaternion, target.quaternion,
                                               angle_between(cur.quaternion, target.quaternion) * f).q;
             }
-            stiff = stiff_samples(world, solids, std::min(travel, SWEEP_CHUNK_MM));
+            // Ordinary one-chunk motions pay no skin cost.
+            stiff = stiff_samples(world, solids, std::min(travel, SWEEP_CHUNK_MM),
+                                  !freshSweep_ && chunk && travel > SWEEP_CHUNK_MM ? &cover : nullptr);
             timing_.stiffSamples += static_cast<std::int64_t>(stiff.size());
             if (same(cur, goal) && stiff.empty() && !otherSolids) break;
             bool stopped = false;

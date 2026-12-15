@@ -197,7 +197,13 @@ private:
     bool any_soft_active(std::int64_t cell, const Soft* soft, const MaterialGrid& grid) const;
     std::vector<std::int64_t> cells_near(const std::vector<std::pair<Vec3, Vec3>>& segments,
                                          const std::vector<double>& radii, const std::array<std::int64_t, 6>* clip) const;
-    std::vector<Sample> stiff_samples(World& world, const std::vector<ToolSolid>& solids, double travel) const;
+    struct SweepCover {
+        std::vector<ToolSolid> axes;
+        std::vector<Sample> candidates;
+    };
+    bool freshSweep_ = false;  // reference: gather the grid again for every chunk
+    std::vector<Sample> stiff_samples(World& world, const std::vector<ToolSolid>& solids, double travel,
+                                      SweepCover* cover = nullptr) const;
     Probe probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
                 const std::vector<ToolSolid>* other) const;
     // Whether no sample lies deeper than ``allowed`` and the other tool is no closer than ``allowedTool`` (early exit).
