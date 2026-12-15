@@ -247,6 +247,7 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         freshSweep_ = names.find(",contact-fresh-sweep,") != std::string::npos;
         fullScan_ = names.find(",contact-full-scan,") != std::string::npos;
         fullAdmissible_ = names.find(",contact-full-admissible,") != std::string::npos;
+        longCover_ = names.find(",contact-long-cover,") != std::string::npos;
     }
 }
 
@@ -1293,9 +1294,11 @@ void Contact::after_hands(World& world, double dt) {
                 goal.quaternion = turn_toward(cur.quaternion, target.quaternion,
                                               angle_between(cur.quaternion, target.quaternion) * f).q;
             }
-            // Ordinary one-chunk motions pay no skin cost.
+            // Ordinary one-chunk motions pay no skin cost. S7: every later chunk of the sweep reads the cover, also
+            // when less than a chunk of travel remains (a tool sliding near its target); its filter is exact for any
+            // travel up to a chunk, so the samples are the same.
             stiff = stiff_samples(world, solids, std::min(travel, SWEEP_CHUNK_MM),
-                                  !freshSweep_ && chunk && travel > SWEEP_CHUNK_MM ? &cover : nullptr);
+                                  !freshSweep_ && chunk && (!longCover_ || travel > SWEEP_CHUNK_MM) ? &cover : nullptr);
             timing_.stiffSamples += static_cast<std::int64_t>(stiff.size());
             if (same(cur, goal) && stiff.empty() && !otherSolids) break;
             bool stopped = false;
