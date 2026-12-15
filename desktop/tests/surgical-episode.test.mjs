@@ -862,6 +862,21 @@ test('A4 first visible response of an exchange: the old tool leaving the view wh
   assert.equal(row.firstVisibleMs,35);
 });
 
+test('A4 first visible response of a placement survives a superseded POSE: the insertion drawn with the next move counts',()=>{
+  const {meter,sender,effect,draw}=nativeMeter('place');
+  effect({movedMm:1});
+  sender.once({slot:'right',kind:'move',pose:{position:[0,0,3],quaternion:[0,0,0,1]}},10);
+  draw(2,2,{inserted:true,position:[0,0,2]},{visible:true});
+  const row=meter.summary().commandEvidence.find(c=>c.seq===1);
+  assert.equal(row.ms,null,'A3 window: the drawn POSE belongs to the next command');
+  assert.equal(row.firstVisibleMs,60);
+  const away=nativeMeter('place');
+  away.effect({movedMm:1});
+  away.sender.once({slot:'right',kind:'withdraw'},10);
+  away.draw(2,2,{inserted:false,position:[0,0,2]},{visible:true});
+  assert.equal(away.meter.summary().commandEvidence.find(c=>c.seq===1).firstVisibleMs,null,'a later withdrawal ends what the placement can claim');
+});
+
 test('native exchange waits through placement until the correct instrument mesh is visible',()=>{
   const {meter,sender,effect,draw}=nativeMeter('exchange',{instrument:'frazier_suction'});
   effect({toolStateChanged:true});

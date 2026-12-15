@@ -2768,13 +2768,16 @@ export class VolumeRenderer {
     const group=this.surgicalSlots?.get(name)?.group;
     if(!group?.visible)return false;
     const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
-    const v=new THREE.Vector3();
+    const v=new THREE.Vector3(),sphere=new THREE.Sphere();
     let seen=false;
     group.updateWorldMatrix(true,true);
     group.traverseVisible(object=>{
       if(seen||!(object instanceof THREE.Mesh))return;
       const position=object.geometry?.getAttribute('position') as THREE.BufferAttribute|undefined;
       if(!position)return;
+      // A mesh whose bounding sphere misses the view has no vertex in it: skip its vertices.
+      if(!object.geometry.boundingSphere)object.geometry.computeBoundingSphere();
+      if(object.geometry.boundingSphere&&!frustum.intersectsSphere(sphere.copy(object.geometry.boundingSphere).applyMatrix4(object.matrixWorld)))return;
       for(let i=0;i<position.count&&!seen;i++)if(frustum.containsPoint(v.fromBufferAttribute(position,i).applyMatrix4(object.matrixWorld)))seen=true;
     });
     return seen;

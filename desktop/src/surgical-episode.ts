@@ -488,10 +488,15 @@ export class EpisodeResponseMeter {
         const firstVisibleSearch=(poseEffect:EpisodeInputEffect|undefined,exchange:boolean,until:number|undefined)=>{
           const seen=(slotState:EpisodeFrameSlot|undefined)=>slotState?.visible===true||slotState?.inView===true;
           const firstPoseEffect=poseEffect;
+          const insertionUntil=orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&['place','withdraw','exchange'].includes(x.goal?.kind??''))?.seq;
           return fenced.find((f,i)=>{
               const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
               if(f.at<s.at||f.poseRevision<(firstPoseEffect?.revision??0)||!pose||!hand||!sample)return false;
-              const persisted=pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(until??Infinity)&&
+              // An insertion or withdrawal stays drawn through the later moves of the hand: when a held POSE was superseded before it could
+              // be drawn (presentation rule), the first frame showing the changed insertion carries a later command's pose.
+              const insertion=(kind==='place'||kind==='withdraw')&&!!before&&sample.inserted!==before.inserted&&sample.inserted===(kind==='place')&&
+                pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(insertionUntil??Infinity);
+              const persisted=insertion||pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(until??Infinity)&&
                 (exchange||engineEffects.some(e=>e.acceptedHand&&e.revision!=null&&e.revision<=f.poseRevision&&sameHand(e.acceptedHand,sample)));
               if(!persisted&&!inWindow(pose))return false;
               if(toolMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted)return false;

@@ -8711,6 +8711,81 @@ inserted. Both are drawing facts, not delivery delays: drawing parked tools in t
 an approach path and framing that keep the tool in view, are decisions for the owner. This unit did not
 change either.
 
+**Five-minute confirmations.** Hidden sessions, recorded native episodes, 300 s, steps a–j and x, the same native
+build at both sizes (`_physics_cpp` SHA-256 `d3c9fce86f1b3292e8fb2cc7b8baa1c2c249426bdf49bd93196b0e9d89232d65`)
+and the presentation rule. Each column uses its heading's load and swap. Loads at or above 3 are indicative. Neither
+session is the owner's quiet ten-minute qualification.
+
+| Gate or diagnostic | 1440 × 900, load 2.56 → 2.79, swap 1925 MiB | 1050 × 720, load 1.99 → 3.16, swap 1925 MiB |
+| --- | --- | --- |
+| Programme | NOT MEASURED: a–j and x ran, but only 2 of 3 Resets fit in 305.6 s | PASS, 3 of 3 Resets, 307.4 s |
+| Tick/s, session and worst 10 s | FAIL 40.00 / 37.13 | FAIL 40.05 / 35.85 |
+| Backlog | not growing (slope −0.02 ticks/min; NOT MEASURED with the programme) | PASS +0.07 |
+| Fenced FPS, session and worst 10 s | FAIL 39.67 / 28.9 | PASS 46.32 / 33.8 |
+| First visible, matched, p50 / p95 / max ms | FAIL 189, 152.2 / 630.1 / 1038.6 | FAIL 177, 106.7 / 630.1 / 2557.2 |
+| A3 tip in view, matched, p50 / p95 / max ms | FAIL 189, 153.0 / 638.3 / 2609.2 | FAIL 173, 110.1 / 711.1 / 3217.8 |
+| Unexplained (first visible / A3 meter), lost | FAIL 17 / 17, 0 | FAIL 15 / 18, 0 |
+| Original stale flag / fenced | FAIL 886 / 11717 | FAIL 910 / 13737 |
+| Wall older than POSE / compared | **0 / 11717** | **0 / 13737** |
+| Held frames, hold wait p50 / p95 / max ms | 7140 of 11858, 58.1 / 273.0 / 1319.5 | 6474 of 13893, 45.1 / 152.3 / 638.6 |
+| Memory slope, renderer MiB/min | FAIL +36.95 | FAIL +195.66 |
+| Removal, hold, liquid kept on return | PASS | PASS |
+| Cut adds removal | PASS | FAIL 4755 → 4755 |
+| Resets, slowest settled ms | PASS 2, 933 | PASS 3, 985 |
+
+The renderer footprint samples move up and down by up to 900 MiB (1050: 1,604 at 18 s, 3,000 at 178 s,
+2,336 at 219 s, 2,470 at 319 s). This is not a monotonic climb, but the gate FAILs. A3 measured −40 and −38
+MiB/min. This unit did not isolate whether the held POSE copies or the meter contribute. First visible by class,
+p50 / p95 / max ms (hold is the receipt-to-install span of the drawn POSE):
+
+| Class | 1440 × 900 | 1050 × 720 |
+| --- | --- | --- |
+| move | 97: 120.7 / 331.2 / 803.3 (hold 31.0 / 81.5) | 90: 89.7 / 562.3 / 2122.6 (hold 19.6 / 48.8) |
+| cut | 35: 265.2 / 421.1 / 537.4 | 30: 195.2 / 347.7 / 536.0 |
+| exchange | 15: 630.1 / 1038.6 | 13: 604.3 / 2557.2 |
+| place | 14: 80.5 / 155.2 | 14: 76.2 / 131.9 |
+| withdraw | 22: 89.3 / 181.9 / 215.8 | 23: 88.8 / 267.1 / 335.1 |
+| hold, grasp | 3: 155.0 / 183.6; 1: 170.4 | 2: 72.3 / 87.3; 2: 151.7 / 246.9 |
+| irrigate | 2: 122.0 / 154.3 | 2: 97.3 / 119.0 |
+
+**Unexplained inputs, classified from the session records** (`testcases/outputs/sandbox-20261214/a4/tools/unexplained.py`):
+
+| Cause | 1440 | 1050 | Fixed |
+| --- | --- | --- | --- |
+| Placement drawn inserted and visible 102–218 ms after the input. The frame carries the next move's POSE because the move was sent 4–68 ms later and the placement's own held POSE was superseded before it could be drawn. | 7 | 7 | Meter, after the confirmations: an insertion or withdrawal persists through later moves until the next place, withdraw or exchange of that hand (test `A4 first visible response of a placement survives a superseded POSE`). Two of the 14 were drawn with the tool wholly out of view and stay unexplained. |
+| Move accepted with 0 mm, no rotation and no reason | 3 | 0 | No. The native outcome needs a no-effect reason. This is a command-mapping hunk owned by the other unit. |
+| Accepted motion below the meter's 0.001 mm toward the target (apply 0.00002–0.0003 mm, moves 0.04–0.08 mm away from the target direction) | 4 | 2 | No. Nothing visible changed, and the engine gave no reason. |
+| A goal replaced by the hand's next goal within 0–19 ms, before its POSE could be drawn | 2 | 3 | No. |
+| Released or withdrawn tool parked and hidden (`hidden mesh`) | 1 | 3 | No. Parked tools are hidden in the surgeon view. Drawing them is the owner's decision. |
+
+**Replays.** Every recorded episode replayed (`scripts/native_tick_trace.py --replay`, the frozen build above)
+to its recorded digest, with no rebaseline. Replay loads were 2.61 → 3.59 and 2.53 → 3.33, with swap at 1925 MiB.
+
+| Size | Ticks | Digest |
+| --- | --- | --- |
+| 1440 | 4758 | `sha256:df879e00f4b2e4b0bc1957e30b557c5ee8844c8bfe70e096047d8fa052106512` |
+| 1440 | 3957 | `sha256:de6faaa1033ff1bd840b95af897aa7472e09dbaaf2494b8a36a94b1e9906bf59` |
+| 1440 | 8 | `sha256:324d5eb9549715325cf75ef0847653e4788cb4c4fe5d08d9cd85418e1cd9d50a` |
+| 1440 | 3065 | `sha256:273c817012ed01c6083138c72b26f644f043cb30184a587bd776976ca5ca6acf` |
+| 1050 | 6073 | `sha256:c6900f40eac56d8fbd5f61bd121d1580ea8da97c98b43c6f25832602077b1c4d` |
+| 1050 | 1 | `sha256:393d9de0a8763e4fc15cf7c28786ae4fb6f3c84a4b964ef13d109449b24899d6` |
+| 1050 | 8 | `sha256:324d5eb9549715325cf75ef0847653e4788cb4c4fe5d08d9cd85418e1cd9d50a` |
+| 1050 | 4538 | `sha256:9567089a9850bb968c74adf9ab2aa5b7bc069eb8c2747c5a4a0050b5b4430e00` |
+| 1050 | 1205 | `sha256:c749bb66a6a25d61295e9979286e4d009045ce9505cf36f6a3a7cf94ebff8984` |
+
+Runs, recordings, the frozen build, replays and methods are under the drive's `qc/sandbox-20261214/a4/`,
+verified by checksum. The pointers and summaries are in `testcases/outputs/sandbox-20261214/a4/`.
+
+**What still fails and why.** The input gate fails at both sizes. Its p95 comes from three causes, none of
+them the fixed path. First, the left tool approaches from above wholly outside the view volume for up to
+1.8 s, and the meter counts it only once some vertex is in view. Second, an exchanged tool stays parked and
+hidden until the hand inserts it, 0.6–2.6 s later. Third, the presentation rule holds a POSE for the FIELD
+of its tick: the median wait is 45–58 ms and the p95 is 152–273 ms. Each FIELD's view install takes 32 ms of
+main thread before its frame and fence. A cut's first visible response still includes 34 ms of worker build
+and 41 ms of install. A move with nothing else happening meets the target. The original stale flag still
+counts frames in which a newer FIELD waits behind the build. No presented frame drew a pose newer than its
+geometry.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then
