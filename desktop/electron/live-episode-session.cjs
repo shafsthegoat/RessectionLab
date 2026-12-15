@@ -937,8 +937,8 @@ function installSessionRecorder(latency = false) {
       aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
     return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
       ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, cutDisplay: summary.cutDisplay, fields: l.fields,
-        commands: summary.commandEvidence.map(({seq, inputAt, sentAt, kind, classificationEvidence, engineEffects}) =>
-          ({seq, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0]})),
+        commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
+          ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
         native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
       poses: l.poses.length, behindPoses: l.poses.filter(p => p.behind).length,
       rates: l.rates.map(r => ({at: r.at, ticksPerSecond: r.ticksPerSecond, simulatedOverWall: r.simulatedOverWall, behindTicks: r.behindTicks,

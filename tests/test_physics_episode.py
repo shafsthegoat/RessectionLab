@@ -426,6 +426,24 @@ def _deliver(consumer, frames):
     return revision
 
 
+def test_native_field_latency_times_the_actual_sections_without_altering_their_payload():
+    publication = physics_world.module().Publication()
+    out, frames = _publication(NativeFields())
+    publication.replace('deformation', 'f64', np.array([4]), np.array([[1., 2., 3.]]), 1)
+    publication.replace('materialBoundaryV1', 'u32', np.array([7]), np.ones((1, 35), dtype='<u4'), 1)
+    assert out.ingest(publication.take(), 1)
+    out._send_fields(1)
+    out.owner._measure_latency = True
+    out.owner.clock = time.perf_counter
+    out.timings.append({'revision': 1})
+    out._send_fields(1)
+    fields = out.timings[-1]['fields']
+    assert set(fields) == {'deformation', 'materialBoundaryV1'}
+    assert all(r['encodeMs'] >= 0 and r['bytes'] > 0 and r['rows'] == 1 for r in fields.values())
+    result = [data[stream.parse_header(data)[1]:] for kind, data in frames]
+    assert len(result) == 2 and result[0] == result[1]
+
+
 def test_native_cut_supersedes_an_unacknowledged_field_with_a_complete_sample():
     publication = physics_world.module().Publication()
     out, frames = _publication(NativeFields())

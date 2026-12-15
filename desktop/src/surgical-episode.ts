@@ -372,7 +372,11 @@ export class EpisodeResponseMeter {
   }
   /** The first applied FIELD covering a cut can precede the FIELD of the settled frame by seconds. */
   latencyTrace(){
-    return {inputs:Object.fromEntries(this.inputTiming),wall:this.wallApplied.map(sample=>({...sample,
+    const completed=this.fences.flatMap(({serial,at})=>{
+      const f=this.frames.get(serial);
+      return f?[{serial,...f,fenceAt:at,inputSeq:this.poses.get(f.poseRevision)?.pose.inputSeq}]:[];
+    });
+    return {completed,receipts:[...this.fieldTiming],inputs:Object.fromEntries(this.inputTiming),wall:this.wallApplied.map(sample=>({...sample,
       ...this.fieldTiming.get(sample.fieldRevision)}))};
   }
   private latency(s:SentCommand,firstIntentAt:number,f:MeterFrame&{fenceAt:number},effect:PhysicalEffect,revision:number){

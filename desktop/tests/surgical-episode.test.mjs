@@ -419,15 +419,16 @@ test('a run: goals and acknowledgements to the mailbox, views from applied field
 });
 
 function episodeFixture(baseExtra={}){
-  const posted=[],outcomes=[],views=[];
+  const posted=[],outcomes=[],views=[],consumed=[];
   let event,stream,finish;
   const base={stateId:'s0',removed:[],slots:{right:{instrument:'cusa',active:true,inserted:true,position:[0,0,0],quaternion:[0,0,0,1]}},...baseExtra};
   const api={surgicalEpisode:()=>new Promise(resolve=>{finish=resolve;}),
     episodeInput:async args=>{posted.push(args);return {episodeId:args.episodeId,accepted:true,inputSeq:posted.length};},
+    episodeFieldConsumed:async args=>{consumed.push(args.revision);return true;},
     onEvent:cb=>{event=cb;return()=>{};},onStream:cb=>{stream=cb;return()=>{};}};
   const run=new EpisodeRun({api,base,id:'episode-t',onView:view=>views.push(view),onPose:()=>{},onGoal:e=>outcomes.push(e)});
   const done=run.run('case','s0','branch');
-  return {run,posted,outcomes,views,field:frame=>stream(frame),
+  return {run,posted,outcomes,views,consumed,field:frame=>stream(frame),
     event:live=>event({id:'episode-t',event:'live',live}),
     pose:(revision,seq,flags=2,instrument='cusa',position=[0,0,0])=>stream(poseFrame(revision,seq,position,revision/40,{flags,instrument})),
     goal:(revision,setSeq,goal,status='done',outcomeClass='accepted')=>event({id:'episode-t',event:'live',live:
@@ -674,6 +675,21 @@ test('after pause and stop the run refuses new commands: nothing is sent to a fi
   await f.stop();
   assert.equal(f.run.pause(),null);
   assert.equal(f.run.resume(),null);
+});
+
+test('native Reset between delivery and scheduled flush releases the FIELD and abandons further display',async()=>{
+  const f=episodeFixture();
+  try{
+    f.event({kind:'started',engine:'native'});
+    f.field(fieldFrame(1,0,[removedRecord(1,{full:[3]})]));
+    f.run.detach();
+    f.run.stop('Reset');
+    f.field(fieldFrame(2,0,[removedRecord(2,{full:[4]})]));
+    await new Promise(r=>setTimeout(r,0));
+    assert.deepEqual(f.consumed,[1,2]);
+    assert.equal(f.posted.find(row=>row.command==='stopEpisode').discardDisplay,true);
+    assert.equal(f.views.length,0);
+  }finally{await f.stop();}
 });
 
 test('a detached run (a reset is installing another state) acknowledges FIELD frames and applies nothing',async()=>{

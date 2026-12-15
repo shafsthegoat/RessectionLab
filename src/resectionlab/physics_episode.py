@@ -1084,9 +1084,10 @@ class _Publication:
         if owner._measure_latency:
             started = owner.clock()
         sizes = {} if owner._measure_latency else None
-        base, records = publisher.records(revision)
+        encode_ms = {} if sizes is not None else None
+        base, records = publisher.records(revision, encode_ms=encode_ms)
         revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
-        payload = _field_payload(revision, base, records, revisions, final, sizes)
+        payload = _field_payload(revision, base, records, revisions, final, sizes, encode_ms)
         published_ms = time.time() * 1000. if owner._measure_latency else None
         data = stream.frame(stream.FIELD, owner.episode_id, revision, revision, self.input_seq, payload,
                             published_epoch_ms=published_ms)
@@ -1095,7 +1096,9 @@ class _Publication:
                 self.timings.append({'revision': revision, 'final': True})
             self.timings[-1].update(fieldMs=(owner.clock() - started) * 1000., fieldBytes=len(data), base=base,
                                     fieldPublishedEpochMs=published_ms,
-                                    fields={stream.TYPED[r['field']][0]: _section_cost(r, sizes) for r in records})
+                                    fields={stream.TYPED[r['field']][0]: dict(_section_cost(r, sizes),
+                                                                             encodeMs=encode_ms[r['field']])
+                                            for r in records})
         if self.emit_binary is not None:
             self.emit_binary(stream.FIELD, data)
         self.stats['fieldBytes'] += len(data)
@@ -1305,6 +1308,7 @@ def _equal(a, b):
             and a[1].tobytes() == b[1].tobytes())
 
 
-def _field_payload(revision, base, records, revisions, final, sizes):
+def _field_payload(revision, base, records, revisions, final, sizes, encode_ms=None):
     from .surgical_live_loop import episode_field_payload
-    return episode_field_payload(revision, base, records, field_revisions=revisions, final=final, record_bytes=sizes)
+    return episode_field_payload(revision, base, records, field_revisions=revisions, final=final, record_bytes=sizes,
+                                 encode_ms=encode_ms)

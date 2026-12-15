@@ -237,6 +237,8 @@ export class EpisodeRun {
   /** Stop showing this run (a reset or an ended session is installing another state): its frames are acknowledged and dropped. */
   detach(){
     this.discarded=true;
+    // A scheduled flush exits early once discarded. Release the delivery it would have consumed.
+    if(this.pendingField)this.fieldConsumed(this.pendingField);
     this.pendingField=null;
     this.fieldsView={};
   }
@@ -315,7 +317,8 @@ export class EpisodeRun {
   private dispatch(command:EpisodeCommand,entry:SentCommand){
     const {command:name,...payload}=command;
     entry.dispatchedAt=performance.now();
-    void this.api.episodeInput({episodeId:this.id,command:name,...payload}).then(receipt=>{
+    const discardDisplay=name==='stopEpisode'&&this.discarded&&this.log.started?.engine==='native';
+    void this.api.episodeInput({episodeId:this.id,command:name,...payload,...(discardDisplay?{discardDisplay:true}:{})}).then(receipt=>{
       const seq=sequence(receipt?.inputSeq);
       if(receipt?.episodeId===this.id&&receipt.accepted&&seq!==null){
         this.sender.numbered(entry,seq);
@@ -571,7 +574,11 @@ export class EpisodeRun {
         }
         Object.assign(this.fieldsRevisions,message.fieldRevisions);
         Object.assign(this.fieldsView,overlay);
-        if(this.log.started.engine==='native')this.deriveNativeRecords(sampled,taken.revision);
+        if(this.log.started.engine==='native'){
+          const derivedAt=performance.now();
+          this.deriveNativeRecords(sampled,taken.revision);
+          measureEpisodeField('native-liquid-record',derivedAt,{episodeId:this.id,revision:taken.revision});
+        }
         if(this.measure){
           this.log.fields.push({revision:taken.revision,base:message.base,at:started,applyMs:performance.now()-started,changed:taken.changed,skipped:0});
           this.meter.appliedField(taken.revision,performance.now(),this.consumer.buffers.get(FIELD_MATERIAL_WALL)?.revision);

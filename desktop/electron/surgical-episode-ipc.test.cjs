@@ -102,3 +102,26 @@ test('FIELD IPC holds only the outstanding and newest waiting delivery, retainin
   await f.done;
   assert.equal(f.sent.at(-1).frame.kind,'end');
 });
+
+test('only a native owner discarding the display can bypass an outstanding FIELD on stop',async()=>{
+  for(const native of [true,false]){
+    const f=fixture();
+    f.ipc.event({id:'ep',op:'surgicalEpisode',event:'live',live:{kind:'started',engine:native?'native':'python'}});
+    f.ipc.frame({loopId:'ep',seq:1,kind:'field'});
+    f.ipc.frame({loopId:'ep',seq:2,kind:'field'});
+    const stop={episodeId:'ep',command:'stopEpisode',reason:'Reset',discardDisplay:true};
+    assert.equal((await f.ipc.input({},stop)).accepted,false);
+    await f.ipc.input(f.owner,stop);
+    assert.equal('discardDisplay' in f.inputs.at(-1).args,false);
+    f.ipc.frame({loopId:'ep',seq:3,kind:'field'});
+    f.ipc.frame({loopId:'ep',seq:4,kind:'end'});
+    f.finish();
+    if(!native){
+      assert.equal(f.ipc.consumed(f.owner,'ep',1),true);
+      assert.equal(f.ipc.consumed(f.owner,'ep',3),true);
+    }
+    await f.done;
+    assert.deepEqual(f.sent.filter(x=>x.frame.kind==='field').map(x=>x.frame.seq),native?[1]:[1,3]);
+    assert.equal(f.sent.at(-1).frame.kind,'end');
+  }
+});

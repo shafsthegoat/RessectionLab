@@ -481,7 +481,19 @@ if (saveReopen) {
   dialog.showOpenDialog = async () => ({canceled: false, filePaths: [savePath]});
 }
 
+const relay = [];
 app.on('browser-window-created', (_, win) => {
+  if (sessionMode && process.env.RESSECTIONLAB_EPISODE_LATENCY === '1') {
+    const wc = win.webContents, send = wc.send.bind(wc);
+    wc.send = (channel, frame, ...args) => {
+      if (channel !== 'research:stream') return send(channel, frame, ...args);
+      const start = wall();
+      const result = send(channel, frame, ...args);
+      relay.push({episodeId: frame.loopId, revision: frame.seq, kind: frame.kind, bytes: frame.bytes.byteLength,
+        at: start, queueMs: start - frame.mainReceivedEpochMs, sendMs: wall() - start});
+      return result;
+    };
+  }
   if (episodeMode) {
     const wc = win.webContents, send = wc.send.bind(wc);
     report.episodeGoalDiagnostics = [];
@@ -508,9 +520,9 @@ app.on('browser-window-created', (_, win) => {
       e.getAttribute('aria-label')===${q(name)}||(e.matches('button,summary')&&(e.textContent.trim()===${q(name)}
       ||e.querySelector('strong')?.textContent.trim()===${q(name)})))`;
     const send = (method, payload) => wc.debugger.sendCommand('Input.' + method, payload);
-    const startCpuProfile = async () => {
+    const startCpuProfile = async (interval = 500) => {
       await wc.debugger.sendCommand('Profiler.enable');
-      await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 500});
+      await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval});
       await wc.debugger.sendCommand('Profiler.start');
     };
     const saveCpuProfile = async name => {
@@ -1866,6 +1878,10 @@ app.on('browser-window-created', (_, win) => {
             })();
           }
           const slim = ({rawTrace, ...rest}) => rest;
+          if (cpuProfile) {
+            await startCpuProfile(4000);
+            report.profile = {startedRenderer: await js('performance.now()')};
+          }
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord,
@@ -1877,7 +1893,9 @@ app.on('browser-window-created', (_, win) => {
             report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0, intervalMs: video.intervalMs,
               missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
           }
+          if (cpuProfile) Object.assign(report.profile, {stoppedRenderer: await js('performance.now()'), file: await saveCpuProfile('session')});
           const {rawTrace} = report.sandboxSession;
+          if (rawTrace?.latency) rawTrace.latency.relay = relay;
           delete report.sandboxSession.rawTrace;
           if (rawTrace) fs.writeFileSync(path.join(output, 'session-trace.json'), JSON.stringify(rawTrace));
           // What `scripts/live_tick_profile.py --recorded` reads (G4d): the terminal summary of the episode, with its control trace

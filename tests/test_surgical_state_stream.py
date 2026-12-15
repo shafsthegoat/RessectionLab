@@ -188,7 +188,9 @@ def test_field_records_round_trip_pial_rows_and_typed_fields():
             'viewToken': 'a'}
     header, sections = stream.decode_field(encoder.payload(full, seq=1, skipped=0, build_ms=1.))
     assert header['full'] and {r['op'] for r in sections[stream.RECORD]} == {stream.FULL}
-    assert {r['field'] for r in sections[stream.RECORD]} == set(stream.BY_NAME.values())
+    # The six native-only families have their own round trip in test_physics_episode.py.
+    assert {r['field'] for r in sections[stream.RECORD]} == {
+        stream.PIAL_POSITIONS, stream.REMOVED_CELLS, stream.MOVED_PAIRS, stream.DEFORMATION_ROWS, stream.FLUID_CELLS}
     assert 'removed' not in sections[stream.REPLY_JSON]['view']  # bulk fields travel only as typed records
     reply, held = stream.wire_reply(sections)
     assert canonical(reply['view']) == canonical(json.loads(json.dumps(full['view'])))

@@ -2306,8 +2306,11 @@ export class VolumeRenderer {
       const bodySources=new Set(Object.values(view.operativeExposureV1.bodies).flatMap(body=>body.cells));
       motion={...view,moved:view.moved.filter(([source])=>!bodySources.has(source))};
     }
+    const fieldStart=performance.now();
     const field=owner&&motion&&!motion.planarBladeManeuver&&(motion.moved.length||Object.keys(motion.deformation??{}).length)
       ?new AcceptedSurfaceMotion(motion,owner):null;
+    if(view?.nativeWorldV1)measureEpisodeField('accepted-field-build',fieldStart,
+      {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision,rows:field?.cells.size});
     for(const layer of this.volume?.compartments??[]){
       const pair=this.surfaceGeometry?.get(layer.name);if(!pair)continue;
       const mesh=this.surfaces.get(layer.name),signal=mesh?.userData.corticalSignalEnabled;
@@ -2562,10 +2565,12 @@ export class VolumeRenderer {
       const effects=surgicalEffectGroup(effectsOutsideExposure(view),!!interaction.preview,interaction.outcome);
       const previousField=this.fieldOptics;
       try{
+        const floorStart=performance.now();
         this.fieldOptics=interaction.preview?null:this.fieldResources().update(
           view,this.volume?.caseHash,this.scenarioAudit,
           !this.scenarioAudit&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
           !this.scenarioAudit?this.wetCoatFloor():undefined);
+        if(traceInstall)measureEpisodeField('liquid-surface-and-floor',floorStart,fieldScope);
       }catch(error){disposeObject(effects);throw error;}
       previousField?.group.removeFromParent();
       if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}

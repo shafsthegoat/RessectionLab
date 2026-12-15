@@ -229,7 +229,7 @@ export interface BandSurface {
     depthQueries: number; carvedSamples: number;
     /** Drawn pia (source mesh vertices in the band) against the engine's lattice pia (piecewise-linear phi_pia), mm. */
     piaVsField: {n: number; p50: number | null; p95: number | null; max: number | null};
-    ms: {lattice: number; wall: number; pia: number; weld: number; total: number; march?: number; compact?: number; tissue?: number};
+    ms: {lattice: number; wall: number; pia: number; weld: number; head?: number; total: number; march?: number; compact?: number; tissue?: number};
     /** Entries the incremental builder reused or recomputed (absent for the reference build). */
     reuse?: {cubes: [number, number]; edges: [number, number]; faces: [number, number]; tissue?: [number, number]}};
 }

@@ -7628,6 +7628,54 @@ desktop's *renderer did not consume an episode FIELD*), no hold formed (the retr
 load 8.9), input p95 727 ms, resets 0.9 to 1.1 s, g failed as in N2. What remains above budget: cutting ticks (3–4 contact rounds, the
 soft solve 9–14 ms with the suction tube or the CUSA's 1,000–2,000 unmerged rows) and the first seconds of a placed hold.
 
+##### Native frame delivery, A2 (December 14)
+
+With `RESSECTIONLAB_EPISODE_LATENCY=1`, the [stream record](episode-stream-contract.md#preparation-and-reader-backpressure)
+now separates record encoding, queue wait, binary writes, Electron relay, renderer receipt and fence.
+Add `--cpu-profile` to a hidden Sandbox session to save `profile-session.cpuprofile` at a 4 ms sampling interval.
+The renderer time at profile start is in `live.json` under `profile.startedRenderer`. Garbage collection
+estimates below use sampled time. Long tasks and stage spans overlap.
+
+In S5's first 1440 × 900 Reset the renderer did not consume a FIELD. Electron's delivery timeout is
+5,000 ms. The renderer's detach cleared a pending FIELD before its scheduled flush, and the flush then
+returned without releasing it. This prevented sending the terminal FIELD and END while the renderer
+waited for the episode result. The regression test delivers a FIELD, detaches before that task, then
+delivers another. Only the second was released before the repair. A native owner discarding its display
+now also releases queued and in-flight deliveries in main. END, JSON outcomes and the stop result
+still drain. The historic trace lacks the discarded sequence and cannot apportion the remaining
+4.1 s of that Reset.
+
+**Before the display changes**
+
+The hidden 1440 × 900 baseline exercised a–g and x (120 s requested, 129.5 active, no Reset).
+Indicative after three retries, load 5.61, swap 3,839 MiB. The engine was native. The fluid and
+return steps failed. Of 110 inputs, 30 matched, 50 were unexplained and none lost. Slow intervals
+are the union of the slowest 5% of matches, two removals at 311 and 324 ms. The first two columns
+are the lowest FPS and most stale ten seconds. Times below are p95 ms unless marked otherwise.
+
+| Stage | Hold 30–40 s | Hold 20–30 s | Slow inputs |
+| --- | ---: | ---: | ---: |
+| Fenced fps / stale frames | 25.7 / 89 | 32.7 / 279 | — |
+| Tick / publisher ingest / FIELD encode | 113.6 / 10.5 / 6.9 | 97.8 / 5.6 / 4.9 | 68.4 / 3.4 / 11.3 |
+| Deformation / wall / pia encode | 2.83 / 5.87 / 0.13 | 2.44 / 2.58 / 0.08 | 3.90 / 6.81 / 0.23 |
+| Deformation / wall / pia bytes | 519816 / 40368 / 33456 | 490752 / 16328 / 36784 | 303488 / 15176 / 41888 |
+| Writer depth / wait / write | 3 / 136 / 3.98 | 0 / 2.09 / 2.00 | 0 / 0.32 / 1.36 |
+| Relay wait / synchronous send | 0.01 / 0.23 | 9.68 / 0.22 | 22.64 / 0.25 |
+| FIELD flush / deformation overlay / wall merge | 6.2 / 2.9 / 1.2 | 6.5 / 3.4 / 0.7 | 5.2 / 2.6 / 1.7 |
+| Install / accepted surfaces (field build) | 70.1 / 31.4 (15.2) | 56.1 / 25.4 (13.5) | 62.9 / 18.4 (9.6) |
+| Native deformation / sheets / cavity | 7.0 / 17.7 / 3.9 | 5.1 / 15.3 / 6.2 | 3.2 / 14.8 / 9.0 |
+| Band worker / wall / weld / pia | 69.7 / 48 / 0 / 0 | 37.9 / 24.5 / 1.1 / 6.7 | 35.9 / 14.2 / 1.1 / 6.8 |
+| Frame CPU / submit to fence | 8.6 / 109.4 | 6.8 / 60.5 | 71.9 / 59.1 |
+| Long tasks (overlap install) / sampled GC ms total | 32 (18) / 174 | 24 (23) / 236 | 2 (2) / 5 |
+
+Across the run 54 ticks skipped publication, 2,509 FIELD ticks coalesced, 1,311 FIELDs were
+relayed and 232 band and 834 pose builds applied, none rejected as stale. No head cut rebuild
+was observed. Body transport, films and liquid surface/floor took 0.3, 0.8 and 0.1 ms p95.
+Record decode was 0.1 ms p95. The writer peaked at depth 19 and a 1,272 ms write.
+For the two slow inputs, mailbox to tick took 58–100 ms, tick 30–68, effect to FIELD 6–143,
+FIELD to apply 2–8, ready to frame start 74–77, frame CPU 5 and fence 10–12.
+The last two rows of the table cover all frames/tasks during those waits, including unrelated work.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

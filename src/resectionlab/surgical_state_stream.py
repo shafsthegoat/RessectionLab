@@ -687,17 +687,19 @@ class StreamWriter:
     def __init__(self, fd, *, clock=time.perf_counter):
         self.fd, self.clock = fd, clock
         self._queue = queue.SimpleQueue()
+        self._trace = os.environ.get('RESSECTIONLAB_EPISODE_LATENCY') == '1'
         self.stats = []
         self.failure = None
         self._thread = threading.Thread(target=self._run, name='resection-stream-writer', daemon=True)
         self._thread.start()
 
     def put(self, kind, job, on_written=None):
-        self._queue.put((kind, job, on_written))
+        sample = (self.clock(), self._queue.qsize()) if self._trace else None
+        self._queue.put((kind, job, on_written, sample))
 
     def flush(self, timeout=30.):
         done = threading.Event()
-        self._queue.put((None, None, done.set))
+        self._queue.put((None, None, done.set, None))
         done.wait(timeout)
 
     def close(self):
@@ -709,7 +711,7 @@ class StreamWriter:
             item = self._queue.get()
             if item is None:
                 return
-            kind, job, on_written = item
+            kind, job, on_written, sample = item
             if kind is None:
                 on_written()
                 continue
@@ -722,6 +724,10 @@ class StreamWriter:
                     view = view[os.write(self.fd, view):]
                 self.stats.append({'kind': kind, 'bytes': len(data), 'encodeMs': (encoded - started) * 1000,
                                    'writeMs': (self.clock() - encoded) * 1000})
+                if sample is not None:
+                    queued, depth = sample
+                    self.stats[-1].update(depth=depth, queueMs=(started - queued) * 1000.,
+                                          revision=struct.unpack_from('<I', data, 12)[0] if len(data) >= 16 else None)
                 if on_written is not None:
                     on_written(len(data))
             except Exception as error:  # noqa: BLE001 - reported once; the loop ends its stream

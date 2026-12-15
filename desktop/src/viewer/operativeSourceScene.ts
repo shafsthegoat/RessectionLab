@@ -1846,6 +1846,9 @@ export class OperativeSourceScene {
     this.nativePoseKey = key;
     const started = performance.now();
     const deformation = new NativeDeformation(view.deformation as Record<string, number[]> | undefined, this.shape);
+    const trace = {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision};
+    measureEpisodeField('native-deformation', started, {...trace,rows:deformation.cells.size});
+    const bodyStart = performance.now();
     const cells = nativeBodyCells(view.detachedCells), poses = nativeBodyPoses(view.rigidBodies);
     let wall: ReturnType<OperativeSourceScene['nativeWallRows']> | null = null;
     const rest = new Map<number, NativeVec3>();
@@ -1871,6 +1874,8 @@ export class OperativeSourceScene {
       ...this.headPatches.map(p => [p.patch, sheetKind(p.patch.name)] as const),
       ...[...this.headWalls.values()].map(w => [w.piece.mesh, w.kind] as const)]);
     const rules = new Map<string | undefined, (cell: number) => boolean>();
+    measureEpisodeField('native-bodies', bodyStart, {...trace,rows:cells.size});
+    const sheetStart = performance.now();
     let moved = 0;
     for (const mesh of meshes) {
       const kind = meshKind.get(mesh);
@@ -1879,6 +1884,7 @@ export class OperativeSourceScene {
       moved += n;
       if (n) mesh.frustumCulled = false;
     }
+    measureEpisodeField('native-sheets', sheetStart, {...trace,rows:moved});
     this.nativePoseStats = {posedVertices: moved, bodies: poses.size, deformedCells: deformation.cells.size, poseMs: performance.now() - started};
   }
   /** The wall field's raw rows of a native view, for rest centres (retained masks), when the view still holds them. */
@@ -3960,6 +3966,7 @@ export class OperativeSourceScene {
   private updateNativeBleeding(view: SurgicalView) {
     const tiles = this.materialBand?.tiles;
     if (!tiles?.size) return;
+    const started = performance.now();
     const wounds = nativeWounds(view.woundsV1), coag = view.coagulationV1;
     const gravity = view.nativeWorldV1?.gravityRasUnit;
     const inverse = invertAffine(this.affine), voxel = (p: readonly number[]) => [0, 1, 2].map(r => inverse[r][0] * p[0] + inverse[r][1] * p[1] + inverse[r][2] * p[2] + inverse[r][3]);
@@ -3981,6 +3988,8 @@ export class OperativeSourceScene {
       (blood.array as Float32Array).set(films.blood); (clot.array as Float32Array).set(films.clot);
       blood.needsUpdate = clot.needsUpdate = true;
     }
+    measureEpisodeField('native-films', started, {episodeId:view.episodeDisplay?.episodeId,
+      revision:view.episodeDisplay?.revision,rows:sites.length});
   }
 
   private cavitySideCell(point: THREE.Vector3, outward: THREE.Vector3) {

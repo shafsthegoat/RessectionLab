@@ -1704,7 +1704,7 @@ class FieldPublisher:
         return self.last_change > self.last_sent or (self.base[0] < self.last_change
                                                      and revision - self.last_sent >= FIELD_RESEND_TICKS)
 
-    def records(self, revision):
+    def records(self, revision, *, encode_ms=None):
         """The records turning the acknowledged base into the current buffers (cumulative), for message ``revision``."""
         from . import surgical_state_stream as stream
         base_revision, held = self.base
@@ -1714,7 +1714,11 @@ class FieldPublisher:
             if prior is not None and prior[0] == rev:
                 continue
             # The record carries the field's own revision; its base is the field's revision in the acknowledged base.
+            if encode_ms is not None:
+                started = time.perf_counter()
             out.append(stream.record(field, rev, buffer, prior))
+            if encode_ms is not None:
+                encode_ms[field] = (time.perf_counter() - started) * 1000.
         for field, prior in held.items():
             if field not in self.current:
                 out.append({'field': field, 'op': stream.ABSENT, 'revision': revision, 'base': prior[0]})
@@ -1749,7 +1753,7 @@ def _buffers_equal(a, b):
 
 
 def episode_field_payload(revision, base, records, *, state_id=None, field_revisions=None, final=False,
-                          record_bytes=None, cortex=None):
+                          record_bytes=None, cortex=None, encode_ms=None):
     """A FIELD payload of field records only: header seq = ``revision``, base token = the acknowledged revision;
     ``final`` sets the FINAL flag (the flush at stop: every field as of the committed endpoint)."""
     import json as _json
@@ -1757,7 +1761,14 @@ def episode_field_payload(revision, base, records, *, state_id=None, field_revis
     text = _json.dumps({'schema': EPISODE_STREAM, 'revision': revision, 'base': base,
                         'fieldRevisions': field_revisions or {},
                         **({'cortex': cortex} if cortex is not None else {})}, separators=(',', ':')).encode()
-    sections = [stream._section(stream.REPLY_JSON, stream.U8, text), *(stream._record_section(rec) for rec in records)]
+    sections = [stream._section(stream.REPLY_JSON, stream.U8, text)]
+    for rec in records:
+        if encode_ms is not None:
+            started = time.perf_counter()
+        sections.append(stream._record_section(rec))
+        if encode_ms is not None:
+            field = rec['field']
+            encode_ms[field] = encode_ms.get(field, 0.) + (time.perf_counter() - started) * 1000.
     if record_bytes is not None:
         record_bytes.update({stream.TYPED[rec['field']][0]: len(section)
                              for rec, section in zip(records, sections[1:], strict=True)})
@@ -2985,6 +2996,11 @@ def runtime_episode_job(runtime, runner, args, request):
                              _exclusive_scene=stock_emit)
         if writer is not None:
             writer.flush()
+            # Attribute writer samples to this episode and release them at END.
+            if hasattr(writer, 'stats'):
+                if 'nativeLatency' in summary:
+                    summary['nativeLatency']['pipe'] = writer.stats
+                writer.stats = []
         runtime._terminal(request, 'result', result=summary)
     except Exception as exc:  # noqa: BLE001 - the request's terminal error
         runtime._terminal(request, 'error', error={'code': getattr(exc, 'code', None) or str(exc).split(':', 1)[0][:64]

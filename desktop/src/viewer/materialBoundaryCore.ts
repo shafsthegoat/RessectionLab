@@ -53,7 +53,8 @@ export class MaterialBandCore {
     if(this.head){
       const start=performance.now();
       result.nativeUpdate!.head=this.head.build();
-      result.stats.ms.total+=performance.now()-start;
+      result.stats.ms.head=performance.now()-start;
+      result.stats.ms.total+=result.stats.ms.head;
     }
     for(const [key,tile] of result.nativeUpdate!.tiles)if(!tile)this.nativeTissue.delete(key);
     this.nativeBuild={mode:result.nativeUpdate!.reset?'full':'local',cells:result.stats.rows,regionPoints:result.stats.latticePoints};

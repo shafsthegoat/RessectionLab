@@ -508,7 +508,7 @@ function bindOperations() {
     if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
     return episodeIpc.run(owner,args);
   },true);
-  handle('episodeInput', (owner,args) => episodeIpc.input(owner,plainArgs(args, ['episodeId','command','goal','slot','revision','reason','fields'])),true);
+  handle('episodeInput', (owner,args) => episodeIpc.input(owner,plainArgs(args, ['episodeId','command','goal','slot','revision','reason','fields','discardDisplay'])),true);
   handle('episodeFieldConsumed', (owner,args) => {
     args=plainArgs(args,['episodeId','revision']);
     return episodeIpc.consumed(owner,args.episodeId,args.revision);

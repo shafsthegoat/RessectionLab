@@ -203,7 +203,12 @@ With `RESSECTIONLAB_EPISODE_LATENCY=1` native rate events and the final summary 
 changed sample held for the reader, and `wallRevision` identifies the latest ingested wall.
 `fieldPublishedEpochMs` repeats the FIELD timestamp, so a measurement can distinguish the first
 covering publication from the later one on a settled frame.
-The terminal batch drains the remainder. These observations never enter snapshots or the physics digest.
+The terminal batch drains the remainder. Each named record adds `encodeMs` for differencing
+and binary packing. The terminal `nativeLatency.pipe` rows give the writer queue depth at
+enqueue, queue wait and write time by frame kind and revision. The hidden harness records
+main-process queue and synchronous send times in `latency.relay`, and each episode's
+`receipts` and `completed` frames alongside its input evidence. These observations never
+enter snapshots or the physics digest.
 
 
 ### Coherent cortical samples
@@ -304,6 +309,13 @@ for the paused wall time. It emits `{kind: 'resumed', inputSeq, revision}`; when
 same event and does nothing else. The paused wall time (from the pause to the resume, or to the stop) is added to the
 summary's `pausedSeconds`: it is outside the wall budget and the rate statistics (the rate window restarts at the
 resume). `CATCH_UP_POLICY.rebasedPauses` lists `save` and `pause`.
+
+**Discarded native display on Reset.** Detaching releases a pending IPC delivery, even
+between receipt and the scheduled flush. On the owning native renderer's stop request
+`discardDisplay: true` retires the outstanding and queued FIELD along with the delivery
+timer. This flag stays in Electron. The sidecar still stops the writer, records the
+episode and flushes END before the result. Ordinary stops still require consumption of
+the terminal FIELD. A discarded sample never becomes a reconstruction base.
 
 **Reset to the baseline** is a bridge request on the same path as `resumeSavedState`.
 
