@@ -124,10 +124,11 @@ test('session delivery follows the winning command, first covering FIELD and sam
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-delivery-'));
   t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
   const input = {seq:2, slot:'right', inputAt:10, ms:120, episode:'current', classification:'applied',
-    firstVisibleClassification:'applied', firstVisibleMs:85};
+    firstVisibleClassification:'applied', firstVisibleMs:85, fieldOrCardClassification:'applied', fieldOrCardMs:52};
   const match = {...input, revision:4, effect:'removal', kind:'hold', timing:{fieldRevision:6,
     stamps:{field:{publishedEpochMs:1070, rendererAt:73}, frameStartedAt:107, submittedAt:110}, hops:{effectToFieldPublish:45, readyToFrameStart:32}}};
   const latency = {episodes:[{episodeId:'current', matches:[{...match, seq:1, ms:160}, match], commands:[],
+    fieldOrCard:[{...match, ms:52, slot:'left'}, {...match, ms:52, seq:3}, {...match, ms:88}],
     firstVisible:[{...match, ms:85, slot:'left'}, {...match, ms:85, inputAt:11},
       {...match, ms:85, seq:1}, {...match, ms:99}],
     native:[{frames:[{revision:4, fields:{materialBoundaryV1:{revision:4}}, fieldPublishedEpochMs:1030},
@@ -137,7 +138,8 @@ test('session delivery follows the winning command, first covering FIELD and sam
     bands:[{stateId:'episode:current:6:9', kind:'band', outcome:'applied', doneAt:95, workerMs:7}]};
   fs.writeFileSync(path.join(dir,'live.json'), JSON.stringify({sandboxSession:{}}));
   fs.writeFileSync(path.join(dir,'session-trace.json'), JSON.stringify({inputs:[input], latency}));
-  const [{delivery,firstDelivery}] = JSON.parse(execFileSync(process.execPath,[script,dir],{encoding:'utf8'}));
+  const [{delivery,firstDelivery,cardDelivery}] = JSON.parse(execFileSync(process.execPath,[script,dir],{encoding:'utf8'}));
+  assert.deepEqual(cardDelivery.rows.map(r => [r.seq, r.ms.total]), [[3,52]]);
   assert.deepEqual(firstDelivery.rows.map(r => [r.seq, r.ms.total]), [[1,85]]);
   assert.equal(delivery.rows[0].seq,2);
   assert.equal(firstDelivery.rows[0].ms.readyToFrame,32);

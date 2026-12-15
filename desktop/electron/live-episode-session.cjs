@@ -37,6 +37,30 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     if(slots.right?.contact&&h.firstRightContact?.episodeId!==loopId)
       h.firstRightContact={episodeId:loopId,revision:quantum,at:receivedAt};
   });
+  // Read the actual committed DOM before submission's matching GPU fence.
+  // Progress messages and unmounted/occluded-by-scroll rows are not evidence.
+  const shown=node=>{
+    if(!node?.checkVisibility({visibilityProperty:true,opacityProperty:true}))return false;
+    const r=node.getBoundingClientRect();
+    if(r.width<=0||r.height<=0||r.bottom<=0||r.top>=innerHeight||r.right<=0||r.left>=innerWidth)return false;
+    for(let p=node.parentElement;p;p=p.parentElement)if(p.scrollHeight>p.clientHeight&&getComputedStyle(p).overflowY!=='visible'){
+      const b=p.getBoundingClientRect();
+      if(r.bottom<=b.top||r.top>=b.bottom)return false;
+    }
+    return true;
+  };
+  const cards=id=>{
+    const readings={};
+    for(const card of document.querySelectorAll('.sandbox-hand[data-engine]')){
+      if(card.dataset.engine!==id)continue;
+      const tool=card.querySelector('.sandbox-hand-pick span'),state=card.querySelector('.sandbox-hand-state'),depth=card.querySelector('.sandbox-depth');
+      const stamp=node=>({revision:Number(node.dataset.revision),inputSeq:Number(node.dataset.sequence)});
+      readings[card.dataset.hand]={...stamp(card),instrument:card.dataset.instrument,
+        tool:shown(tool)?tool.textContent:'',state:shown(state)?state.textContent:'',
+        ...(depth?.dataset.engine===id&&shown(depth)?{depth:{...stamp(depth),text:depth.textContent}}:{})};
+    }
+    return readings;
+  };
   document.addEventListener('anatomy-frame',e=>{const run=globalThis.__resectionlabEpisode,d=e.detail,eng=d.engineFrame;
     if(!run||run.finished||!eng)return;
     const pose=/^episode:([^:]+):/.exec(eng.poseStateId??'');
@@ -46,7 +70,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       labelUploads:d.labelUploads,resources:d.resources,displayWork:d.displayWork,surgicalAppearance:d.surgicalAppearance});
     h.resources={gpu:d.resources,estimatedAllocation:d.estimatedAllocation};
     const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
-    run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
+    run.meter.frame(d.serial,{episodeId:pose[1],cards:run.meter.native?cards(run.id):undefined,at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
       fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,geometryStale:d.episodeGeometryStale,
       ...(eng.settledStateId&&d.episodeFluidRevision!=null&&d.fieldOptics&&!d.fieldOptics.liquidPending?
         {liquid:{revision:d.episodeFluidRevision,drawn:JSON.stringify((d.fieldOptics.levelBodies??[])
@@ -980,7 +1004,7 @@ function installSessionRecorder(latency = false) {
     const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
       aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
     return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
-      ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, cutDisplay: summary.cutDisplay, fields: l.fields,
+      ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, cutDisplay: summary.cutDisplay, fields: l.fields,
         commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
           ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
         native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
@@ -990,7 +1014,8 @@ function installSessionRecorder(latency = false) {
       meter: {inputs: summary.inputs, measured: summary.measured, commands: summary.commands, responseMs: summary.responseMs, staleGeometry: summary.staleGeometry,
         displayFps: summary.displayFps, tickRate: summary.tickRate, simulatedOverWall: summary.simulatedOverWall, unmatched: summary.unmatched,
         commandEvidence: summary.commandEvidence.map(c => ({seq: c.seq, slot: c.slot, kind: c.kind, inputAt: c.inputAt, sentAt: c.sentAt, ms: c.ms, reason: c.reason,
-          classificationEvidence: c.classificationEvidence, firstVisibleMs: c.firstVisibleMs, firstVisibleEvidence: c.firstVisibleEvidence, effects: (c.engineEffects ?? []).map(effect),
+          classificationEvidence: c.classificationEvidence, firstVisibleMs: c.firstVisibleMs, firstVisibleEvidence: c.firstVisibleEvidence,
+          fieldOrCardEvidence: c.fieldOrCardEvidence, fieldOrCardMs: c.fieldOrCardMs, effects: (c.engineEffects ?? []).map(effect),
           outcome: c.outcome && {status: c.outcome.status, outcomeClass: c.outcome.outcomeClass, reason: String(c.outcome.reason ?? '').slice(0, 120)}}))},
       summarizeMs: performance.now() - began};
   };
@@ -1027,11 +1052,17 @@ function sessionInputRows(episodes) {
     const firstRows = evidence.some(c => c.firstVisibleEvidence) ? classifyEpisodeInputs(evidence.map(c => ({...c, ms: c.firstVisibleMs ?? null,
       classificationEvidence: c.firstVisibleEvidence ?? c.classificationEvidence}))).inputs : null;
     const firstBySeq = new Map(evidence.map(c => [c.seq, c.firstVisibleMs]));
+    const cardRows = evidence.some(c => c.fieldOrCardEvidence) ? classifyEpisodeInputs(evidence.map(c => ({...c,
+      ms: c.fieldOrCardMs ?? null, classificationEvidence: c.fieldOrCardEvidence ?? c.firstVisibleEvidence ?? c.classificationEvidence}))).inputs : null;
+    const cardBySeq = new Map(evidence.map(c => [c.seq, c.fieldOrCardMs]));
     for (const [i, input] of accounting.inputs.entries()) {
       const times = input.commandSeqs.map(seq => msBySeq.get(seq)).filter(Number.isFinite);
+      const card = cardRows?.[i], cardTimes = card ? card.commandSeqs.map(seq => cardBySeq.get(seq)).filter(Number.isFinite) : [];
       const first = firstRows?.[i], firstTimes = first ? first.commandSeqs.map(seq => firstBySeq.get(seq)).filter(Number.isFinite) : [];
       rows.push({episode: episode.episodeId, seq: input.seq, slot: input.slot, kind: input.kind, inputAt: input.inputAt, classification: input.classification,
         evidence: input.evidence, ms: input.classification === 'applied' && times.length ? Math.min(...times) : null,
+        ...(card ? {fieldOrCardClassification: card.classification, fieldOrCardEvidence: card.evidence,
+          fieldOrCardMs: card.classification === 'applied' && cardTimes.length ? Math.min(...cardTimes) : null} : {}),
         ...(first ? {firstVisibleClassification: first.classification, firstVisibleEvidence: first.evidence,
           firstVisibleMs: first.classification === 'applied' && firstTimes.length ? Math.min(...firstTimes) : null} : {})});
     }
@@ -2410,6 +2441,9 @@ async function sandboxSession(ctx) {
     if (rows.some(row => row.firstVisibleClassification !== undefined))
       out.firstVisibleAccounting = sessionAccounting(rows.map(row => ({...row, classification: row.firstVisibleClassification ?? row.classification,
         evidence: row.firstVisibleEvidence ?? row.evidence, ms: row.firstVisibleMs ?? null})));
+    if (rows.some(row => row.fieldOrCardClassification !== undefined))
+      out.fieldOrCardAccounting = sessionAccounting(rows.map(row => ({...row, classification: row.fieldOrCardClassification ?? row.classification,
+        evidence: row.fieldOrCardEvidence ?? row.evidence, ms: row.fieldOrCardMs ?? null})));
     out.inputKinds = out.accounting.kinds;
     out.engineReports = sessionEpisodes.map(e => ({episodeId: e.episodeId, label: e.label, sent: e.sent, poses: e.poses, behindPoses: e.behindPoses, meter: {inputs: e.meter.inputs, measured: e.meter.measured, staleGeometry: e.meter.staleGeometry, displayFps: e.meter.displayFps, tickRate: e.meter.tickRate, simulatedOverWall: e.meter.simulatedOverWall}, summarizeMs: e.summarizeMs}));
     out.trace = {poses: poses.length, fences: trace.fences.length, stale: trace.stale.length, longTasks: trace.longTasks.length, rates: rates.length, inputs: rows.length};
@@ -2437,13 +2471,13 @@ async function sandboxSession(ctx) {
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter};
     out.completed = !out.error && out.end.wallS >= durationS - 2;
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
-      backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, persistence: out.persistence});
+      backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, persistence: out.persistence});
     out.gateLines = scenarioLib.sessionGateText(out.gates);
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));
     totalNoProbe.staleFrames = out.total.staleFrames; totalNoProbe.staleOf = out.total.staleOf;
     out.gatesWithoutProbe = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: totalNoProbe,
       windows: out.windows.filter(w => !w.probe), backlog: metricsLib.backlogTrend(out.windows.filter(w => !w.probe)), memory: out.memory,
-      accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, persistence: out.persistence});
+      accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, persistence: out.persistence});
     out.probeWindows = out.windows.filter(w => w.probe).length;
   } catch (error) { out.error ??= 'aggregation failed: ' + String(error.stack ?? error); out.completed = false; }
   return out;

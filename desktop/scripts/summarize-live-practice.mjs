@@ -160,13 +160,14 @@ function scenarioText(row) {
 
 // Join the actual winning command and fence, never a later frame or another
 // episode with the same revision. Worker and install spans may overlap.
-function deliveryStages(dir, firstVisible = false) {
+function deliveryStages(dir, firstVisible = false, card = false) {
   const file = path.join(dir, 'session-trace.json');
   if (!fs.existsSync(file)) return;
   const {latency, inputs} = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!latency?.episodes) return;
   // A4: `first` reads the first visible response (meter `firstVisible`, input `firstVisibleMs`) instead of A3's tip-in-view match.
   if (firstVisible && !latency.episodes.some(e => e.firstVisible)) return;
+  if (card && !latency.episodes.some(e => e.fieldOrCard)) return;
   const rows = [], wallLag = [];
   let additional = 0, compared = 0;
   for (const e of latency.episodes) {
@@ -194,12 +195,14 @@ function deliveryStages(dir, firstVisible = false) {
     const installs = latency.stages.filter(s => s.stage === 'viewer-install' && s.episodeId === e.episodeId);
     const installed = new Map(latency.stages.filter(s => s.stage === 'unit-install' && s.episodeId === e.episodeId)
       .map(s => [s.revision, s.at + s.ms]));
-    const applied = i => (firstVisible ? i.firstVisibleClassification : i.classification) === 'applied';
+    const applied = i => (card ? i.fieldOrCardClassification : firstVisible ? i.firstVisibleClassification : i.classification) === 'applied';
     for (const input of inputs.filter(i => i.episode === e.episodeId && applied(i))) {
       // sessionInputRows groups commands by episode, hand and input time.
       // Its seq is the tip-in-view winner. The first-visible winner of that
       // very same input can be another command, with its own trace and fence.
-      const match = firstVisible
+      const match = card
+        ? e.fieldOrCard?.find(m => m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.fieldOrCardMs)
+        : firstVisible
         ? e.firstVisible?.find(m => m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.firstVisibleMs)
         : e.matches.find(m => m.seq === input.seq && m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.ms);
       if (!match) continue;
@@ -262,7 +265,7 @@ function summarizeSession(dir, run) {
     window: e.unitWindow, units: e.poses, hz: e.unitRateHz,
     ticksPerUnit: e.poses ? e.ticks / e.poses : null, occupancy: e.unitOccupancy,
   }] : []);
-  return {dir, units, delivery: deliveryStages(dir), firstDelivery: deliveryStages(dir, true), firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
+  return {dir, units, delivery: deliveryStages(dir), firstDelivery: deliveryStages(dir, true), cardDelivery: deliveryStages(dir, true, true), firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
     passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
     machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
     timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToSettledMs: r.settledMs}))},
@@ -321,6 +324,14 @@ function sessionText(row) {
     for (const [kind, stages] of Object.entries(row.firstDelivery.classes))
       lines.push(`    ${kind} (${stages.total?.n ?? 0}) ` + Object.entries(stages).filter(([, v]) => v.n)
         .map(([key, v]) => `${key} ${f(v.median)}/${f(v.p95)}/${f(v.max)}`).join(' '));
+  }
+  if (row.cardDelivery) {
+    const methods = [row.delivery, row.firstDelivery, row.cardDelivery];
+    lines.push('  FIRST VISIBLE RESPONSE (n, median/p95 ms) | tip in view | field | field or card');
+    for (const kind of new Set(methods.flatMap(method => Object.keys(method.classes)))) {
+      const results = methods.map(method => method.classes[kind]?.total);
+      lines.push('    ' + kind + ' | ' + results.map(v => v?.n ? v.n + ', ' + f(v.median) + '/' + f(v.p95) : '—').join(' | '));
+    }
   }
   lines.push('  PERSISTENCE VIEWS', ...row.persistenceViews.map(v => `    ${v.label}: ${v.error ?? `${v.removedCells} cells, ${v.removedSubSamples} sub-samples, holds ${JSON.stringify(v.holds)}, liquid ${f(v.fluidMm3, 3)} mm³, state ${v.stateId}, ${f(v.ms, 0)} ms`}`));
   return lines.join('\n');

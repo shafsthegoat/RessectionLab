@@ -8,6 +8,7 @@ import type {ExitWatch} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
+import type {AcceptedPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
 import {episodeStaleFields} from './surgical-episode';
 import {suctionGripAvailable} from './cusa-research';
@@ -87,6 +88,27 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   const toggleMode=()=>sandbox.setMode(operate?'navigate':'operate');
   const togglePause=()=>{if(working)return;if(paused)sandbox.resume();else if(running||status.run==='starting')sandbox.pause();};
   const slots=view?Object.keys(view.slots):[];
+  // The mounted tool and insertion/activation text can follow an accepted
+  // native pose immediately. Keep controls, notes and tool-change progress
+  // on their existing paths. A tray selection alone cannot change this text.
+  const [cardPose,setCardPose]=useState<AcceptedPose|null>(null);
+  const nativeId=view?.nativeWorldV1?view.episodeDisplay?.episodeId:undefined;
+  useEffect(()=>{
+    if(!nativeId)return;
+    let last:AcceptedPose|undefined;
+    const take=(event:Event)=>{
+      const pose=(event as CustomEvent<AcceptedPose>).detail;
+      if(pose.loopId!==nativeId)return;
+      if(last&&Object.entries(pose.slots).every(([name,h])=>{
+        const prev=last?.slots[name];
+        return prev?.instrument===h.instrument&&prev.inserted===h.inserted&&prev.active===h.active;
+      }))return;
+      last=pose;
+      setCardPose(pose);
+    };
+    document.addEventListener('surgical-accepted-pose',take);
+    return ()=>document.removeEventListener('surgical-accepted-pose',take);
+  },[nativeId]);
   // Inspect cut: the viewer flies to the near-axis view of the latest cut that sees its floor (the same request again returns).
   const inspectCut=(action:'toggle'|'enter')=>document.dispatchEvent(new CustomEvent('operative-inspect-cut',{detail:{action}}));
   const bringTo=(slot:string)=>{
@@ -225,9 +247,13 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       const line=sandbox.incisionLine,body=view.operativeExposureV1?.bodies?.scalp,scalp=body?{cut:body.cutCount,edges:body.edgeCount}:null;
       const onLine=!!line&&tool?.id==='scalpel'&&hand.inserted&&!!lineCaptured(line,(c.episodeHand(slot)??hand).position,lineSteering.free);
       const lineText=line&&tool?.id==='scalpel'?lineCardText(onLine,incisionProgress(line,scalp?.cut,scalp?.edges)):null;
-      const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:tool?.name??hand.instrument,inserted:hand.inserted,active:!!hand.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
+      const card=cardPose&&cardPose.loopId===nativeId?cardPose.slots[slot]:undefined;
+      const shown=card??hand;
+      const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
+      const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depth.cue.text:null,effect:note,selected:c.slot===slot});
-      return <div key={slot} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
+      return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
+        data-revision={card?cardPose?.quantum:undefined} data-sequence={card?cardPose?.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
           title={(c.slot===slot?'Selected · Tab takes the other hand':'Take this hand (Tab)')+' · '+model.tool}>
           <strong>{slot} hand</strong><span>{model.tool}</span>
@@ -247,7 +273,8 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
           :line.kind==='progress'?<small key="progress" className="sandbox-progress" aria-label={`${handName(slot)} progress`}>{line.text}</small>
           :line.kind==='stopped'?<small key="stopped" className="sandbox-reason" role="alert" aria-label={`${handName(slot)} tool change stopped`} title={line.text}>{line.text}</small>
           :line.kind==='line'?<small key="line" className="sandbox-line" role="status" aria-label={`${handName(slot)} planned incision`} data-on-line={onLine?'on':'off'}>{line.text}</small>
-          :line.kind==='depth'?<small key="depth" className="sandbox-depth" role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
+          :line.kind==='depth'?<small key="depth" className="sandbox-depth" data-engine={depth.engine?.id}
+            data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={line.text}>{line.text}</small>)}
       </div>;
     })}</div>

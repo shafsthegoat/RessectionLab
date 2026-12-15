@@ -950,9 +950,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     });
   }
   /** The newest accepted state of a hand (POSE frames), with its pose. */
-  function handNow(owner:EpisodeOwner,name:string):(HandNow&HandPose&{contact:boolean;contactLimited:boolean})|null{
-    const hand=owner.run.poses.newest?.slots[name];
-    return hand?{instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held,...(hand.placed?{placed:true}:{}),position:[...hand.position] as HandPose['position'],
+  function handNow(owner:EpisodeOwner,name:string):(HandNow&HandPose&{contact:boolean;contactLimited:boolean;engine:{id:string;revision:number;inputSeq:number}})|null{
+    const pose=owner.run.poses.newest,hand=pose?.slots[name];
+    return hand&&pose?{engine:{id:owner.run.id,revision:pose.quantum,inputSeq:pose.inputSeq},instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held,...(hand.placed?{placed:true}:{}),position:[...hand.position] as HandPose['position'],
       quaternion:[...hand.quaternion] as HandPose['quaternion'],contact:hand.contact,contactLimited:!!hand.contactLimited}:null;
   }
   const mateOf=(name:string)=>name==='left'?'right':'left';

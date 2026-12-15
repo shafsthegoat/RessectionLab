@@ -660,12 +660,14 @@ function evaluateSessionGates(session, limits = SESSION_LIMITS) {
       `${matched} matched inputs: p50 ${fmt(lat.p50)}, p95 ${fmt(lat.p95)}, max ${fmt(lat.max)} ms`, note);
   };
   latencyRow('input-latency', 'p95 input-to-first-visible physical response under 100 ms', first ?? total.inputs);
+  if (total.inputs?.fieldOrCard) latencyRow('input-latency-field-or-card', 'First visible response, field or card (A7)', total.inputs.fieldOrCard);
   if (first) latencyRow('input-latency-tip', 'p95 input-to-visible response with the tool tip in view (A3 meter)', total.inputs);
   const accountingRow = (id, gate, acc) => add(id, gate, 'unexplained = 0 and lost = 0',
     acc.n > 0 ? decide(true, acc.unexplained > 0 || acc.lost > 0) : 'NOT MEASURED',
     `${acc.n} inputs: ` + Object.entries(acc.counts ?? {}).map(([k, v]) => `${k} ${v}`).join(', ') + `, lost ${acc.lost}`, note);
   const acc = session.accounting ?? {counts: {}, lost: 0, unexplained: 0, n: 0};
   accountingRow('input-accounting', 'Every input accounted: no lost or unexplained input', session.firstVisibleAccounting ?? acc);
+  if (session.fieldOrCardAccounting) accountingRow('input-accounting-field-or-card', 'Every input accounted, field or card (A7)', session.fieldOrCardAccounting);
   if (session.firstVisibleAccounting) accountingRow('input-accounting-tip', 'Every input accounted with the tool tip in view (A3 meter)', acc);
   add('stale-geometry', 'No stale geometry', 'zero fenced frames drawing older geometry than the engine had delivered',
     (total.staleOf ?? total.fenced) > 0 ? decide(true, total.staleFrames > 0) : 'NOT MEASURED', `${total.staleFrames ?? 0} of ${total.staleOf ?? total.fenced ?? 0} frames`, note);

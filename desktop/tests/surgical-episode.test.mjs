@@ -1038,3 +1038,46 @@ test('a native key held at contact sends one steer until direction or power chan
   sender.frame({right:null});
   assert.deepEqual(sender.sent.map(s=>s.goal?.kind ?? s.command), ['steer','steer','steer','cancelGoal']);
 });
+
+test('field or card requires a presented engine change for an already parked hand',()=>{
+  const {meter,effect,draw}=nativeMeter('exchange',{instrument:'frazier_suction'});
+  effect({toolStateChanged:true});
+  meter.goal({inputSeq:1,setSeq:1,status:'done',revision:1});
+  const hand={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:false,visible:false,hidden:'hidden mesh'};
+  const card=(serial,revision,inputSeq,tool)=>{
+    meter.frame(serial,{episodeId:'ep',at:serial*10,poseRevision:0,fieldRevision:0,slots:{right:hand},removal:null,
+      cards:{right:{revision,inputSeq,tool,instrument:tool==='CUSA'?'cusa':'frazier_suction',state:'Withdrawn'}}});
+  };
+  card(0,0,0,'CUSA');meter.fence(0,0);
+  draw(1,1,{instrument:'frazier_suction'},{hidden:'hidden mesh'});
+  card(2,0,0,'Frazier');meter.fence(2,25);
+  card(3,1,0,'Frazier');meter.fence(3,34);
+  card(4,1,1,'Frazier');
+  const row=()=>meter.summary().commandEvidence[0];
+  assert.equal(row().fieldOrCardMs,null,'optimistic label, wrong sequence and unfenced DOM cannot count');
+  meter.fence(4,49);
+  assert.equal(row().fieldOrCardMs,49);
+  assert.equal(row().ms,null);
+  assert.equal(row().firstVisibleMs,null);
+});
+
+test('field or card uses the engine depth sample only if no vertex was visible at input',()=>{
+  for(const inView of [true,false]){
+    const {meter,effect,draw}=nativeMeter('move',{pose:{position:[0,0,2],quaternion:[0,0,0,1]}});
+    const hand={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true,visible:false,hidden:'tip off screen',inView};
+    const card=(serial,revision,text)=>{
+      meter.frame(serial,{episodeId:'ep',at:serial*20,poseRevision:0,fieldRevision:0,slots:{right:hand},removal:null,
+        cards:{right:{revision:0,inputSeq:0,instrument:'cusa',tool:'CUSA',state:'Inserted',depth:{revision,inputSeq:revision,text}}}});
+      meter.fence(serial,serial*20);
+    };
+    card(0,0,'3 mm above');
+    effect({movedMm:1});
+    draw(1,1,{inserted:true,position:[0,0,1]},{visible:false,hidden:'tip off screen',inView:false});
+    card(2,1,'3 mm above');
+    assert.equal(meter.summary().commandEvidence[0].fieldOrCardMs,inView?35:null);
+    card(3,1,'2 mm above');
+    const row=meter.summary().commandEvidence[0];
+    assert.equal(row.firstVisibleMs,inView?35:null,'leaving the view counts for A4');
+    assert.equal(row.fieldOrCardMs,inView?35:60);
+  }
+});

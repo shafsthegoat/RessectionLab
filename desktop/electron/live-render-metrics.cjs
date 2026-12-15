@@ -384,6 +384,7 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
   // A4: the first visible response (rows carry it beside A3's tip-in-view quantity; older rows have only the latter).
   const firstClass = row => row.firstVisibleClassification ?? row.classification;
   const firstMs = row => row.firstVisibleClassification === undefined ? row.ms : row.firstVisibleMs;
+  const card = own.filter(row => row.fieldOrCardClassification === 'applied' && Number.isFinite(row.fieldOrCardMs)).map(row => row.fieldOrCardMs);
   const first = own.filter(row => firstClass(row) === 'applied' && Number.isFinite(firstMs(row))).map(firstMs);
   return {seconds: round(seconds), fenced, fps: perSecond(fenced, seconds),
     posesReceived: received, ticks, ticksPerSecond: wallMs > 0 ? round(ticks / (wallMs / 1000)) : null,
@@ -397,6 +398,9 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
     staleFrames: stale.filter(t => inRanges(t, active)).length,
     inputs: {n: own.length, counts: Object.fromEntries(INPUT_CLASSES.map(k => [k, own.filter(row => row.classification === k).length])),
       matched: matched.length, responseMs: {p50: round(quantile(matched, .5)), p95: round(quantile(matched, .95)), max: round(matched.length ? Math.max(...matched) : null)},
+      ...(own.some(row => row.fieldOrCardClassification !== undefined) ? {fieldOrCard: {
+        counts: Object.fromEntries(INPUT_CLASSES.map(k => [k, own.filter(row => row.fieldOrCardClassification === k).length])),
+        matched: card.length, responseMs: {p50: round(quantile(card, .5)), p95: round(quantile(card, .95)), max: round(card.length ? Math.max(...card) : null)}}} : {}),
       firstVisible: {counts: Object.fromEntries(INPUT_CLASSES.map(k => [k, own.filter(row => firstClass(row) === k).length])),
         matched: first.length, responseMs: {p50: round(quantile(first, .5)), p95: round(quantile(first, .95)), max: round(first.length ? Math.max(...first) : null)}}}};
 }

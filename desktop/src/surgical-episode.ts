@@ -271,7 +271,11 @@ export function pendingGoal(sender:EpisodeGoalSender,slot:EpisodeSlot,drawnInput
 // --- measurement ----------------------------------------------------------------------------------------------------
 const quantile=(values:number[],q:number)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(q*s.length)-1))];};
 
-interface MeterFrame {liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
+interface CardReading {
+  revision:number;inputSeq:number;instrument:string;tool:string;state:string;
+  depth?:{revision:number;inputSeq:number;text:string};
+}
+interface MeterFrame {cards?:Record<string,CardReading>;liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string;
   /** Some vertex of the drawn tool mesh lies inside the view (A4: the tip may be off screen while the shaft is drawn). */
@@ -440,7 +444,7 @@ export class EpisodeResponseMeter {
     const inputs=new Map<string,{command:SentCommand;ms:number|null;reason:string}>();
     const firstIntentAt=new Map<string,number>();
     const commandEvidence=[];
-    const matches:ResponseMatch[]=[],firstVisible:ResponseMatch[]=[];
+    const matches:ResponseMatch[]=[],firstVisible:ResponseMatch[]=[],fieldOrCard:ResponseMatch[]=[];
     const cuttingGoal=(goal:SentCommand|undefined)=>goal?.goal?.kind==='apply'||goal?.goal?.apply===true;
     for(const s of goals){
       const slot=s.slot!,seq=s.seq,input=`${slot}:${s.inputAt}`;
@@ -467,6 +471,8 @@ export class EpisodeResponseMeter {
       const inWindow=(pose:AcceptedPose|undefined):pose is AcceptedPose=>!!pose&&pose.loopId===episodeId&&seq!==null&&
         pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null,firstMs:number|null=null;
+      let card:ResponseMatch|undefined;
+      const fieldStart=firstVisible.length;
       // A placement, withdrawal or exchange whose accepted POSE and installed hand agree and that the viewer itself says lies outside the frame ('tip off
       // screen'): the engine applied it and the world holds the change, but no drawing can show it. Counted for what it is (outside the view), never as a
       // measured response, and never for a mesh the viewer failed to draw ('hidden mesh' stays a display miss).
@@ -561,6 +567,38 @@ export class EpisodeResponseMeter {
           if(this.native){
             const first=firstVisibleSearch(firstPoseEffect,!!exchange,until);
             if(first)addFirst(first,effect,firstPoseEffect?.revision??first.poseRevision);
+            // A7. Eligibility is fixed at input, not when the command
+            // eventually lands. Missing mesh evidence is never off-screen.
+            const baseline=lastMatching(fenced,f=>f.fenceAt<=s.inputAt);
+            const old=baseline?.slots?.[slot],prior=baseline?.cards?.[slot];
+            const outside=old?.hidden==='tip off screen'&&old.inView===false||
+              old?.hidden==='hidden mesh'&&!old.inserted;
+            const revision=firstPoseEffect?.revision;
+            if(outside&&prior&&revision!=null){
+              for(const f of fenced){
+                if(f.at<s.at||first&&f.fenceAt>=first.fenceAt)continue;
+                const reading=f.cards?.[slot];
+                if(!reading)continue;
+                // Only committed text sampled at submission, from this
+                // engine and the command that changed this hand. Ignore
+                // progress, selection, optimistic tool labels and notes.
+                const depth=kind==='move'||kind==='steer';
+                const source=depth?reading.depth:reading;
+                if(!source||source.revision<revision||source.inputSeq<seq||source.inputSeq>=(until??Infinity))continue;
+                const pose=this.poses.get(source.revision)?.pose,hand=pose?.slots[slot];
+                if(!pose||pose.loopId!==episodeId||pose.inputSeq!==source.inputSeq||!hand)continue;
+                const changed=depth?reading.depth?.text&&prior.depth?.text!==reading.depth.text&&toolMoved(hand,before):
+                  reading.instrument===hand.instrument&&(exchange?
+                    hand.instrument===s.goal?.instrument&&hand.instrument!==before.instrument&&reading.tool&&prior.tool&&reading.tool!==prior.tool:
+                    reading.state&&prior.state&&reading.state!==prior.state&&(kind==='place'&&hand.inserted&&!before.inserted||
+                      kind==='withdraw'&&!hand.inserted&&before.inserted||
+                      ['activate','deactivate','release'].includes(kind)&&hand.active!==before.active&&hand.active===(kind==='activate')));
+                if(!changed)continue;
+                card={episodeId,inputAt:s.inputAt,slot,seq,kind,effect,ms:f.fenceAt-s.inputAt,frameSerial:f.serial,revision,
+                  timing:this.latency(s,firstIntentAt.get(input)!,f,effect,revision)};
+                break;
+              }
+            }
           }
         }
         if(this.native&&!nativePose&&['hold','grasp','release'].includes(kind)){
@@ -618,7 +656,12 @@ export class EpisodeResponseMeter {
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
       const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?'matching physical change in a completed frame':
         'first visible response: the accepted change drawn with the tool in view (tip off screen) or leaving the view'}:classificationEvidence;
+      const earlier=card&&(firstMs===null||card.ms<firstMs)?card:undefined;
+      if(earlier)fieldOrCard.push(earlier);
+      else for(let i=fieldStart;i<firstVisible.length;i++)fieldOrCard.push(firstVisible[i]);
+      const fieldOrCardEvidence=earlier?{classification:'applied',reason:'engine hand card or depth changed in a completed frame'}:firstVisibleEvidence;
       commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
+        fieldOrCardMs:earlier?.ms??firstMs,fieldOrCardEvidence,
         ...(this.hasInputEffects?{classificationEvidence,firstVisibleEvidence,engineEffects}:{}),
         outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,
         next:next?{seq:next.seq,kind:next.goal?.kind??next.command,inputAt:next.inputAt}:null,
@@ -690,7 +733,7 @@ export class EpisodeResponseMeter {
           m.timing.hops[hop as keyof typeof m.timing.hops]??[]))]))}];
     }));
     const firstContact=poses.find(({pose})=>pose.slots.right?.contact);
-    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,firstVisible,firstVisibleBudget,commandEvidence,latencyBudget,
+    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,firstVisible,fieldOrCard,firstVisibleBudget,commandEvidence,latencyBudget,
       cutToVisibleMs:{...stats(cutDisplay.map(row=>row.ms)),matchedCuts:cuts.length},cutDisplay,
       firstRightContact:firstContact?{revision:firstContact.pose.quantum,at:firstContact.at}:null,
       responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},

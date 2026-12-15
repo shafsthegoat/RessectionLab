@@ -10,19 +10,25 @@ const fieldElement=()=>typeof document==='undefined'?null:document.querySelector
 /** The selected hand's depth cue, about seven times a second: the engine's per-hand contact flags (POSE) and the distance of the
  * accepted tip to the displayed operative surface along the shaft (viewer ray, read-only). Also where the tip is on screen. */
 export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
-  const [state,setState]=useState<{cue:DepthCue;tip:[number,number]|null;material:string|null}>({cue:{state:'unknown',text:null,mm:null},tip:null,material:null});
+  type Reading={cue:DepthCue;tip:[number,number]|null;material:string|null;engine?:{id:string;revision:number;inputSeq:number}};
+  const nativeId=c.view?.nativeWorldV1?c.view.episodeDisplay?.episodeId:undefined;
+  const [state,setState]=useState<Reading>({cue:{state:'unknown',text:null,mm:null},tip:null,material:null});
   const last=useRef('');
+  const latest=useRef(c.sandbox);
+  latest.current=c.sandbox;
+  const ordinary=nativeId?undefined:c.sandbox;
   useEffect(()=>{
     if(!running){setState({cue:{state:'unknown',text:null,mm:null},tip:null,material:null});last.current='';return;}
-    const timer=setInterval(()=>{
-      const hand=c.sandbox.handState(slot);
-      let next:{cue:DepthCue;tip:[number,number]|null;material:string|null}={cue:{state:'unknown',text:null,mm:null},tip:null,material:null};
+    const refresh=()=>{
+      const hand=(ordinary??latest.current).handState(slot);
+      let next:Reading={cue:{state:'unknown',text:null,mm:null},tip:null,material:null};
       if(hand?.inserted){
         const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);
         const hit=surfaceAlong(origin,axis);
         // "Inside" needs a measured surface that belongs to a tissue region of the scene; otherwise only above and touching are said.
         const aboveMm=hit?hit.distance-depthRayBackMm:null;
         next={cue:depthCue({inserted:true,contact:hand.contact,contactLimited:hand.contactLimited,aboveMm,trustInside:!!hit?.material}),tip:null,material:hit?.material??null};
+        if(nativeId&&hand.engine.id===nativeId)next.engine=hand.engine;
         const field=fieldElement();
         if(field?.dataset.steerProjection){
           const projection=JSON.parse(field.dataset.steerProjection),basis=microscopeBasis(projection),rect=field.getBoundingClientRect();
@@ -32,9 +38,31 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
       }
       const key=JSON.stringify([next.cue.text,next.cue.state,next.tip?.map(Math.round)]);
       if(key!==last.current){last.current=key;setState(next);}
-    },140);
-    return ()=>clearInterval(timer);
-  },[c.sandbox,slot,running]);
+    };
+    // An off-screen approach has only the depth cue. Sample its first
+    // accepted motion promptly. Keep the periodic ray for changing tissue.
+    let lastSeq=-1,outside=false;
+    const frame=(event:Event)=>{
+      const hand=(event as CustomEvent).detail.engineFrame?.slots?.[slot];
+      outside=hand?.hidden==='tip off screen'&&hand.inView===false||hand?.hidden==='hidden mesh'&&!hand.inserted;
+    };
+    const accepted=(event:Event)=>{
+      const {loopId,inputSeq}=(event as CustomEvent).detail;
+      if(!outside||loopId!==nativeId||inputSeq===lastSeq)return;
+      lastSeq=inputSeq;
+      refresh();
+    };
+    const timer=setInterval(refresh,140);
+    if(nativeId){
+      document.addEventListener('anatomy-frame',frame);
+      document.addEventListener('surgical-accepted-pose',accepted);
+    }
+    return ()=>{
+      clearInterval(timer);
+      document.removeEventListener('anatomy-frame',frame);
+      document.removeEventListener('surgical-accepted-pose',accepted);
+    };
+  },[ordinary,slot,running,nativeId]);
   return state;
 }
 

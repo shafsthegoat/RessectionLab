@@ -279,6 +279,24 @@ native lanes. `RESECTIONLAB_NATIVE_UNIT_WINDOW` selects the credit count (defaul
   existing final FIELD followed by END. It needs no install credit.
   Discarding the episode retires its entire lane.
 
+#### Presented hand and depth evidence (A7)
+
+The native hand card takes the mounted instrument, insertion and
+activation from accepted poses. A depth sample identifies the pose read
+by the surface query. Neither changes the binary stream. The hidden
+meter reads the committed text, episode, revision and applied sequence
+at frame submission, then uses that frame's completion fence. It must
+find the same accepted pose and an input effect for that hand. A tray
+choice, progress message or optimistic label cannot supply this evidence.
+
+For a parked hand or a tool with no vertex on screen at the last
+completed frame before input, A7 can use an earlier changed tool label
+(exchange), state (place, withdraw or power change), or depth reading
+(motion). A shaft in view keeps the field rule. So do cutting and
+liquid effects, missing visibility evidence and unverified changes.
+The report retains the tip-in-view and field-only measurements and
+their separate accounting, including misses.
+
 #### Separate lanes (native reference and earlier writers)
 
 For a native episode with `nativeCutFront: 1`, the grid and pial rows are sampled on each
