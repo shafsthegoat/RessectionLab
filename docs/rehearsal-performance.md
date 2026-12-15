@@ -7593,6 +7593,41 @@ about 190 are unexplained (the meter's *engine reported an effect without a matc
 engine was 10 to 20 s behind); the right hand's way to A is often stopped at contact by the retractor's shaft (the video `n2/runs/video/session.mp4`, the card says *Touching ·
 contact limit reached*). Recordings, videos and stills are under `testcases/outputs/sandbox-20261214/n2/` (and on the owner's drive when mounted).
 
+##### Loaded hold tick, S5 (December 14)
+
+Workloads: the two longest N2 episodes of each size (`s5/recordings/`, copied from the owner's drive and replayed to their digests before
+any change) and S4's cut session. `native_tick_trace.py --replay` now splits ticks by situation: `hold` (a placed or holding instrument) or
+`none`, then what the other tools do (`still`, `free`, `indent`, `cut`, `irrigate`). Diagnosis on the longest 1440 × 900 episode (5,579 ticks,
+4,395 with the retractor loaded, HEAD `6e8493d7`, load 4.2–5.1): with the hold and nothing else moving the tick took 24.3/35.4 ms p50/p95
+(soft 14.0, contact 8.1); the brain solved on every hold tick and never rested (7 contact rounds, six 3-iteration predictor restarts, 40
+iterations, setup 2.7 and CG 9.8 ms); the contact family regathered 29,754 candidate samples a tick for a tool that did not move (6.7 ms);
+the grasp family cost 0.001 ms. Cause: the blade (six 0.54 mm capsules) sits inside tissue and gave 4,105 rows; P2a's 1,024-row budget merged
+them per cell into 322 means whose membership and normals followed the field, a contact limit cycle (with persistent planes alone, an exact
+two-tick cycle of 0.083 mm). Fixes, each remeasured: the merge budget 16,384 and a still tool's contact plane kept per sample within 0.01 mm
+(contact version 2; `contact-p2a-rows` keeps P2a's rows): the brain relaxes in one round of 0–10 iterations; rest under acting rows that come
+back unchanged (soft version 7) and, on entry, the rows of the rest field taken once (version 9): a 180 s probe of that hold rests after 122 s
+at soft p95 0.01 ms and 1.75 ms per tick, 2 ms of soft while the 20 s branch relaxes; exact caches with the same bytes (scan and rows of a
+still tool, the gather in fixed chunks on the soft workers, the cover's unchanged inputs, emptiness per element, marked window and labelled
+elements, the attach check's word-level local flood): contact on cut ticks 6.3 → 4.5 ms, cover 3.8 → 0.86 ms, attach 2.8 → 0.05 ms; and the
+cover's emptiness now ignores cells owned by a body, as the pieces are sampled (a moved flap re-declared scalp and dura every four ticks).
+Two materially different attempts at the cut ticks' 3-iteration restarts (the initial active set at the step's warm start; the predictor's
+first test at iteration 6) changed nothing measurable and are not kept. Medians of five against the pre-S5 build in the same period
+(load 5.4–7.1): longest 1440 × 900 tick p50/p95/max 24.8/41.5/118 → 11.0/27.0/84.9 ms, ticks over 25 ms 2,662 → 324, soft 14.3/21.9 →
+4.5/14.3, contact 8.3/14.2 → 5.3/10.1, brain rounds p50 7 → 1; by situation: hold and still 8.0/14.5, beside the hold free 12.8/18.4,
+indenting 21.0/30.5, cutting 22.9/35.2, cutting without it 23.4/39.5 ms (236 ticks over 25 ms). Longest 1050 × 720 8.4/25.1/81.4 ms;
+S4's cut session 6.4/19.8/64.7 → 6.5/16.2/54.2 ms (over 25 ms 23 → 6). Workers 1, 2 and 4, a reversed task order and restores at three ticks
+give one digest on both. Re-baselines (each its own commit, `expected.json` of each recording): `d714aa86` (planes, budget, rest under rows),
+`864c2a9f` (soft and fluid archive versions; the sessions declare no CSF, only those sections change), `3a2be460` (soft version 9).
+Reset: the session keeps the scene and the settled baseline; ten resets through the bridge 217/234 ms median/max (rebuilt 389/443).
+The brain follows its fluid (soft version 8, fluid version 2): synthetic skull, dura and brain drained at the lowest point, immersed fraction
+1 → 0.161 and the brain −0.019 → −0.428 mm along gravity; through the top, no change; the real start labels no CSF and keeps its immersion.
+App, full programme, hidden, `ac108bff`, indicative (load 2.6 → 4.6 and 1.5 → 8.9, swap 3.1–3.4 GiB, engine native): 1440 × 900 1.00x,
+worst window 0.78x, 39.2 FPS (worst 22.4), input p95 1,057 ms, 47 unexplained of 198, resets 9.1, 0.8 and 1.0 s (the 9.1 s one with the
+desktop's *renderer did not consume an episode FIELD*), no hold formed (the retractor's route to the site met stiff anatomy at the hand's
+10 N cap and the desktop withdrew it, so `hold` was refused `TOOL_NOT_INSERTED`); 1050 × 720 1.00x, worst 0.69x, 29.4 FPS (worst 8.0 at
+load 8.9), input p95 727 ms, resets 0.9 to 1.1 s, g failed as in N2. What remains above budget: cutting ticks (3–4 contact rounds, the
+soft solve 9–14 ms with the suction tube or the CUSA's 1,000–2,000 unmerged rows) and the first seconds of a placed hold.
+
 ### Tick cost on the recorded Sandbox session (December 13)
 
 Workload: the app session recorded on the amended Sandbox start (`sandbox-20261213/m4h2/lead-prof-1440/live.json`, 1,322 ticks: idle, then

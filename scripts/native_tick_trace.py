@@ -32,7 +32,8 @@ percentiles of the traced run.
 directory; ``physics_episode.py`` writes the scene's inputs, the baseline snapshot, the command log with the revision
 each command was applied at and the final digest) unpaced on this thread, tick by tick, timing each family as the
 runner does, and reports per tick and in aggregate (by phase: ``cut`` while a hand's goal drives an active tool,
-``idle`` otherwise) the family split and the soft family's per-region, per-stage report (topology, setup, projection,
+``idle`` otherwise; and by situation, S5: ``hold/`` or ``none/`` for a placed or holding instrument in the field, then
+``still``, ``free``, ``indent``, ``cut`` or ``irrigate`` for what the other tools did) the family split and the soft family's per-region, per-stage report (topology, setup, projection,
 CG, rounds, iterations, elements, pieces, nodes, active contacts, whether the region solved or was at rest). It exits
 1 unless the replay ends on the recorded final digest. ``--workers``/``--permute`` set the solver's execution options
 (never state); ``--restore-at T`` snapshots the world after tick T and continues the log in a fresh world restored
