@@ -166,12 +166,14 @@ struct FluidHand {
 
 class Fluid : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 2;   // 2: the soft regions coupled to their liquid (S5)
+    static constexpr std::uint32_t VERSION = 3;   // 3: the tissue intrusion (S8), 2: the soft regions coupled to their liquid (S5)
     explicit Fluid(std::shared_ptr<const Scene> scene);
     ~Fluid() override;
 
     std::string name() const override { return "fluid"; }
-    std::uint32_t version() const override { return VERSION; }
+    // S8: an archive whose tissue intrusion is empty keeps version 2 (and its bytes); a restore then starts the next
+    // tick from the intrusion the uninterrupted run carries, so it changes nothing that tick would not change.
+    std::uint32_t version() const override { return intrusion_.empty() ? 2 : VERSION; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;

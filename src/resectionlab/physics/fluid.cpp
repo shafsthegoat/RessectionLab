@@ -494,10 +494,17 @@ void Fluid::save(Writer& w) const {
     }
     w.u64(coupled_.size());
     for (auto c : coupled_) w.u8(c);
+    if (version() >= 3) {
+        w.u64(intrusion_.size());
+        for (const auto& [cell, q] : intrusion_) {
+            w.i64(cell);
+            w.i64(q);
+        }
+    }
 }
 
 void Fluid::load(Reader& r, std::uint32_t version) {
-    if (version != VERSION && version != 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid version");
+    if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid version");
     for (auto& v : declared_) v = r.i64();
     liquid_.clear();
     for (auto n = r.count(32); n; --n) {
@@ -545,6 +552,17 @@ void Fluid::load(Reader& r, std::uint32_t version) {
             if (c > 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid coupling");
             coupled_.push_back(c);
         }
+    // S8: the capacity soft tissue takes from each liquid cell, as the last tick left it. It is state: the next tick
+    // compares the tissue's new intrusion with it, and a change wakes the pool and settles any excess. Before version
+    // 3 a restore cleared it, so the tick after a restore settled cells the uninterrupted run left alone.
+    intrusion_.clear();
+    if (version >= 3) {
+        for (auto n = r.count(16); n; --n) {
+            const auto cell = r.i64();
+            intrusion_[cell] = r.i64();
+        }
+        if (intrusion_.empty()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid intrusion");
+    }
 }
 
 void Fluid::restored(World& world) {
@@ -555,7 +573,6 @@ void Fluid::restored(World& world) {
     dirty_.clear();
     publishedDamage_.clear();
     woundsDirty_ = true;
-    intrusion_.clear();
     deformValid_ = false;
     touched_.clear();
     sys_->clear();

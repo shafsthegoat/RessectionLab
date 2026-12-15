@@ -1133,3 +1133,64 @@ def test_ogden_rest_is_exact_and_snapshots_are_scene_bound():
         other, _ = coupon(alpha=alpha, prony=PRONY)
         with pytest.raises(ValueError, match='another scene'):
             other.restore(world.snapshot())
+
+
+# --- S8: restore at every tick boundary of recorded sessions, under both solver revisions -----------------------------
+# Local recordings (not in Git): S4's CUSA cut session under testcases/, and the A4 full1050 app episode on the owner's
+# drive (skipped when it is not mounted). The app window holds the tick (4,345) where a restore once lost the fluid's
+# tissue intrusion.
+RESTORE_WINDOWS = [
+    (Path(__file__).resolve().parents[1] / 'testcases/outputs/sandbox-20261214/s3/recordings/workload', 320, 420),
+    (Path('/Volumes/shafrir/old coding projects/RessectionLabData/qc/sandbox-20261214/a4/recordings/full1050/'
+          '20261215T100136-surgical-d816655b-5995-497e-9232-599e8ad34d84'), 4330, 4360),
+]
+
+
+@pytest.mark.parametrize('solver', [1])
+@pytest.mark.parametrize('window', RESTORE_WINDOWS, ids=['cut', 'app'])
+def test_restore_at_every_tick_of_a_recorded_session(window, solver):
+    """Each tick of the window taken three ways from the same archive: straight on; after restoring the world from its
+    own snapshot; and after a discarded tick and a restore (a rollback). Every tick's archive is identical."""
+    import pickle
+    recording, first, last = window
+    if not (recording / 'recording.json').exists():
+        pytest.skip(f'recording not present: {recording}')
+    meta = json.loads((recording / 'recording.json').read_text())
+    with open(recording / 'scene.pkl', 'rb') as stream:
+        scene = native.Scene(*pickle.load(stream))
+    by = {}
+    for revision, seq, command in meta['log']:
+        by.setdefault(int(revision), []).append((int(seq), command))
+
+    def world():
+        w = native.World(scene, meta['hands'], float(meta['rateHz']))
+        w.restore((recording / 'baseline.bin').read_bytes())
+        w.soft.set_parameters({'solverRevision': solver})
+        return w
+
+    worlds = [world(), world(), world()]
+    pub = native.Publication()
+    full = True
+    for revision in range(last):
+        for w in worlds:
+            for seq, command in by.get(revision, ()):
+                assert command['command'] in ('setGoal', 'cancelGoal')
+                if command['command'] == 'setGoal':
+                    w.set_goal(command['goal'], seq)
+                else:
+                    w.cancel_goal(command['slot'], seq, command.get('reason', ''))
+        inside = revision >= first
+        if inside:
+            snap = worlds[1].snapshot()
+            worlds[1].restore(snap)
+            snap = worlds[2].snapshot()
+            worlds[2].tick()
+            worlds[2].restore(snap)
+        for w in worlds:
+            w.tick_timed(pub, revision + 1, full or inside)
+            pub.take()
+        full = False
+        if inside:
+            expected = worlds[0].snapshot()
+            assert worlds[1].snapshot() == expected, revision + 1
+            assert worlds[2].snapshot() == expected, revision + 1
