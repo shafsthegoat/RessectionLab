@@ -11944,3 +11944,30 @@ Before load 1.68 → 3.27, swap 1216 MiB, after 2.53 → 2.43, swap
 1168 MiB. The harness paused at a requested tick and waited for
 the committed view before capture. Other offsets also matched pixels
 but differed by one or more accepted revisions.
+
+**Native replay.** A separate hidden 1440 × 900 run with a,b,e,f,g,
+75 s requested, ran 87.1 s and stopped cleanly at 3581 ticks.
+Load 3.67 → 7.57, swap 5282 → 6176 MiB. The return was 5.8 mm
+from A and step g failed. No timings from this run qualify. The
+summary's recording flag describes the harness recorder, which was
+off. The engine wrote its own native recording under
+`RESECTIONLAB_NATIVE_RECORD_DIR`. Replaying it through
+`scripts/native_tick_trace.py --replay` with the captured extension
+(load 3.99 → 4.50, swap 5840 → 5824 MiB) matched the original
+digest exactly, without rebaseline or differing or extra sections.
+
+`sha256:af5ac44427deb3d8df9c795d10431c80d974407d64e22028ef34e236d25dbf3e`
+
+Local summaries, run scripts and SHA-256 manifests are in
+`testcases/outputs/sandbox-20261214/a8/`. The owner's drive holds
+the verified runs, profiles, renderer source maps, original recording,
+captured extension and replay in `qc/sandbox-20261214/a8/` relative
+to the marked data root. Each manifest uses paths relative to that
+folder.
+
+The archive check covered 157 files in 24 manifests, including
+a restore sample from each. After checking the copies again and
+removing the local duplicates, the A8 evidence directories grew
+by 916.75 MiB on the drive and 2.14 MiB locally (allocated space,
+excluding Git and shared build products). Verification environment
+load 3.54 → 9.64, swap 1065 → 1057 MiB.
