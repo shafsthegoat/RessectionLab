@@ -1085,7 +1085,7 @@ export class OperativeSourceScene {
   private readonly vacancyBound: THREE.Mesh[] = [];
   readonly vacancy = new VacancyClip();
   private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array; removed: ReadonlySet<number>; fieldWall: boolean; content: string};
-  private admitted?: {owner?: Uint16Array; exposure: unknown; lumen: unknown; ordinary: unknown;
+  private admitted?: {owner?: Uint16Array; vesselRegions: ReadonlySet<number>; exposure: unknown; lumen: unknown; ordinary: unknown;
     removed: SurgicalView['removed']; boneCells?:readonly number[]};
   private decodedVacancy?: {packet: SourceVacancyPacket | undefined; value: DecodedVacancy | null};
   /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
@@ -1765,7 +1765,7 @@ export class OperativeSourceScene {
     // touched. Without that identity every layer runs its own cheaper content check, as before.
     const sameRemoved = !!last && sameCells && last.owner === this.owner;
     const boneCells = exposure?.bodies.bone?.cells;
-    this.admitted = {owner: this.owner, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior,
+    this.admitted = {owner: this.owner, vesselRegions: this.vesselRegions, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior,
       removed:view.removed,boneCells};
     const sameExposureRemoval = sameRemoved || !!view.episodeDisplay && last?.owner === this.owner && !!exposure &&
       (['scalp', 'bone', 'dura'] as const).every(name =>
@@ -1822,7 +1822,8 @@ export class OperativeSourceScene {
     this.wallLining.update(view);
     at = stage('bleeding-and-lining', at, 'vesselBleedingV1');
     this.vesselDeclaration=view.vesselLumenV1;
-    if (!(sameRemoved && last?.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior &&
+    const sameWalls = sameRemoved || (nativeFront && this.sameVesselRemoval(last, held, removed));
+    if (!(sameWalls && last && last.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior &&
       (!!view.episodeDisplay || unchangedFields(view, ['vesselLumenV1'])))) this.updateVesselLumens(removed, preparedVessels);
     at = stage('vessel-update', at, 'vesselLumenV1');
     this.refreshVisibility();
@@ -2114,6 +2115,17 @@ export class OperativeSourceScene {
   /** The last shared-pia admission: incremental or whole, vertices written and renormalised, main-thread ms. */
   pialAdmission: {incremental: number; changed: number; renormalised: number; ms: number; workerMs?: number} | null = null;
 
+  // vesselWallOwner rejects every non-vessel cell of a registered grid.
+  // A changing brain mask alone cannot change a station, breach or exterior.
+  private sameVesselRemoval(last: OperativeSourceScene['admitted'], before: ReadonlySet<number>, after: ReadonlySet<number>) {
+    const owner = this.owner;
+    if (!owner || last?.owner !== owner || last.vesselRegions.size !== this.vesselRegions.size) return false;
+    for (const id of last.vesselRegions) if (!this.vesselRegions.has(id)) return false;
+    for (const cell of before) if (!after.has(cell) && this.vesselRegions.has(owner[cell])) return false;
+    for (const cell of after) if (!before.has(cell) && this.vesselRegions.has(owner[cell])) return false;
+    return true;
+  }
+
   /** Plan a large motion update against the installed source, without mutating scene or pick objects. */
   prepareVesselMotion(view:SurgicalView,owner:Uint16Array|undefined,ordinary:boolean) {
     if(!owner||owner!==this.owner||ordinary!==this.ordinaryVesselExterior)return undefined;
@@ -2121,7 +2133,10 @@ export class OperativeSourceScene {
       (view.episodeDisplay?this.admitted?.removed===view.removed:unchangedFields(view,['vesselLumenV1','removed'])))return undefined;
     const vesselIds=view.scene.regions.filter(region=>region.material==='vessel').map(region=>region.id);
     if(vesselIds.length!==this.vesselRegions.size||vesselIds.some(id=>!this.vesselRegions.has(id)))return undefined;
-    const plan=this.planVesselLumens(view.vesselLumenV1,new Set(view.removed));
+    const removed=new Set(view.removed);
+    if(view.episodeDisplay&&materialBoundaryOf(view)?.nativeCutFront&&this.admitted?.lumen===view.vesselLumenV1&&
+      this.admitted?.ordinary===ordinary&&this.sameVesselRemoval(this.admitted,this.removedSourceCells,removed))return undefined;
+    const plan=this.planVesselLumens(view.vesselLumenV1,removed);
     if(!plan||plan.walls.length<64)return undefined;
     const counts=new Map<number,number>();
     if(plan.exteriorPaths.size)for(const index of plan.exteriorPaths)

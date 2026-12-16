@@ -11511,3 +11511,22 @@ search still tests the floor against the wall, patch and pia. A later
 gesture or episode invalidates a pending flight. Python continues to
 compute the result synchronously. The focused inspection tests include
 a clone with a moved, tiled floor and posed normals.
+
+**Vessel updates during cutting.** For a fixed registered owner grid,
+`vesselWallOwner` returns null for every non-vessel cell. With the same
+vessel regions, lumen declaration and exterior mode, a native cut or
+restoration changing only those cells cannot change any wall owner.
+Check the difference in both directions before building a plan or
+turning every centreline, radius and support list into JSON again.
+The source-surface tests check the separate stock exterior owner,
+restoration of a station and replacement of the grid or region set.
+
+| 120 s CPU profile | Load / swap MiB | Tasks / max ms | Cut / exchange / fluid | Vessel updates >1 ms during cutting / total, max ms | Worst 10 s FPS |
+| --- | --- | --- | --- | --- | ---: |
+| C before | 2.78 → 3.76 / 1224 | 24 / 787 | 22 / 2 / 2 | 75 / 1600, 8.7 | 30.1 |
+| C after worker and vessel check | 2.53 → 3.42 / 1200 | 2 / 53 | 2 / 0 / 0 | 0 / 1652, 0.1 | 31.7 |
+
+Phase ranges overlap. Idle and probe had zero in both. Both remaining
+tasks (50 and 53 ms) ran `commitModelStage → setSurgical` on step f,
+including the changing wall, exposure and wet floor. The 50 ms goal
+still fails. The 120 s filters cannot qualify the programme.

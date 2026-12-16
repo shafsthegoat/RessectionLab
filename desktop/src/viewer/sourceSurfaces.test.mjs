@@ -398,6 +398,14 @@ test('ordinary stock exterior preserves native gaps and requires checked host de
   owner[host]=5;
   owner[wallOwner]=4;
   scene.setOwner(owner,regions);
+  const last={owner,vesselRegions:new Set([4])};
+  const same=(before,after)=>scene.sameVesselRemoval(last,new Set(before),new Set(after));
+  assert.equal(same([],[host]),true,'a non-vessel removal cannot erase a registered vessel wall');
+  assert.equal(same([wallOwner],[host,wallOwner]),true);
+  assert.equal(same([host],[wallOwner]),false,'the stock exterior has a separate owner');
+  assert.equal(same([sourceCells[0]],[]),false,'restoring support on a seek changes a station');
+  assert.equal(scene.sameVesselRemoval({...last,owner:owner.slice()},new Set(),new Set()),false);
+  assert.equal(scene.sameVesselRemoval({...last,vesselRegions:new Set([5])},new Set(),new Set()),false);
   const row={id:'transition',sourcePathIndex:0,pointsRasMm:sourcePoints.map(([x,y,z])=>[x,y+.25,z+.75]),
     lumenRadiiMm:[.6,.6,.6,.6,.6],wallThicknessMm:.15,sourceCells:[sourceCells[0],sourceCells[1],null,null,null],
     cut:null,unresolvedSourceSpans:[1,2,3]};
