@@ -609,8 +609,11 @@ For ordinary large float32 triangle meshes they intersect the local bounds of co
 of 96 faces first. Bounds are reused only for the same position and index attributes, arrays
 and versions. Three intersects every surviving run in face order, including back surfaces
 needed by clip planes. The original draw range is restored before the synchronous call
-returns. Custom raycasts, restricted ranges, morphs, multi-material meshes and cursor picks
-keep their original paths. See [picking tests](sourcePickingBvh.test.mjs).
+returns. For native probes intersect each run with a triangle-aligned
+draw range. The source BVH binding uses the same check in its ordinary
+fallback, including inside the native clip wrapper. The wrapper still
+filters all returned hits. Other custom raycasts, unaligned ranges,
+morphs, multi-material meshes and cursor picks keep their original paths. See [picking tests](sourcePickingBvh.test.mjs).
 
 **Native visibility evidence (A2).** An episode frame reports the instrument of the actual mounted
 mesh even during a descriptor change. It distinguishes a hidden mesh, a tip outside the projected

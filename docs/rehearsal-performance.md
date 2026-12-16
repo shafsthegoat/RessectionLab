@@ -11673,3 +11673,19 @@ viewer install before frame start took 19.1 / 28.6, the part inside
 submission 0 / 40.2. Installed to frame was 0.3 / 1.4. The prior
 credit wait (20.4 / 100.3) occurs before publication. These percentiles
 overlap and cannot be summed. The publisher still waits for install.
+
+The depth ray took 14.7 / 17.6 ms during C after inspection and vessel
+reuse (same environment above). The profile showed
+`clipNativeSurface → SourcePickingBvh.install`'s fallback calling
+the full Three triangle test. This fallback and triangle-aligned
+subranges now use the native run bounds. The clip still receives all
+intersections. A test includes a nearer rejected hit, a position
+change, a pending BVH and the original finite draw range.
+
+With both changes, a 120 s 1440 check with h added to C, CPU
+profiling, listener and DOM counters (load 2.67 → 3.61, swap 1192 MiB,
+indicative) gave 9.1 / 10.6 ms for the ray. Zero long tasks,
+worst 10 s 34.7 FPS. The filter omitted pause and Reset. On 22 cuts
+worker 19.4 / 56.3, install 20.8 / 28.5, decoder apply to frame
+48.3 / 86.1, prior credit 6.9 / 60.0 and publication 10.2 / 63.8 ms.
+The workload changed and the worker tail still exceeds a frame.

@@ -99,7 +99,10 @@ export class SourcePickingBvh {
         // This call keeps the ordinary comparator. Repeated picks while the
         // replacement is queued/building cannot enqueue a duplicate job.
         if(this.geometry===sourceGeometry&&(binding.deferred||entry?.status==='evicted')){binding.deferred=false;owner.prepare(sourceGeometry);}
-        owner.counters.ordinaryRaycasts++;ordinaryRaycast.call(this,raycaster,hits);
+        owner.counters.ordinaryRaycasts++;
+        const probe=activeProbe.get(raycaster);
+        if(probe)probe(this,hits);
+        else ordinaryRaycast.call(this,raycaster,hits);
       }
     };
     const binding:Binding={source:sourceGeometry,original,bound,deferred:!eager};
@@ -212,21 +215,25 @@ function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribut
   return boxes;
 }
 
+// A clipped source mesh wraps the source BVH binding. Let that binding
+// accelerate its ordinary fallback too, inside the clip test. The wrapper
+// still receives every hit, including those behind a clipped nearer face.
+type Probe=(mesh:THREE.Mesh,hits:THREE.Intersection[])=>void;
+const activeProbe=new WeakMap<THREE.Raycaster,Probe>();
 export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D[]){
   const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),box=new THREE.Box3();
-  for(const object of targets){
-    if(!object.layers.test(raycaster.layers))continue;
-    const mesh=object as THREE.Mesh,geometry=mesh.geometry,position=geometry?.getAttribute?.('position');
-    const count=geometry?.index?.count??position?.count??0;
-    if(!(object instanceof THREE.Mesh)||object.raycast!==THREE.Mesh.prototype.raycast||
-      count<probeRun*8||geometry.drawRange.start!==0||geometry.drawRange.count!==Infinity||
-      !(position instanceof THREE.BufferAttribute)||!(position.array instanceof Float32Array)||
-      position.itemSize!==3||position.normalized||geometry.morphAttributes.position||Array.isArray(mesh.material)){
-      object.raycast(raycaster,hits);
-      continue;
+  const probe:Probe=(mesh,out)=>{
+    const geometry=mesh.geometry,position=geometry.getAttribute('position');
+    const count=geometry.index?.count??position?.count??0;
+    const {start,count:limit}=geometry.drawRange;
+    if(count<probeRun*8||start%3!==0||!(position instanceof THREE.BufferAttribute)||
+      !(position.array instanceof Float32Array)||position.itemSize!==3||position.normalized||
+      geometry.morphAttributes.position||Array.isArray(mesh.material)){
+      ordinaryRaycast.call(mesh,raycaster,out);
+      return;
     }
     const boxes=probeBounds(geometry,position,count);
-    local.copy(raycaster.ray).applyMatrix4(inverse.copy(object.matrixWorld).invert());
+    local.copy(raycaster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
     let first=-1;
     // As in cursor picking, restrict the synchronous query only. Restore the original draw range
     // before rendering, including when a raycast throws.
@@ -238,11 +245,26 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
           if(local.intersectsBox(box)){if(first<0)first=i;continue;}
         }
         if(first<0)continue;
-        geometry.setDrawRange(first,Math.min(i,count)-first);
-        object.raycast(raycaster,hits);
+        const lo=Math.max(first,start),hi=Math.min(i,count,start+limit);
+        if(hi>lo){
+          geometry.setDrawRange(lo,hi-lo);
+          ordinaryRaycast.call(mesh,raycaster,out);
+        }
         first=-1;
       }
-    }finally{geometry.setDrawRange(0,Infinity);}
+    }finally{geometry.setDrawRange(start,limit);}
+  };
+  const previous=activeProbe.get(raycaster);
+  activeProbe.set(raycaster,probe);
+  try{
+    for(const object of targets){
+      if(!object.layers.test(raycaster.layers))continue;
+      if(object instanceof THREE.Mesh&&object.raycast===ordinaryRaycast)probe(object,hits);
+      else object.raycast(raycaster,hits);
+    }
+  }finally{
+    if(previous)activeProbe.set(raycaster,previous);
+    else activeProbe.delete(raycaster);
   }
   return hits.sort((a,b)=>a.distance-b.distance);
 }

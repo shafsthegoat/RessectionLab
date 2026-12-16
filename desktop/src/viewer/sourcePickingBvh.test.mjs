@@ -209,3 +209,31 @@ test('native depth probes preserve all ordered hits and refit after position and
   check();assert.equal(custom,20);
   g.dispose();second.geometry.dispose();material.dispose();
 });
+
+test('native depth queries preserve clipped source hits through a pending BVH and a finite draw range',()=>{
+  const {owner}=fixture(),g=new THREE.SphereGeometry(8,80,48),m=mesh(g);
+  g.setDrawRange(300,g.index.count-600);
+  const range={...g.drawRange};
+  owner.install(m,g);
+  const source=m.raycast;
+  let calls=0;
+  m.raycast=function(ray,out){
+    calls++;
+    const hits=[];
+    source.call(this,ray,hits);
+    for(const h of hits)if(h.point.z<0)out.push(h);
+  };
+  const ray=new THREE.Raycaster(new THREE.Vector3(.1,.1,20),new THREE.Vector3(0,0,-1));
+  const check=()=>{
+    const expected=hits(m,ray,true).filter(h=>h.point.z<0);
+    assert.ok(expected.length);
+    equalHits(nativeProbeHits(ray,[m]),expected);
+    assert.deepEqual(g.drawRange,range);
+  };
+  check();
+  g.translate(1,0,0);
+  check();
+  assert.equal(calls,2);
+  assert.equal(owner.stats().ordinaryRaycasts,2);
+  owner.dispose();g.dispose();m.material.dispose();
+});
