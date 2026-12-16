@@ -447,7 +447,10 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
     report.sourceSurfaces = {status: result?.status, code: result?.code ?? null, reason: result?.reason ?? null,
       assetName: result?.assetName ?? null, assetFolder: result?.assetFolder ?? null, ms: wall() - started};
   if (channel === 'research:surgicalRehearsal') {
-    const row = {requestId: request?.requestId ?? null, command: request?.command, expectedStateId: request?.expectedStateId,
+    const wire = result;
+    const nativeResetJson = request?.command === 'resetPractice' && typeof result?.view === 'string';
+    if (nativeResetJson) result = {...wire, view: JSON.parse(wire.view)};
+    const row = {...(nativeResetJson ? {nativeResetJson: true} : {}), requestId: request?.requestId ?? null, command: request?.command, expectedStateId: request?.expectedStateId,
       operation: request?.action?.operation, slot: request?.action?.slot, action: request?.action ?? null, started, received: wall(),
       stateId: result?.view?.stateId, position: result?.position, caseHash: result?.caseHash,
       status: result?.outcome?.status ?? null, reason: result?.outcome?.reason ?? null,
@@ -459,6 +462,7 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       patchedFields: result?.viewDelta?.patches ? Object.keys(result.viewDelta.patches) : null,
       viewFieldsSent: result?.view ? Object.keys(result.view).length : null};
     report.ipc.push(row); receipts.push(row);
+    return wire;
   }
   if (channel === 'research:surgicalLiveLoop')
     report.loops.push({requestId: request?.requestId, started, received: wall(), intent: request?.intent, request: request ?? null, reason: result?.reason ?? null,

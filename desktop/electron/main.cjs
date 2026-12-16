@@ -46,6 +46,7 @@ const rehearsalUnsaved = new RehearsalUnsaved(async()=>{
     buttons:['Keep working','Discard unsaved rehearsal'],defaultId:0,cancelId:0,noLink:true});
   return answer.response === 1;
 });
+const nativeResets=new Set();
 const episodeIpc=new SurgicalEpisodeIpc({request:(...args)=>engine.request(...args),
   changed:()=>rehearsalUnsaved.changed({command:'step'},{changed:true,outcome:{status:'accepted'}}),report:error=>log(String(error))});
 const allowNavigation=()=>episodeIpc.withStopped('Workspace navigation.',()=>rehearsalUnsaved.allowNavigation());
@@ -137,7 +138,15 @@ async function startEngine() {
   engine = pipelineEnabled
     ? await PrefixEngine.create({createWorker, enabled:true, sourceForHash:hash => casePaths.get(hash), maxWallMs})
     : await createWorker();
-  engine.on('event', payload => { if(payload.event==='engineStopped')engineLost(); if(!episodeIpc.event(payload)&&window&&!window.isDestroyed())window.webContents.send('research:event',payload); });
+  engine.on('event', payload => {
+    if(payload.event==='engineStopped')engineLost();
+    if(episodeIpc.event(payload)||!window||window.isDestroyed())return;
+    // The operation indicator consumes the terminal identity. The request
+    // promise delivers the complete native reset view exactly once.
+    const {event,op,id}=payload;
+    window.webContents.send('research:event',event==='result'&&op==='surgicalRehearsal'&&nativeResets.has(id)
+      ?{event,op,id}:payload);
+  });
   engine.on('stream', frame => { if(!episodeIpc.frame(frame)&&window&&!window.isDestroyed())window.webContents.send('research:stream',frame); });
   engine.on('diagnostic', message => log(message));
 }
@@ -466,7 +475,7 @@ function bindOperations() {
     }});
   });
   handle('surgicalRehearsal', async args => {
-    args=plainArgs(args, ['viewBase','pialPositionRanges','steppingRevision','retainBaseline','worldClockHz','removalField','fluidLawRevision','expectedEpisodeId','guidedCueToken','checkpointSeal','includeSequenceOutcome','practiceHistory','requestId','caseHash','command','expectedStateId','action','mapping','position','frameIndex','cacheOnly','timelineToken','viewFieldTokens','prefixToken','prefixFieldTokens','branchId','source','sceneIndex','acknowledgeResearchUnknowns','opponent','allowModeledBrainCorridor','scenario','maxActions','initialAccessRadiusMm','exploreExteriorFaces','cumulativeReentry','planningHorizon','beamWidth','policyInput','expectedComparisonSeal','constraints','candidateId','expectedPlanSeal','phase','offsetMm','contextVoxelShift']);
+    args=plainArgs(args, ['nativeResetJson','viewBase','pialPositionRanges','steppingRevision','retainBaseline','worldClockHz','removalField','fluidLawRevision','expectedEpisodeId','guidedCueToken','checkpointSeal','includeSequenceOutcome','practiceHistory','requestId','caseHash','command','expectedStateId','action','mapping','position','frameIndex','cacheOnly','timelineToken','viewFieldTokens','prefixToken','prefixFieldTokens','branchId','source','sceneIndex','acknowledgeResearchUnknowns','opponent','allowModeledBrainCorridor','scenario','maxActions','initialAccessRadiusMm','exploreExteriorFaces','cumulativeReentry','planningHorizon','beamWidth','policyInput','expectedComparisonSeal','constraints','candidateId','expectedPlanSeal','phase','offsetMm','contextVoxelShift']);
     if(studyReplaySources.has(args.caseHash)&&!['inspect','seek','seekFrame'].includes(args.command))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
     if(args.command==='attachProtection'){
       if(!currentCaseHash||args.caseHash!==currentCaseHash||typeof args.expectedStateId!=='string'||!args.expectedStateId||args.source)throw Error('Choose the accepted state in the current workspace before attaching protection');
@@ -475,14 +484,24 @@ function bindOperations() {
       if(currentCaseHash!==caseHash)throw Error('Workspace changed while choosing protection');
       args={...args,protectionPath};
     }
-    const result=await engine.request('surgicalRehearsal',args,surgicalTimeoutMs(args.command));
+    // A large nested reset view otherwise crosses both the message port
+    // and the isolated preload bridge as individual JS objects.
+    const compact=args.command==='resetPractice'&&args.nativeResetJson===true;
+    delete args.nativeResetJson;
+    const id=compact?'surgical-'+randomUUID():null;
+    if(id)nativeResets.add(id);
+    let result;
+    try{
+      result=await engine.request('surgicalRehearsal',id?{...args,requestId:id}:args,surgicalTimeoutMs(args.command));
+    }finally{if(id)nativeResets.delete(id);}
     if(['practice','resumeSavedState'].includes(args.command) && result?.practiceEpisode){
       const original=casePaths.get(args.caseHash);
       const stem=original?path.basename(original,path.extname(original)):currentCaseName;
       const suffix=String(result.practiceEpisode.episodeId).replace(/[^a-zA-Z0-9-]/g,'').slice(-8);
       unsavedPracticeNames.set(args.caseHash,path.join(original?path.dirname(original):'',`${stem}-practice-${suffix}.ressectionlab`));
     }
-    rehearsalUnsaved.changed(args,result);replayRecorder.observe(result);return result;
+    rehearsalUnsaved.changed(args,result);replayRecorder.observe(result);
+    return compact&&result?.view?{...result,view:JSON.stringify(result.view)}:result;
   });
   // Live simulation loop (src/resectionlab/surgical_live_loop.py): the sidecar steps quanta while a control is held
   // and streams shown states as 'live' research events; input, acknowledgements and release are liveInput messages.

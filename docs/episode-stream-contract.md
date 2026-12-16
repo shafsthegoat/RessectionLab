@@ -510,6 +510,14 @@ same event and does nothing else. The paused wall time (from the pause to the re
 summary's `pausedSeconds`: it is outside the wall budget and the rate statistics (the rate window restarts at the
 resume). `CATCH_UP_POLICY.rebasedPauses` lists `save` and `pause`.
 
+**Desktop Reset reply (A8).** After a native episode the renderer
+requests `nativeResetJson` on `resetPractice`. Main consumes this
+transport option locally. For that request id only the generic
+operation notification carries the terminal identity. The complete
+reply travels once on the request promise, with the view encoded as
+JSON. The renderer decodes it before the usual baseline and state
+checks. Python Sandbox and Rehearse keep their existing reply path.
+
 **Discarded native display on Reset.** Detaching releases a pending IPC delivery, even
 between receipt and the scheduled flush. On the owning native renderer's stop request
 `discardDisplay: true` retires the outstanding and queued FIELD along with the delivery

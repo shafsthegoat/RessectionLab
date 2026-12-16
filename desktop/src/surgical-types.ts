@@ -160,7 +160,10 @@ export interface SurgicalSequenceOutcome {targetScope:string;originalTarget:{sta
 export interface SurgicalResponse {planningEvidence?:import('./PlanningEvidencePanel').PlanningEvidence;sequenceOutcome?:SurgicalSequenceOutcome}
 export interface SurgicalResponse {planningEvidence?:import('./PlanningEvidencePanel').PlanningEvidence;planningAdmission?:{schema:string;available:boolean;scope:string;sourceClass:string;sourceRole?:string|null;policyHash:string|null;clinicalValidation:false;blockers:Array<{code:string;message:string}>}}
 export interface SurgicalRequest {requestId?:string;planningHorizon?:1|2|3|4|5;beamWidth?:2|3|4;includeSequenceOutcome?:boolean}
-export interface SurgicalApi {surgicalRehearsal(input:SurgicalRequest):Promise<SurgicalResponse|null>;createSurgicalFixture():Promise<import('./types').CasePayload|null>;cancel?(requestId:string):Promise<unknown>}
+export interface SurgicalApi {
+  surgicalRehearsal(input:SurgicalRequest&{command:'resetPractice';nativeResetJson:true|undefined}):
+    Promise<SurgicalResponse|(Omit<SurgicalResponse,'view'>&{view:string})|null>;
+  surgicalRehearsal(input:SurgicalRequest):Promise<SurgicalResponse|null>;createSurgicalFixture():Promise<import('./types').CasePayload|null>;cancel?(requestId:string):Promise<unknown>}
 export interface SurgicalInteraction {insertedInstrumentsOnly?:boolean;planningOverlay?:InteractivePlanningOverlay;playbackDisplay?:{playing:boolean;speed:number;startSeconds:number;endSeconds:number};view:SurgicalView|null;preview?:SurgicalView|null;outcome?:SurgicalOutcome|null;readOnly?:boolean;recordedFrame?:{branchId:string;position:number;frameIndex:number};flowDisplay?:SurgicalFlowDisplay;effectiveActivation?:Record<string,boolean>;parameters?:Record<string,number>;pose:SurgicalPose;path:SurgicalPose[];selectedSlot:string;mode:'navigate'|'draw'|'translate'|'rotate'|'steer';onPose:(pose:SurgicalPose)=>void;onStroke:(point:Point3,phase:'start'|'move'|'end')=>void;onDisplayReady?:(view:SurgicalView|null)=>void;onDisplayError?:(view:SurgicalView|null,message:string)=>void}
 
 export interface SurgicalEventSummary {kind:string;label:string;count:number;details:string[]}

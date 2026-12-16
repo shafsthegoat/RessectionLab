@@ -11689,3 +11689,14 @@ worst 10 s 34.7 FPS. The filter omitted pause and Reset. On 22 cuts
 worker 19.4 / 56.3, install 20.8 / 28.5, decoder apply to frame
 48.3 / 86.1, prior credit 6.9 / 60.0 and publication 10.2 / 63.8 ms.
 The workload changed and the worker tail still exceeds a frame.
+
+**Reset transport.** In H the complete result used to cross both the
+generic operation event and the request promise. Returning the view
+as one JSON string on the promise still left 147 ms in a renderer IPC
+handler (load 2.84 → 2.91, swap 1192 MiB). It began before the
+promise reply, at the generic event. Routing only the terminal identity
+to the progress listener for this native request removed that task.
+In the repeat H profile (load 2.97 → 2.91, swap 1192 MiB), Reset
+passed. Its longest task was 75 ms in the model commit and first use
+of a shader. Worst 10 s 39.5 FPS, no pause tasks. The only active
+task was 73 ms in bipolar, still waiting for a shader.

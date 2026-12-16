@@ -132,7 +132,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const sandboxIntent=useRef<'run'|'paused'>('run');
   const baseline=useRef<SandboxBaseline|null>(null);
   const installing=useRef<{response:SurgicalResponse;settle:(shown:boolean)=>void}|null>(null);
-  const lastEnd=useRef<{at:number;clean:boolean;started:number}|null>(null);
+  const lastEnd=useRef<{at:number;clean:boolean;started:number;native?:boolean}|null>(null);
   const restarts=useRef<number[]>([]);
   const [sandboxMode,setSandboxMode]=useState<SandboxInputMode>('operate');
   // What a hand holds through the exposure bodies (the dural flap), learned from the engine when a grasp reads as taking nothing in the pose flags.
@@ -798,7 +798,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   async function finishEpisode(owner:EpisodeOwner,summary:EpisodeSummary|null){
     const run=owner.run;
-    lastEnd.current={at:performance.now(),started:lastEnd.current?.started??0,clean:!!summary&&summary.status!=='failed'&&!run.failed};
+    lastEnd.current={at:performance.now(),native:run.log.started?.engine==='native',started:lastEnd.current?.started??0,clean:!!summary&&summary.status!=='failed'&&!run.failed};
     for(const gesture of [...owner.gestures.values()])gesture.end(summary?.reason??'Episode ended.');
     liveDetail('surgical-live-end',{loopId:run.id,at:performance.now(),reason:summary?.reason??run.failed,stateId:summary?.stateId??null});
     liveDetail('surgical-episode-end',{episodeId:run.id,at:performance.now(),summary,failure:run.failed});
@@ -857,10 +857,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     busy.current=true;setError(null);
     try{
       viewDeltas.current.clear();
-      const reply=await withinMs(api.surgicalRehearsal({caseHash:source.caseHash,command:'resetPractice',expectedEpisodeId:previous,practiceHistory:'selected'}),
+      const wire=await withinMs(api.surgicalRehearsal({caseHash:source.caseHash,command:'resetPractice',expectedEpisodeId:previous,practiceHistory:'selected',
+        nativeResetJson:lastEnd.current?.native||undefined}),
         sandboxWaits.resetMs,'The reset did not answer in time.');
       if(gone())throw Error('The case changed during the reset.');
-      if(!reply)throw Error('The reset returned no state.');
+      if(!wire)throw Error('The reset returned no state.');
+      const reply:SurgicalResponse={...wire,view:typeof wire.view==='string'?JSON.parse(wire.view):wire.view};
       if(!matchesResetBaseline(base,previous,reply))throw Error('The reset state does not match the retained prepared start.');
       const next=prepareLiveResult({source},reply);
       const shown=new Promise<boolean>(settle=>{installing.current={response:next,settle};});
