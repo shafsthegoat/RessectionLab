@@ -11788,3 +11788,159 @@ rewrote the same input type 304785 times. The next experiment would
 isolate that panel from pose-only app renders, then compare native
 allocation stacks in the renderer and main against the map slopes.
 No forced collection or teardown. Keep the memory gate open.
+
+**A8 recording-off confirmation.** Full default native programmes,
+480 s requested, four hidden episodes each at revision `840d88c2`,
+seed 20261203, rebuilt extension, no stale-source override. The two
+columns below and all follow-up tables use the same runs and conditions.
+Both are indicative. The load check before launching Electron was
+below 4, but the smaller run was already above 4 at programme start.
+The larger run ended under much greater memory pressure. No quiet
+qualification is inferred from these runs.
+
+| Gate | 1440 × 900, load 2.28 → 6.17, swap 1168 → 3777 MiB | 1050 × 720, load 4.14 → 3.04, swap 3364 → 3951 MiB |
+| --- | --- | --- |
+| Programme, every step at least once | PASS 480.1 s, left and returned | PASS 485 s, left and returned |
+| Simulation, overall / worst 10 s ticks/s | FAIL 40 / 31.17 | FAIL 40.01 / 39.41 |
+| Backlog, owed p95 / max / slope per min | PASS 2 / 93 / +0.83 | PASS 0 / 65 / +0.17 |
+| Fenced FPS, overall / worst 10 s | FAIL 38.15 / 25.8 | FAIL 39.27 / 25 |
+| A8 first response, median / p95 / max ms | FAIL 77.7 / 313.7 / 529.5 | FAIL 78.6 / 240.1 / 537.3 |
+| A7 field or card | FAIL 87 / 594.7 / 1054.1 | FAIL 81.7 / 374.4 / 1191.6 |
+| A4 field | FAIL 103.2 / 726.3 / 1054.1 | FAIL 100.9 / 984.6 / 1531.6 |
+| A3 tip in view | FAIL 111.2 / 918 / 1402.5 | FAIL 100.3 / 994.1 / 1624.1 |
+| A8 applied / cancelled / refused / no effect by law / unexplained / lost | FAIL 238 / 55 / 2 / 1 / 5 / 0 of 301 | FAIL 306 / 68 / 4 / 1 / 6 / 0 of 385 |
+| A7 and A4 accounting | FAIL 240 applied, 3 unexplained each | FAIL 309 applied, 3 unexplained each |
+| A3 accounting | FAIL 231 applied, 9 outside, 3 unexplained | FAIL 299 applied, 10 outside, 3 unexplained |
+| Original stale geometry | FAIL 1374 / 18190 | FAIL 1600 / 18907 |
+| Wall older than drawn pose | 0 / 18078 compared | 0 / 18718 compared |
+| Memory MiB/min, renderer / GPU / main / sidecar | PASS by slope only −250.38 / −28.22 / −32.90 / −123.11 | FAIL +11.67 / −1.69 / −6.29 / +4.91 |
+| Removal, retained hold, liquid ledger, further cut at A | All four PASS | All four PASS |
+| Reset, seconds to running | PASS 3/3, 0.9 / 0.5 / 1.2 | PASS 3/3, 1 / 0.5 / 0.8 |
+
+No superseded inputs or losses in any accounting. At 1440 the unmatched
+inputs were three stationary applications, one hidden release and
+one hidden steer. At 1050 they were four applications and two hidden
+releases.
+The applications reported no liquid at the mouth or no electrode
+heat on the first tick. Older meters credited some incidental movement.
+Retain the misses. The overall programme rule can pass despite a failed
+attempt in a later cycle. At 1440 left release 2929 completed at
+the first site, exchange 2949 succeeded, then G requested another
+release (3072 at 84.08 s) which returned `NOT_HOLDING`. The failed
+transition blocked withdrawal in the next cycle, losing the hold and
+its cut until Reset. Compare the card's retained tissue and the hand's
+current grip when choosing the G command. Preserve the refusal.
+At 1050 a later hold and its cut failed, contact stopped a return to
+the working point and a vessel blocked a later stroke. These runs
+do not cover the separate ten-minute mixed-operation target.
+
+**Response by class.** Count, median / p95 ms. Same conditions as
+the table above. A dash means no match. The A4 value for each cut row
+is also the separate time to removal.
+
+| Width | Class | A3 tip | A4 field | A7 field or card | A8 first response |
+| --- | --- | --- | --- | --- | --- |
+| 1440 | move | 99, 77.6/319.5 | 99, 77.6/247.2 | 99, 72.1/154.1 | 99, 72.1/154.1 |
+| 1440 | cut | 64, 247.2/980.3 | 64, 247.2/980.3 | 64, 247.2/980.3 | 64, 151/365.6 |
+| 1440 | exchange | 19, 549.5/1172.2 | 19, 548.7/929.2 | 19, 67/929.2 | 19, 57.6/107.6 |
+| 1440 | place | 18, 56.8/111.8 | 27, 72.4/399.9 | 27, 56.4/186.8 | 27, 56.4/186.8 |
+| 1440 | withdraw | 23, 66.9/396.2 | 23, 66.9/396.2 | 23, 66.9/396.2 | 23, 66.9/396.2 |
+| 1440 | hold | 2, 1188.1/1402.5 | 2, 66.3/89.9 | 2, 66.3/89.9 | 2, 66.3/89.9 |
+| 1440 | irrigate | 2, 94.2/111.2 | 2, 94.2/111.2 | 2, 94.2/111.2 | 2, 94.2/111.2 |
+| 1440 | apply | 2, 138.1/598.1 | 2, 138.1/598.1 | 2, 138.1/598.1 | — |
+| 1440 | grasp | 2, 70/111.2 | 2, 70/111.2 | 2, 70/111.2 | 2, 70/111.2 |
+| 1440 | all | 231, 111.2/918 | 240, 103.2/726.3 | 240, 87/594.7 | 238, 77.7/313.7 |
+| 1050 | move | 132, 73.1/659.5 | 132, 72.5/535.4 | 132, 70.1/139.5 | 132, 70.1/139.5 |
+| 1050 | cut | 70, 216/994.1 | 70, 216/994.1 | 70, 216/994.1 | 70, 174.3/374.4 |
+| 1050 | exchange | 28, 561/1587.6 | 28, 560.6/1514.1 | 28, 62.1/89.8 | 28, 62.1/89.8 |
+| 1050 | place | 24, 55.6/92.4 | 34, 65.1/1249.2 | 34, 60.2/153.3 | 34, 60.2/143.5 |
+| 1050 | withdraw | 31, 83.2/137.1 | 31, 83.2/137.1 | 31, 83.2/137.1 | 31, 83.2/136.3 |
+| 1050 | hold | 3, 1370/1437.4 | 3, 34.3/105.8 | 3, 34.3/105.8 | 3, 34.3/105.8 |
+| 1050 | irrigate | 4, 88.7/122.7 | 4, 88.7/122.7 | 4, 88.7/122.7 | 4, 88.7/122.7 |
+| 1050 | apply | 3, 108.2/152.3 | 3, 108.2/152.3 | 3, 108.2/152.3 | — |
+| 1050 | activate | 1, 116.7/116.7 | 1, 116.7/116.7 | 1, 116.7/116.7 | 1, 116.7/116.7 |
+| 1050 | deactivate | 1, 131.1/131.1 | 1, 131.1/131.1 | 1, 131.1/131.1 | 1, 131.1/131.1 |
+| 1050 | grasp | 2, 46.8/72.9 | 2, 46.8/72.9 | 2, 46.8/72.9 | 2, 46.8/72.9 |
+| 1050 | all | 299, 100.3/994.1 | 309, 100.9/984.6 | 309, 81.7/374.4 | 306, 78.6/240.1 |
+
+**Long tasks by phase.** Count / maximum ms by task start in the
+programme, including Pause and Reset outside the active timer.
+Same load and swap as the confirmation table. The earlier clean runs used load 2.48 → 3.49, swap 1385 MiB
+and load 2.81 → 2.82, swap 1385 → 1337 MiB.
+
+| Phase | 1440 | 1050 |
+| --- | ---: | ---: |
+| Idle, exchange, fluid, probe, pause | 0 each | 0 each |
+| Cut | 2 / 67 | 35 / 68 |
+| Hold | 0 | 1 / 63 |
+| Hold-cut | 3 / 103 | 11 / 61 |
+| Bipolar | 1 / 75 | 1 / 82 |
+| Reset | 3 / 115 | 2 / 82 |
+| Between phases | 0 | 1 / 54 |
+| Active total | 6 / 103 | 49 / 82 |
+| Programme total | 9 / 115 | 51 / 82 |
+
+The clean runs had 48 / 982 and 33 / 955 during cuts. The time
+limit of 50 ms in cuts still fails at both sizes. The 100 ms
+programme limit fails at 1440. The harness also spends time after
+the programme collecting and serializing results. Those tasks are
+outside both totals.
+
+Neither worst 10 s FPS window contained a long task. The 1440
+window at 240 s ran 39.9 ticks/s and completed 258 frames. At 1050
+the window at 190 s ran 40.1 ticks/s and completed 250. Median /
+p95 frame start spacing was 37.7 / 58.9 and 37.2 / 62.0 ms.
+Submission took 4.0 / 5.5 and 4.2 / 5.2 ms. Fence observation took
+another 32.1 / 50.3 and 33.0 / 58.4 ms, including the wait for
+polling. These are not GPU timings. Viewer installs occupied 5527
+and 5665 ms by start in these windows. Nested cavity updates used
+2190 and 2042 ms, wet floor and liquid 1143 and 1852 ms, accepted
+surfaces 1581 and 1166 ms. The next targets are incremental cavity
+and liquid updates for unchanged spatial regions. Removing the
+second-long stalls by itself did not meet the worst-window gate.
+
+**Delivery to the first drawn removal.** All matched cuts, median /
+p95 ms. Old rows are the 420 s clean runs. Use only within-clock spans
+for attribution. Clock offset makes raw IPC and pipe legs unreliable
+in isolation. The worker, installation and fence spans overlap.
+
+| Width and load / swap MiB | Cuts | Physical effect | Publication (prior credit) | Worker | Install | Decoder apply to frame | Installed to frame | Input to removal |
+| --- | ---: | --- | --- | --- | --- | --- | --- | --- |
+| 1440 old 2.48 → 3.49 / 1385 | 66 | 0/837.7 | 16.6/79.8 (14/76.7) | 28.3/89.1 | 23.1/48.6 | 55.1/111.5 | 0.3/1.7 | 231.4/1093.3 |
+| 1440 A8 2.28 → 6.17 / 1168 → 3777 | 64 | 0/883.9 | 11.6/59.1 (4.9/57.4) | 18.6/62.1 | 19.8/37.6 | 48.1/90.5 | 0.4/6.3 | 247.2/980.3 |
+| 1050 old 2.81 → 2.82 / 1385 → 1337 | 45 | 0/834.3 | 21.2/133.7 (17.8/128.8) | 32.9/58.9 | 22.5/45.4 | 59/93 | 0.3/1.1 | 241.2/911.8 |
+| 1050 A8 4.14 → 3.04 / 3364 → 3951 | 70 | 0/860.8 | 16.5/90.7 (14.1/87.6) | 22.5/67.7 | 23.8/46.2 | 50.3/95.7 | 0.3/1.7 | 216/994.1 |
+
+Joining to applied wall records by episode and field revision yielded
+63 and 69 cuts. Time before send was 0.6/1 and 0.5/1.4 ms. The
+residual between send and receipt after worker compute was 1/18.1
+and 1.5/23.4 ms, including queueing and transfer. From receipt
+to frame start was 21.1/33.6 and 22.3/38.7 ms. Publication after
+credit was 3.1/13.2 and 2.8/5.4 ms over all cuts. Keep one credit
+on install. The smaller session still has a worse worker tail, and
+the comparison cannot isolate the changes from machine pressure.
+
+The 1440 memory PASS depends on the late fall in resident pages
+as swap grew. For seconds 30–240 of that same run, renderer slope
+was +56.63 and main +29.45 MiB/min. Main used heap grew 0.01 and
+external fell 2.91. At 1050 the full main used heap slope was +0.19,
+external −0.01, ArrayBuffers zero at both sizes. These results do
+not clear the earlier memory failure.
+
+**Regression checks.** The three desktop test commands passed 459
+main, 1093 renderer and 825 viewer tests, no skips. Load 2.26 → 9.74,
+swap 1168 MiB. Used the package's Node commands directly because pnpm
+was absent from PATH. TypeScript and the production Vite build passed
+(load 9.74 → 9.74, same swap). The physics episode and world suites
+passed all 54 (load 9.74 → 5.40, same swap). These are correctness
+checks under load, with no timing claim.
+
+The same hidden 1440 × 900 Python-engine Sandbox at accepted revision
+641, paused in Operate, showed zero RGB differences across 712 × 778
+field pixels, maximum channel difference zero. Both original field
+PNGs have SHA-256
+`a721e2f2eef01aca5582c30bb8a87c0befc4a0a2200be2ba47d1acdb82fd4f79`.
+Before load 1.68 → 3.27, swap 1216 MiB, after 2.53 → 2.43, swap
+1168 MiB. The harness paused at a requested tick and waited for
+the committed view before capture. Other offsets also matched pixels
+but differed by one or more accepted revisions.
