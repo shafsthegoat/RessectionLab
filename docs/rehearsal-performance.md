@@ -11124,3 +11124,235 @@ load 3.72 → 3.82, swap 2430 MiB, 3816 units carrying 423 MiB to
 cycle ten. After, 3759 carrying 342 MiB. Changed compartment masks
 still allocated 577.6 MiB. These snapshots remain immutable for
 older frames. See the confirmation below for uninstrumented runs.
+
+**Final page allocation sample.** Same sampling protocol at
+1440 × 900, load 3.49 → 6.48, swap 2886 → 3561 MiB. The 120 s
+window ended at tick 4885, 6402 removed sub-samples, 5953 fenced
+frames. Self bytes for the ten largest sampled call paths follow.
+The [first table](#native-renderer-allocations-and-warmed-resets-m2-december-15)
+lists the baseline and viewer-only results.
+
+| Rank | Final site | Estimated MiB |
+| ---: | --- | ---: |
+| 1 | nativeProbeHits | 1524.3 |
+| 2 | applyAcceptedSurfaceMotion | 1414.8 |
+| 3 | NativeCoat.update | 1259.1 |
+| 4 | episodeViewFields | 750.1 |
+| 5 | NativeCorticalMotion.protect | 695.3 |
+| 6 | NativeCorticalMotion.offsets | 486.5 |
+| 7 | sampleRest | 469.0 |
+| 8 | Lucide buildLucideIconNode | 362.8 |
+| 9 | NativeCoat.update → hypot | 322.0 |
+| 10 | poseVertex | 275.5 |
+
+Total 18,965.7 MiB sampled. Eight long tasks, 2202 ms combined,
+840 ms worst. Native probe cost varied enough to erase much of the
+viewer gain. Sharing unchanged deformation triples had little impact
+on episodeViewFields. The sampling profiler estimates JS allocation
+traffic separately from typed-array backing. Fewer backing allocations
+do not imply fewer long tasks.
+
+**Final matched memory-infra traces.** Same a,b,e steps, duration,
+seed, native world, paged records and recording off. The detailed
+trace buffer was 256 MiB. Same first 13 dump points. Load and swap
+MiB by column follow.
+
+| Run | Load / swap MiB |
+| --- | --- |
+| Before 1440 | 4.35 → 3.06 / 2566 → 2558 |
+| Before 1050 | 6.04 → 4.74 / 2558 → 2430 |
+| Final 1440 | 4.33 → 4.01 / 3537 → 3712 |
+| Final 1050 | 4.64 → 3.48 / 3712 → 5004 |
+
+Start → end MiB and MiB/min. Other units are named in the first
+column. These categories overlap. Per-isolate and per-space values
+are in each run's `.infra.json` and `.table`, and in `spaces.tsv`.
+Worker names were matched to isolate ids by the distinct initial
+heap totals from DevTools. In the instrumented Reset run a replaced
+material worker was identified by the two unchanged worker ids.
+
+| Component | Before 1440 | Before 1050 | Final 1440 | Final 1050 |
+| --- | ---: | ---: | ---: | ---: |
+| Renderer working set | 1253.1 → 781.6, +27.18 | 1639.4 → 1135.4, -77.38 | 1318.8 → 802.9, -25.31 | 1739.8 → 1064.5, -199.08 |
+| Private | 1928.2 → 2103.1, +37.95 | 1890.5 → 2103.9, +70.19 | 1967.4 → 2350.8, +115.08 | 1970.8 → 2190.3, +44.36 |
+| Shared | 17.5 → 10.8, -0.62 | 17.5 → 11.5, -1.73 | 14.5 → 10.9, -1.17 | 17.6 → 11.1, -1.63 |
+| Web resources | 10.8 → 10.8, +0.00 | 10.8 → 10.8, +0.00 | 10.8 → 10.8, +0.00 | 10.8 → 10.8, +0.00 |
+| V8 used | 213.0 → 455.5, +24.86 | 178.6 → 205.1, +5.34 | 285.7 → 499.0, +32.30 | 260.7 → 267.5, -5.01 |
+| V8 committed | 428.7 → 605.2, +39.81 | 339.9 → 614.1, +55.35 | 354.1 → 599.7, +58.17 | 368.0 → 508.7, +12.06 |
+| Old space | 314.5 → 479.5, +41.41 | 242.0 → 500.8, +57.42 | 239.2 → 436.0, +51.54 | 254.0 → 394.0, +19.11 |
+| Large object space | 35.0 → 31.9, -3.25 | 18.7 → 22.1, -3.10 | 35.1 → 68.2, +3.93 | 34.6 → 22.0, -8.57 |
+| Backing | 705.7 → 831.7, +14.82 | 704.9 → 745.7, -1.01 | 705.8 → 904.7, +33.88 | 705.6 → 769.5, +7.36 |
+| Worker heaps | 144.4 → 22.5, -14.29 | 143.4 → 96.2, -6.46 | 141.8 → 94.3, -6.75 | 148.5 → 95.2, -5.12 |
+| Material heap | 61.2 → 20.2, -6.26 | 60.5 → 94.2, +1.58 | 59.5 → 92.4, +1.25 | 66.2 → 93.2, +2.82 |
+| Material backing | 296.2 → 300.3, -0.46 | 296.2 → 306.0, -0.19 | 296.2 → 310.3, +0.51 | 296.2 → 317.9, +3.85 |
+| Picking heap | 77.2 → 1.8, -7.47 | 76.8 → 1.5, -7.44 | 76.0 → 1.5, -7.37 | 76.2 → 1.5, -7.39 |
+| Picking backing | 41.4 → 0.2, -4.08 | 41.4 → 0.2, -4.07 | 41.4 → 0.2, -4.08 | 41.4 → 0.2, -4.08 |
+| Surface heap | 6.0 → 1.2, -0.47 | 6.5 → 1.2, -0.52 | 6.5 → 1.2, -0.52 | 6.0 → 1.0, -0.49 |
+| Surface backing | 93.2 → 26.6, -6.60 | 93.2 → 26.6, -6.59 | 93.2 → 26.6, -6.59 | 93.2 → 26.6, -6.59 |
+| PartitionAlloc | 1240.5 → 1225.5, +2.36 | 1239.5 → 1154.4, -8.11 | 1239.8 → 1307.9, +23.12 | 1239.5 → 1189.8, +0.36 |
+| AB partition | 1149.9 → 1197.2, +9.00 | 1149.0 → 1133.2, -0.87 | 1149.1 → 1273.3, +28.43 | 1149.0 → 1166.2, +7.29 |
+| AB objects | 1145.9 → 1175.5, +5.93 | 1144.9 → 1091.9, -8.08 | 1145.9 → 1265.7, +27.20 | 1145.7 → 1129.2, +2.08 |
+| AB discardable | 0.7 → 5.8, +1.11 | 1.1 → 10.5, +1.45 | 0.7 → 1.4, +0.50 | 0.7 → 6.5, +0.81 |
+| malloc | 114.0 → 153.8, +2.58 | 115.9 → 132.0, +0.93 | 112.7 → 175.6, +6.28 | 113.1 → 136.4, +1.39 |
+| GPU client | 22.5 → 38.2, +1.43 | 24.2 → 38.2, +1.38 | 22.5 → 38.2, +1.56 | 22.5 → 38.2, +1.56 |
+| Command | 2.1 → 2.1, +0.00 | 2.1 → 2.1, +0.00 | 2.1 → 2.1, +0.00 | 2.1 → 2.1, +0.00 |
+| Transfer | 16.4 → 32.1, +1.43 | 18.1 → 32.1, +1.38 | 16.4 → 32.1, +1.56 | 16.4 → 32.1, +1.56 |
+| Mapped | 4.0 → 4.0, +0.00 | 4.0 → 4.0, +0.00 | 4.0 → 4.0, +0.00 | 4.0 → 4.0, +0.00 |
+| WebGL | 249.0 → 266.1, +2.14 | 231.3 → 247.8, +2.51 | 249.0 → 268.5, +2.83 | 229.6 → 248.0, +2.73 |
+| Shared mappings | 23.1 → 39.0, +1.46 | 24.9 → 39.0, +1.40 | 23.1 → 39.0, +1.57 | 23.1 → 39.1, +1.58 |
+| Shared effective | 0.3 → 0.4, +0.01 | 0.3 → 0.4, +0.02 | 0.3 → 0.4, +0.01 | 0.3 → 0.5, +0.03 |
+| Skia | 0.2 → 0.2, +0.00 | 0.2 → 0.2, +0.00 | 0.2 → 0.2, +0.00 | 0.2 → 0.2, +0.00 |
+| Compositor | 27.9 → 31.8, +0.95 | 16.2 → 18.6, +0.43 | 30.0 → 30.2, -0.29 | 16.2 → 19.9, +0.78 |
+| Canvas | 0.1 → 0.1, +0.00 | 0.1 → 0.1, +0.00 | 0.1 → 0.1, +0.00 | 0.1 → 0.1, +0.00 |
+| Blink GC | 19.8 → 162.6, +26.21 | 19.5 → 156.0, +25.11 | 19.0 → 217.0, +51.02 | 19.1 → 218.0, +35.17 |
+| Blink objects | 14.9 → 99.8, +4.75 | 14.7 → 26.6, -2.76 | 14.4 → 164.9, +13.42 | 14.6 → 55.1, +4.33 |
+| Removed sub-samples | 0.0 → 10226.0, +2188.40 | 0.0 → 11061.0, +2372.58 | 0.0 → 10093.0, +2118.61 | 0.0 → 10991.0, +2413.19 |
+| Tick | 76.0 → 9683.0, +2400.11 | 76.0 → 9685.0, +2399.33 | 82.0 → 9692.0, +2399.51 | 76.0 → 9684.0, +2399.46 |
+
+Old space and Blink again hold most of the committed growth. At
+1440 the backing partition's objects also grew. These samples start
+before the first cut and catch different phases of collection.
+During the smaller run the two largest macOS allocation tags (253
+and 255) together went from 1630 to 1002 MiB resident and from 362
+to 1284 MiB swapped in vmmap. In the larger run the same tags went
+from 831 to 894 MiB resident and 1154 to 1376 MiB swapped. The
+window-size difference in working set is therefore not a measure of
+the difference in retained app objects. The tags are broader than
+the JS heap. No exact decomposition of resident pages by owner is
+available from the overlapping counters.
+
+On the unchanged 5 s gate samples after warm-up, renderer / GPU /
+main / sidecar MiB/min were −2.52 / −0.47 / −7.15 / −12.45 at
+1440 and −114.02 / −7.20 / −25.65 / −16.68 at 1050. The sampled
+renderer physical footprints still rose +88.12 and +17.62 MiB/min.
+The exposed V8 heap, backing and embedded heap all returned to
+lower levels during each series. Estimated draw-target slopes were
+0.00 and −0.45. Zero captures or readbacks, 11,120 and 11,764
+fences, all deleted by the end. No outstanding growth in timer
+queries. Each run had one additional framebuffer at the end.
+Long tasks 17 and 25, worst 909 and 879 ms. These traced sessions
+do not replace the uninstrumented full programme.
+
+##### Final M2 memory gate
+
+Recording off, no profiler or extra diagnostics, native build
+9c556704. Both full 420 s programmes (seed 20261203) completed
+every step, formed a brain retractor hold, took all three Resets
+and left and returned. No inputs lost. Same gate fit and units as
+the first confirmation. The maximum total includes utility processes.
+
+| Session | Load / swap MiB | Fit s | Renderer | GPU | Main | Sidecar | Peak total MiB | Long tasks / worst ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| stream1440 | 4.02 → 4.71 / 5004 → 4788 | 390.1 | 1551 → 1423, -39.17 | 297 → 291, -3.05 | 207 → 181, -7.08 | 313 → 126, -7.70 | 4452.3 | 84 / 746 |
+| stream1050 | 3.91 → 4.53 / 4748 → 4548 | 391.07 | 1185 → 1558, +77.12 | 269 → 199, -20.15 | 191 → 232, +4.97 | 158 → 353, +22.09 | 4278.2 | 72 / 798 |
+
+| Ten warmed Resets | Load / swap MiB | Median / max ms | Warm → end MiB | Change | Renderer | GPU | Main | Sidecar | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| streamReset1 | 3.88 → 4.36 / 4548 → 4540 | 720.2 / 802.9 | 4597.3 → 4022.1 | -575.2 | -100.0 | +8.0 | -40.0 | -443.0 | 4597.3 |
+| streamReset2 | 3.94 → 4.08 / 4540 → 4516 | 764.9 / 803.3 | 4579.4 → 3858.3 | -721.1 | -248.0 | +11.0 | -29.0 | -455.0 | 4754.3 |
+| streamReset3 | 3.93 → 6.63 / 4508 → 4460 | 765.5 / 846.4 | 4587.3 → 3990.1 | -597.2 | -166.0 | +8.0 | -38.0 | -401.0 | 4587.3 |
+
+**Memory FAIL.** All four working-set slopes pass at 1440 × 900.
+At 1050 × 720 the renderer and sidecar fail. Main and GPU pass at
+both sizes. The smaller window's renderer added 77.12 MiB/min of
+residency even as its page heap shrank. At both sizes the physical
+footprint of the renderer rose and that of the sidecar fell.
+The table uses the same loads and swap as the two session rows above. Page
+columns use the 5 s gate cadence, physical footprint the 30 s
+process samples and terminal sample, all after the first 30 s.
+
+| MiB/min | Page committed | Used | Backing | Embedder | Geometry | Targets | Renderer physical | Sidecar physical | Total physical |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | +5.38 | +0.85 | +4.82 | +1.62 | −5.06 | +0.03 | +45.21 | −53.38 | −19.04 |
+| 1050 × 720 | −8.46 | −7.97 | +13.96 | −6.92 | −6.24 | 0.00 | +48.28 | −47.39 | −0.87 |
+
+At 1440 × 900 each 30 s renderer footprint sample paired with the
+nearest page sample gave a correlation of 0.80 with page backing
+and 0.73 with heap used. At 1050 × 720 those correlations were 0.64
+and 0.40. The corresponding working-set correlations were 0.41 /
+0.24 and 0.59 / 0.06. These are descriptive measurements with 15
+pairs each including the terminal sample, which is close to the
+last periodic sample. They do not identify the owner of every page.
+
+**Warmed Reset checks.** The same script and 2.5 s settling period
+at 1440 × 900 with the final decoder. Times below are for the field
+to become visible. The sum includes utility processes. Each column
+uses the environment of its corresponding run above.
+
+| Cycle | First MiB / ms | Second MiB / ms | Third MiB / ms |
+| ---: | ---: | ---: | ---: |
+| 0 | 4597.3 / 810.0 | 4579.4 / 776.7 | 4587.3 / 808.3 |
+| 1 | 3976.3 / 711.8 | 4413.4 / 742.7 | 4436.3 / 767.6 |
+| 2 | 3890.3 / 787.6 | 4398.4 / 773.8 | 4410.3 / 746.8 |
+| 3 | 3818.2 / 746.3 | 4333.3 / 787.4 | 4337.2 / 763.4 |
+| 4 | 3794.2 / 802.9 | 4754.3 / 803.3 | 4336.2 / 846.4 |
+| 5 | 4179.2 / 723.2 | 4282.3 / 768.9 | 4062.2 / 784.7 |
+| 6 | 4050.1 / 760.0 | 3932.3 / 715.5 | 4081.2 / 785.4 |
+| 7 | 4019.1 / 717.3 | 3955.3 / 718.9 | 4029.2 / 719.7 |
+| 8 | 4042.1 / 699.0 | 3988.2 / 776.9 | 3989.2 / 742.6 |
+| 9 | 4026.1 / 697.5 | 3981.3 / 727.8 | 4003.1 / 767.9 |
+| 10 | 4022.1 / 700.5 | 3858.3 / 760.9 | 3990.1 / 709.8 |
+
+**Reset PASS.** Every baseline state id and digest matched. Each
+restored field had zero removed sub-samples and no holds. The
+observed reduction includes a 401–455 MiB fall in sidecar footprint
+in each series, larger than in the first confirmation. The renderer
+also fell in all three. The gate compares the end with warm-up.
+Transient peaks remain, including cycle four of the second series.
+
+**Replay and parity.** The final 1440 × 900 native recording
+(`RESECTIONLAB_NATIVE_RECORD_DIR`, seed 20261203, a,b,e, 3737 ticks,
+load 3.76 → 4.20, swap 4452 MiB) replayed on its captured build
+with `matches` and `exactDigest` true, load 4.11 → 5.14, swap
+4452 MiB. Digest
+`sha256:2bb82ab6c7683bca4e27bee99b641455546fae7a9bf1db82ec510706aa3fd656`.
+The harness's separate record flag stayed off. The hidden 1440 × 900
+Python Sandbox still at paused revision 521 matched in all 712 × 778
+field pixels, maximum RGB difference zero. Before, load 3.13 → 3.38,
+swap 2558 MiB. Final, 3.79 → 3.17, 4452 → 4444 MiB.
+
+Desktop main 458, renderer 1085, viewer 819 tests passed, no skips
+(load 3.17 → 9.54, swap 4444 MiB). Type check and production build
+passed (9.54, 4444 MiB), with a bundle size warning. Python episode
+and world suites passed 54/54 (9.54 → 5.26, 4444 MiB).
+
+**Residency cross-check.** Repeated the full 420 s programmes
+with only an asynchronous `vmmap -summary` of the renderer and
+sidecar every 10 s added. Same seed, recording off, same build.
+Forty pairs after warm-up per size. The table gives MiB/min for
+resident / swapped memory in the largest renderer regions and the
+sidecar's non-empty large malloc regions. Working set in the last
+two columns uses the usual 5 s cadence.
+
+| Size | Load / swap MiB | Renderer tag 253 | Renderer tag 255 | Sidecar MALLOC_LARGE | Renderer gate | Sidecar gate |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 900 | 3.90 → 4.15 / 3971 → 1497 | +5.16 / +7.82 | −33.65 / +44.92 | +1.55 / −1.77 | −25.41 | +2.72 |
+| 1050 × 720 | 3.67 → 4.39 / 4436 → 3971 | −17.21 / +24.71 | −11.67 / +45.22 | −2.73 / +3.30 | −34.02 | −13.05 |
+
+Both runs formed a retractor hold. The smaller run fit two of
+three Resets. Renderer physical footprint still grew +22.72 and
++40.51 MiB/min. Both runs show changes in residency without a
+growing IPC mapping. Neither reproduced the positive working-set
+slopes in the failed 1050 run. No per-region vmmap was running in
+that confirmation. Its unexplained working-set growth remains open.
+
+**Remaining work.** Viewer reuse and stream reuse reduced allocation
+traffic but did not establish the per-process bound. Next, pair allocator
+events for Blink layout and listener churn with React commits, count
+native probe intersections per input and reuse their temporary
+storage, and give changed compartment masks immutable page-level
+sharing or an explicit reader lifetime. The last option needs a
+coherent full mask for every delayed worker and display reader.
+Measure the sidecar's large malloc regions and resident page faults
+alongside the renderer on a quiet host. Keep the original working-set
+and footprint meters and all failed runs.
+
+**Evidence location.** Under `testcases/outputs/sandbox-20261214/m2/`,
+`stream1440` and `stream1050` are the final sessions, `streamReset1`
+through `streamReset3` the warmed series, `cutBefore`, `cutAfter`
+and `cutStream` the allocation samples, `spaces.tsv` the isolated
+heap spaces and `vm1440` and `vm1050` the mapping diagnostics.
+`RESTORE.txt` points to the [HDD archive](local-storage-ledger.md).
+All 606 files passed SHA-256 verification. A sample from each set
+was restored and compared. Local results occupy 23.22 MiB after
+offload. The archive occupies 3.67 GiB (3,772,769,723 payload bytes).
