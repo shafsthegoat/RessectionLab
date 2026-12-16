@@ -223,8 +223,10 @@ function deliveryStages(trace, meter = 'matches') {
         ? s.drawnPose.publishedEpochMs - coverage.fieldPublishedEpochMs : null;
       const hidden = !field && e.completed?.filter(f => f.poseRevision >= match.revision && f.at >= command?.sentAt &&
         f.serial < match.frameSerial && f.slots?.[input.slot]?.hidden === 'tip off screen').length;
-      const kind = meter === 'engineResponse' && e.firstVisible?.some(m => m.seq === match.seq && m.effect === 'removal') ? 'cut'
-        : match.kind === 'hold' ? 'hold' : match.effect === 'removal' ? 'cut'
+      // Hold can itself remove material. Keep its approach in the same
+      // class as A4 even when an earlier motion wins on A8.
+      const kind = match.kind === 'hold' ? 'hold'
+        : match.effect === 'removal' || meter === 'engineResponse' && e.firstVisible?.some(m => m.seq === match.seq && m.effect === 'removal') ? 'cut'
         : match.effect === 'liquid' && command?.first?.acceptedHand?.instrument === 'irrigation'
         ? 'irrigate' : match.kind === 'steer' ? 'move' : match.kind;
       rows.push({kind, episode: e.episodeId, seq: match.seq, via: match.via, offScreenFrames: hidden || 0, ms: {

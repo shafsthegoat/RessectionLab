@@ -11648,3 +11648,9 @@ Only the new runs with all effects contribute A8 measurements.
   There is no credit for a predicted change. In the clean runs the
   overall p95 was 1066 / 1709 ms for A3, 1093 / 1514 for A4 and
   575 / 868 for A7. Every quantity still has its own gate row.
+
+A hold with incidental removal stays in the hold class even if A8
+finds its approach earlier. At 1440 × 900 the 120 s hold check with
+the revised meter (load 2.84 → 2.91, swap 1192 MiB) had two such
+holds, 54.4 / 150.1 ms median / p95, and 16 cuts, 102.2 / 284.0 ms
+to first response and 186.8 / 1137.2 ms to removal.
