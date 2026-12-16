@@ -793,7 +793,8 @@ against a 34% threshold. Four cells opened in one section of the gauge and the g
 The narrowing is elastic. This is a local initiation criterion with a lattice front,
 without a calibrated fracture energy or regularized damage length.
 
-**Tool contact.** No indentation run reached the 16,384-row budget. The closest-point law could
+**Tool contact.** See also the [S10 patch comparison](#s10-contact-qualification-december-16).
+No indentation run reached the 16,384-row budget. The closest-point law could
 keep loading oblique rim samples while the face moved down. At 1 mm punch depth on 1 mm elements the
 lowest node reached −1.645 mm in the diagnostic. The first change, moving quadrature to actual
 exposed sub-sample faces and integrating their areas, still gave a 43.42% refinement change.
@@ -965,6 +966,138 @@ baseline was changed by Q2. These builds predate the F4 displacement work.
 
 - t1440-b `107b093b5d113c35317d60c8c3da3dd4ef78e6eb56301311b0c2d54d8af096fa`
 - t1050-b `eeacca305d12bf030527fadee8b1a5545e6caddb659c1d067fad40d646763c91`
+
+#### S10 contact qualification (December 16)
+
+**Decision — keep revision 4 opt-in.** The mesh can carry a patch force with the correct
+moment. It still fails the 5% refinement test and some analytic errors increase. The
+[replay measurements](rehearsal-performance.md#over-budget-ticks-s10-december-16)
+separate cost from this decision. No fixture, modulus, gate or default changed.
+
+**Which contact.** In a native scene set `soft.contactRevision=4` or start a new episode
+with `RESECTIONLAB_NATIVE_CONTACT=4`. It retains the Sandbox's centre samples. The
+reference runner's `--contact-revision 4` keeps each comparison on its original surface,
+bounded exposed faces (3) for the A probes and indentation, centres (1) for cutting.
+It writes under `contact-4/`. Contact archive 4 stores both choices and Soft archive 13
+stores the contact and solver revisions. Earlier archives retain their own formats.
+Use `world.set_contact_revision(4, surface)` for a paired change on a restored start.
+
+Group each tool's surface samples by connected element piece, nearest Hex8 corner
+(largest shape weight), source cell for puncture ownership, and dominant signed normal
+axis. Each patch uses area weights for the rest centroid, unit resultant normal and
+mean undeformed tangent-plane gap. The solved gap adds the normal projection of
+trilinear displacement at the centroid. A closed patch exerts −k times this gap
+along the normal, distributed with those same shape functions. Their sum is one
+and their first moment is the deformed centroid, where the opposite force acts.
+The test translates all supports on an off-axis coupon and checks both balances
+to 10⁻¹² against the nodal reactions, on both surfaces.
+
+Summing the original sample stiffnesses gives k = 25 Eᵢₙₛₜ A/s in N/mm, with area A
+(including s² per centre) and sample pitch s. This preserves the original compression
+of a uniformly loaded footprint. Persistent planes and interior exclusion remain
+per sample. Keep individual rows if the centroid crosses a cut, any normal opposes
+the mean, any intercept differs from the mean by more than the existing plane
+tolerance, or the centroid hides more than 0.1 mm of initial overlap. The latter
+is a guard at entry. The post-step audit below tests the outcome independently.
+The normal law remains frictionless. A placed retractor uses the same pressure
+as a held one. Jaw springs, grasp, suction attachment, stiff and tool–tool laws
+retain their own rules. There is no change to the search, region or row budget.
+
+Before the first linear round, a forward and reverse sweep of local Newton updates
+predicts pressure on anchored nodes, including dura loaded by anatomy. Each three-axis
+step backtracks against one-sided energy and updates the gaps of incident rows.
+The full global contact solve still checks the active set. Linear contact uses at
+most 10⁻⁹ relative residual to control displacement error under concentrated loads.
+Free components and Ogden skip the predictor.
+
+**Two designs.** A scratch minimum-gap row per corner and normal sector used
+25 Eᵢₙₛₜ A/h, h the element size. At load 1.62–1.82 its 20 s hold fell from 18.182
+to 10.716 mN, with 0.84 mm tissue travel at the probe. Refinement from 2 to 1 mm
+changed force by up to 12.58% and one sphere failed to settle. That trial also
+used face sampling for the hold, so it cannot isolate the effect of the minimum.
+In the area design, splitting patches at the current pressure sign initially left
+three sphere runs unsettled (load 2.10–2.24). Using the plane profile for membership
+settled all 18. Both designs failed qualification. No third design was attempted.
+
+**Analytic forces.** Full `--cases IND`, linear brain, original / revision 4.
+One-minute load 2.43–2.52 / 2.37–2.55. Signed errors are percentages against the
+flat punch or Hertz expression at each achieved depth, in order h = 2, 1, 0.5 mm.
+Changes are absolute percentages on each halving. B, E, W mean better, equal or
+worse at the displayed precision, comparing magnitudes. Only the two shallow
+sphere rows pass the first halving. No row passes both.
+
+| Tool, depth mm | Original errors | Revision 4 errors | Error comparison | Original changes | Revision 4 changes | Change comparison |
+| --- | --- | --- | --- | --- | --- | --- |
+| Flat 0.25 | +19.445 / +4.268 / −2.423 | +18.448 / +2.662 / −2.851 | B B W | 12.671 / 6.400 | 13.291 / 5.356 | W B |
+| Flat 0.5 | +16.683 / +0.776 / −6.484 | +15.731 / −0.834 / −6.899 | B W W | 13.596 / 7.186 | 14.276 / 6.101 | W B |
+| Flat 1 | +10.908 / −6.842 / −15.166 | +10.026 / −8.361 / −15.543 | B W W | 15.965 / 8.915 | 16.671 / 7.819 | W B |
+| Sphere 0.25 | +12.226 / +8.798 / −3.583 | +12.226 / +8.798 / −3.643 | E E W | 3.052 / 11.369 | 3.052 / 11.424 | E W |
+| Sphere 0.5 | +3.073 / +4.310 / −14.382 | +3.073 / +4.310 / −14.389 | E E W | 1.198 / 17.899 | 1.198 / 17.906 | E W |
+| Sphere 1 | −2.106 / −16.367 / −29.696 | −2.106 / −16.367 / −29.700 | E E W | 14.545 / 15.917 | 14.545 / 15.921 | E W |
+
+**Decision table.** Original build `9c556704` and S10 build `1ed5775b` used the same
+frozen fixtures. B and IND ran in full. A uses the Q2 diagnostic protocol (`--fast`),
+including the 2 mm/s brain needle and 9 mm stack stroke. These are abbreviated
+diagnostics. Do not infer accuracy from fewer failed ticks or a larger depth.
+Loads are one-minute values at the ends of each run or start → finish.
+
+| Check | Original | Revision 4 | Decision | Load, original / 4 |
+| --- | --- | --- | --- | --- |
+| IND maximum refinement | 17.899% | 17.906% | worse, FAIL | 2.43 → 2.52 / 2.55 → 2.37 |
+| A1d peak, unconverged ticks | 3.065 mN, 243/420 | 2.737 mN, 217/420 | both invalid, NOT MEASURED | 3.03 → 2.68 / 3.03 → 3.90 |
+| A2b 27G / 25G peaks, unconverged ticks | 2.857 / 20.874 N, 0 / 14 | 4.123 / 3.855 N, 0 / 3 | tip evidence insufficient, NOT MEASURED | 2.20 → 3.11 / 5.40 → 3.47 |
+| A5 tip, unconverged ticks | 4.057 mm in scalp, 166/380 | 6.610 mm at bone, 158/380 | both invalid, no interface load, NOT MEASURED | 1.87 → 2.20 / 3.10 → 2.29 |
+| B1 | PASS | FAIL | worse, blade stroke leaves 23.99% transmission against 1% | 2.52 → 1.87 / 2.84 → 2.69 |
+| B2 drawn / transverse wedge | PASS / FAIL | PASS / FAIL | equal, wedge non-gating | 2.52 → 1.87 / 2.84 → 2.69 |
+| 5 mm side press, 20 s after 1 s relaxation | 18.18179835 mN | 18.18179817 mN | equal within 2%, PASS | 2.55 / 2.55 |
+| Force and torque balance | no paired legacy assertion | both surfaces pass | PASS | — / 1.77 → 2.55 |
+| 1–4 workers, reversed order, full rebuild | identical | identical | PASS | 1.77 → 2.55 both |
+| Every-tick restore and discarded-step rollback | identical | identical | PASS in all three recording windows | 2.85 → 1.99 both |
+
+B1 still gives 3.6 and 1.8 N. The prescribed cuts in the refinement control unload
+to 6.07 × 10⁻¹¹% from step three. The blade integration check instead removed
+1,531 and 1,270 sub-samples and left 0.863732 N (suite load 3.48 → 3.55).
+A converged solve does not establish that the second bridge was cut through.
+The hold never yielded or lost convergence. Peak-to-peak load variation was
+0.000280% / 0.000256%, minimum tissue displacement 4.98928 mm on both laws
+(load 2.55).
+
+The required seven-file suite passed 233 with six optional performance skips
+(load 2.85 → 1.99). Repeating contact, soft, cutting, grasp and gravity with
+`RESECTIONLAB_NATIVE_CONTACT=4` and a scratch pytest fixture selecting 4 on
+synthetic worlds gave **184 passed, six skipped, four failed** (3.48 → 3.55).
+Legacy archive checks and explicit revision comparisons retain their declarations.
+Alongside B1, the 2 mm centre-sampled flat punch at 0.5 mm changed by −5.306%
+when doubling penalty (5% limit), the relaxed viscoelastic force jumped by
+1.003 mN (0.03 mN limit), and the 120° scalp incision at 2.79 N/mm went
+4.70 → 3.70 → 6.76 mm deep (allowed drop 0.05 mm). No assertion was relaxed.
+Local reproduction uses `s10/suite.sh`, `revtest.py`, `hold.py` and `qualification.sh`
+under `testcases/outputs/sandbox-20261214/`, with `T` the absolute S10 directory
+and `PY` the virtual environment Python.
+
+**Overlap decision — FAIL.** The declared soft limit is 0.1 mm. In a separate
+`--audit-penetration` replay, test the actual solids of tracked and parked tools
+against all retained grid sample centres of every active Hex8 piece
+after each step, including interior samples. Interpolate the deformed point
+from the eight current corners and measure distance inside the solid independently
+of posed contact rows. This tests the retained discrete field in the active mesh.
+It cannot bound continuous inter-sample penetration or material outside that mesh.
+The stiff column uses the existing final sweep depth against stiff anatomy for
+each tracked hand, separate from tool–tool contact and rigid-body impact tests.
+
+| Episode | Load original / 4 | Soft maximum mm, original → 4 (tick) | Stiff maximum mm, original → 4 | Soft decision |
+| --- | --- | --- | --- | --- |
+| `4c1647b9` | 3.61 / 3.20 | 0.50673 (4698) → 0.12748 (4235) | 0.16386 → 0.16386 | better, both FAIL |
+| `02d3d177` | 3.13 / 4.45 | 0.03853 (4357) → 0.15693 (3857) | 0.04723 → 0.04723 | worse, FAIL |
+| `cea67453` | 9.94 / 8.19 | 0.03853 (443) → 0.16123 (363) | 0.04996 → 0.04999 | worse, FAIL |
+| `afa3872c` | 5.40 / 4.75 | 0.03852 (5161) → 0.14875 (360) | 0.05000 → 0.05000 | worse, FAIL |
+| `bda8d72f` | 4.54 / 5.20 | 0.03850 (6554) → 0.13090 (6579) | 0.04999 → 0.04999 | worse, FAIL |
+| `94347450` | 5.06 / 5.06 | 0.03455 (172) → 0.03455 (172) | 0.03124 → 0.03124 | equal, PASS |
+
+All 31,686 steps on each law reported convergence. Soft maxima improved overall
+but five sessions now exceed tolerance, up from one. Stiff depth exceeds 0.1 mm
+on both laws at tick 4,583 of `4c1647b9`. The sweep permits existing overlap
+at the start of a move. These results do not qualify rigid impact or soft contact.
 
 #### Q4 regional Ogden brain (December 15)
 

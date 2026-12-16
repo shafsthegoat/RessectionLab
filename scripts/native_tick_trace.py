@@ -347,6 +347,7 @@ def situation(world, removed):
         liquid = float(f.get('irrigatedMm3') or 0.) + float(f.get('aspiratedMm3') or 0.)
         hands.append({'instrument': c.get('instrument', ''), 'holding': g.get('kind', '') if holding else '',
                       'movedMm': moved, 'rows': rows, 'candidates': int(c.get('softCandidates') or 0),
+                      'mergedRows': int(c.get('mergedRows') or 0), 'budgetHit': bool(c.get('budgetHit')),
                       'liquidMm3': liquid})
         if holding and g.get('kind') == 'placed':
             continue   # the hand that carries a placed hold is the hold, not a second tool
