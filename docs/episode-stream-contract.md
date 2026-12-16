@@ -311,6 +311,32 @@ liquid effects, missing visibility evidence and unverified changes.
 The report retains the tip-in-view and field-only measurements and
 their separate accounting, including misses.
 
+#### First engine response (A8)
+
+New native sessions report A8 beside A3, A4 and A7. The gate takes
+the first completed frame with a verified change for that input.
+Each meter groups the same commands by episode, hand and input time
+and keeps its own misses. Earlier traces retain their original gate.
+
+* A powered translation can show movement before cutting. The motion
+  must advance along the commanded velocity or towards its target.
+  The accepted or partial effect must name that sequence and hand,
+  match the sampled pose at that revision, and precede replacement
+  of the goal. The installed mesh must agree and be visible, or the
+  depth text on the card must have changed from the pre-input fence
+  at the corresponding engine sample. A stationary apply still needs
+  its field effect. A4 retains the latency to drawn removal.
+* A change of tool or insertion state can be read on the card even
+  if a shaft was visible at input. Check the old and new committed
+  text and require the new instrument and state in the stamped pose.
+  Withdrawal may also show travel or a changed depth before parking.
+* For hold, grasp and ordinary moves the accepted approach can be
+  seen before the endpoint. Other verified field and card changes
+  remain eligible. A goal event, cosmetic animation, progress
+  message or locally predicted target never constitutes a response.
+
+See the [clean-session audit and per-class results](rehearsal-performance.md#native-renderer-tasks-and-first-response-a8-december-16).
+
 #### Separate lanes (native reference and earlier writers)
 
 For a native episode with `nativeCutFront: 1`, the grid and pial rows are sampled on each

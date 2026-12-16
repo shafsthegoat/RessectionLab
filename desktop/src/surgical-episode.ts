@@ -455,10 +455,12 @@ export class EpisodeResponseMeter {
     return {completed,receipts:[...this.fieldTiming],inputs:Object.fromEntries(this.inputTiming),wall:this.wallApplied.map(sample=>({...sample,
       ...this.fieldTiming.get(sample.fieldRevision)}))};
   }
-  private latency(s:SentCommand,firstIntentAt:number,f:MeterFrame&{fenceAt:number},effect:PhysicalEffect,revision:number){
+  private latency(s:SentCommand,firstIntentAt:number,f:MeterFrame&{fenceAt:number},effect:PhysicalEffect,revision:number,source=f.poseRevision){
     const input=this.inputTiming.get(s.seq!);
     const effectPose=this.poses.get(revision)?.pose;
-    const drawnPose=this.poseTiming.get(f.poseRevision),publication=this.poseTiming.get(revision);
+    // A card can commit while a different field pose is drawn.
+    const admittedAt=source===f.poseRevision?f.poseAdmittedAt:undefined;
+    const drawnPose=this.poseTiming.get(source),publication=this.poseTiming.get(revision);
     const field=f.fieldRevision===null?undefined:this.fieldTiming.get(f.fieldRevision);
     const usesField=effect==='removal'||effect==='liquid';
     const primary=usesField?field:drawnPose;
@@ -467,9 +469,9 @@ export class EpisodeResponseMeter {
     const rendererSendEpoch=s.dispatchedAt===undefined?undefined:origin+s.dispatchedAt;
     const effectEnd=s.goal?.kind==='exchange'?input?.tickEndEpochMs:effectPose?.committedEpochMs||undefined;
     const readyField=f.fieldRevision===null?undefined:this.fieldAppliedAt.get(f.fieldRevision);
-    return {consumedRevision:input?.revision??null,owedTicks:input?.owedTicks??null,poseRevision:f.poseRevision,fieldRevision:f.fieldRevision,
+    return {consumedRevision:input?.revision??null,owedTicks:input?.owedTicks??null,poseRevision:source,fieldRevision:f.fieldRevision,
       stamps:{inputAt:s.inputAt,firstIntentAt,intentAt:s.at,dispatchAt:s.dispatchedAt,input,pose:publication,drawnPose,field,
-        fieldAppliedAt:readyField,poseAdmittedAt:f.poseAdmittedAt,frameStartedAt:f.frameStartedAt,submittedAt:f.at,fenceAt:f.fenceAt},
+        fieldAppliedAt:readyField,poseAdmittedAt:admittedAt,frameStartedAt:f.frameStartedAt,submittedAt:f.at,fenceAt:f.fenceAt},
       hops:{
         inputToFirstIntent:diff(s.inputAt,firstIntentAt),firstIntentToMatchedIntent:diff(firstIntentAt,s.at),
         inputToIntent:diff(s.inputAt,s.at),intentToSend:diff(s.at,s.dispatchedAt),
@@ -483,9 +485,9 @@ export class EpisodeResponseMeter {
         fieldToApply:usesField?diff(field?.rendererAt,readyField):null,
         publishToMain:diff(primary?.publishedEpochMs,primary?.mainReceivedEpochMs),
         mainToRenderer:diff(primary?.mainReceivedEpochMs,primary?origin+primary.rendererAt:undefined),
-        poseToAdmission:diff(drawnPose?.rendererAt,f.poseAdmittedAt),
-        interpolationDelay:drawnPose&&f.poseAdmittedAt!==undefined?0:null,
-        readyToFrameStart:diff(usesField?readyField??field?.rendererAt:f.poseAdmittedAt,f.frameStartedAt),
+        poseToAdmission:diff(drawnPose?.rendererAt,admittedAt),
+        interpolationDelay:drawnPose&&admittedAt!==undefined?0:null,
+        readyToFrameStart:diff(usesField?readyField??field?.rendererAt:admittedAt,f.frameStartedAt),
         frameCpu:diff(f.frameStartedAt,f.at),submitToFence:diff(f.at,f.fenceAt),
       }};
   }
@@ -503,6 +505,7 @@ export class EpisodeResponseMeter {
     const firstIntentAt=new Map<string,number>();
     const commandEvidence=[];
     const matches:ResponseMatch[]=[],firstVisible:ResponseMatch[]=[],fieldOrCard:ResponseMatch[]=[];
+    const engineResponse:(ResponseMatch&{via:string;effectRevision:number;sourceRevision:number})[]=[];
     const cuttingGoal=(goal:SentCommand|undefined)=>goal?.goal?.kind==='apply'||goal?.goal?.apply===true;
     for(const s of goals){
       const slot=s.slot!,seq=s.seq,input=`${slot}:${s.inputAt}`;
@@ -530,6 +533,8 @@ export class EpisodeResponseMeter {
         pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null,firstMs:number|null=null;
       let card:ResponseMatch|undefined;
+      let response:typeof engineResponse[number]|undefined;
+      const fieldOrCardStart=fieldOrCard.length;
       const fieldStart=firstVisible.length;
       // A placement, withdrawal or exchange whose accepted POSE and installed hand agree and that the viewer itself says lies outside the frame ('tip off
       // screen'): the engine applied it and the world holds the change, but no drawing can show it. Counted for what it is (outside the view), never as a
@@ -682,6 +687,59 @@ export class EpisodeResponseMeter {
             f.liquid&&f.liquid.revision>=revision&&f.liquid.drawn!==prior.drawn);
           if(drawn)add(drawn,'liquid',revision);
         }
+        if(this.native){
+          // A8. The card can precede admission of the field. Its own
+          // stamped engine pose must establish the physical change.
+          const prior=lastMatching(fenced,f=>f.fenceAt<=s.inputAt)?.cards?.[slot];
+          const until=orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&
+            (kind==='exchange'?x.goal?.kind==='exchange':x.command!=='cancelGoal'))?.seq??Infinity;
+          const velocity=s.goal?.velocityMmPerSecond,target=s.goal?.pose;
+          const directed=(hand:EpisodeFrameSlot)=>{
+            if(kind==='withdraw')return true;
+            if(velocity)return velocity.reduce((sum,v,j)=>sum+v*(hand.position[j]-before.position[j]),0)>0;
+            if(!target)return false;
+            const distance=(h:EpisodeFrameSlot)=>Math.hypot(...target.position.map((v,j)=>v-h.position[j]));
+            return distance(hand)<distance(before);
+          };
+          const sampled=new Map(engineEffects.filter(e=>e.revision!=null&&e.inputSeq===seq&&
+            (e.status==='accepted'||e.status==='partial')&&movesTool(e)).map(e=>[e.revision!,e]));
+          const motion=(revision:number)=>{
+            const pose=this.poses.get(revision)?.pose,hand=pose?.slots[slot],row=sampled.get(revision);
+            if(!row?.acceptedHand||!pose||pose.loopId!==episodeId||pose.inputSeq<seq||pose.inputSeq>=until||
+              !hand||hand.instrument!==before.instrument||!toolMoved(hand,before)||
+              !sameHand(row.acceptedHand,hand)||!directed(hand))return;
+            return pose;
+          };
+          const accept=(f:typeof fenced[number],via:string,revision:number,sourceRevision=revision)=>{
+            response={episodeId,inputAt:s.inputAt,slot,seq,kind,effect:via==='card'?'instrument':'move',
+              via,ms:f.fenceAt-s.inputAt,frameSerial:f.serial,revision,sourceRevision,effectRevision:firstCut?.revision??revision,
+              timing:this.latency(s,firstIntentAt.get(input)!,f,via==='card'?'instrument':'move',revision,sourceRevision)};
+          };
+          for(const f of fenced){
+            if(f.at<s.at)continue;
+            const reading=f.cards?.[slot],stateRevision=firstPoseEffect?.revision;
+            if(prior&&reading&&stateRevision!=null&&reading.revision>=stateRevision&&
+              reading.inputSeq>=seq&&reading.inputSeq<until){
+              const pose=this.poses.get(reading.revision)?.pose,hand=pose?.slots[slot];
+              if(hand&&pose?.loopId===episodeId&&pose.inputSeq===reading.inputSeq&&reading.instrument===hand.instrument&&(
+                kind==='exchange'&&firstPoseEffect?.toolStateChanged&&hand.instrument===s.goal?.instrument&&
+                  hand.instrument!==before.instrument&&reading.tool&&prior.tool&&reading.tool!==prior.tool||
+                reading.state&&prior.state&&reading.state!==prior.state&&(
+                  kind==='place'&&hand.inserted&&!before.inserted||kind==='withdraw'&&!hand.inserted&&before.inserted))){
+                accept(f,'card',stateRevision,reading.revision);break;
+              }
+            }
+            const depth=reading?.depth;
+            if(depth?.text&&prior?.depth?.text&&depth.text!==prior.depth.text&&motion(depth.revision)?.inputSeq===depth.inputSeq){
+              accept(f,'depth',depth.revision);break;
+            }
+            const drawn=f.slots?.[slot];
+            if(drawn&&(drawn.visible||drawn.inView)){
+              const hand=motion(f.poseRevision)?.slots[slot];
+              if(hand&&sameHand(hand,drawn)){accept(f,'motion',f.poseRevision);break;}
+            }
+          }
+        }
         const oldCells=beforeFrame?.removal?.cells??this.startRemovedCells;
         if(!this.hasInputEffects&&cuttingGoal(s)&&oldCells!==undefined){
           const drawn=fenced.find(f=>{
@@ -718,7 +776,18 @@ export class EpisodeResponseMeter {
       if(earlier)fieldOrCard.push(earlier);
       else for(let i=fieldStart;i<firstVisible.length;i++)fieldOrCard.push(firstVisible[i]);
       const fieldOrCardEvidence=earlier?{classification:'applied',reason:'engine hand card or depth changed in a completed frame'}:firstVisibleEvidence;
-      commandEvidence.push({seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
+      // Preserve A3/A4/A7 separately. A stationary apply cannot
+      // borrow a passive pose correction from another action.
+      for(let i=fieldOrCardStart;i<fieldOrCard.length;i++){
+        const match=fieldOrCard[i];
+        if(cuttingGoal(s)&&match.effect!=='removal'&&match.effect!=='liquid')continue;
+        if(!response||match.ms<response.ms)response={...match,via:earlier?'card':match.effect,
+          sourceRevision:match.revision,effectRevision:firstCut?.revision??match.revision};
+      }
+      if(this.native&&response)engineResponse.push(response);
+      const responseEvidence=response?{classification:'applied',reason:'first presented engine change: '+response.via}:
+        fieldOrCardEvidence.classification==='applied'?{classification:'unexplained',reason:'no directed stroke or field effect'}:fieldOrCardEvidence;
+      commandEvidence.push({...(this.native?{responseMs:response?.ms??null,responseEvidence}:{}),seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
         fieldOrCardMs:earlier?.ms??firstMs,fieldOrCardEvidence,
         ...(this.hasInputEffects?{classificationEvidence,firstVisibleEvidence,engineEffects}:{}),
         outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,
@@ -791,7 +860,7 @@ export class EpisodeResponseMeter {
           m.timing.hops[hop as keyof typeof m.timing.hops]??[]))]))}];
     }));
     const firstContact=poses.find(({pose})=>pose.slots.right?.contact);
-    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,firstVisible,fieldOrCard,firstVisibleBudget,commandEvidence,latencyBudget,
+    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,firstVisible,fieldOrCard,engineResponse,firstVisibleBudget,commandEvidence,latencyBudget,
       cutToVisibleMs:{...stats(cutDisplay.map(row=>row.ms)),matchedCuts:cuts.length},cutDisplay,
       firstRightContact:firstContact?{revision:firstContact.pose.quantum,at:firstContact.at}:null,
       responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},

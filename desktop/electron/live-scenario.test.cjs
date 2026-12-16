@@ -404,3 +404,12 @@ test('a deeper cut is judged on touching at the floor and the engine\'s own remo
   assert.match(s.judgeDeepCut({reach: {state: 'touching'}, subSamples: 0, cells: 0}).reason, /no removal/);
   assert.equal(s.judgeDeepCut({reach: null}).ok, false);
 });
+
+test('first engine response keeps the field, card and tip verdicts independent',()=>{
+  const old={matched:25,responseMs:{p50:50,p95:610,max:900}};
+  const inputs={...old,firstVisible:old,fieldOrCard:old,response:{matched:25,responseMs:{p50:35,p95:72,max:150}}};
+  const gates=s.evaluateSessionGates(goodSession({total:goodMetrics({inputs})}));
+  assert.equal(byId(gates,'input-latency').status,'PASS');
+  for(const key of ['input-latency-field','input-latency-field-or-card','input-latency-tip'])
+    assert.equal(byId(gates,key).status,'FAIL');
+});

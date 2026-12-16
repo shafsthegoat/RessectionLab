@@ -160,14 +160,11 @@ function scenarioText(row) {
 
 // Join the actual winning command and fence, never a later frame or another
 // episode with the same revision. Worker and install spans may overlap.
-function deliveryStages(dir, firstVisible = false, card = false) {
-  const file = path.join(dir, 'session-trace.json');
-  if (!fs.existsSync(file)) return;
-  const {latency, inputs} = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!latency?.episodes) return;
-  // A4: `first` reads the first visible response (meter `firstVisible`, input `firstVisibleMs`) instead of A3's tip-in-view match.
-  if (firstVisible && !latency.episodes.some(e => e.firstVisible)) return;
-  if (card && !latency.episodes.some(e => e.fieldOrCard)) return;
+function deliveryStages(trace, meter = 'matches') {
+  if (!trace?.latency?.episodes?.some(e => e[meter])) return;
+  const {latency, inputs} = trace;
+  const key = name => meter === 'matches' ? name : (meter === 'engineResponse' ? 'response' : meter) +
+    name[0].toUpperCase() + name.slice(1);
   const rows = [], wallLag = [];
   let additional = 0, compared = 0;
   for (const e of latency.episodes) {
@@ -195,16 +192,10 @@ function deliveryStages(dir, firstVisible = false, card = false) {
     const installs = latency.stages.filter(s => s.stage === 'viewer-install' && s.episodeId === e.episodeId);
     const installed = new Map(latency.stages.filter(s => s.stage === 'unit-install' && s.episodeId === e.episodeId)
       .map(s => [s.revision, s.at + s.ms]));
-    const applied = i => (card ? i.fieldOrCardClassification : firstVisible ? i.firstVisibleClassification : i.classification) === 'applied';
-    for (const input of inputs.filter(i => i.episode === e.episodeId && applied(i))) {
-      // sessionInputRows groups commands by episode, hand and input time.
-      // Its seq is the tip-in-view winner. The first-visible winner of that
-      // very same input can be another command, with its own trace and fence.
-      const match = card
-        ? e.fieldOrCard?.find(m => m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.fieldOrCardMs)
-        : firstVisible
-        ? e.firstVisible?.find(m => m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.firstVisibleMs)
-        : e.matches.find(m => m.seq === input.seq && m.slot === input.slot && m.inputAt === input.inputAt && m.ms === input.ms);
+    for (const input of inputs.filter(i => i.episode === e.episodeId && i[key('classification')] === 'applied')) {
+      // Several commands can share an input. Each meter chooses its own winner.
+      const match = e[meter]?.find(m => m.slot === input.slot && m.inputAt === input.inputAt &&
+        m.ms === input[key('ms')] && (meter !== 'matches' || m.seq === input.seq));
       if (!match) continue;
       const {hops: h, stamps: s, fieldRevision, poseRevision} = match.timing;
       const field = match.effect === 'removal' || match.effect === 'liquid';
@@ -232,10 +223,11 @@ function deliveryStages(dir, firstVisible = false, card = false) {
         ? s.drawnPose.publishedEpochMs - coverage.fieldPublishedEpochMs : null;
       const hidden = !field && e.completed?.filter(f => f.poseRevision >= match.revision && f.at >= command?.sentAt &&
         f.serial < match.frameSerial && f.slots?.[input.slot]?.hidden === 'tip off screen').length;
-      const kind = match.kind === 'hold' ? 'hold' : match.effect === 'removal' ? 'cut'
+      const kind = meter === 'engineResponse' && e.firstVisible?.some(m => m.seq === match.seq && m.effect === 'removal') ? 'cut'
+        : match.kind === 'hold' ? 'hold' : match.effect === 'removal' ? 'cut'
         : match.effect === 'liquid' && command?.first?.acceptedHand?.instrument === 'irrigation'
         ? 'irrigate' : match.kind === 'steer' ? 'move' : match.kind;
-      rows.push({kind, episode: e.episodeId, seq: match.seq, offScreenFrames: hidden || 0, ms: {
+      rows.push({kind, episode: e.episodeId, seq: match.seq, via: match.via, offScreenFrames: hidden || 0, ms: {
         intent: h.inputToIntent, dispatch: h.intentToSend, ipc: h.sendToMailbox, mailbox: h.mailboxToTick, tick: h.tick,
         effect: h.consumedToEffect ?? (effectEnd != null && s.input?.tickEndEpochMs != null ? effectEnd - s.input.tickEndEpochMs : null),
         publication: field ? (laterField == null || h.effectToFieldPublish == null ? waitForUnit : h.effectToFieldPublish - laterField)
@@ -265,7 +257,11 @@ function summarizeSession(dir, run) {
     window: e.unitWindow, units: e.poses, hz: e.unitRateHz,
     ticksPerUnit: e.poses ? e.ticks / e.poses : null, occupancy: e.unitOccupancy,
   }] : []);
-  return {dir, units, delivery: deliveryStages(dir), firstDelivery: deliveryStages(dir, true), cardDelivery: deliveryStages(dir, true, true), firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
+  const file = path.join(dir, 'session-trace.json');
+  const trace = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  return {dir, units, delivery: deliveryStages(trace), firstDelivery: deliveryStages(trace, 'firstVisible'),
+    cardDelivery: deliveryStages(trace, 'fieldOrCard'), responseDelivery: deliveryStages(trace, 'engineResponse'),
+    responseAccounting: s.responseAccounting, firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
     passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
     machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
     timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToSettledMs: r.settledMs}))},
@@ -310,6 +306,11 @@ function sessionText(row) {
     lines.push(`  accounting by first visible response: ${JSON.stringify(row.firstVisibleAccounting.counts)} lost ${row.firstVisibleAccounting.lost}, unexplained ${row.firstVisibleAccounting.unexplained}`);
     for (const u of row.firstVisibleAccounting.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   }
+  if (row.responseAccounting) {
+    const a = row.responseAccounting;
+    lines.push('  accounting by first engine response: ' + JSON.stringify(a.counts) + ', lost ' + a.lost + ', unexplained ' + a.unexplained);
+    for (const u of a.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
+  }
   for (const u of row.units) lines.push(`  UNIT window ${u.window} · ${u.units} sends · ${f(u.hz, 2)}/s · ${f(u.ticksPerUnit, 3)} ticks/unit · occupied before send decision (0 through full) ${u.occupancy.join('/')}`);
   if (row.total?.poseHold) lines.push('  PRESENTATION HOLD ' + JSON.stringify(row.total.poseHold));
   if (row.delivery) {
@@ -325,9 +326,15 @@ function sessionText(row) {
       lines.push(`    ${kind} (${stages.total?.n ?? 0}) ` + Object.entries(stages).filter(([, v]) => v.n)
         .map(([key, v]) => `${key} ${f(v.median)}/${f(v.p95)}/${f(v.max)}`).join(' '));
   }
+  if (row.responseDelivery) {
+    const cut = row.firstDelivery?.classes.cut?.total;
+    if (cut?.n) lines.push(`  INPUT TO REMOVAL (A4 cut, n ${cut.n}, median/p95 ms) ${f(cut.median)}/${f(cut.p95)}`);
+  }
   if (row.cardDelivery) {
     const methods = [row.delivery, row.firstDelivery, row.cardDelivery];
-    lines.push('  FIRST VISIBLE RESPONSE (n, median/p95 ms) | tip in view | field | field or card');
+    if (row.responseDelivery) methods.push(row.responseDelivery);
+    lines.push('  FIRST VISIBLE RESPONSE (n, median/p95 ms) | tip in view | field | field or card' +
+      (row.responseDelivery ? ' | first engine response (A8)' : ''));
     for (const kind of new Set(methods.flatMap(method => Object.keys(method.classes)))) {
       const results = methods.map(method => method.classes[kind]?.total);
       lines.push('    ' + kind + ' | ' + results.map(v => v?.n ? v.n + ', ' + f(v.median) + '/' + f(v.p95) : '—').join(' | '));

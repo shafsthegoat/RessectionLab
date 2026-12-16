@@ -961,7 +961,7 @@ function summarizeEpisode(run, latency) {
   const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
     aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
   return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
-    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, cutDisplay: summary.cutDisplay, fields: l.fields,
+    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
       commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
         ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
       native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
@@ -972,6 +972,7 @@ function summarizeEpisode(run, latency) {
       displayFps: summary.displayFps, tickRate: summary.tickRate, simulatedOverWall: summary.simulatedOverWall, unmatched: summary.unmatched,
       commandEvidence: summary.commandEvidence.map(c => ({seq: c.seq, slot: c.slot, kind: c.kind, inputAt: c.inputAt, sentAt: c.sentAt, ms: c.ms, reason: c.reason,
         classificationEvidence: c.classificationEvidence, firstVisibleMs: c.firstVisibleMs, firstVisibleEvidence: c.firstVisibleEvidence,
+        responseMs: c.responseMs, responseEvidence: c.responseEvidence,
         fieldOrCardEvidence: c.fieldOrCardEvidence, fieldOrCardMs: c.fieldOrCardMs, effects: (c.engineEffects ?? []).map(effect),
         outcome: c.outcome && {status: c.outcome.status, outcomeClass: c.outcome.outcomeClass, reason: String(c.outcome.reason ?? '').slice(0, 120)}}))},
     summarizeMs: performance.now() - began};
@@ -1053,24 +1054,25 @@ function sessionInputRows(episodes) {
   const rows = [];
   for (const episode of episodes) {
     const evidence = episode.meter?.commandEvidence ?? [];
-    const accounting = classifyEpisodeInputs(evidence), msBySeq = new Map(evidence.map(c => [c.seq, c.ms]));
-    // A4: the same inputs classified by their first visible response (commandEvidence.firstVisibleEvidence); absent on older meters.
-    const firstRows = evidence.some(c => c.firstVisibleEvidence) ? classifyEpisodeInputs(evidence.map(c => ({...c, ms: c.firstVisibleMs ?? null,
-      classificationEvidence: c.firstVisibleEvidence ?? c.classificationEvidence}))).inputs : null;
-    const firstBySeq = new Map(evidence.map(c => [c.seq, c.firstVisibleMs]));
-    const cardRows = evidence.some(c => c.fieldOrCardEvidence) ? classifyEpisodeInputs(evidence.map(c => ({...c,
-      ms: c.fieldOrCardMs ?? null, classificationEvidence: c.fieldOrCardEvidence ?? c.firstVisibleEvidence ?? c.classificationEvidence}))).inputs : null;
-    const cardBySeq = new Map(evidence.map(c => [c.seq, c.fieldOrCardMs]));
-    for (const [i, input] of accounting.inputs.entries()) {
-      const times = input.commandSeqs.map(seq => msBySeq.get(seq)).filter(Number.isFinite);
-      const card = cardRows?.[i], cardTimes = card ? card.commandSeqs.map(seq => cardBySeq.get(seq)).filter(Number.isFinite) : [];
-      const first = firstRows?.[i], firstTimes = first ? first.commandSeqs.map(seq => firstBySeq.get(seq)).filter(Number.isFinite) : [];
-      rows.push({episode: episode.episodeId, seq: input.seq, slot: input.slot, kind: input.kind, inputAt: input.inputAt, classification: input.classification,
-        evidence: input.evidence, ms: input.classification === 'applied' && times.length ? Math.min(...times) : null,
-        ...(card ? {fieldOrCardClassification: card.classification, fieldOrCardEvidence: card.evidence,
-          fieldOrCardMs: card.classification === 'applied' && cardTimes.length ? Math.min(...cardTimes) : null} : {}),
-        ...(first ? {firstVisibleClassification: first.classification, firstVisibleEvidence: first.evidence,
-          firstVisibleMs: first.classification === 'applied' && firstTimes.length ? Math.min(...firstTimes) : null} : {})});
+    const {inputs} = classifyEpisodeInputs(evidence);
+    const times = new Map(evidence.map(c => [c.seq, c]));
+    const meters = ['firstVisible', 'fieldOrCard', 'response'].filter(key => evidence.some(c => c[key + 'Evidence']))
+      .map(key => [key, classifyEpisodeInputs(evidence.map(c => ({...c, ms: c[key + 'Ms'] ?? null,
+        classificationEvidence: c[key + 'Evidence'] ?? c.firstVisibleEvidence ?? c.classificationEvidence}))).inputs]);
+    const elapsed = (input, key) => {
+      if (input.classification !== 'applied') return null;
+      const values = input.commandSeqs.map(seq => times.get(seq)?.[key]).filter(Number.isFinite);
+      return values.length ? Math.min(...values) : null;
+    };
+    for (const [i, input] of inputs.entries()) {
+      const row = {episode: episode.episodeId, seq: input.seq, slot: input.slot, kind: input.kind, inputAt: input.inputAt,
+        classification: input.classification, evidence: input.evidence, ms: elapsed(input, 'ms')};
+      for (const [key, readings] of meters) {
+        row[key + 'Classification'] = readings[i].classification;
+        row[key + 'Evidence'] = readings[i].evidence;
+        row[key + 'Ms'] = elapsed(readings[i], key + 'Ms');
+      }
+      rows.push(row);
     }
   }
   return rows;
@@ -2465,6 +2467,9 @@ async function sandboxSession(ctx) {
     if (rows.some(row => row.fieldOrCardClassification !== undefined))
       out.fieldOrCardAccounting = sessionAccounting(rows.map(row => ({...row, classification: row.fieldOrCardClassification ?? row.classification,
         evidence: row.fieldOrCardEvidence ?? row.evidence, ms: row.fieldOrCardMs ?? null})));
+    if (rows.some(row => row.responseClassification !== undefined))
+      out.responseAccounting = sessionAccounting(rows.map(row => ({...row, classification: row.responseClassification ?? row.classification,
+        evidence: row.responseEvidence ?? row.evidence, ms: row.responseMs ?? null})));
     out.inputKinds = out.accounting.kinds;
     out.engineReports = sessionEpisodes.map(e => ({episodeId: e.episodeId, label: e.label, sent: e.sent, poses: e.poses, behindPoses: e.behindPoses, meter: {inputs: e.meter.inputs, measured: e.meter.measured, staleGeometry: e.meter.staleGeometry, displayFps: e.meter.displayFps, tickRate: e.meter.tickRate, simulatedOverWall: e.meter.simulatedOverWall}, summarizeMs: e.summarizeMs}));
     out.trace = {poses: poses.length, fences: trace.fences.length, stale: trace.stale.length, longTasks: trace.longTasks.length, rates: rates.length, inputs: rows.length};
@@ -2496,13 +2501,13 @@ async function sandboxSession(ctx) {
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter};
     out.completed = !out.error && out.end.wallS >= durationS - 2;
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
-      backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, persistence: out.persistence});
+      backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     out.gateLines = scenarioLib.sessionGateText(out.gates);
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));
     totalNoProbe.staleFrames = out.total.staleFrames; totalNoProbe.staleOf = out.total.staleOf;
     out.gatesWithoutProbe = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: totalNoProbe,
       windows: out.windows.filter(w => !w.probe), backlog: metricsLib.backlogTrend(out.windows.filter(w => !w.probe)), memory: out.memory,
-      accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, persistence: out.persistence});
+      accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     out.probeWindows = out.windows.filter(w => w.probe).length;
   } catch (error) { out.error ??= 'aggregation failed: ' + String(error.stack ?? error); out.completed = false; }
   finally {

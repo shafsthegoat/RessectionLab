@@ -1223,3 +1223,75 @@ test('an ordered deformation overlay shares only identical triples and omits rem
   assert.equal(next[15],prior[15]);
   assert.notEqual(next[11],prior[11]);
 });
+
+test('first engine response requires this stroke, and keeps the later removal in all three older meters',()=>{
+  const {meter,draw,effect}=nativeMeter('steer',{apply:true,velocityMmPerSecond:[0,0,5]});
+  const hand={instrument:'cusa',active:false,inserted:true,position:[0,0,.125],quaternion:[0,0,0,1]};
+  effect({operation:'apply',movedMm:.125,acceptedHand:hand});
+  draw(1,1,hand,{visible:true});
+  effect({revision:2,operation:'apply',removedSubSamples:8});
+  draw(2,1,{...hand,position:[0,0,.25]},{visible:true});
+  meter.frame(3,{episodeId:'ep',at:70,poseRevision:2,fieldRevision:2,wallRevision:2,slots:null,removal:null});
+  meter.fence(3,82);
+  const result=meter.summary(),row=result.commandEvidence[0];
+  assert.equal(row.responseMs,35);
+  assert.deepEqual([row.ms,row.firstVisibleMs,row.fieldOrCardMs],[82,82,82]);
+  assert.deepEqual(result.engineResponse.map(m=>[m.seq,m.via,m.revision,m.effectRevision]),[[1,'motion',1,2]]);
+});
+
+test('an apply with no travel or effect never borrows motion from an earlier goal',()=>{
+  for(const kind of ['apply','steer']){
+    const {meter,draw,effect}=nativeMeter(kind,{apply:true,velocityMmPerSecond:[0,0,5]});
+    draw(1,0,{position:[0,0,.1]},{visible:true});
+    effect({operation:'apply',revision:2,movedMm:0});
+    draw(2,1,{position:[0,0,.2]},{visible:true});
+    assert.equal(meter.summary().commandEvidence[0].responseMs,null);
+    assert.deepEqual(meter.summary().engineResponse,[]);
+  }
+});
+
+test('withdrawal can show engine depth before the tool leaves, only at the sampled pose',()=>{
+  const {meter,draw,effect}=nativeMeter('withdraw');
+  const hand={instrument:'cusa',active:false,inserted:true,position:[0,0,1],quaternion:[0,0,0,1]};
+  const depth=(serial,revision,inputSeq,text)=>{
+    meter.frame(serial,{episodeId:'ep',at:serial*10,poseRevision:0,fieldRevision:0,slots:{right:{...hand,visible:false}},removal:null,
+      cards:{right:{revision:0,inputSeq:0,instrument:'cusa',tool:'CUSA',state:'Inserted',depth:{revision,inputSeq,text}}}});
+    meter.fence(serial,serial ? serial*10+1 : 0);
+  };
+  depth(0,0,0,'Touching');
+  effect({operation:'move',movedMm:1,acceptedHand:hand});
+  draw(1,1,hand,{visible:false,hidden:'tip off screen',inView:false});
+  depth(4,1,0,'1 mm above');
+  assert.equal(meter.summary().commandEvidence[0].responseMs,null);
+  depth(5,1,1,'1 mm above');
+  assert.equal(meter.summary().commandEvidence[0].responseMs,51);
+  assert.equal(meter.summary().commandEvidence[0].fieldOrCardMs,null);
+});
+
+test('a stamped tool label can precede an in-view exchange without changing A7',()=>{
+  const {meter,effect,draw}=nativeMeter('exchange',{instrument:'frazier_suction'});
+  const hand={instrument:'cusa',inserted:false,active:false,position:[0,0,0],quaternion:[0,0,0,1],inView:true};
+  const card=(serial,revision,tool,instrument)=>{
+    meter.frame(serial,{episodeId:'ep',at:serial*10,poseRevision:0,fieldRevision:0,slots:{right:hand},removal:null,
+      cards:{right:{revision,inputSeq:revision,tool,instrument,state:'Withdrawn'}}});
+    meter.fence(serial,serial*10);
+  };
+  card(0,0,'CUSA','cusa');
+  effect({toolStateChanged:true});
+  draw(1,1,{instrument:'frazier_suction'},{hidden:'hidden mesh'});
+  card(3,1,'Frazier','frazier_suction');
+  draw(2,1,{instrument:'frazier_suction'},{visible:true});
+  const row=meter.summary().commandEvidence[0];
+  assert.equal(row.responseMs,30);
+  assert.equal(row.fieldOrCardMs,35);
+});
+
+test('a powered stroke cannot use the other hand, an earlier sequence, or contrary travel',()=>{
+  for(const change of [{slot:'left'},{inputSeq:2},{movedMm:0},{opposite:true}]){
+    const {meter,effect,draw}=nativeMeter('steer',{apply:true,velocityMmPerSecond:[0,0,5]});
+    const hand={instrument:'cusa',inserted:true,active:false,position:[0,0,change.opposite?-.1:.1],quaternion:[0,0,0,1]};
+    effect({movedMm:.1,acceptedHand:hand,...change});
+    draw(1,1,hand,{visible:true});
+    assert.equal(meter.summary().commandEvidence[0].responseMs,null);
+  }
+});

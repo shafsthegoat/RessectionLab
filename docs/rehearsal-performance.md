@@ -11549,3 +11549,102 @@ and a 68 ms model commit. Both sessions left and returned. These are
 filtered programmes with different episode lengths. The paused return
 no longer ran the two scene constructors or the multi-second vessel
 rebuild in a long task.
+
+**Slowest inputs in the lead's clean sessions.** The union of the
+slowest 5% of matched inputs under each of A4 and A7, rounding the
+count up within each session. Times since programme start identify
+episodes even when sequence numbers restart. The fourth column names
+the field change, or the eventual insertion change on the card when
+the field never showed it. A dash is a miss. The last column is the
+first evidence in the retained record, in ms from input to fence.
+Widths 1440 and 1050 stand for 1440 × 900 (load 2.48 → 3.49,
+indicative, swap 1385 MiB) and 1050 × 720 (2.81 → 2.82, swap
+1385 → 1337 MiB). Both were recording off, 420 s, in
+`lead/clean3/runs/full{1440,1050}`.
+
+| Width | Offset s / sequence | Goal | Change | A4 ms | A7 ms | Earliest candidate ms |
+| --- | --- | --- | --- | ---: | ---: | --- |
+| 1440 | 79.52 / 2847 | exchange | instrument | 1987.9 | 48.5 | tool 48.5 |
+| 1440 | 138.04 / 638 | exchange | instrument | 1661.8 | 63.7 | tool 63.7 |
+| 1440 | 322.34 / 4050 | exchange | instrument | 1661.1 | 68.8 | tool 68.8 |
+| 1440 | 79.92 / 2865 | place | instrument | 1592.6 | 45.6 | state 45.6 |
+| 1440 | 79.98 / 2867 | move | move | 1534.3 | 168.2 | depth 168.2 |
+| 1440 | 259.14 / 1930 | place | instrument | 1473.8 | 63.5 | state 63.5 |
+| 1440 | 138.24 / 645 | place | instrument | 1462.7 | 122.6 | state 122.6 |
+| 1440 | 259.18 / 1933 | move | move | 1428.5 | 74.7 | depth 74.7 |
+| 1440 | 138.31 / 648 | move | move | 1395.7 | 111.1 | depth 111.1 |
+| 1440 | 343.24 / 4855 | steer | removal | 1246.3 | 1246.3 | motion 40.9 |
+| 1440 | 198.34 / 2614 | apply | removal | 1212.7 | 1212.7 | removal 1212.7 |
+| 1440 | 322.81 / 4071 | place | instrument | 1192.4 | 67.7 | state 67.7 |
+| 1440 | 322.87 / 4074 | move | move | 1126.0 | 91.0 | depth 91.0 |
+| 1440 | 171.74 / 1799 | steer | removal | 1108.8 | 1108.8 | motion 72.8 |
+| 1440 | 197.81 / 2610 | steer | removal | 1093.3 | 1093.3 | removal 1093.3 |
+| 1440 | 49.17 / 1883 | steer | removal | 1023.6 | 1023.6 | depth 104.5 |
+| 1440 | 226.80 / 818 | steer | removal | 907.1 | 907.1 | motion 25.1 |
+| 1440 | 261.38 / 2022 | steer | removal | 830.6 | 830.6 | motion 65.4 |
+| 1440 | 162.12 / 1465 | steer | removal | 811.3 | 811.3 | motion 101.8 |
+| 1440 | 62.37 / 2396 | move | removal | 767.6 | 767.6 | motion 148.1 |
+| 1440 | 168.44 / 1664 | exchange | instrument | 760.8 | 760.8 | tool 76.5 |
+| 1440 | 5.50 / 300 | steer | removal | 752.7 | 752.7 | motion 53.4 |
+| 1440 | 412.01 / 7273 | move | removal | 699.9 | 699.9 | motion 178.5 |
+| 1440 | 71.83 / 2669 | move | removal | 689.4 | 689.4 | motion 197.0 |
+| 1440 | 296.09 / 3295 | exchange | instrument | 588.7 | 588.7 | tool 52.8 |
+| 1050 | 305.35 / 2996 | place | instrument | 3824.4 | 37.4 | state 37.4 |
+| 1050 | 355.68 / 5034 | exchange | instrument | 3061.8 | 43.7 | tool 43.7 |
+| 1050 | 325.92 / 3831 | exchange | instrument | 2990.2 | 22.0 | tool 22.0 |
+| 1050 | 326.27 / 3846 | place | instrument | 2638.0 | 74.6 | state 74.6 |
+| 1050 | 299.46 / 2763 | exchange | instrument | 2331.4 | 56.3 | tool 56.3 |
+| 1050 | 299.88 / 2773 | place | instrument | 1912.0 | 36.2 | state 36.2 |
+| 1050 | 170.26 / 1591 | place | instrument | 1908.7 | 75.6 | state 75.6 |
+| 1050 | 299.92 / 2777 | move | move | 1871.6 | 626.7 | depth 626.7 |
+| 1050 | 170.31 / 1594 | move | move | 1853.3 | 103.6 | depth 103.6 |
+| 1050 | 404.45 / 672 | exchange | instrument | 1539.0 | 44.5 | tool 44.5 |
+| 1050 | 246.49 / 700 | exchange | instrument | 1513.9 | 38.3 | tool 38.3 |
+| 1050 | 289.03 / 2343 | withdraw | instrument | — | 3392.7 | depth 273.4 |
+| 1050 | 270.25 / 1585 | withdraw | instrument | — | 3392.1 | depth 188.2 |
+| 1050 | 295.33 / 2598 | withdraw | instrument | — | 3389.7 | depth 270.7 |
+| 1050 | 275.73 / 1807 | withdraw | instrument | — | 3387.1 | depth 183.6 |
+| 1050 | 352.29 / 4897 | withdraw | instrument | — | 3386.6 | depth 32.6 |
+| 1050 | 343.71 / 4550 | withdraw | instrument | — | 3383.6 | depth 335.4 |
+| 1050 | 337.31 / 4293 | withdraw | instrument | — | 3378.1 | depth 196.5 |
+| 1050 | 71.75 / 2602 | steer | removal | 1425.7 | 1425.7 | motion 436.4 |
+| 1050 | 185.61 / 2144 | steer | removal | 1226.8 | 1226.8 | motion 86.7 |
+| 1050 | 154.92 / 1108 | withdraw | instrument | 1119.1 | 1119.1 | instrument 1119.1 |
+| 1050 | 407.43 / 796 | steer | removal | 911.8 | 911.8 | motion 30.4 |
+| 1050 | 218.47 / 3169 | move | removal | 873.8 | 873.8 | removal 873.8 |
+| 1050 | 21.66 / 831 | steer | removal | 867.7 | 867.7 | motion 78.2 |
+
+A candidate is a changed, stamped engine label, insertion state or
+depth, or an on-screen pose matching the command's first accepted
+hand. The old trace kept only first and last effects per command.
+An intermediate depth or position therefore cannot always be proved
+against that tick's effect. These candidates explain where to look.
+Only the new runs with all effects contribute A8 measurements.
+
+* Exchange and placement often landed promptly. A7 used a card only
+  for a parked or completely off-screen tool. For example the label
+  at 168.44 s changed after 76.5 ms, while the field took 760.8 ms.
+  At 1050 the seven long withdrawals changed depth before the
+  insertion state changed at about 3.4 s. A8 checks the committed
+  tool and insertion text regardless of prior visibility and also
+  checks the depth sampled on the moving hand.
+* Powered translations (`steer` and directed `move`) can advance
+  before they remove. A8 takes the earlier of visible movement or
+  depth and the drawn removal or liquid change. An applied sequence,
+  hand, accepted tick and matching presentation are required. A
+  stationary apply waits for the effect. The 198.34 s example does
+  not establish any earlier travel. Keep A4 cut latency as input to
+  removal, including physical approach time.
+* Hold and grasp did not make either tail. At 1440 the three matched
+  holds took 52, 116 and 128 ms to show travel, while the A3 median
+  was 530 ms. One grasp was refused. The stationary placed hold at
+  sequence 5899 had no proved visible change. A8 can measure approach
+  and keeps the existing visible hand evidence. There is no
+  independently stamped jaw closure here. Acquisition and mere
+  receipt of the command cannot establish a displayed change.
+* Ordinary motion, activation, deactivation and release keep the
+  visible field and verified card evidence. Refusals, cancellations,
+  superseded goals and missing responses retain separate accounting.
+  There is no credit for a predicted change. In the clean runs the
+  overall p95 was 1066 / 1709 ms for A3, 1093 / 1514 for A4 and
+  575 / 868 for A7. Every quantity still has its own gate row.
