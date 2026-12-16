@@ -7674,6 +7674,88 @@ On the same 772 unheld edited cuts without installation, total CG time was 6,495
 The remaining costs include repeated clearance probes within each sweep and V-cycles on changing
 pressure sets. Replay excludes desktop contention; the live rate and tick gates remain FAIL.
 
+##### Over-budget ticks, S9 (December 15)
+
+**Benchmark rule.** Measure the tick gate on recordings made with the current default laws. Earlier recordings replay
+under the law revisions they recorded, so they predate Cutting revisions 7–9, Attach 3 and Grasp 5. Keep them only
+to check that digests are preserved. From S9, the benchmark is the lead's clean session of December 15
+(`lead/clean2/recordings/`): six episodes of 937 to 8,227 ticks at 1440 × 900 and 1050 × 720. One unpaced pass per
+episode was used.
+
+**What ran under a placed hold.** From the retractor's placement at tick 3,940 of `4c1647b9`, every tick was slow.
+The cost was the cutting family's tissue heat field, `Thermal::advance`, not failure or separation evaluation:
+
+| Cutting-family step, ticks 4,000 to 6,313 | Total (s) | p50 (ms) |
+| --- | ---: | ---: |
+| Heat field | 26.6 | 12.9 |
+| Failure, including 1.9 s of puncture | 2.3 | 0.07 |
+| Fragmentation | 1.0 | — |
+
+The bipolar heats tissue. The diffusion follows every cell to 1e-5 K above ambient, and the cells cool with a
+50 s time constant, so the warm field grew from 8,400 cells at tick 4,500 to 31,263 at tick 6,300. Each cell paid
+seven ordered-map insertions per tick, about 0.32 µs per warm cell.
+
+**Heat field fix (`c549a400`).** Each face offset's contributions arrive already sorted by target cell. A seven-way merge
+therefore adds each cell's contributions in source order, which is the map's order, and walks the keys in ascending
+order. Sums, running totals and maxima are the same doubles. The cutting family fell to 9.4 ms at tick 6,000
+(18.7 before).
+
+The law, not the solve, keeps the remaining cost proportional to the warm cells. A coarser tracking threshold or a
+sparse-to-dense switch would be a declared revision. The temperature publication also rewrites every warm cell each tick
+(about 7 ms of publish at tick 6,300); a delta publication belongs to the publication path.
+
+**Spikes.**
+
+- **Attach, ticks 4,586 and 4,716 (238 and 119 ms).** A dura edit beside the hold flooded 137,000 sub-samples
+  globally to prove the pieces still reach the far field. Nothing was freed. The global flood visited one sample at a
+  time, with a hash lookup per sample and face. `c549a400` keeps the same traversal and early stop, with each cell's
+  lookups made once per cell: 238 → 33 ms and 119 → 21 ms. A word-level global flood would not be byte-identical:
+  floods share their `seen` set, and an early stop leaves it order-dependent.
+- **Cutting at 550 and 204 ms, with publish 101 ms (ticks 6,310 and 6,311).** These do not reproduce in replay:
+  19–20 ms before, 10 ms after. Every family was slow at once in the lead's run, so the cause was the machine.
+- **Soft beside the hold.** Tick 4,400 had 1,167 rows, 972 of them from the bipolar. Ticks 4,716 and 4,717 had
+  2,570 elements, 9–11 rounds and 60–69-iteration full rounds. This is the linear solve, unchanged. S7 and S8 found
+  no byte-identical lever there, and S8's solver revision 2 was not faster.
+
+**Class table.** Ticks over 25 ms / summed excess ms over the six episodes, one pass each. Before used the old paths
+(`cutting-map-heat,attach-hash-flood`) on the same build. Loads were 3.8–5.1 before and 3.3–6.1 after. All 12 digests
+are exact.
+
+| Situation | Before | After | Stage |
+| --- | ---: | ---: | --- |
+| Hold + cut, edit | 508/12,761 | 519/12,477 | CG (cutting 2,832 → 1,537, attach 318 → 36) |
+| Hold + indent | 395/7,492 | 271/6,242 | CG |
+| Region install | 165/5,398 | 166/5,196 | CG |
+| Cut, edit | 399/3,045 | 362/2,729 | CG, cutting |
+| Hold + cut, no edit | 85/2,101 | 87/1,763 | CG |
+| Hold + free motion | 189/1,389 | 80/786 | CG (was cutting) |
+| Hold alone | 148/359 | 13/64 | — |
+| Other | 122/559 | 119/616 | CG |
+| Total | 2,011/33,105 | 1,617/29,872 | CG |
+
+| Episode | Ticks | Before: p50/p95/max ms, over 25 | After: p50/p95/max ms, over 25 | Worst paced rolling 10 s |
+| --- | ---: | --- | --- | --- |
+| `4c1647b9` | 6,313 | 3.6/51.9/291, 1,231 | 4.0/47.1/241, 853 | 8.5 → 8.3/s |
+| `02d3d177` | 4,546 | 4.4/23.2/59, 172 | 4.3/23.6/60, 182 | 38.8 → 39.1/s |
+| `cea67453` | 4,469 | 2.7/22.0/73, 152 | 2.9/22.8/75, 166 | 39.3 → 39.1/s |
+| `afa3872c` | 8,227 | 2.2/20.0/60, 258 | 2.2/20.1/63, 259 | 36.2 → 35.3/s |
+| `bda8d72f` | 7,194 | 2.7/20.9/67, 198 | 2.7/19.7/58, 157 | 39.3 → 39.4/s |
+| `94347450` | 937 | 1.5/6.7/25, 0 | 1.5/6.4/24, 0 | 40/s |
+
+`test_restore_at_every_tick_of_a_recorded_session` now also spans the hold's placement (`4c1647b9` ticks 3,925–3,965,
+solver revisions 1 and 2): 49 passed. Cutting, fluid, grasp, gravity, bone, contact and reference tests: 223 passed.
+
+**Remaining over budget.** The worst window of `4c1647b9` (8.3/s) is the soft solve beside the hold. A cut or the
+bipolar works next to it with 1,000 to 2,400 contact rows, 6 to 11 rounds and 50 to 70 iterations per full round on
+2,500 elements. Hold at rest, in the heat field, is no longer a class.
+
+Options for the remaining cost:
+
+1. Fewer contact rounds for the bipolar's many rows, which is a declared law or solver change.
+2. A faster contraction per iteration (S8), also a declared revision.
+3. A thermal tracking threshold, a declared Cutting revision.
+4. A delta temperature publication, in the publication path.
+
 ##### Over-budget ticks, S8 (December 15)
 
 Same recordings, runner and median-p95 convention as S7; scratch in `s8/`.
