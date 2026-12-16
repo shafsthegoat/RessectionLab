@@ -81,3 +81,47 @@ export function cutSiteOf(wall: DrawnSurface, others: DrawnSurface[], outward: P
   };
   return {mouth: mouth.toArray() as Point3, floor, axis: up.toArray() as Point3, depthMm: Math.max(0, hi - lo), radiusMm: radius, blocked};
 }
+
+type Attribute = Pick<THREE.BufferAttribute, 'array' | 'itemSize' | 'normalized'>;
+export interface InspectionSurface {
+  matrix: number[]; index: ArrayLike<number> | null; position: Attribute;
+  normal?: Attribute; motion?: Attribute; posedNormal?: Attribute;
+}
+export interface InspectionGeometry {walls: InspectionSurface[]; others: InspectionSurface[]; outward: Point3}
+
+/** Reconstruct the displayed vertices, preserving tile order and the posed normal selection.
+ * Native inspection does this and the camera search on a single immutable worker snapshot. */
+export function inspectionSite(geometry: InspectionGeometry, near: Point3 | null) {
+  const read = (a: Attribute) => new THREE.BufferAttribute(a.array, a.itemSize, a.normalized);
+  const world = (s: InspectionSurface): DrawnSurface => {
+    const matrix = new THREE.Matrix4().fromArray(s.matrix);
+    const pos = read(s.position), motion = s.motion && read(s.motion);
+    const normal = s.normal && read(s.normal), posedNormal = s.posedNormal && read(s.posedNormal);
+    const out = new Float64Array(3 * pos.count), normals = normal || posedNormal ? new Float64Array(3 * pos.count) : null, p = new THREE.Vector3(), n = new THREE.Vector3(), delta = new THREE.Vector3();
+    for (let v = 0; v < pos.count; v++) {
+      p.fromBufferAttribute(pos, v);
+      if (motion) p.add(delta.fromBufferAttribute(motion,v));
+      p.applyMatrix4(matrix).toArray(out, 3 * v);
+      if (normals) {
+        const use = posedNormal && motion && motion.getW(v) > .5 ? posedNormal : normal;
+        if (use) n.fromBufferAttribute(use, v).transformDirection(matrix).toArray(normals, 3 * v);
+      }
+    }
+    return {positions: out, index: s.index, normals};
+  };
+  const parts = geometry.walls.map(world);
+  let surface = parts[0];
+  if (parts.length > 1) {
+    const positions=new Float64Array(parts.reduce((n,p)=>n+p.positions.length,0)),normals=new Float64Array(positions.length);
+    const index=new Uint32Array(parts.reduce((n,p)=>n+(p.index?.length??0),0));
+    let v=0,k=0;
+    for(const p of parts){
+      positions.set(p.positions,v);
+      if(p.normals)normals.set(p.normals,v);
+      if(p.index)for(let j=0;j<p.index.length;j++)index[k++]=v/3+p.index[j];
+      v+=p.positions.length;
+    }
+    surface={positions,normals,index};
+  }
+  return cutSiteOf(surface, geometry.others.map(world), geometry.outward, near);
+}

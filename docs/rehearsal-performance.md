@@ -11475,3 +11475,39 @@ heap spaces and `vm1440` and `vm1050` the mapping diagnostics.
 All 606 files passed SHA-256 verification. A sample from each set
 was restored and compared. Local results occupy 23.22 MiB after
 offload. The archive occupies 3.67 GiB (3,772,769,723 payload bytes).
+
+##### Native renderer tasks and first response (A8, December 16)
+
+Hidden PTNT_9458, seed 20261203. Load is the one-minute average at
+start and end. Swap is used MiB. A load above 3 makes a run indicative.
+Both 120 s baseline runs used 1440 × 900, recording off, the renderer
+long-task observer and the DevTools CPU profiler. C ran a,b,e,f,g
+(load 2.78 → 3.76, swap 1224), H ran a,b,c,x,h,i,j (2.96 → 2.63,
+1216). Join samples by profile end and renderer stop time, sorting
+the signed cumulative sample deltas before assigning time. Resolve
+bundle positions with the matching production source map. Offsets
+start at the programme, including the pause, excluding launch.
+
+| Run, offset s | Task ms | Trigger | Dominant renderer stack |
+| --- | ---: | --- | --- |
+| H 52.52 | 3391 | Paused return from Anatomy | render → commitModelStage → setSurgical → refreshSourceScene → updateVesselLumens → outside → evaluate |
+| C 114.05 | 787 | Return cut g | enter → inspectCutMicroscope → blocked → hits |
+| C 73.64 | 662 | Exchange during fluid e | Same inspection search |
+| C 63.66 | 605 | Cut b | Same inspection search |
+| H 51.20 | 548 | Return to Sandbox | React effect → installAcceptedSurgicalState → buildSourceScene → OperativeSourceScene |
+| H 51.98 | 538 | Second admission on return | Same source construction |
+| H 76.94 | 475 | Exchange during hold c | Same inspection search |
+| H 95.53 | 396 | Grasp x | Same inspection search |
+| C 50.27 | 372 | Return cut g | Same inspection search |
+| H 42.11 | 335 | Exchange during bipolar h | Same inspection search |
+
+The seven searches are the automatic inspection after the selected
+tip leaves the cavity. The timer waits for a settled display. In C at
+114.05 s the ray tests alone occupied about 676 ms. The harness took
+no stills. All ten stacks led into application work. Native inspection
+now snapshots the exact displayed attributes for a dedicated worker,
+including displacement, tile indices and transforms. The same camera
+search still tests the floor against the wall, patch and pia. A later
+gesture or episode invalidates a pending flight. Python continues to
+compute the result synchronously. The focused inspection tests include
+a clone with a moved, tiled floor and posed normals.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {cutSiteOf} from './cutInspection.ts';
+import {cutSiteOf, inspectionSite} from './cutInspection.ts';
 import {inspectCutMicroscope, microscopeCamera} from './microscope.ts';
 
 // A square shaft 2 mm wide and 8 mm deep cut into a flat surface at z = 0 (world mm, outward +z): four wall faces facing inward,
@@ -42,4 +42,28 @@ test('a covered cut (retained surface over it) reports no floor in any near-axis
   const {wall, others} = box(true), site = cutSiteOf(wall, others, [0, 0, 1], null);
   const found = inspectCutMicroscope(site, base, [0, 0, 1]);
   assert.equal(found.floorVisible, 0);
+});
+
+test('inspection snapshot preserves tile order, displacement, posed normals and world transforms', () => {
+  const {wall, others} = box(false);
+  const attr = (array, itemSize = 3) => ({array: Float32Array.from(array), itemSize, normalized: false});
+  const matrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 1,0,0,1];
+  const surface = ({positions, index}) => ({position: attr(positions), matrix, index: Uint32Array.from(index)});
+  const tile = (start, end) => ({
+    ...surface({positions: wall.positions.slice(start*3,end*3).map((x,i) => i%3 === 0 ? x-1 : x),
+      index: wall.index.slice(start/4*6,end/4*6).map(x => x-start)}),
+    normal: attr(new Array((end-start)*3).fill(0)),
+    posedNormal: attr(wall.normals.slice(start*3,end*3)),
+    motion: attr(Array(end-start).fill([1,0,0,1]).flat(),4),
+  });
+  const request = {walls: [tile(0,4),tile(4,20)], others: others.map(surface), outward: [0,0,1]};
+  const copy = structuredClone(request);
+  request.walls[0].position.array.fill(100);
+  const actual = inspectionSite(copy, [1,0,2]);
+  const translate = s => ({...s, positions: s.positions.map((x,i) => i%3 === 0 ? x+1 : x)});
+  const expected = cutSiteOf(translate(wall), others.map(translate), [0,0,1], [1,0,2]);
+  assert.deepEqual(actual.floor, expected.floor);
+  assert.deepEqual(actual.mouth, expected.mouth);
+  assert.equal(actual.depthMm, expected.depthMm);
+  assert.equal(inspectCutMicroscope(actual,base,[0,0,1]).floorVisible,expected.floor.length);
 });

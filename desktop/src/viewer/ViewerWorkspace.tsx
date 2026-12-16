@@ -1,3 +1,4 @@
+import {inspectionSite} from './cutInspection';
 import {inspectCutMicroscope,microscopeCamera,microscopeFov} from './microscope';
 import {surgicalFieldAmounts} from '../full-case-presentation';
 import {PracticeHud} from './PracticeHud';
@@ -298,7 +299,11 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const displayPending=useRef(false);displayPending.current=modelDisplayPending;
   useEffect(()=>{
     const report=(state:string,extra:Record<string,unknown>={})=>document.dispatchEvent(new CustomEvent('operative-inspect-state',{detail:{state,...extra}}));
+    let worker:Worker|undefined, generation=0, disposed=false;
+    // Never start a late flight over a new gesture, a Reset or a different viewer.
+    const cancel=()=>{generation++;};
     const handle=(event:Event)=>{
+      const id=++generation;
       const action=((event as CustomEvent).detail?.action??'toggle') as 'toggle'|'enter'|'return';
       const renderer=engine.current,current=latestSettings.current,view=latestSurgicalView.current;
       if(!renderer||!current.microscope||current.operativeView!=='surgeon'||!view){report('skipped',{renderer:!!renderer,microscope:!!current.microscope,view:current.operativeView,surgical:!!view});return;}
@@ -310,18 +315,39 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       }
       if(action==='return')return;
       // The view flies only over a settled display: while the accepted state is still being prepared the near-axis frame is blank.
+      const episode=view.nativeWorldV1&&view.episodeDisplay?.episodeId;
+      const valid=()=>!disposed&&renderer===engine.current&&(!episode||id===generation&&
+        episode===latestSurgicalView.current?.episodeDisplay?.episodeId&&latestSettings.current.operativeView==='surgeon');
       const microscope=current.microscope,enter=()=>{
+        if(!valid())return;
         const started=performance.now(),inserted=Object.values(view.slots??{}).filter(slot=>slot.inserted);
         const tool=inserted.find(slot=>slot.active)??inserted[0];
-        const site=renderer.cutSiteForInspection(tool?[...tool.position] as [number,number,number]:null);
-        if(!site){report('none');return;}
-        const here=renderer.getCameraState(),from=here.position.map((v,i)=>v-here.target[i]) as [number,number,number];
-        const found=inspectCutMicroscope(site,microscope,from),camera=microscopeCamera(found.settings);
-        if(!found.floorVisible){report('hidden');return;}   // the narrow bore hides the floor from every near-axis view: the view stays where it is
-        renderer.setInstrumentsHidden(true);
-        inspectReturn.current=inspectReturn.current??{camera:here,microscope};
-        renderer.flyCamera(camera,microscopeFov(found.settings),700,()=>changeSettings({...latestSettings.current,microscope:found.settings,camera}));
-        report('inspecting',{floorVisible:found.floorVisible,sampled:found.sampled,angleDeg:found.settings.angleDeg,searchMs:Math.round(performance.now()-started)});
+        const near=tool?[...tool.position] as Point3:null;
+        const geometry=renderer.inspectionGeometry();
+        if(!geometry){report('none');return;}
+        const here=renderer.getCameraState(),from=here.position.map((v,i)=>v-here.target[i]) as Point3;
+        const fly=(found:ReturnType<typeof inspectCutMicroscope>|null)=>{
+          if(!found){report('none');return;}
+          const camera=microscopeCamera(found.settings);
+          if(!found.floorVisible){report('hidden');return;}   // the narrow bore hides the floor from every near-axis view: the view stays where it is
+          renderer.setInstrumentsHidden(true);
+          inspectReturn.current=inspectReturn.current??{camera:here,microscope};
+          renderer.flyCamera(camera,microscopeFov(found.settings),700,()=>changeSettings({...latestSettings.current,microscope:found.settings,camera}));
+          report('inspecting',{floorVisible:found.floorVisible,sampled:found.sampled,angleDeg:found.settings.angleDeg,searchMs:Math.round(performance.now()-started)});
+        };
+        if(!episode){
+          const site=inspectionSite(geometry,near);
+          fly(site&&inspectCutMicroscope(site,microscope,from));
+          return;
+        }
+        worker??=new Worker(new URL('./cutInspection.worker.ts',import.meta.url),{type:'module'});
+        worker.onmessage=({data})=>{
+          if(data.id!==id)return;
+          worker!.onmessage=null;
+          if(valid())fly(data.found);
+        };
+        worker.onerror=()=>{worker?.terminate();worker=undefined;report('busy');};
+        worker.postMessage({id,geometry,near,microscope,from});
       };
       if(!displayPending.current){enter();return;}
       const waited=performance.now(),timer=setInterval(()=>{
@@ -330,7 +356,16 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       },200);
     };
     document.addEventListener('operative-inspect-cut',handle);
-    return ()=>document.removeEventListener('operative-inspect-cut',handle);
+    window.addEventListener('pointerdown',cancel,true);
+    window.addEventListener('keydown',cancel,true);
+    window.addEventListener('wheel',cancel,true);
+    return ()=>{
+      disposed=true;worker?.terminate();
+      document.removeEventListener('operative-inspect-cut',handle);
+      window.removeEventListener('pointerdown',cancel,true);
+      window.removeEventListener('keydown',cancel,true);
+      window.removeEventListener('wheel',cancel,true);
+    };
   },[]);
   const showImageCursor=!fieldPresentation&&(settings.operativeView!=='surgeon'||
     !!settings.microscope?.inspectionCutaway||!!settings.microscope?.inspectionTransparency);

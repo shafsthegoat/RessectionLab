@@ -63,7 +63,7 @@ import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePi
 import {foldField, PialAppearance} from './pialAppearance.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, CutWallDisplay, RestCutSupportIndex, installCutWallMesh, interimCutWallMotion} from './cutBoundaryTransport.ts';
-import {cutSiteOf, type CutSite, type DrawnSurface} from './cutInspection.ts';
+import type {InspectionSurface} from './cutInspection.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
 
 export type SourceRole = 'surface' | 'registered-pia' | 'vessel' | 'cavity' | 'wall' | 'underside';
@@ -2900,45 +2900,26 @@ export class OperativeSourceScene {
     const mb = this.materialBand;
     return mb ? {wall: mb.wall?.mesh, patch: mb.patch, hidden: mb.hidden, result: mb.drawn?.result} : undefined;
   }
-  /** The latest cut as drawn (world mm): the posed wall (position + motion, the posed normal where the engine posed it), the pial
-   * patch and the pial mesh, for `cutSiteOf` (the inspection view). Null when no wall is drawn. */
-  cutSite(near: Point3 | null): CutSite | null {
+  /** Borrow live geometry only for synchronous inspection or the worker's postMessage snapshot.
+   * Never transfer buffers still in use by the GPU, the picker or a later native unit. */
+  inspectionGeometry() {
     const mb = this.materialBand, wall = mb?.wall?.mesh;
     if (!mb || !wall?.geometry.index) return null;
-    const world = (mesh: THREE.Mesh, posed: boolean): DrawnSurface => {
+    const surface = (mesh: THREE.Mesh, posed: boolean): InspectionSurface => {
       mesh.updateWorldMatrix(true, false);
-      if(posed)syncNativeTile(mesh.geometry);
-      const g = mesh.geometry, pos = g.getAttribute('position') as THREE.BufferAttribute, motion = posed ? g.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute | undefined : undefined;
-      const posedNormal = posed ? g.getAttribute(CUT_WALL_NORMAL) as THREE.BufferAttribute | undefined : undefined, normal = g.getAttribute('normal') as THREE.BufferAttribute | undefined;
-      const out = new Float64Array(3 * pos.count), normals = normal || posedNormal ? new Float64Array(3 * pos.count) : null, p = new THREE.Vector3(), n = new THREE.Vector3(), delta = new THREE.Vector3();
-      for (let v = 0; v < pos.count; v++) {
-        p.fromBufferAttribute(pos, v);
-        if (motion) p.add(delta.fromBufferAttribute(motion,v));
-        p.applyMatrix4(mesh.matrixWorld).toArray(out, 3 * v);
-        if (normals) {
-          const use = posedNormal && motion && motion.getW(v) > .5 ? posedNormal : normal;
-          if (use) n.fromBufferAttribute(use, v).transformDirection(mesh.matrixWorld).toArray(normals, 3 * v);
-        }
-      }
-      return {positions: out, index: g.index?.array ?? null, normals};
+      const g = mesh.geometry;
+      if (posed) syncNativeTile(g);
+      const attribute = (key: string) => {
+        const value = g.getAttribute(key);
+        return value && {array: value.array, itemSize: value.itemSize, normalized: value.normalized};
+      };
+      return {matrix: mesh.matrixWorld.elements, index: g.index?.array ?? null, position: attribute('position'),
+        normal: posed ? attribute('normal') : undefined, motion: posed ? attribute(CUT_WALL_MOTION) : undefined,
+        posedNormal: posed ? attribute(CUT_WALL_NORMAL) : undefined};
     };
-    const others = [mb.patch, this.pialMesh].filter((m): m is THREE.Mesh => !!m?.geometry && m.visible !== false).map(m => world(m, false));
-    let surface=world(wall,true);
-    // Inspection is an explicit request. Combine the current pieces here only.
-    if(mb.tiles?.size){
-      const parts=[surface,...Array.from(mb.tiles.values(),t=>world(t.piece.mesh,true))];
-      const positions=new Float64Array(parts.reduce((n,p)=>n+p.positions.length,0)),normals=new Float64Array(positions.length);
-      const index=new Uint32Array(parts.reduce((n,p)=>n+(p.index?.length??0),0));
-      let v=0,k=0;
-      for(const p of parts){
-        positions.set(p.positions,v);
-        if(p.normals)normals.set(p.normals,v);
-        if(p.index)for(let j=0;j<p.index.length;j++)index[k++]=v/3+p.index[j];
-        v+=p.positions.length;
-      }
-      surface={positions,normals,index};
-    }
-    return cutSiteOf(surface, others, this.outwardRas.toArray() as Point3, near);
+    const others = [mb.patch, this.pialMesh].filter((m): m is THREE.Mesh => !!m?.geometry && m.visible !== false);
+    return {outward: this.outwardRas.toArray() as Point3, others: others.map(m => surface(m, false)),
+      walls: [surface(wall, true), ...Array.from(mb.tiles?.values() ?? [], t => surface(t.piece.mesh, true))]};
   }
   private pialSource(): PialSource | undefined {
     const geometry = this.pialMesh?.geometry, triangles = this.surfaces.get('pial')?.triangles;

@@ -1475,6 +1475,16 @@ After sampling, the harness restores the same response meter in the main
 process and writes the complete session trace. The split-fence and resumed
 episode tests are in `desktop/tests/surgical-episode.test.mjs`.
 
+### Sandbox cut inspection (A8, December 16)
+
+For an active native episode the viewer posts a snapshot of the displayed
+wall tiles, patch and pia to [the inspection worker](cutInspection.worker.ts).
+Never transfer a live geometry buffer. The worker reconstructs world
+positions and normals and runs the same floor-visibility search as the
+synchronous viewer. A new gesture, episode or viewer cancels a pending
+camera flight. See the [CPU profiles](../../../docs/rehearsal-performance.md#native-renderer-tasks-and-first-response-a8-december-16)
+and [geometry comparison](cutInspection.test.mjs).
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view
