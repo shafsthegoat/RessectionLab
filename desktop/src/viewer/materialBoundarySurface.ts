@@ -1934,12 +1934,15 @@ export function blur(values: Float32Array, size: readonly number[], sigma: numbe
   }
 }
 
-/** Decode and check a view field; null when it is absent or not a known law. */
+// A local marker on a verified Reset baseline. Never serialized or used
+// to select geometry. It permits reuse of the worker's immutable index.
+export const nativeResetBands=new WeakSet<MaterialBoundaryView>();
 /** Only the checked native stream decoder supplies these deltas. Keep the
  * complete immutable row view available to replay, recovery and audits. */
 export const nativeBandEdits=new WeakMap<MaterialBoundaryView,{base:string;rows:number;set:MaterialBoundaryRow[];drop:number[]}>();
 export const hasBandRows=(field?:MaterialBoundaryView|null)=>!!field&&(nativeBandEdits.get(field)?.rows??field.rows.length)>0;
 
+/** Decode and check a view field; null when it is absent or not a known law. */
 export function materialBoundaryOf(view: unknown): MaterialBoundaryView | null {
   const field = (view as {materialBoundaryV1?: MaterialBoundaryView} | null)?.materialBoundaryV1;
   if (!field || !isMaterialBoundaryLaw(field.materialBoundary) || field.wordBits !== 32 || (!nativeBandEdits.has(field)&&!Array.isArray(field.rows))) return null;

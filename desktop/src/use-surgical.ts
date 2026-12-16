@@ -11,6 +11,7 @@ import type {InteractivePlanningOverlay} from './interactive-planning-data';
 import {startTransition,useEffect,useMemo,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
+import {nativeResetBands,materialBoundaryOf} from './viewer/materialBoundarySurface.ts';
 import type {ViewerVolume} from './viewer/contracts';
 import type {Point3} from './viewer/coordinates';
 import {SurgicalRequestQueue} from './surgical-request-queue.ts';
@@ -865,6 +866,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const reply:SurgicalResponse={...wire,view:typeof wire.view==='string'?JSON.parse(wire.view):wire.view};
       if(!matchesResetBaseline(base,previous,reply))throw Error('The reset state does not match the retained prepared start.');
       const next=prepareLiveResult({source},reply);
+      const band=lastEnd.current?.native&&materialBoundaryOf(next.view);
+      if(band)nativeResetBands.add(band);
       const shown=new Promise<boolean>(settle=>{installing.current={response:next,settle};});
       setDesiredResult(next);
       const ok=await withinMs(shown,sandboxWaits.installMs,'The reset state did not appear in time.').catch(cause=>{if(installing.current?.response===next)installing.current=null;throw cause;});

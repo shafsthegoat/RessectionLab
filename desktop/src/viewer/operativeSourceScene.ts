@@ -52,7 +52,7 @@ import {unchangedFields} from './incrementalAdmission.ts';
 import {OPENING_CELLS, OPENING_PIA_DEPTH, SDF_CLAMP} from './removalFieldWall.ts';
 import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWallGeometry.ts';
 import {FieldWallCore, type CoreResult, type FieldCoreInit, type FieldCoreUpdate} from './fieldWallCore.ts';
-import {nativeBandEdits,hasBandRows,labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
+import {nativeResetBands,nativeBandEdits,hasBandRows,labelBoundaryRow,materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {NativeCorticalMotion} from './nativeCorticalMotion.ts';
@@ -3055,7 +3055,7 @@ export class OperativeSourceScene {
     this.headInk.clear();
     for(const {kind,opening} of this.headWalls.values())this.trimInk(kind,opening);
   }
-  private dropMaterialBand() {
+  private dropMaterialBand(keepWorker=false) {
     this.clearHeadCuts();
     const mb = this.materialBand!;
     this.displacement?.dispose();
@@ -3069,7 +3069,7 @@ export class OperativeSourceScene {
     if (pial && index && mb.hidden?.length) hidePialTriangles(index, pial.triangles, mb.hidden, new Uint32Array(0));
     if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, true);
     if (this.arachnoidMesh) this.arachnoidMesh.castShadow = !STATIC_SHADOWLESS.has('arachnoid');
-    mb.backend.dispose();
+    if(!keepWorker)mb.backend.dispose();
     mb.poseWorker?.worker.terminate();
     this.bandSentAt.clear();
     this.bandHeld.clear();
@@ -3098,8 +3098,19 @@ export class OperativeSourceScene {
   }
   private ensureMaterialBand(view: SurgicalView, material: MaterialBoundaryView, owner: Uint16Array) {
     const head = this.needsHeadBand(view, material);
-    if (this.materialBand && (this.materialBand.head !== head ||
-        (this.displacement && !(view.nativeWorldV1 && view.episodeDisplay && material.nativeCutFront)))) this.dropMaterialBand();
+    const prior=this.materialBand;
+    if(prior&&(prior.head!==head||this.displacement&&!(view.nativeWorldV1&&view.episodeDisplay&&material.nativeCutFront))){
+      // An idle worker can keep its registered pial index across a native
+      // Reset. Forget all display data and row bases. The next request is
+      // whole and must finish before any native successor can be installed.
+      const old=prior.target;
+      const keep=!!(nativeResetBands.has(material)&&prior.nativeFront&&!head&&!prior.head&&!prior.inFlight&&
+        prior.owner===owner&&old?.view.nativeWorldV1&&old.material.subSamplesPerAxis===material.subSamplesPerAxis&&
+        JSON.stringify(old.view.scene.regions)===JSON.stringify(view.scene.regions));
+      this.dropMaterialBand(keep);
+      if(keep)this.materialBand={head,backend:prior.backend,owner,seq:prior.seq,inFlight:0,appliedSeq:prior.seq,
+        ahead:[],target:null,sentDigest:null,record:prior.record};
+    }
     if (!this.materialBand) {
       const pia = this.voxel.get('pial'), triangles = this.surfaces.get('pial')?.triangles;
       const init: MaterialBandInit = {shape: this.shape, n: material.subSamplesPerAxis, spacingMm: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1,

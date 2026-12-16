@@ -11724,3 +11724,14 @@ draw still issued five pairs in bipolar at 100.28 s. That task
 took 77 ms, including 64 in first-use getProgramInfoLog. Reset
 took 71 ms at worst. The 50 ms objective remains open for these
 variants. No synchronous warm-up draw or readback was added.
+
+**Reset and first credit.** The initial baseline wall rebuilt its
+registered pia index on every native Reset. While that request was
+outstanding the first new native unit could not submit its wall.
+Reuse the idle worker only for a verified Reset in the same cortical
+scene, removing the displayed wall and forgetting row bases. Compare
+a full baseline and its subsequent native carve with a fresh scene
+in the surface tests. In H with both this and the program change
+(load 2.52 → 3.20, swap 1192 → 1176 MiB, indicative), the first
+post-Reset install fell to 62 ms. The first exchange took 50 ms
+and placement 24 ms, both on the accepted card.

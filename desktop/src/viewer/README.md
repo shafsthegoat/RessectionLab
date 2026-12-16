@@ -1874,6 +1874,12 @@ invalidates the lookup. Only immutable source rows feed that calculation.
 Depth probe boxes are private to the synchronous native query and can
 be refilled after a pose change. See [M2](../../../docs/rehearsal-performance.md#native-renderer-allocations-and-warmed-resets-m2-december-15).
 
+A verified native Reset can retain the idle cortical worker's registered
+pia index for the same source owner, sampling and region map. A head band
+or outstanding request disqualifies reuse. Drop the display and row bases,
+keep sequence numbers increasing, and send the full baseline before any
+subsequent native deltas. Other paths still dispose the worker.
+
 During native Sandbox re-entry, the depth ray uses the same conservative
 triangle-run bounds on the displayed anatomy while the first cortical
 band or model stage builds. Pending meshes never answer the probe. A

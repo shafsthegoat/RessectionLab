@@ -1303,3 +1303,23 @@ test('native tile scratch preserves every Float32 normal across the carve and it
   }
   assert.ok(compared>1000);
 });
+
+test('an idle native worker keeps its index across a verified Reset, never its native rows',async()=>{
+  const {nativeResetBands}=await import('./materialBoundarySurface.ts');
+  const scene=materialScene(),fresh=materialScene(),base=materialView('prepared');
+  const native={...base,stateId:'native',nativeWorldV1:{},episodeDisplay:{episodeId:'episode',revision:1,fieldRevisions:{materialBoundaryV1:1}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeCutFront:1,nativeBaselineRemoved:[],bandDigest:'edited',
+      rows:carveRows({centre:[7,7,7],radius:1.6,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})}};
+  try{
+    scene.update(native);
+    const {backend}=scene.materialBand;
+    nativeResetBands.add(base.materialBoundaryV1);
+    scene.update(base);fresh.update(base);
+    assert.ok(scene.materialBand.backend===backend);
+    assert.deepEqual(BAND_ARRAYS(scene.materialBandParts.result),BAND_ARRAYS(fresh.materialBandParts.result));
+    scene.update(native);fresh.update(native);
+    assert.deepEqual(BAND_ARRAYS(scene.materialBandParts.result),BAND_ARRAYS(fresh.materialBandParts.result));
+    scene.update(materialView('ordinary'));
+    assert.ok(scene.materialBand.backend!==backend);
+  }finally{scene.dispose();fresh.dispose();}
+});
