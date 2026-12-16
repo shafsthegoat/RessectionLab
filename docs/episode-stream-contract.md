@@ -315,6 +315,11 @@ their separate accounting, including misses.
 
 New native sessions report A8 beside A3, A4 and A7. The gate takes
 the first completed frame with a verified change for that input.
+While the very first wall waits, the native card subscribes to the
+running episode and can seed its text from the newest accepted hand
+of that same episode. A frame showing that card before any scene pose
+has a separate `earlyCards` record. It supplies no geometry, wall
+revision, field latency or A7 sample.
 Each meter groups the same commands by episode, hand and input time
 and keeps its own misses. Earlier traces retain their original gate.
 

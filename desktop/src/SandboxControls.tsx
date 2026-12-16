@@ -92,7 +92,9 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   // native pose immediately. Keep controls, notes and tool-change progress
   // on their existing paths. A tray selection alone cannot change this text.
   const [cardPose,setCardPose]=useState<AcceptedPose|null>(null);
-  const nativeId=view?.nativeWorldV1?view.episodeDisplay?.episodeId:undefined;
+  // The first native unit can wait for the baseline wall after Reset.
+  // Bind to the running episode and seed from its own accepted POSE.
+  const nativeId=sandbox.native?c.episode?.episodeId:view?.nativeWorldV1?view.episodeDisplay?.episodeId:undefined;
   useEffect(()=>{
     if(!nativeId)return;
     let last:AcceptedPose|undefined;
@@ -119,6 +121,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   };
   const changing=!!view&&Object.values(sandbox.toolChanges).some(change=>change.stage!==null);
   const trayBlock=paused||sandbox.pausing?'Resume to change tools.':!running?'Not running.':changing?'A tool change is in progress.':null;
+  const hotkey=useRef<(event:KeyboardEvent)=>void>(()=>{});
   useEffect(()=>{
     const listener=(event:KeyboardEvent)=>{
       const action=sandboxHotkey(event);
@@ -152,9 +155,17 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       event.preventDefault();
       if(action==='mode')toggleMode();else togglePause();
     };
+    hotkey.current=listener;
+    if(nativeId)return;
     window.addEventListener('keydown',listener);
     return ()=>window.removeEventListener('keydown',listener);
   });
+  useEffect(()=>{
+    if(!nativeId)return;
+    const listener=(event:KeyboardEvent)=>hotkey.current(event);
+    window.addEventListener('keydown',listener);
+    return ()=>window.removeEventListener('keydown',listener);
+  },[nativeId]);
   useEffect(()=>{
     const move=(event:PointerEvent)=>{
       const field=document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
@@ -247,13 +258,16 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       const line=sandbox.incisionLine,body=view.operativeExposureV1?.bodies?.scalp,scalp=body?{cut:body.cutCount,edges:body.edgeCount}:null;
       const onLine=!!line&&tool?.id==='scalpel'&&hand.inserted&&!!lineCaptured(line,(c.episodeHand(slot)??hand).position,lineSteering.free);
       const lineText=line&&tool?.id==='scalpel'?lineCardText(onLine,incisionProgress(line,scalp?.cut,scalp?.edges)):null;
-      const card=cardPose&&cardPose.loopId===nativeId?cardPose.slots[slot]:undefined;
+      const accepted=cardPose?.loopId===nativeId?cardPose:null;
+      const seed=!accepted&&sandbox.native&&nativeId?sandbox.handState(slot):null;
+      const initial=seed?.engine.id===nativeId?seed:null;
+      const card=accepted?.slots[slot]??initial;
       const shown=card??hand;
       const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
       const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depth.cue.text:null,effect:note,selected:c.slot===slot});
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
-        data-revision={card?cardPose?.quantum:undefined} data-sequence={card?cardPose?.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
+        data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
           title={(c.slot===slot?'Selected · Tab takes the other hand':'Take this hand (Tab)')+' · '+model.tool}>
           <strong>{slot} hand</strong><span>{model.tool}</span>

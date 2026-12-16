@@ -62,9 +62,16 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     return readings;
   };
   document.addEventListener('anatomy-frame',e=>{const run=globalThis.__resectionlabEpisode,d=e.detail,eng=d.engineFrame;
-    if(!run||run.finished||!eng)return;
-    const pose=/^episode:([^:]+):/.exec(eng.poseStateId??'');
-    if(pose?.[1]!==run.id)return;
+    if(!run||run.finished)return;
+    const pose=/^episode:([^:]+):/.exec(eng?.poseStateId??'');
+    if(pose?.[1]!==run.id){
+      if(run.meter.native){
+        const seen=cards(run.id);
+        if(Object.keys(seen).length)run.meter.frame(d.serial,{episodeId:run.id,cards:seen,cardOnly:true,
+          at:d.submittedAt,frameStartedAt:d.at,poseRevision:-1,fieldRevision:null,slots:null,removal:null});
+      }
+      return;
+    }
     for(const row of d.sourceAsync??[])h.bandTasks.push(row);
     if(d.cpuMs>=8)h.renderTasks.push({at:d.at,ms:d.cpuMs,revision:eng.poseRevision,...d.renderStages,
       labelUploads:d.labelUploads,resources:d.resources,displayWork:d.displayWork,surgicalAppearance:d.surgicalAppearance});

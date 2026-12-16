@@ -11700,3 +11700,15 @@ In the repeat H profile (load 2.97 → 2.91, swap 1192 MiB), Reset
 passed. Its longest task was 75 ms in the model commit and first use
 of a shader. Worst 10 s 39.5 FPS, no pause tasks. The only active
 task was 73 ms in bipolar, still waiting for a shader.
+
+**Cards on restart.** In the two H checks just above, the first
+post-Reset unit took 789 and 788 ms to install. Before linking the card
+to the running native episode the first exchange waited 756 ms for
+a mesh and had no eligible prior card. With the running subscription
+35 early card frames fenced in the second check. The exchange
+still took 738 ms. The card displayed it, but the first unit held
+the credit needed for a pose showing the exchanged instrument.
+A pending wall cannot be mistaken for a field response. The card tests
+include a previous episode and a card-only fence. Keep one native
+shortcut listener per running episode and refresh its handler after
+each React commit.

@@ -300,7 +300,7 @@ interface CardReading {
   revision:number;inputSeq:number;instrument:string;tool:string;state:string;
   depth?:{revision:number;inputSeq:number;text:string};
 }
-interface MeterFrame {cards?:Record<string,CardReading>;liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
+interface MeterFrame {cardOnly?:true;cards?:Record<string,CardReading>;liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string;
   /** Some vertex of the drawn tool mesh lies inside the view (A4: the tip may be off screen while the shaft is drawn). */
@@ -452,7 +452,7 @@ export class EpisodeResponseMeter {
       const f=this.frames.get(serial);
       return f?[{serial,...f,fenceAt:at,inputSeq:this.poses.get(f.poseRevision)?.pose.inputSeq}]:[];
     });
-    return {completed,receipts:[...this.fieldTiming],inputs:Object.fromEntries(this.inputTiming),wall:this.wallApplied.map(sample=>({...sample,
+    return {completed:completed.filter(f=>!f.cardOnly),earlyCards:completed.filter(f=>f.cardOnly),receipts:[...this.fieldTiming],inputs:Object.fromEntries(this.inputTiming),wall:this.wallApplied.map(sample=>({...sample,
       ...this.fieldTiming.get(sample.fieldRevision)}))};
   }
   private latency(s:SentCommand,firstIntentAt:number,f:MeterFrame&{fenceAt:number},effect:PhysicalEffect,revision:number,source=f.poseRevision){
@@ -496,10 +496,13 @@ export class EpisodeResponseMeter {
   summary(){
     const poses=[...this.poses.values()],goals=this.sender.sent.filter(s=>s.slot);
     const episodeId=this.episodeId??poses[0]?.pose.loopId;
-    const fenced=this.fences.flatMap(f=>{
+    const presented=this.fences.flatMap(f=>{
       const frame=this.frames.get(f.serial);
       return frame&&frame.episodeId===episodeId?[{...frame,fenceAt:f.at,serial:f.serial}]:[];
     }).sort((a,b)=>a.fenceAt-b.fenceAt);
+    // Before the first wall, a card can have a fence without a field
+    // frame. Those readings must not enter any geometry or A3–A7 search.
+    const fenced=presented.filter(f=>!f.cardOnly);
     const orderedGoals=goals.filter((g):g is SentCommand&{seq:number}=>g.seq!==null&&!g.refused).sort((a,b)=>a.seq-b.seq);
     const inputs=new Map<string,{command:SentCommand;ms:number|null;reason:string}>();
     const firstIntentAt=new Map<string,number>();
@@ -690,7 +693,7 @@ export class EpisodeResponseMeter {
         if(this.native){
           // A8. The card can precede admission of the field. Its own
           // stamped engine pose must establish the physical change.
-          const prior=lastMatching(fenced,f=>f.fenceAt<=s.inputAt)?.cards?.[slot];
+          const prior=lastMatching(presented,f=>f.fenceAt<=s.inputAt)?.cards?.[slot];
           const until=orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&
             (kind==='exchange'?x.goal?.kind==='exchange':x.command!=='cancelGoal'))?.seq??Infinity;
           const velocity=s.goal?.velocityMmPerSecond,target=s.goal?.pose;
@@ -715,7 +718,7 @@ export class EpisodeResponseMeter {
               via,ms:f.fenceAt-s.inputAt,frameSerial:f.serial,revision,sourceRevision,effectRevision:firstCut?.revision??revision,
               timing:this.latency(s,firstIntentAt.get(input)!,f,via==='card'?'instrument':'move',revision,sourceRevision)};
           };
-          for(const f of fenced){
+          for(const f of presented){
             if(f.at<s.at)continue;
             const reading=f.cards?.[slot],stateRevision=firstPoseEffect?.revision;
             if(prior&&reading&&stateRevision!=null&&reading.revision>=stateRevision&&

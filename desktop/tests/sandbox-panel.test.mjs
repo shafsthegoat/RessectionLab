@@ -229,3 +229,19 @@ test('only the current native episode can replace the displayed mounted tool and
   assert.equal(card().props['data-engine'],undefined);
   assert.ok(byText(card(),'span','CUSA / ultrasonic aspirator'));
 });
+
+test('native cards can show their accepted hand while the first wall installs after Reset',()=>{
+  const handState=slot=>({instrument:'brain_retractor',inserted:true,active:false,
+    engine:{id:slot==='left'?'retired':'episode',revision:8,inputSeq:6}});
+  for(const native of [true,false]){
+    const c=controller({native,handState}),tree=controls(c);
+    const card=name=>nodes(tree).find(n=>n.props['data-hand']===name);
+    assert.equal(card('left').props['data-engine'],undefined);
+    assert.equal(card('right').props['data-engine'],native?'episode':undefined);
+    if(native){
+      assert.equal(card('right').props['data-revision'],8);
+      assert.equal(card('right').props['data-sequence'],6);
+      assert.equal(card('right').props['data-instrument'],'brain_retractor');
+    }
+  }
+});

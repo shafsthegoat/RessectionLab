@@ -1295,3 +1295,21 @@ test('a powered stroke cannot use the other hand, an earlier sequence, or contra
     assert.equal(meter.summary().commandEvidence[0].responseMs,null);
   }
 });
+
+test('a card can fence before the first wall and cannot become a geometry sample',()=>{
+  const {meter,effect}=nativeMeter('exchange',{instrument:'frazier_suction'});
+  const card=(serial,at,revision,instrument)=>{
+    meter.frame(serial,{episodeId:'ep',at,poseRevision:-1,fieldRevision:null,slots:null,removal:null,cardOnly:true,
+      cards:{right:{revision,inputSeq:revision,tool:instrument,instrument,state:'Withdrawn'}}});
+    meter.fence(serial,at);
+  };
+  card(1,0,0,'cusa');
+  effect({toolStateChanged:true});
+  meter.pose({loopId:'ep',quantum:1,inputSeq:1,slots:{right:{instrument:'frazier_suction',
+    inserted:false,active:false,position:[0,0,0],quaternion:[0,0,0,1]}}},20);
+  card(2,32,1,'frazier_suction');
+  const row=meter.summary().commandEvidence[0];
+  assert.deepEqual([row.ms,row.firstVisibleMs,row.fieldOrCardMs,row.responseMs],[null,null,null,32]);
+  assert.equal(meter.latencyTrace().completed.length,0);
+  assert.equal(meter.latencyTrace().earlyCards.length,2);
+});
