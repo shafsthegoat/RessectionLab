@@ -19,7 +19,8 @@ export function cutSiteOf(wall: DrawnSurface, others: DrawnSurface[], outward: P
   const P = wall.positions, N = wall.normals, count = P.length / 3;
   if (!count || !wall.index || !N) return null;
   const up = new THREE.Vector3(...outward).normalize();
-  const centroid = new THREE.Vector3(); for (let v = 0; v < count; v++) centroid.add(new THREE.Vector3(P[3 * v], P[3 * v + 1], P[3 * v + 2]) .divideScalar(count));
+  const centroid = new THREE.Vector3(), point = new THREE.Vector3();
+  if (!near) for (let v = 0; v < count; v++) centroid.add(point.fromArray(P,3*v).divideScalar(count));
   const from = near ? new THREE.Vector3(...near) : centroid;
   let seed = -1, best = Infinity;
   for (let v = 0; v < count; v++) { const d = (P[3 * v] - from.x) ** 2 + (P[3 * v + 1] - from.y) ** 2 + (P[3 * v + 2] - from.z) ** 2; if (d < best) { best = d; seed = v; } }
@@ -38,7 +39,7 @@ export function cutSiteOf(wall: DrawnSurface, others: DrawnSurface[], outward: P
   const pool = (facing.length >= 3 ? facing : members).sort((a, b) => height(a) - height(b));
   const lowest = pool.slice(0, Math.max(3, Math.ceil(pool.length * .4)));
   const floor: Point3[] = [], stride = Math.max(1, Math.floor(lowest.length / SAMPLES)), middle = new THREE.Vector3();
-  for (const v of lowest) middle.add(new THREE.Vector3(P[3 * v], P[3 * v + 1], P[3 * v + 2]).divideScalar(lowest.length));
+  for (const v of lowest) middle.add(point.fromArray(P,3*v).divideScalar(lowest.length));
   for (let i = 0; i < lowest.length && floor.length < SAMPLES; i += stride) {
     const v = lowest[i];
     // A sample sits a quarter of the way from the floor's edge to its middle and a little off the wall along its normal, so a ray
@@ -47,16 +48,18 @@ export function cutSiteOf(wall: DrawnSurface, others: DrawnSurface[], outward: P
     floor.push(at as Point3);
   }
   const rim = members.filter(v => height(v) >= hi - .25 * Math.max(.5, hi - lo));
-  const mouth = new THREE.Vector3(); for (const v of rim) mouth.add(new THREE.Vector3(P[3 * v], P[3 * v + 1], P[3 * v + 2]).divideScalar(rim.length));
+  const mouth = new THREE.Vector3(); for (const v of rim) mouth.add(point.fromArray(P,3*v).divideScalar(rim.length));
   let radius = 0; for (const v of rim) radius = Math.max(radius, Math.hypot(P[3 * v] - mouth.x, P[3 * v + 1] - mouth.y, P[3 * v + 2] - mouth.z));
   // Occluders: triangles of the wall and the other drawn surfaces whose vertices lie near the site.
   const tris: number[] = [], reach = NEAR_MM + 4;
   const addSurface = (s: DrawnSurface) => {
     const index = s.index, positions = s.positions, n = index ? index.length / 3 : positions.length / 9;
+    const outside = (v: number) => lateral(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]) > reach;
+    const append = (v: number) => tris.push(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]);
     for (let t = 0; t < n; t++) {
       const a = index ? index[3 * t] : 3 * t, b = index ? index[3 * t + 1] : 3 * t + 1, c = index ? index[3 * t + 2] : 3 * t + 2;
-      if ([a, b, c].every(v => lateral(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]) > reach)) continue;
-      for (const v of [a, b, c]) tris.push(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]);
+      if (outside(a) && outside(b) && outside(c)) continue;
+      append(a); append(b); append(c);
     }
   };
   addSurface(wall); for (const s of others) addSurface(s);

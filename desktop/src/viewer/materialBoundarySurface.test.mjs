@@ -1251,3 +1251,31 @@ test('native wet coat equals a full floor for successive ledgers without narrowi
     assert.equal(floor.get(),full);
   }finally{scene.dispose();}
 });
+
+test('pooled native seams match decimal keys across signed zero, ties and changing floor size',async()=>{
+  const {fluidCoat,SurgicalFieldResources}=await import('./surgicalFieldOptics.ts');
+  const resources=new SurgicalFieldResources();
+  const vertex=(x,y)=>[Math.fround(x),y,9,0,0,0,0,0,1];
+  const make=(x,i)=>[vertex(x,8),vertex(i,7),vertex(i,9)];
+  const cells=[id(4,8,8),id(6,8,8)],fluid={[cells[0]]:.25,[cells[1]]:.75};
+  try{
+    for(const [x,y,n] of [[-.0001,0,1],[.0625,.0626,18],[-.0625,-.0626,2],[-0,0,1],[.0625,.0624,1]]){
+      const view={...materialView('seams'),nativeWorldV1:{},fluid,
+        displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[]}};
+      const triangles=Array.from({length:n},()=>[make(x,6),make(y,9)]).flat();
+      const floor={lazy:true,get:(_,buffer)=>{
+        buffer.reset();
+        triangles.forEach((tri,i)=>buffer.add(...tri,cells[i%2]));
+        return {triangles:buffer.triangles};
+      }};
+      const result=resources.update(view,'seams',false,undefined,floor).group.getObjectByName('field:wet-coat');
+      const full=fluidCoat({...view,nativeWorldV1:undefined},{triangles},1,null).mesh;
+      assert.equal(result.geometry.drawRange.count,triangles.length*3);
+      for(const name of ['color','normal','position']){
+        const expected=full.geometry.attributes[name].array;
+        assert.deepEqual(result.geometry.attributes[name].array.slice(0,expected.length),expected);
+      }
+      full.geometry.dispose();full.material.dispose();
+    }
+  }finally{resources.dispose();}
+});

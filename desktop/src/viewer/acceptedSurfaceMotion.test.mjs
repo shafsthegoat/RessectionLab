@@ -195,3 +195,19 @@ test('native sparse residuals preserve positions, cofactors and registered signa
     }
   }
 });
+
+test('sampling older native motion after another view never reuses its residual values',()=>{
+  const owner=storage(Uint16Array).fill(1),mask=storage(Uint8Array).fill(1),point=[3,4,5];
+  const make=delta=>new AcceptedSurfaceMotion({...view({[id(...point)]:delta}),nativeWorldV1:{}},owner);
+  const a=make([.2,.1,.3]),b=make([.4,.2,.1]),guarded=make([5,0,0]);
+  const expected=a.sample(point,mask);
+  assert.notDeepEqual(b.sample(point,mask).shift,expected.shift);
+  assert.deepEqual(guarded.sample(point,mask).shift,[0,0,0]);
+  assert.deepEqual(a.sample(point,mask),expected);
+  const g=geometry([point,[1,2,3]]);
+  applyAcceptedSurfaceMotion(g,a,mask,true,true);
+  for(const v of Object.values(g.attributes))v.clearUpdateRanges();
+  applyAcceptedSurfaceMotion(g,null,mask,true,true);
+  assert.deepEqual([...g.attributes.position.array],[...point,1,2,3]);
+  assert.deepEqual(g.attributes.position.updateRanges,[{start:0,count:3}]);
+});

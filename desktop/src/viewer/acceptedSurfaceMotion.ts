@@ -12,6 +12,15 @@ const bucket=(x:number,y:number,z:number,shape:Shape3)=>
   (Math.floor(x/bucketSize)*(Math.ceil(shape[1]/bucketSize)+2)+Math.floor(y/bucketSize))*(Math.ceil(shape[2]/bucketSize)+2)+Math.floor(z/bucketSize);
 type Cell={shift:Point3;residual:Point3;ambiguous:boolean;vesselRegion?:number};
 
+// One reusable residual workspace per source. The identity token never
+// points back to a view. Sampling an older field after a newer one simply
+// invalidates this lookup and recomputes from that field's immutable rows.
+class RestWorkspace {
+  token?:object;
+  readonly cells=new Map<number,Cell>();
+  readonly pool:Cell[]=[];
+}
+const workspaces=new WeakMap<Uint16Array,RestWorkspace>();
 const guards=new WeakMap<Uint16Array,{shape:string;labels:string;fixed:Map<number,number[]|null>}>();
 
 function attachedVesselSites(view:SurgicalView,owner:Uint16Array,soft:Set<number>){
@@ -85,10 +94,10 @@ export class AcceptedSurfaceMotion {
         guard={labels,shape:shape.join(','),fixed:new Map()};guards.set(owner,guard);
       }
       const fixedGuard=guard.fixed;
-      const residualAt=(id:number,x:number,y:number,z:number,delta:Point3)=>{
+      const residualAt=(id:number,x:number,y:number,z:number,delta:Point3,into?:Cell)=>{
         let residual=zero;
         if(soft.has(owner[id])){
-          vector.set(...delta).applyMatrix3(inverse);
+          vector.set(delta[0],delta[1],delta[2]).applyMatrix3(inverse);
           if(Math.max(Math.abs(vector.x),Math.abs(vector.y),Math.abs(vector.z))<=.500001){
             let nearby=fixedGuard.get(id);
             if(nearby===undefined){
@@ -101,26 +110,36 @@ export class AcceptedSurfaceMotion {
                   }
               fixedGuard.set(id,nearby.length?nearby:null);
             }
-            if(!nearby||nearby.every(i=>cleared.has(i)))residual=vector.toArray();
+            if(!nearby||nearby.every(i=>cleared.has(i))){
+              residual=into?.residual??[0,0,0];
+              vector.toArray(residual);
+            }
           }
         }
-        return {shift:zero,residual,ambiguous:false};
+        if(!into)return {shift:zero,residual,ambiguous:false};
+        if(residual===zero)into.residual.fill(0);
+        return into;
       };
       if(view.nativeWorldV1){
         // The sparse field includes the whole volume. Resolve the guard and RAS transform only
-        // for cells in the displayed stencils. The cache belongs to this one immutable view.
-        const rows=view.deformation;
+        // for cells in the displayed stencils. No scratch vector escapes sample or sampleRest.
+        const rows=view.deformation,token={};
+        const workspace=workspaces.get(owner)??new RestWorkspace();
+        workspaces.set(owner,workspace);
         this.hasRest=id=>{
           const d=rows?.[id];
           return !!(d&&owner[id]&&!cleared.has(id)&&(d[0]||d[1]||d[2]));
         };
         this.resolveRest=id=>{
-          const hit=this.cells.get(id);
+          const {cells,pool}=workspace;
+          if(workspace.token!==token){cells.clear();workspace.token=token;}
+          const hit=cells.get(id);
           if(hit)return hit;
           const delta=rows?.[id];
           if(!delta||!owner[id]||cleared.has(id)||!(delta[0]||delta[1]||delta[2]))return;
-          const cell=residualAt(id,Math.floor(id/(ny*nz)),Math.floor(id/nz)%ny,id%nz,delta);
-          this.cells.set(id,cell);
+          const cell=pool[cells.size]??={shift:zero,residual:[0,0,0],ambiguous:false};
+          residualAt(id,Math.floor(id/(ny*nz)),Math.floor(id/nz)%ny,id%nz,delta,cell);
+          cells.set(id,cell);
           return cell;
         };
         const keys=displacementKeys(rows);
@@ -195,11 +214,11 @@ export class AcceptedSurfaceMotion {
   /** Allocation-free version of the same C1 stencil for an unmoved
    * raster. All reverse mappings are identity and only residuals vary. */
   sampleRest(p:Point3,mask:Uint8Array,out:Point3,g:Float64Array,onlyUnknown=false){
-    const [x,y,z]=p,ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+    const x=p[0],y=p[1],z=p[2],ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
     const tx=x-ix,ty=y-iy,tz=z-iz;
     const hx=tx*tx*(3-2*tx),hy=ty*ty*(3-2*ty),hz=tz*tz*(3-2*tz);
     const ax=6*tx*(1-tx),ay=6*ty*(1-ty),az=6*tz*(1-tz);
-    const [nx,ny,nz]=this.shape;
+    const nx=this.shape[0],ny=this.shape[1],nz=this.shape[2];
     let mapped=false,affected=false;
     if(!onlyUnknown){out.fill(0);g.fill(0);}
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
@@ -341,12 +360,16 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
     state={base,normal:attr(geometry,'normal'),bounds:geometry.boundingBox!.clone(),sphere:geometry.boundingSphere!.clone(),buckets,changed:[],field:null};states.set(geometry,state);
   }
   const {base,normal}=state;
+  // Reuse the geometry's change list. Track the union while restoring
+  // and posing so an empty next field still uploads all restored rows.
+  let first=base.count,last=-1;
   for(const i of state.changed){
+    first=Math.min(first,i);last=Math.max(last,i);
     state.positions?.setXYZ(i,base.getX(i),base.getY(i),base.getZ(i));
     if(normal)state.normals?.setXYZ(i,normal.getX(i),normal.getY(i),normal.getZ(i));
     state.offset?.setXYZ(i,0,0,0);state.unknown?.setX(i,0);
   }
-  const old=state.changed;state.changed=[];state.field=field;
+  let changed=0;state.field=field;
   state.vesselMotion=undefined;
   if(field&&(!field.nativeRest||moveGeometry||registered)){
     const n=new THREE.Vector3(),matrix=new THREE.Matrix3(),offset=new THREE.Vector3();
@@ -356,55 +379,60 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
     if(unknownOnly&&state.known?.mask!==mask)state.known={mask,rows:new Uint8Array(base.count)};
     const known=unknownOnly?state.known?.rows:undefined;
     const p:Point3=[0,0,0],scratch={shift:[0,0,0] as Point3,gradient:new Float64Array(9),sourceShift:zero,ambiguous:false};
-    for(const key of field.buckets)for(const i of state.buckets.get(key)??[]){
-      if(known?.[i]===1)continue;
-      p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);
-      if(known&&!known[i]){
-        known[i]=field.knownAtRest(p[0],p[1],p[2],mask)?1:2;
-        if(known[i]===1)continue;
-      }
-      if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient,field.nativeRest&&!moveGeometry);
-      const {shift,gradient:g,sourceShift,ambiguous}=direct?scratch:field.sample(p,mask,registered,vesselRegion);
-      // No raster shift is possible in the native rest path. Avoid callbacks on
-      // each vertex, including the many registered vertices that are stationary.
-      const deform=moveGeometry&&(field.nativeRest
-        ?!!(shift[0]||shift[1]||shift[2]||g[0]||g[1]||g[2]||g[3]||g[4]||g[5]||g[6]||g[7]||g[8])
-        :shift.some(Boolean)||g.some(Boolean));
-      if(!deform&&!(registered&&(ambiguous||(!field.nativeRest&&sourceShift.some(Boolean)))))continue;
-      if(deform){
-        if(!state.positions){state.positions=base.clone();geometry.setAttribute('position',state.positions);}
-        state.positions.setXYZ(i,p[0]+shift[0],p[1]+shift[1],p[2]+shift[2]);
-        if(field.reportVesselMotion&&vesselRegion!==undefined&&shift.some(Boolean)){
-          const length=offset.set(state.positions.getX(i)-p[0],state.positions.getY(i)-p[1],state.positions.getZ(i)-p[2])
-            .applyMatrix3(field.voxelToWorldLinear).length();
-          if(length>0){movedVertices++;maxSubvoxelVertexOffsetMm=Math.max(maxSubvoxelVertexOffsetMm,length);}
+    for(const key of field.buckets){
+      const vertices:number[]|undefined=state.buckets.get(key);
+      if(!vertices)continue;
+      for(let row=0;row<vertices.length;row++){
+        const i=vertices[row];
+        if(known?.[i]===1)continue;
+        p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);
+        if(known&&!known[i]){
+          known[i]=field.knownAtRest(p[0],p[1],p[2],mask)?1:2;
+          if(known[i]===1)continue;
         }
-        if(normal){
-          if(!state.normals){state.normals=normal.clone();geometry.setAttribute('normal',state.normals);}
-          // Cofactors transform the cross product of tangents, including
-          // near-singular gradients, without inverting the deformation.
-          const a=1+g[0],b=g[1],c=g[2],d=g[3],e=1+g[4],f=g[5],h=g[6],j=g[7],k=1+g[8];
-          matrix.set(e*k-f*j,f*h-d*k,d*j-e*h, c*j-b*k,a*k-c*h,b*h-a*j, b*f-c*e,c*d-a*f,a*e-b*d);
-          n.fromBufferAttribute(normal,i).applyMatrix3(matrix);
-          if(n.lengthSq()>1e-14){n.normalize();state.normals.setXYZ(i,n.x,n.y,n.z);}
+        if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient,field.nativeRest&&!moveGeometry);
+        const {shift,gradient:g,sourceShift,ambiguous}=direct?scratch:field.sample(p,mask,registered,vesselRegion);
+        // No raster shift is possible in the native rest path. Avoid callbacks on
+        // each vertex, including the many registered vertices that are stationary.
+        const deform=moveGeometry&&(field.nativeRest
+          ?!!(shift[0]||shift[1]||shift[2]||g[0]||g[1]||g[2]||g[3]||g[4]||g[5]||g[6]||g[7]||g[8])
+          :shift.some(Boolean)||g.some(Boolean));
+        if(!deform&&!(registered&&(ambiguous||(!field.nativeRest&&sourceShift.some(Boolean)))))continue;
+        if(deform){
+          if(!state.positions){state.positions=base.clone();geometry.setAttribute('position',state.positions);}
+          state.positions.setXYZ(i,p[0]+shift[0],p[1]+shift[1],p[2]+shift[2]);
+          if(field.reportVesselMotion&&vesselRegion!==undefined&&shift.some(Boolean)){
+            const length=offset.set(state.positions.getX(i)-p[0],state.positions.getY(i)-p[1],state.positions.getZ(i)-p[2])
+              .applyMatrix3(field.voxelToWorldLinear).length();
+            if(length>0){movedVertices++;maxSubvoxelVertexOffsetMm=Math.max(maxSubvoxelVertexOffsetMm,length);}
+          }
+          if(normal){
+            if(!state.normals){state.normals=normal.clone();geometry.setAttribute('normal',state.normals);}
+            // Cofactors transform the cross product of tangents, including
+            // near-singular gradients, without inverting the deformation.
+            const a=1+g[0],b=g[1],c=g[2],d=g[3],e=1+g[4],f=g[5],h=g[6],j=g[7],k=1+g[8];
+            matrix.set(e*k-f*j,f*h-d*k,d*j-e*h, c*j-b*k,a*k-c*h,b*h-a*j, b*f-c*e,c*d-a*f,a*e-b*d);
+            n.fromBufferAttribute(normal,i).applyMatrix3(matrix);
+            if(n.lengthSq()>1e-14){n.normalize();state.normals.setXYZ(i,n.x,n.y,n.z);}
+          }
         }
-      }
-      if(registered){
-        if(!state.offset){
-          state.offset=new THREE.BufferAttribute(new Float32Array(base.count*3),3);
-          state.unknown=new THREE.BufferAttribute(new Float32Array(base.count),1);
-          geometry.setAttribute('corticalRestOffset',state.offset);geometry.setAttribute('corticalUnknown',state.unknown);
+        if(registered){
+          if(!state.offset){
+            state.offset=new THREE.BufferAttribute(new Float32Array(base.count*3),3);
+            state.unknown=new THREE.BufferAttribute(new Float32Array(base.count),1);
+            geometry.setAttribute('corticalRestOffset',state.offset);geometry.setAttribute('corticalUnknown',state.unknown);
+          }
+          state.offset.setXYZ(i,-sourceShift[0]-(deform?shift[0]:0),-sourceShift[1]-(deform?shift[1]:0),-sourceShift[2]-(deform?shift[2]:0));
+          state.unknown!.setX(i,Number(ambiguous));
         }
-        state.offset.setXYZ(i,-sourceShift[0]-(deform?shift[0]:0),-sourceShift[1]-(deform?shift[1]:0),-sourceShift[2]-(deform?shift[2]:0));
-        state.unknown!.setX(i,Number(ambiguous));
+        first=Math.min(first,i);last=Math.max(last,i);
+        state.changed[changed++]=i;
       }
-      state.changed.push(i);
     }
     if(movedVertices)state.vesselMotion={movedVertices,maxSubvoxelVertexOffsetMm};
   }
-  if(old.length||state.changed.length){
-    let first=base.count,last=-1;
-    for(const indices of [old,state.changed])for(const i of indices){first=Math.min(first,i);last=Math.max(last,i);}
+  state.changed.length=changed;
+  if(last>=0){
     for(const attribute of [state.positions,state.normals,state.offset,state.unknown])if(attribute){
       const size=attribute.itemSize;
       // Coalesce pending edits if another accepted boundary precedes GPU submission.

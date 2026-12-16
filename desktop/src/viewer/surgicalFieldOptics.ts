@@ -409,11 +409,54 @@ export class WetFloorBuffer {
   }
 }
 
+// Same groups as x.toFixed(3) on the sampled floor. Float32 times 1000
+// is exact in double precision. Round ties away from zero and keep a
+// negative value rounded to "-0.000" distinct from zero (including -0).
+function seamCoordinate(x:number){
+  return x<0?-1-Math.round(-x*1000):Math.round(x*1000);
+}
+
+// Indexed corners across tiles can coincide. Reuse one open-addressed
+// table and the corner-to-slot list, with no references to the prior floor.
+class WetSeams {
+  private keys=new Float64Array(0);
+  private totals=new Float64Array(0);
+  private counts=new Uint32Array(0);
+  private slots=new Uint32Array(0);
+  reset(corners:number){
+    if(this.slots.length<corners){
+      let size=16;
+      while(size<2*corners)size*=2;
+      this.slots=new Uint32Array(size/2);
+      this.counts=new Uint32Array(size);
+      this.totals=new Float64Array(size);
+      this.keys=new Float64Array(3*size);
+    }else this.counts.fill(0);
+  }
+  add(corner:number,v:FluidFloorVertex,fill:number){
+    const x=seamCoordinate(v[0]),y=seamCoordinate(v[1]),z=seamCoordinate(v[2]);
+    const {counts,keys,totals}=this,mask=counts.length-1;
+    let i=(Math.imul(x,73856093)^Math.imul(y,19349663)^Math.imul(z,83492791))&mask;
+    while(counts[i]&&(keys[3*i]!==x||keys[3*i+1]!==y||keys[3*i+2]!==z))i=(i+1)&mask;
+    if(!counts[i]){
+      keys[3*i]=x;keys[3*i+1]=y;keys[3*i+2]=z;
+      totals[i]=0;
+    }
+    this.slots[corner]=i;
+    totals[i]+=fill;counts[i]++;
+  }
+  fill(corner:number){
+    const i=this.slots[corner];
+    return this.totals[i]/this.counts[i];
+  }
+}
+
 // The native floor is already filtered to potentially wet triangles. Use
 // scalar probes and one resident non-indexed draw buffer. Keep draw order
 // and the original decimal seam keys, also for coincident tile vertices.
 class NativeCoat {
   readonly floor=new WetFloorBuffer();
+  private readonly seams=new WetSeams();
   private mesh?:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
   private triangles:FluidFloorTriangle[]=[];
   private shared=new Map<string,[number,number]>();
@@ -427,6 +470,7 @@ class NativeCoat {
     attached.clear();indexed.clear();shared.clear();
     let low=Infinity,high=-Infinity,count=0;
     const sampled=floor.triangles===this.floor.triangles;
+    if(sampled)this.seams.reset(3*floor.triangles.length);
     for(let row=0;row<floor.triangles.length;row++){
       const tri=floor.triangles[row];
       let cell=sampled?this.floor.cells[row]:-1,best=cell>=0?fluid?.[cell]??0:0;
@@ -448,14 +492,18 @@ class NativeCoat {
       const fill=Math.min(1,best/capacity);
       for(let j=0;j<3;j++){
         const v=tri[j];
-        let entry=indexed.get(v);
-        if(!entry){
-          const key=`${v[0].toFixed(3)},${v[1].toFixed(3)},${v[2].toFixed(3)}`;
-          entry=shared.get(key);
-          if(!entry)shared.set(key,entry=[0,0]);
-          indexed.set(v,entry);
+        if(sampled)this.seams.add(3*(count-1)+j,v,fill);
+        else{
+          // Arbitrary floor providers can supply double-precision positions.
+          let entry=indexed.get(v);
+          if(!entry){
+            const key=`${v[0].toFixed(3)},${v[1].toFixed(3)},${v[2].toFixed(3)}`;
+            entry=shared.get(key);
+            if(!entry)shared.set(key,entry=[0,0]);
+            indexed.set(v,entry);
+          }
+          entry[0]+=fill;entry[1]++;
         }
-        entry[0]+=fill;entry[1]++;
         if(down){
           const h=v[0]*down[0]+v[1]*down[1]+v[2]*down[2];
           low=Math.min(low,h);high=Math.max(high,h);
@@ -478,7 +526,8 @@ class NativeCoat {
     const n=g.getAttribute('normal') as THREE.BufferAttribute,color=g.getAttribute('color') as THREE.BufferAttribute;
     const f=Math.max(0,Math.min(1,fraction??0)),depth=Math.cbrt(capacity),mu=WHOLE_BLOOD_ABSORPTION_PER_MM;
     for(let i=0;i<count;i++)for(let j=0;j<3;j++){
-      const v=triangles[i][j],e=indexed.get(v)!,fill=e[0]/e[1];
+      const v=triangles[i][j],entry=sampled?undefined:indexed.get(v);
+      const fill=entry?entry[0]/entry[1]:this.seams.fill(3*i+j);
       const lowPoint=down&&high>low?(v[0]*down[0]+v[1]*down[1]+v[2]*down[2]-low)/(high-low):0;
       const d=depth*fill*(1+2.5*lowPoint),shade=1-.25*fill-.2*lowPoint;
       const m=Math.hypot(v[6],v[7],v[8])||1,k=3*i+j;

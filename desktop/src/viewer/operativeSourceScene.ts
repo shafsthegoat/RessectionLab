@@ -1,3 +1,4 @@
+import type {SourcePalette} from './operativeMaterial.ts';
 import {episodeFieldTimingEnabled, measureEpisodeField} from './episodeFieldTiming.ts';
 /** Source-resolution surfaces of a host rehearsal, drawn under the engine's state.
  *
@@ -2909,10 +2910,10 @@ export class OperativeSourceScene {
       if(posed)syncNativeTile(mesh.geometry);
       const g = mesh.geometry, pos = g.getAttribute('position') as THREE.BufferAttribute, motion = posed ? g.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute | undefined : undefined;
       const posedNormal = posed ? g.getAttribute(CUT_WALL_NORMAL) as THREE.BufferAttribute | undefined : undefined, normal = g.getAttribute('normal') as THREE.BufferAttribute | undefined;
-      const out = new Float64Array(3 * pos.count), normals = normal || posedNormal ? new Float64Array(3 * pos.count) : null, p = new THREE.Vector3(), n = new THREE.Vector3();
+      const out = new Float64Array(3 * pos.count), normals = normal || posedNormal ? new Float64Array(3 * pos.count) : null, p = new THREE.Vector3(), n = new THREE.Vector3(), delta = new THREE.Vector3();
       for (let v = 0; v < pos.count; v++) {
         p.fromBufferAttribute(pos, v);
-        if (motion) p.add(new THREE.Vector3(motion.getX(v), motion.getY(v), motion.getZ(v)));
+        if (motion) p.add(delta.fromBufferAttribute(motion,v));
         p.applyMatrix4(mesh.matrixWorld).toArray(out, 3 * v);
         if (normals) {
           const use = posedNormal && motion && motion.getW(v) > .5 ? posedNormal : normal;
@@ -4374,7 +4375,7 @@ export class OperativeSourceScene {
   private visibility: (layer: string) => boolean = () => true;
   private tractsShown = false;
   appearance(isVisible: (layer: string) => boolean, apply: (mesh: THREE.Mesh, layer: string, kind: string) => void, tractsShown: boolean, planes: THREE.Plane[],
-    ordinaryVesselExterior=false) {
+    ordinaryVesselExterior=false, palette?:SourcePalette) {
     this.visibility = isVisible;
     this.tractsShown = tractsShown;
     if(this.ordinaryVesselExterior!==ordinaryVesselExterior){
@@ -4386,7 +4387,10 @@ export class OperativeSourceScene {
       apply(piece.mesh, piece.layer, piece.kind);
       const material = piece.mesh.material as THREE.MeshStandardMaterial;
       const kind = piece.mesh.userData.vesselKind as keyof typeof SOURCE_VESSEL_COLORS | undefined;
-      if (kind) material.color.set(SOURCE_VESSEL_COLORS[kind]);
+      if (kind) {
+        const color=SOURCE_VESSEL_COLORS[kind];
+        material.color.set(palette?.resolve(color)??color);
+      }
       if (material.clippingPlanes?.length !== planes.length) material.needsUpdate = true;
       material.clippingPlanes = planes;
     }

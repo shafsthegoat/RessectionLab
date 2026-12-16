@@ -194,7 +194,10 @@ function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribut
   if(prior?.position===position&&prior.version===position.version+(geometry.userData.nativePoseVersion??0)&&prior.positions===position.array&&
      prior.index===index&&prior.indexVersion===index?.version&&prior.indices===index?.array)
     return prior.boxes;
-  const p=position.array,ids=index?.array,boxes=new Float32Array(6*Math.ceil(count/probeRun));
+  // A pose changes positions without changing topology. Refill the same
+  // bounds in place. They are private to this synchronous depth query.
+  const p=position.array,ids=index?.array,size=6*Math.ceil(count/probeRun);
+  const boxes=prior?.boxes.length===size?prior.boxes:new Float32Array(size);
   for(let start=0,b=0;start<count;start+=probeRun,b+=6){
     let lx=Infinity,ly=Infinity,lz=Infinity,hx=-Infinity,hy=-Infinity,hz=-Infinity;
     const end=Math.min(start+probeRun,count);

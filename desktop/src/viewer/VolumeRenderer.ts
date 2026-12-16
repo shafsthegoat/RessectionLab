@@ -58,7 +58,7 @@ import {applyCtaVesselFinish,ctaDisplayKind,applyVesselDepthMaterial,setVesselDe
   vesselInspectionContains,vesselWallFinish,type VesselInspectionFocus} from './anatomySurfaceMaterial';
 import {microscopeFov} from './microscope';
 import type {CutSite} from './cutInspection.ts';
-import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance} from './operativeMaterial';
+import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance,SourcePalette} from './operativeMaterial';
 /** The wet coat follows cavity floors of up to this many displayed triangles (a large debulking cavity). */
 /** Floor triangles the wet coat copies at most: a removal-field wall (sub-sample lattice) of a stage-4 cavity has
  * about 90 000; a whole-cell wall about 20 000. */
@@ -2298,18 +2298,19 @@ export class VolumeRenderer {
     const scene=this.sourceScene,settings=this.workspaceSettings;if(!scene||!settings)return;
     const signal=this.microscopeScanContrast(),ordinary=this.ordinaryOpaqueMicroscope();
     const accepted=ordinary&&!!this.surgicalInteraction?.view&&!this.surgicalInteraction?.preview;
+    const palette=this.surgicalInteraction?.view?.nativeWorldV1?new SourcePalette():undefined;
     scene.appearance(name=>this.sourceLayerVisible(name),(mesh,layerName,kind)=>{
       const material=mesh.material as THREE.MeshStandardMaterial,layer=this.volume.compartments.find(l=>l.name===layerName);
       const appearance=layerAppearance(layerName,layer?.color??'#c8a49a',settings,kind);
       // The assumed arachnoid is a translucent membrane over the sulci in every view.
       const opacity=kind==='arachnoid'?Math.min(appearance.opacity,ARACHNOID_OPACITY):appearance.opacity;
-      material.color.set(appearance.color);material.opacity=opacity;
+      material.color.set(palette?.resolve(appearance.color)??appearance.color);material.opacity=opacity;
       const transparent=opacity<1;if(material.transparent!==transparent){material.transparent=transparent;material.needsUpdate=true;}
       material.depthWrite=!transparent;
-      applyOperativeSurface(material,kind,settings,accepted&&mesh.userData.sharedPialBoundary===true);
+      applyOperativeSurface(material,kind,settings,accepted&&mesh.userData.sharedPialBoundary===true,palette);
       if(material.userData.corticalSignalEnabled)material.userData.corticalSignalEnabled.value=signal;
     },settings.microscope?.tissueStyle==='labels'||!!settings.microscope?.inspectionTransparency||!!settings.microscope?.inspectionCutaway,
-    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],ordinary);
+    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],ordinary,palette);
   }
   /** Layer meshes for the scenario display: source surfaces stand in for the layers they replace. */
   private scenarioSurfaces():ReadonlyMap<string,THREE.Mesh>{

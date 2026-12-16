@@ -1826,6 +1826,21 @@ reference. Growing past capacity replaces the buffers. Inactive position
 rows repeat the first active point so sorting bounds do not include a
 previous pool. Clearing the field releases the allocation.
 
+For the sampled native floor, group corners with a reusable table of
+three signed thousandth coordinates. Float32 positions times 1000
+are exact in double precision. Match decimal ties and the separate
+negative value rounded to zero. Keep the original string keys for
+other providers. The table grows with peak wet corners and stores no
+geometry or view references. Keep material colors private to each mesh
+and parse a shared hex style only once per native appearance pass.
+
+Accepted native motion uses one scratch pool per source owner array.
+An opaque token identifies the field whose guarded residuals the pool
+currently holds. Sampling a different field, including an older view,
+invalidates the lookup. Only immutable source rows feed that calculation.
+Depth probe boxes are private to the synchronous native query and can
+be refilled after a pose change. See [M2](../../../docs/rehearsal-performance.md#native-renderer-allocations-and-warmed-resets-m2-december-15).
+
 During native Sandbox re-entry, the depth ray uses the same conservative
 triangle-run bounds on the displayed anatomy while the first cortical
 band or model stage builds. Pending meshes never answer the probe. A

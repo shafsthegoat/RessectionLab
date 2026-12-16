@@ -240,3 +240,19 @@ test('the wet film is a surgeon-view illustration and never applies to source-la
   assert.equal(shader.uniforms.uWetFilm,material.userData.wetFilm);
   assert.match(shader.fragmentShader,/pow\(facing,120\.\)/);
 });
+
+test('the native source palette copies the same linear colors for every piece',async()=>{
+  const {SourcePalette,applyOperativeSurface}=await import('./operativeMaterial.ts');
+  const palette=new SourcePalette(),settings={operativeView:'surgeon'};
+  const a=new THREE.MeshStandardMaterial(),b=new THREE.MeshStandardMaterial();
+  try{
+    for(const kind of ['grayMatter','vessel','artery','dura','tumor']){
+      applyOperativeSurface(a,kind,settings,false,palette);
+      applyOperativeSurface(b,kind,settings);
+      assert.deepEqual(a.color,b.color);
+      a.color.set(0);
+      applyOperativeSurface(a,kind,settings,false,palette);
+      assert.deepEqual(a.color,b.color);
+    }
+  }finally{a.dispose();b.dispose();}
+});

@@ -43,7 +43,21 @@ export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorks
   }
 }
 
-export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:string|undefined,settings:ViewerWorkspaceSettings,acceptedRegisteredPia=false){
+// Many source pieces share a palette. Parse each hex style once during
+// the native appearance pass. Color.set copies the result into the material.
+export class SourcePalette {
+  private readonly values=new Map<string,THREE.Color>();
+  resolve(style:string){
+    const hit=this.values.get(style);
+    if(hit)return hit;
+    if(!/^#[0-9a-f]{6}$/i.test(style))return style;
+    const value=new THREE.Color(style);
+    this.values.set(style,value);
+    return value;
+  }
+}
+
+export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:string|undefined,settings:ViewerWorkspaceSettings,acceptedRegisteredPia=false,palette?:SourcePalette){
   if(kind==='tumor')setLesionFinish(material,neutralLesionAppearance(kind,settings));
   const active=material.userData.tissueFinish;
   if(active)active.value=settings.microscope?.tissueStyle!=='labels'&&(settings.operativeView==='surgeon'||settings.layerOpacity&&Object.values(settings.layerOpacity).every(o=>o===1));
@@ -54,7 +68,7 @@ export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:s
   // The registered pia keeps its dielectric return. Only the assumed camera-facing film is bypassed.
   if(wet)wet.value=settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&!pia?.value?wet.strength:0;
   const style=operativeSurfaceStyle(kind,settings);
-  if(style){material.color.set(style.color);material.roughness=pia?.value?ILLUSTRATIVE_PIAL_ROUGHNESS:style.roughness;material.metalness=0;}
+  if(style){material.color.set(palette?.resolve(style.color)??style.color);material.roughness=pia?.value?ILLUSTRATIVE_PIAL_ROUGHNESS:style.roughness;material.metalness=0;}
   else if(material instanceof THREE.MeshPhysicalMaterial)material.roughness=.43;
   else material.roughness=kind==='tumor'?.48:['vessel','vessels','artery','vein','sinus'].includes(kind??'')?.32:.52;
 }
