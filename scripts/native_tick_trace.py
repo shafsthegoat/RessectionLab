@@ -42,7 +42,8 @@ from that snapshot; ``--repeat N`` replays N times and reports the per-statistic
 For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` selects soft revision 2, revision 2
 with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8) declares the soft family's solver
 revision 2 (contact rounds decided by inexact solves) on the recorded baseline. ``contact-4`` (S10) integrates
-pressure over the nodes supporting the recorded surface (1 or 3). Each override also runs with a different worker count,
+pressure over the nodes supporting the recorded surface (1 or 3), including resumed starts.
+Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
 
@@ -357,7 +358,7 @@ def situation(world, removed):
 
 
 def override_start(original, inputs, meta, override):
-    """Recreate a zero-tick baseline with the new scene and fresh constitutive state.
+    """Switch contact on the recorded start or rebuild a zero-tick constitutive baseline.
 
     Carry forward the recorded grid (including owners), hands and other families.
     Re-prime iff the recording already had active elements. A linear-law history
@@ -368,12 +369,14 @@ def override_start(original, inputs, meta, override):
     native = physics_world.module()
     if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'contact-4'):
         raise ValueError('unknown law override')
+    if override == 'contact-4':
+        # A resumed episode can start on a nonzero clock. Retain its material,
+        # constitutive history and sampling surface. Only future contact changes.
+        params = original.contact.parameters()
+        original.set_contact_revision(4, params.get('surfaceRevision', params['lawRevision']))
+        return None, original.snapshot()
     if original.ticks:
         raise ValueError('law override requires a zero-tick recording')
-    if override == 'contact-4':
-        # Keep the recording's sampling surface. S10 changes how the mesh balances its pressure.
-        original.set_contact_revision(4, original.contact.parameters()['lawRevision'])
-        return None, original.snapshot()
     if override == 'solver-2':
         original.soft.set_parameters({'solverRevision': 2})
         return None, original.snapshot()
@@ -692,7 +695,7 @@ def main(argv=None):
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
     parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'contact-4'),
-                        help='replay the zero-tick start under a different law, check reordered workers and restore, '
+                        help='replay the recorded start (zero ticks except for contact-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,
                         help='--replay: a declared change of the physics changed the session; append the replayed final '
