@@ -1884,7 +1884,7 @@ app.on('browser-window-created', (_, win) => {
           }
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
-            durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord,
+            durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, traceDirectory: output, relay,
             heapUsage: () => wc.debugger.sendCommand('Runtime.getHeapUsage').catch(() => null),
             resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
             heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,
@@ -1897,7 +1897,7 @@ app.on('browser-window-created', (_, win) => {
           }
           if (cpuProfile) Object.assign(report.profile, {stoppedRenderer: await js('performance.now()'), file: await saveCpuProfile('session')});
           const {rawTrace} = report.sandboxSession;
-          if (rawTrace?.latency) rawTrace.latency.relay = relay;
+          if (rawTrace?.latency) rawTrace.latency.relay = (rawTrace.latency.relay ?? []).concat(relay);
           delete report.sandboxSession.rawTrace;
           if (rawTrace) fs.writeFileSync(path.join(output, 'session-trace.json'), JSON.stringify(rawTrace));
           // What `scripts/live_tick_profile.py --recorded` reads (G4d): the terminal summary of the episode, with its control trace

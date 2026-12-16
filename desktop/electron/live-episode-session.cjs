@@ -954,9 +954,32 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
 // renderer's (accepted poses, GPU fences, long tasks) and the episode's (goal ends, engine effects, one-second rate rows); the
 // persistence rows come from the engine through the episode's requestView command, not from pixels.
 
+// The page and the post-session reader use exactly the same classification.
+function summarizeEpisode(run, latency) {
+  const l = run.log;
+  const began = performance.now(), summary = run.meter.summary();
+  const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
+    aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
+  return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
+    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, cutDisplay: summary.cutDisplay, fields: l.fields,
+      commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
+        ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
+      native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
+    poses: l.poses.length, behindPoses: l.poses.filter(p => p.behind).length,
+    rates: l.rates.map(r => ({at: r.at, ticksPerSecond: r.ticksPerSecond, simulatedOverWall: r.simulatedOverWall, behindTicks: r.behindTicks,
+      tickMs: r.tickMs && {p50: r.tickMs.p50, p95: r.tickMs.p95, max: r.tickMs.max}, publishMs: r.publishMs && {p50: r.publishMs.p50, p95: r.publishMs.p95, max: r.publishMs.max}})),
+    meter: {inputs: summary.inputs, measured: summary.measured, commands: summary.commands, responseMs: summary.responseMs, staleGeometry: summary.staleGeometry,
+      displayFps: summary.displayFps, tickRate: summary.tickRate, simulatedOverWall: summary.simulatedOverWall, unmatched: summary.unmatched,
+      commandEvidence: summary.commandEvidence.map(c => ({seq: c.seq, slot: c.slot, kind: c.kind, inputAt: c.inputAt, sentAt: c.sentAt, ms: c.ms, reason: c.reason,
+        classificationEvidence: c.classificationEvidence, firstVisibleMs: c.firstVisibleMs, firstVisibleEvidence: c.firstVisibleEvidence,
+        fieldOrCardEvidence: c.fieldOrCardEvidence, fieldOrCardMs: c.fieldOrCardMs, effects: (c.engineEffects ?? []).map(effect),
+        outcome: c.outcome && {status: c.outcome.status, outcomeClass: c.outcome.outcomeClass, reason: String(c.outcome.reason ?? '').slice(0, 120)}}))},
+    summarizeMs: performance.now() - began};
+}
+
 /** Page side of the session record: accepted poses, fenced frames and stale frames with their renderer times, the run's meter
  * reduced to what the aggregation needs, and a requestView that returns a digest. Runs in the renderer. */
-function installSessionRecorder(latency = false) {
+function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
   if (window.__sandboxSession) return true;
   const s = window.__sandboxSession = {fences: [], stale: [], poses: [], loops: [], staleSerials: new Set()};
   if (latency) {
@@ -998,26 +1021,9 @@ function installSessionRecorder(latency = false) {
     const run = s.ending ?? globalThis.__resectionlabEpisode;
     s.ending = null;
     if (!run) return null;
-    const h = window.__episodeHarness, l = run.log;
+    const h = window.__episodeHarness;
     if (h.clock?.valid) run.meter.rendererEpochOffset = h.clock.offset;
-    const began = performance.now(), summary = run.meter.summary();
-    const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
-      aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
-    return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
-      ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, cutDisplay: summary.cutDisplay, fields: l.fields,
-        commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
-          ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
-        native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
-      poses: l.poses.length, behindPoses: l.poses.filter(p => p.behind).length,
-      rates: l.rates.map(r => ({at: r.at, ticksPerSecond: r.ticksPerSecond, simulatedOverWall: r.simulatedOverWall, behindTicks: r.behindTicks,
-        tickMs: r.tickMs && {p50: r.tickMs.p50, p95: r.tickMs.p95, max: r.tickMs.max}, publishMs: r.publishMs && {p50: r.publishMs.p50, p95: r.publishMs.p95, max: r.publishMs.max}})),
-      meter: {inputs: summary.inputs, measured: summary.measured, commands: summary.commands, responseMs: summary.responseMs, staleGeometry: summary.staleGeometry,
-        displayFps: summary.displayFps, tickRate: summary.tickRate, simulatedOverWall: summary.simulatedOverWall, unmatched: summary.unmatched,
-        commandEvidence: summary.commandEvidence.map(c => ({seq: c.seq, slot: c.slot, kind: c.kind, inputAt: c.inputAt, sentAt: c.sentAt, ms: c.ms, reason: c.reason,
-          classificationEvidence: c.classificationEvidence, firstVisibleMs: c.firstVisibleMs, firstVisibleEvidence: c.firstVisibleEvidence,
-          fieldOrCardEvidence: c.fieldOrCardEvidence, fieldOrCardMs: c.fieldOrCardMs, effects: (c.engineEffects ?? []).map(effect),
-          outcome: c.outcome && {status: c.outcome.status, outcomeClass: c.outcome.outcomeClass, reason: String(c.outcome.reason ?? '').slice(0, 120)}}))},
-      summarizeMs: performance.now() - began};
+    return summarize(run, latency);
   };
   s.view = async (fields, limitMs = 120000) => {
     const run = globalThis.__resectionlabEpisode;
@@ -1800,8 +1806,9 @@ async function sandboxSession(ctx) {
   };
 
   // ---- harvest the run's records (before a Reset, before leaving, at the end) ----
-  const episodes = new Map();
+  let pages, pageTimer, episodes = new Map();
   const harvest = async label => {
+    if (pages) return pages.write(label);
     const data = await js('window.__sandboxSession.read()');
     if (data) { episodes.set(data.episodeId, {...data, harvestedAt: await now(), label}); note('harvest', label, data.episodeId.slice(-8), data.sent + ' goals, ' + Math.round(data.summarizeMs) + ' ms'); }
     return data;
@@ -2275,7 +2282,7 @@ async function sandboxSession(ctx) {
   const recoverState = async () => { await releaseAll(); try { if ((await ui())?.run === 'paused') { await press('Resume'); await wait(async () => (await ui())?.run === 'running', 'running after recovery', 30000); } } catch { /* the next step reports it */ } };
   const latency = process.env.RESSECTIONLAB_EPISODE_LATENCY === '1';
   try {
-    await js(`(${installSessionRecorder.toString()})(${latency})`);
+    await js(`(${installSessionRecorder.toString()})(${latency}, ${summarizeEpisode})`);
     await js('void(window.__episodeHarness.rightPoses=new Map())');
     const clock = await alignRendererClock(js);
     await js(`window.__episodeHarness.clock=${q(clock)}`);
@@ -2286,6 +2293,12 @@ async function sandboxSession(ctx) {
     // EpisodeResponseMeter continues to record every frame and fence.
     native = await js(`globalThis.__resectionlabEpisode.log.started.engine==='native'`);
     if (native) await js('window.practicePerformance.active=false');
+    if (native && ctx.traceDirectory) {
+      const {SessionTrace} = require('./sandbox-session-trace.cjs');
+      pages = new SessionTrace(ctx.traceDirectory, js, ctx.relay);
+      // A failed background page rejects the ordered chain. Harvest awaits it.
+      pageTimer = setInterval(() => pages.write().catch(() => {}), 2000);
+    }
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay_(1500);
     out.environmentStart = environment();
@@ -2407,9 +2420,17 @@ async function sandboxSession(ctx) {
         out.stop.clean = await js(`(()=>{const e=window.__episodeHarness.ends.find(e=>e.episodeId===${q(lastRun.id)});return !!e&&!e.failure&&e.summary?.status==='stopped'})()`);
       } catch (error) { out.stop.error = String(error.message ?? error).split('\n')[0]; }
     }
+    clearInterval(pageTimer);
     if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);
     const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,held:s.held,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
+    let archived;
+    if (pages) {
+      const {EpisodeResponseMeter} = await import('../src/surgical-episode.ts');
+      archived = await pages.read(EpisodeResponseMeter, summarizeEpisode, latency);
+      episodes = archived.episodes;
+      for (const [name, rows] of Object.entries(archived.trace)) trace[name] = rows.concat(trace[name]);
+    }
     const sessionEpisodes = [...episodes.values()];
     const rows = sessionInputRows(sessionEpisodes);
     const poses = trace.poses.map(([at, episode, quantum, simulatedS, lagS]) => ({at, episode, quantum, simulatedS, lagS}));
@@ -2451,8 +2472,12 @@ async function sandboxSession(ctx) {
     if (latency) {
       const {native, ...tasks} = await js(`(()=>{const h=window.__episodeHarness;
         return {native:window.__sandboxSession.native,work:window.__sandboxSession.work,clock:h.clock,bands:h.bandTasks,render:h.renderTasks,stages:h.fieldStages}})()`);
+      if (archived) {
+        for (const [name, rows] of Object.entries(archived.tasks)) tasks[name] = rows.concat(tasks[name] ?? []);
+      }
       out.rawTrace.latency = {...tasks, episodes: sessionEpisodes.map(e => ({episodeId:e.episodeId, ...e.latency,
-        native:native[e.episodeId] ?? e.latency?.native, tail:out.ends.find(end => end.episodeId === e.episodeId)?.summary?.nativeLatency}))};
+        native:archived ? e.latency.native.concat(native[e.episodeId] ?? []) : native[e.episodeId] ?? e.latency?.native,
+        tail:out.ends.find(end => end.episodeId === e.episodeId)?.summary?.nativeLatency}))};
       // Per-frame writer rows belong to the raw trace, not a second copy in the summary.
       for (const end of out.ends) if (end.summary?.nativeLatency?.pipe) {
         const {pipe, ...rest} = end.summary.nativeLatency;
@@ -2480,8 +2505,12 @@ async function sandboxSession(ctx) {
       accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, persistence: out.persistence});
     out.probeWindows = out.windows.filter(w => w.probe).length;
   } catch (error) { out.error ??= 'aggregation failed: ' + String(error.stack ?? error); out.completed = false; }
+  finally {
+    clearInterval(pageTimer);
+    if (pages) { await pages.pending.catch(() => {}); pages.close(); }
+  }
   return out;
 }
 
-module.exports = {sandbox,sandboxUsability,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
+module.exports = {summarizeEpisode,sandbox,sandboxUsability,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
   sessionInputRows,sessionAccounting,arrowSolve,arrowFor,solve3};

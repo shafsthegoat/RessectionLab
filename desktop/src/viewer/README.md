@@ -1456,6 +1456,15 @@ resource counter tags each WebGL upload by read generation in a weak
 map. Views of different attributes still count separately, shared
 interleaved storage counts once, and a replaced attribute is read again.
 
+The [M1 hidden native session](../../../docs/rehearsal-performance.md#native-session-memory-m1-december-15)
+writes meter and observer history to temporary files in the capture directory
+every two seconds. Keep an unfenced frame in the page until its completion.
+Only the harness drains these records. Live controls, outstanding commands,
+view installation and field credits must never depend on a drained history.
+After sampling, the harness restores the same response meter in the main
+process and writes the complete session trace. The split-fence and resumed
+episode tests are in `desktop/tests/surgical-episode.test.mjs`.
+
 ### Opt-in operative scenarios
 
 Scenes that declare the engine's scenario properties are drawn from the view

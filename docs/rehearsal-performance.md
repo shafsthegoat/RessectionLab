@@ -10413,3 +10413,183 @@ The writer now skips unused native samples. The latency trace still gets all
 small allocation cannot explain the lead's sidecar RSS slope. App runs with
 `RESSECTIONLAB_EPISODE_LATENCY=1` include its full cost even with native
 recording off. See `tests/test_physics_episode.py -k writer`.
+
+###### What grew in the hidden app
+
+Hidden native 1440 × 900 sessions on the prepared start, recording off,
+240 s requested. C repeated a and b (idle, then cut), I placed a retractor
+with a and c and then waited, D repeated a and b without detailed renderer
+records, P repeated a and b with the new disk-backed recorder. C alone
+took heap snapshots. They stop the renderer, collect garbage and allocate
+temporary memory. C ran 251 s and its RSS and timings cannot qualify. The
+others used ordinary collection. All are indicative. The load and swap
+columns here apply to the corresponding measurements below.
+
+| Run | Load / swap MiB | Fit seconds | Renderer RSS MiB | Renderer / GPU / main / sidecar MiB/min | Peak total footprint MiB |
+| --- | --- | ---: | --- | --- | ---: |
+| C, snapshot diagnostic | 3.61 → 5.95 / 3593 → 5216 | 219 | 1430 → 2826 | +169.19 / −11.89 / −22.67 / −19.19 | 6806 |
+| I, idle with hold | 4.11 → 7.81 / 4752 → 4688 | 210 | 1184 → 454 | −35.46 / +0.19 / −3.75 / −11.52 | 4069 |
+| D, records disabled | 3.76 → 4.97 / 4664 → 4592 | 210 | 1278 → 1276 | +8.84 / +2.75 / −9.67 / −5.06 | 4281 |
+| P, paged records | 5.10 → 4.54 / 4609 → 3948 | 211 | 1280 → 1313 | +16.33 / +3.42 / +2.78 / +3.72 | 4262 |
+
+Sample every 10 s from session start. Each cell below gives first → last
+MiB and the least-squares slope in MiB/min over those samples. The gate
+above uses the ordinary five-second process samples after 30 s. V8's
+debugger reports used heap and backing storage in the page and each
+attached worker. The sandboxed renderer and workers have no Node
+`process.memoryUsage`. The page's `performance.memory` reading does not
+separate external storage. The main process additionally reports Node
+memory. Owner rows count visible and hidden scene attributes and reachable
+data textures once by object, including indices and shared interleaved
+storage. They overlap V8 storage. Do not sum them or interpret a CPU
+attribute as a measurement of physical GPU pages.
+
+| Component | C | I | P | What it followed |
+| --- | --- | --- | --- | --- |
+| Renderer V8 used | 194 → 235, +55.7 | 225 → 272, −36.0 | 259 → 359, +18.6 | Collection and trace volume |
+| Renderer backing | 705 → 735, +12.6 | 706 → 699, −11.8 | 706 → 810, +9.7 | Raster and geometry updates |
+| Material worker heap | 20 → 32, −0.6 | 20 → 18, −0.9 | 20 → 43, −1.0 | Temporary mesh work |
+| Material worker backing | 296 → 304, +1.9 | 296 → 297, −0.8 | 296 → 307, +2.5 | Cut extent |
+| Picking worker heap / backing | 48 → 0.6, −2.7 / 41 → 0.2, −2.4 | 48 → 0.6, −5.1 / 41 → 0.2, −4.4 | 48 → 0.6, −5.1 / 41 → 0.2, −4.4 | Startup |
+| Incremental surface worker heap / backing | 0.7 → 0.7, 0 / 93 → 27, −7.1 | 1.3 → 0.7, −0.1 / 93 → 27, −7.1 | 0.7 → 0.7, 0 / 93 → 27, −7.1 | Startup |
+| Wall / rim | 0 → 3.55, +0.59 / 0.01 → 0.08, +0.01 | 0 → 0.27, +0.03 / 0.01 → 0.03, 0 | 0 → 5.38, +1.19 / 0.01 → 0.13, +0.03 | Drawn surface |
+| Pial sheet / bodies | 18.58 / 2.18, flat | same | same | Fixed |
+| Displacement texture | 9.27, flat | 9.27, flat | 9.27 → 18.53, +2.69 | Capacity doubled once |
+| Liquid / coat | 0 / 0 | 0 / 0 | 0 / 0 | No wet step in these filters |
+| Remaining scene | 254 → 264, +0.54 | 254 → 264, +0.52 | 254 → 264, +0.53 | First edit |
+| Stream decoder / publisher | 0.99 → 2.64, +0.15 / 0.99 → 2.59, +0.14 | both 0.99 → 1.07, +0.01 | 0.99 → 2.82, +0.12 / 0.99 → 1.62, +0.03 | Current rows |
+| Main heap / external | 8 → 7, 0 / 3 → 3, −1.4 | 9 → 13, +1.6 / 96 → 3, −5.4 | 8 → 7, −0.2 / 96 → 19, −6.2 | Transfer and startup |
+
+The decoder had two bases, at most one installing unit and zero early
+units. Peak decoder rows C/I/P were 24,270 / 14,106 / 25,606. Three.js
+geometry / texture / program counts went from 794 / 40 / 69 to
+924 / 42 / 72, 822 / 41 / 74 and 942 / 42 / 72 respectively. P ended with
+1,484 wall attributes, 14 rim, five pia, 73 body and 3,515 other attributes,
+one displacement and ten other data textures. The last persistence views
+of C, D and P reported 15,032, 16,594 and 16,693 removed sub-samples.
+The hold control recorded 112 removed on entry and then no further
+removal. It still produced 229,404 field-stage entries in memory.
+
+**Retaining paths.** C snapshots at 0, 127 and 237 s totalled 822.28,
+946.67 and 975.56 MiB. ArrayBuffer backing was 666.78, 731.71 and
+730.40 MiB. It reached a plateau. Object elements were 46.85, 57.68
+and 61.52 MiB, plain objects 5.27, 14.14 and 20.34, heap numbers
+19.10, 27.15 and 32.21. Compare reachability from the root with and
+without named property edges, ignoring weak edges. The verifier's
+`__episodeHarness.fieldStages` retained 0.26 → 22.97 → 41.37 MiB
+(+10.41 MiB/min). The run's log and meter retained 0.17 → 11.05 →
+19.60 MiB (+4.92). Across the measured verifier paths that was 0.44
+→ 34.62 → 62.16 MiB (+15.62), the largest continuing growth identified.
+Only three large wall buffers were reachable through lazy getters at
+the end. Offline snapshot analysis ran at load 6.61 → 5.06, swap 5096 MiB.
+
+**Changed ownership.** Every two seconds the native verifier saves
+append-only histories under the run output. It keeps in-flight submissions
+until their fences, active command objects and the stream bases in place.
+After sampling ends, the original meter reconstructs each episode in
+order through its latest harvest. Late rate rows at Reset, first-visible
+matches, wall timing, per-input evidence, stale, held and completed frames
+survive. The relay saves timing and byte counts, never the binary frames.
+The Python-engine verifier keeps its existing path. P sampled a maximum
+of 2,845 stage rows, 105 frames, 72 poses and 44 stale times in the page
+(C finished at 271,860, 8,280, 6,816 and 606). P's final trace includes
+304,207 stages, 9,825 fences, 7,593 poses and 792 stale times. All 9,776
+native ticks are accounted for. See the split-fence and Reset tests in
+`desktop/tests/surgical-episode.test.mjs`.
+
+**Unattributed bytes.** D stopped the renderer's per-tick and per-frame
+meter and trace arrays after launch. Control events, removal counters,
+process samples and main relay timings remained. The bounded production
+command list can roll over during an idle step, so D's goal-count and
+response gates are invalid. D and P are separate observations. P's
+WebGL probe counted 121,048 new buffers and 119,406 deletes, 561 MiB
+allocated and 15.9 MiB still live among those uploads. It observed
+13.6 GiB of sub-data updates, no reallocation of an existing buffer by
+`bufferData`, 599 texture creates, 597 deletes and no pixel readbacks.
+Those counts do not establish driver residency. P's fit interval
+had used heap −0.69, backing −2.44 and committed V8 heap +23.73 MiB/min.
+Process residency varies independently. For example, in P between minutes
+one and four, vmmap tag 255 went from 745 to 885 MiB dirty resident and
+465 to 355 MiB swapped. In the lead's recorded 1440 run (load 3.95 → 3.86,
+swap 3814 → 501 MiB), main RSS rose 167 → 413 MiB while physical footprint
+fell 115 → 85 MiB. These measurements cannot assign the original
++418 MiB/min renderer RSS slope to live objects. Neither swap nor
+instrumentation is subtracted from a gate.
+
+The short recorded session at 1440 (launch load 3.93 → 5.05, swap
+4584 → 4609 MiB) included a pause check that failed. Only the replay
+is used here. Every digest matched the recording with its captured build.
+
+| Ticks | Replay load / swap MiB | SHA-256 |
+| ---: | --- | --- |
+| 571 | 3.79 → 3.88 / 3924 | `37771ca035f1bdca3406bf2201945d2fc51aad826d1ae87f94670c5c8ce60755` |
+| 558 | 3.88 → 3.97 / 3924 → 3908 | `efe857a80dee345901c2a330879206a8e4d3cb62afa6f3a1eeb987df169f47d1` |
+| 572 | 3.97 → 3.89 / 3908 | `9237eac7ed5239eceaec0010e3b4d9425b546904b0bb80f602f965cd710f42ab` |
+
+###### Programme after paging the verifier
+
+Full programme, 420 s requested, no step filters, engine native throughout.
+The lead pair had recording enabled. M1 disabled it. Each cell gives first
+and last RSS in MiB and fitted MiB/min after 30 s. The one-minute load
+and used swap in each row also apply to its measurements below.
+
+| Run | Load / swap MiB | Fit s | Renderer | GPU | Main | Sidecar |
+| --- | --- | ---: | --- | --- | --- | --- |
+| Lead 1440 | 3.95 → 3.86 / 3814 → 501 | 394 | 1170 → 3408, +418.23 | 279 → 326, +11.81 | 167 → 413, +45.43 | 144 → 474, +70.65 |
+| Lead 1050 | 2.53 → 5.34 / 501 → 493 | 390 | 2319 → 3563, +176.19 | 421 → 376, −11.44 | 242 → 371, +18.75 | 783 → 927, +29.53 |
+| M1 1440 | 4.91 → 5.46 / 3900 → 5046 | 394 | 1119 → 1741, **+85.55** | 275 → 259, −0.90 | 187 → 144, +4.41 | 148 → 180, +3.59 |
+| M1 1050 | 3.32 → 3.76 / 5022 → 4910 | 392 | 1573 → 1388, −11.31 | 294 → 192, −19.44 | 231 → 153, −11.87 | 352 → 130, −1.10 |
+
+**FAIL** at 1440 × 900. All steps ran but only two of three Resets
+fit. Peak physical footprint was 4615.1 MiB. At 1050 × 720 peak was
+4192.3 MiB and the numeric slopes were within bounds. The verifier
+reports NOT MEASURED on the loaded machine. The retractor exchange
+timed out in both cycles, so c and d failed. Both builds passed live
+source checks with no stale override. The native extension changed
+between launches (`be49c2c2` → `9c556704`, SHA-256 prefixes).
+These workloads and swap histories differ. They cannot measure the
+benefit of disabling recording in isolation.
+
+The two M1 fits gave page V8 used +5.80 / −8.65, backing +8.30 /
++1.37, embedded heap +4.11 / +5.61 and main process external −1.54 /
+−0.93 MiB/min. At 1440 the largest sampled removal reached 12,132
+sub-samples, at 1050 it reached 9,951. The smaller window had more
+poses (15,066 vs 12,785) and more fenced frames (20,270 vs 17,091).
+Simple counts of received units or completed frames do not explain
+the difference in process growth.
+
+**Ten warmed Resets.** Native, 1440 × 900, recording off, load
+3.61 → 5.68 and swap 4694 → 4779 MiB. Same short cut each time,
+2.5 s settling delay. Physical totals include utility. Cycle zero is
+warm-up. The end-to-warm change was +96.0 MiB, within 100 MiB, with
+an excursion to +107.0 at cycle nine. Every reply returned the
+baseline state id, the same native baseline digest, zero removed
+sub-samples and no hold. The live digest includes any ticks since Reset.
+
+| Cycle | Visible ms | Renderer | GPU | Main | Sidecar | Total MiB | From warm-up |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 812.5 | 2241 | 1150 | 134 | 629 | 4161.3 | +0.0 |
+| 1 | 837.5 | 2115 | 1152 | 130 | 627 | 4031.3 | -130.0 |
+| 2 | 836.9 | 2232 | 1159 | 108 | 669 | 4175.3 | +14.0 |
+| 3 | 834.8 | 2247 | 1154 | 107 | 714 | 4229.2 | +67.9 |
+| 4 | 1021.6 | 2253 | 1151 | 104 | 730 | 4245.2 | +83.9 |
+| 5 | 760.8 | 2074 | 1155 | 101 | 635 | 3972.2 | -189.1 |
+| 6 | 808.2 | 2134 | 1159 | 106 | 754 | 4160.2 | -1.1 |
+| 7 | 880.1 | 2169 | 1159 | 96 | 783 | 4214.2 | +52.9 |
+| 8 | 890.8 | 2184 | 1165 | 116 | 757 | 4229.3 | +68.0 |
+| 9 | 750.5 | 2247 | 1165 | 100 | 749 | 4268.3 | +107.0 |
+| 10 | 929.4 | 2275 | 1160 | 103 | 712 | 4257.3 | +96.0 |
+
+Visible median 837.2 ms, maximum 1021.6 ms. Change from cycle one +226.0 MiB.
+
+**Python Sandbox control.** Paused the hidden 1440 × 900 view at
+tick 520, field revision 521, before and after the writer and verifier
+changes. Every RGB channel of the 712 × 778 field crop matched (load
+3.82 → 3.80 / 3.78 → 3.96, swap 2076 → 3604 / 4739 → 4723 MiB).
+Other target ticks were not equal and are excluded. Rehearse shares
+no native verifier path.
+
+Desktop suites passed 458 main, 1082 renderer and 815 viewer tests (load
+3.81 → 11.79, swap 4715 → 4683 MiB). Desktop build passed at 11.79,
+4683 MiB. Python episode and world tests passed 54/54 (11.79 → 6.74,
+4683 MiB).

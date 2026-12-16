@@ -4,6 +4,10 @@
 // reference consumer is tests/surgical-episode-crossstack.mjs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {tmpdir} from 'node:os';
+import {runInNewContext} from 'node:vm';
+import {SessionTrace} from '../electron/sandbox-session-trace.cjs';
+import {summarizeEpisode} from '../electron/live-episode-session.cjs';
 import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
 
@@ -117,6 +121,74 @@ test('the tool is drawn at the engine pose; interpolation is labelled and never 
   assert.deepEqual(half.position,[0,0,2]);
   assert.deepEqual(half.interpolated,{from:1,to:2,t:.5});
   assert.deepEqual(track.drawn('right',5000,true).position,[0,0,4]);  // clamped at the newest engine pose
+});
+
+test('session trace joins a resumed episode once, keeping late rates and ordered evidence across Reset', async t=>{
+  const h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
+  const s={poses:[],fences:[],stale:[],held:[],poseHolds:[]};
+  const ctx={performance,window:{__episodeHarness:h,__sandboxSession:s}},relay=[];
+  const pages=new SessionTrace(tmpdir(),code=>runInNewContext(code,ctx),relay);
+  t.after(()=>pages.close());
+  const begin=id=>{
+    const log={sent:[],fields:[],rates:[],poses:[],refused:0};
+    const meter=new EpisodeResponseMeter(log,{},id);
+    meter.native=true;
+    ctx.__resectionlabEpisode={id,meter,log};
+  };
+  const emit=(revision,label)=>{
+    const {log}=ctx.__resectionlabEpisode;
+    log.rates.push({nativeLatency:{revision}});
+    log.sent.push({command:'episodeAck'});
+    s.fences.push(revision);
+    h.fieldStages.push({revision});
+    relay.push({revision});
+    return pages.write(label);
+  };
+  begin('first');
+  await emit(1,'before leaving');
+  await emit(2);
+  await emit(3,'before reset 1');
+  s.native={first:[{revision:4}]};
+  await emit(4);
+  assert.equal(s.native.first,undefined);
+  begin('next');
+  await emit(5,'end');
+  const {trace,tasks,episodes}=await pages.read(EpisodeResponseMeter,summarizeEpisode,true);
+  assert.deepEqual(trace.fences,[1,2,3,4,5]);
+  assert.deepEqual(tasks.stages,tasks.relay);
+  assert.deepEqual(tasks.stages.map(r=>r.revision),trace.fences);
+  assert.equal(episodes.get('first').sent,3);
+  assert.equal(episodes.get('next').sent,1);
+  assert.deepEqual(episodes.get('first').latency.native.map(r=>r.revision),[1,2,3,4]);
+  assert.deepEqual(episodes.get('next').latency.native.map(r=>r.revision),[5]);
+});
+
+test('native meter pages preserve a split fence, effect, wall revision and every match', () => {
+  const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=1;return true;},()=>5);
+  sender.frame({right:{kind:'steer',slot:'right',velocityMmPerSecond:[0,0,1]}},0);
+  const reference=new EpisodeResponseMeter(sender),paged=new EpisodeResponseMeter(sender),joined=new EpisodeResponseMeter(sender);
+  const track=new EpisodePoseTrack();
+  const drain=()=>joined.appendHistory(structuredClone(paged.takeHistory()));
+  for(let i=1;i<=5;i++){
+    const pose=track.take(poseFrame(i,i===1?0:1,[0,0,i*.1]),10*i);
+    for(const meter of [reference,paged]){
+      meter.native=true;
+      meter.pose(pose,10*i);
+      meter.publication('pose',i,{rendererAt:10*i});
+      meter.publication('field',i,{rendererAt:10*i+1});
+      meter.field(i,10*i+1);
+      meter.appliedField(i,10*i+2,i<=3?1:4);
+      if(i>1)meter.effect({inputSeq:1,slot:'right',status:'accepted',movedMm:.1,revision:i});
+      meter.frame(i,{episodeId:pose.loopId,at:10*i+3,poseRevision:i,fieldRevision:i,slots:pose.slots,removal:null});
+    }
+    drain();
+    for(const meter of [reference,paged])meter.fence(i,10*i+5);
+  }
+  drain();
+  Object.assign(joined,paged.measurementState());
+  assert.deepEqual(joined.summary(),reference.summary());
+  assert.deepEqual(joined.latencyTrace(),reference.latencyTrace());
+  assert.equal(paged.latencyTrace().completed.length,0);
 });
 
 test('the meter requires drawn motion after the mailbox sequence and measures from the input timestamp', () => {

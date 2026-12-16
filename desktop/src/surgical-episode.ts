@@ -358,15 +358,48 @@ export class EpisodeResponseMeter {
   private readonly wallApplied:{fieldRevision:number;wallRevision:number;at:number}[]=[];
   private frames=new Map<number,MeterFrame>();
   private fences:{serial:number;at:number}[]=[];
-  private readonly sender:EpisodeGoalSender;
+  private readonly sender:Pick<EpisodeGoalSender,'sent'>;
   private readonly startSlots:Record<string,EpisodeFrameSlot>;
   private readonly episodeId?:string;
   private readonly startRemovedCells?:number;
-  constructor(sender:EpisodeGoalSender,startSlots:Record<string,EpisodeFrameSlot>={},episodeId?:string,startRemovedCells?:number){
+  constructor(sender:Pick<EpisodeGoalSender,'sent'>,startSlots:Record<string,EpisodeFrameSlot>={},episodeId?:string,startRemovedCells?:number){
     this.sender=sender;
     this.startSlots=startSlots;
     this.episodeId=episodeId;
     this.startRemovedCells=startRemovedCells;
+  }
+  /** Hidden native session only. A submission can fence in a later batch.
+   * Keep it live until then. No batch boundary is an input or episode boundary. */
+  takeHistory(){
+    const drain=<T>(rows:Map<number,T>)=>{const entries=[...rows];rows.clear();return entries;};
+    const fences=this.fences.splice(0);
+    const frames=fences.map(({serial})=>[serial,this.frames.get(serial)!] as const);
+    for(const {serial} of fences)this.frames.delete(serial);
+    return {frames,fences,poses:drain(this.poses),fields:this.fields.splice(0),
+      inputTiming:drain(this.inputTiming),engineEffects:drain(this.engineEffects),
+      poseTiming:drain(this.poseTiming),fieldTiming:drain(this.fieldTiming),fieldAppliedAt:drain(this.fieldAppliedAt),
+      wallApplied:this.wallApplied.splice(0),outcomes:drain(this.outcomes),cancellations:drain(this.cancellations)};
+  }
+  appendHistory(page:ReturnType<EpisodeResponseMeter['takeHistory']>){
+    const add=<T>(map:Map<number,T>,rows:readonly (readonly [number,T])[])=>{for(const [key,value] of rows)map.set(key,value);};
+    add(this.frames,page.frames);add(this.poses,page.poses);add(this.poseTiming,page.poseTiming);
+    add(this.fieldTiming,page.fieldTiming);add(this.fieldAppliedAt,page.fieldAppliedAt);add(this.inputTiming,page.inputTiming);
+    add(this.outcomes,page.outcomes);add(this.cancellations,page.cancellations);
+    for(const [,effects] of page.engineEffects)for(const effect of effects)this.effect(effect);
+    for(const row of page.fences)this.fences.push(row);
+    for(const row of page.fields)this.fields.push(row);
+    for(const row of page.wallApplied)if(row.wallRevision!==this.wallApplied.at(-1)?.wallRevision)this.wallApplied.push(row);
+  }
+  static fromMeasurement(state:ReturnType<EpisodeResponseMeter['measurementState']>,sent:SentCommand[]){
+    const meter=new EpisodeResponseMeter({sent},state.startSlots,state.episodeId,state.startRemovedCells);
+    meter.rendererEpochOffset=state.rendererEpochOffset;
+    meter.native=state.native;
+    meter.hasInputEffects=state.hasInputEffects;
+    return meter;
+  }
+  measurementState(){
+    return {episodeId:this.episodeId,startSlots:this.startSlots,startRemovedCells:this.startRemovedCells,
+      rendererEpochOffset:this.rendererEpochOffset,native:this.native,hasInputEffects:this.hasInputEffects};
   }
   pose(p:AcceptedPose,at:number){if(!this.episodeId||p.loopId===this.episodeId)this.poses.set(p.quantum,{pose:p,at});}
   goal(event:MeterGoal){
