@@ -7698,11 +7698,11 @@ They touch 166 distinct nodes at the median. A row has 0.01621875 N/mm on brain,
 437.5 N/mm on dura. Against a full cube of maximum instantaneous modulus the ratios
 are 3.125 and 6.25 (25 s/h). Against each occupied piece's equilibrium E h,
 E = 9 K μ / (3 K + μ) from its volume-weighted moduli, they span 7.81–4,794 and
-6.25–400. These are stiffness scales, not spectral condition numbers.
+6.25–400. These ratios measure stiffness scales only.
 
 Brain had 1,347 changing rounds in 1,848 (median 3 rounds per tick, p95 8).
 73 of 95 changes after the six predictors affected at most three rows. Tick 4,716
-was irrigation beside the hold, not bipolar. Its 2,394 brain rows included 246
+used irrigation beside the hold. Its 2,394 brain rows included 246
 interior rows and 333 active rows overall. Changes by round were
 429, 189, 72, 29, 17, 12, 3, 3, 0 and iterations were six threes then 60, 55, 28.
 Tick 4,717 changed 272, 114, 60, 25, 13, 10, 2, 2, 1, 2, 0 with six threes then
@@ -7710,6 +7710,129 @@ Tick 4,717 changed 272, 114, 60, 25, 13, 10, 2, 2, 1, 2, 0 with six threes then
 none (3, 27 iterations). Dura had 1,860 changing rounds in 2,075 on 215 solves,
 median 9 rounds. Its anatomy rows already sample only the corners of source cells.
 Reducing tool rows alone cannot remove that cost.
+
+**Decision — FAIL, default unchanged.** [Contact revision 4](simulator-qualification.md#s10-contact-qualification-december-16)
+preserves the 20 s hold load but regresses B1 and four tests in the opt-in suite,
+still misses mesh refinement and exceeds 0.1 mm soft overlap on five recordings.
+After the minimum and area designs failed, work stopped at the comparison.
+The area revision is opt-in only. In particular, a change in where the blade
+loads tissue changes what gets cut, so a faster trajectory can represent
+different work.
+
+**Method.** Native build `1ed5775b`, four workers, same six clean recordings
+as S9, serial unpaced `scripts/dev_job.py run --kind replay --wait` jobs.
+Run `scripts/native_tick_trace.py RECORDING --replay --repeat 3 --out R.json`
+with and without `--law-override contact-4`. The audit passes used
+`--audit-penetration` separately. Each speed statistic is the median of three,
+using S9's interpolated NumPy percentiles on each `tickMsByRun` series
+(the runner's compact summary uses nearest rank). The window is S9's 25 ms
+paced model with backlog and no discarded ticks, minimum completions in a
+rolling 10 s divided by ten. The model estimates throughput from unpaced execution.
+One-minute load is sampled at the end of the three passes. Rounds and CG
+iterations are means per tick, summed over regions including idle zeros.
+
+| Episode | Law | Load | Ticks | Tick p50 / p95 / max ms | Over 25 ms | Rounds / CG | Worst ticks/s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `4c1647b9` | 1 | 4.37 | 6,313 | 3.81 / 46.76 / 224.57 | 880 | 1.59 / 37.90 | 8.5 |
+| `4c1647b9` | 4 | 4.00 | 6,313 | 4.13 / 38.68 / 209.63 | 796 | 1.54 / 35.40 | 15.1 |
+| `02d3d177` | 1 | 3.63 | 4,546 | 4.15 / 23.42 / 56.05 | 165 | 1.35 / 27.68 | 39.2 |
+| `02d3d177` | 4 | 5.12 | 4,546 | 4.61 / 24.40 / 72.02 | 200 | 1.32 / 31.90 | 38.8 |
+| `cea67453` | 1 | 4.79 | 4,469 | 2.78 / 22.34 / 73.24 | 159 | 1.25 / 28.01 | 39.2 |
+| `cea67453` | 4 | 4.69 | 4,469 | 2.98 / 22.95 / 73.25 | 159 | 1.23 / 33.44 | 39.4 |
+| `afa3872c` | 1 | 3.41 | 8,227 | 2.16 / 19.81 / 60.84 | 246 | 1.08 / 22.83 | 36.3 |
+| `afa3872c` | 4 | 3.50 | 8,227 | 2.04 / 20.17 / 57.36 | 272 | 1.03 / 24.99 | 35.0 |
+| `bda8d72f` | 1 | 3.30 | 7,194 | 2.70 / 20.29 / 57.25 | 167 | 1.13 / 20.63 | 39.4 |
+| `bda8d72f` | 4 | 4.13 | 7,194 | 2.46 / 19.76 / 54.98 | 163 | 0.94 / 19.89 | 39.5 |
+| `94347450` | 1 | 3.78 | 937 | 1.51 / 6.42 / 24.02 | 0 | 0.65 / 12.67 | 40.0 |
+| `94347450` | 4 | 4.84 | 937 | 1.57 / 7.52 / 25.20 | 1 | 0.66 / 13.60 | 40.0 |
+
+**Classes.** Each entry gives ticks / over 25 ms / total excess ms / p95 ms.
+Loads 3.30–4.79 on law 1 and 3.50–5.12 on law 4 apply to this and the decision
+table. S9 takes installs first and splits cut by topology change in any region.
+The last four rows regroup all held cuts and indents, including installs, by
+that same topology flag. Medians of separate totals need not add.
+
+| Class | Law 1 | Law 4 |
+| --- | --- | --- |
+| hold/cut edit | 905 / 512 / 11,987 / 98.00 | 855 / 487 / 7,500 / 57.73 |
+| hold/cut stable | 300 / 82 / 1,841 / 60.74 | 303 / 81 / 776 / 39.64 |
+| hold/free | 2,350 / 59 / 751 / 20.44 | 2,341 / 31 / 463 / 18.97 |
+| hold/indent | 1,490 / 297 / 6,488 / 44.56 | 1,565 / 332 / 6,884 / 50.66 |
+| hold/irrigate | 109 / 0 / 0 / 11.94 | 113 / 4 / 97 / 15.68 |
+| hold/still | 1,845 / 13 / 45 / 18.38 | 1,854 / 4 / 51 / 17.69 |
+| install | 325 / 162 / 5,240 / 103.15 | 293 / 132 / 2,841 / 70.71 |
+| none/cut edit | 1,414 / 363 / 2,597 / 36.65 | 1,409 / 363 / 2,338 / 35.33 |
+| none/cut stable | 316 / 24 / 106 / 27.44 | 305 / 22 / 101 / 27.44 |
+| none/free | 6,112 / 33 / 145 / 6.49 | 6,111 / 37 / 440 / 6.49 |
+| none/indent | 3,476 / 28 / 134 / 12.38 | 3,493 / 38 / 191 / 13.61 |
+| none/irrigate | 124 / 0 / 0 / 2.62 | 124 / 0 / 0 / 2.63 |
+| none/still | 12,920 / 32 / 111 / 3.92 | 12,920 / 42 / 260 / 4.17 |
+| total | 31,686 / 1,624 / 29,678 / 25.29 | 31,686 / 1,580 / 21,856 / 24.98 |
+| All hold/cut +edit | 961 / 568 / 14,602 / 106.52 | 878 / 510 / 8,262 / 58.77 |
+| All hold/cut -edit | 300 / 82 / 1,841 / 60.74 | 303 / 81 / 776 / 39.64 |
+| All hold/indent +edit | 346 / 109 / 3,319 / 79.85 | 340 / 101 / 1,505 / 49.98 |
+| All hold/indent -edit | 1,168 / 213 / 4,017 / 38.44 | 1,253 / 259 / 6,131 / 51.56 |
+
+| Gate | Law 1 | Law 4 | Decision |
+| --- | --- | --- | --- |
+| Every rolling window ≥39.6 ticks/s | 1/6 episodes | 1/6 | FAIL |
+| Whole-tick p95 ≤25 ms per episode | 5/6 | 5/6 | FAIL |
+| Hold + indent / cut without topology change, zero over budget | 213 / 82 | 259 / 81 | FAIL |
+| Hold + indent / cut with topology change, p95 ≤25 ms | 79.85 / 106.52 | 49.98 / 58.77 | FAIL |
+| Preserve all original digests, separate repeatable new baselines | 6/6 | 6/6 | PASS |
+| No accuracy regression | [original checks](simulator-qualification.md#s10-contact-qualification-december-16) | B1 and other regressions | FAIL |
+
+**What changed.** In `4c1647b9` at loads 4.37 / 4.00, ticks 4,300–4,800,
+only 26,187 of 498,169 right-hand candidates reaching the patch stage merged
+away (5.3%). Neither hand hit the row budget. Curved and interior support
+often stays pointwise. The retractor merged none. The changed motion and
+cut field produced *more* brain rows at the median, 873 → 1,086. Brain
+rounds fell from 3 / 8 to 2 / 6 (median / p95) and iterations from 49 / 206
+to 35 / 118. Dura solved on 215 → 232 ticks and rose from 9 / 18.3 rounds to
+12 / 19, with median iterations 190 → 308.5. These comparisons cannot isolate
+the predictor from a changed trajectory.
+
+Across all six at the class loads, 162 → 132 installs exceeded budget, with
+5,240 → 2,841 ms excess. For 288 → 269 dura installs, median / p95 rounds
+were 5 / 11 → 5 / 8. In the median-p95 runs, over-budget installs still spent
+a median 25.13 → 21.56 ms in Soft and 10.81 → 10.68 ms in Contact. CG
+dominated 121 revision 4 install overruns and 293 held indentation overruns.
+Cutting dominated 48 unedited held cut overruns. Reducing tool rows alone
+cannot pay for all three.
+
+**Temperature.** In separate audit passes on the last 100 ticks of
+`4c1647b9` (loads 3.61 / 3.20), the actual thermal writer into an empty
+scratch publication took 0.339 / 0.353 ms on law 1 and 0.347 / 0.360 ms
+on law 4 (p50 / p95), at median field sizes 30,967 and 31,078 cells.
+The whole native publish stage was 3.772 / 3.962 and 3.775 / 4.002 ms.
+The isolated measurement includes row assembly and replacement, excludes
+downstream delivery and runs outside the timed tick. It does not establish
+the savings from deltas. No publication path changed.
+
+**Baselines.** Every original SHA-256 matched the recorded final bytes on
+all three passes. The opt-in baselines in `expected-contact-4.json` also matched
+a separate two-worker, reversed-order replay with midpoint restore for each
+episode. The original expectations are untouched. `4c1647b9` resumes at world
+tick 4,469, so the override preserves its actual clock, deformation and history
+and switches future contact only. Tick labels above are relative to replay start.
+
+| Recording | Load 1 / 4 | Original | Contact 4 |
+| --- | --- | --- | --- |
+| `4c1647b9` | 4.37 / 4.00 | `93f1938e8ba7f29100bd2dc36eb643122e5591ac7ebc584576947ababc235756` | `3f124530ee51952b04a2a8eab965f1cb5578fb768a6744804b5db1edf1f4255d` |
+| `02d3d177` | 3.63 / 5.12 | `1e624a95ac47c8861fa4b5c9fb29a65f08460eea793c8ba786b2c793e9085378` | `846383ef5afa14c8be540ec19372561144df16040471619a3f3241f84d6322a7` |
+| `cea67453` | 4.79 / 4.69 | `1f0512dce9a7129230459a45dd807380621756152739d4c4cffa65adbcc1543e` | `d4c562b0af4cd99fbfd24320332f0cf51c7bb2f45135e5dae73ff6481abd15a1` |
+| `afa3872c` | 3.41 / 3.50 | `c2a73c18a9fb9a969cb0e1b8a33b47bd771122146cc57bb9eb091d148cf68481` | `a3e95e96f5ee0a78a7b9a5c64aa313cd7b28911e0cdc7887bec56eef50880298` |
+| `bda8d72f` | 3.30 / 4.13 | `3b1edce23661638714451bc9cb2b27ffb26bb2c97d065be03fb48d444c14452e` | `dd92b908b7c158b1762c501b59775b2676640596cacdf6e4c1324296ecfeae1d` |
+| `94347450` | 3.78 / 4.84 | `c7b0d883a4bf9c6ab773213d186faa3ec995c1bc68013d6a167bb1a1224002e8` | `689f14975fd95ef3b4751656b5a2545df4be0a2f72f58c525f0840d990d68f40` |
+
+The local `s10/` output under `testcases/outputs/sandbox-20261214/` has
+`speed-1/`, `speed-4/`, the matching `audit-*` data, `tables.py` (imports
+S9's classifier and windows), `stages.py` and `heat.py`. Options for a future
+unit are to integrate only the compressed part of a moving footprint with
+the same force and moment on the mesh, and to solve the dura's anatomy
+constraints separately in a coupled preconditioner. Test on identical
+prescribed paths first, including the blade stroke and force cap. Profile
+cutting and end-to-end thermal delivery independently.
 
 ##### Over-budget ticks, S9 (December 15)
 
