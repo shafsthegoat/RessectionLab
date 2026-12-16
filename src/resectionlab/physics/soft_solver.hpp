@@ -38,6 +38,7 @@
 
 #include "hex8.hpp"
 #include "pool.hpp"
+#include "math.hpp"
 
 namespace resectionlab::physics::softsolve {
 
@@ -54,6 +55,22 @@ struct Rank {
 };
 
 // The values of one tick's system (the topology is given to ``Solver::topology``).
+struct PressurePoint {
+    int piece = -1;
+    double w[8] = {};
+    Vec3 normal;
+    double k = 0., gap = 0.;
+};
+
+struct PatchInput {
+    const std::vector<PressurePoint>& points;
+    const std::vector<double>& rhs;
+    std::vector<double>& x;
+    std::vector<std::uint8_t>& active;
+    int& nodes;
+    std::function<void()> assemble;
+};
+
 struct Values {
     const std::vector<Mat24>* tangent = nullptr;  // full finite-strain element Hessians
     const std::vector<hex8::SpinTangent>* spin = nullptr;
@@ -99,7 +116,7 @@ public:
 
     // Assemble the operator and the preconditioner for ``values`` (kept by pointer until the next setup).
     // For later rounds of this tick only the ranks change.
-    void setup(const Values& values, Pool& pool, bool ranksOnly = false);
+    void setup(const Values& values, Pool& pool, bool ranksOnly = false, PatchInput* patch = nullptr);
     // y = A x (all dofs, fixed ones included as given).
     void apply(const std::vector<double>& x, std::vector<double>& y, Pool& pool) const;
     // Solve A x = b on the free dofs, x holding the initial guess and the fixed values; ``history`` holds recent

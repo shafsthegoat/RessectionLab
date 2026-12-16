@@ -560,6 +560,7 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
         if (r.contains("provenanceJson")) g.provenanceJson = r["provenanceJson"].cast<std::string>();
         soft.regions.push_back(std::move(g));
     }
+    if (d.contains("contactRevision")) soft.contactRevision = d["contactRevision"].cast<std::uint32_t>();
     if (d.contains("solverRevision")) soft.solverRevision = d["solverRevision"].cast<std::uint32_t>();
     if (d.contains("pialVertices") && !d["pialVertices"].is_none()) {
         auto v = py::array_t<std::uint32_t, py::array::c_style | py::array::forcecast>::ensure(d["pialVertices"]);
@@ -1380,6 +1381,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["contactRounds"] = p.contactRounds;
                 d["lawRevision"] = p.lawRevision;
                 d["solverRevision"] = p.solverRevision;
+                d["contactRevision"] = p.contactRevision;
                 d["maxElements"] = p.maxElements;
                 d["workers"] = p.workers;
                 d["permuteTasks"] = p.permuteTasks;
@@ -1394,6 +1396,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "tolerance") p.tolerance = item.second.cast<double>();
                     else if (key == "maxIterations") p.maxIterations = item.second.cast<std::int32_t>();
                     else if (key == "lawRevision") p.lawRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "contactRevision" && item.second.cast<std::uint32_t>() == p.contactRevision) continue;
                     else if (key == "solverRevision") p.solverRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
                     else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
@@ -1552,6 +1555,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["anatomyMs"] = r.anatomyMs;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
                 d["contactForces"] = r.contactForces; d["activeContacts"] = r.activeContacts;
+                d["pressureNodes"] = r.pressureNodes;
                 d["levels"] = r.levels; d["historyUsed"] = r.historyUsed; d["initialResidual"] = r.initialResidual;
                 py::dict ms;
                 ms["topology"] = r.topologyMs; ms["setup"] = r.setupMs; ms["project"] = r.projectMs; ms["cg"] = r.cgMs;
@@ -1652,6 +1656,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["stiffToleranceMm"] = p.stiffToleranceMm; d["rowMarginMm"] = p.rowMarginMm;
                 d["searchMarginMm"] = p.searchMarginMm; d["penaltyCoefficient"] = p.penaltyCoefficient;
                 d["lawRevision"] = p.lawRevision;
+                if (p.lawRevision == 4) d["surfaceRevision"] = p.surfaceRevision;
                 d["rowBudget"] = p.rowBudget; d["autoRegion"] = p.autoRegion;
                 d["regionHalfMm"] = vec_tuple(p.regionHalfMm); d["recentreMm"] = p.recentreMm;
                 d["planeToleranceMm"] = p.planeToleranceMm;
@@ -1666,6 +1671,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "searchMarginMm") p.searchMarginMm = item.second.cast<double>();
                     else if (key == "penaltyCoefficient") p.penaltyCoefficient = item.second.cast<double>();
                     else if (key == "lawRevision") p.lawRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "surfaceRevision" && item.second.cast<std::uint32_t>() == p.surfaceRevision) continue;
                     else if (key == "rowBudget") p.rowBudget = item.second.cast<std::int64_t>();
                     else if (key == "autoRegion") p.autoRegion = item.second.cast<bool>();
                     else if (key == "regionHalfMm") p.regionHalfMm = vec_of(item.second, "region half widths");
@@ -1673,6 +1679,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "planeToleranceMm") p.planeToleranceMm = item.second.cast<double>();
                     else throw py::value_error("PHYSICS_CONTACT_INVALID: unknown parameter " + key);
                 }
+                if ((c.parameters().lawRevision == 4) != (p.lawRevision == 4))
+                    throw py::value_error("use World.set_contact_revision to change the mesh contact law");
                 c.set_parameters(p);
             })
             .def("hand", [vec_tuple](const Contact& c, const std::string& slot) {
@@ -1727,6 +1735,38 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["world"] = world; d["normal"] = normal; d["cell"] = cells; d["slot"] = slots;
                 return d;
             }, py::arg("region") = 0);
+        world_class.def("soft_penetration_mm", [](const World& w) {
+            const auto* soft = w.find<Soft>();
+            if (!soft) throw py::value_error("no soft family");
+            return soft->tool_penetration(w);
+        });
+        // Independent diagnostic, outside the tick. Time the actual thermal writer
+        // against an empty publication without disturbing the stream's state.
+        world_class.def("time_temperature_publication", [](const World& w) {
+            const auto* cutting = w.find<Cutting>();
+            if (!cutting) throw py::value_error("no cutting family");
+            Publication scratch;
+            const auto& thermal = cutting->thermal();
+            const auto start = std::chrono::steady_clock::now();
+            thermal.publish(w.scene(), scratch, w.clock().ticks);
+            const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+            return py::make_tuple(thermal.cells.size(), ms.count());
+        });
+        // Change both archive declarations together, also on a restored zero-tick recording.
+        world_class.def("set_contact_revision", [](World& w, std::uint32_t revision, std::uint32_t surface) {
+            auto* contact = w.find<Contact>();
+            auto* soft = w.find<Soft>();
+            if (!contact) throw py::value_error("no contact family");
+            auto p = contact->parameters();
+            p.lawRevision = revision;
+            p.surfaceRevision = surface;
+            contact->set_parameters(p);
+            if (soft) {
+                auto q = soft->parameters();
+                q.contactRevision = revision == 4 ? 4 : 1;
+                soft->set_parameters(q);
+            }
+        }, py::arg("revision"), py::arg("surface") = 1);
         world_class.def_property_readonly("contact", [](World& w) { return w.find<Contact>(); },
                                           py::return_value_policy::reference_internal);
         // Unit P2b: the cutting family (cutting.hpp).

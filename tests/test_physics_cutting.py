@@ -175,7 +175,7 @@ def scalpel_pose(alpha, forward=(1., 0., 0.), outward=(0., 0., 1.)):
     return (tilt * base).as_quat().tolist()
 
 
-def b2_run(numbers, force, how, *, rate=1., length=20.):
+def b2_run(numbers, force, how, *, rate=1., length=20., contact_revision=1):
     """One B2 stroke: the normal force held constant (the command ``force / k`` below the tool each tick) while the
     command moves along the coupon at the declared slow rate. ``how``: 30 or 45 (the scalpel drawn along its plane at
     that angle to the surface) or 'wedge' (the manifest's literal 5 mm wedge across the width, its plane normal to the
@@ -186,6 +186,8 @@ def b2_run(numbers, force, how, *, rate=1., length=20.):
     else:
         tool, q = scalpel_entry(), scalpel_pose(how)
     world = native.World(coupon_scene(numbers, tools=[tool]), hands(right=('scalpel', (1., 5., 2.6), q)))
+    if contact_revision == 4:
+        world.set_contact_revision(4)
     x0, along, law = 1., [], 0.
     for i in range(int(length / rate * world.rate_hz)):
         p = np.asarray(world.contact.hand('right')['position'])
@@ -202,7 +204,7 @@ def b2_run(numbers, force, how, *, rate=1., length=20.):
 B2_FORCES = (.1, .5, 1., 2., 5.)
 
 
-def test_b2_two_interpretations_two_scalp_toughness_values():
+def test_b2_two_interpretations_two_scalp_toughness_values(contact_revision=1):
     """B2 as frozen, read with the real instrument (a: the scalpel drawn along its plane at 30 and 45 degrees) and
     literally (b: the 5 mm wedge across the width). The bone coupon (Gc 3.4 N/mm, cranial hardness 413 MPa) is never
     cut through; the soft controls are reported per force for the blade-cutting (2.79) and tearing-mode (17 N/mm)
@@ -216,7 +218,7 @@ def test_b2_two_interpretations_two_scalp_toughness_values():
         for name, numbers in classes:
             forces = B2_FORCES if name != 'brain' else (.1, 5.)
             for f in forces:
-                r = b2_run(numbers, f, how)
+                r = b2_run(numbers, f, how, contact_revision=contact_revision)
                 table[how, name, f] = r
                 print(f'[P2b2 B2 {how}] {name:12s} {f:4.1f} N: kerf {r["depth"]:.2f} mm through {r["through"]}; '
                       f'travel {r["travel"]:.1f} mm, force along the stroke {r["along"]:.2f} N; law work '
@@ -322,12 +324,14 @@ def b1_cut(world, y):
     return removed
 
 
-def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothing():
+def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothing(contact_revision=1):
     case = CASES['B1']
     E = case['material']['E_Pa']
     ref = case['reference']['values']
     limit = case['tolerance']['severed_transmission_percent_max'] / 100.
     world = native.World(b1_scene(E), hands(right=('blade', (7., 1., 30.), ACROSS)))
+    if contact_revision == 4:
+        world.set_contact_revision(4)
     world.contact.set_parameters({'autoRegion': False})
     world.soft.set_parameters({'maxElements': 20000})
     world.soft.declare('strip', (7., 3., 1.), (8., 4., 2.))

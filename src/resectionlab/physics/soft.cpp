@@ -14,6 +14,8 @@
 
 #include "archive.hpp"
 #include "attach.hpp"
+#include "contact.hpp"
+#include "grasp.hpp"
 #include "pool.hpp"
 #include "soft_solver.hpp"
 
@@ -2097,24 +2099,28 @@ struct Soft::Impl {
                     rk.k = holds[h].stiffness;
                     ranks.push_back(rk);
                 }
-                for (std::size_t c = 0; c < R.contacts.size(); ++c) {
-                    if (!S.contactActive[c]) continue;
-                    const auto& e = S.contactEmb[c];
-                    const auto& row = R.contacts[c];
-                    const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-                    if (!ogden) for (int k = 0; k < 8; ++k) {
-                        const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
-                        const double s = -row.stiffness * row.gap * e.w[k];
-                        b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
+                const auto assemblePressure = [&] {
+                    for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                        if (!S.contactActive[c]) continue;
+                        const auto& e = S.contactEmb[c];
+                        const auto& row = R.contacts[c];
+                        const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+                        if (!ogden) for (int k = 0; k < 8; ++k) {
+                            const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
+                            const double s = -row.stiffness * row.gap * e.w[k];
+                            b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
+                        }
+                        softsolve::Rank rk;
+                        rk.piece = e.piece;
+                        for (int k = 0; k < 8; ++k) rk.w[k] = e.w[k];
+                        rk.k = row.stiffness;
+                        rk.directional = true;
+                        rk.n[0] = row.normal.x; rk.n[1] = row.normal.y; rk.n[2] = row.normal.z;
+                        ranks.push_back(rk);
                     }
-                    softsolve::Rank rk;
-                    rk.piece = e.piece;
-                    for (int k = 0; k < 8; ++k) rk.w[k] = e.w[k];
-                    rk.k = row.stiffness;
-                    rk.directional = true;
-                    rk.n[0] = row.normal.x; rk.n[1] = row.normal.y; rk.n[2] = row.normal.z;
-                    ranks.push_back(rk);
-                }
+                };
+                const bool project = params.contactRevision == 4 && !ogden && !round && !R.contacts.empty();
+                if (!project) assemblePressure();
                 const double tSetup = now_ms();
                 softsolve::Values values;
                 if (ogden) {
@@ -2147,7 +2153,23 @@ struct Soft::Impl {
                         std::all_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] == 0.; }))
                         values.floating.push_back(&nodes);
                 }
-                R.solver->setup(values, *pool, round > 0 && !fullRounds && !fullRebuild);
+                if (project) {
+                    // Only anchored patches: a free fragment must keep its rigid modes.
+                    std::vector<softsolve::PressurePoint> points(R.contacts.size());
+                    for (std::size_t c = 0; c < points.size(); ++c) {
+                        const auto& e = S.contactEmb[c];
+                        if (e.piece < 0 || !supported[R.component[R.pieces[e.piece].nodes[0]]]) continue;
+                        const auto& row = R.contacts[c];
+                        auto& q = points[c];
+                        q.piece = e.piece;
+                        std::copy_n(e.w, 8, q.w);
+                        q.k = row.stiffness;
+                        q.gap = row.gap;
+                        q.normal = row.normal;
+                    }
+                    softsolve::PatchInput input{points, rhs, x, S.contactActive, rep.pressureNodes, assemblePressure};
+                    R.solver->setup(values, *pool, false, &input);
+                } else R.solver->setup(values, *pool, round > 0 && !fullRounds && !fullRebuild);
                 rep.setupMs += now_ms() - tSetup;
                 // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
                 std::vector<const std::vector<double>*> history;
@@ -2196,7 +2218,10 @@ struct Soft::Impl {
                 const auto from = round >= predictors ? x : std::vector<double>{};
                 // Inexact Newton: solve for an increment, forcing term falls
                 // with the residual. The final nonlinear gate stays at tolerance.
-                double tol = params.tolerance;
+                // A patch gathers several stiff samples at one centroid. Retain an
+                // extra digit in the linear residual for these more concentrated loads.
+                double tol = params.contactRevision == 4 && !R.contacts.empty()
+                                 ? std::min(params.tolerance, 1e-9) : params.tolerance;
                 if (ogden) {
                     delta.assign(x.size(), 0.);
                     tol = std::max(params.tolerance, std::min(rep.residual, .1));
@@ -2999,6 +3024,7 @@ struct Soft::Impl {
 void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_t>& labels,
                       const std::vector<std::uint16_t>& declared) {
     (void)labels;
+    if (soft.contactRevision != 1 && soft.contactRevision != 4) invalid("contact revision");
     if (soft.solverRevision < 1 || soft.solverRevision > 2) invalid("solver revision");
     if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
         invalid("solver revision 2 is declared for the linear law only");
@@ -3095,6 +3121,10 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
             w.u32(bits);
         }
     }
+    if (soft.contactRevision != 1) {
+        w.str("contactRevision");
+        w.u32(soft.contactRevision);
+    }
     if (soft.solverRevision != 1) {   // S8: only a declared revision enters the digest
         w.str("solverRevision");
         w.u32(soft.solverRevision);
@@ -3136,6 +3166,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->doubleCycle2 = names.find(",soft-solver2-double-cycle,") != std::string::npos;
     }
     params_.solverRevision = input->solverRevision;
+    params_.contactRevision = input->contactRevision;
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
         impl_->delayMs = std::clamp(std::atoi(delay), 0, 10000);
     const auto& affine = scene_->affine();
@@ -3234,13 +3265,14 @@ const SoftRegionInput& Soft::region_input(int region) const { return *region_at(
 
 void Soft::set_parameters(const SoftParameters& p) {
     if (p.lawRevision < 1 || p.lawRevision > 4) invalid("law revision");
+    if (p.contactRevision != 1 && p.contactRevision != 4) invalid("contact revision");
     if (p.solverRevision < 1 || p.solverRevision > 2 || (nonlinear_ && p.solverRevision != 1)) invalid("solver revision");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
     if ((p.lawRevision >= 4) != (params_.lawRevision >= 4)) Impl::layer_labels(impl_->regions, p.lawRevision >= 4);
     // A rest state is a fixed point of either solver revision: changing only the solver keeps it.
-    if (p.lawRevision != params_.lawRevision)
+    if (p.lawRevision != params_.lawRevision || p.contactRevision != params_.contactRevision)
         for (auto& R : impl_->regions) R.atRest = R.restHeld = R.restAdopt = false;
     if (params_.maxElements != p.maxElements)
         for (auto& R : impl_->regions) R.pending = {};
@@ -3688,6 +3720,76 @@ void Soft::restored(World&) {
     }
 }
 
+// The point of application must move with the mesh during the solve.
+Vec3 Soft::contact_position(int region, std::size_t index) const {
+    const auto& R = region_at(impl_->regions, region);
+    const auto x = R.contacts.at(index).rest;
+    return x + impl_->displacement(R, impl_->embed(R, x));
+}
+
+// The connected Hex8 piece and the corner with greatest shape weight.
+std::pair<int, int> Soft::contact_support(int region, Vec3 rest) const {
+    const auto& R = region_at(impl_->regions, region);
+    const auto e = impl_->embed(R, rest);
+    if (e.piece < 0) return {-1, -1};
+    return {e.piece, R.pieces[e.piece].nodes[std::max_element(e.w, e.w + 8) - e.w]};
+}
+
+// Inspect the retained material after cutting and detachment. A deformed Hex8 point is a
+// convex combination of its corners, so the enclosing ball is a conservative broad phase.
+// This audit runs only on explicit request, outside the tick and the replay timings.
+double Soft::tool_penetration(const World& world) const {
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& contact = *world.find<Contact>();
+    std::vector<ToolSolid> tools;
+    const auto add = [&](const ToolShape& shape, const Pose& pose, double aperture) {
+        auto solids = tool_solids(shape, pose, aperture);
+        tools.insert(tools.end(), solids.begin(), solids.end());
+    };
+    for (int slot : {LEFT, RIGHT}) {
+        const auto& h = world.hands().hand[slot];
+        if (contact.hand(slot).tracking) {
+            const auto& shape = world.tool_shape(slot);
+            add(shape, contact.hand(slot).actual, h.aperture(shape));
+        }
+    }
+    if (const auto* grasp = world.find<Grasp>())
+        for (const auto& p : grasp->placed()) if (!p.attached)
+            add(scene_->instrument(p.instrument)->shape, p.pose, p.aperture);
+    double deepest = 0.;
+    if (tools.empty()) return deepest;
+    std::vector<const ToolSolid*> near;
+    for (const auto& R : impl_->regions) for (const auto& piece : R.pieces) {
+        Vec3 corners[8], centre;
+        for (int i = 0; i < 8; ++i) {
+            const auto n = piece.nodes[i];
+            corners[i] = R.nodeRest[n] + Vec3{R.u[3*n], R.u[3*n+1], R.u[3*n+2]};
+            centre = centre + .125 * corners[i];
+        }
+        double radius = 0.;
+        for (auto x : corners) radius = std::max(radius, norm(x - centre));
+        near.clear();
+        for (const auto& tool : tools)
+            if (clearance(tool, centre, nullptr) < radius - deepest) near.push_back(&tool);
+        if (near.empty()) continue;
+        const auto e = impl_->eijk(R, piece.gid);
+        for (int i = 0; i < R.m*R.m*R.m; ++i) {
+            if (!Impl::bit(piece.bits, i)) continue;
+            const int x = i/(R.m*R.m), y = i/R.m%R.m, z = i%R.m;
+            const auto cell = impl_->sample_cell(R, e, x, y, z);
+            const int sub = (x%4)*16 + (y%4)*4 + z%4;
+            if (grid.owner(cell) || !(grid.mask(cell) >> sub & 1u)) continue;
+            const double t[] = {(x+.5)/R.m, (y+.5)/R.m, (z+.5)/R.m};
+            double w[8];
+            hex8::corner_weights(t, w);
+            Vec3 p;
+            for (int a = 0; a < 8; ++a) p = p + w[a] * corners[a];
+            for (const auto* tool : near) deepest = std::max(deepest, -clearance(*tool, p, nullptr));
+        }
+    }
+    return deepest;
+}
+
 std::vector<Vec3> Soft::displacement_at(int region, const std::vector<Vec3>& rest) const {
     const auto& R = region_at(impl_->regions, region);
     std::vector<Vec3> out;
@@ -4008,6 +4110,7 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
 void Soft::save(Writer& w) const {
     if (version() >= 10) w.u32(params_.lawRevision);
     if (version() >= 12) w.u32(params_.solverRevision);
+    if (version() >= 13) w.u32(params_.contactRevision);
     w.f64(params_.tolerance);
     w.u32(static_cast<std::uint32_t>(params_.maxIterations));
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
@@ -4106,11 +4209,16 @@ void Soft::load(Reader& r, std::uint32_t version) {
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
     params.lawRevision = version >= 10 ? r.u32() : 1;
-    if ((version == 11) != nonlinear_ ||
+    if ((version < 13 && (version == 11) != nonlinear_) ||
         (version >= 10 && (params.lawRevision < (nonlinear_ || version >= 12 ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
     params.solverRevision = version >= 12 ? r.u32() : 1;
-    if (params.solverRevision != (version >= 12 ? 2u : 1u)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");
+    if (version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
+                     : params.solverRevision != 1 && (nonlinear_ || params.solverRevision != 2))
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");
+    params.contactRevision = version >= 13 ? r.u32() : 1;
+    if (version >= 13 && params.contactRevision != 4)
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft contact revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
     params.contactRounds = static_cast<std::int32_t>(r.u32());

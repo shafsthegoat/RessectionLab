@@ -1150,9 +1150,9 @@ RESTORE_WINDOWS = [
 ]
 
 
-@pytest.mark.parametrize('solver', [1, 2])
+@pytest.mark.parametrize('solver,contact', [(1, 1), (2, 1), (1, 4)])
 @pytest.mark.parametrize('window', RESTORE_WINDOWS, ids=['cut', 'app', 'hold'])
-def test_restore_at_every_tick_of_a_recorded_session(window, solver):
+def test_restore_at_every_tick_of_a_recorded_session(window, solver, contact):
     """Each tick of the window taken three ways from the same archive: straight on; after restoring the world from its
     own snapshot; and after a discarded tick and a restore (a rollback). Every tick's archive is identical."""
     import pickle
@@ -1170,6 +1170,8 @@ def test_restore_at_every_tick_of_a_recorded_session(window, solver):
         w = native.World(scene, meta['hands'], float(meta['rateHz']))
         w.restore((recording / 'baseline.bin').read_bytes())
         w.soft.set_parameters({'solverRevision': solver})
+        if contact == 4:
+            w.set_contact_revision(contact)
         return w
 
     worlds = [world(), world(), world()]

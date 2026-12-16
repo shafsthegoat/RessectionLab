@@ -116,6 +116,7 @@ constexpr const char* FIELD_DEFORMATION = "deformation";
 
 struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
+    std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
@@ -195,6 +196,7 @@ struct RegionReport {
     std::vector<Reaction> holds, loads, dirichlet;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;
+    int pressureNodes = 0;   // distinct free nodes in the revision 4 contact patches
     // The solver (U2b): multigrid levels, warm-start vectors used, the relative residual after the warm start, and
     // wall times (ms) of the topology build, the operator and preconditioner setup, the warm start and the CG.
     std::int32_t levels = 0, historyUsed = 0;
@@ -219,13 +221,14 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 12;  // 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 13;  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
 
     std::string name() const override { return "soft"; }
     std::uint32_t version() const override {
+        if (params_.contactRevision == 4) return 13;
         return nonlinear_ ? 11 : params_.solverRevision >= 2 ? 12 : (params_.lawRevision == 1 ? 9 : 10);
     }
     void save(Writer& w) const override;
@@ -275,6 +278,10 @@ public:
 
     // --- queries (rest frame in, RAS mm out; bring the topology up to date with the grid first) ---
     void sync(World& world);
+    Vec3 contact_position(int region, std::size_t index) const;
+    std::pair<int, int> contact_support(int region, Vec3 rest) const;
+    // Read-only post-step audit, independent of the contact candidate list.
+    double tool_penetration(const World& world) const;
     std::vector<Vec3> displacement_at(int region, const std::vector<Vec3>& rest) const;   // zero outside
     std::vector<Vec3> velocity_at(int region, const std::vector<Vec3>& rest) const;       // mm/s, zero outside
     std::vector<Vec3> deformed(int region, const std::vector<Vec3>& rest) const;

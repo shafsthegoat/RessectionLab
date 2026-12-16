@@ -45,6 +45,7 @@ OUT = ROOT / 'testcases/outputs/sandbox-20261214/q1'
 WORKERS = 2
 BRAIN_LAW = 'linear-corotational'
 PROBE_CONTACT_REVISION = 3
+MESH_CONTACT = False
 PROGRESS = False
 T0 = time.time()
 PASS, FAIL, NM, NR, NG = 'PASS', 'FAIL', 'NOT MEASURED', 'NOT RUN', 'NOT GATEABLE'
@@ -700,6 +701,13 @@ def layer_series(young, compression, *, restore=False):
             **{k: a[k] for k in ('layerRows', 'layerIterations', 'layerPenetrationMm', 'layerResidualMm')}}
 
 
+def select_probe_contact(world):
+    if MESH_CONTACT:
+        world.set_contact_revision(4, 3)
+    else:
+        world.contact.set_parameters({'lawRevision': PROBE_CONTACT_REVISION})
+
+
 def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, region_half=None, declare=None,
                 pin=None, regions=(), interface=None):
     """Advance the probe's command straight down at ``speed`` mm/s from ``start`` mm above the surface to ``depth``
@@ -709,7 +717,7 @@ def drive_probe(scene, *, speed, depth, rate=40., start=1., retract=False, regio
     nat = native()
     world = nat.World(scene, C.hands(right=('probe', (0., 0., start))), rate)
     world.soft.set_parameters({'workers': WORKERS, 'maxElements': 60000, 'lawRevision': 4 if interface is not None else 3})
-    world.contact.set_parameters({'lawRevision': PROBE_CONTACT_REVISION})
+    select_probe_contact(world)
     if region_half is None:
         world.contact.set_parameters({'autoRegion': False})
     else:
@@ -1143,8 +1151,8 @@ def indentation_block(fast=False):
         top = 32.  # the face quadrature integrates on exposed faces, half a sample above Q1's centres
         centre = np.array([24., 24., top])
         world = nat.World(scene, C.hands(right=('tool', centre + [0., 0., 1.])))
-        world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient,
-                                      'lawRevision': PROBE_CONTACT_REVISION})
+        select_probe_contact(world)
+        world.contact.set_parameters({'autoRegion': False, 'penaltyCoefficient': coefficient})
         world.soft.set_parameters({'maxElements': 40000, 'workers': WORKERS, 'lawRevision': 2})
         world.soft.declare('brain', centre, (half, half, half))
         C.place(world, 'right', centre - [0., 0., d])
@@ -1207,7 +1215,7 @@ def indentation_block(fast=False):
                 f'{to:g} mm {"PASS" if all(v) else "FAIL"}' for to, v in sorted(passing.items(), reverse=True)),
             'resolution': {'softLawRevision': 2, 'contactLawRevision': PROBE_CONTACT_REVISION,
                            'punchRadius_mm': a, 'activeBoxHalf_mm': half, 'dt_s': 1 / 40., 'penaltyCoefficient': 25.,
-                           'solverTolerance': 1e-8, 'quasiStatic': 'elastic law without Prony: dt does not enter'},
+                           'solverTolerance': 1e-9 if MESH_CONTACT else 1e-8, 'quasiStatic': 'elastic law without Prony: dt does not enter'},
             'gate': f'<= {limit} % change h -> h/2', 'value': max(c['changePercent'] for c in changes)}
 
 
@@ -1276,6 +1284,8 @@ def bridge_run(spacing, rate, *, strain=.02, clamped=False, precut_only=False):
     case = CASES['B1']
     scene = cut.b1_scene(case['material']['E_Pa'], spacing=spacing)
     world = native().World(scene, cut.hands(right=('blade', (7., 1., 30.), cut.ACROSS)), rate)
+    if MESH_CONTACT:
+        world.set_contact_revision(4)
     world.contact.set_parameters({'autoRegion': False})
     soft = world.soft
     soft.set_parameters({'maxElements': 60000, 'workers': WORKERS, 'lawRevision': 4})
@@ -1327,6 +1337,8 @@ def free_bar(strain, spacing):
     soft = {'regions': [{'name': 'strip', 'labels': [1], 'youngPa': [E], 'poissonRatio': .495, 'prony': [],
                          'cellsPerElement': 1, 'slidingLabels': [], 'tensileTearStrain': 0.}]}
     world = nat.World(nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], EMPTY_GRID, soft))
+    if MESH_CONTACT:
+        world.set_contact_revision(4)
     s = world.soft
     s.declare('strip', (5., 1., 1.), (6., 2., 2.))
     for row, x, u in ((1, 0., 0.), (2, 10., 10. * strain)):
@@ -1342,7 +1354,7 @@ def b_cases(fast=False):
     out = []
     case = CASES['B1']
     t0 = time.time()
-    ok, text, why = unit(CUT.test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothing)
+    ok, text, why = unit(CUT.test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothing, 4 if MESH_CONTACT else 1)
     study = {f'strain {strain:g}, h {h:g} mm': bridge_run(h, 40, strain=strain, precut_only=True)
              for strain in (.002, .01, .02) for h in (.5, .25)}
     study['fully clamped, strain 0.02, h 0.5 mm'] = bridge_run(.5, 40, clamped=True, precut_only=True)
@@ -1375,7 +1387,7 @@ def b_cases(fast=False):
                       dispersion='none (analytic)', seconds=round(time.time() - t0, 1), converged=converged))
     # B2: the unit's two interpretations and two scalp toughness values (gate lines printed by the unit).
     t0 = time.time()
-    ok, text, why = unit(CUT.test_b2_two_interpretations_two_scalp_toughness_values)
+    ok, text, why = unit(CUT.test_b2_two_interpretations_two_scalp_toughness_values, 4 if MESH_CONTACT else 1)
     gates_b2 = re.findall(r'\[P2b2 B2 gate\] (\S+) (.+?): (.+?) (PASS|FAIL)', text)
     rows = [{'interpretation': g[0], 'subject': g[1], 'check': g[2], 'status': g[3]} for g in gates_b2]
     refine = {}
@@ -1424,6 +1436,8 @@ def b2_key(*, rate=40., spacing=1.):
         tool, q = CUT.scalpel_entry(), CUT.scalpel_pose(45)
         world = nat.World(CUT.coupon_scene(numbers, tools=[tool], spacing=spacing), CUT.hands(right=('scalpel', (1., 5., 2.6), q)),
                           rate)
+        if MESH_CONTACT:
+            world.set_contact_revision(4)
         for i in range(int(20. * world.rate_hz)):
             p = np.asarray(world.contact.hand('right')['position'])
             CUT.drive(world, 'right', (1. + (i + 1) / world.rate_hz, 5., p[2] - 5. / CUT.K_DRIVE))
@@ -1704,16 +1718,22 @@ def main(argv=None):
                         help='assemble results.json / results.md from the per-selection files in --out (newest wins)')
     parser.add_argument('--progress', action='store_true', help='print probe progress to stderr')
     parser.add_argument('--calibration', action='store_true', help='also the labelled A1a calibration line')
+    parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
+                        help='Q2 probe surface (3) or mesh pressure on each original fixture surface (4)')
     parser.add_argument('--brain-law', choices=('linear-corotational', 'ogden-1', 'both'), default='linear-corotational')
     args = parser.parse_args(argv)
-    global PROGRESS, BRAIN_LAW
+    global PROGRESS, BRAIN_LAW, PROBE_CONTACT_REVISION, MESH_CONTACT
+    PROBE_CONTACT_REVISION = args.contact_revision
+    MESH_CONTACT = PROBE_CONTACT_REVISION == 4
     if args.brain_law == 'both':
         if not args.cases:
             parser.error('select cases to compare')
-        return [main(['--brain-law', law, '--cases', args.cases, '--out', args.out] +
+        return [main(['--contact-revision', str(args.contact_revision), '--brain-law', law, '--cases', args.cases, '--out', args.out] +
                      (['--fast'] if args.fast else []) + (['--progress'] if args.progress else []))
                 for law in ('linear-corotational', 'ogden-1')]
     BRAIN_LAW = args.brain_law
+    if MESH_CONTACT:
+        args.out = str(Path(args.out) / 'contact-4')
     if BRAIN_LAW == 'ogden-1':
         args.out = str(Path(args.out) / 'ogden-1')
         if not args.merge and not args.cases:
@@ -1732,7 +1752,8 @@ def main(argv=None):
     payload = {'schema': 'resectionlab.physics-reference-results.v1', 'manifest': str(MANIFEST_PATH.relative_to(ROOT)),
                'manifestFrozen': MANIFEST['frozen'], 'build': (physics_world.receipt() or {}).get('binarySha256'),
                'staleSources': stale_sources(),
-               'brainLaw': BRAIN_LAW, 'fast': args.fast, 'gates': gates(), 'results': results}
+               'brainLaw': BRAIN_LAW, 'probeContactRevision': PROBE_CONTACT_REVISION,
+               'cuttingContactRevision': 4 if MESH_CONTACT else 1, 'fast': args.fast, 'gates': gates(), 'results': results}
     if BRAIN_LAW == 'linear-corotational' and (args.calibration or (keys is None and not args.fast)):
         payload['a1Calibration'] = a1_calibration()
     out = Path(args.out)

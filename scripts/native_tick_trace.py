@@ -41,7 +41,8 @@ from that snapshot; ``--repeat N`` replays N times and reports the per-statistic
 
 For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` selects soft revision 2, revision 2
 with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8) declares the soft family's solver
-revision 2 (contact rounds decided by inexact solves) on the recorded baseline. Each override also runs with a different worker count,
+revision 2 (contact rounds decided by inexact solves) on the recorded baseline. ``contact-4`` (S10) integrates
+pressure over the nodes supporting the recorded surface (1 or 3). Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
 
@@ -365,10 +366,14 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'contact-4'):
         raise ValueError('unknown law override')
     if original.ticks:
         raise ValueError('law override requires a zero-tick recording')
+    if override == 'contact-4':
+        # Keep the recording's sampling surface. S10 changes how the mesh balances its pressure.
+        original.set_contact_revision(4, original.contact.parameters()['lawRevision'])
+        return None, original.snapshot()
     if override == 'solver-2':
         original.soft.set_parameters({'solverRevision': 2})
         return None, original.snapshot()
@@ -418,7 +423,7 @@ def override_start(original, inputs, meta, override):
     return scene, world.snapshot()
 
 
-def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None):
+def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False):
     """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
     import pickle
     import time
@@ -485,6 +490,11 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         cutting = last_goal is not None and revision - last_goal < rate
         row = {'tick': revision + 1, 'phase': 'cut' if cutting else 'idle', 'ms': ms,
                'removed': sum(int(o.get('removedSubSamples') or 0) for o in result.get('outcomes', ()))}
+        if audit and world.soft is not None:
+            row['softPenetrationMm'] = world.soft_penetration_mm()
+            if world.cutting is not None:
+                row['warmCells'], row['temperaturePublicationMs'] = world.time_temperature_publication()
+            row['stiffPenetrationMm'] = max(world.contact.hand(s)['deepestStiffMm'] for s in ('left', 'right'))
         if detail:
             row['situation'], row['hands'] = situation(world, row['removed'])
         if detail and world.soft is not None:
@@ -501,6 +511,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                              'iterations': rep['totalIterations'], 'roundIterations': rep['roundIterations'],
                              'levels': rep['levels'], 'historyUsed': rep['historyUsed'],
                              'initialResidual': rep['initialResidual'], 'elements': rep['elements'],
+                             'pressureNodes': rep.get('pressureNodes', 0),
                              'pieces': rep['pieces'], 'nodes': rep['nodes'], 'activeContacts': rep['activeContacts'],
                              'contactRows': len(rep['contactForces']), 'anatomyRows': rep['anatomyRows'],
                              'anatomyActive': rep['anatomyActive'], 'topologyChanged': rep['topologyChanged'],
@@ -578,13 +589,13 @@ def summarize_replay(ticks):
     return out
 
 
-def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None):
+def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None, audit=False):
     from resectionlab import physics_world
     build = (physics_world.receipt() or {}).get('binarySha256')
     runs = []
     digest_expected, sections_expected, source = expected_final(recording, override)
     for _ in range(max(1, repeat)):
-        ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override)
+        ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override, audit=audit)
         sections = archive_sections(final)
         ok, differing, extra = compare_sections(sections_expected, sections)
         runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks), 'sections': sections,
@@ -654,6 +665,10 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     chosen = runs[order[len(order) // 2]]
     report['summary'] = chosen['summary']
     report['perTick'] = chosen['ticks']
+    if len(runs) > 1:
+        # Preserve complete timing series for medians of nonlinear statistics
+        # such as the worst rolling window and excess by situation.
+        report['tickMsByRun'] = [[t['ms']['tickMs'] for t in r['ticks']] for r in runs]
     return report
 
 
@@ -674,7 +689,9 @@ def main(argv=None):
     parser.add_argument('--restore-at', type=int, default=None,
                         help='--replay: snapshot after this tick and continue in a fresh world restored from it')
     parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2'),
+    parser.add_argument('--audit-penetration', action='store_true',
+                        help='--replay: measure retained soft sample overlap after every tick, outside timing')
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'contact-4'),
                         help='replay the zero-tick start under a different law, check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,
@@ -683,7 +700,8 @@ def main(argv=None):
                              'one, and require it from then on')
     args = parser.parse_args(argv)
     if args.replay:
-        report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline, args.law_override)
+        report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline, args.law_override,
+                            args.audit_penetration)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
         print(json.dumps({k: report[k] for k in ('matches', 'lawOverride', 'determinism', 'exactDigest', 'differingSections', 'extraSections',

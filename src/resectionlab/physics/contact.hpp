@@ -29,6 +29,8 @@
 // Revision 2 integrates over exposed sub-cell faces at their physical centres, with their own areas.
 // A face perpendicular to the solid axis uses small-sliding normal projection onto the distal profile.
 // Oblique faces keep closest-point sliding. Cells with no exposed face keep S5 interior exclusion.
+// Revision 4 integrates the signed gap and area on tributary patches of the closest Hex8
+// corner. It keeps the original scene surface or the bounded face quadrature for Q2.
 // No rule names an instrument or a material: the inputs are the tool's solids (T1 capsules and exact tubes), the
 // grid's occupancy and owners, the soft regions and their solve, and the coupling parameters.
 #pragma once
@@ -63,7 +65,8 @@ struct Coupling {
 Coupling coupling_of(const InstrumentEntry* entry);
 
 struct ContactParameters {
-    std::uint32_t lawRevision = 1;      // 1 S5, 2 projected face areas, 3 finite projection
+    std::uint32_t lawRevision = 1;      // 1 S5, 2 projected face areas, 3 finite projection, 4 mesh pressure
+    std::uint32_t surfaceRevision = 1;  // quadrature under 4: sample centres (1), bounded faces (3)
     double stiffToleranceMm = .05;    // sweep target for stiff penetration (the gate is 0.1 mm)
     double rowMarginMm = .5;          // soft rows for samples closer than this to a tool solid
     double searchMarginMm = 8.;       // rest-frame search radius of soft samples around the tool solids
@@ -119,11 +122,11 @@ struct HandContact {
 
 class Contact : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 3;  // 3: surface quadrature, 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 4;  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return params_.lawRevision == 1 ? 2 : VERSION; }
+    std::uint32_t version() const override { return params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;

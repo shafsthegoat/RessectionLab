@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 
 #include "cutting.hpp"
 #include "grasp.hpp"
@@ -238,6 +239,7 @@ void HandContact::load(Reader& r) {
 
 Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
     if (!scene_ || !scene_->material()) invalid("the contact family needs the material grid");
+    if (scene_->soft()) params_.lawRevision = scene_->soft()->contactRevision;
     for (const auto& entry : scene_->instruments()) (void)coupling_of(&entry);   // refuse a bad coupling at build
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
@@ -263,14 +265,15 @@ Contact::PlaneSet* Contact::planes_for(std::uint64_t owner, int region) {
 }
 
 void Contact::set_parameters(const ContactParameters& p) {
-    if (p.lawRevision < 1 || p.lawRevision > 3) invalid("law revision");
+    if (p.lawRevision < 1 || p.lawRevision > 4 ||
+        (p.surfaceRevision != 1 && (p.lawRevision != 4 || p.surfaceRevision != 3))) invalid("law revision");
     if (!(p.stiffToleranceMm > 0. && p.stiffToleranceMm <= .1) || !(p.rowMarginMm >= 0.) || !(p.searchMarginMm > 0.) ||
         !(p.penaltyCoefficient > 0.) || p.rowBudget < 1 || !(p.recentreMm >= 0.) || !(p.regionHalfMm.x > 0.) ||
         !(p.regionHalfMm.y > 0.) || !(p.regionHalfMm.z > 0.) || !(p.planeToleranceMm >= 0.) ||
         !std::isfinite(p.rowMarginMm + p.searchMarginMm + p.penaltyCoefficient + p.recentreMm + p.regionHalfMm.x +
                        p.regionHalfMm.y + p.regionHalfMm.z + p.planeToleranceMm))
         invalid("parameters");
-    if (p.lawRevision != params_.lawRevision) {
+    if (p.lawRevision != params_.lawRevision || p.surfaceRevision != params_.surfaceRevision) {
         scans_.clear();
         rowCache_.clear();
         planes_.clear();
@@ -291,6 +294,7 @@ const std::vector<Contact::RowSource>& Contact::row_sources(int region) const {
 
 void Contact::save(Writer& w) const {
     if (version() >= 3) w.u32(params_.lawRevision);
+    if (version() >= 4) w.u32(params_.surfaceRevision);
     w.f64(params_.stiffToleranceMm);
     w.f64(params_.rowMarginMm);
     w.f64(params_.searchMarginMm);
@@ -331,7 +335,9 @@ void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
     p.lawRevision = version >= 3 ? r.u32() : 1;
-    if (version >= 3 && (p.lawRevision < 2 || p.lawRevision > 3))
+    if (version >= 4) p.surfaceRevision = r.u32();
+    if ((version == 3 && (p.lawRevision < 2 || p.lawRevision > 3)) ||
+        (version == 4 && (p.lawRevision != 4 || (p.surfaceRevision != 1 && p.surfaceRevision != 3))))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact law revision");
     p.stiffToleranceMm = r.f64();
     p.rowMarginMm = r.f64();
@@ -779,9 +785,81 @@ void Contact::follow(World& world) {
         ++timing_.regionDeclares;
 }
 
+// Surface pressure lives on a mesh node's tributary patch within one connected
+// piece. Split at material-cell boundaries (puncture has a cell owner), around
+// corners of the obstacle (opposing normals may not cancel), and wherever one
+// plane cannot represent the unloaded profile. Interior exclusion stays pointwise.
+// Thus a thin embedded tool cannot be hidden by an average over its two sides.
+static void pressure_rows(const Soft& soft, int region, std::vector<ContactRow>& rows,
+                          std::vector<Contact::RowSource>& sources, const std::vector<bool>& interior,
+                          double sampleArea, double planeTolerance) {
+    struct Patch {
+        double area = 0., intercept = 0., stiffness = 0., minimum = INF;
+        Vec3 normal, rest;
+        std::vector<std::size_t> members;
+    };
+    using Key = std::tuple<std::int64_t, int, int, int>;
+    std::map<Key, Patch> patches;
+    std::vector<ContactRow> reduced;
+    std::vector<Contact::RowSource> origin;
+    auto keep = [&](std::size_t i) {
+        reduced.push_back(rows[i]);
+        origin.push_back(sources[i]);
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (interior[i]) { keep(i); continue; }
+        const auto& row = rows[i];
+        const auto& src = sources[i];
+        const auto [piece, node] = soft.contact_support(region, row.rest);
+        if (piece < 0) { keep(i); continue; }
+        const double v[] = {row.normal.x, row.normal.y, row.normal.z};
+        int axis = 0;
+        for (int d = 1; d < 3; ++d) if (std::abs(v[d]) > std::abs(v[axis])) axis = d;
+        const int face = 2 * axis + (v[axis] < 0.);
+        auto& p = patches[{src.cell, piece, node, face}];
+        const double area = src.area > 0. ? src.area : sampleArea;
+        p.area += area;
+        const double g = row.gap + dot(row.normal, src.world - row.rest);
+        p.intercept += area * row.gap;
+        p.minimum = std::min(p.minimum, g);
+        p.stiffness += row.stiffness;
+        p.normal = p.normal + area * row.normal;
+        p.rest = p.rest + area * row.rest;
+        p.members.push_back(i);
+    }
+    for (const auto& [key, p] : patches) {
+        if (p.members.size() == 1) { keep(p.members.front()); continue; }
+        const Vec3 rest = p.rest * (1. / p.area);
+        const Vec3 normal = unit(p.normal);
+        const double gap = p.intercept / p.area;
+        const auto u = soft.displacement_at(region, {rest}).front();
+        // Support must not switch whenever a quadrature point crosses zero
+        // pressure. Compare the unloaded profile, independent of the current
+        // iterate. Reject a centroid across a cut, or a linearization hiding
+        // more than the soft overlap gate at entry (audit the solved field too).
+        const bool resolved = std::all_of(p.members.begin(), p.members.end(), [&](auto i) {
+            return std::abs(rows[i].gap - gap) <= planeTolerance && dot(normal, rows[i].normal) > 0.;
+        });
+        constexpr double toleranceMm = .1;
+        const double initial = gap + dot(normal, u);
+        if (!resolved || initial - p.minimum > toleranceMm ||
+            soft.contact_support(region, rest).first != std::get<1>(key)) {
+            for (auto i : p.members) keep(i);
+            continue;
+        }
+        // One-point quadrature for displacement: use the same trilinear
+        // shape at the area centroid for virtual work and the gap.
+        reduced.push_back({rest, normal, gap, p.stiffness, initial < 0.});
+        origin.push_back({sources[p.members.front()].slot, std::get<0>(key), rest + u, normal, 0, p.area});
+    }
+    rows.swap(reduced);
+    sources.swap(origin);
+}
+
 void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows,
                         std::vector<RowSource>& sources, HandContact& c, const std::vector<ToolSolid>& solids,
                         PlaneSet* planes, std::uint64_t ownerKey) const {
+    const auto surfaceRevision = params_.lawRevision == 4 ? params_.surfaceRevision : params_.lawRevision;
     const auto& grid = *world.find<MaterialGrid>();
     const auto& soft = *world.find<Soft>();
     const auto equal = [](const ToolSolid& x, const ToolSolid& y) {
@@ -934,7 +1012,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         cells.push_back(cell);
         surface.push_back(m & ~(pa & ma & pb & mb & pc & mc));
         retainedBits.push_back(m);
-        if (params_.lawRevision >= 2) scan.faces.push_back({m & ~ma, m & ~pa, m & ~mb, m & ~pb, m & ~mc, m & ~pc});
+        if (surfaceRevision >= 2) scan.faces.push_back({m & ~ma, m & ~pa, m & ~mb, m & ~pb, m & ~mc, m & ~pc});
             }
     scan.valid = true;
     if (cells.empty()) return;
@@ -964,7 +1042,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
             if (best > reach) continue;
             // A cell the tool may overlap offers every retained sub-sample, so material the tool has gone past the
             // surface of still pushes back (a thin blade or wall the surface sub-samples slipped around does not tunnel).
-            take[n] = best < cell_reach + .5 && (params_.lawRevision == 1 || !surface[n])
+            take[n] = best < cell_reach + .5 && (surfaceRevision == 1 || !surface[n])
                       ? retainedBits[n] : surface[n];
         }
     });
@@ -989,7 +1067,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         if (!bits) continue;
         for (int sub = 0; sub < GRID_SAMPLES; ++sub)
             if (bits >> sub & 1u) {
-                if (params_.lawRevision >= 2) {
+                if (surfaceRevision >= 2) {
                     // An embedded solid still excludes material in a cell with no exposed face.
                     // Interior samples are eligible only while inside (the S5 anti-tunnelling rule).
                     if (!surface[n]) {
@@ -1044,7 +1122,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                 // solid. A reversed handle segment can share the footprint
                 // while lying entirely behind the working tip.
                 if (!inward.empty() && !inner[n] && dot(inward[n], s.b - s.a) > (1. - 1e-12) * norm(s.b - s.a) &&
-                    (params_.lawRevision == 2 || dot(deformed[n] - s.a, inward[n]) >= 0.)) {
+                    (surfaceRevision == 2 || dot(deformed[n] - s.a, inward[n]) >= 0.)) {
                     nn = inward[n];
                     const auto d = rest[n] - s.b;
                     const auto radial = d - dot(d, nn) * nn;
@@ -1075,6 +1153,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
             normals[n] = normal;
         }
     });
+    std::vector<bool> interior;
     std::vector<ContactRow> mine;
     std::vector<RowSource> where;
     for (std::size_t n = 0; n < S; ++n) {
@@ -1088,10 +1167,16 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         row.gap = best - dot(row.normal, deformed[n] - rest[n]);
         row.stiffness = areas.empty() ? stiffness : stiffness * areas[n] / (ds * ds);
         row.active = best < 0.;
+        if (params_.lawRevision == 4) interior.push_back(inner[n]);
         mine.push_back(row);
         where.push_back({slot, owner[n], deformed[n], row.normal, 0, areas.empty() ? 0. : areas[n]});
         if (planes)
             planes->planes.push_back({owner[n], subs[n], row.normal, plane ? plane->offset : dot(row.normal, deformed[n]) - best});
+    }
+    if (params_.lawRevision == 4) {
+        const auto before = mine.size();
+        pressure_rows(soft, region, mine, where, interior, ds * ds, params_.planeToleranceMm);
+        c.mergedRows += static_cast<std::int32_t>(before - mine.size());
     }
     const std::int64_t budget = p2aRows_ ? 1024 : params_.rowBudget;
     if (static_cast<std::int64_t>(mine.size()) > budget) {
@@ -1192,6 +1277,8 @@ void Contact::after_hands(World& world, double dt) {
     auto* soft = world.find<Soft>();
     if (!grid) return;
     auto* grasp = world.find<Grasp>();
+    if (soft && (params_.lawRevision == 4) != (soft->parameters().contactRevision == 4))
+        invalid("inconsistent mesh contact revision");
     if (grasp) grasp->prepare_contact(world, dt);
     auto& hands = world.hands();
     const std::uint64_t tick = world.clock().ticks + 1;
@@ -1428,7 +1515,8 @@ void Contact::after_families(World& world, double) {
                 for (auto i = ranges_[r][static_cast<std::size_t>(slot)]; i < end; ++i) {
                     const double f = report.contactForces[i];
                     if (!(f > 0.)) continue;
-                    const auto& src = sources_[r][i];
+                    auto& src = sources_[r][i];
+                    if (params_.lawRevision == 4) src.world = soft->contact_position(static_cast<int>(r), i);
                     const Vec3 on_tool = src.normal * (-f);
                     force[static_cast<std::size_t>(slot)] = force[static_cast<std::size_t>(slot)] + on_tool;
                     torque[static_cast<std::size_t>(slot)] =

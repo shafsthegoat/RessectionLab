@@ -1034,7 +1034,88 @@ void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::in
     I.ready = !I.levels.front().pieces.empty();   // push_back may have invalidated L0
 }
 
-void Solver::setup(const Values& values, Pool& pool, bool ranksOnly) {
+// Each pressure point is a tributary patch centroid, an unresolved single
+// sample or an anatomy constraint. For gap g, d(g)/d(u_i) = N_i n = a.
+// The nodal residual gets k min(g,0) a and its tangent gets k a a^T while closed.
+// A symmetric sweep of local Newton steps solves for the three translations of
+// each loaded node with its neighbours frozen. Update all the gaps it supports
+// before moving on. This is a predictor only: the global solve below uses the
+// full consistent tangent (including inter-node terms), checks all posed rows
+// and requires at least the original tolerance.
+static int project_patches(const Level& L, PatchInput& patch, const std::vector<std::uint8_t>& fixed) {
+    struct Link { int point; Vec3 a; };
+    auto& x = patch.x;
+    const auto& points = patch.points;
+    std::vector<std::vector<Link>> links(L.N);
+    std::vector<double> gap(points.size());
+    std::vector<int> nodes;
+    const auto at = [&](int n) { return Vec3{x[3*n],x[3*n+1],x[3*n+2]}; };
+    for (std::size_t q = 0; q < points.size(); ++q) {
+        const auto& p = points[q];
+        if (p.piece < 0) continue;
+        gap[q] = p.gap;
+        for (int i = 0; i < 8; ++i) {
+            if (p.w[i] == 0.) continue;
+            const int n = L.pieces[p.piece][i];
+            const auto a = p.w[i] * p.normal;
+            gap[q] += dot(a, at(n));
+            if (fixed[3*n] || fixed[3*n+1] || fixed[3*n+2]) continue;
+            if (links[n].empty()) nodes.push_back(n);
+            links[n].push_back({static_cast<int>(q), a});
+        }
+    }
+    const auto mul = [](const double* m, Vec3 v) {
+        return Vec3{m[0]*v.x + m[1]*v.y + m[2]*v.z, m[3]*v.x + m[4]*v.y + m[5]*v.z,
+                    m[6]*v.x + m[7]*v.y + m[8]*v.z};
+    };
+    const auto step = [&](int n) {
+        const auto& incident = links[n];
+        const auto* diag = L.val.data() + 9 * L.diagSlot[n];
+        M3 H;
+        std::copy_n(diag, 9, H.begin());
+        Vec3 f;
+        bool loaded = false;
+        for (const auto& [q, a] : incident) {
+            if (gap[q] >= 0.) continue;
+            loaded = true;
+            const double k = points[q].k;
+            f = f - (k * gap[q]) * a;
+            const double v[] = {a.x, a.y, a.z};
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) H[3*i+j] += k * v[i] * v[j];
+        }
+        if (!loaded || !(hex8::det3(H) > 0.)) return;
+        const auto& b = patch.rhs;
+        Vec3 bulk{b[3*n], b[3*n+1], b[3*n+2]};
+        for (auto j = L.ptr[n]; j < L.ptr[n+1]; ++j)
+            bulk = bulk - mul(L.val.data() + 9*j, at(L.col[j]));
+        const auto direction = mul(hex8::inverse3(H).data(), bulk + f);
+        // Backtrack on the actual one-sided energy when the step crosses a kink.
+        const double slope = dot(direction, bulk);
+        const double bend = .5 * dot(direction, mul(diag, direction));
+        if (!(dot(direction, bulk + f) > 0.)) return;
+        for (double t = 1.; t > std::numeric_limits<double>::epsilon(); t *= .5) {
+            double change = t * (t*bend - slope);
+            for (const auto& [q, a] : incident) {
+                const double before = std::min(0., gap[q]);
+                const double after = std::min(0., gap[q] + t * dot(a, direction));
+                change += .5 * points[q].k * (after-before) * (after+before);
+            }
+            if (!(change < 0.)) continue;
+            const auto du = t * direction;
+            x[3*n] += du.x; x[3*n+1] += du.y; x[3*n+2] += du.z;
+            for (const auto& [q, a] : incident) gap[q] += dot(a, du);
+            break;
+        }
+    };
+    for (int n : nodes) step(n);
+    for (auto i = nodes.rbegin(); i != nodes.rend(); ++i) step(*i);
+    for (std::size_t q = 0; q < points.size(); ++q)
+        if (points[q].piece >= 0) patch.active[q] = gap[q] < 0.;
+    return static_cast<int>(nodes.size());
+}
+
+void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput* patch) {
     auto& I = *impl_;
     I.values = values;
     const auto& fixed = *values.fixed;
@@ -1058,7 +1139,14 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly) {
     } else {
         I.assemble0(pool);
     }
-    I.ranks0(ranksOnly);
+    if (patch) {
+        // The base operator for local equilibrium includes bilateral springs.
+        const bool holds = !values.ranks->empty();
+        if (holds) I.ranks0(false);
+        patch->nodes = project_patches(L0, *patch, fixed);
+        patch->assemble();
+        I.ranks0(holds);
+    } else I.ranks0(ranksOnly);
     I.jacobi(L0, true, pool);
     for (std::size_t l = 1; l < I.levels.size(); ++l) {
         if (l == 1) {

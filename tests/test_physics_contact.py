@@ -59,7 +59,7 @@ def sphere(R):
                 distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.)
 
 
-def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None):
+def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None, contact_revision=1):
     """Label 1 (soft, region 'brain') fills a block of ``size`` cells; RAS = (voxel + .5 - margin) * spacing, so the
     block spans [0, size * spacing] mm. ``shape_labels(labels, margin)`` may rewrite the labels (label 2 is bone)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -78,6 +78,8 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
     soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': NU,
                          'prony': [list(p) for p in prony], 'cellsPerElement': cpe, 'slidingLabels': [2],
                          'tensileTearStrain': 0.}]}   # elastic coupons: no failure law (unit P2b tears above it)
+    if contact_revision != 1:
+        soft['contactRevision'] = contact_revision
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     return native.Scene(labels, affine, regions, list(tools), material, soft)
@@ -568,10 +570,12 @@ def test_native_pial_rows_reach_the_stream_as_the_dense_moved_vertex_list():
     assert not fields.unsupported
 
 
-def test_contact_rounds_match_full_solves_and_are_worker_independent(monkeypatch):
+@pytest.mark.parametrize('contact_revision', [1, 4])
+def test_contact_rounds_match_full_solves_and_are_worker_independent(monkeypatch, contact_revision):
     def run(path, workers, reverse):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
         world, centre = soft_world()
+        world.set_contact_revision(contact_revision)
         world.soft.set_parameters({'workers': workers, 'permuteTasks': reverse})
         move(world, 'right', centre - [0., 0., 1.5], speed=5.)
         steps, iterations = [], 0
@@ -589,7 +593,7 @@ def test_contact_rounds_match_full_solves_and_are_worker_independent(monkeypatch
     assert iterations < baseline
     for actual, expected in zip(steps, full):
         assert np.linalg.norm(actual - expected) <= 1e-6 * np.linalg.norm(expected)
-    for workers, reverse, path in ((1, False, ''), (2, False, ''), (4, True, ''), (4, False, 'soft-full-rebuild')):
+    for workers, reverse, path in ((1, False, ''), (2, False, ''), (3, True, ''), (4, True, ''), (4, False, 'soft-full-rebuild')):
         assert run(path, workers, reverse)[0] == snapshot
 
 
@@ -639,12 +643,14 @@ def test_both_shafts_keep_the_nearest_elements_under_a_tight_budget():
     assert world.soft.report('brain')['budgetDropped'] > 0
 
 
-def test_moving_region_matches_rebuild_and_restore(monkeypatch):
+@pytest.mark.parametrize('contact_revision', [1, 4])
+def test_moving_region_matches_rebuild_and_restore(monkeypatch, contact_revision):
     scene = scene_of((24, 24, 28), tools=[dict(id='probe', toolShape=sphere(1.))], prony=PRONY)
 
     def make(path):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
         world = native.World(scene, hands(right=('probe', (12., 12., 28.25))))
+        world.set_contact_revision(contact_revision)
         world.contact.set_parameters({'regionHalfMm': (6., 6., 6.), 'recentreMm': 1.5})
         move(world, 'right', (12., 12., 18.25))
         return world
@@ -686,13 +692,16 @@ def test_fine_mesh_hold_and_flat_punch_converge(h, half, elements, kind):
             assert r['activeContacts'] > 0 and sum(r['contactForces']) > 0.
 
 
-def test_prepared_press_matches_full_solves_from_each_tick_state(monkeypatch):
+@pytest.mark.parametrize('contact_revision', [1, 4])
+def test_prepared_press_matches_full_solves_from_each_tick_state(monkeypatch, contact_revision):
     engine, scene = _start('prepared')
     point, outward = _site()
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-contact-rounds,soft-power-bounds')
     reference = _world(engine, scene)
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', '')
     world = _world(engine, scene)
+    world.set_contact_revision(contact_revision)
+    reference.set_contact_revision(contact_revision)
     move(world, 'right', point - 3. * outward, speed=5., q=world.hands()[1]['quaternion'])
     for i in range(64):
         # Compare solves at the same pose, with the same prior tissue history and cut fragments.
@@ -757,7 +766,8 @@ def test_region_deadline_is_state_even_with_a_cut_and_a_delayed_worker(monkeypat
     assert 0 < decision < due < tick
 
 
-def test_immediate_and_prepared_graph_solve_the_same_loaded_region(monkeypatch):
+@pytest.mark.parametrize('contact_revision', [1, 4])
+def test_immediate_and_prepared_graph_solve_the_same_loaded_region(monkeypatch, contact_revision):
     # Move above the block so the old region carries no intervening load. Apply a hold
     # only once both paths have installed the same set and have the same material history.
     scene = scene_of((32, 24, 20), tools=[dict(id='probe', toolShape=sphere(.5))])
@@ -765,6 +775,7 @@ def test_immediate_and_prepared_graph_solve_the_same_loaded_region(monkeypatch):
     for path in ('', 'soft-immediate-region'):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
         w = native.World(scene, hands(right=('probe', (10., 12., 23.))))
+        w.set_contact_revision(contact_revision)
         w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
         move(w, 'right', (18., 12., 23.))
         worlds.append(w)
@@ -887,3 +898,47 @@ def test_distal_projection_does_not_extrude_a_reversed_handle_through_tissue():
     world.restore(checkpoint)
     assert world.contact.parameters()['lawRevision'] == 3
     assert world.snapshot() == checkpoint
+
+
+@pytest.mark.parametrize('surface', [1, 3])
+def test_mesh_contact_balances_force_and_moment_on_a_translating_coupon(surface):
+    """Read every supporting nodal reaction independently of the solver's contact report."""
+    tools = [dict(id='tool', toolShape=punch(1.4))]
+    scene = scene_of((4, 4, 2), tools=tools, contact_revision=4)
+    assert scene.digest != scene_of((4, 4, 2), tools=tools).digest
+    w = native.World(scene, hands(right=('tool', (2., 2., 3.))))
+    assert w.contact.parameters()['lawRevision'] == w.soft.parameters['contactRevision'] == 4
+    w.set_contact_revision(4, surface)
+    w.contact.set_parameters({'autoRegion': False})
+    w.soft.declare('brain', (2., 2., 1.), (4., 4., 4.))
+    shift = np.array([.03, -.02, 0.])
+    nodes = np.array([[x, y, z] for x in (0., 2., 4.) for y in (0., 2., 4.) for z in (0., 2.)])
+    for i, node in enumerate(nodes):
+        w.soft.set_dirichlet('brain', i + 1, node, (1e-6,) * 3, shift)
+    place(w, 'right', (1.75, 2.15, 1.83))
+    w.tick()
+    h = w.contact.hand('right')
+    assert h['mergedRows'] > 0 and not h['budgetHit']
+    assert h['softForceN'][2] > 0.
+    support = w.soft.report('brain')['dirichlet']
+    forces = np.array([support[i + 1] for i in range(len(nodes))])
+    moments = np.cross(nodes + shift - h['position'], forces)
+    np.testing.assert_allclose(forces.sum(axis=0), h['softForceN'], atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(moments.sum(axis=0), h['softTorqueNmm'], atol=1e-12, rtol=1e-12)
+    snap = w.snapshot()
+    assert 0. < w.soft_penetration_mm() <= .1
+    assert w.snapshot() == snap
+    w.set_contact_revision(1)
+    w.restore(snap)
+    assert w.contact.parameters()['surfaceRevision'] == surface
+    assert w.soft.parameters['contactRevision'] == 4 and w.snapshot() == snap
+
+
+def test_mesh_contact_rejects_undeclared_laws():
+    with pytest.raises(ValueError, match='contact revision'):
+        scene_of((4, 4, 2), contact_revision=5)
+    w, _ = soft_world()
+    before = w.snapshot()
+    with pytest.raises(ValueError, match='law revision'):
+        w.set_contact_revision(4, 2)
+    assert w.snapshot() == before

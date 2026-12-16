@@ -282,10 +282,12 @@ def paddle(limit):
         distalCount=4, minAperture=0., maxAperture=0., defaultAperture=0.))
 
 
-def loaded(limit=5.):
+def loaded(limit=5., contact_revision=None):
     scene = coupon(paddle(limit), dict(id='probe', toolShape=sphere(.8)), prony=[[.3, .1]])
     w = native.World(scene, hands(right=('blade', [-.415, 12, 12]), left=('probe', [7, 12, 17])))
     w.contact.set_parameters(dict(autoRegion=False))
+    if contact_revision is not None:
+        w.set_contact_revision(contact_revision)
     w.soft.declare('block', [3, 12, 14], [7, 6, 8])
     move(w, 'right', [4.585, 12, 12], speed=5.)
     for _ in range(41):
@@ -294,8 +296,9 @@ def loaded(limit=5.):
     return w
 
 
-def test_loaded_retraction_idle_other_hand_exchange_restore_and_release():
-    w = loaded()
+@pytest.mark.parametrize('contact_revision', [1, 4])
+def test_loaded_retraction_idle_other_hand_exchange_restore_and_release(contact_revision):
+    w = loaded(contact_revision=contact_revision)
     for _ in range(40):
         w.tick()
     initial, = w.grasp.placed()
