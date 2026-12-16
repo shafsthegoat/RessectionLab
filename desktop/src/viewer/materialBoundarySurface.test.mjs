@@ -1173,6 +1173,38 @@ test('a delayed native band holds the old wall, sheet and pose together until th
   } finally {scene.dispose();}
 });
 
+test('wet probes follow the current pose, ledger and replacement tile even with a shared index',async()=>{
+  const {WetFloorBuffer}=await import('./surgicalFieldOptics.ts');
+  const buffer=new WetFloorBuffer(),index=new THREE.BufferAttribute(Uint32Array.of(0,1,2),1);
+  const tile=sign=>{
+    const geometry=new THREE.BufferGeometry().setIndex(index);
+    geometry.setAttribute('position',new THREE.Float32BufferAttribute([7,7,8.5,9,7,8.5,8,10,8.5],3));
+    geometry.setAttribute('cutWallMotion',new THREE.BufferAttribute(new Float32Array(12),4));
+    const mesh=new THREE.Mesh(geometry);
+    mesh.userData.cavityOwnerNormals=new THREE.Float32BufferAttribute([0,0,sign,0,0,sign,0,0,sign],3);
+    return mesh;
+  };
+  const first=tile(1),next=tile(-1);
+  const scene=Object.assign(Object.create(OperativeSourceScene.prototype),{shape,cavityPickShifts:new Map(),
+    materialBand:{tiles:new Map()},cavityWalls:[{mesh:first}],cavitySourceAt:i=>i,cavityInput:{moved:[]}});
+  const read=(values,z,expected)=>{
+    const fluid=Object.fromEntries(values.map((v,i)=>[id(8,8,7+i),v]));
+    const floor=scene.fluidFloorGeometry(10,{nativeWorldV1:{},fluid},buffer);
+    assert.equal(floor.triangles.length,1);
+    assert.equal(floor.triangles[0][0][2],z);
+    assert.equal(buffer.cells[0],id(8,8,expected));
+    assert.deepEqual(floor.triangles,scene.fluidFloorGeometry(10,{nativeWorldV1:{},fluid}).triangles);
+  };
+  try{
+    read([1,1,0,0],8.5,8); // equal fill keeps the nearer probe
+    read([1,.5,0,0],8.5,7);
+    for(let i=0;i<3;i++)first.geometry.attributes.cutWallMotion.setZ(i,1);
+    read([1,.5,.75,0],9.5,9);
+    scene.cavityWalls[0].mesh=next;
+    read([1,.5,.75,1],8.5,10);
+  }finally{for(const mesh of [first,next]){mesh.geometry.dispose();mesh.material.dispose();}}
+});
+
 test('native wet coat equals a full floor for successive ledgers without narrowing the supported film',async()=>{
   const {fluidCoat,SurgicalFieldResources}=await import('./surgicalFieldOptics.ts');
   const resources=new SurgicalFieldResources();

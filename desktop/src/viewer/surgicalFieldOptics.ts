@@ -351,14 +351,53 @@ export class WetFloorBuffer {
   private count=0;
   private first=0;
   reset(){this.count=0;this.triangles.length=0;this.slots.fill(-1);}
-  tile(){this.first=this.count;}
-  vertex(i:number,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>){
+  // Native tile indices and owner normals are immutable until the geometry
+  // is replaced. Store the two probe vectors once per face, preserving
+  // reach * component / length in double precision at rounding boundaries.
+  private readonly probes=new WeakMap<THREE.BufferGeometry,Float64Array>();
+  private display=new Float32Array(0);
+  tile(geometry:THREE.BufferGeometry,indices:ArrayLike<number>,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>){
+    this.first=this.count;
+    if(this.display.length<p.length)this.display=new Float32Array(Math.max(p.length,this.display.length*2));
+    for(let i=0,j=0;i<p.length;i+=3,j+=width){
+      this.display[i]=p[i]+m[j];this.display[i+1]=p[i+1]+m[j+1];this.display[i+2]=p[i+2]+m[j+2];
+    }
+    let vectors=this.probes.get(geometry);
+    if(!vectors){
+      vectors=new Float64Array(WET_COAT_REACH.length*indices.length);
+      for(let i=0;i<indices.length;i+=3){
+        const a=3*indices[i],b=3*indices[i+1],c=3*indices[i+2];
+        const x=(n[a]+n[b]+n[c])/3,y=(n[a+1]+n[b+1]+n[c+1])/3,z=(n[a+2]+n[b+2]+n[c+2])/3;
+        const length=Math.hypot(x,y,z)||1;
+        for(let j=0;j<WET_COAT_REACH.length;j++){
+          const reach=WET_COAT_REACH[j],at=WET_COAT_REACH.length*i+3*j;
+          vectors[at]=reach*x/length;vectors[at+1]=reach*y/length;vectors[at+2]=reach*z/length;
+        }
+      }
+      this.probes.set(geometry,vectors);
+    }
+    return vectors;
+  }
+  cell(vectors:Float64Array,offset:number,a:number,b:number,c:number,nx:number,ny:number,nz:number,wet:Record<string,number>){
+    const p=this.display;
+    const x=(p[a]+p[b]+p[c])/3,y=(p[a+1]+p[b+1]+p[c+1])/3,z=(p[a+2]+p[b+2]+p[c+2])/3;
+    let best=0,cell=-1;
+    const start=WET_COAT_REACH.length*offset;
+    for(let at=start;at<start+3*WET_COAT_REACH.length;at+=3){
+      const i=Math.round(x-vectors[at]),j=Math.round(y-vectors[at+1]),k=Math.round(z-vectors[at+2]);
+      if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
+      const id=(i*ny+j)*nz+k,value=wet[id];
+      if(value>best){best=value;cell=id;}
+    }
+    return cell;
+  }
+  vertex(i:number,p:ArrayLike<number>,n:ArrayLike<number>){
     const old=this.slots[i];
     if(old>=this.first)return this.vertices[old];
     const index=this.slots[i]=this.count++;
     const v=this.vertices[index]??=[0,0,0,0,0,0,0,0,0];
     for(let j=0;j<3;j++){
-      v[j]=Math.fround(p[3*i+j]+m[width*i+j]);
+      v[j]=this.display[3*i+j];
       v[j+3]=p[3*i+j];v[j+6]=n[3*i+j];
     }
     return v;

@@ -4251,10 +4251,10 @@ export class OperativeSourceScene {
       if(motion&&plain(position)&&plain(normals)&&plain(motion)&&(!keep||plain(keep))&&plain(indices)&&position.itemSize===3&&normals.itemSize===3){
         const I=indices.array,P=position.array,N=normals.array,M=motion.array,ms=motion.itemSize,K=keep?.array,ks=keep?.itemSize??1;
         // A tile's indexed corners share one immutable sample during this coat build.
-        scratch?.tile();
+        const probes=scratch?.tile(mesh.geometry,I,P,M,ms,N);
         const sampled=wet&&!scratch?new Map<number,FluidFloorVertex>():undefined;
         const vertex=(index:number):FluidFloorVertex=>{
-          if(scratch)return scratch.vertex(index,P,M,ms,N);
+          if(scratch)return scratch.vertex(index,P,N);
           const prior=sampled?.get(index);
           if(prior)return prior;
           const v:FluidFloorVertex=[Math.fround(P[3*index]+M[ms*index]),Math.fround(P[3*index+1]+M[ms*index+1]),Math.fround(P[3*index+2]+M[ms*index+2]),
@@ -4266,6 +4266,11 @@ export class OperativeSourceScene {
           const a=I[offset],b=I[offset+1],c=I[offset+2];
           if(a===b||b===c||a===c)continue;
           if(K&&!(K[ks*a]>=0||K[ks*b]>=0||K[ks*c]>=0))continue;
+          if(scratch&&probes&&wet){
+            const cell=scratch.cell(probes,offset,3*a,3*b,3*c,nx,ny,nz,wet);
+            if(cell>=0)scratch.add(vertex(a),vertex(b),vertex(c),cell);
+            continue;
+          }
           if(wet){
             // Same float32 display positions, mean owner normal and both probes
             // as fluidCoat. Only allocate a triangle if the coat could attach.
@@ -4282,7 +4287,6 @@ export class OperativeSourceScene {
               if(value>best){cell=id;best=value;}
             }
             if(cell<0)continue;
-            if(scratch){scratch.add(vertex(a),vertex(b),vertex(c),cell);continue;}
           }
           triangles.push([vertex(a),vertex(b),vertex(c)]);
         }

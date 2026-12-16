@@ -1262,7 +1262,13 @@ the resident draw buffer, growing it only when needed. During synchronous
 native coating the filtered floor borrows one pool of corner and face
 tuples. It records the wetter of the same two cell probes (first wins a
 tie) while testing coverage. Tile indices are local, so corner reuse ends
-at each tile boundary. Ordinary floor readers, including the supported
+at each tile boundary. Only the two offsets from the mean owner normal
+are fixed per face. A weak map keyed by immutable tile geometry keeps
+those offsets in double precision. Each read rewrites a float32 tile
+scratch buffer with the current pose and checks the current ledger.
+Replacing a tile retires its probe vectors, including when the new tile
+shares the old index array. See the [M1 comparison](../../../docs/rehearsal-performance.md#wet-floor-allocations).
+Ordinary floor readers, including the supported
 film solver, never borrow these tuples. The opened edge of
 the pial patch copies the wall's float32 sum of rest position and offset.
 The patch interior and six adjacent rings of source faces use the same

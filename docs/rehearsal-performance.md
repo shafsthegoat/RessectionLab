@@ -10593,3 +10593,220 @@ Desktop suites passed 458 main, 1082 renderer and 815 viewer tests (load
 3.81 → 11.79, swap 4715 → 4683 MiB). Desktop build passed at 11.79,
 4683 MiB. Python episode and world tests passed 54/54 (11.79 → 6.74,
 4683 MiB).
+
+###### Wet-floor allocations
+
+The full programme also visits Anatomy. Run W sampled the page allocation
+stack every 512 KiB including objects collected by ordinary minor and
+major collections, through 400 s. Recording was off. W used the paged
+verifier and the pre-change wet floor. At 1440 × 900, load 5.18 → 3.88
+and swap 4870 → 4710 MiB, page backing rose from 764 MiB at 110 s to
+1190 MiB at 140 s, then dropped to 744 MiB at 160 s. The material worker
+was replaced. The probes saw only one at a time. The worker's heap plus
+backing was 320 → 349 → 340 MiB at those samples. The GL buffer tally
+grew from 16 to 157 MiB during re-entry and reached 159 MiB at the end,
+including the second scene's initial uploads. The probe starts after
+the first scene loads and cannot count resources freed by context
+destruction. The coat itself reached 2.55 MiB. The RSS fit was −19.94
+MiB/min with peak total footprint 4416 MiB. W missed the required
+distance at B. Neither profiled run qualifies the gate.
+
+The largest allocation path was the native wet floor. Out of 109,182 MiB
+of sampled cumulative allocations in W, 28,429 were under `refreshCoat`
+including 22,220 under `fluidFloorGeometry`. The cortical fold guard
+accounted for 10,039 and accepted surface motion for 12,303 MiB. These
+are allocation estimates, not retained sizes.
+
+For each immutable native tile, keep the two offsets along the mean
+owner normal in a weak map under its geometry (six doubles per triangle).
+Form the same float32 display sums once per vertex in a reusable buffer
+sized to the largest tile, doubling capacity when needed. On every
+read, take the current three displayed points and both ledger samples.
+The earlier probe still wins a tie. No camera, resolution, light,
+triangle, update or anatomy change.
+
+A synthetic control repeatedly sampled 96 tiles of 392 faces each,
+moving a third of the tiles and testing the same sparse wet region.
+After 50 warm-ups, 300 updates returned 3,450,300 triangles in both
+versions. Sampling every 8 KiB in Node gave 3387.3 → 114.3 MiB of
+cumulative allocations, 7.60 → 3.59 ms/update (one run each, load
+3.84 → 3.77 / 4.48 → 4.48, swap 4723 / 4659 MiB). Concatenated live
+position, normal and colour arrays for the first twelve states had the
+same SHA-256 `dd73d1a44d79e27b2f8858065a1caf8cf54df68dcb4ccf6f6821b13ee5b4c48d`.
+See the wet probe and full-floor comparisons in
+`desktop/src/viewer/materialBoundarySurface.test.mjs`.
+
+The follow-up allocation profile W2 ran at load 4.40 → 3.48, swap
+5709 → 5501 MiB. Its renderer fit was +18.44 MiB/min and peak physical
+total 4503 MiB. W2 completed each step but only two Resets.
+W and W2 saw 12,248 / 11,717 poses, 17,106 / 16,949 fences and
+15,183 / 15,202 removed sub-samples at the largest sampled cavity.
+The workloads differed, so use the synthetic control to isolate cost.
+
+| Measured path | W | W2 | Basis |
+| --- | ---: | ---: | --- |
+| All page allocations | 109,182 | 87,784 | MiB sampled through 400 s, cumulative |
+| Coat refresh including floor | 28,429 | 15,487 | same |
+| Wet floor | 22,220 | 5,182 | same, including 4455 in W2 for current motion offsets |
+| Motion of accepted surfaces | 12,303 | 12,023 | same |
+| Fold guard | 10,039 | 5,392 | same |
+| Page used | 275 → 368, +5.39 | 214 → 324, +4.74 | MiB and MiB/min, 10 s samples |
+| Page backing | 706 → 901, +3.99 | 706 → 868, +4.77 | same |
+| Material worker backing | 296 → 317, −0.19 | 296 → 317, +2.75 | same |
+| Visible and hidden wall buffers | 0 → 4.66, +0.30 | 0 → 4.81, +0.31 | same |
+| Wet coat | 0 → 2.55, +0.31 | 0 → 2.68, +0.34 | same |
+| Stream decoder | 0.99 → 1.55, +0.04 | 0.99 → 1.58, +0.03 | same |
+| Publisher columns | 0.99 → 1.53, +0.09 | 0.99 → 1.56, +0.01 | same, latest observed rate |
+
+GL measured zero reissues and readbacks in both profiles. W2 created
+161,572 buffers and explicitly deleted 159,276, allocated 852 MiB of
+which 160 MiB remained in the tally, updated 18.8 GiB in place, and
+created / deleted 6933 / 6928 textures. As in W, those totals include
+initial uploads after the visit to Anatomy. The main heap fit in W2
+was −0.09 and external −0.36 MiB/min.
+
+###### Final M1 memory gate
+
+Hidden native Sandbox. Both sessions requested 420 s of the complete
+programme, no step filters, native recording disabled, the same checked
+extension (`9c556704` SHA-256 prefix), no stale override. Cell format is
+first → last RSS in MiB, slope in MiB/min after 30 s. Peak is the sampled
+total physical footprint with utility. The load and swap in these rows
+apply to each run below.
+
+| Size | Load / swap MiB | Fit s | Renderer | GPU | Main | Sidecar | Peak MiB |
+| --- | --- | ---: | --- | --- | --- | --- | ---: |
+| 1440 × 900 | 4.29 → 6.60 / 5018 → 5717 | 394.92 | 1317 → 1453, **+24.78** | 288 → 192, −13.54 | 195 → 165, −1.34 | 210 → 152, −4.60 | 4656.1 |
+| 1050 × 720 | 3.55 → 3.88 / 5461 → 5403 | 396.96 | 1354 → 1068, −52.96 | 277 → 248, −7.13 | 191 → 165, −10.29 | 184 → 123, −4.04 | 4574.2 |
+
+**FAIL** at 1440, all steps and a placed retractor, two of three scheduled
+Resets. At 1050 all slopes were within target but the verifier reports
+**NOT MEASURED** under load. The left-hand retractor exchange timed out
+as in the lead run, so c and d failed. All three Resets ran. Lost inputs
+were zero at both sizes, unexplained six and one. Maximum sampled removal
+was 14,562 and 9,675 sub-samples. The 1050 session saw more poses
+(15,158 vs 12,933) and completed frames (20,295 vs 17,660).
+
+| Component | 1440 × 900 | 1050 × 720 | What is measured |
+| --- | --- | --- | --- |
+| V8 used | 252 → 520, +6.50 | 489 → 467, −1.84 | Current heap, including temporary objects |
+| V8 total | 537 → 727, +22.13 | 601 → 537, +0.06 | Allocator capacity |
+| V8 backing | 788 → 1036, +5.92 | 773 → 781, +1.20 | Includes transient buffers |
+| Main heap | 8.36 → 8.09, −0.22 | 7.86 → 8.77, 0 | Commands and timing rows |
+| Main external | 22.66 → 16.48, +0.24 | 4.61 → 10.76, −0.46 | Transfer and startup |
+
+The V8 capacity fit is now close to the 1440 RSS fit, with much less
+growth in used heap. These counters overlap, and RSS also includes
+workers and mapped pages. A similar fit does not establish causality.
+After paging histories and reusing the wet probes the gate still fails.
+Next isolate committed and resident V8 pages and Chromium's native
+allocator by region across identical input and collection cycles.
+Profile remaining accepted-surface motion, guarded offsets and coat
+seam maps against the same recorded wall revisions. Distinguish
+repeated allocation from live retention before changing those paths.
+
+In the recorded lead pair (load 3.95 → 3.86 / 2.53 → 5.34, swap
+3814 → 501 / 501 → 493 MiB), main heap fits were +3.21 / +4.97 and external +1.23 /
++0.30 MiB/min. Sidecar physical footprint at the first post-start
+sample and the last was 752 → 728 / 720 → 864 MiB. The native runner
+logs applied commands even when no recording is exported. Enabling
+recording also retains the scene inputs for export. All four / five
+serialized command and settings files together were 98,633 / 77,230
+bytes. They cannot explain tens of MiB per minute. In P, sidecar
+large malloc regions had 33 / 430 MiB dirty resident / swapped at one
+minute and 36 / 430 at four minutes. The publisher holds current bases. The verifier pages relay timings.
+The writer keeps its per-unit timings only when measurement needs them. Neither the main nor sidecar gate failed in either
+final session.
+
+**Final ten warmed Resets, FAIL.** Same 1440 × 900 short-cut protocol
+with recording off and extension checked. Load 3.78 → 5.04, swap
+5403 → 5364 MiB. Cycle zero is warm-up. All starting state ids and
+baseline digests matched, with zero removed sub-samples and no holds
+after each Reset. Total physical footprint includes utility.
+
+| Cycle | Visible ms | Renderer | GPU | Main | Sidecar | Total MiB | From warm-up |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 851.1 | 2158 | 1151 | 126 | 671 | 4113.3 | +0.0 |
+| 1 | 1051.2 | 2111 | 1153 | 125 | 673 | 4069.3 | -44.0 |
+| 2 | 865.5 | 2204 | 1155 | 123 | 672 | 4161.3 | +48.0 |
+| 3 | 908.1 | 2243 | 1154 | 120 | 714 | 4238.2 | +124.9 |
+| 4 | 1057.7 | 2244 | 1154 | 118 | 676 | 4199.2 | +85.9 |
+| 5 | 802.4 | 2083 | 1159 | 119 | 682 | 4050.2 | -63.1 |
+| 6 | 832.1 | 2182 | 1163 | 115 | 755 | 4222.2 | +108.9 |
+| 7 | 844.5 | 2228 | 1156 | 116 | 757 | 4264.2 | +150.9 |
+| 8 | 763.1 | 2259 | 1164 | 118 | 738 | 4286.2 | +172.9 |
+| 9 | 703.7 | 2315 | 1156 | 123 | 733 | 4334.2 | +220.9 |
+| 10 | 786.7 | 2345 | 1158 | 122 | 756 | 4388.2 | +274.9 |
+
+Visible median 838.3 ms, maximum 1057.7 ms. Change from cycle one +318.9 MiB.
+
+Renderer +187, sidecar +85, GPU +7 and main −4 MiB. Every sampled
+Reset returned exactly 297,098,687 bytes of scene geometry and 1,041,340
+bytes of decoder columns. Between warm-up and the last sample, page
+used heap rose 292 → 449 MiB, committed heap 401 → 590 and backing
+853 → 1044. Backing fell 1033 → 926 MiB between cycles four and five
+then rose again. The fixed run ended before a 120 s post-start fit.
+Use it only for the Reset gate. No forced collection was requested.
+
+**Same Reset check repeated.** Load 3.75 → 3.15, swap 5024 → 5156 MiB.
+Same start, size, recording off, no changes. Baselines matched and
+removal and hold results were identical. Footprint dropped at cycle
+four and ended 70.1 MiB below warm-up. The failed run above stands.
+
+| Cycle | Visible ms | Renderer | GPU | Main | Sidecar | Total MiB | From warm-up |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 826.1 | 2258 | 1162 | 103 | 690 | 4220.3 | +0.0 |
+| 1 | 820.4 | 2138 | 1171 | 94 | 732 | 4142.3 | -78.0 |
+| 2 | 824.3 | 2226 | 1175 | 98 | 698 | 4204.3 | -16.0 |
+| 3 | 851.7 | 2268 | 1168 | 98 | 684 | 4225.2 | +4.9 |
+| 4 | 826.3 | 1889 | 1164 | 90 | 702 | 3852.2 | -368.1 |
+| 5 | 849.1 | 1944 | 1166 | 86 | 691 | 3894.2 | -326.1 |
+| 6 | 792.4 | 1968 | 1169 | 86 | 646 | 3876.3 | -344.0 |
+| 7 | 955.1 | 2002 | 1161 | 87 | 736 | 3993.2 | -227.1 |
+| 8 | 811 | 2108 | 1170 | 88 | 692 | 4065.2 | -155.1 |
+| 9 | 725.5 | 2107 | 1180 | 93 | 742 | 4129.2 | -91.1 |
+| 10 | 714.4 | 2153 | 1178 | 119 | 693 | 4150.2 | -70.1 |
+
+Visible median 822.3 ms, maximum 955.1 ms. Change from cycle one +7.9 MiB.
+
+**Final Python-engine check.** At 1440 × 900 the field at tick 520
+and revision 521 still matched the original, 0 / 553,936 pixels
+different, maximum channel difference zero. Load 3.82 → 3.80 before
+and 3.98 → 6.28 after, swap 2076 → 3604 and 5052 → 5048 MiB. Both
+captures remained hidden. Tick 400 and revision 401 also matched.
+
+**Recorded replay.** One hidden 1440 × 900 native episode with a, b
+and e, 91.4 s, load 5.47 → 4.10, swap 6833 → 3310 MiB. Native replay
+recording uses `RESECTIONLAB_NATIVE_RECORD_DIR`. The harness's separate
+`--record` option was off throughout. All 3754 ticks replayed to the
+original digest with the captured build, load 10.50 → 8.78, swap
+3054 → 3038 MiB. No rebaseline or law override.
+`sha256:ad042ae59d7c17c3aa3340756fb432197fd995c54aa7678b6327d1921bf60890`.
+
+**Evidence accounting.** In the two final programme runs under the
+conditions in the final gate table, relay headers serialized to 1.79 /
+2.09 MiB for 1427 / 1518 MiB passed through. The lead's recorded runs
+(3.95 → 3.86 / 2.53 → 5.34, swap 3814 → 501 / 501 → 493 MiB) had
+1.69 / 2.07 MiB for 1841 / 1531 MiB. The relay kept timing rows, no
+binary payloads. The publisher's largest reported array sets were 3.34 /
+2.86 MiB after, 6.85 / 2.84 MiB before, at most two sent bases. The
+final traces include 523,621 / 516,719 field stages and 16,398 / 16,610
+ticks, matching the terminal counts of the harvested runs. A separate
+one-tick start at 1050 ended without publishing a pose or reaching a
+harvest. It is visible in the terminal summaries.
+
+**Checks.** Desktop main 458, renderer 1082 and viewer 816 passed (load
+8.78 → 11.62, swap 3038 MiB). Build passed at 11.62 → 11.57, 3038 MiB.
+One Python run passed 53 and failed the paced-idle test (initial load
+11.57, swap 3038 MiB). The frame and subsequent stats read reported
+120 and 121 ticks with no overruns.
+The unchanged episode and world suites then passed 54/54 at load
+2.90 → 3.89, swap 2902 → 2894 MiB.
+
+**Evidence location.** Under `testcases/outputs/sandbox-20261214/m1/`,
+`coat1440` and `coat1050` are the final sessions, `coatReset` and
+`repeatReset` the warmed checks, `wet` and `wetAfter` the profiles.
+`RESTORE.txt` points to the [HDD archive](local-storage-ledger.md).
+All 427 files passed SHA-256 verification and one file per set was
+restored and compared. Local results occupy 10.85 MiB after offload,
+archive 2.75 GiB allocated (2,840,857,702 payload bytes).
