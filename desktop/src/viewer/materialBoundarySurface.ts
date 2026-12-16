@@ -317,6 +317,8 @@ function linearAt(lattice: Lattice, values: Float32Array, known: Uint8Array, l: 
 
 /** The lattice fields of the band box that the surface stages read. */
 export interface BandLattice {
+  /** Native tiles have known samples throughout the halo and reusable scratch. */
+  tileGradient?: (index:number,out:number[])=>number[];
   lattice: Lattice; rowOf: ReadonlyMap<number, MaterialBoundaryRow>; half: number;
   pia: Float32Array; uncut: Float32Array; known: Uint8Array; carved: Float32Array; material: Uint8Array; nodeOwner: Int32Array; shade: Float32Array;
   shellCells: number; carvedSamples: number; depthQueries: number;
@@ -1164,7 +1166,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     if (!c) { central(j, gc); c = Float32Array.of(gc[0], gc[1], gc[2]); centrals.set(j, c); }
     return c;
   };
-  const gradient = (i: number, out: number[]) => {
+  const gradient = L.tileGradient ?? ((i: number, out: number[]) => {
     if (!smoothed) return central(i, out);
     let held = smoothed.get(i);
     if (!held) {
@@ -1182,7 +1184,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     }
     out[0] = held[0]; out[1] = held[1]; out[2] = held[2];
     return out;
-  };
+  });
   const pa = [0, 0, 0], ga = [0, 0, 0];
   const addVertex = (nodes: number[], weights: number[]) => {
     const v = VS.length;

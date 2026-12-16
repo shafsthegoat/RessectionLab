@@ -59,6 +59,9 @@ function clampedFront(front:Int8Array, stencil:Int8Array){
 }
 
 export class NativeFrontTiles {
+  // Every tile is marched synchronously with a full cell of padding.
+  // Keep the scratch local to this builder and bound it to one tile.
+  private normals=new TileNormals();
   private cells=new Map<number,Cell>();
   private gaps=new Map<number,Map<number,Int8Array>>();
   private gapRows:boolean;
@@ -315,6 +318,7 @@ export class NativeFrontTiles {
   }
   private surface(L:BandLattice,cubes:number[],rim:boolean,walks?:RimWalkCache){
     L.cubes=Int32Array.from(cubes);
+    if(!rim)L.tileGradient=this.normals.begin(L.shade);
     const {lattice}=L;
     if(rim&&this.index)L.pialInBox=this.index.inBox(lattice.g0.map(v=>v/N-.5),lattice.g0.map((v,a)=>(v+lattice.size[a])/N-.5));
     const now=performance.now();
@@ -433,6 +437,40 @@ export class NativeFrontTiles {
     }
     stats.ms.total=performance.now()-start;
     return result;
+  }
+}
+
+/** Same central differences and ordered Float32 Sobel additions as
+ * bandSurface. The 4-sample halo contains all 2-sample neighbours of
+ * every marched corner. Even the exterior clamp has known=1. */
+class TileNormals {
+  private side=(SIDE+2)*N;
+  private values=new Float32Array(3*this.side**3);
+  private valid=new Uint8Array(this.side**3);
+  private offsets:{step:number;weight:number}[]=[];
+  constructor(){
+    const n=this.side;
+    for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)for(let z=-1;z<=1;z++)
+      this.offsets.push({step:(x*n+y)*n+z,weight:(2-Math.abs(x))*(2-Math.abs(y))*(2-Math.abs(z))});
+  }
+  begin(shade:Float32Array){
+    const {valid,values,offsets,side}=this,plane=side*side;
+    valid.fill(0);
+    return (i:number,out:number[])=>{
+      const k=3*i;
+      if(!valid[i]){
+        let x=0,y=0,z=0;
+        for(const {step,weight} of offsets){
+          const j=i+step;
+          x=Math.fround(x+weight*Math.fround((shade[j+plane]-shade[j-plane])/2));
+          y=Math.fround(y+weight*Math.fround((shade[j+side]-shade[j-side])/2));
+          z=Math.fround(z+weight*Math.fround((shade[j+1]-shade[j-1])/2));
+        }
+        values[k]=x;values[k+1]=y;values[k+2]=z;valid[i]=1;
+      }
+      out[0]=values[k];out[1]=values[k+1];out[2]=values[k+2];
+      return out;
+    };
   }
 }
 

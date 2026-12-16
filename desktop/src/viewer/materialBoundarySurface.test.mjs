@@ -1279,3 +1279,27 @@ test('pooled native seams match decimal keys across signed zero, ties and changi
     }
   }finally{resources.dispose();}
 });
+
+test('native tile scratch preserves every Float32 normal across the carve and its restoration',async()=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const init={shape,n,spacingMm:1,labels,pialRegions:[7],regions:[{id:7,name:'brain',material:'soft_tissue'}],outward:normal,pial};
+  const fast=new MaterialBandCore(init),reference=new MaterialBandCore(init);
+  const request={rows:[],quantumMm:q,law:'pia-clipped-v2',nativeFront:true,digest:'empty'};
+  fast.build(request);reference.build(request);
+  // Run the general central-difference implementation on identical native cubes.
+  reference.native.normals.begin=()=>undefined;
+  let before=[],compared=0;
+  const all=rows(true);
+  for(const after of [all,all.slice(0,all.length/2),all]){
+    const edit={...edits(before,after),quantumMm:q,law:'pia-clipped-v2',digest:'carve'};
+    const actual=fast.apply(edit),expected=reference.apply(edit);
+    assert.deepEqual(actual.normals,expected.normals);
+    for(const [key,tile] of actual.nativeUpdate.tiles){
+      const other=expected.nativeUpdate.tiles.get(key);
+      assert.deepEqual(tile?.normals,other?.normals);
+      if(tile)compared+=tile.normals.length;
+    }
+    before=after;
+  }
+  assert.ok(compared>1000);
+});

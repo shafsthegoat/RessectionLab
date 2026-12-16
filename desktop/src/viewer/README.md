@@ -1818,7 +1818,12 @@ Only topology growth can resize the texture. The
 include the remaining CPU guards, liquid surface and other anatomy.
 
 In `NativeFrontTiles`, changed quarter-cell distances select candidate
-tiles with the existing gradient halo. A candidate keeps its current
+tiles with the existing gradient halo. In an interior tile the whole
+halo is known, including the outside clamp. One scratch array per
+builder is enough to evaluate central differences and the ordered
+Float32 Sobel sum at each visited corner. Clear validity on each
+tile. The pial rim uses the general implementation.
+A candidate keeps its current
 buffers when both its crossing list and all distances, restrictions and
 owners in that list's two-node stencil are unchanged. Only previously
 occupied tiles need erasures. A distant opening keeps its weld. Within a

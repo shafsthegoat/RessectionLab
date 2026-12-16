@@ -11654,3 +11654,22 @@ finds its approach earlier. At 1440 × 900 the 120 s hold check with
 the revised meter (load 2.84 → 2.91, swap 1192 MiB) had two such
 holds, 54.4 / 150.1 ms median / p95, and 16 cuts, 102.2 / 284.0 ms
 to first response and 186.8 / 1137.2 ms to removal.
+
+**Delivery.** The first worker change replaces maps of tiny typed
+arrays with scratch for one 16³ native tile. Every crossing is at
+least two nodes from the edge. Keep the two rounds to Float32 and
+the original order of all 27 additions. The direct comparison against
+the general calculation checks the complete normal arrays on cuts
+and restoration. No wall triangle, weld or material sample changes.
+
+For the 29 matched cuts in C after inspection and vessel reuse
+(1440, load 2.53 → 3.42, swap 1200 MiB, indicative), decoder apply
+to frame start took 54.4 / 73.8 ms median / p95. Time to worker send
+was 0.4 / 0.7, worker 29.7 / 51.9, dispatch and transfer remainder
+0.7 / 12.2, receipt to frame 19.4 / 29.2. The remainder subtracts
+worker, held time and main apply from send to completion. It includes
+waiting for the main thread to service the message. The part of
+viewer install before frame start took 19.1 / 28.6, the part inside
+submission 0 / 40.2. Installed to frame was 0.3 / 1.4. The prior
+credit wait (20.4 / 100.3) occurs before publication. These percentiles
+overlap and cannot be summed. The publisher still waits for install.
