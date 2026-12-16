@@ -583,7 +583,8 @@ export class EpisodeRun {
         throw Error('EPISODE_STREAM_BASE: missing or out-of-order unit');
       const first=this.consumer.revision===0;
       const previousCortex=this.consumer.cortex;
-      const taken=this.consumer.take(message);
+      const orderedNative=this.orderedUnits&&this.nativeFront;
+      const taken=this.consumer.take(message,orderedNative);
       if(taken){
         const sampled=new Set(taken.changed),sparsePial=this.log.started.pialRows==='sparse-packet';
         const cortex=this.consumer.cortex;
@@ -609,7 +610,8 @@ export class EpisodeRun {
         }
         const overlay=episodeViewFields(this.consumer.buffers,[...sampled],
           this.base.sourcePialBoundaryV1 as Record<string,unknown>|undefined,sparsePial,
-          message.records.find(record=>record.field===FIELD_PIAL_POSITIONS)??null);
+          message.records.find(record=>record.field===FIELD_PIAL_POSITIONS)??null,
+          orderedNative?this.fieldsView.deformation as SurgicalView['deformation']:undefined);
         for(const field of sampled){
           const name=episodeBinaryViewFields[field];
           if(name&&(name in overlay||field===FIELD_MATERIAL_WALL))

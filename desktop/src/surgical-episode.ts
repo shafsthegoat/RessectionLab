@@ -14,7 +14,7 @@
 // - EpisodeResponseMeter measures, per input, goal sent -> the GPU fence of the first frame whose drawn state includes a
 //   tick that consumed it; display frame rate and physical tick rate apart; inputs never consumed; stale geometry
 //   (frames drawn while a received FIELD message newer than the drawn geometry waited).
-import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
+import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
 import type {SurgicalTool} from './surgical-types';
 import {nativeBandEdits,type MaterialBoundaryRow,type MaterialBoundaryView} from './viewer/materialBoundarySurface.ts';
@@ -92,6 +92,9 @@ const cloneBuffer=(b:FieldBuffer):FieldBuffer=>({...b,data:b.data.slice(0,b.rows
   keys:b.keys?b.keys.slice(0,b.rows):undefined});
 
 const wallRecords=new WeakMap<FieldBuffer,FieldRecord>();
+// Views of ordered masks own their decoded rows. Only the consumer borrows
+// the typed storage, until its last named base has expired.
+const orderedMasks=new WeakSet<FieldBuffer>();
 
 /** The consumer of an episode's FIELD stream (EpisodeConsumer.take): the newest message is applied to the buffers of
  * the base it names; those of every acknowledged base a later message may name are kept (copy on write per field). */
@@ -103,10 +106,13 @@ export class EpisodeFieldConsumer {
   revision=0;
   private lastBase=0;
   private baseUses=0;
+  private spareWall?:Uint32Array;
   /** Apply one FIELD message; null when it is older than what is held (skipped). Returns the revision to
-   * acknowledge (`episodeAck`) and the fields the message changed. */
-  take(message:EpisodeFieldMessage):{revision:number;changed:number[];final:boolean}|null {
+   * acknowledge (`episodeAck`) and the fields the message changed. Ordered native
+   * callers transfer decoded records and use raw masks only during publication. */
+  take(message:EpisodeFieldMessage,orderedNative=false):{revision:number;changed:number[];final:boolean}|null {
     if(message.revision<=this.revision)return null;
+    if(orderedNative&&message.base!==this.revision)throw Error('EPISODE_STREAM_BASE: missing or out-of-order unit');
     const held=this.bases.get(message.base);
     if(!held)throw Error('EPISODE_STREAM_BASE: a record names a base this consumer never acknowledged');
     // FieldPublisher retains 64 named acknowledgements. Keep its base and the recent candidates. If sending
@@ -119,8 +125,18 @@ export class EpisodeFieldConsumer {
       const started=performance.now();
       const before=buffers.get(rec.field);
       const current=this.buffers.get(rec.field);
-      const after=current?.revision===rec.revision?current:applyRecord(
-        before&&(rec.op===RECORD_RANGES?cloneBuffer(before):rec.op===RECORD_KEYED?{...before}:undefined),rec);
+      const mask=orderedNative&&rec.field===FIELD_MATERIAL_WALL&&rec.width===35;
+      let after:FieldBuffer|null;
+      if(current?.revision===rec.revision)after=current;
+      else if(orderedNative&&rec.field===FIELD_DEFORMATION&&rec.op===RECORD_FULL){
+        // parseRecord already detached the two columns from the IPC packet.
+        after={field:rec.field,revision:rec.revision,width:rec.width,rows:rec.rows,data:rec.data!,keys:rec.keys!};
+      }else{
+        const spare=mask&&rec.op===RECORD_KEYED?this.spareWall:undefined;
+        after=applyRecord(before&&(rec.op===RECORD_RANGES?cloneBuffer(before):rec.op===RECORD_KEYED?{...before}:undefined),rec,spare);
+        if(spare)this.spareWall=undefined;
+        if(mask&&after)orderedMasks.add(after);
+      }
       if(after&&after!==current&&rec.field===FIELD_MATERIAL_WALL&&rec.op===RECORD_KEYED)wallRecords.set(after,rec);
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
       measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
@@ -131,7 +147,14 @@ export class EpisodeFieldConsumer {
       cortex&&corticalJsonFields.some(name=>!Object.hasOwn(cortex.fields,name)))return fail('cortical sample base');
     this.cortex=cortex;
     this.buffers=buffers;this.revision=message.revision;
-    for(const key of [...this.bases.keys()])if(key<message.base)this.bases.delete(key);
+    for(const [key,base] of this.bases)if(key<message.base){
+      const wall=base.buffers.get(FIELD_MATERIAL_WALL);
+      // With ordered delivery only the named base and the new revision
+      // survive. An unchanged wall may still belong to either one.
+      if(orderedNative&&wall&&orderedMasks.has(wall)&&wall!==held.buffers.get(FIELD_MATERIAL_WALL)&&
+        wall!==buffers.get(FIELD_MATERIAL_WALL)&&wall.data instanceof Uint32Array)this.spareWall=wall.data;
+      this.bases.delete(key);
+    }
     this.bases.set(message.revision,{buffers,cortex});
     for(const key of this.bases.keys()){
       if(this.bases.size<=65)break;
@@ -143,9 +166,11 @@ export class EpisodeFieldConsumer {
     const buffers=new Set([...this.bases.values()].flatMap(base=>[...base.buffers.values()]));
     const bytes:Record<number,number>={};
     for(const buffer of buffers)bytes[buffer.field]=(bytes[buffer.field]??0)+buffer.data.byteLength+(buffer.keys?.byteLength??0);
-    return {bases:this.bases.size,buffers:buffers.size,bytes};
+    if(this.spareWall)bytes[FIELD_MATERIAL_WALL]=(bytes[FIELD_MATERIAL_WALL]??0)+this.spareWall.byteLength;
+    return {bases:this.bases.size,buffers:buffers.size+Number(!!this.spareWall),bytes};
   }
   release(){
+    this.spareWall=undefined;
     this.bases.clear();
     this.buffers=new Map();
     this.cortex=undefined;
@@ -1009,8 +1034,25 @@ export class EpisodeMaterialWall {
       const meta=this.meta,deleted=new Set(rec.deleted),drop=Array.from(deleted);
       const delta=new EpisodeMaterialWall(meta).view({field:buffer.field,width,revision:rec.revision,
         rows:rec.keys!.length,data:rec.data!,keys:rec.keys!},digest);
-      const view=lazyNativeWall(meta,buffer,digest);
-      nativeBandEdits.set(view,{base:last.digest,rows:buffer.rows,set:delta.rows.filter(r=>!deleted.has(r[0])),drop});
+      const set=delta.rows.filter(r=>!deleted.has(r[0]));
+      let view:MaterialBoundaryView;
+      if(orderedMasks.has(buffer)){
+        // Keep an immutable row index for late readers. Share unchanged rows
+        // directly, so this view retains neither a raw mask nor an older view.
+        const prior=last.view.rows,rows=new Array<MaterialBoundaryRow>(buffer.rows);
+        let old=0,edit=0;
+        for(let i=0;i<buffer.rows;i++){
+          const key=buffer.keys[i];
+          if(set[edit]?.[0]===key)rows[i]=set[edit++];
+          else{
+            while(old<prior.length&&prior[old][0]<key)old++;
+            if(prior[old]?.[0]!==key)return fail('wall key');
+            rows[i]=prior[old++];
+          }
+        }
+        view={...staticPacket,subSamplesPerAxis:n,bandDigest:digest,rows};
+      }else view=lazyNativeWall(meta,buffer,digest);
+      nativeBandEdits.set(view,{base:last.digest,rows:buffer.rows,set,drop});
       this.last={buffer,digest,view};
       return view;
     }
@@ -1027,7 +1069,7 @@ export class EpisodeMaterialWall {
     let prior=0;
     for(let i=0;i<buffer.rows;i++){
       const key=keys[i],at=i*width,flags=data[at],label=flags&65535;
-      if(last?.buffer.keys&&last.rows){
+      if(last?.buffer.keys&&last.rows&&!orderedMasks.has(last.buffer)){
         while(prior<last.rows.length&&last.buffer.keys[prior]<key)prior++;
         if(prior<last.rows.length&&last.buffer.keys[prior]===key&&
           data.subarray(at,at+width).every((value,k)=>value===last.buffer.data[prior*width+k])){
@@ -1053,7 +1095,7 @@ export class EpisodeMaterialWall {
  * `changed` names; the pial packet keeps the base view's packet with the band rows as its rows (vertex id and float32
  * voxel position; rest positions for band vertices that did not move are the source positions). */
 export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,changed:readonly number[],pialPacket?:Record<string,unknown>,
-  sparsePial=false,pialRecord?:FieldRecord|null){
+  sparsePial=false,pialRecord?:FieldRecord|null,priorDeformation?:Record<string,[number,number,number]>){
   const out:Record<string,unknown>={};
   for(const field of new Set(changed)){
     const started=performance.now();
@@ -1061,7 +1103,15 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
     const live=b?b.data.subarray(0,b.rows*b.width):null;
     if(field===FIELD_REMOVED)out.removed=b?Array.from(b.keys!.subarray(0,b.rows)):[];
     else if(field===FIELD_MOVED){const m:Array<[number,number]>=[];if(live)for(let i=0;i<b!.rows;i++)m.push([live[2*i],live[2*i+1]]);out.moved=m;}
-    else if(field===FIELD_DEFORMATION){const d:Record<string,[number,number,number]>={};if(b)for(let i=0;i<b.rows;i++)d[String(b.keys![i])]=[live![3*i],live![3*i+1],live![3*i+2]];out.deformation=d;}
+    else if(field===FIELD_DEFORMATION){
+      const d:Record<string,[number,number,number]>={};
+      if(b)for(let i=0;i<b.rows;i++){
+        const key=b.keys![i],x=live![3*i],y=live![3*i+1],z=live![3*i+2];
+        const old=priorDeformation?.[key];
+        d[key]=old&&Object.is(old[0],x)&&Object.is(old[1],y)&&Object.is(old[2],z)?old:[x,y,z];
+      }
+      out.deformation=d;
+    }
     else if(field===FIELD_FLUID){const f:Record<string,number>={};if(b)for(let i=0;i<b.rows;i++)f[String(b.keys![i])]=live![i];out.fluid=f;}
     else if(nativeFamilyFields.some(([id])=>id===field)){
       const name=nativeFamilyFields.find(([id])=>id===field)![1];

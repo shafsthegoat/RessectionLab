@@ -221,6 +221,16 @@ record. KEYED deletions follow the data as usual. After a base is acknowledged e
 updates send only changed keys. A recovery FULL remains self-contained. Python-engine
 records retain their original encoding.
 
+On ordered native delivery, the desktop keeps the named base and
+the current revision immutable. When the last base naming a 35-word
+mask expires, its payload may become the decoder's one spare for the
+next KEYED merge. The memory meter includes its full capacity. The
+view holds an ordered array of decoded rows, sharing unchanged rows
+and keeping the same sparse worker edits. Late readers have no
+dependency on recycled words. The decoder also takes ownership of
+detached FULL deformation columns and can share unchanged triples
+between immutable views. [Storage measurements](rehearsal-performance.md#ordered-native-stream-storage-m2-december-15).
+
 For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.
 
 A terminal `wallDigest {revision, bandDigest}` names the authoritative digest of the entire wall for that wall revision. `requestView` can also return the full material-boundary packet with its digest. During play, the FIELD record revision identifies the wall. `started.fieldIntervalsSeconds.materialBoundaryV1` declares the sampling interval. The label-wall reader uses the owner's dirty journal when available and takes a detached sample when the cursor is invalidated. No interpolated or partially rebuilt wall is published. The final worker flush includes the endpoint even when the last ordinary interval was skipped.

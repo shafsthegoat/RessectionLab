@@ -208,7 +208,7 @@ function withCapacity(data:Rows,elements:number,dtype:number):Rows{
 }
 
 /** Applies ``rec`` to ``held`` in place where it can (the persistent buffer); returns the buffer, or null for ABSENT. */
-export function applyRecord(held:FieldBuffer|undefined,rec:FieldRecord):FieldBuffer|null {
+export function applyRecord(held:FieldBuffer|undefined,rec:FieldRecord,spareWall?:Uint32Array):FieldBuffer|null {
   const spec=SPEC[rec.field],w=rec.width;
   if(rec.op===RECORD_ABSENT)return null;
   if(rec.op===RECORD_FULL){
@@ -236,7 +236,13 @@ export function applyRecord(held:FieldBuffer|undefined,rec:FieldRecord):FieldBuf
   // Bound a malformed advertised count before allocating. An upsert often
   // replaces almost every key, so n + up.length can be twice the live size.
   if(rec.rows>n+up.length)fail('record key count');
-  const keys=new Int32Array(rec.rows),data=typed(spec.dtype,rec.rows*w);
+  // Ordered native delivery can return a retired mask for this merge.
+  // Every live word is overwritten. Never write either of the merge inputs.
+  const spare=rec.field===FIELD_MATERIAL_WALL&&w===35&&spareWall&&
+    spareWall.buffer!==oldRows.buffer&&spareWall.buffer!==rows.buffer?spareWall:undefined;
+  const keys=new Int32Array(rec.rows),data=spare
+    ?(spare.length>=rec.rows*w?spare:new Uint32Array(Math.max(2*spare.length,rec.rows*w)))
+    :typed(spec.dtype,rec.rows*w);
   let i=0,j=0,d=0,k=0;
   const deleted=(key:number)=>{while(d<del.length&&del[d]<key)d++;return d<del.length&&del[d]===key;};
   while(i<n||j<up.length){

@@ -11047,3 +11047,80 @@ also include allocation timing, GPU and system load. The existing
 ten-Reset Python test now holds the stopped mailbox and checks that
 its publisher has already gone without collecting garbage. Both episode
 and world suites passed 54/54 (load 3.72 → 6.07, swap 2208 MiB).
+
+**First confirmation.** Viewer and publisher changes. The recording-off
+runs use the ordinary hidden verifier, with no tracing or allocation
+profiling. Both requests ran the full programme for 420 s, with seed
+20261203, paged records, no step filter, native build 9c556704.
+Process columns give the gate working set in MiB at the first and
+last sample after warm-up and the fitted change in MiB/min. Peak
+is the largest sampled total physical footprint including utilities.
+Reset columns give total change and each process's contribution in
+MiB. Each series started from its own warm-up. Every baseline state
+and digest matched, with zero removed sub-samples and no holds.
+
+| Session | Load / swap MiB | Fit s | Renderer | GPU | Main | Sidecar | Peak total MiB | Long tasks / worst ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| full1440 | 4.03 → 5.27 / 3023 → 3347 | 392.35 | 1208 → 1558, +20.41 | 262 → 252, -3.41 | 177 → 144, -3.75 | 150 → 171, -2.38 | 4631.2 | 86 / 768 |
+| full1050 | 4.15 → 3.79 / 4253 → 4045 | 396.65 | 1441 → 1515, +70.65 | 292 → 279, +3.25 | 197 → 260, +7.42 | 279 → 262, +19.89 | 4469.3 | 5 / 566 |
+
+| Ten warmed Resets | Load / swap MiB | Median / max ms | Warm → end MiB | Change | Renderer | GPU | Main | Sidecar | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| reset1 | 3.75 → 5.99 / 4029 → 4005 | 755.2 / 1001.4 | 4651.3 → 4654.3 | +3.0 | -40.0 | +18.0 | -24.0 | +49.0 | 4709.2 |
+| reset2 | 3.94 → 3.03 / 3941 → 3917 | 714.3 / 966.2 | 4639.3 → 4680.3 | +41.0 | -1.0 | +14.0 | -12.0 | +40.0 | 4719.2 |
+| reset3 | 2.81 → 3.89 / 3917 → 3909 | 722.6 / 879.9 | 4685.3 → 4567.3 | -118.0 | -138.0 | +14.0 | -36.0 | +42.0 | 4719.2 |
+
+Both renderer slopes and the smaller window's sidecar failed. At
+1440 all step kinds ran with a hold, but only two of three Resets
+fit. At 1050 no hold formed, steps c, d and x failed and only two
+Resets fit. The last ping at shutdown reported that the engine had
+already exited after writing the result. No missing run was treated
+as a pass. The page's committed / used / backing slopes were
++11.82 / +2.95 / +5.13 and +10.01 / +0.06 / +1.36 MiB/min
+respectively. The sidecar's physical footprint rose 6.6 MiB/min at
+1050 (1150 → 1188 MiB). Its working set had a positive fitted slope
+even though the last sample was below the first. All three dedicated
+Reset checks passed the limits on this build.
+
+The recorded native check used RESECTIONLAB_NATIVE_RECORD_DIR
+(3777 ticks, load 3.92 → 2.75, swap 3909 MiB). Its replay against
+the saved build matched the original digest
+`sha256:91b7ee70a778993474ca331bc30608357bb51cf9cfa5f5afa781d1eae6129332`
+(load 2.85 → 3.24, swap 3909 MiB). The verifier's own command
+recording remained off. The Python-engine field at paused revision
+521 had zero changed pixels out of 712 × 778, maximum channel
+difference zero. Before, load 3.13 → 3.38, swap 2558 MiB. After,
+3.24 → 2.96, 3909 MiB. Desktop 458 + 1082 + 819 passed (load
+2.96 → 6.92, swap 3909 MiB), build passed (6.92, 3909 MiB), Python
+episode and world tests 54/54 (6.92 → 5.45, 3909 → 1484 MiB).
+
+##### Ordered native stream storage (M2, December 15)
+
+**Second change.** In ordered native delivery a KEYED wall previously
+allocated every 35-word row again on each cut. The late full-wall
+getter still needed those bytes. Now each published mask has a row
+index with direct references to immutable decoded rows. A sparse
+update replaces only edited entries. The worker still gets the same
+sparse set and drop. The decoder can reuse the typed payload of a
+retired base, with geometric growth. At most the named base, the
+current buffer and one spare, all included in the meter. A FULL
+deformation record already has private columns detached from the IPC
+packet. Adopt them and share only identical triples between consecutive
+views. Python and older deliveries keep their original ownership rules.
+See the [stream contract](episode-stream-contract.md#preparation-and-reader-backpressure).
+
+The 65 focused tests and type check passed (load 5.49, swap 1476 MiB).
+The ordered mask test compares retained views with independent full
+decodes across growth, shrinkage, replacement and deletion. It also
+checks refusal of malformed updates and accounting for unused capacity.
+
+Repeated the typed-array trace across ten warmed Resets at
+1440 × 900. Load spiked after launch to 21.01 → 11.71, swap
+1388 → 4613 MiB. This is an allocation diagnostic under heavy load.
+Large KEYED allocations fell from 1045.3 MiB to 139.4 MiB (86.3
+growth and 53.1 fresh). The extra 307 MiB copy after decoding a
+large FULL record disappeared. The runs differed in work. Before,
+load 3.72 → 3.82, swap 2430 MiB, 3816 units carrying 423 MiB to
+cycle ten. After, 3759 carrying 342 MiB. Changed compartment masks
+still allocated 577.6 MiB. These snapshots remain immutable for
+older frames. See the confirmation below for uninstrumented runs.

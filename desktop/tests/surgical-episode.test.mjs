@@ -1153,3 +1153,73 @@ test('field or card uses the engine depth sample only if no vertex was visible a
     assert.equal(row.fieldOrCardMs,inView?35:60);
   }
 });
+
+test('ordered native masks reuse only expired storage and keep complete views for late readers',async()=>{
+  const {nativeBandEdits}=await import('../src/viewer/materialBoundarySurface.ts');
+  const meta=episodeWall({wordBits:32,pialDistanceQuantumMm:.001,uncutDistanceQuantumMm:.004,subSamplesPerAxis:4,
+    nativeCutFront:1,materialBoundary:'pia-clipped-v2',schema:'resectionlab.material-boundary-view.v2',
+    declaration:{materialBoundary:'pia-clipped-v2'},wallLayout:'material-mask-v1',wallRowWords:35});
+  const consumer=new EpisodeFieldConsumer(),wall=new EpisodeMaterialWall(meta),views=[],stores=new Set();
+  const want=new EpisodeFieldConsumer();
+  const row=(key,revision)=>{
+    const data=new Uint32Array(35);data[0]=key|65536|131072;data[19]=revision;
+    return data;
+  };
+  for(let revision=1;revision<=30;revision++){
+    const base=revision-1,before=consumer.buffers.get(6),snapshot=before?.data.slice();
+    const size=revision<8?3:revision<18?9:2;
+    const keys=revision===1||revision===8?Array.from({length:size},(_,i)=>revision+i):[revision,revision+size-1];
+    const deleted=revision===1?[]:revision===18?[17,20,21,22,23,24,25]:[base];
+    const message={revision,base,records:[{field:6,op:revision===1?0:2,width:35,rows:size,base,revision,
+      keys:Int32Array.from(keys),deleted:Int32Array.from(deleted),data:Uint32Array.from(keys.flatMap(k=>[...row(k,revision)]))}]};
+    consumer.take(message,true);
+    want.take(message);
+    const buffer=consumer.buffers.get(6),expected=want.buffers.get(6);
+    if(before)assert.deepEqual(before.data,snapshot,'named base stays immutable');
+    assert.deepEqual(buffer.data.slice(0,size*35),expected.data.slice(0,size*35));
+    if(revision>=12)stores.add(buffer.data);
+    const view=wall.view(buffer,'wall-'+revision);
+    if(base)assert.equal(nativeBandEdits.get(view).base,'wall-'+base);
+    views.push([view,new EpisodeMaterialWall(meta).view(expected,view.bandDigest)]);
+  }
+  assert.equal(stores.size,3,'base, latest and spare');
+  for(const [view,expected] of views)assert.deepEqual(view.rows,expected.rows);
+  const current=consumer.buffers.get(6),snapshot=current.data.slice();
+  assert.throws(()=>consumer.take({revision:31,base:29,records:[]},true),/out-of-order/);
+  assert.throws(()=>consumer.take({revision:31,base:30,records:[{field:6,op:2,width:35,rows:1,base:30,revision:31,
+    keys:Int32Array.of(31),deleted:new Int32Array(),data:row(31,31)}]},true),/record key count/);
+  assert.deepEqual(current.data,snapshot);
+  consumer.take({revision:31,base:30,records:[]},true);
+  assert.equal(consumer.buffers.get(6),current);
+  assert.equal(consumer.retainedFields.buffers,2);
+  assert.equal(consumer.retainedFields.bytes[6],2*current.data.byteLength+current.keys.byteLength);
+  consumer.release();
+  assert.deepEqual(consumer.retainedFields,{bases:0,buffers:0,bytes:{}});
+});
+
+test('only the ordered native decoder adopts a detached full deformation record',()=>{
+  const rec={field:4,op:0,width:3,rows:1,revision:1,base:0,keys:Int32Array.of(7),data:Float64Array.of(1,2,3)};
+  const message={revision:1,base:0,records:[rec]};
+  for(const ordered of [false,true]){
+    const consumer=new EpisodeFieldConsumer();
+    consumer.take(message,ordered);
+    const b=consumer.buffers.get(4);
+    assert.equal(b.data===rec.data,ordered);
+    assert.equal(b.keys===rec.keys,ordered);
+    const view=episodeViewFields(consumer.buffers,[4]);
+    consumer.take({revision:2,base:1,records:[{...rec,revision:2,base:1,op:2,deleted:new Int32Array(),
+      data:Float64Array.of(9,8,7)}]},ordered);
+    assert.deepEqual(view.deformation,{7:[1,2,3]});
+    assert.deepEqual([...rec.data],[1,2,3]);
+  }
+});
+
+test('an ordered deformation overlay shares only identical triples and omits removed cells',()=>{
+  const prior={11:[0,2,3],15:[4,5,6],17:[7,8,9]};
+  const buffers=new Map([[4,{field:4,width:3,rows:3,keys:Int32Array.of(11,15,20),
+    data:Float64Array.of(-0,2,3,4,5,6,7,8,9)}]]);
+  const next=episodeViewFields(buffers,[4],undefined,false,null,prior).deformation;
+  assert.deepEqual(next,{11:[-0,2,3],15:[4,5,6],20:[7,8,9]});
+  assert.equal(next[15],prior[15]);
+  assert.notEqual(next[11],prior[11]);
+});
