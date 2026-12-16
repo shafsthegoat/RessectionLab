@@ -7674,6 +7674,43 @@ On the same 772 unheld edited cuts without installation, total CG time was 6,495
 The remaining costs include repeated clearance probes within each sweep and V-cycles on changing
 pressure sets. Replay excludes desktop contention; the live rate and tick gates remain FAIL.
 
+##### Over-budget ticks, S10 (December 16)
+
+**Which rows change.** Before changing contact, a scratch copy of the native build
+(`7971a742`, one-minute load 1.79 → 3.08, no timings inferred) traced every committed
+active-set update and each row's embedding on ticks 4,300–4,800 inclusive. The unpaced
+`4c1647b9` replay matched its recorded digest. Per-tick rows and round vectors are in
+`s10/probe/stats.json` beside the ordinary replay (`0s` left, `3s` right, `i` interior,
+`-1s` anatomy). Counts are for solves only, excluding resting reports.
+
+| Region and source | Posed | Active at solution | Median posed / active on ticks present |
+| --- | ---: | ---: | ---: |
+| Brain, left placed retractor | 87,079 | 3,749 | 175 / 8 |
+| Brain, right surface | 381,929 | 22,285 | 1,146 / 47 |
+| Brain, right interior | 5,861 | 1,522 | 2 / 1 |
+| Dura, right surface | 9,456 | 242 | 51 / 1 |
+| Dura, right interior | 65 | 17 | 3 / 0 |
+| Dura, static anatomy | 137,560 | 25,606 | 335 / 73 |
+
+On the brain, right surface samples cluster at 28.9 per nearest corner (largest
+Hex8 weight, ties in corner order), 16.2 per element piece, medians of per-tick ratios.
+They touch 166 distinct nodes at the median. A row has 0.01621875 N/mm on brain,
+437.5 N/mm on dura. Against a full cube of maximum instantaneous modulus the ratios
+are 3.125 and 6.25 (25 s/h). Against each occupied piece's equilibrium E h,
+E = 9 K μ / (3 K + μ) from its volume-weighted moduli, they span 7.81–4,794 and
+6.25–400. These are stiffness scales, not spectral condition numbers.
+
+Brain had 1,347 changing rounds in 1,848 (median 3 rounds per tick, p95 8).
+73 of 95 changes after the six predictors affected at most three rows. Tick 4,716
+was irrigation beside the hold, not bipolar. Its 2,394 brain rows included 246
+interior rows and 333 active rows overall. Changes by round were
+429, 189, 72, 29, 17, 12, 3, 3, 0 and iterations were six threes then 60, 55, 28.
+Tick 4,717 changed 272, 114, 60, 25, 13, 10, 2, 2, 1, 2, 0 with six threes then
+69, 57, 36, 37, 37. In contrast, tick 4,400's bipolar changed just one row then
+none (3, 27 iterations). Dura had 1,860 changing rounds in 2,075 on 215 solves,
+median 9 rounds. Its anatomy rows already sample only the corners of source cells.
+Reducing tool rows alone cannot remove that cost.
+
 ##### Over-budget ticks, S9 (December 15)
 
 **Benchmark rule.** Measure the tick gate on recordings made with the current default laws. Earlier recordings replay
