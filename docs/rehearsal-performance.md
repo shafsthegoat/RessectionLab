@@ -11530,3 +11530,22 @@ Phase ranges overlap. Idle and probe had zero in both. Both remaining
 tasks (50 and 53 ms) ran `commitModelStage → setSurgical` on step f,
 including the changing wall, exposure and wet floor. The 50 ms goal
 still fails. The 120 s filters cannot qualify the programme.
+
+**Return from Anatomy.** While the original anatomy is visible the viewer
+detaches the native source group. A return to the same episode, source
+asset and mapping can reattach it at commit. A different episode or grid
+cannot claim it. Cancellation of one prospective commit leaves the
+detached group available for the next. Episode end or renderer disposal
+releases it. The existing surgical renderer suite exercises these rules.
+
+| 120 s CPU profile | Load / swap MiB | Active tasks / max ms | Idle / cut / exchange / hold / bipolar | Pause max ms | Reset max ms | Worst 10 s FPS |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| H before | 2.96 → 2.63 / 1216 | 5 / 475 | 1 / 0 / 2 / 2 / 2 | 3391 | 146 | 37.30 |
+| H after worker, vessel check and reuse | 2.72 → 2.30 / 1200 | 1 / 75 | 0 / 0 / 0 / 0 / 1 | 0 | 146 | 43.53 |
+
+Probe had zero in both. The one active task left was bipolar shader
+first use (`getProgramInfoLog`). Reset still had a 146 ms IPC handler
+and a 68 ms model commit. Both sessions left and returned. These are
+filtered programmes with different episode lengths. The paused return
+no longer ran the two scene constructors or the multi-second vessel
+rebuild in a long task.

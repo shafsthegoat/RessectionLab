@@ -1475,6 +1475,11 @@ After sampling, the harness restores the same response meter in the main
 process and writes the complete session trace. The split-fence and resumed
 episode tests are in `desktop/tests/surgical-episode.test.mjs`.
 
+Leaving a native Sandbox for Anatomy can detach one source scene.
+The source asset, mapping and episode must agree before the scene
+can be drawn again. The anatomy tab uses its own geometry. Discard
+the detached scene at episode end or viewer disposal.
+
 ### Sandbox cut inspection (A8, December 16)
 
 For an active native episode the viewer posts a snapshot of the displayed

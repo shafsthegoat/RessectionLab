@@ -1275,7 +1275,7 @@ export class VolumeRenderer {
   private clearModelStage(){
     if(this.modelStage)for(const pair of this.modelStage.prepared.values())if(pair)this.disposeSurfacePair(pair);
     const stagedSource=this.modelStage?.sourceScene;
-    if(stagedSource&&stagedSource!==this.sourceScene)stagedSource.dispose();
+    if(stagedSource&&stagedSource!==this.sourceScene&&stagedSource!==this.parkedSource?.scene)stagedSource.dispose();
     this.modelStage=null;
   }
   private installedModelGeneration=0;
@@ -1534,7 +1534,7 @@ export class VolumeRenderer {
     this.volume=stage.next;this.motionVolume=undefined;this.installedModelGeneration=stage.generation;
     this.omittedModelLayers=stage.omitted;
     const swapSource=stage.sourceScene!==undefined&&stage.sourceScene!==this.sourceScene;
-    if(swapSource)this.attachSourceScene(stage.sourceScene??undefined);
+    if(swapSource)this.attachSourceScene(stage.sourceScene??undefined,oldVolume);
     if(stage.packed){
       if(replacement)this.labelTexture=replacement;
       else this.labelTexture.image.data=stage.packed.data;
@@ -2124,6 +2124,23 @@ export class VolumeRenderer {
 
   private exposure?:OperativeExposureScene;
   private sourceScene?:OperativeSourceScene;
+  // The 3D workspace temporarily replaces a paused native field with the
+  // original anatomy. Keep at most this episode's detached scene until return.
+  private parkedSource?:{scene:OperativeSourceScene;episode:string;mapping:string};
+  episodeSource(episode:string,caseHash:string){
+    const saved=this.parkedSource;
+    if(saved?.episode===episode&&saved.scene.asset.caseHash===caseHash)return saved.scene.asset;
+    // A quick return may precede the fallback commit that detaches the group.
+    const view=this.surgicalInteraction?.view;
+    if(view?.nativeWorldV1&&view.episodeDisplay?.episodeId===episode&&this.sourceScene?.asset.caseHash===caseHash)
+      return this.sourceScene.asset;
+  }
+  releaseEpisodeSource(episode?:string){
+    const saved=this.parkedSource;
+    if(!saved||episode!==undefined&&saved.episode!==episode)return;
+    this.parkedSource=undefined;
+    if(this.modelStage?.sourceScene!==saved.scene)saved.scene.dispose();
+  }
   // The launch mesh already has full smoothing. The band supplies the new interior
   // surface, including the tissue mixture. Rebuilding a second, whole-cell wall
   // here would hide it behind an independently smoothed tumour cap.
@@ -2171,6 +2188,9 @@ export class VolumeRenderer {
       asset.grid.shape.every((n,i)=>n===volume.shape[i])&&asset.grid.affine.length===this.affine.length&&
       asset.grid.affine.every((row,i)=>row.length===this.affine[i].length&&row.every((v,j)=>Math.abs(v-this.affine[i][j])<1e-4));
     if(!same){this.sourceRefusal='the asset was built for another case or working grid';return null;}
+    const saved=this.parkedSource;
+    if(saved&&saved.scene.asset===asset&&view.nativeWorldV1&&view.episodeDisplay?.episodeId===saved.episode&&
+      saved.mapping===modeledAnatomy(volume)?.mappingKey)return saved.scene;
     const outward=(view.operativeExposureV1?.exteriorNormalRas??[this.affine[0][2],this.affine[1][2],this.affine[2][2]]) as Point3;
     try{
       let building=true;
@@ -2188,10 +2208,17 @@ export class VolumeRenderer {
     this.attachSourceScene(scene);
     this.afterSourceSceneChange();
   }
-  private attachSourceScene(scene:OperativeSourceScene|undefined){
+  private attachSourceScene(scene:OperativeSourceScene|undefined,previous=this.volume){
     if(scene!==this.sourceScene)this.stopSourceMotion(true);
     this.syncNativeRims();
-    this.sourceScene?.dispose();
+    if(scene&&scene===this.parkedSource?.scene)this.parkedSource=undefined;
+    else this.releaseEpisodeSource();
+    const current=this.surgicalInteraction?.view,episode=current?.nativeWorldV1&&current.episodeDisplay?.episodeId;
+    const mapping=modeledAnatomy(previous)?.mappingKey;
+    if(this.sourceScene&&!scene&&!this.sourceAsset&&episode&&mapping){
+      this.sourceScene.group.removeFromParent();
+      this.parkedSource={scene:this.sourceScene,episode,mapping};
+    }else this.sourceScene?.dispose();
     this.sourceScene=scene;
     // The incoming source asset changes which registered layers can draw.
     this.motionVolume=undefined;
@@ -4195,6 +4222,7 @@ export class VolumeRenderer {
     this.exposure?.clear();this.exposure?.group.removeFromParent();
     this.stopSourceMotion(true);
     this.syncNativeRims();
+    this.releaseEpisodeSource();
     this.sourceScene?.dispose();this.sourceScene=undefined;
     this.resultInspection?.dispose();
     this.picking?.dispose();

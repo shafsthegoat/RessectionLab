@@ -597,9 +597,18 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const hostOperative=!!props.surgicalInteraction?.view?.operativeExposureV1&&!!geometrySource?.compartments.some(layer=>layer.provenance);
   const sourceCaseHash=hostOperative?geometrySource?.caseHash??null:null;
   const [sourceSurfaces,setSourceSurfaces]=useState<SourceSurfaceStatus|null>(null);
+  useEffect(()=>{
+    const end=(event:Event)=>engine.current?.releaseEpisodeSource((event as CustomEvent).detail.episodeId);
+    document.addEventListener('surgical-episode-end',end);
+    return ()=>document.removeEventListener('surgical-episode-end',end);
+  },[]);
   const [surfaceRebuild,setSurfaceRebuild]=useState<string|null>(null);
   useEffect(()=>{
     if(!sourceCaseHash){setSourceSurfaces(null);return;}
+    const view=props.surgicalInteraction?.view;
+    const episode=view?.nativeWorldV1&&view.episodeDisplay?.episodeId;
+    const saved=episode&&surfaceRebuild!==sourceCaseHash&&engine.current?.episodeSource(episode,sourceCaseHash);
+    if(saved){setSourceSurfaces({status:'available',caseHash:sourceCaseHash,asset:saved});return;}
     const api=window.resectionApi;let live=true;
     setSourceSurfaces({status:'loading',caseHash:sourceCaseHash});
     if(!api){setSourceSurfaces({status:'unavailable',caseHash:sourceCaseHash,code:'NO_API',reason:'no local engine'});return;}
