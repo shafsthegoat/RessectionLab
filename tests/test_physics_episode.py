@@ -5,6 +5,7 @@ prepared Sandbox start (tests/sandbox_start.py). Skipped without the extension (
 """
 import threading
 import time
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
@@ -250,8 +251,12 @@ def test_ten_resets_restore_the_kept_scene_and_settled_baseline_without_a_rebuil
     for i in range(10):
         runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11. + i, 10., -5.)})
         wait_for(lambda: runner._runner.frame()['hands'][1]['position'][0] == 11. + i)
+        publication = weakref.ref(runner._publication)
         runner.post('stopEpisode')
         thread.join(30)
+        # The stopped mailbox can still be inspected. Its publication must
+        # release the fork, field snapshots and read-only world immediately.
+        assert runner.finished.is_set() and publication() is None, i
         reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
                         expectedEpisodeId=reply['branchId'], practiceHistory='selected')
         runner, thread, events, out = run_native(session, identity, reply, episode=f'native-{i + 1}')

@@ -667,6 +667,10 @@ class NativeEpisodeRunner:
         try:
             return self._run(session, args, emit, emit_binary)
         finally:
+            # The publisher points back to this mailbox. Drop its view world,
+            # engine fork and field bases on exit, before signalling the join.
+            # A working-site query already in flight has its own local reference.
+            self._publication = None
             if runners.get(identity) is self:
                 del runners[identity]
             self.finished.set()

@@ -11021,3 +11021,29 @@ tests (load 3.84 → 9.06, swap 1723 MiB). Build passed at 9.06,
 1723 MiB. In the first Python run 53 passed and one paused-Reset
 assertion read the preceding position (initial load 9.06, swap
 1723 MiB). See the publisher check below for the rerun.
+
+**Native publisher lifetime.** One of the instrumented 1440 × 900
+checks ended +116.7 MiB overall even though the renderer fell 100 MiB
+(load 5.95 → 3.73, swap 2422 → 1755 MiB). Sidecar +131 MiB, utility
++79.7 MiB with memory tracing active. These runs are diagnostics.
+
+Repeated the same ten warmed Resets with Chromium tracing off and
+weak references to each Python mailbox and publication, with the
+viewer changes installed in both runs. Before, six starts (7–12)
+still had the preceding publication, including its read-only view
+world. The mailbox held the publisher and the publisher held its
+owner. Closing the episode now releases the mailbox's reference in
+the outer finally block before signalling completion. An active
+query retains its own local reference. The prepared scene, baseline
+and continuation snapshot still belong to the session.
+
+| Native 1440 × 900 | Load / swap MiB | Prior publishers on 11 restarts | Sidecar median MiB across 11 samples | App plus engine from warm-up |
+| --- | --- | ---: | ---: | ---: |
+| Before | 3.69 → 3.83 / 1739 → 1723 | 6 | 753 | +17.9 MiB |
+| After | 3.83 → 3.85 / 2208 → 2282 | 0 | 682 | −180.2 MiB |
+
+The lifetime change is directly observed. The footprint differences
+also include allocation timing, GPU and system load. The existing
+ten-Reset Python test now holds the stopped mailbox and checks that
+its publisher has already gone without collecting garbage. Both episode
+and world suites passed 54/54 (load 3.72 → 6.07, swap 2208 MiB).
