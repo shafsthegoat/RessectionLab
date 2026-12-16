@@ -11735,3 +11735,56 @@ in the surface tests. In H with both this and the program change
 (load 2.52 → 3.20, swap 1192 → 1176 MiB, indicative), the first
 post-Reset install fell to 62 ms. The first exchange took 50 ms
 and placement 24 ms, both on the accepted card.
+
+**Memory attribution.** The clean sessions' main-process working set
+rose without a corresponding increase in live JS. Slopes after 30 s
+in MiB/min from the 5 s samples, with recording off.
+
+| Width | Load / swap MiB | RSS | V8 used | V8 capacity | External | ArrayBuffers |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1440 | 2.48 → 3.49 / 1385 | +21.58 | −0.01 | +0.35 | −0.16 | 0 |
+| 1050 | 2.81 → 2.82 / 1385 → 1337 | +28.63 | +0.09 | +0.76 | +2.30 | 0 |
+
+An additional instrumented 180 s at 1050 (load 2.65 → 2.85,
+swap 1200 MiB) enumerated listeners, handles, trace records and DOM
+counters. It also ran asynchronous vmmap on main and renderer every
+10 s. Both processes paused during map acquisition, with long tasks
+on those boundaries. The hold failed and these timings cannot qualify
+a gate. After warm-up the main IPC emitter had one listener, the window
+had 25, and active handles ranged from five to nine. The relay held
+1–67 timing rows between writes. Only five rehearsal IPC records
+survived to the end. No retained error log. UNIT payloads go directly
+to the owner. The session trace splices its timing rows and closes
+each file synchronously. Main used heap fell 0.73 MiB/min, external
+fell 7.27, heap capacity grew 11.04. Across 16 paired maps the
+resident slopes in main were +20.66 for memory tag 253 and +16.87
+for tag 255, with dirty slopes −8.37 and +10.60 respectively. No
+increase in swap for either. The same tags in the renderer grew
++6.40 and +70.34 resident. The tags establish which mappings stay
+resident. They cannot identify an allocating object. No evidence
+of an accumulating main-process stream queue, listener set or page
+handle. The unassigned residency remains a risk.
+
+A disposable hidden harness counted EventTarget registrations, DOM
+attribute mutations, property setters and DevTools DOM counters. The
+main timing gates use the ordinary harness. Each diagnostic ran for
+120 s at 1440, with CPU profiling, leaving less than the required
+120 s after warm-up. A listener count that falls after normal collection
+is evidence of churn. It does not establish a leak.
+
+| Filter | Load / swap MiB | Keydown adds / removes | Tray click setter writes | Peak JS listeners | Last listeners / nodes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| C plus h | 2.67 → 3.61 / 1192 | 6391 / 6391 | — | 186787 | 140415 / 3424 |
+| Same, stable native key listener | 2.62 → 2.83 / 1192 | 1 / 1 | — | 181370 | 51092 / 2537 |
+| H, grouped by panel | 2.52 → 3.20 / 1192 → 1176 | 7 / 7 | 160565 | 187396 | 7382 / 2095 |
+| H, reuse native tray buttons | 2.89 → 3.53 / 1168 | 7 / 7 | 1138 | 193660 | 13497 / 2210 |
+
+The tray depends on the selected hand, catalogue, instrument, block
+state and reason. A click calls the latest committed command. Changing
+controllers without changing those buttons is covered by the panel test.
+Both interventions removed repeated writes but neither bounded the
+listener count. In the first H check the general anatomy panel also
+rewrote the same input type 304785 times. The next experiment would
+isolate that panel from pose-only app renders, then compare native
+allocation stacks in the renderer and main against the map slopes.
+No forced collection or teardown. Keep the memory gate open.

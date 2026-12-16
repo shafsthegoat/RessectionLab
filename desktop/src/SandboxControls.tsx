@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react';
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
@@ -19,17 +19,24 @@ const focusPad=()=>{if(typeof document!=='undefined')requestAnimationFrame(()=>d
 /** The tool tray of the selected hand: the episode's own catalogue grouped by its categories. One click is the whole change:
  * switch off and withdraw if needed, then exchange; the card says each step and every stop. */
 export function ToolTray({c,slot,disabled,reason}:{c:SurgicalController;slot:string;disabled:boolean;reason:string|null}) {
-  const view=c.view;
-  if(!view)return null;
-  const current=view.slots[slot]?.instrument,groups=toolGroups(view.catalog),change=c.sandbox.toolChanges[slot];
-  return <div className="sandbox-tray" role="group" aria-label={`${handName(slot)} tools`}>
-    <p className="sandbox-tray-head"><strong>{handName(slot)} tools</strong><span> · [ ] steps through them</span></p>
-    <div className="sandbox-tray-scroll">{groups.map(group=><div key={group.category} className="sandbox-tray-group" role="group" aria-label={group.category}>
+  const catalog=c.view?.catalog,current=c.view?.slots[slot]?.instrument,change=c.sandbox.toolChanges[slot];
+  // Native poses update the card frequently. Leave unchanged tray buttons
+  // alone and dispatch a click through the latest committed controller.
+  const latest=useRef(c.sandbox.chooseTool);
+  useLayoutEffect(()=>{latest.current=c.sandbox.chooseTool;},[c.sandbox.chooseTool]);
+  const direct=c.sandbox.native?null:c.sandbox.chooseTool;
+  const buttons=useMemo(()=>catalog&&(
+    <div className="sandbox-tray-scroll">{toolGroups(catalog).map(group=><div key={group.category} className="sandbox-tray-group" role="group" aria-label={group.category}>
       <span className="sandbox-tray-label">{group.category}</span>
       <span className="sandbox-tray-tools">{group.tools.map(tool=><button key={tool.id} type="button" className={'sandbox-tool'+(tool.id===current?' is-current':'')}
         aria-pressed={tool.id===current} aria-label={tool.name} title={tool.name+(reason?` · ${reason}`:'')} disabled={disabled&&tool.id!==current}
-        onClick={()=>{if(tool.id!==current)void c.sandbox.chooseTool(slot as EpisodeSlot,tool.id);focusPad();}}>{tool.short}</button>)}</span>
+        onClick={()=>{if(tool.id!==current)void (direct??latest.current)(slot as EpisodeSlot,tool.id);focusPad();}}>{tool.short}</button>)}</span>
     </div>)}</div>
+  ),[catalog,slot,current,reason,disabled,direct]);
+  if(!c.view)return null;
+  return <div className="sandbox-tray" role="group" aria-label={`${handName(slot)} tools`}>
+    <p className="sandbox-tray-head"><strong>{handName(slot)} tools</strong><span> · [ ] steps through them</span></p>
+    {buttons}
     {change&&(change.stage?<p role="status" className="sandbox-change" aria-label={`${handName(slot)} tool change`}>{toolChangeText[change.stage]}</p>:null)}
   </div>;
 }

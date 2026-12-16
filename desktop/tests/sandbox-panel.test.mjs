@@ -46,12 +46,12 @@ function controller(sandbox={},slots={}){
 function withHooks(states,fn){
   const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
   const queue=[...states];
-  internals.H={useRef:value=>({current:value}),useState:value=>[queue.length?queue.shift():typeof value==='function'?value():value,()=>{}],useEffect:()=>{}};
+  internals.H={useLayoutEffect:()=>{},useMemo:fn=>fn(),useRef:value=>({current:value}),useState:value=>[queue.length?queue.shift():typeof value==='function'?value():value,()=>{}],useEffect:()=>{}};
   try{return fn();}finally{internals.H=previous;}
 }
 const panel=(c,props={})=>withHooks([],()=>Panel({c,available:true,onFixture(){},...props}));
 const controls=(c,states=[])=>withHooks(states,()=>Controls({c,blocked:false,params:{}}));
-const trayOf=(c,props={})=>{const el=named(controls(c),'ToolTray');return Tray({...el.props,...props});};
+const trayOf=(c,props={})=>{const el=named(controls(c),'ToolTray');return withHooks([],()=>Tray({...el.props,...props}));};
 
 test('the Sandbox panel keeps hands, steering, exposure and view controls and drops the procedure controls',()=>{
   const c=controller(),tree=panel(c,{sandbox:true,preparedEntry:true});
@@ -150,6 +150,26 @@ test('the tool tray lists the episode catalogue by category for the selected han
   // the other hand's tray follows the selection
   const left=controller();left.slot='left';
   assert.equal(trayOf(left).props['aria-label'],'Left hand tools');
+});
+
+test('a native tray click runs the current hand command even when the buttons were reused',()=>{
+  const c=controller({native:true}),ref={current:c.sandbox.chooseTool};
+  const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
+  let memo,prior;
+  internals.H={useRef:()=>ref,useLayoutEffect:fn=>fn(),useMemo:(fn,deps)=>{
+    if(!prior||deps.some((v,i)=>!Object.is(v,prior[i])))memo=fn();
+    prior=deps;return memo;
+  }};
+  try{
+    const button=()=>find(Tray({c,slot:c.slot,disabled:false,reason:null}),'button','Bipolar forceps');
+    const first=button();
+    c.sandbox.chooseTool=(slot,id)=>c.calls.push(['updated',slot,id]);
+    assert.equal(button(),first);
+    first.props.onClick();
+    assert.deepEqual(c.calls,[['updated','right','bipolar_forceps']]);
+    c.view.slots.right.instrument='bipolar_forceps';
+    assert.equal(button().props['aria-pressed'],true);
+  }finally{internals.H=previous;}
 });
 
 test('while paused or changing the tray says why it is off; a missing stream is stated, not hidden',()=>{
