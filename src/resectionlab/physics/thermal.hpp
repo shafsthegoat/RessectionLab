@@ -22,9 +22,16 @@ struct Thermal {
     void pulse(std::int64_t cell, double joules);
     void deposit(const Scene& scene, const MaterialGrid& grid, std::int64_t cell, double workJ, double fraction);
     void advance(World& world, const Scene& scene, double dt);
+    void indexed_step(World& world, const Scene& scene, const MaterialGrid& grid, const double inv[3], double step,
+                      double cap, const std::vector<std::pair<Vec3, double>>& irrigation);
     void publish(const Scene& scene, Publication& out, std::uint64_t revision) const;
     void save(Writer& w) const;
     void load(Reader& r);
+    // Execution only (not state): RESECTIONLAB_REFERENCE_PATHS=cutting-map-heat sums each substep in an ordered map,
+    // as before S9; the default sums the same contributions in the same order through an index, then walks the cells
+    // in ascending order (S9: a warm field of tens of thousands of cells cost 10-20 ms per tick in map insertions).
+    bool mapHeat = false;
+    std::vector<std::pair<std::int64_t, double>> streams[7];
 };
 
 }  // namespace resectionlab::physics

@@ -1143,11 +1143,15 @@ RESTORE_WINDOWS = [
     (Path(__file__).resolve().parents[1] / 'testcases/outputs/sandbox-20261214/s3/recordings/workload', 320, 420),
     (Path('/Volumes/shafrir/old coding projects/RessectionLabData/qc/sandbox-20261214/a4/recordings/full1050/'
           '20261215T100136-surgical-d816655b-5995-497e-9232-599e8ad34d84'), 4330, 4360),
+    # S9: the lead's clean 1440 x 900 session of December 15 (today's default laws): the brain retractor's hold is
+    # placed at tick 3,940 with the bipolar beside it.
+    (Path(__file__).resolve().parents[1] / 'testcases/outputs/sandbox-20261214/lead/clean2/recordings/full1440/'
+     '20261215T181220-surgical-4c1647b9-a671-48c7-b2fa-52f5c5edd101', 3925, 3965),
 ]
 
 
 @pytest.mark.parametrize('solver', [1, 2])
-@pytest.mark.parametrize('window', RESTORE_WINDOWS, ids=['cut', 'app'])
+@pytest.mark.parametrize('window', RESTORE_WINDOWS, ids=['cut', 'app', 'hold'])
 def test_restore_at_every_tick_of_a_recorded_session(window, solver):
     """Each tick of the window taken three ways from the same archive: straight on; after restoring the world from its
     own snapshot; and after a discarded tick and a restore (a rollback). Every tick's archive is identical."""

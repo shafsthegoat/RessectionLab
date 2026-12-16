@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace resectionlab::physics {
 namespace {
@@ -58,6 +59,10 @@ void Thermal::advance(World& world, const Scene& scene, double dt) {
             if (key == "irrigation" && x > 0.) irrigation.emplace_back(world.tool_pose(slot).position, std::min(1., x));
     }
     for (int j = 0; j < steps; ++j) {
+        if (!mapHeat) {
+            indexed_step(world, scene, grid, inv, step, cap, irrigation);
+            continue;
+        }
         std::map<std::int64_t, double> next;
         for (auto& [cell, c] : cells) {
             if (!c.joules) continue;
@@ -101,6 +106,79 @@ void Thermal::advance(World& world, const Scene& scene, double dt) {
             peakDose = std::max(peakDose, c.degreeSeconds);
             peakSeconds47 = std::max(peakSeconds47, c.seconds47);
         }
+    }
+}
+
+// One substep of advance(): the same contributions as the map path and the same sums. A contribution goes from a
+// source cell (visited in ascending order) to the cell at one of seven offsets (the six faces, then the source itself),
+// so each offset's contributions arrive already sorted by target. A key's map sum adds them in source order, which is
+// the offsets in decreasing order (+z_stride, +y_stride, +1, 0, -1, -y_stride, -z_stride as source = key - offset); a
+// seven-way merge adds them in exactly that order, starting from 0. as the map's default does. The keys then come out
+// ascending, as the map path walks them, so every running total (outflow, cooled) and maximum is the same double.
+void Thermal::indexed_step(World& world, const Scene& scene, const MaterialGrid& grid, const double inv[3], double step,
+                           double cap, const std::vector<std::pair<Vec3, double>>& irrigation) {
+    (void)world;
+    const auto& shape = scene.shape();
+    const std::int64_t stride[] = {shape[1] * shape[2], shape[2], 1};
+    // Stream index by offset, in the order a key's sum takes them: +s0, +s1, +1, self, -1, -s1, -s0.
+    const auto stream_of = [&](int axis, bool plus) { return plus ? axis : 6 - axis; };
+    for (auto& s : streams) s.clear();
+    for (auto& [cell, c] : cells) {
+        if (!c.joules) continue;
+        if (!grid.mask(cell) || grid.owner(cell)) {
+            chips += c.joules;
+            c.joules = 0.;
+            continue;
+        }
+        const double start = c.joules;
+        double remainder = start;
+        const auto ijk = grid.index(cell);
+        for (int a = 0; a < 3; ++a) {
+            const auto face = [&](std::int64_t other, bool plus) {
+                if (!grid.mask(other) || grid.owner(other)) return;
+                const double transfer = ALPHA * step * inv[a] * start;
+                remainder -= transfer;
+                streams[stream_of(a, plus)].emplace_back(other, transfer);
+            };
+            if (ijk[a] > 0) face(cell - stride[a], false);
+            if (ijk[a] + 1 < shape[a]) face(cell + stride[a], true);
+        }
+        streams[3].emplace_back(cell, remainder);
+    }
+    std::size_t head[7] = {};
+    auto at = cells.begin();
+    for (;;) {
+        std::int64_t cell = std::numeric_limits<std::int64_t>::max();
+        for (int s = 0; s < 7; ++s)
+            if (head[s] < streams[s].size()) cell = std::min(cell, streams[s][head[s]].first);
+        if (cell == std::numeric_limits<std::int64_t>::max()) break;
+        double energy = 0.;
+        for (int s = 0; s < 7; ++s)
+            if (head[s] < streams[s].size() && streams[s][head[s]].first == cell) energy += streams[s][head[s]++].second;
+        while (at != cells.end() && at->first < cell) ++at;
+        const bool present = at != cells.end() && at->first == cell;
+        if (energy < 1e-5 * cap) {
+            outflow += energy;
+            if (present) at->second.joules = 0.;
+            continue;
+        }
+        double rate = COOL;
+        if (!irrigation.empty()) {
+            const auto ijk = grid.index(cell);
+            const Vec3 p = scene.to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])});
+            for (const auto& [tip, flow] : irrigation)
+                if (norm(p - tip) <= 5.) rate += WET * flow;
+        }
+        if (!present) at = cells.emplace_hint(at, cell, HeatCell{});
+        auto& c = at->second;
+        c.joules = energy * std::exp(-step * rate);
+        cooled += energy - c.joules;
+        const double temp = AMBIENT + c.joules / cap;
+        c.degreeSeconds += step * (temp - AMBIENT);
+        if (temp >= 47.) c.seconds47 += step;
+        peak = std::max(peak, temp);
+        peakDose = std::max(peakDose, c.degreeSeconds);
+        peakSeconds47 = std::max(peakSeconds47, c.seconds47);
     }
 }
 

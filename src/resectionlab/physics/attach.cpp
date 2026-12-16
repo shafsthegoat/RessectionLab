@@ -49,6 +49,7 @@ Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         sampleFlood_ = names.find(",attach-sample-flood,") != std::string::npos;
+        hashFlood_ = names.find(",attach-hash-flood,") != std::string::npos;
     }
     region_of_label_.assign(65536, -1);
     density_of_label_.assign(65536, 0.);
@@ -217,6 +218,88 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
     const auto* softIn = scene_->soft();
     const SoftRegionInput* region = C.group >= 0 && softIn ? &softIn->regions[static_cast<std::size_t>(C.group)] : nullptr;
     const Vec3 origin = scene_->to_ras(Vec3{double(grid.index(cell0)[0]), double(grid.index(cell0)[1]), double(grid.index(cell0)[2])});
+    if (!restrict && !hashFlood_) {
+        // S9: the same flood (the same stack, the same pushes in the same order, the same early stop) with each cell's
+        // lookups (static mask, bond group, held samples, seen bits, face neighbours) made once per cell instead of
+        // once per sample and face. The global floods of a dura edit beside a hold visited 137,000 samples in 240 ms.
+        struct Info {
+            std::int64_t cell = -1;
+            std::uint64_t mask = 0, held = 0, bits = 0;
+            std::uint64_t* seen = nullptr;
+            std::int8_t same = -1;            // bond group equals C.group: -1 unknown
+            Info* nb[6] = {};
+            bool nbKnown[6] = {};
+        };
+        std::unordered_map<std::int64_t, std::uint64_t> heldMask;
+        for (const auto& [c, s] : held) heldMask[c] |= std::uint64_t(1) << s;
+        std::unordered_map<std::int64_t, Info> infos;
+        const auto info = [&](std::int64_t cell) -> Info& {
+            auto [it, added] = infos.try_emplace(cell);
+            if (added) {
+                auto& I = it->second;
+                I.cell = cell;
+                I.mask = static_mask(cell);
+                const auto h = heldMask.find(cell);
+                if (h != heldMask.end()) I.held = h->second;
+            }
+            return it->second;
+        };
+        const auto seen_of = [&](Info& I) -> std::uint64_t& {
+            if (!I.seen) I.seen = &seen[I.cell];
+            return *I.seen;
+        };
+        std::vector<std::pair<Info*, int>> todo;
+        {
+            auto& I0 = info(cell0);
+            seen_of(I0) |= std::uint64_t(1) << sub0;
+            todo.push_back({&I0, sub0});
+        }
+        while (!todo.empty()) {
+            const auto [I, sub] = todo.back();
+            todo.pop_back();
+            if (!I->bits) {
+                const auto ijk = grid.index(I->cell);
+                if (norm(scene_->to_ras(Vec3{double(ijk[0]), double(ijk[1]), double(ijk[2])}) - origin) > params_.farMm) C.far = true;
+                for (int a = 0; a < 3; ++a)
+                    if (ijk[static_cast<std::size_t>(a)] == 0 || ijk[static_cast<std::size_t>(a)] == shape[static_cast<std::size_t>(a)] - 1) C.far = true;
+            }
+            I->bits |= std::uint64_t(1) << sub;
+            ++C.samples;
+            if (C.samples > params_.farSamples) C.far = true;
+            if (C.far) break;
+            if ((I->held >> sub) & 1u) C.holds = true;
+            for (int axis = 0; axis < 3; ++axis)
+                for (int dir : {-1, 1}) {
+                    const auto s = step(sub, axis, dir);
+                    Info* O = I;
+                    if (s.cellOffset) {
+                        const int f = 2 * axis + (s.cellOffset > 0);
+                        if (!I->nbKnown[f]) {
+                            I->nbKnown[f] = true;
+                            const auto other = neighbour(I->cell, axis, s.cellOffset);
+                            I->nb[f] = other < 0 ? nullptr : &info(other);
+                        }
+                        O = I->nb[f];
+                        if (!O) continue;
+                        if (!((O->mask >> s.sub) & 1u)) continue;
+                        if (O->same < 0) O->same = group(O->cell, grid) == C.group ? 1 : 0;
+                        if (!O->same) {
+                            if (region && std::binary_search(region->tiedLabels.begin(), region->tiedLabels.end(), grid.label(O->cell)) &&
+                                !(softFamily && softFamily->tie_released(C.group, I->cell)))
+                                C.tied = true;
+                            continue;
+                        }
+                    } else if (!((I->mask >> s.sub) & 1u)) continue;
+                    auto& seenBits = seen_of(*O);
+                    if ((seenBits >> s.sub) & 1u) continue;
+                    seenBits |= std::uint64_t(1) << s.sub;
+                    todo.push_back({O, s.sub});
+                }
+        }
+        for (const auto& [cell, I] : infos)
+            if (I.bits) C.bits.emplace(cell, I.bits);
+        return C;
+    }
     std::vector<std::pair<std::int64_t, int>> stack{{cell0, sub0}};
     seen[cell0] |= std::uint64_t(1) << sub0;
     std::unordered_map<std::int64_t, std::int32_t> groupOf;
