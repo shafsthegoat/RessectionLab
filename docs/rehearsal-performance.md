@@ -11712,3 +11712,15 @@ A pending wall cannot be mistaken for a field response. The card tests
 include a previous episode and a card-only fence. Keep one native
 shortcut listener per running episode and refresh its handler after
 each React commit.
+
+**Instrument programs.** During the 120 s C plus h check above,
+38 shader sources were submitted. An instrument exchange disposed
+the last owner of a program. Holding variant materials on the native
+microscope pass and calling Three’s asynchronous compile once reduced
+this to 16 with none after 3.1 s (repeat load 2.62 → 2.83, swap
+1192 MiB). No long tasks in either. In the full H filter with a
+Reset (load 2.52 → 3.20, swap 1192 → 1176, indicative), a different
+draw still issued five pairs in bipolar at 100.28 s. That task
+took 77 ms, including 64 in first-use getProgramInfoLog. Reset
+took 71 ms at worst. The 50 ms objective remains open for these
+variants. No synchronous warm-up draw or readback was added.

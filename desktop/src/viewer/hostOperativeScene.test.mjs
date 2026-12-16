@@ -256,3 +256,20 @@ test('the native source palette copies the same linear colors for every piece',a
     }
   }finally{a.dispose();b.dispose();}
 });
+
+test('native microscope prepares the instrument variants once on the same target and releases them',async()=>{
+  const {MicroscopeOpticsPass}=await import('./microscopeOptics.ts');
+  const pass=new MicroscopeOpticsPass(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera();
+  let target,calls=0,disposed=0;
+  const renderer={getPixelRatio:()=>1,setRenderTarget:t=>{target=t;},setScissorTest(){},setViewport(){},clear(){},render(){},
+    compileAsync:async(mesh,cam,lights)=>{
+      assert.equal(cam,camera);assert.equal(lights,scene);assert.ok(target);
+      assert.equal(mesh.parent,null);
+      for(const material of mesh.material)material.addEventListener('dispose',()=>disposed++);
+      calls++;
+    }};
+  const draw=native=>pass.render(renderer,scene,camera,400,300,{focusDistanceMm:160,fieldMm:30},()=>{},undefined,native);
+  draw(false);assert.equal(calls,0);
+  draw(true);draw(true);assert.equal(calls,1);
+  pass.dispose();assert.equal(disposed,3);
+});

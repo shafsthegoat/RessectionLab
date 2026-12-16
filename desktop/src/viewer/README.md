@@ -1554,6 +1554,12 @@ gently toward the edge of the field circle. These are display conventions, not
 a model of a particular microscope; source-label colours, external views and
 interaction frames are drawn without them.
 
+On the native Sandbox microscope target, prepare the standard tool
+programs asynchronously against the scene lights once. The pass owns
+the materials until disposal so an exchange cannot drop the last
+program reference between tools. The warm-up mesh never enters the scene.
+Other targets and lighting variants can still incur first-use work.
+
 ## Estimated envelope inspection
 
 A selected structural proposal uses a separate texture and a lavender dashed contour on the three original MRI planes. It never enters the target compartment list, removed-tissue mask, working brain mask, 3D anatomy, or planning metrics. The display gate requires an estimated, view-only record bound to the exact case version, native dimensions, binary cells, and canonical RAS affine. LPS conversion preserves source voxel indexing. Review-required, accepted, and rejected estimates retain distinct status labels; a free-form description cannot change those labels or permit cortical access. Clearing/changing evidence disposes the previous texture before validation; replay suppresses the contour. Source-coordinate sampling determines the contour's physical alignment without resampling the stored mask.

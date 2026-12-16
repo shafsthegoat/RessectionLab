@@ -109,6 +109,9 @@ void main(){
 
 export class MicroscopeOpticsPass {
   private target: THREE.WebGLRenderTarget | null = null;
+  // Disposing the last tool can evict its program before the next
+  // exchange. Keep one owner of each native tool variant on this pass.
+  private nativeTools?: THREE.MeshStandardMaterial[];
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly geometry = new THREE.PlaneGeometry(2, 2);
@@ -132,7 +135,7 @@ export class MicroscopeOpticsPass {
     return this.target ? renderTargetBytes(this.target) : 0;
   }
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, width: number, height: number,
-    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext) {
+    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false) {
     const ratio = renderer.getPixelRatio(),
       w = Math.max(1, Math.round(width * ratio)),
       h = Math.max(1, Math.round(height * ratio));
@@ -146,6 +149,17 @@ export class MicroscopeOpticsPass {
       renderer.setViewport(0, 0, w / ratio, h / ratio);
       renderer.clear();
       renderAnatomyScene(renderer, scene, camera, context);
+      if(native&&!this.nativeTools){
+        // Compile against this render target and the actual scene lights.
+        // Three prepares both sides of a translucent two-sided surface.
+        this.nativeTools=[
+          new THREE.MeshStandardMaterial(),
+          new THREE.MeshStandardMaterial({side:THREE.DoubleSide}),
+          new THREE.MeshStandardMaterial({side:THREE.DoubleSide,transparent:true,depthWrite:false}),
+        ];
+        const variants=new THREE.Mesh(this.geometry,this.nativeTools);
+        void renderer.compileAsync(variants,camera,scene).catch(()=>{});
+      }
     } finally {
       renderer.setRenderTarget(null);
       renderer.setScissorTest(true);
@@ -169,6 +183,8 @@ export class MicroscopeOpticsPass {
     return {adaptive: false, width: w, height: h, optics: 'microscope-depth-of-field'};
   }
   dispose() {
+    for(const material of this.nativeTools??[])material.dispose();
+    this.nativeTools=undefined;
     this.target?.dispose();
     this.material.dispose();
     this.geometry.dispose();
