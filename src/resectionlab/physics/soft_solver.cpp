@@ -1139,12 +1139,19 @@ bool Solver::project_contact( Compliance& dual, FactorStats& stats,
         }
         return g;
     };
+    // An enlarged contact space needs a new projection. Inside the
+    // same space a wrong sign after the true correction supplies the
+    // semismooth Newton set directly. Repeating an inexact projection
+    // can otherwise keep returning the same wrong sign.
+    bool project=working.empty();
     if (working.empty()) working.resize(rows.size());
+    for (std::size_t i=0; i<rows.size(); ++i)
+        if (active[i] && !working[i]) project=true;
     std::vector<int> chosen;
     for (std::size_t i=0; i<rows.size(); ++i) {
         if (rows[i].piece<0) continue;
         if (active[i] || dot_row(rows[i],previous)<=1e-4) working[i]=1;
-        if (working[i]) chosen.push_back(static_cast<int>(i));
+        if (project ? working[i] : active[i]) chosen.push_back(static_cast<int>(i));
     }
     const int n=static_cast<int>(chosen.size());
     // Bound scratch, never the number of enforced rows. Oversized systems
@@ -1168,8 +1175,8 @@ bool Solver::project_contact( Compliance& dual, FactorStats& stats,
                 dual.z[std::size_t(d+a)*n+i]=row.w[j]*normal[a];
         }
     }
-    stats.sweeps+=dual.project(factor,x,gap,k,force,old,tol);
-    for (int i=0; i<n; ++i) active[chosen[i]]=force[i]>0.;
+    stats.sweeps+=dual.project(factor,x,gap,k,force,old,tol,project);
+    if (project) for (int i=0; i<n; ++i) active[chosen[i]]=force[i]>0.;
     last=active;
     stats.contactMs+=now_ms()-start;
     return true;

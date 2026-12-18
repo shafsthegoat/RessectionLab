@@ -89,7 +89,6 @@ def build(*, verbose=False):
         if unit.name != BINDINGS and re.search(r'#\s*include\s*[<"](Python\.h|pybind11)', unit.read_text()):
             raise SystemExit(f'{unit.name} includes Python; only {BINDINGS} may')
     extension = Pybind11Extension(MODULE, [str(p) for p in sources], cxx_std=17, extra_compile_args=list(FLAGS),
-                                  extra_link_args=['-framework', 'Accelerate'] if platform.system() == 'Darwin' else [],
                                   include_dirs=[str(package / SOURCE_DIR)])
     distribution = Distribution({'name': 'resectionlab-physics', 'ext_modules': [extension],
                                  'package_dir': {'': str(package.parent)}})

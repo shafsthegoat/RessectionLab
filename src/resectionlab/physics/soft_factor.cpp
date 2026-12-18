@@ -3,38 +3,72 @@
 #include <chrono>
 #include <cmath>
 #include <numeric>
-#ifdef __APPLE__
-#define ACCELERATE_NEW_LAPACK
-#include <Accelerate/Accelerate.h>
-#endif
 
 namespace resectionlab::physics::softsolve {
 namespace {
-// Column-major front [D B'; B C]. Retain the first w columns of L and
-// pass C - L21 L21' to the parent separator. Only the lower half is read.
+// Fixed reduction order, including fringe lanes. Library GEMV, TRSM and
+// GEMM paths gave different low bits on identical buffers on the M2 Pro.
+// Column-major C -= A B^T. A and B may alias each other but not C.
+// Accumulate a small tile in registers, always in increasing source order.
+template<int H, int W>
+inline void update_tile(double* dst, int ld, const double* a, int lda, const double* b, int ldb, int k) {
+    double tile[W][H];
+    for (int j=0; j<W; ++j)
+        for (int i=0; i<H; ++i) tile[j][i]=dst[j*ld+i];
+    for (int p=0; p<k; ++p) {
+        for (int j=0; j<W; ++j)
+            for (int i=0; i<H; ++i) tile[j][i]-=a[p*lda+i]*b[p*ldb+j];
+    }
+    for (int j=0; j<W; ++j)
+        for (int i=0; i<H; ++i) dst[j*ld+i]=tile[j][i];
+}
+
+void update_block(double* dst, int ld, const double* a, int lda, const double* b, int ldb,
+                  int rows, int cols, int k, bool lower=false) {
+    for (int j=0; j<cols; j+=4) {
+        int i=lower ? j : 0;
+        if (j+4<=cols) {
+            for (; i+8<=rows; i+=8)
+                update_tile<8,4>(dst+j*ld+i,ld,a+i,lda,b+j,ldb,k);
+        }
+        for (int l=j; l<std::min(j+4,cols); ++l) {
+            int h=i;
+            for (; h+8<=rows; h+=8)
+                update_tile<8,1>(dst+l*ld+h,ld,a+h,lda,b+l,ldb,k);
+            for (; h<rows; ++h)
+                update_tile<1,1>(dst+l*ld+h,ld,a+h,lda,b+l,ldb,k);
+        }
+    }
+}
+
+// Retain the first w columns of the front. The trailing Schur complement
+// goes to its parent in the dissection. Only the lower half is read.
 bool eliminate(double* a, int m, int w) {
-#ifdef __APPLE__
-    if (__builtin_available(macOS 13.3, *)) {
-    int info = 0;
-    dpotrf_("L", &w, a, &m, &info);
-    if (info) return false;
-    if (m > w) {
-        cblas_dtrsm(CblasColMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit,
-                    m-w, w, 1., a, m, a+w, m);
-        cblas_dsyrk(CblasColMajor, CblasLower, CblasNoTrans, m-w, w, -1., a+w, m, 1., a+w*m+w, m);
+    for (int start=0; start<w; start+=32) {
+        const int end=std::min(start+32,w);
+        for (int k=start; k<end; ++k) {
+            double* d=a+k*m;
+            if (!(d[k]>0.) || !std::isfinite(d[k])) return false;
+            d[k]=std::sqrt(d[k]);
+            for (int i=k+1; i<m; ++i) d[i]/=d[k];
+            for (int j=k+1; j<end; ++j)
+                for (int i=j; i<m; ++i) a[j*m+i]-=d[i]*d[j];
+        }
+        if (end<m) update_block(a+end*m+end,m,a+start*m+end,m,a+start*m+end,m,
+                                m-end,m-end,end-start,true);
     }
     return true;
-    }
-#endif
-    for (int k=0; k<w; ++k) {
-        double* d = a+k*m;
-        if (!(d[k] > 0.)) return false;
-        d[k] = std::sqrt(d[k]);
-        for (int i=k+1; i<m; ++i) d[i] /= d[k];
-        for (int j=k+1; j<m; ++j)
-            for (int i=j; i<m; ++i) a[j*m+i] -= d[i]*d[j];
-    }
-    return true;
+}
+
+// A fixed eight-lane reduction retains SIMD without a target-dependent
+// horizontal sum or a runtime alignment decision.
+double product(const double* a, const double* b, int n) {
+    double s[8]={};
+    int i=0;
+    for (; i+8<=n; i+=8) for (int j=0; j<8; ++j) s[j]+=a[i+j]*b[i+j];
+    double v=((s[0]+s[1])+(s[2]+s[3]))+((s[4]+s[5])+(s[6]+s[7]));
+    for (; i<n; ++i) v+=a[i]*b[i];
+    return v;
 }
 struct Update {
     std::vector<int> nodes;
@@ -44,9 +78,6 @@ struct Update {
 
 void FactorJob::launch() {
     result = std::async(std::launch::async, [a=input]() -> std::shared_ptr<const Factor> {
-#ifdef __APPLE__
-        if (__builtin_available(macOS 15.0, *)) BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
-#endif
         return std::make_shared<Factor>(*a);
     });
 }
@@ -235,17 +266,8 @@ void Factor::sweep(std::vector<double>& out, bool reverse) const {
         x.resize(m);
         for (int j=0; j<m; ++j) x[j]=out[p.index[j]];
         const auto* a=p.lower.data();
-#ifdef __APPLE__
-        if (__builtin_available(macOS 13.3, *)) {
-        if (back && m>w)
-            cblas_dgemv(CblasColMajor,CblasTrans,m-w,w,-1.,a+w,m,x.data()+w,1,1.,x.data(),1);
-        cblas_dtrsv(CblasColMajor,CblasLower,back ? CblasTrans : CblasNoTrans,CblasNonUnit,w,a,m,x.data(),1);
-        if (!back && m>w)
-            cblas_dgemv(CblasColMajor,CblasNoTrans,m-w,w,-1.,a+w,m,x.data(),1,1.,x.data()+w,1);
-        } else
-#endif
         if (back) for (int j=w-1; j>=0; --j) {
-            for (int i=j+1; i<m; ++i) x[j]-=a[j*m+i]*x[i];
+            x[j]-=product(a+j*m+j+1,x.data()+j+1,m-j-1);
             x[j]/=a[j*m+j];
         } else for (int j=0; j<w; ++j) {
             x[j]/=a[j*m+j];
@@ -273,19 +295,12 @@ void Factor::forward_columns(std::vector<double>& z, int n) const {
         const double* a=p.lower.data();
         pack.resize(std::size_t(m)*n);
         for (int i=0; i<m; ++i) std::copy_n(z.data()+std::size_t(p.index[i])*n,n,pack.data()+i*n);
-#ifdef __APPLE__
-        if (__builtin_available(macOS 13.3, *)) {
-            cblas_dtrsm(CblasColMajor,CblasRight,CblasLower,CblasTrans,CblasNonUnit,
-                        n,w,1.,a,m,pack.data(),n);
-            if (m>w) cblas_dgemm(CblasColMajor,CblasNoTrans,CblasTrans,n,m-w,w,
-                                  -1.,pack.data(),n,a+w,m,1.,pack.data()+w*n,n);
-        } else
-#endif
         for (int j=0; j<w; ++j) {
             for (int k=0; k<n; ++k) pack[j*n+k]/=a[j*m+j];
-            for (int i=j+1; i<m; ++i)
+            for (int i=j+1; i<w; ++i)
                 for (int k=0; k<n; ++k) pack[i*n+k]-=a[j*m+i]*pack[j*n+k];
         }
+        if (m>w) update_block(pack.data()+w*n,n,pack.data(),n,a+w,m,n,m-w,w);
         for (int i=0; i<m; ++i) std::copy_n(pack.data()+i*n,n,z.data()+std::size_t(p.index[i])*n);
     }
 }
@@ -294,24 +309,36 @@ void Factor::forward_columns(std::vector<double>& z, int n) const {
 // submatrix also supplies the Woodbury correction for preconditioning the
 // *current* primal tangent A + J_active^T K J_active.
 int Compliance::project(const Factor& factor, std::vector<double>& x, std::vector<double>& gap,
-                        const std::vector<double>& k, std::vector<double>& force, const std::vector<double>& old, double tolerance) {
+                        const std::vector<double>& k, std::vector<double>& force, const std::vector<double>& old, double tolerance, bool project) {
     const int n=static_cast<int>(gap.size()), d=static_cast<int>(x.size());
     if (!n) return 0;
     factor.forward_columns(z,n);
     std::vector<double> w(std::size_t(n)*n);
-#ifdef __APPLE__
-    if (__builtin_available(macOS 13.3, *)) {
-        cblas_dsyrk(CblasColMajor,CblasLower,CblasNoTrans,n,d,1.,z.data(),n,0.,w.data(),n);
-    } else
-#endif
-    for (int i=0; i<n; ++i) for (int j=i; j<n; ++j)
-        for (int l=0; l<d; ++l) w[i*n+j]+=z[l*n+i]*z[l*n+j];
+    // Omit unreachable columns of Z^T before forming its Gram matrix.
+    // Preserve the DOF order for both products.
+    std::vector<double> reached;
+    for (int i=0; i<d; ++i) {
+        const auto* row=z.data()+i*n;
+        if (std::any_of(row,row+n,[](double v) { return v!=0.; }))
+            reached.insert(reached.end(),row,row+n);
+    }
+    if (!reached.empty()) {
+        update_block(w.data(),n,reached.data(),n,reached.data(),n,n,n,static_cast<int>(reached.size()/n),true);
+        for (auto& v : w) v=-v;
+    }
     for (int i=0; i<n; ++i) {
         for (int j=0; j<i; ++j) w[i*n+j]=w[j*n+i];
     }
     for (int i=0; i<n; ++i) {
         for (int j=0; j<n; ++j) gap[i]-=w[i*n+j]*old[j];
         w[i*n+i]+=1./k[i];
+    }
+    if (!project) {
+        // The motion already includes the last correction. Use this
+        // principal block for the exact active-tangent PCG correction.
+        lower=std::move(w);
+        if (eliminate(lower.data(),n,n)) width=n;
+        return 0;
     }
     // The dual iterate is a predictor. The primal correction below and
     // all-row sign and true residual tests decide acceptance, even if the
@@ -321,8 +348,7 @@ int Compliance::project(const Factor& factor, std::vector<double>& x, std::vecto
         ++sweeps;
         double change=0.;
         for (int i=0; i<n; ++i) {
-            double slack=gap[i];
-            for (int j=0; j<n; ++j) slack+=w[i*n+j]*force[j];
+            const double slack=gap[i]+product(w.data()+i*n,force.data(),n);
             const double next=std::max(0.,force[i]-slack/w[i*n+i]);
             change=std::max(change,std::abs(next-force[i])*w[i*n+i]);
             force[i]=next;
@@ -355,15 +381,6 @@ void Compliance::correct(std::vector<double>& y) const {
     const int n=width, d=static_cast<int>(y.size());
     if (!n) return;
     std::vector<double> t(n);
-#ifdef __APPLE__
-    if (__builtin_available(macOS 13.3, *)) {
-        cblas_dgemv(CblasColMajor,CblasNoTrans,n,d,1.,z.data(),n,y.data(),1,0.,t.data(),1);
-        cblas_dtrsv(CblasColMajor,CblasLower,CblasNoTrans,CblasNonUnit,n,lower.data(),n,t.data(),1);
-        cblas_dtrsv(CblasColMajor,CblasLower,CblasTrans,CblasNonUnit,n,lower.data(),n,t.data(),1);
-        cblas_dgemv(CblasColMajor,CblasTrans,n,d,-1.,z.data(),n,t.data(),1,1.,y.data(),1);
-        return;
-    }
-#endif
     for (int i=0; i<d; ++i) for (int j=0; j<n; ++j) t[j]+=z[i*n+j]*y[i];
     for (int i=0; i<n; ++i) {
         for (int j=0; j<i; ++j) t[i]-=lower[j*n+i]*t[j];
@@ -373,6 +390,6 @@ void Compliance::correct(std::vector<double>& y) const {
         for (int j=i+1; j<n; ++j) t[i]-=lower[i*n+j]*t[j];
         t[i]/=lower[i*n+i];
     }
-    for (int i=0; i<d; ++i) for (int j=0; j<n; ++j) y[i]-=z[i*n+j]*t[j];
+    for (int i=0; i<d; ++i) y[i]-=product(z.data()+i*n,t.data(),n);
 }
 }

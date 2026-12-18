@@ -2097,7 +2097,7 @@ struct Soft::Impl {
             // set is refreshed at each accepted iterate, never in a nested solve.
             // The original linear path retains its pressure predictors.
             std::vector<std::uint8_t> working, last;
-            bool useDual = params.solverRevision == 3 && !trial && !statics && !R.contacts.empty();
+            bool useDual = params.solverRevision == 3 && !fullRounds && !trial && !statics && !R.contacts.empty();
             for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
                 softsolve::Compliance dual;
                 std::vector<double> b = ogden ? residual : rhs;
@@ -2158,7 +2158,7 @@ struct Soft::Impl {
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.singleCycle = params.solverRevision == 2 && !ogden && !doubleCycle2;
-                if (params.solverRevision == 3 && !statics && !trial) {
+                if (params.solverRevision == 3 && !fullRounds && !statics && !trial) {
                     values.schedule = &R.schedule;
                     values.stats = &rep.factor;
                     values.advance = !round && !rep.rotationIterations;
@@ -2178,7 +2178,11 @@ struct Soft::Impl {
                         values.advance=false;
                         useDual=R.solver->factored() && values.floating.empty();
                         if (useDual) {
-                            const auto free=R.solver->solve(rhs,x,{},params.tolerance,params.maxIterations,*pool,{},true);
+                            std::vector<const std::vector<double>*> history;
+                            if (!rep.rotationIterations)
+                                for (const auto& h : R.history) history.push_back(&h);
+                            const auto free=R.solver->solve(rhs,x,history,params.tolerance,params.maxIterations,*pool,{},true);
+                            rep.historyUsed=free.history;
                             rep.factor.freeIterations+=free.totalIterations;
                             rep.totalIterations+=free.totalIterations;
                             useDual=free.converged;
@@ -2287,7 +2291,7 @@ struct Soft::Impl {
                 rep.converged = result.converged;
                 rep.levels = result.levels;
                 if (!round && !rep.rotationIterations) {
-                    rep.historyUsed = result.history;
+                    if (!useDual) rep.historyUsed = result.history;
                     rep.initialResidual = result.initialResidual;
                 }
                 rep.projectMs += result.projectMs;
@@ -3443,7 +3447,10 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                     std::set_difference(old.begin(), old.end(), R.candidates.begin(), R.candidates.end(), std::back_inserter(dirty));
                     R.removed = dirty.size() - R.added;
                     if (!initial && !impl_->fullRebuild && R.topoValid && !R.fullCheck) {
-                        if (impl_->edit(R, grid, {}, std::move(dirty))) R.pendingTopologyChange = true;
+                        if (impl_->edit(R, grid, {}, std::move(dirty))) {
+                            R.schedule.invalidate(R.discarded);
+                            R.pendingTopologyChange = true;
+                        }
                     } else R.fullCheck = true;
                 } else {
                     R.pending = {impl_->tick + Impl::LEAD, centre, half, std::move(R.candidates), {}};

@@ -49,7 +49,7 @@ struct Compliance {
     std::vector<double> z, lower;
     int project(const Factor& factor, std::vector<double>& x, std::vector<double>& gap,
                 const std::vector<double>& k, std::vector<double>& force, const std::vector<double>& old,
-                double tolerance);
+                double tolerance, bool project);
     void correct(std::vector<double>& y) const;
 };
 
