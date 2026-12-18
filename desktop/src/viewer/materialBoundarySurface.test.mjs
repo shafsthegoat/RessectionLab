@@ -1323,3 +1323,29 @@ test('an idle native worker keeps its index across a verified Reset, never its n
     assert.ok(scene.materialBand.backend!==backend);
   }finally{scene.dispose();fresh.dispose();}
 });
+
+test('same-sized native wall buffers survive replacement, including pending subranges and signed zero',async()=>{
+  const {reuseNativeWallBuffers}=await import('./materialBoundaryDisplay.ts');
+  const make=x=>{
+    const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,x,1,0,2,2,0],3));
+    g.setIndex(new THREE.Uint32BufferAttribute([0,1,2],1));
+    return g;
+  };
+  const a=make(0),b=make(-0),c=make(3),attr=a.getAttribute('position'),old=attr.array,index=a.index;
+  attr.addUpdateRange(1,1);
+  reuseNativeWallBuffers(a,b);
+  assert.equal(a.hasAttribute('position'),false);
+  assert.equal(a.index,null);
+  assert.equal(b.index,index);
+  assert.equal(index.version,0);
+  assert.equal(b.getAttribute('position'),attr);
+  assert.deepEqual(attr.updateRanges,[{start:1,count:1},{start:3,count:1}]);
+  assert.ok(Object.is(attr.getX(1),-0));
+  assert.ok(Object.is(old[3],0));
+  c.setIndex(new THREE.Uint32BufferAttribute([0,1,2,0,2,1],1));
+  reuseNativeWallBuffers(b,c);
+  assert.equal(b.index,index);
+  assert.equal(c.index.count,6);
+  assert.equal(c.getAttribute('position').getX(1),3);
+});

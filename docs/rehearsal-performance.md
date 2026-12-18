@@ -12141,3 +12141,28 @@ took 1.55, 0.70, 1.15, 1.13 and sampleRest took 1.44, 0.91, 0.96,
 encode 2.7 and 2.1, worker 48.3 and 58.4, decoder to frame 90.9
 and 97.0. These are separate quantiles under the conditions above.
 The first size tied at 34.9 fps at 50 and 100 seconds.
+
+**Crossing and seam check.** The new native walker retains edge
+intersections within the existing 8³ fine-cube draws. In a changed
+opening, re-clip only source triangles whose interpolation stencil
+can reach a changed sample. The full ordered loop still participates
+in stitching, and changing a connected region’s bounds discards its
+local edge table. The [border test](../desktop/src/viewer/nativeRim.test.mjs)
+compares the bits on both sides, matching by source edge independently
+of the measured positions, during growth and shrinkage.
+
+The three-cavity capture supplied 223 native worker inputs. At each
+state, install tombstones and replacements, order by tile id with the
+rim first, hash the typed arrays including the source patch, tissue,
+depth, ownership and interpolation weights, then hash the 223 hex
+digests in order. Original incremental, original fresh rebuild from
+the complete row ledger, and the first A9 variant agreed at every state,
+combined SHA-256
+`0ee1866467e93fbbf2b1aef2ef739259ff0525b49a5beff762f212bcb9f0b8c4`.
+This offline Node check excludes initialisation and hashing from
+timing. Original p50/p95 9.34/22.09 ms (load 2.28 → 2.28, swap
+1065 MiB), fresh 52.36/87.36 (2.49 → 2.26, 1065), first edge cache
+9.54/21.36 (2.28 → 2.26, 1065). The second pass combined adjacent
+dirty runs and loaded all five tissue classes from one block per
+probe corner. These isolated numbers do not measure the
+app's worker or any delivery gate.

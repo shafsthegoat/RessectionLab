@@ -122,6 +122,19 @@ const SNAP_MM = 1e-4;
 /** Corner c = 4i + 2j + k of a lattice cube, and the engine's six tetrahedra (`_TETRAHEDRA`, a Kuhn split). */
 export const TETRAHEDRA = [[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7], [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7]];
 
+// The four signs select the same edges in the same order for every
+// native crossing. Keep the original diagonal and orient by the actual
+// interpolated points below, including exact-zero endpoints.
+const nativeSections=Array.from({length:256},(_,signs)=>TETRAHEDRA.flatMap(tet=>{
+  const inside=tet.filter(c=>signs&(1<<c)),outside=tet.filter(c=>!(signs&(1<<c)));
+  if(!inside.length||!outside.length)return [];
+  const [a,b,c]=inside,[x,y,z]=outside;
+  const edges=outside.length===1?[x,a,x,b,x,c]:inside.length===1?[a,x,a,y,a,z]:[a,x,a,y,b,x,b,y];
+  const delta=[4,2,1].map(mask=>outside.filter(i=>i&mask).length/outside.length-inside.filter(i=>i&mask).length/inside.length);
+  return [{edges,delta}];
+}));
+
+
 /** Minimum total squared bridge length along two oriented, closed loops.
  * Each move consumes one edge. The terminal pair must close both loops,
  * and no edge can cross the distance limit. Bound the retry allocation
@@ -339,6 +352,7 @@ export interface BandLattice {
   carvedDirty?: {box: [number[], number[]] | null; consumed: boolean};
   /** Phase (b) entries the incremental builder keeps between builds (see `WallCache`). */
   wallCache?: WallCache;
+  nativeCrossings?: NativeCrossings;
   carriers?:Int32Array;
   carrierBits?:Uint8Array;
 }
@@ -369,6 +383,74 @@ interface WallCache {
   /** The build's edge-to-vertex table (cleared per build). */
   vertexOf: IntTable;
 }
+/** Native blocks retain only the current crossings. A node depends on
+ * the distance gradient two samples away and on the local pia value.
+ * Records stay in double precision through restriction and welding. */
+export class NativeCrossings {
+  private old?:Float32Array;
+  private restriction?:Float32Array;
+  private invalid=new Uint8Array(0);
+  touches(box:Int32Array,ny:number,nz:number){
+    for(let x=box[0];x<=box[3];x++)for(let y=box[1];y<=box[4];y++){
+      const base=(x*ny+y)*nz;
+      for(let z=box[2];z<=box[5];z++)if(this.invalid[base+z])return true;
+    }
+    return false;
+  }
+  private prior=new IntTable(6);
+  private next=new IntTable(6);
+  private values=new Float64Array(0);
+  private writing=new Float64Array(0);
+  private count=0;
+  begin(L:BandLattice){
+    const {uncut,pia,lattice:{size:[nx,ny,nz]}}=L;
+    const old=this.old;
+    if(!old)this.invalid=new Uint8Array(uncut.length);
+    else{
+      this.invalid.fill(0);
+      // Union adjacent changed runs before expanding their gradient halo.
+      for(let x=0,i=0;x<nx;x++)for(let y=0;y<ny;y++){
+        const end=i+nz;
+        while(i<end){
+          if(uncut[i]===old[i]){
+            if(pia[i]!==this.restriction![i])this.invalid[i]=1;
+            i++;continue;
+          }
+          const first=i++;
+          while(i<end&&uncut[i]!==old[i])i++;
+          const lo=Math.max(0,first-end+nz-2),hi=Math.min(nz,i-end+nz+2);
+          for(let a=Math.max(0,x-2);a<=Math.min(nx-1,x+2);a++)
+            for(let b=Math.max(0,y-2);b<=Math.min(ny-1,y+2);b++){
+              const row=(a*ny+b)*nz;
+              this.invalid.fill(1,row+lo,row+hi);
+            }
+        }
+      }
+    }
+    this.old=uncut;this.restriction=pia;
+    this.next.clear();this.count=0;
+  }
+  find(key:number,a:number,b:number){
+    return this.invalid[a]||this.invalid[b]?-1:this.prior.get(key);
+  }
+  get records(){return this.values;}
+  write(key:number,v:number,p:number[],s:number[],n:number[],w:number[]){
+    const i=this.count;
+    this.next.set(key,i);
+    if(i+9>this.writing.length){
+      const data=new Float64Array(Math.max(288,2*this.writing.length));
+      data.set(this.writing);this.writing=data;
+    }
+    for(let k=0;k<3;k++){this.writing[i+k]=p[3*v+k];this.writing[i+4+k]=n[3*v+k];}
+    this.writing[i+3]=s[v];this.writing[i+7]=w[4*v];this.writing[i+8]=w[4*v+1];
+    this.count+=9;
+  }
+  finish(){
+    [this.prior,this.next]=[this.next,this.prior];
+    [this.values,this.writing]=[this.writing,this.values];
+  }
+}
+
 /** One source face of the pial patch: its lattice box (x0 y0 z0 x1 y1 z1, grown by one node) and, when the cut reaches
  * it, its vertices in first-reference order: kind 0 a sub-vertex (k1 its key), kind 1 a crossing (k1 < k2 the keys
  * of its segment), with barycentrics on the face; and its triangles over them. */
@@ -1123,7 +1205,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
 
   // (b) Marching tetrahedra on phi_uncut, restricted to phi_pia > 0.
   const nodeList: number[] = [];
-  const wc = L.wallCache;
+  const wc = L.wallCache, block=L.nativeCrossings;
+  block?.begin(L);
   const reuse = {cubes: [0, 0] as [number, number], edges: [0, 0] as [number, number], faces: [0, 0] as [number, number]};
   // Native tiles can contain just one crossing. Size the scratch tables
   // for the supplied cube list. They grow on demand without changing order.
@@ -1215,6 +1298,17 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       return v;
     }
     if (v < 0) {
+      const prior=block?.find(key,a,b)??-1;
+      if(prior>=0){
+        const r=block!.records;
+        v=VS.length;
+        VN.push(a,b,-1,-1);VW.push(r[prior+7],r[prior+8],0,0);
+        VP.push(r[prior],r[prior+1],r[prior+2]);VS.push(r[prior+3]);
+        VNor.push(r[prior+4],r[prior+5],r[prior+6]);
+        block!.write(key,v,VP,VS,VNor,VW);
+        edgeVertex.set(key,v);reuse.edges[0]++;
+        return v;
+      }
       const slot = wc ? wc.edges.get(key) : -1, R = wc?.records;
       if (slot >= 0 && R![10 * slot + 9] >= wc!.edgeAt[a] && R![10 * slot + 9] >= wc!.edgeAt[b]) {
         reuse.edges[0]++;
@@ -1233,6 +1327,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
           t=(lo+hi)*.5;
         }
         v = addVertex([a, b], [1 - t, t]);
+        if(block){block.write(key,v,VP,VS,VNor,VW);reuse.edges[1]++;}
         if (wc) {
           reuse.edges[1]++;
           let at = slot;
@@ -1259,6 +1354,22 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const calls: number[] = [], callTris: number[] = [], ids = new Int32Array(64);
   const call = (a: number, b: number) => { if (wc) calls.push(a, b); return latticeVertex(a, b); };
   const march = (base: number) => {
+    if(block){
+      let signs=0;
+      for(let k=0;k<8;k++)if(uncut[base+offsets[k]]>0)signs|=1<<k;
+      for(const {edges,delta} of nativeSections[signs]){
+        for(let k=0;k<edges.length;k+=2)ids[k/2]=latticeVertex(base+offsets[edges[k]],base+offsets[edges[k+1]]);
+        for(let j=0;j<(edges.length===8?2:1);j++){
+          const p=ids[0],q=ids[j===0?1:3],r=ids[j===0&&edges.length===8?3:2];
+          if(p===q||q===r||r===p)continue;
+          const ux=VP[3*q]-VP[3*p],uy=VP[3*q+1]-VP[3*p+1],uz=VP[3*q+2]-VP[3*p+2];
+          const wx=VP[3*r]-VP[3*p],wy=VP[3*r+1]-VP[3*p+1],wz=VP[3*r+2]-VP[3*p+2];
+          const dot=(uy*wz-uz*wy)*delta[0]+(uz*wx-ux*wz)*delta[1]+(ux*wy-uy*wx)*delta[2];
+          if(dot>=0)raw.push(p,q,r);else raw.push(p,r,q);
+        }
+      }
+      return;
+    }
     if (wc) {
       const held = wc.cubes.get(base);
       if (held && held.build >= wc.cubeAt[base]) {
@@ -1376,6 +1487,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     }
   }else if (L.cubes) for (let k = 0; k < L.cubes.length; k++) march(L.cubes[k]);
   else for (let x = 0; x + 1 < sx; x++) for (let y = 0; y + 1 < sy; y++) for (let z = 0; z + 1 < sz; z++) march(lattice.index(x, y, z));
+  block?.finish();
   const tMarch = clock();
   // Restriction to phi_pia > 0 (marching triangles; phi_pia is linear on each tetrahedron, so a crossing is the
   // combination of its edge's two vertices' nodes).
@@ -1469,7 +1581,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     const lo3 = [0, 0, 0], hi3 = [0, 0, 0];
     const cache = L.pialClip, dirty = cache?.dirty;
     const touched = (box: Int32Array) => !dirty || (box[0] <= dirty[1][0] && box[3] >= dirty[0][0] && box[1] <= dirty[1][1] &&
-      box[4] >= dirty[0][1] && box[2] <= dirty[1][2] && box[5] >= dirty[0][2]);
+      box[4] >= dirty[0][1] && box[2] <= dirty[1][2] && box[5] >= dirty[0][2] && (!block||block.touches(box,sy,sz)));
     const clipEntry = (f: number): PialFaceEntry => {
       const a = T[3 * f], b = T[3 * f + 1], c = T[3 * f + 2];
       for (let k = 0; k < 3; k++) {
@@ -1865,7 +1977,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       weldedLoops: welded, cappedLoops: 0, capTriangles: 0, flippedLoops: weldReport.filter(w=>w.flipped).length, depthQueries, carvedSamples,
       piaVsField: {n: piaGap.length, p50: percentile(piaGap, .5), p95: percentile(piaGap, .95), max: piaGap.length ? Math.max(...piaGap) : null},
       ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0, march: tMarch - t1, compact: t5 - t4},
-      ...(wc ? {reuse} : {})}};
+      ...(wc||block ? {reuse} : {})}};
 }
 
 /** Barycentric weights of point p in triangle (a, b, c) of positions P (clamped onto the triangle). */

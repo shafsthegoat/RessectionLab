@@ -58,7 +58,7 @@ import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
-import {hidePialTriangles, materialWallGeometry, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
+import {hidePialTriangles, materialWallGeometry, reuseNativeWallBuffers, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
 import {foldField, PialAppearance} from './pialAppearance.ts';
 import {sampleBrainShiftGrid, type BrainShiftDisplay, type BrainShiftGrid} from './brainShiftField.ts';
@@ -3532,7 +3532,10 @@ export class OperativeSourceScene {
     }
     const {wall, top, bound, boundNodes,current} = materialWallGeometry(result, transport, grid, [...this.outwardVoxel], spacing, this.shape, pial,moved,field?.pose(result)??ready?.pose);
     measureEpisodeField('wall-mesh-build', stageAt, {...trace, family: 'materialBoundaryV1'});
-    if (mb.wall) this.removePiece(mb.wall, true);
+    if (mb.wall) {
+      if(atlas&&result.nativeUpdate)reuseNativeWallBuffers(mb.wall.mesh.geometry,wall);
+      this.removePiece(mb.wall,true);
+    }
     const regions = this.cavityInput?.regions ?? [];
     const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
     const layer = cortex?.name ?? 'cavity';
@@ -3568,9 +3571,14 @@ export class OperativeSourceScene {
     // its visibility, transform and draw order).
     stageAt = performance.now();
     if (pial && this.pialMesh) {
-      if (mb.patch && mb.patch.geometry.getIndex()?.array !== result.patch.triangles) { mb.patch.removeFromParent(); mb.patch.geometry.dispose(); mb.patch = undefined; }
-      if (!mb.patch) {
-        const patch = new THREE.Mesh(posePialPatch(result, pial,undefined,field?current:undefined,field), this.pialMesh.material);
+      if (!mb.patch || mb.patch.geometry.getIndex()?.array !== result.patch.triangles) {
+        const geometry=posePialPatch(result, pial,undefined,field?current:undefined,field);
+        if(mb.patch){
+          if(atlas&&result.nativeUpdate)reuseNativeWallBuffers(mb.patch.geometry,geometry);
+          mb.patch.removeFromParent();
+          mb.patch.geometry.dispose();
+        }
+        const patch = new THREE.Mesh(geometry, this.pialMesh.material);
         patch.name = 'source-surface:pial-patch';
         patch.userData.materialBoundary = true;
         patch.userData.sourceSurface = true;
@@ -3620,11 +3628,17 @@ export class OperativeSourceScene {
     }
     for(const [key,tile] of update.tiles){
       const old=held.get(key);
-      if(old){this.removePiece(old.piece,true);held.delete(key);}
-      if(!tile)continue;
+      if(!tile){
+        if(old){this.removePiece(old.piece,true);held.delete(key);}
+        continue;
+      }
       const {wall,top}=materialWallGeometry(tile,transport,grid,[...this.outwardVoxel],spacing,this.shape,undefined,undefined,field?.pose(tile));
       const depth=wall.getAttribute('cavityDepth');
       if(!tile.depthMm&&Number.isFinite(top)&&mb.mouth!==undefined)for(let i=0;i<depth.count;i++)depth.setX(i,depth.getX(i)+(mb.mouth-top)*spacing);
+      if(old){
+        if(this.displacement)reuseNativeWallBuffers(old.piece.mesh.geometry,wall);
+        this.removePiece(old.piece,true);held.delete(key);
+      }
       const piece=this.piece(wall,layer,this.cavityLayerKinds.get(layer)??'cortex','cavity',new Int32Array(),'brain',mb.wallMaterial,false);
       const mesh=piece.mesh;
       mesh.name='source-cavity-wall';

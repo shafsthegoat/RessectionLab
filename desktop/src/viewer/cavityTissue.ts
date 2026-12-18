@@ -105,13 +105,21 @@ export class TissueClassField {
     return b[(((x % BLOCK) * BLOCK + (y % BLOCK)) * BLOCK + (z % BLOCK)) * K + c];
   }
   /** Trilinear smoothed indicators at a voxel point (cell centres at integers) into `out` (K values, raw). */
-  sample(px: number, py: number, pz: number, out: Float32Array) {
+  sample(px: number, py: number, pz: number, out: Float32Array, nativeFront = false) {
     const x = Math.floor(px), y = Math.floor(py), z = Math.floor(pz), fx = px - x, fy = py - y, fz = pz - z;
     out.fill(0);
     for (let dx = 0; dx < 2; dx++) for (let dy = 0; dy < 2; dy++) for (let dz = 0; dz < 2; dz++) {
       const w = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
       if (w === 0) continue;
-      for (let c = 0; c < K; c++) out[c] += w * this.cell(x + dx, y + dy, z + dz, c);
+      if(nativeFront){
+        // All classes of this corner are adjacent in one immutable block.
+        // Keep the same order of Float32 additions at block boundaries.
+        const i=x+dx,j=y+dy,k=z+dz;
+        if(i<0||j<0||k<0||i>=this.shape[0]||j>=this.shape[1]||k>=this.shape[2])continue;
+        const rows=this.block(Math.floor(i/BLOCK),Math.floor(j/BLOCK),Math.floor(k/BLOCK));
+        const at=(((i%BLOCK)*BLOCK+j%BLOCK)*BLOCK+k%BLOCK)*K;
+        for(let c=0;c<K;c++)out[c]+=w*rows[at+c];
+      }else for (let c = 0; c < K; c++) out[c] += w * this.cell(x + dx, y + dy, z + dz, c);
     }
     return out;
   }
@@ -121,10 +129,10 @@ export class TissueClassField {
     if (nativeFront) {
       // Keep the label field continuous even where the retained side has little support.
       // A second, deeper probe fades in as the first loses coverage.
-      this.sample(px + TISSUE_PROBE_CELLS*qx, py + TISSUE_PROBE_CELLS*qy, pz + TISSUE_PROBE_CELLS*qz, out);
+      this.sample(px + TISSUE_PROBE_CELLS*qx, py + TISSUE_PROBE_CELLS*qy, pz + TISSUE_PROBE_CELLS*qz, out, true);
       let sum = out.reduce((s, w) => s + w, 0);
       if (sum < this.mass) {
-        const deeper = this.sample(px + qx, py + qy, pz + qz, this.deeper);
+        const deeper = this.sample(px + qx, py + qy, pz + qz, this.deeper, true);
         const gain = 1 - sum / this.mass;
         for (let c = 0; c < K; c++) { out[c] += gain * deeper[c]; sum += gain * deeper[c]; }
         const grey = Math.max(0, .05 * this.mass - sum);

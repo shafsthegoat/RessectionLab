@@ -1891,3 +1891,32 @@ rim at the same lattice origin and extent. It invalidates them from the
 changed uncut samples, including the crease stencil. A new extent starts
 empty. Full-build comparisons cover shifting signed samples, expansion
 and contraction. See [the credit and install measurements](../../../docs/rehearsal-performance.md#the-first-cut-and-the-install-credit).
+
+**Native block dependencies (A9, December 18).** The
+[Voxblox layer model](https://arxiv.org/pdf/1611.03631#page=2) and
+[MeshIntegrator border traversal](https://github.com/ethz-asl/voxblox/blob/master/voxblox/include/voxblox/mesh/mesh_integrator.h#L121-L218)
+give each crossing cube to the block containing the low corner. Read
+the adjacent samples at the high faces, edges and corner. Here each
+interior draw block remains 2³ material cells (8³ fine cubes, 16³
+samples with one material cell of padding each way). A change can
+also affect the two-sample gradient and crease stencil. The occupancy
+and distance comparisons run before remeshing. Empty blocks lose
+their crossing storage. The profile already had 223–277 median draws
+per frame in the slow windows, so smaller units of work share a draw.
+
+Inside a dirty block, the native walker indexes the six tetrahedra by
+their eight signs and evaluates winding on the actual crossings.
+Reuse the previous double-precision edge row only when neither endpoint
+was affected. Two geometrically growing tables alternate, separate
+from the transferred buffers. A connected opening retains its own
+edge table in fixed lattice coordinates. Each source face checks its
+expanded stencil against the dirty nodes before clipping again.
+Changing the opening extent invalidates the local coordinates. The
+final weld still needs the complete ordered loops. A replaced draw
+with matching attribute lengths inherits its old GL buffers, with
+pending updates preserved and only the changed span marked. A size
+change allocates a new attribute. Picking and wet-floor caches get
+a fresh geometry identity. The displacement texture still poses
+retained blocks. [Border and fresh-build checks](nativeRim.test.mjs)
+match shared crossings by lattice endpoints and compare position
+and normal bytes. See the [A9 measurements](../../../docs/rehearsal-performance.md#changed-native-blocks-and-pose-updates-a9-december-18).

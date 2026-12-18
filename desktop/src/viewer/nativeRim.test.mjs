@@ -470,3 +470,37 @@ test('incremental pial clipping matches fresh clips across local edits and shrin
     }
   }
 });
+
+test('a cut crossing a native block face gives identical position and normal bits on both sides',()=>{
+  const core=new MaterialBandCore(init),installed=new Map();
+  let prior=[],rim,compared=0;
+  for(const [length,radius] of [[0,1.16],[.8,1.3],[1.1,1.3],[.8,1.3]]){
+    const rows=removal(length,radius,true),req={...request(rows),nativeGapRows:true};
+    const delta=prior.length?core.apply({...req,set:rows,drop:prior.map(r=>r[0])}):core.build(req);
+    if(delta.nativeUpdate.rim)rim=delta;
+    for(const [key,tile] of delta.nativeUpdate.tiles)if(tile)installed.set(key,tile);else installed.delete(key);
+    const full=new MaterialBandCore(init).build(req,{reference:true});
+    assert.equal(installed.size,full.nativeUpdate.tiles.size);
+    const shared=new Map();
+    for(const [key,part] of [[-1,rim],...installed]){
+      const fresh=key===-1?full:full.nativeUpdate.tiles.get(key);
+      for(const field of ['positions','normals','wall','tint','tissue','nodes','vertexNodes','vertexWeights','patch','hidden','pialFace','pialBary','depthMm'])
+        assert.deepEqual(part[field],fresh[field],field);
+      if(key===-1)continue;
+      for(const v of new Set(part.wall)){
+        // Identify a crossing by its lattice edge, independently of the
+        // computed position. A displaced copy cannot escape comparison.
+        const edge=[];
+        for(const i of part.vertexNodes.subarray(4*v,4*v+4))if(i>=0)
+          edge.push(part.nodes.positions.subarray(3*i,3*i+3).join(','));
+        const id=edge.sort().join('|'),bytes=[part.positions,part.normals].map(a=>
+          Buffer.from(a.buffer,a.byteOffset+12*v,12).toString('hex'));
+        const other=shared.get(id);
+        if(other&&other.key!==key){assert.deepEqual(bytes,other.bytes,id);compared++;}
+        shared.set(id,{key,bytes});
+      }
+    }
+    prior=rows;
+  }
+  assert.ok(compared>100);
+});

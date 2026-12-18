@@ -294,6 +294,40 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
   return {wall, current, top, bound, boundNodes};
 }
 
+/** Hand a same-sized native block's GL storage to its successor. The
+ * geometry itself is retired (picking and wet-floor caches key on it).
+ * Never mutate the old worker result. Attribute identity owns Three's GL
+ * allocation, so detach it before disposing the old geometry. Preserve
+ * pending ranges if two installs precede a draw. */
+export function reuseNativeWallBuffers(previous:THREE.BufferGeometry,next:THREE.BufferGeometry){
+  const adopt=(a:THREE.BufferAttribute,b:THREE.BufferAttribute)=>{
+    if(a.itemSize!==b.itemSize||a.normalized!==b.normalized||a.array.constructor!==b.array.constructor||a.array.length!==b.array.length)return false;
+    const before=new Uint32Array(a.array.buffer,a.array.byteOffset,a.array.length);
+    const after=new Uint32Array(b.array.buffer,b.array.byteOffset,b.array.length);
+    let lo=0,hi=after.length;
+    while(lo<hi&&before[lo]===after[lo])lo++;
+    while(hi>lo&&before[hi-1]===after[hi-1])hi--;
+    a.array=b.array;
+    if(hi>lo){
+      a.addUpdateRange(lo,hi-lo);
+      a.needsUpdate=true;
+    }
+    return true;
+  };
+  for(const [name,b] of Object.entries(next.attributes)){
+    const a=previous.getAttribute(name);
+    if(a instanceof THREE.BufferAttribute&&b instanceof THREE.BufferAttribute&&
+        a.array instanceof Float32Array&&adopt(a,b)){
+      previous.deleteAttribute(name);
+      next.setAttribute(name,a);
+    }
+  }
+  if(previous.index?.array instanceof Uint32Array&&next.index&&adopt(previous.index,next.index)){
+    next.setIndex(previous.index);
+    previous.setIndex(null);
+  }
+}
+
 /** Write (or create) the patch geometry: each attribute of the drawn pia at the patch's barycentric points. */
 export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry, wallCurrent?:Float32Array, field?:NativeCorticalMotion) {
   const {face, bary, triangles} = result.patch, count = face.length;

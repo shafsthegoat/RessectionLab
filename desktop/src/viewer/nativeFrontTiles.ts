@@ -1,7 +1,7 @@
 /** Persistent native cut. A cube belongs to the tile containing its low sample.
  * Only cubes meeting the pia participate in the pial clip and weld. Keeping
  * these together lets a rim cross a tile seam without splitting its loops. */
-import {bandSurface, decodeBase64, emptyBand, openingSteps, Lattice, type BandBase, type BandLattice, type BandSurface, type RimWalkCache, type RimWalk,
+import {NativeCrossings, bandSurface, decodeBase64, emptyBand, openingSteps, Lattice, type BandBase, type BandLattice, type BandSurface, type RimWalkCache, type RimWalk,
   type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.ts';
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
@@ -73,15 +73,18 @@ export class NativeFrontTiles {
   private clip=new Map<number,Int8Array|null>();
   private boundary=new Map<number,number[]>();
   private rims=new Map<string,BandSurface>();
-  private clips=new WeakMap<BandSurface,Pick<BandLattice,'lattice'|'uncut'|'pialClip'>>();
+  private clips=new WeakMap<BandSurface,Pick<BandLattice,'lattice'|'uncut'|'pialClip'|'nativeCrossings'>>();
   private walks=new WeakMap<BandSurface,RimWalk[]>();
+  private crossings=new Map<number,NativeCrossings>();
   private live=new Map<number,TileStencil>();
   private reset=true;
   private base:BandBase;
   private index?:PialDepthIndex;
   private q:number;
-  constructor(base:BandBase,q:number,index?:PialDepthIndex,gapRows=false){
+  private readonly reference:boolean;
+  constructor(base:BandBase,q:number,index?:PialDepthIndex,gapRows=false,reference=false){
     this.gapRows=gapRows;
+    this.reference=reference;
     this.base=base;this.index=index;this.q=q;
     if(!base.pial||gapRows)return;
     const {total}=openingSteps(base.spacingMm,N),length=Math.hypot(...base.outward)||1;
@@ -318,6 +321,7 @@ export class NativeFrontTiles {
   }
   private surface(L:BandLattice,cubes:number[],rim:boolean,walks?:RimWalkCache){
     L.cubes=Int32Array.from(cubes);
+    if(this.reference)L.nativeCrossings=undefined;
     if(!rim)L.tileGradient=this.normals.begin(L.shade);
     const {lattice}=L;
     if(rim&&this.index)L.pialInBox=this.index.inBox(lattice.g0.map(v=>v/N-.5),lattice.g0.map((v,a)=>(v+lattice.size[a])/N-.5));
@@ -330,9 +334,11 @@ export class NativeFrontTiles {
   private prepareClip(L:BandLattice,held?:BandSurface){
     const prev=held&&this.clips.get(held),{size,g0}=L.lattice;
     if(!prev?.pialClip||size.some((n,i)=>n!==prev.lattice.size[i]||g0[i]!==prev.lattice.g0[i])){
+      L.nativeCrossings=new NativeCrossings();
       L.pialClip={faces:new Map(),dirty:null};
       return;
     }
+    L.nativeCrossings=prev.nativeCrossings;
     const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
     const [,sy,sz]=size,halo=L.crease?2:0;
     for(let i=0;i<L.uncut.length;i++)if(L.uncut[i]!==prev.uncut[i]){
@@ -375,8 +381,11 @@ export class NativeFrontTiles {
         const prior=this.live.get(key);
         if(prior?.matches(L,cubes))continue;
         this.live.set(key,new TileStencil(L,cubes));
+        let block=this.crossings.get(key);
+        if(!block)this.crossings.set(key,block=new NativeCrossings());
+        L.nativeCrossings=block;
         tiles.set(key,finish(this.surface(L,cubes,false),key));
-      }else if(this.live.delete(key))tiles.set(key,null);
+      }else if(this.live.delete(key)){this.crossings.delete(key);tiles.set(key,null);}
     }
     let rebuiltRims=0,reusedWalks=0;
     const phases={wall:0,pia:0,weld:0};
@@ -404,7 +413,7 @@ export class NativeFrontTiles {
         const walks:RimWalkCache={previous:held?this.walks.get(held)??[]:[],next:[],hits:0};
         this.prepareClip(L,held);
         const part=this.surface(L,cubes,true,walks);
-        const clip={lattice,uncut:L.uncut,pialClip:L.pialClip};
+        const clip={lattice,uncut:L.uncut,pialClip:L.pialClip,nativeCrossings:L.nativeCrossings};
         this.walks.set(part,walks.next);
         reusedWalks+=walks.hits;
         if(held&&sameRim(held,part)){this.clips.set(held,clip);next.set(id,held);continue;}
