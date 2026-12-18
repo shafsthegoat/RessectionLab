@@ -1940,3 +1940,15 @@ only changed corners, marking separate position/normal and colour
 spans. [Level and mask tests](nativeWorld.test.mjs) compare with a
 fresh volume walk and full domain. [Wet floor tests](materialBoundarySurface.test.mjs)
 cover replacement, movement, ties and edits outside the block.
+
+**Native motion subscription (A9).** For an ordered unit with only
+pose, pia, deformation or rigid motion, the mounted workspace can
+receive the interaction directly. [Admission](../surgical-display-admission.ts)
+checks the volume dependencies and displayed hand state. Tool changes,
+scalp line guidance, a new episode, a queued unit and any changed
+topology or liquid still take the controller path. Requested and
+accepted motion are separate refs tied to their React state bases.
+The same renderer installs each interaction, returns install credit
+and reports the exact view to the display ticket. A panel render
+reads the latest accepted view. The anatomy subtree is memoised by
+scene regions, evidence, visibility, settings and setters.

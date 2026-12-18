@@ -632,7 +632,7 @@ export class EpisodeRun {
           this.meter.appliedField(taken.revision,performance.now(),this.consumer.buffers.get(FIELD_MATERIAL_WALL)?.revision);
           if(corticalJsonChanged||taken.changed.some(field=>geometryFields.has(field)))this.meter.field(taken.revision,this.pendingFieldAt);
         }
-        motionOnly=!!unit&&!first&&taken.changed.length>0&&taken.changed.every(field=>
+        motionOnly=!!unit&&!first&&!corticalJsonChanged&&taken.changed.every(field=>
           field===FIELD_PIAL_POSITIONS||field===FIELD_DEFORMATION||field===FIELD_RIGID_BODIES);
         cut=this.nativeFront&&(taken.changed.includes(FIELD_MATERIAL_WALL)||taken.changed.includes(FIELD_REMOVED));
         if(!this.finished&&!message.final)acknowledgement=taken.revision;

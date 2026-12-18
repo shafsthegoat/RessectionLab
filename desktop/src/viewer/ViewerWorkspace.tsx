@@ -631,11 +631,26 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       setModelDisplayPending(false);
       return;
     }
-    const admitted=renderer.installSurgicalState(caseData,requested?{...requested,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!requested.preview,onDisplayReady:view=>{
-      if(engine.current!==renderer)return;setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:requested});setModelDisplayPending(false);setModelDisplayError(null);requested.onDisplayReady?.(view);
-    },onDisplayError:(view,message)=>{if(engine.current!==renderer)return;setModelDisplayPending(false);setModelDisplayError(message);requested.onDisplayError?.(view,message);}}:null,sourceOnly);
-    setSourceRefusal(renderer.sourceSurfaceRefusal);
-    if(!admitted)setModelDisplayPending(false);
+    const install=(next:SurgicalInteraction|null)=>{
+      const admitted=renderer.installSurgicalState(caseData,next?{
+        ...next,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!next.preview,
+        onDisplayReady:view=>{
+          if(engine.current!==renderer)return;
+          setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:next});
+          setModelDisplayPending(false);setModelDisplayError(null);
+          next.onDisplayReady?.(view);
+        },
+        onDisplayError:(view,message)=>{
+          if(engine.current!==renderer)return;
+          setModelDisplayPending(false);setModelDisplayError(message);
+          next.onDisplayError?.(view,message);
+        }
+      }:null,sourceOnly);
+      setSourceRefusal(renderer.sourceSurfaceRefusal);
+      if(!admitted)setModelDisplayPending(false);
+    };
+    install(requested);
+    return requested?.bindMotion?.(requested,install);
   },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,props.selectedStructure,
     settings.operativeView,sourceSurfaces,sourceCaseHash,slabContextActive,inspectLesionOverlap]);
   const sourceLoading=!!sourceCaseHash&&(sourceSurfaces?.caseHash!==sourceCaseHash||sourceSurfaces.status==='loading');

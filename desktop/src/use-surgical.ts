@@ -8,14 +8,14 @@ import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
 import type {InteractivePlanningOverlay} from './interactive-planning-data';
-import {startTransition,useEffect,useMemo,useRef,useState} from 'react';
+import {startTransition,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import {nativeResetBands,materialBoundaryOf} from './viewer/materialBoundarySurface.ts';
 import type {ViewerVolume} from './viewer/contracts';
 import type {Point3} from './viewer/coordinates';
 import {SurgicalRequestQueue} from './surgical-request-queue.ts';
-import {SurgicalDisplayAdmission} from './surgical-display-admission.ts';
+import {sameNativeControls,SurgicalDisplayAdmission} from './surgical-display-admission.ts';
 import {FullCaseComputation} from './full-case-computation.ts';
 import {boundFullCaseReadiness,fullCaseScenarioAvailable} from './full-case-readiness.ts';
 import {checkedPrefixResponse,checkedPrefixWireResponse,checkedPrefixStartMode,frameCommand,prefixCommand,reconstructedPrefix,replayAuthorityKey,surgicalAuthorityIssue} from './surgical-authority.ts';
@@ -96,10 +96,21 @@ export async function viewFieldDigests(a:Record<string,unknown>,b:Record<string,
 
 export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|null,enabled:boolean,initialArchivePreview=false,recordingOnly=false,initialPrepared=false,sandbox:SandboxHook=false,plan:OpeningPlan|null=null){
   const preparedSource=useRef<ViewerVolume|null>(null),plainResume=useRef<ViewerVolume|null>(null);
-  const [result,setResult]=useState<SurgicalResponse|null>(null),[requestPending,setPending]=useState(false),[error,setError]=useState<string|null>(null);
+  const [published,setResult]=useState<SurgicalResponse|null>(null),[requestPending,setPending]=useState(false),[error,setError]=useState<string|null>(null);
   const [replayRequestPending,setReplayPending]=useState(false);
   const replayPendingLease=useRef<number|null>(null);
-  const [desiredResult,setDesiredResult]=useState<SurgicalResponse|null>(null),[desiredPreview,setDesiredPreview]=useState<SurgicalView|null>(null);
+  const [requested,setDesiredResult]=useState<SurgicalResponse|null>(null),[desiredPreview,setDesiredPreview]=useState<SurgicalView|null>(null);
+  // The renderer owns pose-rate updates. A render for any other reason
+  // reads the latest requested and fenced views, each on its own base.
+  type Overlay={base:SurgicalResponse|null;value:SurgicalResponse};
+  const acceptedMotion=useRef<Overlay|null>(null),pendingMotion=useRef<Overlay|null>(null);
+  const motion=useRef<((next:SurgicalResponse)=>boolean)|null>(null);
+  const result=acceptedMotion.current?.base===published?acceptedMotion.current.value:published;
+  const desiredResult=pendingMotion.current?.base===requested?pendingMotion.current.value:requested;
+  useLayoutEffect(()=>{
+    if(acceptedMotion.current?.base!==published)acceptedMotion.current=null;
+    if(pendingMotion.current?.base!==requested)pendingMotion.current=null;
+  },[published,requested]);
   const [desiredPreviewOutcome,setDesiredPreviewOutcome]=useState<SurgicalOutcome|null>(null),[displayFailed,setDisplayFailed]=useState(false);
   const [slot,setSlot]=useState('left'),[pose,setRawPose]=useState<SurgicalPose>({position:[0,0,0],quaternion:[0,0,0,1]}),[path,setPath]=useState<SurgicalPose[]>([]);
   const [livePose,setLivePose]=useState<SurgicalPose|null>(null);
@@ -749,8 +760,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     // A resident motion update can finish before the next refresh in the
     // IPC task. Do not force React work for changed topology, liquid or
     // successors dequeued inside an install callback.
-    if(ordered&&motionOnly&&queuedAt===undefined)flushSync(()=>setDesiredResult(next));
-    else if(episodeGeometryPending(displayed,episodeDisplay??null))setDesiredResult(next);
+    if(ordered&&motionOnly&&queuedAt===undefined){
+      if(!motion.current?.(next))flushSync(()=>setDesiredResult(next));
+    }else if(episodeGeometryPending(displayed,episodeDisplay??null))setDesiredResult(next);
     else startTransition(()=>setDesiredResult(next));
     measureEpisodeField('view-handoff',handedAt,{episodeId:owner.run.id,revision:episodeDisplay?.revision});
   }
@@ -1271,6 +1283,25 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const displayTicket=displayAdmission.current.expect(displaySource??'',displayGeneration,requestedView);
   const currentDisplay=(reported:SurgicalView|null)=>enabled&&generation.current===displayGeneration&&current.current.source===displaySourceObject&&
     desired.current.result?.caseHash===displaySource&&reported===(desired.current.preview??desired.current.result?.view);
+  function bindMotion(interaction:SurgicalInteraction,install:(next:SurgicalInteraction)=>void){
+    const receive=(next:SurgicalResponse)=>{
+      const before=desired.current.result?.view,after=next.view,owner=episode.current;
+      const shown=current.current.result?.view;
+      if(!owner?.run.orderedUnits||owner.drawing!==after||!before||!after.nativeWorldV1||
+          !currentDisplay(before)||activePreview||displayFailed||interaction.planningOverlay||
+          before.episodeDisplay?.episodeId!==owner.run.id||after.episodeDisplay?.episodeId!==owner.run.id||
+          !sameNativeControls(before,after)||!shown||(shown!==before&&!sameNativeControls(shown,after)))return false;
+      pendingMotion.current={base:requested,value:next};
+      desired.current.result=next;
+      const ticket=displayAdmission.current.expect(next.caseHash,displayGeneration,after);
+      install({...interaction,view:after,requireSettledGeometry:owner.run.awaitingDisplay(after),
+        onDisplayReady:view=>onDisplayReady(view,ticket),
+        onDisplayError:(view,message)=>onDisplayError(view,message,ticket)});
+      return true;
+    };
+    motion.current=receive;
+    return ()=>{if(motion.current===receive)motion.current=null;};
+  }
   function onUnitInstalled(reported:SurgicalView){
     const owner=episode.current;
     if(!owner||owner.drawing!==reported||!ownsEpisode(owner)||!owner.run.unitInstalled(reported))return;
@@ -1278,12 +1309,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const next=owner.units?.shift();
     if(next)showEpisodeView(owner,next.view,next.at);
   }
-  function onDisplayReady(reported:SurgicalView|null){
+  function onDisplayReady(reported:SurgicalView|null,ticket=displayTicket){
     if(!reported||retiredLiveView.current===reported||!currentDisplay(reported))return;
-    if(!displayAdmission.current.isCurrent(displayTicket,reported))return;
+    if(!displayAdmission.current.isCurrent(ticket,reported))return;
     const recovering=current.current.displayFailed;current.current.displayFailed=false;setDisplayFailed(false);
     if(recovering)setError(null);
-    if(!displayAdmission.current.commit(displayTicket,reported))return;
+    if(!displayAdmission.current.commit(ticket,reported))return;
     retiredLiveView.current=null;
     const run=live.current;
     if(run&&run.awaiting?.view===reported){
@@ -1295,7 +1326,13 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       }
     }
     if(reported===desired.current.preview){setPreview(reported);setPreviewOutcome(desired.current.previewOutcome);if(desired.current.previewOutcome?.reason)setError(desired.current.previewOutcome.reason);return;}
-    const next=desired.current.result!;acceptedResponseSource.current=displaySourceObject;setResult(next);setPreview(null);setPreviewOutcome(null);
+    const next=desired.current.result!;acceptedResponseSource.current=displaySourceObject;
+    if(pendingMotion.current?.value===next){
+      acceptedMotion.current={base:published,value:next};
+      current.current.result=next;
+    }else{
+      setResult(next);setPreview(null);setPreviewOutcome(null);
+    }
     const owner=episode.current;
     if(owner&&!owner.run.orderedUnits&&owner.drawing===reported){
       owner.run.displayReady(reported);
@@ -1309,7 +1346,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     }
     if(!next.playback&&next.outcome?.reason)setError(`${next.outcome.status}: ${next.outcome.reason}`);
   }
-  function onDisplayError(reported:SurgicalView|null,message:string){if(currentDisplay(reported)&&displayAdmission.current.isCurrent(displayTicket,reported)){stopPlayback();leaveEpisode('Display failed.');installing.current?.settle(false);const run=live.current;if(run){run.streamFailed=true;stopLive(run,'Display failed');}current.current.displayFailed=true;setDisplayFailed(true);setError(message);}}
+  function onDisplayError(reported:SurgicalView|null,message:string,ticket=displayTicket){if(currentDisplay(reported)&&displayAdmission.current.isCurrent(ticket,reported)){stopPlayback();leaveEpisode('Display failed.');installing.current?.settle(false);const run=live.current;if(run){run.streamFailed=true;stopLive(run,'Display failed');}current.current.displayFailed=true;setDisplayFailed(true);setError(message);}}
   function clearPreview(){setApproachPreview(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);if(!current.current.displayFailed)setError(null);}
   function setPose(p:SurgicalPose){setRawPose(p);setPath([]);clearPreview();}
   function selectSlot(s:string){setSlot(s);clearPreview();setPath([]);const t=result?.view.slots[s];if(t){setRawPose({position:[...t.position],quaternion:[...t.quaternion]});setParameters({...t.parameters});}}
@@ -1364,6 +1401,6 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     cancel:()=>{clearPreview();setPath([]);const t=result?.view.slots[slot];if(t){setRawPose({position:t.position,quaternion:t.quaternion});setParameters({...t.parameters});}},
     interaction:{materialSection,requireSettledGeometry:!!desiredView&&(episode.current?.endpoint?.response.view===desiredView||
         !!episode.current?.run.awaitingDisplay(desiredView)),
-      practiceHud:!recordingOnly&&desiredResult?.practiceEpisode&&!activePreview?{episodeId:desiredResult.practiceEpisode.episodeId,...desiredResult.practiceMetrics}:undefined,planningOverlay:planningOverlayForView(planningOverlay,result,desiredView)??recordedOverlay,playbackDisplay:!activePreview&&desiredResult?.playback?{...playbackDisplay,playing:playbackDisplay.playing&&replayLane.current!.active,startSeconds:desiredResult.playback.frames[Math.max(0,desiredResult.playback.frameIndex-1)].observedTimeSeconds,endSeconds:desiredResult.playback.observedTimeSeconds}:undefined,view:desiredView,preview:activePreview,recordedFrame:!activePreview&&desiredResult?.playback?{branchId:desiredResult.playback.branchId,position:desiredResult.playback.position,frameIndex:desiredResult.playback.frameIndex}:undefined,flowDisplay:!activePreview&&showFlowTransfers?desiredResult?.playback?.flowDisplay:undefined,outcome:activePreview?desiredPreviewOutcome:desiredResult?.outcome??null,readOnly,effectiveActivation:desiredResult?.playback?.effectiveActivation,pose:viewportMode==='steer'?livePose!:pose,path,parameters,selectedSlot:slot,mode:viewportMode,onPose:setPose,onStroke,onDisplayReady,onDisplayError,...(episode.current?.run.orderedUnits?{onUnitInstalled}:{})} as SurgicalInteraction};
+      practiceHud:!recordingOnly&&desiredResult?.practiceEpisode&&!activePreview?{episodeId:desiredResult.practiceEpisode.episodeId,...desiredResult.practiceMetrics}:undefined,planningOverlay:planningOverlayForView(planningOverlay,result,desiredView)??recordedOverlay,playbackDisplay:!activePreview&&desiredResult?.playback?{...playbackDisplay,playing:playbackDisplay.playing&&replayLane.current!.active,startSeconds:desiredResult.playback.frames[Math.max(0,desiredResult.playback.frameIndex-1)].observedTimeSeconds,endSeconds:desiredResult.playback.observedTimeSeconds}:undefined,view:desiredView,preview:activePreview,recordedFrame:!activePreview&&desiredResult?.playback?{branchId:desiredResult.playback.branchId,position:desiredResult.playback.position,frameIndex:desiredResult.playback.frameIndex}:undefined,flowDisplay:!activePreview&&showFlowTransfers?desiredResult?.playback?.flowDisplay:undefined,outcome:activePreview?desiredPreviewOutcome:desiredResult?.outcome??null,readOnly,effectiveActivation:desiredResult?.playback?.effectiveActivation,pose:viewportMode==='steer'?livePose!:pose,path,parameters,selectedSlot:slot,mode:viewportMode,onPose:setPose,onStroke,onDisplayReady,onDisplayError,...(episode.current?.run.orderedUnits?{onUnitInstalled,bindMotion}:{})} as SurgicalInteraction};
 }
 export type SurgicalController=ReturnType<typeof useSurgical>;

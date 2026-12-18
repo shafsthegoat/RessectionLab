@@ -225,6 +225,8 @@ export interface SurgicalInteraction {
   requireSettledGeometry?:boolean;
   /** Native delivery credit. This is an installation, never proof of a presented frame. */
   onUnitInstalled?:(view:SurgicalView)=>void;
+  /** Native motion with unchanged raster and controls, while the same renderer owns the view. */
+  bindMotion?:(interaction:SurgicalInteraction,install:(next:SurgicalInteraction)=>void)=>()=>void;
   practiceHud?:{episodeId:string;originalTargetVolumeMm3?:number|null;nonTargetBrainRemovedMm3?:number|null};
   materialSection?:{
     identity:MaterialSectionIdentity;
