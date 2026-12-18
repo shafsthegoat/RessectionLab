@@ -942,3 +942,42 @@ def test_mesh_contact_rejects_undeclared_laws():
     with pytest.raises(ValueError, match='law revision'):
         w.set_contact_revision(4, 2)
     assert w.snapshot() == before
+
+
+@pytest.mark.parametrize('solver', [1, 3])
+def test_sphere_force_moment_and_independent_point_edge_overlap(solver):
+    """IPC Toolkit point-edge convention, closest endpoint or interior, squared distance.
+
+    The prescribed translation lets us reconstruct every sample independently
+    of the native displacement query and of the selected contact planes.
+    """
+    radius = 1.4
+    scene = scene_of((4, 4, 2), tools=[dict(id='tool', toolShape=sphere(radius))])
+    w = native.World(scene, hands(right=('tool', (2., 2., 3.))))
+    w.set_solver_revision(solver)
+    w.contact.set_parameters({'autoRegion': False})
+    w.soft.declare('brain', (2., 2., 1.), (4., 4., 4.))
+    shift = np.array([.03, -.02, 0.])
+    nodes = np.array([[x, y, z] for x in (0., 2., 4.) for y in (0., 2., 4.) for z in (0., 2.)])
+    for i, node in enumerate(nodes):
+        w.soft.set_dirichlet('brain', i + 1, node, (1e-6,) * 3, shift)
+    place(w, 'right', (1.75, 2.15, 1.81))
+    for _ in range(6):
+        w.tick()
+    h = w.contact.hand('right')
+    report = w.soft.report('brain')
+    assert report['converged'] and h['softForceN'][2] > 0.
+    if solver == 3:
+        assert report['constraintSolves'] and report['complementarityMm'] == 0.
+    forces = np.array([report['dirichlet'][i + 1] for i in range(len(nodes))])
+    moments = np.cross(nodes + shift - h['position'], forces)
+    np.testing.assert_allclose(forces.sum(axis=0), h['softForceN'], atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(moments.sum(axis=0), h['softTorqueNmm'], atol=1e-12, rtol=1e-12)
+    samples = (np.indices((16, 16, 8)).reshape(3, -1).T + .5) / 4 + shift
+    a = np.asarray(h['position']) + [0., 0., radius]
+    edge = np.array([0., 0., 60. - radius])
+    t = np.clip((samples - a) @ edge / (edge @ edge), 0., 1.)
+    delta = samples - a - t[:, None] * edge
+    expected = radius - np.sqrt((delta * delta).sum(axis=1).min())
+    assert expected > 0.
+    assert w.soft_penetration_mm() == pytest.approx(expected, abs=1e-12, rel=0.)

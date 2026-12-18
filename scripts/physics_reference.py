@@ -45,6 +45,7 @@ OUT = ROOT / 'testcases/outputs/sandbox-20261214/q1'
 WORKERS = 2
 BRAIN_LAW = 'linear-corotational'
 PROBE_CONTACT_REVISION = 3
+SOLVER_REVISION = 1
 MESH_CONTACT = False
 PROGRESS = False
 T0 = time.time()
@@ -701,7 +702,13 @@ def layer_series(young, compression, *, restore=False):
             **{k: a[k] for k in ('layerRows', 'layerIterations', 'layerPenetrationMm', 'layerResidualMm')}}
 
 
+def select_solver(world):
+    if SOLVER_REVISION != 1 and world.soft is not None:
+        world.set_solver_revision(SOLVER_REVISION)
+
+
 def select_probe_contact(world):
+    select_solver(world)
     if MESH_CONTACT:
         world.set_contact_revision(4, 3)
     else:
@@ -1284,6 +1291,7 @@ def bridge_run(spacing, rate, *, strain=.02, clamped=False, precut_only=False):
     case = CASES['B1']
     scene = cut.b1_scene(case['material']['E_Pa'], spacing=spacing)
     world = native().World(scene, cut.hands(right=('blade', (7., 1., 30.), cut.ACROSS)), rate)
+    select_solver(world)
     if MESH_CONTACT:
         world.set_contact_revision(4)
     world.contact.set_parameters({'autoRegion': False})
@@ -1337,6 +1345,7 @@ def free_bar(strain, spacing):
     soft = {'regions': [{'name': 'strip', 'labels': [1], 'youngPa': [E], 'poissonRatio': .495, 'prony': [],
                          'cellsPerElement': 1, 'slidingLabels': [], 'tensileTearStrain': 0.}]}
     world = nat.World(nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], EMPTY_GRID, soft))
+    select_solver(world)
     if MESH_CONTACT:
         world.set_contact_revision(4)
     s = world.soft
@@ -1354,7 +1363,7 @@ def b_cases(fast=False):
     out = []
     case = CASES['B1']
     t0 = time.time()
-    ok, text, why = unit(CUT.test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothing, 4 if MESH_CONTACT else 1)
+    ok, text, why = unit(CUT.test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothing, 4 if MESH_CONTACT else 1, SOLVER_REVISION)
     study = {f'strain {strain:g}, h {h:g} mm': bridge_run(h, 40, strain=strain, precut_only=True)
              for strain in (.002, .01, .02) for h in (.5, .25)}
     study['fully clamped, strain 0.02, h 0.5 mm'] = bridge_run(.5, 40, clamped=True, precut_only=True)
@@ -1387,7 +1396,7 @@ def b_cases(fast=False):
                       dispersion='none (analytic)', seconds=round(time.time() - t0, 1), converged=converged))
     # B2: the unit's two interpretations and two scalp toughness values (gate lines printed by the unit).
     t0 = time.time()
-    ok, text, why = unit(CUT.test_b2_two_interpretations_two_scalp_toughness_values, 4 if MESH_CONTACT else 1)
+    ok, text, why = unit(CUT.test_b2_two_interpretations_two_scalp_toughness_values, 4 if MESH_CONTACT else 1, SOLVER_REVISION)
     gates_b2 = re.findall(r'\[P2b2 B2 gate\] (\S+) (.+?): (.+?) (PASS|FAIL)', text)
     rows = [{'interpretation': g[0], 'subject': g[1], 'check': g[2], 'status': g[3]} for g in gates_b2]
     refine = {}
@@ -1436,6 +1445,7 @@ def b2_key(*, rate=40., spacing=1.):
         tool, q = CUT.scalpel_entry(), CUT.scalpel_pose(45)
         world = nat.World(CUT.coupon_scene(numbers, tools=[tool], spacing=spacing), CUT.hands(right=('scalpel', (1., 5., 2.6), q)),
                           rate)
+        select_solver(world)
         if MESH_CONTACT:
             world.set_contact_revision(4)
         for i in range(int(20. * world.rate_hz)):
@@ -1718,11 +1728,19 @@ def main(argv=None):
                         help='assemble results.json / results.md from the per-selection files in --out (newest wins)')
     parser.add_argument('--progress', action='store_true', help='print probe progress to stderr')
     parser.add_argument('--calibration', action='store_true', help='also the labelled A1a calibration line')
+    parser.add_argument('--solver-revision', type=int, choices=(1, 3), default=1,
+                        help='linear contact reference cases with the recorded solver (1) or factor solver (3)')
     parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
                         help='Q2 probe surface (3) or mesh pressure on each original fixture surface (4)')
     parser.add_argument('--brain-law', choices=('linear-corotational', 'ogden-1', 'both'), default='linear-corotational')
     args = parser.parse_args(argv)
-    global PROGRESS, BRAIN_LAW, PROBE_CONTACT_REVISION, MESH_CONTACT
+    global PROGRESS, BRAIN_LAW, PROBE_CONTACT_REVISION, MESH_CONTACT, SOLVER_REVISION
+    SOLVER_REVISION = args.solver_revision
+    if SOLVER_REVISION == 3:
+        if args.brain_law != 'linear-corotational' or (not args.merge and
+                (not args.cases or set(args.cases.split(',')) - {'A1d', 'A2b', 'A5', 'B1', 'B2', 'IND'})):
+            parser.error('solver 3 requires linear contact cases A1d, A2b, A5, B1, B2 or IND')
+        args.out = str(Path(args.out) / 'solver-3')
     PROBE_CONTACT_REVISION = args.contact_revision
     MESH_CONTACT = PROBE_CONTACT_REVISION == 4
     if args.brain_law == 'both':
@@ -1752,7 +1770,7 @@ def main(argv=None):
     payload = {'schema': 'resectionlab.physics-reference-results.v1', 'manifest': str(MANIFEST_PATH.relative_to(ROOT)),
                'manifestFrozen': MANIFEST['frozen'], 'build': (physics_world.receipt() or {}).get('binarySha256'),
                'staleSources': stale_sources(),
-               'brainLaw': BRAIN_LAW, 'probeContactRevision': PROBE_CONTACT_REVISION,
+               'brainLaw': BRAIN_LAW, 'probeContactRevision': PROBE_CONTACT_REVISION, 'solverRevision': SOLVER_REVISION,
                'cuttingContactRevision': 4 if MESH_CONTACT else 1, 'fast': args.fast, 'gates': gates(), 'results': results}
     if BRAIN_LAW == 'linear-corotational' and (args.calibration or (keys is None and not args.fast)):
         payload['a1Calibration'] = a1_calibration()
