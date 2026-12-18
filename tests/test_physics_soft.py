@@ -1230,3 +1230,25 @@ def test_factor_schedule_restores_live_and_pending_across_workers():
                 expected.append(w.digest())
             else:
                 assert w.digest() == expected[i]
+
+
+def test_factor_cut_discards_both_jobs_and_restarts_on_the_split_graph():
+    w, s = coupon(prony=PRONY)
+    w.set_solver_revision(3)
+    declare_all(s, (8, 8, 8))
+    for i in range(2):
+        s.set_dirichlet('brain', i, *face_box((8, 8, 8), 0, i), (0., 0., -.1*i))
+    tick(w, 9)
+    assert s.report('brain')['factorBytes'] and s.report('brain')['factorLaunches']
+    _slab(w, 3.)
+    snap = w.snapshot()
+    w.tick()
+    report = s.report('brain')
+    assert report['splitElements'] == 16 and report['converged']
+    assert not report['factorBytes'] and report['factorDiscarded'] == report['factorLaunches'] == 1
+    tick(w, 4)
+    assert s.report('brain')['factorBytes'] and s.report('brain')['converged']
+    digest = w.digest()
+    w.restore(snap)
+    tick(w, 5)
+    assert w.digest() == digest

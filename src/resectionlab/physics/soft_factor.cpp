@@ -4,12 +4,7 @@
 #include <cmath>
 #include <numeric>
 #ifdef __APPLE__
-#if __MAC_OS_X_VERSION_MIN_REQUIRED >= 130300
 #define ACCELERATE_NEW_LAPACK
-#else
-#define ACCELERATE_NEW_LAPACK
-#pragma clang diagnostic ignored "-Wunguarded-availability-new"
-#endif
 #include <Accelerate/Accelerate.h>
 #endif
 
@@ -19,6 +14,7 @@ namespace {
 // pass C - L21 L21' to the parent separator. Only the lower half is read.
 bool eliminate(double* a, int m, int w) {
 #ifdef __APPLE__
+    if (__builtin_available(macOS 13.3, *)) {
     int info = 0;
     dpotrf_("L", &w, a, &m, &info);
     if (info) return false;
@@ -27,7 +23,9 @@ bool eliminate(double* a, int m, int w) {
                     m-w, w, 1., a, m, a+w, m);
         cblas_dsyrk(CblasColMajor, CblasLower, CblasNoTrans, m-w, w, -1., a+w, m, 1., a+w*m+w, m);
     }
-#else
+    return true;
+    }
+#endif
     for (int k=0; k<w; ++k) {
         double* d = a+k*m;
         if (!(d[k] > 0.)) return false;
@@ -36,7 +34,6 @@ bool eliminate(double* a, int m, int w) {
         for (int j=k+1; j<m; ++j)
             for (int i=j; i<m; ++i) a[j*m+i] -= d[i]*d[j];
     }
-#endif
     return true;
 }
 struct Update {
@@ -72,7 +69,7 @@ void FactorSchedule::load(Reader& r, std::size_t nodes) {
     for (auto* job : {&live,&pending}) if (r.boolean()) {
         auto& a = *(job->input = std::make_shared<Matrix>());
         auto n = r.count(8);
-        if (!nodes || n%9 || n<9*nodes || n>243*nodes)
+        if (!nodes || n%9 || n<9*nodes || n>9*64*nodes)
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: tangent dimensions");
         a.val.resize(n);
         for (auto& v : a.val) {
@@ -86,18 +83,38 @@ void FactorSchedule::load(Reader& r, std::size_t nodes) {
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: factor schedule");
 }
 
-const Factor* FactorSchedule::advance(const Matrix& a, FactorStats& stats) {
+// A cut invalidates even a numerically similar tangent. Never use the
+// partial front of a cancelled job. Waiting for its exit costs tick time.
+void FactorSchedule::invalidate(FactorStats& stats) {
+    using namespace std::chrono;
+    if (pending.result.valid()) {
+        ++stats.discarded;
+        pending.input->cancelled.store(true);
+        const auto start=steady_clock::now();
+        const bool waited=pending.result.wait_for(seconds(0))!=std::future_status::ready;
+        stats.ms+=pending.result.get()->ms;
+        if (waited) {
+            ++stats.waits;
+            stats.waitMs+=duration<double,std::milli>(steady_clock::now()-start).count();
+        }
+    }
+    *this={};
+}
+
+const Factor* FactorSchedule::advance(const MatrixView& a, FactorStats& stats) {
     using namespace std::chrono;
     for (auto* job : {&live,&pending}) if (job->input) {
         auto& b = *job->input;
-        if (a.fixed!=b.fixed || a.val.size()!=b.val.size()) { *this = {}; break; }
+        if (a.fixed!=b.fixed || a.val.size()!=b.val.size()) { invalidate(stats); break; }
         if (!job->result.valid()) {
             b.pos=a.pos; b.ptr=a.ptr; b.col=a.col; b.component=a.component;
             job->launch();
         }
     }
     if (phase==0) {
-        pending.input=std::make_shared<Matrix>(a);
+        auto& b=*(pending.input=std::make_shared<Matrix>());
+        b.pos=a.pos; b.ptr=a.ptr; b.col=a.col; b.component=a.component;
+        b.val=a.val; b.fixed=a.fixed;
         pending.launch();
         ++stats.launches;
     }
@@ -124,6 +141,7 @@ Factor::Factor(const Matrix& a) {
     std::vector<bool> done(n);
     bool ok = true;
     auto build = [&](auto& recurse, std::vector<int> nodes) -> Update {
+        if (a.cancelled.load()) ok=false;
         if (nodes.empty() || !ok) return {};
         Update left, right;
         if (nodes.size() > 16) {
@@ -212,12 +230,14 @@ void Factor::apply(const std::vector<double>& rhs, std::vector<double>& out) con
         for (int j=0; j<m; ++j) x[j]=out[p.index[j]];
         const auto* a=p.lower.data();
 #ifdef __APPLE__
+        if (__builtin_available(macOS 13.3, *)) {
         if (back && m>w)
             cblas_dgemv(CblasColMajor,CblasTrans,m-w,w,-1.,a+w,m,x.data()+w,1,1.,x.data(),1);
         cblas_dtrsv(CblasColMajor,CblasLower,back ? CblasTrans : CblasNoTrans,CblasNonUnit,w,a,m,x.data(),1);
         if (!back && m>w)
             cblas_dgemv(CblasColMajor,CblasNoTrans,m-w,w,-1.,a+w,m,x.data(),1,1.,x.data()+w,1);
-#else
+        } else
+#endif
         if (back) for (int j=w-1; j>=0; --j) {
             for (int i=j+1; i<m; ++i) x[j]-=a[j*m+i]*x[i];
             x[j]/=a[j*m+j];
@@ -225,7 +245,6 @@ void Factor::apply(const std::vector<double>& rhs, std::vector<double>& out) con
             x[j]/=a[j*m+j];
             for (int i=j+1; i<m; ++i) x[i]-=a[j*m+i]*x[j];
         }
-#endif
         for (int j=0; j<(back?w:m); ++j) out[p.index[j]]=x[j];
     };
     for (const auto& p : panels) sweep(p,false);

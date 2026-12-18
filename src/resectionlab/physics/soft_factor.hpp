@@ -5,15 +5,25 @@
 #include <cstdint>
 #include <vector>
 #include <future>
+#include <atomic>
 #include <memory>
 #include "archive.hpp"
 
 namespace resectionlab::physics::softsolve {
+struct MatrixView {
+    const std::vector<std::array<std::int64_t,3>>& pos;
+    const std::vector<int>& ptr;
+    const std::vector<int>& col;
+    const std::vector<int>& component;
+    const std::vector<double>& val;
+    const std::vector<std::uint8_t>& fixed;
+};
 struct Matrix {
     std::vector<std::array<std::int64_t,3>> pos;
     std::vector<int> ptr, col, component;
     std::vector<double> val;
     std::vector<std::uint8_t> fixed;
+    std::atomic<bool> cancelled{false};
 };
 
 class Factor {
@@ -42,7 +52,7 @@ struct FactorJob {
 struct FactorStats {
     double ms = 0., waitMs = 0.;
     std::size_t bytes = 0;
-    int launches = 0, waits = 0;
+    int launches = 0, waits = 0, discarded = 0;
 };
 
 struct FactorSchedule {
@@ -51,6 +61,7 @@ struct FactorSchedule {
     FactorJob live, pending;
     void save(Writer& w) const;
     void load(Reader& r, std::size_t nodes);
-    const Factor* advance(const Matrix& a, FactorStats& stats);
+    void invalidate(FactorStats& stats);
+    const Factor* advance(const MatrixView& a, FactorStats& stats);
 };
 }

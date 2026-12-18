@@ -1533,6 +1533,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["factorBytes"] = r.factor.bytes;
                 d["factorWaitMs"] = r.factor.waitMs;
                 d["factorWaits"] = r.factor.waits;
+                d["factorDiscarded"] = r.factor.discarded;
                 d["factorLaunches"] = r.factor.launches;
                 d["roundIterations"] = r.roundIterations;
                 d["layerRows"] = r.layerRows;

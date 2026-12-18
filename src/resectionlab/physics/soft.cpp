@@ -190,6 +190,7 @@ struct Soft::Impl {
         std::vector<M3> rot;   // scratch
         std::shared_ptr<softsolve::Solver> solver = std::make_shared<softsolve::Solver>();
         softsolve::FactorSchedule schedule;
+        softsolve::FactorStats discarded;
         bool solverTopo = false;                    // the solver's topology matches the pieces
     };
 
@@ -624,7 +625,7 @@ struct Soft::Impl {
                 const auto since = grid.changes_since(R.syncedRevision);
                 if (!since.overflow) {
                     const bool changed = edit(R, grid, since.cells);
-                    if (changed) R.schedule = {};
+                    if (changed) R.schedule.invalidate(R.discarded);
                     R.syncedRevision = grid.revision();
                     return changed;
                 }
@@ -651,7 +652,7 @@ struct Soft::Impl {
             if (!p || next[p].gid != next[p - 1].gid) ++elements;
         if (elements > maxElements)
             invalid("region " + R.in->name + ": " + std::to_string(elements) + " active elements exceed the budget");
-        R.schedule = {};
+        R.schedule.invalidate(R.discarded);
         install(R, grid, std::move(next));
         return true;
     }
@@ -1277,6 +1278,8 @@ struct Soft::Impl {
             const bool pending = R.pendingTopologyChange,
                        rest = same && R.atRest && !pending && norm(T.centre - R.centre) == 0.;
             if (same) T.schedule = std::move(R.schedule);
+            else R.schedule.invalidate(R.discarded);
+            T.discarded = R.discarded;
             transfer(T, R);
             T.atRest = rest;
             T.pendingTopologyChange = !same || pending;
@@ -3609,6 +3612,11 @@ void Soft::after_hands(World& world, double dt) {
         R.report.settleMaxMm = R.settleMaxMm;
         R.report.settleMs = R.settleMs;
         R.report.settleStalledMm = R.settleStalledMm;
+        R.report.factor.ms += R.discarded.ms;
+        R.report.factor.waits += R.discarded.waits;
+        R.report.factor.waitMs += R.discarded.waitMs;
+        R.report.factor.discarded += R.discarded.discarded;
+        R.discarded = {};
         R.report.topologyChanged = changed;
         R.pendingTopologyChange = false;
     }

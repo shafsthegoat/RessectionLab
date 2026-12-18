@@ -1151,7 +1151,7 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
     } else I.ranks0(ranksOnly);
     if (!values.schedule) I.factor=nullptr;
     else if (values.advance)
-        I.factor=values.schedule->advance(Matrix{L0.pos,L0.ptr,L0.col,L0.comp,L0.val,fixed},*values.stats);
+        I.factor=values.schedule->advance(MatrixView{L0.pos,L0.ptr,L0.col,L0.comp,L0.val,fixed},*values.stats);
     if (I.factor) return;
     I.jacobi(L0, true, pool);
     for (std::size_t l = 1; l < I.levels.size(); ++l) {
