@@ -360,6 +360,10 @@ export class WetFloorBuffer {
   // reach * component / length in double precision at rounding boundaries.
   private readonly probes=new WeakMap<THREE.BufferGeometry,FloorBlock>();
   private display:Float32Array=new Float32Array(0);
+  // Adjacent triangles usually hit the same few cells. A tag collision
+  // falls through to the ledger. Only the dependency map survives a tile.
+  private readonly probeKeys=new Int32Array(256);
+  private readonly probeValues=new Float64Array(256);
   tile(geometry:THREE.BufferGeometry,indices:ArrayLike<number>,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>,
        wet:Record<string,number>){
     this.first=this.count;
@@ -390,6 +394,7 @@ export class WetFloorBuffer {
     }
     if(!changed)for(const [id,value] of values)if(wet[id]!==value){changed=true;break;}
     if(changed){
+      this.probeKeys.fill(-1);
       values.clear();offsets.length=0;cells.length=0;
     }else for(let i=0;i<offsets.length;i++){
       const k=offsets[i];
@@ -405,8 +410,14 @@ export class WetFloorBuffer {
     for(let at=start;at<start+3*WET_COAT_REACH.length;at+=3){
       const i=Math.round(x-vectors[at]),j=Math.round(y-vectors[at+1]),k=Math.round(z-vectors[at+2]);
       if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
-      const id=(i*ny+j)*nz+k,value=wet[id];
-      block.values.set(id,value);
+      const id=(i*ny+j)*nz+k,slot=(id^(id>>>8)^(id>>>16))&255;
+      if(this.probeKeys[slot]!==id){
+        const amount=wet[id];
+        this.probeKeys[slot]=id;
+        this.probeValues[slot]=amount??0;
+        block.values.set(id,amount);
+      }
+      const value=this.probeValues[slot];
       if(value>best){best=value;cell=id;}
     }
     if(cell>=0){block.offsets.push(offset);block.cells.push(cell);}

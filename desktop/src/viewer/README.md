@@ -1940,6 +1940,9 @@ only changed corners, marking separate position/normal and colour
 spans. [Level and mask tests](nativeWorld.test.mjs) compare with a
 fresh volume walk and full domain. [Wet floor tests](materialBoundarySurface.test.mjs)
 cover replacement, movement, ties and edits outside the block.
+For wet-floor probes, a 256-slot scratch table checks the exact
+cell id before reusing a fill value within a block. A collision
+reads the ledger again. Clear the tags for every reprobed block.
 
 **Native motion subscription (A9).** For an ordered unit with only
 pose, pia, deformation or rigid motion, the mounted workspace can
