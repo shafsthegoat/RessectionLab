@@ -1529,6 +1529,13 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["region"] = r.region; d["solved"] = r.solved; d["converged"] = r.converged;
                 d["iterations"] = r.iterations; d["totalIterations"] = r.totalIterations; d["residual"] = r.residual;
                 d["rounds"] = r.rounds; d["topologyChanged"] = r.topologyChanged; d["elements"] = r.elements;
+                d["workingRows"] = r.factor.working;
+                d["constraintSolves"] = r.factor.projections;
+                d["pgsSweeps"] = r.factor.sweeps;
+                d["freeIterations"] = r.factor.freeIterations;
+                d["complianceMs"] = r.factor.contactMs;
+                d["trueResidual"] = r.factor.trueResidual;
+                d["complementarityMm"] = r.factor.violation;
                 d["factorMs"] = r.factor.ms;
                 d["factorBytes"] = r.factor.bytes;
                 d["factorWaitMs"] = r.factor.waitMs;

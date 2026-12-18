@@ -1117,6 +1117,64 @@ static int project_patches(const Level& L, PatchInput& patch, const std::vector<
     return static_cast<int>(nodes.size());
 }
 
+bool Solver::factored() const { return impl_->factor != nullptr; }
+
+// At the first pass x is the free solution. After correcting against the
+// current tangent it includes the preceding active reactions. Subtract their
+// compliance in the dual right hand side and apply only the change in force.
+bool Solver::project_contact( Compliance& dual, FactorStats& stats,
+                     const std::vector<PressurePoint>& rows,
+                     std::vector<double>& x, std::vector<std::uint8_t>& active,
+                     std::vector<std::uint8_t>& working, std::vector<std::uint8_t>& last, double tol) {
+    const auto start=now_ms();
+    const auto& pieces=impl_->levels[0].pieces;
+    const auto& fixed=*impl_->values.fixed;
+    const auto& previous=*impl_->values.previous;
+    const auto& factor=*impl_->factor;
+    const auto dot_row = [&](const PressurePoint& row, const auto& u) {
+        double g=row.gap;
+        for (int j=0; j<8; ++j) {
+            const int i=3*pieces[row.piece][j];
+            g+=row.w[j]*(u[i]*row.normal.x+u[i+1]*row.normal.y+u[i+2]*row.normal.z);
+        }
+        return g;
+    };
+    if (working.empty()) working.resize(rows.size());
+    std::vector<int> chosen;
+    for (std::size_t i=0; i<rows.size(); ++i) {
+        if (rows[i].piece<0) continue;
+        if (active[i] || dot_row(rows[i],previous)<=1e-4) working[i]=1;
+        if (working[i]) chosen.push_back(static_cast<int>(i));
+    }
+    const int n=static_cast<int>(chosen.size());
+    // Bound scratch, never the number of enforced rows. Oversized systems
+    // use the complete primal solve with all candidates.
+    if (std::size_t(n)*(x.size()+2*n) > (1ull<<26)) return false;
+    stats.working=std::max(stats.working,n);
+    ++stats.projections;
+    dual.z.assign(x.size()*n,0.);
+    std::vector<double> gap(n), k(n), force(n), old(n);
+    for (int i=0; i<n; ++i) {
+        const int c=chosen[i];
+        const auto& row=rows[c];
+        gap[i]=dot_row(row,x);
+        k[i]=row.k;
+        if (!last.empty() && last[c]) old[i]=-k[i]*gap[i];
+        force[i]=std::max(0.,last.empty() ? -k[i]*dot_row(row,previous) : old[i]);
+        for (int j=0; j<8; ++j) {
+            const int d=3*pieces[row.piece][j];
+            const double normal[3]={row.normal.x,row.normal.y,row.normal.z};
+            for (int a=0; a<3; ++a) if (!fixed[d+a])
+                dual.z[std::size_t(d+a)*n+i]=row.w[j]*normal[a];
+        }
+    }
+    stats.sweeps+=dual.project(factor,x,gap,k,force,old,tol);
+    for (int i=0; i<n; ++i) active[chosen[i]]=force[i]>0.;
+    last=active;
+    stats.contactMs+=now_ms()-start;
+    return true;
+}
+
 void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput* patch) {
     auto& I = *impl_;
     I.values = values;
@@ -1393,7 +1451,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         while (milestone < milestones->size() && !(out.initialResidual < (*milestones)[milestone])) ++milestone;
     const auto precondition = [&]() {
         if (I.factor) {
-            I.factor->apply(r,z);
+            I.factor->apply(r,z,I.values.dual);
             return;
         }
         // The V-cycle reads the fine RHS without modifying it.
@@ -1492,6 +1550,22 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         out.totalIterations += its[c];
         out.residual = std::max(out.residual, res[c]);
         out.converged = out.converged && !broke[c] && std::isfinite(res[c]) && res[c] <= tolerance;
+    }
+    // The recurrence can drift near the threshold. Reapply the current
+    // operator with fixed values included before accepting a corrected step.
+    if (I.values.stats) {
+        I.spmv(L0,b.data(),x,q,true,pool);
+        comp_sums(q,q,rr);
+        double worst=0.;
+        for (std::size_t c=0; c<C; ++c) if (present[c]) {
+            const double rel=std::sqrt(rr[c])/normB[c];
+            worst=std::isfinite(rel) ? std::max(worst,rel) : std::numeric_limits<double>::infinity();
+        }
+        I.values.stats->trueResidual=worst;
+        if (I.values.schedule) {
+            out.residual=worst;
+            out.converged=out.converged && worst<=tolerance;
+        }
     }
     out.cgMs = now_ms() - t0 - out.projectMs;
     return out;

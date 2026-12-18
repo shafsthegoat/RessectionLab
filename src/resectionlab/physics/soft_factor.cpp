@@ -221,8 +221,14 @@ Factor::Factor(const Matrix& a) {
     ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
 }
 
-void Factor::apply(const std::vector<double>& rhs, std::vector<double>& out) const {
+void Factor::apply(const std::vector<double>& rhs, std::vector<double>& out, const Compliance* dual) const {
     out = rhs;
+    sweep(out,false);
+    if (dual) dual->correct(out);
+    sweep(out,true);
+}
+
+void Factor::sweep(std::vector<double>& out, bool reverse) const {
     std::vector<double> x;
     auto sweep = [&](const Panel& p, bool back) {
         const int m=static_cast<int>(p.index.size()), w=p.width;
@@ -247,7 +253,126 @@ void Factor::apply(const std::vector<double>& rhs, std::vector<double>& out) con
         }
         for (int j=0; j<(back?w:m); ++j) out[p.index[j]]=x[j];
     };
-    for (const auto& p : panels) sweep(p,false);
-    for (auto p=panels.rbegin(); p!=panels.rend(); ++p) sweep(*p,true);
+    if (!reverse) for (const auto& p : panels) sweep(p,false);
+    else for (auto p=panels.rbegin(); p!=panels.rend(); ++p) sweep(*p,true);
+}
+
+// Courtecuisse et al., Algorithm 1 in Cholesky form. Z = L^-1 J^T.
+// Pack only the panels reached by a source. The front's other rows already
+// contain contributions from previously eliminated subtrees.
+void Factor::forward_columns(std::vector<double>& z, int n) const {
+    std::vector<double> pack;
+    for (const auto& p : panels) {
+        const int m=static_cast<int>(p.index.size()), w=p.width;
+        bool hit=false;
+        for (int i=0; i<w && !hit; ++i) {
+            const auto* row=z.data()+std::size_t(p.index[i])*n;
+            hit=std::any_of(row,row+n,[](double a){return a!=0.;});
+        }
+        if (!hit) continue;
+        const double* a=p.lower.data();
+        pack.resize(std::size_t(m)*n);
+        for (int i=0; i<m; ++i) std::copy_n(z.data()+std::size_t(p.index[i])*n,n,pack.data()+i*n);
+#ifdef __APPLE__
+        if (__builtin_available(macOS 13.3, *)) {
+            cblas_dtrsm(CblasColMajor,CblasRight,CblasLower,CblasTrans,CblasNonUnit,
+                        n,w,1.,a,m,pack.data(),n);
+            if (m>w) cblas_dgemm(CblasColMajor,CblasNoTrans,CblasTrans,n,m-w,w,
+                                  -1.,pack.data(),n,a+w,m,1.,pack.data()+w*n,n);
+        } else
+#endif
+        for (int j=0; j<w; ++j) {
+            for (int k=0; k<n; ++k) pack[j*n+k]/=a[j*m+j];
+            for (int i=j+1; i<m; ++i)
+                for (int k=0; k<n; ++k) pack[i*n+k]-=a[j*m+i]*pack[j*n+k];
+        }
+        for (int i=0; i<m; ++i) std::copy_n(pack.data()+i*n,n,z.data()+std::size_t(p.index[i])*n);
+    }
+}
+
+// W + K^-1 preserves the original finite row stiffness. Its active principal
+// submatrix also supplies the Woodbury correction for preconditioning the
+// *current* primal tangent A + J_active^T K J_active.
+int Compliance::project(const Factor& factor, std::vector<double>& x, std::vector<double>& gap,
+                        const std::vector<double>& k, std::vector<double>& force, const std::vector<double>& old, double tolerance) {
+    const int n=static_cast<int>(gap.size()), d=static_cast<int>(x.size());
+    if (!n) return 0;
+    factor.forward_columns(z,n);
+    std::vector<double> w(std::size_t(n)*n);
+#ifdef __APPLE__
+    if (__builtin_available(macOS 13.3, *)) {
+        cblas_dsyrk(CblasColMajor,CblasLower,CblasNoTrans,n,d,1.,z.data(),n,0.,w.data(),n);
+    } else
+#endif
+    for (int i=0; i<n; ++i) for (int j=i; j<n; ++j)
+        for (int l=0; l<d; ++l) w[i*n+j]+=z[l*n+i]*z[l*n+j];
+    for (int i=0; i<n; ++i) {
+        for (int j=0; j<i; ++j) w[i*n+j]=w[j*n+i];
+    }
+    for (int i=0; i<n; ++i) {
+        for (int j=0; j<n; ++j) gap[i]-=w[i*n+j]*old[j];
+        w[i*n+i]+=1./k[i];
+    }
+    // The dual iterate is a predictor. The primal correction below and
+    // all-row sign and true residual tests decide acceptance, even if the
+    // sweeps stagnate on nearly coincident rows.
+    int sweeps=0;
+    while (sweeps<64) {
+        ++sweeps;
+        double change=0.;
+        for (int i=0; i<n; ++i) {
+            double slack=gap[i];
+            for (int j=0; j<n; ++j) slack+=w[i*n+j]*force[j];
+            const double next=std::max(0.,force[i]-slack/w[i*n+i]);
+            change=std::max(change,std::abs(next-force[i])*w[i*n+i]);
+            force[i]=next;
+        }
+        if (change<=tolerance) break;
+    }
+    std::vector<int> active;
+    for (int i=0; i<n; ++i) if (force[i]>0.) active.push_back(i);
+    const int count=static_cast<int>(active.size());
+
+    std::vector<double> correction(d);
+    for (int i=0; i<d; ++i) for (int j=0; j<n; ++j)
+        correction[i]+=z[i*n+j]*(force[j]-old[j]);
+    for (int i=0; i<d; ++i) for (int j=0; j<count; ++j) {
+        const double v=z[i*n+active[j]];
+        z[i*count+j]=v;
+    }
+    z.resize(std::size_t(d)*count);
+    factor.sweep(correction,true);
+    for (int i=0; i<d; ++i) x[i]+=correction[i];
+    if (!count) return sweeps;
+    lower.resize(count*count);
+    for (int i=0; i<count; ++i) for (int j=0; j<count; ++j)
+        lower[i*count+j]=w[active[i]*n+active[j]];
+    if (eliminate(lower.data(),count,count)) width=count;
+    return sweeps;
+}
+
+void Compliance::correct(std::vector<double>& y) const {
+    const int n=width, d=static_cast<int>(y.size());
+    if (!n) return;
+    std::vector<double> t(n);
+#ifdef __APPLE__
+    if (__builtin_available(macOS 13.3, *)) {
+        cblas_dgemv(CblasColMajor,CblasNoTrans,n,d,1.,z.data(),n,y.data(),1,0.,t.data(),1);
+        cblas_dtrsv(CblasColMajor,CblasLower,CblasNoTrans,CblasNonUnit,n,lower.data(),n,t.data(),1);
+        cblas_dtrsv(CblasColMajor,CblasLower,CblasTrans,CblasNonUnit,n,lower.data(),n,t.data(),1);
+        cblas_dgemv(CblasColMajor,CblasTrans,n,d,-1.,z.data(),n,t.data(),1,1.,y.data(),1);
+        return;
+    }
+#endif
+    for (int i=0; i<d; ++i) for (int j=0; j<n; ++j) t[j]+=z[i*n+j]*y[i];
+    for (int i=0; i<n; ++i) {
+        for (int j=0; j<i; ++j) t[i]-=lower[j*n+i]*t[j];
+        t[i]/=lower[i*n+i];
+    }
+    for (int i=n-1; i>=0; --i) {
+        for (int j=i+1; j<n; ++j) t[i]-=lower[i*n+j]*t[j];
+        t[i]/=lower[i*n+i];
+    }
+    for (int i=0; i<d; ++i) for (int j=0; j<n; ++j) y[i]-=z[i*n+j]*t[j];
 }
 }

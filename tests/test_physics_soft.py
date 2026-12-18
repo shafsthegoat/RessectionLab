@@ -1252,3 +1252,27 @@ def test_factor_cut_discards_both_jobs_and_restarts_on_the_split_graph():
     w.restore(snap)
     tick(w, 5)
     assert w.digest() == digest
+
+
+def test_factor_compliance_enlarges_the_working_set_and_corrects_the_true_equations():
+    size = (8, 8, 8)
+    results = []
+    for solver in (1, 3):
+        w, s = coupon(prony=PRONY)
+        w.set_solver_revision(solver)
+        declare_all(s, size)
+        s.set_dirichlet('brain', 1, *face_box(size, 2, 0), (0., 0., 0.))
+        tick(w, 6)
+        # A force drives the initially clear first point through its plane.
+        # The second point stays far from contact.
+        s.set_load('brain', 2, (4., 4., 8.), (0., 0., .001))
+        s.set_contacts('brain', np.array([[4., 4., 8.], [6., 6., 8.]]),
+                       np.array([[0., 0., -1.]]*2), [.01, 10.], [.05, .05])
+        w.tick()
+        r = s.report('brain')
+        assert r['converged'] and r['activeContacts'] == 1
+        results.append((s.nodes('brain')['u'], r['contactForces']))
+    assert r['workingRows'] == 1 and r['constraintSolves'] >= 2
+    assert r['pgsSweeps'] and r['trueResidual'] <= 1e-8 and r['complementarityMm'] == 0.
+    for a, b, band in zip(*results, (1e-5, 1e-6)):
+        np.testing.assert_allclose(a, b, rtol=0., atol=band)

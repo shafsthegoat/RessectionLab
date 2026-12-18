@@ -26,6 +26,7 @@ struct Matrix {
     std::atomic<bool> cancelled{false};
 };
 
+struct Compliance;
 class Factor {
     struct Panel {
         std::vector<int> index;
@@ -38,7 +39,18 @@ public:
     double ms = 0.;
     explicit Factor(const Matrix& a);
     bool valid() const { return !panels.empty(); }
-    void apply(const std::vector<double>& rhs, std::vector<double>& out) const;
+    void sweep(std::vector<double>& out, bool reverse) const;
+    void forward_columns(std::vector<double>& z, int n) const;
+    void apply(const std::vector<double>& rhs, std::vector<double>& out, const Compliance* dual) const;
+};
+
+struct Compliance {
+    int width = 0;
+    std::vector<double> z, lower;
+    int project(const Factor& factor, std::vector<double>& x, std::vector<double>& gap,
+                const std::vector<double>& k, std::vector<double>& force, const std::vector<double>& old,
+                double tolerance);
+    void correct(std::vector<double>& y) const;
 };
 
 // Live and pending jobs own immutable copies. The archive needs only the
@@ -53,6 +65,8 @@ struct FactorStats {
     double ms = 0., waitMs = 0.;
     std::size_t bytes = 0;
     int launches = 0, waits = 0, discarded = 0;
+    int working = 0, projections = 0, sweeps = 0, freeIterations = 0;
+    double contactMs = 0., violation = 0., trueResidual = 0.;
 };
 
 struct FactorSchedule {

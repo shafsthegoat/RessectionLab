@@ -44,6 +44,7 @@ namespace resectionlab::physics::softsolve {
 
 struct FactorSchedule;
 struct FactorStats;
+struct Compliance;
 using M3 = hex8::M3;
 using Mat24 = std::array<double, 576>;   // row major, symmetric
 
@@ -92,6 +93,7 @@ struct Values {
     FactorSchedule* schedule = nullptr;
     FactorStats* stats = nullptr;
     bool advance = false;
+    const Compliance* dual = nullptr;
     bool singleCycle = false;   // S8 (solver revision 2): the V-cycle's sparse products read float copies of the blocks
 };
 
@@ -118,6 +120,10 @@ public:
                   std::vector<std::array<std::int64_t, 3>> elements, std::vector<std::array<std::int64_t, 3>> nodes,
                   std::vector<std::int32_t> component, std::int32_t components, Pool& pool, bool reference = false);
     bool ready() const;
+    bool factored() const;
+    bool project_contact(Compliance& dual, FactorStats& stats, const std::vector<PressurePoint>& rows,
+                         std::vector<double>& x, std::vector<std::uint8_t>& active,
+                         std::vector<std::uint8_t>& working, std::vector<std::uint8_t>& last, double tol);
 
     // Assemble the operator and the preconditioner for ``values`` (kept by pointer until the next setup).
     // For later rounds of this tick only the ranks change.

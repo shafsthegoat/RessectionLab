@@ -659,6 +659,7 @@ struct Soft::Impl {
 
     std::int64_t maxElements = 8000;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
+    bool auditResidual = false;
     bool serialCoarseProducts = false;
     // Solver revision 2 without one of its parts (RESECTIONLAB_REFERENCE_PATHS=soft-solver2-exact-rounds: no deciding
     // rounds; soft-solver2-double-cycle: the V-cycle in double precision), to measure each part alone.
@@ -2095,7 +2096,10 @@ struct Soft::Impl {
             // The Ogden residual already includes the unilateral forces. Its active
             // set is refreshed at each accepted iterate, never in a nested solve.
             // The original linear path retains its pressure predictors.
+            std::vector<std::uint8_t> working, last;
+            bool useDual = params.solverRevision == 3 && !trial && !statics && !R.contacts.empty();
             for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
+                softsolve::Compliance dual;
                 std::vector<double> b = ogden ? residual : rhs;
                 std::vector<softsolve::Rank> ranks;
                 for (std::size_t h = 0; h < holds.size(); ++h) {
@@ -2126,8 +2130,8 @@ struct Soft::Impl {
                         ranks.push_back(rk);
                     }
                 };
-                const bool project = params.contactRevision == 4 && !ogden && !round && !R.contacts.empty();
-                if (!project) assemblePressure();
+                const bool project = !useDual && params.contactRevision == 4 && !ogden && !round && !R.contacts.empty();
+                if (!project && !useDual) assemblePressure();
                 const double tSetup = now_ms();
                 softsolve::Values values;
                 if (ogden) {
@@ -2149,6 +2153,7 @@ struct Soft::Impl {
                 values.ranks = &ranks;
                 values.fixed = &S.fixed;
                 values.reference = fullRebuild;
+                if (auditResidual) values.stats=&rep.factor;
                 values.serialCoarseProducts = serialCoarseProducts;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
@@ -2165,7 +2170,38 @@ struct Soft::Impl {
                         std::all_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] == 0.; }))
                         values.floating.push_back(&nodes);
                 }
-                if (project) {
+                if (useDual) {
+                    // Freeze only bilateral terms. Pressure is eliminated in
+                    // constraint space, then reassembled for the current solve.
+                    if (!round) {
+                        R.solver->setup(values,*pool);
+                        values.advance=false;
+                        useDual=R.solver->factored() && values.floating.empty();
+                        if (useDual) {
+                            const auto free=R.solver->solve(rhs,x,{},params.tolerance,params.maxIterations,*pool,{},true);
+                            rep.factor.freeIterations+=free.totalIterations;
+                            rep.totalIterations+=free.totalIterations;
+                            useDual=free.converged;
+                        }
+                    }
+                    if (useDual) {
+                        std::vector<softsolve::PressurePoint> points(R.contacts.size());
+                        for (std::size_t c=0; c<points.size(); ++c) {
+                            const auto& e=S.contactEmb[c];
+                            if (e.piece<0) continue;
+                            auto& q=points[c];
+                            q.piece=e.piece;
+                            std::copy_n(e.w,8,q.w);
+                            q.k=R.contacts[c].stiffness;
+                            q.gap=R.contacts[c].gap;
+                            q.normal=R.contacts[c].normal;
+                        }
+                        useDual=R.solver->project_contact(dual,rep.factor,points,x,S.contactActive,working,last,params.tolerance);
+                        if (useDual) values.dual=&dual;
+                    }
+                    assemblePressure();
+                    R.solver->setup(values,*pool,true);
+                } else if (project) {
                     // Only anchored patches: a free fragment must keep its rigid modes.
                     std::vector<softsolve::PressurePoint> points(R.contacts.size());
                     for (std::size_t c = 0; c < points.size(); ++c) {
@@ -2185,11 +2221,12 @@ struct Soft::Impl {
                 rep.setupMs += now_ms() - tSetup;
                 // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
                 std::vector<const std::vector<double>*> history;
-                if (!ogden && !round && !rep.rotationIterations)
+                if (!useDual && !ogden && !round && !rep.rotationIterations)
                     for (const auto& h : R.history) history.push_back(&h);
                 // Contact active set: activate penetrating rows, release rows that pull.
                 const auto update = [&](bool commit) {
                     bool changed = false;
+                    if (commit) rep.factor.violation=0.;
                     for (std::size_t c = 0; c < R.contacts.size(); ++c) {
                         const auto& e = S.contactEmb[c];
                         if (e.piece < 0) continue;
@@ -2208,6 +2245,8 @@ struct Soft::Impl {
                             std::fabs(gap) <= 32 * std::numeric_limits<double>::epsilon() * (std::fabs(un) + std::fabs(row.gap)))
                             continue;
                         const bool want = gap < 0.;
+                        if (commit) rep.factor.violation=std::max(rep.factor.violation,
+                            S.contactActive[c] ? gap : -gap);
                         if (want != static_cast<bool>(S.contactActive[c])) {
                             if (!commit) return true;
                             S.contactActive[c] = want;
@@ -2223,11 +2262,11 @@ struct Soft::Impl {
                 // from that iterate. A round whose set survives runs on to the tolerance, and the step ends, as in
                 // revision 1, only on a solve converged to the tolerance whose set update(true) leaves unchanged.
                 const bool deciding = params.solverRevision == 2 && !ogden && !exactRounds2;
-                if (!ogden && !fullRounds && !R.contacts.empty() && round + 2 < params.contactRounds &&
+                if (!useDual && !ogden && !fullRounds && !R.contacts.empty() && round + 2 < params.contactRounds &&
                     round < (deciding ? DECIDING_ROUNDS : predictors))
                     restart = [&] { return update(false); };
                 // Globalise the fully solved Newton steps after the predictor budget is spent.
-                const auto from = round >= predictors ? x : std::vector<double>{};
+                const auto from = !useDual && round >= predictors ? x : std::vector<double>{};
                 // Inexact Newton: solve for an increment, forcing term falls
                 // with the residual. The final nonlinear gate stays at tolerance.
                 // A patch gathers several stiff samples at one centroid. Retain an
@@ -3174,6 +3213,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;
         impl_->rowsAct = names.find(",soft-unheld-rest,") == std::string::npos && !impl_->wakeRows;
         impl_->unrelaxedSettle = names.find(",soft-unrelaxed-settle,") != std::string::npos;
+        impl_->auditResidual = names.find(",soft-audit-residual,") != std::string::npos;
         impl_->exactRounds2 = names.find(",soft-solver2-exact-rounds,") != std::string::npos;
         impl_->doubleCycle2 = names.find(",soft-solver2-double-cycle,") != std::string::npos;
     }

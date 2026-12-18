@@ -517,6 +517,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                              'trialRounds': rep['trialRounds'], 'trialIterations': rep['trialIterations'],
                              'iterations': rep['totalIterations'], 'roundIterations': rep['roundIterations'],
                              'factorWaitMs': rep.get('factorWaitMs', 0.), 'factorWaits': rep.get('factorWaits', 0),
+                             **{k: rep.get(k, 0) for k in ('workingRows', 'constraintSolves', 'pgsSweeps',
+                                                           'freeIterations', 'complianceMs', 'trueResidual', 'complementarityMm')},
                              'factorDiscarded': rep.get('factorDiscarded', 0),
                              'factorLaunches': rep.get('factorLaunches', 0),
                              'factorMs': rep.get('factorMs', 0.), 'factorBytes': rep.get('factorBytes', 0),
