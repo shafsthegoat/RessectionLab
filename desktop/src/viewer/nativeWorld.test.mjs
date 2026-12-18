@@ -360,3 +360,53 @@ test('native units share a destination lookup only for the same registered immut
   mutable[0][1]=7;
   assert.equal(movedDestinations(mutable).get(1),7);
 });
+
+test('native pool edits update only the affected texels and survive two units before a draw',async()=>{
+  const {LevelLiquid,levelDomain}=await import('./liquidLevel.ts');
+  const liquid=new LevelLiquid(),view={scene:{shape,affine},nativeWorldV1:{}};
+  const cells=[];
+  for(let i=5;i<10;i++)for(let j=5;j<10;j++)cells.push((i*N+j)*N+6);
+  const update=(list,inflow=[])=>liquid.update(view,{revision:2,containerRevision:4,upRasUnit:[0,0,1],
+    cellCapacityMm3:1,bodies:[{cells:list,id:2,bloodInflowCells:inflow,levelMm:6,bloodShare:.25,
+      subLevelMm:null,volumeMm3:15}]},null);
+  update(cells);
+  const [mesh,surface]=liquid.group.children,mask=mesh.material.uniforms.uMask.value;
+  const check=(list,inflow)=>{
+    update(list,inflow);
+    assert.equal(liquid.group.children[0],mesh);
+    assert.equal(surface.material.uniforms.uMask.value,mask);
+    assert.deepEqual(mask.image.data,levelDomain(list,inflow,shape,()=>0,null,0,0).data);
+  };
+  check(cells.filter(c=>c!==cells[12]),[cells[13]]);
+  check(cells,[cells[12]]);
+  const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera();
+  let copies=0;
+  const renderer={copyTextureToTexture(src,dst,box,at){
+    assert.equal(dst,mask);
+    assert.equal(src.image.data,dst.image.data);
+    assert.deepEqual(box.getSize(new THREE.Vector3()).toArray(),[2,4,2]);
+    assert.deepEqual(at.toArray(),[6,10,10]);
+    copies++;
+  }};
+  mesh.onBeforeRender(renderer,scene,camera);
+  surface.onBeforeRender(renderer,scene,camera);
+  assert.equal(copies,1);
+  update([...cells,cells[0]-N]);
+  assert.notEqual(liquid.group.children[0],mesh);
+  liquid.dispose();
+});
+
+test('native liquid slab reuse matches full volume walks through fill, wall and posture changes',async()=>{
+  const {NativeFluidSlabs}=await import('./nativeWorld.ts');
+  const cache=new NativeFluidSlabs();
+  const fluid=pour([0,0,1],120);
+  const changed={...wall,data:wall.data.slice()};
+  for(let i=0;i<changed.rows;i++)if(fluid[changed.keys[i]])changed.data[i*wall.width+1]^=0x55555555;
+  for(const gravityRasUnit of [[0,0,-1],[.3,.2,-.932]]){
+    for(const source of [wall,wall,changed,undefined,wall]){
+      const input={shape,affine,gravityRasUnit,fluid,wall:source};
+      assert.deepEqual(nativeFluidBodies(input,cache),nativeFluidBodies(input));
+      fluid[Object.keys(fluid)[0]]*=.95;
+    }
+  }
+});

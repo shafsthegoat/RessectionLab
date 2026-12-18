@@ -12164,5 +12164,6 @@ timing. Original p50/p95 9.34/22.09 ms (load 2.28 → 2.28, swap
 1065 MiB), fresh 52.36/87.36 (2.49 → 2.26, 1065), first edge cache
 9.54/21.36 (2.28 → 2.26, 1065). The second pass combined adjacent
 dirty runs and loaded all five tissue classes from one block per
-probe corner. These isolated numbers do not measure the
+probe corner. It matched the same digest at 8.09/18.45 ms (load
+2.39 → 2.39, swap 985 MiB). These isolated numbers do not measure the
 app's worker or any delivery gate.

@@ -9,7 +9,7 @@ import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
-import {indexNativeMoves,indexNativeDisplacements,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
+import {indexNativeMoves,indexNativeDisplacements,NativeFluidSlabs,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
 export interface EpisodeApi {
   surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true;sandbox?:true}):Promise<EpisodeSummary|null>;
@@ -58,6 +58,7 @@ export class EpisodeRun {
   private viewEvent:EpisodeRequestedView|null=null;
   finished=false;
   failed:string|null=null;
+  private readonly fluidSlabs=new NativeFluidSlabs();
   private fieldsView:Record<string,unknown>={};
   private fieldsRevisions:Record<string,number>={};
   private readonly jsonFields=new EpisodeViewFields();
@@ -545,7 +546,7 @@ export class EpisodeRun {
     const fluid=(this.fieldsView.fluid??this.base.fluid) as Record<string,number>|undefined;
     const record=nativeFluidBodies({shape:scene.shape,affine:scene.affine,gravityRasUnit:world?.gravityRasUnit??null,fluid,
       species:this.fieldsView.fluidSpeciesV1 as NativeRows|undefined,inflowCells:inflow,subSamplesPerAxis:this.wallSubSamples,
-      wall:wall&&wall.keys&&wall.data instanceof Uint32Array?{keys:wall.keys,data:wall.data,width:wall.width,rows:wall.rows}:undefined});
+      wall:wall&&wall.keys&&wall.data instanceof Uint32Array?{keys:wall.keys,data:wall.data,width:wall.width,rows:wall.rows}:undefined},this.fluidSlabs);
     this.fieldsView.fluidBodiesV2=record??undefined;
     this.fieldsRevisions.fluidBodiesV2=revision;
     // The start view's own bleeding record (Python engine) does not describe this world: the native wounds are drawn

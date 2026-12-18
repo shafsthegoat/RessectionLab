@@ -1920,3 +1920,23 @@ a fresh geometry identity. The displacement texture still poses
 retained blocks. [Border and fresh-build checks](nativeRim.test.mjs)
 match shared crossings by lattice endpoints and compare position
 and normal bytes. See the [A9 measurements](../../../docs/rehearsal-performance.md#changed-native-blocks-and-pose-updates-a9-december-18).
+
+**Native liquid blocks (A9).** One material cell owns its open slab
+heights and 2³ mask texels. [EpisodeRun](../surgical-episode-run.ts)
+retains the current wet cells, reusing a cell’s heights only for the
+same frame, gravity, sampling and retained mask. Solve each connected
+body’s level in the original cell and bit order. A level or blood
+fraction change updates uniforms. For a native revision-4 pool with
+the same mask extent, [LevelLiquid](liquidLevel.ts) changes only the
+membership and inflow texels and uploads their enclosing box at the
+next draw. A new extent or lower basin creates a new domain.
+
+The [wet floor](surgicalFieldOptics.ts) retains the winning probe of
+each wet face per wall geometry, including dependencies on dry cells.
+Reprobe on a new block, a changed displayed coordinate or a changed
+probe value. Resolve shared seams and the gravity range across blocks
+each time, since a neighbour can affect the tint. The coat writes
+only changed corners, marking separate position/normal and colour
+spans. [Level and mask tests](nativeWorld.test.mjs) compare with a
+fresh volume walk and full domain. [Wet floor tests](materialBoundarySurface.test.mjs)
+cover replacement, movement, ties and edits outside the block.

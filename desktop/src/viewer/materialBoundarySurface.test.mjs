@@ -1197,6 +1197,10 @@ test('wet probes follow the current pose, ledger and replacement tile even with 
   };
   try{
     read([1,1,0,0],8.5,8); // equal fill keeps the nearer probe
+    const probe=buffer.cell;
+    buffer.cell=()=>assert.fail('unrelated fluid edit reprobed an unchanged block');
+    read([1,1,0,.25],8.5,8);
+    buffer.cell=probe;
     read([1,.5,0,0],8.5,7);
     for(let i=0;i<3;i++)first.geometry.attributes.cutWallMotion.setZ(i,1);
     read([1,.5,.75,0],9.5,9);

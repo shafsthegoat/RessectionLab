@@ -60,8 +60,23 @@ export interface NativeFluidInput {shape:readonly number[];affine:readonly (read
   /** Cells holding an open wound (blood enters there). */
   inflowCells?:readonly number[]}
 
+type FluidCell={kept:Uint32Array|null;free:number[]|null;heights:number[];floor:number;ceil:number};
+/** Only the current wet support survives. A wall edit can change the
+ * open slab heights even when the liquid row itself is unchanged. */
+export class NativeFluidSlabs {
+  private frame='';
+  private cells=new Map<number,FluidCell>();
+  begin(shape:readonly number[],affine:NativeFluidInput['affine'],up:Vec3,n:number){
+    const frame=JSON.stringify([shape,affine,up,n]);
+    const previous=frame===this.frame?this.cells:undefined;
+    this.frame=frame;
+    this.cells=new Map();
+    return {previous,current:this.cells};
+  }
+}
+
 /** The level-liquid record of the native liquid, or null (no gravity: the engine's liquid has no level then). */
-export function nativeFluidBodies(input:NativeFluidInput):FluidBodiesV2|null{
+export function nativeFluidBodies(input:NativeFluidInput,cache?:NativeFluidSlabs):FluidBodiesV2|null{
   const g=input.gravityRasUnit;
   if(!g||g.length!==3||!g.every(Number.isFinite))return null;
   const norm=Math.hypot(g[0],g[1],g[2]);if(!(norm>1e-9))return null;
@@ -74,6 +89,7 @@ export function nativeFluidBodies(input:NativeFluidInput):FluidBodiesV2|null{
   const height=(i:number,j:number,k:number)=>{let s=0;for(let r=0;r<3;r++)s+=up[r]*(A[r][0]*i+A[r][1]*j+A[r][2]*k+A[r][3]);return s;};
   const wet=new Map<number,number>();
   for(const [key,value] of Object.entries(input.fluid??{})){const c=Number(key);if(value>0&&Number.isSafeInteger(c)&&c>=0&&c<nx*ny*nz)wet.set(c,value);}
+  const blocks=cache?.begin(shape,affine,up,n);
   if(!wet.size)return {revision:2,frame:'physical-RAS-mm',upRasUnit:up,cellCapacityMm3:capacity,cellVerticalExtentMm:extent,bodies:[],containerRevision:4,subSamplesPerAxis:n};
   const inflow=new Set(input.inflowCells??[]);
   const seen=new Set<number>(),bodies:FluidBodyV2[]=[];
@@ -86,24 +102,37 @@ export function nativeFluidBodies(input:NativeFluidInput):FluidBodiesV2|null{
         const p=i+a,q=j+b,r=k+d;if(p<0||q<0||r<0||p>=nx||q>=ny||r>=nz)continue;
         const m=(p*ny+q)*nz+r;if(wet.has(m)&&!seen.has(m)){seen.add(m);queue.push(m);}}}
     body.sort((a,b)=>a-b);
+    const slabs:FluidCell[]=[];
     let volume=0,blood=0,known=0;
     const partial:[number,number,number[]][]=[];
     let lo=Infinity,hi=-Infinity,surfLo=Infinity,surfHi=-Infinity;
     for(const c of body){
       const v=wet.get(c)!;volume+=v;
       const sp=rowOf(input.species,c);if(sp){blood+=sp[0];known+=sp[0]+sp[1]+sp[2];}
-      const [i,j,k]=ijkOf(c,ny,nz),h=height(i,j,k);
       const kept=retainedMask(input.wall,c,words);
-      let floor=h-extent/2,ceil=h+extent/2,open=samples;
-      if(kept){
-        const free:number[]=new Array(words).fill(0);open=0;floor=Infinity;ceil=-Infinity;
-        for(let a=0;a<n;a++)for(let b=0;b<n;b++)for(let d=0;d<n;d++){const bit=(a*n+b)*n+d;
-          if((kept[bit>>5]>>>(bit&31))&1)continue;
-          free[bit>>5]|=1<<(bit&31);open++;
-          const s=height(i+(a+.5)/n-.5,j+(b+.5)/n-.5,k+(d+.5)/n-.5);floor=Math.min(floor,s-extent/(2*n));ceil=Math.max(ceil,s+extent/(2*n));}
-        partial.push([c,capacity*open/samples,free.map(w=>w>>>0)]);
-        if(!open){floor=ceil=h;}
+      let slab=blocks?.previous?.get(c);
+      const oldMask=slab?.kept;
+      if(!slab||(kept?!oldMask||kept.some((word,w)=>word!==oldMask[w]):oldMask)){
+        const [i,j,k]=ijkOf(c,ny,nz),h=height(i,j,k);
+        const heights:number[]=[];
+        let floor=h-extent/2,ceil=h+extent/2,free:number[]|null=null;
+        if(kept){
+          free=new Array<number>(words).fill(0);floor=Infinity;ceil=-Infinity;
+          for(let a=0;a<n;a++)for(let b=0;b<n;b++)for(let d=0;d<n;d++){const bit=(a*n+b)*n+d;
+            if((kept[bit>>5]>>>(bit&31))&1)continue;
+            free[bit>>5]|=1<<(bit&31);
+            const s=height(i+(a+.5)/n-.5,j+(b+.5)/n-.5,k+(d+.5)/n-.5);
+            heights.push(s);floor=Math.min(floor,s-extent/(2*n));ceil=Math.max(ceil,s+extent/(2*n));
+          }
+          if(!heights.length)floor=ceil=h;
+          free=free.map(w=>w>>>0);
+        }else heights.push(h);
+        slab={kept,free,heights,floor,ceil};
       }
+      blocks?.current.set(c,slab);
+      slabs.push(slab);
+      const {floor,ceil,free}=slab,open=free?slab.heights.length:samples;
+      if(free)partial.push([c,capacity*open/samples,free]);
       lo=Math.min(lo,floor);hi=Math.max(hi,ceil);
       // The engine's own surface of this cell (physics/fluid.hpp section 1), for the settled test.
       const cap=capacity*open/samples,f=cap>0?Math.min(1,v/cap):1;
@@ -115,10 +144,21 @@ export function nativeFluidBodies(input:NativeFluidInput):FluidBodiesV2|null{
       container:{subSamplesPerAxis:n,partial,volumeHeight:[],heldAtLevelMm3:null}};
     const record={revision:2 as const,frame:'physical-RAS-mm',upRasUnit:up,cellCapacityMm3:capacity,cellVerticalExtentMm:extent,bodies:[],containerRevision:4 as const,subSamplesPerAxis:n};
     // The level whose drawn container volume equals the ledger volume (monotone in the level).
-    let a=lo,b=hi,full=containerDrawnVolumeMm3(record,{...draft,levelMm:hi},shape,affine)??0;
-    if(volume>=full)draft.levelMm=hi;
-    else{for(let s=0;s<LEVEL_STEPS;s++){const m=(a+b)/2;const held=containerDrawnVolumeMm3(record,{...draft,levelMm:m},shape,affine)??0;if(held<volume)a=m;else b=m;}draft.levelMm=(a+b)/2;}
-    draft.container!.heldAtLevelMm3=containerDrawnVolumeMm3(record,draft,shape,affine);
+    // Same cell and sub-sample order and rounding as containerDrawnVolumeMm3.
+    // A fill change needs only a new plane, never 48 mask walks per cell.
+    const heldAt=(level:number)=>{
+      if(!blocks)return containerDrawnVolumeMm3(record,{...draft,levelMm:level},shape,affine)??0;
+      let total=0;
+      for(const slab of slabs){
+        const unit=slab.free?capacity/samples:capacity,t=slab.free?extent/n:extent;
+        for(const h of slab.heights)total+=unit*Math.max(0,Math.min(1,(level-h)/t+.5));
+      }
+      return total;
+    };
+    let a=lo,b=hi;
+    if(volume>=heldAt(hi))draft.levelMm=hi;
+    else{for(let s=0;s<LEVEL_STEPS;s++){const m=(a+b)/2;if(heldAt(m)<volume)a=m;else b=m;}draft.levelMm=(a+b)/2;}
+    draft.container!.heldAtLevelMm3=heldAt(draft.levelMm);
     bodies.push(draft);
   }
   return {revision:2,frame:'physical-RAS-mm',upRasUnit:up,cellCapacityMm3:capacity,cellVerticalExtentMm:extent,bodies,containerRevision:4,subSamplesPerAxis:n};

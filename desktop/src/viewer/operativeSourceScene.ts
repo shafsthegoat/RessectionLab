@@ -4273,7 +4273,8 @@ export class OperativeSourceScene {
       if(motion&&plain(position)&&plain(normals)&&plain(motion)&&(!keep||plain(keep))&&plain(indices)&&position.itemSize===3&&normals.itemSize===3){
         const I=indices.array,P=position.array,N=normals.array,M=motion.array,ms=motion.itemSize,K=keep?.array,ks=keep?.itemSize??1;
         // A tile's indexed corners share one immutable sample during this coat build.
-        const probes=scratch?.tile(mesh.geometry,I,P,M,ms,N);
+        const probes=wet&&scratch?scratch.tile(mesh.geometry,I,P,M,ms,N,wet):undefined;
+        if(probes===null)continue;
         const sampled=wet&&!scratch?new Map<number,FluidFloorVertex>():undefined;
         const vertex=(index:number):FluidFloorVertex=>{
           if(scratch)return scratch.vertex(index,P,N);

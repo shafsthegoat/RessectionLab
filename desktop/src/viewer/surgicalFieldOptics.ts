@@ -342,6 +342,10 @@ function coatMaterial(){
 /** Borrowed only for one synchronous native wet-coat update. Keep the
  * high-water storage on the coat so a new ledger never retains a scene,
  * a tile or a previous view. Other floor readers get independent values. */
+type FloorBlock={
+  vectors:Float64Array;display:Float32Array;
+  values:Map<number,number|undefined>;offsets:number[];cells:number[];
+};
 export class WetFloorBuffer {
   readonly triangles:FluidFloorTriangle[]=[];
   readonly cells:number[]=[];
@@ -354,17 +358,15 @@ export class WetFloorBuffer {
   // Native tile indices and owner normals are immutable until the geometry
   // is replaced. Store the two probe vectors once per face, preserving
   // reach * component / length in double precision at rounding boundaries.
-  private readonly probes=new WeakMap<THREE.BufferGeometry,Float64Array>();
-  private display=new Float32Array(0);
-  tile(geometry:THREE.BufferGeometry,indices:ArrayLike<number>,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>){
+  private readonly probes=new WeakMap<THREE.BufferGeometry,FloorBlock>();
+  private display:Float32Array=new Float32Array(0);
+  tile(geometry:THREE.BufferGeometry,indices:ArrayLike<number>,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>,
+       wet:Record<string,number>){
     this.first=this.count;
-    if(this.display.length<p.length)this.display=new Float32Array(Math.max(p.length,this.display.length*2));
-    for(let i=0,j=0;i<p.length;i+=3,j+=width){
-      this.display[i]=p[i]+m[j];this.display[i+1]=p[i+1]+m[j+1];this.display[i+2]=p[i+2]+m[j+2];
-    }
-    let vectors=this.probes.get(geometry);
-    if(!vectors){
-      vectors=new Float64Array(WET_COAT_REACH.length*indices.length);
+    let block=this.probes.get(geometry);
+    let changed=!block;
+    if(!block){
+      const vectors=new Float64Array(WET_COAT_REACH.length*indices.length);
       for(let i=0;i<indices.length;i+=3){
         const a=3*indices[i],b=3*indices[i+1],c=3*indices[i+2];
         const x=(n[a]+n[b]+n[c])/3,y=(n[a+1]+n[b+1]+n[c+1])/3,z=(n[a+2]+n[b+2]+n[c+2])/3;
@@ -374,21 +376,40 @@ export class WetFloorBuffer {
           vectors[at]=reach*x/length;vectors[at+1]=reach*y/length;vectors[at+2]=reach*z/length;
         }
       }
-      this.probes.set(geometry,vectors);
+      block={vectors,display:new Float32Array(p.length),values:new Map(),offsets:[],cells:[]};
+      this.probes.set(geometry,block);
     }
-    return vectors;
+    // A ledger replacement may add water to a formerly dry probe, or
+    // switch the winner at a tie. Retain both cells, including absences.
+    const {display,values,offsets,cells}=block;
+    this.display=display;
+    for(let i=0,j=0;i<p.length;i+=3,j+=width){
+      const x=Math.fround(p[i]+m[j]),y=Math.fround(p[i+1]+m[j+1]),z=Math.fround(p[i+2]+m[j+2]);
+      if(Object.is(display[i],x)&&Object.is(display[i+1],y)&&Object.is(display[i+2],z))continue;
+      changed=true;display[i]=x;display[i+1]=y;display[i+2]=z;
+    }
+    if(!changed)for(const [id,value] of values)if(wet[id]!==value){changed=true;break;}
+    if(changed){
+      values.clear();offsets.length=0;cells.length=0;
+    }else for(let i=0;i<offsets.length;i++){
+      const k=offsets[i];
+      this.add(this.vertex(indices[k],p,n),this.vertex(indices[k+1],p,n),this.vertex(indices[k+2],p,n),cells[i]);
+    }
+    return changed?block:null;
   }
-  cell(vectors:Float64Array,offset:number,a:number,b:number,c:number,nx:number,ny:number,nz:number,wet:Record<string,number>){
+  cell(block:FloorBlock,offset:number,a:number,b:number,c:number,nx:number,ny:number,nz:number,wet:Record<string,number>){
     const p=this.display;
     const x=(p[a]+p[b]+p[c])/3,y=(p[a+1]+p[b+1]+p[c+1])/3,z=(p[a+2]+p[b+2]+p[c+2])/3;
     let best=0,cell=-1;
-    const start=WET_COAT_REACH.length*offset;
+    const start=WET_COAT_REACH.length*offset,{vectors}=block;
     for(let at=start;at<start+3*WET_COAT_REACH.length;at+=3){
       const i=Math.round(x-vectors[at]),j=Math.round(y-vectors[at+1]),k=Math.round(z-vectors[at+2]);
       if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
       const id=(i*ny+j)*nz+k,value=wet[id];
+      block.values.set(id,value);
       if(value>best){best=value;cell=id;}
     }
+    if(cell>=0){block.offsets.push(offset);block.cells.push(cell);}
     return cell;
   }
   vertex(i:number,p:ArrayLike<number>,n:ArrayLike<number>){
@@ -462,6 +483,12 @@ class NativeCoat {
   private shared=new Map<string,[number,number]>();
   private indexed=new Map<readonly number[],[number,number]>();
   private attached=new Set<number>();
+  // Global seam means and gravity extrema can change colour in an
+  // otherwise unchanged block. Compare their resolved inputs per corner.
+  private prior=new Float64Array(0);
+  private used=0;
+  private mixture=NaN;
+  private thickness=NaN;
   private clear=new THREE.Color(CLEAR_FLUID);
   update(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null,
     material:THREE.MeshPhysicalMaterial|undefined,down:number[]|null){
@@ -525,22 +552,38 @@ class NativeCoat {
     const mesh=this.mesh,g=mesh.geometry,p=g.getAttribute('position') as THREE.BufferAttribute;
     const n=g.getAttribute('normal') as THREE.BufferAttribute,color=g.getAttribute('color') as THREE.BufferAttribute;
     const f=Math.max(0,Math.min(1,fraction??0)),depth=Math.cbrt(capacity),mu=WHOLE_BLOOD_ABSORPTION_PER_MM;
+    if(this.prior.length!==8*p.count){this.prior=new Float64Array(8*p.count);this.used=0;}
+    const prev=this.prior,changed=this.mixture!==f||this.thickness!==depth;
+    let start=vertices,end=0,from=vertices,to=0;
     for(let i=0;i<count;i++)for(let j=0;j<3;j++){
       const v=triangles[i][j],entry=sampled?undefined:indexed.get(v);
-      const fill=entry?entry[0]/entry[1]:this.seams.fill(3*i+j);
+      const k=3*i+j,o=8*k;
+      const fill=entry?entry[0]/entry[1]:this.seams.fill(k);
       const lowPoint=down&&high>low?(v[0]*down[0]+v[1]*down[1]+v[2]*down[2]-low)/(high-low):0;
+      if(k>=this.used||!Object.is(prev[o],v[0])||!Object.is(prev[o+1],v[1])||!Object.is(prev[o+2],v[2])||
+          !Object.is(prev[o+3],v[6])||!Object.is(prev[o+4],v[7])||!Object.is(prev[o+5],v[8])){
+        const m=Math.hypot(v[6],v[7],v[8])||1;
+        p.setXYZ(k,v[0]-.12*v[6]/m,v[1]-.12*v[7]/m,v[2]-.12*v[8]/m);
+        n.setXYZ(k,-v[6]/m,-v[7]/m,-v[8]/m);
+        for(let a=0;a<3;a++){prev[o+a]=v[a];prev[o+3+a]=v[6+a];}
+        start=Math.min(start,k);end=k+1;
+      }
+      if(k<this.used&&!changed&&prev[o+6]===fill&&prev[o+7]===lowPoint)continue;
+      prev[o+6]=fill;prev[o+7]=lowPoint;
       const d=depth*fill*(1+2.5*lowPoint),shade=1-.25*fill-.2*lowPoint;
-      const m=Math.hypot(v[6],v[7],v[8])||1,k=3*i+j;
-      p.setXYZ(k,v[0]-.12*v[6]/m,v[1]-.12*v[7]/m,v[2]-.12*v[8]/m);
-      n.setXYZ(k,-v[6]/m,-v[7]/m,-v[8]/m);
       color.setXYZW(k,clear.r*Math.exp(-mu[0]*f*d)*shade,clear.g*Math.exp(-mu[1]*f*d)*shade,
         clear.b*Math.exp(-mu[2]*f*d)*shade,.05+.17*fill+.12*lowPoint);
+      from=Math.min(from,k);to=k+1;
     }
     // Keep spare rows out of the bounds used to sort transparent objects.
-    for(let k=vertices;k<p.count;k++)p.setXYZ(k,p.getX(0),p.getY(0),p.getZ(0));
-    g.setDrawRange(0,vertices);g.computeBoundingSphere();
+    if(vertices<this.used||start===0)
+      for(let k=vertices;k<p.count;k++)p.setXYZ(k,p.getX(0),p.getY(0),p.getZ(0));
+    g.setDrawRange(0,vertices);
+    if(end||vertices!==this.used)g.computeBoundingSphere();
+    this.used=vertices;this.mixture=f;this.thickness=depth;
     for(const attr of [p,n,color]){
-      attr.clearUpdateRanges();attr.addUpdateRange(0,vertices*attr.itemSize);attr.needsUpdate=true;
+      const lo=attr===color?from:start,hi=attr===color?to:end;
+      if(hi>lo){attr.addUpdateRange(lo*attr.itemSize,(hi-lo)*attr.itemSize);attr.needsUpdate=true;}
     }
     placeInSourceFrame(mesh,view.scene.affine);
     return {mesh,attached};
