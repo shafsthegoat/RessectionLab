@@ -12167,3 +12167,21 @@ dirty runs and loaded all five tissue classes from one block per
 probe corner. It matched the same digest at 8.09/18.45 ms (load
 2.39 → 2.39, swap 985 MiB). These isolated numbers do not measure the
 app's worker or any delivery gate.
+
+**Native publication.** The grid packs each 64-byte sample row
+directly on little-endian machines. The publisher merges monotone
+upserts once, recording changed row indices against weak references
+to both predecessor arrays. An encoder with a different base
+compares full snapshots. No wire or credit change. See [sparse wall
+records](episode-stream-contract.md#1-material-wall-field-record) and the
+[direct and skipped-base test](../tests/test_surgical_state_stream.py).
+
+Re-encode the 223 captured inputs after sheet projection, including
+the initial FULL. One-minute load 1.72 → 1.72, swap 969 → 969 MiB.
+Across the following 222 edits, p95 merge and comparison fell from
+0.331 to 0.126 ms and wall encode from 0.938 to 0.018 ms. Paired
+total fell from 1.251 to 0.143 ms. In an offline check withholding
+every third send to exercise older bases, total p95 was 1.229 → 1.008 ms.
+Both checks reproduced the original sequence of wire bytes and
+equality decisions. This isolates the wall portion of publication.
+Waiting for earlier units to install is measured separately below.

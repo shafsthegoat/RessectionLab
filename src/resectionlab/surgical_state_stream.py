@@ -26,6 +26,7 @@ import queue
 import struct
 import threading
 import time
+import weakref
 
 import numpy as np
 
@@ -360,6 +361,47 @@ def _runs(index):
 class NativeWallBuffer(tuple):
     """Canonical (keys, rows) with native-only sparse transmission on the binary lane."""
 
+    @classmethod
+    def patch(cls, held, keys, rows):
+        """Merge sorted, unique wall upserts. Only a FULL can remove a native sheet row.
+
+        Save exact changed positions for a send against this particular predecessor.
+        A blocked unit, reset or resend may use an older base. Keep no chain of snapshots.
+        """
+        old_keys, old_rows = held
+        at = np.searchsorted(old_keys, keys)
+        exists = at < len(old_keys)
+        exists[exists] = old_keys[at[exists]] == keys[exists]
+        changed = ~exists
+        if exists.any():
+            changed[exists] = _bits(old_rows)[at[exists]] != _bits(rows)[exists]
+        take = at[changed]
+        added = ~exists[changed]
+        if added.any():
+            # Each preceding insertion shifts the next output row by one.
+            take += np.cumsum(added) - added
+            size = len(old_keys) + int(added.sum())
+            new_keys = np.empty(size, dtype=old_keys.dtype)
+            new_rows = np.empty((size, old_rows.shape[1]), dtype=old_rows.dtype)
+            retained = np.ones(size, bool)
+            retained[take[added]] = False
+            new_keys[retained], new_rows[retained] = old_keys, old_rows
+            new_keys[take] = keys[changed]
+        else:
+            new_keys = old_keys
+            new_rows = old_rows.copy() if take.size else old_rows
+        if take.size:
+            new_rows[take] = rows[changed]
+        result = cls((new_keys, new_rows))
+        result._prior = weakref.ref(old_keys), weakref.ref(old_rows)
+        result._changed = take
+        return result
+
+    def changes_from(self, prior):
+        if hasattr(self, '_prior') and self._prior[0]() is prior[0] and self._prior[1]() is prior[1]:
+            return self._changed
+        return None
+
 
 _PACKED_WALL = 0x80  # op modifier, material-mask-v1 at n=4 only
 _WALL_BLOCKS = ((1 << 16, 1, 3), (1 << 17, 3, 19), (3 << 18, 19, 35))
@@ -399,6 +441,9 @@ def record(field, revision, buffer, held=None):
         return {'field': field, 'op': RANGES, 'revision': revision, 'base': base_revision, 'rows': len(buffer),
                 'ranges': _runs(index), 'data': np.ascontiguousarray(buffer[index])}
     (old_keys, old_rows), (keys, rows) = old, buffer
+    if packed and (indices := buffer.changes_from(old)) is not None:
+        return {'field': field, 'op': KEYED, 'revision': revision, 'base': base_revision, 'rows': len(keys),
+                'keys': keys[indices], 'data': rows[indices], 'deleted': keys[:0], **dimensions}
     if keys is old_keys:
         # The native publisher reuses the immutable key column when only values change.
         # Compare the exact bits, including signed zero, in row order without a second join.

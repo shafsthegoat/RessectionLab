@@ -390,3 +390,26 @@ def test_wall_records_encode_full_and_keyed_rows_at_each_declared_width(width):
     assert revision == 2 and both['width'] == width
     np.testing.assert_array_equal(actual_keys, next_keys)
     np.testing.assert_array_equal(actual_rows, next_rows)
+
+
+def test_native_wall_changed_indices_require_the_exact_sent_snapshot():
+    rng = np.random.default_rng(907)
+    rows = {}
+    history = [stream.NativeWallBuffer((np.empty(0, '<i4'), np.empty((0, 35), '<u4')))]
+    for revision in range(1, 32):
+        keys = np.unique(rng.integers(-80, 80, size=revision % 11, dtype='<i4'))
+        update = rng.integers(0, 2**32, (len(keys), 35), dtype='<u4')
+        for i, key in enumerate(keys):
+            if i % 2 and key in rows:
+                update[i] = rows[key]
+            rows[key] = update[i]
+        current = stream.NativeWallBuffer.patch(history[-1], keys, update)
+        expected = stream.NativeWallBuffer((np.array(sorted(rows), '<i4'), np.stack([rows[k] for k in sorted(rows)])))
+        for actual, wanted in zip(current, expected):
+            np.testing.assert_array_equal(actual, wanted)
+        for offset in {1, min(3, revision)}:
+            held = (revision - offset, history[-offset])
+            actual = stream.record(stream.WALL, revision, current, held)
+            reference = stream.record(stream.WALL, revision, expected, held)
+            assert stream._record_section(actual) == stream._record_section(reference)
+        history.append(current)

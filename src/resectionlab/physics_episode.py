@@ -204,6 +204,7 @@ class NativeFields:
     """
 
     def __init__(self, wall_scene=None):
+        self.incremental_wall = not reference_paths.use_reference('episode-wall')
         self.wall_sheets = _WallSheets(wall_scene) if wall_scene is not None else None
         self.rows = {}                  # stream field -> (keys int32 [n], rows [n, width])
         self.revisions = {}
@@ -236,7 +237,10 @@ class NativeFields:
                 deleted.min() < -2**31 or deleted.max() >= 2**31)):
             raise ValueError('EPISODE_FIELD_KEY: a native field key does not fit the stream\'s int32 keys')
         held = self.rows.get(field)
-        if held is not None and not deleted.size and np.array_equal(held[0], keys):
+        if (field == stream.WALL and self.wall_sheets is not None and self.incremental_wall and
+                held is not None and not delta['full'] and rows.shape[1] == 35 and held[1].shape[1] == 35):
+            self.rows[field] = stream.NativeWallBuffer.patch(held, keys.astype('<i4'), rows)
+        elif held is not None and not deleted.size and np.array_equal(held[0], keys):
             # Stable support (a relaxing region). Never mutate an acknowledged or in-flight snapshot.
             self.rows[field] = (held[0], rows)
         elif delta['full'] or held is None:
@@ -274,7 +278,8 @@ class NativeFields:
 
     def buffer(self, field):
         if field == stream.WALL and self.wall_sheets is not None:
-            return stream.NativeWallBuffer(self.rows[field])
+            wall = self.rows[field]
+            return wall if isinstance(wall, stream.NativeWallBuffer) else stream.NativeWallBuffer(wall)
         if field == stream.PIAL_POSITIONS:
             return self.rows[field][1]
         return self.rows[field]
@@ -1579,6 +1584,8 @@ def _section_cost(record, sizes):
 
 
 def _equal(a, b):
+    if isinstance(b, stream.NativeWallBuffer) and isinstance(a, tuple) and (changed := b.changes_from(a)) is not None:
+        return not changed.size
     if not isinstance(a, tuple) or not isinstance(b, tuple):
         return isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.shape == b.shape and a.tobytes() == b.tobytes()
     return (len(a[0]) == len(b[0]) and np.array_equal(a[0], b[0]) and a[1].shape == b[1].shape

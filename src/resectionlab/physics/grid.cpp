@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
@@ -87,10 +88,16 @@ struct BoxShape {
     }
 };
 
-void pack_front(std::uint32_t* w, const std::array<std::int8_t, GRID_SAMPLES>& v) {
+// The wall wire format puts the first signed sample in the low byte.
+void pack_samples(std::uint32_t* w, const std::int8_t* v) {
+    static_assert(GRID_SAMPLES == 64);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    std::memcpy(w, v, GRID_SAMPLES);
+#else
     for (int i = 0; i < 16; ++i)
         w[i] = std::uint32_t(std::uint8_t(v[4 * i])) | std::uint32_t(std::uint8_t(v[4 * i + 1])) << 8 |
                std::uint32_t(std::uint8_t(v[4 * i + 2])) << 16 | std::uint32_t(std::uint8_t(v[4 * i + 3])) << 24;
+#endif
 }
 
 void add_count(LabelCounts& counts, std::uint16_t label, std::uint64_t n) {
@@ -733,7 +740,7 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
             w[0] = gap.first | WALL_FULL | WALL_NO_PIA;
             w[1] = w[2] = 0;
             std::fill(w + 3, w + 19, WALL_NULL_WORD);
-            pack_front(w + 19, gap.second);
+            pack_samples(w + 19, gap.second.data());
             continue;
         }
         if (!valid(cell)) throw std::invalid_argument("MATERIAL_QUERY_INVALID: cell");
@@ -749,10 +756,7 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
         const auto at = std::lower_bound(pia.begin(), pia.end(), cell);
         if (at != pia.end() && *at == cell) {
             const std::int8_t* v = material_->piaValues.data() + (at - pia.begin()) * GRID_SAMPLES;
-            for (int i = 0; i < 16; ++i)
-                w[3 + i] = std::uint32_t(std::uint8_t(v[4 * i])) | std::uint32_t(std::uint8_t(v[4 * i + 1])) << 8 |
-                           std::uint32_t(std::uint8_t(v[4 * i + 2])) << 16 |
-                           std::uint32_t(std::uint8_t(v[4 * i + 3])) << 24;
+            pack_samples(w + 3, v);
         } else {
             w[0] |= WALL_NO_PIA;
             std::fill(w + 3, w + 19, WALL_NULL_WORD);
@@ -762,7 +766,7 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
             w[0] |= WALL_NO_UNCUT;
             std::fill(w + 19, w + 35, WALL_NULL_WORD);
         } else {
-            pack_front(w + 19, front->second);
+            pack_samples(w + 19, front->second.data());
         }
     }
 }

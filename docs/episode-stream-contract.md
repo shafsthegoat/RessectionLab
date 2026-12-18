@@ -221,6 +221,16 @@ record. KEYED deletions follow the data as usual. After a base is acknowledged e
 updates send only changed keys. A recovery FULL remains self-contained. Python-engine
 records retain their original encoding.
 
+For a native monotone wall update, insert new keys into the sorted
+snapshot and retain the changed row indices. Only reuse these indices
+if both predecessor arrays are the exact arrays of the encoder base.
+A blocked publication can accumulate several deltas. Difference the
+complete snapshots in that case and on any other base mismatch.
+Weak references to the arrays avoid retaining older snapshots.
+`RESECTIONLAB_REFERENCE_PATHS=episode-wall` selects the previous
+merge and full comparison. [Wire tests](../tests/test_surgical_state_stream.py)
+exercise direct and skipped bases with the same encoded bytes.
+
 On ordered native delivery, the desktop keeps the named base and
 the current revision immutable. When the last base naming a 35-word
 mask expires, its payload may become the decoder's one spare for the
