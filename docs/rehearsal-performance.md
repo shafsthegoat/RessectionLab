@@ -12094,3 +12094,50 @@ removing the local duplicates, the A8 evidence directories grew
 by 916.75 MiB on the drive and 2.14 MiB locally (allocated space,
 excluding Git and shared build products). Verification environment
 load 3.54 → 9.64, swap 1065 → 1057 MiB.
+
+##### Changed native blocks and pose updates (A9, December 18)
+
+The hidden 120 s diagnostics use a,b,e,f,g to cut, irrigate and revisit
+without the loaded retractor. Recording off, seed 20261203. The two
+slowest fixed ten-second windows at each size are identified by their
+starting second. All measurements are indicative. The column headings
+give one-minute load and used swap MiB at programme start and end.
+An isolated extension from 6539d35e passed its binary and source receipt
+check in both runs. This excludes concurrent solver edits. No stale
+override. The initial launch that selected Python was discarded.
+
+| Baseline | 1440 × 900, 110 s | 1440 × 900, 50 s | 1050 × 720, 110 s | 1050 × 720, 100 s |
+| --- | ---: | ---: | ---: | ---: |
+| Load / swap | 2.52 → 6.66 / 1129 → 1121 | same | 3.82 → 2.96 / 1097 | same |
+| Fenced fps, median draw calls | 27.5, 277 | 34.9, 223 | 33.1, 267 | 34.5, 259 |
+| Sampled script ms/frame, including React stacks | 33.06, 11.44 | 24.93, 10.90 | 26.91, 11.03 | 25.40, 11.34 |
+| React commits/s, App, Anatomy, Sandbox controls renders/s | 42.3, 28.5, 26.8, 31 | 47.5, 30.6, 29.4, 31.7 | 43.4, 32.8, 32.5, 33.9 | 44.8, 28.3, 27.7, 30.7 |
+| Viewer install, surface ray p95 ms | 36.7, 13.6 | 30.2, 10.2 | 30.3, 12.7 | 30.7, 12.1 |
+| Liquid derivation, surface and floor p95 ms | 2.6, 8.2 | 2.6, 4.8 | 1.7, 8 | 1.7, 7.7 |
+| GPU median ms, shadow, interior, rim, patch, pia, post, other | 1.69, 11, 4.83, 2.89, 4.78, 7.5, 22.1 | 1.47, 9.44, 4.24, 2.83, 4.91, 6.24, 19.45 | 1.69, 11.54, 5.09, 2.51, 4.05, 6.89, 19.46 | 1.67, 10.85, 4.73, 2.47, 4.29, 10.38, 19.37 |
+| Applied bands, transferable bytes p95 | 99, 1103960 | 84, 1095128 | 84, 1255688 | 59, 1392544 |
+| Worker p95 ms, total, wall, pia, weld, tissue | 20.5, 8.8, 0, 0, 6.6 | 40.8, 9.5, 11.9, 3.8, 5.2 | 37.1, 9.2, 5.4, 4.2, 7.4 | 54.4, 21.8, 13.9, 5.7, 8.1 |
+| Interior vertices rebuilt / changed | 291858 / 141830 | 262292 / 115982 | 244457 / 94226 | 156016 / 91354 |
+| Interior triangles rebuilt / changed | 517944 / 265603 | 464459 / 218444 | 430838 / 177669 | 271220 / 164560 |
+| Rim vertices rebuilt / changed | 3735 / 69 | 82058 / 9278 | 144086 / 7797 | 141911 / 17224 |
+| Rim triangles rebuilt / changed | 4185 / 124 | 91285 / 11933 | 162662 / 10284 | 159642 / 21863 |
+
+The hidden probe counts the worker's outgoing pieces. A vertex changes
+when its rest position and normal pair was absent from the previous
+piece. A triangle changes when its ordered triple of those pairs was
+absent. A deleted primitive has no new buffer row. Counts include the
+weld and exclude the separate indexed sheet. Comparing output rows
+adds work outside the worker timer. The CPU profiler samples include
+viewer work inside React. Frame CPU excludes idle and program samples.
+As in A3, rotate an asynchronous elapsed query over consecutive draw
+groups on alternate frames. GPU timings overlap and include scheduling.
+Do not add them. The ordinary runs omit all three diagnostics.
+
+In column order, exclusive CPU ms per fenced frame for Three's
+program update check were 2.70, 2.29, 2.43, 2.32. WetFloorBuffer.cell
+took 1.55, 0.70, 1.15, 1.13 and sampleRest took 1.44, 0.91, 0.96,
+1.04. The 29 matched cuts per size had p95 publication 55.2 and
+82.1 ms, prior credit 51.9 and 79.1, after credit 3.9 and 4.1,
+encode 2.7 and 2.1, worker 48.3 and 58.4, decoder to frame 90.9
+and 97.0. These are separate quantiles under the conditions above.
+The first size tied at 34.9 fps at 50 and 100 seconds.
