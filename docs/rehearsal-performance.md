@@ -12098,49 +12098,110 @@ load 3.54 → 9.64, swap 1065 → 1057 MiB.
 ##### Changed native blocks and pose updates (A9, December 18)
 
 The hidden 120 s diagnostics use a,b,e,f,g to cut, irrigate and revisit
-without the loaded retractor. Recording off, seed 20261203. The two
-slowest fixed ten-second windows at each size are identified by their
-starting second. All measurements are indicative. The column headings
-give one-minute load and used swap MiB at programme start and end.
-An isolated extension from 6539d35e passed its binary and source receipt
-check in both runs. This excludes concurrent solver edits. No stale
-override. The initial launch that selected Python was discarded.
+without the loaded retractor. Recording off, seed 20261203. Each triple
+gives the worst fixed ten-second window, second worst and first 120 s
+combined. At 1440 before the change the second window tied with the
+one at 100 s. Times are indicative. Load is the one-minute average,
+swap is used MiB, both at programme start → end. Before and after use
+the same isolated native tree from 6539d35e, with only A9 grid packing
+added after. Both builds passed the binary and source receipt checks.
+This excludes concurrent solver edits. No stale override. The initial
+launch that selected Python was discarded.
 
-| Baseline | 1440 × 900, 110 s | 1440 × 900, 50 s | 1050 × 720, 110 s | 1050 × 720, 100 s |
+The [worker and viewer](../desktop/src/viewer/README.md)
+keep the existing draws and retain crossings, clip decisions, mask
+texels and film probes inside them. Count **rebuilt / changed** at
+the worker output, including rows it could reuse internally but still
+sent. The final four rows give the raw counts for vertices and
+triangles. Transfer sizes are decimal kB per applied band.
+
+| Diagnostic | 1440 before | 1440 after | 1050 before | 1050 after |
 | --- | ---: | ---: | ---: | ---: |
-| Load / swap | 2.52 → 6.66 / 1129 → 1121 | same | 3.82 → 2.96 / 1097 | same |
-| Fenced fps, median draw calls | 27.5, 277 | 34.9, 223 | 33.1, 267 | 34.5, 259 |
-| Sampled script ms/frame, including React stacks | 33.06, 11.44 | 24.93, 10.90 | 26.91, 11.03 | 25.40, 11.34 |
-| React commits/s, App, Anatomy, Sandbox controls renders/s | 42.3, 28.5, 26.8, 31 | 47.5, 30.6, 29.4, 31.7 | 43.4, 32.8, 32.5, 33.9 | 44.8, 28.3, 27.7, 30.7 |
-| Viewer install, surface ray p95 ms | 36.7, 13.6 | 30.2, 10.2 | 30.3, 12.7 | 30.7, 12.1 |
-| Liquid derivation, surface and floor p95 ms | 2.6, 8.2 | 2.6, 4.8 | 1.7, 8 | 1.7, 7.7 |
-| GPU median ms, shadow, interior, rim, patch, pia, post, other | 1.69, 11, 4.83, 2.89, 4.78, 7.5, 22.1 | 1.47, 9.44, 4.24, 2.83, 4.91, 6.24, 19.45 | 1.69, 11.54, 5.09, 2.51, 4.05, 6.89, 19.46 | 1.67, 10.85, 4.73, 2.47, 4.29, 10.38, 19.37 |
-| Applied bands, transferable bytes p95 | 99, 1103960 | 84, 1095128 | 84, 1255688 | 59, 1392544 |
-| Worker p95 ms, total, wall, pia, weld, tissue | 20.5, 8.8, 0, 0, 6.6 | 40.8, 9.5, 11.9, 3.8, 5.2 | 37.1, 9.2, 5.4, 4.2, 7.4 | 54.4, 21.8, 13.9, 5.7, 8.1 |
-| Interior vertices rebuilt / changed | 291858 / 141830 | 262292 / 115982 | 244457 / 94226 | 156016 / 91354 |
-| Interior triangles rebuilt / changed | 517944 / 265603 | 464459 / 218444 | 430838 / 177669 | 271220 / 164560 |
-| Rim vertices rebuilt / changed | 3735 / 69 | 82058 / 9278 | 144086 / 7797 | 141911 / 17224 |
-| Rim triangles rebuilt / changed | 4185 / 124 | 91285 / 11933 | 162662 / 10284 | 159642 / 21863 |
+| Load / swap | 2.52 → 6.66 / 1129 → 1121 | 3.71 → 3.57 / 969 → 969 | 3.82 → 2.96 / 1097 → 1097 | 3.91 → 3.17 / 969 → 969 |
+| Window start s | 110, 50, all | 110, 100, all | 110, 100, all | 110, 100, all |
+| Fenced fps | 27.5, 34.9, 44.77 | 31.8, 32.2, 44.94 | 33.1, 34.5, 47.67 | 33.4, 35.2, 47.2 |
+| Draws, median | 277, 223, 227 | 266, 256, 229 | 267, 259, 211 | 244, 227, 204 |
+| Script ms/frame | 33.06, 24.93, 16.87 | 28.48, 27.64, 16.39 | 26.91, 25.4, 15.81 | 26.92, 24.87, 15.34 |
+| Of which React stacks | 11.44, 10.9, 7.6 | 10.56, 12.03, 5.86 | 11.03, 11.34, 7.26 | 6.88, 8.93, 4.68 |
+| Three needsUpdate, self | 2.70, 2.29, 2.20 | 2.79, 2.68, 2.23 | 2.43, 2.32, 1.79 | 2.71, 2.65, 1.98 |
+| Wet floor cell, self | 1.55, 0.70, 0.47 | 0.88, 0.97, 0.34 | 1.15, 1.13, 0.49 | 1.02, 1.00, 0.38 |
+| sampleRest, self | 1.44, 0.91, 0.55 | 0.95, 0.82, 0.54 | 0.96, 1.04, 0.55 | 0.88, 0.77, 0.52 |
+| React commits/s | 42.3, 47.5, 80.98 | 46.2, 45.4, 59.37 | 43.4, 44.8, 84.17 | 34.4, 43.5, 56.15 |
+| App renders/s | 28.5, 30.6, 66.06 | 33.4, 29.1, 32.35 | 32.8, 28.3, 68.69 | 20.3, 26.2, 23.11 |
+| Anatomy renders/s | 26.8, 29.4, 44.53 | 0.1, 0.0, 0.02 | 32.5, 27.7, 46.43 | 0.0, 0.0, 0.01 |
+| Controls renders/s | 31.0, 31.7, 48.54 | 36.9, 32.1, 30.48 | 33.9, 30.7, 50.04 | 22.3, 28.1, 24.1 |
+| Viewer install p95 ms | 36.7, 30.2, 25.6 | 30.2, 31.4, 24.6 | 30.3, 30.7, 23.4 | 33, 29.9, 24 |
+| Surface ray p95 ms | 13.6, 10.2, 12.1 | 12.7, 12.7, 12 | 12.7, 12.1, 11.7 | 12.8, 12.1, 12 |
+| Liquid derivation p95 ms | 2.6, 2.6, 2.7 | 0.5, 0.6, 0.5 | 1.7, 1.7, 2.5 | 0.4, 0.5, 0.4 |
+| Surface and floor p95 ms | 8.2, 4.8, 7.7 | 7.2, 8.4, 7 | 8, 7.7, 7.3 | 8.1, 8.4, 7.6 |
+| Matched liquid revisions | 101, 117, 1138 | 240, 230, 1975 | 223, 232, 1854 | 148, 183, 1372 |
+| Derivation on these p95 ms | 2.6, 2.7, 2.8 | 0.5, 0.6, 0.5 | 1.7, 1.7, 2.6 | 0.4, 1.3, 0.5 |
+| Surface and floor on these p95 ms | 8.3, 5.2, 8 | 7.2, 8.4, 7.5 | 8, 7.7, 7.5 | 8.7, 8.6, 8.1 |
+| Paired total p95 ms | 10.8, 6.0, 10.5 | 7.5, 8.9, 8.0 | 9.8, 9.8, 9.2 | 9.2, 9.2, 8.6 |
+| GPU shadow median ms | 1.69, 1.47, 0.98 | 1.65, 1.62, 1.02 | 1.69, 1.67, 0.98 | 1.73, 1.62, 1.0 |
+| GPU interior median ms | 11.0, 9.44, 9.39 | 11.23, 11.02, 9.42 | 11.54, 10.85, 7.13 | 9.04, 8.24, 7.0 |
+| GPU rim median ms | 4.83, 4.24, 4.22 | 4.89, 4.74, 4.14 | 5.09, 4.73, 3.12 | 4.2, 3.47, 3.05 |
+| GPU patch median ms | 2.89, 2.83, 2.62 | 2.86, 2.97, 2.64 | 2.51, 2.47, 1.9 | 2.01, 1.99, 1.81 |
+| GPU pia median ms | 4.78, 4.91, 4.7 | 4.77, 4.99, 4.71 | 4.05, 4.29, 3.12 | 3.1, 3.1, 3.03 |
+| GPU post median ms | 7.5, 6.24, 6.37 | 7.7, 10.87, 6.35 | 6.89, 10.38, 5.47 | 6.31, 7.98, 4.56 |
+| GPU other median ms | 22.1, 19.45, 13.84 | 22.4, 22.04, 14.94 | 19.46, 19.37, 12.85 | 18.75, 17.87, 11.64 |
+| Applied bands | 99, 84, 483 | 94, 71, 494 | 84, 59, 498 | 64, 63, 499 |
+| Transfer p95 kB | 1104.0, 1095.1, 1356.9 | 1147.2, 1727.2, 1419.4 | 1255.7, 1392.5, 1326.4 | 1343.8, 1418.9, 1334.3 |
+| Worker total p95 ms | 20.5, 40.8, 41.3 | 29.6, 37.1, 34.7 | 37.1, 54.4, 42.2 | 43.1, 42.2, 36.4 |
+| Worker wall p95 ms | 8.8, 9.5, 14 | 6.2, 10.9, 10.8 | 9.2, 21.8, 16.8 | 10.9, 12.0, 13.0 |
+| Worker pia p95 ms | 0, 11.9, 7.8 | 4.1, 7.1, 6.8 | 5.4, 13.9, 10.5 | 14.9, 6.8, 9 |
+| Worker weld p95 ms | 0, 3.8, 3.8 | 2.8, 5.3, 3.8 | 4.2, 5.7, 3.9 | 5.5, 5.1, 3.6 |
+| Worker tissue p95 ms | 6.6, 5.2, 7.1 | 2.2, 4.0, 3.3 | 7.4, 8.1, 7.4 | 3.0, 3.4, 3.3 |
+| Interior vertices | 2.06×, 2.26×, 2.05× | 2.4×, 1.94×, 2.07× | 2.59×, 1.71×, 2.08× | 2.09×, 1.87×, 2.0× |
+| Interior triangles | 1.95×, 2.13×, 1.96× | 2.22×, 1.85×, 1.97× | 2.42×, 1.65×, 1.98× | 1.96×, 1.8×, 1.9× |
+| Rim vertices | 54.13×, 8.84×, 6.67× | 12.93×, 9.27×, 7.01× | 18.48×, 8.24×, 7.4× | 16.15×, 9.02×, 7.1× |
+| Rim triangles | 33.75×, 7.65×, 5.73× | 11.72×, 7.83×, 6.04× | 15.82×, 7.3×, 6.37× | 15.52×, 8.42×, 6.07× |
+| 120 s interior V | 1457542/711699 | 1472415/710632 | 1465553/702940 | 1562765/782574 |
+| 120 s interior T | 2553471/1305298 | 2576044/1308140 | 2571537/1300301 | 2740346/1445953 |
+| 120 s rim V | 500511/75080 | 551711/78704 | 610315/82469 | 586093/82493 |
+| 120 s rim T | 557113/97204 | 610428/101033 | 687126/107895 | 619318/102040 |
 
-The hidden probe counts the worker's outgoing pieces. A vertex changes
-when its rest position and normal pair was absent from the previous
-piece. A triangle changes when its ordered triple of those pairs was
-absent. A deleted primitive has no new buffer row. Counts include the
-weld and exclude the separate indexed sheet. Comparing output rows
-adds work outside the worker timer. The CPU profiler samples include
-viewer work inside React. Frame CPU excludes idle and program samples.
-As in A3, rotate an asynchronous elapsed query over consecutive draw
-groups on alternate frames. GPU timings overlap and include scheduling.
-Do not add them. The ordinary runs omit all three diagnostics.
+A vertex changes when its rest position and normal pair was absent
+from the previous piece. A triangle changes when its ordered triple
+of those pairs was absent. A deleted primitive has no new buffer row.
+Counts include the weld and exclude the separate indexed sheet.
+Comparing output rows adds work outside the worker timer. Script time
+is sampled CPU per fenced frame excluding idle and program samples.
+React stacks include calls into the viewer. Self times are exclusive.
+As in A3, rotate an asynchronous elapsed query over draw groups on
+alternate frames. GPU timings overlap and include scheduling. Do
+not add them. The ordinary runs omit all three diagnostics.
 
-In column order, exclusive CPU ms per fenced frame for Three's
-program update check were 2.70, 2.29, 2.43, 2.32. WetFloorBuffer.cell
-took 1.55, 0.70, 1.15, 1.13 and sampleRest took 1.44, 0.91, 0.96,
-1.04. The 29 matched cuts per size had p95 publication 55.2 and
-82.1 ms, prior credit 51.9 and 79.1, after credit 3.9 and 4.1,
-encode 2.7 and 2.1, worker 48.3 and 58.4, decoder to frame 90.9
-and 97.0. These are separate quantiles under the conditions above.
-The first size tied at 34.9 fps at 50 and 100 seconds.
+**Residual work.** Neither attempt got output near 1×. Fewer edge
+and tissue samples helped the build, but a changed tile still sends
+its packed rows. When openings join, stitching still walks complete
+ordered loops. Changing attribute length allocates new buffers. The
+next option is to assign stable slots to lattice edges and separate
+loop spans with bounded index edits across a shared border. Test
+growth and shrinkage against the same recorded inputs. Extra draw
+calls alone are expensive given the measured per-frame program checks.
+
+The first liquid pass retained cell slabs, mask domains and wet probes.
+It reduced level derivation to 0.4 ms p95 at both widths but surface
+and floor rose to 9.6 and 8 ms (load 3.80 → 4.26 and 3.37 → 2.48,
+swap 969 MiB). A second pass cached repeated cell reads by exact id.
+The table shows the mixed result across all displayed field updates.
+The matched rows isolate revisions with a changed fluid or species
+record and both timers, paired by episode and revision. The paired
+total sums just those two costs within each revision. A moved wall
+can invalidate probes without changing any fluid cells.
+Shared seam colours and gravity extrema still span blocks. A change of
+mask extent rebuilds the domain. Next measure a reverse map from cells
+to wet faces with separate seam dependencies.
+
+The mounted renderer can accept an ordered motion update directly
+when the displayed controls are unchanged. Counts include other
+subscribers, changed controls, queued units, topology, fluid and
+clock updates. Anatomy almost disappeared from the profile. The
+whole run used less scripting per frame at both widths, but App and
+controls still rendered often in the slowest cuts. The motion path
+uses the same display ticket and installation credit. Image settings
+and passes are unchanged.
 
 **Crossing and seam check.** The new native walker retains edge
 intersections within the existing 8³ fine-cube draws. In a changed
@@ -12185,3 +12246,162 @@ every third send to exercise older bases, total p95 was 1.229 → 1.008 ms.
 Both checks reproduced the original sequence of wire bytes and
 equality decisions. This isolates the wall portion of publication.
 Waiting for earlier units to install is measured separately below.
+
+**Still comparisons.** I opened the RGB field images under
+`testcases/outputs/sandbox-20261214/a9/runs/<run>/stills/<name>-field-<size>.png`.
+At width W, compare `refcWa` with `postcW` for the three CUSA strokes
+and `prehW` with `posthW` for the intact-head setup (the head cuts
+fixture with D2 irrigant). Compare `prepy` with `postpy` for the
+Python Sandbox. Size is `1440x900` or `1050x720`. Each cell gives
+accepted revision before → after, differing field pixels and maximum
+absolute channel difference (0–255), then one-minute load before →
+after. Swap before was 1089 MiB except the 1440 head setup at 1097.
+Swap after was 969 MiB throughout. No image alignment or masking.
+
+| Name | 1440 × 900 (553,936 pixels) | 1050 × 720 (286,442 pixels) |
+| --- | --- | --- |
+| deep, CUSA in place | 804 → 806, 5274 / 172, 3.46 → 3.83 | 806 → 803, 760 / 173, 3.51 → 3.80 |
+| inspect, withdrawn above | 1252 → 1263, 10 / 1, 3.85 → 3.61 | 1251 → 1248, 47 / 28, 3.41 → 3.58 |
+| profile, withdrawn at 24° | 1403 → 1405, 43 / 1, 3.54 → 3.40 | 1399 → 1395, 47 / 11, 3.22 → 3.29 |
+| burr | 300 → 302, 2 / 4, 3.67 → 2.99 | 301 → 301, 0 / 0, 2.84 → 2.98 |
+| kerf | 443 → 444, 0 / 0, 3.67 → 2.75 | 440 → 440, 0 / 0, 2.85 → 2.98 |
+| pool | 576 → 577, 0 / 0, 3.45 → 2.69 | 569 → 569, 0 / 0, 2.85 → 2.82 |
+| python640 | 641 → 641, 0 / 0, 2.19 → 2.79 | — |
+
+The two adjoining excavations and separate round cut, dark rim,
+exposed floor, kerf edge and pool reflection looked continuous.
+The oblique angle keeps the skull out of the line of sight. The
+live trajectories did **not** produce identical screenshots. Both
+in-place peaks land on the clock. The central 80% in each dimension
+still differed at 834 and 503 pixels, respectively, with maxima
+75 and 61. There were small differences along the cut with the
+instrument withdrawn too. Separate live goals reached different
+ticks. Use the identical-input differential above for mesh equality.
+
+**Cut delivery.** First physical cuts matched to frames, the same A8
+stage definitions. The probes include diagnostic overhead. Cut and
+programme rows use ordinary hidden runs. Each statistic is a separate
+quantile. The worker here includes the handoff. The build in the
+first table times just the worker function across applied bands.
+
+| Cuts, p95 ms | n | Load / swap | Publication | Prior credit | After credit | Encode | Decode | Worker | Install | Decoder to frame | Install to frame | Submit | Fence |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 probe before | 29 | 2.52 → 6.66 / 1129 → 1121 | 55.2 | 51.9 | 3.9 | 2.7 | 4.5 | 48.3 | 41.7 | 90.9 | 1.4 | 45.9 | 55.4 |
+| 1440 probe after | 30 | 3.71 → 3.57 / 969 → 969 | 104.9 | 102.7 | 4 | 2.1 | 2.2 | 43.3 | 44.1 | 86.8 | 5.5 | 49.2 | 43.5 |
+| 1050 probe before | 29 | 3.82 → 2.96 / 1097 → 1097 | 82.1 | 79.1 | 4.1 | 2.1 | 4.3 | 58.4 | 37.1 | 97 | 1.2 | 41.5 | 41.4 |
+| 1050 probe after | 29 | 3.91 → 3.17 / 969 → 969 | 67.5 | 63 | 4.4 | 2 | 2.2 | 43.2 | 40.7 | 88.8 | 1 | 40.3 | 39.3 |
+| 1440 cut | 29 | 3.57 → 3.16 / 969 → 969 | 57.5 | 54.4 | 4.5 | 2 | 3.6 | 48 | 41.8 | 74.6 | 1.7 | 46.1 | 55.7 |
+| 1050 cut | 29 | 3.83 → 3.11 / 969 → 969 | 92.3 | 89 | 4.2 | 2.3 | 2.1 | 67.9 | 39.4 | 87.8 | 1.8 | 44.8 | 38.3 |
+| 1440 programme | 66 | 2.81 → 2.94 / 969 → 961 | 69.2 | 65.7 | 4.8 | 2.3 | 2.4 | 52.4 | 43.4 | 83 | 1.4 | 53.6 | 43.2 |
+| 1050 programme | 71 | 3.35 → 2.71 / 961 → 961 | 67 | 62.6 | 4.4 | 2.1 | 2.4 | 52.7 | 36.2 | 79.3 | 1.4 | 39.9 | 42.1 |
+
+**FAIL** for worker under 20 ms and decoder to frame under 33 ms.
+Encode medians for the instrumented cuts dropped from 1.2 to 0.3 ms
+at both sizes, but full publication did not consistently shorten.
+The tail is predominantly the wait for prior install credit. A8's
+programme values for publication / worker / decoder to frame were
+59.1 / 62.1 / 90.5 ms at 1440 (load 2.28 → 6.17, swap 1168 → 3777)
+and 90.7 / 67.7 / 95.7 ms at 1050 (4.14 → 3.04, 3364 → 3951).
+These are different trajectories and machine conditions. Avoid
+interpreting cross-process clock offsets as transit times. For
+example, the 1050 programme reported median IPC −30.6 ms and pipe
+31.1 ms. The next place to reduce the credit wait is installation,
+including the repeated surface ray and film work on moving geometry.
+Keep ordered installation and the exact credit boundary.
+
+**Recording-off gates.** In order, two 120 s cutting subsets and two
+480 s complete programmes. Every episode ran native with hidden
+windows, no recording, seed 20261203. The launcher waited for load
+below four and serialised work through the developer job lock. The
+harness called all four quiet. Treat the comparisons as indicative.
+Only the programmes cover a complete cycle. NM is NOT MEASURED.
+Accounting is total / applied / cancelled / refused / no effect by law /
+outside / unexplained / lost. Superseded was zero. Memory is the
+harness slope after excluding 30 s. Keep short-run failures but the
+measured spans there are too short to qualify. Long tasks give
+count / maximum ms. Active uses the harness intervals, wall includes
+the entire elapsed session and phases can overlap. All four Electron
+logs include a late `research:ping` after sidecar shutdown, also
+seen before A9. No load assertion or programme error was reported.
+
+| Gate | cut1440 | cut1050 | full1440 | full1050 |
+| --- | --- | --- | --- | --- |
+| Load / swap | 3.57 → 3.16 / 969 → 969 | 3.83 → 3.11 / 969 → 969 | 2.81 → 2.94 / 969 → 961 | 3.35 → 2.71 / 961 → 961 |
+| Programme, seconds | NM 120.1 | NM 120.1 | PASS 482.3 | PASS 481.9 |
+| Simulation ticks/s, all / worst | FAIL 39.99 / 39.46 | FAIL 39.99 / 38.8 | FAIL 40 / 38.37 | FAIL 40 / 39.41 |
+| Owed p95 / max / slope per min | NM 13 / 77 / -1.14 | NM 3 / 37 / -0.47 | PASS 0 / 14 / 0.01 | PASS 0 / 26 / -0.01 |
+| Fenced fps, all / worst | FAIL 42.58 / 29.5 | FAIL 40.35 / 27.5 | FAIL 43.09 / 26.4 | FAIL 42.46 / 27.1 |
+| Worst start s, phase, long tasks | 110, cut, 0 | 110, cut, 3 | 410, cut, 2 | 170, cut, 7 |
+| A3 tip, p50 / p95 / max ms | FAIL 91.4 / 527.2 / 1190.2 | FAIL 105.1 / 756.2 / 1245.6 | FAIL 89.9 / 905.9 / 1815.7 | FAIL 95.1 / 928.3 / 3565.9 |
+| A4 field, p50 / p95 / max ms | FAIL 90.9 / 527.2 / 1190.2 | FAIL 108.5 / 753.8 / 1245.6 | FAIL 87.5 / 703.8 / 1762.3 | FAIL 95.7 / 898.2 / 2128.2 |
+| A7 field or card, p50 / p95 / max ms | FAIL 76.5 / 501.1 / 1190.2 | FAIL 86.6 / 753.8 / 1245.6 | FAIL 81.4 / 585.4 / 1605.1 | FAIL 82.7 / 598.7 / 1641.5 |
+| A8 engine response, p50 / p95 / max ms | FAIL 71.1 / 262.5 / 326.2 | FAIL 82.1 / 248.6 / 321.6 | FAIL 76 / 242.7 / 395.7 | FAIL 77.4 / 253 / 1641.5 |
+| A8 accounting | FAIL 110 / 89 / 20 / 0 / 0 / 0 / 1 / 0 | FAIL 112 / 90 / 21 / 0 / 0 / 0 / 1 / 0 | FAIL 393 / 313 / 68 / 2 / 3 / 0 / 7 / 0 | FAIL 372 / 293 / 65 / 3 / 3 / 0 / 8 / 0 |
+| A4 accounting | NM 110 / 90 / 20 / 0 / 0 / 0 / 0 / 0 | FAIL 112 / 90 / 21 / 0 / 0 / 0 / 1 / 0 | FAIL 393 / 317 / 68 / 2 / 3 / 0 / 3 / 0 | FAIL 372 / 297 / 65 / 3 / 3 / 0 / 4 / 0 |
+| A7 accounting | NM 110 / 90 / 20 / 0 / 0 / 0 / 0 / 0 | FAIL 112 / 90 / 21 / 0 / 0 / 0 / 1 / 0 | FAIL 393 / 317 / 68 / 2 / 3 / 0 / 3 / 0 | FAIL 372 / 297 / 65 / 3 / 3 / 0 / 4 / 0 |
+| A3 accounting | NM 110 / 90 / 20 / 0 / 0 / 0 / 0 / 0 | FAIL 112 / 87 / 21 / 0 / 0 / 3 / 1 / 0 | FAIL 393 / 303 / 68 / 2 / 3 / 11 / 6 / 0 | FAIL 372 / 285 / 65 / 3 / 3 / 10 / 6 / 0 |
+| Original stale | FAIL 430 / 5245 | FAIL 381 / 4972 | FAIL 1737 / 20572 | FAIL 1573 / 20268 |
+| Wall older / compared | 0 / 5204 | 0 / 4935 | 0 / 20437 | 0 / 20010 |
+| Memory span s | 90.05 | 90.09 | 452.22 | 451.95 |
+| Renderer / GPU / main / sidecar MiB/min | FAIL 254.03 / 6.4 / 54.93 / -149.32 | FAIL 261.5 / 7.34 / 58.64 / 31.56 | FAIL 127.67 / 0.07 / 26.46 / -18.77 | FAIL 88.25 / 0.82 / 16.23 / 2.04 |
+| Removal / hold / liquid / further cut | PASS / NM / PASS / PASS | PASS / NM / PASS / PASS | PASS / PASS / PASS / PASS | PASS / PASS / PASS / PASS |
+| Reset | NM | NM | PASS | PASS |
+| Long tasks, active | 2/57 | 5/52 | 19/80 | 13/76 |
+| Long tasks, idle | 0 | 0 | 0 | 0 |
+| Long tasks, cut | 2/57 | 5/52 | 18/69 | 12/67 |
+| Long tasks, exchange | 0 | 0 | 0 | 0 |
+| Long tasks, fluid | 0 | 0 | 0 | 0 |
+| Long tasks, probe | 0 | 0 | 0 | 0 |
+| Long tasks, wall | 2/57 | 5/52 | 21/80 | 15/76 |
+| Long tasks, hold | — | — | 0 | 0 |
+| Long tasks, hold-cut | — | — | 0 | 0 |
+| Long tasks, bipolar | — | — | 1/80 | 1/76 |
+| Long tasks, pause | — | — | 0 | 0 |
+| Long tasks, reset | — | — | 0 | 0 |
+
+The minimum in each short run was a cut with no view probe. Those
+windows had 40.03 and 40.12 ticks/s and 0 and 154 ms of long tasks.
+The programme minima both included view probes, with 40.09 and
+39.94 ticks/s and 123 and 376 ms of long tasks. The adjacent windows
+without probes at 400 and 160 s still fell to 27.9 and 29.2 fps.
+Neither bursts nor a slow physics clock explain the entire shortfall.
+The profiles show repeated picking, wet surfaces, worker traffic
+and draw submission even when most of the wall is unchanged.
+The original stale measure still fails. The independent wall
+comparison found no older wall on a comparable frame. The renderer
+and main process exceeded the memory slope limit in both programmes.
+Separate retained caches from successive reset allocations before
+attributing the growth.
+
+All steps succeeded at least once. Both programmes left and returned,
+retained the hold and passed all three resets. Seconds to running
+were 0.8 / 0.6 / 0.8 and 0.9 / 0.6 / 0.8. Two attempts at D per size
+were blocked by the left retractor, and one F stroke at 1440 timed
+out. At 1050 the engine accepted left release 6298 at 180.86 s
+(hidden mesh, no credited response), then exchange 6317. After
+placement and motion without another grip, release 6463 at 186.05 s
+was refused with `NOT_HOLDING`. No such refusal at 1440. Both runs
+also refused a grasp and extraction. Three hidden releases at each
+size plus four and five applications account for the A8 unexplained
+inputs. No change to hold logic. Neither programme covers the
+ten-minute mixed-operation gate.
+
+**Checks and replay.** The desktop suites passed 459 Electron, 1094
+renderer and 829 viewer tests, plus typecheck and production build
+(load 2.79 → 8.64, swap 969 MiB). The Python episode, world, grid
+and state stream suites passed 101 tests (8.71 → 3.76, 969 MiB).
+A separate 1440 run with a,b,e and native recording enabled ran
+60.1 s (2.85 → 2.62, 961 → 953). The session summary's unrecorded
+flag refers to the desktop recorder. The sidecar's native recording
+matched the episode id and all 2506 ticks. Unpaced replay with
+`scripts/native_tick_trace.py --replay` matched every section and
+the original digest (2.57 → 2.89, 953 MiB)
+`sha256:4ef8b314e141bffb516037eb78a0f86efed8909b9d2e0524d41e9c55a3b9e1fb`.
+
+The local evidence directory `testcases/outputs/sandbox-20261214/a9/`
+grew by 43.13 MiB, including summaries, stills, manifests and restore
+instructions. On the marked owner volume, `qc/sandbox-20261214/a9/`
+grew by 842.75 MiB. Verified all 32 archive entries by SHA-256 and
+compared a restored file from each before removing local duplicates.
+Net evidence growth 885.88 MiB in allocated space. No recording,
+binary, trace or still in Git.
