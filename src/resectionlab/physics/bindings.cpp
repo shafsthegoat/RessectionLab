@@ -1529,6 +1529,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["region"] = r.region; d["solved"] = r.solved; d["converged"] = r.converged;
                 d["iterations"] = r.iterations; d["totalIterations"] = r.totalIterations; d["residual"] = r.residual;
                 d["rounds"] = r.rounds; d["topologyChanged"] = r.topologyChanged; d["elements"] = r.elements;
+                d["factorMs"] = r.factorMs;
+                d["factorBytes"] = r.factorBytes;
                 d["roundIterations"] = r.roundIterations;
                 d["layerRows"] = r.layerRows;
                 d["layerForceN"] = r.layerForceN;
@@ -1753,6 +1755,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
             return py::make_tuple(thermal.cells.size(), ms.count());
         });
         // Change both archive declarations together, also on a restored zero-tick recording.
+        world_class.def("set_solver_revision", [](World& w, std::uint32_t revision) {
+            auto* soft = w.find<Soft>();
+            if (!soft) throw py::value_error("no soft family");
+            auto p = soft->parameters();
+            p.solverRevision = revision;
+            soft->set_parameters(p);
+            if (auto* contact = w.find<Contact>()) contact->factor_solver(revision == 3);
+        });
         world_class.def("set_contact_revision", [](World& w, std::uint32_t revision, std::uint32_t surface) {
             auto* contact = w.find<Contact>();
             auto* soft = w.find<Soft>();

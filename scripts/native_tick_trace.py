@@ -368,8 +368,11 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'contact-4'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'contact-4'):
         raise ValueError('unknown law override')
+    if override == 'solver-3':
+        original.set_solver_revision(3)
+        return None, original.snapshot()
     if override == 'contact-4':
         # A resumed episode can start on a nonzero clock. Retain its material,
         # constitutive history and sampling surface. Only future contact changes.
@@ -513,6 +516,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                              'residual': rep['residual'] if math.isfinite(rep['residual']) else None,
                              'trialRounds': rep['trialRounds'], 'trialIterations': rep['trialIterations'],
                              'iterations': rep['totalIterations'], 'roundIterations': rep['roundIterations'],
+                             'factorMs': rep.get('factorMs', 0.), 'factorBytes': rep.get('factorBytes', 0),
                              'levels': rep['levels'], 'historyUsed': rep['historyUsed'],
                              'initialResidual': rep['initialResidual'], 'elements': rep['elements'],
                              'pressureNodes': rep.get('pressureNodes', 0),
@@ -695,7 +699,7 @@ def main(argv=None):
     parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'contact-4'),
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'contact-4'),
                         help='replay the recorded start (zero ticks except for contact-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,

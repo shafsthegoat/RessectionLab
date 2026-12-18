@@ -239,6 +239,7 @@ void HandContact::load(Reader& r) {
 
 Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
     if (!scene_ || !scene_->material()) invalid("the contact family needs the material grid");
+    factorSolver_ = scene_->soft() && scene_->soft()->solverRevision == 3;
     if (scene_->soft()) params_.lawRevision = scene_->soft()->contactRevision;
     for (const auto& entry : scene_->instruments()) (void)coupling_of(&entry);   // refuse a bad coupling at build
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
@@ -293,6 +294,7 @@ const std::vector<Contact::RowSource>& Contact::row_sources(int region) const {
 }
 
 void Contact::save(Writer& w) const {
+    if (factorSolver_) w.u32(3);
     if (version() >= 3) w.u32(params_.lawRevision);
     if (version() >= 4) w.u32(params_.surfaceRevision);
     w.f64(params_.stiffToleranceMm);
@@ -334,6 +336,8 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
+    factorSolver_ = version == 5;
+    if (factorSolver_ && r.u32() != 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact solver");
     p.lawRevision = version >= 3 ? r.u32() : 1;
     if (version >= 4) p.surfaceRevision = r.u32();
     if ((version == 3 && (p.lawRevision < 2 || p.lawRevision > 3)) ||
@@ -1277,6 +1281,7 @@ void Contact::after_hands(World& world, double dt) {
     auto* soft = world.find<Soft>();
     if (!grid) return;
     auto* grasp = world.find<Grasp>();
+    factorSolver_ = soft && soft->parameters().solverRevision == 3;
     if (soft && (params_.lawRevision == 4) != (soft->parameters().contactRevision == 4))
         invalid("inconsistent mesh contact revision");
     if (grasp) grasp->prepare_contact(world, dt);

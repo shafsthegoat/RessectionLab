@@ -1,4 +1,5 @@
 #include "soft_solver.hpp"
+#include "soft_factor.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -143,6 +144,7 @@ struct Solver::Impl {
     std::array<Mat24, 8> refDev{}, refVol{};   // unit-modulus Galerkin projections of a child at each position
     bool ready = false;
     Values values;
+    std::unique_ptr<Factor> factor;
     std::vector<double> freeMask;               // per dof of level 0: 1 free, 0 fixed
     std::vector<std::uint8_t> pieceFixed;       // per level-0 piece: any fixed dof
     // CG scratch
@@ -1147,6 +1149,12 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
         patch->assemble();
         I.ranks0(holds);
     } else I.ranks0(ranksOnly);
+    I.factor.reset();
+    if (values.factor) {
+        I.factor = std::make_unique<Factor>(Matrix{L0.pos,L0.ptr,L0.col,L0.comp,L0.val,fixed});
+        if (I.factor->valid()) return;
+        I.factor.reset();
+    }
     I.jacobi(L0, true, pool);
     for (std::size_t l = 1; l < I.levels.size(); ++l) {
         if (l == 1) {
@@ -1247,6 +1255,10 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<double>* milestones, bool predictorRound) {
     auto& I = *impl_;
     SolveReport out;
+    if (I.factor) {
+        out.factorMs = I.factor->ms;
+        out.factorBytes = I.factor->bytes;
+    }
     out.levels = static_cast<std::int32_t>(I.levels.size());
     Level& L0 = I.levels[0];
     const std::size_t N = L0.N, D = 3 * N;
@@ -1386,6 +1398,10 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     if (milestoned)
         while (milestone < milestones->size() && !(out.initialResidual < (*milestones)[milestone])) ++milestone;
     const auto precondition = [&]() {
+        if (I.factor) {
+            I.factor->apply(r,z);
+            return;
+        }
         // The V-cycle reads the fine RHS without modifying it.
         r.swap(L0.b);
         I.inCycle = true;

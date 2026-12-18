@@ -2145,7 +2145,8 @@ struct Soft::Impl {
                 values.serialCoarseProducts = serialCoarseProducts;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
-                values.singleCycle = params.solverRevision >= 2 && !ogden && !doubleCycle2;
+                values.singleCycle = params.solverRevision == 2 && !ogden && !doubleCycle2;
+                values.factor = params.solverRevision == 3;
                 values.previous = &R.u;
                 if (!ogden) for (std::size_t c = 0; c < anchored.size(); ++c) {
                     const auto& nodes = R.compNodes[c];
@@ -2169,7 +2170,7 @@ struct Soft::Impl {
                     }
                     softsolve::PatchInput input{points, rhs, x, S.contactActive, rep.pressureNodes, assemblePressure};
                     R.solver->setup(values, *pool, false, &input);
-                } else R.solver->setup(values, *pool, round > 0 && !fullRounds && !fullRebuild);
+                } else R.solver->setup(values, *pool, round > 0 && !values.factor && !fullRounds && !fullRebuild);
                 rep.setupMs += now_ms() - tSetup;
                 // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
                 std::vector<const std::vector<double>*> history;
@@ -2210,7 +2211,7 @@ struct Soft::Impl {
                 // through each decade (MILESTONES) and ends as soon as an iterate disproves it; the next round starts
                 // from that iterate. A round whose set survives runs on to the tolerance, and the step ends, as in
                 // revision 1, only on a solve converged to the tolerance whose set update(true) leaves unchanged.
-                const bool deciding = params.solverRevision >= 2 && !ogden && !exactRounds2;
+                const bool deciding = params.solverRevision == 2 && !ogden && !exactRounds2;
                 if (!ogden && !fullRounds && !R.contacts.empty() && round + 2 < params.contactRounds &&
                     round < (deciding ? DECIDING_ROUNDS : predictors))
                     restart = [&] { return update(false); };
@@ -2240,6 +2241,8 @@ struct Soft::Impl {
                     rep.initialResidual = result.initialResidual;
                 }
                 rep.projectMs += result.projectMs;
+                rep.factorMs += result.factorMs;
+                rep.factorBytes = std::max(rep.factorBytes,result.factorBytes);
                 rep.cgMs += result.cgMs;
                 ++rep.rounds;
                 if (ogden) break;
@@ -3025,7 +3028,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
                       const std::vector<std::uint16_t>& declared) {
     (void)labels;
     if (soft.contactRevision != 1 && soft.contactRevision != 4) invalid("contact revision");
-    if (soft.solverRevision < 1 || soft.solverRevision > 2) invalid("solver revision");
+    if (soft.solverRevision < 1 || soft.solverRevision > 3) invalid("solver revision");
     if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
         invalid("solver revision 2 is declared for the linear law only");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
@@ -3266,7 +3269,7 @@ const SoftRegionInput& Soft::region_input(int region) const { return *region_at(
 void Soft::set_parameters(const SoftParameters& p) {
     if (p.lawRevision < 1 || p.lawRevision > 4) invalid("law revision");
     if (p.contactRevision != 1 && p.contactRevision != 4) invalid("contact revision");
-    if (p.solverRevision < 1 || p.solverRevision > 2 || (nonlinear_ && p.solverRevision != 1)) invalid("solver revision");
+    if (p.solverRevision < 1 || p.solverRevision > 3 || (nonlinear_ && p.solverRevision != 1)) invalid("solver revision");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
@@ -4213,11 +4216,11 @@ void Soft::load(Reader& r, std::uint32_t version) {
         (version >= 10 && (params.lawRevision < (nonlinear_ || version >= 12 ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
     params.solverRevision = version >= 12 ? r.u32() : 1;
-    if (version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
+    if (version == 14 ? (nonlinear_ || params.solverRevision != 3) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
                      : params.solverRevision != 1 && (nonlinear_ || params.solverRevision != 2))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");
     params.contactRevision = version >= 13 ? r.u32() : 1;
-    if (version >= 13 && params.contactRevision != 4)
+    if (version >= 13 && params.contactRevision != 4 && !(version == 14 && params.contactRevision == 1))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft contact revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());

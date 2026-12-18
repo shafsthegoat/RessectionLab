@@ -574,10 +574,10 @@ def soft_input(engine):
     if contact == '4':
         out['contactRevision'] = 4
     solver = os.environ.get(SOFT_SOLVER_ENV, '1')
-    if solver not in ('1', '2'):
-        raise ValueError(f'{SOFT_SOLVER_ENV} must be 1 or 2')
-    if solver == '2':   # absent for revision 1, so earlier scenes keep their digest
-        out['solverRevision'] = 2
+    if solver not in ('1', '2', '3'):
+        raise ValueError(f'{SOFT_SOLVER_ENV} must be 1, 2 or 3')
+    if solver != '1':   # absent for revision 1, so earlier scenes keep their digest
+        out['solverRevision'] = int(solver)
     try:
         surface = pial._surface(scene)
     except (AttributeError, KeyError, ValueError):

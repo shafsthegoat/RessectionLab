@@ -87,6 +87,7 @@ struct Values {
     bool reference = false;   // separate sparse products and row updates for differential tests
     bool serialCoarseProducts = false;  // S5 sparse product scheduling
     bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
+    bool factor = false;
     bool singleCycle = false;   // S8 (solver revision 2): the V-cycle's sparse products read float copies of the blocks
 };
 
@@ -95,6 +96,8 @@ struct SolveReport {
     std::int32_t totalIterations = 0;   // summed over components
     double residual = 0.;               // the largest relative residual
     bool converged = true;
+    double factorMs = 0.;
+    std::size_t factorBytes = 0;
     double setupMs = 0., projectMs = 0., cgMs = 0.;
     std::int32_t levels = 0, history = 0;
     double initialResidual = 0.;        // the largest relative residual after the warm start
