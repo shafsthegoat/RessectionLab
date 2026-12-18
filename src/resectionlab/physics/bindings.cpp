@@ -1529,8 +1529,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["region"] = r.region; d["solved"] = r.solved; d["converged"] = r.converged;
                 d["iterations"] = r.iterations; d["totalIterations"] = r.totalIterations; d["residual"] = r.residual;
                 d["rounds"] = r.rounds; d["topologyChanged"] = r.topologyChanged; d["elements"] = r.elements;
-                d["factorMs"] = r.factorMs;
-                d["factorBytes"] = r.factorBytes;
+                d["factorMs"] = r.factor.ms;
+                d["factorBytes"] = r.factor.bytes;
+                d["factorWaitMs"] = r.factor.waitMs;
+                d["factorWaits"] = r.factor.waits;
+                d["factorLaunches"] = r.factor.launches;
                 d["roundIterations"] = r.roundIterations;
                 d["layerRows"] = r.layerRows;
                 d["layerForceN"] = r.layerForceN;

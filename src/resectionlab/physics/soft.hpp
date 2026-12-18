@@ -107,6 +107,7 @@
 #include "hex8.hpp"
 #include "math.hpp"
 #include "soft_input.hpp"
+#include "soft_factor.hpp"
 #include "world.hpp"
 
 namespace resectionlab::physics {
@@ -201,8 +202,7 @@ struct RegionReport {
     // wall times (ms) of the topology build, the operator and preconditioner setup, the warm start and the CG.
     std::int32_t levels = 0, historyUsed = 0;
     double initialResidual = 0.;
-    double factorMs = 0.;
-    std::size_t factorBytes = 0;
+    softsolve::FactorStats factor;
     double topologyMs = 0., setupMs = 0., projectMs = 0., cgMs = 0., stepMs = 0.;
 };
 

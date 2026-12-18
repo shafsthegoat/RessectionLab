@@ -4,6 +4,9 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <future>
+#include <memory>
+#include "archive.hpp"
 
 namespace resectionlab::physics::softsolve {
 struct Matrix {
@@ -26,5 +29,28 @@ public:
     explicit Factor(const Matrix& a);
     bool valid() const { return !panels.empty(); }
     void apply(const std::vector<double>& rhs, std::vector<double>& out) const;
+};
+
+// Live and pending jobs own immutable copies. The archive needs only the
+// numeric blocks: the canonical BSR pattern follows from the region's pieces.
+struct FactorJob {
+    std::shared_ptr<Matrix> input;
+    std::shared_future<std::shared_ptr<const Factor>> result;
+    void launch();
+};
+
+struct FactorStats {
+    double ms = 0., waitMs = 0.;
+    std::size_t bytes = 0;
+    int launches = 0, waits = 0;
+};
+
+struct FactorSchedule {
+    static constexpr unsigned period = 8, lag = 4;
+    unsigned phase = 0;
+    FactorJob live, pending;
+    void save(Writer& w) const;
+    void load(Reader& r, std::size_t nodes);
+    const Factor* advance(const Matrix& a, FactorStats& stats);
 };
 }

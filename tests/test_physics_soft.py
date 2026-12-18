@@ -1150,7 +1150,7 @@ RESTORE_WINDOWS = [
 ]
 
 
-@pytest.mark.parametrize('solver,contact', [(1, 1), (2, 1), (1, 4)])
+@pytest.mark.parametrize('solver,contact', [(1, 1), (2, 1), (1, 4), (3, 1)])
 @pytest.mark.parametrize('window', RESTORE_WINDOWS, ids=['cut', 'app', 'hold'])
 def test_restore_at_every_tick_of_a_recorded_session(window, solver, contact):
     """Each tick of the window taken three ways from the same archive: straight on; after restoring the world from its
@@ -1169,7 +1169,7 @@ def test_restore_at_every_tick_of_a_recorded_session(window, solver, contact):
     def world():
         w = native.World(scene, meta['hands'], float(meta['rateHz']))
         w.restore((recording / 'baseline.bin').read_bytes())
-        w.soft.set_parameters({'solverRevision': solver})
+        w.set_solver_revision(solver)
         if contact == 4:
             w.set_contact_revision(contact)
         return w
@@ -1200,3 +1200,33 @@ def test_restore_at_every_tick_of_a_recorded_session(window, solver, contact):
             expected = worlds[0].snapshot()
             assert worlds[1].snapshot() == expected, revision + 1
             assert worlds[2].snapshot() == expected, revision + 1
+
+
+def test_factor_schedule_restores_live_and_pending_across_workers():
+    """Both sides of each swap, including a discarded tick, give the same archive."""
+    size = (10, 8, 8)
+    expected = []
+    for workers in range(1, 5):
+        w, soft = coupon(size, prony=PRONY)
+        w.set_solver_revision(3)
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers % 2 == 0})
+        declare_all(soft, size)
+        soft.set_dirichlet('brain', 1, *face_box(size, 2, 0), (0., 0., 0.), 7)
+        for i in range(18):
+            soft.set_dirichlet('brain', 2, *face_box(size, 2, 1), (0., 0., -.01*(i+1)), 4)
+            if workers > 1:
+                snap = w.snapshot()
+                if workers == 4:
+                    w.tick()
+                w.restore(snap)
+                assert w.snapshot() == snap
+            w.tick()
+            r = soft.report('brain')
+            assert r['converged'] and r['residual'] <= 1e-8
+            assert r['factorLaunches'] == int(i % 8 == 0)
+            assert (r['factorBytes'] > 0) == (i >= 4)
+            assert (r['factorMs'] > 0) == (i % 8 == 4)
+            if workers == 1:
+                expected.append(w.digest())
+            else:
+                assert w.digest() == expected[i]

@@ -189,6 +189,7 @@ struct Soft::Impl {
         bool pendingTopologyChange = false;   // external sync since the previous step
         std::vector<M3> rot;   // scratch
         std::shared_ptr<softsolve::Solver> solver = std::make_shared<softsolve::Solver>();
+        softsolve::FactorSchedule schedule;
         bool solverTopo = false;                    // the solver's topology matches the pieces
     };
 
@@ -623,6 +624,7 @@ struct Soft::Impl {
                 const auto since = grid.changes_since(R.syncedRevision);
                 if (!since.overflow) {
                     const bool changed = edit(R, grid, since.cells);
+                    if (changed) R.schedule = {};
                     R.syncedRevision = grid.revision();
                     return changed;
                 }
@@ -649,6 +651,7 @@ struct Soft::Impl {
             if (!p || next[p].gid != next[p - 1].gid) ++elements;
         if (elements > maxElements)
             invalid("region " + R.in->name + ": " + std::to_string(elements) + " active elements exceed the budget");
+        R.schedule = {};
         install(R, grid, std::move(next));
         return true;
     }
@@ -1273,6 +1276,7 @@ struct Soft::Impl {
             // The far-field springs depend on the declared centre: a moved centre changes the equilibrium.
             const bool pending = R.pendingTopologyChange,
                        rest = same && R.atRest && !pending && norm(T.centre - R.centre) == 0.;
+            if (same) T.schedule = std::move(R.schedule);
             transfer(T, R);
             T.atRest = rest;
             T.pendingTopologyChange = !same || pending;
@@ -2146,7 +2150,11 @@ struct Soft::Impl {
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.singleCycle = params.solverRevision == 2 && !ogden && !doubleCycle2;
-                values.factor = params.solverRevision == 3;
+                if (params.solverRevision == 3 && !statics && !trial) {
+                    values.schedule = &R.schedule;
+                    values.stats = &rep.factor;
+                    values.advance = !round && !rep.rotationIterations;
+                }
                 values.previous = &R.u;
                 if (!ogden) for (std::size_t c = 0; c < anchored.size(); ++c) {
                     const auto& nodes = R.compNodes[c];
@@ -2170,7 +2178,7 @@ struct Soft::Impl {
                     }
                     softsolve::PatchInput input{points, rhs, x, S.contactActive, rep.pressureNodes, assemblePressure};
                     R.solver->setup(values, *pool, false, &input);
-                } else R.solver->setup(values, *pool, round > 0 && !values.factor && !fullRounds && !fullRebuild);
+                } else R.solver->setup(values, *pool, round > 0 && !values.schedule && !fullRounds && !fullRebuild);
                 rep.setupMs += now_ms() - tSetup;
                 // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
                 std::vector<const std::vector<double>*> history;
@@ -2241,8 +2249,6 @@ struct Soft::Impl {
                     rep.initialResidual = result.initialResidual;
                 }
                 rep.projectMs += result.projectMs;
-                rep.factorMs += result.factorMs;
-                rep.factorBytes = std::max(rep.factorBytes,result.factorBytes);
                 rep.cgMs += result.cgMs;
                 ++rep.rounds;
                 if (ogden) break;
@@ -3279,6 +3285,8 @@ void Soft::set_parameters(const SoftParameters& p) {
         for (auto& R : impl_->regions) R.atRest = R.restHeld = R.restAdopt = false;
     if (params_.maxElements != p.maxElements)
         for (auto& R : impl_->regions) R.pending = {};
+    if (p.solverRevision != params_.solverRevision)
+        for (auto& R : impl_->regions) R.schedule = {};
     params_ = p;
     impl_->maxElements = p.maxElements;
     impl_->pool->set_workers(p.workers);
@@ -4153,6 +4161,7 @@ void Soft::save(Writer& w) const {
             for (int i = 0; i < 3; ++i) w.f64(R.u[3 * n + static_cast<std::size_t>(i)]);
             for (int i = 0; i < 3; ++i) w.f64(R.v[3 * n + static_cast<std::size_t>(i)]);
         }
+        if (version() == 14) R.schedule.save(w);
         w.u64(R.history.size());
         for (const auto& h : R.history)
             for (double value : h) w.f64(value);
@@ -4291,6 +4300,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
             for (int i = 0; i < 3; ++i) R.u[3 * n + static_cast<std::size_t>(i)] = r.f64();
             for (int i = 0; i < 3; ++i) R.v[3 * n + static_cast<std::size_t>(i)] = r.f64();
         }
+        R.schedule = {};
+        if (version == 14) R.schedule.load(r, nn);
         R.history.clear();
         if (version >= 2) {
             const auto depth = r.count(8);

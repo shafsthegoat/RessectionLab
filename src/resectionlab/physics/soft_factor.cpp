@@ -4,7 +4,12 @@
 #include <cmath>
 #include <numeric>
 #ifdef __APPLE__
+#if __MAC_OS_X_VERSION_MIN_REQUIRED >= 130300
 #define ACCELERATE_NEW_LAPACK
+#else
+#define ACCELERATE_NEW_LAPACK
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+#endif
 #include <Accelerate/Accelerate.h>
 #endif
 
@@ -38,6 +43,78 @@ struct Update {
     std::vector<int> nodes;
     std::vector<double> values;
 };
+}
+
+void FactorJob::launch() {
+    result = std::async(std::launch::async, [a=input]() -> std::shared_ptr<const Factor> {
+#ifdef __APPLE__
+        if (__builtin_available(macOS 15.0, *)) BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
+#endif
+        return std::make_shared<Factor>(*a);
+    });
+}
+
+void FactorSchedule::save(Writer& w) const {
+    w.u32(phase);
+    for (auto* job : {&live,&pending}) {
+        w.boolean(bool(job->input));
+        if (!job->input) continue;
+        const auto& a = *job->input;
+        w.u64(a.val.size());
+        for (double v : a.val) w.f64(v);
+        for (auto f : a.fixed) w.boolean(f);
+    }
+}
+
+void FactorSchedule::load(Reader& r, std::size_t nodes) {
+    *this = {};
+    phase = r.u32();
+    for (auto* job : {&live,&pending}) if (r.boolean()) {
+        auto& a = *(job->input = std::make_shared<Matrix>());
+        auto n = r.count(8);
+        if (!nodes || n%9 || n<9*nodes || n>243*nodes)
+            throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: tangent dimensions");
+        a.val.resize(n);
+        for (auto& v : a.val) {
+            v = r.f64();
+            if (!std::isfinite(v)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: tangent");
+        }
+        a.fixed.resize(3*nodes);
+        for (auto& f : a.fixed) f = r.boolean();
+    }
+    if (phase>=period || bool(pending.input)!=(phase>0 && phase<=lag) || (phase>lag && !live.input))
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: factor schedule");
+}
+
+const Factor* FactorSchedule::advance(const Matrix& a, FactorStats& stats) {
+    using namespace std::chrono;
+    for (auto* job : {&live,&pending}) if (job->input) {
+        auto& b = *job->input;
+        if (a.fixed!=b.fixed || a.val.size()!=b.val.size()) { *this = {}; break; }
+        if (!job->result.valid()) {
+            b.pos=a.pos; b.ptr=a.ptr; b.col=a.col; b.component=a.component;
+            job->launch();
+        }
+    }
+    if (phase==0) {
+        pending.input=std::make_shared<Matrix>(a);
+        pending.launch();
+        ++stats.launches;
+    }
+    const bool swap = phase==lag;
+    phase=(phase+1)%period;
+    if (swap) live=std::move(pending);
+    if (!live.input) return nullptr;
+    const auto start=steady_clock::now();
+    const bool waited=live.result.wait_for(seconds(0))!=std::future_status::ready;
+    const auto& f=*live.result.get();
+    if (waited) {
+        ++stats.waits;
+        stats.waitMs+=duration<double,std::milli>(steady_clock::now()-start).count();
+    }
+    if (swap) stats.ms+=f.ms;
+    stats.bytes=f.bytes;
+    return f.valid() ? &f : nullptr;
 }
 
 Factor::Factor(const Matrix& a) {
