@@ -12405,3 +12405,201 @@ grew by 842.75 MiB. Verified all 32 archive entries by SHA-256 and
 compared a restored file from each before removing local duplicates.
 Net evidence growth 885.88 MiB in allocated space. No recording,
 binary, trace or still in Git.
+
+##### Sixteen milliseconds of scripting per frame (A10, December 18)
+
+**Where the time goes.** A9's two slow *cutting* windows include worker
+installs and simultaneous field changes. Isolate the terms on the same
+prepared start, 1440 × 900, hidden Electron, recording off, same A9
+native build (binary SHA-256 `1eb09198964140a911e72d986d413d9616fb77096947e6581a05d9026f654748`,
+separate source receipt to isolate concurrent solver development, no
+stale override). All timings here are indicative. Tables give one-minute
+load at start and end and swap used in MiB. Each column is a separate
+app launch, 60 s CDP CPU profile at 800 µs sampling divided by actual
+completed fences. Script includes GC and work outside render, excludes
+idle and program samples. Self ranks are exclusive, frame ranks inclusive
+from VolumeRenderer.render, in ms per completed frame. Parent and child
+times overlap. Names include source-map line numbers, viewer = VolumeRenderer,
+source = operativeSourceScene, motion = acceptedSurfaceMotion, cortex =
+nativeCorticalMotion, episode = surgical-episode, Three and core = Three.js
+module and core. A minified or anonymous function retains its mapped line.
+
+The second sample in each launch disables just the live-session and
+live-render harness anatomy listeners for 15 s. Their frame counter stayed
+at zero while a separate sampler continued counting fences. This is a
+diagnostic only. The ordinary gate keeps **all** listeners. An isolated 10 s
+sample rotates WebGL elapsed queries by draw group on alternate frames.
+GPU values are medians in ms of sums within a sampled group, including
+scheduling and pipeline waits. Different groups sample different frames,
+and on this driver the intervals include overlapping pipeline time.
+They cannot be added to infer frame time. Other includes instruments,
+source anatomy and vessel passes. Zero means a measured zero, dash
+means no result. The draw probe wrapper in CPU stacks forwards calls to
+Three without issuing these queries. Last, a 3 s call-count sample
+instruments selected functions. Each table's load and swap cover these
+adjacent samples too.
+
+Idle left both hands at rest. Free motion swept the right CUSA ±1 mm
+at 1.2 mm/s after retracting 3 mm. Contact moved the switched-off
+CUSA 5 mm along its shaft and held it, the other hand parked. Every
+submitted contact frame reported contact. Only pia and deformation
+changed, with the same 600 removed cells throughout. A preliminary
+continuous steer that also changed removal was excluded.
+
+| Idle | Before |
+| --- | --- |
+| Load / swap MiB | 2.39 → 2.18 / 945 |
+| Fences / fps | 3029 / 50.48 |
+| Script / frame callback ms | 6.09 / 3.08 |
+| Observers / script with observers off | 0.24 / 6.41 |
+| Draws median / objects / meshes | 388 / 1218 / 1152 |
+| Submitted / contact / distinct positions | 3029 / 0 / 1 |
+| Units / pia / deformation / wall | 2402 / 0 / 0 / 0 |
+| GPU shadow / pia / patch / rim / wall / post / other | 1.19 / 4.66 / 0.00 / 0.00 / — / 10.15 / 24.50 |
+| Call count frames / field update / source summary | 126 / 120 / 246 |
+| Self 1 | Three:1759:needsUpdate 0.454 |
+| Self 2 | postMessage 0.424 |
+| Self 3 | Three:17233:renderBufferDirect 0.359 |
+| Self 4 | source:4399:appearance 0.264 |
+| Self 5 | clientWaitSync 0.237 |
+| Self 6 | viewer:2323:applySourceAppearance 0.203 |
+| Self 7 | checkVisibility 0.134 |
+| Self 8 | viewer:3867:anon 0.133 |
+| Self 9 | Three:15043:refreshMaterialUniforms 0.128 |
+| Self 10 | Three:18407:setProgram 0.126 |
+| Self 11 | Three:1623:setup 0.125 |
+| Self 12 | materialBoundarySurface.ts:2058:materialBoundaryOf 0.120 |
+| Self 13 | setTimeout 0.114 |
+| Self 14 | core:12972:traverse 0.114 |
+| Self 15 | viewer:4172:U 0.095 |
+| Self 16 | source:4584:anon 0.093 |
+| Self 17 | Three:6123:upload 0.092 |
+| Self 18 | bindVertexArray 0.081 |
+| Self 19 | sourcePickingBvh.ts:225:probe 0.080 |
+| Self 20 | materialBoundarySurface.ts:44:tP 0.076 |
+| Frame 1 | viewer:3974:render 3.082 |
+| Frame 2 | Three:17674:render 2.355 |
+| Frame 3 | microscopeOptics.ts:137:render 2.242 |
+| Frame 4 | vesselSlabContext.ts:96:renderAnatomyScene 2.224 |
+| Frame 5 | draw probe wrapper 2.013 |
+| Frame 6 | Three:17233:renderBufferDirect 1.983 |
+| Frame 7 | Three:18015:renderScene 1.873 |
+| Frame 8 | Three:18165:renderObjects 1.866 |
+| Frame 9 | Three:18192:renderObject 1.853 |
+| Frame 10 | Three:18407:setProgram 0.860 |
+
+| Free motion | Before |
+| --- | --- |
+| Load / swap MiB | 2.18 → 1.95 / 945 |
+| Fences / fps | 3024 / 50.40 |
+| Script / frame callback ms | 6.35 / 3.12 |
+| Observers / script with observers off | 0.24 / 6.62 |
+| Draws median / objects / meshes | 408 / 1218 / 1152 |
+| Submitted / contact / distinct positions | 3024 / 0 / 134 |
+| Units / pia / deformation / wall | 2401 / 0 / 0 / 0 |
+| GPU shadow / pia / patch / rim / wall / post / other | 1.19 / 4.61 / 0.00 / 0.00 / — / 10.02 / 24.55 |
+| Call count frames / field update / source summary | 129 / 121 / 250 |
+| Self 1 | Three:1759:needsUpdate 0.447 |
+| Self 2 | postMessage 0.412 |
+| Self 3 | Three:17233:renderBufferDirect 0.346 |
+| Self 4 | clientWaitSync 0.230 |
+| Self 5 | source:4399:appearance 0.223 |
+| Self 6 | materialBoundarySurface.ts:2058:materialBoundaryOf 0.178 |
+| Self 7 | checkVisibility 0.133 |
+| Self 8 | sourcePickingBvh.ts:225:probe 0.125 |
+| Self 9 | Three:18407:setProgram 0.124 |
+| Self 10 | Three:15043:refreshMaterialUniforms 0.123 |
+| Self 11 | Three:1623:setup 0.122 |
+| Self 12 | setTimeout 0.119 |
+| Self 13 | viewer:2323:applySourceAppearance 0.113 |
+| Self 14 | materialBoundarySurface.ts:44:tP 0.108 |
+| Self 15 | viewer:3867:anon 0.102 |
+| Self 16 | core:12972:traverse 0.100 |
+| Self 17 | Three:6123:upload 0.095 |
+| Self 18 | viewer:4172:U 0.095 |
+| Self 19 | anon 0.094 |
+| Self 20 | source:4584:anon 0.086 |
+| Frame 1 | viewer:3974:render 3.119 |
+| Frame 2 | Three:17674:render 2.430 |
+| Frame 3 | microscopeOptics.ts:137:render 2.346 |
+| Frame 4 | vesselSlabContext.ts:96:renderAnatomyScene 2.317 |
+| Frame 5 | draw probe wrapper 2.090 |
+| Frame 6 | Three:17233:renderBufferDirect 2.063 |
+| Frame 7 | Three:18015:renderScene 2.035 |
+| Frame 8 | Three:18165:renderObjects 2.029 |
+| Frame 9 | Three:18192:renderObject 2.014 |
+| Frame 10 | Three:18407:setProgram 0.973 |
+
+| Contact | Before |
+| --- | --- |
+| Load / swap MiB | 3.91 → 3.25 / 945 |
+| Fences / fps | 2623 / 43.71 |
+| Script / frame callback ms | 13.62 / 3.31 |
+| Observers / script with observers off | 0.10 / 13.99 |
+| Draws median / objects / meshes | 514 / 1228 / 1162 |
+| Submitted / contact / distinct positions | 2623 / 2623 / 2391 |
+| Units / pia / deformation / wall | 2401 / 2401 / 2401 / 0 |
+| GPU shadow / pia / patch / rim / wall / post / other | 1.79 / 4.73 / 1.97 / 9.12 / 18.48 / 10.17 / 30.22 |
+| Call count frames / field update / source summary | 119 / 119 / 238 |
+| Self 1 | motion:216:sampleRest 2.298 |
+| Self 2 | sourcePickingBvh.ts:195:probeBounds 0.663 |
+| Self 3 | motion:74:constructor 0.644 |
+| Self 4 | Three:1759:needsUpdate 0.589 |
+| Self 5 | episode:1169:episodeViewFields 0.548 |
+| Self 6 | motion:345:applyAcceptedSurfaceMotion 0.534 |
+| Self 7 | incrementalVertexUpdate.ts:56:applyMovedVertices 0.372 |
+| Self 8 | Three:17233:renderBufferDirect 0.344 |
+| Self 9 | cortex:175:sample 0.292 |
+| Self 10 | cortex:137:update 0.257 |
+| Self 11 | cortex:230:protect 0.253 |
+| Self 12 | source:4399:appearance 0.248 |
+| Self 13 | cortex:279:sheet 0.228 |
+| Self 14 | (garbage collector) 0.213 |
+| Self 15 | viewer:2323:applySourceAppearance 0.203 |
+| Self 16 | source:3415:poseMaterialBand 0.179 |
+| Self 17 | postMessage 0.172 |
+| Self 18 | Three:1623:setup 0.170 |
+| Self 19 | viewer:2370:updateAcceptedSurfaces 0.145 |
+| Self 20 | Three:17897:projectObject 0.142 |
+| Frame 1 | viewer:3974:render 3.309 |
+| Frame 2 | Three:17674:render 2.976 |
+| Frame 3 | microscopeOptics.ts:137:render 2.417 |
+| Frame 4 | vesselSlabContext.ts:96:renderAnatomyScene 2.394 |
+| Frame 5 | draw probe wrapper 2.324 |
+| Frame 6 | Three:17233:renderBufferDirect 2.279 |
+| Frame 7 | Three:18015:renderScene 1.999 |
+| Frame 8 | Three:18165:renderObjects 1.996 |
+| Frame 9 | Three:18192:renderObject 1.989 |
+| Frame 10 | Three:18407:setProgram 0.963 |
+
+The frame callback used about half of idle scripting. The count interval
+found shadow-camera fitting, surgical animation, fading, section cap,
+vessel-depth setup, camera readback, vessel evidence, allocation census
+and a scene matrix walk once per frame in all three states. A second
+source summary ran per install. Field optics updated once per unit,
+including idle. The liquid floor itself was lazy. The tool depth cue
+already runs off the render callback every 140 ms, but contact still
+spent 1.09 ms per completed frame in the ray, 0.66 refitting bounds.
+Pose-only units ran source appearance on every install (inclusive
+0.58 / 0.42 ms per idle / moving frame). Three's needsUpdate checks
+the attributes bound to a program on each draw. No layout routine
+made the top twenty, and disabling harness listeners did not reproduce
+a drop in script time. The timings above are from the corresponding
+load and swap rows. Only 174 objects had matrixAutoUpdate in each
+state. The pressure run acquired ten initial wall tiles, then no new
+wall revisions.
+
+The same native unit stream played through the pre-A9 desktop
+(a6b02fc6) and A9 (1eb4bc04). Both had 1,264 objects, 1,198 meshes,
+46 wall tiles and 974 vessel pieces at each stop. The grouped draws
+below use renderer.info at capture, including the shadow pass. A9
+changed what a tile retains, without multiplying the number of
+scene objects. Counting scene nodes alone overstates the drawing
+cost because the field of view culls most vessels.
+
+| Build and window | Load / swap MiB | Deep, revision 655 | Inspect, revision 979 | Profile, revision 979 |
+| --- | --- | ---: | ---: | ---: |
+| Before A9, 1440 | 3.70 → 3.22 / 945 → 937 | 217 | 189 | 222 |
+| A9, 1440 | 2.32 → 1.96 / 945 | 217 | 189 | 222 |
+| Before A9, 1050 | 3.22 → 3.05 / 937 | 212 | 185 | 215 |
+| A9, 1050 | 2.12 → 2.33 / 945 | 212 | 185 | 215 |
