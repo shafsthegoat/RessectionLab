@@ -58,6 +58,7 @@ import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeH
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
+import {RimReader} from './nativeRimSlots.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, reuseNativeWallBuffers, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
@@ -955,6 +956,7 @@ function materialBandBackend(init: MaterialBandInit,
   let worker: Worker | undefined, inline: MaterialBandCore | undefined;
   // Jobs sent and not yet answered (a result answers its own job and the older ones merged into it); `pending` is the
   // newest, rebuilt whole inline if the worker fails.
+  const rimReader=new RimReader();
   const outstanding = new Map<number, string>();
   let pending: MaterialBandJob | undefined;
   const runInline = (job: MaterialBandJob) => {
@@ -980,6 +982,9 @@ function materialBandBackend(init: MaterialBandInit,
         const digest = outstanding.get(event.data.seq);
         if (!worker || (event.data.seq !== -1 && digest === undefined)) return;
         if (!event.data.result || event.data.result.digest !== digest) { recover(); return; }
+        // Advance even when a later request is already in flight. Retained
+        // slots name the previous worker result, independent of presentation.
+        try { rimReader.install(event.data.result); } catch { recover(); return; }
         for (const seq of [...outstanding.keys()]) if (seq <= event.data.seq) outstanding.delete(seq);
         if (pending?.seq === event.data.seq) pending = undefined;
         onResult(event.data.seq, event.data.result, event.data.build ?? null, event.data.merge);

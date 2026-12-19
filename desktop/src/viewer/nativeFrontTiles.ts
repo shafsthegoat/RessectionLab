@@ -5,6 +5,7 @@ import {NativeCrossings, bandSurface, decodeBase64, emptyBand, openingSteps, Lat
   type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.ts';
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
+import {RimWriter,rimSlot,type RimOrder} from './nativeRimSlots.ts';
 import type {HeadCut} from './nativeHeadBand.ts';
 import type {PialDepthIndex} from './pialDepthIndex.ts';
 
@@ -17,6 +18,8 @@ export type NativeUpdate = {
   rim:boolean;
   rebuiltRims?:number;
   reusedWalks?:number;
+  reusedSteps?:number;
+  rimOrder?:RimOrder;
   head?:Map<string,HeadCut|null>;
 };
 const SHIFT=1, SIDE=1<<SHIFT, N=4;
@@ -348,7 +351,8 @@ export class NativeFrontTiles {
     }
     L.pialClip={faces:prev.pialClip.faces,dirty:[low,high]};
   }
-  build(finish:(s:BandSurface,key:number)=>MaterialBandResult){
+  private writer?:RimWriter;
+  build(finish:(s:BandSurface,key:number)=>MaterialBandResult,compact=false){
     const start=performance.now(),{shape}=this.base,[,ny,nz]=shape;
     this.project();
     const tiles:NativeUpdate['tiles']=new Map(),clip=this.clip;
@@ -387,10 +391,11 @@ export class NativeFrontTiles {
         tiles.set(key,finish(this.surface(L,cubes,false),key));
       }else if(this.live.delete(key)){this.crossings.delete(key);tiles.set(key,null);}
     }
-    let rebuiltRims=0,reusedWalks=0;
+    let rebuiltRims=0,reusedWalks=0,reusedSteps=0;
     const phases={wall:0,pia:0,weld:0};
     if(rim){
       const next=new Map<string,BandSurface>();
+      let previous:RimWalk[]|undefined;
       for(const region of cutRegions(this.boundary.keys(),k=>point(k,shape),[3,3,3])){
         const id=region.keys.join(','),held=this.rims.get(id);
         if(held&&!region.keys.some(k=>this.dirty.has(k))){next.set(id,held);continue;}
@@ -410,12 +415,16 @@ export class NativeFrontTiles {
         }
         cubes.sort((a,b)=>a-b);
         points+=L.uncut.length;
-        const walks:RimWalkCache={previous:held?this.walks.get(held)??[]:[],next:[],hits:0};
+        // A split or merge can change the region id without moving a
+        // distant bridge. Match by the coordinates of both boundaries.
+        if(!held)previous??=[...this.rims.values()].flatMap(p=>this.walks.get(p)??[]);
+        const walks:RimWalkCache={previous:held?this.walks.get(held)??[]:previous!,next:[],hits:0};
         this.prepareClip(L,held);
         const part=this.surface(L,cubes,true,walks);
         const clip={lattice,uncut:L.uncut,pialClip:L.pialClip,nativeCrossings:L.nativeCrossings};
         this.walks.set(part,walks.next);
         reusedWalks+=walks.hits;
+        reusedSteps+=walks.steps??0;
         if(held&&sameRim(held,part)){this.clips.set(held,clip);next.set(id,held);continue;}
         this.clips.set(part,clip);
         for(const key of ['wall','pia','weld'] as const)phases[key]+=part.stats.ms[key];
@@ -426,9 +435,11 @@ export class NativeFrontTiles {
       rim=this.reset||rebuiltRims>0||next.size!==this.rims.size;
       this.rims=next;
     }
-    const result=finish(rim?joinRims([...this.rims.values()]):emptyBand(0),-1);
+    const parts=rim?[...this.rims.values()]:[];
+    const rimOrder=compact&&rim?(this.writer??=new RimWriter()).order(parts):undefined;
+    const result=finish(rim?joinRims(parts,rimOrder):emptyBand(0),-1);
     Object.assign(result.stats.ms,phases);
-    result.nativeUpdate={reset:this.reset,tiles,clip,rim,rebuiltRims,reusedWalks};
+    result.nativeUpdate={reset:this.reset,tiles,clip,rim,rebuiltRims,reusedWalks,reusedSteps,rimOrder};
     this.reset=false;this.dirty.clear();this.clip=new Map();
     const stats=result.stats;
     // A tile-only edit leaves the displayed rims in place.
@@ -537,7 +548,7 @@ function sameRim(a:BandSurface,b:BandSurface){
 
 /** Assemble disjoint rim pieces in canonical order. Only these output
  * buffers cross the worker boundary. Never transfer a cached face or loop. */
-function joinRims(parts:BandSurface[]){
+function joinRims(parts:BandSurface[],order?:RimOrder){
   const result=emptyBand(0);
   if(!parts.length)return result;
   result.nativeFront=true;
@@ -551,30 +562,48 @@ function joinRims(parts:BandSurface[]){
     for(const key of ['vertices','wallTriangles','patchTriangles','hiddenTriangles','weldTriangles','pialLoops','wallLoops','weldedLoops','flippedLoops'] as const)
       result.stats[key]+=part.stats[key];
   }
-  result.positions=new Float32Array(3*vertices);
-  result.normals=new Float32Array(3*vertices);
-  result.owners=new Int32Array(vertices);
+  const count=order?.vertexWrites??vertices;
+  result.positions=new Float32Array(3*count);
+  result.normals=new Float32Array(3*count);
+  result.owners=new Int32Array(count);
+  // Node numbering, patches and clipping always refer to the canonical surface.
   result.vertexNodes=new Int32Array(4*vertices);
-  result.vertexWeights=new Float32Array(4*vertices);
-  result.pialFace=new Int32Array(vertices);
-  result.pialBary=new Float32Array(3*vertices);
-  result.wall=new Uint32Array(3*result.stats.wallTriangles);
+  result.vertexWeights=new Float32Array(4*count);
+  result.pialFace=new Int32Array(count);
+  result.pialBary=new Float32Array(3*count);
+  result.wall=new Uint32Array(3*(order?.faceWrites??result.stats.wallTriangles));
   result.nodes={positions:new Float32Array(3*nodes),owners:new Int32Array(nodes)};
   result.hidden=new Uint32Array(hidden);
   const wallVertex=new Int32Array(faces).fill(-1);
   result.patch={wallVertex,face:new Int32Array(faces),bary:new Float32Array(3*faces),
     triangles:new Uint32Array(3*result.stats.patchTriangles),sourceFaces:new Uint32Array(result.stats.patchTriangles)};
   result.weldReport=[];
-  let v=0,n=0,f=0,h=0,w=0,t=0;
+  let v=0,n=0,f=0,h=0,w=0,t=0,write=0,face=0;
   for(const p of parts){
-    result.positions.set(p.positions,3*v);result.normals.set(p.normals,3*v);
-    result.owners.set(p.owners,v);result.vertexWeights.set(p.vertexWeights,4*v);
-    result.pialFace.set(p.pialFace,v);result.pialBary.set(p.pialBary,3*v);
+    if(order){
+      for(let i=0;i<p.owners.length;i++)if(order.vertices[v+i]<0){
+        for(let a=0;a<3;a++){
+          result.positions[3*write+a]=p.positions[3*i+a];
+          result.normals[3*write+a]=p.normals[3*i+a];
+          result.pialBary[3*write+a]=p.pialBary[3*i+a];
+        }
+        for(let a=0;a<4;a++)result.vertexWeights[4*write+a]=p.vertexWeights[4*i+a];
+        result.owners[write]=p.owners[i];result.pialFace[write]=p.pialFace[i];
+        write++;
+      }
+      for(let i=0;i<p.wall.length;i+=3)if(order.faces[face++]<0){
+        for(let a=0;a<3;a++)result.wall[w++]=rimSlot(order.vertices[v+p.wall[i+a]]);
+      }
+    }else{
+      result.positions.set(p.positions,3*v);result.normals.set(p.normals,3*v);
+      result.owners.set(p.owners,v);result.vertexWeights.set(p.vertexWeights,4*v);
+      result.pialFace.set(p.pialFace,v);result.pialBary.set(p.pialBary,3*v);
+      for(let i=0;i<p.wall.length;i++)result.wall[w++]=p.wall[i]+v;
+    }
     result.nodes.positions.set(p.nodes.positions,3*n);result.nodes.owners.set(p.nodes.owners,n);
     for(let i=0;i<p.vertexNodes.length;i++){
       const j=p.vertexNodes[i];result.vertexNodes[4*v+i]=j<0?j:j+n;
     }
-    for(let i=0;i<p.wall.length;i++)result.wall[w++]=p.wall[i]+v;
     result.hidden.set(p.hidden,h);
     if(p.patch.wallVertex)p.patch.wallVertex.forEach((i,j)=>{if(i>=0)wallVertex[f+j]=i+v;});
     result.patch.face.set(p.patch.face,f);result.patch.bary.set(p.patch.bary,3*f);

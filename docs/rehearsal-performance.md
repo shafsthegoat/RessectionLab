@@ -12646,3 +12646,38 @@ Batching vessel draws would also need a depth-order comparison.
 
 Focused viewer tests and type check passed for both experiments
 (71 tests, 2.27 → 2.24 / 937, then 103, 2.45 → 2.89 / 897).
+
+**Stable rim slots and local welds.** The [worker and reader](../desktop/src/viewer/README.md)
+use separate slot tables for vertex payloads and ordered triangles.
+A region can split, merge or change numbering without resending its
+other edge payloads. A greedy weld can now resume at an unmodified
+bridge. Previous decisions are reusable only while both candidate
+edges and both current endpoints match exactly. Globally constrained
+walks and forced tails are still solved as a whole.
+
+Replayed A9's frozen 223 requests (initial build then 222 updates),
+comparing each reconstructed result to an independent fresh build.
+The SHA-256 covers canonical rim and tile arrays, ordered by key,
+including tissue, depth, hidden faces and patch columns. All 223
+hashes match individually. SHA-256 of their concatenated hex strings
+is `0ee1866467e93fbbf2b1aef2ef739259ff0525b49a5beff762f212bcb9f0b8c4`.
+The cross-block seam test and transfer, contraction, clearing and
+retained-view tests passed with 151 focused tests and type check
+(load 2.04 → 2.13, swap 889 MiB).
+
+| Worker core, excluding initial build | Load / swap MiB | p50 / p95 ms | Rim vertex writes / changed | Ordered triangle writes / changed | Bytes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Before | 2.72 → 2.66 / 937 | 8.35 / 18.90 | 93673 / 26285 (3.56×) | 101177 / 34505 (2.93×) | 11868040 |
+| Slots | 2.13 → 2.04 / 889 | 8.41 / 19.19 | 26285 / 26285 (1.00×) | 34505 / 34505 (1.00×) | 5647680 |
+
+As in A9, changed means absent from the previous set of
+position-and-normal tuples, or ordered triples of those tuples.
+Bytes cover the vertex, node and triangle columns and both order
+vectors, excluding unchanged protocol overhead, hidden and patch
+columns. The slots run reused 15,687 steps in partial strips and
+expanded the result on the reader in 0.61 ms p95 at the same load.
+This is an output and transfer saving. The worker still visits the
+candidate region to pair loops and compare rows. The reader still
+materializes all 93,673 vertices to keep held results immutable. The
+offline worker stayed just under 20 ms p95 without getting faster.
+The earlier 7× figure was from particular live windows.

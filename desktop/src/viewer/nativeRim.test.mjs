@@ -519,3 +519,35 @@ test('native sheet rebinding reads changed values and notices reused packet buff
   packet.indices[1]=2101;
   assert.deepEqual(draw(motion),draw(make()));
 });
+
+test('ordered native rim slots preserve held surfaces through edits, shrink and clear',async()=>{
+  const {RimReader}=await import('./nativeRimSlots.ts');
+  const reader=new RimReader(),core=new MaterialBandCore(init,true);
+  let prior=[],held,retained=0,steps=0;
+  for(const [length,radius] of [[0,1.16],[.08,1.16],[.16,1.16],[1.1,1.3],[.8,1.3],[0,.6],[0,0],[0,1.16]]){
+    const rows=radius?removal(length,radius,true):[],req={...request(rows),nativeGapRows:true};
+    const out=held?core.apply({...req,set:rows,drop:prior.map(r=>r[0])}):core.build(req);
+    if(out.nativeUpdate.rim){
+      const order=out.nativeUpdate.rimOrder;
+      retained+=order.vertices.length-order.vertexWrites;
+      steps+=out.nativeUpdate.reusedSteps;
+      assert.equal(out.positions.length,3*order.vertexWrites);
+      assert.equal(out.wall.length,3*order.faceWrites);
+      const update=structuredClone(out,{transfer:[order.vertices.buffer,order.faces.buffer,out.positions.buffer,out.wall.buffer]});
+      if(!radius)assert.deepEqual([order.vertexLimit,order.faceLimit],[0,0]);
+      const old=held?.positions.slice();
+      reader.install(update);
+      if(held){
+        assert.deepEqual(held.positions,old);
+        assert.throws(()=>reader.install(out),/Out of order/);
+      }
+      held=update;
+    }
+    const full=new MaterialBandCore(init).build(req,{reference:true});
+    for(const field of ['positions','normals','wall','tint','tissue','owners','nodes','vertexNodes','vertexWeights','patch','hidden','pialFace','pialBary','depthMm'])
+      assert.deepEqual(held[field],full[field],field);
+    prior=rows;
+  }
+  assert.ok(retained>0);
+  assert.ok(steps>0);
+});

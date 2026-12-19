@@ -1991,3 +1991,29 @@ edit, missed version or full replacement invalidates the boxes.
 [Probe tests](sourcePickingBvh.test.mjs) compare all ordered hits
 against Three, including clipped geometry and multiple poses between
 queries. Fence timestamps still come from successful WebGL polls.
+
+**Ordered rim updates (A10).** Each worker lane has its own
+[edge and face slots](nativeRimSlots.ts). Unchanged vertices keep
+their slot even when an opening splits and its canonical vertex
+indices change. A hash chooses a candidate. All 15 words of the
+vertex payload must match, including normal, interpolation weights
+and pial correspondence. Face identity is the ordered triple of
+slot ids. Removed slots are recyclable after that edit. A large
+contraction resets the tables. A full request starts a new sequence.
+
+The worker sends the two order vectors and just the changed payloads.
+A negative order entry complements its slot id and consumes a new
+row. Node and patch indices stay in canonical order. The reader
+advances even for an outstanding newer request, expands private slots
+into a separate immutable result for display and picking, and falls
+back to a full inline request on a sequence error. The inline and
+fresh comparison paths need no slot reader.
+
+For a partially changed weld the [strip walk](materialBoundarySurface.ts)
+looks up the previous bridge at the same two boundary vertices. Both
+next candidates must also match exactly for each reused step. This
+pins each end of a span and preserves tie breaking. A forced tail
+or globally solved fallback supplies no local choices. The initial
+loop pairing and bridge checks still need the candidate region.
+[Native rim tests](nativeRim.test.mjs) cover transfers, held results,
+shrinkage, deletion, slot reuse and shared block borders.

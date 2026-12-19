@@ -34,7 +34,10 @@ export class MaterialBandCore {
   private readonly brain: Set<number>;
   private depthIndex?: PialDepthIndex;
   private tissueField?: TissueClassField;
-  constructor(init: MaterialBandInit) { this.init = init; this.regions = new Set(init.pialRegions); this.brain = brainLabelsOf(init.regions); }
+  private readonly compactNativeRim:boolean;
+  constructor(init: MaterialBandInit, compactNativeRim=false) {
+    this.compactNativeRim=compactNativeRim;
+    this.init = init; this.regions = new Set(init.pialRegions); this.brain = brainLabelsOf(init.regions); }
   private builder?: MaterialBandBuilder;
   private native?: NativeFrontTiles;
   private head?:NativeHeadCuts;
@@ -50,7 +53,7 @@ export class MaterialBandCore {
       if(s.positions.length)this.nativeTissue.set(key,this.tissueHeld);
       this.tissueHeld=null;
       return part;
-    });
+    },this.compactNativeRim);
     if(this.head){
       const start=performance.now();
       result.nativeUpdate!.head=this.head.build();

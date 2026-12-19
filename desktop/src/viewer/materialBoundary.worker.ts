@@ -20,6 +20,8 @@ const post = ({seq, result, build, edits, oldestWaitMs}: MaterialBandPost) => {
     ...(result.skin&&result.skinOwners&&result.wallOwners&&result.labelRestPositions?
       [result.skin,result.skinOwners,result.wallOwners,result.labelRestPositions]:[])]
     .map(a => a.buffer as ArrayBuffer);
+  const order=result.nativeUpdate?.rimOrder;
+  if(order)transfer.push(order.vertices.buffer as ArrayBuffer,order.faces.buffer as ArrayBuffer);
   if(result.patch.wallVertex)transfer.push(result.patch.wallVertex.buffer as ArrayBuffer);
   if(result.depthMm)transfer.push(result.depthMm.buffer as ArrayBuffer);
   if(result.nativeUpdate)for(const tile of result.nativeUpdate.tiles.values())if(tile){
@@ -33,7 +35,7 @@ const fail = (seq: number, cause: unknown) => (self as unknown as Worker).postMe
 self.onmessage = (event: MessageEvent<Message>) => {
   const message = event.data;
   try {
-    if (message.type === 'init') { scheduler = new MaterialBandScheduler({core: new MaterialBandCore(message.init), post, fail, yieldTask}); return; }
+    if (message.type === 'init') { scheduler = new MaterialBandScheduler({core: new MaterialBandCore(message.init,true), post, fail, yieldTask}); return; }
     if (message.type === 'apply') scheduler!.apply(message.seq, message.edit);
     else scheduler!.build(message.seq, message.request, !!message.reference);
   } catch (cause) { fail((message as {seq?: number}).seq ?? -1, cause); }

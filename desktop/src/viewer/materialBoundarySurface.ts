@@ -206,8 +206,25 @@ export interface BandInput {
 
 // Worker-local. Walks are valid only for the exact ordered pair of loops.
 // Store ring-relative indices, since another loop can renumber this one.
-export type RimWalk={rim:number[][];wall:number[][];strip:number[]};
-export type RimWalkCache={previous:readonly RimWalk[];next:RimWalk[];hits:number};
+export type RimWalk={rim:number[][];wall:number[][];strip:number[];greedy:number};
+export type RimWalkCache={previous:readonly RimWalk[];next:RimWalk[];hits:number;steps?:number};
+
+// Index only free greedy steps. A forced tail or a globally solved walk
+// depends on both loop lengths and must never supply a local decision.
+function bridgeKey(p:number[],w:number[],at:number){
+  return p[0]+3*p[1]+7*p[2]+13*w[at]+17*w[at+1]+23*w[at+2];
+}
+function spanIndex(previous:readonly RimWalk[]){
+  const index=new Map<number,{walk:RimWalk;at:number}>();
+  for(const walk of previous)for(let at=0;at<walk.greedy;at+=3){
+    const key=bridgeKey(walk.rim[-1-walk.strip[at]],walk.wall[walk.strip[at+1]],0);
+    index.set(key,{walk,at});
+  }
+  return index;
+}
+function samePoint(p:number[],q:number[],at=0){
+  return p[0]===q[at]&&p[1]===q[at+1]&&p[2]===q[at+2];
+}
 
 export interface BandSurface {
   nativeFront?: boolean;
@@ -1847,6 +1864,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       }
     };
     const used = new Set<number>();
+    let spans:ReturnType<typeof spanIndex>|undefined;
     const ordered = [...piaLoops].sort((a, b) => b.length - a.length);
     for (const loop of ordered) {
       if (loop.length < 3) continue;
@@ -1901,9 +1919,31 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       let start = 0, near = Infinity;
       ring.forEach((v, i) => { const d = d2(rim[0], v); if (d < near) { near = d; start = i; } });
       const m = loop.length, k = ring.length, firstCopy = VS.length, strip: number[] = [];
-      let i = 0, j = 0;
+      let i = 0, j = 0, greedy = 0, reused = 0;
       while (i < m || j < k) {
         const pi = i % m, pn = (i + 1) % m, wj = ring[(start + j) % k], wn = ring[(start + j + 1) % k];
+        if(i<m&&j<k&&walks?.previous.length){
+          // Each span is pinned to its entry and exit bridges. Match both
+          // candidates too: after a local edit the nearer one may switch.
+          spans??=spanIndex(walks.previous);
+          const hit=spans.get(bridgeKey(rim[pi],VP,3*wj));
+          if(hit){
+            const {walk,at}=hit;
+            let t=at;
+            while(t<walk.greedy&&i<m&&j<k){
+              const a=-1-walk.strip[t],b=walk.strip[t+1];
+              const w=ring[(start+j)%k],next=ring[(start+j+1)%k];
+              if(!samePoint(walk.rim[a],rim[i])||!samePoint(walk.wall[b],VP,3*w)||
+                 !samePoint(walk.rim[(a+1)%walk.rim.length],rim[(i+1)%m])||
+                 !samePoint(walk.wall[(b+1)%walk.wall.length],VP,3*next))break;
+              if(walk.strip[t+2]<0){strip.push(firstCopy+i,w,firstCopy+(i+1)%m);i++;}
+              else{strip.push(firstCopy+i,w,next);j++;}
+              t+=3;
+            }
+            if(t>at){reused+=(t-at)/3;greedy=strip.length;continue;}
+          }
+        }
+        if(i<m&&j<k)greedy=strip.length+3;
         // A split or merged rim can win the vote along only part of its edge; test every bridge before emitting
         // any triangles. An incomplete strip or a fan over the pial opening would add unsupported wall.
         if (d2(rim[pi], wj) > maxBridge2) break;
@@ -1918,6 +1958,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         const path = boundedRimWalk(m, k, (a,b) => d2(rim[a],ring[(start+b)%k]), maxBridge2);
         if (!path) continue;
         strip.length = 0;
+        greedy = reused = 0;
         i = j = 0;
         for (const advanceP of path) {
           const p = firstCopy + i % m, w = ring[(start + j) % k];
@@ -1927,7 +1968,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       }
       if(walks){
         const ids=new Map(ring.map((v,i)=>[v,i]));
-        walks.next.push({rim,wall:ring.map(v=>[VP[3*v],VP[3*v+1],VP[3*v+2]]),
+        walks.steps=(walks.steps??0)+reused;
+        walks.next.push({rim,greedy,wall:ring.map(v=>[VP[3*v],VP[3*v+1],VP[3*v+2]]),
           strip:strip.map(v=>v>=firstCopy?firstCopy-1-v:ids.get(v)!)});
       }
       copyLoop(loop, rim, gradients);
