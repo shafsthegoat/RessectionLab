@@ -43,6 +43,8 @@ For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` s
 with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8) declares the soft family's solver
 revision 2 (contact rounds decided by inexact solves) on the recorded baseline. ``contact-4`` (S10) integrates
 pressure over the nodes supporting the recorded surface (1 or 3), including resumed starts.
+``solver-3`` (S11) preserves resumed starts and declares factor-preconditioned contact.
+Its report includes the observed factor completions, discards and waits per pass.
 Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
@@ -678,6 +680,20 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     chosen = runs[order[len(order) // 2]]
     report['summary'] = chosen['summary']
     report['perTick'] = chosen['ticks']
+    if override == 'solver-3':
+        # The schedule is deterministic, helper duration and waits are not.
+        report['factorByRun'] = []
+        for run in runs:
+            ticks = run['ticks']
+            blocks = [s for t in ticks for s in t.get('soft', ())]
+            report['factorByRun'].append({
+                'observedMs': [s['factorMs'] for s in blocks if s['factorMs']],
+                'launches': sum(s['factorLaunches'] for s in blocks),
+                'discarded': sum(s['factorDiscarded'] for s in blocks),
+                'waitTicks': sum(any(s['factorWaits'] for s in t.get('soft', ())) for t in ticks),
+                'waitMs': sum(s['factorWaitMs'] for s in blocks),
+                'complianceMs': sum(s['complianceMs'] for s in blocks),
+            })
     if len(runs) > 1:
         # Preserve complete timing series for medians of nonlinear statistics
         # such as the worst rolling window and excess by situation.
@@ -705,7 +721,7 @@ def main(argv=None):
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
     parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'contact-4'),
-                        help='replay the recorded start (zero ticks except for contact-4), check reordered workers and restore, '
+                        help='replay the recorded start (zero ticks except for contact-4 and solver-3), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,
                         help='--replay: a declared change of the physics changed the session; append the replayed final '
