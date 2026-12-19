@@ -48,6 +48,8 @@ export class NativeDisplacement {
   readonly uniform:{value:THREE.DataTexture};
   private pixels:Float32Array;
   private next:number;
+  private readonly sheetEnd:number;
+  private readonly initialSize:number;
   private free:number[]=[];
   private slots:number[]=[];
   private cubes=new Map<number,Cube>();
@@ -62,8 +64,9 @@ export class NativeDisplacement {
     this.sheet=sheet;
     this.shape=shape;
     const g=sheet.geometry,n=g.getAttribute('position').count;
-    this.next=1+2*n;
+    this.sheetEnd=this.next=1+2*n;
     this.pixels=new Float32Array(4*width*Math.ceil((this.next+65536)/width));
+    this.initialSize=this.pixels.length;
     this.uniform={value:this.texture()};
     const lookup=new Float32Array(n*3);
     for(let i=0;i<n;i++){lookup[3*i]=-(1+2*i);lookup[3*i+2]=2+2*i;}
@@ -227,6 +230,19 @@ export class NativeDisplacement {
   publish(field?:NativeCorticalMotion){
     this.field=field;
     this.revision++;
+    // A complete clear may leave the registered sheet installed. Reclaim
+    // the grown atlas only after every cube, override and patch lookup has
+    // returned its slot. No surviving address is renumbered.
+    if(this.next!==this.sheetEnd&&!this.cubes.size&&
+       this.next-this.sheetEnd===8*this.free.length+2*this.slots.length){
+      this.free=[];this.slots=[];this.next=this.sheetEnd;
+      if(this.pixels.length>this.initialSize){
+        this.pixels=this.pixels.slice(0,this.initialSize);
+        this.uniform.value.dispose();
+        this.uniform.value=this.texture();
+        this.first=true;
+      }
+    }
     for(const {at,x,y,z} of this.cubes.values()){
       const corners=field?.cube(x,y,z);
       for(let i=0;i<8;i++){

@@ -2017,3 +2017,16 @@ or globally solved fallback supplies no local choices. The initial
 loop pairing and bridge checks still need the candidate region.
 [Native rim tests](nativeRim.test.mjs) cover transfers, held results,
 shrinkage, deletion, slot reuse and shared block borders.
+
+**Native storage lifetime.** Removing an interior tile retires its
+crossing table, stencil, tissue cache and atlas binding. The depth
+and exterior lookup tables have a block-count budget including a
+halo. A clear returns them to zero. The [displacement
+atlas](nativeDisplacement.ts) recycles slots and doubles capacity
+when full. After the last cube, patch and override return their
+slots it can contract to the original sheet allocation, even if an
+empty rim is still bound. Live addresses never move. The wet coat
+also grows geometrically, trims its draw and seam buffers below
+one-quarter occupancy and releases the coat on a dry ledger.
+See the [rim](nativeRim.test.mjs) and [liquid](liquidAdmission.test.mjs)
+lifetime checks.

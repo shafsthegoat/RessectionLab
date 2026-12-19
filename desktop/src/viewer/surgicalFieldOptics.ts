@@ -354,7 +354,16 @@ export class WetFloorBuffer {
   private readonly slots:number[]=[];
   private count=0;
   private first=0;
-  reset(){this.count=0;this.triangles.length=0;this.slots.fill(-1);}
+  reset(){
+    const faces=this.triangles.length;
+    // Discard the unused tail after a large contraction. The face pool
+    // points into vertices, so trim both even when only one shrank.
+    if(this.pool.length>4*faces||this.vertices.length>4*this.count){
+      this.pool.length=this.cells.length=faces;
+      this.vertices.length=this.count;
+    }
+    this.count=0;this.triangles.length=0;this.slots.fill(-1);
+  }
   // Native tile indices and owner normals are immutable until the geometry
   // is replaced. Store the two probe vectors once per face, preserving
   // reach * component / length in double precision at rounding boundaries.
@@ -456,7 +465,7 @@ class WetSeams {
   private counts=new Uint32Array(0);
   private slots=new Uint32Array(0);
   reset(corners:number){
-    if(this.slots.length<corners){
+    if(this.slots.length<corners||this.slots.length>Math.max(8,4*corners)){
       let size=16;
       while(size<2*corners)size*=2;
       this.slots=new Uint32Array(size/2);
@@ -551,8 +560,9 @@ class NativeCoat {
     triangles.length=count;
     if(!count)return null;
     const vertices=3*count;
-    if(!this.mesh||this.mesh.geometry.getAttribute('position').count<vertices){
-      const limit=this.mesh?Math.max(vertices,this.mesh.geometry.getAttribute('position').count*2):vertices;
+    const capacityRows=this.mesh?.geometry.getAttribute('position').count??0;
+    if(!this.mesh||capacityRows<vertices||capacityRows>4*vertices){
+      const limit=capacityRows<vertices?Math.max(vertices,capacityRows*2):vertices;
       this.mesh?.geometry.dispose();
       const g=new THREE.BufferGeometry();
       for(const [name,width] of [['position',3],['normal',3],['color',4]] as const)
@@ -1140,7 +1150,10 @@ export class SurgicalFieldResources {
     if(!want||this.coat)return;
     // fluidCoat rejects every triangle without a positive ledger sample.
     // A dry wall needs no CPU copy of its geometry.
-    if(!view?.fluid||!Object.values(view.fluid).some(v=>v>0))return;
+    if(!view?.fluid||!Object.values(view.fluid).some(v=>v>0)){
+      this.nativeCoat?.dispose();this.nativeCoat=undefined;
+      return;
+    }
     const native=view.nativeWorldV1?(this.nativeCoat??=new NativeCoat()):undefined;
     const resolved=resolveFloor(floor,view,native?.floor);
     const grid=new THREE.Matrix4().fromArray(view!.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());

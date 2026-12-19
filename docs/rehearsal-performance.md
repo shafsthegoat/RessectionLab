@@ -12741,3 +12741,83 @@ and the viewer still acknowledges only after installing that revision.
 These runs include a loaded hold, with different strokes and different
 delays to the first removal. They do not establish a causal difference
 between individual input latencies.
+
+**Memory by component.** Refit A9's ordinary programme samples with
+the same first 30 s excluded. At load 2.81 → 2.94 / swap 969 → 961
+and 3.35 → 2.71 / 961, respectively, main grew +26.46 / +16.23
+MiB/min. Main JS used slopes rounded to 0.00 / 0.00 and external
+−0.46 / +0.23. Renderer grew +127.67 / +88.25, JS used +13.44 /
++7.33, backing +18.33 / +17.52, known draw storage −3.54 / −3.40
+and retained field buffers −0.01 / −0.21. Neither the retained
+worker rows nor a growing main JS heap accounts for this difference.
+
+Bounded native worker depth and exterior query caches by current
+tile count plus halo. Empty tiles already dropped crossing, stencil,
+tissue and draw storage. The last freed wall and patch now also
+return any grown displacement texture to its sheet allocation.
+Live slots stay put. Large contractions trim spare wet coat draw
+buffers, pooled triangles, vertices and seam storage. The dry ledger
+can release the resident coat. [Lifetime tests](../desktop/src/viewer/README.md)
+include an empty bound rim and a shrinking coat. 153 tests and type
+check passed at 2.22 → 2.44 / 881. The same 223 digest comparison
+passed, worker 19.43 ms p95 at 2.15 → 2.22 / 881.
+
+Repeated the M1/M2 memory-infra probe before and after those bounds.
+Hidden 1440 × 900, recording off, 180 s a,b,e,f,g, no forced
+collection or teardown, zero captures or readbacks. Eight detailed
+samples every 20 s after warm-up, seconds 40–180. Start → end MiB,
+least-squares MiB/min, except the named final counts, sizes and
+the independent gate fit from all 5 s samples. The private and
+resident counters cover different pages. Categories overlap.
+These are separate live strokes. In the repeat, the last return
+step encountered an obstruction after two successful cycles.
+An intervening run went from 2.41 / 881 to 8.80 / 2809, peaked
+above load 25 during unrelated activity and missed its return.
+Its 5 s slopes were +137.24 / +14.76 / −54.19 / +1.83 for renderer /
+main / GPU / sidecar. It is kept separately as mem2.
+
+| Component | Before | After |
+| --- | ---: | ---: |
+| Load / swap MiB | 1.96 → 2.53 / 881 → 881 | 3.26 → 3.2 / 1568.62 → 1528.62 |
+| Renderer working set | 2238.4 → 2284.7, -3.99 | 2349.9 → 2851.9, +199.84 |
+| Renderer private | 1913.6 → 1963.4, +37.20 | 1890.6 → 2027.0, +47.55 |
+| Renderer traced private | 1893.6 → 1945.6, +29.81 | 1877.4 → 2025.3, +53.91 |
+| Page JS committed | 298.3 → 305.1, +42.22 | 457.3 → 546.5, +68.50 |
+| Page JS used | 175.4 → 200.4, +49.89 | 186.5 → 244.0, +36.76 |
+| v8/main/heap/old_space | 190.0 → 194.2, +36.18 | 343.2 → 431.0, +68.20 |
+| Page backing | 735.8 → 754.6, +19.96 | 734.9 → 760.3, -7.31 |
+| blink_gc | 137.9 → 174.1, +14.43 | 132.5 → 170.1, +13.48 |
+| blink_objects | 6.5 → 13.8, +16.70 | 31.7 → 57.3, +23.05 |
+| v8/workers/heap | 63.6 → 24.7, -38.54 | 65.7 → 38.7, -25.33 |
+| Band worker JS used | 18.8 → 20.7, +1.50 | 18.8 → 24.4, -4.74 |
+| Band worker backing | 309.4 → 319.9, -3.96 | 308.7 → 325.1, +1.50 |
+| partition_alloc/partitions/array_buffer | 1137.1 → 1177.8, +15.27 | 1134.4 → 1203.7, +3.13 |
+| malloc | 138.0 → 121.2, +2.08 | 140.2 → 139.8, +5.03 |
+| webgl | 263.8 → 268.1, +1.74 | 263.8 → 268.1, +1.80 |
+| Compositor | 32.3 → 29.0, -0.26 | 32.0 → 30.6, -0.70 |
+| Renderer GPU allocator | 38.2 → 38.2, -0.00 | 38.2 → 38.2, +0.86 |
+| Main working set | 362.3 → 472.7, +40.96 | 361.3 → 482.2, +41.81 |
+| Main traced private | 88.0 → 64.5, -11.05 | 82.4 → 63.9, -13.24 |
+| Main JS used | 9.7 → 8.6, -0.54 | 9.0 → 9.1, -1.42 |
+| Main external | 14.0 → 2.7, -5.80 | 12.9 → 9.0, -7.60 |
+| Tiles / vertices / rim vertices | 140 / 36530 / 4220 | 141 / 37073 / 3625 |
+| Atlas bindings / MiB | 141 / 18.53 | 142 / 18.53 |
+| Tissue tiles / MiB | 141 / 1.81 | 142 / 1.86 |
+| GL buffers in use, MiB | 15.91 | 15.87 |
+| Removed samples / ticks | 14543 / 7287 | 14430 / 7335 |
+| 5 s fit, renderer / main / GPU / sidecar | 24.08 / 44.15 / -32.68 / -48.22 | 221.68 / 46.17 / 7.72 / 22.62 |
+
+The repeat ended with 141 live interior tiles and 141 crossing
+tables, 1166 depth nodes and 1119 exterior samples. The atlas grew
+once to 18.53 MiB in both runs. Active tissue columns took under
+2 MiB. The renderer's page old space and Blink grew while the workers'
+combined heap fell. Main working set rose in both runs even though
+its private footprint fell. In vmmap from 60 to 180 s, main tag
+253 resident pages increased 237.1 → 295.1 and 152.3 → 192.3 MiB,
+while dirty pages decreased 63.6 → 35.1 and 44.9 → 37.8 MiB. Tag
+255 residency rose 37.2 → 43.2 and 121.6 → 157.7 MiB. These broad
+allocator tags do not identify a single owning object. The bounds
+address retention on contraction. They did not cure the working-set
+gate. A next comparison could measure the renderer's live allocations
+by call site and age between identical warmed resets, isolating the
+IPC and harness allocations from the geometry.

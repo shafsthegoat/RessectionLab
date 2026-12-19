@@ -102,7 +102,8 @@ export class NativeFrontTiles {
   // change of rim. Interpolate signed distances before clamping at the surface.
   private depthCache=new Map<number,number>();
   retained(){
-    return {cells:this.cells.size,gaps:this.gaps.size,fronts:this.projected.size,rims:this.rims.size};
+    return {cells:this.cells.size,gaps:this.gaps.size,fronts:this.projected.size,rims:this.rims.size,
+      interior:this.live.size,crossings:this.crossings.size,depthNodes:this.depthCache.size,exteriorNodes:this.exteriorPia.size};
   }
   depths(positions:Float32Array){
     const depth=new Float32Array(positions.length/3),[,ny,nz]=this.base.shape;
@@ -438,6 +439,12 @@ export class NativeFrontTiles {
     const parts=rim?[...this.rims.values()]:[];
     const rimOrder=compact&&rim?(this.writer??=new RimWriter()).order(parts):undefined;
     const result=finish(rim?joinRims(parts,rimOrder):emptyBand(0),-1);
+    // Depth interpolation and exterior samples are memoized queries of
+    // the fixed registration. A long swept cut must not keep their entire
+    // history alive. Budget a tile plus the two halo cells and high corner.
+    const blocks=this.live.size+this.boundary.size;
+    if(this.depthCache.size>blocks*(SIDE+3)**3)this.depthCache.clear();
+    if(this.exteriorPia.size>blocks*(SIDE+2)**3)this.exteriorPia.clear();
     Object.assign(result.stats.ms,phases);
     result.nativeUpdate={reset:this.reset,tiles,clip,rim,rebuiltRims,reusedWalks,reusedSteps,rimOrder};
     this.reset=false;this.dirty.clear();this.clip=new Map();

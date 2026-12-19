@@ -100,8 +100,11 @@ test('a local rim edit reuses the distant opening and equals a full native build
     prior=local;
   }
   assert.ok(first.stats.nativeCache.tissueBytes>0);
+  assert.ok(first.stats.nativeCache.depthNodes>0);
+  assert.equal(first.stats.nativeCache.crossings,first.stats.nativeCache.interior);
   const empty=core.apply({...request([]),set:[],drop:distant.map(r=>r[0])});
-  assert.deepEqual(empty.stats.nativeCache,{cells:0,gaps:0,fronts:0,rims:0,tissueTiles:0,tissueBytes:0});
+  assert.deepEqual(empty.stats.nativeCache,{cells:0,gaps:0,fronts:0,rims:0,tissueTiles:0,tissueBytes:0,
+    interior:0,crossings:0,depthNodes:0,exteriorNodes:0});
 });
 
 test('an interior distance edit touching the rim halo reuses its unchanged weld walk',()=>{
@@ -550,4 +553,36 @@ test('ordered native rim slots preserve held surfaces through edits, shrink and 
   }
   assert.ok(retained>0);
   assert.ok(steps>0);
+});
+
+test('the native atlas returns donated storage after the last wall and patch are cleared',async()=>{
+  const THREE=await import('three');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const mesh=n=>{
+    const g=new THREE.BufferGeometry();
+    for(const k of ['position','normal','sourcePialVoxel'])g.setAttribute(k,new THREE.BufferAttribute(new Float32Array(n*3),3));
+    return new THREE.Mesh(g,new THREE.MeshStandardMaterial());
+  };
+  const sheet=mesh(1),wall=mesh(34000),patch=mesh(1),empty=mesh(0);
+  const atlas=new NativeDisplacement(sheet,shape);
+  const initial=atlas.uniform.value.image.data.length;
+  atlas.wall(empty); // The sheet can keep an empty rim mesh bound.
+  atlas.wall(wall);
+  atlas.patch(patch.geometry,wall.geometry);
+  const grown=atlas.uniform.value;
+  assert.ok(grown.image.data.length>initial);
+  wall.geometry.dispose();
+  atlas.publish();
+  assert.equal(atlas.uniform.value,grown);
+  patch.geometry.dispose();
+  atlas.publish();
+  assert.equal(atlas.uniform.value.image.data.length,initial);
+  assert.equal(atlas.bindings.size,1);
+  empty.geometry.dispose();
+  empty.material.dispose();
+  assert.equal(atlas.bindings.size,0);
+  assert.equal(atlas.slots.length+atlas.free.length,0);
+  atlas.dispose();
+  for(const m of [sheet,wall,patch])m.material.dispose();
+  sheet.geometry.dispose();
 });

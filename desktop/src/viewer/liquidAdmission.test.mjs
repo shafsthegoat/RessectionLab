@@ -353,6 +353,25 @@ test('native wet coats keep the shader and geometry across floor changes and rel
   assert.equal(releases,1);
 });
 
+test('a receding wet coat shrinks the draw buffer and releases it when the ledger dries',()=>{
+  const resources=new SurgicalFieldResources();
+  const view={...poolView(1),nativeWorldV1:{},displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[]}};
+  const tri=[[4,4,.5,4,4,.5,0,0,-1],[5,4,.5,5,4,.5,0,0,-1],[4,5,.5,4,5,.5,0,0,-1]];
+  const draw=(n,v=view)=>resources.update({...v,stateId:String(n)},'c',false,undefined,
+    {triangles:Array(n).fill(tri),destination:()=>null})?.group.getObjectByName('field:wet-coat');
+  const large=draw(24);
+  let disposed=0;
+  large.geometry.addEventListener('dispose',()=>disposed++);
+  const small=draw(1);
+  assert.equal(disposed,1);
+  assert.equal(small.material,large.material);
+  assert.equal(small.geometry.attributes.position.count,3);
+  small.geometry.addEventListener('dispose',()=>disposed++);
+  assert.equal(draw(0,{...view,fluid:{}}),undefined);
+  assert.equal(disposed,2);
+  resources.dispose();
+});
+
 test('native level admission follows the body record independently of pose and resets',()=>{
   const resources=new SurgicalFieldResources();
   const view={...lawTwo(4,[Number(id(3,4,5))]),nativeWorldV1:{},episodeDisplay:{episodeId:'e'}};
