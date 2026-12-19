@@ -540,11 +540,23 @@ test('operative source walls bind to the verified fitted paths, show intact bore
   assert.equal(legacyMesh.geometry.index.count,0);
   const staticWall=scene.group.getObjectByName('operative-vessel-lumen:also-verified');
   const originalWall=scene.group.getObjectByName('operative-vessel-lumen:verified');
+  assert.notEqual(originalWall.material,staticWall.material);
+  Object.assign(view,{nativeWorldV1:{},episodeDisplay:{episodeId:'e',revision:1,fieldRevisions:{}}});
+  update([row,second]);
+  assert.equal(originalWall.material,staticWall.material);
+  let releases=0;
+  staticWall.material.addEventListener('dispose',()=>releases++);
   update([{...row,pointsRasMm:row.pointsRasMm.map(([x,y,z])=>[x,y,z+.2])},second]);
   assert.equal(legacyMesh.geometry.index.count,0,'the displaced fit does not restore an obsolete duplicate exterior');
   assert.equal(scene.group.getObjectByName(staticWall.name),staticWall);
   assert.notEqual(scene.group.getObjectByName(originalWall.name),originalWall);
   assert(!originalWall.parent);
+  assert.equal(releases,0,'replacement of one lumen leaves its sibling material alive');
+  delete view.nativeWorldV1;
+  delete view.episodeDisplay;
+  update([row,second]);
+  assert.equal(releases,1);
+  assert.notEqual(scene.group.getObjectByName(originalWall.name).material,staticWall.material);
   const lateralBreach={id:'accepted-side-entry',station:{segmentIndex:1,fraction:0},innerRasMm:[6,7,6],outerRasMm:[6,7.3,6],
     openingRadiusMm:.11,sourceCell:sourceCells[2],flowStatus:'assumed-research',sealFraction:0};
   update([{...row,lateralBreach},second]);

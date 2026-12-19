@@ -1,3 +1,4 @@
+import type {VertexAdjacency} from './incrementalVertexUpdate.ts';
 import * as THREE from 'three';
 import {acceleratedRaycast,MeshBVH} from 'three-mesh-bvh';
 import type {SourceBvhInput,SourceBvhResult} from './sourcePickingBvhBuild';
@@ -188,20 +189,37 @@ export class SourcePickingBvh {
 const probeRun=96*3;
 interface ProbeBoxes {
   position:THREE.BufferAttribute;version:number;index:THREE.BufferAttribute|null;indexVersion?:number;
-  positions:THREE.BufferAttribute['array'];indices?:THREE.BufferAttribute['array'];boxes:Float32Array;
+  positions:THREE.BufferAttribute['array'];indices?:THREE.BufferAttribute['array'];boxes:Float32Array;dirty?:Uint8Array;
 }
 const probeBoxes=new WeakMap<THREE.BufferGeometry,ProbeBoxes>();
 
+/** The displayed sheet uses the pristine triangles with hidden faces
+ * collapsed in place. Thus a moved vertex can only affect the runs of
+ * its original faces. Mark the union across installs until the next ray.
+ * A full write, skipped version or index edit still reboxes everything. */
+export function markSheetProbeEdits(geometry:Geometry,adjacency:VertexAdjacency,changed:readonly number[]){
+  const prior=probeBoxes.get(geometry);
+  if(!prior||!changed.length||!prior.index||prior.index!==geometry.index||prior.indexVersion!==prior.index.version||
+    prior.indices!==prior.index.array||geometry.getAttribute('position')!==prior.position||prior.positions!==prior.position.array||
+    prior.version+1!==prior.position.version+(geometry.userData.nativePoseVersion??0))return;
+  const flags=prior.dirty??=new Uint8Array(prior.boxes.length/6);
+  const {offsets,faces}=adjacency;
+  for(const v of changed)for(let j=offsets[v];j<offsets[v+1];j++)flags[Math.floor(faces[j]*3/probeRun)]=1;
+  prior.version++;
+}
+
 function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribute,count:number){
   const index=geometry.index,prior=probeBoxes.get(geometry);
-  if(prior?.position===position&&prior.version===position.version+(geometry.userData.nativePoseVersion??0)&&prior.positions===position.array&&
-     prior.index===index&&prior.indexVersion===index?.version&&prior.indices===index?.array)
-    return prior.boxes;
+  const current=prior?.position===position&&prior.version===position.version+(geometry.userData.nativePoseVersion??0)&&prior.positions===position.array&&
+     prior.index===index&&prior.indexVersion===index?.version&&prior.indices===index?.array;
+  const dirty=current?prior.dirty:undefined;
+  if(current&&!dirty)return prior.boxes;
   // A pose changes positions without changing topology. Refill the same
   // bounds in place. They are private to this synchronous depth query.
   const p=position.array,ids=index?.array,size=6*Math.ceil(count/probeRun);
   const boxes=prior?.boxes.length===size?prior.boxes:new Float32Array(size);
   for(let start=0,b=0;start<count;start+=probeRun,b+=6){
+    if(dirty&&!dirty[b/6])continue;
     let lx=Infinity,ly=Infinity,lz=Infinity,hx=-Infinity,hy=-Infinity,hz=-Infinity;
     const end=Math.min(start+probeRun,count);
     for(let i=start;i<end;i++){
@@ -211,6 +229,7 @@ function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribut
     }
     boxes[b]=lx;boxes[b+1]=ly;boxes[b+2]=lz;boxes[b+3]=hx;boxes[b+4]=hy;boxes[b+5]=hz;
   }
+  if(dirty){dirty.fill(0);return boxes;}
   probeBoxes.set(geometry,{position,positions:p,version:position.version+(geometry.userData.nativePoseVersion??0),index,indices:ids,indexVersion:index?.version,boxes});
   return boxes;
 }
@@ -221,7 +240,7 @@ function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribut
 type Probe=(mesh:THREE.Mesh,hits:THREE.Intersection[])=>void;
 const activeProbe=new WeakMap<THREE.Raycaster,Probe>();
 export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D[]){
-  const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),box=new THREE.Box3();
+  const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),box=new THREE.Box3(),sphere=new THREE.Sphere();
   const probe:Probe=(mesh,out)=>{
     const geometry=mesh.geometry,position=geometry.getAttribute('position');
     const count=geometry.index?.count??position?.count??0;
@@ -232,6 +251,9 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
       ordinaryRaycast.call(mesh,raycaster,out);
       return;
     }
+    // Same broad phase as Mesh.raycast, before reading hundreds of
+    // triangle runs on an off-axis vessel or fixed piece of skull.
+    if(geometry.boundingSphere&&!raycaster.ray.intersectsSphere(sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld)))return;
     const boxes=probeBounds(geometry,position,count);
     local.copy(raycaster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
     let first=-1;

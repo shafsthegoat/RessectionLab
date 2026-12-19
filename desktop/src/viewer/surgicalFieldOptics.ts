@@ -888,6 +888,7 @@ export class SurgicalFieldResources {
   private coat?:{mesh:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;attached:Set<number>};
   private pool?:THREE.Group;
   private level?:LevelLiquid;
+  private nativeLevel?:{episode:string;record:object;fraction:number|null};
   private levelActive=false;
   private wetContactKey='';
   private wetContactLedger?:SurgicalView['fluid'];
@@ -947,10 +948,18 @@ export class SurgicalFieldResources {
     // In the ordinary microscope the wet coat replaces the supported film and the free-field volumes
     // of the pool it lines; the teaching audit keeps the stock composition display.
     const updateCoat=coat!==this.coatFloor||(!!coat&&updateFluid)||!!contact!==!!this.wetContactKey;
-    if(law2){
-      (this.level??=new LevelLiquid()).update(view,law2,knownBloodFraction(view));
+    // The native consumer replaces the immutable body record on any
+    // species, wound, liquid or wall edit. A newly posed floor may still
+    // need a new coat, independently of these level uniforms and masks.
+    const episode=view.nativeWorldV1?view.episodeDisplay?.episodeId:undefined;
+    const fraction=law2?knownBloodFraction(view):null;
+    const sameLevel=!!episode&&sameGrid&&this.nativeLevel?.episode===episode&&
+      this.nativeLevel.record===law2&&this.nativeLevel.fraction===fraction;
+    if(law2&&!sameLevel){
+      (this.level??=new LevelLiquid()).update(view,law2,fraction);
       this.work.levelUpdates++;if(this.level.remeshed)this.work.levelRemeshes++;
     }
+    this.nativeLevel=episode&&law2?{episode,record:law2,fraction}:undefined;
     const contactKey=contact&&law2?JSON.stringify([law2.upRasUnit,law2.bodies.map(b=>[b.id,b.bloodShare,b.cells]),this.level?.filmCells]):'';
     const contactLedger=contact?view.fluid:undefined;
     const updateWet=updateFluid||updateCoat||contactKey!==this.wetContactKey||!sameFieldEntries(this.wetContactLedger,contactLedger);
@@ -1187,7 +1196,7 @@ export class SurgicalFieldResources {
     this.nativeCoat?.dispose();this.nativeCoat=undefined;
     this.nativeCoatMaterial?.dispose();
     this.releaseFilm();this.releaseCoat();this.nativeCoatMaterial=undefined;this.dropPool();this.coatFloor=undefined;this.coatView=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
-    this.level?.dispose();this.level=undefined;this.levelActive=false;this.wetContactKey='';this.wetContactLedger=undefined;
+    this.level?.dispose();this.level=undefined;this.nativeLevel=undefined;this.levelActive=false;this.wetContactKey='';this.wetContactLedger=undefined;
     releaseComponent(this.fluid);releaseComponent(this.debris);this.wet?.texture?.dispose();this.current?.group.removeFromParent();
     this.fluid=null;this.debris=null;this.wet=undefined;this.current=null;
     this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;

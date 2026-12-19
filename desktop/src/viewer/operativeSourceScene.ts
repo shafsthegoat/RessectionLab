@@ -25,6 +25,7 @@ import type {OperativeSourceAsset, SourceBodyName, SourceOutline, SourceSurface}
 import type {SourcePialBoundaryView} from '../operative-source-surfaces';
 import {episodePialMoves, largeEpisodePialEdit, updateEpisodePialRanges, type EpisodePialPacket,
   type EpisodePialRequest, type EpisodePialResult} from './episodePialRows.ts';
+import {markSheetProbeEdits} from './sourcePickingBvh.ts';
 import {applyMovedVertices, containMovedVertices, updatePialTarget, vertexFaceAdjacency, type VertexAdjacency} from './incrementalVertexUpdate.ts';
 import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
@@ -1054,6 +1055,11 @@ export class OperativeSourceScene {
   private readonly outwardRas: THREE.Vector3;
   private readonly outwardVoxel: Point3;
   private readonly pieces: Piece[] = [];
+  // Incremental native installs create a few pieces among hundreds of
+  // stationary vessels. New pieces always append. A removal must never
+  // keep the old geometry alive waiting for another appearance pass.
+  private readonly styled=new WeakSet<Piece>();
+  private addedPieces=false;
   private readonly sourceVesselPieces:{piece:Piece;indices:Uint32Array}[] = [];
   private readonly lumenPieces=new Map<number,{piece:Piece;geometryKey:string}>();
   private readonly vesselExteriors=new Map<THREE.Mesh,VesselExteriorDisplay>();
@@ -1312,6 +1318,7 @@ export class OperativeSourceScene {
     this.group.add(mesh);
     const piece = {mesh, layer, kind, cells, group};
     this.pieces.push(piece);
+    this.addedPieces=true;
     return piece;
   }
 
@@ -1349,8 +1356,11 @@ export class OperativeSourceScene {
     return display;
   }
 
+  private nativeOwnerRegions?:ReadonlyArray<{id:number;name:string;material:string}>;
   /** Bind the engine's owner grid: region names and which regions are brain tissue (for the cavity wall). */
-  setOwner(owner: Uint16Array | undefined, regions: ReadonlyArray<{id: number; name: string; material: string}>) {
+  setOwner(owner: Uint16Array | undefined, regions: ReadonlyArray<{id: number; name: string; material: string}>, immutable=false) {
+    if(immutable&&this.owner===owner&&this.nativeOwnerRegions===regions)return;
+    this.nativeOwnerRegions=immutable?regions:undefined;
     this.owner = owner;
     this.regionName = new Map(regions.map((r) => [r.id, r.name]));
     this.brainRegions = new Set(regions.filter((r) => (r.material === 'soft_tissue' || r.material === 'tumor' || r.material === 'functional_region') &&
@@ -1821,12 +1831,13 @@ export class OperativeSourceScene {
     }
     this.wallLining.update(view);
     at = stage('bleeding-and-lining', at, 'vesselBleedingV1');
+    this.shareLumenMaterials(!!view.nativeWorldV1&&!!view.episodeDisplay);
     this.vesselDeclaration=view.vesselLumenV1;
     const sameWalls = sameRemoved || (nativeFront && this.sameVesselRemoval(last, held, removed));
     if (!(sameWalls && last && last.lumen === view.vesselLumenV1 && last.ordinary === this.ordinaryVesselExterior &&
       (!!view.episodeDisplay || unchangedFields(view, ['vesselLumenV1'])))) this.updateVesselLumens(removed, preparedVessels);
     at = stage('vessel-update', at, 'vesselLumenV1');
-    this.refreshVisibility();
+    if(!view.nativeWorldV1||!view.episodeDisplay||!exposureSame||this.addedPieces)this.refreshVisibility();
     stage('source-visibility', at);
     this.poseNativeHead(view);
     this.updateNativeHeat(view);
@@ -2079,6 +2090,7 @@ export class OperativeSourceScene {
       this.pialAdjacency ??= vertexFaceAdjacency(pristine, attribute.count);
       const update = applyMovedVertices(geometry, next, candidates, this.pialAdjacency, pristine);
       if (update) {
+        if(this.displacement)markSheetProbeEdits(geometry,this.pialAdjacency,update.changedVertices);
         containMovedVertices(geometry, attribute.array as Float32Array, update.changedVertices);
         if(update.normalVertices)this.displacement?.sheetRows(geometry,update.normalVertices);
         if (update.changed && !nativeFront) this.reposeDrawnPialPatch();
@@ -2234,6 +2246,34 @@ export class OperativeSourceScene {
       replacedPaths,lostPaths,suppressedSpans,unresolvedSpans,exteriorPaths,geometryKeys};
   }
 
+  // Each path keeps its own triangles, source cells, visibility and ray
+  // target. In a native episode a layer, vessel kind and side fully
+  // determine the material. Three uploads its uniforms once per run.
+  private lumenMaterials?:Map<string,THREE.MeshStandardMaterial>;
+  private lumenMaterial(layer:string,kind:string,exterior:boolean){
+    const key=JSON.stringify([layer,kind,exterior]);
+    const prior=this.lumenMaterials?.get(key);
+    if(prior)return prior;
+    const material=this.material(layer,kind,'vessel');
+    if(exterior)material.side=THREE.FrontSide;
+    this.lumenMaterials?.set(key,material);
+    return material;
+  }
+  private shareLumenMaterials(share:boolean){
+    const previous=this.lumenMaterials;
+    if(share===!!previous)return;
+    this.lumenMaterials=share?new Map():undefined;
+    // A prepared scene can be reused on entry or return to Rehearse.
+    for(const {piece:{mesh,layer,kind}} of this.lumenPieces.values()){
+      const old=mesh.material as THREE.MeshStandardMaterial;
+      const material=this.lumenMaterial(layer,kind,this.vesselExteriors.has(mesh));
+      material.color.copy(old.color);
+      mesh.material=material;
+      if(!previous)old.dispose();
+    }
+    previous?.forEach(material=>material.dispose());
+  }
+
   private updateVesselLumens(removed:ReadonlySet<number>,prepared?:PreparedSceneVessels) {
     const canUsePrepared=prepared&&prepared.plan.source.owner===this.owner&&prepared.plan.baseKey===this.lumenKey;
     const plan=canUsePrepared?prepared.plan:this.planVesselLumens(this.vesselDeclaration,removed);
@@ -2287,7 +2327,7 @@ export class OperativeSourceScene {
       piece.mesh.removeFromParent();
       piece.mesh.geometry.dispose();
       piece.mesh.customDepthMaterial?.dispose();
-      (piece.mesh.material as THREE.Material).dispose();
+      if(!this.lumenMaterials)(piece.mesh.material as THREE.Material).dispose();
       this.pieces.splice(this.pieces.indexOf(piece),1);
       this.lumenPieces.delete(index);
     }
@@ -2300,7 +2340,8 @@ export class OperativeSourceScene {
       geometry.setAttribute('normal',new THREE.BufferAttribute(normals,3));
       geometry.setIndex(new THREE.BufferAttribute(indices,1));
       geometry.computeBoundingSphere();
-      const wall=this.piece(geometry,layer,kind==='unknown'?'vessel':kind,'vessel',cells,'vessel',undefined,false);
+      const tissue=kind==='unknown'?'vessel':kind;
+      const wall=this.piece(geometry,layer,tissue,'vessel',cells,'vessel',this.lumenMaterial(layer,tissue,!!exterior),false);
       wall.mesh.name=(exterior?'operative-vessel-source-exterior:':'operative-vessel-lumen:')+paths.get(index)!.id;
       if(exterior){
         this.vesselExteriors.set(wall.mesh,{...exterior,path:index,masked:[]});
@@ -4397,7 +4438,7 @@ export class OperativeSourceScene {
   private visibility: (layer: string) => boolean = () => true;
   private tractsShown = false;
   appearance(isVisible: (layer: string) => boolean, apply: (mesh: THREE.Mesh, layer: string, kind: string) => void, tractsShown: boolean, planes: THREE.Plane[],
-    ordinaryVesselExterior=false, palette?:SourcePalette) {
+    ordinaryVesselExterior=false, palette?:SourcePalette, additionsOnly=false) {
     this.visibility = isVisible;
     this.tractsShown = tractsShown;
     if(this.ordinaryVesselExterior!==ordinaryVesselExterior){
@@ -4405,7 +4446,11 @@ export class OperativeSourceScene {
       this.updateVesselLumens(this.removedSourceCells);
       this.syncVacatedVesselEstimates();
     }
-    for (const piece of this.pieces) {
+    let start=additionsOnly?this.pieces.length:0;
+    while(start&&!this.styled.has(this.pieces[start-1]))start--;
+    for(let i=start;i<this.pieces.length;i++){
+      const piece=this.pieces[i];
+      this.styled.add(piece);
       apply(piece.mesh, piece.layer, piece.kind);
       const material = piece.mesh.material as THREE.MeshStandardMaterial;
       const kind = piece.mesh.userData.vesselKind as keyof typeof SOURCE_VESSEL_COLORS | undefined;
@@ -4424,8 +4469,13 @@ export class OperativeSourceScene {
       const mesh = o as THREE.Mesh;
       if (mesh.isMesh) (mesh.material as THREE.Material).clippingPlanes = planes;
     });
-    this.refreshVisibility();
+    this.addedPieces=false;
+    // update() just established visibility for every new piece using
+    // the same layer settings. Settings changes take the full pass.
+    if(!additionsOnly)this.refreshVisibility();
   }
+
+  get sharedPia(){return this.pialMesh?.userData.sharedPialBoundary===true;}
 
   private refreshVisibility() {
     const state = new Map<THREE.Mesh, boolean>();
@@ -4601,7 +4651,8 @@ export class OperativeSourceScene {
   dispose() {
     this.heat.set(null);
     this.stopPialWorker();
-    const materials = new Set<THREE.Material>();
+    const materials = new Set<THREE.Material>(this.lumenMaterials?.values());
+    this.lumenMaterials=undefined;
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();

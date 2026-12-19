@@ -15,10 +15,20 @@ type Cell={shift:Point3;residual:Point3;ambiguous:boolean;vesselRegion?:number};
 // One reusable residual workspace per source. The identity token never
 // points back to a view. Sampling an older field after a newer one simply
 // invalidates this lookup and recomputes from that field's immutable rows.
+// A native press often changes every displacement while keeping exactly
+// the same active cells. Only their sorted ids, never the values, determine
+// the touched buckets and the eight corner addresses of a resting vertex.
+interface RestLayout {
+  ids:Int32Array;shape:Shape3;bounds:THREE.Box3;buckets:Set<number>;
+  bindings?:WeakMap<THREE.BufferGeometry,Map<number,Int32Array>>;
+  slots?:Map<number,number>;
+}
 class RestWorkspace {
+  layout?:RestLayout;
   token?:object;
   readonly cells=new Map<number,Cell>();
   readonly pool:Cell[]=[];
+  readonly resolved:Array<Cell|undefined>=[];
 }
 const workspaces=new WeakMap<Uint16Array,RestWorkspace>();
 const guards=new WeakMap<Uint16Array,{shape:string;labels:string;fixed:Map<number,number[]|null>}>();
@@ -68,6 +78,9 @@ export class AcceptedSurfaceMotion {
   private hasRest?:(id:number)=>boolean;
   private resolveRest?:(id:number)=>Cell|undefined;
   private restRows=0;
+  private layout?:RestLayout;
+  private resolved?:Array<Cell|undefined>;
+  private activate?:()=>void;
   get rowCount(){return this.resolveRest?this.restRows:this.cells.size;}
   get nativeRest(){return !!this.resolveRest;}
   private cell(id:number){return this.resolveRest?this.resolveRest(id):this.cells.get(id);}
@@ -130,9 +143,15 @@ export class AcceptedSurfaceMotion {
           const d=rows?.[id];
           return !!(d&&owner[id]&&!cleared.has(id)&&(d[0]||d[1]||d[2]));
         };
+        const activate=this.activate=()=>{
+          if(workspace.token===token)return;
+          workspace.cells.clear();
+          workspace.resolved.length=0;
+          workspace.token=token;
+        };
         this.resolveRest=id=>{
           const {cells,pool}=workspace;
-          if(workspace.token!==token){cells.clear();workspace.token=token;}
+          activate();
           const hit=cells.get(id);
           if(hit)return hit;
           const delta=rows?.[id];
@@ -142,20 +161,39 @@ export class AcceptedSurfaceMotion {
           cells.set(id,cell);
           return cell;
         };
-        const keys=displacementKeys(rows);
+        const keys=displacementKeys(rows),prior=workspace.layout;
+        // Filter first. A deletion, a guarded-out owner, a zero row or a
+        // different active key invalidates the address table. Never hash.
+        let ids=prior&&prior.shape.every((v,i)=>v===shape[i])?prior.ids:undefined;
+        let next:Int32Array|undefined;
         for(let i=0;i<keys.length;i++){
-          const id=keys[i],delta=rows![id];
-          if(!owner[id]||cleared.has(id)||!(delta[0]||delta[1]||delta[2]))continue;
+          const id=keys[i];
+          if(!this.hasRest(id))continue;
+          if(!next&&ids?.[this.restRows]!==id){
+            next=new Int32Array(keys.length);
+            if(ids)next.set(ids.subarray(0,this.restRows));
+          }
+          if(next)next[this.restRows]=id;
           this.restRows++;
+        }
+        if(prior&&!next&&ids?.length===this.restRows){
+          this.bounds.copy(prior.bounds);
+          this.buckets=prior.buckets;
+          this.layout=prior;
+          this.resolved=workspace.resolved;
+          return;
+        }
+        ids=(next??ids??new Int32Array()).subarray(0,this.restRows);
+        for(const id of ids){
           const x=Math.floor(id/(ny*nz)),y=Math.floor(id/nz)%ny,z=id%nz;
           this.bounds.expandByPoint(vector.set(x,y,z));
-          // Duplicate corners in the same bucket have identical support.
           for(let a=Math.floor((x-1)/bucketSize);a<=Math.floor((x+1)/bucketSize);a++)
             for(let b=Math.floor((y-1)/bucketSize);b<=Math.floor((y+1)/bucketSize);b++)
               for(let c=Math.floor((z-1)/bucketSize);c<=Math.floor((z+1)/bucketSize);c++)
                 this.buckets.add(bucket(a*bucketSize,b*bucketSize,c*bucketSize,shape));
         }
         this.bounds.expandByScalar(1);
+        workspace.layout={ids,shape,bounds:this.bounds.clone(),buckets:this.buckets};
         return;
       }
       for(const key in view.deformation){
@@ -211,9 +249,34 @@ export class AcceptedSurfaceMotion {
     }
     this.bounds.expandByScalar(this.hasRasterTransport?2:1);
   }
+  /** Only materialise the binding on a second use of this support.
+   * Row zero means stationary. Corner order is the interpolator's order. */
+  restCorners(geometry:THREE.BufferGeometry,key:number,vertices:number[],base:Attribute){
+    const layout=this.layout;
+    if(!layout)return;
+    this.activate!();
+    const bindings=layout.bindings??=new WeakMap();
+    let blocks=bindings.get(geometry);
+    if(!blocks)bindings.set(geometry,blocks=new Map());
+    const prior=blocks.get(key);
+    if(prior)return prior;
+    if(!layout.slots){
+      const slots=layout.slots=new Map<number,number>();
+      layout.ids.forEach((id,i)=>slots.set(id,i+1));
+    }
+    const [nx,ny,nz]=this.shape,corners=new Int32Array(vertices.length*8);
+    let offset=0;
+    for(const i of vertices){
+      const x=Math.floor(base.getX(i)),y=Math.floor(base.getY(i)),z=Math.floor(base.getZ(i));
+      for(let a=x;a<=x+1;a++)for(let b=y;b<=y+1;b++)for(let c=z;c<=z+1;c++)
+        corners[offset++]=a<0||a>=nx||b<0||b>=ny||c<0||c>=nz?0:layout.slots.get((a*ny+b)*nz+c)??0;
+    }
+    blocks.set(key,corners);
+    return corners;
+  }
   /** Allocation-free version of the same C1 stencil for an unmoved
    * raster. All reverse mappings are identity and only residuals vary. */
-  sampleRest(p:Point3,mask:Uint8Array,out:Point3,g:Float64Array,onlyUnknown=false){
+  sampleRest(p:Point3,mask:Uint8Array,out:Point3,g:Float64Array,onlyUnknown=false,corners?:Int32Array,start=0){
     const x=p[0],y=p[1],z=p[2],ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
     const tx=x-ix,ty=y-iy,tz=z-iz;
     const hx=tx*tx*(3-2*tx),hy=ty*ty*(3-2*ty),hz=tz*tz*(3-2*tz);
@@ -237,7 +300,9 @@ export class AcceptedSurfaceMotion {
         continue;
       }
       if(onlyUnknown&&affected)continue;
-      const cell=this.cell(id);if(!cell)continue;
+      const slot=corners?corners[start+4*a+2*b+c]-1:-1;
+      const cell=corners?(slot<0?undefined:this.resolved![slot]??=this.cell(id)):this.cell(id);
+      if(!cell)continue;
       affected=true;
       if(onlyUnknown)continue;
       for(let j=0;j<3;j++){
@@ -382,6 +447,7 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
     for(const key of field.buckets){
       const vertices:number[]|undefined=state.buckets.get(key);
       if(!vertices)continue;
+      const corners=direct&&moveGeometry?field.restCorners(geometry,key,vertices,base):undefined;
       for(let row=0;row<vertices.length;row++){
         const i=vertices[row];
         if(known?.[i]===1)continue;
@@ -390,7 +456,7 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
           known[i]=field.knownAtRest(p[0],p[1],p[2],mask)?1:2;
           if(known[i]===1)continue;
         }
-        if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient,field.nativeRest&&!moveGeometry);
+        if(direct)scratch.ambiguous=field.sampleRest(p,mask,scratch.shift,scratch.gradient,field.nativeRest&&!moveGeometry,corners,row*8);
         const {shift,gradient:g,sourceShift,ambiguous}=direct?scratch:field.sample(p,mask,registered,vesselRegion);
         // No raster shift is possible in the native rest path. Avoid callbacks on
         // each vertex, including the many registered vertices that are stationary.

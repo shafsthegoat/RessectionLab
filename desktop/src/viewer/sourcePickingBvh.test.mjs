@@ -7,11 +7,11 @@ import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import * as THREE from 'three';
 
-let server,cache,SourcePickingBvh,nativeProbeHits,buildSourcePickingBvh;
+let server,cache,SourcePickingBvh,nativeProbeHits,markSheetProbeEdits,buildSourcePickingBvh;
 before(async()=>{
   cache=await fs.mkdtemp(path.join(os.tmpdir(),'source-bvh-'));
   server=await createServer({root:fileURLToPath(new URL('../../',import.meta.url)),cacheDir:cache,logLevel:'error',optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
-  ({SourcePickingBvh,nativeProbeHits}=await server.ssrLoadModule('/src/viewer/sourcePickingBvh.ts'));
+  ({SourcePickingBvh,nativeProbeHits,markSheetProbeEdits}=await server.ssrLoadModule('/src/viewer/sourcePickingBvh.ts'));
   ({buildSourcePickingBvh}=await server.ssrLoadModule('/src/viewer/sourcePickingBvhBuild.ts'));
 });
 after(async()=>{await server?.close();if(cache)await fs.rm(cache,{recursive:true,force:true});});
@@ -236,4 +236,31 @@ test('native depth queries preserve clipped source hits through a pending BVH an
   assert.equal(calls,2);
   assert.equal(owner.stats().ordinaryRaycasts,2);
   owner.dispose();g.dispose();m.material.dispose();
+});
+
+test('a depth probe refits the union of moved sheet runs, with a full fallback on missed versions',async()=>{
+  const {vertexFaceAdjacency}=await server.ssrLoadModule('/src/viewer/incrementalVertexUpdate.ts');
+  const geometry=new THREE.PlaneGeometry(10,10,80,80);
+  const position=geometry.attributes.position;
+  const adjacency=vertexFaceAdjacency(geometry.index.array,position.count);
+  const mesh=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+  const check=()=>{
+    for(const x of [-24,-3,3,24]){
+      const ray=new THREE.Raycaster(new THREE.Vector3(x,.01,10),new THREE.Vector3(0,0,-1));
+      const simple=hits=>hits.map(h=>[h.faceIndex,h.point.toArray(),h.distance]);
+      const expected=simple(ray.intersectObject(mesh));
+      assert.ok(expected.length);
+      assert.deepEqual(simple(nativeProbeHits(ray,[mesh])),expected);
+    }
+  };
+  geometry.userData.nativePoseVersion=0;
+  nativeProbeHits(new THREE.Raycaster(),[mesh]);
+  const move=(row,x,notify=true)=>{
+    position.setX(row,x);geometry.computeBoundingSphere();
+    geometry.userData.nativePoseVersion++;
+    if(notify)markSheetProbeEdits(geometry,adjacency,[row]);
+  };
+  move(40*81,-35);move(40*81+80,35);check();
+  move(40*81,-40,false);move(40*81+80,40);check();
+  geometry.dispose();mesh.material.dispose();
 });

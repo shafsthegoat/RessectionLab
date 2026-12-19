@@ -60,3 +60,24 @@ test('the resident pia target follows packets by one merge and reports exactly t
   assert.deepEqual([...step([5, 7], [], [])], [5, 7]);
   assert.deepEqual([...target], [...rest]);
 });
+
+test('native atlas normals retain face order and reuse the visited set across moving and restored rows',()=>{
+  const {points,indices}=grid(46),g=new THREE.BufferGeometry();
+  const normals=new Float32Array(points.length);
+  updateIndexedVertexNormals(points,indices,normals);
+  g.setAttribute('position',new THREE.BufferAttribute(points.slice(),3));
+  g.setAttribute('normal',new THREE.BufferAttribute(normals.slice(),3));
+  g.setAttribute('nativeLookup',new THREE.BufferAttribute(new Float32Array(points.length),3));
+  g.setIndex(new THREE.BufferAttribute(indices,1));
+  const adjacency=vertexFaceAdjacency(indices,points.length/3);
+  for(const movement of [.01,-.3,.4,0]){
+    const next=points.slice(),changed=[300,1,45,46,47,0];
+    for(const v of changed)next[3*v+2]+=movement;
+    const result=applyMovedVertices(g,next,changed,adjacency);
+    updateIndexedVertexNormals(next,indices,normals);
+    assert.deepEqual(g.attributes.normal.array,normals);
+    assert.equal(result.normalVertices.length,new Set(result.normalVertices).size);
+    assert.equal(g.attributes.normal.version,0);
+  }
+  assert.equal(g.userData.nativePoseVersion,4);
+});

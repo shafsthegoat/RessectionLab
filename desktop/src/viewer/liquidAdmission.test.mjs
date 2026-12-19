@@ -352,3 +352,18 @@ test('native wet coats keep the shader and geometry across floor changes and rel
   assert.equal(disposed,1);
   assert.equal(releases,1);
 });
+
+test('native level admission follows the body record independently of pose and resets',()=>{
+  const resources=new SurgicalFieldResources();
+  const view={...lawTwo(4,[Number(id(3,4,5))]),nativeWorldV1:{},episodeDisplay:{episodeId:'e'}};
+  resources.update(view);
+  const posed=resources.update({...view,stateId:'pose',deformation:{128:[0,0,.2]}});
+  assert.equal(resources.work.levelUpdates,1);
+  assert.equal(posed.group.userData.fieldSummary.stateId,'pose');
+  resources.update({...view,fluidBodiesV2:{...view.fluidBodiesV2}});
+  assert.equal(resources.work.levelUpdates,2);
+  resources.clear();
+  resources.update(view);
+  assert.equal(resources.work.levelUpdates,3);
+  resources.dispose();
+});

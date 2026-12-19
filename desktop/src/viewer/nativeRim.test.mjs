@@ -504,3 +504,18 @@ test('a cut crossing a native block face gives identical position and normal bit
   }
   assert.ok(compared>100);
 });
+
+test('native sheet rebinding reads changed values and notices reused packet buffers',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {vertexFaceAdjacency}=await import('./incrementalVertexUpdate.ts');
+  const adjacency=vertexFaceAdjacency(pial.triangles,pial.positions.length/3);
+  const make=()=>new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],{},()=>true);
+  const motion=make(),hidden=Uint32Array.of(12);
+  const packet={indices:Uint32Array.of(40,2100),positions:Float32Array.of(1,2,3,4,5,6)};
+  const draw=m=>m.sheet(pial.positions,pial.triangles,adjacency,hidden,packet);
+  assert.deepEqual(draw(motion),draw(make()));
+  packet.positions[5]=8;
+  assert.deepEqual(draw(motion),draw(make()));
+  packet.indices[1]=2101;
+  assert.deepEqual(draw(motion),draw(make()));
+});

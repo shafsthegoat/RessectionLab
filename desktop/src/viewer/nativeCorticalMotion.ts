@@ -274,25 +274,41 @@ export class NativeCorticalMotion {
       for(let a=0;a<3;a++)out[3*v+a]=p[3*i+a]+d.getComponent(a);
     });
   }
+  private sheetBinding?:{hidden:Uint32Array;packet:Uint32Array;indices:Uint32Array;source:Int32Array;weight:Float64Array};
   /** Replace the packet in and around the opening, including vertices
    * with no packet row. Taper back to the original surface over six rings. */
   sheet(rest:Float32Array,triangles:Uint32Array,adjacency:VertexAdjacency,hidden:Uint32Array,
     packet?:{indices:Uint32Array;positions:Float32Array}|null){
     this.source={rest,triangles};
-    const rings=neighbours(hidden,triangles,adjacency),rows=new Map<number,number>();
-    packet?.indices.forEach((id,i)=>rows.set(id,i));
-    for(const id of rings.keys())if(!rows.has(id))rows.set(id,-1);
-    const indices=Uint32Array.from(rows.keys()).sort(),positions=new Float32Array(3*indices.length);
+    let binding=this.sheetBinding;
+    const ids=packet?.indices;
+    // A packet may reuse its typed buffer. Compare to our private copy
+    // before reusing the weld neighbourhood and its packet addresses.
+    if(!binding||binding.hidden!==hidden||binding.packet.length!==(ids?.length??0)||
+      ids?.some((v,i)=>v!==binding!.packet[i])){
+      const rings=neighbours(hidden,triangles,adjacency),rows=new Map<number,number>();
+      ids?.forEach((id,i)=>rows.set(id,i));
+      for(const id of rings.keys())if(!rows.has(id))rows.set(id,-1);
+      const indices=Uint32Array.from(rows.keys()).sort(),source=new Int32Array(indices.length),weight=new Float64Array(indices.length);
+      indices.forEach((id,i)=>{
+        source[i]=rows.get(id)!;
+        const ring=rings.get(id);
+        if(ring===undefined){weight[i]=-1;return;}
+        const t=Math.max(0,(ring-6)/7);
+        weight[i]=t*t*(3-2*t);
+      });
+      binding=this.sheetBinding={hidden,packet:ids?.slice()??new Uint32Array(),indices,source,weight};
+    }
+    const {indices,source,weight}=binding,positions=new Float32Array(3*indices.length);
     const offset=new Vector3();
     indices.forEach((id,i)=>{
-      const ring=rings.get(id),j=rows.get(id)!;
-      if(ring===undefined){
+      const w=weight[i],j=source[i];
+      if(w<0){
         for(let a=0;a<3;a++)positions[3*i+a]=packet!.positions[3*j+a];
         return;
       }
       const at=3*id;
       this.sample(rest[at],rest[at+1],rest[at+2],offset);
-      const t=Math.max(0,(ring-6)/7),w=t*t*(3-2*t);
       for(let a=0;a<3;a++){
         const target=j<0?rest[at+a]:packet!.positions[3*j+a];
         positions[3*i+a]=(rest[at+a]+offset.getComponent(a))*(1-w)+target*w;

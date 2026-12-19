@@ -173,10 +173,12 @@ test('native sparse residuals preserve positions, cofactors and registered signa
   for(let i=0;i<owner.length;i++)mask[i]=Number(i%4===0);
   for(let x=-.5;x<=11.5;x+=.5)for(let y=0;y<=11;y+=.75)points.push([x,y,4.25]);
   const cases=[false,true].flatMap(registered=>[false,true].map(move=>({registered,move,slow:geometry(points),fast:geometry(points)})));
-  for(const centre of [4,5,8,11,0,null]){
+  let magnitude=.1;
+  for(const centre of [4,4,4,5,5,8,11,0,null]){
+    magnitude+=.01;
     const rows={};
     if(centre!==null)for(let x=Math.max(0,centre-1);x<=Math.min(11,centre+1);x++)
-      for(let y=0;y<=11;y++)rows[id(x,y,4)]=y===1?[0,0,0]:y===2?[3,0,0]:[.1,.15,x/25];
+      for(let y=0;y<=11;y++)rows[id(x,y,4)]=y===1?[0,0,0]:y===2?[3,0,0]:[magnitude,.15,x/25];
     const input=view(rows);
     if(centre===5)input.removed=[id(4,4,4)];
     const keys=Int32Array.from([...Object.keys(rows),12345]);
@@ -210,4 +212,23 @@ test('sampling older native motion after another view never reuses its residual 
   applyAcceptedSurfaceMotion(g,null,mask,true,true);
   assert.deepEqual([...g.attributes.position.array],[...point,1,2,3]);
   assert.deepEqual(g.attributes.position.updateRanges,[{start:0,count:3}]);
+});
+
+test('returning to an older native stencil restores its own guarded values after slot reuse',()=>{
+  const owner=storage(Uint16Array).fill(1),mask=storage(Uint8Array).fill(1);
+  const g=geometry([[4,4,4],[4.5,4.5,4.5],[5,5,5]]);
+  const make=(x,extra)=>new AcceptedSurfaceMotion({...view({
+    [id(4,4,4)]:[x,.1,.15],...(extra?{[id(5,5,5)]:[.1,x,.2]}:{})
+  }),nativeWorldV1:{}},owner);
+  const draw=field=>{
+    applyAcceptedSurfaceMotion(g,field,mask,true,true);
+    return Object.values(g.attributes).map(a=>a.array.slice());
+  };
+  draw(make(.1,true));
+  const older=make(.2,true),expected=draw(older);
+  assert.notDeepEqual(draw(make(.3,true)),expected);
+  assert.deepEqual(draw(older),expected);
+  draw(make(.1,false));
+  draw(make(.2,false));
+  assert.deepEqual(draw(older),expected);
 });

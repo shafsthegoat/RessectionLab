@@ -50,6 +50,10 @@ function addRuns(attribute: THREE.BufferAttribute, runs: Array<[number, number]>
   attribute.needsUpdate = true;
 }
 
+// Native sheet rows go straight to the displacement texture. The upload
+// consumes vertex ids in any order, unlike sorted GL attribute ranges.
+const normalFlags=new WeakMap<VertexAdjacency,Uint8Array>();
+
 /** Write `next` into the resident position attribute at `candidates` (vertex indices that may have moved) and
  * update the normals of the affected faces. Returns the changed and renormalised vertex counts, or null when the
  * inputs do not match (the caller then does the full update). */
@@ -72,13 +76,23 @@ export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32
   else for (let v = 0, n = next.length / 3; v < n; v++) visit(v);
   if (!changed.length) return {changed: 0, renormalised: 0, changedVertices: changed};
   changed.sort((a, b) => a - b);
-  const affected = new Set<number>();
-  for (const v of changed) for (let k = adjacency.offsets[v]; k < adjacency.offsets[v + 1]; k++) {
-    const f = 3 * adjacency.faces[k];
-    affected.add(indices[f]); affected.add(indices[f + 1]); affected.add(indices[f + 2]);
+  const native=geometry.hasAttribute('nativeLookup');
+  let flags=native?normalFlags.get(adjacency):undefined;
+  if(native&&!flags)normalFlags.set(adjacency,flags=new Uint8Array(position.count));
+  const affected=native?undefined:new Set<number>();
+  const vertices:number[]=[];
+  for(const v of changed)for(let k=adjacency.offsets[v];k<adjacency.offsets[v+1];k++){
+    const f=3*adjacency.faces[k];
+    for(let j=f;j<f+3;j++){
+      const id=indices[j];
+      if(!flags)affected!.add(id);
+      else if(!flags[id]){vertices.push(id);flags[id]=1;}
+    }
   }
-  const vertices = [...affected].sort((a, b) => a - b), sum = new Float32Array(3);
+  if(affected){for(const v of affected)vertices.push(v);vertices.sort((a,b)=>a-b);}
+  const sum=new Float32Array(3);
   for (const v of vertices) {
+    if(flags)flags[v]=0;
     sum[0] = sum[1] = sum[2] = 0;
     for (let k = adjacency.offsets[v]; k < adjacency.offsets[v + 1]; k++) {
       const f = 3 * adjacency.faces[k];
@@ -90,7 +104,7 @@ export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32
     const x = sum[0], y = sum[1], z = sum[2], inverseLength = 1 / (Math.sqrt(x * x + y * y + z * z) || 1), i = 3 * v;
     normals[i] = x * inverseLength; normals[i + 1] = y * inverseLength; normals[i + 2] = z * inverseLength;
   }
-  if(geometry.hasAttribute('nativeLookup')){
+  if(native){
     geometry.userData.nativePoseVersion=(geometry.userData.nativePoseVersion??0)+1;
   }else{
     addRuns(position, updateRuns(changed));

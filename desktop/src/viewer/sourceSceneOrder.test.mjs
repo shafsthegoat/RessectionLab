@@ -142,3 +142,23 @@ test('illustrative relief follows the verified pial rest coordinates and the acc
     scene.dispose();legacy.dispose();wet.dispose();
   }
 });
+
+test('native source styling only reuses the same scene, layer settings, clipping and accepted pial binding',()=>{
+  const seen=[];
+  const scene={sharedPia:true,appearance(...args){seen.push(args.at(-1));}};
+  const view={nativeWorldV1:{},episodeDisplay:{episodeId:'session'}};
+  const r=Object.assign(Object.create(VolumeRenderer.prototype),{workspaceSettings:{operativeView:'surgeon',microscope:{}},
+    volume:{compartments:[]},sourceScene:scene,extraClipPlanes:[],surgicalInteraction:{view},appearanceSignature:'a'});
+  const update=()=>r.applySourceAppearance(true);
+  update();
+  r.surgicalInteraction.view={...view,stateId:'pose'};
+  r.workspaceSettings={...r.workspaceSettings};
+  update();
+  r.visibilitySignature='hidden';update();
+  r.appearanceSignature='b';update();
+  scene.sharedPia=false;update();
+  r.extraClipPlanes=[new THREE.Plane()];update();
+  update();
+  r.surgicalInteraction.preview=view;update();
+  assert.deepEqual(seen,[false,true,false,false,false,false,true,false]);
+});

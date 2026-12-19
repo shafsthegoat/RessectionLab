@@ -12603,3 +12603,46 @@ cost because the field of view culls most vessels.
 | A9, 1440 | 2.32 → 1.96 / 945 | 217 | 189 | 222 |
 | Before A9, 1050 | 3.22 → 3.05 / 937 | 212 | 185 | 215 |
 | A9, 1050 | 2.12 → 2.33 / 945 | 212 | 185 | 215 |
+
+**Two passes on steady work.** The first makes source appearance,
+visibility, owner binding, camera fit, level uniforms and sheet ray
+bounds follow changes to their inputs. Fixed roots stop forcing a
+world-matrix multiply down the source tree. Native sheet normals
+still sum triangles in face order. The depth cue and cursor use
+the same accelerated ray path. The existing 140 ms cue interval,
+motion-triggered probes and all draw passes remain. The first
+native fence poll is at 10 ms, then retries as before. Only a
+successful WebGL poll completes a frame.
+
+The second shares identical vessel materials without changing per-path
+visibility or picking. It precomputes interpolation weights when the
+same active displacement cells recur, with exact id and shape checks.
+Every draw still visits visible geometry and sets per-object transforms.
+See the [invalidation rules](../desktop/src/viewer/README.md).
+Same steady runs as above. Script is ms per completed frame, viewer
+install and native probe are p95 ms per call.
+
+| Pass | State | Load / swap MiB | Script | Frame callback | Viewer install | Probe | Draws | Materials |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| pre | idle | 2.39 → 2.18 / 945 | 6.09 | 3.08 | 1.4 | 2.4 | 388 | 1091 |
+| pre | free | 2.18 → 1.95 / 945 | 6.35 | 3.12 | 1.3 | 2.6 | 408 | 1091 |
+| pre | press | 3.91 → 3.25 / 945 | 13.62 | 3.31 | 8.5 | 7.2 | 514 | 1091 |
+| first | idle | 2.24 → 2.04 / 937 | 4.66 | 2.82 | 0.5 | 1.9 | 388 | 1091 |
+| first | free | 2.04 → 1.72 / 937 | 5.06 | 3.03 | 0.5 | 1.8 | 408 | 1091 |
+| first | press | 1.72 → 2.11 / 937 | 10.39 | 3.26 | 5.9 | 3.2 | 514 | 1091 |
+| second | idle | 2.89 → 2.14 / 897 | 4.07 | 2.26 | 0.5 | 2.1 | 388 | 123 |
+| second | free | 2.14 → 1.45 / 897 | 4.37 | 2.33 | 0.4 | 1.9 | 408 | 123 |
+| second | press | 1.45 → 1.94 / 897 | 16.48 | 2.87 | 12.6 | 3.1 | 514 | 123 |
+
+The 4 / 4 / 8 ms targets remain **FAIL** after two attempts.
+Pressure regressed on the second attempt. The bound-weight sampler
+alone took 7.52 ms self per frame, compared with 1.52 ms for the
+first pass's sampler. The checked-in combination keeps shared
+materials and the first pass's much smaller table of corner
+**addresses** only.
+A different approach would be to drive accepted surface motion from
+a resident field rather than resample every affected vertex on the CPU.
+Batching vessel draws would also need a depth-order comparison.
+
+Focused viewer tests and type check passed for both experiments
+(71 tests, 2.27 → 2.24 / 937, then 103, 2.45 → 2.89 / 897).

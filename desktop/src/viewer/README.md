@@ -1955,3 +1955,39 @@ The same renderer installs each interaction, returns install credit
 and reports the exact view to the display ticket. A panel render
 reads the latest accepted view. The anatomy subtree is memoised by
 scene regions, evidence, visibility, settings and setters.
+
+**Steady native frames (A10).** The [profile](../../../docs/rehearsal-performance.md#sixteen-milliseconds-of-scripting-per-frame-a10-december-18)
+separates pose, free motion and pressure. Source meshes already have
+fixed affine transforms. The two fixed scene roots no longer force
+all descendants to multiply their matrices on every native draw.
+The lamp fit follows the camera, light, opening and cavity bounds.
+[Styling](sourceSceneOrder.test.mjs) visits newly appended source pieces
+when settings, binding and clipping match. An exposure change still
+revisits visibility. Identical [vessel materials](sourceSurfaces.test.mjs)
+share one instance per layer, tissue and side for the native episode.
+Each path keeps its draw, visibility, source cells and ray target.
+Replacing one path leaves the shared material alive. Returning to a
+Python scene restores individual materials. A posed wet floor can change independently of
+the [level record](liquidAdmission.test.mjs).
+
+[Accepted motion](acceptedSurfaceMotion.ts) compares the active
+cell ids exactly after removal and ownership filtering. Repeated
+support reuses the eight addresses at each vertex, resolving the
+current displacements and rigid guard again. The sheet keeps the
+packet row numbers and interpolation weights for its current hidden
+faces, comparing ids to a private copy before reuse. The displacement
+texture can accept normal rows in any order. Each vertex still sums
+its faces in ascending order. The [normal](incrementalVertexUpdate.test.mjs)
+and [rest](acceptedSurfaceMotion.test.mjs) tests compare against fresh
+computations and include returns to earlier fields.
+
+The depth cue still samples at 140 ms and on the first accepted
+off-screen motion. [Native rays](sourcePickingBvh.ts) use the same
+broad phase for the cursor and the tool. A resident sheet marks
+the union of affected 96-triangle runs across pose updates using
+its existing vertex-to-face adjacency. Hidden faces collapse in
+place, so pristine adjacency covers every drawable face. An index
+edit, missed version or full replacement invalidates the boxes.
+[Probe tests](sourcePickingBvh.test.mjs) compare all ordered hits
+against Three, including clipped geometry and multiple poses between
+queries. Fence timestamps still come from successful WebGL polls.

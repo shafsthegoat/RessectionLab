@@ -2054,6 +2054,9 @@ export const nativeResetBands=new WeakSet<MaterialBoundaryView>();
 export const nativeBandEdits=new WeakMap<MaterialBoundaryView,{base:string;rows:number;set:MaterialBoundaryRow[];drop:number[]}>();
 export const hasBandRows=(field?:MaterialBoundaryView|null)=>!!field&&(nativeBandEdits.get(field)?.rows??field.rows.length)>0;
 
+// Native episode packets own immutable rows. Validate the unedited
+// start once per packet, even when the pose arrives 40 times a second.
+const validatedNativeRows=new WeakMap<MaterialBoundaryView,MaterialBoundaryRow[]>();
 /** Decode and check a view field; null when it is absent or not a known law. */
 export function materialBoundaryOf(view: unknown): MaterialBoundaryView | null {
   const field = (view as {materialBoundaryV1?: MaterialBoundaryView} | null)?.materialBoundaryV1;
@@ -2063,6 +2066,8 @@ export function materialBoundaryOf(view: unknown): MaterialBoundaryView | null {
     if(field.materialBoundary!==POLYTOPE_LAW||field.labelBoundary?.law!=='label-net-v1'||
       !field.rows.every(row=>Array.isArray(row)&&row.length===6&&labelBoundaryRow(row)))return null;
   }else if(field.labelBoundary||field.schema!==MATERIAL_BOUNDARY_VIEW_SCHEMAS[field.materialBoundary]||
-    (!nativeBandEdits.has(field)&&field.rows.some(labelBoundaryRow)))return null;
+    (!nativeBandEdits.has(field)&&validatedNativeRows.get(field)!==field.rows&&field.rows.some(labelBoundaryRow)))return null;
+  if(!labelNet&&field.nativeCutFront&&!nativeBandEdits.has(field)&&(view as {nativeWorldV1?:unknown}).nativeWorldV1)
+    validatedNativeRows.set(field,field.rows);
   return field;
 }
