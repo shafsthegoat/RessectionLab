@@ -7674,6 +7674,278 @@ On the same 772 unheld edited cuts without installation, total CG time was 6,495
 The remaining costs include repeated clearance probes within each sweep and V-cycles on changing
 pressure sets. Replay excludes desktop contention; the live rate and tick gates remain FAIL.
 
+##### Over-budget ticks, S11 (December 18)
+
+**Solver revision 3 stays opt-in.** The [qualification and decision](simulator-qualification.md#s11-solver-qualification-december-18)
+fail even though the recorded steps converge. On the hard recording the cut
+trajectory diverges and penetration increases. B1 also fails. The timing tables
+measure the cost of these different trajectories. They cannot establish a speedup
+at equivalent accuracy.
+
+**Sources and implementation.** S11 follows the dynamic tangent (5), free motion and
+contact correction (10–14), preconditioner (16–18) and approximate compliance
+(19–21 and Algorithm 1) in [Courtecuisse et al., Medical Image Analysis, 2014](https://pmc.ncbi.nlm.nih.gov/articles/PMC6485523/).
+Here the unknown is displacement. Form the existing corotated, linear Hex8
+effective tangent A including mass/dt², damping, the effective Prony stiffness
+and bilateral springs. Eliminate prescribed degrees of freedom. Factor a previous
+A as LLᵀ and use forward and backward substitution as the preconditioner for CG
+on today's operator. `soft_factor.cpp` recursively separates each connected lattice
+component along its longest axis, eliminates the interior of each side, then
+eliminates the shared separator. It retains dense Cholesky panels. The CPU path
+uses the unwarped factor. There is no GPU solve or explicit inverse.
+
+[SOFA's asynchronous solver](https://sofa-framework.github.io/doc/components/linearsolver/direct/asyncsparseldlsolver/)
+and its [implementation](https://github.com/sofa-framework/sofa/blob/master/Sofa/Component/LinearSolver/Direct/src/sofa/component/linearsolver/direct/AsyncSparseLDLSolver.inl)
+informed the separation of assembly, background factorization, exchange and
+structure reset. In S11 each region numbers committed dynamic solves from zero.
+On the first linear round of steps 0, 8, 16, … an async job takes an immutable
+copy. At steps 4, 12, 20, … the solve must use that factor, waiting if necessary.
+The previous factor remains live until exchange. The first four steps use
+multigrid. Idle time, static settlement and provisional layer solves do not
+advance the schedule. Pending and live tangent block values, fixed masks and
+phase enter Soft archive 14. Restore rebuilds the graph from the ordered pieces
+and relaunches the required jobs. Readiness, wait times and thread count never
+enter the state.
+
+An edit to the region's pieces, sub-cell occupancy, anchors or fixed mask
+invalidates both inputs. Cancel and join any pending build and restart at step
+zero with full multigrid on the changed region. An unchanged install preserves
+the schedule. This implements the fallback option for cuts. Section 6's local
+low-rank update remains untested. A nonpositive pivot, a front wider than
+8,192 or panels exceeding 1 GiB per factor also select multigrid. These guards
+leave the active domain intact. [StiffGIPC](https://kemenghuang.github.io/img/stiff_gipc.pdf)
+§4 and supplementary §2 describe connectivity-aware multilevel Schwarz.
+The factor already respects the separated pieces. No Schwarz hierarchy or
+partitioner was added.
+
+**Contact and acceptance.** Solve A u_free = b with the available factor.
+J maps nodal displacement to the normal gaps of the existing embedded tool,
+hold and anatomy rows, including layer rows on the committed solve. Use the
+archived displacement to reconstruct near contact on the new candidates.
+Include active rows and those at gap ≤ 0.0001 mm, retaining additions throughout
+the solve. There is no cross-tick dependence on a cache of row indices.
+Compute Z = L⁻¹Jᵀ through reached panels, omit unreachable degrees of freedom
+in W = ZᵀZ, and set M = W + K⁻¹ for the existing positive row stiffnesses K.
+With q = g₀ + J u_free, seek λ ≥ 0 and s = q + Mλ ≥ 0 with λᵀs = 0.
+Projected Gauss–Seidel updates λᵢ ← max(0, λᵢ − sᵢ/Mᵢᵢ) in row order until
+maxᵢ Mᵢᵢ |Δλᵢ| ≤ tolerance or 64 predictor sweeps. Apply L⁻ᵀZ Δλ. On another
+projection subtract the prior reaction's compliance from the gap first.
+
+The predictor cannot accept the step. For active rows S solve the **current**
+(A + JₛᵀKₛJₛ) u = b − JₛᵀKₛg₀ₛ with preconditioner
+L⁻ᵀ(I − Zₛ Mₛₛ⁻¹ Zₛᵀ)L⁻¹. Reapply the current operator and check the worst
+component's relative residual on free degrees of freedom against 10⁻⁸.
+Check the signs on **all** candidates. An outside violation enlarges the set
+and repeats projection. Inside it, wrong signs select the next semismooth
+active set directly and require another current solve. This uses the active-set
+idea in [Kratos contact](https://github.com/KratosMultiphysics/Kratos/tree/master/applications/ContactStructuralMechanicsApplication)
+with the existing gap derivative. It does not implement mortar integration.
+The reported complementarity defect is the largest positive active gap or
+negated inactive gap, in mm, with the existing floating-fragment roundoff
+exception. The force remains −k min(g,0). Tangential, attachment and tool laws
+retain their previous meaning.
+
+Without a usable factor, with floating modes, after a failed free solve or when
+n(d + 2n) exceeds 2²⁶ doubles for n rows and d degrees of freedom, use the full
+primal row loop. The scratch check is on this estimate alone.
+Exhaustion of the existing round or CG limits remains flagged. The old path
+is selectable via `RESECTIONLAB_REFERENCE_PATHS=soft-contact-rounds`.
+[IPC Toolkit distance routines](https://github.com/ipc-sim/ipc-toolkit/tree/main/src/ipc/distance)
+provided the independent point–edge convention for the translated coupon test.
+No external code, headers, numerical library or runtime dependency were added
+to the final solver. In particular SOFA's LGPL code was only read.
+
+**Two attempts.** With system dense kernels and repeated stale projection
+(build `383c6018`), the app window disagreed on restore at tick 4331 (load
+3.22 → 1.97). On the hard replay the altered worker order changed the digest
+and 11 region reports failed convergence, reaching the 24-round limit (load
+3.41). Repeated triangular operations also differed in low bits. The second
+attempt uses fixed-order tile reductions and the current sign correction above.
+It restored agreement. The remaining failures below are the stopping point.
+
+**Reproduction.** Select `soft.solverRevision=3` in the native scene or
+`RESECTIONLAB_NATIVE_SOFT_SOLVER=3` at episode creation, linear regions only.
+`world.set_solver_revision(3)` pairs Soft 14 with Contact 5. The default stays 1.
+Use `scripts/native_tick_trace.py RUN --replay --law-override solver-3 --out R.json`
+on the recorded start, retaining the clock even when resumed. Establish
+`expected-solver-3.json` with `--rebaseline REASON` separately from the original.
+Omit the override for the original. Time `--repeat 3` separately from
+`--audit-penetration`. For the audit enable `RESECTIONLAB_REFERENCE_PATHS=soft-audit-residual`
+to reapply the original operator as well. All heavy jobs used
+`scripts/dev_job.py run --kind replay --wait` on the M2 Pro. The local evidence
+is under `testcases/outputs/sandbox-20261214/s11/`. `bench.sh` drives the
+six `lead/clean2/recordings/full*` episodes. `accuracy.py` runs both worlds
+in lockstep and `audit-table.py` checks both endpoints against the separate
+audits. Matching native builds `e7e94641` and `9ec37d3c` span a shared change
+to wall publication. The solver is identical. No stale-source bypass was used.
+All loads are one-minute averages, either start → end or the replay report's sample.
+
+**Accuracy before timing.** Use S8's 10⁻⁵ mm nodal and 10⁻⁶ N force bands.
+Maxima are over every tick. Compare displacement vectors in lattice order.
+When the lattices differ, only unique common sites can be paired. The resulting
+maximum is a lower bound. Hand force is the norm of the difference between
+soft reaction vectors. For diagnosis also compare equal-length arrays of row
+forces by index and sums of scalar row forces per region. Changed contacts can
+invalidate index correspondence and the scalar sum is not a resultant.
+
+| Episode | Load | Max Δu mm | Max Δhand N | Δrow / Δsum N | Region steps with different lattices / row counts |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `4c1647b9` | 1.63–3.59 | 3.3135 | 10.842 | 0.20129 / 222.93 | 2735 / 2048 |
+| `02d3d177` | 1.41–3.49 | 7.9406e-05 | 1.7287e-09 | 9.7348e-10 / 1.4633e-09 | 0 / 0 |
+| `cea67453` | 4.00–4.07 | 2.8982e-05 | 2.0312e-09 | 4.8537e-10 / 2.2686e-09 | 0 / 0 |
+| `afa3872c` | 3.05–4.31 | 1.3309e-06 | 3.6832e-10 | 1.5455e-10 / 1.1812e-10 | 0 / 0 |
+| `bda8d72f` | 3.97–4.98 | 5.4043e-05 | 1.2144e-09 | 5.1902e-10 / 1.7996e-09 | 0 / 0 |
+| `94347450` | 2.14–2.53 | 8.3417e-08 | 1.5458e-11 | 2.1044e-11 / 6.8561e-11 | 0 / 0 |
+
+At load 1.63 → 3.59 the hard episode's maximum hand difference occurs at tick
+4631 and displacement at 4632. Only two episodes pass both bands. All region
+reports in the six pairs are converged. The soft overlap audit measures
+retained samples after motion, independently of contact-plane complementarity.
+
+| Episode | Solver | Load | Unconverged ticks | True residual, accepted / all | Sign defect mm, accepted / all | Worst soft / stiff overlap mm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `4c1647b9` | 1 | 3.63 | 0 | 9.9994e-09 / 9.9994e-09 | 0 / 0 | 0.5067279 / 0.1638637 |
+| `4c1647b9` | 3 | 2.92 | 0 | 9.9992e-09 / 9.9992e-09 | 0 / 0 | 0.5368061 / 0.1638637 |
+| `02d3d177` | 1 | 4.09 | 0 | 9.9999e-09 / 9.9999e-09 | 0 / 0 | 0.0385271 / 0.0472309 |
+| `02d3d177` | 3 | 3.71 | 0 | 9.9999e-09 / 9.9999e-09 | 0 / 0 | 0.0385271 / 0.0472309 |
+| `cea67453` | 1 | 2.72 | 0 | 9.9996e-09 / 9.9996e-09 | 0 / 0 | 0.0385286 / 0.0499606 |
+| `cea67453` | 3 | 4.55 | 0 | 9.9983e-09 / 9.9983e-09 | 0 / 0 | 0.0385286 / 0.0499606 |
+| `afa3872c` | 1 | 3.65 | 0 | 9.9998e-09 / 9.9998e-09 | 0 / 0 | 0.0385152 / 0.0499998 |
+| `afa3872c` | 3 | 3.18 | 0 | 9.9992e-09 / 9.9992e-09 | 0 / 0 | 0.0385152 / 0.0499998 |
+| `bda8d72f` | 1 | 3.64 | 0 | 9.9997e-09 / 9.9997e-09 | 0 / 0 | 0.0385046 / 0.0499899 |
+| `bda8d72f` | 3 | 3.14 | 0 | 9.9986e-09 / 9.9986e-09 | 0 / 0 | 0.0385046 / 0.0499899 |
+| `94347450` | 1 | 2.65 | 0 | 9.9948e-09 / 9.9948e-09 | 0 / 0 | 0.0345502 / 0.0312356 |
+| `94347450` | 3 | 2.16 | 0 | 9.9999e-09 / 9.9999e-09 | 0 / 0 | 0.0345502 / 0.0312356 |
+
+**Unpaced whole ticks.** Build `9ec37d3c`, four workers, three runs each.
+Use the median of each statistic over runs. As in S9, schedule tick i from
+zero at max(25i ms, previous finish), add its measured duration, and count
+finishes in each trailing 10 s window ending at a finish. The minimum count
+divided by ten models the paced rate. The replay itself never sleeps or drops
+a step. `tables.py` uses S9's classifier and window function. Counts are
+per tick over all regions. Rounds count current primal round attempts,
+CG sums component iterations including free motion, dual counts constraint
+passes including sign corrections, and PGS counts predictor sweeps.
+
+| Episode | Solver | Load | Ticks | p50 / p95 / max ms | Over 25 ms | Mean rounds / CG / dual / PGS | Worst ticks/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `4c1647b9` | 1 | 3.47 | 6,313 | 3.61 / 43.56 / 201.25 | 794 | 1.59 / 37.90 / 0.00 / 0.00 | 9.0 |
+| `4c1647b9` | 3 | 3.06 | 6,313 | 4.61 / 61.85 / 4098.36 | 1,055 | 1.34 / 31.03 / 0.69 / 16.53 | 0.3 |
+| `02d3d177` | 1 | 3.58 | 4,546 | 4.04 / 22.41 / 51.50 | 141 | 1.35 / 27.68 / 0.00 / 0.00 | 39.4 |
+| `02d3d177` | 3 | 5.55 | 4,546 | 5.89 / 29.77 / 266.37 | 473 | 1.35 / 25.19 / 0.49 / 13.39 | 25.3 |
+| `cea67453` | 1 | 3.72 | 4,469 | 2.68 / 21.77 / 73.07 | 143 | 1.25 / 28.01 / 0.00 / 0.00 | 39.3 |
+| `cea67453` | 3 | 4.08 | 4,469 | 2.84 / 29.39 / 197.70 | 329 | 1.24 / 25.62 / 0.53 / 18.87 | 36.7 |
+| `afa3872c` | 1 | 3.62 | 8,227 | 2.17 / 19.75 / 59.61 | 245 | 1.08 / 22.83 / 0.00 / 0.00 | 36.3 |
+| `afa3872c` | 3 | 2.96 | 8,227 | 1.73 / 29.70 / 162.02 | 504 | 0.97 / 11.60 / 0.17 / 2.81 | 9.7 |
+| `bda8d72f` | 1 | 3.27 | 7,194 | 2.68 / 19.82 / 58.04 | 157 | 1.13 / 20.63 / 0.00 / 0.00 | 39.5 |
+| `bda8d72f` | 3 | 3.00 | 7,194 | 2.71 / 29.74 / 188.49 | 747 | 1.09 / 16.50 / 0.06 / 1.82 | 36.4 |
+| `94347450` | 1 | 2.86 | 937 | 1.47 / 6.37 / 23.67 | 0 | 0.65 / 12.67 / 0.00 / 0.00 | 40.0 |
+| `94347450` | 3 | 2.56 | 937 | 0.87 / 7.55 / 23.89 | 0 | 0.64 / 7.44 / 0.23 / 1.23 | 40.0 |
+
+**Per solve.** Divide summed component iterations by round attempts plus
+one free solve per region step using the dual. This includes early restarts.
+The last column restricts both numerator and denominator to dual region steps.
+A lower count can still be slower because of factor traffic and dense work.
+
+| Episode | Load 1 / 3 | CG per solve 1 / 3 | CG per solve 3, dual steps |
+| --- | --- | ---: | ---: |
+| `4c1647b9` | 3.47 / 3.06 | 23.85 / 15.88 | 10.76 |
+| `02d3d177` | 3.58 / 5.55 | 20.51 / 14.04 | 7.25 |
+| `cea67453` | 3.72 / 4.08 | 22.42 / 14.79 | 6.26 |
+| `afa3872c` | 3.62 / 2.96 | 21.12 / 11.30 | 4.36 |
+| `bda8d72f` | 3.27 / 3.00 | 18.19 / 14.43 | 7.92 |
+| `94347450` | 2.86 / 2.56 | 19.59 / 8.58 | 4.66 |
+
+**Where time went.** Entries are ticks / over 25 ms / summed excess ms /
+p95 ms. Loads span the episode samples in the headings. Classify installs
+first, then split cuts by topology change. The four “All” rows include installs
+and overlap the main table. The changed trajectories alter class membership.
+Medians of pooled counts need not sum across rows.
+
+| Situation | Solver 1, load 2.86–3.72 | Solver 3, load 2.56–5.55 |
+| --- | ---: | ---: |
+| hold/cut edit | 905 / 482 / 10,529 / 89.89 | 850 / 601 / 15,750 / 82.25 |
+| hold/cut stable | 300 / 79 / 1,578 / 53.73 | 303 / 109 / 3,685 / 50.76 |
+| hold/free | 2,350 / 50 / 592 / 19.26 | 2,352 / 98 / 1,195 / 23.06 |
+| hold/indent | 1,490 / 259 / 5,547 / 41.62 | 1,550 / 613 / 119,706 / 262.35 |
+| hold/irrigate | 109 / 0 / 0 / 11.58 | 114 / 46 / 555 / 36.01 |
+| hold/still | 1,845 / 5 / 25 / 17.66 | 1,844 / 11 / 42 / 20.25 |
+| install | 325 / 159 / 4,767 / 97.33 | 311 / 154 / 4,705 / 97.31 |
+| none/cut edit | 1,414 / 339 / 2,346 / 35.80 | 1,414 / 724 / 9,630 / 62.19 |
+| none/cut stable | 316 / 20 / 95 / 26.36 | 316 / 42 / 878 / 43.51 |
+| none/free | 6,112 / 32 / 144 / 6.40 | 6,112 / 112 / 4,562 / 6.43 |
+| none/indent | 3,476 / 25 / 117 / 12.02 | 3,475 / 139 / 3,017 / 22.85 |
+| none/irrigate | 124 / 0 / 0 / 2.60 | 124 / 0 / 0 / 6.15 |
+| none/still | 12,920 / 32 / 113 / 3.66 | 12,921 / 459 / 6,419 / 18.37 |
+| total | 31,686 / 1,479 / 25,863 / 24.32 | 31,686 / 3,112 / 170,066 / 34.19 |
+| All hold/cut +edit | 961 / 538 / 12,900 / 97.96 | 889 / 640 / 17,719 / 93.45 |
+| All hold/cut -edit | 300 / 79 / 1,578 / 53.73 | 303 / 109 / 3,685 / 50.76 |
+| All hold/indent +edit | 346 / 102 / 2,953 / 75.22 | 372 / 174 / 7,499 / 100.15 |
+| All hold/indent -edit | 1,168 / 179 / 3,360 / 34.77 | 1,206 / 471 / 113,141 / 706.02 |
+
+**Factor and contact work, solver 3.** Factor time is elapsed helper work
+observed on swap or cancellation, summed per reporting region step. A job
+still pending at the end has no completion time. This work can overlap ticks.
+Wait counts are ticks with at least one unfinished job at join, including
+discard. Wait duration sums those joins. Compliance time includes building
+columns and the dense matrix, projection and active preconditioning setup.
+Rows and sweeps are p50 / p95 / max of the largest selected set and total
+sweeps per region step with a constraint pass. Repeats count region steps
+needing more than one pass. Time statistics and waits are medians of three.
+Peak live MiB sums reported panel entries and indices across touched regions
+in a tick. This excludes sleeping regions, pending factors, tangent copies,
+fronts and contact scratch.
+
+| Episode | Load | Launch / discard | Factor p50 / p95 ms | Σ factor / compliance ms | Wait ticks / Σ ms | Peak live MiB | Dual steps / repeats | Rows | Sweeps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `4c1647b9` | 3.06 | 1115 / 596 | 24.36 / 140.81 | 45,112 / 49,231 | 474 / 6066.1 | 53.2 | 3885 / 259 | 3 / 67 / 1408 | 21 / 64 / 256 |
+| `02d3d177` | 5.55 | 1094 / 714 | 19.83 / 46.45 | 22,240 / 7,746 | 626 / 2694.8 | 26.4 | 2025 / 133 | 43 / 56 / 380 | 28 / 64 / 128 |
+| `cea67453` | 4.08 | 957 / 624 | 16.75 / 43.50 | 18,257 / 3,335 | 568 / 2450.2 | 22.7 | 2209 / 73 | 16 / 24 / 463 | 41 / 64 / 128 |
+| `afa3872c` | 2.96 | 1184 / 633 | 25.63 / 39.06 | 24,773 / 16,320 | 795 / 6205.5 | 19.3 | 458 / 278 | 267 / 486 / 486 | 64 / 64 / 128 |
+| `bda8d72f` | 3.00 | 1341 / 757 | 30.79 / 41.59 | 35,960 / 820 | 1135 / 13885.7 | 23.7 | 377 / 32 | 22 / 56 / 100 | 29 / 64 / 145 |
+| `94347450` | 2.56 | 80 / 13 | 2.78 / 13.44 | 509 / 84 | 3 / 0.6 | 5.6 | 210 / 2 | 1 / 3 / 25 | 2 / 11 / 119 |
+
+Peak replay RSS across the timed jobs was 1,060.9 MiB for solver 3 on
+`4c1647b9` (load 3.06) and 764.1 MiB for 1 on `afa3872c` (3.62).
+The 8 GiB whole-app limit remains unmeasured here.
+
+**Hard interval.** For ticks 4300–4800 (loads 3.47 / 3.06), brain took
+1,848 → 1,455 rounds and 33,170 → 44,287 component iterations over 501 steps.
+Only 228 steps used the dual, with 321 passes. On those steps the free solve
+took 25 iterations at the median and 361 at maximum. The mean correction
+took 35.77 iterations. The under-ten target fails here. Dura went from 2,075
+rounds over 215 steps to 1,203 over 210, with 304 passes on 126 dual steps.
+At tick 4717 the original brain needed six 3-iteration predictors followed by
+69, 57, 36 and 37 iterations. The changed trajectory used a primal 3 and 24.
+Dura at that tick took 8 free and 2 correction iterations on 120 selected rows.
+
+The worst tick in all three solver-3 runs was **4820**, a held indentation.
+In the representative run (load 3.06) dura had 33 tool and 2,048 anatomy rows.
+The selected set reached 1,408 rows. One free solve took 12 iterations,
+64 sweeps predicted pressure and eight corrections took 5, 5, 4, 4, 4, 3, 4
+and 2 iterations. Compliance alone took 3,967.1 ms of 4,098.4 ms with zero
+factor wait. The repeated dense construction dominates this stall. Faster
+factorization alone cannot meet the gate. The next comparisons worth isolating
+are a fixed-trajectory cut and blade audit, reuse of reached columns and
+principal submatrices during sign changes, and the paper's local topology
+update and rotation warping. A different contact discretization such as mortar
+would need its own physical validation. No further tuning or default change
+was made.
+
+**Replay identities.** Each of the three endpoints matched its own expected
+digest. All six original expectations were left intact. Each revision 3 run
+also matched the reverse-order two-worker replay with midpoint restore.
+The two right columns give full SHA-256 values.
+
+| Episode | Load 1 / 3 | Original | Separate solver-3 expectation |
+| --- | --- | --- | --- |
+| `4c1647b9` | 3.47 / 3.06 | `93f1938e8ba7f29100bd2dc36eb643122e5591ac7ebc584576947ababc235756` | `5caa40144287440f57fb5b95133615ffd4a3b063837b7db6a91fd6baee22b505` |
+| `02d3d177` | 3.58 / 5.55 | `1e624a95ac47c8861fa4b5c9fb29a65f08460eea793c8ba786b2c793e9085378` | `3ce967f15506e8eeddb4b6a3f81ad562bb09de9e9520e6641fad449f763766fd` |
+| `cea67453` | 3.72 / 4.08 | `1f0512dce9a7129230459a45dd807380621756152739d4c4cffa65adbcc1543e` | `1724a0640b2ef146e47d886a432aaeb923daffa01d1f743577c74a16c70620e7` |
+| `afa3872c` | 3.62 / 2.96 | `c2a73c18a9fb9a969cb0e1b8a33b47bd771122146cc57bb9eb091d148cf68481` | `0ab0ac237711ad5be1e48730f7dadf18a9407707bfbc8ecdc1de121ab06c4346` |
+| `bda8d72f` | 3.27 / 3.00 | `3b1edce23661638714451bc9cb2b27ffb26bb2c97d065be03fb48d444c14452e` | `4d85c965459cb83563ebee7251e8d831cff5de4ccede4d99c9881bb649c50c53` |
+| `94347450` | 2.86 / 2.56 | `c7b0d883a4bf9c6ab773213d186faa3ec995c1bc68013d6a167bb1a1224002e8` | `42fca1c9a4e47e5d251567def674d555782198fa33fd3dec7a3de4c525a6ebd2` |
+
 ##### Over-budget ticks, S10 (December 16)
 
 **Which rows change.** Before changing contact, a scratch copy of the native build

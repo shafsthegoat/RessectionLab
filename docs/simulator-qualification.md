@@ -967,6 +967,95 @@ baseline was changed by Q2. These builds predate the F4 displacement work.
 - t1440-b `107b093b5d113c35317d60c8c3da3dd4ef78e6eb56301311b0c2d54d8af096fa`
 - t1050-b `eeacca305d12bf030527fadee8b1a5545e6caddb659c1d067fad40d646763c91`
 
+#### S11 solver qualification (December 18)
+
+**Decision — keep solver revision 1.** [S11](rehearsal-performance.md#over-budget-ticks-s11-december-18)
+introduces a separate linear solver revision, with the same material and contact
+surfaces. Its deterministic replay and small algebraic residuals coexist with
+a changed cut trajectory, increased penetration and a failed blade bridge.
+This disqualifies revision 3 independently of timing.
+
+Run `scripts/physics_reference.py --solver-revision 3` for output under
+`solver-3/`. Run with 1 for the paired original. Both used build `9ec37d3c`
+with the frozen surfaces. B1, B2 and IND ran in full. A1d, A2b and A5 use the
+abbreviated `--fast` diagnostic protocol. One A5 run remained incomplete.
+The local receipts and paired test driver are in `testcases/outputs/sandbox-20261214/s11/`.
+
+**Indentation.** Each entry applies to both solvers at the displayed precision.
+Signed force errors are percentages against `2aE*d` for the flat punch and
+`(4/3)E*√R d³ᐟ²` for the Hertz sphere, with `E*` the effective modulus.
+Both settle all 18 runs. Loads were 2.49 → 2.49 for 1 and 3.15 → 2.15 for 3.
+The gate requires ≤5% force change at each halving.
+
+| Tool and depth mm | Error at 2 / 1 / 0.5 mm, % | Absolute change on each halving, % | Error and change vs 1 | Refinement |
+| --- | ---: | ---: | --- | --- |
+| Flat 0.25 | +19.445 / +4.268 / −2.423 | 12.671 / 6.400 | equal | FAIL / FAIL |
+| Flat 0.5 | +16.683 / +0.776 / −6.484 | 13.596 / 7.186 | equal | FAIL / FAIL |
+| Flat 1 | +10.908 / −6.842 / −15.166 | 15.965 / 8.915 | equal | FAIL / FAIL |
+| Sphere 0.25 | +12.226 / +8.798 / −3.583 | 3.052 / 11.369 | equal | PASS / FAIL |
+| Sphere 0.5 | +3.073 / +4.310 / −14.382 | 1.198 / 17.899 | equal | PASS / FAIL |
+| Sphere 1 | −2.106 / −16.367 / −29.696 | 14.545 / 15.917 | equal | FAIL / FAIL |
+
+**Gate decisions.** Loads give one-minute start → end values, paired run
+samples or ranges across episodes. The [per-episode tables](rehearsal-performance.md#over-budget-ticks-s11-december-18)
+include the loads for every trajectory, penetration audit and speed comparison.
+
+| Check | Revision 1 | Revision 3 | Comparison and gate | Load 1 / 3 |
+| --- | --- | --- | --- | --- |
+| Nodal difference ≤10⁻⁵ mm | baseline | 3.3135 mm on common sites, 2/6 inside | worse, FAIL | paired 1.63 → 3.59 at maximum |
+| Hand reaction difference ≤10⁻⁶ N | baseline | 10.842 N, 5/6 inside | worse, FAIL | paired 1.63 → 3.59 at maximum |
+| Unconverged ticks, true relative residual, wrong-side gap on recordings | 0, ≤10⁻⁸, 0 mm | 0, ≤10⁻⁸, 0 mm | equal at gate, PASS | 2.65–4.09 / 2.16–4.55 |
+| Worst retained soft overlap ≤0.1 mm | 0.5067279 mm | 0.5368061 mm | worse, both FAIL | 3.63 / 2.92 |
+| Worst stiff overlap ≤0.1 mm | 0.1638637 mm | 0.1638637 mm | equal, both FAIL | 3.63 / 2.92 |
+| IND worst change | 17.899% | 17.899% | equal, both FAIL | 2.49 / 3.15 → 2.15 |
+| A1d peak, unconverged ticks | 3.065 mN, 243/420 | 3.022 mN, 251/420 | more failures, both invalid, NOT MEASURED | 3.59 → 2.27 / 2.71 → 2.62 |
+| A2b 27G / 25G peaks, unconverged ticks | 2.85661 / 20.87365 N, 0 / 14 | 2.85661 / 20.87364 N, 0 / 14 | equal counts, insufficient tip evidence, NOT MEASURED | 2.38 → 2.45 / 3.65 → 2.13 |
+| A5 stack | 4.057 mm, 166/380 unconverged, zero interface load | incomplete | no comparison, NOT MEASURED | 2.53 → 2.42 / 3.64 → 1.16 |
+| B1 prescribed cuts and blade | PASS | blade FAIL | worse, FAIL | 3.11 → 2.39 / 4.09 → 3.00 |
+| B2 drawn / wedge | PASS / FAIL | PASS / FAIL | equal, wedge non-gating | 3.11 → 2.39 / 4.09 → 3.00 |
+| Retractor load after relaxation, 2% | 18.18179835 mN | 18.18179806 mN | equal within band, PASS | 4.09 both |
+| Resultant, moment and point–edge overlap | PASS | PASS | equal, PASS | 2.65 → 1.63 both |
+| Worker and task order | identical | identical | equal, PASS in tests below | 2.65 → 1.63 both |
+| Every-boundary restore and discarded tick | identical | identical | equal, PASS in three windows | 2.65 → 1.63 both |
+| Focused tests | normal suite green | six forced-run failures | worse, FAIL | 2.65 → 1.63 / 1.75 → 1.41 |
+| Episode p95 ≤25 ms | 5/6 inside, worst 43.56 ms | 1/6 inside, worst 61.85 ms | worse, FAIL | worst 3.47 / 3.06 |
+| Worst modeled 10 s window ≥39.6 ticks/s | 1/6 inside, minimum 9.0 | 1/6 inside, minimum 0.3 | worse, FAIL | minima 3.47 / 3.06 |
+| Whole app ≤8 GiB | replay RSS peak 764.1 MiB | replay RSS peak 1,060.9 MiB | replay higher, app NOT MEASURED | peaks 3.62 / 3.06 |
+
+A5 revision 3 last reported tick 80 at 519.7 s and had not reached tick 120
+of 380 after 3,059 s (load 3.64 → 1.16). The run was stopped at that point
+to stay within the time box. The B1 prescribed control reads 3.6 → 1.8 N
+and 6.07 × 10⁻¹¹% transmission from step three on both solvers (loads
+3.11 → 2.39 / 4.09 → 3.00). The blade assertion fails under 3, so the case
+is invalid despite those values. The 5 mm side press in `hold.py` after
+1 s relaxation held for 20 s without yield or failed ticks on either solver.
+Minimum displacement was 4.98928 mm and peak-to-peak load variation
+0.000280% / 0.000267% (load 4.09 both).
+
+**Checks.** The seven-file contact, soft, cutting, grasp, gravity, reference
+and world suite passed 241 tests with six skips (load 2.65 → 1.63).
+The translated sphere coupon compares nodal and hand force and moment at
+10⁻¹² and reconstructs the shortest point–segment distance independently.
+The schedule coupon compares 1–4 workers, alternating task order, restore
+and rollback for 18 solved steps. A cut with a pending factor splits 16
+elements and checks the restart. A deliberately omitted row tests enlargement.
+The recording tests compare snapshot bytes after every step with and without
+restore and with a discarded tick, over boundaries 320–420, 4330–4360 and
+3925–3965. This coverage is windowed. Separately, each complete solver-3
+replay compares four workers with reversed order on two and a midpoint restore.
+
+`suite.sh opt` ran the six subsystem files with the environment override and
+`revtest.py` selecting 3 for synthetic linear worlds. Explicit factor tests keep
+their own selections. The twelve recording cases had already run in the regular
+suite. **211 passed, six skipped, twelve deselected, six failed** (load 1.75 → 1.41).
+The prepared press differed from a full solve by 2.693 × 10⁻⁵ against
+1.0015 × 10⁻⁵ at step 49. The warm-start median was 2.05011836 × 10⁻⁵ against
+2.05011776 × 10⁻⁵. The first B1 blade cut left 2.69397 N against 1.8 ± 0.018 N.
+Three scalp incisions violated the 0.05 mm pass-to-pass depth allowance.
+At 2.79 N/mm the depths were 4.68 → 4.08 → 6.77 mm at 0° (load 1.70) and
+3.43 → 1.93 → 5.76 mm at 60° (2.70). At 17 N/mm they were
+2.92 → 2.71 → 5.77 mm at 120° (2.82). The assertions and thresholds stand.
+
 #### S10 contact qualification (December 16)
 
 **Decision — keep revision 4 opt-in.** The mesh can carry a patch force with the correct
