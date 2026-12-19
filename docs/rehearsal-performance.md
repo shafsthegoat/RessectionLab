@@ -12681,3 +12681,63 @@ candidate region to pair loops and compare rows. The reader still
 materializes all 93,673 vertices to keep held results immutable. The
 offline worker stayed just under 20 ms p95 without getting faster.
 The earlier 7× figure was from particular live windows.
+
+**Live cost of rim slots.** Two recording-off 120 s diagnostics used
+a,b,e,f,g with CDP sampling and an extra worker-side reader for the
+A9 change counter. Timing of the worker core excludes that counter,
+delivery includes it. The ratio compares actual payload writes against
+new tuples. Candidate tuples are listed separately. The two extra
+writes at 1050 reflect the stricter word comparison. Times are
+indicative. The ordinary uninstrumented runs are the gate.
+
+| Run | Load / swap MiB | Candidate rim vertices | Vertex writes / changed | Triangle writes / changed | Core p95 ms | Worst fenced 10 s / start | Script ms/frame there |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: |
+| 1440 | 2.52 → 2.50 / 889 | 555020 | 81783 / 81783 | 105255 / 105255 | 36.1 | 28.9 fps / 110 s | 30.05 |
+| 1050 | 2.57 → 2.99 / 889 | 597467 | 83858 / 83856 | 109626 / 109626 | 35.3 | 34.0 fps / 100 s | 25.67 |
+
+In those two windows the largest exclusive costs were Three's VAO
+attribute checks (2.82 / 2.77 ms per frame), accepted rest sampling
+(1.77 / 1.04), cortical motion sampling (1.37 / 1.16) and wet-floor
+cell queries (1.28 / 1.38). Native ray p95 was 11.1 / 11.2 ms per
+query, install p95 36.5 / 30.0 ms. Live worker p95 **FAIL**.
+An option is to keep even the candidate rows in independent tile
+storage, so a change to the vote pairing loops need only revisit
+changed positions and frontier edges. The ordered digest would still
+have to match after re-indexing.
+
+**Install credit.** Repeated the A6 comparison at 1440 × 900,
+steps a–e, 76 s requested, recording off. Values are p50/p95 ms.
+Both tables share the indicated loads and swap. The first groups
+publication to credit arrival by the sent unit's payload. Band
+includes a wall change or applied band build. Pose includes empty
+fields and units with only deformation, sheet or rigid-body fields.
+Worker is build time for applied bands. The last column times receipt
+to the publisher's next mailbox drain. The second table uses A4's
+winning command for each applied input. For a window of width w,
+blocked time ends at credit for send i−w, clamped to zero if that
+credit arrived before the effect tick ended. The normal summarizer's
+immediately preceding send measures this only at width one.
+
+| Run | Load / swap MiB | Sends/s | All | Band | Pose or deformation | Other | Worker | Ack to retirement |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| credit1 | 2.9 → 3.69 / 889 → 889 | 37.0 | 11.7/35.7 | 28.1/88.2 | 6.6/15.7 | 13.9/20.2 | 6.3/27.6 | 11.3/24.5 |
+| credit2 | 3.34 → 3.89 / 889 → 889 | 37.6 | 12.5/70.3 | 47.7/127.2 | 8.0/25.4 | 14.8/28.0 | 6.6/27 | 11.5/24.0 |
+| credit3 | 3.78 → 3.42 / 889 → 889 | 37.9 | 12.1/102.6 | 71.2/164.3 | 7.7/38.3 | 13.8/36.5 | 7/26.4 | 12.0/23.8 |
+
+| Run | Prior band / pose / other | Publication | Blocked | Later field | First visible cut | Move | A8 p95 | Stale | Older wall |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| credit1 | 9 / 6 / 4 | 7.8/55.4 | 4.9/53.1 | 0.0/56.3 | 175.2/974.7 | 54.5/101.4 | 217.8 | 288 of 3784 | 0 of 3773 |
+| credit2 | 10 / 5 / 3 | 1.9/88.3 | 0/86.1 | 250.2/2231.5 | 476.1/2473 | 60.2/88.1 | 222.5 | 591 of 3716 | 0 of 3710 |
+| credit3 | 9 / 7 / 2 | 2.1/78.1 | 0/74.2 | 268.0/3007.4 | 513.8/3130.9 | 58.5/87.8 | 311 | 690 of 3739 | 0 of 3729 |
+
+**Keep one credit at install.** At width one the nine cuts following
+a band spent 33.5/53.1 ms blocked. All six cuts following a pose or
+deformation unit spent zero. At widths two and three the corresponding
+pose p95s were 0.3 and 0 ms. Early acknowledgement of deformation
+cannot remove the observed tail. Greater concurrency increased the
+wait for a settled field and the original stale count. Every wall
+comparison still passes. The base remains the previous ordered send,
+and the viewer still acknowledges only after installing that revision.
+These runs include a loaded hold, with different strokes and different
+delays to the first removal. They do not establish a causal difference
+between individual input latencies.
