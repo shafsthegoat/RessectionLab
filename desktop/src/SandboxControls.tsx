@@ -83,7 +83,7 @@ export function SandboxFault({c,onLeave,onRestartEngine}:{c:SurgicalController;o
 
 /** The Sandbox's own controls: status, Pause/Resume and Reset, Operate/Navigate, the two hands with their tool tray and the
  * steering pad. Everything else the panel shows (exposure label, tool settings, view controls) is the Rehearse panel's own. */
-export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=null}:{world?:SandboxWorldControl|null;c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void;onRestartEngine?:()=>void}) {
+export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEngine,world=null}:{world?:SandboxWorldControl|null;c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void;onRestartEngine?:()=>void}) {
   const sandbox=c.sandbox,view=c.view,status=sandbox.status;
   const [confirming,setConfirming]=useState(false);
   const [,setTick]=useState(0);
@@ -110,7 +110,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       if(pose.loopId!==nativeId)return;
       if(last&&Object.entries(pose.slots).every(([name,h])=>{
         const prev=last?.slots[name];
-        return prev?.instrument===h.instrument&&prev.inserted===h.inserted&&prev.active===h.active;
+        return prev?.instrument===h.instrument&&prev.inserted===h.inserted&&prev.active===h.active&&prev.grip===h.grip;
       }))return;
       last=pose;
       setCardPose(pose);
@@ -230,8 +230,13 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   const unavailable=!c.episodeAvailable
     ?'Live manipulation needs the binary state stream, which this build does not provide.'
     :view.steppingModelV1?.revision!==3?'This prepared start does not declare the persistent episode, so the Sandbox cannot run it.':null;
+  // G closes a retained grasp. A move must not reapply the tray's
+  // unloaded jaw width on its first tick and release the purchase.
+  const grip=(cardPose?.loopId===nativeId?cardPose?.slots[c.slot]?.grip:undefined)??view.episodeDisplay?.hands[c.slot]?.grip;
+  const carrying=sandbox.native&&grip&&view.catalog.some(t=>t.id===mounted&&t.effect==='grasp');
+  const params=carrying?{...trayParams,jawOpeningMm:0}:trayParams;
   const freeContact=view.nativeWorldV1?.bodySoftRevision;
-  const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2?'Experimental tissue loading.':null;
+  const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2||freeContact===3?'Experimental tissue loading.':null;
   const stale=view.episodeDisplay?.stale??[];
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
@@ -266,7 +271,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
-      const holdingOwn=holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
+      const holdingOwn=live?.grip&&keys.take?.type==='grasp'&&!heldWhat(view,slot)?'Jaws gripping':holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
       // An instrument this hand left in the field (native world): it stays a hold; choosing it in the tray takes it back.
       const leftName=c.sandbox.placedInstrument?.(slot),leftTool=view.catalog.find(t=>t.id===leftName)?.name??null;
       const holding=live?.placed?[holdingOwn,`${leftTool??'A placed instrument'} stays in the field holding tissue${leftTool?' · choose it in the tray to take it back':''}`].filter(Boolean).join(' · '):holdingOwn;

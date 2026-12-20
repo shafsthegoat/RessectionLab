@@ -1141,7 +1141,7 @@ def test_a_runner_activates_and_settles_before_its_first_tick():
     assert runner.digest() == unprimed.digest()
 
 
-def _p3b_block(h, rate, *, gravity=0., slope=0., friction=0.):
+def _p3b_block(h, rate, *, gravity=0., slope=0., friction=0., revision=2):
     from test_physics_rigid import sphere
     labels = np.zeros((36, 36, 20), np.uint16)
     labels[2:-2, 2:-2, 2:18] = 1
@@ -1151,7 +1151,7 @@ def _p3b_block(h, rate, *, gravity=0., slope=0., friction=0.):
                               prony=[], cellsPerElement=h, slidingLabels=[], tensileTearStrain=0.)])
     scene = native.Scene(labels, affine, [dict(id=1, material='soft_tissue')], [], MATERIAL, soft, [slope, 0., -gravity])
     w = native.World(scene, rate_hz=rate)
-    w.rigid.set_body_soft_revision(2)  # the coupled law under qualification
+    w.rigid.set_body_soft_revision(revision)  # the coupled law under qualification
     w.contact.set_parameters(dict(autoRegion=False))
     w.soft.set_parameters(dict(maxElements=20000))
     w.soft.declare('brain', [16, 16, 15.875], [8]*3)
@@ -1159,7 +1159,8 @@ def _p3b_block(h, rate, *, gravity=0., slope=0., friction=0.):
     return w
 
 
-def test_p3b_hertz():
+@pytest.mark.parametrize('revision', [2, 3])
+def test_p3b_hertz(revision):
     """Inertia-free elastic half-space E*=E/(1−ν²). d=(15mv²/(16E*√R))^.4 m, T=2.94d/v s, both ±20%.
     Peak and duration change <=5% at dt/2 and h/2. Δp=−ΣF_tissue dt (N s), error <=1% of impulse.
     """
@@ -1167,7 +1168,7 @@ def test_p3b_hertz():
     reference = np.array([d, 2.94*d/.1])
     results = []
     for h, rate in ((2, 5000), (2, 10000), (1, 5000)):
-        w = _p3b_block(h, rate)
+        w = _p3b_block(h, rate, revision=revision)
         peak = impulse = 0.
         for tick in range(1, int(2*rate*reference[1])+1):
             w.tick()
@@ -1184,9 +1185,10 @@ def test_p3b_hertz():
     assert np.max(np.abs(np.array(results[1:])/results[0]-1)) <= .05
 
 
-def test_p3b_rest():
+@pytest.mark.parametrize('revision', [2, 3])
+def test_p3b_rest(revision):
     """Settled contact load = mg (N) within 1%, maximum represented soft overlap <=0.1 mm and velocity <1 mm/s."""
-    w = _p3b_block(2, 200, gravity=G)
+    w = _p3b_block(2, 200, gravity=G, revision=revision)
     for _ in range(200):
         w.tick()
     r = w.rigid.contacts()
@@ -1195,9 +1197,10 @@ def test_p3b_rest():
     assert r['softOverlapMm'] <= .1 and np.linalg.norm(w.rigid.state(1)['velocity']) < 1
 
 
-def test_p3b_auto_region_and_impact_restore():
+@pytest.mark.parametrize('revision', [2, 3])
+def test_p3b_auto_region_and_impact_restore(revision):
     """A weight unsupported by any hand activates its own region. Restore during contact must reproduce every byte."""
-    w = _p3b_block(2, 200, gravity=G)
+    w = _p3b_block(2, 200, gravity=G, revision=revision)
     w.soft.clear_active('brain')
     w.contact.set_parameters(dict(autoRegion=True, regionHalfMm=[8., 8., 8.]))
     w.tick()
@@ -1219,10 +1222,11 @@ def test_p3b_auto_region_and_impact_restore():
     assert w.soft.displacement_at('brain', np.array([[16., 16., 15.875]]))[0, 2] > before
 
 
-def test_p3b_downhill_motion_loads_tissue_tangentially():
+@pytest.mark.parametrize('revision', [2, 3])
+def test_p3b_downhill_motion_loads_tissue_tangentially(revision):
     """At 45 degrees gravity exceeds mu=0.4. Friction transfers downhill momentum while the sphere moves."""
     g = G/np.sqrt(2)
-    w = _p3b_block(2, 500, gravity=g, slope=g, friction=.4)
+    w = _p3b_block(2, 500, gravity=g, slope=g, friction=.4, revision=revision)
     impulse = np.zeros(3)
     for _ in range(15):
         w.tick()
@@ -1230,6 +1234,18 @@ def test_p3b_downhill_motion_loads_tissue_tangentially():
     b = w.rigid.state(1)
     assert b['position'][0] > 16. and impulse[0] > 0.
     np.testing.assert_allclose(b['momentumKgMS']+impulse, .002*.03*np.array([g, 0., -g]), atol=1e-9)
+
+
+def test_guarded_impact_rejects_a_stale_pressure_set_before_commit():
+    """Deliberately fail the contact iteration. Retain backing, apply no unmatched pressure or impulse."""
+    w = _p3b_block(2, 200, gravity=G, revision=3)
+    w.soft.set_parameters(dict(contactRounds=1))
+    w.tick()
+    r = w.rigid.contacts()
+    assert r['rejectedImpacts'] == 1
+    assert w.soft.report('brain')['converged']
+    np.testing.assert_array_equal(r['softLoadN'], [0., 0., 0.])
+    assert w.rigid.state(1)['position'][2] >= 21.-1e-7
 
 
 def test_contact_history_is_per_tick_and_does_not_change_the_solve():

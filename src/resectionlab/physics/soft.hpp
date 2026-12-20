@@ -157,6 +157,9 @@ struct ImpactMetric {
     std::array<std::array<double,6>,6> metric{};
     std::array<double,6> increment{};    // rigid unknown in this solve
     bool projected = false;
+    // Surface samples of each cell represented by this projected patch.
+    // The rigid sweep follows them only after the tissue step commits.
+    std::vector<std::pair<std::int64_t,Vec3>> surface;
 };
 
 struct ContactRow {
@@ -190,6 +193,8 @@ struct ImpactTrace {
     bool projected = false;
     double penalty = 0., massTerm = 0., minGap = 0.;
     Vec3 tissueN{}, bodyN{};
+    Vec3 peakRest{}, peakMoved{};
+    double peakN = 0.;
 };
 struct ContactTrace {
     int full = 0, edits = 0;
@@ -306,7 +311,7 @@ public:
     void declare(int region, Vec3 centre, Vec3 half);
     void clear_active(int region);
     bool follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving,
-                const std::vector<Capsule>& ahead = {}, bool placed = false);
+                const std::vector<Capsule>& ahead = {}, bool placed = false, bool swept = false);
     std::vector<std::int64_t> active(int region) const;
 
     // --- loads and constraints ---

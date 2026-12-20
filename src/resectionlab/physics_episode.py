@@ -348,8 +348,8 @@ BODY_SOFT_ENV = 'RESECTIONLAB_NATIVE_BODY_SOFT'
 
 def _body_soft_revision():
     value = os.environ.get(BODY_SOFT_ENV, '1')
-    if value not in ('1', '2'):
-        raise ValueError(f'{BODY_SOFT_ENV} must be 1 or 2')
+    if value not in ('1', '2', '3'):
+        raise ValueError(f'{BODY_SOFT_ENV} must be 1, 2 or 3')
     return int(value)
 
 

@@ -821,7 +821,9 @@ void Contact::follow(World& world) {
         boxCentre_ = scene_->to_ras(snapped);
         boxDeclared_ = true;
     }
-    if (soft->follow(*world.find<MaterialGrid>(), boxCentre_, params_.regionHalfMm, tools, farthest > 0., ahead, placed || movingBody))
+    const bool swept = movingBody && world.find<Rigid>()->guarded();
+    if (soft->follow(*world.find<MaterialGrid>(), boxCentre_, params_.regionHalfMm, tools, farthest > 0., ahead,
+                     placed || (movingBody && !swept), swept))
         ++timing_.regionDeclares;
 }
 

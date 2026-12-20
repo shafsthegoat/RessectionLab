@@ -19,6 +19,12 @@
 // collider. The default linear Hex8 solve eliminates a six-DOF mass block
 // per body per region. Apply solved normal and Coulomb impulses before
 // drifting at the implicit end velocity. Re-evaluate sleeping support.
+// Experimental 3 admits the first loaded linear region only, rejects
+// unconverged and inverted trials, and keeps continuous collision. A
+// converged patch has backing points half a sub-sample pitch behind
+// its displaced surface centres (ASSUMED). Detached material, explicit
+// and multilayer paths and hand sweeps retain one-way support. This
+// mixed model fails the prepared-head qualification. See the P3b table.
 //
 // TOOLS (P3b, Rigid and Contact archive 7). Each held assembly sweeps the
 // actual tip's translation and rotation from the start of this tick. Impacts
@@ -108,7 +114,10 @@ public:
     std::string name() const override { return "rigid"; }
     std::uint32_t version() const override { return revision_; }
     std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
-    bool coupled() const { return bodySoftRevision_ == 2; }
+    bool coupled() const { return bodySoftRevision_ >= 2; }
+    bool guarded() const { return bodySoftRevision_ == 3; }
+    void reject_impact() { ++rejected_; }
+    int rejected_impacts() const { return rejected_; }
     void set_body_soft_revision(std::uint32_t revision);
     std::string let_go(int slot);
     void before_hands(World&, double) override;
@@ -173,6 +182,7 @@ private:
     std::set<std::uint32_t> loaded_;
     Vec3 softLoad_;
     double softOverlap_ = 0.;
+    int rejected_ = 0;
     std::vector<std::pair<std::uint32_t,Vec3>> checks_;
     struct Origin { std::string instrument; Pose pose; };
     std::array<Origin, 2> previous_, start_;  // start_ is local to this tick
@@ -195,7 +205,16 @@ private:
     struct GridCache : GridCover {
         std::vector<GridCover> recent;
         std::size_t replace = 0;
+        // A displaced shaft often changes only its boxes outside material.
+        using Cell = std::array<std::int64_t,3>;
+        std::map<std::pair<Cell, Cell>, std::vector<std::int64_t>> stations;
+        std::size_t cellCount = 0;
     };
+    struct Surface {
+        std::set<std::int64_t> cells;
+        std::vector<Solid> samples;
+    };
+    std::map<std::uint32_t,Surface> surfaces_;
     std::map<std::uint32_t, GridCache> anatomy_;   // derived, never archived
     std::vector<RigidBody> tools_;                  // this tick's tool obstacles (derived from the hands, never archived)
     std::array<Vec3,2> handImpulse_, handMoment_;

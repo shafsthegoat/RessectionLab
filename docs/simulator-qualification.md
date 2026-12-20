@@ -778,7 +778,7 @@ loaded hold were visible. Black cut margins remain. On a separate
 preserved the final bytes. The most expensive 400 ticks with a released
 instrument took 6.16 s of compute, down from 12.59 s (load 7 to 8).
 
-The coupled block tests declare revision 2 explicitly. The six earlier
+The coupled block tests explicitly declare revisions 2 and 3. The six earlier
 failures and timings below describe that experimental law, selected on
 fresh Sandbox starts by `RESECTIONLAB_NATIVE_BODY_SOFT=2`.
 
@@ -821,6 +821,76 @@ The [trace test](../tests/test_physics_gravity.py) checks unchanged state.
   came from anatomy and none from bodies. Thin stiff layers are costly
   in both cases. This recording has no free-body mass block.
 
+**P3b2 experimental revision 3.** The first attempt left the entire
+undeformed collider behind the pressure solve. That stopped indentation
+(0 vs 0.357 mm) and carried part of the weight (tissue 0.00596 vs
+0.01961 N). The second uses exposed sample centres displaced by Hex8
+with backing points half a sub-sample pitch inside (ASSUMED). For a
+sweep beyond the row margin only the first tangent per solid proposes
+pressure. The first loaded linear region uses the body's inertia once.
+Friction is rechecked against the active pressures. Unconverged or
+inverted impact trials are discarded before commit and counted in
+`rigid.contacts().rejectedImpacts`. Detached cells, unprojected paths,
+hand sweeps and rejected trials use one-way support. Hard and soft
+contact still lack a common impulse solve. The second attempt passes
+the four [block checks](../tests/test_physics_gravity.py) at their
+original tolerances, including the Hertz results in row e below.
+
+Revision 3 **FAIL** on the prepared head. Hidden 40 Hz drops, p95
+tick ms in flight / contact / asleep (25 ms gate). Dashes mean no
+such ticks. Depth is overlap at the last recorded tick, checked against
+deformed active samples and retained material. Motion is displacement
+at the strongest pressure row, including gravity. A gap counts as zero
+depth. Load is the one-minute average at start and end, swap 903 MiB.
+
+| Start and tool | Ticks per phase | p95 ms | End soft / hard mm | Motion mm | Load |
+| --- | --- | --- | --- | --- | --- |
+| Exposed suction | 1 / 1 / 203 | 3.4 / 38.1 / 1.9 | 0 / 0 | 0 | 7.68–7.23 |
+| Exposed forceps | 1 / 1 / 204 | 1.5 / 30.0 / 1.8 | 0 / 0 | 0 | 7.63–7.33 |
+| Exposed drill | 1 / 1 / 204 | 3.5 / 22.1 / 2.4 | 0 / 0 | 0 | 6.86–6.57 |
+| Intact suction | 1 / 22 / 21 | 2.1 / 209 / 187 | 0.125 / 0 | 0.0100 | 9.96–11.97 |
+| Intact forceps | 3 / 4 / 0 | 1007 / 1280 / — | 0 / 0 | 0.00127 | 16.19–14.78 |
+| Intact drill | 3 / 4 / 0 | 962 / 1889 / — | 0 / 0 | 0.00028 | 12.74–11.62 |
+
+Each exposure rejected its pressure trials and slept on fixed support.
+On scalp the suction alternated asleep and awake. The forceps and
+drill slid out of view and were awake at Pause. None demonstrated
+visible deformation and recovery. No broken cortex was visible at
+impact or Pause. All six final snapshots matched at 1, 2, 4 and 6
+workers, including permuted work and restore two ticks after release.
+
+On continuation without input, forceps and drill reached 0.123 and
+0.120 mm soft overlap before falling clear (over 200 mm of travel
+within 32 and 17 ticks). In a separate diagnostic lift from the suction
+snapshot, applying twice its weight against gravity for two ticks
+reduced displacement at a loaded point from 0.000854 to 0.000065 mm.
+On return the rigid collision report reached 0.248 mm depth. This
+does not qualify visible recovery or stable support.
+
+At both revisions 1 and 3 the other forceps picked the released
+forceps up by its shank on the exposed start (181 held ticks, 8.25 mm
+lift, 0.166 N). This requires steering to its **current** position.
+The approach still fails overlap. Placing the second tool produced
+2.818 mm before pickup.
+
+A per-station grid cache cut the same 400 ticks from 6.16 to 3.45 s
+(load 7.33 to 4.65, swap 903 MiB). Final bytes were unchanged. The
+[reference scan](../src/resectionlab/reference_paths.py) is selectable
+with `RESECTIONLAB_REFERENCE_PATHS=rigid-instrument-pairs`.
+Four more hidden 120 s sessions each accepted two releases before Reset
+and a third after the loaded cut. All sustained 40 ticks/s overall
+without growing backlog. The worst active ten seconds **outside** the
+held cut must sustain 39.6. Times below are seconds from session start,
+swap 903 MiB. Gestures and load varied.
+
+| Revision and size | Hz | Tick p95 ms | Held cut s | Worst outside, Hz at s | Load | Window gate |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1, 1440 × 900 | 39.994 | 20.98 | 28.58–36.07 | 39.2 at 15.42 | 6.56–6.02 | FAIL |
+| 1, 1050 × 720 | 40.004 | 20.35 | 28.29–36.19 | 39.6 at 59.23 | 6.21–6.34 | PASS |
+| 3, 1440 × 900 | 40.003 | 23.19 | 28.54–36.51 | 38.5 at 90.64 | 15.24–14.50 | FAIL |
+| 3, 1050 × 720 | 40.012 | 31.22 | 30.84–38.81 | 29.6 at 20.03 | 20.26–12.39 | FAIL |
+
+**Original P3b measurements (coupled revision 2).**
 Frozen separately from A–E in [rigid](../tests/test_physics_rigid.py) and
 [gravity](../tests/test_physics_gravity.py) (`-k p3b`). Parts are additive
 solid envelopes. Alloy assignment, hollow and composite envelopes, overlap,

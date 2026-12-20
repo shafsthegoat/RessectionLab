@@ -1887,7 +1887,7 @@ struct Soft::Impl {
     // seconds about the last iterate, no viscous terms, the equilibrium moduli, components without support held, velocities
     // zero, no Prony update or exposure).
     void step(Region& R, double dt, const SoftParameters& params, Vec3 gravity, bool statics = false, double settleH = 0.,
-              std::vector<double>* trial = nullptr, const std::vector<PointLoad>* reactions = nullptr) {
+              std::vector<double>* trial = nullptr, const std::vector<PointLoad>* reactions = nullptr, bool guarded = false) {
 
         auto& rep = R.report;
         rep = RegionReport();
@@ -2511,7 +2511,27 @@ struct Soft::Impl {
                 // Estimate the Coulomb disk on the normal solution. Reassemble
                 // once with an opposing tangential force at each loaded point,
                 // capped by the impulse that would arrest that point's slip.
-                if (impact && !frictionApplied && !changedSet && round+1 < params.contactRounds) {
+                if (guarded && impact) {
+                    // A changed normal set invalidates its old Coulomb disk.
+                    // Re-evaluate the tangential loads to the solve tolerance
+                    // and never keep a load on a released row.
+                    std::map<std::uint32_t,double> sums;
+                    for (auto& r : R.contacts) if (r.impact && r.pressure > 0.) sums[r.impact->id] += r.pressure;
+                    bool repeat = false;
+                    for (auto& r : R.contacts) if (r.impact) {
+                        const auto next = r.pressure <= 0. ? Vec3{} : changedSet || damped ? r.drag
+                            : (r.pressure*std::min(r.impact->friction,r.stickN/sums.at(r.impact->id)))*r.tangent;
+                        if (norm(next-r.drag) > params.tolerance || (!any_nonzero(next) && any_nonzero(r.drag))) {
+                            repeat = true;
+                            r.drag = next;
+                        }
+                    }
+                    if (repeat) {
+                        frictionApplied = true;
+                        rep.converged = false;
+                        continue;
+                    }
+                } else if (impact && !frictionApplied && !changedSet && round+1 < params.contactRounds) {
                     frictionApplied = true;
                     std::map<std::uint32_t,double> sums;
                     for (const auto& r : R.contacts) if (r.impact) sums[r.impact->id] += r.pressure;
@@ -2670,6 +2690,21 @@ struct Soft::Impl {
             rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap) + (bodyShift.empty() ? 0. : bodyShift[c]));
         }
         if (trial) { *trial = std::move(x); rep.stepMs = now_ms() - tStep; return; }
+        // An impact is provisional until the solve converges without
+        // reversing a material element. No velocity or Prony update yet.
+        if (guarded) {
+            if (!rep.converged) return;
+            for (const auto& piece : R.pieces) {
+                double u[24];
+                gather(R,piece,x,u);
+                for (const auto& grad : R.ref.gauss) {
+                    hex8::M3 f{1.,0.,0.,0.,1.,0.,0.,0.,1.};
+                    for (int c=0; c<8; ++c) for (int i=0; i<3; ++i) for (int j=0; j<3; ++j)
+                        f[3*i+j] += u[3*c+i]*grad[3*c+j];
+                    if (!(hex8::det3(f)>0.)) { rep.converged = false; return; }
+                }
+            }
+        }
         if (!rep.converged) ++R.unconverged;
         // Commit: velocity, memories (with the final linearization), displacement.
         for (std::size_t i = 0; i < 3 * N; ++i) {
@@ -3624,14 +3659,14 @@ void Soft::before_hands(World& world, double dt) {
 }
 
 bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving,
-                  const std::vector<Capsule>& ahead, bool placed) {
+                  const std::vector<Capsule>& ahead, bool placed, bool swept) {
     impl_->maxElements = params_.maxElements;
     bool changed = false;
     for (auto& R : impl_->regions) {
         if (!moving && R.declared && !R.automatic) continue;
         const double start = now_ms();
         // Placement or exchange can jump arbitrarily far and has no previous moving cover.
-        if (placed) R.pending = {};
+        if (placed || swept) R.pending = {};
         const bool initial = !R.automatic || placed;
         if (!initial && R.elements <= params_.maxElements && impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
         if (!R.pending.due) {
@@ -3668,7 +3703,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
             }
             if (old != R.candidates) {
                 changed = true;
-                if (initial || impl_->immediate || R.elements > params_.maxElements) {
+                if (initial || swept || impl_->immediate || R.elements > params_.maxElements) {
                     std::vector<std::int64_t> dirty;
                     std::set_difference(R.candidates.begin(), R.candidates.end(), old.begin(), old.end(), std::back_inserter(dirty));
                     R.added = dirty.size();
@@ -3867,8 +3902,18 @@ void Soft::after_hands(World& world, double dt) {
             const bool weighty = (g.x != 0. || g.y != 0. || g.z != 0.) &&
                                  std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
             if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
-            impl_->step(R, dt, params_, g);
-            impl_->finish_anatomy(R, external);
+            const auto prior = priorRows[&R-impl_->regions.data()];
+            const bool guarded = rigid && rigid->guarded() && prior < external;
+            std::vector<ContactRow> original;
+            if (guarded) original.assign(R.contacts.begin(),R.contacts.begin()+prior);
+            impl_->step(R,dt,params_,g,false,0.,nullptr,nullptr,guarded);
+            if (guarded && !R.report.converged) {
+                rigid->reject_impact();
+                R.contacts = std::move(original);
+                if (weighty && impl_->bears(R)) impl_->anatomy_rows(R,*grid,dt);
+                impl_->step(R,dt,params_,g);
+                impl_->finish_anatomy(R,prior);
+            } else impl_->finish_anatomy(R,external);
             // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
             // or with contact rows acting, which then hold it as long as they come back unchanged (``restHeld``).
             const bool rowsAct = impl_->rowsAct ? unloaded : quiet;
@@ -3909,6 +3954,11 @@ void Soft::after_hands(World& world, double dt) {
                 if (i < R.report.contactForces.size()) {
                     const double pressure = R.report.contactForces[i];
                     if (pressure > 0.) ++t.loaded;
+                    if (pressure > t.peakN) {
+                        t.peakN = pressure;
+                        t.peakRest = row.rest;
+                        t.peakMoved = contact_position(region,i);
+                    }
                     t.tissueN = t.tissueN + (pressure*row.normal + row.drag);
                 }
                 if (!t.projected) t.bodyN = -1.*t.tissueN;

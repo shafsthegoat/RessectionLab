@@ -481,8 +481,11 @@ void Rigid::before_hands(World& world, double) {
     advanced_ = false;
     softLoad_ = {};
     softOverlap_ = 0.;
+    rejected_ = 0;
     checks_.clear();
     loaded_.clear();
+    for (const auto& [id,s] : surfaces_) anatomy_.erase(id);
+    surfaces_.clear();
     if (revision_ < 5) return;
     for (int slot : {LEFT, RIGHT}) {
         const auto& hand = world.hands().hand[slot];
@@ -547,7 +550,7 @@ Rigid::Rigid(World& world) : world_(world) {
 
 void Rigid::set_body_soft_revision(std::uint32_t revision) {
     require(world_.clock().ticks == 0 && revision_ == 8 && bodies_.empty(), "declare bodySoftRevision on a fresh world");
-    require(revision == 1 || revision == 2, "bodySoftRevision");
+    require(revision >= 1 && revision <= 3, "bodySoftRevision");
     bodySoftRevision_ = revision;
 }
 
@@ -765,9 +768,16 @@ bool Rigid::grid_supported(const RigidBody& b, const MaterialGrid& grid) {
 
 RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid) {
     const auto& scene = world_.scene();
-    const auto* soft = coupled() ? world_.find<Soft>() : nullptr;
+    const auto* soft = bodySoftRevision_ == 2 ? world_.find<Soft>() : nullptr;
+    const auto patch = surfaces_.find(a.id);
     auto fixed = [&](std::int64_t cell) {
+        if (patch != surfaces_.end() && patch->second.cells.count(cell)) return false;
         return !grid.owner(cell) && !(soft && world_.find<Contact>()->any_soft_active(cell,soft,grid));
+    };
+    const auto append = [&](std::vector<Solid>& solids) {
+        if (patch == surfaces_.end()) return;
+        const auto& samples = patch->second.samples;
+        solids.insert(solids.end(),samples.begin(),samples.end());
     };
     // A long instrument's bounding sphere can enclose most of a head. Cover
     // the actual segments in short boxes, enlarged by the conservative travel
@@ -796,6 +806,28 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
                 }
                 if (intersects) boxes.emplace_back(lo,hi);
             }
+        }
+        // The boxes are independent exact queries of the same grid revision.
+        // Drop empty ones from the union key. Otherwise distant shaft motion
+        // can force a fresh scan and repack on every conservative advance.
+        // Bound storage between queries per instrument, including empty hits.
+        if (!allPairs_) {
+            if (cached.revision != grid.revision() || cached.stations.size() > 256 ||
+                cached.cellCount > 128*1024) {
+                cached.stations.clear();
+                cached.cellCount = 0;
+            }
+            boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[&](const auto& box) {
+                auto [it,inserted] = cached.stations.try_emplace(box);
+                auto& cells = it->second;
+                if (inserted) {
+                    cells = grid.cells_with_material(box.first,box.second);
+                    cells.erase(std::remove_if(cells.begin(),cells.end(),
+                        [&](auto cell){ return !fixed(cell); }),cells.end());
+                    cached.cellCount += cells.capacity();
+                }
+                return cells.empty();
+            }),boxes.end());
         }
         // Gravity, impact and the zero-time check repeatedly alternate
         // between slightly different envelopes on the same step. Reuse
@@ -826,8 +858,8 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
                 cached.body.parts = voxel_parts(scene,grid,samples);
             } else {
                 std::vector<Index> full, partial;
-                for (const auto& [lo,hi] : boxes)
-                    for (auto cell : grid.cells_with_material(lo,hi)) if (fixed(cell)) {
+                for (const auto& box : boxes)
+                    for (auto cell : cached.stations.at(box)) {
                         const auto mask = grid.mask(cell);
                         const auto ijk = grid.index(cell);
                         if (mask == GRID_FULL) full.push_back(ijk);
@@ -838,6 +870,7 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
                 pack_nearby(scene,1,full,cached.body.parts);
                 pack_nearby(scene,GRID_N,partial,cached.body.parts);
             }
+            append(cached.body.parts);
             cached.neighbours.assign(a.parts.size(), {});
             cached.cover = std::move(boxes);
             cached.revision = grid.revision();
@@ -854,6 +887,7 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
             if (fixed(cell)) samples.push_back({cell,grid.mask(cell)});
         cache.body.motion = Motion::Static;
         cache.body.parts = voxel_parts(scene,grid,samples);
+        append(cache.body.parts);
         cache.lo = lo; cache.hi = hi;
         cache.revision = grid.revision();
         cache.valid = true;
@@ -867,6 +901,7 @@ void Rigid::remove(std::uint32_t id) {
         for (auto cell : body(id).cells) if (grid->owner(cell.cell) == id) grid->set_owner(cell.cell,0);
     bodies_.erase(id);
     anatomy_.erase(id);
+    surfaces_.erase(id);
     for (auto it = hinges_.begin(); it != hinges_.end();) {
         if (it->second.child == id || it->second.parent == id) it = hinges_.erase(it);
         else ++it;
@@ -1235,6 +1270,7 @@ void Rigid::add_plane(std::uint32_t id, Vec3 point, Vec3 normal) {
 void Rigid::cover(std::vector<Capsule>& out, double dt) const {
     if (!coupled()) return;
     for (const auto& [id,b] : bodies_) if (dynamic(b) && (!b.asleep || b.softSupport)) {
+        if (guarded() && !b.cells.empty()) continue;
         const Vec3 travel = dt*b.velocity + (500.*dt*dt)*world_.gravity();
         const double turn = std::min(2*b.radius,dt*rotation_speed(b));
         for (const auto& s : b.parts) {
@@ -1258,7 +1294,7 @@ void Rigid::cover(std::vector<Capsule>& out, double dt) const {
 }
 
 namespace {
-double surface_gap(const std::vector<Solid>& solids, Vec3 p, Vec3& n) {
+double surface_gap(const std::vector<Solid>& solids, Vec3 p, Vec3& n, std::size_t* nearest = nullptr) {
     double gap = INFINITY;
     for (const auto& solid : solids) {
         Vec3 normal;
@@ -1281,17 +1317,23 @@ double surface_gap(const std::vector<Solid>& solids, Vec3 p, Vec3& n) {
             const auto& c = solid.capsule;
             d = clearance({solid.kind == SolidKind::Cylinder,c.a,c.b,c.radius,0.},p,&normal);
         }
-        if (d < gap) { gap = d; n = normal; }
+        if (d < gap) {
+            gap = d; n = normal;
+            if (nearest) *nearest = &solid-solids.data();
+        }
     }
     return gap;
 }
 }
 
 void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& rows) {
-    if (!coupled() || bodies_.empty()) return;
+    if (!coupled() || bodies_.empty() || advanced_) return;
     const auto& grid = *world_.find<MaterialGrid>();
     const auto& scene = world_.scene();
     const auto& in = soft.region_input(region);
+    // No explicit penalty kick, and no second use of the mass block
+    // inside the iterative layer interface. Retain continuous collision.
+    if (guarded() && (in.ogden() || soft.parameters().lawRevision >= 4)) return;
     const auto& sp = scene.spacing();
     const auto& params = world_.find<Contact>()->parameters();
     const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N;
@@ -1308,6 +1350,9 @@ void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& ro
         return grid.owner(c) ? 0 : grid.mask(c);
     };
     for (auto& [id,b] : bodies_) if (dynamic(b) && (!b.asleep || b.softSupport)) {
+        // Detached cell islands retain their own grid contact. A body
+        // already supported in another region has spent its momentum.
+        if (guarded() && (!b.cells.empty() || loaded_.count(id))) continue;
         // Use end velocity for the loaded interval. Free bodies still take
         // the exact parabolic step. Test that sweep before admitting rows.
         const Vec3 ballistic = dt*b.velocity + (500.*dt*dt)*(world_.gravity() + b.force*(1./b.mass));
@@ -1331,6 +1376,7 @@ void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& ro
         soft.cells_near(region,segments,radius+std::max(norm(travel),norm(ballistic))+dt*rotation_speed(b)+params.rowMarginMm+
                         .5*norm(Vec3{sp.x,sp.y,sp.z}),cells);
         std::vector<Vec3> rest;
+        std::vector<std::int64_t> sites;
         for (auto c : cells) {
             const auto [i,j,k] = grid.index(c);
             const auto m = retained(i,j,k);
@@ -1339,7 +1385,10 @@ void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& ro
             const auto interior = ((m>>16)|(retained(i+1,j,k)<<48)) & ((m<<16)|(retained(i-1,j,k)>>48)) &
                 (((m>>4)&~B3)|((retained(i,j+1,k)&B0)<<12)) & (((m<<4)&~B0)|((retained(i,j-1,k)&B3)>>12)) &
                 (((m>>1)&~C3)|((retained(i,j,k+1)&C0)<<3)) & (((m<<1)&~C0)|((retained(i,j,k-1)&C3)>>3));
-            for (auto bits=m&~interior; bits; bits&=bits-1) rest.push_back(grid.sample_centre(c,__builtin_ctzll(bits)));
+            for (auto bits=m&~interior; bits; bits&=bits-1) {
+                rest.push_back(grid.sample_centre(c,__builtin_ctzll(bits)));
+                if (guarded()) sites.push_back(c);
+            }
         }
         if (rest.empty()) continue;
         auto metric = std::make_shared<ImpactMetric>();
@@ -1354,15 +1403,32 @@ void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& ro
             metric->metric[3][i+3] = col.x; metric->metric[4][i+3] = col.y; metric->metric[5][i+3] = col.z;
         }
         const auto moved = soft.deformed(region,rest);
+        // Outside the small-motion band, sample the first supporting
+        // tangent of each convex part. Far-side tangents crossed only
+        // by the unconstrained prediction cannot all arrest the body.
+        const bool sweep = guarded() && norm(travel)+dt*rotation_speed(b)>params.rowMarginMm;
+        std::map<std::size_t,std::pair<double,std::size_t>> first;
+        std::set<std::int64_t> patch;
+        const auto begin = rows.size();
         const auto velocity = b.friction > 0. ? soft.velocity_at(region,rest) : std::vector<Vec3>{};
         for (std::size_t i=0; i<rest.size(); ++i) {
             Vec3 n;
             // Voxel islands inherit the full cuboid boundary of the owned
             // samples. Their neighbours meet there at zero clearance.
-            const double gap = surface_gap(solids,moved[i],n) - (b.cells.empty() ? 0. : .5*ds);
+            std::size_t part = 0;
+            const double gap = surface_gap(solids,moved[i],n,sweep ? &part : nullptr) - (b.cells.empty() ? 0. : .5*ds);
             const Vec3 arm = moved[i]-b.pose.position;
             const double predicted = gap-dot(n,travel+dt*cross(omega,arm));
             if (std::min(gap,gap-dot(n,ballistic+dt*cross(omega,arm))) > params.rowMarginMm || !any_nonzero(n)) continue;
+            if (guarded()) patch.insert(sites[i]);
+            if (sweep) {
+                const double hit = gap <= 0. ? gap : predicted < 0. ? gap/(gap-predicted) : 1.+predicted;
+                auto [it,added] = first.try_emplace(part,hit,rows.size());
+                if (!added) {
+                    if (hit>=it->second.first) continue;
+                    it->second.first = hit;
+                }
+            }
             rows.push_back({rest[i],n,predicted-dot(n,moved[i]-rest[i]),penalty,gap<=0.,metric,arm});
             if (b.friction > 0.) {
                 auto& row = rows.back();
@@ -1373,6 +1439,17 @@ void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& ro
                     row.stickN = .001*norm(slip)/(dt*dot(row.tangent,response(b,moved[i],row.tangent)));
                 }
             }
+            if (sweep) {
+                const auto j = first.at(part).second;
+                if (j != rows.size()-1) {
+                    rows[j] = std::move(rows.back());
+                    rows.pop_back();
+                }
+            }
+        }
+        if (guarded() && rows.size()>begin) {
+            for (std::size_t i=0; i<rest.size(); ++i) if (patch.count(sites[i]))
+                metric->surface.emplace_back(sites[i],rest[i]);
         }
     }
 }
@@ -1397,6 +1474,28 @@ void Rigid::reactions(Soft& soft, int region, double dt, const std::vector<Conta
             if (any_nonzero(f) || any_nonzero(moment)) loaded_.insert(body.id);
             body.force = body.force + f;
             body.torque = body.torque + .001*moment;
+            if (guarded() && !m.surface.empty()) {
+                // Pressure acts at the represented sample centre. The
+                // swept backing is its inner half-pitch face, displaced
+                // by the very same Hex8 field. Preserve every uncovered
+                // cell and all hard material in the ordinary collider.
+                const auto& sp = world_.scene().spacing();
+                const double inset = .5*std::min({sp.x,sp.y,sp.z})/GRID_N;
+                std::vector<Vec3> rest;
+                for (const auto& [cell,p] : m.surface) rest.push_back(p);
+                const auto moved = soft.deformed(region,rest);
+                auto& patch = surfaces_[m.id];
+                anatomy_.erase(m.id);
+                for (std::size_t j=0; j<moved.size(); ++j) {
+                    Vec3 n;
+                    const auto q = body.pose.quaternion;
+                    surface_gap(body.parts,rotate(conjugate(q),moved[j]-body.pose.position),n);
+                    const auto p = moved[j]+inset*rotate(q,n);
+                    patch.samples.push_back({SolidKind::Capsule,{p,p,0.},{}});
+                    patch.cells.insert(m.surface[j].first);
+                    checks_.push_back({m.id,moved[j]});
+                }
+            }
         }
         if (!(forces[i] > 0.) && !any_nonzero(row.drag)) continue;
         const auto load = forces[i]*row.normal + row.drag;
@@ -1549,7 +1648,7 @@ Pose Rigid::edge_limit(int slot, Pose command) const {
 }
 
 bool Rigid::admit_tools(World& world, double dt) {
-    if (revision_ < 8 || coupled() || bodies_.empty() ||
+    if (revision_ < 8 || bodySoftRevision_ == 2 || bodies_.empty() ||
         std::none_of(bodies_.begin(),bodies_.end(),[](const auto& i){ return dynamic(i.second); })) return false;
     // A stationary hand cannot be rolled back. Keep the ordinary family
     // order there so a fixation plate catches its purchase before gravity.
@@ -1583,7 +1682,7 @@ void Rigid::after_hands(World& world, double dt) {
     work_ = Work();
     tools_.clear();
     if (bodies_.empty()) return;
-    if (coupled() && world.find<Soft>()) anatomy_.clear();
+    if (bodySoftRevision_ == 2 && world.find<Soft>()) anatomy_.clear();
     tool_obstacles(world);
     const auto* grid = world.find<MaterialGrid>();
     bool active = false;
@@ -1770,7 +1869,7 @@ void Rigid::save(Writer& w) const {
 void Rigid::load(Reader& r, std::uint32_t v) {
     require(v >= 4 && v <= 8, "archive version");
     bodySoftRevision_ = v >= 8 ? r.u32() : v >= 6 ? 2 : 1;
-    require(bodySoftRevision_ == 1 || bodySoftRevision_ == 2, "bodySoftRevision");
+    require(bodySoftRevision_ >= 1 && bodySoftRevision_ <= 3, "bodySoftRevision");
     revision_ = v;
     previous_ = {};
     if (v >= 5) for (auto& p : previous_) {
@@ -1795,6 +1894,7 @@ void Rigid::load(Reader& r, std::uint32_t v) {
     }
     bodies_.clear();
     anatomy_.clear();
+    surfaces_.clear();
     supportedAt_.clear();
     const auto* grid = world_.find<MaterialGrid>();
     for (auto n = r.count(128); n; --n) {

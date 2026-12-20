@@ -235,6 +235,22 @@ test('each hand card has a Bring button (F) that asks for the working point; the
   assert.equal(text(find(controls(busy),'small','Right hand progress')),'Bringing it to the working point…','the bring says each step on the card');
 });
 
+test('a retained native grip keeps the jaws closed while steering until release',()=>{
+  const c=controller({native:true,handState:()=>null},{right:{instrument:'tumor_forceps',inserted:true}});
+  const hands={right:{grip:true,held:true}};
+  c.view.episodeDisplay={episodeId:'episode',hands};
+  const params={jawOpeningMm:2,gripForceN:.5};
+  const render=(pose=null)=>withHooks([false,0,pose],()=>Controls({c,blocked:false,params}));
+  const steering=pose=>named(render(pose),'LiveManipulation').props.params;
+  assert.deepEqual(steering(),{jawOpeningMm:0,gripForceN:.5});
+  assert.equal(text(find(render(),'small','Right hand holding')),'Jaws gripping');
+  const released={loopId:'episode',slots:{right:{instrument:'tumor_forceps',inserted:true,grip:false}}};
+  assert.equal(steering(released).jawOpeningMm,2);
+  hands.right.grip=false;
+  assert.equal(steering().jawOpeningMm,2);
+  assert.equal(params.jawOpeningMm,2);
+});
+
 test('only the current native episode can replace the displayed mounted tool and stamp its card',()=>{
   const c=controller(),pose={loopId:'native',quantum:17,inputSeq:9,slots:{right:{instrument:'brain_retractor',inserted:true,active:false}}};
   const card=()=>nodes(controls(c,[false,0,pose])).find(n=>n.props['data-hand']==='right');

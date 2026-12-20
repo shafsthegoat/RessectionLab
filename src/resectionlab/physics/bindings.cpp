@@ -1104,6 +1104,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     impulses.append(py::dict(py::arg("a")=j.a, py::arg("b")=j.b, py::arg("point")=xyz(j.point),
                                              py::arg("impulseNs")=xyz(j.impulseNs), py::arg("external")=j.external));
                 return py::dict("softLoadN"_a=xyz(r.soft_load()), "softOverlapMm"_a=r.soft_overlap(),
+                                "rejectedImpacts"_a=r.rejected_impacts(),
                                 py::arg("deepestMm")=r.deepest(), py::arg("impulses")=impulses, py::arg("stalls")=r.stalls());
             })
             .def("work", [](const Rigid& r) {
@@ -1593,6 +1594,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     d["penaltyNPerMm"] = b.penalty; d["massNPerMm"] = b.massTerm;
                     d["minGapMm"] = b.minGap;
                     d["tissueN"] = vec_tuple(b.tissueN); d["bodyN"] = vec_tuple(b.bodyN);
+                    d["peakN"] = b.peakN;
+                    d["peakRest"] = vec_tuple(b.peakRest); d["peakMoved"] = vec_tuple(b.peakMoved);
                     bodies[py::int_(id)] = std::move(d);
                 }
                 return py::dict(py::arg("rounds")=rounds, py::arg("bodies")=bodies, py::arg("fullScans")=t.full,

@@ -349,6 +349,20 @@ def test_paced_run_and_replayed_command_log_give_the_same_state():
 
 
 # --- pacing, pause, and no Python in the tick ----------------------------------------------------------------------
+def test_pause_flag_never_precedes_the_published_control_frame():
+    """A Reset after observing Pause must not see the earlier pause frame as its own reply."""
+    with native.Runner(_scene(), _hands(), RATE, real_time=True) as runner:
+        for _ in range(10):
+            runner.post({'command': 'pause'})
+            deadline = time.monotonic() + 2.
+            while not runner.paused:
+                assert time.monotonic() < deadline
+            paused = runner.frame()
+            assert paused['paused'] and paused['control']
+            runner.post({'command': 'resume'})
+            assert runner.wait_frame(paused['revision'], 2.)['revision'] > paused['revision']
+
+
 def test_pause_freezes_simulated_time_and_resume_owes_nothing():
     with native.Runner(_scene(), _hands(), RATE, real_time=True) as runner:
         assert runner.wait_frame(9, 2.)['revision'] >= 10

@@ -151,7 +151,13 @@ public:
     using TickTiming = std::map<std::string, double>;
     std::vector<TickTiming> take_timings();
     bool real_time() const { return real_time_; }
-    bool paused() const { return paused_.load(); }
+    // A caller can observe Pause, remember the current serial, then
+    // await Reset. Only acknowledge Pause once its hands and serial
+    // are visible. Looking here must not consume the frame's events.
+    bool paused() const {
+        std::lock_guard<std::mutex> lock(frame_mu_);
+        return frame_->paused;
+    }
     bool running() const { return running_.load(); }
     std::uint64_t revision() const { return revision_.load(); }
     double rate_hz() const { return rate_; }

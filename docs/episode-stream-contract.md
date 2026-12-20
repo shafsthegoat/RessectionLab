@@ -524,9 +524,14 @@ id is the empty string. A successful input reports `toolStateChanged`.
 The started event's `nativeWorld.bodySoftRevision` reports the runner's
 actual baseline, including a resumed world. Revision 1 collides with the
 retained material without loading soft tissue. Revision 2 loads and
-activates tissue and is experimental. Rigid archive 8 stores this value
+activates tissue and is experimental. Revision 3 tries a supported
+linear patch with swept collision behind it. Detached islands, Ogden
+and layered solves, hand sweeps admitted before the soft solve and
+rejected impact trials use retained support. The experimental indicator
+does not mean the tool is currently loading tissue.
+Rigid archive 8 stores this value
 even in an empty world. Versions 6 and 7 imply 2. Older archives imply 1.
-A fresh Sandbox selects 1 unless `RESECTIONLAB_NATIVE_BODY_SOFT=2`.
+A fresh Sandbox selects 1 unless `RESECTIONLAB_NATIVE_BODY_SOFT` is 2 or 3.
 For a transitional recording with no initial Rigid section, Contact 7
 identifies Rigid 7. Contact 6 ran with Rigid 4, 5 and 6. Replay reads
 the terminal section for those starts. A raw ambiguous start without
@@ -590,6 +595,11 @@ sampled or not, with that refusal) for differential runs of recorded mailbox tra
 The mailbox takes two more commands, and the bridge one more request. All three work on the one existing writer and the
 one committed practice endpoint (`surgical_live_loop.py`, `surgical_episode_loop.py`, `surgical_bridge.py`); the same
 commands serve Rehearse and the Sandbox.
+
+The native runner's public `paused` flag reads the newest published
+frame without consuming its events. Once it reports a pause, a reader
+can record the frame serial and wait for the next control frame after
+Reset without mistaking the pause frame for the reset reply.
 
 **`pauseEpisode`** (no arguments; reply `{episodeId, accepted, inputSeq}`). The writer takes it at a tick boundary, in
 mailbox order:

@@ -208,7 +208,7 @@ def test_an_apply_with_no_tissue_physics_is_an_honest_no_effect_not_a_silent_one
     assert rows[0]['removedSubSamples'] == 0 and rows[0]['removedCells'] == 0
 
 
-@pytest.mark.parametrize('initial', [1, 2])
+@pytest.mark.parametrize('initial', [1, 2, 3])
 def test_a_later_episode_of_the_same_practice_continues_the_world_and_a_reset_starts_fresh(thermal, monkeypatch, initial):
     from resectionlab import physics_episode
     monkeypatch.setenv(physics_episode.BODY_SOFT_ENV, str(initial))
