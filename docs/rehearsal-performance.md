@@ -15013,3 +15013,17 @@ The same prepared start (built as D1's test builds it), four workers, unpaced, f
 Revision 0 reproduces D1's flows to the 0.1 mm³/s. D1's wounds are reproduced by cutting the hand's powered feed from
 its `proto.log` as a 2 mm bore, because at `1007b042` D1's drive stops at the bone and opens no vessel on either
 revision. Load 5–10 (one-minute average).
+
+A 200 s session after these changes (alloc3) gave, per site, before → after
+in MiB/min: the wet-floor tile reader 1,237 → 6, protection 973 → 1.4,
+`poseVertex` 483 → 67, the probe box test 435 → 7, `pose` 219 → 1.4 and
+accepted-surface rays 179 → 64. The page total moved only from 7.8 to
+6.5 GiB/min, because that session spent longer in fluid. Its new largest site
+was the native liquid record (`nativeFluidBodies`, 605 MiB/min). In a Node
+benchmark on a 226-cell pool, its level search allocated about 3 MB per call:
+a closure re-summing every slab height for each of 48 bisection steps. The sum
+is now a module function with index loops, in the same cell and height order.
+The body walk uses a constant neighbour table. The wall mask is compared in
+place and copied only for a rebuilt slab. One record went from 3.5 MB and
+8.4 ms to 0.26 MB and 1.2 ms. The 16 liquid tests, including the drawn volume
+at the level, pass unchanged.

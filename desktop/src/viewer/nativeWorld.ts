@@ -54,6 +54,17 @@ export function retainedMask(wall:WallRows|undefined,cell:number,words:number):U
   return out;
 }
 const ijkOf=(c:number,ny:number,nz:number):Vec3=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
+/** The six face neighbours, in the order the body walk visits them. */
+const FACE_STEPS=[1,0,0,-1,0,0,0,1,0,0,-1,0,0,0,1,0,0,-1];
+/** Whether `retainedMask(wall, cell, words)` differs from `held` (null: no wall row), without copying the row. */
+function retainedMaskChanged(wall:WallRows|undefined,cell:number,words:number,held:Uint32Array|null){
+  const i=wall?search(wall.keys,wall.rows,cell):-1;
+  if(i<0)return !!held;
+  if(!held)return true;
+  const at=i*wall!.width,full=!!(wall!.data[at]&WALL_FULL);
+  for(let w=0;w<words;w++)if((full?0xffffffff:wall!.data[at+1+w])!==held[w])return true;
+  return false;
+}
 
 export interface NativeFluidInput {shape:readonly number[];affine:readonly (readonly number[])[];gravityRasUnit:readonly number[]|null;
   fluid:Record<string,number>|undefined;species?:NativeRows;wall?:WallRows;subSamplesPerAxis?:number;
@@ -75,6 +86,16 @@ export class NativeFluidSlabs {
   }
 }
 
+/** The volume the slabs hold below `level`, in the same cell and height order and arithmetic as before. A module function
+ * with index loops: the closure it replaces allocated about 3 MB per level search on a 226-cell pool (A12). */
+function slabsHeldAt(slabs:readonly FluidCell[],capacity:number,samples:number,extent:number,n:number,level:number){
+  let total=0;
+  for(let s=0;s<slabs.length;s++){
+    const slab=slabs[s],unit=slab.free?capacity/samples:capacity,t=slab.free?extent/n:extent,heights=slab.heights;
+    for(let k=0;k<heights.length;k++)total+=unit*Math.max(0,Math.min(1,(level-heights[k])/t+.5));
+  }
+  return total;
+}
 /** The level-liquid record of the native liquid, or null (no gravity: the engine's liquid has no level then). */
 export function nativeFluidBodies(input:NativeFluidInput,cache?:NativeFluidSlabs):FluidBodiesV2|null{
   const g=input.gravityRasUnit;
@@ -97,9 +118,9 @@ export function nativeFluidBodies(input:NativeFluidInput,cache?:NativeFluidSlabs
   for(const seed of cells){
     if(seen.has(seed))continue;
     const body:number[]=[],queue=[seed];seen.add(seed);
-    while(queue.length){const c=queue.pop()!;body.push(c);const [i,j,k]=ijkOf(c,ny,nz);
-      for(const [a,b,d] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]){
-        const p=i+a,q=j+b,r=k+d;if(p<0||q<0||r<0||p>=nx||q>=ny||r>=nz)continue;
+    while(queue.length){const c=queue.pop()!;body.push(c);const i=Math.floor(c/(ny*nz)),j=Math.floor(c/nz)%ny,k=c%nz;
+      for(let e=0;e<18;e+=3){
+        const p=i+FACE_STEPS[e],q=j+FACE_STEPS[e+1],r=k+FACE_STEPS[e+2];if(p<0||q<0||r<0||p>=nx||q>=ny||r>=nz)continue;
         const m=(p*ny+q)*nz+r;if(wet.has(m)&&!seen.has(m)){seen.add(m);queue.push(m);}}}
     body.sort((a,b)=>a-b);
     const slabs:FluidCell[]=[];
@@ -108,11 +129,13 @@ export function nativeFluidBodies(input:NativeFluidInput,cache?:NativeFluidSlabs
     let lo=Infinity,hi=-Infinity,surfLo=Infinity,surfHi=-Infinity;
     for(const c of body){
       const v=wet.get(c)!;volume+=v;
-      const sp=rowOf(input.species,c);if(sp){blood+=sp[0];known+=sp[0]+sp[1]+sp[2];}
-      const kept=retainedMask(input.wall,c,words);
+      const species=input.species,sr=species?search(species.keys,species.keys.length,c):-1;
+      if(sr>=0){const R=species!.rows,o=sr*species!.width;blood+=R[o];known+=R[o]+R[o+1]+R[o+2];}
+      // Compare the wall row with the held mask in place; copy it only for a slab that is rebuilt (A12).
       let slab=blocks?.previous?.get(c);
       const oldMask=slab?.kept;
-      if(!slab||(kept?!oldMask||kept.some((word,w)=>word!==oldMask[w]):oldMask)){
+      if(!slab||retainedMaskChanged(input.wall,c,words,oldMask??null)){
+        const kept=retainedMask(input.wall,c,words);
         const [i,j,k]=ijkOf(c,ny,nz),h=height(i,j,k);
         const heights:number[]=[];
         let floor=h-extent/2,ceil=h+extent/2,free:number[]|null=null;
@@ -146,15 +169,8 @@ export function nativeFluidBodies(input:NativeFluidInput,cache?:NativeFluidSlabs
     // The level whose drawn container volume equals the ledger volume (monotone in the level).
     // Same cell and sub-sample order and rounding as containerDrawnVolumeMm3.
     // A fill change needs only a new plane, never 48 mask walks per cell.
-    const heldAt=(level:number)=>{
-      if(!blocks)return containerDrawnVolumeMm3(record,{...draft,levelMm:level},shape,affine)??0;
-      let total=0;
-      for(const slab of slabs){
-        const unit=slab.free?capacity/samples:capacity,t=slab.free?extent/n:extent;
-        for(const h of slab.heights)total+=unit*Math.max(0,Math.min(1,(level-h)/t+.5));
-      }
-      return total;
-    };
+    const heldAt=(level:number)=>blocks?slabsHeldAt(slabs,capacity,samples,extent,n,level):
+      containerDrawnVolumeMm3(record,{...draft,levelMm:level},shape,affine)??0;
     let a=lo,b=hi;
     if(volume>=heldAt(hi))draft.levelMm=hi;
     else{for(let s=0;s<LEVEL_STEPS;s++){const m=(a+b)/2;if(heldAt(m)<volume)a=m;else b=m;}draft.levelMm=(a+b)/2;}
