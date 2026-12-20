@@ -14855,3 +14855,26 @@ and 1.11 % of pixels, all on the folded scalp. That is the gravity settling A11
 recorded between runs one simulated second apart. These stills do not expose the
 tumour rim. Its vertex stage is checked by the transcription test.
 
+
+**Item 2, draw cost.** `--draw-census-at S1,S2` in `verify-live-practice.cjs`
+records every draw of one frame: object, render target, attribute count,
+material and instances. It then records one second of draw calls and their
+wall time per pass. The renderer is exposed to the harness only in measured
+hidden sessions. In the 160 s profiled run (prof3, 1440 × 900, launch load 10.7)
+the frame at 60 s had 609 draws and the one at 150 s had 324. The draws were the
+microscope pass (712 × 778), the 1024² shadow map, the slice panes and the screen
+composite. Per-path vessel lumen and exterior meshes made up 409 of the 571
+draws at 60 s in the census run. Over one second the census measured 21,783 /
+11,055 draws taking 59 / 80 ms inside `renderBufferDirect`, 2.7 / 7.2 µs per draw.
+All `render()` calls took 107 / 120 ms. The sampled profile's 96 ms/s in three.js's
+`needsUpdate` during cuts therefore does not measure attribute checks. It is more
+than the whole draw path's measured wall time, so it is misattributed (likely
+WebGL calls without frames charged to the nearest JavaScript function). Frame
+CPU to submit for tool motion, with an unchanged scene, was 2.6 / 3.3 / 10.9 ms
+p50 / p95 / p99 (n = 55). The ≤ 4 ms target passes at p95, not at p99. Cut frames
+reach 34.5 ms p95 because the unit install runs inside the frame. Merging the
+per-path vessel meshes would cut draws by about 70 %. It changes picking names,
+coverage counts and transparent sort order, so it needs its own image
+comparison and was not done. Rays at the accepted surfaces now skip the posed
+copy when they miss the rest bounds expanded by the largest stencil shift
+(exact).

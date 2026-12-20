@@ -2508,9 +2508,13 @@ export class VolumeRenderer {
     for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])this.acceptedAtlas.install(material);
     if(!mesh.customDepthMaterial)mesh.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
     this.acceptedAtlas.install(mesh.customDepthMaterial);
-    const raycast=mesh.raycast;
+    const raycast=mesh.raycast,sphere=new THREE.Sphere();
     mesh.raycast=function(this:THREE.Mesh,caster,hits){
-      const original=this.geometry,posed=acceptedRayGeometry(original);
+      const original=this.geometry;
+      // The rest bounds are expanded by the largest stencil shift: a ray that misses them misses the posed surface,
+      // so it needs no posed copy (A12).
+      if(original.boundingSphere&&!caster.ray.intersectsSphere(sphere.copy(original.boundingSphere).applyMatrix4(this.matrixWorld)))return;
+      const posed=acceptedRayGeometry(original);
       if(posed===original){raycast.call(this,caster,hits);return;}
       this.geometry=posed;
       try{raycast.call(this,caster,hits);}finally{this.geometry=original;}
@@ -4045,7 +4049,10 @@ export class VolumeRenderer {
     });
   }
 
+  private harnessExposed=false;
   private render(): void {
+    // Measured hidden sessions (episode field timing) expose the renderer to the harness's diagnostics (A12).
+    if(!this.harnessExposed&&episodeFieldTimingEnabled()){(globalThis as {rlFrozenRenderer?:unknown}).rlFrozenRenderer=this;this.harnessExposed=true;}
     if (this.disposed||this.graphicsLost||this.anatomyExport) return;
     const frameStarted=performance.now();
     if(!this.paneBounds)this.paneBounds={root:this.container.getBoundingClientRect(),panes:new Map(Object.values(this.panes).map(pane=>[pane,pane.getBoundingClientRect()]))};

@@ -64,6 +64,7 @@ const removalField = argv.includes('--removal-field');
 const allowFallback = argv.includes('--allow-fallback');
 // --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence or continuous gesture. Continuous profiles use profile-steer-<kind>.cpuprofile.
 // --heap-sampling-from S (with --sandbox --session): the renderer's sampling heap profile from S seconds to the end (session.heapprofile).
+// --draw-census-at S1,S2 (with --sandbox --session): every draw of one frame after each time (draw-census.json).
 // --memory-dumps-at S1,S2 (with --sandbox --session): memory-infra dumps and worker heaps at those session seconds (memory-dumps.json, memory-trace.json).
 const cpuProfile = argv.includes('--cpu-profile');
 const loopMode = argv.includes('--loop');
@@ -1917,6 +1918,31 @@ app.on('browser-window-created', (_, win) => {
               dumpRows.push(row);
             }, at * 1000));
           }
+          // --draw-census-at S1,S2: for the next frame after each time, every draw (object name, render target pass,
+          // program attribute count), then one second of draw calls and their wall time per pass, written to draw-census.json (diagnostic, A12).
+          const censusAt = (option('--draw-census-at') ?? '').split(',').filter(Boolean).map(Number).filter(Number.isFinite);
+          const census = [], censusTimers = censusAt.map(at => setTimeout(async () => {
+            census.push(await js(`new Promise(resolve=>{const r=globalThis.rlFrozenRenderer?.renderer;if(!r)return resolve(null);
+              const original=r.renderBufferDirect,draws=[];let frame=r.info.render.frame;
+              r.renderBufferDirect=function(camera,scene,geometry,material,object,group){
+                const target=r.getRenderTarget();draws.push([object.name||object.type,target?(target.width+'x'+target.height):'screen',
+                  Object.keys(geometry.attributes).length,material.type,object.isInstancedMesh?object.count:1]);
+                return original.apply(this,arguments);};
+              const window_=()=>{
+                // Then one second of every draw: calls and wall time inside renderBufferDirect and render, per pass.
+                const render=r.render,passes={};let frames=0,renders=0,renderMs=0,inRender=false,ended=false;
+                r.renderBufferDirect=function(){const t=performance.now();try{return original.apply(this,arguments);}finally{
+                  const target=r.getRenderTarget(),k=target?(target.width+'x'+target.height):'screen',row=passes[k]??={draws:0,ms:0};
+                  row.draws++;row.ms+=performance.now()-t;}};
+                r.render=function(){const t=performance.now();renders++;try{return render.apply(this,arguments);}finally{renderMs+=performance.now()-t;}};
+                const tick=()=>{if(ended)return;frames++;requestAnimationFrame(tick);};requestAnimationFrame(tick);
+                setTimeout(()=>{ended=true;r.renderBufferDirect=original;r.render=render;
+                  resolve({at:${at},frame:r.info.render.frame,draws,second:{frames,renders,renderMs,passes}});},1000);
+              };
+              let finished=false;const done=()=>{if(finished)return;finished=true;window_();};
+              const wait=()=>r.info.render.frame>frame+1?done():requestAnimationFrame(wait);requestAnimationFrame(wait);
+              setTimeout(done,3000);})`).catch(String));
+          }, at * 1000));
           const heapFrom = Number(option('--heap-sampling-from') ?? NaN);
           let heapTimer = null;
           if (Number.isFinite(heapFrom)) heapTimer = setTimeout(() => {
@@ -1939,6 +1965,7 @@ app.on('browser-window-created', (_, win) => {
               missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
           }
           if (cpuProfile) Object.assign(report.profile, {stoppedRenderer: await js('performance.now()'), file: await saveCpuProfile('session')});
+          if (censusAt.length) { censusTimers.forEach(clearTimeout); fs.writeFileSync(path.join(output, 'draw-census.json'), JSON.stringify(census)); }
           if (dumpAt.length) {
             dumpTimers.forEach(clearTimeout);
             fs.writeFileSync(path.join(output, 'memory-dumps.json'), JSON.stringify(dumpRows));
