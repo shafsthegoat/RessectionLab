@@ -15722,3 +15722,56 @@ completion and task dispatch with a renderer task trace, especially
 during preparation of a changed model. Split ownership, material
 binding and seam preparation by spatial block before the synchronous
 swap. Keep the one credit and measure actual fence success throughout.
+
+### Free deformable pieces (P3c, December 20)
+
+**FAIL on the exposed PTNT_9458 start.** Two hidden, ordinary-control
+CUSA attempts around the cortex at voxel (80, 78, 95.48), with free
+soft 2. First a square sweep and an undercut, then opposed tilted
+channels and a crosscut. Both used the session harness with a local
+key and tray programme, including a press with drive off, withdrawal,
+and tumor forceps. Neither formed a lasting grip. The second hold
+reported loss of material. Both sessions stopped cleanly. Neither is
+a full mixed programme (the standard verifier exited 2). The first
+used 6902efef and the second 06170332, including the newer stroke query.
+
+Native tick p50 / p95 / max in ms from the complete aligned traces.
+Exchange is part of the grasp interval. Load is the one-minute reading
+at session start and end. Swap stayed at 887.31 MiB.
+
+| Phase | 1440 × 900, load 2.72 → 6.10 | 1050 × 720, load 9.58 → 9.10 |
+| --- | --- | --- |
+| Before | 0.35 / 0.48 / 0.76 | 0.39 / 0.59 / 1.06 |
+| Perimeter or channels | 16.19 / 37.41 / 71.93 | 7.68 / 22.36 / 63.04 |
+| Undercut or crosscut | 26.96 / 74.56 / 137.31 | 6.67 / 12.48 / 39.50 |
+| Settle interval | 17.27 / 31.83 / 43.66 | 5.61 / 6.50 / 6.64 |
+| Press | 16.52 / 30.25 / 35.30 | 4.52 / 6.76 / 8.58 |
+| Withdraw | 18.04 / 41.75 / 126.55 | 20.63 / 23.37 / 34.39 |
+| Exchange | 4.36 / 30.13 / 43.57 | 20.67 / 23.83 / 39.65 |
+| Grasp attempt | 19.64 / 32.08 / 49.09 | 21.06 / 49.09 / 79.62 |
+| Lift and extraction | NOT MEASURED | NOT MEASURED |
+
+Exact replays counted 7,517 and 4,853 removed sub-samples in the
+outcomes, respectively. Neither had a mobile brain element on any
+of 1,596 or 1,845 ticks. Inspected field stills in the optional HDD
+archive `qc/sandbox-20261220/p3c/` include `p3-settle-field-1440x900.png`
+and `p6-forceps-field-1440x900.png` (jagged rim and a red floor),
+`p2-crosscut-field-1050x720.png`, `p4-press-field-1050x720.png`
+and `p6-forceps-field-1050x720.png` (two openings, thin stretched
+strip, angular edges, tip obscured). No visible free-piece recovery,
+hanging or transport could be judged. A further attempt needs a
+verified remaining bridge and a reachable stroke under it. The display
+also lacks a displacement per virtual piece in a shared cell. The
+[producer](../src/resectionlab/physics/soft.cpp) selects the most
+occupied piece for one cell-centre displacement. The
+[viewer](../desktop/src/viewer/nativeWorld.ts) interpolates across
+neighbours. A separated face needs piece-specific ownership and
+interpolation confined to that side.
+
+Separate native gate, same start with six scripted box cuts isolating
+one 2 mm cortical element before launch (`RESECTIONLAB_NATIVE_START_EDITS`).
+`native_tick_trace.py --native` passed at load 5.57 → 5.00, swap
+887.31 MiB, 241 ticks, 1.08 / 6.66 / 16.83 ms, zero tick-thread Python
+calls or entries. Exact replay retained the element throughout, no
+failed brain solves, final zero rounds, peak reported penetration
+0.0000104 mm. This only verifies the staged case.

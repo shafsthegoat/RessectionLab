@@ -795,7 +795,7 @@ body fails even if it falls the right distance.
 | e. Last bridge | tension ≤1% after one tick | PASS, 0.000979096 N to 0 N in 25 ms |
 | f. Lift | weight within 1%, elongation within 0.34%, slip and tear reported | PASS, 4.972 mm lift, 0.652731 mN, 0.00734527 vs 0.00734322 mm, both release reasons |
 | g. Supported soft pair | both compress, excess reaction within 1% of mg, overlap ≤0.1 mm | PASS in one region, 0.652731 vs 0.652731 mN, 0.000131 mm |
-| h. State | identical restore and 1/2/4/6 worker bytes, pause, resume, reset and eight recording digests | PASS on the fixture and earlier archive, recordings pending |
+| h. State | identical restore and 1/2/4/6 worker bytes, pause, resume, reset and eight recording digests | PASS on fixture and earlier archive, 8/8 exact digests over 49,266 ticks at four workers |
 | i. Work | no resting solve, moving rounds plus CG iterations ≤3 times the attached press at 64 elements | PASS, press 18, flight 13 vs attached 14, rest 0 |
 
 New linear worlds can opt into `RESECTIONLAB_NATIVE_FREE_SOFT=2`. Soft
@@ -834,7 +834,9 @@ when the bottom reached 20.468 mm (exterior at 16 mm). A material
 cut in flight left two 32 mm³ children on the same ballistic path.
 A 4 mm blade through a separate 6 × 2 × 2 mm free coupon left two
 components of 704 and 754 samples with 78 removed, all ticks converged.
-These are synthetic fixtures.
+These are synthetic fixtures. [Two hidden attempts](rehearsal-performance.md#free-deformable-pieces-p3c-december-20)
+freed zero resolved brain elements. The ordinary-control demonstration
+remains **FAIL**.
 
 #### Released instruments and coupled impact (P3b)
 
