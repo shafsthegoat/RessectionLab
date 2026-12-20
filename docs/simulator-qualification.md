@@ -672,7 +672,7 @@ each test passes in its scene. The frozen A–E manifest is unchanged, and E1–
 | b. Vessel tree | a branch wound bleeds by its centreline path to the inflow (11 + √2 mm), less than a trunk wound at 5 mm; a fragment with no cell on the face of the scene (connectivity UNKNOWN) bleeds through the declared bound alone, above zero and below the bare orifice | 1 % | **PASS**, 0.000 %: 9.444, 9.609 and 9.723 mm³/s against 823.9 mm³/s for the bare orifice |
 | c. Pressure dependence | flow falls with liquid over the wound and with the site's height, stops at tamponade; a coagulated wound stays sealed 200 ticks at 60 mmHg | 1 % | **PASS**, 0.000 %; tamponade 0 mm³/s; sealed after 2 ticks at 5 W, no burst |
 | d. Balance | 60 s of bleeding to a drain, suction on then off: added = held + spilled + aspirated at every tick | 0.1 % (integer ledger: 0 quanta) | **PASS**, 0 quanta at every tick, both revisions (76.71 mm³/s; 1,954.8 mm³ aspirated in the first 30 s) |
-| e. Sustained-flow cost | after 20 s, at most 2 substeps and 40 CG iterations per tick; graph built only when the wet set changes; digests equal to the full solve every tick | counters | **PASS** on the law alone: 1 substep and 16 iterations at 76.71 mm³/s. The graph clause is vacuous in this fixture: films of a few quanta on the full channel's top come and go with period 2, so the wet set changes every tick |
+| e. Sustained-flow cost | e1: after 20 s, at most 2 substeps and 40 CG iterations per tick and digests equal to the full solve; e2: graph built only when the wet set changes | counters | e1 **PASS** (1 substep, 16 iterations at 76.71 mm³/s). e2 is a strict expected failure: no `graphBuilds` counter and no reuse (F6e; the first version passed its graph clause without measuring it) |
 | f. D1 | `test_a_vessel_opened_by_drilling_bleeds_its_supply_cheaply_and_rests_once_sealed` (F6b). The drive is now the bore of D1's powered feed, because D1's drive opens no vessel at HEAD. The lead withdrew the original `at_rest` and `wet <= 64` assertions on F6's analysis: an unsealed fed wound keeps liquid moving | each open wound at its supply-law value within 1 %; ≤ 2 substeps and ≤ 40 CG iterations per steady tick; exact ledger every tick; at rest within 4,000 ticks after sealing | **PASS**: 77.36 and 77.47 mm³/s at 0.0000 %; 2 substeps and 20 iterations; residual 0; rest 3,487 ticks after sealing (a 15 mm³ film drains, then creeps a few quanta per tick at 1 substep and 4 iterations). Native tick gate on this bleeding start: PASS, 402 ticks, 0 Python calls on the tick thread |
 
 The law (`bleedingSupplyRevision` 1, default for new scenes; scenes and recordings without it keep revision 0).
@@ -728,6 +728,59 @@ Parameters (`physics_world.CUTTING_PARAMETERS['vessel']` and `SHARP_CAPACITY`; v
 | Wall thickness t / d | 0.1, every vessel label | ASSUMED: dimensions of the cortical arteries and veins Monson et al. tested (2003, 2005) are not in the abstracts | range 0.05–0.2 → 0.44–1.75 N; veins are thinner-walled |
 | Micro-scissor grip capacity `gripForceCapN` | 2 N, on every instrument with scissor edges | ASSUMED: closing force through micro-scissor jaws NOT MEASURED. For scale, tip-force maxima in cadaver microneurosurgery were 1.33 N in sharp dissection (2.49 N with injury) and 2.04 N blunt (Marcus 2014, Int J Med Robot 10:251, Table 2) | range 1–5 N; at 1 N (the former default) a 1 mm vessel is severed only below Gc_wall 3.2 N/mm |
 | Blade push | the hand's coupling cap (10 N) | unchanged | a drawn blade needs Gc_eff × depth along the draw |
+
+<a id="bleeding-network-f6e"></a>
+
+**Bleeding as one network per vessel and the review's findings (F6e, December 20).** An independent review found that
+revision 1 gave every wound and every stump a whole unseen tree. Two wounds on one feeder, or both ends of a transected
+vessel, bled about twice what the tree delivers. `bleedingSupplyRevision` 2, the default for new scenes, solves the
+wounds of a vessel as one Kirchhoff network:
+- each inlet (a connected group of the segment's cells on a face of the scene) has one unseen tree;
+- the proximal tree is full, and the others feed at `supplyRetrogradeFraction`;
+- only transected or sealed wounds block their vessel.
+
+Revision 1 stays selectable, and its recordings replay. Checks, each against an independent scipy network solve
+(`test_f6e_*`):
+
+| Check | Result | Tolerance |
+| --- | --- | --- |
+| Two nicks on one inlet | 9.624 mm³/s total, 0.000 % from the network; the nearer nick alone 9.575 | 1 %; total ≤ single + 1 % |
+| Branch plus trunk wounds | 9.638 total, 0.000 %; trunk alone 9.597 | same |
+| Transection fed at both faces | proximal 9.497; distal at retrograde fraction 0 / 0.5 / 1: total 9.497 / 14.252 / 18.800, each 0.000 % (revision 1 gave 18.800, both ends at full conductance) | 1 % |
+| A nick leaves its vessel open | far nick 3.31 mm³/s; beyond a transection 0 | flow > 0 and = 0 |
+| Floored calibre range | 9.50 / 76.84 / 617.3 mm³/s at 0.5 / 1 / 2 mm | low < declared < high |
+| A sealed wound leaves the network | flow 0, ledger stops | exact |
+
+On PTNT_9458 (revision 1 → 2):
+- one wound (cell 2685020): 77.47 → 77.47 mm³/s, range 9.69–618.7;
+- two wounds 13.8 mm apart on one fragment: 154.93 → 77.50 in total;
+- `artery-1` transected at the cell nearest the site: 74.12 → 74.12, range 8.88–605.1. Its distal side reaches no
+  feeder.
+
+What each bleeding number rests on:
+- **ASSUMED:** the retrograde or collateral fraction 0.5 (no source; range 0–1); veins and UNKNOWN vessels on the
+  arterial reference tree (no venous cut-flow source); the reference pressure, the calibre exponent and the wall ratio
+  (above).
+- **UNKNOWN:** the calibre of every PTNT_9458 vessel at the working site, which is the 1 mm grid floor.
+  `floorCalibreLowFraction` 0.5 (ASSUMED) and `floorCalibreHighFraction` 2 (the scene's local-thickness estimator: a
+  vessel not resolved at the grid is thinner than two voxels) give 0.5–2 mm. The simulation runs at the floor, the only
+  calibre the scene measured. The supply scales roughly as d³: 9.7–619 mm³/s for one wound at the site, 77.5 at the floor.
+  Each wound reports its low and high flow (`flowLowMm3PerS`, `flowHighMm3PerS`, `calibreUnknown`).
+- **Wall cut force** at h = 1 mm over the same range, F = Gc_wall π ρ d² / h: 0.22 N at 0.5 mm, 0.88 N at 1 mm and
+  3.51 N at 2 mm. The last is above the declared 2 N grip, so a 2 mm vessel would not be severed in one close if it is
+  that thick.
+
+The review's other findings:
+- **Scissor grip.** The 2 N grip is declared for every scissor instrument (ASSUMED, 1–5 N). On dura and membrane
+  (17 N/mm) closing scissors remove nothing at 1 or 2 N. On scalp-class 2.79 N/mm the micro-scissors take 2 sub-samples
+  of a 1 mm sheet at 2 N and none at 1 N. No frozen reference row uses scissors; the B rows use blades.
+- **Labels.** A vessel label with no segment takes d = h (UNKNOWN). A label mixing calibres is priced at its
+  cell-weighted mean.
+- **Rebuild cost (not bounded yet).** While a wound grows by one cell per tick on the 12,295-cell
+  `vessel-angiography-6`, the network rebuild costs 29.0 ms mean and 47.1 ms max per tick, against 0.31 ms once it stops
+  growing. The fix is to reuse the unblocked inlet-distance field per segment and search outward from the wound.
+- **F6 check e** passed without measuring its graph clause. It is now e1, a bounded work check that passes, and e2,
+  a strict expected failure until a `graphBuilds` counter and the reuse exist.
 
 ### Qualification status (Q1, December 14)
 

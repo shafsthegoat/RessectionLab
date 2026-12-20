@@ -13,7 +13,8 @@
 // F6c, ``vesselCutRevision`` 1 on a vessel-wall label: the label is a thin-walled tube within its cells, and its edge cost per
 // swept area is Gc_wall pi d t / A (``vesselWallCuttingToughnessNPerMm``, t = ``wallThicknessRatio`` x d, d the calibre of
 // the label's segments in the scene's fluid input, A = max(h^2, n V / L) the raster's section): severing the raster costs
-// the wall's own section, not the solid voxel's (cell-weighted means for a label with segments of several calibres).
+// the wall's own section, not the solid voxel's (cell-weighted means for a label with segments of several calibres, which
+// misprices its thinner and thicker vessels; a vessel label with no segment takes d = h, the grid floor: UNKNOWN).
 // Per instrument (scene entry numbers): ``edgeRadiusMm`` and ``edgeIncludedAngleDeg`` of its sharp parts (defaults
 // 0.01 mm and 15 degrees: B2's fixture wedge, not from the literature), and for a tool with an
 // exact flat tube ``ultrasonicBaseRateMm3PerSecond``, ``aspirationCapacityMm3PerSecond``, ``ultrasonicStrokeMm``,

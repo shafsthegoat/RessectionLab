@@ -135,7 +135,10 @@ SHARP_CAPACITY = {
                           'MEASURED (no primary source found, searched 2026-12-20). For scale, instrument-tissue force maxima '
                           'in cadaver microneurosurgery were 1.33 N in sharp arachnoid dissection without injury and 2.49 N '
                           'with injury, 2.04 and 4.28 N in blunt dissection (Marcus et al. 2014, Int J Med Robot 10:251-256, '
-                          'doi:10.1002/rcs.1568, Table 2): tip forces of a teleoperated instrument, not jaw closing forces'),
+                          'doi:10.1002/rcs.1568, Table 2): tip forces of a teleoperated instrument, not jaw closing forces. '
+                          'Declared for every scissor instrument (dural and micro): on dura and membrane (Gc 17 N/mm, ASSUMED) '
+                          'closing scissors remove nothing at 1 or 2 N; on scalp-class Gc 2.79 the micro-scissors take 2 '
+                          'sub-samples of a 1 mm sheet at 2 N, none at 1 N (F6e)'),
 }
 
 
