@@ -1772,6 +1772,15 @@ def test_f6e_two_wounds_on_one_inlet_share_its_supply():
           f'network {sum(ref):.4f} ({err:.3f} %); the nearer nick alone {single:.4f}; revision 1 gave '
           f'{sum(x["flowMm3PerS"] for x in old.fluid.wounds()):.4f}')
     assert err <= 1. and total <= single * 1.01
+    # Two transections on one fragment (no face cell: one unseen feeder) share it; revision 1 gave each a whole tree (2x).
+    frag, _ = opened_world([row(12, 18, j=2)], [((13, 2, 7), (1 << 64) - 1), ((17, 2, 7), (1 << 64) - 1)])
+    one, _ = opened_world([row(12, 18, j=2)], [((13, 2, 7), (1 << 64) - 1)])
+    both = sum(x['flowMm3PerS'] for x in frag.fluid.wounds())
+    alone_f = one.fluid.wounds()[0]['flowMm3PerS']
+    old_f, _ = opened_world([row(12, 18, j=2)], [((13, 2, 7), (1 << 64) - 1), ((17, 2, 7), (1 << 64) - 1)], numbers=SUPPLY)
+    print(f'[F6e a] two transections on one fragment: {both:.4f} mm^3/s (one alone {alone_f:.4f}; revision 1 '
+          f'{sum(x["flowMm3PerS"] for x in old_f.fluid.wounds()):.4f})')
+    assert both <= alone_f * 1.01
 
 
 def test_f6e_a_branch_wound_and_a_trunk_wound_share_the_trunks_feeder():
