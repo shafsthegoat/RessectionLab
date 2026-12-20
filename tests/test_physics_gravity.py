@@ -1282,3 +1282,208 @@ def test_contact_history_is_per_tick_and_does_not_change_the_solve():
     assert w.soft.contact_trace('brain')['rounds']
     w.restore(w.snapshot())
     assert not w.soft.contact_trace('brain')['rounds']
+
+
+# Free deformable pieces (P3c). Tests deliberately opt in before constructing the world.
+def p3c_world(monkeypatch, size=(4, 4, 4), *, floor=None, gap=0, gravity=(0., 0., -G), h=1, rate=40.,
+              bridge=False, jaws=None, tear=0., workers=1, permute=False, spacing=1., attached=False):
+    """Block [0,size] mm. Bone floor, same-material pedestal or air. Optional neck to the scene boundary."""
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FREE_SOFT', '2')
+    x, y, z = size
+    k = 8 + gap
+    labels = np.zeros((x + 8, y + 8, k + z + 2), np.uint16)
+    labels[4:x+4, 4:y+4, k:k+z] = 1
+    if bridge:
+        labels[4:x+4, 4:y+4, k+z:] = 1
+    if floor == 'bone':
+        labels[:, :, 7] = 2
+    elif floor == 'soft':
+        labels[4:x+4, 4:y+4, 4:8] = 1
+    affine = np.eye(4)
+    affine[:3, :3] *= spacing
+    affine[:3, 3] = np.array([-3.5, -3.5, .5 - k]) * spacing
+    regions = [dict(id=1, material='soft_tissue', densityKgPerM3=RHO, gripFriction=.5),
+               dict(id=2, material='bone', densityKgPerM3=1920.)]
+    soft = dict(regions=[dict(name='brain', labels=[1], youngPa=[1.e5], poissonRatio=.3,
+                              cellsPerElement=h, tensileTearStrain=tear)])
+    scene = native.Scene(labels, affine, regions, [jaws] if jaws else [], MATERIAL, soft, list(gravity))
+    hands = {}
+    if jaws:
+        from test_physics_contact import hands as make_hands
+        hands = make_hands(right=('pair', (x/2, y/2, z+10.)))
+    w = native.World(scene, hands, rate)
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.soft.set_parameters(dict(workers=workers, permuteTasks=permute))
+    w.soft.declare('brain', (0., 0., 0.), (30., 30., 30.))
+    if attached or floor == 'soft':
+        w.soft.set_dirichlet('brain', 1, (x/2, y/2, -gap-4 if floor == 'soft' else 0.),
+                             (x, y, 1e-6), (0., 0., 0.), 4)
+    return w, scene
+
+
+def _p3c_cut(w, z):
+    w.grid.clear_solid(dict(kind='box', centre=[2., 2., z+1.], half=[5., 5., 1.], axes=AXES), None)
+
+
+def _p3c_nodes(w):
+    nodes = w.soft.nodes('brain')
+    indices = w.soft.pieces('brain')['nodes'].ravel()
+    assert indices.size and not any(d['body'] for d in w.attach.detachments())
+    return tuple(nodes[key][indices] for key in ('rest', 'u', 'v'))  # equal lumped corner masses
+
+
+@pytest.mark.parametrize('gravity', [(0., 0., -G), (G, 0., 0.)])
+def test_p3c_ballistic(monkeypatch, gravity):
+    """x=gt²/2 (49.03325 mm), p=mgt (0.980665 m/s), L=0 within 1% m|gt|Ledge. Strain <1e-6 at 100 ms."""
+    w, _ = p3c_world(monkeypatch, bridge=True, gravity=gravity)
+    _p3c_cut(w, 4.)
+    for _ in range(4):
+        w.tick()
+    x, u, v = _p3c_nodes(w)
+    assert len(x) == 64*8 and w.soft.report('brain')['unconvergedTicks'] == 0
+    p = np.mean(v, axis=0)
+    angular = np.cross(x + u - (x + u).mean(axis=0), v).mean(axis=0)
+    strain = np.max(np.abs(w.soft.strains('brain')['strain']))
+    print('P3c flight mm, mm/s, specific L, strain', u.mean(axis=0), p, angular, strain)
+    assert np.linalg.norm(u.mean(axis=0) - 5*np.array(gravity)) <= .01 * 5*G
+    assert np.linalg.norm(p - 100*np.array(gravity)) <= .01 * 100*G
+    assert np.linalg.norm(angular) <= .01 * 100*G*4 and strain < 1e-6
+
+
+@pytest.mark.parametrize('speed', [.1, 1., 5.])
+def test_p3c_landing(monkeypatch, speed):
+    """Drop from v²/(2g) m onto 1 cell of bone. Δp + mgΔt = ∫N dt (N s) ±1%, overlap ≤0.1 mm, rest by 2 s."""
+    height = 500 * speed**2 / G
+    gap = max(1, round(height))
+    h = height/gap
+    w, _ = p3c_world(monkeypatch, floor='bone', gap=gap, spacing=h)
+    mass = RHO * (4*h*1e-3)**3
+    impulse = worst = previous = error = 0.
+    for _ in range(80):
+        w.tick()
+        x, u, v = _p3c_nodes(w)
+        r = w.soft.report('brain')
+        worst = max(worst, -(x+u)[:, 2].min()-height, r['anatomyPenetrationMm'])
+        assert worst <= .1 and r['converged']
+        p = mass * v[:, 2].mean() * 1e-3
+        normal = r['anatomyForceN']/40
+        error += abs(p - previous + mass*G/40 - normal)
+        impulse += normal
+        previous = p
+        if not r['rounds']:
+            break
+    print('P3c landing m/s, overlap mm, impulse N s, imbalance N s', speed, worst, impulse, error)
+    assert impulse > 0 and error <= .01*impulse
+    assert r['rounds'] == 0 and not np.any(v)
+
+
+def test_p3c_column(monkeypatch):
+    """Free L=16 mm column. Shortening ρgL²/(2E) mm ±0.37%, floor reaction mg N ±1%."""
+    w, _ = p3c_world(monkeypatch, (4, 4, 16), floor='bone')
+    for _ in range(80):
+        w.tick()
+    x, u, _ = _p3c_nodes(w)
+    shortening = u[x[:, 2] == 0, 2].mean() - u[x[:, 2] == 16, 2].mean()
+    analytic = RHO * G * .016**2 / 2e5 * 1e3
+    reaction = w.soft.report('brain')['anatomyForceN']
+    print('P3c standing mm, reference mm, reaction N', shortening, analytic, reaction)
+    assert shortening == pytest.approx(analytic, rel=.0037)
+    assert reaction == pytest.approx(RHO * 256e-9 * G, rel=.01)
+
+
+def test_p3c_bridge(monkeypatch):
+    """Hung 4×4×6 mm column. T=mg N ±1%, T after severing the full neck ≤1% within one 25 ms tick."""
+    w, _ = p3c_world(monkeypatch, bridge=True)
+    w.soft.set_dirichlet('brain', 9, (2., 2., 6.), (3., 3., 1e-6), (0., 0., 0.))
+    w.tick()
+    before = w.soft.report('brain')['dirichlet'][9][2]
+    _p3c_cut(w, 4.)
+    w.tick()
+    after = w.soft.report('brain')['dirichlet'][9][2]
+    print('P3c bridge N', before, after)
+    assert before == pytest.approx(RHO * 96e-9 * G, rel=.01)
+    assert abs(after) <= .01*before and _p3c_nodes(w)[2][:, 2].mean() < 0.
+
+
+@pytest.mark.parametrize('failure', [None, 'GRIP_SLIP', 'GRIP_TEAR'])
+def test_p3c_grip(monkeypatch, failure):
+    """2×2×16 mm lift. T=mg N ±1%, lower L=12 mm stretch ρgL²/(2E) mm ±0.34%.
+    Slip at Ftan>μN, tear at ε>0.0001, exact hold-end reason within 80 ticks.
+    """
+    import test_physics_grasp as tg
+    import test_physics_contact as tc
+    jaws = tg.jaws(gripForceCapN=.0003 if failure == 'GRIP_SLIP' else 1.)
+    w, _ = p3c_world(monkeypatch, (2, 2, 16), floor='bone', jaws=jaws,
+                     tear=.0001 if failure == 'GRIP_TEAR' else 0.)
+    for _ in range(20):
+        w.tick()
+    tg.goal(w, 'activate', parameters={'jawOpeningMm': 4.})
+    tc.place(w, 'right', (1., 1., 15.5))
+    w.tick()
+    result = tg.goal(w, 'grasp')
+    tc.move(w, 'right', (1., 1., 20.5), speed=5.)
+    for _ in range(80):
+        if not tg.grasp(w)['holding']:
+            break
+        result = w.tick()
+    g = tg.grasp(w)
+    if failure:
+        assert not g['holding'] and result['holdEnds'][0]['reason'] == failure
+        assert (g['tangentialN'] > .5*g['clampN'] if failure == 'GRIP_SLIP' else g['tensileStrain'] > .0001)
+        return
+    x, u, _ = _p3c_nodes(w)
+    extension = u[x[:, 2] == 12, 2].mean() - u[x[:, 2] == 0, 2].mean()
+    print('P3c lift mm, extension mm, force N', u[:, 2].mean(), extension, g['reactionN'])
+    assert g['holding'] and u[:, 2].mean() > 4.
+    assert -g['reactionN'][2] == pytest.approx(RHO * 64e-9 * G, rel=.01)
+    assert extension == pytest.approx(RHO * G * .012**2 / 2e5 * 1e3, rel=.0034)
+
+
+def test_p3c_soft_landing(monkeypatch):
+    """4 mm free cube on 4 mm fixed-base pedestal. Extra base reaction mg N ±1%, overlap ≤0.1 mm, both shorten."""
+    w, _ = p3c_world(monkeypatch, floor='soft', gap=1)
+    worst = 0.
+    for _ in range(40):
+        w.tick()
+        x, u, _ = _p3c_nodes(w)
+        z = (x+u)[:, 2]
+        top = z[x[:, 2] == -1]
+        bottom = z[x[:, 2] == 0]
+        worst = max(worst, top.max()-bottom.min())
+        assert worst <= .1
+    weight = RHO * 64e-9 * G
+    extra = w.soft.report('brain')['dirichlet'][1][2] - weight
+    print('P3c soft pair N, overlap mm', extra, worst)
+    assert extra == pytest.approx(weight, rel=.01)
+    assert top.mean() < -1 and z[x[:, 2] == 4].mean()-bottom.mean() < 4
+
+
+def test_p3c_persistence(monkeypatch):
+    """Identical bytes, 1/2/4/6 workers and reversed tasks, restore at 25 ms and rest. Pause +0, resume +25 ms."""
+    worlds = []
+    for workers in (1, 2, 4, 6):
+        w, scene = p3c_world(monkeypatch, floor='bone', gap=20, workers=workers, permute=workers > 1)
+        worlds.append(w)
+    for i in range(40):
+        for w in worlds:
+            w.tick()
+        assert all(w.snapshot() == worlds[0].snapshot() for w in worlds)
+        if i in (0, 38):
+            worlds[-1].restore(w.snapshot())
+            assert worlds[-1].digest() == worlds[0].digest()
+        if not i:
+            falling = w.snapshot()
+            assert _p3c_nodes(w)[1][:, 2].mean() < -1.
+    assert w.soft.report('brain')['rounds'] == 0
+    runner = native.Runner(scene, {}, 40., real_time=False, snapshot=falling)
+    runner.post({'command': 'pause'})
+    runner.step(40)
+    frozen = runner.frame()
+    runner.step(40)
+    assert runner.frame()['worldTicks'] == frozen['worldTicks']
+    runner.post({'command': 'resume'})
+    runner.step(1)
+    assert runner.frame()['worldTicks'] == frozen['worldTicks']+1
+    runner.post({'command': 'reset'})
+    runner.step(1)
+    assert runner.frame()['worldTicks'] <= 2  # reset restores the supplied mid-flight baseline

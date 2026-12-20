@@ -747,6 +747,25 @@ After Q3 (`2ac20e7a`, before Q2) these counts were 10, 8, 5 and 1. Q1 had 10, 9 
 E4b classified as FAIL. Q2 changes the B1 result. Dura strength can now be measured, but fails
 the spatial refinement gate. The scalp strength fails the material gate.
 
+#### Free deformable pieces (P3c)
+
+Frozen December 20 separately from A–E. Run [gravity](../tests/test_physics_gravity.py)
+and [soft](../tests/test_physics_soft.py) with `-k p3c`. Before implementation,
+13 failed and only the grip slip report passed. A block that becomes a rigid
+body fails even if it falls the right distance.
+
+| Check | Gate |
+| --- | --- |
+| a. Cut and fall in two postures | 49.03325 mm in 100 ms, 0.980665 m/s, linear and angular momentum within 1%, strain <1e-6 |
+| b. One-cell floor | drop heights for 0.1, 1 and 5 m/s, ≤0.1 mm overlap, impulse within 1%, asleep by 2 s |
+| c. Standing | ρgL²/(2E) within 0.37%, reaction within 1% of mg |
+| d. Flat punch | 0.05–0.2 mm, within 5% of attached response and both refinements |
+| e. Last bridge | tension ≤1% after one tick |
+| f. Lift | weight within 1%, elongation within 0.34%, slip and tear reported |
+| g. Supported soft pair | both compress, excess reaction within 1% of mg, overlap ≤0.1 mm |
+| h. State | identical restore and 1/2/4/6 worker bytes, pause, resume, reset and eight recording digests |
+| i. Work | no resting solve, moving rounds plus CG iterations ≤3 times the attached press at 64 elements |
+
 #### Released instruments and coupled impact (P3b)
 
 **P3b2, December 20.** New worlds use `bodySoftRevision=1` (one-way

@@ -1391,3 +1391,50 @@ def test_synchronous_factor_matches_the_original_thin_sheet_and_rebuilds_on_rest
                 expected.append(w.snapshot())
             else:
                 assert w.snapshot() == expected[i]
+
+
+def _p3c_press(monkeypatch, h, rate, attached):
+    from test_physics_gravity import p3c_world
+    w, _ = p3c_world(monkeypatch, (8, 8, 8), floor=None if attached else 'bone',
+                     h=h, rate=rate, attached=attached)
+    points = np.array([(x+.5, y+.5, 8.) for x in range(8) for y in range(8)])
+    normals = np.tile([0., 0., -1.], (len(points), 1))
+    forces, work = [], []
+    for depth in (.05, .1, .2):
+        w.soft.set_contacts('brain', points, normals, [-depth]*64, [2.5]*64)
+        for i in range(int(.25*rate)):
+            w.tick()
+            r = w.soft.report('brain')
+            assert r['converged'] and r['pieces'] == (8//h)**3
+            if i == 0:
+                work.append(r['totalIterations'] + r['rounds'])
+        forces.append(sum(r['contactForces']))
+    return np.array(forces), max(work)
+
+
+def test_p3c_punch(monkeypatch):
+    """Full-face flat punch 0.05/0.1/0.2 mm. ΣF (N) within 5% of attached base, dt/2 and h/2 at each depth."""
+    reference, _ = _p3c_press(monkeypatch, 2, 40., True)
+    free, _ = _p3c_press(monkeypatch, 2, 40., False)
+    time, _ = _p3c_press(monkeypatch, 2, 80., False)
+    space, _ = _p3c_press(monkeypatch, 1, 40., False)
+    print('P3c punch N', reference, free, time, space)
+    assert np.all(np.diff(free) > 0) and min(free) > 0
+    for comparison in (reference, time, space):
+        assert free == pytest.approx(comparison, rel=.05)
+
+
+def test_p3c_work(monkeypatch):
+    """N=64 Hex8, peak CG iterations + rounds per moving step ≤3× attached press, zero rounds at rest."""
+    from test_physics_gravity import p3c_world
+    _, baseline = _p3c_press(monkeypatch, 2, 40., True)
+    _, pressed = _p3c_press(monkeypatch, 2, 40., False)
+    w, _ = p3c_world(monkeypatch, floor='bone', gap=20)
+    w.tick()
+    r = w.soft.report('brain')
+    falling = r['totalIterations'] + r['rounds']
+    print('P3c work attached, pressed, falling', baseline, pressed, falling)
+    assert r['pieces'] == 64 and 0 < falling <= 3*baseline and 0 < pressed <= 3*baseline
+    for _ in range(60):
+        w.tick()
+    assert w.soft.report('brain')['rounds'] == 0
