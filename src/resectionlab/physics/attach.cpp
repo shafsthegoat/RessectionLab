@@ -402,7 +402,7 @@ void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vect
     velocity = soft->velocity_at(group_, {centroid})[0];
 }
 
-bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_t, std::uint64_t>& bits) {
+bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_t, std::uint64_t>& bits, bool& mobile) {
     auto* grid = world.find<MaterialGrid>();
     auto* rigid = world.find<Rigid>();
     if (!grid || !rigid || bits.empty()) return false;
@@ -412,12 +412,14 @@ bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_
         report_.adoptMs += now_ms() - start;
         return made;
     };
+    auto* soft = world.find<Soft>();
+    const bool resolved = soft && soft->free_soft() && group_ >= 0;
     // Whole cells only: a component sharing a cell with other retained material stays (nothing is cleared on entry).
     std::vector<std::int64_t> cells;
     for (const auto& [cell, b] : bits) {
         if (!grid->valid(cell) || grid->owner(cell) || group(cell, *grid) != group_ || (grid->mask(cell) & b) != b)
             return done(false);
-        if (grid->mask(cell) & ~b) {
+        if (!resolved && (grid->mask(cell) & ~b)) {
             ++report_.shared;
             return done(false);
         }
@@ -428,6 +430,14 @@ bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_
     const auto& [cell0, mask0] = *bits.begin();
     const auto C = flood(world, *grid, cell0, __builtin_ctzll(mask0), nullptr, false, held_samples(world), seen);
     if (C.far || C.tied) return done(false);
+    if (resolved && C.bits == bits && soft->resolves(group_, C.samples)) {
+        mobile = true;
+        return done(false);
+    }
+    for (const auto& [cell,b] : bits) if (grid->mask(cell) & ~b) {
+        ++report_.shared;
+        return done(false);
+    }
     if (C.holds || C.bits != bits) return done(false);   // held, or not the whole bond component: it stays
     {
         // Supported in the start's material: an edit freed it, and the check at the end of this tick takes it by the
@@ -619,6 +629,15 @@ void Attach::check(World& world) {
                 ++report_.preexisting;
                 continue;
             }
+        }
+        // A supported grasp can keep this component outside the automatic box for an
+        // arbitrary time. Admit the entire component, including shared virtual cells.
+        if (soft && C.group >= 0 && C.samples > params_.debrisSamples && soft->resolves(C.group,C.samples)) {
+            std::vector<std::int64_t> retained;
+            for (const auto& [id,mask] : C.bits) retained.push_back(id);
+            soft->retain(C.group,*grid,retained);
+            ++report_.freed;
+            continue;
         }
         if (C.holds) {
             ++report_.held;

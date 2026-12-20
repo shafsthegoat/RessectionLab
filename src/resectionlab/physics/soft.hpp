@@ -32,7 +32,22 @@
 // from the Galerkin projection on u + h v and the last four solutions (kept in the state). Then v = (u' - u) / h, the Prony memories update, the exposure ledger accumulates.
 // lawRevision 2 checks the resulting polar rotations and re-solves above a 0.001 chord, with a positive
 // geometric tangent on the corrections. The step advances velocity, memory and exposure only once.
-// An unconverged step is accepted and flagged in the tick report (and counted in the state).
+// On the original path an unconverged step is accepted and flagged. With P3c, regions containing free
+// pieces validate the trial and re-solve rejected intervals in halves before updating their histories.
+//
+// FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
+// A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
+// keys and resident element ids are archived. The latter follow the automatic cover by set union even
+// after the tool moves away. The mass diagonal regularises all rigid modes. In flight gravity acts in
+// two half kicks (the drift integrates constant acceleration exactly). Contact and holds use the full
+// implicit weight. The initial static settle never advances a free component. S5 rest still applies.
+//
+// Exposed sub-cell face centres sweep the retained grid. A hit on an active piece of this region produces
+// a relative displacement row k H' H, H = n' (N_a - N_b). The same PCG applies both cross terms, with
+// the diagonal ranks in the existing multigrid preconditioner. A friction force opposes translation up
+// to Attach's Coulomb limit, distributed by pressure. Sweep the candidate again before commit and reject
+// inversions, unconverged trials and crossings deeper than 0.1 mm. Limitations include fixed voxel normals,
+// contact discovery on the reference grid and no paired deformation across distinct material regions.
 //
 // WEIGHT (phase 3). Gravity is the world's one vector (``World::gravity()``, the scene's posture in RAS; never the
 // camera); the family holds no copy of its own. Density is per label, from the scene's label table
@@ -76,7 +91,7 @@
 // penalty k = tiedPenaltyRatio mu A / (4 height) I: an attached layer (scalp on bone, dura on the inner table).
 // Sliding: piece faces whose sub-samples touch, across the element face, a cell of a sliding label that still holds
 // material and belongs to the static anatomy (grid owner 0) get a normal-only penalty k = ratio mu A / (4 height)
-// n n^T on their four nodes. Both carry the instantaneous modulus factor 1 + sum gamma_b r_b, as revision 4. A connected component with no support at all
+// n n^T on their four nodes. Both carry the instantaneous modulus factor 1 + sum gamma_b r_b, as revision 4. In archives through 15 a component without support
 // is held where it is and counted; with mass it keeps its velocity (a piece cut free waits, as it was, for the
 // detachment family to make it a rigid body at the end of the tick: attach.hpp). On any change of a region's topology
 // (activation, growth, an edit) its components with mass and no far-field or tied face are first handed to the
@@ -171,6 +186,9 @@ struct ContactRow {
     std::shared_ptr<ImpactMetric> impact{};
     Vec3 arm{}, tangent{}, drag{};
     double stickN = 0., pressure = 0.;
+    // Transient P3c anatomy rows. Both embeddings use the actual retained side of a split.
+    int source = -1, opposite = -1;
+    Vec3 otherRest{};
 };
 
 struct Reaction {
@@ -267,13 +285,15 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 15;  // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
+    static constexpr std::uint32_t VERSION = 16;  // 16: free deformable components
+    // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
     ~Soft() override;
 
     std::string name() const override { return "soft"; }
     std::uint32_t version() const override {
+        if (freeSoft_) return 16;
         if (params_.solverRevision == 4) return 15;
         if (params_.solverRevision == 3) return 14;
         if (params_.contactRevision == 4) return 13;
@@ -293,6 +313,10 @@ public:
     std::size_t region_count() const;
     int region_index(const std::string& name) const;   // -1 when absent
     const SoftRegionInput& region_input(int region) const;
+    bool free_soft() const { return freeSoft_; }
+    bool has_mobile(int region) const;
+    bool resolves(int region, std::int64_t samples) const;
+    void retain(int region, const MaterialGrid&, const std::vector<std::int64_t>& cells);
     const SoftParameters& parameters() const { return params_; }
     void set_parameters(const SoftParameters& p);
     // Density (kg/m^3) of each of the region's labels (parallel to its labels); all zero by default.
@@ -378,6 +402,7 @@ public:
 private:
     std::shared_ptr<const Scene> scene_;
     bool nonlinear_ = false;
+    bool freeSoft_ = false;
     SoftParameters params_;
     std::unique_ptr<Impl> impl_;
 };

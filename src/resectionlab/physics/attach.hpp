@@ -19,7 +19,14 @@
 // start's material (time zero, static cells): only if it was supported there did the edits free it; an island the
 // start already had (a segmentation fleck inside another tissue, a piece the prepared start had separated) stays.
 //
-// A FREE component (unsupported) becomes a rigid voxel body (rigid.hpp ``make_body_from_cells``) of its cells, with
+// FREE SOFT 2 (opt-in, soft.hpp) supersedes the rigid handoff for a weighted soft component with
+// at least (4*cellsPerElement)^3 retained samples, one element volume even across lattice boundaries.
+// This is the mass resolution of a full Hex8, independent of cut alignment. Below that, the one-element
+// strain field is under-resolved and the voxel rule remains. The existing whole-component debris test
+// after an edit has priority. ENTRY never clears debris. A resolved component retains its virtual pieces,
+// including shared cells, and the original grid continues to own all material, even during a grasp.
+//
+// Otherwise a FREE component (unsupported) becomes a rigid voxel body (rigid.hpp ``make_body_from_cells``) of its cells, with
 // the scene's label densities (``densityKgPerM3``), restitution 0 and friction ``friction`` (assumed-research 0.5):
 // a stiff piece from rest; a soft piece at its deformed position (rest centroid plus the region's displacement
 // there) carrying the region's velocity there. Its samples in cells it shares with other retained material are cleared
@@ -32,7 +39,7 @@
 // ``adopt``, which floods them with the rules above and makes every free one that was already free in the start's
 // material (an island the start left: no exemption here) a rigid voxel body at its current position carrying its
 // velocity (zero for a piece just admitted); a piece an edit freed is left to the check above. Nothing is cleared: no debris threshold applies (a one-cell fleck is a one-cell body) and a component sharing a cell
-// with other retained material stays where it is (counted as ``shared``), as do held and unweighted ones. A free piece
+// with other retained material stays where it is (counted as ``shared``), as do held and unweighted ones. Under the original law a free piece
 // therefore never enters a soft solve. Recorded in the ledger with ``entered``.
 //
 // STATE: the next body id, the deferred (held) seeds and the ledger of detachments (archived). The last checked grid
@@ -124,8 +131,9 @@ public:
     void check(World& world);
     // ENTRY: a soft region's component (retained sub-samples by source cell, all of bond group ``group``) entering the
     // simulation. Returns true when it was made a rigid body (its cells are then owned by the body), at the region's
-    // displacement and velocity at its centroid, as a piece an edit freed.
-    bool adopt(World& world, std::int32_t group, const std::map<std::int64_t, std::uint64_t>& bits);
+    // displacement and velocity at its centroid, as a piece an edit freed. Sets mobile for a free
+    // component that stays in the mesh instead. A held resolved piece also stays resident.
+    bool adopt(World& world, std::int32_t group, const std::map<std::int64_t, std::uint64_t>& bits, bool& mobile);
 
 private:
     std::uint32_t revision_ = 2, nextBond_ = 0x40000000;

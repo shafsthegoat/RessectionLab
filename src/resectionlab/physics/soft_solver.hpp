@@ -77,6 +77,9 @@ struct PatchInput {
 
 using Six = std::array<double,6>;
 struct Values {
+    // Paired contact contributes two diagonal ranks on the multigrid hierarchy.
+    // Their negative cross products couple otherwise disjoint components on level zero.
+    std::vector<std::array<Rank,2>> pairs;
     // Whitened columns of each eliminated body's coupling to the fine grid.
     std::vector<std::vector<std::pair<std::size_t,Six>>> projection;
     const std::vector<Mat24>* tangent = nullptr;  // full finite-strain element Hessians

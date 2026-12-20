@@ -1487,3 +1487,56 @@ def test_p3c_persistence(monkeypatch):
     runner.post({'command': 'reset'})
     runner.step(1)
     assert runner.frame()['worldTicks'] <= 2  # reset restores the supplied mid-flight baseline
+
+
+def test_p3c_resolution_and_old_archive(monkeypatch):
+    """At h=2 mm, 512 retained samples resolve 8 mm³, 448 do not. Revision 1 still rigidifies both, byte-exact."""
+    w, scene = p3c_world(monkeypatch, (2, 2, 2), h=2)
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_FREE_SOFT')
+    legacy = native.World(scene)
+    legacy.soft.declare('brain', (0., 0., 0.), (30., 30., 30.))
+    snapshot = legacy.snapshot()
+    restored, _ = p3c_world(monkeypatch, (2, 2, 2), h=2)
+    restored.restore(snapshot)
+    for world in (w, legacy, restored):
+        world.tick()
+    assert _p3c_nodes(w)[0].shape == (8, 3)
+    assert _detached(legacy)[0]['samples'] == 512 and restored.snapshot() == legacy.snapshot()
+    small, _ = p3c_world(monkeypatch, (2, 2, 2), h=2)
+    small.grid.clear_solid(dict(kind='box', centre=[.5]*3, half=[.5]*3, axes=AXES), None)
+    small.tick()
+    assert _detached(small)[0]['samples'] == 448 and small.grid.removed_sub_samples == 64
+
+
+def test_p3c_cover_and_reset(monkeypatch):
+    """Change cover by 200 mm. At 50 ms y=½gt² within 1%, reset to the pristine baseline with no falling mesh."""
+    w, scene = p3c_world(monkeypatch)
+    initial = w.snapshot()
+    w.tick()
+    w.soft.declare('brain', (200., 0., 0.), (1., 1., 1.))
+    w.tick()
+    assert _p3c_nodes(w)[1][:, 2].mean() == pytest.approx(-.5 * G * 1000 * .05**2, rel=.01)
+    w.restore(w.snapshot())
+    w.tick()
+    assert _p3c_nodes(w)[1][:, 2].mean() == pytest.approx(-.5 * G * 1000 * .075**2, rel=.01)
+    runner = native.Runner(scene, {}, 40., real_time=False, snapshot=initial, prime=False)
+    runner.step(4)
+    runner.post({'command': 'pause'})
+    runner.post({'command': 'reset'})
+    runner.step(1)
+    assert runner.snapshot() == initial and runner.frame()['worldTicks'] == 0
+
+
+def test_p3c_floor_friction(monkeypatch):
+    """Horizontal 2 m/s² < μg (μ=0.5) arrests the centre within 0.01 mm, μ=0 gives v=at within 1% at 25 ms."""
+    positions = []
+    for mu in (0., .5):
+        w, _ = p3c_world(monkeypatch, floor='bone', gravity=(2., 0., -G))
+        w.attach.set_parameters(dict(friction=mu))
+        w.tick()
+        _, u, v = _p3c_nodes(w)
+        positions.append(u[:, 0].mean())
+        assert w.soft.report('brain')['converged']
+        if not mu:
+            assert v[:, 0].mean() == pytest.approx(50., rel=.01)
+    assert positions[0] > 1. and abs(positions[1]) < .01

@@ -786,17 +786,39 @@ and [soft](../tests/test_physics_soft.py) with `-k p3c`. Before implementation,
 13 failed and only the grip slip report passed. A block that becomes a rigid
 body fails even if it falls the right distance.
 
-| Check | Gate |
-| --- | --- |
-| a. Cut and fall in two postures | 49.03325 mm in 100 ms, 0.980665 m/s, linear and angular momentum within 1%, strain <1e-6 |
-| b. One-cell floor | drop heights for 0.1, 1 and 5 m/s, ≤0.1 mm overlap, impulse within 1%, asleep by 2 s |
-| c. Standing | ρgL²/(2E) within 0.37%, reaction within 1% of mg |
-| d. Flat punch | 0.05–0.2 mm, within 5% of attached response and both refinements |
-| e. Last bridge | tension ≤1% after one tick |
-| f. Lift | weight within 1%, elongation within 0.34%, slip and tear reported |
-| g. Supported soft pair | both compress, excess reaction within 1% of mg, overlap ≤0.1 mm |
-| h. State | identical restore and 1/2/4/6 worker bytes, pause, resume, reset and eight recording digests |
-| i. Work | no resting solve, moving rounds plus CG iterations ≤3 times the attached press at 64 elements |
+| Check | Gate | Measurement |
+| --- | --- | --- |
+| a. Cut and fall in two postures | 49.03325 mm in 100 ms, 0.980665 m/s, linear and angular momentum within 1%, strain <1e-6 | PASS in both directions, 49.03325 mm and 0.980665 m/s, specific angular momentum <2e−9 mm²/s, peak strain 2.67e−14 |
+| b. One-cell floor | drop heights for 0.1, 1 and 5 m/s, ≤0.1 mm overlap, impulse within 1%, asleep by 2 s | PASS, worst 0.0000572 mm, summed absolute impulse error ≤0.0156%, all came to rest |
+| c. Standing | ρgL²/(2E) within 0.37%, reaction within 1% of mg | PASS, 0.01305459 vs 0.01305461 mm, 0.002610916 vs 0.002610922 N |
+| d. Flat punch | 0.05–0.2 mm, within 5% of attached response and both refinements | PASS, 37.135 / 76.887 / 156.405 mN, ≤0.184% from attached, ≤0.042% in time and ≤0.0011% in space |
+| e. Last bridge | tension ≤1% after one tick | PASS, 0.000979096 N to 0 N in 25 ms |
+| f. Lift | weight within 1%, elongation within 0.34%, slip and tear reported | FAIL before grip changes, 44.90 mN vs 0.653 mN, 0.007386 vs 0.007343 mm, slip and tear PASS |
+| g. Supported soft pair | both compress, excess reaction within 1% of mg, overlap ≤0.1 mm | PASS in one region, 0.652731 vs 0.652731 mN, 0.000131 mm |
+| h. State | identical restore and 1/2/4/6 worker bytes, pause, resume, reset and eight recording digests | PASS on the fixture and earlier archive, recordings pending |
+| i. Work | no resting solve, moving rounds plus CG iterations ≤3 times the attached press at 64 elements | PASS, press 18, flight 13 vs attached 14, rest 0 |
+
+New linear worlds can opt into `RESECTIONLAB_NATIVE_FREE_SOFT=2`. Soft
+archive 16 stores this choice, the free piece keys, resident elements
+and resting reactions. Earlier archives retain rigid detachment even
+if the environment changes. The cutoff is one full element **by retained
+volume**, (4 × cellsPerElement)³ samples, so merely shifting a cut
+relative to element boundaries cannot change its classification.
+This is an assumed resolution rule for the eight-node strain field.
+The edit debris threshold takes precedence. Entry still removes nothing.
+
+The mass term supports rigid modes of a free component. Compare
+[Courtecuisse et al., §§3.1–3.2](https://orbilu.uni.lu/bitstream/10993/15809/1/media2013.pdf),
+[SOFA implicit Euler](https://sofa-framework.github.io/doc/components/odesolver/backward/eulerimplicitsolver/),
+[SOFA Hex8 rotations](https://github.com/sofa-framework/sofa/blob/master/Sofa/Component/SolidMechanics/FEM/Elastic/src/sofa/component/solidmechanics/fem/elastic/HexahedronFEMForceField.inl)
+and [Vega FEM's sparse integrator](https://github.com/FabienPean/VegaFEM/blob/main/libraries/integratorSparse/implicitBackwardEulerSparse.cpp).
+P3c keeps the local corotational tangent, mass and Prony history and
+splits the gravity kick equally around an unconstrained drift. A 25 ms
+backward Euler drift alone would fall 61.29 mm in four ticks. Pressure
+uses the existing penalty, with paired shape functions in one PCG for
+two components in the same soft region. Sliding uses the attachment
+coefficient (ASSUMED 0.5, tested at 0 and 0.5). The sampled sweep is
+also evaluated on the solved motion before advancing the state.
 
 #### Released instruments and coupled impact (P3b)
 

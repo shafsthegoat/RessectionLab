@@ -986,7 +986,8 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     // those live only for centres within reach of the current deformed tool.
     double required = params_.searchMarginMm + cell_reach;
     bool reuse;
-    if (coherent) {
+    const bool mobile = soft.has_mobile(region);
+    if (coherent || mobile) {
         // A Hex8 displacement is a convex combination of nodal displacements
         // (or zero outside). Capsules enclose tubes as well. The numeric guard
         // only enlarges the candidate set, never the contact thresholds.
@@ -995,7 +996,14 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
             const Vec3 u{field[i], field[i + 1], field[i + 2]};
             maximum2 = std::max(maximum2, dot(u, u));
         }
-        required = std::min(required, reach + std::sqrt(maximum2)) + CULL_EPS_MM;
+        required = (mobile ? reach + std::sqrt(maximum2)
+                           : std::min(required, reach + std::sqrt(maximum2))) + CULL_EPS_MM;
+        // The second, per-cell rest-space filter needs the same bound as
+        // the scan. A carried component can be far outside the tool margin.
+        if (mobile) for (std::size_t i=0; i<solids.size(); ++i)
+            radii[i] = solids[i].radius + required - cell_reach;
+    }
+    if (coherent) {
         reuse = scan.valid && scan.solids.size() == solids.size();
         for (int axis = 0; reuse && axis < 3; ++axis)
             reuse = scan.clip[axis] <= clip[axis] && scan.clip[axis + 3] >= clip[axis + 3];
@@ -1011,6 +1019,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         reuse = scan.valid && scan.search == params_.searchMarginMm && scan.clip == clip &&
                 same_solids(scan.solids) && scan.gids == gids;
     }
+    if (mobile && !coherent) reuse = false;
     if (!coherent && reuse && scan.gridRevision != grid.revision()) {
         const auto since = grid.changes_since(scan.gridRevision);
         if (since.overflow) reuse = false;

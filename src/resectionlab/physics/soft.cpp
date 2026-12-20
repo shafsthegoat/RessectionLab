@@ -102,6 +102,20 @@ struct Soft::Impl {
     };
     struct Region : Geometry {
         Decision pending;
+        // The mesh is still the authority. Keys keep the reference elements resident
+        // across cover changes, including a restore before the next topology sync.
+        std::set<std::pair<std::int64_t,int>> mobile;
+        std::set<std::int64_t> pins;
+        double friction = 0.;  // derived from the archived attachment law
+        bool free_piece(const Piece& p) const {
+            return !mobile.empty() && mobile.count({p.gid,p.anchor});
+        }
+        void include_pins() {
+            if (pins.empty()) return;
+            std::vector<std::int64_t> ids;
+            std::set_union(candidates.begin(), candidates.end(), pins.begin(), pins.end(), std::back_inserter(ids));
+            candidates.swap(ids);
+        }
         // --- state ---
         std::vector<double> density;         // per slot, kg/m^3
         bool submerged = false;              // immersed in the region's declared fluid (buoyancy)
@@ -659,7 +673,7 @@ struct Soft::Impl {
         std::int64_t elements = 0;
         for (std::size_t p = 0; p < next.size(); ++p)
             if (!p || next[p].gid != next[p - 1].gid) ++elements;
-        if (elements > maxElements)
+        if (elements > maxElements + static_cast<std::int64_t>(R.pins.size()))
             invalid("region " + R.in->name + ": " + std::to_string(elements) + " active elements exceed the budget");
         R.schedule.invalidate(R.discarded);
         install(R, grid, std::move(next));
@@ -1221,6 +1235,8 @@ struct Soft::Impl {
         gather(R.v, T.v);
         T.history.resize(R.history.size());
         for (std::size_t i = 0; i < R.history.size(); ++i) gather(R.history[i], T.history[i]);
+        T.mobile = std::move(R.mobile);
+        T.pins = std::move(R.pins);
         T.loads = std::move(R.loads);
         T.holds = std::move(R.holds);
         T.dirichlet = std::move(R.dirichlet);
@@ -1504,6 +1520,33 @@ struct Soft::Impl {
         std::vector<std::uint8_t> contactActive;
     };
 
+    // At a cut, a face query can coincide with a virtual node of a different
+    // component. Evaluate shape functions in the recorded source element.
+    Embedding witness(const Region& R, Vec3 rest, int piece) const {
+        if (piece < 0) return embed(R,rest);
+        const auto e = eijk(R,R.pieces[piece].gid);
+        const auto v = scene->to_voxel(rest);
+        const double t[3] = {(v.x+.5)/R.s-e[0],(v.y+.5)/R.s-e[1],(v.z+.5)/R.s-e[2]};
+        Embedding out;
+        out.piece = piece;
+        hex8::corner_weights(t,out.w);
+        return out;
+    }
+
+    static Vec3 field_at(const Region& R, const Embedding& e, const std::vector<double>& x) {
+        Vec3 u;
+        for (int j=0; j<8; ++j) {
+            const auto i = 3*R.pieces[e.piece].nodes[j];
+            u = u + e.w[j]*Vec3{x[i],x[i+1],x[i+2]};
+        }
+        return u;
+    }
+
+    double opposite(const Region& R, const ContactRow& row, const std::vector<double>& x) const {
+        if (row.opposite < 0) return 0.;
+        return physics::dot(row.normal,field_at(R,witness(R,row.otherRest,row.opposite),x));
+    }
+
     // Eliminate the six body increments from the active penalty system.
     // D = M/dt² + J' k J, U = H' k J (H embeds the Hex8 displacement).
     // Cholesky whitening gives A - (U/L') (U/L')', applied only on the fine
@@ -1687,6 +1730,20 @@ struct Soft::Impl {
             if (e.piece < 0) continue;
             const auto& row = R.contacts[r];
             const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+            if (row.opposite >= 0) {
+                const auto z = witness(R,row.otherRest,row.opposite);
+                const auto f = row.stiffness * physics::dot(row.normal,field_at(R,e,x)-field_at(R,z,x));
+                for (const auto* side : {&e,&z}) {
+                    const auto& nodes = R.pieces[side->piece].nodes;
+                    if (R.component[nodes[0]] != comp) continue;
+                    for (int j=0; j<8; ++j) {
+                        const int i = 3*nodes[j];
+                        const auto v = ((side == &e ? f : -f)*side->w[j])*row.normal;
+                        y[i] += v.x; y[i+1] += v.y; y[i+2] += v.z;
+                    }
+                }
+                continue;
+            }
             if (R.component[static_cast<std::size_t>(piece.nodes[0])] != comp) continue;
             double un = 0.;
             for (int c = 0; c < 8; ++c) {
@@ -1848,7 +1905,7 @@ struct Soft::Impl {
                     const auto i = 3 * piece.nodes[k];
                     normal += e.w[k] * (row.normal.x * u[i] + row.normal.y * u[i + 1] + row.normal.z * u[i + 2]);
                 }
-                return normal + row.gap;
+                return normal + row.gap - opposite(R,row,u);
             };
             const double g0 = gap(from)-(oldShift.empty() ? 0. : oldShift[c]);
             const double g1 = gap(x)-(newShift.empty() ? 0. : newShift[c]);
@@ -1887,7 +1944,8 @@ struct Soft::Impl {
     // seconds about the last iterate, no viscous terms, the equilibrium moduli, components without support held, velocities
     // zero, no Prony update or exposure).
     void step(Region& R, double dt, const SoftParameters& params, Vec3 gravity, bool statics = false, double settleH = 0.,
-              std::vector<double>* trial = nullptr, const std::vector<PointLoad>* reactions = nullptr, bool guarded = false) {
+              std::vector<double>* trial = nullptr, const std::vector<PointLoad>* reactions = nullptr, bool guarded = false,
+              const MaterialGrid* sweep = nullptr) {
 
         auto& rep = R.report;
         rep = RegionReport();
@@ -2033,7 +2091,7 @@ struct Soft::Impl {
         }
         S.contactActive.assign(R.contacts.size(), 0);
         for (std::size_t r = 0; r < R.contacts.size(); ++r) {
-            S.contactEmb.push_back(embed(R, R.contacts[r].rest));
+            S.contactEmb.push_back(witness(R, R.contacts[r].rest, R.contacts[r].source));
             S.contactActive[r] = R.contacts[r].active && S.contactEmb.back().piece >= 0;
         }
         // Fixed dofs: Dirichlet rows, then components without any support (held where they are).
@@ -2105,6 +2163,23 @@ struct Soft::Impl {
                 x[i + 1] = R.u[i + 1] + shift.y;
                 x[i + 2] = R.u[i + 2] + shift.z;
                 S.fixed[i] = S.fixed[i + 1] = S.fixed[i + 2] = 1;
+            }
+        }
+        // Rigid modes of a resolved free component are regularised by M/dt².
+        // Split the gravity kick symmetrically in flight. Contact and held
+        // components instead take the full implicit load, including at rest.
+        std::vector<Vec3> halfKick;
+        if (!statics && !R.mobile.empty()) {
+            halfKick.resize(N);
+            for (const auto& part : R.pieces) if (R.free_piece(part)) {
+                const int c = R.component[part.nodes[0]];
+                if (anchored[c]) continue;
+                anchored[c] = 1;
+                for (auto n : R.compNodes[c]) {
+                    const auto f = .5*R.nodeWeightKg[n]*gravity;
+                    rhs[3*n] -= f.x; rhs[3*n+1] -= f.y; rhs[3*n+2] -= f.z;
+                    halfKick[n] = (1000.*dt/R.nodeMassKg[n])*f;
+                }
             }
         }
         // A component with no support at all is held where it is. With mass it also keeps its velocity: a piece just
@@ -2252,6 +2327,14 @@ struct Soft::Impl {
                     const auto& e = S.contactEmb[c];
                     const auto drag = R.contacts[c].drag;
                     if (e.piece < 0 || !any_nonzero(drag)) continue;
+                    const auto& row = R.contacts[c];
+                    if (row.opposite >= 0) {
+                        const auto z = witness(R,row.otherRest,row.opposite);
+                        for (int j=0; j<8; ++j) {
+                            const auto i = 3*R.pieces[z.piece].nodes[j];
+                            b[i] -= z.w[j]*drag.x; b[i+1] -= z.w[j]*drag.y; b[i+2] -= z.w[j]*drag.z;
+                        }
+                    }
                     for (int j=0; j<8; ++j) {
                         const auto n = 3*R.pieces[e.piece].nodes[j];
                         b[n] += e.w[j]*drag.x; b[n+1] += e.w[j]*drag.y; b[n+2] += e.w[j]*drag.z;
@@ -2266,6 +2349,7 @@ struct Soft::Impl {
                     rk.k = holds[h].stiffness;
                     ranks.push_back(rk);
                 }
+                softsolve::Values values;
                 const auto assemblePressure = [&] {
                     for (std::size_t c = 0; c < R.contacts.size(); ++c) {
                         if (!S.contactActive[c]) continue;
@@ -2285,12 +2369,23 @@ struct Soft::Impl {
                         rk.directional = true;
                         rk.n[0] = row.normal.x; rk.n[1] = row.normal.y; rk.n[2] = row.normal.z;
                         ranks.push_back(rk);
+                        if (row.opposite >= 0) {
+                            const auto z = witness(R,row.otherRest,row.opposite);
+                            auto other = rk;
+                            other.piece = z.piece;
+                            for (int j=0; j<8; ++j) {
+                                other.w[j] = z.w[j];
+                                const auto i = 3*R.pieces[z.piece].nodes[j];
+                                for (int d=0; d<3; ++d) b[i+d] += z.w[j]*rk.k*row.gap*rk.n[d];
+                            }
+                            ranks.push_back(other);
+                            values.pairs.push_back({rk,other});
+                        }
                     }
                 };
                 const bool project = !impact && !useDual && params.contactRevision == 4 && !ogden && !round && !R.contacts.empty();
                 if (!project && !useDual) assemblePressure();
                 const double tSetup = now_ms();
-                softsolve::Values values;
                 if (ogden) {
                     if (!safeguard) values.tangent = &S.tangent;
                     else {
@@ -2414,11 +2509,11 @@ struct Soft::Impl {
                         // A floating fragment can satisfy a row at exactly zero force by translation.
                         // Keep its current side of the kink within the roundoff of the eight 3D products,
                         // or releasing it restores the old translation and toggles the row forever.
-                        const double gap = un + row.gap - (bodyShift.empty() ? 0. : bodyShift[c]);
+                        const double gap = un + row.gap - opposite(R,row,x) - (bodyShift.empty() ? 0. : bodyShift[c]);
                         if (!supported[R.component[piece.nodes[0]]] &&
                             std::fabs(gap) <= 32 * std::numeric_limits<double>::epsilon() * (std::fabs(un) + std::fabs(row.gap)))
                             continue;
-                        if (commit && row.impact) R.contacts[c].pressure = row.stiffness*std::max(0.,-gap);
+                        if (commit && (row.impact || row.source >= 0)) R.contacts[c].pressure = row.stiffness*std::max(0.,-gap);
                         const bool want = gap < 0.;
                         if (commit) rep.factor.violation=std::max(rep.factor.violation,
                             S.contactActive[c] ? gap : -gap);
@@ -2461,6 +2556,7 @@ struct Soft::Impl {
                 // extra digit in the linear residual for these more concentrated loads.
                 double tol = params.contactRevision == 4 && !R.contacts.empty()
                                  ? std::min(params.tolerance, 1e-9) : params.tolerance;
+                if (sweep) tol = std::min(tol,1e-10);  // resolve small gravity forces even far from the origin
                 if (ogden) {
                     delta.assign(x.size(), 0.);
                     tol = std::max(params.tolerance, std::min(rep.residual, .1));
@@ -2523,6 +2619,39 @@ struct Soft::Impl {
                 // Estimate the Coulomb disk on the normal solution. Reassemble
                 // once with an opposing tangential force at each loaded point,
                 // capped by the impulse that would arrest that point's slip.
+                if (sweep && R.friction > 0.) {
+                    // Split the impulse that arrests tangential centre motion
+                    // over the support patch in proportion to the normal forces.
+                    // Recompute the Coulomb cap after every pressure-set change.
+                    std::vector<double> sums(R.compNodes.size());
+                    for (const auto& r : R.contacts) if (r.source>=0)
+                        sums[R.component[R.pieces[r.source].nodes[0]]] += r.pressure;
+                    std::vector<Vec3> arrest(sums.size());
+                    for (std::size_t c=0; c<sums.size(); ++c) if (sums[c]>0.) {
+                        for (auto n : R.compNodes[c]) {
+                            const Vec3 v{R.v[3*n],R.v[3*n+1],R.v[3*n+2]};
+                            arrest[c] = arrest[c] - (1e-3*R.nodeMassKg[n]/dt)*v - R.nodeWeightKg[n]*gravity;
+                        }
+                    }
+                    bool repeat = false;
+                    for (auto& r : R.contacts) if (r.source>=0) {
+                        const auto c = R.component[R.pieces[r.source].nodes[0]];
+                        const Vec3 t = arrest[c]-physics::dot(arrest[c],r.normal)*r.normal;
+                        Vec3 next;
+                        if (r.pressure>0. && norm(t)>0.)
+                            next = r.pressure*std::min(R.friction/norm(t),1./sums[c])*t;
+                        if (norm(next-r.drag)>params.tolerance*r.stiffness ||
+                            (!any_nonzero(next) && any_nonzero(r.drag))) {
+                            r.drag = next;
+                            repeat = true;
+                        }
+                    }
+                    if (repeat) {
+                        frictionApplied = true;
+                        rep.converged = false;
+                        continue;
+                    }
+                }
                 if (guarded && impact) {
                     // A changed normal set invalidates its old Coulomb disk.
                     // Re-evaluate the tangential loads to the solve tolerance
@@ -2656,6 +2785,18 @@ struct Soft::Impl {
                     const double s = -row.stiffness * row.gap * e.w[k];
                     b[3 * n] += s * row.normal.x; b[3 * n + 1] += s * row.normal.y; b[3 * n + 2] += s * row.normal.z;
                 }
+                if (row.source >= 0 && any_nonzero(row.drag)) for (int j=0; j<8; ++j) {
+                    const auto i = 3*piece.nodes[j];
+                    b[i] += e.w[j]*row.drag.x; b[i+1] += e.w[j]*row.drag.y; b[i+2] += e.w[j]*row.drag.z;
+                }
+                if (row.opposite >= 0) {
+                    const auto z = witness(R,row.otherRest,row.opposite);
+                    for (int j=0; j<8; ++j) {
+                        const auto i = 3*R.pieces[z.piece].nodes[j];
+                        const auto v = z.w[j]*((row.stiffness*row.gap)*row.normal-row.drag);
+                        b[i] += v.x; b[i+1] += v.y; b[i+2] += v.z;
+                    }
+                }
             }
             std::size_t index = 0;
             for (const auto& [id, row] : R.dirichlet) {
@@ -2699,13 +2840,14 @@ struct Soft::Impl {
                 const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
                 un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
             }
-            rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap) + (bodyShift.empty() ? 0. : bodyShift[c]));
+            rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap) + opposite(R,row,x) + (bodyShift.empty() ? 0. : bodyShift[c]));
         }
         if (trial) { *trial = std::move(x); rep.stepMs = now_ms() - tStep; return; }
         // An impact is provisional until the solve converges without
         // reversing a material element. No velocity or Prony update yet.
-        if (guarded) {
+        if (guarded || sweep) {
             if (!rep.converged) return;
+            if (sweep && !free_rows(R,*sweep,dt,gravity,&x)) { rep.converged = false; return; }
             for (const auto& piece : R.pieces) {
                 double u[24];
                 gather(R,piece,x,u);
@@ -2721,6 +2863,9 @@ struct Soft::Impl {
         // Commit: velocity, memories (with the final linearization), displacement.
         for (std::size_t i = 0; i < 3 * N; ++i) {
             if (!keepVelocity[i / 3]) R.v[i] = statics ? 0. : (x[i] - R.u[i]) / dt;
+        }
+        for (std::size_t n=0; n<halfKick.size(); ++n) {
+            R.v[3*n] += halfKick[n].x; R.v[3*n+1] += halfKick[n].y; R.v[3*n+2] += halfKick[n].z;
         }
         if (B && !statics)
             pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
@@ -2790,12 +2935,14 @@ struct Soft::Impl {
         }
     }
 
-    // ENTRY (attach.hpp): a component of the region with no far-field and no tied face, and with mass, has lost every
-    // support the detachment law knows unless a grasp holds it: hand it to the detachment family, which floods it with
-    // its own rules and makes a free one a rigid voxel body before it can enter a solve. True when any was taken (the
-    // region must then re-sync with the grid).
+    // ENTRY (attach.hpp). Flood unsupported components before the dynamic step.
+    // A resolved free component retains its piece keys. Only a transfer to a
+    // voxel body changes the grid and requires an immediate resync.
     bool adopt_free(World& world, Region& R, int index) const {
         auto* attach = world.find<Attach>();
+        auto previous = std::move(R.pins);
+        R.pins.clear();
+        R.mobile.clear();
         if (!attach || R.pieces.empty()) return false;
         bool any = false;
         const auto& sh = scene->shape();
@@ -2812,7 +2959,7 @@ struct Soft::Impl {
                 }
                 if (in) held[static_cast<std::size_t>(R.component[n])] = 1;
             }
-        for (const auto& [id, hold] : R.holds) {
+        if (!world.find<Soft>()->free_soft()) for (const auto& [id, hold] : R.holds) {
             const auto e = embed(R, hold.rest);
             if (e.piece >= 0)
                 held[static_cast<std::size_t>(R.component[static_cast<std::size_t>(R.pieces[static_cast<std::size_t>(e.piece)].nodes[0])])] = 1;
@@ -2840,7 +2987,17 @@ struct Soft::Impl {
                             bits[cell_of(i, j, k)] |= std::uint64_t(1) << (((x % 4) << 4) | ((y % 4) << 2) | (z % 4));
                         }
             }
-            any = attach->adopt(world, index, bits) || any;
+            bool mobile = false;
+            any = attach->adopt(world, index, bits, mobile) || any;
+            if (mobile) for (auto p : members) {
+                const auto& part = R.pieces[p];
+                R.mobile.emplace(part.gid,part.anchor);
+                R.pins.insert(part.gid);
+            }
+        }
+        if (R.pins != previous) {
+            R.pending = {};
+            R.atRest = false;
         }
         return any;
     }
@@ -2926,7 +3083,7 @@ struct Soft::Impl {
         // The passes' solutions are near-duplicates; the rank-revealing warm start (soft_solver.cpp) drops the
         // directions that are only roundoff. The single Gram-Schmidt reference keeps the settled solution alone.
         if (singleGramSchmidt && !R.history.empty()) R.history.resize(1);
-        R.atRest = !R.in->ogden() || R.report.converged;
+        R.atRest = R.mobile.empty() && (!R.in->ogden() || R.report.converged);
         R.restHeld = false;
         R.settleMs = now_ms() - start;
     }
@@ -3219,6 +3376,105 @@ struct Soft::Impl {
         }
     }
 
+    // Sweep exposed sub-cell face centres in voxel coordinates. A grid traversal
+    // visits even a one-sample sheet crossed in less than a tick. The same sweep
+    // checks the actual solution before any velocity, memory or dose is committed.
+    bool free_rows(Region& R, const MaterialGrid& grid, double dt, Vec3 g,
+                   const std::vector<double>* candidate = nullptr) const {
+        const auto sh = scene->shape();
+        const double skin = .1; // mm, maximum permitted overlap
+        const auto k = anatomy_stiffness(R);
+        const auto origin = scene->to_ras({});
+        const Vec3 basis[3] = {scene->to_ras({1.,0.,0.})-origin,scene->to_ras({0.,1.,0.})-origin,
+                               scene->to_ras({0.,0.,1.})-origin};
+        const auto sample = [&](const std::array<int,3>& q) -> std::int64_t {
+            for (int i=0; i<3; ++i) if (q[i]<0 || q[i]>=4*sh[i]) return -1;
+            const auto cell = cell_of(q[0]/4,q[1]/4,q[2]/4);
+            if (!scene->labels()[cell] || grid.owner(cell)) return -1;
+            const auto sub = 16*(q[0]%4)+4*(q[1]%4)+q[2]%4;
+            return (grid.mask(cell)>>sub)&1 ? cell : -1;
+        };
+        for (const auto& [gid,key] : R.mobile) {
+            const auto range = by_gid(R.pieces,gid);
+            auto p = range.first;
+            while (p != range.second && p->anchor != key) ++p;
+            if (p == range.second) continue;
+            const int source = p-R.pieces.begin();
+            const auto e = eijk(R,gid);
+            const auto comp = R.component[p->nodes[0]];
+            const auto a = (1000.*p->weightKg/p->massKg)*g;
+            for (int s=0; s<R.m*R.m*R.m; ++s) {
+                if (!bit(p->bits,s)) continue;
+                const std::array<int,3> q{int(e[0]*R.m)+s/R.m/R.m,int(e[1]*R.m)+(s/R.m)%R.m,int(e[2]*R.m)+s%R.m};
+                for (int axis=0; axis<3; ++axis) for (int sign : {-1,1}) {
+                    auto near = q;
+                    near[axis] += sign;
+                    const auto adjacent = sample(near);
+                    if (adjacent >= 0 && R.slot[grid.label(adjacent)] >= 0) continue;
+                    const auto rest = scene->to_ras({(q[0]+.5)/4-.5,(q[1]+.5)/4-.5,(q[2]+.5)/4-.5}) +
+                                      (sign*.125)*basis[axis];
+                    const auto emb = witness(R,rest,source);
+                    const auto u = field_at(R,emb,R.u);
+                    const auto move = candidate ? field_at(R,emb,*candidate)-u : dt*(field_at(R,emb,R.v)+dt*a);
+                    const auto out = (sign*(physics::dot(R.normal[axis],basis[axis]) < 0 ? -1. : 1.))*R.normal[axis];
+                    // Back up by the skin so a compressed surface still finds its supporting plane.
+                    const auto x = scene->to_voxel(rest+u-(skin+1e-7)*out);
+                    const auto y = scene->to_voxel(rest+u+move);
+                    const double start[3] = {4*x.x+2,4*x.y+2,4*x.z+2};
+                    const double d[3] = {4*(y.x-x.x),4*(y.y-x.y),4*(y.z-x.z)};
+                    std::array<int,3> at{};
+                    double next[3], stride[3];
+                    double enter = 0., leave = 1.;
+                    for (int i=0; i<3; ++i) {
+                        if (d[i]==0.) {
+                            if (start[i]<0. || start[i]>=4*sh[i]) leave=-1.;
+                            continue;
+                        }
+                        const double t0 = -start[i]/d[i], t1 = (4*sh[i]-start[i])/d[i];
+                        enter = std::max(enter,std::min(t0,t1));
+                        leave = std::min(leave,std::max(t0,t1));
+                    }
+                    if (enter>leave) continue;
+                    for (int i=0; i<3; ++i) {
+                        at[i] = int(std::floor(start[i]+enter*d[i]));
+                        stride[i] = d[i]==0. ? 1e100 : 1./std::abs(d[i]);
+                        next[i] = d[i]==0. ? 1e100 : (at[i]+(d[i]>0.)-start[i])/d[i];
+                    }
+                    for (;;) {
+                        const int j = int(std::min_element(next,next+3)-next);
+                        const double t = next[j];
+                        if (t>leave+1e-9) break;
+                        next[j] += stride[j];
+                        at[j] += d[j]>0. ? 1 : -1;
+                        const auto cell = sample(at);
+                        if (cell<0) continue;
+                        const Vec3 hit = scene->to_ras({x.x+t*d[0]/4,x.y+t*d[1]/4,x.z+t*d[2]/4});
+                        const auto n = ((physics::dot(R.normal[j],basis[j])*d[j]>0.) ? -1. : 1.)*R.normal[j];
+                        int other = -1;
+                        if (R.slot[grid.label(cell)]>=0) {
+                            const auto z = embed(R,grid.sample_centre(cell,(at[0]%4)*16+(at[1]%4)*4+at[2]%4));
+                            other = z.piece;
+                            if (other>=0 && R.component[R.pieces[other].nodes[0]]==comp) continue;
+                        }
+                        // One witness per exposed face. A side face does not
+                        // contribute a duplicate row on a planar floor.
+                        if (physics::dot(out,n)>-1e-6) break;
+                        ContactRow row{rest,n,physics::dot(rest-hit,n),k,true};
+                        row.source = source;
+                        row.otherRest = hit;
+                        row.opposite = other;
+                        if (candidate) {
+                            const auto gap = row.gap+physics::dot(n,u+move)-opposite(R,row,*candidate);
+                            if (gap < -skin) return false;
+                        } else R.contacts.push_back(row);
+                        break;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     void anatomy_rows(Region& R, const MaterialGrid& grid, double dt) {
         const double start = now_ms();
         R.anatomyRows = R.anatomyActive = 0;
@@ -3243,6 +3499,7 @@ struct Soft::Impl {
         };
         std::vector<ContactRow> rows;
         for (const auto& piece : R.pieces) {
+            if (R.free_piece(piece)) continue;
             const auto e = eijk(R, piece.gid);
             for (int ci = 0; ci < R.s; ++ci)
                 for (int cj = 0; cj < R.s; ++cj)
@@ -3277,14 +3534,49 @@ struct Soft::Impl {
         R.anatomyMs = now_ms() - start;
     }
 
+    // Split a rejected trial in physical time. Each accepted interval has
+    // its own inertia, unilateral set and memory update. Exhaustion is a failed solve.
+    void advance_free(Region& R, const MaterialGrid& grid, double dt, Vec3 gravity,
+                      const SoftParameters& params, int level = 0) {
+        const auto external = R.contacts.size();
+        if (bears(R)) anatomy_rows(R,grid,dt);
+        else {
+            R.anatomyRows = R.anatomyActive = 0;
+            R.anatomyPenetrationMm = R.anatomyForceN = 0.;
+        }
+        free_rows(R,grid,dt,gravity);
+        R.anatomyRows = int(R.contacts.size()-external);
+        step(R,dt,params,gravity,false,0.,nullptr,nullptr,false,&grid);
+        if (R.report.converged) {
+            finish_anatomy(R,external);
+            return;
+        }
+        R.contacts.resize(external);
+        ++R.unconverged;
+        if (level==6) {
+            R.report.contactForces.assign(external,0.);
+            return;
+        }
+        const auto attempts = R.report.rounds;
+        const auto work = R.report.totalIterations;
+        advance_free(R,grid,dt*.5,gravity,params,level+1);
+        if (!R.report.converged) return;
+        const auto first = R.report;
+        advance_free(R,grid,dt*.5,gravity,params,level+1);
+        R.report.anatomyForceN = .5*(R.report.anatomyForceN+first.anatomyForceN);
+        R.report.anatomyPenetrationMm = std::max(R.report.anatomyPenetrationMm,first.anatomyPenetrationMm);
+        R.report.rounds += attempts+first.rounds;
+        R.report.totalIterations += work+first.totalIterations;
+    }
+
     // After the solve: report the anatomy rows (count, active, deepest penetration at the solved displacement, total
     // force) and drop them (they are rebuilt from the state every tick).
     void finish_anatomy(Region& R, std::size_t external) {
         auto& rep = R.report;
         for (std::size_t c = external; c < R.contacts.size(); ++c) {
             const auto& row = R.contacts[c];
-            const auto e = embed(R, row.rest);
-            const double clearance = row.gap + physics::dot(row.normal, displacement(R, e));
+            const auto e = witness(R,row.rest,row.source);
+            const double clearance = row.gap + physics::dot(row.normal, displacement(R, e)) - opposite(R,row,R.u);
             R.anatomyPenetrationMm = std::max(R.anatomyPenetrationMm, -clearance);
             if (c < rep.contactForces.size()) {
                 R.anatomyForceN += rep.contactForces[c];
@@ -3495,6 +3787,14 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->exactRounds2 = names.find(",soft-solver2-exact-rounds,") != std::string::npos;
         impl_->doubleCycle2 = names.find(",soft-solver2-double-cycle,") != std::string::npos;
     }
+    if (const char* law = std::getenv("RESECTIONLAB_NATIVE_FREE_SOFT")) {
+        if (std::string(law) == "2") {
+            if (input->solverRevision != 1 || input->contactRevision != 1 ||
+                std::any_of(input->regions.begin(),input->regions.end(),[](const auto& r){ return r.ogden(); }))
+                invalid("free soft 2 requires the linear default solver and contact");
+            freeSoft_ = true;
+        } else if (std::string(law) != "1" && *law) invalid("free soft revision");
+    }
     params_.solverRevision = input->solverRevision;
     params_.contactRevision = input->contactRevision;
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
@@ -3594,6 +3894,8 @@ auto& region_at(Regions& regions, int region) {
 const SoftRegionInput& Soft::region_input(int region) const { return *region_at(impl_->regions, region).in; }
 
 void Soft::set_parameters(const SoftParameters& p) {
+    if (freeSoft_ && (p.lawRevision != 1 || p.contactRevision != 1 || p.solverRevision != 1))
+        invalid("free soft 2 requires the default soft law, solver and contact");
     if (p.lawRevision < 1 || p.lawRevision > 4) invalid("law revision");
     if (p.contactRevision != 1 && p.contactRevision != 4) invalid("contact revision");
     if (p.solverRevision < 1 || p.solverRevision > 4 || (nonlinear_ && p.solverRevision != 1)) invalid("solver revision");
@@ -3627,6 +3929,32 @@ void Soft::set_density(int region, const std::vector<double>& density) {
 
 const std::vector<double>& Soft::density(int region) const { return region_at(impl_->regions, region).density; }
 
+bool Soft::has_mobile(int region) const {
+    return freeSoft_ && !region_at(impl_->regions,region).mobile.empty();
+}
+
+bool Soft::resolves(int region, std::int64_t samples) const {
+    if (!freeSoft_) return false;
+    const auto m = region_at(impl_->regions, region).m;
+    return samples >= m*m*m;
+}
+
+void Soft::retain(int region, const MaterialGrid& grid, const std::vector<std::int64_t>& cells) {
+    auto& R = region_at(impl_->regions, region);
+    bool added = false;
+    for (auto cell : cells) {
+        const auto [i,j,k] = grid.index(cell);
+        auto gid = Impl::gid_of(R,i/R.s,j/R.s,k/R.s);
+        if (R.pins.insert(gid).second) added = true;
+    }
+    if (!added) return;
+    R.pending = {};
+    R.declared = true;
+    R.include_pins();
+    R.fullCheck = R.pendingTopologyChange = true;
+    R.atRest = false;
+}
+
 void Soft::declare(int region, Vec3 centre, Vec3 half) {
     auto& R = region_at(impl_->regions, region);
     for (double v : {centre.x, centre.y, centre.z, half.x, half.y, half.z})
@@ -3638,6 +3966,7 @@ void Soft::declare(int region, Vec3 centre, Vec3 half) {
     R.centre = centre;
     R.half = half;
     impl_->candidates_of(R);
+    R.include_pins();
     R.fullCheck = true;
     R.topoValid = false;
 }
@@ -3701,6 +4030,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
             if (known) R.candidates = old;
             else {
                 impl_->cover(R, grid, tools, ahead, old);
+                R.include_pins();
                 key.known = old == R.candidates;
                 if (key.known) {
                     key.tools = tools;
@@ -3750,6 +4080,7 @@ void Soft::clear_active(int region) {
     R.pending = {};
     R.declared = R.automatic = false;
     R.candidates.clear();
+    R.include_pins();
     R.fullCheck = true;
     R.topoValid = false;
 }
@@ -3794,11 +4125,13 @@ void Soft::set_dirichlet(int region, const DirichletRow& row) {
     check_vec(row.displacement, "Dirichlet displacement");
     if (R.loads.count(row.id) || R.holds.count(row.id)) invalid("constraint id in use");
     R.dirichlet[row.id] = row;
+    if (freeSoft_) R.pendingTopologyChange = true;
 }
 
 bool Soft::remove(int region, std::int64_t id) {
     auto& R = region_at(impl_->regions, region);
     R.atRest = false;
+    if (freeSoft_ && R.dirichlet.count(id)) R.pendingTopologyChange = true;
     return R.loads.erase(id) + R.holds.erase(id) + R.dirichlet.erase(id) > 0;
 }
 
@@ -3818,7 +4151,7 @@ void Soft::set_contacts(int region, const std::vector<ContactRow>& rows) {
                           return a.rest.x == b.rest.x && a.rest.y == b.rest.y && a.rest.z == b.rest.z && a.normal.x == b.normal.x &&
                                  a.normal.y == b.normal.y && a.normal.z == b.normal.z && a.gap == b.gap && a.stiffness == b.stiffness;
                       });
-    if (R.atRest && R.restHeld && R.restAdopt) {
+    if (R.mobile.empty() && R.atRest && R.restHeld && R.restAdopt) {
         R.restAdopt = false;
         R.contacts = rows;
         return;
@@ -3851,6 +4184,14 @@ void Soft::after_hands(World& world, double dt) {
         // Pieces that came into the simulation (activation, growth, an edit) and have no support become fragments first.
         if (changed && impl_->adopt_free(world, R, static_cast<int>(&R - impl_->regions.data())))
             changed = impl_->sync_region(R, *grid) || changed;
+        // A sliding interface in the original anatomy is no longer
+        // a fixed spring to the reference position of a separated piece.
+        if (!R.mobile.empty()) {
+            for (const auto& p : R.pieces) if (R.free_piece(p)) {
+                R.componentStatic[R.component[p.nodes[0]]] = 0;
+                for (auto n : p.nodes) R.slide[n] = {};
+            }
+        }
         bool settled = false;
         if (R.pieces.empty()) R.settleDue = true;
         else if (R.settleDue) {
@@ -3913,19 +4254,24 @@ void Soft::after_hands(World& world, double dt) {
             const auto external = R.contacts.size();
             const bool weighty = (g.x != 0. || g.y != 0. || g.z != 0.) &&
                                  std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
-            if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
-            const auto prior = priorRows[&R-impl_->regions.data()];
-            const bool guarded = rigid && rigid->guarded() && prior < external;
-            std::vector<ContactRow> original;
-            if (guarded) original.assign(R.contacts.begin(),R.contacts.begin()+prior);
-            impl_->step(R,dt,params_,g,false,0.,nullptr,nullptr,guarded);
-            if (guarded && !R.report.converged) {
-                rigid->reject_impact();
-                R.contacts = std::move(original);
-                if (weighty && impl_->bears(R)) impl_->anatomy_rows(R,*grid,dt);
-                impl_->step(R,dt,params_,g);
-                impl_->finish_anatomy(R,prior);
-            } else impl_->finish_anatomy(R,external);
+            if (!R.mobile.empty()) {
+                R.friction = world.find<Attach>()->parameters().friction;
+                impl_->advance_free(R,*grid,dt,g,params_);
+            } else {
+                if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
+                const auto prior = priorRows[&R-impl_->regions.data()];
+                const bool guarded = rigid && rigid->guarded() && prior < external;
+                std::vector<ContactRow> original;
+                if (guarded) original.assign(R.contacts.begin(),R.contacts.begin()+prior);
+                impl_->step(R,dt,params_,g,false,0.,nullptr,nullptr,guarded);
+                if (guarded && !R.report.converged) {
+                    rigid->reject_impact();
+                    R.contacts = std::move(original);
+                    if (weighty && impl_->bears(R)) impl_->anatomy_rows(R,*grid,dt);
+                    impl_->step(R,dt,params_,g);
+                    impl_->finish_anatomy(R,prior);
+                } else impl_->finish_anatomy(R,external);
+            }
             // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
             // or with contact rows acting, which then hold it as long as they come back unchanged (``restHeld``).
             const bool rowsAct = impl_->rowsAct ? unloaded : quiet;
@@ -4113,7 +4459,7 @@ void Soft::restored(World&) {
         R.added = R.removed = R.dropped = 0;
         R.prepareMs = R.waitMs = R.fringeMs = 0.;
         R.installed = R.late = R.preparedGraph = false;
-        R.pendingTopologyChange = false;
+        if (!freeSoft_) R.pendingTopologyChange = false;
     }
 }
 
@@ -4563,6 +4909,7 @@ void Soft::save(Writer& w) const {
     if (version() >= 10) w.u32(params_.lawRevision);
     if (version() >= 12) w.u32(params_.solverRevision);
     if (version() >= 13) w.u32(params_.contactRevision);
+    if (freeSoft_) w.u32(2);
     w.f64(params_.tolerance);
     w.u32(static_cast<std::uint32_t>(params_.maxIterations));
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
@@ -4584,6 +4931,15 @@ void Soft::save(Writer& w) const {
         w.u32(static_cast<std::uint32_t>(R.settlePasses));
         w.u64(R.releasedTies.size());
         for (auto cell : R.releasedTies) w.i64(cell);
+        if (freeSoft_) {
+            w.u64(R.mobile.size());
+            for (const auto& [gid,key] : R.mobile) { w.i64(gid); w.u32(key); }
+            w.u64(R.pins.size());
+            for (auto gid : R.pins) w.i64(gid);
+            w.boolean(R.pendingTopologyChange);
+            w.u32(R.anatomyRows); w.u32(R.anatomyActive);
+            w.f64(R.anatomyPenetrationMm); w.f64(R.anatomyForceN);
+        }
         w.boolean(R.declared);
         w.boolean(R.automatic);
         w.vec3(R.centre);
@@ -4666,12 +5022,14 @@ void Soft::load(Reader& r, std::uint32_t version) {
         (version >= 10 && (params.lawRevision < (nonlinear_ || version >= 12 ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
     params.solverRevision = version >= 12 ? r.u32() : 1;
-    if (version >= 14 ? (nonlinear_ || params.solverRevision != (version == 14 ? 3u : 4u)) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
+    if (version == 16 ? (nonlinear_ || params.solverRevision != 1) : version >= 14 ? (nonlinear_ || params.solverRevision != (version == 14 ? 3u : 4u)) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
                      : params.solverRevision != 1 && (nonlinear_ || params.solverRevision != 2))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");
     params.contactRevision = version >= 13 ? r.u32() : 1;
     if (version >= 13 && params.contactRevision != 4 && !(version >= 14 && params.contactRevision == 1))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft contact revision");
+    if (version == 16 && (r.u32() != 2 || params.lawRevision != 1 || params.contactRevision != 1))
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: free soft revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
     params.contactRounds = static_cast<std::int32_t>(r.u32());
@@ -4708,6 +5066,24 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.restHeld = R.rowsReplaced = R.restAdopt = false;
             R.settleMaxMm = 0.;
             R.settlePasses = 0;
+        }
+        R.mobile.clear();
+        R.pins.clear();
+        if (version == 16) {
+            const auto end = R.E[0]*R.E[1]*R.E[2];
+            for (auto n = r.count(12); n; --n) {
+                auto gid = r.i64();
+                auto key = r.u32();
+                if (gid < 0 || gid >= end || key >= unsigned(R.m*R.m*R.m) ||
+                    !R.mobile.emplace(gid,key).second) invalid("free piece key");
+            }
+            for (auto n = r.count(8); n; --n) {
+                auto gid = r.i64();
+                if (gid < 0 || gid >= end || !R.pins.insert(gid).second) invalid("free element");
+            }
+            R.pendingTopologyChange = r.boolean();
+            R.anatomyRows = r.u32(); R.anatomyActive = r.u32();
+            R.anatomyPenetrationMm = r.f64(); R.anatomyForceN = r.f64();
         }
         R.declared = r.boolean();
         R.automatic = version >= 3 && r.boolean();
@@ -4808,7 +5184,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.pending.centre = r.vec3();
             R.pending.half = r.vec3();
             const auto count = r.count(8);
-            if (!R.automatic || count > static_cast<std::uint64_t>(params.maxElements))
+            if (!R.automatic || count > static_cast<std::uint64_t>(params.maxElements) + R.pins.size())
                 invalid("pending region");
             for (std::size_t i = 0; i < count; ++i) {
                 auto gid = r.i64();
@@ -4823,6 +5199,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             for (const auto& p : R.pieces)
                 if (R.candidates.empty() || R.candidates.back() != p.gid) R.candidates.push_back(p.gid);
         } else impl_->candidates_of(R);
+        R.include_pins();
         R.topoValid = false;
         R.fullCheck = true;
         R.embValid = false;
@@ -4834,6 +5211,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     }
     Impl::layer_labels(regions,params.lawRevision >= 4);
     impl_->regions = std::move(regions);
+    freeSoft_ = version == 16;
     params_ = params;
     impl_->maxElements = params.maxElements;
 }

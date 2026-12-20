@@ -621,6 +621,20 @@ struct Solver::Impl {
             out[3 * n + 1] = b1;
             out[3 * n + 2] = c;
         });
+        if (!inCycle && &L == &levels[0]) for (const auto& pair : values.pairs) {
+            for (int side = 0; side < 2; ++side) {
+                const auto& a = pair[side];
+                const auto& z = pair[1-side];
+                double un = 0.;
+                for (int j=0; j<8; ++j) for (int d=0; d<3; ++d)
+                    un += z.w[j]*z.n[d]*x[3*L.pieces[z.piece][j]+d];
+                const double force = (b ? 1. : -1.)*a.k*un;
+                for (int j=0; j<8; ++j) for (int d=0; d<3; ++d) {
+                    const auto i = 3*L.pieces[a.piece][j]+d;
+                    if (!mask || freeMask.empty() || freeMask[i]) out[i] += a.w[j]*a.n[d]*force;
+                }
+            }
+        }
         if (!inCycle && &L == &levels[0]) for (const auto& group : values.projection) {
             Six t{};
             for (const auto& [i,v] : group) for (int j = 0; j < 6; ++j) t[j] += v[j]*x[i];
@@ -1514,7 +1528,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     out.levels = static_cast<std::int32_t>(I.levels.size());
     Level& L0 = I.levels[0];
     const std::size_t N = L0.N, D = 3 * N;
-    const bool projectedBody = !I.values.projection.empty();
+    const bool projectedBody = !I.values.projection.empty() || !I.values.pairs.empty();
     // A rigid body can join otherwise disjoint tissue components.
     const std::vector<std::int32_t> joined(projectedBody ? N : 0, 0);
     const auto& comp = projectedBody ? joined : L0.comp;
