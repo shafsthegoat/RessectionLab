@@ -413,13 +413,19 @@ def _thin_layer_normal(centres, away, outward):
 
 
 def sites_on_the_pointed_surface(point, candidates, outward):
-    """The registered sites that are the surface the pointer is on. A registered site lies on the pointed surface when it is at the pointed place's height along
-    the corridor to within the first probe of ``surface_at`` (``SURFACE_RADII_MM[0]``, the scale at which a surface is resolved); a site farther up the corridor is
-    another surface: the pial site above the floor of a cut (``_nearness`` ranks it nearest across the corridor), or the cortex below the bone or dura rim the
-    pointer is on. For those the pointed place is taken itself (``choose_surface``). Reach across the corridor is the registered search's own and is unchanged."""
+    """The registered sites that are the surface the pointer is on: at the pointed place's height along the corridor to within the first probe of ``surface_at``
+    (``SURFACE_RADII_MM[0]``) and within its last probe (``SURFACE_RADII_MM[-1]``) across the corridor, the scales at which that surface is resolved. A site
+    farther up the corridor is another surface (the pial site 15 mm above the floor of a cut, the cortex under a dura rim), and one farther to the side is
+    another place (the cortex 10 mm from the floor of a pocket): for those the pointed place is taken itself (``choose_surface``)."""
     axis = _unit(outward)
     point = np.asarray(point, float)
-    return [c for c in candidates if abs(float(np.dot(np.asarray(c['site'], float) - point, axis))) <= SURFACE_RADII_MM[0]]
+    kept = []
+    for c in candidates:
+        offset = np.asarray(c['site'], float) - point
+        height = float(np.dot(offset, axis))
+        if abs(height) <= SURFACE_RADII_MM[0] and float(np.linalg.norm(offset - height * axis)) <= SURFACE_RADII_MM[-1]:
+            kept.append(c)
+    return kept
 
 
 def surface_at(scene_geometry, world, slot, point, others, outward=None):

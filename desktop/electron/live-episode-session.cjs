@@ -1599,8 +1599,19 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
       await wait(async () => (await pose('right'))?.inserted === false, 'right withdrawn', 60000);
       await delay(1000);
       await still('w1-exposed-cavity');
-      const cam = await camera(), floor = after?.position;
-      const px = pixelOf(cam, floor);
+      // The cavity floor: of 48 x 48 places in the pane, the one whose displayed surface (the app's own pick) lies deepest below the surface 60 px around it.
+      const deepest = await js(`(()=>{const f=${q(f)},up=[-0.20436,0.23227,0.95094],N=48,grid=[];
+        const probe=(x,y)=>{let p=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));return p};
+        for(let i=0;i<N;i++){grid.push([]);for(let j=0;j<N;j++){const x=Math.round(f.left+f.w*(i+.5)/N),y=Math.round(f.top+f.h*(j+.5)/N),p=probe(x,y);
+          grid[i].push(p?{x,y,p,h:p[0]*up[0]+p[1]*up[1]+p[2]*up[2]}:null);}}
+        let best=null;const R=2;
+        for(let i=R;i<N-R;i++)for(let j=R;j<N-R;j++){const c=grid[i][j];if(!c)continue;
+          const ring=[grid[i-R][j],grid[i+R][j],grid[i][j-R],grid[i][j+R]];if(ring.some(r=>!r))continue;
+          const depth=ring.reduce((m,r)=>Math.max(m,r.h),-1e9)-c.h;
+          if(!best||depth>best.depth)best={depth,x:c.x,y:c.y,p:c.p};}
+        return best})()`);
+      step('floor', {deepest});
+      const px = {x: deepest.x, y: deepest.y};
       await selectHand('left');
       const row = await bring('left', px, 'suction to the cavity floor');
       step('F-suction-floor', row);

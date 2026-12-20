@@ -423,6 +423,8 @@ def test_a_registered_site_is_the_pointed_surface_only_at_the_pointed_height_alo
     assert pc.sites_on_the_pointed_surface([0., 0., -.2], sites, UP) == [above, level]
     assert pc.sites_on_the_pointed_surface([0., 0., 1.0], sites, UP) == [above, beside]
     assert pc.sites_on_the_pointed_surface([0., 0., -.2], [], UP) == []
+    # across the corridor the same scale holds: the same height 6.5 mm to the side is another place
+    assert pc.sites_on_the_pointed_surface([0., 0., -.2], [_site_at([6., 0., -.2]), _site_at([6.5, 0., -.2])], UP) == [_site_at([6., 0., -.2])]
 
 
 def _site_at(xyz):
