@@ -1450,3 +1450,30 @@ test('a stationary apply that delivered nothing is explained by the engine remov
   moved.draw(1,1,{inserted:true},{visible:true});
   assert.notEqual(moved.meter.summary().commandEvidence[0].classificationEvidence.classification,'no-effect-by-law');
 });
+
+test('withdrawing an inserted tool that is not drawn is outside the view, even though it moves (A12)',()=>{
+  const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=sender.sent.length+1;return true;},()=>1);
+  const start={instrument:'cranial_drill',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true,visible:false};
+  const run=hiddenBefore=>{
+    const meter=new EpisodeResponseMeter(sender,{right:start},'ep');
+    meter.hasInputEffects=true;meter.native=true;
+    // the completed frame before the input: the inserted drill not drawn, or drawn
+    meter.pose({loopId:'ep',quantum:0,inputSeq:0,slots:{right:start},simulatedS:0},-20);
+    meter.frame(0,{episodeId:'ep',at:-18,poseRevision:0,fieldRevision:0,
+      slots:{right:hiddenBefore?{...start,visible:false,hidden:'hidden mesh'}:{...start,visible:true,inView:true}},removal:null});
+    meter.fence(0,-10);
+    sender.once({kind:'withdraw',slot:'right'},0);
+    const seq=sender.sent.at(-1).seq;
+    meter.effect({inputSeq:seq,revision:1,slot:'right',status:'accepted',operation:'withdraw',movedMm:3});
+    const slot={...start,inserted:false,position:[0,0,3]};
+    meter.pose({loopId:'ep',quantum:1,inputSeq:seq,slots:{right:slot},simulatedS:.025},25);
+    meter.frame(1,{episodeId:'ep',at:27,poseRevision:1,fieldRevision:1,slots:{right:{...slot,visible:false,hidden:'hidden mesh'}},removal:null});
+    meter.fence(1,35);
+    return meter.summary().commandEvidence.at(-1).classificationEvidence;
+  };
+  const hidden=run(true);
+  assert.equal(hidden.classification,'outside-view');
+  assert.match(hidden.reason,/not drawn when it was withdrawn/);
+  // a drawn tool that is withdrawn is not hidden by this rule
+  assert.notEqual(run(false).reason,hidden.reason);
+});

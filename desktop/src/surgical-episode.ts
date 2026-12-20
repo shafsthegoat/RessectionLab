@@ -789,10 +789,11 @@ export class EpisodeResponseMeter {
       // so it has neither an effect row nor a goal outcome. It was cancelled by that stop.
       const stoppedBefore=this.native&&!engineEffects.length&&!outcome&&
         this.sender.sent.some(x=>x.command==='stopEpisode'&&x.at>=s.at&&x.at-s.at<1000);
-      // A12: withdrawing a tool that is already withdrawn, or not drawn at all, cannot change anything visible.
+      // A12: withdrawing a tool that is already withdrawn changes nothing. Withdrawing an inserted tool that is not drawn
+      // (hidden mesh, not in view) moves it, but nothing in view can change: outside the view, as for a placement.
       const drawnBefore=beforeFrame?.slots?.[slot];
-      const hiddenWithdraw=this.native&&kind==='withdraw'&&!observedEffect&&
-        (!!before&&!before.inserted||!!drawnBefore&&!drawnBefore.visible&&!drawnBefore.inView);
+      const alreadyWithdrawn=this.native&&kind==='withdraw'&&!observedEffect&&!!before&&!before.inserted;
+      const hiddenWithdraw=this.native&&kind==='withdraw'&&!!before&&before.inserted&&!!drawnBefore&&!drawnBefore.visible&&!drawnBefore.inView;
       const stopped=this.native&&engineEffects.length>0&&engineEffects.every(e=>e.contactStop==='CONTACT_FORCE_LIMIT'&&
         !physicalEffect(e)&&(!e.acceptedHand||!!before&&sameHand(e.acceptedHand,before)));
       const classificationEvidence=ms!==null?{classification:'applied',reason:'matching physical change in a completed frame'}:
@@ -803,7 +804,8 @@ export class EpisodeResponseMeter {
         !observedEffect&&undelivered?{classification:'no-effect-by-law',reason:undelivered}:
         outsideView?{classification:'outside-view',reason:'the accepted POSE and the installed hand agree, and the tool lies outside the view (tip off screen)'}:
         stoppedBefore?{classification:'cancelled',reason:'EPISODE_STOPPED: the session stopped (Reset or leave) before the engine applied it'}:
-        hiddenWithdraw?{classification:'no-effect-by-law',reason:'ALREADY_WITHDRAWN: the tool was already withdrawn or not drawn, so nothing visible could change'}:
+        alreadyWithdrawn?{classification:'no-effect-by-law',reason:'ALREADY_WITHDRAWN: the tool was already withdrawn, so nothing could change'}:
+        hiddenWithdraw?{classification:'outside-view',reason:'the tool was not drawn when it was withdrawn (hidden mesh, not in view), so nothing in view could change'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
       const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?'matching physical change in a completed frame':
