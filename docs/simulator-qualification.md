@@ -696,6 +696,21 @@ graph, completed by virtual vessels from minimum work. Here it is steady and lum
 | Collateral supply of a distal stump | none | ASSUMED | a stump fed through collaterals would bleed |
 | Spontaneous clotting | none | no opened primary source for a clotting time at a cut small vessel | a wound bleeds until sealed, tamponaded or reset |
 
+<a id="vessel-wall-cutting-f6c"></a>
+
+**Vessel wall cutting (F6c, December 20).** The checks were frozen before the law ([tests](../tests/test_physics_cutting.py),
+`test_f6c_*`). A vessel is a thin-walled tube: severing it cuts the wall section π d t, not the solid voxel raster
+that represents it. Each check passes its own parameters (Gc_wall 2.79 N/mm, t = 0.1 d). B1, B2 and the other cutting
+tests stay as they are.
+
+| Check | Expected | Tolerance | Status at freeze |
+| --- | --- | --- | --- |
+| a. Work to sever | closing micro-scissors across 0.5, 1 and 2 mm vessels (h = 1 mm) and 1 mm at h/2: work = Gc_wall π d t (0.219, 0.877, 3.506 N mm) | 15 %, the edge law's own swept-area discretisation (a solid label sweeps 1.13× its section at h = 1 mm, 1.08× at h/2); h → h/2 change ≤ 5 % | expected-fail (a vessel is a solid voxel at 17 N/mm) |
+| b. Force to sever | grip F = Gc_wall π d t / A · L; a one-cell vessel is severed at 1.1 F and stalls at 0.9 F; 0.5 and 1 mm within the declared scissor grip; 2 mm severed at the capacity | ±10 % bracket | expected-fail |
+| c. Blunt tool | a blunt probe at F and 5 F opens no vessel (the edge law needs a sharp part) | none cut | PASS |
+| d. Wound | a scissor transection of a 1 mm vessel fed at both ends bleeds from both stumps by the supply law, at the cut cell's position | 1 % | expected-fail |
+| e. Other tissues | scalp, dura, brain and bone cutting tests unchanged | their own | PASS (34 passed, 7 skipped without local starts) |
+
 ### Qualification status (Q1, December 14)
 
 One runner, [`scripts/physics_reference.py`](../scripts/physics_reference.py), reads the manifest and runs every

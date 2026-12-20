@@ -1120,3 +1120,189 @@ def test_real_start_tick_times_while_cutting():
         print(f'[P2b timing] {name}: tick p50 {np.median(a[:, 0]):.2f} p95 {np.percentile(a[:, 0], 95):.2f} ms; cutting '
               f'p50 {np.median(a[:, 1]):.3f} p95 {np.percentile(a[:, 1], 95):.3f} ms; contact p50 {np.median(a[:, 2]):.2f} '
               f'ms; {len(a)} ticks; load {os.getloadavg()[0]:.2f}')
+
+
+# --- F6c: vessel wall cutting ------------------------------------------------------------------------------------------
+# A vessel of calibre d is a thin-walled tube: severing it cuts the wall's cross-section pi d t (t its wall), not the solid
+# voxel raster that represents it. Reference: the thin-walled tube's wall section pi d t times the wall's cutting toughness
+# (Gc_wall, N/mm = kJ/m^2); units N mm for work, N for forces. The checks pass their own parameters in the scene.
+GC_WALL, WALL_RATIO = 2.79, .1
+
+
+def status(ok):
+    return 'PASS' if ok else 'FAIL'
+
+
+def vessel_scene(d, *, h=1., gc_wall=GC_WALL, ratio=WALL_RATIO, grip=2., revision=1, tools=None, fluid_numbers=None,
+                 gravity=None):
+    """A vessel of calibre ``d`` (label 3, class vessel) along RAS y at x = 6, z = 0, from one face of the grid to the other,
+    in empty space; cells of spacing ``h`` whose centres lie within max(d/2, h/2) of the axis. Its one segment declares the
+    calibre and the true axis length. The micro-scissors (gripForceCapN ``grip``) are the right hand's tool."""
+    shape = (int(round(12 / h)), int(round(8 / h)), int(round(8 / h)))
+    labels = np.zeros(shape, np.uint16)
+    affine = np.eye(4) * h
+    affine[3, 3] = 1.
+    affine[2, 3] = -4.
+    ijk = np.indices(shape).reshape(3, -1).T
+    ras = ijk * h + affine[:3, 3]
+    near = (np.hypot(ras[:, 0] - 6., ras[:, 2]) <= max(d, h) / 2 + 1e-9)
+    for i, j, k in ijk[near]:
+        labels[i, j, k] = 3
+    cells = np.flatnonzero(labels.ravel() == 3).astype(np.int64)
+    numbers = {k: v for k, v in params('vessel').items()
+               if k not in ('vesselCutRevision', 'vesselWallCuttingToughnessNPerMm', 'wallThicknessRatio')}
+    if revision:
+        numbers.update(vesselCutRevision=1., vesselWallCuttingToughnessNPerMm=gc_wall, wallThicknessRatio=ratio)
+    regions = [{'id': 3, 'material': 'vessel', **numbers}]
+    from resectionlab import surgical_tool_profiles as profiles
+    scissors = dict(id='scissors', gripForceCapN=grip,
+                    toolShape=physics_world.tool_shape_input(profiles.PROFILE_INDEX['micro_scissors'], default_aperture=12.))
+    material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
+                'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
+                'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
+                'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
+    fluid = {'segments': [{'id': 'v', 'kind': 1, 'calibreMm': float(d), 'lengthMm': float(shape[1] * h), 'cells': cells}],
+             'numbers': dict(fluid_numbers or {})}
+    scene = native.Scene(labels, affine, regions, [scissors] + list(tools or ()), material, None,
+                         None if gravity is None else list(gravity), fluid=fluid)
+    return scene, shape, cells
+
+
+SCISSORS_ACROSS = [math.sqrt(.5), 0., math.sqrt(.5), 0.]   # tips -> RAS +x, opening -> RAS z, blade normal -> RAS -y
+
+
+def close_scissors_on(d, *, h=1., grip=2., revision=1, ticks=4, **kw):
+    """The open micro-scissors with the vessel 1.5 mm behind the tips, between the blades; the jaws are closed."""
+    scene, shape, cells = vessel_scene(d, h=h, grip=grip, revision=revision, **kw)
+    start = hands(right=('scissors', (7.5, 4., 0.), SCISSORS_ACROSS))
+    start['right']['parameters'] = {'jawOpeningMm': 12.}
+    world = native.World(scene, start)
+    world.tick()
+    assert world.cutting.ledger()['removedByLabel'] == {}
+    world.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'jawOpeningMm': 0.}})
+    for _ in range(ticks):
+        world.tick()
+    return world, shape, cells
+
+
+def raster_section(d, h):
+    """The vessel raster's section across its axis (mm^2) and its widest extent along the jaws' travel (mm)."""
+    n = int(round(12 / h))
+    xs = np.arange(n) * h
+    zs = np.arange(int(round(8 / h))) * h - 4.
+    X, Z = np.meshgrid(xs, zs, indexing='ij')
+    inside = np.hypot(X - 6., Z) <= max(d, h) / 2 + 1e-9
+    return inside.sum() * h * h, inside.sum(axis=1).max() * h
+
+
+@pytest.mark.xfail(strict=True, reason='F6c: vesselCutRevision 1 (the thin-walled vessel law) and the declared scissor grip are not built yet: a vessel is cut as a solid voxel at 17 N/mm')
+def test_f6c_a_severing_a_vessel_costs_the_wall_section_not_the_voxel():
+    """F6c check a. Closing the micro-scissors across a vessel of calibre 0.5, 1 and 2 mm (h = 1 mm) and 1 mm at h = 0.5 mm:
+    the edge work to sever it equals Gc_wall pi d t (thin-walled tube, t = 0.1 d) within 15 %, and refining the grid to h/2
+    changes it by at most 5 %. Reference: Gc_wall = 2.79 N/mm (the check's own number), so 0.219, 0.877 and 3.506 N mm.
+    The 15 % is the edge law's own discretisation, not the vessel's: its rows are half a sub-sample apart and are probed
+    one capsule radius plus half a sub-sample ahead of the edge, so the swept area of a raster exceeds its section. On a
+    solid label (law unchanged) the same geometry sweeps 1.13 times the 1 mm cell section at h = 1 mm and 1.08 times
+    at h/2 (measured December 20); a vessel law that is off by more than that discretisation fails."""
+    rows, works = [], {}
+    for d, h in ((.5, 1.), (1., 1.), (2., 1.), (1., .5)):
+        world, shape, cells = close_scissors_on(d, h=h, grip=50.)
+        cut = world.cutting.hand('right')
+        ref = GC_WALL * math.pi * d * (WALL_RATIO * d)
+        err = abs(cut['workTotalNmm'] - ref) / ref * 100.
+        works[(d, h)] = cut['workTotalNmm']
+        rows.append((d, h, cut['workTotalNmm'], ref, err, cut['areaTotalMm2'], len(world.cutting.ledger()['vesselCut'])))
+    refine = abs(works[(1., .5)] - works[(1., 1.)]) / works[(1., 1.)] * 100.
+    for d, h, w, ref, err, area, vc in rows:
+        print(f'[F6c a] d {d} mm, h {h} mm: work {w:.4f} N mm against Gc pi d t {ref:.4f} ({err:.2f} %), swept {area:.3f} '
+              f'mm^2, {vc} vessel cells cut: {status(err <= 15.)}')
+    print(f'[F6c a] h -> h/2 at d 1 mm: {refine:.2f} %: {status(refine <= 5.)}')
+    assert all(err <= 15. and vc > 0 for *_, err, area, vc in rows) and refine <= 5.
+
+
+@pytest.mark.xfail(strict=True, reason='F6c: vesselCutRevision 1 (the thin-walled vessel law) and the declared scissor grip are not built yet: a vessel is cut as a solid voxel at 17 N/mm')
+def test_f6c_b_the_force_to_sever_follows_from_the_work_and_lies_within_the_scissors_grip():
+    """F6c check b. The closing jaws advance while the cost of a step (Gc_eff x the engaged edge length x its travel) is at
+    most the grip x the travel, so the grip that severs a vessel is F = Gc_wall pi d t / A x L (A the raster section, L its
+    widest extent along the edge). For a vessel one cell across (every vessel of the PTNT_9458 start, at the 1 mm floor) a
+    grip 10 % above F severs it and 10 % below stalls on it; for 0.5 and 1 mm vessels F lies within the declared
+    micro-scissors grip capacity (``physics_world.SHARP_CAPACITY``). A 2 mm vessel (five cells across) needs less than
+    F (the two edges pay together, through narrower rows first): it is severed at 1.1 F and at the declared capacity."""
+    cap = physics_world.SHARP_CAPACITY['gripForceCapN'][0]
+    rows = []
+    for d in (.5, 1., 2.):
+        area, width = raster_section(d, 1.)
+        force = GC_WALL * math.pi * d * (WALL_RATIO * d) / area * width
+        above, _, _ = close_scissors_on(d, grip=1.1 * force)
+        below, _, _ = close_scissors_on(d, grip=.9 * force)
+        a, b = above.cutting.hand('right'), below.cutting.hand('right')
+        at_cap, _, _ = close_scissors_on(d, grip=cap)
+        rows.append((d, force, a['jawAperture'], b['jawAperture'], a['workTotalNmm'], b['workTotalNmm'],
+                     at_cap.cutting.hand('right')['jawAperture']))
+    for d, f, ja, jb, wa, wb, jc in rows:
+        print(f'[F6c b] d {d} mm: F to sever {f:.3f} N (capacity {cap:.1f} N): +10 % closes to {ja:.2f} mm ({wa:.3f} N mm), '
+              f'-10 % reaches {jb:.2f} mm ({wb:.3f} N mm); at the capacity the jaws reach {jc:.2f} mm')
+    assert all(ja <= 1e-9 and jc <= 1e-9 for _, _, ja, _, _, _, jc in rows)
+    assert all(jb > 0. for d, _, _, jb, *_ in rows if d <= 1.)
+    assert all(f <= cap for d, f, *_ in rows if d <= 1.)
+
+
+def test_f6c_c_a_blunt_tool_pressing_at_the_same_force_does_not_open_the_vessel():
+    """F6c check c. A blunt probe (no sharp part) pressed onto the same 1 mm vessel at the force the scissors need (and at
+    five times it) opens nothing: the edge law needs a sharp part, and the blunt-interface and tensile laws act only where
+    they apply (no soft region here). No rule names a tool: the difference is the tool's geometry."""
+    d = 1.
+    area, width = raster_section(d, 1.)
+    force = GC_WALL * math.pi * d * (WALL_RATIO * d) / area * width
+    out = []
+    for f in (force, 5. * force):
+        probe_tool = dict(id='probe', couplingStiffnessNPerMm=2., couplingForceCapN=f,
+                          toolShape=dict(profileId='probe', parts=[
+                              dict(a0=[0, 0, -30], a1=[0, 0, 0], b0=[0, 0, 0], b1=[0, 0, 0], radius=.5, role='working',
+                                   form='blunt-toe')], distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.))
+        scene, shape, cells = vessel_scene(d, tools=[probe_tool])
+        world = native.World(scene, hands(right=('probe', (6., 4., 3.))))
+        world.tick()
+        move(world, 'right', (6., 4., -1.), speed=5.)
+        for _ in range(80):
+            world.tick()
+        out.append((f, world.cutting.ledger()['vesselCut'], world.cutting.ledger()['removedByLabel'].get(3, 0)))
+    for f, vc, removed in out:
+        print(f'[F6c c] blunt probe capped at {f:.3f} N on the 1 mm vessel: {len(vc)} vessel cells cut, {removed} sub-samples removed')
+    assert all(not vc and removed == 0 for _, vc, removed in out)
+
+
+@pytest.mark.xfail(strict=True, reason='F6c: vesselCutRevision 1 (the thin-walled vessel law) and the declared scissor grip are not built yet: a vessel is cut as a solid voxel at 17 N/mm')
+def test_f6c_d_a_vessel_severed_by_the_scissors_bleeds_by_the_supply_law_from_both_stumps():
+    """F6c check d. The 1 mm vessel runs from one face of the grid to the other (fed at both ends, bleedingSupplyRevision 1);
+    closing the micro-scissors across it at y = 4 mm transects it: the wound bleeds by the supply law from both stumps
+    (centreline paths 4 and 3 mm to the faces, each in series with the declared tree beyond the graph and the lumen
+    orifice) within 1 %, at the cut cell's position (no soft region: rest = current)."""
+    supply = {'bleedingSupplyRevision': 1., 'supplyReferenceFlowMlPerMin': 35., 'supplyReferenceCalibreMm': 1.8,
+              'supplyReferencePressureMmHg': 90., 'supplyCalibreExponent': 3.}
+    world, shape, cells = close_scissors_on(1., grip=2., fluid_numbers=supply, gravity=(0., 0., -9.80665), ticks=1)
+    world.fluid.declare([0, shape[0] - 1, 0, shape[1] - 1, 0, shape[2] - 1])
+    world.fluid.set_vessel_pressure(0, 70.)
+    world.fluid.set_substeps(1)
+    for _ in range(3):
+        world.tick()
+    wounds = world.fluid.wounds()
+    assert wounds, 'the scissors must open the vessel'
+    w = wounds[0]
+    mu, rho, dmm = .0035, 1060., 1.
+    lumen = math.pi * dmm ** 2 / 4.
+    beyond = 90. * 133.322387415 / (35e-6 / 60.) * (1.8 / dmm) ** 3
+    rk = rho / (2. * (lumen * 1e-6) ** 2)
+    dp = (w['vesselMmHg'] - w['backMmHg']) * 133.322387415
+
+    def series(rv):
+        return 2. * dp / (rv + math.sqrt(rv * rv + 4. * rk * dp)) * 1e9
+
+    ref = sum(series(128. * mu * L * 1e-3 / (math.pi * (dmm * 1e-3) ** 4) + beyond) for L in (4., 3.))
+    err = abs(w['flowMm3PerS'] - ref) / ref * 100.
+    cut_cells = sorted(w['cells'])
+    centre = np.mean([[c // (shape[1] * shape[2]), (c // shape[2]) % shape[1], c % shape[2]] for c in cut_cells], axis=0)
+    centre = centre * 1. + np.array([0., 0., -4.])
+    print(f'[F6c d] scissor transection: opening {w["openingMm2"]:.4f} mm^2 (lumen {lumen:.4f}), cells {cut_cells}, flow '
+          f'{w["flowMm3PerS"]:.4f} mm^3/s against both stumps {ref:.4f} ({err:.3f} %); at {np.round(w["position"], 3).tolist()}')
+    assert err <= 1. and np.allclose(w['position'], centre, atol=1e-9)
