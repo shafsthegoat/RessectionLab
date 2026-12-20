@@ -123,6 +123,7 @@ test('the last effect of a hand reads what physically happened, from the engine 
 
 test('a discrete goal says what it did; a refusal carries the engine reason in plain words',()=>{
   const done=goal=>goalNote({goal,status:'done',outcomeClass:'accepted'});
+  assert.equal(done('letGo').text,'Instrument released.');
   assert.equal(done('hold').text,'Hold taken.');assert.equal(done('grasp').text,'Grasp taken.');assert.equal(done('release').text,'Released.');
   assert.equal(done('extract').text,'Extracted.');assert.equal(done('exchange').text,'Instrument exchanged.');
   assert.equal(done('move'),null,'a steering goal that ended normally says nothing');

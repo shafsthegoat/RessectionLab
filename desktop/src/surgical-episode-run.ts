@@ -442,7 +442,9 @@ export class EpisodeRun {
         this.log.goals.push(event);
       }
       this.lastGoal.set(event.slot,event);this.onGoal(event);
-      const sent=this.sender.sent.find(entry=>entry.seq!==null&&entry.seq===event.setSeq)?.goal;
+      const posted=this.sender.sent.find(entry=>entry.seq!==null&&entry.seq===event.setSeq);
+      const sent=posted?.goal;
+      if(posted&&sent?.kind==='letGo'&&event.status==='refused')this.sender.retire(posted);
       if(sent&&['accepted','partial','done'].includes(event.status)){
         if(event.goal==='exchange')this.needSlotGeometry(event.slot,event.revision,true);
         else this.refreshGeometryOnInput(event.slot,sent,event.revision);

@@ -7,6 +7,8 @@
 // tip offset for display and fluid, with the same capsules and flat cylinders as Contact. Additive
 // masses (overlapping parts, composite handles and bore fill ASSUMED), friction .4 and e=0 assumed.
 // See docs/simulator-qualification.md, Released instruments and coupled impact.
+// The pre-release empty Rigid section was optional. Omission means archive 4.
+// New worlds name their revision even before their first detachment or release.
 //
 // SOFT (P3b, archive 6). The swept body asks Contact for an immediate
 // install. Active material supplies unilateral rows, not a second fixed
@@ -107,7 +109,9 @@ public:
     void reactions(Soft&, int, double, const std::vector<ContactRow>&, std::size_t, const std::vector<double>&);
     Vec3 soft_load() const { return softLoad_; }
     double soft_overlap() const { return softOverlap_; }
-    void save(Writer&) const override;
+    bool loaded_by_soft(std::uint32_t id) const { return loaded_.count(id) != 0; }
+    void save(Writer& w) const override;
+    std::uint32_t omitted_state(Writer& w) const override;
     void load(Reader&, std::uint32_t) override;
     void after_hands(World&, double dt) override;
     void publish(World&, Publication&, std::uint64_t revision, bool full) override;

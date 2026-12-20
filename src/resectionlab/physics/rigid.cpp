@@ -1498,6 +1498,13 @@ void Rigid::after_hands(World& world, double dt) {
     audit();
 }
 
+std::uint32_t Rigid::omitted_state(Writer& w) const {
+    Rigid empty(world_);
+    empty.revision_ = 4;
+    empty.save(w);
+    return empty.version();
+}
+
 void Rigid::save(Writer& w) const {
     if (revision_ >= 5) for (const auto& p : previous_) {
         w.str(p.instrument); w.vec3(p.pose.position); w.quat(p.pose.quaternion);

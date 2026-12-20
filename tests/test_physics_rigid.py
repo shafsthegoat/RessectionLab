@@ -892,3 +892,23 @@ def test_released_instrument_metadata_and_each_moving_pose_reach_the_keyed_strea
         keys, rows = fields.rows[stream.RIGID_BODIES]
         assert keys.tolist() == [key]
         assert rows[0, 2] == pytest.approx(104. - 500.*G*(tick/world.rate_hz)**2)
+
+
+def test_p3b_missing_rigid_section_restores_the_original_law_even_after_a_new_snapshot():
+    """An old empty world omitted rigid. It must still omit it and later write revision 4 on detachment."""
+    import struct
+    w = world()
+    current = w.snapshot()
+    start = current.index(b'families') + len(b'families') + 4
+    assert b'rigid' in current and struct.unpack_from('<Q', current, start + 8) == (1,)
+    # The family table is the last section, with just a count in the original empty world.
+    old = current[:start] + struct.pack('<QQ', 8, 0)
+    for _ in range(2):
+        w.restore(old)
+        assert w.snapshot() == old
+        sphere(w, 7, position=[0, 0, 8], velocity=[1, 0, 0], mass=.02)
+        assert b'rigid'+struct.pack('<I', 4) in w.snapshot()
+        w.restore(current)
+        assert w.snapshot() == current
+        sphere(w, 7, position=[0, 0, 8], velocity=[1, 0, 0], mass=.02)
+        assert b'rigid'+struct.pack('<I', 7) in w.snapshot()

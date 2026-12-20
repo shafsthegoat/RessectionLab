@@ -1338,9 +1338,6 @@ class _Publication:
                     effects.append({'inputSeq': python_seq, 'slot': slot, 'status': 'accepted',
                                     'noEffectReason': 'NO_GOAL_TO_CANCEL', 'setSeq': None})
         self._effects(revision, effects)
-        for ending in frame.get('holdEnds', ()):
-            self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'holdEnded',
-                       'version': 1, 'revision': frame['revision'], **ending})
         for event in frame['goalEvents']:
             ended_by = event['endSeq'] if event['status'] == 'cancelled' and event['endSeq'] is not None \
                 else event['inputSeq']
@@ -1350,6 +1347,10 @@ class _Publication:
                        'revision': frame['revision'], 'slot': event['slot'], 'goal': event['kind'],
                        'status': event['status'], 'reason': event['reason'], 'inputSeq': seq(ended_by),
                        'setSeq': seq(event['inputSeq']), **_goal_outcome(event['status'], event['reason'])})
+        # The reason a hold ended must remain visible over a simultaneous tool-change note.
+        for ending in frame.get('holdEnds', ()):
+            self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'holdEnded',
+                       'version': 1, 'revision': frame['revision'], **ending})
         if owner._measure_latency and not frame['control']:
             for outcome in frame['outcomes']:
                 native = outcome['inputSeq']

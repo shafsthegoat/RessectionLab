@@ -921,6 +921,21 @@ test('A4 first visible response: a move drawn with its shaft in view counts besi
   assert.equal(away.meter.summary().commandEvidence[0].firstVisibleMs,null,'nothing of the tool is drawn in view');
 });
 
+test('letting go ends steering while the pointer is still down, until exchange or refusal',()=>{
+  const sender=new EpisodeGoalSender(()=>true,()=>1);
+  const move={kind:'steer',slot:'right',velocityMmPerSecond:[0,0,4]};
+  sender.frame({right:move});
+  const release=sender.once({slot:'right',kind:'letGo'});
+  assert.deepEqual(sender.frame({right:move}),[]);
+  assert.deepEqual(sender.frame({right:null}),[]);
+  assert.equal(sender.frame({left:{...move,slot:'left'}}).length,1);
+  sender.refused(release);
+  assert.equal(sender.frame({right:move}).length,1);
+  sender.once({slot:'right',kind:'letGo'});
+  sender.once({slot:'right',kind:'exchange',instrument:'cusa'});
+  assert.equal(sender.frame({right:move}).length,1);
+});
+
 test('Let go counts only the accepted empty hand stamped on this input',()=>{
   for(const changed of [true,false]){
     const {meter,effect,draw}=nativeMeter('letGo');

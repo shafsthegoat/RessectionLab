@@ -526,6 +526,15 @@ While the tool moves, `rigidBodies` carries its centre, orientation and
 velocities on every changed tick. Recover the tip by subtracting the rotated
 offset from the centre. Reset removes the row and the mesh.
 
+With `RESECTIONLAB_EPISODE_LATENCY=1`, each native timing row can also
+carry counts of released instruments asleep, awake with an impulse or
+soft load, or awake without either (`releasedAsleep`, `releasedInContact`,
+`releasedInFlight`). The counts are taken after the timed tick. A stall
+does not establish rest. `rigidStalls`, `rigidSoftOverlapMm` and
+`rigidDeepestMm` refer to the whole rigid family in that tick.
+`scripts/native_tick_trace.py PACKAGE --native --release --out R.json`
+requires a confirmed release after Resume and a subsequent tick.
+
 `setGoal` takes the kinds of `surgical_episode_loop.GOAL_KINDS`: `place`, `move`, `steer`, `apply`, `hold`, `grasp`,
 `release`, `withdraw`, `activate`, `deactivate`, `exchange` and `extract` (December 13: `grasp` and `extract` added).
 

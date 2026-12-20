@@ -60,14 +60,15 @@ void World::add_family(std::unique_ptr<Family> family, bool optional) {
     if (family->name() == "world" || family->name() == "clock" || family->name() == "hands")
         throw std::invalid_argument("PHYSICS_WORLD_INVALID: reserved family name");
     std::string initial;
+    std::uint32_t omittedVersion = 0;
     if (optional) {
         Writer w;
-        family->save(w);
+        omittedVersion = family->omitted_state(w);
         initial = w.take();
     }
     families_.push_back(std::move(family));
     initial_.push_back(std::move(initial));
-    optional_.push_back(optional);
+    omittedVersion_.push_back(omittedVersion);
 }
 
 void World::set_goal(const GoalSpec& goal, std::int64_t input_seq) {
@@ -136,7 +137,7 @@ std::string World::snapshot() const {
     // An optional family still in its registration state is left out: the archive is the one written before it existed.
     std::vector<std::size_t> written;
     for (std::size_t i = 0; i < families_.size(); ++i) {
-        if (optional_[i]) {
+        if (omittedVersion_[i] && families_[i]->version() == omittedVersion_[i]) {
             Writer state;
             families_[i]->save(state);
             if (state.bytes() == initial_[i]) continue;
@@ -182,10 +183,10 @@ void World::load(const std::string& bytes) {
             family->load(r, version);
             r.end();
             ++read;
-        } else if (optional_[i]) {
+        } else if (omittedVersion_[i]) {
             // Written before the family existed, or while it was in its registration state.
             Reader initial(initial_[i]);
-            family->load(initial, family->version());
+            family->load(initial, omittedVersion_[i]);
             if (!initial.done()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: " + family->name());
         } else {
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: families");

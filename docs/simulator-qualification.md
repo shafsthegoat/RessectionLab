@@ -719,18 +719,46 @@ friction 0.4 and inelastic impact (e = 0) are ASSUMED. Use
 [Ti-6Al-4V ELI](https://www.azom.com/article.aspx?ArticleID=9365) at 4430 kg/m³
 for motor and ultrasonic handpieces and
 [316LVM](https://www.alleima.com/contentassets/289240b10b1244309cdf4d5ea0a5d04a/datasheet-alleima-316lvm-en-v2025-05-09-0638-version-1.pdf/download#page=2)
-at 8000 kg/m³ elsewhere. These are reference solids, not measured instruments.
+at 8000 kg/m³ elsewhere. Instrument masses have not been measured.
 
 | Check | Gate | Status |
 | --- | --- | --- |
-| a. Mass, centre, tensor | relative 1e-9 | PASS (steel, titanium, oblique parallel-axis term, box) |
-| b–c. Drop, throw and release twist | 1% at release and 100 ms, camera invariant | PASS (two postures, moving and stationary) |
-| d. Normal impact, both ends | 0 crossings, ≤0.1 mm, energy and momentum 1%, sleep | PASS (18 drops, ≤9e-16 mm, zero rebound, momentum within 1%) |
+| a. Mass, centre, tensor | relative 1e-9 | PASS. Capsule and box errors ≤2.32e-16. Oblique parallel-axis test passed. |
+| b–c. Drop, throw and release twist | 1% at release and 100 ms, camera invariant | PASS. Drop 49.03325 mm, 0.980665 m/s. Relative error ≤1.30e-14 for flight, ≤2.13e-16 for release, zero angular momentum drift. Both camera rows agree. |
+| d. Normal impact, both ends | 0 crossings, ≤0.1 mm, energy and momentum 1%, sleep | PASS on the fixtures. 18 drops, ≤9e-16 mm, zero rebound and zero relative error in the two-body momentum check. |
 | e. Sphere on Hex8 | Hertz depth and duration 20%, dt/2 and h/2 5%, impulse and weight 1%, overlap ≤0.1 mm | PASS on the block. 0.306 vs 0.357 mm, 9.8 vs 10.50 ms, refinement ≤2.4%, impulse error <1e-10%, 0.0196133 N, 0.002423 mm asleep |
-| Loaded fragment on soft support | previous kerf drops 1 and 3 mm ±0.01 mm | FAIL. Cube 1.567 mm, fleck 3.137 mm. The support now sags. The original assertions stand. |
-| Prepared CUSA release at the standoff, native diagnostic | stable contact | FAIL. 0.957 mm overlap and >19 kN spurious force on step 7 at 40 Hz. The earlier midpoint step also stalled and reached 4.98 mm overlap. Joint treatment of hard and soft contacts remains open. |
+| Loaded fragment on soft support | cut 1 ±0.1 mm, entry 1 ±0.01 mm, fleck 3 ±0.01 mm | FAIL. 1.567031, 1.567029 and 3.137345 mm on deforming support. |
+| Prepared head, dropped bone cell | depth ≤0.1 mm, asleep | FAIL. The cell drifted sideways off the scalp patch and fell clear. Height error 842.893 mm after 1 s. |
+| Prepared CUSA press, contact 1 and 4 | converged, displacement difference ≤1e-6 relative | FAIL. Both solves exhausted 24 rounds at index 39 with eight detached bodies. Differences 7.62e-4 and 2.43e-3. |
+| Prepared CUSA release at the standoff, native diagnostic | stable contact | FAIL. 0.957 mm overlap and >19 kN spurious force on step 7 at 40 Hz. The earlier midpoint step also stalled and reached 4.98 mm overlap. These diagnostics preceded the joint line search. The final app still shows excessive penetration. |
 | f. Held strike | velocity and reaction 1% | PASS. 10 mm/s and −0.008 N exactly. Squeeze stops at x = 5.1 mm with 10 N and 5 mm spring offset. |
-| g. Persistence | exact restore, pause, reset and six old replays | NOT MEASURED |
+| g. Persistence | exact restore, pause, reset and six old replays | PASS. No drift over 40 paused steps. Both exchanges and a 9 mm excursion keep the id. Restore, Resume, Reset and all six digests match exactly, 31,686 replay ticks. At load 3.46–4.11 and swap 919 MiB, 252.44 ticks/s, p95 14.445 ms, 442 over 25 ms. |
+| Native app release | zero Python calls in a tick | PASS. Release at tick 123 of 129 exposed and tick 124 of 243 intact. Both counters zero. |
+| Two 120 s mixed windows | 40 Hz, p95 ≤25 ms | FAIL. 6.24 and 6.08 Hz, p95 311 and 317 ms. Both include three accepted releases, cutting and a retained retractor. |
+
+The mixed checks count active time in the first 120 wall seconds, excluding
+Reset. The 1440 × 900 driver drained a tool change until 155.5 s and the
+1050 × 720 driver ended at 120.1 s. Worst active ten seconds gave 1.7
+and 3.1 ticks/s despite 41.8 and 52.2 completed frames/s. Load 10.88
+to 7.74 and 6.77 to 7.50, swap 919 MiB throughout. Both runs have
+stale frames and growing backlog. The withdrawn hand's off-screen release
+lacked a visible mesh response in both. Cuts removed 568 and 546
+sub-samples before the hold and 35 and 39 with the retractor loaded.
+The larger run irrigated 2 mm³ and aspirated zero. The smaller run
+did not reach irrigation. Neither qualified the full mixed programme.
+
+The hidden intact suction drop froze at tick 263 through Pause and
+resumed at 264. Its six contact ticks had median 1626 ms (load 4.02
+to 4.16, swap 919 MiB) and it had not slept at Reset. On the prepared
+exposure, the drill fell along a probed bone approach, slept and moved
+when struck. The same id persisted through a partial A–B–A excursion.
+Peak hard overlap in this run was 0.124 mm. The forceps failed to pick
+up the drill (`heldBody=0`). A stationary forceps drop showed severe
+distortion with 1.439 mm soft and 2.914 mm hard overlap. A moving
+throw reached sleep after one stall without establishing a cortical
+response. The prepared head fails the impact gate. A unified
+hard and soft contact solve and an approach that admits the shank
+between the jaws remain open.
 
 #### Q5 evidence amendment, December 15
 

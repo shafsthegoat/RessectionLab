@@ -3,6 +3,7 @@
 #include "contact.hpp"
 #include "cutting.hpp"
 #include "grid.hpp"
+#include "rigid.hpp"
 #include "soft.hpp"
 
 #include <algorithm>
@@ -354,6 +355,23 @@ void Runner::run_tick() {
             timing["tickMs"] = frame->tickMs;
             timing["endWall"] = frame->tickEndWall;
             timing["publish"] = std::chrono::duration<double, std::milli>(t1 - previous).count();
+            // Diagnostic counts, sampled after the timed tick. A stall without
+            // the sleep criterion is never counted as evidence of rest.
+            if (const auto* rigid = world_->find<Rigid>()) {
+                for (const auto& entry : rigid->bodies()) {
+                    const auto& body = entry.second;
+                    if (body.instrument.empty()) continue;
+                    const auto& impulses = rigid->impulses();
+                    const bool contact = rigid->loaded_by_soft(body.id) ||
+                        std::any_of(impulses.begin(), impulses.end(), [&](const auto& j) {
+                            return j.a == body.id || j.b == body.id;
+                        });
+                    ++timing[body.asleep ? "releasedAsleep" : contact ? "releasedInContact" : "releasedInFlight"];
+                    timing["rigidSoftOverlapMm"] = rigid->soft_overlap();
+                    timing["rigidDeepestMm"] = rigid->deepest();
+                    timing["rigidStalls"] = static_cast<double>(rigid->stalls());
+                }
+            }
             timings_.push_back(std::move(timing));
         }
         stats_.ticks = revision;

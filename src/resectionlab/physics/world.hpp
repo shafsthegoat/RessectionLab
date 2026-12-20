@@ -41,6 +41,9 @@ public:
     virtual std::string name() const = 0;
     virtual std::uint32_t version() const = 0;
     virtual void save(Writer& w) const = 0;
+    // An omitted optional section has the original registration layout,
+    // even if the current family now needs an explicit version at rest.
+    virtual std::uint32_t omitted_state(Writer& w) const { save(w); return version(); }
     virtual void load(Reader& r, std::uint32_t version) = 0;
     virtual void before_hands(World&, double /*dt*/) {}
     virtual void after_hands(World&, double /*dt*/) {}
@@ -129,7 +132,7 @@ private:
     Hands hands_;
     std::vector<std::unique_ptr<Family>> families_;
     std::vector<std::string> initial_;   // per family: its state at registration (optional families only)
-    std::vector<bool> optional_;
+    std::vector<std::uint32_t> omittedVersion_;  // zero means a required family
     HandsOutput pending_;   // command results waiting for the next tick's result (not state)
 };
 

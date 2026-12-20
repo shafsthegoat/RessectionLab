@@ -221,6 +221,9 @@ export class EpisodeGoalSender {
     const out:SentCommand[]=[];
     for(const slot of ['left','right'] as EpisodeSlot[]){
       if(!(slot in desired))continue;
+      // A pointer or key can still be down until the release POSE reaches
+      // the panel. The old gesture must not steer or cancel the empty hand.
+      if(this.held.get(slot)?.entry.goal?.kind==='letGo')continue;
       const goal=desired[slot]??null,key=canonical(goal);
       if(key===(this.held.get(slot)?.key??''))continue;
       const entry=goal?this.push({command:'setGoal',goal},{slot,goal},inputAt):this.push({command:'cancelGoal',slot},{slot},inputAt);

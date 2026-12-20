@@ -514,7 +514,7 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
 }
 /** What a finished discrete goal did, in plain words, for the hand's card; null for steering goals that ended normally. */
 export function goalNote(event: {goal: string; status: string; outcomeClass: string | null; reason?: string | null}, noPurchase = false, toolEffect?: string): {text: string; tone: NoteTone} | null {
-  const discrete = ['hold', 'release', 'grasp', 'extract', 'activate', 'deactivate', 'exchange', 'withdraw'].includes(event.goal);
+  const discrete = ['hold', 'release', 'grasp', 'extract', 'activate', 'deactivate', 'exchange', 'withdraw', 'letGo'].includes(event.goal);
   if (event.status === 'cancelled' || event.status === 'replaced' || event.status === 'superseded') return null;
   const refused = event.status === 'refused' || event.status === 'rejected' || (event.outcomeClass ?? '').startsWith('refused');
   if (refused) return {text: sentence('Refused: ' + plainReason(event.reason ?? ({'refused-tool': 'the instrument is not in the right state', 'refused-workspace': 'outside the workspace',
@@ -537,7 +537,7 @@ export function goalNote(event: {goal: string; status: string; outcomeClass: str
   if (event.goal === 'activate' && toolEffect === 'suction') return null;
   const why = noPurchase && event.reason ? `: ${plainReason(event.reason)}.` : '.';
   const done: Record<string, string> = {hold: noPurchase ? `Hold requested · nothing was held${why}` : 'Hold taken.', grasp: noPurchase ? `Grasp requested · nothing was grasped${why}` : 'Grasp taken.',
-    release: 'Released.', extract: 'Extracted.', activate: 'Activated.', deactivate: 'Deactivated.', exchange: 'Instrument exchanged.', withdraw: 'Withdrawn.'};
+    release: 'Released.', extract: 'Extracted.', activate: 'Activated.', deactivate: 'Deactivated.', exchange: 'Instrument exchanged.', withdraw: 'Withdrawn.', letGo: 'Instrument released.'};
   return {text: done[event.goal], tone: noPurchase ? 'none' : 'effect'};
 }
 

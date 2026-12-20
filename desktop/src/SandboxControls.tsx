@@ -320,7 +320,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     <ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
     {mounted?<><DepthChip cue={depth.cue} tip={depth.tip}/>
-      <LiveManipulation key={c.slot+':'+mounted} c={c} blocked={blocked} params={params} armed={steering}/></>
+      <LiveManipulation key={c.slot+':'+(view.slots[c.slot]?.instrument??'')} c={c} blocked={blocked} params={params} armed={steering}/></>
       :<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
     {!!stale.length&&<details className="surgical-note" aria-label="Stale episode fields">
       <summary>Some views show the starting field</summary><p>{stale.map(field=>episodeStaleFields[field]).join(' · ')}</p></details>}

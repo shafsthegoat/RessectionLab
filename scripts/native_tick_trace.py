@@ -2,7 +2,7 @@
 """The Native gate's instrument: Python executed inside the complete physics tick, by call tracing.
 
   native_tick_trace.py PACKAGE --out OUT.json [--scenario idle|cut] [--ticks 80] [--top 40]
-  native_tick_trace.py PACKAGE --out OUT.json --native [--seconds 6]
+  native_tick_trace.py PACKAGE --out OUT.json --native [--seconds 6] [--release]
   native_tick_trace.py RECORDING --out OUT.json --replay [--workers 4] [--permute] [--restore-at T] [--repeat 5]
 
 The gate (docs/current-status.md, Sandbox): zero Python calls and callbacks inside the complete physics tick on
@@ -200,7 +200,7 @@ def run(package, scenario, ticks, top):
                          for (m, fn), c in trace.c_functions.most_common(top)]}
 
 
-def run_native(package, seconds):
+def run_native(package, seconds, release=False):
     """The Native gate in the real process: a ``NativeEpisodeRunner`` on the package for ``seconds`` with goals on both
     hands, tracing every Python call event per thread (``RESECTIONLAB_NATIVE_TICK_TRACE=1``). The tick thread is a C++
     thread with no Python thread state: its OS id is reported with whether any Python thread has it and the Python calls
@@ -241,6 +241,8 @@ def run_native(package, seconds):
         runner.post('pauseEpisode')
         time.sleep(.25)
         runner.post('resumeEpisode')
+        if release:
+            goal(kind='letGo', slot='right')
         time.sleep(seconds / 2.)
         runner.post('stopEpisode', reason='Trace complete.')
         thread.join(120)
@@ -248,10 +250,14 @@ def run_native(package, seconds):
         if summary is None or 'nativeGate' not in summary:
             raise SystemExit('the native episode returned no gate evidence')
         gate = summary['nativeGate']
+        released = [e['revision'] for e in events if e['kind'] == 'goal' and e.get('goal') == 'letGo'
+                    and e.get('status') in ('done', 'accepted') and e.get('slot') == 'right']
+        observed = not release or bool(released and released[0] < summary['ticks'])
         return {'schema': 'resectionlab.native-tick-trace.v2', 'package': str(package), 'mode': 'native',
                 'seconds': seconds, 'ticks': summary['ticks'], 'tickMs': summary['tickMs'],
                 'committedPracticeEndpointUnchanged': session.surgical_sessions[ident][1].state_id == before,
-                'gate': 'PASS' if gate['passes'] and not gate['tickThreadPythonCalls'] else 'FAIL', **gate}
+                **({'releaseRevisions': released} if release else {}),
+                'gate': 'PASS' if observed and gate['passes'] and not gate['tickThreadPythonCalls'] else 'FAIL', **gate}
     finally:
         session.close()
 
@@ -718,6 +724,8 @@ def main(argv=None):
     parser.add_argument('--top', type=int, default=40)
     parser.add_argument('--native', action='store_true',
                         help='trace a native-world episode in this process (the Native gate on the resident world)')
+    parser.add_argument('--release', action='store_true',
+                        help='--native: let go with the right hand after resume and require a subsequent tick')
     parser.add_argument('--seconds', type=float, default=6., help='--native: how long the episode runs')
     parser.add_argument('--replay', action='store_true',
                         help='replay a recorded native episode (the positional argument is its directory) unpaced')
@@ -736,6 +744,8 @@ def main(argv=None):
                              'state (digest, sections, commit id, reason) to RECORDING/expected.json beside the recorded '
                              'one, and require it from then on')
     args = parser.parse_args(argv)
+    if args.release and (not args.native or args.replay):
+        parser.error('--release requires --native without --replay')
     if args.replay:
         report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline, args.law_override,
                             args.audit_penetration)
@@ -746,7 +756,7 @@ def main(argv=None):
                                                  'median') if k in report}, indent=1))
         return 0 if report['matches'] else 1
     if args.native:
-        report = run_native(args.package, args.seconds)
+        report = run_native(args.package, args.seconds, args.release)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
         print(json.dumps({k: report[k] for k in ('gate', 'ticks', 'tickThreadId', 'tickThreadIsPythonThread',
