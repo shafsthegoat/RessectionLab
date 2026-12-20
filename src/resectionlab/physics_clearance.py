@@ -12,15 +12,19 @@ boundary (``physics_episode._Publication.working_site`` restores the runner's sn
 * ``choose_site`` takes the registered pial sites near the pointer (the Python engine's search, unchanged) and returns the nearest one
   from which some approach, the corridor's own axis first, then cones about it, is clear, or says in words what is in the way.
 
-* ``choose_stroke`` checks the native ultrasonic face and the retained samples along a powered inward stroke.
+* ``choose_stroke`` checks the native ultrasonic face and the retained samples along a powered inward stroke (``choose_stroke_reference`` is
+  its original, kept as the reference path ``stroke-query``).
 
 Nothing here changes a physical law or writes to a world.
 """
 from __future__ import annotations
 
 import math
+import weakref
 
 import numpy as np
+
+from . import reference_paths
 
 # The stand-off the controls keep between the tip and the working point (desktop sandbox.ts ``bringLimits.standoffMm``).
 STANDOFF_MM = 4.
@@ -318,8 +322,288 @@ STROKE_MM = 20.
 STROKE_TILTS = (5., 10., 15.)
 
 
-def _stroke_samples(scene, world, labels, tip, axis, radius):
-    """Retained sub-samples in the cone, in RAS mm. As in Cutting::gather, exclude detached
+# --- the stroke query behind the Sandbox's Space key (unit Q1) -------------------------------------------------------------------
+#
+# ``choose_stroke`` answers from a restored copy of the world, before the powered command is sent, so its time is the time from the key
+# to the first effect. It computes the same numbers as ``choose_stroke_reference`` (``RESECTIONLAB_REFERENCE_PATHS=stroke-query``): the
+# reductions run over the very same float64 values, in the same row-independent form, on a subset that cannot change them. The subset
+# keeps, of the retained samples in the capsule around the stroke, those that can lie in the path of some tried axis (a necessary
+# condition with a margin), and every sample of a soft region's cell (whose displacement the world does not bound: ``maxDisplacementMm``
+# reads 0 on a world whose tissue has moved 2.4 mm).
+
+_SCENE_TABLES = {}   # id(scene) -> (weakref to the scene, its _CellTable): constants of the scene's grid
+# A cell is dropped only when no sample of it can lie in the path of any axis; this much more than its reach and movement is allowed for rounding.
+_CONE_MARGIN_MM = 1e-4
+
+
+class _CellTable:
+    """What the grid says about a cell that no edit or owner changes: the centre of its first sample and whether its class is the vessel's.
+    Both come from the grid's own calls (the first time a cell is asked about) and are remembered for the life of the scene."""
+
+    def __init__(self, grid):
+        self.classes = tuple(grid.material_classes)
+        self.origin = tuple(grid.sample_centre(0, 0))
+        self.offsets = np.array([grid.sample_centre(0, i) for i in range(64)])
+        self.delta = self.offsets - self.offsets[0]
+        self.reach = float(np.linalg.norm(self.delta, axis=1).max())
+        self.keys = np.empty(0, np.int64)
+        self.centres = np.empty((0, 3))
+        self.vessel = np.empty(0, bool)
+
+    def matches(self, grid):
+        return tuple(grid.material_classes) == self.classes and tuple(grid.sample_centre(0, 0)) == self.origin
+
+    def lookup(self, grid, cells):
+        """``(centre of sample 0, vessel class)`` of each cell: the values the reference reads cell by cell."""
+        cells = np.asarray(cells)
+        at = np.searchsorted(self.keys, cells)
+        known = np.zeros(len(cells), bool)
+        if len(self.keys):
+            known = (at < len(self.keys)) & (self.keys[np.minimum(at, len(self.keys) - 1)] == cells)
+        if not known.all():
+            missing = np.unique(cells[~known])
+            centres = np.array([grid.sample_centre(int(c), 0) for c in missing]).reshape(-1, 3)
+            vessel = np.array([grid.material_classes[grid.material_class(int(c))] == 'vessel' for c in missing], dtype=bool)
+            keys = np.concatenate([self.keys, missing])
+            order = np.argsort(keys, kind='stable')
+            self.keys, self.centres, self.vessel = keys[order], np.concatenate([self.centres, centres])[order], np.concatenate([self.vessel, vessel])[order]
+            at = np.searchsorted(self.keys, cells)
+        return self.centres[at], self.vessel[at]
+
+
+def _cell_table(scene, grid):
+    entry = _SCENE_TABLES.get(id(scene))
+    if entry is not None and entry[0]() is scene and entry[1].matches(grid):
+        return entry[1]
+    table = _CellTable(grid)
+    try:
+        reference = weakref.ref(scene)
+    except TypeError:
+        return table
+    for key in [k for k, (r, _) in _SCENE_TABLES.items() if r() is None]:
+        del _SCENE_TABLES[key]
+    _SCENE_TABLES[id(scene)] = (reference, table)
+    return table
+
+
+class _StrokeSamples:
+    """The retained sub-samples in the capsule around the stroke (``_stroke_samples_reference``: in RAS mm relative to the tip, with the fragmentable
+    flag and the vessel flag of each sample's cell), built axis by axis: ``reach(axis)`` adds the cells that have a sample in the path of
+    ``axis`` (a cylinder of the tube's outer radius from ``-tol`` along it, allowing for the cell's reach and, for a soft cell, the largest
+    nodal displacement of its region) and returns every sample built so far. A sample that is not in the path of the axis asked about
+    never enters the reductions of that axis, so they are those of the whole set. The first axis usually answers, and builds a few
+    hundred cells of the several thousand."""
+
+    def __init__(self, scene, world, labels, tip, axis, radius, outer, tol):
+        grid, soft = world.grid, world.soft
+        regions = soft.regions if soft else ()
+        pad = max((soft.report(r)['maxDisplacementMm'] for r in regions), default=0.)
+        span = STROKE_MM + radius
+        solid = dict(kind='capsule', a=tip.tolist(), b=(tip + axis * span).tolist(),
+                     radius=radius + pad + span * math.sin(math.radians(max(STROKE_TILTS))))
+        self.grid, self.soft, self.tip, self.outer, self.tol = grid, soft, tip, outer, tol
+        cells, masks = grid.samples_inside(solid)
+        self.table = table = _cell_table(scene, grid)
+        ids = labels.ravel()[cells]
+        centre0, self.vessel_cell = table.lookup(grid, cells)
+        self.plans, soft_cells = [], np.zeros(len(cells), bool)
+        for region in regions:
+            info = soft.region_input(region)
+            active = soft.active(region)
+            if not len(active):
+                continue
+            size = info['cellsPerElement']
+            shape = (np.array(scene.shape) + size - 1) // size
+            gids = np.ravel_multi_index(np.array(np.unravel_index(cells, scene.shape)) // size, shape)
+            selected = np.isin(ids, info['labels']) & np.isin(gids, active)
+            self.plans.append((region, selected))
+            soft_cells |= selected
+        # A soft cell's samples move by the interpolation of its element's nodal displacements: at most the largest of them (a convex
+        # combination, the bound ``Soft::cells_near`` uses). ``report()['maxDisplacementMm']`` is not it: it reads 0 on a restored world.
+        slack = np.full(len(cells), table.reach)
+        if self.plans:
+            try:
+                moved = sum(float(np.linalg.norm(np.asarray(soft.nodes(region)['u'], float).reshape(-1, 3), axis=1).max(initial=0.))
+                            for region, _ in self.plans) + 1e-6
+                slack = np.where(soft_cells, table.reach + moved, table.reach)
+            except (AttributeError, KeyError, TypeError):
+                slack = np.where(soft_cells, np.inf, table.reach)
+        self.cells, self.masks, self.ids, self.centre0, self.slack = cells, masks, ids, centre0, slack
+        self.relative = centre0 - tip
+        self.squared = np.einsum('ij,ij->i', self.relative, self.relative)
+        self.wide = (outer + slack + _CONE_MARGIN_MM) ** 2
+        self.built = np.zeros(len(cells), bool)
+        self.rates = {r['label']: r['properties'].get('fragmentationRelativeRate', 0.) for r in scene.label_table}
+        self.points, self.fragments, self.vessel = np.empty((0, 3)), np.empty(0, bool), np.empty(0, bool)
+
+    def reach(self, axis):
+        along = self.relative @ axis
+        need = ((along >= -self.tol - self.slack - _CONE_MARGIN_MM) & (self.squared - along * along <= self.wide)) & ~self.built
+        if need.any():
+            self._build(np.flatnonzero(need))
+        return self.points, self.fragments, self.vessel
+
+    def _build(self, chosen):
+        grid = self.grid
+        self.built[chosen] = True
+        if hasattr(grid, 'owner'):   # a displaced flap's resting samples are not in the opening
+            chosen = chosen[np.array([not grid.owner(int(self.cells[i])) for i in chosen], dtype=bool)]
+        rows, subs = np.nonzero((self.masks[chosen][:, None] >> np.arange(64, dtype=np.uint64)) & 1)
+        points = self.centre0[chosen][rows] + self.table.delta[subs]
+        for region, selected in self.plans:
+            moving = selected[chosen][rows]
+            if moving.any():
+                points[moving] = self.soft.deformed(region, points[moving])
+        fragments = np.array([self.rates.get(i, 0.) > 0 for i in self.ids[chosen]], dtype=bool)
+        self.points = np.concatenate([self.points, points - self.tip])
+        self.fragments = np.concatenate([self.fragments, fragments[rows]])
+        self.vessel = np.concatenate([self.vessel, self.vessel_cell[chosen][rows]])
+
+
+class _StiffRows:
+    """``anatomy_penetration > ROUTE_PENETRATION_MM`` for the capsule rows of the steps of one stroke, with the stiff samples gathered once per row
+    for a capsule ``MARGIN_MM`` wider and reused by the next steps whose row still lies inside it (a row whose ends moved less than the margin,
+    and whose radius did not grow, lies inside the wider capsule). The reference asks the grid once per row and step, and reads the centre of
+    each retained sample one call at a time. The penetration is the same ``radius - distance of the sample's centre from the axis``; a sample
+    that lies outside has none, so the largest over the gathered samples is the reference's. When it is within a micron of the limit, the
+    reference's own function decides."""
+    MARGIN_MM = 3.
+
+    def __init__(self, scene, world):
+        self.world = world
+        self.grid = getattr(world, 'grid', None)
+        self.names = None if self.grid is None else [c for c in STIFF_CLASSES if c in self.grid.material_classes]
+        self.table = None if self.grid is None else _cell_table(scene, self.grid)
+        self.held = {}
+
+    def _gather(self, a, b, radius):
+        grid = self.grid
+        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius + self.MARGIN_MM}
+        cells, bits = grid.samples_inside(solid, self.names)
+        if hasattr(grid, 'owner') and len(cells):
+            free = np.array([not grid.owner(int(c)) for c in cells], dtype=bool)
+            cells, bits = cells[free], bits[free]
+        if not len(cells):
+            return np.empty((0, 3))
+        centre0, _ = self.table.lookup(grid, cells)
+        rows, subs = np.nonzero((np.asarray(bits)[:, None] >> np.arange(64, dtype=np.uint64)) & 1)
+        return centre0[rows] + self.table.delta[subs]
+
+    def exceeds(self, rows, tip):
+        if self.grid is None:
+            return False
+        worst = 0.
+        for k, row in enumerate(rows):
+            radius = float(row[6])
+            if radius <= 0. or float(np.linalg.norm(row[:3] - tip)) > DISTAL_MM:
+                continue
+            a, b = row[:3], row[3:6]
+            held = self.held.get(k)
+            if held is None or radius > held[2] or max(float(np.linalg.norm(a - held[0])), float(np.linalg.norm(b - held[1]))) > self.MARGIN_MM - 1e-3:
+                held = self.held[k] = (a.copy(), b.copy(), radius, self._gather(a, b, radius))
+            centres = held[3]
+            if not len(centres):
+                continue
+            ab = b - a
+            span = float(ab @ ab)
+            closest = a if span < 1e-12 else a + np.clip((centres - a) @ ab / span, 0., 1.)[:, None] * ab
+            worst = max(worst, float((radius - np.linalg.norm(centres - closest, axis=1)).max()))
+        if abs(worst - ROUTE_PENETRATION_MM) <= 1e-6:
+            return anatomy_penetration(self.world, rows, tip) > ROUTE_PENETRATION_MM
+        return worst > ROUTE_PENETRATION_MM
+
+
+def _stroke_limit(scene, world, hand, axis, quaternion, others, distance, stiff):
+    """``_stroke_limit_reference``: the last clear depth and the limiting obstacle, with the stiff samples of the rows gathered once per few steps."""
+    p = np.array(hand['position'])
+    q = np.array(hand['quaternion'])
+    angle = math.degrees(math.acos(np.clip(shaft_axis(q) @ axis, -1., 1.)))
+    shape = scene.tool_shape(hand['instrument'])
+    aperture = hand.get('jawOpeningMm', shape['defaultAperture'])
+    tube = shape['flatTube']
+    start = dict(position=p.tolist(), quaternion=q.tolist())
+    turn = min(distance, angle * 5. / 30.)
+    end = 0.
+    turn_steps = np.linspace(0., turn, math.ceil(angle / .5) + 1)[1:]
+    feed_steps = np.linspace(turn, distance, math.ceil((distance - turn) / .5) + 1)[1:]
+    for depth in np.concatenate([turn_steps, feed_steps]):
+        t = min(1., depth / turn) if turn else 1.
+        pose = dict(position=(p + axis * depth).tolist(), quaternion=_unit(q + (quaternion - q) * t).tolist())
+        rows = np.asarray(scene.swept_tool(hand['instrument'], start, pose, aperture, aperture)['capsules'])
+        if 'start' in tube:
+            mid = p + axis * ((end + depth) / 2.)
+            direction = shaft_axis(_unit(np.asarray(start['quaternion']) + pose['quaternion']))
+            length = tube['length']
+            allowance = (depth - end) / 2. + (length * math.radians(.25) if depth <= turn else 0.)
+            rows = np.vstack([rows, [*(mid - direction * length), *mid, tube['outerRadius'] + allowance]])
+        for name, other in others:
+            if rows_gap(rows, other) <= 0.:
+                return end, f'the stroke is blocked by the {name}'
+        if stiff.exceeds(rows, p):
+            return end, 'the shaft meets bone, a vessel or a membrane'
+        start, end = pose, float(depth)
+    return end, None
+
+
+def choose_stroke(scene, world, slot, labels, parameters, outward=None):
+    """Plan the native ultrasonic stroke from the actual inserted tip. No world is ticked.
+    Return the first reachable sample and available feed on the nearest clear axis, or a reason.
+    The answer is ``choose_stroke_reference``'s, number for number (``RESECTIONLAB_REFERENCE_PATHS=stroke-query`` runs that one)."""
+    if reference_paths.use_reference('stroke-query'):
+        return choose_stroke_reference(scene, world, slot, labels, parameters, outward)
+    hand = next(h for h in world.hands() if h['slot'] == slot)
+    name = hand['instrument']
+    tube = scene.tool_shape(name).get('flatTube')
+    if not hand['inserted']:
+        return None, 'the instrument is withdrawn. Bring it to the working point first (F)'
+    if not tube or world.grid is None:
+        return None, 'there is no ultrasonic cutting region here'
+    law = next(i['numbers'] for i in scene.instruments if i['id'] == name)
+    settings = {**hand.get('parameters', {}), **parameters}
+    amplitude = settings.get('amplitude', law['defaultAmplitude'])
+    aspiration = settings.get('aspiration', law['defaultAspiration'])
+    if min(amplitude, aspiration) <= 0.:
+        return None, 'the cutter needs positive amplitude and aspiration'
+    rim = law['ultrasonicStrokeMm'] * amplitude + min(scene.spacing) / 8.
+    mouth = rim + law['suctionDrawMm'] * aspiration
+    tip = np.array(hand['position'])
+    shaft = shaft_axis(hand['quaternion'])
+    others = other_tools(scene, world, slot)
+    tol = world.contact.parameters()['stiffToleranceMm'] if world.contact else .05
+    tried = [(axis, tilt) for axis, tilt in approaches(-shaft, tilts=STROKE_TILTS)
+             if not (tilt and outward is not None and -axis @ outward < math.cos(math.radians(max(TILTS_DEG))))]
+    field = _StrokeSamples(scene, world, labels, tip, shaft, tube['outerRadius'] + mouth, tube['outerRadius'], tol)
+    stiff = _StiffRows(scene, world)
+    reason = None
+    for axis, tilt in tried:
+        points, acts, vessel = field.reach(axis)
+        z = np.einsum('ij,j->i', points, axis)
+        radial = np.linalg.norm(points - z[:, None] * axis, axis=1)
+        in_path = (z >= -tol) & (radial <= tube['outerRadius'])
+        reach = np.where(radial < tube['innerRadius'], mouth, rim)
+        # Until the turn finishes the face is not normal to this axis. A sample
+        # left behind during the turn cannot qualify a neighbouring stroke.
+        aligned = tilt * 5. / 30.
+        distances = (z - reach)[in_path & acts & (z >= aligned - tol)]
+        first = max(aligned, float(distances.min())) if len(distances) else math.inf
+        veins = z[in_path & vessel]
+        limit = min(STROKE_MM, max(0., float(veins.min()) - tol)) if len(veins) else STROKE_MM
+        if first > limit:
+            if len(veins) and veins.min() <= STROKE_MM:
+                reason = reason or 'a vessel blocks the cutter before it can reach tissue it can fragment'
+            continue
+        q = quaternion_about(axis, hand['quaternion'])
+        end, blocked = _stroke_limit(scene, world, hand, axis, q, others, limit, stiff)
+        if end < first:
+            reason = reason or blocked
+            continue
+        return dict(axis=axis.tolist(), quaternion=q.tolist(), start=tip.tolist(), firstMm=first,
+                    travelMm=end, tiltDeg=tilt, limit=blocked), None
+    return None, reason or 'no tissue the cutter can fragment is within reach'
+
+
+def _stroke_samples_reference(scene, world, labels, tip, axis, radius):
+    """The original (``RESECTIONLAB_REFERENCE_PATHS=stroke-query``) of ``_stroke_samples``. Retained sub-samples in the cone, in RAS mm. As in Cutting::gather, exclude detached
     owners and transport each active soft region's samples before testing mouth and rim."""
     grid, soft = world.grid, world.soft
     regions = soft.regions if soft else ()
@@ -353,7 +637,7 @@ def _stroke_samples(scene, world, labels, tip, axis, radius):
     return points - tip, fragments[rows], vessel[rows]
 
 
-def _stroke_limit(scene, world, hand, axis, quaternion, others, distance):
+def _stroke_limit_reference(scene, world, hand, axis, quaternion, others, distance):
     """Sweep the turn and feed. Return the last clear depth and the limiting obstacle.
     Sweep short intervals with the scene's enclosing capsules, including the proximal shaft.
     A shallow existing rim contact may persist, but a vessel in the tube path blocks the feed."""
@@ -392,8 +676,8 @@ def _stroke_limit(scene, world, hand, axis, quaternion, others, distance):
     return end, None
 
 
-def choose_stroke(scene, world, slot, labels, parameters, outward=None):
-    """Plan the native ultrasonic stroke from the actual inserted tip. No world is ticked.
+def choose_stroke_reference(scene, world, slot, labels, parameters, outward=None):
+    """The original implementation (``RESECTIONLAB_REFERENCE_PATHS=stroke-query``). Plan the native ultrasonic stroke from the actual inserted tip. No world is ticked.
     Return the first reachable sample and available feed on the nearest clear axis, or a reason."""
     hand = next(h for h in world.hands() if h['slot'] == slot)
     name = hand['instrument']
@@ -413,7 +697,7 @@ def choose_stroke(scene, world, slot, labels, parameters, outward=None):
     tip = np.array(hand['position'])
     shaft = shaft_axis(hand['quaternion'])
     others = other_tools(scene, world, slot)
-    points, acts, vessel = _stroke_samples(scene, world, labels, tip, shaft, tube['outerRadius'] + mouth)
+    points, acts, vessel = _stroke_samples_reference(scene, world, labels, tip, shaft, tube['outerRadius'] + mouth)
     tol = world.contact.parameters()['stiffToleranceMm'] if world.contact else .05
     reason = None
     for axis, tilt in approaches(-shaft, tilts=STROKE_TILTS):
@@ -435,7 +719,7 @@ def choose_stroke(scene, world, slot, labels, parameters, outward=None):
                 reason = reason or 'a vessel blocks the cutter before it can reach tissue it can fragment'
             continue
         q = quaternion_about(axis, hand['quaternion'])
-        end, blocked = _stroke_limit(scene, world, hand, axis, q, others, limit)
+        end, blocked = _stroke_limit_reference(scene, world, hand, axis, q, others, limit)
         if end < first:
             reason = reason or blocked
             continue

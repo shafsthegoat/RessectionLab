@@ -4,12 +4,14 @@ The geometry is pure (capsule gaps, orientations, the order of approaches). ``ch
 native scene and world, with one real-world check on the prepared Sandbox start when its local package exists.
 """
 import math
+import time
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from resectionlab import physics_clearance as pc
+from resectionlab import reference_paths
 
 Q0 = [0., 0., 0., 1.]
 
@@ -259,3 +261,145 @@ def test_a_neighbour_must_clear_the_vessel_and_a_straight_stroke_stops_before_it
     # before the tip centre reaches its 8 - .05 mm limit.
     assert before['tiltDeg'] == 0. and before['travelMm'] == pytest.approx((8. - .05) * 15 / 16)
     assert 'vessel' in before['limit'] and before['firstMm'] < before['travelMm'] < 8. - .05
+
+
+# --- the stroke query of the Space key: the optimised path answers exactly as the reference path (unit Q1) -------------------------------
+
+def _both_paths(monkeypatch, ask):
+    """``ask()`` on the optimised path and on ``RESECTIONLAB_REFERENCE_PATHS=stroke-query``."""
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    new = ask()
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'stroke-query'}))
+    old = ask()
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    return new, old
+
+
+def test_the_reference_path_is_the_original_stroke_query(monkeypatch):
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'stroke-query'}))
+    seen = []
+    monkeypatch.setattr(pc, 'choose_stroke_reference', lambda *a, **k: seen.append(1) or ('reference', None))
+    assert _stroke([([0., 0., 65.], 1)]) == ('reference', None) and seen
+
+
+def test_the_stroke_query_answers_as_the_reference_on_the_situations_of_the_stroke_tests(monkeypatch):
+    situations = [dict(samples=[([0., 0., 62.], 1), ([0., 0., 65.], 1)], detached=(0,)), dict(samples=[([.9, 0., 65.], 1)]),
+                  dict(samples=[([0., 0., 62.], 2), ([0., 0., 69.], 1)]), dict(samples=[([0., 0., 90.], 1)]),
+                  dict(samples=[([0., 0., 67.], 1)], mate=(0., 0., 65.)), dict(samples=[([1.5, 0., 70.], 1)]),
+                  dict(samples=[([0., 0., 68.], 2), ([2., 0., 72.], 1)]), dict(samples=[([0., 0., 68.], 2), ([0., 0., 63.], 1)]),
+                  dict(samples=[([0., 0., 62.], 1)], aspiration=0.)]
+    for situation in situations:
+        new, old = _both_paths(monkeypatch, lambda: _stroke(**situation))
+        assert new == old and repr(new) == repr(old), situation
+
+
+def test_the_stroke_query_answers_as_the_reference_on_random_fields_with_the_scene_tables_warm(monkeypatch):
+    """One scene and grid for many queries (the tables of the scene fill up and are reused), fields of random retained samples, flaps,
+    vessels, mates and settings: every answer, refusals included, is the reference's, number for number."""
+    rng = np.random.default_rng(11)
+    scene = StrokeScene()
+    asked = {'stroke': 0, 'refused': 0}
+    for trial in range(40):
+        count = int(rng.integers(1, 40))
+        centres = [np.array([rng.uniform(-2.5, 2.5), rng.uniform(-2.5, 2.5), rng.uniform(58., 88.)]) for _ in range(count)]
+        labels = rng.integers(1, 3, size=count)
+        detached = tuple(int(i) for i in rng.integers(0, count, size=int(rng.integers(0, 3))))
+        mate = (float(rng.uniform(-30., 30.)), float(rng.uniform(-30., 30.)), float(rng.uniform(40., 120.))) if trial % 3 else (100., 0., 0.)
+        world = FakeWorld(scene, dict(position=mate, quaternion=Q0))
+        world.grid = StrokeGrid(centres, labels, detached)
+        world.soft = world.contact = None
+        settings = {'amplitude': float(rng.uniform(.1, 1.)), 'aspiration': float(rng.uniform(.1, 1.))}
+        outward = None if trial % 2 else np.array([0., 0., 1.])
+        new, old = _both_paths(monkeypatch, lambda: pc.choose_stroke(scene, world, 'right', labels, settings, outward))
+        assert new == old and repr(new) == repr(old), trial
+        asked['stroke' if new[0] else 'refused'] += 1
+    assert asked['stroke'] > 3 and asked['refused'] > 3, asked
+
+
+def _real_start_pair(tmp_path, monkeypatch):
+    """The prepared PTNT_9458 start on a native episode: the optimised and the reference stroke query on the restored view world of each of
+    several situations (at the standoff, on and off the axis, in three orientations, with a retractor in the other hand, in a cavity after
+    cuts, against the rim)."""
+    from resectionlab import physics_episode, physics_world
+    from resectionlab.desktop_bridge import BridgeSession
+    from sandbox_start import SANDBOX_START
+    from test_surgical_episode_bridge import request, start, wait_for
+    if not physics_world.available() or not SANDBOX_START.exists():
+        pytest.skip('native physics world or the real prepared package absent (optional local data)')
+    from resectionlab.surgical_exposure_geometry import PROPERTY as EXPOSURE
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected', retainBaseline=True)
+        runner = physics_episode.NativeEpisodeRunner('q1-stroke-equality', real_time=True)
+        thread, events, out = start(runner, session, identity, reply)
+        wait_for(lambda: any(e['kind'] == 'started' for e in events) or 'error' in out, 120)
+        assert 'error' not in out, out.get('error')
+        outward = np.asarray(session.surgical_sessions[identity][1].scene.properties[EXPOSURE]['bodies']['dura']['outward'], float)
+
+        def hands():
+            return {h['slot']: h for h in runner._runner.frame()['hands']}
+
+        def goal(**fields):
+            seq = runner.post('setGoal', goal=fields)
+            deadline = time.monotonic() + 25.
+            while time.monotonic() < deadline and not any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events):
+                time.sleep(.01)
+            if not any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events):
+                runner.post('cancelGoal', slot=fields['slot'])
+                time.sleep(.3)
+
+        compared = []
+
+        def compare(label):
+            publication = runner._publication
+            for settings in ({'aspiration': .5, 'amplitude': .5}, {'aspiration': 1., 'amplitude': 1.}, {}):
+                for toward in (outward, None):
+                    with publication.view_lock:
+                        world = publication._restored_view_world()
+                        new = pc.choose_stroke(publication.scene, world, 'right', publication.engine.scene.labels, settings, toward)
+                        old = pc.choose_stroke_reference(publication.scene, world, 'right', publication.engine.scene.labels, settings, toward)
+                    assert new == old and repr(new) == repr(old), (label, settings, new, old)
+                    compared.append((label, bool(new[0])))
+
+        h0 = hands()['right']
+        p0, q0 = np.array(h0['position']), list(h0['quaternion'])
+        a0 = pc.shaft_axis(q0)
+        e1 = np.cross(a0, [0., 0., 1.])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(a0, e1)
+        cut = {'amplitude': 1., 'aspiration': .5}
+
+        def move_to(position, quaternion=q0):
+            goal(kind='move', slot='right', pose={'position': list(map(float, position)), 'quaternion': list(map(float, quaternion))}, speedMmPerSecond=15.)
+
+        compare('standoff')
+        move_to(p0 + a0 * 2.)
+        compare('on the axis')
+        move_to(p0 + e1 * 4. + a0 * 3.)
+        compare('off the axis')
+        lean = a0 * np.cos(np.radians(18.)) + e2 * np.sin(np.radians(18.))
+        move_to(p0 + a0 * 3., pc.quaternion_about(lean / np.linalg.norm(lean), q0).tolist())
+        compare('leaning')
+        goal(kind='place', slot='right', pose={'position': list(map(float, p0 + e1 * 14. + a0 * 3.)), 'quaternion': list(map(float, q0))})
+        compare('against the rim')
+        move_to(p0 + a0 * 1.)
+        goal(kind='activate', slot='right', parameters=cut)
+        for _ in range(2):
+            goal(kind='move', slot='right', apply=True, parameters=cut, speedMmPerSecond=1.,
+                 pose={'position': list(map(float, np.array(hands()['right']['position']) + a0 * 2.)), 'quaternion': list(map(float, q0))})
+        goal(kind='deactivate', slot='right')
+        compare('in the cavity after cuts')
+        goal(kind='exchange', slot='left', instrument='brain_retractor')
+        goal(kind='place', slot='left', pose={'position': list(map(float, p0 + e1 * 4. + a0 * 2.)), 'quaternion': list(map(float, pc.quaternion_about(a0, hands()['left']['quaternion'])))})
+        compare('retractor in the other hand')
+        runner.post('stopEpisode')
+        thread.join(60)
+        return compared
+    finally:
+        session.close()
+
+
+def test_the_stroke_query_answers_as_the_reference_on_the_real_prepared_start(tmp_path, monkeypatch):
+    compared = _real_start_pair(tmp_path, monkeypatch)
+    assert len(compared) == 7 * 6 and any(ok for _, ok in compared) and any(not ok for _, ok in compared), compared

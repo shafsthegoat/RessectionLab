@@ -7,6 +7,11 @@ variable ``RESECTIONLAB_REFERENCE_PATHS`` holds comma-separated path names
 must look the function up through this module (``reference_paths.use_reference``)
 so that tests can substitute it.
 
+Sandbox stroke query (physics_clearance, unit Q1): ``stroke-query`` runs the original ``choose_stroke_reference``, which builds every retained
+sample of the capsule around the stroke, tests them for each axis, and asks the grid for the stiff samples of every row of every step,
+instead of building the cells near each axis tried, reading the cells' constants from the scene's table and gathering the stiff samples once
+for a wider capsule. Both answer number for number.
+
 Sandbox Bring: ``sandbox-working-sites`` gathers registered sites one anchor at a time
 instead of using the native column index. Both paths run the same live clearance query.
 

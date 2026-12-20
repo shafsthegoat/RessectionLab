@@ -14973,6 +14973,27 @@ stroke. A native or vectorised candidate test, or answering from the tick
 thread's own state without a restore, would remove most of the 78–96 ms that
 A11 measured from the key to the powered command.
 
+**Q1 (December 20): the stroke choice without a changed answer.** On 368
+queries captured from a native episode on the exposed PTNT_9458 start (the
+standoff, on and off the axis, three orientations, a retractor in the other
+hand, a cavity after cuts, the rim, refusals), `choose_stroke` took 59.2 ms
+p50 and 178 ms p95 and now takes 31.0 ms p50 and 75 ms p95 (1-minute load
+8–9 on a shared machine; restore alone 9.7 ms p50, 14.5 ms p95 in the same
+harness). All 368 answers, and 1,472 with other settings, outward axes and
+a leaning axis, equal the original's number for number (`RESECTIONLAB_REFERENCE_PATHS=stroke-query`;
+`tests/test_physics_clearance.py`). What went: the 5,000 cells of the capsule
+were read one native call at a time and all 250,000 samples tested for each
+axis. The scene's cell constants are now remembered, the cells near each
+axis tried are built when it is tried (a soft cell is allowed the largest
+nodal displacement of its region, since `maxDisplacementMm` reads 0 on a
+restored world), and the stiff samples of the stroke's rows are gathered
+once for a 3 mm wider capsule. What stays, and cannot be cut from Python:
+the restore (every `World.restore` raises the grid's revision, so a copy is
+never "current", and a stroke command is refused while paused), the capsule
+query (2.5 ms) and the per-row stiff gathers (about 12 ms). A native
+`choose_stroke`, or a batch of owner, centre and capsule-penetration reads,
+is the next step.
+
 **Item 6, the open unexplained inputs.** A11's 480 s run (mem1440) left six
 inputs unexplained in A4. Each was re-read from its command and engine rows:
 
