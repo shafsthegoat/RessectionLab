@@ -200,3 +200,32 @@ harness with its general evidence check failed. They stopped at the end
 of the reset sequence. The full session programme was **NOT MEASURED**
 in those runs and latency, stale frames and memory slope still failed.
 The reset-specific results above are assessed separately.
+
+## Committed tree as one build (December 20, 05:43)
+
+The paired runs above excluded the S12 to S14 work of December 19, which
+was uncommitted. It is now committed (`ab1dfd84`, `db5a8344`, `c19ce1a3`)
+and the tree was verified as one build: native binary `153063a3`, 587
+Python checks passed with 9 skipped and 10 expected failures, 469 main,
+1,097 renderer and 853 viewer desktop tests passed, and type checking and
+the desktop build were clean. All six frozen recordings reproduced their
+digests with solver 1 at four replay workers, one replay at a time. The
+1-minute load was 3.1 at the start and 8.3 at the end; swap fell from
+1,535 to 927 MiB. These are single runs and the app was **NOT MEASURED**
+on this build.
+
+| Recording | Ticks/s | p95 ms | Ticks >25 ms | Worst any 10 s Hz |
+| --- | ---: | ---: | ---: | ---: |
+| 02d3d177 | 232.82 | 12.77 | 20 | 39.8 |
+| 4c1647b9 | 142.51 | 24.49 | 305 | 11.8 |
+| 94347450 | 595.81 | 4.75 | 0 | 39.9 |
+| afa3872c | 374.74 | 13.06 | 75 | 39.7 |
+| bda8d72f | 320.36 | 12.10 | 22 | 39.7 |
+| cea67453 | 262.93 | 12.94 | 35 | 39.7 |
+
+Pooled over 31,686 ticks: 249.88 native ticks/s, p95 14.68 ms, 457 ticks
+over 25 ms with 11.93 s of excess, of which 11.17 s is in 4c1647b9 (a cut
+beside a loaded retractor, maximum tick 152.93 ms). Five recordings model
+at least 39.7 ticks/s in every 10-second window against the 39.6 limit;
+4c1647b9 **fails** at 11.8. The serial model does not include the app.
+Local receipts: `testcases/outputs/sandbox-20261220/lead/tree-verify/`.
