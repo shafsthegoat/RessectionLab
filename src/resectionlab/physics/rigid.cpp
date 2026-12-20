@@ -2,6 +2,7 @@
 
 #include "grasp.hpp"
 #include "contact.hpp"
+#include "soft.hpp"
 
 #include <set>
 
@@ -476,6 +477,10 @@ static std::vector<Solid> assembly(const ToolShape& shape, Pose pose, double ape
 }
 
 void Rigid::before_hands(World& world, double) {
+    softLoad_ = {};
+    softOverlap_ = 0.;
+    checks_.clear();
+    loaded_.clear();
     if (revision_ < 5) return;
     for (int slot : {LEFT, RIGHT}) {
         const auto& hand = world.hands().hand[slot];
@@ -691,6 +696,10 @@ bool Rigid::grid_supported(const RigidBody& b, const MaterialGrid& grid) {
 
 RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid) {
     const auto& scene = world_.scene();
+    const auto* soft = revision_ >= 6 ? world_.find<Soft>() : nullptr;
+    auto fixed = [&](std::int64_t cell) {
+        return !grid.owner(cell) && !(soft && world_.find<Contact>()->any_soft_active(cell,soft,grid));
+    };
     // A long instrument's bounding sphere can enclose most of a head. Cover
     // the actual segments in short boxes, enlarged by the conservative travel
     // bound and rounded out to grid tiles. The key depends only on this pose.
@@ -722,7 +731,7 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
         if (!cached.valid || cached.cover != boxes || cached.revision != grid.revision()) {
             std::set<std::int64_t> cells;
             for (const auto& [lo,hi] : boxes)
-                for (auto cell : grid.cells_with_material(lo,hi)) if (!grid.owner(cell)) cells.insert(cell);
+                for (auto cell : grid.cells_with_material(lo,hi)) if (fixed(cell)) cells.insert(cell);
             std::vector<CellBits> samples;
             for (auto cell : cells) samples.push_back({cell,grid.mask(cell)});
             cached.body.motion = Motion::Static;
@@ -739,7 +748,7 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
     if (!cache.valid || cache.lo != lo || cache.hi != hi || cache.revision != grid.revision()) {
         std::vector<CellBits> samples;
         for (auto cell : grid.cells_with_material(lo,hi))
-            if (!grid.owner(cell)) samples.push_back({cell,grid.mask(cell)});
+            if (fixed(cell)) samples.push_back({cell,grid.mask(cell)});
         cache.body.motion = Motion::Static;
         cache.body.parts = voxel_parts(scene,grid,samples);
         cache.lo = lo; cache.hi = hi;
@@ -1025,7 +1034,15 @@ void Rigid::collide(double remaining) {
                 if (slot <= RIGHT && grasp && grasp->hand(slot).body == id) continue;
                 pair(tool);
             }
-            if (grid && !a.asleep && !still && !a.parts.empty()) pair(anatomy(a,remaining,*grid));
+            if (grid && !a.asleep && !still && !a.parts.empty()) {
+                // A long shaft already resting against skull can have a
+                // large proposed travel. Resolve immediate contacts before
+                // packing the distant grid. Always cover the entire advance.
+                const double speed = norm(a.velocity)+spinA;
+                const bool probe = revision_ >= 6 && !a.instrument.empty() && remaining*speed > 1.;
+                if (probe) pair(anatomy(a,1./speed,*grid));
+                if (!probe || (!changed && step*speed > 1.)) pair(anatomy(a,remaining,*grid));
+            }
         }
         std::sort(blocked.begin(), blocked.end());
         blocked.erase(std::unique(blocked.begin(), blocked.end()), blocked.end());
@@ -1050,6 +1067,168 @@ void Rigid::add_plane(std::uint32_t id, Vec3 point, Vec3 normal) {
     b.pose.position = point;
     b.plane = unit(normal);
     add(std::move(b));
+}
+
+// The swept physical envelope asks for immediate activation before the solve.
+// A moving child of a joint and a jaw-carried object retain their own constraints.
+void Rigid::cover(std::vector<Capsule>& out, double dt) const {
+    if (revision_ < 6) return;
+    for (const auto& [id,b] : bodies_) if (dynamic(b) && (!b.asleep || b.softSupport)) {
+        const Vec3 travel = dt*b.velocity + (500.*dt*dt)*world_.gravity();
+        const double turn = std::min(2*b.radius,dt*rotation_speed(b));
+        for (const auto& s : b.parts) {
+            const auto p = posed_part(s,b.pose);
+            if (s.kind == SolidKind::Box) {
+                out.push_back({p.box.centre,p.box.centre+travel,norm(p.box.half)+turn});
+            } else {
+                const auto& c = p.capsule;
+                // Sample the shorter edge of the swept parallelogram. A
+                // body falling past the head keeps a bounded cover at speed.
+                auto along = c.b-c.a, across = travel;
+                if (norm(along) < norm(across)) std::swap(along,across);
+                const int count = std::max(1,int(std::ceil(norm(across)/3.)));
+                for (int i = 0; i < count; ++i) {
+                    const auto a = c.a+((i+.5)/count)*across;
+                    out.push_back({a,a+along,c.radius+turn+.5*norm(across)/count});
+                }
+            }
+        }
+    }
+}
+
+namespace {
+double surface_gap(const std::vector<Solid>& solids, Vec3 p, Vec3& n) {
+    double gap = INFINITY;
+    for (const auto& solid : solids) {
+        Vec3 normal;
+        double d;
+        if (solid.kind == SolidKind::Box) {
+            const auto& box = solid.box;
+            Vec3 excess;
+            const auto h = halves(box);
+            d = -INFINITY;
+            for (int i=0; i<3; ++i) {
+                const double x = dot(p-box.centre,box.axes[i]);
+                if (std::abs(x)-h[i] > d) {
+                    d = std::abs(x)-h[i];
+                    normal = std::copysign(1.,x)*box.axes[i];
+                }
+                excess = excess + (x-std::clamp(x,-h[i],h[i]))*box.axes[i];
+            }
+            if (d > 0.) { d = norm(excess); normal = unit(excess); }
+        } else {
+            const auto& c = solid.capsule;
+            d = clearance({solid.kind == SolidKind::Cylinder,c.a,c.b,c.radius,0.},p,&normal);
+        }
+        if (d < gap) { gap = d; n = normal; }
+    }
+    return gap;
+}
+}
+
+void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& rows) {
+    if (revision_ < 6 || bodies_.empty()) return;
+    const auto& grid = *world_.find<MaterialGrid>();
+    const auto& scene = world_.scene();
+    const auto& in = soft.region_input(region);
+    const auto& sp = scene.spacing();
+    const auto& params = world_.find<Contact>()->parameters();
+    const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N;
+    double E = *std::max_element(in.youngPa.begin(),in.youngPa.end());
+    double inst = 1.;
+    for (auto [ratio,tau] : in.prony) inst += ratio;
+    const double penalty = params.penaltyCoefficient*inst*E*1e-6*ds;
+    const auto& sh = scene.shape();
+    const auto retained = [&](std::int64_t i, std::int64_t j, std::int64_t k) -> std::uint64_t {
+        if (i<0 || j<0 || k<0 || i>=sh[0] || j>=sh[1] || k>=sh[2]) return 0;
+        const auto c = grid.cell_of(i,j,k);
+        // Interfaces between two materials transmit stress through the tissue
+        // model. Only a face open to the body can receive a direct impact.
+        return grid.owner(c) ? 0 : grid.mask(c);
+    };
+    for (auto& [id,b] : bodies_) if (dynamic(b) && (!b.asleep || b.softSupport)) {
+        // Use end velocity for the loaded interval. Free bodies still take
+        // the exact parabolic step. Test that sweep before admitting rows.
+        const Vec3 ballistic = dt*b.velocity + (500.*dt*dt)*(world_.gravity() + b.force*(1./b.mass));
+        const auto travel = 2.*ballistic - dt*b.velocity;
+        const auto omega = b.omega();
+        std::vector<Solid> solids;
+        std::vector<std::pair<Vec3,Vec3>> segments;
+        double radius = 0.;
+        for (const auto& s : b.parts) {
+            const auto p = posed_part(s,b.pose);
+            solids.push_back(p);
+            if (s.kind == SolidKind::Box) {
+                segments.emplace_back(p.box.centre,p.box.centre);
+                radius = std::max(radius,norm(p.box.half));
+            } else {
+                segments.emplace_back(p.capsule.a,p.capsule.b);
+                radius = std::max(radius,p.capsule.radius);
+            }
+        }
+        std::vector<std::int64_t> cells;
+        soft.cells_near(region,segments,radius+std::max(norm(travel),norm(ballistic))+dt*rotation_speed(b)+params.rowMarginMm+
+                        .5*norm(Vec3{sp.x,sp.y,sp.z}),cells);
+        std::vector<Vec3> rest;
+        for (auto c : cells) {
+            const auto [i,j,k] = grid.index(c);
+            const auto m = retained(i,j,k);
+            if (!m || !std::binary_search(in.labels.begin(),in.labels.end(),grid.label(c))) continue;
+            constexpr std::uint64_t B0=0x000f000f000f000fULL, B3=B0<<12, C0=0x1111111111111111ULL, C3=C0<<3;
+            const auto interior = ((m>>16)|(retained(i+1,j,k)<<48)) & ((m<<16)|(retained(i-1,j,k)>>48)) &
+                (((m>>4)&~B3)|((retained(i,j+1,k)&B0)<<12)) & (((m<<4)&~B0)|((retained(i,j-1,k)&B3)>>12)) &
+                (((m>>1)&~C3)|((retained(i,j,k+1)&C0)<<3)) & (((m<<1)&~C0)|((retained(i,j,k-1)&C3)>>3));
+            for (auto bits=m&~interior; bits; bits&=bits-1) rest.push_back(grid.sample_centre(c,__builtin_ctzll(bits)));
+        }
+        if (rest.empty()) continue;
+        auto metric = std::make_shared<ImpactMetric>();
+        metric->id = id;
+        metric->friction = b.friction;
+        const double scale = .001/(dt*dt);
+        const auto q = b.pose.quaternion;
+        for (int i=0; i<3; ++i) {
+            metric->metric[i][i] = b.mass*scale;
+            const Vec3 axis{double(i==0),double(i==1),double(i==2)};
+            const auto col = scale*rotate(q,mul(b.inertia,rotate(conjugate(q),axis)));
+            metric->metric[3][i+3] = col.x; metric->metric[4][i+3] = col.y; metric->metric[5][i+3] = col.z;
+        }
+        const auto moved = soft.deformed(region,rest);
+        const auto velocity = b.friction > 0. ? soft.velocity_at(region,rest) : std::vector<Vec3>{};
+        for (std::size_t i=0; i<rest.size(); ++i) {
+            Vec3 n;
+            // Voxel islands inherit the full cuboid boundary of the owned
+            // samples. Their neighbours meet there at zero clearance.
+            const double gap = surface_gap(solids,moved[i],n) - (b.cells.empty() ? 0. : .5*ds);
+            const Vec3 arm = moved[i]-b.pose.position;
+            const double predicted = gap-dot(n,travel+dt*cross(omega,arm));
+            if (std::min(gap,gap-dot(n,ballistic+dt*cross(omega,arm))) > params.rowMarginMm || !any_nonzero(n)) continue;
+            rows.push_back({rest[i],n,predicted-dot(n,moved[i]-rest[i]),penalty,gap<=0.,metric,arm});
+            if (b.friction > 0.) {
+                auto& row = rows.back();
+                const auto rel = speed(b,moved[i])+1000.*dt*world_.gravity()-velocity[i];
+                const auto slip = rel-dot(n,rel)*n;
+                if (norm(slip) > 1e-9) {
+                    row.tangent = unit(slip);
+                    row.stickN = .001*norm(slip)/(dt*dot(row.tangent,response(b,moved[i],row.tangent)));
+                }
+            }
+        }
+    }
+}
+
+void Rigid::reactions(Soft& soft, int region, double dt, const std::vector<ContactRow>& rows,
+                      std::size_t begin, const std::vector<double>& forces) {
+    for (std::size_t i=begin; i<rows.size() && i<forces.size(); ++i) {
+        const auto& row = rows[i];
+        if (!row.impact || (!(forces[i] > 0.) && !any_nonzero(row.drag))) continue;
+        auto& body = bodies_.at(row.impact->id);
+        const auto load = forces[i]*row.normal + row.drag;
+        loaded_.insert(body.id);
+        softLoad_ = softLoad_ + load;
+        body.force = body.force - load;
+        body.torque = body.torque - .001*cross(row.arm,load);
+        checks_.push_back({body.id,soft.contact_position(region,i)});
+    }
 }
 
 void Rigid::tool_obstacles(World& world) {
@@ -1106,6 +1285,7 @@ void Rigid::after_hands(World& world, double dt) {
     work_ = Work();
     tools_.clear();
     if (bodies_.empty()) return;
+    if (revision_ >= 6 && world.find<Soft>()) anatomy_.clear();
     tool_obstacles(world);
     const auto* grid = world.find<MaterialGrid>();
     bool active = false;
@@ -1133,9 +1313,27 @@ void Rigid::after_hands(World& world, double dt) {
                 else { b.asleep = false; b.quietSeconds = 0.; supportedAt_.erase(id); }
             }
         }
+        if (b.asleep && b.softSupport) {
+            // The tissue still carries the load. Wake if its new reaction
+            // would move the body beyond the same quiet-motion bound.
+            const double change = norm(world.gravity()+b.force*(1./b.mass))*1000. +
+                                  norm(b.apply_inverse(b.torque))*1e6*b.radius;
+            if (!loaded_.count(id) || .5*dt*dt*change > REST_TICK_MM) {
+                b.asleep = false;
+                b.quietSeconds = 0.;
+            } else b.force = b.torque = {};
+        }
         active |= b.motion != Motion::Static && !b.asleep;
     }
-    if (!active) return;
+    const auto audit = [&] {
+        for (const auto& [id,p] : checks_) {
+            const auto& b = body(id);
+            Vec3 n;
+            const auto local = rotate(conjugate(b.pose.quaternion),p-b.pose.position);
+            softOverlap_ = std::max(softOverlap_,-surface_gap(b.parts,local,n));
+        }
+    };
+    if (!active) { audit(); return; }
     for (auto& [id,b] : bodies_) if (b.motion == Motion::Kinematic) {
         const Pose p = b.target.value_or(b.pose);
         b.velocity = (1./dt)*(p.position-b.pose.position);
@@ -1154,10 +1352,13 @@ void Rigid::after_hands(World& world, double dt) {
     frozen_.clear();
     const double h = dt/steps_;
     for (std::uint32_t i = 0; i < steps_; ++i) {
-        for (auto& [id,b] : bodies_) if (!frozen_.count(id)) kick(b,world.gravity(),.5*h);
+        for (auto& [id,b] : bodies_) if (!frozen_.count(id)) {
+            if (!loaded_.count(id)) kick(b,world.gravity(),.5*h);
+            else if (!i) kick(b,world.gravity(),dt);
+        }
         constrain(.5*h,i == 0);
         collide(h);
-        for (auto& [id,b] : bodies_) if (!frozen_.count(id)) kick(b,world.gravity(),.5*h);
+        for (auto& [id,b] : bodies_) if (!frozen_.count(id) && !loaded_.count(id)) kick(b,world.gravity(),.5*h);
         constrain(.5*h);
         collide(0.);
     }
@@ -1168,11 +1369,11 @@ void Rigid::after_hands(World& world, double dt) {
                 const auto& p0 = start.at(id);
                 const double turn = 2.*std::acos(std::min(1., std::abs(dot4(p0.quaternion, b.pose.quaternion))));
                 stopped = norm(b.pose.position-p0.position)+turn*b.radius <= REST_TICK_MM &&
-                          std::any_of(impulses_.begin(), impulses_.end(),
-                                      [id=id](const auto& j) { return j.a == id && j.external; });
+                          (loaded_.count(id) || std::any_of(impulses_.begin(), impulses_.end(),
+                                      [id=id](const auto& j) { return j.a == id && j.external; }));
             }
-            const bool supported = stopped && std::any_of(impulses_.begin(), impulses_.end(),
-                [id=id](const auto& j) { return j.a == id || j.b == id; });
+            const bool supported = stopped && (loaded_.count(id) || std::any_of(impulses_.begin(), impulses_.end(),
+                [id=id](const auto& j) { return j.a == id || j.b == id; }));
             b.quietSeconds = supported ? b.quietSeconds+dt : 0.;
             if (b.quietSeconds >= .05) {
                 b.gridSupport = std::any_of(impulses_.begin(),impulses_.end(),
@@ -1182,6 +1383,7 @@ void Rigid::after_hands(World& world, double dt) {
                 if (b.gridSupport && grid && !grid_supported(b, *grid)) b.quietSeconds = 0.;
                 else {
                     if (b.gridSupport && grid) supportedAt_[id] = grid->revision();
+                    b.softSupport = loaded_.count(id);
                     b.asleep = true;
                     b.velocity = b.momentum = {};
                 }
@@ -1195,6 +1397,7 @@ void Rigid::after_hands(World& world, double dt) {
             b.target.reset();
         }
     }
+    audit();
 }
 
 void Rigid::save(Writer& w) const {
@@ -1222,6 +1425,7 @@ void Rigid::save(Writer& w) const {
         w.u8(static_cast<std::uint8_t>(b.motion));
         w.boolean(b.asleep);
         w.boolean(b.gridSupport);
+        if (revision_ >= 6) w.boolean(b.softSupport);
         w.u64(b.cells.size());
         for (auto cell : b.cells) { w.i64(cell.cell); w.u64(cell.bits); }
         w.f64(b.quietSeconds);
@@ -1248,7 +1452,7 @@ void Rigid::save(Writer& w) const {
 }
 
 void Rigid::load(Reader& r, std::uint32_t v) {
-    require(v == 4 || v == 5, "archive version");
+    require(v >= 4 && v <= 6, "archive version");
     revision_ = v;
     previous_ = {};
     if (v >= 5) for (auto& p : previous_) {
@@ -1286,6 +1490,7 @@ void Rigid::load(Reader& r, std::uint32_t v) {
         b.motion = static_cast<Motion>(r.u8());
         b.asleep = r.boolean();
         b.gridSupport = r.boolean();
+        if (v >= 6) b.softSupport = r.boolean();
         for (auto count = r.count(16); count; --count) {
             CellBits cell{r.i64(),r.u64()};
             require(grid && grid->valid(cell.cell) && grid->owner(cell.cell) == b.id && cell.bits &&

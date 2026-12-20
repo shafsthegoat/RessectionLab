@@ -1141,7 +1141,7 @@ def test_a_runner_activates_and_settles_before_its_first_tick():
     assert runner.digest() == unprimed.digest()
 
 
-def _p3b_block(h, rate, *, gravity=0.):
+def _p3b_block(h, rate, *, gravity=0., slope=0., friction=0.):
     from test_physics_rigid import sphere
     labels = np.zeros((36, 36, 20), np.uint16)
     labels[2:-2, 2:-2, 2:18] = 1
@@ -1149,12 +1149,12 @@ def _p3b_block(h, rate, *, gravity=0.):
     affine[:3, 3] = -1.5
     soft = dict(regions=[dict(name='brain', labels=[1], youngPa=[100000.], poissonRatio=.3,
                               prony=[], cellsPerElement=h, slidingLabels=[], tensileTearStrain=0.)])
-    scene = native.Scene(labels, affine, [dict(id=1, material='soft_tissue')], [], MATERIAL, soft, [0., 0., -gravity])
+    scene = native.Scene(labels, affine, [dict(id=1, material='soft_tissue')], [], MATERIAL, soft, [slope, 0., -gravity])
     w = native.World(scene, rate_hz=rate)
     w.contact.set_parameters(dict(autoRegion=False))
     w.soft.set_parameters(dict(maxElements=20000))
     w.soft.declare('brain', [16, 16, 15.875], [8]*3)
-    sphere(w, mass=.002, radius=5., position=[16, 16, 20.875], velocity=[0., 0., 0. if gravity else -100.])
+    sphere(w, mass=.002, radius=5., friction=friction, position=[16, 16, 20.875], velocity=[0., 0., 0. if gravity else -100.])
     return w
 
 
@@ -1192,3 +1192,40 @@ def test_p3b_rest():
     print('P3b rest', r['softLoadN'], r['softOverlapMm'], w.rigid.state(1)['velocity'])
     assert abs(r['softLoadN'][2]/(.002*G)+1) <= .01
     assert r['softOverlapMm'] <= .1 and np.linalg.norm(w.rigid.state(1)['velocity']) < 1
+
+
+def test_p3b_auto_region_and_impact_restore():
+    """A weight unsupported by any hand activates its own region. Restore during contact must reproduce every byte."""
+    w = _p3b_block(2, 200, gravity=G)
+    w.soft.clear_active('brain')
+    w.contact.set_parameters(dict(autoRegion=True, regionHalfMm=[8., 8., 8.]))
+    w.tick()
+    assert w.soft.report('brain')['elements'] and w.rigid.contacts()['softLoadN'][2] < 0
+    snapshot = w.snapshot()
+    for _ in range(6):
+        w.tick()
+    digest = w.digest()
+    w.restore(snapshot)
+    for _ in range(6):
+        w.tick()
+    assert w.digest() == digest
+    before = w.soft.displacement_at('brain', np.array([[16., 16., 15.875]]))[0, 2]
+    assert before < 0
+    w.rigid.load(1, forceN=[0., 0., .2])
+    for _ in range(6):
+        w.tick()
+    assert w.rigid.state(1)['position'][2] > 21.
+    assert w.soft.displacement_at('brain', np.array([[16., 16., 15.875]]))[0, 2] > before
+
+
+def test_p3b_downhill_motion_loads_tissue_tangentially():
+    """At 45 degrees gravity exceeds mu=0.4. Friction transfers downhill momentum while the sphere moves."""
+    g = G/np.sqrt(2)
+    w = _p3b_block(2, 500, gravity=g, slope=g, friction=.4)
+    impulse = np.zeros(3)
+    for _ in range(15):
+        w.tick()
+        impulse += np.array(w.rigid.contacts()['softLoadN'])/500
+    b = w.rigid.state(1)
+    assert b['position'][0] > 16. and impulse[0] > 0.
+    np.testing.assert_allclose(b['momentumKgMS']+impulse, .002*.03*np.array([g, 0., -g]), atol=1e-9)

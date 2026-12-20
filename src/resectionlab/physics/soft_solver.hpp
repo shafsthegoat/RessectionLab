@@ -74,7 +74,10 @@ struct PatchInput {
     std::function<void()> assemble;
 };
 
+using Six = std::array<double,6>;
 struct Values {
+    // Whitened columns of each eliminated body's coupling to the fine grid.
+    std::vector<std::vector<std::pair<std::size_t,Six>>> projection;
     const std::vector<Mat24>* tangent = nullptr;  // full finite-strain element Hessians
     const std::vector<hex8::SpinTangent>* spin = nullptr;
     const std::vector<M3>* rot = nullptr;           // per piece

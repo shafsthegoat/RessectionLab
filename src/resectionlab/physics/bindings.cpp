@@ -1100,7 +1100,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 for (const auto& j : r.impulses())
                     impulses.append(py::dict(py::arg("a")=j.a, py::arg("b")=j.b, py::arg("point")=xyz(j.point),
                                              py::arg("impulseNs")=xyz(j.impulseNs), py::arg("external")=j.external));
-                return py::dict(py::arg("deepestMm")=r.deepest(), py::arg("impulses")=impulses, py::arg("stalls")=r.stalls());
+                return py::dict("softLoadN"_a=xyz(r.soft_load()), "softOverlapMm"_a=r.soft_overlap(),
+                                py::arg("deepestMm")=r.deepest(), py::arg("impulses")=impulses, py::arg("stalls")=r.stalls());
             })
             .def("work", [](const Rigid& r) {
                 // The last tick's collision work (derived, not archived; S4 work budget).

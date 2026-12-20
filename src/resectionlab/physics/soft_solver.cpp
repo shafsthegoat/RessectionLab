@@ -536,6 +536,12 @@ struct Solver::Impl {
             out[3 * n + 1] = b1;
             out[3 * n + 2] = c;
         });
+        if (!inCycle && &L == &levels[0]) for (const auto& group : values.projection) {
+            Six t{};
+            for (const auto& [i,v] : group) for (int j = 0; j < 6; ++j) t[j] += v[j]*x[i];
+            for (const auto& [i,v] : group) if (!mask || freeMask.empty() || freeMask[i])
+                out[i] += (b ? 1. : -1.)*std::inner_product(v.begin(), v.end(), t.begin(), 0.);
+        }
     }
 
     // Apply a row-local operation to b - A x. The reference writes a temporary and takes a second pass.
@@ -1417,8 +1423,11 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     out.levels = static_cast<std::int32_t>(I.levels.size());
     Level& L0 = I.levels[0];
     const std::size_t N = L0.N, D = 3 * N;
-    const auto& comp = L0.comp;
-    const std::size_t C = static_cast<std::size_t>(std::max(1, L0.ncomp));
+    const bool projectedBody = !I.values.projection.empty();
+    // A rigid body can join otherwise disjoint tissue components.
+    const std::vector<std::int32_t> joined(projectedBody ? N : 0, 0);
+    const auto& comp = projectedBody ? joined : L0.comp;
+    const std::size_t C = projectedBody ? 1 : static_cast<std::size_t>(std::max(1, L0.ncomp));
     const auto& mask = I.freeMask;
     const double t0 = now_ms();
     auto& r = I.r;
@@ -1426,7 +1435,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     auto& p = I.p;
     auto& q = I.q;
     auto& rb = I.rb;
-    const bool separate = I.values.separatePasses || I.values.scalarKernels || I.values.reference;
+    const bool separate = projectedBody || I.values.separatePasses || I.values.scalarKernels || I.values.reference;
     const bool fused = !separate && !I.factor && I.levels.size() > 1;
     const double fineTheta = (L0.hi + L0.lo) / 2.;
     // Only r has unwritten entries (fixed degrees of a projected start).
@@ -1608,7 +1617,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         for (std::size_t i = 0; i < D; ++i) p[i] = active[static_cast<std::size_t>(comp[i / 3])] ? z[i] : 0.;
         std::vector<double> rzNew;
         for (int iteration = 0; iteration < maxIterations; ++iteration) {
-            if (I.values.reference) {
+            if (projectedBody || I.values.reference) {
                 I.spmv(L0, nullptr, p, q, true, pool);
                 comp_sums(p, q, curv);
             } else {

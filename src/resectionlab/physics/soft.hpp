@@ -149,12 +149,23 @@ struct DirichletRow {
     Vec3 displacement;             // mm
 };
 
+// Derived from the archived rigid pose, tensor and tick duration at the
+// beginning of the tick. Contact rebuilds it with each body's rows.
+struct ImpactMetric {
+    std::uint32_t id;
+    double friction = 0.;
+    std::array<std::array<double,6>,6> metric{};
+};
+
 struct ContactRow {
     Vec3 rest;                     // material point (rest frame)
     Vec3 normal;                   // unit: the direction the obstacle pushes
     double gap = 0.;               // mm: the point may move gap along -normal before contact
     double stiffness = 0.;         // N/mm penalty
     bool active = false;           // last tick's active flag (the warm start of the active set)
+    std::shared_ptr<const ImpactMetric> impact{};
+    Vec3 arm{}, tangent{}, drag{};
+    double stickN = 0., pressure = 0.;
 };
 
 struct Reaction {

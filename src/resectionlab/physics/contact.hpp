@@ -121,6 +121,7 @@ struct HandContact {
 };
 
 class Contact : public Family {
+    friend class Rigid;
 public:
     static constexpr std::uint32_t VERSION = 6;  // 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);

@@ -8,6 +8,12 @@
 // masses (overlapping parts, composite handles and bore fill ASSUMED), friction .4 and e=0 assumed.
 // See docs/simulator-qualification.md, Released instruments and coupled impact.
 //
+// SOFT (P3b, archive 6). The swept body asks Contact for an immediate
+// install. Active material supplies unilateral rows, not a second fixed
+// collider. The default linear Hex8 solve eliminates a six-DOF mass block
+// per body per region. Apply solved normal and Coulomb impulses before
+// drifting at the implicit end velocity. Re-evaluate sleeping support.
+//
 // TOOLS (phase 3, P3a). Each tick the posed capsules of both hands' tools (at the contact family's actual pose) are
 // static obstacles of every substep, with ids TOOL_OBSTACLE + slot: a tool pushes a body by the same non-penetration
 // projection and inelastic impulse as static anatomy and a body rests on a tool, but a moving tool imparts no
@@ -63,7 +69,7 @@ struct RigidBody {
     std::optional<Vec3> plane;       // outward normal for a static half-space through pose.position
     double radius = 0., rotatingRadius = 0.;  // derived bounds
     double quietSeconds = 0.;
-    bool asleep = false, gridSupport = false;
+    bool asleep = false, gridSupport = false, softSupport = false;
     std::vector<CellBits> cells;     // retained masks at detachment, ascending source ids
 
     Vec3 omega() const;
@@ -87,6 +93,8 @@ struct Hinge {
     Vec3 forceN, torqueNm;                 // tick mean on child, torque about the pivot
 };
 
+class Soft;
+struct ContactRow;
 class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
@@ -94,6 +102,11 @@ public:
     std::uint32_t version() const override { return revision_; }
     std::string let_go(int slot);
     void before_hands(World&, double) override;
+    void cover(std::vector<Capsule>&, double dt) const;
+    void press(Soft&, int region, double dt, std::vector<ContactRow>&);
+    void reactions(Soft&, int, double, const std::vector<ContactRow>&, std::size_t, const std::vector<double>&);
+    Vec3 soft_load() const { return softLoad_; }
+    double soft_overlap() const { return softOverlap_; }
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void after_hands(World&, double dt) override;
@@ -140,7 +153,11 @@ public:
     }
 
 private:
-    std::uint32_t revision_ = 5;
+    std::uint32_t revision_ = 6;
+    std::set<std::uint32_t> loaded_;
+    Vec3 softLoad_;
+    double softOverlap_ = 0.;
+    std::vector<std::pair<std::uint32_t,Vec3>> checks_;
     struct Origin { std::string instrument; Pose pose; };
     std::array<Origin, 2> previous_, start_;  // start_ is local to this tick
     struct GridCache {

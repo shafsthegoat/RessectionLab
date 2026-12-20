@@ -16,6 +16,7 @@
 #include "attach.hpp"
 #include "contact.hpp"
 #include "grasp.hpp"
+#include "rigid.hpp"
 #include "pool.hpp"
 #include "soft_solver.hpp"
 
@@ -1495,6 +1496,91 @@ struct Soft::Impl {
         std::vector<std::uint8_t> contactActive;
     };
 
+    // Eliminate the six body increments from the active penalty system.
+    // D = M/dt² + J' k J, U = H' k J (H embeds the Hex8 displacement).
+    // Cholesky whitening gives A - (U/L') (U/L')', applied only on the fine
+    // grid. The existing multigrid hierarchy still preconditions A.
+    struct BodyProjection {
+        using Six = softsolve::Six;
+        struct Block {
+            std::array<Six,6> L{};
+            Six rhs{};
+            std::map<std::size_t,Six> nodes;
+            Six forward(Six a) const {
+                for (int i = 0; i < 6; ++i) {
+                    for (int j = 0; j < i; ++j) a[i] -= L[i][j]*a[j];
+                    a[i] /= L[i][i];
+                }
+                return a;
+            }
+            void factor() {
+                for (int i = 0; i < 6; ++i) for (int j = 0; j <= i; ++j) {
+                    double v = L[i][j];
+                    for (int k = 0; k < j; ++k) v -= L[i][k]*L[j][k];
+                    L[i][j] = i == j ? std::sqrt(v) : v/L[j][j];
+                }
+                rhs = forward(rhs);
+                for (auto& [dof, v] : nodes) v = forward(v);
+            }
+        };
+        std::map<std::uint32_t,Block> blocks;
+        std::vector<std::pair<Block*,Six>> rows;
+        static double inner(const Six& a, const Six& b) {
+            return std::inner_product(a.begin(),a.end(),b.begin(),0.);
+        }
+        void assemble(const Region& R, const System& S, std::vector<double>& rhs, softsolve::Values& values) {
+            if (!std::any_of(R.contacts.begin(),R.contacts.end(),[](const auto& c){return bool(c.impact);})) return;
+            rows.resize(R.contacts.size());
+            for (std::size_t c = 0; c < rows.size(); ++c) {
+                const auto& r = R.contacts[c];
+                if (!r.impact) continue;
+                auto [it,created] = blocks.try_emplace(r.impact->id);
+                auto& block = it->second;
+                if (created) block.L = r.impact->metric;
+                const auto n = r.normal, t = cross(r.arm,n);
+                const Six a{n.x,n.y,n.z,t.x,t.y,t.z};
+                rows[c] = {&block,a};
+                const auto& e = S.contactEmb[c];
+                if (e.piece < 0) continue;
+                const auto moment = cross(r.arm,r.drag);
+                const Six drag{r.drag.x,r.drag.y,r.drag.z,moment.x,moment.y,moment.z};
+                for (int i = 0; i < 6; ++i) block.rhs[i] -= drag[i];
+                if (!S.contactActive[c]) continue;
+                for (int i = 0; i < 6; ++i) {
+                    const double k = r.stiffness*a[i];
+                    block.rhs[i] += k*r.gap;
+                    for (int j = 0; j <= i; ++j) block.L[i][j] += k*a[j];
+                }
+                for (int j = 0; j < 8; ++j) for (int d = 0; d < 3; ++d) {
+                    auto& v = block.nodes[3*R.pieces[e.piece].nodes[j]+d];
+                    const double k = r.stiffness*e.w[j]*a[d];
+                    for (int i = 0; i < 6; ++i) v[i] += k*a[i];
+                }
+            }
+            for (auto& [id,b] : blocks) {
+                b.factor();
+                if (!b.nodes.empty()) {
+                    values.projection.emplace_back(b.nodes.begin(),b.nodes.end());
+                    for (const auto& [dof,v] : b.nodes) rhs[dof] += inner(v,b.rhs);
+                }
+            }
+            for (auto& [block,a] : rows) if (block) a = block->forward(a);
+        }
+        void recover(const std::vector<double>& x, std::vector<double>& shift) const {
+            if (rows.empty()) return;
+            shift.resize(rows.size());
+            std::map<const Block*,Six> z;
+            for (const auto& [id,b] : blocks) {
+                auto& q = z[&b];
+                q = b.rhs;
+                for (const auto& [dof,v] : b.nodes)
+                    for (int i = 0; i < 6; ++i) q[i] += v[i]*x[dof];
+            }
+            for (std::size_t c = 0; c < rows.size(); ++c)
+                if (rows[c].first) shift[c] = inner(rows[c].second,z.at(rows[c].first));
+        }
+    };
+
     void gather(const Region& R, const Piece& p, const std::vector<double>& x, double out[24]) const {
         for (int c = 0; c < 8; ++c) {
             const auto n = static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)]);
@@ -2005,6 +2091,9 @@ struct Soft::Impl {
         // Every Newton iterate sees the same beginning-of-tick state, loads and memory.
         // A chord of 1e-3 bounds the false axial strain from a frozen rotation by 5e-7.
         constexpr double rotationTolerance = 1e-3;
+        bool frictionApplied = false;
+        const bool impact = std::any_of(R.contacts.begin(),R.contacts.end(),[](const auto& c){return bool(c.impact);});
+        std::vector<double> bodyShift;
         const int maxCorrections = ogden ? std::max(12, params.contactRounds) : 12;
         std::vector<hex8::StressField> memory, stress;
         std::vector<double> residual, delta;
@@ -2107,10 +2196,19 @@ struct Soft::Impl {
             // set is refreshed at each accepted iterate, never in a nested solve.
             // The original linear path retains its pressure predictors.
             std::vector<std::uint8_t> working, last;
-            bool useDual = params.solverRevision == 3 && !fullRounds && !trial && !statics && !R.contacts.empty();
+            bool useDual = !impact && params.solverRevision == 3 && !fullRounds && !trial && !statics && !R.contacts.empty();
             for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
                 softsolve::Compliance dual;
                 std::vector<double> b = ogden ? residual : rhs;
+                if (frictionApplied) for (std::size_t c=0; c<R.contacts.size(); ++c) {
+                    const auto& e = S.contactEmb[c];
+                    const auto drag = R.contacts[c].drag;
+                    if (e.piece < 0 || !any_nonzero(drag)) continue;
+                    for (int j=0; j<8; ++j) {
+                        const auto n = 3*R.pieces[e.piece].nodes[j];
+                        b[n] += e.w[j]*drag.x; b[n+1] += e.w[j]*drag.y; b[n+2] += e.w[j]*drag.z;
+                    }
+                }
                 std::vector<softsolve::Rank> ranks;
                 for (std::size_t h = 0; h < holds.size(); ++h) {
                     if (S.holdEmb[h].piece < 0) continue;
@@ -2140,7 +2238,7 @@ struct Soft::Impl {
                         ranks.push_back(rk);
                     }
                 };
-                const bool project = !useDual && params.contactRevision == 4 && !ogden && !round && !R.contacts.empty();
+                const bool project = !impact && !useDual && params.contactRevision == 4 && !ogden && !round && !R.contacts.empty();
                 if (!project && !useDual) assemblePressure();
                 const double tSetup = now_ms();
                 softsolve::Values values;
@@ -2176,6 +2274,8 @@ struct Soft::Impl {
                     values.advance = !round && !rep.rotationIterations;
                 }
                 values.previous = &R.u;
+                BodyProjection projection;
+                if (impact && !ogden && !statics) projection.assemble(R,S,b,values);
                 if (!ogden) for (std::size_t c = 0; c < anchored.size(); ++c) {
                     const auto& nodes = R.compNodes[c];
                     if (!supported[c] && !carried[c] && anchored[c] && nodes.size() <= 64 &&
@@ -2241,6 +2341,7 @@ struct Soft::Impl {
                     for (const auto& h : R.history) history.push_back(&h);
                 // Contact active set: activate penetrating rows, release rows that pull.
                 const auto update = [&](bool commit) {
+                    if (impact) projection.recover(x,bodyShift);
                     bool changed = false;
                     if (commit) rep.factor.violation=0.;
                     for (std::size_t c = 0; c < R.contacts.size(); ++c) {
@@ -2256,10 +2357,11 @@ struct Soft::Impl {
                         // A floating fragment can satisfy a row at exactly zero force by translation.
                         // Keep its current side of the kink within the roundoff of the eight 3D products,
                         // or releasing it restores the old translation and toggles the row forever.
-                        const double gap = un + row.gap;
+                        const double gap = un + row.gap - (bodyShift.empty() ? 0. : bodyShift[c]);
                         if (!supported[R.component[piece.nodes[0]]] &&
                             std::fabs(gap) <= 32 * std::numeric_limits<double>::epsilon() * (std::fabs(un) + std::fabs(row.gap)))
                             continue;
+                        if (commit && row.impact) R.contacts[c].pressure = row.stiffness*std::max(0.,-gap);
                         const bool want = gap < 0.;
                         if (commit) rep.factor.violation=std::max(rep.factor.violation,
                             S.contactActive[c] ? gap : -gap);
@@ -2310,8 +2412,23 @@ struct Soft::Impl {
                 rep.cgMs += result.cgMs;
                 ++rep.rounds;
                 if (ogden) break;
-                const bool damped = !from.empty() && result.converged && update(false) && damp(R, S, b, from, x);
-                if (!update(true) && !damped) break;
+                const bool damped = !impact && !from.empty() && result.converged && update(false) && damp(R, S, b, from, x);
+                const bool changedSet = update(true);
+                // Estimate the Coulomb disk on the normal solution. Reassemble
+                // once with an opposing tangential force at each loaded point,
+                // capped by the impulse that would arrest that point's slip.
+                if (impact && !frictionApplied && !changedSet && round+1 < params.contactRounds) {
+                    frictionApplied = true;
+                    std::map<std::uint32_t,double> sums;
+                    for (const auto& r : R.contacts) if (r.impact) sums[r.impact->id] += r.pressure;
+                    bool sliding = false;
+                    for (auto& r : R.contacts) if (r.impact && r.pressure > 0. && r.stickN > 0.) {
+                        const double force = r.pressure*std::min(r.impact->friction,r.stickN/sums.at(r.impact->id));
+                        if (force > 0.) { r.drag = force*r.tangent; sliding = true; }
+                    }
+                    if (sliding) continue;
+                }
+                if (!changedSet && !damped) break;
                 // A converged linear solve for a stale active set is not a converged contact step.
                 rep.converged = false;
             }
@@ -2456,7 +2573,7 @@ struct Soft::Impl {
                 const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
                 un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
             }
-            rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap));
+            rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap) + (bodyShift.empty() ? 0. : bodyShift[c]));
         }
         if (trial) { *trial = std::move(x); rep.stepMs = now_ms() - tStep; return; }
         if (!rep.converged) ++R.unconverged;
@@ -3554,7 +3671,7 @@ void Soft::set_contacts(int region, const std::vector<ContactRow>& rows) {
     // Rows alone do not wake a resting region: the step decides whether any of them acts (``rows_quiet``).
     if (impl_->wakeRows && (!rows.empty() || !R.contacts.empty())) R.atRest = false;
     // S5: a region resting under acting rows keeps them (and the solve's active flags) while the same rows come back.
-    const bool same = !impl_->wakeRows && rows.size() == R.contacts.size() &&
+    const bool same = !impl_->wakeRows && !std::any_of(rows.begin(),rows.end(),[](const auto& row){return bool(row.impact);}) && rows.size() == R.contacts.size() &&
                       std::equal(rows.begin(), rows.end(), R.contacts.begin(), [](const ContactRow& a, const ContactRow& b) {
                           return a.rest.x == b.rest.x && a.rest.y == b.rest.y && a.rest.z == b.rest.z && a.normal.x == b.normal.x &&
                                  a.normal.y == b.normal.y && a.normal.z == b.normal.z && a.gap == b.gap && a.stiffness == b.stiffness;
@@ -3584,6 +3701,8 @@ void Soft::after_hands(World& world, double dt) {
     impl_->maxElements = params_.maxElements;
     const Vec3 g = world.gravity();
     const bool coupled = params_.lawRevision >= 4 && impl_->regions.size() > 1;
+    auto* rigid = world.find<Rigid>();
+    std::vector<std::size_t> priorRows(impl_->regions.size());
     auto prepare = [&](Impl::Region& R) {
         R.overstretched.clear();
         bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
@@ -3595,6 +3714,13 @@ void Soft::after_hands(World& world, double dt) {
         else if (R.settleDue) {
             impl_->settle(R, params_, g, dt, grid);
             settled = R.atRest;   // the settle solved the changed topology
+        }
+        const auto region = &R-impl_->regions.data();
+        priorRows[region] = R.contacts.size();
+        if (rigid && !R.pieces.empty()) rigid->press(*this,region,dt,R.contacts);
+        if (R.contacts.size() != priorRows[region]) {
+            R.rowsReplaced = true;
+            R.atRest = false;
         }
         return std::make_pair(changed, settled);
     };
@@ -3670,6 +3796,13 @@ void Soft::after_hands(World& world, double dt) {
                     R.restAdopt = R.restHeld;
                 }
             }
+        }
+        const auto region = &R-impl_->regions.data();
+        if (R.contacts.size() > priorRows[region]) {
+            rigid->reactions(*this,region,dt,R.contacts,priorRows[region],R.report.contactForces);
+            R.contacts.resize(priorRows[region]);
+            R.report.contactForces.resize(priorRows[region]);
+            R.atRest = R.restHeld = false;
         }
         R.report.settlePasses = R.settlePasses;
         R.report.settleMaxMm = R.settleMaxMm;

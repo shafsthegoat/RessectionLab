@@ -11,6 +11,7 @@
 #include "grasp.hpp"
 #include "pool.hpp"
 #include "soft.hpp"
+#include "rigid.hpp"
 #include "tools.hpp"
 
 namespace resectionlab::physics {
@@ -797,6 +798,10 @@ void Contact::follow(World& world) {
         for (const auto& s : tool_solids(shape, p.pose, p.aperture)) tools.push_back({s.a, s.b, s.radius});
         if (farthest < 0.) tip = p.pose.position;
     }
+    const auto held = tools.size();
+    if (auto* rigid = world.find<Rigid>()) rigid->cover(tools,1./world.clock().rateHz);
+    const bool movingBody = tools.size() > held;
+    if (movingBody && !held) tip = tools.front().a;
     if (tools.empty()) return;
     // Keep the snapped support box, extending it along both shafts even while the box stays still.
     if (!boxDeclared_ || (farthest > 0. && (std::fabs(tip.x - boxCentre_.x) > params_.recentreMm ||
@@ -808,7 +813,7 @@ void Contact::follow(World& world) {
         boxCentre_ = scene_->to_ras(snapped);
         boxDeclared_ = true;
     }
-    if (soft->follow(*world.find<MaterialGrid>(), boxCentre_, params_.regionHalfMm, tools, farthest > 0., ahead, placed))
+    if (soft->follow(*world.find<MaterialGrid>(), boxCentre_, params_.regionHalfMm, tools, farthest > 0., ahead, placed || movingBody))
         ++timing_.regionDeclares;
 }
 
@@ -1432,7 +1437,8 @@ void Contact::after_hands(World& world, double dt) {
         parked.insert(parked.end(), solids.begin(), solids.end());
     }
     const bool tracking = hands_[0].tracking || hands_[1].tracking || !parked.empty();
-    if (soft && tracking) {
+    const auto* rigid = world.find<Rigid>();
+    if (soft && (tracking || (rigid && rigid->version() >= 6 && !rigid->bodies().empty()))) {
         // A manual region also needs to see grid edits before the stiff/soft classification.
         const double tSync = now_ms();
         soft->sync(world);
