@@ -77,12 +77,16 @@ test('masked exterior faces, layer visibility, transparency and a retired lumen 
   sync();
   assert.equal(retired.parent,null);
   assert.deepEqual(selected(draw(),camera),[4,5,3]);
+  source[1].geometry.index.array.set([2,0,1]);
+  source[1].geometry.index.needsUpdate=true;
+  batches.invalidate();
+  assert.deepEqual(selected(draw(),camera),[5,3,4]);
   material.transparent=true;
   sync();
   assert.equal(draw(),undefined);
   assert.ok(source.every(m=>m.parent===root));
   material.transparent=false;
   sync();
-  assert.deepEqual(selected(draw(),camera),[4,5,3]);
+  assert.deepEqual(selected(draw(),camera),[5,3,4]);
   batches.dispose();
 });

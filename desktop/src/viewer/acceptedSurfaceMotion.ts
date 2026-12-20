@@ -569,7 +569,7 @@ function gpuAcceptedMotion(geometry:THREE.BufferGeometry,state:DisplayState,fiel
     prepareRayBlocks(geometry,state);
   }
   const gpu=state.gpu,layout=field?.layoutToken;
-  if(gpu.layout===layout)return;
+  if(gpu.layout===layout&&gpu.mask===mask)return;
   const lo=gpu.lo.array as Float32Array,hi=gpu.hi.array as Float32Array,unknown=mask?state.unknown!.array as Float32Array:undefined;
   lo.fill(0);hi.fill(0);unknown?.fill(0);
   const p:Point3=[0,0,0],shift:Point3=[0,0,0],g=new Float64Array(9);
@@ -582,13 +582,16 @@ function gpuAcceptedMotion(geometry:THREE.BufferGeometry,state:DisplayState,fiel
     if(!corners)continue;
     for(let row=0;row<vertices.length;row++){
       const i=vertices[row],at=8*row;
-      if(unknown){p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);unknown[i]=Number(field.sampleRest(p,mask!,shift,g,false,corners,at));}
+      // Only ownership is needed here. The texture supplies the residual
+      // and the shader evaluates the gradient. A changed mask can change
+      // ownership even if all eight slot addresses stay put.
+      if(unknown){p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);unknown[i]=Number(field.sampleRest(p,mask!,shift,g,true,corners,at));}
       for(let k=0;k<8;k++)if(corners[at+k])used!.add(corners[at+k]);
       lo[4*i]=corners[at];lo[4*i+1]=corners[at+1];lo[4*i+2]=corners[at+2];lo[4*i+3]=corners[at+3];
       hi[4*i]=corners[at+4];hi[4*i+1]=corners[at+5];hi[4*i+2]=corners[at+6];hi[4*i+3]=corners[at+7];
     }
   }
-  gpu.layout=layout;
+  gpu.layout=layout;gpu.mask=mask;
   gpu.lo.needsUpdate=gpu.hi.needsUpdate=true;
   if(unknown){state.unknown!.needsUpdate=true;state.offset!.needsUpdate=true;}
 }
@@ -705,7 +708,7 @@ type Attribute=THREE.BufferAttribute;
 type SurfaceMotionEvidence={movedVertices:number;maxSubvoxelVertexOffsetMm:number};
 type DisplayState={support?:{layout:object;mask:Uint8Array};known?:{mask:Uint8Array;rows:Uint8Array};base:Attribute;normal?:Attribute;positions?:Attribute;normals?:Attribute;offset?:Attribute;unknown?:Attribute;
   bounds:THREE.Box3;sphere:THREE.Sphere;buckets:Map<number,number[]>;changed:number[];field:AcceptedSurfaceMotion|null;vesselMotion?:SurfaceMotionEvidence;
-  gpu?:{layout?:object;lo:Attribute;hi:Attribute}};
+  gpu?:{layout?:object;mask?:Uint8Array;lo:Attribute;hi:Attribute}};
 const states=new WeakMap<THREE.BufferGeometry,DisplayState>();
 /** Same rest coordinates for a resident clip before and after the first motion. */
 export function acceptedRestPosition(geometry:THREE.BufferGeometry){

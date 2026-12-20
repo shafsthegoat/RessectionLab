@@ -419,3 +419,26 @@ test('a prepared vessel surface carries the tube-wall mark of its source surface
   assert.equal(prepareOperativeVessel({...wall, tube: true}).tubeWall, true);
   assert.equal(prepareOperativeVessel(wall).tubeWall, false);
 });
+
+test('native host exposure survives a new cortical mask, then rebuilds for a body removal',()=>{
+  const {owner,view,volume}=model(),display=new OperativeExposureScene();
+  volume.compartments[0].provenance={source:'test'};
+  volume.compartments.push({name:'galea',kind:'galea',mask:new Uint8Array(owner.length)});
+  view.scene.regions.push({name:'galea',material:'soft_tissue',id:4});
+  view.episodeDisplay={episodeId:'test'};
+  view.nativeWorldV1={};
+  const {bone,scalp}=view.operativeExposureV1.bodies;
+  scalp.cutCells=[];
+  bone.centersMm=bone.centersMm.map(([x,y,z])=>[x,y,z+1]);
+  display.update(view,volume,owner);
+  const mesh=display.picks.find(m=>m.userData.compartment==='bone');
+  assert.ok(mesh);
+  const next={...volume,compartments:volume.compartments.map(layer=>({...layer,mask:layer.mask.slice()}))};
+  const unrelated=id(11,12,7);
+  display.update({...view,removed:[unrelated]},next,owner);
+  assert.ok(display.picks.includes(mesh));
+  display.update({...view,removed:[unrelated,bone.cells[0]]},{...next},owner);
+  assert.ok(!display.picks.includes(mesh));
+  assert.ok(display.picks.some(m=>m.userData.compartment==='bone'));
+  display.clear();
+});

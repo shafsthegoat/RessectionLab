@@ -122,3 +122,16 @@ test('transferred wet corners retain the exact sampled floor across ties, motion
     assert.deepEqual(live.cells.slice(0,live.triangles.length),expected.cells);
   }
 });
+
+test('worker rejection covers the inverse affine, rounding, clamp and a wet ledger coming back',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {posedFloorBounds}=await import('./surgicalFieldOptics.ts');
+  const field=new NativeCorticalMotion(shape,[[0,-2,0,5],[.5,0,0,0],[0,0,.25,4],[0,0,0,1]],{},()=>true);
+  const buffer=new WetFloorBuffer(),block=tile([5,4,5]),margin=field.motionBound(Float64Array.of(2,1,-1),0);
+  const bounds=posedFloorBounds(block.positions);
+  assert.ok(margin>4&&margin<4.01);
+  assert.equal(buffer.outsideWetLedger(bounds,ledger([[17,4,5],1]),shape,margin),true);
+  assert.equal(buffer.outsideWetLedger(bounds,ledger([[8,4,5],1]),shape,margin),false);
+  assert.equal(buffer.outsideWetLedger(bounds,ledger([[17,4,5],1]),shape,field.motionBound(new Float64Array(),12)),false);
+  assert.equal(buffer.outsideWetLedger(bounds,ledger([[17,4,5],1]),shape,NaN),false);
+});

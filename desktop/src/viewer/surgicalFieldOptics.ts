@@ -370,7 +370,7 @@ function wetCellBounds(wet:Record<string,number>,[nx,ny,nz]:Point3):FloorBounds|
   return {low,high};
 }
 
-function posedFloorBounds(display:Float32Array):FloorBounds {
+export function posedFloorBounds(display:Float32Array):FloorBounds {
   const low:Point3=[Infinity,Infinity,Infinity],high:Point3=[-Infinity,-Infinity,-Infinity];
   for(let i=0;i<display.length;i+=3){
     const x=display[i],y=display[i+1],z=display[i+2];
@@ -403,6 +403,15 @@ export class WetFloorBuffer {
       this.wetBounds.set(wet,entry);
     }
     return entry.bounds;
+  }
+  /** Worker broad phase. Rest bounds and motion are in voxel axes. The
+   * wet box already includes inward reach and nearest-cell rounding. */
+  outsideWetLedger(box:FloorBounds,wet:Record<string,number>,shape:Point3,margin:number){
+    if(!this.rejectDisjoint||!Number.isFinite(margin))return false;
+    const wetBox=this.wetBox(wet,shape);
+    if(!wetBox)return false;
+    for(let i=0;i<3;i++)if(box.high[i]+margin<wetBox.low[i]||box.low[i]-margin>wetBox.high[i])return true;
+    return false;
   }
   /** Reject only when the entire displaced block misses even the padded
    * ledger. A displacement-only update then needs no dry vertex mirror. */

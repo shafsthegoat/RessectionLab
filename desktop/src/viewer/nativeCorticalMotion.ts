@@ -158,6 +158,22 @@ export class NativeCorticalMotion {
     }
     return this;
   }
+  /** Each retained tent stencil and trilinear blend has nonnegative
+   * weights summing to one or zero. Bound even as-yet uncached centres
+   * by the absolute inverse linear map of the incoming vector envelope.
+   * Explicit clamp displacements can exceed that hull. */
+  motionBound(values:Float64Array,clamped:number){
+    let x=0,y=0,z=0;
+    for(let i=0;i<values.length;i+=3){
+      x=Math.max(x,Math.abs(values[i]));
+      y=Math.max(y,Math.abs(values[i+1]));
+      z=Math.max(z,Math.abs(values[i+2]));
+    }
+    const m=this.inverse.elements;
+    let extent=clamped;
+    for(let j=0;j<3;j++)extent=Math.max(extent,x*Math.abs(m[j])+y*Math.abs(m[3+j])+z*Math.abs(m[6+j]));
+    return extent+32*2**-23*(extent+Math.max(...this.shape)+1);
+  }
   private centre(x:number,y:number,z:number){
     const [,ny,nz]=this.shape,key=((x+1)*(ny+2)+y+1)*(nz+2)+z+1;
     const held=this.cache.get(key);

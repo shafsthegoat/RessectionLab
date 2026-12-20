@@ -273,3 +273,16 @@ test('native microscope prepares the instrument variants once on the same target
   draw(true);draw(true);assert.equal(calls,1);
   pass.dispose();assert.equal(disposed,3);
 });
+test('native scan insertion, overlap, removal and reset agree with a complete carve',async()=>{
+  const {nativeScanEdit}=await import('./scanRemoval.ts');
+  const source=Uint32Array.from({length:24},(_,i)=>i+1),drawn=source.slice();
+  let previous;
+  for(const cells of [[2,7,8,8],[2,5,7,8,8],[2,5,7,8,8],[2,5,8],[2,5,8,9,10,28],[]]){
+    const edit=nativeScanEdit(cells,source.length,previous);
+    if(previous&&previous.length===4)assert.deepEqual([...edit.empty],[5]);
+    if(previous&&edit.restore)for(const i of previous)drawn[i]=source[i];
+    for(const i of edit.empty)drawn[i]=0;
+    assert.deepEqual(drawn,source.map((v,i)=>cells.includes(i)?0:v));
+    previous=edit.next;
+  }
+});

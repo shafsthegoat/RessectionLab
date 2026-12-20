@@ -2678,7 +2678,8 @@ export class VolumeRenderer {
         prior.removed===incomingView.removed;
       if(!sameRemoval){
         const scanStarted=performance.now();
-        this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null);
+        this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null,
+          !!incomingView?.nativeWorldV1&&!!incomingView.episodeDisplay);
         if(fieldScope)measureEpisodeField('scan-removal',scanStarted,{...fieldScope,family:'removed'});
       }
       this.scanRemovalView=incomingView??undefined;this.scanRemovalVolume=this.volume;

@@ -1,5 +1,5 @@
 import {BufferGeometry} from 'three';
-import {WetFloorBuffer} from './surgicalFieldOptics.ts';
+import {WetFloorBuffer,posedFloorBounds} from './surgicalFieldOptics.ts';
 import {rimBlock} from './nativeFilmBlocks.ts';
 import type {FieldColumns} from './nativeFieldRows.ts';
 import {nativeRayBlocks} from './nativeRayBlocks.ts';
@@ -48,8 +48,8 @@ export class NativeBandPose {
       id=>regions.has(init.labels[id])&&!this.removed.has(id));
   }
   private readonly probes=new WetFloorBuffer();
-  private readonly floorBlocks=new WeakMap<GuardWall,{g:BufferGeometry;inward:Float32Array;motion:Float32Array}>();
-  private sampleFloor(columns:FieldColumns){
+  private readonly floorBlocks=new WeakMap<GuardWall,{g:BufferGeometry;inward:Float32Array;motion:Float32Array;box:ReturnType<typeof posedFloorBounds>}>();
+  private sampleFloor(columns:FieldColumns,margin:number){
     const wet:Record<string,number>={};
     for(let i=0;i<columns.keys.length;i++)wet[columns.keys[i]]=columns.values[i];
     const shape=this.init.shape as [number,number,number];
@@ -58,9 +58,10 @@ export class NativeBandPose {
       if(!block.wall.length||!block.normals)return;
       let held=this.floorBlocks.get(block);
       if(!held){
-        held={g:new BufferGeometry(),inward:block.normals.map(x=>-x),motion:new Float32Array(4*block.positions.length/3)};
+        held={g:new BufferGeometry(),box:posedFloorBounds(block.positions),inward:block.normals.map(x=>-x),motion:new Float32Array(4*block.positions.length/3)};
         this.floorBlocks.set(block,held);
       }
+      if(this.probes.outsideWetLedger(held.box,wet,shape,margin))return;
       this.field.offsets(block.positions,held.motion);
       const rows=this.probes.sampleBlock(held.g,block.wall,block.positions,held.motion,held.inward,wet,shape);
       if(rows)floor.set(key,rows);
@@ -93,7 +94,9 @@ export class NativeBandPose {
     const pieces=[this.rim,...this.tiles.values()];
     field.protect(pieces,true);
     const fixes:number[]=[];
+    let clamped=0;
     field.eachCorrection((x,y,z,d)=>{
+      clamped=Math.max(clamped,Math.abs(d.x),Math.abs(d.y),Math.abs(d.z));
       const q=field.projection(d)!;
       fixes.push(x,y,z,d.x,d.y,d.z,q[0],q[1],q[2],q[3],q[4],q[5],q[6]);
     });
@@ -125,7 +128,7 @@ export class NativeBandPose {
       this.films.update(this.activeFilm,this.rim,this.tiles):new Map<number,Float32Array>()):undefined;
     const liquid=input.liquid?resolveLiquid(input.liquid,this.slabs):undefined;
     const wet=input.wet??input.liquid?.columns;
-    const floor=wet?.keys.length?this.sampleFloor(wet):undefined;
+    const floor=wet?.keys.length?this.sampleFloor(wet,field.motionBound(values,clamped)):undefined;
     return {seq,floor,sheetBoxes,sheetMargin,clots,liquid,corrections:Float64Array.from(fixes),sheet,ms:performance.now()-start,
       vertices:pieces.reduce((n,w)=>n+w.positions.length/3,0)};
   }

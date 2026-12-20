@@ -627,13 +627,29 @@ renderer already draws; no second liquid renderer, film or finish was added.
 opaque analytic lumens and source exteriors separately by shared material.
 Each batch retains the source affine, positions and normals. The camera
 and lamp use separate sections of one index buffer with per-path frustum
-tests. A changed exterior mask invalidates both sections. The colour pass
+tests. A changed exterior mask invalidates both sections. When a camera
+moves, the renderer checks path order, range, offset and index version
+and rewrites only changed runs. The colour pass
 keeps the original depth and object-id order within each material.
 Transparent paths return to the scene's ordinary transparent sort. The
 individual meshes remain the pick targets, with their original face numbers,
 cell bindings and source estimates. `RESECTIONLAB_REFERENCE_PATHS=native-vessel-paths`
 selects the individual draws. [Focused checks](nativeVesselBatches.test.mjs)
 exercise the two frusta, masked paths, shared-depth ties and picking.
+
+**Native cut frames.** The [floor worker](nativeBandPose.ts) skips a rest
+box only when it remains outside the wet ledger after expansion by the
+largest possible motion, including the actual sliver clamps. The tent
+and trilinear weights are nonnegative. The absolute inverse affine
+maps the RAS displacement envelope to voxel axes. See the
+[bound tests](wetFloorBounds.test.mjs). A mask edit can change the
+[tumour rim's signal ownership](acceptedSurfaceMotion.test.mjs) at
+fixed displacement addresses. A new cortical mask can reuse the host
+[exposure meshes](operativeExposure.test.mjs) when the body, its removed
+members, source labels and layer definitions agree. The
+[scan carve](scanRemoval.ts) writes just the new span if deleting it
+reproduces the previous list exactly. A replacement restores the old
+signal first, including cells shared by two lists.
 
 **Liquid.** The episode derives `fluidBodiesV2` (revision 2 with the revision-4 container) from `fluid`,
 `fluidSpeciesV1` and the wall rows: each face-connected set of wet cells is one body; a partial cell's container

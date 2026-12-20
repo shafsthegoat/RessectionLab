@@ -15603,3 +15603,96 @@ Neither the flat install goal nor latency passed. The two bleeding
 placements stopped short and timed out respectively. No revision went
 backwards. Renderer and sidecar RSS exceed the growth limit in this
 session. V8 used grew much more slowly than renderer RSS.
+
+**Where cut frames wait.** On item3 (load 5.99 → 6.30, swap 887),
+1,340 first completed frames of newly applied bands took 33.0/73.6 ms
+median/p95 from field application to frame start. This interval includes
+work on the unit. Only 0.3/5.1 remained after installation credit
+(clipped to zero when installation finished during submission). The
+pose worker round trip alone took 9.2/17.9. A missed refresh after
+credit cannot explain the tail.
+
+Of 226 such frames taking over 16 ms to submit, 216 ran a synchronous
+install. Its median was 21.5 of 26.0 ms. Within it, accepted surfaces
+took 5.9/7.2, scan removal 2.5/3.1, exposure 2.4/3.6 and the cavity
+7.9/12.1. Timed GL uploads on the 226 took 0.2/0.5 in total per frame.
+This measures the CPU in the driver, without ruling out GPU stalls.
+The submit-to-completion interval was 19.1/36.6 over the 1,340.
+Only 61 of 226 fences taking at least 25 ms overlapped more than 3 ms
+of another viewer install.
+
+Two 160 s timing probes tagged the first poll of each frame in the
+private export. In prof4a (3.73 → 4.89, swap 887), of 409 cut frames,
+37 took over 25 ms after submit. In 31 the first poll already succeeded.
+The first poll on the 37 came after 33.6 ms median on a 10 ms timer.
+For prof4b (5.05 → 6.23, swap 887), the first attempt preserved
+unchanged camera and light index runs, bounded wet-floor work by
+motion and tried a 4 ms first poll. Of 456 band frames, 49 fences
+took over 25 ms. On those frames the GPU elapsed query reported
+7.7/19.2 ms and the main thread observed completion at 34.3/45.2.
+The first poll still took 31.8 ms median. It succeeded immediately
+on 27. Over all band frames the fence p95 was 34.7, previously
+34.4. The earlier poll increased median polls from one to four.
+It was withdrawn. The GPU query spans render work including the
+submission interval. It cannot be subtracted from the fence upper
+bound to obtain CPU stall time.
+
+The second attempt kept the index and floor changes. During model
+installation, a host with identical exposure inputs now keeps its
+meshes across cortical mask changes. Native scan carving recognizes
+an exact inserted span. Tumour rim ownership uses only the active
+corners and mask, including when addresses stay put but the mask
+changes. The first displayed frame still waits for the ordered
+installation, and completion still requires a successful fence.
+
+**item4, 600 s**, load 4.00 → 4.36, swap 887.
+Indicative run, programme PASS. Completed
+49.4 fps, worst active 10 s 38.2.
+Tick 40.0 Hz, worst 21.4, tick p95 17.9 ms,
+no growing backlog. Tool/physical p95 188/354 ms,
+first/subsequent 454/289 ms. Lost 0, unexplained 8,
+stale 8,840 of 29,710. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes +196.9/+6.8/+25.1/-8.4/+4.9 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 519 | 4.0/13.5 |
+| 50–99 | 688 | 6.9/14.6 |
+| 100–149 | 568 | 7.4/17.0 |
+| 150–199 | 165 | 9.3/22.1 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item4 (31) |
+|---|---:|
+| Input to tick | 20/112/119 |
+| Applying tick | 14.9/31/37 |
+| To effect tick | 0/0/0 |
+| Effect to send | 7.3/52/52 |
+| Of which credit wait | 5.4/50/50 |
+| Later unit drawn | 0/182/301 |
+| IPC | 2.8/7.9/10.2 |
+| Decode | 0.9/1.1/1.8 |
+| Band worker | 12.3/30/31 |
+| Install | 6.3/13.3/16.5 |
+| Apply to frame | 28/60/61 |
+| Frame to submit | 2.5/16.6/20 |
+| Fence | 21/35/38 |
+| Effect to fence | 69/335/365 |
+| Total | 140/379/502 |
+
+Across the 1,413 first completed band frames, apply to frame was
+29.9/68.1 ms, credit to frame 0.2/4.4, guard 7.0/16.2, submission
+2.4/19.5 and fence 17.1/36.1. For 165 slow submissions including an
+install its median fell to 15.5 of 18.8 ms. Scan removal was 0.3/1.1,
+exposure 0.1/0.2 and accepted surfaces 4.3/5.1. No revisions reversed.
+TypeScript, Vite and 469/1108/876 tests passed.
+
+The tail remains. FPS passes on this run but latency, unexplained
+inputs, staleness, memory and flat installation fail. The smaller
+V8 used and backing-store slopes (+4.9 and +10.3) leave most of
+renderer RSS growth unattributed. Measure the interval between GPU
+completion and task dispatch with a renderer task trace, especially
+during preparation of a changed model. Split ownership, material
+binding and seam preparation by spatial block before the synchronous
+swap. Keep the one credit and measure actual fence success throughout.

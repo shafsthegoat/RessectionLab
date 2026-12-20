@@ -1,4 +1,5 @@
 import {packAnatomyLabels,MAX_ANATOMY_LAYERS} from './labelPacking';
+import {nativeScanEdit} from './scanRemoval.ts';
 import * as THREE from 'three';
 import type { ViewerVolume } from './contracts';
 import { inverseAffine, rasAffine, volumeBounds } from './coordinates.ts';
@@ -296,22 +297,24 @@ export class ScanVolumeRenderer {
    * The original grid, linked slices and the source texture are unchanged;
    * a removed cell draws as the scan's lowest value, so the cavity is empty
    * rather than hidden behind the uncut signal. */
-  setRemoval(cells:ArrayLike<number>|null){
+  setRemoval(cells:ArrayLike<number>|null,native=false){
     const source=this.sourceOptics.signal,count=source.length;
     // The same cell set as the carved texture (size and an order-free checksum): nothing to do. A held tool
     // step resends the whole removed list; sorting and comparing it cost about 7 ms per engine state.
-    if(cells&&this.carved&&this.carvedKey){
+    if(!native&&cells&&this.carved&&this.carvedKey){
       let a=0,b=0;for(let i=0;i<cells.length;i++){const c=cells[i];if(c<count){a=(a+c)%2147483647;b=(b+(Math.imul(c,2654435761)>>>0))%2147483647;}}
       if(this.carvedKey===`${cells.length}:${a}:${b}`)return true;
     }
-    const next=cells&&cells.length&&source.byteLength<=CT_EXTERIOR_TEXTURE_LIMIT_BYTES
-      ?Uint32Array.from(cells).filter(i=>i<count).sort():null;
+    const edit=native&&cells?.length&&source.byteLength<=CT_EXTERIOR_TEXTURE_LIMIT_BYTES
+      ?nativeScanEdit(cells,count,this.carved?.cells):undefined;
+    const next=edit?.next??(cells&&cells.length&&source.byteLength<=CT_EXTERIOR_TEXTURE_LIMIT_BYTES
+      ?Uint32Array.from(cells).filter(i=>i<count).sort():null);
     if(!next?.length){
       if(this.carved){this.carved.texture.dispose();this.carved=undefined;this.selectScalarTexture();this.cancelStaleOpticalSource();this.invalidate();}
       return false;
     }
     const current=this.carved;
-    if(current&&current.cells.length===next.length&&current.cells.every((v,i)=>v===next[i]))return true;
+    if(current&&current.cells.length===next.length&&(edit?!edit.restore:current.cells.every((v,i)=>v===next[i])))return true;
     if(this.emptyValue===undefined){let low=Infinity;for(let i=0;i<count;i++)if(source[i]<low)low=source[i];this.emptyValue=low;}
     let carved=current;
     if(!carved){
@@ -322,10 +325,11 @@ export class ScanVolumeRenderer {
       texture.unpackAlignment=this.texture.unpackAlignment;
       carved={cells:new Uint32Array(0),signal,texture,source:this.sourceOptics};
     }
-    for(const i of carved.cells)carved.signal[i]=source[i];
-    for(const i of next)carved.signal[i]=this.emptyValue;
+    if(!edit||edit.restore)for(const i of carved.cells)carved.signal[i]=source[i];
+    for(const i of edit?.empty??next)carved.signal[i]=this.emptyValue;
     carved.cells=next;carved.texture.needsUpdate=true;
-    {let a=0,b=0;for(let i=0;i<cells!.length;i++){const c=cells![i];if(c<count){a=(a+c)%2147483647;b=(b+(Math.imul(c,2654435761)>>>0))%2147483647;}}this.carvedKey=`${cells!.length}:${a}:${b}`;}
+    if(edit)this.carvedKey='';
+    else{let a=0,b=0;for(let i=0;i<cells!.length;i++){const c=cells![i];if(c<count){a=(a+c)%2147483647;b=(b+(Math.imul(c,2654435761)>>>0))%2147483647;}}this.carvedKey=`${cells!.length}:${a}:${b}`;}
     // A new optical source object rebuilds any shadow cache from the carved grid.
     carved.source={...this.sourceOptics,signal:carved.signal};
     this.carved=carved;

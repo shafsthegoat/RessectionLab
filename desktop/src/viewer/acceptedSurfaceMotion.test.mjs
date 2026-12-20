@@ -12,6 +12,15 @@ const view=(deformation={},moved=[])=>({scene:{shape,affine,regions:[{id:1,mater
 const storage=type=>new type(shape.reduce((a,b)=>a*b));
 const vec=(attribute,i)=>new THREE.Vector3().fromBufferAttribute(attribute,i);
 const close=(a,b,tol=1e-6)=>assert(a.distanceTo(b)<tol,a.toArray()+' vs '+b.toArray());
+test('native rim signal ownership follows a mask edit even with fixed displacement slots',()=>{
+  const owner=storage(Uint16Array).fill(1),site=id(4,4,4),mesh=geometry([[4,4,4],[4,4,5]]);
+  for(const known of [1,0,1]){
+    const mask=storage(Uint8Array);mask[site]=known;
+    const field=new AcceptedSurfaceMotion({...view({[site]:[.1,.1,.1]}),nativeWorldV1:{}},owner);
+    applyAcceptedSurfaceMotion(mesh,field,mask,true,true,undefined,true);
+    assert.deepEqual([...mesh.getAttribute('corticalUnknown').array],[1-known,0]);
+  }
+});
 function geometry(points){
   const result=new THREE.BufferGeometry();
   result.setAttribute('position',new THREE.Float32BufferAttribute(points.flat(),3));

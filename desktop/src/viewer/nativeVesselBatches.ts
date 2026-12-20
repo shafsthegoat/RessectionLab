@@ -5,7 +5,13 @@ type Path = {
   vertex: number;
   z: number;
 };
-type Pass = {start: number; count: number; projection?: THREE.Matrix4; world?: THREE.Matrix4};
+type Pass = {
+  start: number; count: number; projection?: THREE.Matrix4; world?: THREE.Matrix4;
+  order: Path[]; versions: number[]; offsets: number[]; starts: number[]; counts: number[];
+};
+function newPass(start: number): Pass {
+  return {start, count: 0, order: [], versions: [], offsets: [], starts: [], counts: []};
+}
 
 /** One pair of vertex buffers per opaque wall material. The camera and
  * lamp keep separate ranges in one index buffer, so an unchanged frame
@@ -14,7 +20,7 @@ class VesselDraw {
   readonly mesh: THREE.Mesh;
   readonly paths: Path[] = [];
   private readonly visible: Path[] = [];
-  private readonly colour: Pass = {start: 0, count: 0};
+  private readonly colour = newPass(0);
   private readonly lamp: Pass;
   private readonly frustum = new THREE.Frustum();
   private readonly projection = new THREE.Matrix4();
@@ -33,7 +39,7 @@ class VesselDraw {
       for (const {mesh, vertex} of this.paths) data.set(mesh.geometry.getAttribute(name).array, 3 * vertex);
       geometry.setAttribute(name, new THREE.BufferAttribute(data, 3));
     }
-    this.lamp = {start: indices, count: 0};
+    this.lamp = newPass(indices);
     const index = new THREE.BufferAttribute(new Uint32Array(indices * 2), 1).setUsage(THREE.DynamicDrawUsage);
     geometry.setIndex(index);
     geometry.computeBoundingSphere();
@@ -79,26 +85,46 @@ class VesselDraw {
         visible.push(path);
       }
       if (pass === this.colour) visible.sort((a, b) => a.z - b.z || a.mesh.id - b.mesh.id);
-      const index = geometry.index!, out = index.array;
-      let end = pass.start, first = out.length, last = -1;
-      for (const {mesh, vertex} of visible) {
-        const {index: source, drawRange} = mesh.geometry;
-        const stop = Math.min(source!.count, drawRange.start + drawRange.count);
-        for (let i = drawRange.start; i < stop; i++, end++) {
-          const value = source!.array[i] + vertex;
-          if (out[end] === value) continue;
-          out[end] = value;
-          first = Math.min(first, end);
-          last = end;
-        }
-      }
-      pass.count = end - pass.start;
-      if (last >= first) {
-        index.addUpdateRange(first, last - first + 1);
-        index.needsUpdate = true;
-      }
+      // Camera and light matrices can change even when all visible paths
+      // remain in the same order. Skip their index spans up to the first
+      // changed range, including a mask edit that preserves the face count.
+      this.pack(pass, visible);
     }
     geometry.setDrawRange(pass.start, pass.count);
+  }
+
+  private pack(pass: Pass, visible: Path[]) {
+    const {order, versions, offsets, starts, counts} = pass;
+    let end = pass.start, first = Infinity, last = -1;
+    const index = this.mesh.geometry.index!, out = index.array;
+    for (let n = 0; n < visible.length; n++) {
+      const path = visible[n], {index: source, drawRange} = path.mesh.geometry;
+      const stop = Math.min(source!.count, drawRange.start + drawRange.count);
+      const count = stop - drawRange.start;
+      if (order[n] === path && starts[n] === end && counts[n] === count &&
+          offsets[n] === drawRange.start && versions[n] === source!.version) {
+        end += count;
+        continue;
+      }
+      order[n] = path;
+      starts[n] = end;
+      offsets[n] = drawRange.start;
+      counts[n] = count;
+      versions[n] = source!.version;
+      for (let i = drawRange.start; i < stop; i++, end++) {
+        const value = source!.array[i] + path.vertex;
+        if (out[end] === value) continue;
+        out[end] = value;
+        first = Math.min(first, end);
+        last = end;
+      }
+    }
+    order.length = visible.length;
+    pass.count = end - pass.start;
+    if (last >= first) {
+      index.addUpdateRange(first, last - first + 1);
+      index.needsUpdate = true;
+    }
   }
 }
 
