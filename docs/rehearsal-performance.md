@@ -15029,8 +15029,8 @@ hand, a cavity after cuts, the rim, refusals), `choose_stroke` took 59.2 ms
 p50 and 178 ms p95 and now takes 31.0 ms p50 and 75 ms p95 (1-minute load
 8–9 on a shared machine; restore alone 9.7 ms p50, 14.5 ms p95 in the same
 harness). All 368 answers, and 1,472 with other settings, outward axes and
-a leaning axis, equal the original's number for number (`RESECTIONLAB_REFERENCE_PATHS=stroke-query`;
-`tests/test_physics_clearance.py`). What went: the 5,000 cells of the capsule
+a leaning axis, equal the original's number for number (`RESECTIONLAB_REFERENCE_PATHS=stroke-query-reference`
+since Q1b; `tests/test_physics_clearance.py`). What went: the 5,000 cells of the capsule
 were read one native call at a time and all 250,000 samples tested for each
 axis. The scene's cell constants are now remembered, the cells near each
 axis tried are built when it is tried (a soft cell is allowed the largest
@@ -15042,6 +15042,38 @@ never "current", and a stroke command is refused while paused), the capsule
 query (2.5 ms) and the per-row stiff gathers (about 12 ms). A native
 `choose_stroke`, or a batch of owner, centre and capsule-penetration reads,
 is the next step.
+
+**Q1b (December 20): the native query, on the tick thread.** `stroke_query.cpp`
+ports `choose_stroke_reference` operation by operation: no fused multiply-add,
+NumPy's einsum order for a sample's depth along an axis (the second product
+plus the third fused with the first, found by experiment), sequential sums for
+norms and dots. The axes and their quaternions stay NumPy's: Python makes them
+from the hand's pose in the newest frame, and the world answers `stale` with
+its pose when the pose at the tick boundary is not that one bit for bit (the
+axes are then made again; every captured query took one attempt). The query
+reads the hands, grid, soft, grasp and contact state and writes nothing, so it
+runs as a mailbox request (`Runner::read_world`) between two ticks, like a
+snapshot request, which is how this runner already gives a consistent state;
+no copy of the world is restored (restore was 9.7 ms p50 and 14.5 ms p95 in the
+harness, 14–17 ms in the app). The Python `choose_stroke` on a restored copy is
+the fallback (`RESECTIONLAB_REFERENCE_PATHS=stroke-query`, and when the
+extension lacks the entry, the answer is within a nanometre of the penetration
+limit, or the hand keeps moving), and `stroke-query-reference` is the original.
+Like the reference, it does not widen the capsule by `maxDisplacementMm` (0 on
+a restored world; a live world's report is not 0).
+On the 368 captured queries (1-minute load 4–7) the native part takes 1.9 ms
+p50 and 9.0 ms p95, 3.4 ms and 10.4 ms with the Python axes (Q1: 31 and 75 ms
+and a restore); 1,472 of 1,472 answers, with other amplitudes, aspirations
+and outward axes, equal the original's, and the live world's answer equals the
+restored copy's on 80 situations of the real start (`tests/test_physics_clearance.py`,
+paused so both read one state). The query is single-threaded. Run on the tick
+thread it adds nothing to a tick's own time (a cutting CUSA, 480 ticks a
+window: p50 6.95 ms with queries every 100 ms against 7.22 ms without) and
+delays the next tick by at most its own 2–9 ms of the 25 ms period (no overrun
+or tick behind in the window with a 9 ms query). Still over the 5 ms p95 gate:
+the refusals that try all 25 axes (rim, leaning hand, retractor in the way) take
+8–12 ms, the time going to testing 35,000 samples for each axis and to the 40
+steps of the sweep.
 
 **Item 6, the open unexplained inputs.** A11's 480 s run (mem1440) left six
 inputs unexplained in A4. Each was re-read from its command and engine rows:
