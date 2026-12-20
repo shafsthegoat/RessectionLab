@@ -1195,12 +1195,15 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
     else if(field===FIELD_MOVED){const m:Array<[number,number]>=[];if(live)for(let i=0;i<b!.rows;i++)m.push([live[2*i],live[2*i+1]]);out.moved=m;}
     else if(field===FIELD_DEFORMATION){
       const d:Record<string,[number,number,number]>={};
+      let fresh=0;
       if(b)for(let i=0;i<b.rows;i++){
         const key=b.keys![i],x=live![3*i],y=live![3*i+1],z=live![3*i+2];
         const old=priorDeformation?.[key];
-        d[key]=old&&Object.is(old[0],x)&&Object.is(old[1],y)&&Object.is(old[2],z)?old:[x,y,z];
+        if(old&&Object.is(old[0],x)&&Object.is(old[1],y)&&Object.is(old[2],z))d[key]=old;
+        else{d[key]=[x,y,z];fresh++;}
       }
       out.deformation=d;
+      measureEpisodeField('deformation-rows',started,{family:field,rows:b?.rows,changed:fresh});
     }
     else if(field===FIELD_FLUID){const f:Record<string,number>={};if(b)for(let i=0;i<b.rows;i++)f[String(b.keys![i])]=live![i];out.fluid=f;}
     else if(nativeFamilyFields.some(([id])=>id===field)){

@@ -9,6 +9,8 @@ export type EpisodeFieldSpan = {
   bytes?: number;
   workerMs?: number;
   sampleRevision?: number;
+  /** Rows whose value differs from the prior unit's (deformation overlay, A12). */
+  changed?: number;
 };
 
 export function episodeFieldTimingEnabled() {

@@ -123,7 +123,8 @@ export class NativeCorticalMotion {
   }
   private readonly inverse:Matrix3;
   private readonly shape:readonly number[];
-  private readonly retained:(cell:number)=>boolean;
+  private retained:(cell:number)=>boolean;
+  private readonly stencilAt=new Map<number,{value:Vector3;weights:number[];total:number}>();
   private rows:Record<string,readonly number[]>;
   constructor(shape:readonly number[],affine:readonly (readonly number[])[],rows:Record<string,readonly number[]>,
     retained:(cell:number)=>boolean){
@@ -151,12 +152,21 @@ export class NativeCorticalMotion {
     return this;
   }
   private centre(x:number,y:number,z:number){
-    const [nx,ny,nz]=this.shape,key=((x+1)*(ny+2)+y+1)*(nz+2)+z+1;
+    const [,ny,nz]=this.shape,key=((x+1)*(ny+2)+y+1)*(nz+2)+z+1;
     const held=this.cache.get(key);
     if(held)return held;
-    const value=new Vector3(),weights:number[]=[];
-    // Normalized tent filter. Use the same support on both sides of
-    // the last retained centre, including the quarter-cell gap samples.
+    const stencil={value:new Vector3(),weights:[] as number[],total:0};
+    this.weigh(stencil,x,y,z);
+    this.stencils.push(stencil);
+    this.stencilAt.set(key,stencil);
+    this.cache.set(key,stencil.value);
+    return stencil.value;
+  }
+  /** Normalized tent filter. Use the same support on both sides of
+   * the last retained centre, including the quarter-cell gap samples. */
+  private weigh(stencil:{value:Vector3;weights:number[];total:number},x:number,y:number,z:number){
+    const [nx,ny,nz]=this.shape,{value}=stencil,weights:number[]=[];
+    value.set(0,0,0);
     let total=0;
     for(let i=x-1;i<=x+1;i++)for(let j=y-1;j<=y+1;j++)for(let k=z-1;k<=z+1;k++){
       if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
@@ -168,9 +178,24 @@ export class NativeCorticalMotion {
       if(d){value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];}
     }
     if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
-    this.stencils.push({value,weights,total});
-    this.cache.set(key,value);
-    return value;
+    stencil.weights=weights;stencil.total=total;
+  }
+  /** A cut changed the retained cells: rebuild only the stencils within one cell of a changed cell (A12). Every other
+   * stencil has the same support and weights; values follow the next `update`. */
+  retain(retained:(cell:number)=>boolean,changed:Iterable<number>){
+    this.retained=retained;
+    const [,ny,nz]=this.shape,seen=new Set<number>();
+    for(const cell of changed){
+      const x=Math.floor(cell/(ny*nz)),y=Math.floor(cell/nz)%ny,z=cell%nz;
+      for(let i=x-1;i<=x+1;i++)for(let j=y-1;j<=y+1;j++)for(let k=z-1;k<=z+1;k++){
+        const key=((i+1)*(ny+2)+j+1)*(nz+2)+k+1;
+        if(seen.has(key))continue;
+        seen.add(key);
+        const stencil=this.stencilAt.get(key);
+        if(stencil)this.weigh(stencil,i,j,k);
+      }
+    }
+    return this;
   }
   sample(x:number,y:number,z:number,offset:Vector3,J?:Matrix3){
     const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
@@ -238,7 +263,9 @@ export class NativeCorticalMotion {
     if(this.topology.length!==parts.length||parts.some((p,i)=>p.positions!==this.topology[i])){
       this.topology=parts.map(p=>p.positions);
       this.edges=parts.flatMap(slivers);
-      this.adjusted.clear();
+      // Rows of an earlier pass are never read (`correction` matches the pass), so a new tile keeps the index (A12);
+      // it is emptied only when stale rows outnumber the live slivers.
+      if(this.adjusted.size>4*this.edges.length+1024)this.adjusted.clear();
       this.retry=[];
     }
     const {foot,bend,edge,side,retry}=this;

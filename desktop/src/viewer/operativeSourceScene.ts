@@ -1,3 +1,4 @@
+import {useReference} from './referencePaths.ts';
 import type {SourcePalette} from './operativeMaterial.ts';
 import {episodeFieldTimingEnabled, measureEpisodeField} from './episodeFieldTiming.ts';
 /** Source-resolution surfaces of a host rehearsal, drawn under the engine's state.
@@ -2084,7 +2085,7 @@ export class OperativeSourceScene {
   }
 
   private displacement?:NativeDisplacement;
-  private corticalMotion?:{removed:ReadonlySet<number>;field:NativeCorticalMotion};
+  private corticalMotion?:{removed:ReadonlySet<number>;field:NativeCorticalMotion;owner:Uint16Array;regions:ReadonlySet<number>};
   private sampledPia=false;
   private updateSharedPia(packet: EpisodePialPacket | undefined,nativeFront=false,field?:NativeCorticalMotion,hidden?:Uint32Array) {
     const mesh = this.pialMesh, rest = this.voxel.get('pial');
@@ -3573,10 +3574,18 @@ export class OperativeSourceScene {
     let field:NativeCorticalMotion|undefined;
     if(deformation&&displacementKeys(deformation).length){
       const held=this.removedSourceCells;
-      if(this.corticalMotion?.removed===held)field=this.corticalMotion.field.update(deformation);
-      else{
-        field=new NativeCorticalMotion(this.shape,this.affine,deformation,cell=>this.brainRegions.has(mb.owner[cell])&&!held.has(cell));
-        this.corticalMotion={removed:held,field};
+      const prior=this.corticalMotion,retained=(cell:number)=>this.brainRegions.has(mb.owner[cell])&&!held.has(cell);
+      if(prior?.removed===held)field=prior.field.update(deformation);
+      else if(prior&&prior.owner===mb.owner&&prior.regions===this.brainRegions&&!useReference('native-cortical-fresh-field')){
+        // A12: a cut changes the retained cells near it only. Keep every other stencil (and its cubes).
+        const changed:number[]=[];
+        for(const cell of held)if(!prior.removed.has(cell))changed.push(cell);
+        for(const cell of prior.removed)if(!held.has(cell))changed.push(cell);
+        field=prior.field.retain(retained,changed).update(deformation);
+        this.corticalMotion={removed:held,field,owner:mb.owner,regions:this.brainRegions};
+      }else{
+        field=new NativeCorticalMotion(this.shape,this.affine,deformation,retained);
+        this.corticalMotion={removed:held,field,owner:mb.owner,regions:this.brainRegions};
       }
     }
     if(front){
@@ -3647,8 +3656,10 @@ export class OperativeSourceScene {
       // The same band under a new transport, shift or pia: re-pose the drawn wall in place (motion and posed normal
       // rewritten where they changed, uploaded by sub-range) and the patch on the current pia.
       const geometry = mb.wall.mesh.geometry as THREE.BufferGeometry;
+      const mirrorAt=performance.now();
       const {bound, boundNodes, changed,current} = atlas?.mirror(geometry,result,field)??poseMaterialWallInPlace(geometry, result, transport, grid, this.shape, pial,moved,field?.pose(result)??ready?.pose);
       if(native&&mb.patch&&pial)posePialPatch(result,pial,mb.patch.geometry,current,field);
+      if(native)measureEpisodeField('native-rim-mirror',mirrorAt,{...trace,rows:result.positions.length/3});
       publish();
       measureEpisodeField('wall-pose', stageAt, {...trace, family: 'materialBoundaryV1'});
       this.fluidFloor = undefined; this.lazyFloor = undefined;
@@ -3664,12 +3675,16 @@ export class OperativeSourceScene {
     if(result.nativeUpdate&&!result.nativeUpdate.rim&&drawn&&mb.wall&&mb.wallMaterial){
       const update=result.nativeUpdate;
       const installed={...drawn.result,digest:result.digest,nativeUpdate:update,stats:result.stats};
+      const installAt=performance.now();
       this.installNativeTiles(mb,update,spacing,mb.wall.layer,grid,transport,field);
+      if(native)measureEpisodeField('native-tile-install',installAt,{...trace,rows:update.tiles.size});
       mb.result=installed;
       mb.drawn={...target,result:installed,transport,wallRevision:mb.resultWallRevision};
       if(native){
+        const mirrorAt=performance.now();
         const {current}=atlas?.mirror(mb.wall.mesh.geometry,installed,field)??poseMaterialWallInPlace(mb.wall.mesh.geometry,installed,transport,grid,this.shape,pial,moved,field?.pose(installed));
         if(mb.patch&&pial)posePialPatch(installed,pial,mb.patch.geometry,current,field);
+        measureEpisodeField('native-rim-mirror',mirrorAt,{...trace,rows:installed.positions.length/3});
         publish();
       }else this.reposeDrawnPialPatch();
       return;

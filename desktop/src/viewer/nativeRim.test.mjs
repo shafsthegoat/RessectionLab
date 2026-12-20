@@ -768,3 +768,25 @@ test('publishing only the current corrections writes the same atlas as asking ev
   fast.publish();slow.publish();
   assert.deepEqual(fast.uniform.value.image.data,slow.uniform.value.image.data);
 });
+
+test('a field kept across cuts matches a fresh field after its retained cells change (A12)',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const field={};
+  for(let x=4;x<=12;x++)for(let y=4;y<=12;y++)for(let z=4;z<=12;z++)field[id(x,y,z)]=[.01*x,-.02*y,.015*z+.001*x*y];
+  const affine=[[0,-1,0,10],[1,0,0,11],[0,0,1,12],[0,0,0,1]];
+  let removed=new Set([id(8,8,8)]);
+  const kept=new NativeCorticalMotion(shape,affine,field,c=>!removed.has(c));
+  const cubes=[];for(let x=5;x<=11;x++)for(let y=5;y<=11;y++)cubes.push([x,y,8]);
+  const read=m=>cubes.flatMap(([x,y,z])=>m.cube(x,y,z).flatMap(v=>v.toArray()));
+  read(kept);
+  for(const cut of [[id(8,9,8),id(9,8,8)],[id(7,7,8),id(7,8,9)],[],[id(10,10,8)]]){
+    const prior=removed,next=new Set([...prior,...cut]);
+    if(!cut.length)next.delete(id(8,8,8)); // a Reset restores a cell
+    const changed=[...next].filter(c=>!prior.has(c)).concat([...prior].filter(c=>!next.has(c)));
+    removed=next;
+    const rows={...field};for(const k in rows)rows[k]=rows[k].map(v=>v*1.1);
+    kept.retain(c=>!removed.has(c),changed).update(rows);
+    const fresh=new NativeCorticalMotion(shape,affine,rows,c=>!removed.has(c));
+    assert.deepEqual(read(kept),read(fresh));
+  }
+});

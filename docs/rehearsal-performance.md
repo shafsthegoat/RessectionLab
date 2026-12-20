@@ -14878,3 +14878,36 @@ coverage counts and transparent sort order, so it needs its own image
 comparison and was not done. Rays at the accepted surfaces now skip the posed
 copy when they miss the rest bounds expanded by the largest stencil shift
 (exact).
+
+**Item 3, a cut's install against wall area.** A11's 600 s run at 1440 × 900
+(`installcurve.py`) showed the cut unit's main-thread install growing with
+drawn tiles: p50 10.6 ms below 62 tiles, and 33–35 ms at 315–424 tiles. A Reset
+brought it back to 20 ms. Splitting cut units at under 120 and at 300 or more tiles
+gives the growing stages:
+
+| Stage, ms p50 / p95 | < 120 tiles (n = 1,387) | ≥ 300 tiles (n = 153) |
+|---|---:|---:|
+| View install | 18.1 / 36.7 | 34.9 / 93.1 |
+| Material band (`cavity-update`) | 11.3 / 25.0 | 25.9 / 73.8 |
+| — sliver protection | 2.5 / 13.7 | 11.5 / 40.6 |
+| Surface ray (depth readout) | 0 / 7.8 | 14.3 / 26.9 |
+| Field flush | 2.1 / 3.0 | 4.0 / 16.2 |
+| Pia sheets | 0.4 / 1.0 | 0.6 / 10.3 |
+
+Two whole-wall rebuilds on every cut are now proportional to the change, and
+both are exact. The centre-stencil field is kept across cuts. When the removed set
+changes, `NativeCorticalMotion.retain` re-weighs only the stencils within one
+cell of a changed cell. Their support and weights are the only ones that can
+differ. `native-cortical-fresh-field` selects a new field per cut. A test compares
+the kept field with a fresh one over four cuts and a Reset. The sliver
+protection's correction index was emptied whenever the tile set changed. It now
+keeps its rows, because rows of an earlier pass are never read. It is emptied
+only when stale rows outnumber the live slivers four to one. The existing
+kept-versus-fresh test covers motion and a cut. The protection clamp itself
+still visits every sliver of the wall once per pose. It is a sequential
+12-pass clamp in which later slivers see earlier corrections. An exact
+incremental form would have to re-run only the components whose corner
+samples changed. That needs the changed deformation rows. A new meter
+(`deformation-rows`, rows changed against the prior unit) and two install
+meters (`native-tile-install`, `native-rim-mirror`) record what that decision
+needs. Install against session time is reported with the 600 s runs below.

@@ -26,8 +26,8 @@ function load({ flag, referencePaths, noProcess = false, invoke = () => Promise.
   return { api, calls, requires, environment };
 }
 test('only known viewer comparisons cross the preload boundary', () => {
-  const { api } = load({ referencePaths: 'other, wet-floor-bounds ,native-wet-texture,native-probe-full-wall-pose,accepted-surface-cpu-pose,native-override-per-vertex,unrelated' });
-  assert.deepEqual([...api.viewerReferencePaths], ['wet-floor-bounds', 'native-wet-texture', 'native-probe-full-wall-pose', 'accepted-surface-cpu-pose', 'native-override-per-vertex']);
+  const { api } = load({ referencePaths: 'other, wet-floor-bounds ,native-wet-texture,native-probe-full-wall-pose,accepted-surface-cpu-pose,native-override-per-vertex,native-cortical-fresh-field,unrelated' });
+  assert.deepEqual([...api.viewerReferencePaths], ['wet-floor-bounds', 'native-wet-texture', 'native-probe-full-wall-pose', 'accepted-surface-cpu-pose', 'native-override-per-vertex', 'native-cortical-fresh-field']);
   assert.equal(Object.isFrozen(api.viewerReferencePaths), true);
   assert.deepEqual([...load().api.viewerReferencePaths], []);
 });
