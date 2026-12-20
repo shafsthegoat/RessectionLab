@@ -659,6 +659,21 @@ of sub-millimetre cortical vessels, the Sandbox's default vessels, has no refere
 extrapolation there (about 800 mmHg at 1 mm calibre, rising as 1/r) is unqualified. Manifest amendments
 `q3SealDec14` and `q3E4bSecondEvaluation`.
 
+<a id="bleeding-supply-and-sustained-flow-f6"></a>
+
+**Bleeding supply and sustained flow (F6, December 20).** The checks were frozen before the law was written
+([tests](../tests/test_physics_fluid.py), `test_f6_*`). Expected values come from the analytic laws, with the numbers
+each test passes in its scene. The frozen A–E manifest is unchanged, and E1–E3 keep running on revision 0.
+
+| Check | Expected | Tolerance | Status |
+| --- | --- | --- | --- |
+| a. Supply limit | a transected straight vessel fed where it leaves the scene bleeds at most π r⁴ ΔP / (8 μ L) and equals the series law of the path, the tree beyond the graph and the lumen orifice; both stumps bleed by their own supply, an unfed stump nothing (ASSUMED no collateral), a nick is one orifice fed in parallel | 1 % | expected-fail (law not built) |
+| b. Vessel tree | a branch wound bleeds by its centreline path to the inflow (11 + √2 mm), less than a trunk wound at 5 mm; a fragment with no cell on the face of the scene (connectivity UNKNOWN) bleeds through the declared bound alone, above zero and below the bare orifice | 1 % | expected-fail |
+| c. Pressure dependence | flow falls with liquid over the wound and with the site's height, stops at tamponade; a coagulated wound stays sealed 200 ticks at 60 mmHg | 1 % | expected-fail |
+| d. Balance | 60 s of bleeding to a drain, suction on then off: added = held + spilled + aspirated at every tick | 0.1 % (integer ledger: 0 quanta) | PASS (0 quanta, both revisions) |
+| e. Sustained-flow cost | after 20 s, at most 2 substeps and 40 CG iterations per tick; graph built only when the wet set changes; digests equal to the full solve every tick | counters | expected-fail (graph rebuilt every tick) |
+| f. D1 | `test_a_drill_that_opened_a_vessel_leaves_a_world_at_rest_and_a_small_idle_tick`, assertions unedited | its own | expected-fail |
+
 ### Qualification status (Q1, December 14)
 
 One runner, [`scripts/physics_reference.py`](../scripts/physics_reference.py), reads the manifest and runs every

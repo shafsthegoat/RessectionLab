@@ -1387,3 +1387,306 @@ def test_a_drill_that_opened_a_vessel_leaves_a_world_at_rest_and_a_small_idle_ti
     print('D1 after 400 idle ticks: at_rest', f.at_rest, 'substeps', timing['substeps'], 'iterations', timing['iterations'],
           'wet', timing['wet'], 'unsealed flowing wounds', flowing)
     assert f.at_rest and timing['substeps'] <= 1 and timing['iterations'] <= 32 and timing['wet'] <= 64
+
+
+# --- F6: bleeding supply and sustained flow ----------------------------------------------------------------------------
+# bleedingSupplyRevision 1 (F6) bleeds a wound at the flow its supply can deliver: the vessel's path from the wound to
+# where the scene's vessel graph is fed, in series with the wound orifice of E2. The expected values below are written
+# from the analytic laws, not from the implementation: Poiseuille R = 128 mu L / (pi d^4) of the path, the orifice
+# R_k = K rho / (2 A^2), and the declared resistance of the unseen vessel tree beyond the graph (the cut flow Q_ref of
+# an artery of calibre d_ref at pressure P_ref, scaled by (d_ref / d)^n). The numbers each test declares are passed in
+# the scene, so the check does not read the defaults it checks.
+SUPPLY = {'bleedingSupplyRevision': 1., 'supplyReferenceFlowMlPerMin': 35., 'supplyReferenceCalibreMm': 1.8,
+          'supplyReferencePressureMmHg': 90., 'supplyCalibreExponent': 3.}
+MU_B, RHO_B, RHO_IRRIGANT = .0035, 1060., 1005.
+
+
+def series_flow(dp_pa, rv, rk):
+    """Q (mm^3/s) solving dP = R_v Q + R_k Q^2 (SI resistances)."""
+    if dp_pa <= 0.:
+        return 0.
+    return 2. * dp_pa / (rv + math.sqrt(rv * rv + 4. * rk * dp_pa)) * 1e9
+
+
+def poiseuille(length_mm, calibre_mm, mu=MU_B):
+    return 128. * mu * length_mm * 1e-3 / (math.pi * (calibre_mm * 1e-3) ** 4)
+
+
+def orifice(area_mm2, k=1., rho=RHO_B):
+    return k * rho / (2. * (area_mm2 * 1e-6) ** 2)
+
+
+def beyond(calibre_mm, numbers=SUPPLY):
+    """The declared resistance of the vessel tree outside the scene's graph."""
+    q_ref = numbers['supplyReferenceFlowMlPerMin'] * 1e-6 / 60.
+    return (numbers['supplyReferencePressureMmHg'] * MMHG / q_ref *
+            (numbers['supplyReferenceCalibreMm'] / calibre_mm) ** numbers['supplyCalibreExponent'])
+
+
+SUPPLY_SHAPE = (30, 9, 12)
+
+
+def supply_world(segments, *, numbers=None, kind=1, calibre=.5, gravity=(0., 0., -G), tools=(), hand=None):
+    """Tissue (label 1) under an open cavity from z = 7.5 mm; vessel rows (label 2) at z = 7 mm under its floor. Each
+    entry of ``segments`` is a list of (i, j, k) cells of one segment. A vessel cell on the face of the grid is where
+    the vessel leaves the scene: its supply comes from beyond the graph there."""
+    shape = SUPPLY_SHAPE
+    labels = np.ones(shape, np.uint16)
+    labels[1:29, 1:8, 8:12] = 0
+    rows = []
+    for n, cells in enumerate(segments):
+        for v in cells:
+            labels[v] = 2
+        rows.append({'id': f'segment-{n}', 'kind': kind, 'calibreMm': calibre, 'lengthMm': float(len(cells)),
+                     'cells': np.asarray(sorted(cell_of(shape, *v) for v in cells), np.int64)})
+    fluid = {'segments': rows, 'numbers': dict(SUPPLY if numbers is None else numbers)}
+    regions = [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'vessel', 'vesselWall': 1.}]
+    world = native.World(box_scene(labels, gravity=gravity, tools=tools, fluid=fluid, regions=regions), hand)
+    world.fluid.declare(whole(shape))
+    return world, shape
+
+
+def row(i0, i1, j=4, k=7):
+    return [(i, j, k) for i in range(i0, i1 + 1)]
+
+
+def wound_flow(world, shape, at, mmhg, bits=(1 << 64) - 1, segment=0, fill=None):
+    world.external_cut([cell_of(shape, *at)], [bits])
+    if fill is not None:      # liquid standing over the open wound up to this level (mm)
+        world.fluid.fill_below(world, [1, 28, 1, 7, 0, 11], fill, 'irrigant')
+    world.fluid.set_vessel_pressure(segment, mmhg)
+    world.fluid.set_substeps(1)
+    world.tick()
+    return world.fluid.wounds()[-1]
+
+
+@pytest.mark.xfail(strict=True, reason='F6: the supply law (bleedingSupplyRevision 1) is not built yet; revision 0 bleeds by the orifice and the segment\'s own length')
+def test_f6_a_wound_bleeds_no_more_than_its_upstream_path_delivers():
+    """F6 check a. A transected straight vessel of radius r fed at pressure P from where it leaves the scene (upstream
+    length L): its flow is at most the Poiseuille flow of that path, pi r^4 dP / (8 mu L), and equals the series law of
+    the path, the declared tree beyond it and the lumen orifice within 1 %. A severed vessel bleeds from both stumps by
+    each side's supply; a stump whose side reaches no supply (ASSUMED: no collateral) bleeds nothing; a nick is one
+    orifice fed by both sides in parallel."""
+    r, mmhg = .25, 70.
+    dp, lumen = mmhg * MMHG, math.pi * r * r
+    rows = []
+    # Upstream lengths 4, 10 and 20 mm, one fed end, the tree beyond the graph negligible: the Poiseuille bound.
+    free = dict(SUPPLY, supplyReferenceFlowMlPerMin=1e12)
+    for L in (4, 10, 20):
+        world, shape = supply_world([row(0, 25)], numbers=free)
+        w = wound_flow(world, shape, (L, 4, 7), mmhg)
+        bound = math.pi * (r * 1e-3) ** 4 * dp / (8. * MU_B * L * 1e-3) * 1e9
+        expected = series_flow(dp, poiseuille(L, 2 * r) + beyond(2 * r, free), orifice(lumen))
+        rows.append((f'one fed end, L {L} mm, beyond negligible', w['flowMm3PerS'], expected, bound))
+    # The declared tree beyond the graph in series (the default numbers of the revision).
+    world, shape = supply_world([row(0, 25)])
+    w = wound_flow(world, shape, (10, 4, 7), mmhg)
+    expected = series_flow(dp, poiseuille(10, 2 * r) + beyond(2 * r), orifice(lumen))
+    rows.append(('one fed end, L 10 mm, declared tree beyond', w['flowMm3PerS'], expected,
+                 math.pi * (r * 1e-3) ** 4 * dp / (8. * MU_B * 10e-3) * 1e9))
+    # Both ends leave the scene: both stumps bleed by their own supply.
+    world, shape = supply_world([row(0, 29)], numbers=free)
+    w = wound_flow(world, shape, (10, 4, 7), mmhg)
+    expected = sum(series_flow(dp, poiseuille(L, 2 * r) + beyond(2 * r, free), orifice(lumen)) for L in (10, 19))
+    rows.append(('both ends fed, stumps 10 and 19 mm', w['flowMm3PerS'], expected, None))
+    # A nick on the same vessel: one orifice of the nicked area fed by both paths in parallel.
+    world, shape = supply_world([row(0, 29)], numbers=free)
+    w = wound_flow(world, shape, (10, 4, 7), mmhg, bits=1 << 63)
+    parallel = 1. / sum(1. / (poiseuille(L, 2 * r) + beyond(2 * r, free)) for L in (10, 19))
+    expected = series_flow(dp, parallel, orifice(w['openingMm2']))
+    rows.append((f'nick of {w["openingMm2"]:.4f} mm^2, both sides fed', w['flowMm3PerS'], expected, None))
+    # One end leaves the scene, the other ends inside it: the downstream stump has no supply (ASSUMED no collateral).
+    world, shape = supply_world([row(0, 20)], numbers=free)
+    w = wound_flow(world, shape, (10, 4, 7), mmhg)
+    expected = series_flow(dp, poiseuille(10, 2 * r) + beyond(2 * r, free), orifice(lumen))
+    rows.append(('one fed end, stump 11-20 unfed', w['flowMm3PerS'], expected, None))
+    ok = True
+    for name, q, ref, bound in rows:
+        err = abs(q - ref) / ref * 100.
+        good = err <= 1. and (bound is None or q <= bound * (1. + 1e-9))
+        ok &= good
+        print(f'[F6 a, supply limit] {name}: {q:.4f} mm^3/s against series law {ref:.4f} ({err:.3f} %)'
+              + (f', Poiseuille bound {bound:.4f}' if bound else '') + f': {status(good)}')
+    assert ok
+
+
+@pytest.mark.xfail(strict=True, reason='F6: the supply law (bleedingSupplyRevision 1) is not built yet; revision 0 bleeds by the orifice and the segment\'s own length')
+def test_f6_b_a_branch_wound_is_limited_by_its_path_through_the_tree():
+    """F6 check b. A T-shaped vessel fed where its trunk leaves the scene: a wound at the end of the branch bleeds by
+    the path from the inflow along the voxel centreline (9 mm of trunk, one diagonal step of sqrt 2 into the branch and
+    2 mm of branch: 11 + sqrt 2 mm), less than a trunk wound 5 mm from the inflow. A fragment whose connection to its
+    feeder the graph does not show (no cell on the face of the scene: connectivity UNKNOWN) bleeds through the declared
+    bound of the tree beyond the graph alone: never zero, never the unlimited orifice flow."""
+    r, mmhg = .25, 70.
+    dp, lumen = mmhg * MMHG, math.pi * r * r
+    tree = row(0, 20) + [(10, j, 7) for j in (5, 6, 7)]
+    world, shape = supply_world([tree])
+    branch = wound_flow(world, shape, (10, 7, 7), mmhg)['flowMm3PerS']
+    world, shape = supply_world([tree])
+    trunk = wound_flow(world, shape, (5, 4, 7), mmhg)['flowMm3PerS']
+    world, shape = supply_world([row(12, 18, j=2)])
+    fragment = wound_flow(world, shape, (15, 2, 7), mmhg)['flowMm3PerS']
+    expected_branch = series_flow(dp, poiseuille(11. + math.sqrt(2.), 2 * r) + beyond(2 * r), orifice(lumen))
+    expected_trunk = series_flow(dp, poiseuille(5., 2 * r) + beyond(2 * r), orifice(lumen))
+    expected_fragment = series_flow(dp, beyond(2 * r), orifice(lumen))
+    unlimited = series_flow(dp, 0., orifice(lumen))
+    rows = [('branch end (path 11 + sqrt 2 mm)', branch, expected_branch), ('trunk at 5 mm', trunk, expected_trunk),
+            ('fragment, connectivity UNKNOWN (declared bound)', fragment, expected_fragment)]
+    errs = []
+    for name, q, ref in rows:
+        errs.append(abs(q - ref) / ref * 100.)
+        print(f'[F6 b, vessel tree] {name}: {q:.4f} mm^3/s against {ref:.4f} ({errs[-1]:.3f} %): {status(errs[-1] <= 1.)}')
+    print(f'[F6 b] the orifice alone (no supply limit, revision 0 without its stump) would give {unlimited:.1f} mm^3/s')
+    assert all(e <= 1. for e in errs) and branch < trunk and 0. < fragment < unlimited
+
+
+@pytest.mark.xfail(strict=True, reason='F6: the supply law (bleedingSupplyRevision 1) is not built yet; revision 0 bleeds by the orifice and the segment\'s own length')
+def test_f6_c_pressure_dependence_tamponade_posture_and_sealing_stay():
+    """F6 check c. Under the supply law the flow still falls with the liquid standing over the wound and with the site's
+    height above the heart, stops when the back-pressure reaches the vessel pressure (tamponade), and a wound sealed by
+    coagulation stays sealed (E4a's seal law, unchanged)."""
+    r = .25
+    lumen = math.pi * r * r
+    path = poiseuille(10, 2 * r) + beyond(2 * r)
+    flows, errs = [], []
+    for depth in (0., 2., 4.):
+        world, shape = supply_world([row(0, 20)])
+        w = wound_flow(world, shape, (10, 4, 7), 2., fill=7.5 + depth if depth else None)
+        ref = series_flow((w['vesselMmHg'] - w['backMmHg']) * MMHG, path, orifice(lumen))
+        flows.append((depth, w['backMmHg'], w['flowMm3PerS']))
+        errs.append(abs(w['flowMm3PerS'] - ref) / ref * 100.)
+    world, shape = supply_world([row(0, 20)])
+    w = wound_flow(world, shape, (10, 4, 7), .3, fill=11.5)     # the cavity full: 4.5 mm over the wound
+    tamponade = (w['backMmHg'], w['vesselMmHg'], w['flowMm3PerS'], world.fluid.ledger()['bled']['blood'])
+    heights = []
+    for h in (0., 115., 230.):
+        world, shape = supply_world([row(0, 20)], numbers=dict(SUPPLY, heartToSiteZMm=h))
+        world.external_cut([cell_of(shape, 10, 4, 7)], [(1 << 64) - 1])
+        world.fluid.set_substeps(1)
+        world.tick()
+        w = world.fluid.wounds()[0]
+        ref = series_flow(w['vesselMmHg'] * MMHG, path, orifice(lumen))
+        heights.append((h, w['vesselMmHg'], w['flowMm3PerS'], abs(w['flowMm3PerS'] - ref) / ref * 100.))
+    # Sealing: the bipolar over a wound of the supply law.
+    hand = hands(right=('bipolar', (10., 4., 7.6)), parameters={'right': {'electrodePowerW': 0.}})
+    world, shape = supply_world([row(0, 20)], tools=[bipolar()], hand=hand)
+    world.external_cut([cell_of(shape, 10, 4, 7)], [1 << 63])
+    fluid = world.fluid
+    fluid.set_vessel_pressure(0, 60.)
+    for _ in range(10):
+        world.tick()
+    bleeding = fluid.wounds()[0]['flowMm3PerS']
+    set_parameter(world, 'right', 'electrodePowerW', 5.)
+    for n in range(80):
+        world.tick()
+        if fluid.wounds()[0]['sealed']:
+            break
+    set_parameter(world, 'right', 'electrodePowerW', 0.)
+    bled = fluid.ledger()['bled']['blood']
+    for _ in range(200):
+        world.tick()
+    sealed = fluid.wounds()[0]
+    for depth, back, q in flows:
+        print(f'[F6 c, back-pressure] {depth:.0f} mm of irrigant over the wound ({back:.3f} mmHg): {q:.3f} mm^3/s')
+    print(f'[F6 c] series-law errors {np.round(errs, 3).tolist()} %; tamponade: back {tamponade[0]:.3f} >= vessel '
+          f'{tamponade[1]:.3f} mmHg -> {tamponade[2]:.4f} mm^3/s, {tamponade[3]:.4f} mm^3 bled')
+    for h, p, q, e in heights:
+        print(f'[F6 c, posture] site {h:.0f} mm above the heart: vessel {p:.2f} mmHg, {q:.3f} mm^3/s ({e:.3f} % from the law)')
+    print(f'[F6 c, sealing] {bleeding:.3f} mm^3/s before, sealed after {n + 1} ticks at 5 W, held 200 ticks at 60 mmHg: '
+          f'sealed {sealed["sealed"]}, bursts {sealed["bursts"]}, bled {bled:.4f} then {fluid.ledger()["bled"]["blood"]:.4f} mm^3')
+    assert all(e <= 1. for e in errs) and flows[0][2] > flows[1][2] > flows[2][2] > 0.
+    assert tamponade[0] >= tamponade[1] and tamponade[2] == 0. and tamponade[3] == 0.
+    assert all(e <= 1. for *_, e in heights) and heights[0][2] > heights[1][2] > heights[2][2]
+    assert bleeding > 0. and sealed['sealed'] and not sealed['bursts'] and sealed['flowMm3PerS'] == 0.
+    assert fluid.ledger()['bled']['blood'] == bled
+
+
+STREAM_SHAPE = (28, 9, 16)
+
+
+def stream_world(*, numbers=None, mmhg=70., hand=None, tools=()):
+    """A sustained bleed with a spill path: a vessel (calibre 1 mm, the grid floor of the real start's segments) fed where
+    it leaves the scene at i = 0, transected 8 mm in, under a channel 26 x 3 x 4 mm whose far end drains down a shaft out
+    of the grid (spilled)."""
+    shape = STREAM_SHAPE
+    labels = np.ones(shape, np.uint16)
+    labels[1:27, 3:6, 8:12] = 0
+    labels[24:26, 3:6, 0:8] = 0
+    cells = row(0, 13)
+    for v in cells:
+        labels[v] = 2
+    fluid = {'segments': [{'id': 's', 'kind': 1, 'calibreMm': 1., 'lengthMm': 14.,
+                           'cells': np.asarray(sorted(cell_of(shape, *v) for v in cells), np.int64)}],
+             'numbers': dict(SUPPLY if numbers is None else numbers)}
+    regions = [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'vessel', 'vesselWall': 1.}]
+    world = native.World(box_scene(labels, fluid=fluid, regions=regions, tools=tools), hand)
+    world.fluid.declare(whole(shape))
+    world.external_cut([cell_of(shape, 8, 4, 7)], [(1 << 64) - 1])
+    world.fluid.set_vessel_pressure(0, mmhg)
+    return world, shape
+
+
+def test_f6_d_sixty_seconds_of_sustained_bleeding_balance_exactly_with_suction_on_and_off():
+    """F6 check d. 60 s of a supply-limited arterial bleed (70 mmHg) running to a drain, suction near the drain on for the
+    first 30 s and off for the last 30: added = held + spilled + aspirated in integer quanta at every tick (gate 0.1 %;
+    the ledger is integer, so exact), no cell negative, and the blood booked equals the wounds' integrated outflow."""
+    hand = hands(right=('sucker', (20., 4., 8.6)), parameters={'right': {'aspiration': 1.}})
+    world, shape = stream_world(hand=hand, tools=[sucker(bore=1.5)])
+    fluid = world.fluid
+    worst = 0
+    for t in range(2400):
+        if t == 1200:
+            set_parameter(world, 'right', 'aspiration', 0.)
+        world.tick()
+        led = fluid.ledger()
+        worst = max(worst, abs(led['residualQuanta']))
+        assert led['addedQuanta'] == led['heldQuanta'] + led['spilledQuanta'] + led['aspiratedQuanta']
+        assert no_negative(fluid)
+        if t == 1199:
+            at_switch = dict(led)
+    led = fluid.ledger()
+    outflow = sum(w['outflowQuanta'] for w in fluid.wounds())
+    print(f'[F6 d, balance] 60 s at {fluid.wounds()[0]["flowMm3PerS"]:.2f} mm^3/s: added {led["addedMm3"]:.3f}, held '
+          f'{led["heldMm3"]:.3f}, spilled {led["spilledMm3"]:.3f}, aspirated {led["aspiratedMm3"]:.3f} mm^3 (aspirated '
+          f'{at_switch["aspiratedMm3"]:.3f} in the first 30 s with suction on); worst residual {worst} quanta: '
+          f'{status(worst == 0)}')
+    assert worst == 0 and at_switch['aspiratedQuanta'] > 0 and led['aspiratedQuanta'] == at_switch['aspiratedQuanta']
+    assert led['spilledQuanta'] > at_switch['spilledQuanta']
+    assert round(led['bled']['blood'] / fluid.quantum_mm3) == outflow == led['addedQuanta']
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'F6 check e: the transport system is rebuilt on every active tick (begin_system clears it), so a steady stream whose '
+    'wet set does not change still rebuilds its graph each tick; the steady-flow reuse is not built yet.'))
+def test_f6_e_a_steady_stream_reaches_bounded_per_tick_work_and_matches_the_full_solve(monkeypatch):
+    """F6 check e, on work counters. After a 20 s transient, a supply-limited bleed into the channel with a constant
+    spill reaches a steady state in which every tick takes at most two substeps and 40 CG iterations (in all substeps of
+    the tick), and the transport graph is built only on ticks whose wet set differs from the previous tick's; the ledger,
+    the liquid and the digests stay identical to the full solve (the reference path ``fluid-rebuild``) at every tick."""
+    base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p != 'fluid-rebuild']
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base + ['fluid-rebuild']))
+    ref, _ = stream_world()
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base))
+    fast, _ = stream_world()
+    work, builds, changes, previous = [], 0, 0, None
+    for t in range(1600):
+        ref.tick()
+        fast.tick()
+        assert fast.digest() == ref.digest()
+        wet = tuple(fast.fluid.liquid()[0].tolist())
+        if t >= 800:
+            tm = fast.fluid.timing()
+            work.append((tm['substeps'], tm['iterations']))
+            changed = wet != previous
+            changes += changed
+            built = tm.get('graphBuilds', 1)
+            builds += built
+            assert built <= changed, f'tick {t}: the graph was rebuilt with an unchanged wet set'
+        previous = wet
+    flow = fast.fluid.wounds()[0]['flowMm3PerS']
+    led = fast.fluid.ledger()
+    worst = (max(s for s, _ in work), max(i for _, i in work))
+    print(f'[F6 e, steady stream] {flow:.2f} mm^3/s, ticks 800-1600: worst {worst[0]} substeps and {worst[1]} CG '
+          f'iterations per tick; graph built on {builds} of 800 ticks ({changes} wet-set changes); spilled '
+          f'{led["spilledMm3"]:.2f} mm^3, held {led["heldMm3"]:.3f} mm^3; digests equal to the full solve at every tick')
+    assert worst[0] <= 2 and worst[1] <= 40
