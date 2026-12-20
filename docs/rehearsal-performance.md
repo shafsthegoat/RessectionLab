@@ -15216,6 +15216,32 @@ powered feed (W, then Space) runs down the shaft:
 
 The 1050 × 720 run was not done.
 
+**F6c, scissors open a vessel (December 20).** Under `vesselCutRevision` 1 ([law and checks](simulator-qualification.md#vessel-wall-cutting-f6c)),
+the micro-scissors' 2 N grip severs a 1 mm vessel. Two hidden 150 s runs used ordinary controls (W/S, arrows, Space,
+tray). The scissors were steered to UNKNOWN fragment cell 2685020, beside it and across it, and opened it while sliding
+across it, before the jaws closed. Flow, as a fraction of the supply law's 77.47 mm³/s at zero back-pressure:
+
+| Run | Flow mm³/s | Suction | Bipolar | Ledger: bled / aspirated / spilled / held mm³ | Worst 10 s | Tick p50/p95/max ms by phase |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1440 × 900 | 77.16, 0 while the scissors pressed the wound (contact back-pressure) | no liquid at the mouth | "Stopped at contact", no heat, not sealed | 8,024 / 0.1 (the CUSA's 331 later) / 7,473 / 220, residual 0 | 35.1 ticks/s (FAIL) | steering 1.84/118.6/125.9, suction 8.6/44.5/73.5, bipolar 6.3/112.3/142.5, cut 6.5/86.5/131.1 |
+| 1050 × 720 | 77.44 → 77.31 | 45.2 mm³ aspirated | sealed by 75 s and still sealed 74 s later | 1,489 / 45 / 1,356 / 88, residual 0 | 21.8 ticks/s (FAIL) | steering 3.7/260.8/442, suction 6.7/102.8/146.8, bipolar 5.2/111.0/127.1, cut 6.6/48.0/63.2 |
+
+- **The bleeding is not visible.** The wound lies about 9.5 mm deep in a sulcus under the reflected dura flap. In
+  `f6-02-bleeding` and `f6-03-pool` the scissors are "inside tissue" at the flap's edge, and no red pool or stream
+  is visible. The 30 s seal still at 1050 is a close-up of cortex and dura with no coagulated bed in view.
+- **No visible vessel can bleed in this posture.** Every vessel in reach that is not venous lies in a sulcus, and the
+  surface veins are at −10.3 mmHg in the semi-sitting posture.
+- **Bipolar, native check.** After a scissor transection, tips held 1.5–3 mm apart and 0.5 mm into the bed seal the wound
+  (0.75 J, seal share 1). With the jaws closed to 0, which is what the Sandbox's Space sends for coagulate, they deliver
+  0 J: the jaws close through the tissue, so none lies between the tips.
+- **Suction, native check.** The Frazier mouth at the wound or at the wettest cells (1 mm³ each) had submerged share 0.
+  The blood runs off as thin films. In the 1050 run the mouth in contact at the wound drew 45 mm³.
+- **Tick gate.** The native gate on an episode with scissors at the vessel passed: 402 ticks, 0 Python calls on the tick
+  thread. Its jaw-closing goal was cancelled, so a wound in that episode is not confirmed.
+- **Mixed session (item 5): FAIL.** The step's candidates come from the material-boundary rows the cut front publishes
+  (`nearbyVesselSamples`), which list no vessel cell in an unopened sulcus (0 candidates). The steering hunk was not
+  reached and is not committed.
+
 A 200 s session after these changes (alloc3) gave, per site, before → after
 in MiB/min: the wet-floor tile reader 1,237 → 6, protection 973 → 1.4,
 `poseVertex` 483 → 67, the probe box test 435 → 7, `pose` 219 → 1.4 and
