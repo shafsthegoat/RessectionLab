@@ -165,14 +165,17 @@ const Factor* FactorSchedule::advance(const MatrixView& a, FactorStats& stats) {
     return f.valid() ? &f : nullptr;
 }
 
-Factor::Factor(const Matrix& a) {
+Factor::Factor(const Matrix& a)
+    : Factor(MatrixView{a.pos,a.ptr,a.col,a.component,a.val,a.fixed}, &a.cancelled) {}
+
+Factor::Factor(const MatrixView& a, const std::atomic<bool>* cancelled) {
     const auto start = std::chrono::steady_clock::now();
     const int n = static_cast<int>(a.pos.size());
     std::vector<int> slot(n,-1);
     std::vector<bool> done(n);
     bool ok = true;
     auto build = [&](auto& recurse, std::vector<int> nodes) -> Update {
-        if (a.cancelled.load()) ok=false;
+        if (cancelled && cancelled->load()) ok=false;
         if (nodes.empty() || !ok) return {};
         Update left, right;
         if (nodes.size() > 16) {

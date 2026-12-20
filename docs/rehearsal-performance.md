@@ -7881,6 +7881,55 @@ the right changed 198 fresh and 428 other surface rows, the left nine.
 Changing unilateral support on the large edited field drove repeated
 solves (median 204 component iterations across the long ticks).
 
+**Small contact solves.** Two trials paired 4583–4864 one tick at a
+time. Each pair started from the same solver-1 archive and commands.
+First, factor the assembled tangent synchronously every round up to
+1,600 nodes. Dura iterations fell from 72,568 to 4,428, but factoring
+took 8.54 s. Step time rose from 7.17 to 9.50 s. Above 500 nodes only
+6/104 solves improved. Two dura pressure differences exceeded 1e-6 N
+(maximum 1.90e-6 N). Load 4.69 to 6.42, swap 895 MiB.
+
+The second trial, **opt-in solver 4**, uses the same Cholesky code and
+CG loop at 1e-8 with a true residual check on the free nodes. Factor the
+first active set in each linearization, then apply signed rank-one
+inverse corrections in the factor basis. Add before removing. Rebuild
+if more than eight rows change from the factored set or a pivot fails.
+All physical rows stay in the operator. Only dynamic linear contact up
+to 400 nodes qualifies, excluding floating components, impact and trial
+solves. Each region owns one temporary factor and up to eight correction
+vectors. Restore rebuilds them. The [thin-sheet test](../tests/test_physics_soft.py)
+checks forces, fields and snapshot bytes.
+
+This worked on part of the thin sheet. Of 117 eligible dura solves, 78
+improved. Median step time fell from 6.78 to 6.48 ms for 257–320 nodes
+(51/88 faster) and from 3.73 to 2.21 ms for 321–400 (26/28). Both
+scalp solves in the latter band slowed. Dura took 665 factorizations,
+0.46 s including corrections, 53,679 iterations and 2,289 rounds. Step
+time fell from 6.65 to 6.33 s. Load 10.40 to 7.65, swap 895 MiB.
+All paired steps converged. Maximum dura differences were 4.66e-7 mm
+and 4.99e-7 N. The largest edited brain systems still use multigrid.
+
+**Full replays.** Solver 4 is experimental. The [field comparison](simulator-qualification.md#s15-solver-qualification-december-20)
+fails on `4c1647b9`. Replaying the complete command streams at four
+workers (build `a6afeddd`) gave the following p95 and minimum rate over
+any sliding 10 s with backlog. Each column pair shows solver 1 then 4.
+One-minute loads are from before each replay, swap 895 MiB. All six
+original solver-1 digests matched. All six solver-4 replays converged
+and matched their reordered two-worker run with restore halfway.
+
+| Recording | Load | p95 ms | Worst ticks/s |
+| --- | --- | --- | --- |
+| 4c1647b9 | 6.08 / 2.96 | 24.75 / 25.54 | 11.7 / 19.6 |
+| cea67453 | 6.70 / 4.61 | 12.58 / 12.46 | 39.7 / 39.7 |
+| 02d3d177 | 5.95 / 4.84 | 13.89 / 13.22 | 39.6 / 39.8 |
+| 94347450 | 6.38 / 4.01 | 4.87 / 4.77 | 39.9 / 39.9 |
+| bda8d72f | 6.38 / 3.85 | 12.34 / 12.19 | 39.7 / 39.7 |
+| afa3872c | 5.92 / 13.46 | 13.61 / 12.26 | 39.7 / 39.7 |
+
+Peak reported storage for one factor and its corrections was 1,308,308
+bytes. The held cut missed both gates (25 ms and 39.6 ticks/s). Its
+changed removal mask prevents claiming a speedup on the same work.
+
 ##### Solver and hardware evidence (December 20)
 
 Keep solver 1 and the portable CPU implementation. No experimental kernel shipped. A change to the initial guess can alter the sequence of unilateral contact sets. Check the full nodal and contact force histories, including rejected sets, before considering a numerical revision.

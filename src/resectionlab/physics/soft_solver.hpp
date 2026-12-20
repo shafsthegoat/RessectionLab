@@ -51,6 +51,7 @@ using Mat24 = std::array<double, 576>;   // row major, symmetric
 // A rank term on one piece: k (sum_c w_c u_c) w_c (holds, isotropic) or k n n^T (sum_c w_c u_c) w_c (contacts).
 struct Rank {
     std::int32_t piece = -1;
+    std::int32_t row = -1;  // contact index within a linearization, -1 for a bilateral term
     double w[8] = {};
     double k = 0.;
     bool directional = false;
@@ -98,6 +99,7 @@ struct Values {
     FactorSchedule* schedule = nullptr;
     FactorStats* stats = nullptr;
     bool advance = false;
+    bool synchronous = false;  // solver 4: factor the current small operator
     const Compliance* dual = nullptr;
     bool singleCycle = false;   // S8 (solver revision 2): the V-cycle's sparse products read float copies of the blocks
 };

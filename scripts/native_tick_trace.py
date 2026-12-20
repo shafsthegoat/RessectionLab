@@ -47,7 +47,7 @@ with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8
 revision 2 (contact rounds decided by inexact solves) on the recorded baseline. ``contact-4`` (S10) integrates
 pressure over the nodes supporting the recorded surface (1 or 3), including resumed starts.
 ``solver-3`` (S11) preserves resumed starts and declares factor-preconditioned contact.
-Its report includes the observed factor completions, discards and waits per pass.
+``solver-4`` factors small contact systems synchronously. Both report factor work per pass.
 Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
@@ -381,10 +381,10 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'contact-4'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'contact-4'):
         raise ValueError('unknown law override')
-    if override == 'solver-3':
-        original.set_solver_revision(3)
+    if override in ('solver-3', 'solver-4'):
+        original.set_solver_revision(int(override[-1]))
         return None, original.snapshot()
     if override == 'contact-4':
         # A resumed episode can start on a nonzero clock. Retain its material,
@@ -725,7 +725,7 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     chosen = runs[order[len(order) // 2]]
     report['summary'] = chosen['summary']
     report['perTick'] = chosen['ticks']
-    if override == 'solver-3':
+    if override in ('solver-3', 'solver-4'):
         # The schedule is deterministic, helper duration and waits are not.
         report['factorByRun'] = []
         for run in runs:
@@ -769,8 +769,8 @@ def main(argv=None):
                         help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'contact-4'),
-                        help='replay the recorded start (zero ticks except for contact-4 and solver-3), check reordered workers and restore, '
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'contact-4'),
+                        help='replay the recorded start (zero ticks except for contact-4, solver-3 and solver-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,
                         help='--replay: a declared change of the physics changed the session; append the replayed final '

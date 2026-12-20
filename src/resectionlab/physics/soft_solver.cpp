@@ -180,6 +180,91 @@ struct Solver::Impl {
     bool ready = false;
     Values values;
     const Factor* factor = nullptr;
+    // Solver 4. Only the active pressure set changes between rounds of
+    // one linearization. For a few changes, update its inverse in the
+    // factor basis. The assembled operator in CG always has every row.
+    struct Local {
+        static constexpr std::size_t maxChanges = 8;
+        std::unique_ptr<Factor> base;
+        std::vector<Rank> rows;
+        struct Change {
+            std::vector<double> direction;
+            double scale;
+        };
+        std::vector<Change> changes;
+
+        // For an addition or removal k vv^T, t=L^-1 v. If H is the
+        // inverse after preceding corrections in this basis, apply
+        // H <- H - (H t)(H t)^T / (1/k + t^T H t).
+        void correct(std::vector<double>& x) const {
+            // The inverse is a sum of outer products. All projections
+            // use the original vector, including those for downdates.
+            std::array<double,maxChanges> weights;
+            for (std::size_t i=0; i<changes.size(); ++i) {
+                const auto& c = changes[i];
+                weights[i] = c.scale * std::inner_product(x.begin(),x.end(),c.direction.begin(),0.);
+            }
+            for (std::size_t i=0; i<changes.size(); ++i) {
+                const auto& u = changes[i].direction;
+                for (std::size_t j=0; j<x.size(); ++j) x[j] -= weights[i]*u[j];
+            }
+        }
+        bool update(const Level& L, const Values& v) {
+            const auto& now = *v.ranks;
+            std::vector<const Rank*> add, remove;
+            std::size_t i=0, j=0;
+            while (j<now.size() && !now[j].directional) ++j;
+            while (i<rows.size() || j<now.size()) {
+                if (j==now.size() || (i<rows.size() && rows[i].row<now[j].row)) remove.push_back(&rows[i++]);
+                else if (i==rows.size() || now[j].row<rows[i].row) add.push_back(&now[j++]);
+                else { ++i; ++j; }
+                // Bound the correction work, never the number of physical rows.
+                if (add.size()+remove.size()>maxChanges) return false;
+            }
+            // Add first, so all intermediate free operators are positive
+            // definite whenever the original and final ones are.
+            const auto count = add.size();
+            add.insert(add.end(),remove.begin(),remove.end());
+            std::vector<double> t(3*L.N);
+            for (std::size_t q=0; q<add.size(); ++q) {
+                const auto& rank = *add[q];
+                if (!(rank.k>0.)) return false;
+                std::fill(t.begin(),t.end(),0.);
+                for (int a=0; a<8; ++a) for (int d=0; d<3; ++d) {
+                    const auto index = 3*L.pieces[rank.piece][a]+d;
+                    if (!(*v.fixed)[index]) t[index] += rank.w[a]*rank.n[d];
+                }
+                base->sweep(t,false);
+                auto u = t;
+                correct(u);
+                const double sign = q<count ? 1. : -1.;
+                const double pivot = sign/rank.k + std::inner_product(t.begin(),t.end(),u.begin(),0.);
+                if (!(sign*pivot>0.) || !std::isfinite(pivot)) return false;
+                changes.push_back({std::move(u),1./pivot});
+            }
+            return true;
+        }
+        const Factor* setup(const Level& L, const Values& v) {
+            const double t = now_ms();
+            auto& stats = *v.stats;
+            changes.clear();
+            if (v.advance || !base || !update(L,v)) {
+                changes.clear();
+                base.reset();
+                base = std::make_unique<Factor>(MatrixView{L.pos,L.ptr,L.col,L.comp,L.val,*v.fixed});
+                ++stats.launches;
+                rows.clear();
+                if (!base->valid()) base.reset();
+                else for (const auto& rank : *v.ranks) if (rank.directional) rows.push_back(rank);
+            }
+            stats.ms += now_ms()-t;
+            if (!base) return nullptr;
+            std::size_t bytes = base->bytes + rows.capacity()*sizeof(Rank) + changes.capacity()*sizeof(Change);
+            for (const auto& change : changes) bytes += change.direction.capacity()*sizeof(double);
+            stats.bytes = std::max(stats.bytes,bytes);
+            return base.get();
+        }
+    } local;
     std::vector<double> freeMask;               // per dof of level 0: 1 free, 0 fixed
     std::vector<std::uint8_t> pieceFixed;       // per level-0 piece: any fixed dof
     // CG scratch
@@ -1319,6 +1404,11 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
     if (!values.schedule) I.factor=nullptr;
     else if (values.advance)
         I.factor=values.schedule->advance(MatrixView{L0.pos,L0.ptr,L0.col,L0.comp,L0.val,fixed},*values.stats);
+    if (values.synchronous) {
+        I.factor = I.local.setup(L0,values);
+        // The preceding round may not have needed the hierarchy.
+        if (!I.factor) ranksOnly = false;
+    } else if (I.local.base) I.local = {};
     if (I.factor) return;
     I.jacobi(L0, true, pool);
     for (std::size_t l = 1; l < I.levels.size(); ++l) {
@@ -1600,7 +1690,12 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         while (milestone < milestones->size() && !(out.initialResidual < (*milestones)[milestone])) ++milestone;
     const auto precondition = [&](std::vector<double>& sums) {
         if (I.factor) {
-            I.factor->apply(r,z,I.values.dual);
+            if (I.values.synchronous && !I.local.changes.empty()) {
+                z = r;
+                I.factor->sweep(z,false);
+                I.local.correct(z);
+                I.factor->sweep(z,true);
+            } else I.factor->apply(r,z,I.values.dual);
             comp_sums(r, z, sums);
             return;
         }
@@ -1720,7 +1815,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
             worst=std::isfinite(rel) ? std::max(worst,rel) : std::numeric_limits<double>::infinity();
         }
         I.values.stats->trueResidual=worst;
-        if (I.values.schedule) {
+        if (I.values.schedule || I.values.synchronous) {
             out.residual=worst;
             out.converged=out.converged && worst<=tolerance;
         }

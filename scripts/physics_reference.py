@@ -235,6 +235,8 @@ def cube_world(n, h, young, nu, prony, rate, alpha=None):
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     scene = nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], EMPTY_GRID, soft)
     world = nat.World(scene, None, rate)
+    if SOLVER_REVISION == 4:
+        select_solver(world)
     world.soft.set_parameters({'workers': WORKERS, 'lawRevision': 2})
     L = n * h
     world.soft.declare('brain', (L / 2,) * 3, (L / 2 + 1.,) * 3)
@@ -463,6 +465,8 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
     scene = nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue', **numbers}], [], EMPTY_GRID,
                       {'regions': [region]})
     world = nat.World(scene, None, rate)
+    if SOLVER_REVISION == 4:
+        select_solver(world)
     soft = world.soft
     soft.set_parameters({'workers': WORKERS, 'maxElements': 40000, 'lawRevision': 3})
     centre = [d / 2 for d in dims]
@@ -680,6 +684,8 @@ def layer_series(young, compression, *, restore=False):
     scene, _, _ = column_scene([(label, 2., {'material': 'soft_tissue'}) for label in (1, 2)],
                                lateral=4., h=1., tools=[], soft_regions=regions)
     world = native().World(scene)
+    if SOLVER_REVISION == 4:
+        select_solver(world)
     world.soft.set_parameters({'lawRevision': 4})
     for name, z, u in [('top', 0., -compression), ('base', -4., 0.)]:
         world.soft.declare(name, (0., 0., -2.), (3., 3., 3.))
@@ -1728,8 +1734,8 @@ def main(argv=None):
                         help='assemble results.json / results.md from the per-selection files in --out (newest wins)')
     parser.add_argument('--progress', action='store_true', help='print probe progress to stderr')
     parser.add_argument('--calibration', action='store_true', help='also the labelled A1a calibration line')
-    parser.add_argument('--solver-revision', type=int, choices=(1, 3), default=1,
-                        help='linear contact reference cases with the recorded solver (1) or factor solver (3)')
+    parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4), default=1,
+                        help='linear contact reference cases with the recorded solver (1) or factor solvers (3 and 4)')
     parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
                         help='Q2 probe surface (3) or mesh pressure on each original fixture surface (4)')
     parser.add_argument('--brain-law', choices=('linear-corotational', 'ogden-1', 'both'), default='linear-corotational')
@@ -1741,6 +1747,10 @@ def main(argv=None):
                 (not args.cases or set(args.cases.split(',')) - {'A1d', 'A2b', 'A5', 'B1', 'B2', 'IND'})):
             parser.error('solver 3 requires linear contact cases A1d, A2b, A5, B1, B2 or IND')
         args.out = str(Path(args.out) / 'solver-3')
+    if SOLVER_REVISION == 4:
+        if args.brain_law != 'linear-corotational':
+            parser.error('solver 4 requires the linear law')
+        args.out = str(Path(args.out) / 'solver-4')
     PROBE_CONTACT_REVISION = args.contact_revision
     MESH_CONTACT = PROBE_CONTACT_REVISION == 4
     if args.brain_law == 'both':

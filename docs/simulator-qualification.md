@@ -1202,6 +1202,33 @@ baseline was changed by Q2. These builds predate the F4 displacement work.
 - t1440-b `107b093b5d113c35317d60c8c3da3dd4ef78e6eb56301311b0c2d54d8af096fa`
 - t1050-b `eeacca305d12bf030527fadee8b1a5545e6caddb659c1d067fad40d646763c91`
 
+#### S15 solver qualification (December 20)
+
+**Keep solver 1.** The [synchronous factor trial](rehearsal-performance.md#held-cut-contact-diagnosis-s15-december-20)
+passed the one-tick comparisons from identical states. In independent
+replays of `4c1647b9` at four workers the removal masks first differed
+at tick 4615. Maximum displacement differences on like node lattices
+reached 2.32 mm in dura and 1.24 mm in brain. The right hand's soft
+reaction differed by up to 7.41 N. Both limits are 1e-6 in these units.
+The brain node lattices differed on 1,688 ticks. Removal counts differed
+on 288 ticks, totalling 16,009 samples for solver 1 and 16,209 for 4.
+The lower iteration count on brain came on a different cut trajectory.
+The other five recordings kept the same removal masks and node
+lattices. Their every-tick maxima were 2.07e-7 mm and 1.80e-10 N
+(rounded up), including nodal displacement, contact forces and both
+hands' soft reactions. All six solver-4 final archives matched byte
+for byte at 1, 2, 4 and 6 workers. Restore was at one quarter, half
+and two thirds respectively for 1, 2 and 6, with reversed task order
+for 2 and 6. The four-worker reference ran without restore.
+
+With `scripts/physics_reference.py --fast` at `--solver-revision 1` and
+`4`, all 17 rows agreed exactly except elapsed seconds. So did the
+additional `--fast --cases B1,B2` and refined `--cases A2a,A3` runs.
+Dura still fails refinement. Output for 4 goes in `solver-4/`.
+The native trace at revision 4 counted zero Python
+calls on the tick thread in 242 ticks. These checks do not qualify the
+changed trajectory.
+
 #### S11 solver qualification (December 18)
 
 **Decision — keep solver revision 1.** [S11](rehearsal-performance.md#over-budget-ticks-s11-december-18)

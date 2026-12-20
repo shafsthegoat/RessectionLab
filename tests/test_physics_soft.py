@@ -1354,3 +1354,40 @@ def test_factor_compliance_enlarges_the_working_set_and_corrects_the_true_equati
     assert r['pgsSweeps'] and r['trueResidual'] <= 1e-8 and r['complementarityMm'] == 0.
     for a, b, band in zip(*results, (1e-5, 1e-6)):
         np.testing.assert_allclose(a, b, rtol=0., atol=band)
+
+
+def test_synchronous_factor_matches_the_original_thin_sheet_and_rebuilds_on_restore():
+    """One element thick, 70 MPa. Same free DOF residual ≤1e-8, displacements and forces within 1e-6 mm and N."""
+    size = (16, 16, 2)
+    points = np.array([[x, y, 2.] for x in (6., 10., 14.) for y in (2., 6., 10., 14.)])
+    normals = np.tile([0., 0., -1.], (len(points), 1))
+    k = [437.5] * len(points)
+    reference, expected = [], []
+    for rev, workers in ((1, 4), (4, 1), (4, 2), (4, 4), (4, 6)):
+        w, s = coupon(size, young=70e6, nu=.35)
+        declare_all(s, size)
+        s.set_dirichlet('brain', 1, *face_box(size, 0, 0), (0., 0., 0.))
+        w.set_solver_revision(rev)
+        s.set_parameters(dict(workers=workers, permuteTasks=workers in (2, 6)))
+        for i, depth in enumerate((.01, .02, .03, .01)):
+            s.set_contacts('brain', points, normals, list(.001 * points[:, 1] - depth), k)
+            if rev == 4 and workers != 1:
+                snapshot = w.snapshot()
+                w.restore(snapshot)
+                assert w.snapshot() == snapshot and s.parameters['solverRevision'] == 4
+            w.tick()
+            r = s.report('brain')
+            assert r['converged'] and r['residual'] <= 1e-8
+            u = s.nodes('brain')['u']
+            if rev == 1:
+                assert not r['factorBytes']
+                reference.append((u.copy(), r['contactForces']))
+                continue
+            assert r['factorLaunches'] and r['factorBytes'] and not r['factorWaits']
+            assert r['trueResidual'] <= 1e-8
+            np.testing.assert_allclose(u, reference[i][0], rtol=0., atol=1e-6)
+            np.testing.assert_allclose(r['contactForces'], reference[i][1], rtol=0., atol=1e-6)
+            if workers == 1:
+                expected.append(w.snapshot())
+            else:
+                assert w.snapshot() == expected[i]

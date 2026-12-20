@@ -2281,6 +2281,7 @@ struct Soft::Impl {
                         rk.piece = e.piece;
                         for (int k = 0; k < 8; ++k) rk.w[k] = e.w[k];
                         rk.k = row.stiffness;
+                        rk.row = static_cast<std::int32_t>(c);
                         rk.directional = true;
                         rk.n[0] = row.normal.x; rk.n[1] = row.normal.y; rk.n[2] = row.normal.z;
                         ranks.push_back(rk);
@@ -2329,6 +2330,14 @@ struct Soft::Impl {
                     if (!supported[c] && !carried[c] && anchored[c] && nodes.size() <= 64 &&
                         std::all_of(nodes.begin(), nodes.end(), [&](auto n) { return R.nodeMassKg[n] == 0.; }))
                         values.floating.push_back(&nodes);
+                }
+                // S15 measured the crossover on the thin sheet. Fix the
+                // threshold in the revision so that replay never reads a clock.
+                if (params.solverRevision == 4 && !impact && !trial && !statics && !R.contacts.empty() &&
+                    N <= 400 && values.floating.empty()) {
+                    values.synchronous = true;
+                    values.advance = !round;
+                    values.stats = &rep.factor;
                 }
                 if (useDual) {
                     // Freeze only bilateral terms. Pressure is eliminated in
@@ -3341,9 +3350,9 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
                       const std::vector<std::uint16_t>& declared) {
     (void)labels;
     if (soft.contactRevision != 1 && soft.contactRevision != 4) invalid("contact revision");
-    if (soft.solverRevision < 1 || soft.solverRevision > 3) invalid("solver revision");
+    if (soft.solverRevision < 1 || soft.solverRevision > 4) invalid("solver revision");
     if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
-        invalid("solver revision 2 is declared for the linear law only");
+        invalid("solver revisions 2 to 4 require the linear law");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
     for (std::size_t r = 0; r < soft.regions.size(); ++r) {
         const auto& g = soft.regions[r];
@@ -3587,7 +3596,7 @@ const SoftRegionInput& Soft::region_input(int region) const { return *region_at(
 void Soft::set_parameters(const SoftParameters& p) {
     if (p.lawRevision < 1 || p.lawRevision > 4) invalid("law revision");
     if (p.contactRevision != 1 && p.contactRevision != 4) invalid("contact revision");
-    if (p.solverRevision < 1 || p.solverRevision > 3 || (nonlinear_ && p.solverRevision != 1)) invalid("solver revision");
+    if (p.solverRevision < 1 || p.solverRevision > 4 || (nonlinear_ && p.solverRevision != 1)) invalid("solver revision");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
@@ -4657,11 +4666,11 @@ void Soft::load(Reader& r, std::uint32_t version) {
         (version >= 10 && (params.lawRevision < (nonlinear_ || version >= 12 ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
     params.solverRevision = version >= 12 ? r.u32() : 1;
-    if (version == 14 ? (nonlinear_ || params.solverRevision != 3) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
+    if (version >= 14 ? (nonlinear_ || params.solverRevision != (version == 14 ? 3u : 4u)) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
                      : params.solverRevision != 1 && (nonlinear_ || params.solverRevision != 2))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");
     params.contactRevision = version >= 13 ? r.u32() : 1;
-    if (version >= 13 && params.contactRevision != 4 && !(version == 14 && params.contactRevision == 1))
+    if (version >= 13 && params.contactRevision != 4 && !(version >= 14 && params.contactRevision == 1))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft contact revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());

@@ -38,6 +38,7 @@ public:
     std::size_t bytes = 0;
     double ms = 0.;
     explicit Factor(const Matrix& a);
+    explicit Factor(const MatrixView& a, const std::atomic<bool>* cancelled = nullptr);
     bool valid() const { return !panels.empty(); }
     void sweep(std::vector<double>& out, bool reverse) const;
     void forward_columns(std::vector<double>& z, int n) const;
