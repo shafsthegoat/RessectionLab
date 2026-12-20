@@ -99,6 +99,7 @@ TickResult World::tick(const StageObserver& completed) {
     result.simSeconds = clock_.seconds();
     result.outcomes = std::move(pending_.outcomes);
     result.events = std::move(pending_.events);
+    result.holdEnds = std::move(pending_.holdEnds);
     pending_ = HandsOutput();
     return result;
 }
@@ -109,6 +110,7 @@ TickResult World::flush() {
     result.simSeconds = clock_.seconds();
     result.outcomes = std::move(pending_.outcomes);
     result.events = std::move(pending_.events);
+    result.holdEnds = std::move(pending_.holdEnds);
     pending_ = HandsOutput();
     return result;
 }

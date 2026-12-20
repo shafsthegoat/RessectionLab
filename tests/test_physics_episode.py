@@ -802,7 +802,7 @@ def test_the_pose_carries_a_bit_for_an_instrument_a_hand_left_in_the_field():
 
 
 def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_left_instrument_has_its_own():
-    """``_Publication._pose`` maps the frame's hands to the slot bits: held (8) for a placed or suction hold, grip (4) for jaws,
+    """``_Publication._pose`` maps the frame's hands to the slot bits: held (8) for all holds, additionally grip (4) for jaws,
     placed (64) for an instrument a hand left in the field."""
     frames = []
     owner = SimpleNamespace(episode_id='e', _measure_latency=False, clock=time.perf_counter)
@@ -827,7 +827,7 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
 
     slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right', 'jaw')])
     assert slots['left']['held'] and not slots['left']['grip'] and not slots['left']['placed']
-    assert slots['right']['grip'] and not slots['right']['held']
+    assert slots['right']['grip'] and slots['right']['held']
     slots = pose_bits([hand('left', 'suction', 'frazier_suction'), hand('right')])
     assert slots['left']['held'] and not slots['right']['held']
     tool = {'id': 1, 'attached': False, 'owner': 'left', 'instrument': 'brain_retractor'}

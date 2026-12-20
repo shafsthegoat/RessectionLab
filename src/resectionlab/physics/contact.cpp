@@ -297,7 +297,8 @@ const std::vector<Contact::RowSource>& Contact::row_sources(int region) const {
 }
 
 void Contact::save(Writer& w) const {
-    if (factorSolver_) w.u32(3);
+    if (recover_) w.boolean(factorSolver_);
+    else if (factorSolver_) w.u32(3);
     if (version() >= 3) w.u32(params_.lawRevision);
     if (version() >= 4) w.u32(params_.surfaceRevision);
     w.f64(params_.stiffToleranceMm);
@@ -339,8 +340,9 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
-    factorSolver_ = version == 5;
-    if (factorSolver_ && r.u32() != 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact solver");
+    recover_ = version >= 6;
+    factorSolver_ = recover_ ? r.boolean() : version == 5;
+    if (version == 5 && r.u32() != 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact solver");
     p.lawRevision = version >= 3 ? r.u32() : 1;
     if (version >= 4) p.surfaceRevision = r.u32();
     if ((version == 3 && (p.lawRevision < 2 || p.lawRevision > 3)) ||
@@ -1467,6 +1469,17 @@ void Contact::after_hands(World& world, double dt) {
             target.position = command.position + d * (a - cc);
         }
         const Pose from = c.actual;
+        // Contact archive 6. Unload a deflected spring at finite hand speed, even when
+        // there is no longer a goal. A fresh command may still travel its steered step.
+        if (recover_ && (norm(c.offset) > 0. || c.offsetAngle > 0.)) {
+            const double travel = norm(target.position - from.position);
+            const double step = std::min(STEER_MAX_SPEED_MM_PER_S * dt,
+                std::max(2. * dt, norm(command.position - (from.position + c.offset))));
+            if (travel > step) target.position = from.position + (target.position - from.position) * (step / travel);
+            if (c.offsetAngle > 0.)
+                target.quaternion = turn_toward(from.quaternion, target.quaternion,
+                                                 STEER_MAX_ANGULAR_DEG_PER_S * M_PI / 180. * dt).q;
+        }
         c.force = c.torque = c.offset = Vec3{};
         c.offsetAngle = 0.;
         c.contact = c.limited = c.stiff = c.soft = c.tool = c.budgetHit = false;

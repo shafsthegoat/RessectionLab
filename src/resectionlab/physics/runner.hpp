@@ -93,6 +93,7 @@ struct Frame {
     std::vector<PlacedView> placed;
     std::vector<Outcome> outcomes;
     std::vector<GoalEvent> events;
+    std::vector<HoldEnd> holdEnds;
     std::int64_t lastAppliedInputSeq = 0;
     double tickMs = 0.;           // the whole tick: commands are outside, the world tick and its publication inside
     std::int64_t behindTicks = 0;

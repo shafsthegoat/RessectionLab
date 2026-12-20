@@ -1188,7 +1188,7 @@ class _Publication:
             slots[hand['slot']] = {'instrument': hand['instrument'], 'position': hand['position'],
                                    'quaternion': hand['quaternion'], 'active': hand['active'],
                                    'inserted': hand['inserted'], 'grip': hand.get('holding') == 'jaw'}
-            if hand.get('holding') in ('placed', 'suction'):
+            if hand.get('holding') in ('placed', 'suction', 'jaw'):
                 holds[hand['slot']] = hand['holding']
         for tool in frame.get('placed') or ():
             # An instrument left in the field by this hand (the hand changed tool, or let go of it): the hand's own
@@ -1332,6 +1332,9 @@ class _Publication:
                     effects.append({'inputSeq': python_seq, 'slot': slot, 'status': 'accepted',
                                     'noEffectReason': 'NO_GOAL_TO_CANCEL', 'setSeq': None})
         self._effects(revision, effects)
+        for ending in frame.get('holdEnds', ()):
+            self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'holdEnded',
+                       'version': 1, 'revision': frame['revision'], **ending})
         for event in frame['goalEvents']:
             ended_by = event['endSeq'] if event['status'] == 'cancelled' and event['endSeq'] is not None \
                 else event['inputSeq']

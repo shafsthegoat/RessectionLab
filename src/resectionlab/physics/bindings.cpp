@@ -25,6 +25,7 @@
 #include "runner.hpp"
 
 namespace py = pybind11;
+using namespace pybind11::literals;
 using namespace resectionlab::physics;
 
 namespace {
@@ -415,6 +416,10 @@ py::object frame_dict(const std::shared_ptr<const Frame>& f) {
     for (const auto& o : f->outcomes) outcomes.append(outcome_dict(o));
     for (const auto& e : f->events) events.append(event_dict(e));
     d["outcomes"] = outcomes;
+    py::list ended;
+    for (const auto& e : f->holdEnds)
+        ended.append(py::dict("slot"_a=e.slot, "hold"_a=e.kind, "instrument"_a=e.instrument, "reason"_a=e.reason));
+    d["holdEnds"] = ended;
     d["goalEvents"] = events;
     d["lastAppliedInputSeq"] = f->lastAppliedInputSeq;
     d["tickMs"] = f->tickMs;
@@ -433,6 +438,10 @@ py::dict tick_dict(const TickResult& r) {
     for (const auto& o : r.outcomes) outcomes.append(outcome_dict(o));
     for (const auto& e : r.events) events.append(event_dict(e));
     d["outcomes"] = outcomes;
+    py::list ended;
+    for (const auto& e : r.holdEnds)
+        ended.append(py::dict("slot"_a=e.slot, "hold"_a=e.kind, "instrument"_a=e.instrument, "reason"_a=e.reason));
+    d["holdEnds"] = ended;
     d["goalEvents"] = events;
     return d;
 }

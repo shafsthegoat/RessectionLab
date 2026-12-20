@@ -173,9 +173,14 @@ struct GoalEvent {
     std::int64_t inputSeq = -1, endSeq = -1;
 };
 
+struct HoldEnd {
+    std::string slot, kind, instrument, reason;
+};
+
 struct HandsOutput {
     std::vector<Outcome> outcomes;
     std::vector<GoalEvent> events;
+    std::vector<HoldEnd> holdEnds;
 };
 
 struct SteerIntent {

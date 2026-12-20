@@ -65,6 +65,7 @@ struct TickResult {
     double simSeconds = 0.;
     std::vector<Outcome> outcomes;
     std::vector<GoalEvent> events;
+    std::vector<HoldEnd> holdEnds;
 };
 
 class World {

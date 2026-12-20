@@ -202,8 +202,10 @@ std::string Grasp::close(World& world, int slot, double previous) {
     return {};
 }
 
-void Grasp::release(World& world, int slot, const std::string& reason) {
+void Grasp::release(World& world, int slot, const std::string& reason, const char* ending) {
     auto& g = grips_[slot];
+    if (g.holding()) world.pending().holdEnds.push_back({slot_name(slot), g.kind, g.instrument,
+                                                        reason.empty() ? ending : reason});
     if (g.body) {
         auto& rigid = *world.find<Rigid>();
         if (rigid.bodies().count(g.body)) rigid.set_gripped(g.body, false);
@@ -275,7 +277,7 @@ bool Grasp::pick_up(World& world, int slot) {
 // Exchange runs between ticks, including when the runner next publishes a paused control frame.
 void Grasp::exchanged(World& world, int slot) {
     auto& h = world.hands().hand[slot];
-    release(world, slot, {});
+    release(world, slot, {}, "INSTRUMENT_CHANGED");
     for (auto& p : placed_) if (p.attached && p.owner == slot) {
         p.attached = false;
         h.inserted = false;
@@ -310,9 +312,13 @@ void Grasp::prepare_contact(World& world, double dt) {
         }
         if (o && o->operation == "release") {
             if (it->attached) h.inserted = h.active = false;
+            world.pending().holdEnds.push_back({slot_name(slot), "placed", it->instrument,
+                                                o->operation == "release" ? "RELEASED" : "PICKED_UP"});
             placed_.erase(it);
         } else if (o && (o->operation == "move" || o->operation == "place" || o->operation == "withdraw" ||
                          o->operation == "grasp" || (o->operation == "apply" && o->movedMm > 0.))) {
+            world.pending().holdEnds.push_back({slot_name(slot), "placed", it->instrument,
+                                                o->operation == "release" ? "RELEASED" : "PICKED_UP"});
             placed_.erase(it);
         } else {
             h.position = it->pose.position;
@@ -423,7 +429,7 @@ std::string Grasp::extract(World& world, int slot, Outcome& outcome) {
     if (std::none_of(negative.begin(), negative.end(), [](bool x){ return x; }) &&
         std::none_of(positive.begin(), positive.end(), [](bool x){ return x; })) return "INSIDE_EXTERIOR";
     const auto body = g.body;
-    release(world, slot, {});
+    release(world, slot, {}, "EXTRACTED");
     if (body) rigid.remove(body);
     const auto empty = grid.emptied().size();
     for (const auto& [label, count] : grid.clear_cells(edits)) {
@@ -440,7 +446,7 @@ void Grasp::suction(World& world, int slot) {
     auto& g = grips_[slot];
     if (!shape.suctionMouth || !hand.inserted || attached(slot) || !hand.active ||
         std::none_of(shape.parts.begin(), shape.parts.end(), [](const auto& p){ return tool_flag(p.form) == ToolFlag::Suction; })) {
-        if (g.kind == "suction" || g.reason == "MOUTH_UNSEALED" || g.reason == "SEAL_BROKEN") release(world, slot, {});
+        if (g.kind == "suction" || g.reason == "MOUTH_UNSEALED" || g.reason == "SEAL_BROKEN") release(world, slot, {}, "SUCTION_OFF");
         return;
     }
     const double aspiration = std::min(1., number(hand.parameters, "aspiration", 0.));
@@ -451,7 +457,7 @@ void Grasp::suction(World& world, int slot) {
     const double a = mouth.innerRadius, area = M_PI*a*a;
     const double limit = .001*number(params, "maxVacuumKPa", 40.)*aspiration*area;
     if (limit <= 0.) {
-        release(world, slot, {});
+        release(world, slot, {}, "SUCTION_OFF");
         return;
     }
     if (g.kind == "suction") {
@@ -670,7 +676,8 @@ void Grasp::after_hands(World& world, double dt) {
         if (revision_ >= 5 && o && o->operation == "apply" && deploy(world,slot,*o)) continue;
         if (g.holding() && (!h.inserted || h.instrument != g.instrument ||
                             (g.kind == "jaw" && aperture > g.thickness)))
-            release(world, slot, {});
+            release(world, slot, {}, !h.inserted ? "TOOL_NOT_INSERTED" :
+                    h.instrument != g.instrument ? "INSTRUMENT_CHANGED" : "JAWS_OPENED");
         if (o && o->operation == "release") {
             if (g.kind == "suction") h.active = false;
             release(world, slot, {});

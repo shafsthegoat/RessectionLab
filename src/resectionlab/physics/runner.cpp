@@ -334,6 +334,7 @@ void Runner::run_tick() {
     tools_of(*world_, *frame);
     frame->outcomes = std::move(result.outcomes);
     frame->events = std::move(result.events);
+    frame->holdEnds = std::move(result.holdEnds);
     frame->lastAppliedInputSeq = last_applied_;
     frame->tickMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     if (real_time_) {
@@ -376,6 +377,7 @@ void Runner::publish_control() {
     tools_of(*world_, *frame);
     frame->outcomes = std::move(flushed.outcomes);
     frame->events = std::move(flushed.events);
+    frame->holdEnds = std::move(flushed.holdEnds);
     frame->lastAppliedInputSeq = last_applied_;
     frame->tickStartWall = frame->tickEndWall = since_start(clock::now());
     frame->paused = paused_;
@@ -391,6 +393,7 @@ void Runner::publish(std::shared_ptr<Frame> frame) {
         // stream a slow reader gets still holds every event once (a frame itself is only ever the newest state).
         if (frame_ && frame_->serial > delivered_) {
             frame->outcomes.insert(frame->outcomes.begin(), frame_->outcomes.begin(), frame_->outcomes.end());
+            frame->holdEnds.insert(frame->holdEnds.begin(), frame_->holdEnds.begin(), frame_->holdEnds.end());
             frame->events.insert(frame->events.begin(), frame_->events.begin(), frame_->events.end());
         }
         frame_ = std::move(frame);

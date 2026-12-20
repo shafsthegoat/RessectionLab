@@ -62,6 +62,12 @@ Each 112-byte slot still starts at payload offset `88 + slotIndex * 112`. The ne
 
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
 
+Native POSE sets held (8) for jaw, placed and suction holds. Jaw also sets grip (4).
+A native `holdEnded` event (version 1) carries `slot`, `hold`, `instrument`, `reason`
+and the delivering frame's `revision`. It needs no goal. A slow reader gets
+every ending in order, including an exchange while paused. A placed tool
+left with its arm still holds until released or picked up.
+
 ### Input effect evidence
 
 When `started.inputEffects` is true, the same ordered JSON lane also carries

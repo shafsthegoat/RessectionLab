@@ -101,7 +101,8 @@ def test_air_and_open_jaws():
         result = w.tick()
     assert grasp(w)['holding']
     assert result['goalEvents'][0]['status'] == 'done'
-    goal(w, 'activate', parameters={'jawOpeningMm': 4.})
+    result = goal(w, 'activate', parameters={'jawOpeningMm': 4.})
+    assert result['holdEnds'][0]['reason'] == 'JAWS_OPENED'
     assert not grasp(w)['holding']
 
 
@@ -271,6 +272,7 @@ def test_limits(mode):
     else:
         predicted, measured, reason = cap, abs(g['reactionN'][0]), 'CLAMP_FORCE_LIMIT'
     print(f'{mode} predicted {predicted:.8f} N measured {measured:.8f} N strain {g["tensileStrain"]:.6f}')
+    assert result['holdEnds'][0]['reason'] == reason
     assert g['reason'] == result['outcomes'][0]['reasonCode'] == reason
     assert not g['holding'] and measured == pytest.approx(predicted, rel=.1)
 
@@ -383,6 +385,7 @@ def test_suction_pressure_times_exact_lumen_area():
             assert w.soft.displacement_at('block', CENTRE[None])[0, 2] > .1
     measured = np.linalg.norm(g['reactionN'])
     print(f'seal predicted {expected:.8f} N measured {measured:.8f} N stiffness ratio {g["flatPunchRatio"]:.5f}')
+    assert result['holdEnds'][0]['reason'] == 'SEAL_BROKEN'
     assert g['reason'] == result['outcomes'][0]['reasonCode'] == 'SEAL_BROKEN'
     assert measured == pytest.approx(expected, rel=.05)
     w.tick()
@@ -545,7 +548,7 @@ def test_runner_pause_exchange_frames_pose_bits_replay_and_reset():
     pub._report(frame)
     packet, = packets
     slots = stream.decode_pose(packet[stream.parse_header(packet)[1]:])['slots']
-    assert slots['left']['held'] and slots['right']['grip']
+    assert slots['left']['held'] and slots['right']['grip'] and slots['right']['held']
     effects = next(e['effects'] for e in events if e['kind'] == 'inputEffects')
     assert [e['holding'] for e in effects] == ['placed', 'jaw']
     assert all(e['toolStateChanged'] for e in effects)
@@ -564,6 +567,11 @@ def test_runner_pause_exchange_frames_pose_bits_replay_and_reset():
     r.step(2)
     assert r.frame()['placed'][0]['attached']
     assert r.frame()['hands'][1]['holding'] == 'jaw'
+    post('exchange', 'right', instrument='probe')
+    r.step(3)
+    pub._report(r.frame())
+    ended, = [e for e in events if e['kind'] == 'holdEnded']
+    assert ended['slot'] == 'right' and ended['version'] == 1 and ended['reason'] == 'INSTRUMENT_CHANGED'
     replay = native.Runner(scene, initial, 40., False, baseline)
     for revision, seq, command in r.command_log():
         replay.step(revision - replay.revision)
@@ -635,14 +643,8 @@ def test_stroke_places_at_target_and_exchange_before_snapshot_is_persistent():
     assert not w.grasp.placed()
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'H1 hold persistence: a jaw grasp is torn by the contact release of its own tool. The left forceps is held 1.75 mm '
-    'short of its command by tool-to-tool contact with the parked right CUSA (Contact c.tool, offsetMm); when the right '
-    'tool moves away the offset is removed within one tick, tool_pose() steps 1.75 mm, constrain() moves every spring '
-    'target with it, the held elements strain to 0.37 (> tensileTearStrain 0.34) and after_families() releases with '
-    'GRIP_TEAR. With no goal on the left hand the reason is published nowhere (physics_episode reports gripReason only '
-    'on a goal outcome row), so the user sees the hold vanish.'))
-def test_forceps_grasp_survives_the_other_tool_moving_away_to_a_second_site():
+@pytest.mark.parametrize('stroke', [False, True])
+def test_forceps_grasp_survives_the_other_tool_moving_away_to_a_second_site(stroke):
     """The A -> B -> A rule on the prepared start: a loaded forceps grasp at A is kept while the other hand's CUSA
     leaves A for a site B 9 mm away, unless a declared physical release is published."""
     w, point, outward, side, q = prepared()
@@ -662,7 +664,25 @@ def test_forceps_grasp_survives_the_other_tool_moving_away_to_a_second_site():
     cell_b, sub_b, _ = w.grid.nearest(point - 9.*side + outward, 6., ['soft_tissue'])
     b = np.asarray(w.grid.sample_centre(cell_b, sub_b))
     move(w, 'right', b + .3*outward, speed=15., q=q)
-    for _ in range(60):
-        w.tick()
+    last = np.array(w.hands()[0]['position'])
+    for tick in range(400):
+        if stroke and tick == 200:
+            w.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=(-4.*outward).tolist(), apply=True))
+        report = w.tick()
+        position = np.array(w.hands()[0]['position'])
+        assert np.linalg.norm(position - last) <= .05 + 1e-8
+        last = position
         now = w.grasp.hand('left')
-        assert now['holding'] and now['samples'] == samples, (now['reason'], now['samples'])
+        assert now['holding'] and now['samples'] == samples, (tick, now['reason'], report['holdEnds'])
+
+
+def test_place_cannot_teleport_a_hold_and_exchange_reports_its_end():
+    w = block(coupon(jaws(), paddle(1.)))
+    goal(w, 'grasp')
+    assert grasp(w)['holding']
+    result = goal(w, 'place', pose=pose(CENTRE + [10, 0, 0]))
+    assert result['outcomes'][0]['reasonCode'] == 'MOVE_HELD_TOOL'
+    assert grasp(w)['holding']
+    result = goal(w, 'exchange', instrument='blade')
+    assert result['holdEnds'] == [dict(slot='right', hold='jaw', instrument='pair', reason='INSTRUMENT_CHANGED')]
+    assert not w.tick()['holdEnds']

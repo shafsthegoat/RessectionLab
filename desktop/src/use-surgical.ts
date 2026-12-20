@@ -1168,7 +1168,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // The engine process exiting is its own fault, shown at once: the session it held is gone.
   useEffect(()=>{
     if(!api?.onEvent)return;
-    return api.onEvent(event=>{if((event as unknown as {event?:string}).event==='engineStopped'&&current.current.sandbox!==false)setFault({kind:'engine',message:sandboxEngineStopped});});
+    return api.onEvent(event=>{
+      if(current.current.sandbox===false)return;
+      const {id,event:kind,live}=event as unknown as {id?:string;event?:string;live?:Record<string,unknown>};
+      if(kind==='engineStopped')setFault({kind:'engine',message:sandboxEngineStopped});
+      if(kind==='live'&&id===episode.current?.run.id&&live?.kind==='holdEnded'&&live.version===1&&
+        (live.slot==='left'||live.slot==='right')&&typeof live.reason==='string'){
+        const text=`Hold ended · ${plainReason(live.reason)}.`;
+        if(handNotes.current.take(live.slot,{text,tone:'none'},performance.now()))setNotesVersion(n=>n+1);
+      }
+    });
   },[api]);
   /** Retry the step that stopped the session. */
   async function retrySandbox(){

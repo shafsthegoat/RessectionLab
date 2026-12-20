@@ -416,6 +416,9 @@ export function holdingText(_tool: string | undefined, keys: HandKeys, live: {gr
 
 // --- the engine's words, plain -------------------------------------------------------------------------------------------
 const reasonWords: Record<string, string> = {
+  GRIP_TEAR: 'the held tissue tore', GRIP_SLIP: 'the grip slipped', SEAL_BROKEN: 'the suction seal broke',
+  GRIPPED_MATERIAL_LOST: 'the held material separated', CLAMP_FORCE_LIMIT: 'the load exceeded the clamp force',
+  MOVE_HELD_TOOL: 'steer the tool while holding tissue', JAWS_OPENED: 'the jaws opened', SUCTION_OFF: 'suction stopped',
   EPISODE_PAUSED: 'the session is paused', NO_TISSUE_IN_CUTTING_REGION: 'no tissue in the cutting region',
   BELOW_CUTTING_LOAD: 'the tool did not press hard enough to cut this tissue',
   CUTTING_CAPACITY_BELOW_SUB_SAMPLE: 'the cut was below the smallest removable amount',

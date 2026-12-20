@@ -1,6 +1,7 @@
 #include "hands.hpp"
 
 #include "grasp.hpp"
+#include "contact.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -594,7 +595,15 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
                          [](const auto& p){ return p.first == "jawOpeningMm"; }))
             control.parameters.emplace_back("jawOpeningMm", control.operation == "grasp" ?
                                              shape.minAperture : shape.defaultAperture);
-        Outcome o = apply_free(h, slot, control, scene.material() != nullptr);
+        Outcome o;
+        const auto* grasp = world.find<Grasp>();
+        if (control.operation == "place" && grasp && (grasp->hand(slot).holding() || grasp->attached(slot))
+            && world.find<Contact>()->version() >= 6) {
+            o.slot = slot_name(slot);
+            o.operation = control.operation;
+            o.status = "refused";
+            o.reasonCode = "MOVE_HELD_TOOL";
+        } else o = apply_free(h, slot, control, scene.material() != nullptr);
         o.inputSeq = h.goal ? h.goal->inputSeq : -1;
         if (o.status == "refused") {
             h.goal->finish(GoalStatus::Refused, o.reasonCode);

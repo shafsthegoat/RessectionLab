@@ -83,7 +83,7 @@ private:
     std::vector<PlacedClamp> clamps_;
     void close_devices(World&);
     bool deploy(World&, int slot, Outcome&);
-    void release(World&, int slot, const std::string& reason);
+    void release(World&, int slot, const std::string& reason, const char* ending = "RELEASED");
     std::string close(World&, int slot, double previous);
     void suction(World&, int slot);
     void constrain(World&, int slot, double dt);
