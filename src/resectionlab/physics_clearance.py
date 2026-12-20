@@ -328,8 +328,9 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
 #   the centroid of the occupied samples to the point, so a cut cavity's wall faces the cavity); an instrument left or held in the field is a surface
 #   too (the normal is from its axis through the point);
 # * the tool comes in along an axis toward the tissue, tried in the order of its cost, ``TILT_COST_MM_PER_DEG`` per degree from the surface normal: the
-#   normal itself (the rule when no registered site is near), cones of ``TILTS_DEG`` about it, and the corridor's own axis (the existing rule for the
-#   registered sites) with cones about it (a wall is approached along the corridor, leaning to its free side). An axis must face the surface
+#   normal itself (the rule when no registered site is near), cones of ``TILTS_DEG`` about it, the corridor's own axis (the existing rule for the
+#   registered sites) with cones about it (a wall is approached along the corridor, leaning to its free side), and then every other direction that faces
+#   the surface within ``OPEN_MAX_DEG`` of its normal (the bore a cut leaves runs along the tool that made it). An axis must face the surface
 #   (``FACING_MIN``): no way comes through it;
 # * a way is clear when, from the stand-off back ``SWEEP_BACK_MM``, no pose keeps less than ``CLEARANCE_MARGIN_MM`` from another tool or reaches more than
 #   ``ROUTE_PENETRATION_MM`` into any occupied sample of the world (the shaft passing through bone, dura, brain or the scalp is named by its region).
@@ -343,6 +344,10 @@ INSTRUMENT_SURFACE_MM = 1.2
 # An axis toward the tissue faces a surface when its component along the inward normal is at least this (sin 6 degrees): a way along the surface does not.
 FACING_MIN = .1
 SUB_SAMPLES = 4
+# The second tier of approach axes: this many equal-area samples of the cap within OPEN_MAX_DEG of the normal axis, those at least OPEN_SEPARATION_DEG from every axis tried.
+OPEN_DIRECTIONS = 160
+OPEN_MAX_DEG = 80.
+OPEN_SEPARATION_DEG = 6.
 
 
 def _occupied_centres(grid, geometry, solid):
@@ -405,6 +410,16 @@ def _thin_layer_normal(centres, away, outward):
     axis = vectors[:, 0]
     reference = away if outward is None or float(np.linalg.norm(outward)) < 1e-9 else outward
     return axis if float(axis @ reference) >= 0. else -axis
+
+
+def sites_on_the_pointed_surface(point, candidates, outward):
+    """The registered sites that are the surface the pointer is on. A registered site lies on the pointed surface when it is at the pointed place's height along
+    the corridor to within the first probe of ``surface_at`` (``SURFACE_RADII_MM[0]``, the scale at which a surface is resolved); a site farther up the corridor is
+    another surface: the pial site above the floor of a cut (``_nearness`` ranks it nearest across the corridor), or the cortex below the bone or dura rim the
+    pointer is on. For those the pointed place is taken itself (``choose_surface``). Reach across the corridor is the registered search's own and is unchanged."""
+    axis = _unit(outward)
+    point = np.asarray(point, float)
+    return [c for c in candidates if abs(float(np.dot(np.asarray(c['site'], float) - point, axis))) <= SURFACE_RADII_MM[0]]
 
 
 def surface_at(scene_geometry, world, slot, point, others, outward=None):
@@ -508,6 +523,20 @@ def surface_axes(normal, outward=None):
                 continue
             seen.append(axis)
             out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), name))
+    # Then every other direction that faces the surface, over the facing hemisphere (a cut leaves a bore that runs along the tool that made it, which need not be
+    # near the normal or the corridor axis): the world decides which of them is clear.
+    golden = math.pi * (3. - math.sqrt(5.))
+    e1 = _unit(np.cross(n, [0., 0., 1.]) if abs(n[2]) < .95 else np.cross(n, [1., 0., 0.]))
+    e2 = np.cross(n, e1)
+    for i in range(OPEN_DIRECTIONS):
+        # equal-area samples of the cap within ``OPEN_MAX_DEG`` of the normal axis
+        cosine = 1. - (1. - math.cos(math.radians(OPEN_MAX_DEG))) * (i + .5) / OPEN_DIRECTIONS
+        sine, azimuth = math.sqrt(max(0., 1. - cosine * cosine)), i * golden
+        axis = _unit(-n * cosine + sine * (math.cos(azimuth) * e1 + math.sin(azimuth) * e2))
+        if float(np.dot(axis, n)) > -FACING_MIN or any(float(np.dot(axis, other)) > math.cos(math.radians(OPEN_SEPARATION_DEG)) for other in seen):
+            continue
+        seen.append(axis)
+        out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), 'open direction'))
     return sorted(out, key=lambda item: item[1])
 
 
@@ -551,12 +580,11 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
                     'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind']}
     if best is not None:
         return best, tried, None
-    reach = max(TILTS_DEG)
+    reach = max(t['tiltDeg'] for t in tried)
     named = ', '.join(f'{name} ({count} of {len(tried)} ways)' for name, count in sorted(blockers.items(), key=lambda kv: -kv[1]) if name)
     if not tried:
         return None, tried, f'no way toward {surface["label"]} faces it: every axis lies along its surface or through it'
-    return None, tried, (f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal or of the '
-                         f'corridor axis; in the way: {named or "something"}')
+    return None, tried, (f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; in the way: {named or "something"}')
 
 
 # A held advance is 5 mm/s. Look ahead through one working stroke, including the stand-off.

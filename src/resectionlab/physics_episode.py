@@ -1546,7 +1546,14 @@ class _Publication:
         with self.view_lock:
             world = self._restored_view_world()
             restored = time.perf_counter()
-            chosen, tried, why = physics_clearance.choose_site(self.scene, world, slot, found, np.asarray(point, float),
+            # A registered site above or below the pointed place along the corridor is another surface (the pial site above a cavity floor, the cortex under a
+            # bone or dura rim): the pointed place is asked instead.
+            near = physics_clearance.sites_on_the_pointed_surface(point, found, outward) if found else found
+            if found and not near:
+                return {'status': 'refused', 'code': 'SITE_ON_ANOTHER_SURFACE',
+                        'reason': 'the registered sites near that point are on another surface of the corridor',
+                        'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1), 'checked': 0}}
+            chosen, tried, why = physics_clearance.choose_site(self.scene, world, slot, near, np.asarray(point, float),
                                                                np.asarray(outward, float), roll)
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
                  'checked': len(tried)}

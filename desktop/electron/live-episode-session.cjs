@@ -1489,6 +1489,132 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
   return out;
 }
 
+// --sandbox --bring-check intact|exposed: Bring (F, the app's own control) to places the pointer is on that are not registered pial sites (unit W1).
+// intact: the right hand's scalpel to the scalp under the pointer at three places. exposed: the CUSA cuts a short cavity, is withdrawn, and the
+// left hand's suction is brought to the cavity floor under the pointer. Each Bring is timed from the key to the end of the card's progress line, the tip's
+// distance to the pointed surface point is read from the accepted poses, and a still is taken.
+async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) {
+  const out = {world, steps: [], stills: [], brings: [], size, error: null};
+  const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
+    windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1], ...(down && keyCodes[code][0].length === 1 ? {text: keyCodes[code][0]} : {})});
+  const holdKey = async (code, ms) => { await keyTo(code, true); await delay(ms); await keyTo(code, false); };
+  const mouse = (type, x, y) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: 0, clickCount: 0});
+  const now = () => js('performance.now()');
+  const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,text:s.querySelector('.sandbox-status')?.textContent??''}:null})()`);
+  const episode = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;const n=r.poses.newest;return {id:r.id,paused:r.paused,newest:n?{right:n.slots.right,left:n.slots.left}:null}})()`);
+  const pose = async slot => (await episode())?.newest?.[slot];
+  const cap = slot => slot[0].toUpperCase() + slot.slice(1) + ' hand';
+  const text = label => js(`(()=>{const e=document.querySelector('[aria-label=${q(label)}]');return e?e.textContent.trim():null})()`);
+  const progress = slot => text(cap(slot) + ' progress');
+  const stopped = slot => text(cap(slot) + ' tool change stopped');
+  const effect = slot => text(cap(slot) + ' last effect');
+  const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
+  const selectHand = async slot => {
+    if ((await selectedHand()) === slot + ' hand') return;
+    await keyTo('Tab', true); await keyTo('Tab', false);
+    await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 10000);
+  };
+  const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,reason:g.reason??null,at:Math.round(g.at)}))`);
+  const events = from => js(`(window.__episodeHarness.bring??[]).slice(${from}).map(e=>({...e,at:Math.round(e.at)}))`);
+  const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
+  const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {left:r.left,top:r.top,w:r.width,h:r.height}})()`);
+  const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
+    const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
+    const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
+    return {position:pr.position,forward:f,up:u,right:r,fov:pr.verticalFovDeg,rect:[rect.left,rect.top,rect.right,rect.bottom]}})()`);
+  const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const still = async name => { const row = await shot(name); out.stills.push(row); return row; };
+  const step = (name, row) => { out.steps.push({name, ...row}); log('bring-check', name, JSON.stringify(row).slice(0, 360)); return row; };
+  const pixelOf = (cam, point) => {
+    const rel = point.map((v, i) => v - cam.position[i]), dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0), depth = dot(rel, cam.forward);
+    const scale = ((cam.rect[3] - cam.rect[1]) / 2) / Math.tan(cam.fov * Math.PI / 360) / depth;
+    return {x: (cam.rect[0] + cam.rect[2]) / 2 + dot(rel, cam.right) * scale, y: (cam.rect[1] + cam.rect[3]) / 2 - dot(rel, cam.up) * scale};
+  };
+  /** F with the pointer on pixel `px`: from the key to the card's progress line going away (the hand brought), the plan the app made, the tip at the end. */
+  const bring = async (slot, px, label) => {
+    const from = (await js('(window.__episodeHarness.bring??[]).length')), t0 = await now(), goalFrom = t0;
+    const under = await surfaceAt(Math.round(px.x), Math.round(px.y));
+    await mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(200);
+    const keyAt = await now();
+    await holdKey('KeyF', 60);
+    await delay(500);
+    let sawProgress = false;
+    await wait(async () => {
+      const p = await progress(slot);
+      if (p) { sawProgress = true; return false; }
+      return (await events(from)).some(e => e.event === 'surgical-bring-result') || (!sawProgress && (await now()) - keyAt > 3000);
+    }, label + ' brought', 60000);
+    const endAt = await now(), tip = await pose(slot), log_ = await events(from);
+    const plan = log_.find(e => e.event === 'surgical-bring-plan'), site = log_.find(e => e.event === 'surgical-episode-working-site'), result = log_.findLast(e => e.event === 'surgical-bring-result');
+    // the tool at the surface: its tip's distance to the surface point it was brought to (the stand-off is 4 mm) and how long the key to the tip at the stand-off took
+    const reached = plan?.point && tip?.position ? dist(tip.position, plan.point) : null;
+    const row = {label, slot, pointer: [Math.round(px.x), Math.round(px.y)], pointedRasMm: under, keyToEndS: (endAt - keyAt) / 1000, sawProgress,
+      source: plan?.source ?? null, surface: site?.answer?.surface ?? plan?.surface ?? null, answer: site?.answer ?? null, planPoint: plan?.point ?? null, standoff: plan?.standoff ?? null,
+      bringResult: result ? {ok: result.ok, message: result.message, reachedMm: result.reachedMm} : null, tip: tip ? {position: tip.position, inserted: tip.inserted, contact: tip.contact, instrument: tip.instrument} : null,
+      tipToPointMm: reached, card: {effect: await effect(slot), stopped: await stopped(slot), progress: await progress(slot)}, goals: await goalEnds(goalFrom)};
+    out.brings.push(row);
+    return row;
+  };
+  try {
+    await js(`(${installSessionRecorder.toString()})(false, ${summarizeEpisode})`);
+    await js('void(window.__episodeHarness.rightPoses=new Map())');
+    await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
+    await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
+    await delay(1500);
+    step('start', {right: await pose('right'), left: await pose('left'), ui: await ui()});
+    await still('w1-start');
+    const f = await field();
+    // Places in the pane that the app's own pick reads as surfaces at least 20 mm apart.
+    const grid = [[.5, .5], [.32, .38], [.68, .62], [.4, .72], [.64, .3], [.5, .25], [.5, .78], [.25, .6], [.75, .45]];
+    const picked = [];
+    for (const [fx, fy] of grid) {
+      const px = {x: f.left + f.w * fx, y: f.top + f.h * fy}, hit = await surfaceAt(Math.round(px.x), Math.round(px.y));
+      if (hit && picked.every(p => dist(p.hit, hit) >= 20)) picked.push({px, hit});
+      if (picked.length === 3) break;
+    }
+    step('places', {picked: picked.map(p => ({px: [Math.round(p.px.x), Math.round(p.px.y)], hit: p.hit}))});
+    if (world === 'intact') {
+      await selectHand('right');
+      for (let i = 0; i < picked.length; i++) {
+        const row = await bring('right', picked[i].px, 'scalpel to the scalp, place ' + (i + 1));
+        step('F-scalpel-' + (i + 1), row);
+        await delay(800);
+        await still('w1-intact-scalpel-' + (i + 1));
+      }
+    } else {
+      // The CUSA at its stand-off cuts a short cavity (Space applies, W feeds), is withdrawn, and the left hand's suction goes to the floor.
+      await selectHand('right');
+      const before = await pose('right');
+      // A bore the width of the CUSA does not admit the suction (the world says so), so the cutter feeds 7 mm and then rasters a pocket about 10 x 6 mm.
+      await keyTo('Space', true); await delay(300);
+      await holdKey('KeyW', 2000);
+      for (let row = 0; row < 3; row++) {
+        await holdKey(row % 2 ? 'ArrowLeft' : 'ArrowRight', 2200); await holdKey('ArrowUp', 700);
+      }
+      await keyTo('Space', false);
+      await delay(800);
+      const after = await pose('right');
+      step('cut', {before: before?.position, after: after?.position, feedMm: before?.position && after?.position ? dist(before.position, after.position) : null, effect: await effect('right')});
+      await press('Withdraw right hand');
+      await wait(async () => (await pose('right'))?.inserted === false, 'right withdrawn', 60000);
+      await delay(1000);
+      await still('w1-exposed-cavity');
+      const cam = await camera(), floor = after?.position;
+      const px = pixelOf(cam, floor);
+      await selectHand('left');
+      const row = await bring('left', px, 'suction to the cavity floor');
+      step('F-suction-floor', row);
+      await delay(800);
+      await still('w1-exposed-suction-floor');
+    }
+  } catch (error) {
+    out.error = String(error.stack ?? error); log('bring-check', 'FAILED', out.error);
+    out.debug = await js(`({goals:window.__episodeHarness.goals.map(g=>({at:Math.round(g.at),slot:g.slot,goal:g.goal,status:g.status,reason:g.reason??null})),bring:window.__episodeHarness.bring.slice(-12),now:Math.round(performance.now())})`).catch(() => null);
+  }
+  out.passed = !out.error;
+  return out;
+}
+
 async function sandboxSession(ctx) {
   const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
   const metricsLib = require('./live-render-metrics.cjs'), scenarioLib = require('./live-scenario.cjs');
@@ -2407,7 +2533,8 @@ async function sandboxSession(ctx) {
         }
         if (!trial.target) throw Error('No registered vessel was reachable near the displayed surface');
         await trayExchange('right', 'micro_scissors', remaining);
-        const brought = await bringAt('right', trial.target, remaining(7500));
+        // 12 s: a Bring from outside the field takes 8 to 10 s (it travels at the hand's 15 mm/s), and 7.5 s timed out before it arrived (W1).
+        const brought = await bringAt('right', trial.target, remaining(12000));
         trial.entry = {ok: brought.ok, stopped: brought.stopped};
         if (!brought.ok || brought.pose?.instrument !== 'micro_scissors') throw Error(brought.stopped ?? 'The scissors did not enter the field');
         // A point 1 mm behind the tip lies along the distal scissor edges.
@@ -2954,5 +3081,5 @@ async function sandboxSession(ctx) {
   return out;
 }
 
-module.exports = {summarizeEpisode,sandbox,sandboxUsability,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
+module.exports = {summarizeEpisode,sandbox,sandboxUsability,sandboxBring,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
   sessionInputRows,sessionAccounting,mixedSessionCoverage,wetTarget,nearbyVesselSamples,observeBleeding,arrowSolve,arrowFor,solve3};

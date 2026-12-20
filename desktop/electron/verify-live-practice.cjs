@@ -130,6 +130,8 @@ const mixedSession = argv.includes('--mixed-session');
 // --sandbox --usability: bring to the working point (F), the depth cue and the two-hand sentences on the production controls
 // (live-episode-session.cjs sandboxUsability); a short run with stills, not a gate block.
 const usabilityMode = argv.includes('--usability');
+// --sandbox --bring-check intact|exposed: F (Bring) to places that are not registered cortex sites, timed, with stills (live-episode-session.cjs sandboxBring).
+const bringCheck = option('--bring-check');
 const sessionRecord = argv.includes('--record');
 const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
 const cutRevisit = argv.includes('--cut-revisit');
@@ -2049,6 +2051,8 @@ app.on('browser-window-created', (_, win) => {
             persist();
           }
           report.sandboxStillsEpisode = await js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?{engine:r.log.started?.engine,meter:r.meter?.summary?.()??null}:null})()`);
+        } else if (bringCheck) {
+          report.sandboxBring = await require('./live-episode-session.cjs').sandboxBring({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], world: bringCheck});
         } else if (usabilityMode) {
           report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, until, wait, send, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), size: [width, height]});
@@ -2522,6 +2526,9 @@ app.on('browser-window-created', (_, win) => {
         report.manipulationChecks = {stillsTaken: (report.sandboxStills ?? []).length === stillsPlan.length,
           nativeEngine: report.sandboxStills?.every(r => r.native?.engine === 'native') ?? false};
         report.passed &&= report.manipulationChecks.stillsTaken;
+      } else if (sandboxMode && bringCheck) {
+        report.manipulationChecks = {bringCheckCompleted: !report.sandboxBring.error};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
       } else if (sandboxMode && usabilityMode) {
         report.manipulationChecks = {usabilityCompleted: !report.sandboxUsability.error};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
