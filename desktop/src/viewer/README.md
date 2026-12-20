@@ -1824,7 +1824,10 @@ and patch depth materials use the colour pass's lookup. The wall still does
 not cast shadows. There is no new wire format or Python-engine shader.
 
 A motion update refreshes the cached tent weights' values and uploads the
-changed span of each dirty texture row. Rest bindings, topology, materials
+changed span of each dirty texture row. If several updates arrive between
+draws, the atlas [merges pending spans](nativeRim.test.mjs) so each row
+has at most one queued upload. The byte counter counts changes for the
+current publication only. Rest bindings, topology, materials
 and buffer objects stay resident. CPU sheet and patch mirrors serve the
 indexed normal calculation and ray tests. Interior tile mirrors refresh on
 demand for picking, inspection and the liquid floor. Their version also
@@ -1899,6 +1902,12 @@ rim at the same lattice origin and extent. It invalidates them from the
 changed uncut samples, including the crease stencil. A new extent starts
 empty. Full-build comparisons cover shifting signed samples, expansion
 and contraction. See [the credit and install measurements](../../../docs/rehearsal-performance.md#the-first-cut-and-the-install-credit).
+
+Interior tiles share one builder-local set of owner and sampling arrays.
+The two distance arrays belong to the live crossing history until the
+same tile finishes its next march. Only then can the builder recycle
+the old arrays. Returned meshes and rim lattices keep independent buffers.
+See [the frozen tile replay](../../../docs/rehearsal-performance.md#sandbox-solver-and-cut-processing-s13-december-19).
 
 **Native block dependencies (A9, December 18).** The
 [Voxblox layer model](https://arxiv.org/pdf/1611.03631#page=2) and
@@ -2038,3 +2047,12 @@ also grows geometrically, trims its draw and seam buffers below
 one-quarter occupancy and releases the coat on a dry ledger.
 See the [rim](nativeRim.test.mjs) and [liquid](liquidAdmission.test.mjs)
 lifetime checks.
+
+The native cavity clip keeps a set of live FIELD 6 cells. Box growth
+repopulates both dense arrays from that support and the incoming
+edit. A reset or replacement by an external field drops the set.
+[Clip tests](materialBoundarySurface.test.mjs) compare the CPU samples,
+half-float texture, picks and lamp clipping. The [picking cache](sourcePickingBvh.ts)
+ties mesh bindings to source disposal even when a build would exceed
+its budget. See the [lifetime tests](sourcePickingBvh.test.mjs) and
+[S14 timings](../../../docs/rehearsal-performance.md#sandbox-contact-and-cut-texture-performance-s14-december-19).

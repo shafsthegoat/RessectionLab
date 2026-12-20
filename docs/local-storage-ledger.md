@@ -15,6 +15,11 @@ create a substitute mount directory. Ignored `testcases/` links may be dangling
 while it is absent. Ordinary development must not require this private drive;
 report missing inputs explicitly for optional data/reproduction workflows.
 
+The volumetric soft-tissue cutting references are under
+`research/soft-tissue-cutting-references-20261215/`. Open
+`soft-tissue-cutting-research.md` there for the video index, linked papers and
+instructions for reproducing or extending the demonstrated cutting methods.
+
 Native studies prepared from the November 17 frozen inventory live under
 `prepared/adaptive-anatomy-migration-20261117-v1/<case>/`. Its
 `migration-receipt.json` records progress and source-bound results.

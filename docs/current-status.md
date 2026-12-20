@@ -69,6 +69,30 @@ speed and efficiency, in five phases: (1) the complete tick and the mutable worl
 (5) the wet field. Each phase requalifies the speed gates; reference tests A to E qualify accuracy last. Evidence is on
 the owner's drive under `qc/sandbox-20261213/` and `qc/sandbox-20261214/` ([storage ledger](local-storage-ledger.md)).
 
+[S14, December 19](rehearsal-performance.md#sandbox-contact-and-cut-texture-performance-s14-december-19)
+keeps solver 1, reuses rest-space contact candidates and rebuilds
+growing clip textures from live cells. The six recorded digests
+matched. Two 10-minute mixed runs passed the overall tick p95 gate
+at 19.44 and 18.32 ms. Integrated acceptance **failed**. The worst
+active windows ran at 36.2 and 11.8 Hz. Frame rate, visible response,
+unexplained inputs, stale frames and renderer growth missed their
+targets. Neither session demonstrated active bleeding.
+
+[S13, December 19](rehearsal-performance.md#sandbox-solver-and-cut-processing-s13-december-19)
+reduces separate passes in solver 1, parallelizes pre-edit cut sampling
+and reuses worker storage for the native interior tiles. A sustained
+bleed exposed a 2 Hz window. Grouping independent pressure rows and
+reusing source searches brought a separate arterial workload from
+106.41 to 63.81 ms per tick. All six replay digests matched. The two
+final 10-minute sessions **failed** integrated acceptance at 27.74 and
+20.90 ms tick p95, with 11.1 and 18.4 Hz minima. Neither reproduced
+active bleeding or met the visible-response and frame targets.
+
+[S12, December 19](rehearsal-performance.md#sandbox-mixed-tool-performance-s12-december-19)
+keeps solver 1 and the existing physics. It adds a mixed-tool session
+and checks rolling windows using native completions and GPU fences.
+The simultaneous real-time gates remain open.
+
 [A3, December 15](rehearsal-performance.md#native-field-delivery-and-visible-response-a3-december-15)
 figures below are indicative. In order, the five-minute sessions were
 1440 × 900 (one-minute load 2.82 → 3.53) and 1050 × 720 (4.11 → 4.00),

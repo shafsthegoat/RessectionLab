@@ -32,12 +32,29 @@ Every `goal` event carries `inputSeq` and `setSeq`. `setSeq` identifies the orig
 
 The existing u64 at binary header offset 24 gives the most recently applied mailbox sequence (0 before the first command). It can advance past a goal's sequence, for example when processing a FIELD acknowledgement. A terminal FIELD and END reflect the applied stop command when there was one. Match individual inputs to goal events by their sequences.
 
+The [native publisher](../src/resectionlab/physics_episode.py) keeps the
+latest acknowledgement for each native sequence. Once 128 older entries
+can be dropped it retains the last applied sequence and pending commands.
+It retires goal metadata after translating the entire frame. The terminal
+goal log remains separate. Compare with
+`RESECTIONLAB_REFERENCE_PATHS=episode-retain-mail` in the
+[publisher tests](../tests/test_physics_episode.py).
+
 ### 3. Checkpoints and history
 
 `started.checkpointPeriodSeconds` and the terminal result declare 2.0 simulated seconds. Goal changes alone have no commit event. Control ticks for activate, deactivate, hold, grasp and release, exchanges and extractions, transitions between idle and controlled runs, save and stop also make checkpoints. The state id in a commit remains canonical.
 
 History entries can carry `goalRows` for provenance. Each row is `[tickIndexInRun, slot, kind, inputSeq, targets]`. Indices are zero-based within the action's recorded ticks. For each hand, a changed goal records only changed values of `pose`, `velocityMmPerSecond` and `parameters`, using one row at most per tick. Target values are carried forward across checkpoint boundaries. `end` rows carry `{status}`, an exchange has a row with `{instrument}` on its own action and an extraction a row with
 `{parameters}` (or `{}`) on its own action. A mailbox goal replaced before a tick has no history row. Cancellation after the last tick can still produce its goal event. Cold replay uses the recorded controls and reconstructs the checkpoint IDs. The verified cache retains the original history with its provenance.
+
+The [Python episode loop](../src/resectionlab/surgical_episode_loop.py)
+keeps the newest 2,400 detailed tick rows. At 40 Hz over ten minutes that
+is 10× fewer rows than the 24,000 retained with
+`RESECTIONLAB_REFERENCE_PATHS=episode-rows-unbounded`. Each tick still
+contributes an eight-byte timing sample for exact percentiles. The
+[loop tests](../tests/test_surgical_episode_loop.py) compare actions,
+state IDs and aggregates. This ratio applies only to the Python row count.
+Native Sandbox has its own publisher and process memory measurements.
 
 ### 4. Per-hand outcomes in POSE
 
@@ -239,7 +256,12 @@ view holds an ordered array of decoded rows, sharing unchanged rows
 and keeping the same sparse worker edits. Late readers have no
 dependency on recycled words. The decoder also takes ownership of
 detached FULL deformation columns and can share unchanged triples
-between immutable views. [Storage measurements](rehearsal-performance.md#ordered-native-stream-storage-m2-december-15).
+between immutable views. For native families 8–15, ordered views share the
+detached FULL columns or the fresh columns produced by a KEYED merge.
+Readers may keep these snapshots across updates and release. They must
+never write to or transfer the arrays. Other views still copy the live
+columns. The [episode tests](../desktop/tests/surgical-episode.test.mjs)
+check both lifetimes. [Storage measurements](rehearsal-performance.md#ordered-native-stream-storage-m2-december-15).
 
 For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.
 
