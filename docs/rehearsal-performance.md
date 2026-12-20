@@ -14502,3 +14502,62 @@ GPU, main and sidecar slopes +173 / −9 / +34 / −38 and +116 / −1 / +34 /
 +12 MiB/min over 210 s; peak sampled RSS 4,271 / 4,772 MiB. Receipts:
 `testcases/outputs/sandbox-20261220/a11/base{1440,1050}` and
 `base*-budget.json`.
+
+**The cut's delivery (item 2).** A 160 s profiled run used the same pin at
+1440 × 900 (CDP sampling every 4 ms, load 3.41 → 4.10, swap 927 MiB,
+indicative because of the profiler). Values are main-thread ms per second
+of the cut and hold-cut phases (44.4 s). The main thread was busy 72 %
+of that time, against 31 % at idle.
+
+| Inclusive main-thread cost during cuts | ms/s |
+|---|---:|
+| View install (`setSurgical`) | 325 |
+| — source scene refresh, of which material band update | 185, 153 |
+| — band re-pose for the new deformation (`poseMaterialBand`) | 141 |
+| —— sliver protection over every drawn tile (`protect`) | 40 |
+| —— shared pia from the native sheet | 30 |
+| —— centre stencils, displacement atlas, tiles | 13, 14, 8 |
+| — accepted surface motion (rest sampling and apply) | 93 |
+| Frame render | 227 |
+| — three.js per-draw VAO attribute check (`needsUpdate`) | 104 |
+| Unit decode and view assembly before React | 30 |
+| Worker result applied (`drawMaterialBand`, including its re-pose) | 72 |
+
+The band is re-posed once per unit whose deformation changed. A second
+call for the same pose returns early, so the two call sites are not
+duplicated work. Deformation changes on every tick while a tool presses
+tissue. Protection, stencils and sheet rows therefore follow the
+deforming region and the drawn wall rather than the removed cells. None
+of these was disproportionate work that could be skipped without
+changing the image.
+
+*Queueing decision: unchanged.* The main thread is the serialization
+point. A unit sent earlier, whether credited at worker handoff or at
+install start, is decoded only after the current install's task ends.
+That saves the IPC hop, a few ms. A cut unit of the in-contact class
+needs 16–17 ms p50 of install on top of its worker. Even a small delta
+therefore cannot be built and installed inside one 20 ms frame. Building
+the next cut while the previous one installs would need a second
+uncredited unit. Its gain is bounded by one install, at most 25 ms p95.
+A10's two- and three-credit runs had longer waits and more stale frames.
+The protocol, credit count and ordering are as before. The ordering
+proof of A4 and A6 therefore still applies unchanged: decode in order,
+pose installed only over geometry at its `geometryRevision`, credit
+after install. Engine change to GPU completion for in-contact cuts stays
+**FAIL** at 76 / 101 and 79 / 169 ms p50 / p95 (target 50 ms p95).
+
+The largest single stage of clock 2 for cuts in contact is not delivery.
+Pressing Space queries the native world for the stroke ahead before
+powering the tool. That pre-stroke query, plus the move goal that
+follows, took 78–96 ms from the key to the powered command in every
+in-contact move. Options for the owner and the physics side:
+
+- Answer the stroke query concurrently with an already powered goal and
+  refuse after the fact. This is a control change.
+- Shorten the query itself. The working-site query was 34–35 ms p95 in
+  S14.
+- Drive surface motion from a resident GPU field. This would remove most
+  of the 141 + 93 ms/s of per-unit CPU re-posing, which is what limits
+  the credit wait.
+- Batch draws to cut the 104 ms/s of VAO checks. Batching vessel draws
+  needs a depth-order comparison.
