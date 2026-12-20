@@ -182,3 +182,21 @@ The wall and field comparisons pair each completed frame with the native revisio
 Stage seconds sum the full contribution on ticks over 25 ms. They can exceed the total excess above budget.
 
 Local evidence under `testcases/outputs/sandbox-20261220/app-continue` includes `pair-{1,2,3}-budget.json` and the corresponding rolling and phase audits. Exact binary and renderer hashes are in the parent output directory's `aligned-preflight.log`.
+
+## Ten warmed Resets
+
+The dedicated runs used one warm-up followed by ten cut and Reset cycles. The first matching GPU completion had the drawn pose, field and wall revisions aligned. The physical footprint sums sampled process footprints from macOS, while working set sums the app process RSS. Growth compares the last sample with the warm-up. The warmed Reset gates use 2 seconds to settle and 100 MiB maximum physical growth.
+
+| Viewport | Verified measured cycles | Median / max visible ms | Matching GPU cycles | Max matching GPU ms | Physical warm → end MiB | Physical change MiB | Working set warm → end MiB | Working set change MiB | Load start → end | Swap MiB start → end | Persistence gate | Settle gate | Physical growth gate |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1440 × 900 | 10/10 | 816.9 / 1239.4 | 10/10 | 1255.8 | 4449.3 → 3713.2 | -736.1 | 3985.7 → 2831.2 | -1154.5 | 3.5 → 4.2 | 1575.3 → 1575.3 | PASS | PASS | PASS |
+| 1050 × 720 | 10/10 | 804.6 / 847.0 | 10/10 | 965.3 | 4266.3 → 3721.2 | -545.1 | 3672.4 → 3387.9 | -284.5 | 4.2 → 5.0 | 1575.3 → 1575.3 | PASS | PASS | PASS |
+
+Local evidence is in `app-continue/warm-aligned-summary.json`. Raw traces are in `warm1440-aligned` and `warm1050-aligned` under the parent output directory.
+
+All 20 measured resets matched the baseline reply ID, native baseline
+digest, removal counts and holds. Both dedicated runs exited the Electron
+harness with its general evidence check failed. They stopped at the end
+of the reset sequence. The full session programme was **NOT MEASURED**
+in those runs and latency, stale frames and memory slope still failed.
+The reset-specific results above are assessed separately.
