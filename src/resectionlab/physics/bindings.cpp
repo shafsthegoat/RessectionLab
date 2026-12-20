@@ -1581,6 +1581,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     d["cgConverged"] = r.converged; d["projected"] = r.projected;
                     d["active"] = r.active; d["added"] = r.added; d["removed"] = r.removed;
                     d["changedRows"] = r.changedRows;
+                    d["activeRows"] = r.activeRows; d["cgSteps"] = r.cgSteps;
                     d["bodyActive"] = r.bodyActive; d["bodyFlips"] = r.bodyFlips;
                     d["roundoffFlips"] = r.roundoffFlips; d["alpha"] = r.alpha;
                     d["violationMm"] = r.violation; d["dragRows"] = r.sliding;
@@ -1815,6 +1816,12 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["planes"] = c.plane_count();
                 return d;
             })
+            .def("row_origins", [](const Contact& c, int region) {
+                std::vector<std::array<std::int64_t,5>> out;
+                for (const auto& r : c.row_sources(region))
+                    out.push_back({r.slot,static_cast<std::int64_t>(r.placedId),r.cell,r.sub,r.interior});
+                return out;
+            }, py::arg("region") = 0)
             .def("row_sources", [](const Contact& c, int region) {
                 const auto& rows = c.row_sources(region);
                 py::array_t<double> world({py::ssize_t(rows.size()), py::ssize_t(3)});

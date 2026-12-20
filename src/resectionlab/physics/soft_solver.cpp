@@ -1417,7 +1417,8 @@ static void solve_fragment(const Level& L, const std::vector<std::int32_t>& node
 SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
                           Pool& pool, const std::function<bool()>& restart, bool exactUnloaded,
-                          const std::vector<double>* milestones, bool predictorRound, std::vector<double>* residuals) {
+                          const std::vector<double>* milestones, bool predictorRound, std::vector<double>* residuals,
+                          std::vector<std::array<double,3>>* cgSteps) {
     auto& I = *impl_;
     SolveReport out;
     out.levels = static_cast<std::int32_t>(I.levels.size());
@@ -1638,6 +1639,8 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                     continue;
                 }
                 alpha[c] = rz[c] / curv[c];
+                // Per-component PCG recurrence. The incoming beta is zero on step one.
+                if (cgSteps) cgSteps->push_back({double(c),alpha[c],beta[c]});
             }
             pool.run(ntasks(N, NODE_CHUNK), [&](std::size_t t) {
                 const std::size_t end = std::min(N, (t + 1) * NODE_CHUNK);

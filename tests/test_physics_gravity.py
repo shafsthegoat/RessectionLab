@@ -1263,6 +1263,12 @@ def test_contact_history_is_per_tick_and_does_not_change_the_solve():
         assert rounds and len(rounds) == report['rounds']
         assert [r['cg'] for r in rounds] == report['roundIterations']
         assert rounds[-1]['residual'] == report['residual']
+        for r in rounds:
+            assert len(set(r['activeRows'])) == r['active']
+            assert len(r['cgSteps']) == r['cg']  # one component with body projection
+            assert all(a > 0 and b >= 0 for _, a, b in r['cgSteps'])
+            if r['cgSteps']:
+                assert r['cgSteps'][0][2] == 0
         assert all(r['added']+r['removed'] == len(r['changedRows']) for r in rounds)
         impact = detail['bodies'][1]
         assert impact['rows'] >= impact['loaded'] > 0 and impact['projected']

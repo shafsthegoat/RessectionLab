@@ -1301,7 +1301,8 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         row.active = best < 0.;
         if (params_.lawRevision == 4) interior.push_back(inner[n]);
         mine.push_back(row);
-        where.push_back({slot, owner[n], deformed[n], row.normal, 0, areas.empty() ? 0. : areas[n]});
+        where.push_back({slot, owner[n], deformed[n], row.normal, 0, areas.empty() ? 0. : areas[n],
+                         static_cast<int>(surfaceRevision >= 2 ? subs[n]/6 : subs[n]), inner[n] != 0});
         if (planes)
             planes->planes.push_back({owner[n], subs[n], row.normal, plane ? plane->offset : dot(row.normal, deformed[n]) - best});
     }

@@ -2458,7 +2458,7 @@ struct Soft::Impl {
                 }
                 const auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, *pool, restart,
                     params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty(), deciding ? &MILESTONES : nullptr,
-                    round < predictors, trace ? &trace->residuals : nullptr);
+                    round < predictors, trace ? &trace->residuals : nullptr, trace ? &trace->cgSteps : nullptr);
                 if (trace) {
                     trace->initial = result.initialResidual;
                     trace->residual = result.residual;
@@ -2495,7 +2495,10 @@ struct Soft::Impl {
                     trace->violation = rep.factor.violation;
                     for (std::size_t c=0; c<R.contacts.size(); ++c) {
                         const auto& row = R.contacts[c];
-                        if (S.contactActive[c]) ++trace->active;
+                        if (S.contactActive[c]) {
+                            ++trace->active;
+                            trace->activeRows.push_back(c);
+                        }
                         if (!row.impact) continue;
                         trace->projected |= row.impact->projected;
                         if (S.contactActive[c]) ++trace->bodyActive;

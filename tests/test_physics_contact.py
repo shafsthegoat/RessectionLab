@@ -178,6 +178,18 @@ def soft_world(cap=10., *, prony=PRONY, a=2., size=(40, 40, 24)):
     return world, centre
 
 
+def test_contact_row_origins_identify_the_hand_and_material_sample():
+    world, centre = soft_world()
+    move(world, 'right', centre - [0., 0., 1.5], speed=5.)
+    for _ in range(10):
+        world.tick()
+    origins = world.contact.row_origins(0)
+    assert origins and len(origins) == len(world.soft.report('brain')['contactForces'])
+    for slot, placed, cell, sub, interior in origins:
+        assert slot == 1 and not placed and 0 <= sub < 64
+        assert world.grid.occupied(cell, sub)
+
+
 def test_force_comes_from_the_rows_and_unloading_shows_hysteresis():
     world, centre = soft_world()
     move(world, 'right', centre - [0., 0., 1.5], speed=5.)

@@ -186,6 +186,8 @@ struct ContactRound {
     int bodyActive = 0, bodyFlips = 0, roundoffFlips = 0, sliding = 0, stale = 0;
     double initial = 0., residual = 0., ms = 0., alpha = 1., violation = 0., staleN = 0.;
     std::vector<double> residuals;
+    std::vector<std::size_t> activeRows;
+    std::vector<std::array<double,3>> cgSteps;  // component, step length, incoming conjugacy coefficient
     std::vector<std::pair<std::size_t, double>> changedRows;
 };
 struct ImpactTrace {

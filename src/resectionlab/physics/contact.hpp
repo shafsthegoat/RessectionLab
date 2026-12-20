@@ -161,6 +161,8 @@ public:
         Vec3 normal;                  // the row's normal
         std::uint64_t placedId = 0;   // a self-retained tool after exchange, slot is its last owner
         double area = 0.;             // mm² of the quadrature patch (0 in the legacy point law)
+        int sub = -1;                 // source sub-sample (-1 on a merged row)
+        bool interior = false;
     };
     const std::vector<RowSource>& row_sources(int region) const;
     // This tick's target of a hand's tool in place of its command (the cutting family's edge law, set by ``edges``

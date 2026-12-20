@@ -141,7 +141,8 @@ public:
                       const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
                       Pool& pool, const std::function<bool()>& restart = {}, bool exactUnloaded = false,
                       const std::vector<double>* milestones = nullptr, bool predictorRound = true,
-                      std::vector<double>* residuals = nullptr);
+                      std::vector<double>* residuals = nullptr,
+                      std::vector<std::array<double,3>>* cgSteps = nullptr);
 
     struct Impl;
 

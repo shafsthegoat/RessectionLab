@@ -7836,6 +7836,51 @@ of 0.400 / 4.062 / 3.813 / 0.398 ms. Mean complete ticks were 108.49 /
 saving is repeatable. The whole-session effect is confounded. See
 local `testcases/outputs/sandbox-20261220/{candidate,heat-diff.log,sessions-a.log}`.
 
+##### Held cut contact diagnosis (S15, December 20)
+
+Four-worker replay of `4c1647b9` with
+[`--contact-history 4582 4864`](simulator-qualification.md#released-instruments-and-coupled-impact-p3b)
+matched the frozen digest. Tick 4582 supplies the first preceding
+cut. Times over 4583–4864 include tracing (load 4.34 to 4.41, swap
+895 MiB). CG is inside step. Iterations sum over components.
+
+| Region | Elements median / max | Rounds | Iterations | Step s | CG s | Setup s |
+| --- | --- | --- | --- | --- | --- | --- |
+| Dura | 162 / 541 | 2,345 | 72,568 | 6.30 | 5.26 | 0.84 |
+| Brain | 1,937 / 2,570 | 1,188 | 21,563 | 7.44 | 5.97 | 0.78 |
+| Scalp | 6 / 272 | 51 | 552 | 0.021 | 0.009 | 0.010 |
+
+The thin dura repeatedly gains and loses penalty support. Of 168,631
+active changes, 167,842 came from anatomy. Just one round returned to
+the distinct set of two rounds earlier. Even 235 unchanged-topology
+ticks needed a median nine rounds. The largest observed component Ritz
+ratio per tick was 38.55 at the median. The multigrid V-cycle leaves
+low modes to resolve on each new set. At 4589 there were no tool rows,
+yet the first three rounds took 47, 40 and 36 iterations. Active rows
+fell from 862 after round one to 361 after 21 rounds with seven damped
+steps. In particular, tool row count alone understates this work.
+
+| Dura tick | Tool / anatomy rows | Rounds | Initial → final relative residual | Extremal Ritz values | Ratio |
+| --- | --- | --- | --- | --- | --- |
+| 4589 | 0 / 1,889 | 21 | 7.07 → 9.14e-9 | 0.01739–1.0000 | 57.50 |
+| 4610 | 25 / 1,709 | 17 | 399.80 → 9.46e-9 | 0.01684–1.0456 | 62.10 |
+| 4789 | 79 / 1,344 | 19 | 492.51 → 8.90e-9 | 0.01913–0.9997 | 52.25 |
+
+These are lower estimates for the spectral condition number in the
+worst observed component and round, subject to finite precision. For
+each component in `cgSteps` use diagonal 1/αᵢ + βᵢ/αᵢ₋₁ (first term
+alone on step one) and off-diagonal √βᵢ/αᵢ₋₁ in the Lanczos
+tridiagonal. βᵢ is the incoming coefficient. Each round also reports
+the complete active index set after updating and the residual history.
+
+On the 22 brain ticks taking 9–12 rounds the moving right hand changed
+8,399 rows, the left retractor 75. Of the right hand's changes 1,677
+were surface samples face-adjacent to material cleared the previous
+tick, 361 were inside and 6,361 were other surface samples. At 4725
+the right changed 198 fresh and 428 other surface rows, the left nine.
+Changing unilateral support on the large edited field drove repeated
+solves (median 204 component iterations across the long ticks).
+
 ##### Solver and hardware evidence (December 20)
 
 Keep solver 1 and the portable CPU implementation. No experimental kernel shipped. A change to the initial guess can alter the sequence of unilateral contact sets. Check the full nodal and contact force histories, including rejected sets, before considering a numerical revision.

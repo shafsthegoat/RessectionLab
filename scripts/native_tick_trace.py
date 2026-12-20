@@ -39,7 +39,8 @@ CG, rounds, iterations, elements, pieces, nodes, active contacts, whether the re
 (never state); ``--restore-at T`` snapshots the world after tick T and continues the log in a fresh world restored
 from that snapshot; ``--repeat N`` replays N times and reports the per-statistic medians.
 ``--contact-history FIRST LAST`` includes every contact round and CG residual for that inclusive tick range.
-Collection is opt-in because it adds work to the solve. Use a separate run for timings.
+The trace includes the active rows after each round, changes in sample occupancy per tick, and PCG coefficients
+by component (alpha and incoming beta) for estimating extremal Ritz values. Use a separate run for timings.
 
 For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` selects soft revision 2, revision 2
 with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8) declares the soft family's solver
@@ -517,6 +518,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                 world.soft.trace_contacts(True)
             elif revision == contact_history[1]:
                 world.soft.trace_contacts(False)
+        if trace and world.grid is not None:
+            previous_masks = dict(zip(*world.grid.edited()))
         result, ms = world.tick_timed(publication, revision + 1, full)
         publication.take()
         full = False
@@ -526,6 +529,11 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         cutting = last_goal is not None and revision - last_goal < rate
         row = {'tick': revision + 1, 'phase': 'cut' if cutting else 'idle', 'ms': ms,
                'removed': sum(int(o.get('removedSubSamples') or 0) for o in result.get('outcomes', ()))}
+        if trace and world.grid is not None:
+            # A cut on this tick can expose new contact samples for the next.
+            cells, masks = world.grid.edited()
+            row['removedBits'] = [[int(c), lost] for c, rest, m in zip(cells, world.grid.rest_mask(cells), masks)
+                                  if (lost := int(previous_masks.get(c, rest)) & ~int(m))]
         if audit and world.soft is not None:
             row['softPenetrationMm'] = world.soft_penetration_mm()
             if world.cutting is not None:
@@ -563,7 +571,10 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                              'settleMs': rep['settleMs'], 'maxDisplacementMm': rep['maxDisplacementMm'],
                              'anatomyMs': rep['anatomyMs'], 'attempts': rep.get('attempts', 1), 'ms': {k: rep['ms'][k] for k in SOFT_STAGES}})
                 if trace:
-                    soft[-1]['contactTrace'] = world.soft.contact_trace(name)
+                    contact = world.soft.contact_trace(name)
+                    if world.contact is not None:
+                        contact['origins'] = world.contact.row_origins(len(soft) - 1)
+                    soft[-1]['contactTrace'] = contact
             row['soft'] = soft
             if world.contact is not None:
                 row['contact'] = world.contact.timing()

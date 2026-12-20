@@ -786,7 +786,11 @@ For diagnosis, run [native_tick_trace.py](../scripts/native_tick_trace.py)
 with `RECORDING --replay --contact-history FIRST LAST --out REPORT.json`.
 Tick numbers are inclusive. Each region records rebuilds, body and tissue
 forces, changed row indices and gaps, friction on inactive rows, and CG
-residuals by round, including trials. Use a separate run for budgets.
+residuals by round, including trials. The [held cut](rehearsal-performance.md#held-cut-contact-diagnosis-s15-december-20)
+also uses each round's active rows, component CG coefficients and tool
+origins (hand, placed id, cell, sub-sample or −1 for merged, interior).
+`removedBits` lists the cell and newly cleared mask on this tick. Use a
+separate run for budgets.
 The [trace test](../tests/test_physics_gravity.py) checks unchanged state.
 
 * Intact scalp, suction, revision 2. A five-tick replay after release
