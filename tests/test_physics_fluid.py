@@ -1293,3 +1293,97 @@ def test_returning_detached_material_pushes_the_liquid_in_its_source_cells():
     led = f.ledger()
     assert led['held'] == {'irrigant': 6., 'blood': 2., 'csf': 0.}
     assert led['residualQuanta'] == led['spilledQuanta'] == 0
+
+
+# --- D1: the drill that opens a vessel leaves the wet field working on every later tick ---------------------------------
+D1_TARGET = np.array([17.32, 24.35, 93.69])      # RAS mm, a cell of the venous segment `vein-21` on the PTNT_9458 start
+D1_OUTWARD = np.array([8.38, 4.44, 3.17]) / np.linalg.norm([8.38, 4.44, 3.17])   # from that cell to the exposed bone
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'D1: a vessel cut by the drill leaves an unsealed Wound whose flow (pressure_flow of the vessel pressure over the '
+    'back-pressure of the cavity, fluid.cpp bleeding()) never ends: `sourcing` is true in after_families() on every tick, so '
+    'the transport re-runs on the whole wet region (8 substeps, ~900 CG iterations on ~2,000 wet cells) and the family never '
+    'rests. The liquid is spilled over the rim as fast as it arrives; no clot, tamponade or supply limit ends the loop.'))
+def test_a_drill_that_opened_a_vessel_leaves_a_world_at_rest_and_a_small_idle_tick():
+    """D1 (post-drill steady cost): on the exposed PTNT_9458 start, bring the drill against the line to a vessel, unpowered
+    first, feed it powered, withdraw, and idle for 400 ticks. Once nothing moves the wet field must be at rest and the idle
+    tick's work small. The hidden Sandbox session of 2026-12-20 (A11, 1050 x 720) kept every tick at about 115 ms after
+    this: the fluid family alone took 121 ms of 128 ms per tick, the open wound bled 846 mm3/s and 60.8 mL had been added.
+    Work counters, not wall time, are asserted."""
+    from sandbox_start import SANDBOX_START
+    from scipy.spatial.transform import Rotation
+    from resectionlab import physics_clearance
+    from resectionlab.physics_episode import _edited_start
+    if not Path(SANDBOX_START).exists():
+        pytest.skip(f'local Sandbox start absent: {SANDBOX_START}')
+    import tempfile
+    from resectionlab.desktop_bridge import BridgeSession, _Request
+    session = BridgeSession(Path(tempfile.mkdtemp()))
+    try:
+        ident = session.execute('loadCase', {'path': str(Path(SANDBOX_START).resolve())}, _Request('t'),
+                                lambda *a, **k: None)['caseHash']
+        session.execute('surgicalRehearsal', {'caseHash': ident, 'command': 'resumeSavedState',
+                                              'practiceHistory': 'selected'}, _Request('t'), lambda *a, **k: None)
+        engine = session.surgical_sessions[ident][1].fork()
+    finally:
+        session.close()
+    scene = physics_world.scene_from_engine(engine)
+    hands = physics_world.hands_from_engine(engine)
+    baseline, _ = _edited_start(native, scene, hands, 40., physics_world.moved_body_cells(engine))
+    # the settled baseline the episode runner retains (the Runner settles the built world before it keeps the snapshot)
+    runner = native.Runner(scene, hands, 40., False, baseline, False)
+    settled = runner.baseline()
+    del runner
+    world = native.World(scene, hands, 40.)
+    world.restore(settled)
+    publication = native.Publication()
+
+    def tick(n=1):
+        for _ in range(n):
+            world.tick_timed(publication, 1, False)
+            publication.take()
+
+    direction = -D1_OUTWARD
+    rotation, _ = Rotation.align_vectors([direction], [[0., 0., 1.]])
+    q = [float(v) for v in rotation.as_quat()]
+    assert np.allclose(physics_clearance.shaft_axis(q), direction, atol=1e-6)
+    start = D1_TARGET + 25. * D1_OUTWARD
+    drill = {'rpm': 40000., 'forceN': 1., 'duty': 1.}
+
+    def steer(apply, seq):
+        world.set_goal({'kind': 'steer', 'slot': 'right', 'parameters': drill, 'speedMmPerSecond': 5.,
+                        'angularDegPerSecond': 30., 'apply': apply,
+                        'velocityMmPerSecond': [float(v) for v in 5. * direction]}, seq)
+
+    world.set_goal({'kind': 'exchange', 'slot': 'right', 'instrument': 'cranial_drill'}, 1)
+    tick(5)
+    world.set_goal({'kind': 'place', 'slot': 'right', 'pose': {'position': [float(v) for v in start + 60. * D1_OUTWARD],
+                                                                 'quaternion': q}}, 2)
+    tick(5)
+    world.set_goal({'kind': 'move', 'slot': 'right', 'pose': {'position': [float(v) for v in start], 'quaternion': q},
+                    'speedMmPerSecond': 15.}, 3)
+    tick(400)
+    steer(False, 4)                       # unpowered, against whatever lies on the line, until the hand stops
+    last = None
+    for i in range(1200):
+        tick()
+        position = np.asarray(world.contact.hand('right')['position'])
+        if last is not None and i > 80 and np.linalg.norm(position - last) < 1e-4:
+            break
+        last = position
+    steer(True, 5)                        # the powered feed along the same line
+    tick(240)
+    world.cancel_goal('right', 6, '')
+    world.set_goal({'kind': 'withdraw', 'slot': 'right', 'speedMmPerSecond': 15., 'angularDegPerSecond': 30.,
+                    'distanceMm': 50.}, 7)
+    tick(399)
+    f = world.fluid
+    wounds = f.wounds()
+    assert wounds, 'the line must have opened a vessel for the check to mean anything'
+    tick()
+    timing = f.timing()
+    flowing = [w['id'] for w in f.wounds() if not w['sealed'] and w['flowMm3PerS'] > 0.]
+    print('D1 after 400 idle ticks: at_rest', f.at_rest, 'substeps', timing['substeps'], 'iterations', timing['iterations'],
+          'wet', timing['wet'], 'unsealed flowing wounds', flowing)
+    assert f.at_rest and timing['substeps'] <= 1 and timing['iterations'] <= 32 and timing['wet'] <= 64
