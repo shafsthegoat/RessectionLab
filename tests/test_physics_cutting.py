@@ -1195,7 +1195,6 @@ def raster_section(d, h):
     return inside.sum() * h * h, inside.sum(axis=1).max() * h
 
 
-@pytest.mark.xfail(strict=True, reason='F6c: vesselCutRevision 1 (the thin-walled vessel law) and the declared scissor grip are not built yet: a vessel is cut as a solid voxel at 17 N/mm')
 def test_f6c_a_severing_a_vessel_costs_the_wall_section_not_the_voxel():
     """F6c check a. Closing the micro-scissors across a vessel of calibre 0.5, 1 and 2 mm (h = 1 mm) and 1 mm at h = 0.5 mm:
     the edge work to sever it equals Gc_wall pi d t (thin-walled tube, t = 0.1 d) within 15 %, and refining the grid to h/2
@@ -1220,7 +1219,6 @@ def test_f6c_a_severing_a_vessel_costs_the_wall_section_not_the_voxel():
     assert all(err <= 15. and vc > 0 for *_, err, area, vc in rows) and refine <= 5.
 
 
-@pytest.mark.xfail(strict=True, reason='F6c: vesselCutRevision 1 (the thin-walled vessel law) and the declared scissor grip are not built yet: a vessel is cut as a solid voxel at 17 N/mm')
 def test_f6c_b_the_force_to_sever_follows_from_the_work_and_lies_within_the_scissors_grip():
     """F6c check b. The closing jaws advance while the cost of a step (Gc_eff x the engaged edge length x its travel) is at
     most the grip x the travel, so the grip that severs a vessel is F = Gc_wall pi d t / A x L (A the raster section, L its
@@ -1272,7 +1270,6 @@ def test_f6c_c_a_blunt_tool_pressing_at_the_same_force_does_not_open_the_vessel(
     assert all(not vc and removed == 0 for _, vc, removed in out)
 
 
-@pytest.mark.xfail(strict=True, reason='F6c: vesselCutRevision 1 (the thin-walled vessel law) and the declared scissor grip are not built yet: a vessel is cut as a solid voxel at 17 N/mm')
 def test_f6c_d_a_vessel_severed_by_the_scissors_bleeds_by_the_supply_law_from_both_stumps():
     """F6c check d. The 1 mm vessel runs from one face of the grid to the other (fed at both ends, bleedingSupplyRevision 1);
     closing the micro-scissors across it at y = 4 mm transects it: the wound bleeds by the supply law from both stumps

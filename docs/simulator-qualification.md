@@ -703,13 +703,20 @@ graph, completed by virtual vessels from minimum work. Here it is steady and lum
 that represents it. Each check passes its own parameters (Gc_wall 2.79 N/mm, t = 0.1 d). B1, B2 and the other cutting
 tests stay as they are.
 
-| Check | Expected | Tolerance | Status at freeze |
+| Check | Expected | Tolerance | Status (law `vesselCutRevision` 1) |
 | --- | --- | --- | --- |
-| a. Work to sever | closing micro-scissors across 0.5, 1 and 2 mm vessels (h = 1 mm) and 1 mm at h/2: work = Gc_wall π d t (0.219, 0.877, 3.506 N mm) | 15 %, the edge law's own swept-area discretisation (a solid label sweeps 1.13× its section at h = 1 mm, 1.08× at h/2); h → h/2 change ≤ 5 % | expected-fail (a vessel is a solid voxel at 17 N/mm) |
-| b. Force to sever | grip F = Gc_wall π d t / A · L; a one-cell vessel is severed at 1.1 F and stalls at 0.9 F; 0.5 and 1 mm within the declared scissor grip; 2 mm severed at the capacity | ±10 % bracket | expected-fail |
+| a. Work to sever | closing micro-scissors across 0.5, 1 and 2 mm vessels (h = 1 mm) and 1 mm at h/2: work = Gc_wall π d t (0.219, 0.877, 3.506 N mm) | 15 %, the edge law's own swept-area discretisation (a solid label sweeps 1.13× its section at h = 1 mm, 1.08× at h/2); h → h/2 change ≤ 5 % | **PASS**: 0.248, 0.992, 3.976 N mm (+13.1, +13.1, +13.4 %); 0.950 N mm at h/2 (+8.4 %); refinement 4.2 % |
+| b. Force to sever | grip F = Gc_wall π d t / A · L; a one-cell vessel is severed at 1.1 F and stalls at 0.9 F; 0.5 and 1 mm within the declared scissor grip; 2 mm severed at the capacity | ±10 % bracket | **PASS**: 0.219, 0.877 N (one cell) severed at 1.1 F, stalled at 0.9 F (jaws at 2.75 mm); 2 mm (F 2.10 N) severed at 1.1 F, at 0.9 F and at the 2 N capacity |
 | c. Blunt tool | a blunt probe at F and 5 F opens no vessel (the edge law needs a sharp part) | none cut | PASS |
-| d. Wound | a scissor transection of a 1 mm vessel fed at both ends bleeds from both stumps by the supply law, at the cut cell's position | 1 % | expected-fail |
-| e. Other tissues | scalp, dura, brain and bone cutting tests unchanged | their own | PASS (34 passed, 7 skipped without local starts) |
+| d. Wound | a scissor transection of a 1 mm vessel fed at both ends bleeds from both stumps by the supply law, at the cut cell's position | 1 % | **PASS**: 154.78 mm³/s from stumps of 4 and 3 mm, 0.000 %, opening the full lumen |
+| e. Other tissues | scalp, dura, brain and bone cutting tests unchanged | their own | PASS (34 passed, 7 skipped without local starts; grasp and fluid suites pass) |
+
+The law: a vessel-wall label with `vesselCutRevision` 1 is a thin-walled tube within its cells. Its edge cost per swept
+area is Gc_wall π d t / A, with d the calibre of its segments, t = ratio × d, and A = max(h², n V / L) the raster
+section. Severing the raster then costs the wall's own section. Scenes and recordings without the property keep the
+label's own toughness; the six frozen recordings and D1's two replay to their digests. On the PTNT_9458 start
+(native), micro-scissors closed on vessel cell 2685020 transect it at four jaw rolls: segment 513 bleeds 77.2–77.3 mm³/s
+by the supply law (51.9 at one roll with liquid already over it).
 
 Parameters (`physics_world.CUTTING_PARAMETERS['vessel']` and `SHARP_CAPACITY`; vessel labels declare `vesselCutRevision`
 1 in new scenes, recorded scenes keep their own numbers):

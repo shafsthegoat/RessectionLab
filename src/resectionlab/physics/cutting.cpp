@@ -230,6 +230,45 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
             (m.punctures && !(m.punctureMPa > 0.)))
             invalid("parameters of label " + std::to_string(entry.label));
     }
+    // F6c, vesselCutRevision 1 (a label property): a vessel-wall label is a thin-walled tube within its cells. Its edge
+    // cost per swept area is the wall's cutting toughness times the wall's share of the raster section,
+    // Gc = Gc_wall pi d t / A, with d the calibre of the label's segments (the scene's vessel segments), t = ratio d the wall,
+    // and A = max(h^2, n V / L) the raster's section (n cells of volume V along the segment's length L): severing the
+    // raster then pays Gc_wall pi d t, the wall's own cross-section, not the solid voxel's. Labels with segments of mixed
+    // calibre take the cell-weighted means. Without the property the label keeps its own cuttingToughnessNPerMm.
+    {
+        const auto sp = scene_->spacing();
+        const double h = std::min({sp.x, sp.y, sp.z}), cellMm3 = sp.x * sp.y * sp.z;
+        std::unordered_map<std::uint16_t, std::array<double, 3>> acc;   // label -> (cells, sum d, sum A)
+        if (const auto* fluid = scene_->fluid()) {
+            const auto& labels = scene_->labels();
+            for (const auto& seg : fluid->segments) {
+                const double n = double(seg.cells.size());
+                const double area = std::max(h * h, n * cellMm3 / std::max(seg.lengthMm, 1e-9));
+                for (auto c : seg.cells) {
+                    auto& a = acc[labels[static_cast<std::size_t>(c)]];
+                    a[0] += 1.;
+                    a[1] += seg.calibreMm;
+                    a[2] += area;
+                }
+            }
+        }
+        for (const auto& entry : scene_->label_table()) {
+            auto& m = materials_[entry.label];
+            const auto& p = entry.properties;
+            const double revision = number(p, "vesselCutRevision", 0.);
+            if (revision == 0.) continue;
+            if (revision != 1. || !m.vessel) invalid("vesselCutRevision of label " + std::to_string(entry.label));
+            const double wall = number(p, "vesselWallCuttingToughnessNPerMm", -1.);
+            const double ratio = number(p, "wallThicknessRatio", -1.);
+            if (!(wall > 0.) || !(ratio > 0. && ratio < .5)) invalid("vessel wall parameters of label " + std::to_string(entry.label));
+            const auto found = acc.find(entry.label);
+            const double d = found != acc.end() ? found->second[1] / found->second[0] : h;
+            const double area = found != acc.end() ? found->second[2] / found->second[0] : h * h;
+            m.toughness = wall * M_PI * d * (ratio * d) / area;
+            m.edgeCuttable = true;
+        }
+    }
     for (const auto& entry : scene_->instruments()) {
         if (!(edge_radius(&entry) > 0.)) invalid("edgeRadiusMm of " + entry.id);
         const double angle = number(entry.numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG);
