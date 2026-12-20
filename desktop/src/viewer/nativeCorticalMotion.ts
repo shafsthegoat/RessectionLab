@@ -1,4 +1,3 @@
-import {useReference} from './referencePaths.ts';
 import {Matrix3,Vector3} from 'three';
 import type {VertexAdjacency} from './incrementalVertexUpdate.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
@@ -28,9 +27,6 @@ function neighbours(hidden:Uint32Array,triangles:Uint32Array,{offsets,faces}:Ver
 }
 
 type Wall=Pick<MaterialBandResult,'positions'|'wall'>;
-type Stencil={value:Vector3;weights:number[];total:number};
-// Reference path: re-evaluate every stencil on every unit, as before A12.
-const fullStencilUpdate=useReference('native-cortical-full-update');
 // Sample each corner once per protect call. A tile can survive replacement
 // of the motion field, so use a pass id shared across fields.
 let nextPass=0;
@@ -128,7 +124,7 @@ export class NativeCorticalMotion {
   private readonly inverse:Matrix3;
   private readonly shape:readonly number[];
   private retained:(cell:number)=>boolean;
-  private readonly stencilAt=new Map<number,Stencil>();
+  private readonly stencilAt=new Map<number,{value:Vector3;weights:number[];total:number}>();
   private rows:Record<string,readonly number[]>;
   constructor(shape:readonly number[],affine:readonly (readonly number[])[],rows:Record<string,readonly number[]>,
     retained:(cell:number)=>boolean){
@@ -138,54 +134,28 @@ export class NativeCorticalMotion {
   }
   // Membership and integer tent weights depend only on retained topology.
   // Refresh the live vectors in place so cubes and binding lists stay valid.
-  private readonly stencils:Stencil[]=[];
-  // The stencils that weigh each cell, so a unit that changes few rows re-evaluates only theirs (A12).
-  private readonly readers=new Map<number,Stencil[]>();
-  private readonly dirty=new Set<Stencil>();
+  private readonly stencils:{value:Vector3;weights:number[];total:number}[]=[];
   update(rows:Record<string,readonly number[]>){
     this.pass=++nextPass;
-    const prior=this.rows;
     this.rows=rows;
-    // A row whose value is unchanged keeps its array (`episodeViewFields`), so identity finds the changed rows.
-    // Past a quarter of the stencils, the full pass is cheaper.
-    if(!fullStencilUpdate&&prior!==rows){
-      const dirty=this.dirty,limit=this.stencils.length>>2;
-      dirty.clear();
-      const mark=(cell:number)=>{
-        const list=this.readers.get(cell);
-        if(list)for(const stencil of list)dirty.add(stencil);
-        return dirty.size<=limit;
-      };
-      let fits=true;
-      for(const key in rows)if(rows[key]!==prior[key]&&!(fits=mark(+key)))break;
-      if(fits)for(const key in prior)if(!(key in rows)&&!(fits=mark(+key)))break;
-      if(fits){
-        for(const stencil of dirty)this.evaluate(stencil);
-        dirty.clear();
-        return this;
+    for(const {value,weights,total} of this.stencils){
+      value.set(0,0,0);
+      for(let i=0;i<weights.length;i+=2){
+        const d=rows[weights[i]];
+        if(d){
+          const w=weights[i+1];
+          value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];
+        }
       }
-      dirty.clear();
+      if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
     }
-    for(const stencil of this.stencils)this.evaluate(stencil);
     return this;
-  }
-  private evaluate({value,weights,total}:Stencil){
-    const rows=this.rows;
-    value.set(0,0,0);
-    for(let i=0;i<weights.length;i+=2){
-      const d=rows[weights[i]];
-      if(d){
-        const w=weights[i+1];
-        value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];
-      }
-    }
-    if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
   }
   private centre(x:number,y:number,z:number){
     const [,ny,nz]=this.shape,key=((x+1)*(ny+2)+y+1)*(nz+2)+z+1;
     const held=this.cache.get(key);
     if(held)return held;
-    const stencil:Stencil={value:new Vector3(),weights:[],total:0};
+    const stencil={value:new Vector3(),weights:[] as number[],total:0};
     this.weigh(stencil,x,y,z);
     this.stencils.push(stencil);
     this.stencilAt.set(key,stencil);
@@ -194,12 +164,7 @@ export class NativeCorticalMotion {
   }
   /** Normalized tent filter. Use the same support on both sides of
    * the last retained centre, including the quarter-cell gap samples. */
-  private weigh(stencil:Stencil,x:number,y:number,z:number){
-    for(let i=0;i<stencil.weights.length;i+=2){
-      const list=this.readers.get(stencil.weights[i]);
-      const at=list?list.indexOf(stencil):-1;
-      if(at>=0){list![at]=list![list!.length-1];list!.pop();}
-    }
+  private weigh(stencil:{value:Vector3;weights:number[];total:number},x:number,y:number,z:number){
     const [nx,ny,nz]=this.shape,{value}=stencil,weights:number[]=[];
     value.set(0,0,0);
     let total=0;
@@ -214,11 +179,6 @@ export class NativeCorticalMotion {
     }
     if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
     stencil.weights=weights;stencil.total=total;
-    for(let i=0;i<weights.length;i+=2){
-      let list=this.readers.get(weights[i]);
-      if(!list)this.readers.set(weights[i],list=[]);
-      list.push(stencil);
-    }
   }
   /** A cut changed the retained cells: rebuild only the stencils within one cell of a changed cell (A12). Every other
    * stencil has the same support and weights; values follow the next `update`. */

@@ -790,23 +790,3 @@ test('a field kept across cuts matches a fresh field after its retained cells ch
     assert.deepEqual(read(kept),read(fresh));
   }
 });
-
-test('a unit that changes few deformation rows re-evaluates only their stencils and matches a fresh field (A12)',async()=>{
-  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
-  let rows={};
-  for(let x=3;x<=13;x++)for(let y=3;y<=13;y++)for(let z=5;z<=11;z++)rows[id(x,y,z)]=[.01*x,-.02*y,.015*z+.001*x*y];
-  const affine=[[0,-1,0,10],[1,0,0,11],[0,0,1,12],[0,0,0,1]];
-  const removed=new Set([id(8,8,8),id(8,9,8)]);
-  const kept=new NativeCorticalMotion(shape,affine,rows,c=>!removed.has(c));
-  const cubes=[];for(let x=4;x<=12;x++)for(let y=4;y<=12;y++)cubes.push([x,y,8]);
-  const read=m=>cubes.flatMap(([x,y,z])=>m.cube(x,y,z).flatMap(v=>v.toArray()));
-  read(kept);
-  const edits=[[[id(6,6,8),[.5,.2,-.1]]],[[id(6,6,8),null]],[[id(10,7,9),[0,0,.3]],[id(4,12,8),[.1,.1,.1]]],[],[[id(7,7,7),[-.2,0,0]]]];
-  for(const edit of edits){
-    const next={...rows};   // unchanged rows keep their arrays, as episodeViewFields does
-    for(const [cell,value] of edit){if(value)next[cell]=value;else delete next[cell];}
-    rows=next;
-    kept.update(rows);
-    assert.deepEqual(read(kept),read(new NativeCorticalMotion(shape,affine,rows,c=>!removed.has(c))));
-  }
-});

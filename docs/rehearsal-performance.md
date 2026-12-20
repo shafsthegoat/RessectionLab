@@ -14941,11 +14941,11 @@ inputs unexplained in A4. Each was re-read from its command and engine rows:
 The cancellation and the hidden withdrawal follow from the session's own
 record. The apply is explained by the reason the engine stated.
 
-The stencil values follow the same rule. The engine publishes deformation as a
-delta of the rows whose bits changed, and `episodeViewFields` keeps the array
-of every unchanged row. `NativeCorticalMotion.update` therefore re-evaluates
-only the stencils that weigh a changed or deleted row, through a per-cell
-reader index, in the same arithmetic order as before. Past a quarter of the
-stencils it falls back to the full pass. `native-cortical-full-update` selects
-the full pass on every unit. A test compares sparse edits, deletions and an
-empty unit with a fresh field.
+An incremental stencil update was tried and withdrawn. The engine publishes
+deformation as a delta of changed rows, and `episodeViewFields` keeps the array
+of every unchanged row, so identity can find changed rows. The `deformation-rows`
+meter of a 200 s hidden session (alloc2, 1440 × 900) then showed 4,513 of 4,548
+rows changing per unit at p50 (99 %; p95 8,590 of 8,889). The soft solver moves
+every node on every tick. The update and the sliver protection therefore have no
+unchanged region to skip. Listing a record's keys to find the changed rows
+allocated about 60 KB per unit by itself. The full pass stays the only path.
