@@ -1295,26 +1295,25 @@ def test_returning_detached_material_pushes_the_liquid_in_its_source_cells():
     assert led['residualQuanta'] == led['spilledQuanta'] == 0
 
 
-# --- D1: the drill that opens a vessel leaves the wet field working on every later tick ---------------------------------
-D1_TARGET = np.array([17.32, 24.35, 93.69])      # RAS mm, a cell of the venous segment `vein-21` on the PTNT_9458 start
-D1_OUTWARD = np.array([8.38, 4.44, 3.17]) / np.linalg.norm([8.38, 4.44, 3.17])   # from that cell to the exposed bone
+# --- D1: a vessel opened by drilling bleeds what its supply delivers, cheaply, and the field rests once it is sealed ----
+D1_FEED = (np.array([-40.57, -9.43, 80.81]), np.array([-46.84, -13.94, 78.02]))   # RAS mm: D1's powered feed (proto.log)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'D1: a vessel cut by the drill leaves an unsealed Wound whose flow (pressure_flow of the vessel pressure over the '
-    'back-pressure of the cavity, fluid.cpp bleeding()) never ends: `sourcing` is true in after_families() on every tick, so '
-    'the transport re-runs on the whole wet region (8 substeps, ~900 CG iterations on ~2,000 wet cells) and the family never '
-    'rests. The liquid is spilled over the rim as fast as it arrives; no clot, tamponade or supply limit ends the loop.'))
-def test_a_drill_that_opened_a_vessel_leaves_a_world_at_rest_and_a_small_idle_tick():
-    """D1 (post-drill steady cost): on the exposed PTNT_9458 start, bring the drill against the line to a vessel, unpowered
-    first, feed it powered, withdraw, and idle for 400 ticks. Once nothing moves the wet field must be at rest and the idle
-    tick's work small. The hidden Sandbox session of 2026-12-20 (A11, 1050 x 720) kept every tick at about 115 ms after
-    this: the fluid family alone took 121 ms of 128 ms per tick, the open wound bled 846 mm3/s and 60.8 mL had been added.
-    Work counters, not wall time, are asserted."""
+def test_a_vessel_opened_by_drilling_bleeds_its_supply_cheaply_and_rests_once_sealed():
+    """D1 (post-drill steady cost), revised by F6. On the exposed PTNT_9458 start the bore of D1's powered drill feed (the
+    hand's path from where it stopped to the end of the feed, radius 2.6 mm) is cut through the material: it opens the two
+    wounds of D1's native reproduction (UNKNOWN fragments 125 and 136, which bled about 3,000 mm3/s each by the orifice
+    law and kept every later tick at 110-125 ms in the app). D1's original drive no longer reaches them at HEAD (the drill
+    now stops at the bone). The original assertions `at_rest` and `wet <= 64` were withdrawn by the lead on F6's analysis:
+    an unsealed fed wound keeps liquid moving, so the field is not at rest and its stream wets more than 64 cells. Asserted
+    instead, on work counters and the integer ledger: (i) every open wound flows at its supply-law value within 1 %;
+    (ii) on steady ticks the fluid family takes at most 2 substeps and 40 CG iterations; (iii) the ledger balances exactly at
+    every tick; (iv) once every wound is sealed the field is at rest within 100 s (4,000 ticks) and then skips its ticks.
+    Measured at 2f2fc4ea: 77.4 mm3/s per wound at 0.0000 % from the law, 2 substeps and 20 iterations, rest 3,487 ticks
+    after sealing (the 15 mm3 left drains as a film for about 50 s, then a few quanta per tick creep to an exact fixed
+    point at 1 substep and 4 iterations)."""
     from sandbox_start import SANDBOX_START
-    from scipy.spatial.transform import Rotation
-    from resectionlab import physics_clearance
-    from resectionlab.physics_episode import _edited_start
+    from resectionlab.physics_episode import _capsule_cells, _edited_start
     if not Path(SANDBOX_START).exists():
         pytest.skip(f'local Sandbox start absent: {SANDBOX_START}')
     import tempfile
@@ -1331,62 +1330,70 @@ def test_a_drill_that_opened_a_vessel_leaves_a_world_at_rest_and_a_small_idle_ti
     scene = physics_world.scene_from_engine(engine)
     hands = physics_world.hands_from_engine(engine)
     baseline, _ = _edited_start(native, scene, hands, 40., physics_world.moved_body_cells(engine))
-    # the settled baseline the episode runner retains (the Runner settles the built world before it keeps the snapshot)
     runner = native.Runner(scene, hands, 40., False, baseline, False)
     settled = runner.baseline()
     del runner
     world = native.World(scene, hands, 40.)
     world.restore(settled)
-    publication = native.Publication()
-
-    def tick(n=1):
-        for _ in range(n):
-            world.tick_timed(publication, 1, False)
-            publication.take()
-
-    direction = -D1_OUTWARD
-    rotation, _ = Rotation.align_vectors([direction], [[0., 0., 1.]])
-    q = [float(v) for v in rotation.as_quat()]
-    assert np.allclose(physics_clearance.shaft_axis(q), direction, atol=1e-6)
-    start = D1_TARGET + 25. * D1_OUTWARD
-    drill = {'rpm': 40000., 'forceN': 1., 'duty': 1.}
-
-    def steer(apply, seq):
-        world.set_goal({'kind': 'steer', 'slot': 'right', 'parameters': drill, 'speedMmPerSecond': 5.,
-                        'angularDegPerSecond': 30., 'apply': apply,
-                        'velocityMmPerSecond': [float(v) for v in 5. * direction]}, seq)
-
-    world.set_goal({'kind': 'exchange', 'slot': 'right', 'instrument': 'cranial_drill'}, 1)
-    tick(5)
-    world.set_goal({'kind': 'place', 'slot': 'right', 'pose': {'position': [float(v) for v in start + 60. * D1_OUTWARD],
-                                                                 'quaternion': q}}, 2)
-    tick(5)
-    world.set_goal({'kind': 'move', 'slot': 'right', 'pose': {'position': [float(v) for v in start], 'quaternion': q},
-                    'speedMmPerSecond': 15.}, 3)
-    tick(400)
-    steer(False, 4)                       # unpowered, against whatever lies on the line, until the hand stops
-    last = None
-    for i in range(1200):
-        tick()
-        position = np.asarray(world.contact.hand('right')['position'])
-        if last is not None and i > 80 and np.linalg.norm(position - last) < 1e-4:
-            break
-        last = position
-    steer(True, 5)                        # the powered feed along the same line
-    tick(240)
-    world.cancel_goal('right', 6, '')
-    world.set_goal({'kind': 'withdraw', 'slot': 'right', 'speedMmPerSecond': 15., 'angularDegPerSecond': 30.,
-                    'distanceMm': 50.}, 7)
-    tick(399)
     f = world.fluid
+    assert f.number('bleedingSupplyRevision') == 1.
+    shape = engine.scene.labels.shape
+    on_face = {}
+    for n, row in enumerate(physics_world.fluid_input(engine)['segments']):
+        c = np.asarray(row['cells'])
+        q = np.stack([c // (shape[1] * shape[2]), (c // shape[2]) % shape[1], c % shape[2]], -1)
+        on_face[n] = bool(((q == 0) | (q == np.asarray(shape) - 1)).any())
+    cells = _capsule_cells(scene, *D1_FEED, 2.6)
+    world.external_cut(cells, np.full(len(cells), 2**64 - 1, np.uint64), 1)
+    numbers = {k: f.number(k) for k in SUPPLY}
+    worst_err, work, ticks = 0., [], 0
+
+    def tick():
+        nonlocal ticks
+        world.tick()
+        ticks += 1
+        led = f.ledger()
+        assert led['residualQuanta'] == 0
+        assert led['addedQuanta'] == led['heldQuanta'] + led['spilledQuanta'] + led['aspiratedQuanta']
+
+    for t in range(400):
+        tick()
+        for w in f.wounds():
+            if w['sealed']:
+                continue
+            assert not on_face[w['segment']], 'the bore opens fragments only; a fed path would need its centreline here'
+            calibre = f.segments()[w['segment']]['calibreMm']
+            lumen = math.pi * calibre ** 2 / 4.
+            area = lumen if w['openingMm2'] >= lumen else w['openingMm2']
+            ref = series_flow((w['vesselMmHg'] - w['backMmHg']) * MMHG, beyond(calibre, numbers), orifice(area))
+            if ref > 0.:
+                worst_err = max(worst_err, abs(w['flowMm3PerS'] - ref) / ref * 100.)
+            else:
+                assert w['flowMm3PerS'] == 0.
+        if t >= 200:
+            tm = f.timing()
+            work.append((tm['substeps'], tm['iterations']))
     wounds = f.wounds()
-    assert wounds, 'the line must have opened a vessel for the check to mean anything'
+    flows = [round(w['flowMm3PerS'], 3) for w in wounds]
+    assert wounds and all(q > 0. for q in flows), 'the bore must open a bleeding vessel for the check to mean anything'
+    for w in wounds:
+        f.add_damage(w['cells'], 50.)     # a full coagulation dose on every wound
+    rest_after = None
+    for t in range(4000):
+        tick()
+        if all(w['sealed'] for w in f.wounds()) and f.at_rest:
+            rest_after = t + 1
+            break
     tick()
-    timing = f.timing()
-    flowing = [w['id'] for w in f.wounds() if not w['sealed'] and w['flowMm3PerS'] > 0.]
-    print('D1 after 400 idle ticks: at_rest', f.at_rest, 'substeps', timing['substeps'], 'iterations', timing['iterations'],
-          'wet', timing['wet'], 'unsealed flowing wounds', flowing)
-    assert f.at_rest and timing['substeps'] <= 1 and timing['iterations'] <= 32 and timing['wet'] <= 64
+    skipped = f.timing()['skipped']
+    led = f.ledger()
+    print(f'[D1 revised] wounds {[w["segment"] for w in wounds]} flowing {flows} mm^3/s, worst error to the supply law '
+          f'{worst_err:.4f} %; steady ticks 200-400: worst {max(s for s, _ in work)} substeps, {max(i for _, i in work)} '
+          f'CG iterations; after sealing at rest in {rest_after} ticks, next tick skipped {skipped}; ledger added '
+          f'{led["addedMm3"]:.1f}, held {led["heldMm3"]:.2f}, spilled {led["spilledMm3"]:.1f} mm^3, residual 0')
+    assert worst_err <= 1.
+    assert max(s for s, _ in work) <= 2 and max(i for _, i in work) <= 40
+    assert rest_after is not None and skipped
 
 
 # --- F6: bleeding supply and sustained flow ----------------------------------------------------------------------------
@@ -1663,7 +1670,7 @@ def test_f6_e_a_steady_stream_reaches_bounded_per_tick_work_and_matches_the_full
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base))
     fast, _ = stream_world()
     work, builds, changes, previous = [], 0, 0, None
-    for t in range(1600):
+    for t in range(4000):
         ref.tick()
         fast.tick()
         assert fast.digest() == ref.digest()
