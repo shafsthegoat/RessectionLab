@@ -37,8 +37,9 @@ type Cube={at:number;x:number;y:number;z:number;refs:number};
 type Binding={cubes:Map<number,Cube>;overrides:number[];geometry:THREE.BufferGeometry};
 // Only the picker, inspection and liquid floor need CPU coordinates of
 // interior tiles. Resolve each at most once for the current publication.
-const readers=new WeakMap<THREE.BufferGeometry,(offsetsOnly:boolean)=>void>();
-export function syncNativeTile(g:THREE.BufferGeometry,offsetsOnly=false){readers.get(g)?.(offsetsOnly);}
+const readers=new WeakMap<THREE.BufferGeometry,(offsetsOnly:boolean)=>number>();
+let nextReadStamp=0;
+export function syncNativeTile(g:THREE.BufferGeometry,offsetsOnly=false){return readers.get(g)?.(offsetsOnly);}
 type Point=THREE.Vector3;
 const zero=new THREE.Vector3();
 
@@ -206,26 +207,33 @@ export class NativeDisplacement {
     g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
     this.bindings.set(g,{geometry:g,cubes,overrides});
     if(tile){
-      let full=-1,offsets=-1;
+      let full=-1,offsets=-1,read=-1,stamp=0;
       readers.set(g,offsetsOnly=>{
-        if(full===this.revision)return;
+        if(read!==this.revision){
+          read=this.revision;
+          stamp=++nextReadStamp;
+        }
+        if(full===this.revision)return stamp;
         if(offsetsOnly&&this.field){
           if(offsets!==this.revision){
             this.field.offsets(tile.positions,g.getAttribute('cutWallMotion').array as Float32Array);
             offsets=this.revision;
           }
-          return;
+        }else{
+          this.mirror(g,tile,this.field);
+          full=this.revision;
         }
-        this.mirror(g,tile,this.field);
-        full=this.revision;
+        return stamp;
       });
     }
-    g.addEventListener('dispose',()=>{
+    const release=()=>{
+      g.removeEventListener('dispose',release);
       for(const [key,cube] of cubes)if(!--cube.refs){this.free.push(cube.at);this.cubes.delete(key);}
       for(const at of overrides)this.slots.push(at);
       readers.delete(g);
       this.bindings.delete(g);
-    });
+    };
+    g.addEventListener('dispose',release);
   }
   publish(field?:NativeCorticalMotion){
     this.field=field;

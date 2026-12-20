@@ -11,6 +11,7 @@ export {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_
 import {LevelLiquid,fluidBodiesV2,levelLiquidEnabled} from './liquidLevel.ts';
 import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle,type FluidFloorVertex} from './supportedFluidFilm.ts';
 import {hydrostaticContactFrame,WET_CONTACT_REACH_MM,type HydrostaticContactFrame} from './hydrostaticWetContact.ts';
+import {useReference} from './referencePaths.ts';
 
 /** Display the current native free-cell inventories. Reservoirs have no spatial
  * extent and total modeled blood is never apportioned among mixed field cells. */
@@ -342,10 +343,46 @@ function coatMaterial(){
 /** Borrowed only for one synchronous native wet-coat update. Keep the
  * high-water storage on the coat so a new ledger never retains a scene,
  * a tile or a previous view. Other floor readers get independent values. */
+type FloorBounds={low:Point3;high:Point3};
 type FloorBlock={
-  vectors:Float64Array;display:Float32Array;
+  vectors?:Float64Array;display:Float32Array;bounds?:FloorBounds;sampled:boolean;shape?:Point3;
   values:Map<number,number|undefined>;offsets:number[];cells:number[];
 };
+
+function wetCellBounds(wet:Record<string,number>,[nx,ny,nz]:Point3):FloorBounds|undefined {
+  const plane=ny*nz,limit=nx*plane;
+  if(!Number.isSafeInteger(limit)||![nx,ny,nz].every(n=>Number.isSafeInteger(n)&&n>0)||wet.NaN>0)return undefined;
+  const low:Point3=[Infinity,Infinity,Infinity],high:Point3=[-Infinity,-Infinity,-Infinity];
+  for(const key in wet){
+    if(!(wet[key]>0))continue;
+    const cell=Number(key);
+    if(!Number.isSafeInteger(cell)||cell<0||cell>=limit)continue;
+    const x=Math.floor(cell/plane),y=Math.floor(cell/nz)%ny,z=cell%nz;
+    low[0]=Math.min(low[0],x);low[1]=Math.min(low[1],y);low[2]=Math.min(low[2],z);
+    high[0]=Math.max(high[0],x);high[1]=Math.max(high[1],y);high[2]=Math.max(high[2],z);
+  }
+  // In cell coordinates each probe can move a centroid by at most its
+  // reach on each axis. Include half a cell for Math.round, plus double
+  // precision slack for the centroid, normalized normal and subtraction.
+  const margin=Math.max(...WET_COAT_REACH)+.5+16*Number.EPSILON*Math.max(nx,ny,nz);
+  for(let i=0;i<3;i++){low[i]-=margin;high[i]+=margin;}
+  return {low,high};
+}
+
+function posedFloorBounds(display:Float32Array):FloorBounds {
+  const low:Point3=[Infinity,Infinity,Infinity],high:Point3=[-Infinity,-Infinity,-Infinity];
+  for(let i=0;i<display.length;i+=3){
+    const x=display[i],y=display[i+1],z=display[i+2];
+    low[0]=Math.min(low[0],x);low[1]=Math.min(low[1],y);low[2]=Math.min(low[2],z);
+    high[0]=Math.max(high[0],x);high[1]=Math.max(high[1],y);high[2]=Math.max(high[2],z);
+  }
+  return {low,high};
+}
+
+function sameFloorShape(a:Point3|undefined,b:Point3|undefined){
+  return a===b||!!a&&!!b&&a[0]===b[0]&&a[1]===b[1]&&a[2]===b[2];
+}
+
 export class WetFloorBuffer {
   readonly triangles:FluidFloorTriangle[]=[];
   readonly cells:number[]=[];
@@ -354,6 +391,8 @@ export class WetFloorBuffer {
   private readonly slots:number[]=[];
   private count=0;
   private first=0;
+  private readonly rejectDisjoint:boolean;
+  constructor(rejectDisjoint=!useReference('wet-floor-bounds')){this.rejectDisjoint=rejectDisjoint;}
   reset(){
     const faces=this.triangles.length;
     // Discard the unused tail after a large contraction. The face pool
@@ -368,17 +407,55 @@ export class WetFloorBuffer {
   // is replaced. Store the two probe vectors once per face, preserving
   // reach * component / length in double precision at rounding boundaries.
   private readonly probes=new WeakMap<THREE.BufferGeometry,FloorBlock>();
+  private readonly wetBounds=new WeakMap<Record<string,number>,{shape:Point3;bounds:FloorBounds|undefined}>();
   private display:Float32Array=new Float32Array(0);
   // Adjacent triangles usually hit the same few cells. A tag collision
   // falls through to the ledger. Only the dependency map survives a tile.
   private readonly probeKeys=new Int32Array(256);
   private readonly probeValues=new Float64Array(256);
   tile(geometry:THREE.BufferGeometry,indices:ArrayLike<number>,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>,
-       wet:Record<string,number>){
+       wet:Record<string,number>,shape?:Point3){
     this.first=this.count;
     let block=this.probes.get(geometry);
-    let changed=!block;
     if(!block){
+      block={display:new Float32Array(p.length),sampled:false,values:new Map(),offsets:[],cells:[]};
+      this.probes.set(geometry,block);
+    }
+    // A ledger replacement may add water to a formerly dry probe, or
+    // switch the winner at a tie. Retain both cells, including absences.
+    const {display,values,offsets,cells}=block;
+    this.display=display;
+    let moved=false;
+    for(let i=0,j=0;i<p.length;i+=3,j+=width){
+      const x=Math.fround(p[i]+m[j]),y=Math.fround(p[i+1]+m[j+1]),z=Math.fround(p[i+2]+m[j+2]);
+      if(Object.is(display[i],x)&&Object.is(display[i+1],y)&&Object.is(display[i+2],z))continue;
+      moved=true;display[i]=x;display[i+1]=y;display[i+2]=z;
+    }
+    if(moved)block.bounds=undefined;
+    // Float32 owner normals keep reach * component in double precision's
+    // normal range. An arbitrary numeric array could underflow that product.
+    if(this.rejectDisjoint&&shape&&n instanceof Float32Array){
+      let entry=this.wetBounds.get(wet);
+      if(!entry||!sameFloorShape(entry.shape,shape)){
+        entry={shape:[...shape],bounds:wetCellBounds(wet,shape)};
+        this.wetBounds.set(wet,entry);
+      }
+      const wetBox=entry.bounds;
+      if(wetBox){
+        const {low,high}=block.bounds??=posedFloorBounds(display);
+        const {low:wetLow,high:wetHigh}=wetBox;
+        if(wetLow[0]===Infinity||
+           high[0]<wetLow[0]||low[0]>wetHigh[0]||
+           high[1]<wetLow[1]||low[1]>wetHigh[1]||
+           high[2]<wetLow[2]||low[2]>wetHigh[2]){
+          // A later wet box or pose can overlap the tile. Probe it anew
+          // because this update recorded no cell dependencies.
+          block.sampled=false;
+          return null;
+        }
+      }
+    }
+    if(!block.vectors){
       const vectors=new Float64Array(WET_COAT_REACH.length*indices.length);
       for(let i=0;i<indices.length;i+=3){
         const a=3*indices[i],b=3*indices[i+1],c=3*indices[i+2];
@@ -389,22 +466,15 @@ export class WetFloorBuffer {
           vectors[at]=reach*x/length;vectors[at+1]=reach*y/length;vectors[at+2]=reach*z/length;
         }
       }
-      block={vectors,display:new Float32Array(p.length),values:new Map(),offsets:[],cells:[]};
-      this.probes.set(geometry,block);
+      block.vectors=vectors;
     }
-    // A ledger replacement may add water to a formerly dry probe, or
-    // switch the winner at a tie. Retain both cells, including absences.
-    const {display,values,offsets,cells}=block;
-    this.display=display;
-    for(let i=0,j=0;i<p.length;i+=3,j+=width){
-      const x=Math.fround(p[i]+m[j]),y=Math.fround(p[i+1]+m[j+1]),z=Math.fround(p[i+2]+m[j+2]);
-      if(Object.is(display[i],x)&&Object.is(display[i+1],y)&&Object.is(display[i+2],z))continue;
-      changed=true;display[i]=x;display[i+1]=y;display[i+2]=z;
-    }
+    let changed=moved||!block.sampled||!sameFloorShape(block.shape,shape);
     if(!changed)for(const [id,value] of values)if(wet[id]!==value){changed=true;break;}
     if(changed){
       this.probeKeys.fill(-1);
       values.clear();offsets.length=0;cells.length=0;
+      block.sampled=true;
+      if(!sameFloorShape(block.shape,shape))block.shape=shape&&[...shape];
     }else for(let i=0;i<offsets.length;i++){
       const k=offsets[i];
       this.add(this.vertex(indices[k],p,n),this.vertex(indices[k+1],p,n),this.vertex(indices[k+2],p,n),cells[i]);
@@ -415,7 +485,7 @@ export class WetFloorBuffer {
     const p=this.display;
     const x=(p[a]+p[b]+p[c])/3,y=(p[a+1]+p[b+1]+p[c+1])/3,z=(p[a+2]+p[b+2]+p[c+2])/3;
     let best=0,cell=-1;
-    const start=WET_COAT_REACH.length*offset,{vectors}=block;
+    const start=WET_COAT_REACH.length*offset,vectors=block.vectors!;
     for(let at=start;at<start+3*WET_COAT_REACH.length;at+=3){
       const i=Math.round(x-vectors[at]),j=Math.round(y-vectors[at+1]),k=Math.round(z-vectors[at+2]);
       if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
@@ -910,13 +980,18 @@ export class SurgicalFieldResources {
   private stockVisibility=new Map<THREE.Object3D,boolean>();
   private debrisAudit?:boolean;
   private wet?:ReturnType<typeof wetTexture>;
+  // The inputs of the last wet texture build. A level update can leave
+  // the existing texture in place when a ledger edit is below its redraw threshold.
+  private nativeWet?:{episode:string;scene:SurgicalView['scene'];sourceCaseHash?:string;record:object;
+    fraction:number|null;fluid:SurgicalView['fluid'];contactKey:string};
+  private readonly wetTextureReference=useReference('native-wet-texture');
   private current:Field=null;
   private liquid?:LiquidBodyBackend;
   private liquidSeq=0;
   /** The pool request in flight and the newest one waiting behind it (a newer state replaces it). */
   private liquidInFlight:{seq:number;view:SurgicalView;fraction:number|null;cancelled?:boolean}|null=null;
   private liquidQueued:{view:SurgicalView;fraction:number|null}|null=null;
-  readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,unchanged:0,poolRequests:0,poolInstalls:0,poolDropped:0,levelRemeshes:0,levelUpdates:0,coatBuilds:0};
+  readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,wetTextureReuses:0,unchanged:0,poolRequests:0,poolInstalls:0,poolDropped:0,levelRemeshes:0,levelUpdates:0,coatBuilds:0};
   private readonly options:{liquid?:LiquidBodyBackendFactory;onAsync?:()=>void};
   constructor(options:{liquid?:LiquidBodyBackendFactory;onAsync?:()=>void}={}){this.options=options;}
   /** Called when a deferred layer (the liquid bodies) has been installed: redraw. */
@@ -972,7 +1047,14 @@ export class SurgicalFieldResources {
     this.nativeLevel=episode&&law2?{episode,record:law2,fraction}:undefined;
     const contactKey=contact&&law2?JSON.stringify([law2.upRasUnit,law2.bodies.map(b=>[b.id,b.bloodShare,b.cells]),this.level?.filmCells]):'';
     const contactLedger=contact?view.fluid:undefined;
-    const updateWet=updateFluid||updateCoat||contactKey!==this.wetContactKey||!sameFieldEntries(this.wetContactLedger,contactLedger);
+    const wetInputs=this.nativeWet;
+    const reuseWet=!this.wetTextureReference&&!!coat&&!!this.coatFloor&&coat!==this.coatFloor&&sameLevel&&!updateFluid&&
+      !!this.wet?.texture&&!!wetInputs&&!this.pool&&!this.liquidInFlight&&!this.liquidQueued&&
+      wetInputs.episode===episode&&wetInputs.record===law2&&wetInputs.fraction===fraction&&
+      wetInputs.sourceCaseHash===sourceCaseHash&&sameSurgicalGrid(wetInputs.scene,view.scene)&&
+      wetInputs.contactKey===contactKey&&this.wetContactKey===contactKey&&sameFieldEntries(wetInputs.fluid,view.fluid)&&
+      sameFieldEntries(this.wetContactLedger,contactLedger);
+    const updateWet=!reuseWet&&(updateFluid||updateCoat||contactKey!==this.wetContactKey||!sameFieldEntries(this.wetContactLedger,contactLedger));
     this.levelActive=!!law2;
     if(updateCoat){
       // The pool depends on the ledger only: a new wall floor with an unchanged ledger keeps it.
@@ -991,7 +1073,9 @@ export class SurgicalFieldResources {
       const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
       const capacity=Math.abs(grid.determinant());
       if(!Number.isFinite(capacity)||capacity<1e-12){this.clear();return null;}
-      const fluid=updateFluid||updateCoat?samples(view.fluid,view.scene.shape):null;
+      // A retained native level already accounts for all free liquid. A
+      // changed floor still rebuilds its coat, using the view's raw ledger.
+      const fluid=!reuseWet&&(updateFluid||updateCoat)?samples(view.fluid,view.scene.shape):null;
       let newFluid:FieldComponent=null,newDebris:FieldComponent=null,wet:ReturnType<typeof wetTexture>|undefined;
       let newFilm:SupportedField|null=null,newRemainder:FieldComponent=null;
       try{
@@ -1048,8 +1132,10 @@ export class SurgicalFieldResources {
       }
       if(updateWet){
         this.wet?.texture?.dispose();this.wet=wet;
+        this.nativeWet=!this.wetTextureReference&&wet?.texture&&episode&&law2&&!this.pool&&!this.liquidInFlight&&!this.liquidQueued?
+          {episode,scene:view.scene,sourceCaseHash,record:law2,fraction,fluid:view.fluid,contactKey}:undefined;
         if(wet?.texture)this.work.wetTextureBuilds++;
-      }
+      }else if(reuseWet)this.work.wetTextureReuses++;
       if(updateDebris){
         releaseComponent(this.debris);this.debris=newDebris;
         if(newDebris)this.work.debrisBuilds++;
@@ -1136,6 +1222,7 @@ export class SurgicalFieldResources {
       const grid=new THREE.Matrix4().fromArray(job.view.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
       this.wet?.texture?.dispose();
       this.wet=wetTexture(samples(job.view.fluid,job.view.scene.shape),capacity,job.view.scene.shape,this.wetFilm(job.view,undefined,undefined,this.pool));
+      this.nativeWet=undefined;
     }
     this.refreshCoat();
     this.assemble(job.view,false);
@@ -1211,7 +1298,7 @@ export class SurgicalFieldResources {
     this.releaseFilm();this.releaseCoat();this.nativeCoatMaterial=undefined;this.dropPool();this.coatFloor=undefined;this.coatView=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
     this.level?.dispose();this.level=undefined;this.nativeLevel=undefined;this.levelActive=false;this.wetContactKey='';this.wetContactLedger=undefined;
     releaseComponent(this.fluid);releaseComponent(this.debris);this.wet?.texture?.dispose();this.current?.group.removeFromParent();
-    this.fluid=null;this.debris=null;this.wet=undefined;this.current=null;
+    this.fluid=null;this.debris=null;this.wet=undefined;this.nativeWet=undefined;this.current=null;
     this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;
     this.bloodShare=null;this.modeledBlood=false;
   }

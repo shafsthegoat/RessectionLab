@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import {OperativeSourceScene} from './operativeSourceScene.ts';
+import {CavityClip, OperativeSourceScene} from './operativeSourceScene.ts';
 import {sampleCavity} from './sourceCavityField.ts';
 import {CUT_WALL_MOTION, posedCutWallGeometry} from './cutBoundaryTransport.ts';
 
@@ -196,7 +196,7 @@ test('the deferred worker admits one exact geometry and film update, including l
   const scope = {}, jobs = [], timings = [];
   const worker = {
     postMessage(message) { jobs.push(structuredClone(message)); },
-    terminate() {},
+    terminate() { this.terminations = (this.terminations ?? 0) + 1; },
   };
   scope.postMessage = (message, transfer) => worker.onmessage({data: structuredClone(message, {transfer})});
   const drain = () => { while (jobs.length) scope.onmessage({data: jobs.shift()}); };
@@ -260,8 +260,24 @@ test('the deferred worker admits one exact geometry and film update, including l
     assert.ok([...b.values()].some(c => c.extra.clotFilm.some(value => value > 0)));
     assert.deepEqual(a, b);
     assert.deepEqual(live.fieldWall.clip.blocks, reference.fieldWall.clip.blocks);
-  } finally {
+    const {clip, gpu} = live.fieldWall;
+    live.vacancy.set(clip.field, clip.field);
+    const textures = live.vacancy.uniforms;
+    const disposed = [];
+    for (const resource of [gpu.geometry, clip.texture, textures.uVacancy.value, textures.uVacancyGate.value])
+      resource.addEventListener('dispose', () => disposed.push(resource));
+    live.group.removeFromParent();
+    assert.equal(worker.terminations, undefined);
+    assert.equal(disposed.length, 0, 'detaching a warm scene preserves its resources');
     live.dispose();
+    assert.equal(worker.terminations, 1);
+    assert.equal(live.fieldWall, undefined);
+    assert.equal(live.vacancy.field, null);
+    assert.equal(live.cavity.uniforms.uCavity.value, null);
+    assert.equal(disposed.length, 4);
+    assert.equal(new Set(disposed).size, 4, 'each owned geometry and texture is released once');
+  } finally {
+    if (live.fieldWall) live.dispose();
     reference.dispose();
   }
 });
@@ -271,4 +287,121 @@ test('identity alone never skips work: only a view that lists its changed fields
   assert.equal(unchangedFields({removed: []}, ['removed']), false);
   assert.equal(unchangedFields({changedFields: ['slots'], removed: []}, ['removed', 'moved']), true);
   assert.equal(unchangedFields({changedFields: ['slots', 'moved']}, ['removed', 'moved']), false);
+});
+
+test('a grown borrowed clip texture is disposed once and parked scenes stay intact', () => {
+  const s = scene();
+  const base = {scene: {sceneId: 'inc', shape: grid, affine: identity, regions: regs}, moved: [],
+    cusaV4: {removalFieldV1: {cells: {}, emptied: [], declaration: {subSamplesPerAxis: n}}}};
+  s.update({...base, stateId: 'grow-0', removed: [gid(3, 3, 18)]});
+  const firstTex = s.fieldWall.clip.texture;
+  assert.ok(firstTex);
+  assert.equal(s.cavity.uniforms.uCavity.value, firstTex);
+  let firstDisposed = 0;
+  firstTex.addEventListener('dispose', () => firstDisposed++);
+
+  s.update({...base, stateId: 'grow-1', removed: [gid(3, 3, 18), gid(32, 32, 18)]});
+  const secondTex = s.fieldWall.clip.texture;
+  assert.ok(secondTex && secondTex !== firstTex);
+  assert.equal(s.cavity.uniforms.uCavity.value, secondTex);
+  assert.equal(firstDisposed, 1, 'grown borrowed texture is disposed once by its owner');
+  let secondDisposed = 0;
+  secondTex.addEventListener('dispose', () => secondDisposed++);
+
+  s.group.removeFromParent();
+  assert.equal(secondDisposed, 0, 'detaching a parked scene preserves its resident clip');
+  s.dispose();
+  assert.equal(firstDisposed, 1);
+  assert.equal(secondDisposed, 1);
+  assert.equal(s.cavity.uniforms.uCavity.value, null);
+});
+
+test('CavityClip disposes only textures it owns across owned and borrowed transitions', () => {
+  const makeField = (val, size = [2, 2, 2]) => ({values: new Float32Array(size[0] * size[1] * size[2]).fill(val), size, origin: [0, 0, 0], step: .5});
+  const makeTex = (size = [2, 2, 2]) => new THREE.Data3DTexture(new Uint16Array(size[0] * size[1] * size[2]), size[2], size[1], size[0]);
+  const counts = new Map();
+  const track = tex => { counts.set(tex, 0); tex.addEventListener('dispose', () => counts.set(tex, counts.get(tex) + 1)); return tex; };
+
+  const clip = new CavityClip();
+  clip.set(makeField(1));
+  const owned1 = track(clip.uniforms.uCavity.value);
+  const borrowed1 = track(makeTex()), borrowed2 = track(makeTex());
+
+  // Owned -> borrowed disposes the prior owned texture.
+  clip.setResident(makeField(0), borrowed1, .5);
+  assert.equal(counts.get(owned1), 1);
+  assert.equal(counts.get(borrowed1), 0);
+  assert.equal(clip.uniforms.uCavity.value, borrowed1);
+
+  // Borrowed -> borrowed never disposes the prior borrowed texture.
+  const snapshot = borrowed2.image.data.slice();
+  clip.setResident(makeField(0), borrowed2, .5);
+  assert.equal(counts.get(borrowed1), 0);
+  assert.equal(counts.get(borrowed2), 0);
+  assert.equal(clip.uniforms.uCavity.value, borrowed2);
+
+  // Borrowed -> owned (even with reuse=true) allocates a new owned texture without mutating or disposing borrowed2.
+  clip.set(makeField(1), .5, true);
+  const owned2 = track(clip.uniforms.uCavity.value);
+  assert.notEqual(owned2, borrowed2);
+  assert.equal(counts.get(borrowed2), 0);
+  assert.deepEqual(borrowed2.image.data, snapshot);
+
+  // Owned -> owned with reuse=true updates in place, then dispose() releases owned2 once.
+  clip.set(makeField(.25), .5, true);
+  assert.equal(clip.uniforms.uCavity.value, owned2);
+  assert.equal(counts.get(owned2), 0);
+  clip.dispose();
+  assert.equal(counts.get(owned2), 1);
+  assert.equal(clip.uniforms.uCavity.value, null);
+
+  // Borrowed -> dispose() clears uniforms without disposing the borrowed texture.
+  clip.setResident(makeField(0), borrowed1, .5);
+  clip.dispose();
+  assert.equal(counts.get(borrowed1), 0);
+  assert.equal(counts.get(borrowed2), 0);
+  assert.equal(clip.uniforms.uCavity.value, null);
+  borrowed1.dispose(); borrowed2.dispose();
+});
+
+test('native clip patches never mutate borrowed values or dispose borrowed textures', () => {
+  const clip = new CavityClip();
+  const values = new Float32Array(12 ** 3).fill(.25);
+  const field = {values, size: [12, 12, 12], origin: [.625, .625, .625], step: .25};
+  const texels = new Uint16Array(values.length).fill(THREE.DataUtils.toHalfFloat(.25));
+  const borrowed = new THREE.Data3DTexture(texels, 12, 12, 12);
+  let released = 0;
+  borrowed.addEventListener('dispose', () => released++);
+  try {
+    clip.setResident(field, borrowed, .5);
+    const row = new Int8Array(64).fill(-64);
+    assert.equal(clip.patchNative(new Map([[gid(2, 2, 2), row]]), grid, false).upload, 'new');
+    assert.ok(values.every(value => value === .25));
+    assert.ok(texels.every(value => value === THREE.DataUtils.toHalfFloat(.25)));
+    assert.equal(released, 0);
+    const owned = clip.uniforms.uCavity.value;
+    assert.notEqual(owned, borrowed);
+    assert.deepEqual(clip.field.origin, field.origin);
+    assert.ok(clip.removed([2, 2, 2]));
+    let ownedReleased = 0;
+    owned.addEventListener('dispose', () => ownedReleased++);
+    row.fill(64);
+    clip.patchNative(new Map([[gid(2, 2, 2), row]]), grid, false);
+    assert.equal(clip.uniforms.uCavity.value, owned);
+    assert.equal(clip.removed([2, 2, 2]), false);
+    assert.equal(ownedReleased, 0);
+    clip.patchNative(new Map([[gid(20, 20, 20), row]]), grid, false);
+    assert.notEqual(clip.uniforms.uCavity.value, owned);
+    assert.equal(ownedReleased, 1);
+    const grown = clip.uniforms.uCavity.value;
+    let grownReleased = 0;
+    grown.addEventListener('dispose', () => grownReleased++);
+    clip.patchNative(new Map(), grid, true);
+    assert.equal(grownReleased, 1);
+    assert.equal(clip.uniforms.uCavity.value, null);
+    assert.equal(released, 0);
+  } finally {
+    clip.dispose();
+    borrowed.dispose();
+  }
 });

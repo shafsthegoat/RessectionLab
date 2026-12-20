@@ -586,3 +586,98 @@ test('the native atlas returns donated storage after the last wall and patch are
   for(const m of [sheet,wall,patch])m.material.dispose();
   sheet.geometry.dispose();
 });
+
+test('native depth rays resolve the current offsets without realizing interior normals', async () => {
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {NativeDisplacement,syncNativeTile}=await import('./nativeDisplacement.ts');
+  const {CUT_WALL_MOTION,CUT_WALL_NORMAL,installCutWallMesh,posedCutWallGeometry}=await import('./cutBoundaryTransport.ts');
+  const {BufferAttribute,BufferGeometry,DoubleSide,Mesh,MeshStandardMaterial,Raycaster,Vector3}=await import('three');
+  const part={positions:Float32Array.of(7.5,8,8,8.5,8,8,8,7.94,8),
+    wall:Uint32Array.of(0,1,2),normals:Float32Array.of(0,0,-1,0,0,-1,0,0,-1)};
+  const attr=(data,size)=>new BufferAttribute(data,size);
+  const key='RESECTIONLAB_REFERENCE_PATHS',prior=process.env[key];
+  const ref='native-probe-full-wall-pose';
+  const make=reference=>{
+    process.env[key]=reference?ref:'';
+    const geometry=new BufferGeometry().setIndex(attr(part.wall,1));
+    geometry.setAttribute('position',attr(part.positions,3));
+    geometry.setAttribute(CUT_WALL_MOTION,attr(new Float32Array(12),4));
+    geometry.setAttribute(CUT_WALL_NORMAL,attr(part.normals.slice(),3));
+    const mesh=new Mesh(geometry,new MeshStandardMaterial({side:DoubleSide}));
+    const g=new BufferGeometry();
+    g.setAttribute('position',attr(part.positions,3));
+    g.setAttribute('sourcePialVoxel',g.getAttribute('position'));
+    g.setAttribute('normal',attr(part.normals,3));
+    const sheet=new Mesh(g,new MeshStandardMaterial());
+    const atlas=new NativeDisplacement(sheet,shape);
+    atlas.wall(mesh,part);
+    installCutWallMesh(mesh,true);
+    return {atlas,mesh,sheet,geometry};
+  };
+  const control=make(true),candidate=make(false);
+  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const caster=new Raycaster(new Vector3(8,7.97,5),new Vector3(0,0,1));
+  const query=({mesh,geometry},reference)=>{
+    process.env[key]=reference?ref:'';
+    const hits=caster.intersectObject(mesh).map(hit=>[hit.distance,hit.point.toArray(),hit.faceIndex]);
+    const posed=posedCutWallGeometry(geometry);
+    assert.strictEqual(posedCutWallGeometry(geometry),posed);
+    assert.strictEqual(mesh.geometry,geometry);
+    return {position:posed.getAttribute('position').array.slice(),hits};
+  };
+  try{
+    let previous;
+    for(const offset of [.3,.7,0,.1,undefined]){
+      const rows={};
+      if(offset!==undefined){
+        for(let x=6;x<=10;x++)for(let y=6;y<=10;y++)for(let z=6;z<=10;z++)rows[id(x,y,z)]=[0,(x-8)*.04,offset];
+      }
+      const field=offset===undefined?undefined:new NativeCorticalMotion(shape,affine,rows,()=>true);
+      field?.protect([part]);
+      control.atlas.publish(field);
+      candidate.atlas.publish(field);
+      // The wet floor may already have consumed these same offsets.
+      if(offset===.7)syncNativeTile(candidate.geometry,true);
+      const fullBefore=candidate.geometry.userData.nativePoseVersion;
+      const actual=query(candidate,false),expected=query(control,true);
+      assert.deepEqual(actual,expected);
+      assert.ok(actual.hits.length);
+      if(previous!==undefined&&offset!==undefined)assert.notDeepEqual(actual.position,previous);
+      previous=actual.position;
+      if(field)assert.equal(candidate.geometry.userData.nativePoseVersion,fullBefore);
+      assert.deepEqual(candidate.geometry.getAttribute(CUT_WALL_MOTION).array,control.geometry.getAttribute(CUT_WALL_MOTION).array);
+      if(offset===.1){
+        process.env[key]='';
+        const posed=posedCutWallGeometry(candidate.geometry),version=posed.getAttribute('position').version;
+        syncNativeTile(candidate.geometry);
+        assert.deepEqual(candidate.geometry.getAttribute(CUT_WALL_NORMAL).array,control.geometry.getAttribute(CUT_WALL_NORMAL).array);
+        assert.equal(posedCutWallGeometry(candidate.geometry).getAttribute('position').version,version);
+      }
+    }
+    // Full inspection stays available after repeated position-only reads.
+    syncNativeTile(candidate.geometry);
+    assert.deepEqual(candidate.geometry.getAttribute(CUT_WALL_NORMAL).array,control.geometry.getAttribute(CUT_WALL_NORMAL).array);
+
+    // Geometry identity and the offset attribute version survive rebinding.
+    // Another atlas with the same local revision still supplies a new pose.
+    const last=query(candidate,false);
+    const attrVersion=candidate.geometry.getAttribute(CUT_WALL_MOTION).version;
+    candidate.geometry.dispose();
+    candidate.atlas.dispose();
+    candidate.atlas=new NativeDisplacement(candidate.sheet,shape);
+    candidate.atlas.wall(candidate.mesh,part);
+    const rows={};
+    for(let x=6;x<=10;x++)for(let y=6;y<=10;y++)for(let z=6;z<=10;z++)rows[id(x,y,z)]=[0,0,.2];
+    const rebound=new NativeCorticalMotion(shape,affine,rows,()=>true);
+    for(let i=0;i<5;i++)candidate.atlas.publish(rebound);
+    assert.equal(candidate.geometry.getAttribute(CUT_WALL_MOTION).version,attrVersion);
+    const attached=query(candidate,false);
+    assert.notDeepEqual(attached.position,last.position);
+    assert.ok(attached.hits[0][0]>last.hits[0][0]);
+  }finally{
+    if(prior===undefined)delete process.env[key];else process.env[key]=prior;
+    for(const {atlas,mesh,sheet,geometry} of [control,candidate]){
+      geometry.dispose();atlas.dispose();mesh.material.dispose();sheet.geometry.dispose();sheet.material.dispose();
+    }
+  }
+});

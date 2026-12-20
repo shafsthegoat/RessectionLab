@@ -164,13 +164,17 @@ export class CavityClip {
     uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: 0.5}, uCavityLevel: {value: CAVITY_LEVEL}, uCavityProbe: {value: 0}};
   private installed = new WeakSet<THREE.Material>();
   private texels?: Uint8Array;
+  private ownedTexture: THREE.Data3DTexture | null = null;
   field: CavityField | null = null;
   readonly probe: number;
   constructor(probe = 0) { this.probe = probe; this.uniforms.uCavityProbe.value = probe; }
   get level() { return this.uniforms.uCavityLevel.value; }
   /** A texture owned elsewhere (the removal-field wall's resident clip volume, updated per chunk). */
   setResident(field: CavityField, texture: THREE.Data3DTexture, level = CAVITY_LEVEL) {
-    if (this.uniforms.uCavity.value !== texture) this.uniforms.uCavity.value?.dispose();
+    if (this.ownedTexture !== texture) {
+      this.ownedTexture?.dispose();
+      this.ownedTexture = null;
+    }
     this.uniforms.uCavity.value = texture;
     this.texels = undefined;
     this.field = field;
@@ -186,7 +190,7 @@ export class CavityClip {
    * what was done (for the timing log). */
   set(field: CavityField | null, level = CAVITY_LEVEL, reuse = false, region?: {lo: number[]; hi: number[]}) {
     const held = this.field, texture = this.uniforms.uCavity.value;
-    if (reuse && field && held && texture && held.values.length === field.values.length && held.step === field.step &&
+    if (reuse && texture && texture === this.ownedTexture && field && held && held.values.length === field.values.length && held.step === field.step &&
       held.size.every((v, a) => v === field.size[a]) && held.origin.every((v, a) => v === field.origin[a])) {
       const data = texture.image.data as Uint16Array, before = held.values, after = field.values, [sx, sy, sz] = field.size;
       const lo = region ? region.lo.map(v => Math.max(0, v)) : [0, 0, 0], hi = region ? region.hi.map((v, a) => Math.min(field.size[a], v)) : [sx, sy, sz];
@@ -215,7 +219,8 @@ export class CavityClip {
       return {compared: (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]), changed,
         upload: !changed ? 'none' : uploaded ? 'box' : 'whole', texels: box ? box.max.reduce((a, v, k) => a * (v - box.min[k]), 1) : 0};
     }
-    this.uniforms.uCavity.value?.dispose();
+    this.ownedTexture?.dispose();
+    this.ownedTexture = null;
     this.uniforms.uCavity.value = null;
     this.texels = undefined;
     this.field = field;
@@ -232,7 +237,7 @@ export class CavityClip {
       texture.unpackAlignment = 1;
       texture.minFilter = texture.magFilter = THREE.LinearFilter;
       texture.needsUpdate = true;
-      this.uniforms.uCavity.value = texture;
+      this.ownedTexture = this.uniforms.uCavity.value = texture;
       this.uniforms.uCavityOrigin.value.set(...field.origin);
       this.uniforms.uCavityStep.value = field.step;
     }
@@ -269,8 +274,12 @@ export class CavityClip {
         }
       }
     }
-    const {size:[,sy,sz],values}=field!,texture=this.uniforms.uCavity.value;
-    const data=field===held&&texture?texture.image.data as Uint16Array:null;
+    const texture=this.uniforms.uCavity.value;
+    const data=field===held&&texture&&texture===this.ownedTexture?texture.image.data as Uint16Array:null;
+    // A borrowed clip includes CPU values as well as the texture. A patch
+    // inside the held bounds still needs private values before writing.
+    if(held&&field===held&&!data)field={...held,values:held.values.slice()};
+    const {size:[,sy,sz],values}=field!;
     let changed=0;
     for(const [cell,d] of changes){
       const [x,y,z]=xyz(cell).map((v,a)=>4*(v-base[a]));
@@ -3724,6 +3733,7 @@ export class OperativeSourceScene {
     const fw = this.fieldWall!;
     if (fw.piece) {
       fw.piece.mesh.removeFromParent();
+      fw.piece.mesh.customDepthMaterial?.dispose();
       (fw.piece.mesh.material as THREE.Material).dispose();
       this.pieces.splice(this.pieces.indexOf(fw.piece), 1);
       const at = this.cavityWalls.indexOf(fw.piece);
@@ -3731,7 +3741,7 @@ export class OperativeSourceScene {
     }
     fw.backend.dispose();
     fw.gpu.geometry.dispose();
-    if (this.cavity.field === fw.clip.field || this.cavity.uniforms.uCavity.value === fw.clip.texture) this.cavity.set(null);
+    if (fw.clip.texture && this.cavity.uniforms.uCavity.value === fw.clip.texture) this.cavity.set(null);
     fw.clip.dispose();
     this.fieldWall = undefined;
     this.cavityFilms = undefined;
@@ -4319,7 +4329,7 @@ export class OperativeSourceScene {
       if(motion&&plain(position)&&plain(normals)&&plain(motion)&&(!keep||plain(keep))&&plain(indices)&&position.itemSize===3&&normals.itemSize===3){
         const I=indices.array,P=position.array,N=normals.array,M=motion.array,ms=motion.itemSize,K=keep?.array,ks=keep?.itemSize??1;
         // A tile's indexed corners share one immutable sample during this coat build.
-        const probes=wet&&scratch?scratch.tile(mesh.geometry,I,P,M,ms,N,wet):undefined;
+        const probes=wet&&scratch?scratch.tile(mesh.geometry,I,P,M,ms,N,wet,this.shape):undefined;
         if(probes===null)continue;
         const sampled=wet&&!scratch?new Map<number,FluidFloorVertex>():undefined;
         const vertex=(index:number):FluidFloorVertex=>{
@@ -4655,6 +4665,10 @@ export class OperativeSourceScene {
 
   dispose() {
     this.heat.set(null);
+    this.vacancy.dispose();
+    // Detach the wall before the general traversal. Its worker and
+    // resident clip belong to the wall, even before its first mesh arrives.
+    if (this.fieldWall) this.dropFieldWall();
     this.stopPialWorker();
     const materials = new Set<THREE.Material>(this.lumenMaterials?.values());
     this.lumenMaterials=undefined;

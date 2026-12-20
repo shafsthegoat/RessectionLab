@@ -386,3 +386,120 @@ test('native level admission follows the body record independently of pose and r
   assert.equal(resources.work.levelUpdates,3);
   resources.dispose();
 });
+
+const wetCell=Number(id(4,4,1));
+function nativeWetView(amount){
+  const view=lawTwo(4,[wetCell]);
+  view.nativeWorldV1={};
+  view.episodeDisplay={episodeId:'wet'};
+  view.fluid={[wetCell]:amount};
+  view.fluidBodiesV2.bodies=[{...view.fluidBodiesV2.bodies[0],volumeMm3:.5}];
+  return view;
+}
+function posedWetFloor(x){
+  return {triangles:[[[x,4,.5,4,4,.5,0,0,-1],[5,4,.5,5,4,.5,0,0,-1],[4,5,.5,4,5,.5,0,0,-1]]],destination:()=>null};
+}
+function wetResources(reference=false){
+  const name='RESECTIONLAB_REFERENCE_PATHS',prior=process.env[name];
+  if(reference)process.env[name]='native-wet-texture';
+  else delete process.env[name];
+  try{return new SurgicalFieldResources();}
+  finally{if(prior===undefined)delete process.env[name];else process.env[name]=prior;}
+}
+function wetImage(field){
+  const {data,width,height,depth}=field.texture.image;
+  return {data,width,height,depth,origin:field.origin.toArray(),format:field.texture.format,filter:field.texture.minFilter};
+}
+
+test('a native posed floor updates the coat while retaining the exact wet texture',()=>{
+  const view=nativeWetView(.5),resources=wetResources(),reference=wetResources(true);
+  try{
+    const first=posedWetFloor(4);
+    const start=resources.update(view,'c',false,undefined,first);
+    const refStart=reference.update(view,'c',false,undefined,first);
+    const before=start.group.getObjectByName('field:wet-coat').geometry.attributes.position.array.slice();
+    const posed={...view,stateId:'pose',fluid:{...view.fluid}},next=posedWetFloor(4.2);
+    const actual=resources.update(posed,'c',false,undefined,next),expected=reference.update(posed,'c',false,undefined,next);
+    assert.equal(actual.texture,start.texture);
+    assert.notEqual(expected.texture,refStart.texture);
+    assert.deepEqual(wetImage(actual),wetImage(expected));
+    assert.notDeepEqual(actual.group.getObjectByName('field:wet-coat').geometry.attributes.position.array,before);
+    assert.equal(resources.work.coatBuilds,2);
+    assert.equal(resources.work.wetTextureBuilds,1);
+    assert.equal(resources.work.wetTextureReuses,1);
+    assert.equal(reference.work.wetTextureBuilds,2);
+  }finally{resources.dispose();reference.dispose();}
+});
+
+test('unchanged texture ownership follows the source field through intervening subthreshold updates',()=>{
+  const view=nativeWetView(.4998),resources=wetResources(),reference=wetResources(true);
+  let ground=posedWetFloor(4);
+  const draw=(v,source='c')=>{
+    const actual=resources.update(v,source,false,undefined,ground),expected=reference.update(v,source,false,undefined,ground);
+    assert.deepEqual(wetImage(actual),wetImage(expected));
+    return actual.texture;
+  };
+  try{
+    const initial=draw(view);
+    const tiny={...view,fluid:{[wetCell]:.5002}};
+    assert.equal(draw(tiny),initial,'a subthreshold update with the same floor keeps the old texture');
+    ground=posedWetFloor(4.1);
+    const refreshed=draw(tiny);
+    assert.notEqual(refreshed,initial);
+    const centre=4*13; // Middle texel of the one-cell box with one dry cell on either side.
+    assert.equal(initial.image.data[centre],127);
+    assert.equal(refreshed.image.data[centre],128);
+    assert.equal(refreshed.image.data[centre+1],255);
+
+    const noInflow={...tiny,fluidBodiesV2:{...tiny.fluidBodiesV2,
+      bodies:tiny.fluidBodiesV2.bodies.map(body=>({...body,bloodInflowCells:[]}))}};
+    assert.equal(draw(noInflow),refreshed,'the level was updated, but its prior texture was left in place');
+    ground=posedWetFloor(4.2);
+    const freshRecord=draw(noInflow);
+    assert.notEqual(freshRecord,refreshed);
+    assert.equal(freshRecord.image.data[centre+1],0);
+
+    const newEpisode={...noInflow,episodeDisplay:{episodeId:'wet-reset'}};
+    ground=posedWetFloor(4.3);
+    const fromReset=draw(newEpisode);
+    assert.notEqual(fromReset,freshRecord);
+    ground=posedWetFloor(4.4);
+    assert.notEqual(draw(newEpisode,'another-source'),fromReset);
+  }finally{resources.dispose();reference.dispose();}
+});
+
+test('native wet texture respects contact mode and releases its binding on clear and disposal',()=>{
+  const view={...nativeWetView(.73),fluidLawModelV1:{revision:3},
+    cutBoundaryTransportV1:{schema:'resectionlab.cut-boundary-transport.v1',sceneId:'liq'}};
+  const resources=wetResources(),reference=wetResources(true);
+  const draw=(v,x)=>{
+    const ground=posedWetFloor(x);
+    const actual=resources.update(v,'c',false,undefined,ground),expected=reference.update(v,'c',false,undefined,ground);
+    assert.deepEqual(wetImage(actual),wetImage(expected));
+    return actual;
+  };
+  try{
+    const first=draw(view,4);
+    assert.equal(first.texture.minFilter,THREE.NearestFilter);
+    let released=0;
+    first.texture.addEventListener('dispose',()=>released++);
+    const posed=draw({...view,stateId:'contact-pose'},4.1);
+    assert.equal(posed.texture,first.texture);
+    assert.equal(posed.contactStateId,'contact-pose');
+    assert.equal(released,0);
+
+    const unbound={...view,cutBoundaryTransportV1:undefined};
+    const ordinary=draw(unbound,4.2);
+    assert.equal(ordinary.texture.minFilter,THREE.LinearFilter);
+    assert.notEqual(ordinary.texture,first.texture);
+    assert.equal(released,1);
+    ordinary.texture.addEventListener('dispose',()=>released++);
+    resources.clear();
+    assert.equal(released,2);
+    const restored=draw(unbound,4.3);
+    assert.notEqual(restored.texture,ordinary.texture);
+    restored.texture.addEventListener('dispose',()=>released++);
+    resources.dispose();
+    assert.equal(released,3);
+  }finally{resources.dispose();reference.dispose();}
+});

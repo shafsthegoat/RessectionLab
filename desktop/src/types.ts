@@ -500,6 +500,7 @@ export interface ResectionApi extends TrainingApi {
   workspaceInstalled?(args:{caseHash:string;caseId:string}):Promise<boolean>;
   /** Sandbox: the app was started with `--sandbox`; a prepared start opened at launch lands in the Sandbox. */
   sandboxLaunch?:boolean;
+  viewerReferencePaths?: readonly string[];
   /** Sandbox work never marks the workspace unsaved: the main process stops asking "Unsaved rehearsal" while it is on. */
   setSandboxActive?(active:boolean):Promise<boolean>;
   /** Open the current prepared case again (a fresh resume), without the Rehearse state it held. */

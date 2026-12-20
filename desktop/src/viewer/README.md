@@ -583,6 +583,14 @@ and the cut walls whose vertices belong to a body's cells move rigidly with its 
 hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
 vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
 
+#### Native wet floor bounds and texture ownership
+
+Before probing a tiled floor, `WetFloorBuffer` in [surgicalFieldOptics.ts](surgicalFieldOptics.ts) caches the positive wet-cell bounding box per immutable ledger and grid shape, padded by `max(WET_COAT_REACH) + 0.5 + 16 * Number.EPSILON * max(nx, ny, nz)` when owner normals are `Float32Array` to avoid subnormal drift. Invalid shapes or positive entries keyed by `NaN` disable rejection. Disjoint tiles skip probe-vector building and clear `sampled`. On posed-floor rebuilds with an unchanged native level, grid, contact state, and raw `view.fluid` entries, `SurgicalFieldResources` retains `nativeWet` instead of rebuilding its `THREE.Data3DTexture`.
+
+In [operativeSourceScene.ts](operativeSourceScene.ts), `CavityClip` tracks `ownedTexture` separately from `uCavity` so `setResident` and `set` never dispose a borrowed `fieldWall` texture. During `patchNative` on a borrowed clip, it clones `held.values` and allocates an owned texture instead of mutating wall CPU values or GPU texels. `OperativeSourceScene.dispose` and `dropFieldWall` clear `cavity` before `fw.clip.dispose()`, releasing `VacancyClip`, `fieldWall`, and `customDepthMaterial` without double disposal.
+
+For depth and ray probes, `posedCutWallGeometry` in [cutBoundaryTransport.ts](cutBoundaryTransport.ts) calls `syncNativeTile` in [nativeDisplacement.ts](nativeDisplacement.ts) with `offsetsOnly` and keys its cache on a per-registration and publication `nativeStamp` plus buffer versions so rebinding an atlas with matching local revisions invalidates stale poses without realizing interior normals. `RESECTIONLAB_REFERENCE_PATHS` (`wet-floor-bounds`, `native-wet-texture`, `native-probe-full-wall-pose`) via [preload.cjs](../../electron/preload.cjs) and [referencePaths.ts](referencePaths.ts) restores reference paths. See [wetFloorBounds.test.mjs](wetFloorBounds.test.mjs), [liquidAdmission.test.mjs](liquidAdmission.test.mjs), [incrementalAdmission.test.mjs](incrementalAdmission.test.mjs), [nativeRim.test.mjs](nativeRim.test.mjs), and [preload-surgical-receipt.test.cjs](../../electron/preload-surgical-receipt.test.cjs).
+
 **Native wet film (A2).** When the wet coat requests the tiled native floor, the reader checks
 both ledger samples with the same rounded display positions and owner normals before copying
 each triangle. The full floor still determines the triangle budget. The filtered result is private

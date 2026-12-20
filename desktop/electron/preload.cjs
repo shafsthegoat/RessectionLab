@@ -2,6 +2,11 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Expose only the named viewer comparisons. Other engine flags stay in the sidecar.
+const referencePaths = typeof process === 'undefined' ? [] :
+  (process.env?.RESECTIONLAB_REFERENCE_PATHS || '').split(',').map(name => name.trim())
+    .filter(name => name === 'wet-floor-bounds' || name === 'native-wet-texture' || name === 'native-probe-full-wall-pose');
+
 // Explicit benchmark startup mode only. Keep the ordinary invoke promise and
 // preload dependencies unchanged when the flag is absent (including VM tests).
 const receiptFlag = typeof process === 'undefined' ? undefined : process?.env?.RESSECTIONLAB_PLAYBACK_RECEIPT_OBSERVER;
@@ -59,6 +64,7 @@ if (receiptFlag === '1') {
 }
 
 contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
+  viewerReferencePaths: Object.freeze(referencePaths),
   openWorkspace: () => ipcRenderer.invoke('research:openWorkspace'),
   startupWorkspace: () => ipcRenderer.invoke('research:startupWorkspace'),
   openListedWorkspace: id => ipcRenderer.invoke('research:openListedWorkspace',id),
