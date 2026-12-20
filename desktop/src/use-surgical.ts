@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {arrivalText,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
+import {arrivalText,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -1000,7 +1000,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     // On the native world the choice of site is the world's own (physics_clearance): the nearest site from which this hand's tool has a clear approach
     // given every other tool in the field now, so no fixed separation from the other tip is asked. The Python engine keeps its rule.
     const roll=mine?.quaternion??handMemory.current.site?.quaternion;
-    const reply=await ask({caseHash:owner.source.caseHash,...siteQuestion(owner.run.log.started?.engine==='native',slot,target.point,mate,roll)}).catch(()=>null);
+    let reply:Awaited<ReturnType<typeof ask>>|null=null,failure:string|null=null;
+    try{reply=await ask({caseHash:owner.source.caseHash,...siteQuestion(owner.run.log.started?.engine==='native',slot,target.point,mate,roll)});}
+    catch(error){failure=error instanceof Error?error.message:String(error);}
+    if(failure!==null){liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,error:failure,at:performance.now()});return siteFailure(slot,failure);}
     if(reply?.status==='stroke')return null;
     liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,surface:reply.surface??null,rule:reply.rule??null,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
     return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');

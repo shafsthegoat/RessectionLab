@@ -1054,16 +1054,34 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
   if (native) return {pointRasMm: [...point], slot, ...(roll ? {rollQuaternion: [...roll]} : {})};
   return {pointRasMm: [...point], ...(other?.inserted ? {avoidRasMm: [...other.position], minSeparationMm: bringLimits.siteSeparationMm} : {})};
 }
-/** What the engine's answer means for a bring: a plan, the sentence for a hand with no clear way to the point (the control says it on the card and
- * moves nothing), or null where the start answers another refusal and the rules of `planBring` apply. */
-export function siteOutcome(slot: string, reply: {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; surface?: string}
-  | {status: 'refused'; code: string; reason: string} | null | undefined, roll: readonly number[] | null | undefined, native = false): {plan: BringPlan} | {refused: string} | null {
-  if (reply?.status === 'refused' && reply.code === 'NO_CLEAR_APPROACH') {
-    // A refusal about the pointed place itself (W1) names what is in the way, which may be anatomy, so it does not send the user to the other hand.
-    const geometric = /^(no clear approach for|no tissue surface within|that place is on|the world holds no material)/.test(reply.reason);
-    return {refused: `There is no clear way to the working point: ${reply.reason}. ${geometric ? 'Point at another place, or move what is in the way, then press F.'
-      : `Move the ${otherSlot(slot)} instrument away or point at another place, then press F.`}`};
+/** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
+ * or null where the Python engine's start answers a legacy refusal and the rules of `planBring` apply. Every refusal reaches the card with the engine's own reason;
+ * the advice after it is chosen by the refusal's CODE, never by reading the sentence. */
+export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; surface?: string}
+  | {status: 'refused'; code: string; reason: string};
+/** The advice that follows a refusal's reason, by code (engine: desktop_bridge.sandbox_working_site, physics_clearance.Refusal). */
+export const refusalAdvice = (code: string, slot: string): string | null => ({
+  NO_CLEAR_APPROACH: `Move the ${otherSlot(slot)} instrument away or point at another place, then press F.`,   // the registered sites: the other tool is in the way
+  SURFACE_BLOCKED: 'Point at another place, or move what is in the way, then press F.',
+  NO_FACING_WAY: 'Point at another place, then press F.',
+  NO_SURFACE: 'Point at a surface the field draws (tissue, not open space), then press F.',
+  OWN_INSTRUMENT: `Point at the tissue, not at the ${handWord(slot)} hand's own instrument, then press F.`,
+} as Record<string, string>)[code] ?? null;
+/** The legacy refusals of the registered-site search: on the Python engine they leave the rules of `planBring`; the native world answers every pointed place itself, so
+ * one of them there means its query was not available (no world yet). */
+const registeredOnly = new Set(['NO_REGISTERED_PIA', 'CORTEX_NOT_EXPOSED', 'NO_SITE_NEAR']);
+export function siteFailure(slot: string, message: string): {refused: string} {
+  return {refused: `The engine could not be asked where the ${handWord(slot)} tool can work: ${message}. Try again; the tool has not moved.`};
+}
+export function siteOutcome(slot: string, reply: SiteReply | null | undefined, roll: readonly number[] | null | undefined, native = false): {plan: BringPlan} | {refused: string} | null {
+  if (reply?.status === 'refused') {
+    const advice = refusalAdvice(reply.code, slot);
+    if (advice) return {refused: `There is no clear way to the working point: ${reply.reason}. ${advice}`};
+    if (!native && registeredOnly.has(reply.code)) return null;
+    if (native && registeredOnly.has(reply.code)) return {refused: `The physics world is not ready to say where the ${handWord(slot)} tool can work (${reply.reason}). Try again in a moment; the tool has not moved.`};
+    return {refused: `The engine refused the working point (${reply.code}): ${reply.reason}. The ${handWord(slot)} tool has not moved.`};
   }
+  if (native && !reply) return {refused: `The engine gave no answer to where the ${handWord(slot)} tool can work. Try again; the tool has not moved.`};
   // A surface answer (the pointed place on whatever the world holds there) is the pointed surface, not a registered cortex site.
   const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll, reply.surface ? 'pointer' : 'registered-site') : null;
   if (plan && reply?.status === 'site' && reply.surface) plan.surface = reply.surface;

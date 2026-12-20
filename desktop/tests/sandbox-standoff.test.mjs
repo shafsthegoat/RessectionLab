@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -341,11 +341,34 @@ test('a surface answer is the pointed place: the pointed surface on the card wit
   assert.equal(arrivalText(outcome.plan.source,4,undefined,outcome.plan.surface),'At the working point · pointed surface (Scalp skin) · 4 mm clear');
   assert.equal(arrivalText('pointer',4),'At the working point · pointed surface · 4 mm clear');
   assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
-  for(const reason of ['no clear approach for the cusa to Scalp skin within 30 degrees of its surface normal or of the corridor axis; in the way: Skull cortical bone (24 of 25 ways)',
-    'no tissue surface within 6 mm of that place (it is in the open or inside tissue)',"that place is on this hand's own instrument (cusa)"]){
-    const refused=siteOutcome('right',{status:'refused',code:'NO_CLEAR_APPROACH',reason},null,true);
-    assert.equal(refused.refused,`There is no clear way to the working point: ${reason}. Point at another place, or move what is in the way, then press F.`);
+  assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
+});
+
+test('every refusal reaches the card with the engine\'s own reason, and the advice after it is chosen by the CODE, not by reading the sentence',()=>{
+  const sentence='no clear approach for the cusa to Scalp skin within 80 degrees of its surface normal; in the way: Skull cortical bone (162 of 162 ways)';
+  const advice={
+    NO_CLEAR_APPROACH:/Move the left instrument away or point at another place, then press F\.$/,
+    SURFACE_BLOCKED:/Point at another place, or move what is in the way, then press F\.$/,
+    NO_FACING_WAY:/Point at another place, then press F\.$/,
+    NO_SURFACE:/Point at a surface the field draws \(tissue, not open space\), then press F\.$/,
+    OWN_INSTRUMENT:/Point at the tissue, not at the right hand's own instrument, then press F\.$/};
+  for(const [code,pattern] of Object.entries(advice)){
+    // the same sentence under each code: only the code can change the advice (a "no way toward ... faces it" reason used to be told to move the other instrument)
+    const out=siteOutcome('right',{status:'refused',code,reason:sentence},null,true);
+    assert.equal(out.refused.startsWith(`There is no clear way to the working point: ${sentence}. `),true,code);
+    assert.match(out.refused,pattern,code);
   }
+  const faces=siteOutcome('left',{status:'refused',code:'NO_FACING_WAY',reason:'no way toward Scalp skin faces it: every axis lies along its surface or through it'},null,true);
+  assert.doesNotMatch(faces.refused,/instrument away/,'the old regex sent this refusal to the other hand');
+  // a code this renderer does not know, and the legacy registered-site codes, are never silent either
+  assert.equal(siteOutcome('right',{status:'refused',code:'SOMETHING_NEW',reason:'x'},null,true).refused,'The engine refused the working point (SOMETHING_NEW): x. The right tool has not moved.');
+  assert.match(siteOutcome('right',{status:'refused',code:'NO_SITE_NEAR',reason:'no registered pia within 12 mm'},null,true).refused,/^The physics world is not ready to say where the right tool can work \(no registered pia within 12 mm\)\./);
+  assert.equal(siteOutcome('right',{status:'refused',code:'NO_SITE_NEAR',reason:'x'},null,false),null,'the Python engine keeps the rules of F for a start with no registered pia');
+  assert.equal(siteOutcome('right',{status:'refused',code:'SOMETHING_NEW',reason:'x'},null,false).refused.includes('SOMETHING_NEW'),true);
+  // no answer at all, and a bridge error, are told
+  assert.match(siteOutcome('left',null,null,true).refused,/^The engine gave no answer to where the left tool can work/);
+  assert.equal(siteOutcome('left',null,null,false),null);
+  assert.equal(siteFailure('right','Local research engine is not running').refused,'The engine could not be asked where the right tool can work: Local research engine is not running. Try again; the tool has not moved.');
 });
 
 test('the native world tells a vessel estimate under the site on the card and does not move the site for it; the Python engine says nothing new',()=>{
