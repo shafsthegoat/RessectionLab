@@ -33,7 +33,9 @@ def _request(scene, point, clearance):
 def _candidates(scene, point):
     result = []
 
-    def capture(candidates, *_):
+    def capture(candidates, *_, surface=False, **__):
+        if surface:
+            return None   # the pointed place is asked after a registered refusal; these tests are about the registered candidates
         result.extend((c['site'].tobytes(), c['normal'].tobytes(), c['veins']) for c in candidates)
         return {'status': 'refused', 'code': 'TEST'}
 
@@ -62,7 +64,9 @@ def test_the_index_never_reuses_clearance_and_observes_binding_checks(monkeypatc
     scene._sandbox_vessel_xyz = point + [[0., 0., 0.], [4.5, 0., 0.], [0., 0., -1.], [0., 0., 40.]]
     calls = []
 
-    def live(candidates, *_):
+    def live(candidates, *_, surface=False, **__):
+        if surface:
+            return None
         calls.append(candidates[0]['veins'])
         return {'status': 'refused', 'code': str(len(calls))}
 

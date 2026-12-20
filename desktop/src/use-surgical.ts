@@ -1046,8 +1046,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const grip=gripNear(view,pointer,view?.catalog.find(t=>t.id===mine?.instrument)?.effect);
       // On an intact start the plan's own aiming data is the bring target of the opening tools: the incision's nearest point to the pointer, the burr port, the kerf
       // course and dural seam starts, the grips (sandbox-line.ts). The hand's tool is the one in hand now; the engine admits or refuses every sweep.
-      const tool=mine?.instrument,graspsFlap=tool==='bone_flap_holder'||tool==='membrane_forceps'||tool==='tumor_forceps';
-      const aimed=!grip&&(!graspsFlap||!pointer)?openingTarget(current.current.plan,tool,pointer):null;
+      const tool=mine?.instrument;
+      // The planned targets (incision start, burr port, kerf course, seam, grips) are where F goes with no pointer over the field; with one, the pointed place is
+      // the working point whatever surface it is on (the engine's answer, `engineSitePlan`), not the nearest point of an authored line.
+      const aimed=!grip&&!pointer?openingTarget(current.current.plan,tool,pointer):null;
       const sited=grip||aimed?null:await engineSitePlan(owner,slot,pointer,lastWorked(slot));
       if(sited&&'refused' in sited){setToolChange(slot,{stage:null,to:'',message:sited.refused});return false;}
       // On the native world a way that stopped at contact is tried once more from outside: the hand is drawn out by the sequence, placed behind the stand-off and
@@ -1065,7 +1067,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
       if(result.ok&&result.plan){anchorHand(owner,slot,result.plan.point);handMemory.current.admitted[slot]={axis:shaftAxis(result.plan.standoff),point:result.plan.point};}
       const at=result.plan??planned.plan;
-      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels,at.surface),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{toolBusy.current.delete(slot);}
   }

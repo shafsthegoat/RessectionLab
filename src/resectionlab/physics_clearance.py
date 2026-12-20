@@ -317,6 +317,247 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
     return None, tried, f'the way to every site near that point is blocked by the {what}'
 
 
+# --- any physical surface: the pointed place as the working point (unit W1) ---------------------------------------------------------
+#
+# ``choose_site`` offers the registered pial sites near the pointer. ``choose_surface`` is its general form, used where no registered site is
+# offered: the working point is the pointed place itself, on whatever the world holds there now (scalp, bone, dura, cortex, the wall or floor of a cut,
+# an instrument left in the field), and the way to it is tested against every other tool AND the material of the world:
+#
+# * the surface and its outward normal come from the material grid's occupied samples in a small sphere about the point (the normal points from
+#   the centroid of the occupied samples to the point, so a cut cavity's wall faces the cavity); an instrument left or held in the field is a surface
+#   too (the normal is from its axis through the point);
+# * the tool comes in along an axis toward the tissue, tried in the order of its cost, ``TILT_COST_MM_PER_DEG`` per degree from the surface normal: the
+#   normal itself (the rule when no registered site is near), cones of ``TILTS_DEG`` about it, and the corridor's own axis (the existing rule for the
+#   registered sites) with cones about it (a wall is approached along the corridor, leaning to its free side). An axis must face the surface
+#   (``FACING_MIN``): no way comes through it;
+# * a way is clear when, from the stand-off back ``SWEEP_BACK_MM``, no pose keeps less than ``CLEARANCE_MARGIN_MM`` from another tool or reaches more than
+#   ``ROUTE_PENETRATION_MM`` into any occupied sample of the world (the shaft passing through bone, dura, brain or the scalp is named by its region).
+# There is no distance, tissue or tool whitelist: a refusal names what is in the way or that no solid surface is there.
+
+SURFACE_RADII_MM = (2., 4., 6.)
+# The fraction of a probe sphere that holds occupied samples: below the first the sphere is in the open, above the second it is inside tissue.
+SURFACE_FRACTIONS = (.03, .97)
+# An instrument is a surface when the point lies within this of its capsule's surface.
+INSTRUMENT_SURFACE_MM = 1.2
+# An axis toward the tissue faces a surface when its component along the inward normal is at least this (sin 6 degrees): a way along the surface does not.
+FACING_MIN = .1
+SUB_SAMPLES = 4
+
+
+def _occupied_centres(grid, geometry, solid):
+    """RAS centres of the occupied samples of the material grid inside ``solid``, and the cell of each (resting samples of a displaced flap are
+    not in the opening and are left out, as in ``anatomy_penetration``)."""
+    cells, masks = grid.samples_inside(solid, None)
+    if len(cells) == 0:
+        return np.zeros((0, 3)), np.zeros(0, dtype=np.int64)
+    cells = np.asarray(cells, dtype=np.int64)
+    masks = np.asarray(masks, dtype=np.uint64)
+    if hasattr(grid, 'owner'):
+        keep = np.fromiter((not grid.owner(int(c)) for c in cells), bool, len(cells))
+        cells, masks = cells[keep], masks[keep]
+    bits = ((masks[:, None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1)).astype(bool)
+    row, sub = np.nonzero(bits)
+    ijk = np.stack(np.unravel_index(cells[row], geometry.shape), axis=1)
+    # A sample's index is 16 x + 4 y + z in the cell's sub-lattice (verified against ``MaterialGrid.sample_centre``).
+    offset = (np.stack([sub // 16, (sub // 4) % 4, sub % 4], axis=1) + .5) / SUB_SAMPLES - .5
+    affine = np.asarray(geometry.affine, float)
+    return (affine[:3, :3] @ (ijk + offset).T).T + affine[:3, 3], cells[row]
+
+
+def region_name(geometry, cell):
+    """The name of the scene region a cell is labelled with."""
+    label = int(np.asarray(geometry.labels).ravel()[int(cell)])
+    for region in geometry.regions:
+        if int(region['id']) == label:
+            return str(region.get('name', label))
+    return f'label {label}'
+
+
+def _sphere_volume_samples(geometry, radius):
+    """The number of samples a sphere of ``radius`` holds when the grid is full (SUB_SAMPLES per axis of each voxel)."""
+    voxel = abs(float(np.linalg.det(np.asarray(geometry.affine, float)[:3, :3])))
+    return (4. / 3.) * math.pi * radius ** 3 / (voxel / SUB_SAMPLES ** 3)
+
+
+def _tool_surface(point, names):
+    """The instrument (of the tagged rows ``names``) whose surface lies within ``INSTRUMENT_SURFACE_MM`` of ``point``, with the normal from its axis."""
+    best = None
+    for name, tool in names:
+        for row in tool:
+            a, b, radius = row[:3], row[3:6], float(row[6])
+            ab = b - a
+            span = float(ab @ ab)
+            t = 0. if span < 1e-12 else float(np.clip((point - a) @ ab / span, 0., 1.))
+            away = point - (a + ab * t)
+            gap = float(np.linalg.norm(away)) - radius
+            if gap <= INSTRUMENT_SURFACE_MM and (best is None or gap < best[0]):
+                n = away / max(float(np.linalg.norm(away)), 1e-9) if float(np.linalg.norm(away)) > 1e-9 else _unit(np.cross(ab, [0., 0., 1.]))
+                best = (gap, name, n)
+    return best
+
+
+def _thin_layer_normal(centres, away, outward):
+    """The normal of a layer thinner than the probe (a one-voxel dura): the axis of least spread of its occupied samples, signed toward ``outward``
+    (else toward ``away``), since the centroid of a layer the point lies in says nothing about the side."""
+    spread = np.cov((centres - centres.mean(axis=0)).T)
+    _, vectors = np.linalg.eigh(spread)
+    axis = vectors[:, 0]
+    reference = away if outward is None or float(np.linalg.norm(outward)) < 1e-9 else outward
+    return axis if float(axis @ reference) >= 0. else -axis
+
+
+def surface_at(scene_geometry, world, slot, point, others, outward=None):
+    """What the world holds at ``point``: ``{'kind': 'instrument' | 'tissue', 'label', 'normal'}`` (the outward unit normal), or ``{'refused': sentence}``
+    when the point is on the asking hand's own instrument, or no occupied sample lies within the last of ``SURFACE_RADII_MM``."""
+    point = np.asarray(point, float)
+    own = next((h for h in world.hands() if h['slot'] == slot), None)
+    if own and own['inserted']:
+        found = _tool_surface(point, [(f'{slot} instrument ({_words(own["instrument"])})',
+                                             np.asarray(world.posed_tool(slot)['capsules'], float).reshape(-1, 7))])
+        if found:
+            return {'refused': f'that place is on this hand\'s own instrument ({_words(own["instrument"])})'}
+    found = _tool_surface(point, others)
+    if found:
+        return {'kind': 'instrument', 'label': found[1], 'normal': found[2].tolist(), 'gapMm': found[0]}
+    grid = getattr(world, 'grid', None)
+    if grid is None:
+        return {'refused': 'the world holds no material there'}
+    for radius in SURFACE_RADII_MM:
+        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in point), 'b': tuple(float(v) for v in point), 'radius': radius}
+        centres, cells = _occupied_centres(grid, scene_geometry, solid)
+        within = np.linalg.norm(centres - point, axis=1) <= radius if len(centres) else np.zeros(0, bool)
+        centres, cells = centres[within], cells[within]
+        fraction = len(centres) / _sphere_volume_samples(scene_geometry, radius)
+        if fraction < SURFACE_FRACTIONS[0] or fraction > SURFACE_FRACTIONS[1]:
+            continue
+        away = point - centres.mean(axis=0)
+        # Within a fifth of the radius of the centroid the sphere holds a layer (or a ball) about the point: its side is not in the centroid.
+        normal = _unit(away) if float(np.linalg.norm(away)) >= .2 * radius else _thin_layer_normal(centres, away, outward)
+        nearest = int(np.argmin(np.linalg.norm(centres - point, axis=1)))
+        return {'kind': 'tissue', 'label': region_name(scene_geometry, cells[nearest]), 'normal': normal.tolist(),
+                'fraction': float(fraction), 'radiusMm': radius}
+    return {'refused': f'no tissue surface within {SURFACE_RADII_MM[-1]:g} mm of that place (it is in the open or inside tissue)'}
+
+
+def _penetration(world, geometry, rows, tip):
+    """The deepest an occupied sample of the world (any class) lies inside a posed tool's capsules, mm (the capsule's radius less the sample's distance
+    from its axis), and the cell of that sample: ``(0., None)`` when none. Only capsules whose segment passes within ``DISTAL_MM`` of ``tip``."""
+    grid = getattr(world, 'grid', None)
+    if grid is None:
+        return 0., None
+    worst, cell_at = 0., None
+    for row in rows:
+        if row[6] <= 0.:
+            continue
+        a, b = row[:3], row[3:6]
+        ab = b - a
+        span = float(ab @ ab)
+        near = a + ab * (0. if span < 1e-12 else float(np.clip((tip - a) @ ab / span, 0., 1.)))
+        if float(np.linalg.norm(near - tip)) > DISTAL_MM:
+            continue
+        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': float(row[6])}
+        centres, cells = _occupied_centres(grid, geometry, solid)
+        if not len(centres):
+            continue
+        t = np.zeros(len(centres)) if span < 1e-12 else np.clip((centres - a) @ ab / span, 0., 1.)
+        depth = float(row[6]) - np.linalg.norm(centres - (a + ab[None, :] * t[:, None]), axis=1)
+        i = int(np.argmax(depth))
+        if depth[i] > worst:
+            worst, cell_at = float(depth[i]), int(cells[i])
+    return worst, cell_at
+
+
+def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM):
+    """``approach_clearance`` and the material of the world: the sweep from ``back_mm`` behind the stand-off to the stand-off, blocked by another tool
+    closer than ``CLEARANCE_MARGIN_MM`` or by any occupied sample reached deeper than ``ROUTE_PENETRATION_MM``. Same answer shape; the blocker of
+    the second kind is the region's name."""
+    position = np.asarray(standoff_pose['position'], float)
+    min_gap, blocker, at = math.inf, None, None
+    for back in np.arange(0., back_mm + 1e-9, step_mm):
+        pose = {'position': list(position - np.asarray(axis, float) * back), 'quaternion': list(standoff_pose['quaternion'])}
+        rows = tool_rows(scene, instrument, pose)
+        for name, other in others:
+            gap = rows_gap(rows, other)
+            min_gap = min(min_gap, gap)
+            if gap < CLEARANCE_MARGIN_MM and blocker is None:
+                blocker, at = name, float(back)
+        if blocker is None:
+            depth, cell = _penetration(world, geometry, rows, np.asarray(pose['position'], float))
+            if depth > ROUTE_PENETRATION_MM:
+                blocker, at = region_name(geometry, cell), float(back)
+        if blocker is not None:
+            break
+    return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
+
+
+def surface_axes(normal, outward=None):
+    """The approach axes (toward the tissue) for a surface with outward unit ``normal``, as ``(axis, degrees from the normal axis, base)``, cheapest first:
+    the normal axis and cones of ``TILTS_DEG`` about it, then the corridor's own axis (``-outward``, when it is not the normal's) and cones about it. Only
+    axes that face the surface (``FACING_MIN``)."""
+    n = _unit(normal)
+    bases = [('surface normal', n)]
+    if outward is not None and np.linalg.norm(outward) > 1e-9 and float(np.dot(_unit(outward), n)) < math.cos(math.radians(2.)):
+        bases.append(('corridor axis', _unit(outward)))
+    out, seen = [], []
+    for name, base in bases:
+        for axis, _tilt in approaches(base):
+            if float(np.dot(axis, n)) > -FACING_MIN:
+                continue
+            if any(float(np.dot(axis, other)) > math.cos(math.radians(.5)) for other in seen):
+                continue
+            seen.append(axis)
+            out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), name))
+    return sorted(out, key=lambda item: item[1])
+
+
+def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None):
+    """The pointed place as the hand's working point, and the way to it.
+
+    Returns ``(chosen, tried, why)``: ``chosen`` has ``site`` (the point), ``axis`` (toward the tissue), ``normal``, ``tiltDeg`` (from the surface
+    normal), ``rule`` (``surface normal`` or ``corridor axis``: the axis the cone is about), ``surface`` (the region or instrument it is on),
+    ``minGapMm``, ``costMm`` and ``viaExterior``; ``tried`` lists what was checked; ``why`` is a sentence, which names the obstacle, when nothing is clear.
+    """
+    point = np.asarray(point, float)
+    hand = next(h for h in world.hands() if h['slot'] == slot)
+    instrument, inserted = hand['instrument'], bool(hand['inserted'])
+    others = other_tools(scene, world, slot)
+    surface = surface_at(geometry, world, slot, point, others, outward)
+    if 'refused' in surface:
+        return None, [], surface['refused']
+    normal = np.asarray(surface['normal'], float)
+    tried, blockers, best = [], {}, None
+    for axis, tilt, rule in surface_axes(normal, outward):
+        if best is not None and TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
+            break
+        standoff = point - axis * STANDOFF_MM
+        pose = {'position': standoff.tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
+        result = surface_clearance(scene, geometry, world, instrument, pose, axis, others)
+        tried.append({'site': point.tolist(), 'tiltDeg': tilt, 'rule': rule, **result})
+        if not result['clear']:
+            blockers[result['blocker']] = blockers.get(result['blocker'], 0) + 1
+            continue
+        via_exterior, gap = False, result['minGapMm']
+        if inserted:
+            direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+            tried[-1]['direct'] = direct
+            if direct['clear']:
+                gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
+            else:
+                via_exterior = True
+        cost = TILT_COST_MM_PER_DEG * tilt + (EXTERIOR_COST_MM if via_exterior else 0.)
+        if best is None or cost < best['costMm']:
+            best = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
+                    'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind']}
+    if best is not None:
+        return best, tried, None
+    reach = max(TILTS_DEG)
+    named = ', '.join(f'{name} ({count} of {len(tried)} ways)' for name, count in sorted(blockers.items(), key=lambda kv: -kv[1]) if name)
+    if not tried:
+        return None, tried, f'no way toward {surface["label"]} faces it: every axis lies along its surface or through it'
+    return None, tried, (f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal or of the '
+                         f'corridor axis; in the way: {named or "something"}')
+
+
 # A held advance is 5 mm/s. Look ahead through one working stroke, including the stand-off.
 STROKE_MM = 20.
 STROKE_TILTS = (5., 10., 15.)

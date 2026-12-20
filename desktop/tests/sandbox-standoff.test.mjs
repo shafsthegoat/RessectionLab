@@ -330,6 +330,24 @@ test('a site is a plan, no clear approach is a sentence for the card that names 
   assert.equal(siteOutcome('right',null,null),null);
 });
 
+test('a surface answer is the pointed place: the pointed surface on the card with the region it is on, and a refusal about it names what is in the way',()=>{
+  const reply={status:'site',siteRasMm:[22,-10,111],outwardRasUnit:[0,0,1],approachRasUnit:unit([.4,.3,.85]),surface:'Scalp skin',rule:'surface normal'};
+  const outcome=siteOutcome('right',reply,[0,0,0,1],true);
+  assert.ok(outcome&&'plan' in outcome);
+  assert.equal(outcome.plan.source,'pointer');
+  assert.equal(outcome.plan.surface,'Scalp skin');
+  assert.deepEqual(outcome.plan.point,[22,-10,111]);
+  assert.ok(angle(outcome.plan.standoff.position.map((v,i)=>v-outcome.plan.point[i]),reply.approachRasUnit)<1e-6,'the stand-off is on the engine\'s approach axis');
+  assert.equal(arrivalText(outcome.plan.source,4,undefined,outcome.plan.surface),'At the working point · pointed surface (Scalp skin) · 4 mm clear');
+  assert.equal(arrivalText('pointer',4),'At the working point · pointed surface · 4 mm clear');
+  assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
+  for(const reason of ['no clear approach for the cusa to Scalp skin within 30 degrees of its surface normal or of the corridor axis; in the way: Skull cortical bone (24 of 25 ways)',
+    'no tissue surface within 6 mm of that place (it is in the open or inside tissue)',"that place is on this hand's own instrument (cusa)"]){
+    const refused=siteOutcome('right',{status:'refused',code:'NO_CLEAR_APPROACH',reason},null,true);
+    assert.equal(refused.refused,`There is no clear way to the working point: ${reason}. Point at another place, or move what is in the way, then press F.`);
+  }
+});
+
 test('the native world tells a vessel estimate under the site on the card and does not move the site for it; the Python engine says nothing new',()=>{
   const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],veinEstimateVoxels:66};
   assert.equal(siteOutcome('right',site,null,true).plan.vesselVoxels,66);

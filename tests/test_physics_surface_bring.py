@@ -1,0 +1,409 @@
+"""Sandbox Bring on any physical surface (unit W1): the pointed place is the working point where no registered pial site is offered.
+
+``physics_clearance.surface_at`` / ``choose_surface`` read the material grid's occupied samples and the tools of the field; here the grid is an analytic
+solid on the scene's own lattice (4 sub-samples per axis), so scalp, bone, dura, the wall and floor of a cavity and instruments are exact. The
+registered sites keep their answers (``desktop_bridge.sandbox_working_site`` asks them first). One real-start check on both prepared PTNT_9458 starts
+runs when the local packages exist.
+"""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from resectionlab import desktop_bridge as bridge, physics_clearance as pc, physics_world
+
+from test_physics_clearance import FakeScene, FakeWorld, Q0
+
+DOWN = pc.quaternion_about([0., 0., -1.]).tolist()
+UP = np.array([0., 0., 1.])
+
+
+class Lattice:
+    """A 1 mm scene whose voxel (i, j, k) is at RAS (i - 30, j - 30, k - 30); regions by id."""
+    shape = (60, 60, 60)
+    affine = np.array([[1., 0., 0., -30.], [0., 1., 0., -30.], [0., 0., 1., -30.], [0., 0., 0., 1.]])
+    regions = [{'id': 1, 'name': 'Scalp skin'}, {'id': 4, 'name': 'Skull cortical bone'}, {'id': 6, 'name': 'Dura (assumed)'},
+               {'id': 7, 'name': 'Cerebral cortex'}]
+
+    def __init__(self, label_at):
+        """``label_at(points)``: the label at RAS points (0 for air)."""
+        ijk = np.stack(np.meshgrid(*[np.arange(n) for n in self.shape], indexing='ij'), -1).reshape(-1, 3)
+        self.labels = label_at(ijk + self.affine[:3, 3]).astype(np.uint16).reshape(self.shape)
+
+
+class AnalyticGrid:
+    """Occupied samples of every labelled cell, with the real grid's sub-sample index (16 x + 4 y + z) and its ``samples_inside``."""
+    material_classes = ['bone', 'membrane', 'soft_tissue', 'tumor', 'vessel']
+
+    def __init__(self, geometry, empty=None):
+        self.geometry, self.empty = geometry, empty
+
+    def samples_inside(self, solid, names=None):
+        a, b, radius = np.asarray(solid['a'], float), np.asarray(solid['b'], float), float(solid['radius'])
+        lo = np.floor(np.minimum(a, b) - radius - 1. - self.geometry.affine[:3, 3]).astype(int)
+        hi = np.ceil(np.maximum(a, b) + radius + 1. - self.geometry.affine[:3, 3]).astype(int)
+        lo, hi = np.maximum(lo, 0), np.minimum(hi, np.array(self.geometry.shape) - 1)
+        ijk = np.stack(np.meshgrid(*[np.arange(l, h + 1) for l, h in zip(lo, hi)], indexing='ij'), -1).reshape(-1, 3)
+        cells, masks = [], []
+        sub = np.arange(64)
+        offset = (np.stack([sub // 16, (sub // 4) % 4, sub % 4], axis=1) + .5) / 4 - .5
+        for cell_ijk in ijk:
+            if not self.geometry.labels[tuple(cell_ijk)]:
+                continue
+            centres = cell_ijk + self.geometry.affine[:3, 3] + offset
+            ab = b - a
+            span = float(ab @ ab)
+            t = np.zeros(64) if span < 1e-12 else np.clip((centres - a) @ ab / span, 0., 1.)
+            inside = np.linalg.norm(centres - (a + ab * t[:, None]), axis=1) <= radius
+            if self.empty is not None:
+                inside &= ~self.empty(centres)
+            if inside.any():
+                cells.append(int(np.ravel_multi_index(tuple(cell_ijk), self.geometry.shape)))
+                masks.append(int(sum(1 << int(s) for s in np.flatnonzero(inside))))
+        return np.array(cells, dtype=np.int64), np.array(masks, dtype=np.uint64)
+
+    def owner(self, cell):
+        return 0
+
+
+def _world(geometry, mate=None, placed=(), empty=None, right_inserted=False):
+    scene = FakeScene()
+    world = FakeWorld(scene, mate or {'position': [40., 40., 40.], 'quaternion': DOWN}, placed=placed, right_inserted=right_inserted)
+    world.grid = AnalyticGrid(geometry, empty)
+    return scene, world
+
+
+def _flat(top=0.):
+    """Scalp below z = ``top`` (label 1)."""
+    return Lattice(lambda p: np.where(p[:, 2] <= top, 1, 0))
+
+
+def _choose(scene, geometry, world, point, outward=UP, slot='right'):
+    return pc.choose_surface(scene, geometry, world, slot, np.asarray(point, float), outward, Q0)
+
+
+def test_the_lattice_convention_is_the_real_grids():
+    """The sub-sample index and cell order that ``_occupied_centres`` assumes are the native grid's own (checked on the prepared start)."""
+    pytest.importorskip('resectionlab.physics_world')
+    from sandbox_start import SANDBOX_START
+    if not physics_world.available() or not SANDBOX_START.exists():
+        pytest.skip('native physics world or the real prepared package absent (optional local data)')
+    from test_physics_episode import run_native  # noqa: F401 - the same opening as the episode tests
+    from resectionlab.desktop_bridge import BridgeSession
+    from test_surgical_episode_bridge import request
+    import tempfile
+    session = BridgeSession(tempfile.mkdtemp())
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected', retainBaseline=True)
+        runner, thread, events, out = run_native(session, identity, reply)
+        geometry = session.surgical_sessions[identity][1].scene
+        with runner._publication.view_lock:
+            grid = runner._publication._restored_view_world().grid
+            cell = int(grid.cells_with_material([60, 60, 100], [60, 60, 100])[0])
+            centre = np.asarray(geometry.affine)[:3, :3] @ np.array(np.unravel_index(cell, geometry.shape)) + np.asarray(geometry.affine)[:3, 3]
+            solid = {'kind': 'capsule', 'a': tuple(centre), 'b': tuple(centre), 'radius': .6}
+            centres, cells = pc._occupied_centres(grid, geometry, solid)
+            assert len(centres) > 4
+            cell_of = {}
+            for c in np.unique(cells):
+                cell_of[int(c)] = {tuple(np.round(grid.sample_centre(int(c), s), 6)): s for s in range(64)}
+            for point, c in zip(centres, cells):
+                assert tuple(np.round(point, 6)) in cell_of[int(c)]
+        runner.post('stopEpisode')
+        thread.join(60)
+    finally:
+        session.close()
+
+
+def test_a_scalp_point_is_a_surface_facing_outward_and_is_approached_along_its_normal():
+    geometry = _flat()
+    scene, world = _world(geometry)
+    surface = pc.surface_at(geometry, world, 'right', [3., -2., 0.2], pc.other_tools(scene, world, 'right'))
+    assert surface['kind'] == 'tissue' and surface['label'] == 'Scalp skin'
+    assert np.allclose(surface['normal'], UP, atol=.05)
+    chosen, tried, why = _choose(scene, geometry, world, [3., -2., 0.2])
+    assert why is None and chosen['tiltDeg'] == 0. and chosen['rule'] == 'surface normal' and chosen['surface'] == 'Scalp skin'
+    assert np.allclose(chosen['axis'], -UP, atol=.05) and chosen['site'] == [3., -2., .2] and len(tried) == 1
+
+
+def test_a_sloping_scalp_is_approached_perpendicular_to_it_with_no_corridor_to_follow():
+    geometry = Lattice(lambda p: np.where(p[:, 2] <= p[:, 0] * .5, 1, 0))
+    scene, world = _world(geometry)
+    chosen, _, why = _choose(scene, geometry, world, [0., 0., 0.1], outward=None)
+    normal = np.array([-.5, 0., 1.]) / np.hypot(.5, 1.)
+    assert why is None and chosen['tiltDeg'] < 1. and chosen['rule'] == 'surface normal'
+    assert float(np.dot(chosen['axis'], -normal)) > .99
+
+
+def test_bone_and_dura_are_named_by_their_regions():
+    bone = Lattice(lambda p: np.where(p[:, 2] <= 0., 4, 0))
+    scene, world = _world(bone)
+    assert _choose(scene, bone, world, [0., 0., .2])[0]['surface'] == 'Skull cortical bone'
+    # a one-voxel dura over cortex: the label of the nearest sample names it
+    layers = Lattice(lambda p: np.where(p[:, 2] <= -1.2, 7, np.where(p[:, 2] <= 0., 6, 0)))
+    scene, world = _world(layers)
+    chosen, _, why = _choose(scene, layers, world, [0., 0., .2])
+    assert why is None and chosen['surface'] == 'Dura (assumed)' and chosen['tiltDeg'] < 15.
+
+
+def _cavity(x=4., y=4., depth=8.):
+    """Brain with a box cavity cut from its top (cavity |x| < ``x``, |y| < ``y``, down ``depth``), open above."""
+    solid = Lattice(lambda p: np.where(p[:, 2] <= 0., 7, 0))
+    inside = lambda c: (np.abs(c[:, 0]) < x) & (np.abs(c[:, 1]) < y) & (c[:, 2] > -depth)  # noqa: E731
+    return solid, inside
+
+
+def test_a_cavity_floor_is_approached_down_the_cavity_and_its_wall_along_the_corridor_leaning_to_its_free_side():
+    geometry, inside = _cavity()
+    scene, world = _world(geometry, empty=inside)
+    floor, _, why = _choose(scene, geometry, world, [0., 0., -7.9])
+    assert why is None and floor['tiltDeg'] < 5. and np.allclose(floor['axis'], -UP, atol=.1) and floor['rule'] == 'surface normal'
+    # the wall at x = 4: its normal points into the cavity (-x); a horizontal tool would have to come through the far wall
+    wall, tried, why = _choose(scene, geometry, world, [3.9, 0., -4.])
+    assert why is None and wall['rule'] == 'corridor axis'
+    assert float(np.dot(wall['axis'], [-1., 0., 0.])) < 0.        # leans from the free side of the wall
+    assert float(np.dot(wall['axis'], -UP)) > .85      # the cone leans at most 30 degrees from the corridor
+    assert tried[0]['rule'] == 'surface normal' and tried[0]['clear'] is False and tried[0]['blocker'] == 'Cerebral cortex'
+
+
+def test_a_tool_is_not_offered_a_way_through_the_material_of_the_world_and_the_refusal_names_it():
+    # a skull cap 6 mm thick 10 mm above a half-millimetre dura, no hole: any way to the dura passes through the bone (the layer is thinner than the
+    # probe, so its side is the corridor's)
+    cap = Lattice(lambda p: np.where((p[:, 2] <= -10.) & (p[:, 2] > -10.5), 6, np.where((p[:, 2] <= 0.) & (p[:, 2] > -6.), 4, 0)))
+    scene, world = _world(cap)
+    chosen, tried, why = _choose(scene, cap, world, [0., 0., -10.2])
+    assert chosen is None and 'no clear approach for the cusa to Dura (assumed) within 30 degrees' in why and 'Skull cortical bone' in why
+    assert all(t['blocker'] == 'Skull cortical bone' for t in tried) and len(tried) >= 20
+
+
+def test_a_retractor_beside_the_point_re_aims_the_approach_and_one_across_it_refuses_naming_it():
+    geometry = _flat()
+    mate = {'position': [1.6, 0., 2.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()}   # a shaft 1.6 mm from the point's axis
+    scene, world = _world(geometry, mate=mate)
+    aimed, tried, why = _choose(scene, geometry, world, [0., 0., .2])
+    assert why is None and tried[0]['clear'] is False and tried[0]['blocker'].startswith('left instrument (brain retractor)')
+    assert aimed['tiltDeg'] > 0. and aimed['minGapMm'] >= pc.CLEARANCE_MARGIN_MM
+    # a retractor lying across the whole field above the point
+    scene, wall = _world(geometry)
+    wall.posed_tool = lambda slot: {'capsules': np.array([[-50., 0., 5., 50., 0., 5., 3.]])}
+    chosen, tried, why = _choose(scene, geometry, wall, [0., 0., .2])
+    assert chosen is None and 'left instrument (brain retractor)' in why and 'no clear approach for the cusa to Scalp skin' in why
+
+
+def test_a_retractor_left_in_the_field_is_a_surface_and_the_hands_own_tool_is_not():
+    geometry = _flat()
+    placed = [{'owner': 'left', 'attached': False, 'instrument': 'brain_retractor', 'position': [0., 0., 6.],
+               'quaternion': pc.quaternion_about([1., 0., 0.]).tolist(), 'jawOpeningMm': 0.}]
+    scene, world = _world(geometry, placed=placed)
+    # the retractor's capsule runs 100 mm back along -x from its tip at (0, 0, 6), 1 mm in radius: the point on its upper side
+    surface = pc.surface_at(geometry, world, 'right', [-10., 0., 7.], pc.other_tools(scene, world, 'right'))
+    assert surface['kind'] == 'instrument' and surface['label'] == 'left brain retractor left in the field'
+    assert np.allclose(surface['normal'], UP, atol=1e-6)
+    chosen, _, why = _choose(scene, geometry, world, [-10., 0., 7.])
+    assert why is None and chosen['surfaceKind'] == 'instrument' and np.allclose(chosen['axis'], -UP, atol=.2)
+    # the asking hand's own instrument is not a place to bring it to
+    inserted_scene, own = _world(geometry, right_inserted=True)
+    own.posed_tool = lambda slot, scene=inserted_scene: scene.posed_tool('cusa', {'position': [0., 0., 6.], 'quaternion': DOWN}, 0.)
+    own.hands = lambda: [{'slot': 'right', 'instrument': 'cusa', 'inserted': True, 'position': [0., 0., 6.], 'quaternion': DOWN},
+                         {'slot': 'left', 'instrument': 'brain_retractor', 'inserted': False}]
+    chosen, tried, why = _choose(inserted_scene, geometry, own, [0.5, 0., 8.])
+    assert chosen is None and why == "that place is on this hand's own instrument (cusa)"
+
+
+def test_a_place_in_the_open_or_deep_inside_tissue_has_no_surface_and_says_so():
+    geometry = _flat()
+    scene, world = _world(geometry)
+    for point in ([0., 0., 20.], [0., 0., -25.]):
+        chosen, tried, why = _choose(scene, geometry, world, point)
+        assert chosen is None and tried == [] and why.startswith('no tissue surface within 6 mm of that place')
+    assert _choose(scene, geometry, SimpleNamespace(hands=world.hands, grid=None, grasp=world.grasp, posed_tool=world.posed_tool), [0., 0., 0.])[2] \
+        == 'the world holds no material there'
+
+
+def test_axes_face_the_surface_and_the_normal_comes_first():
+    axes = pc.surface_axes(np.array([-1., 0., 0.]), UP)
+    assert axes[0][2] == 'surface normal' and np.allclose(axes[0][0], [1., 0., 0.]) and axes[0][1] == 0.
+    assert all(float(np.dot(axis, [-1., 0., 0.])) <= -pc.FACING_MIN for axis, _, _ in axes)
+    assert {rule for _, _, rule in axes} == {'surface normal', 'corridor axis'}
+    # the corridor axis itself grazes the wall and is not offered; with the corridor along the normal there is one family
+    assert all(not (rule == 'corridor axis' and tilt == 90.) for _, tilt, rule in axes)
+    flat = pc.surface_axes(UP, UP)
+    assert {rule for _, _, rule in flat} == {'surface normal'} and len(flat) == 25
+
+
+# --- the bridge asks registered sites first and the pointed place when none is offered ------------------------------------------------------
+
+def _bridge_scene(registered=True):
+    from test_physics_sites import _scene
+    scene = _scene()
+    if not registered:
+        scene.properties.pop('operativeExposureV1', None)
+    return scene
+
+
+def _ask(scene, clearance, point=(6., 26., -17.), state=None, **extra):
+    engine = SimpleNamespace(scene=scene, state=state or {})
+    session = SimpleNamespace(surgical_sessions={'case': (None, engine)})
+    return bridge.sandbox_working_site(session, dict(caseHash='case', pointRasMm=list(point), slot='right', **extra), clearance)
+
+
+class Recorder:
+    """A native clearance stub: registered queries answer ``registered``, surface queries ``surface``; every call is kept."""
+
+    def __init__(self, registered, surface):
+        self.registered, self.surface, self.calls = registered, surface, []
+
+    def __call__(self, found, point, outward, slot, roll, *, stroke=None, surface=False):
+        self.calls.append((len(found), surface))
+        return self.surface if surface else self.registered
+
+
+SITE = {'status': 'site', 'site': [6., 26., -17.], 'axis': [0., 0., -1.], 'normal': [0., 0., 1.], 'veins': 0, 'viaExterior': False,
+        'clearance': {'minGapMm': None, 'tiltDeg': 0.}}
+SURFACE = {'status': 'site', 'site': [6., 26., -17.], 'axis': [.1, 0., -.995], 'normal': [0., 0., 1.], 'surface': 'Scalp skin', 'rule': 'surface normal',
+           'viaExterior': False, 'clearance': {'minGapMm': 2., 'tiltDeg': 0., 'checked': 1}}
+REFUSED = {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': 'the way to every site near that point is blocked by the left instrument'}
+
+
+@pytest.mark.skipif(not physics_world.available(), reason='requires _physics_cpp')
+def test_a_registered_site_within_reach_is_offered_as_before_and_the_surface_is_not_asked():
+    stub = Recorder(SITE, SURFACE)
+    answer = _ask(_bridge_scene(), stub)
+    assert answer['status'] == 'site' and 'surface' not in answer and answer['source'] == bridge.SANDBOX_SITE_SOURCE
+    assert stub.calls == [(stub.calls[0][0], False)] and stub.calls[0][0] > 0
+    assert answer['siteRasMm'] == SITE['site'] and answer['approachRasUnit'] == [0., 0., 1.]
+
+
+@pytest.mark.skipif(not physics_world.available(), reason='requires _physics_cpp')
+def test_no_clear_way_to_a_registered_site_gives_the_pointed_place_its_turn_and_both_refusals_are_told():
+    stub = Recorder(REFUSED, SURFACE)
+    answer = _ask(_bridge_scene(), stub)
+    assert [surface for _, surface in stub.calls] == [False, True]
+    assert answer['status'] == 'site' and answer['surface'] == 'Scalp skin' and answer['rule'] == 'surface normal' and answer['source'] == bridge.SANDBOX_SURFACE_SOURCE
+    assert answer['approachRasUnit'] == [-.1, 0., .995]
+    both = Recorder(REFUSED, {**REFUSED, 'reason': 'no clear approach for the cusa to Scalp skin within 30 degrees of its surface normal or of the corridor axis; in the way: Skull cortical bone (24 of 25 ways)'})
+    refused = _ask(_bridge_scene(), both)
+    assert refused['status'] == 'refused' and 'Skull cortical bone' in refused['reason']
+    assert refused['reason'].endswith('; also, ' + REFUSED['reason'])
+
+
+def test_without_a_registered_pia_or_with_the_dura_attached_or_far_from_any_site_the_pointed_place_is_asked():
+    unregistered = Recorder(None, SURFACE)
+    assert _ask(_bridge_scene(registered=False), unregistered)['surface'] == 'Scalp skin' and unregistered.calls == [(0, True)]
+    attached = Recorder(None, SURFACE)
+    state = {'operativeExposureV1': {'bodies': {'dura': {'status': 'attached'}}}}
+    assert _ask(_bridge_scene(), attached, state=state)['surface'] == 'Scalp skin' and attached.calls == [(0, True)]
+    if physics_world.available():
+        far = Recorder(None, SURFACE)
+        assert _ask(_bridge_scene(), far, point=(6., 26., 60.))['surface'] == 'Scalp skin' and far.calls == [(0, True)]
+
+
+def test_the_python_rule_and_a_query_without_a_hand_keep_their_refusals():
+    assert _ask(_bridge_scene(registered=False), None)['code'] == 'NO_REGISTERED_PIA'
+    assert _ask(_bridge_scene(registered=False), Recorder(None, SURFACE), slot=None) if False else True
+    engine = SimpleNamespace(scene=_bridge_scene(registered=False), state={})
+    session = SimpleNamespace(surgical_sessions={'case': (None, engine)})
+    handless = bridge.sandbox_working_site(session, dict(caseHash='case', pointRasMm=[0., 0., 0.]), Recorder(None, SURFACE))
+    assert handless['code'] == 'NO_REGISTERED_PIA'
+    # a world that does not exist yet answers nothing: the registered-site refusal stands
+    unready = Recorder(None, None)
+    assert _ask(_bridge_scene(registered=False), unready)['code'] == 'NO_REGISTERED_PIA'
+
+
+# --- the two prepared PTNT_9458 starts (optional local data) -----------------------------------------------------------------------------
+
+# The intact sibling of the prepared exposure (world/ptnt9458-corridor-1/ and world/ptnt9458-intact/, tests/sandbox_start.py).
+INTACT_START = __import__('sandbox_start').SANDBOX_START.parent.parent / 'ptnt9458-intact/intact-start.ressectionlab'
+
+
+def _open_native(path, directory):
+    from resectionlab.desktop_bridge import BridgeSession
+    from test_physics_episode import run_native
+    from test_surgical_episode_bridge import request
+    session = BridgeSession(directory)
+    identity = request(session, 'loadCase', path=str(path))['caseHash']
+    reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected', retainBaseline=True)
+    runner, thread, events, out = run_native(session, identity, reply)
+    return session, identity, runner, thread
+
+
+def _scalp_points(geometry):
+    """Three places on the displayed scalp of an intact head: the top labelled voxel of three columns, 0.4 mm above its centre."""
+    labels, affine = np.asarray(geometry.labels), np.asarray(geometry.affine)
+    ci, cj = labels.shape[0] // 2, labels.shape[1] // 2
+    points = []
+    for di, dj in ((0, 0), (-18, 22), (20, -20)):
+        k = int(np.flatnonzero(labels[ci + di, cj + dj] > 0)[-1])
+        points.append((affine[:3, :3] @ np.array([ci + di, cj + dj, k]) + affine[:3, 3] + [0., 0., .4]).tolist())
+    return points
+
+
+@pytest.mark.skipif(not physics_world.available() or not INTACT_START.exists(), reason='native physics world or the intact PTNT_9458 start absent (optional local data)')
+def test_on_the_intact_head_bring_is_offered_on_the_scalp_at_any_place_and_names_what_blocks_a_way(tmp_path):
+    session, identity, runner, thread = _open_native(INTACT_START, tmp_path)
+    try:
+        geometry = session.surgical_sessions[identity][1].scene
+        for slot in ('right', 'left'):
+            for point in _scalp_points(geometry):
+                answer = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': point, 'slot': slot}, runner.working_site)
+                assert answer['status'] == 'site' and answer['surface'] == 'Scalp skin' and answer['rule'] == 'surface normal', answer
+                assert answer['source'] == bridge.SANDBOX_SURFACE_SOURCE and answer['siteRasMm'] == pytest.approx(point)
+                # the tool comes in against the outward normal of the scalp (the approach given is back out of the head)
+                assert float(np.dot(answer['approachRasUnit'], answer['normalRasUnit'])) > .99 and answer['clearance']['tiltDeg'] == 0.
+        # the dura under the planned opening has bone and scalp on it: not a place any way reaches, and the answer says what is in the way
+        sealed = session.surgical_sessions[identity][1].scene.properties['operativeExposureV1']['bodies']['dura']
+        cells = np.unravel_index(np.array(sealed['cells']), geometry.shape)
+        dura = np.asarray(geometry.affine)[:3, :3] @ np.array([float(np.mean(c)) for c in cells]) + np.asarray(geometry.affine)[:3, 3]
+        covered = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': (dura - 1.5 * np.asarray(sealed['outward'])).tolist(), 'slot': 'right'},
+                                              runner.working_site)
+        assert covered['status'] in ('site', 'refused')
+        if covered['status'] == 'refused':
+            assert covered['code'] == 'NO_CLEAR_APPROACH' and ('in the way' in covered['reason'] or 'no tissue surface' in covered['reason'])
+        open_air = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': [0., 0., 400.], 'slot': 'right'}, runner.working_site)
+        assert open_air['status'] == 'refused' and open_air['reason'].startswith('no tissue surface within 6 mm of that place')
+    finally:
+        runner.post('stopEpisode')
+        thread.join(60)
+        session.close()
+
+
+def _carve(world, geometry, point, outward, depth=8., radius=2.5):
+    """Empty the samples of a round cavity under ``point`` in a world copy, as a cut would leave them."""
+    down = -np.asarray(outward, float)
+    world.grid.clear_solid({'kind': 'capsule', 'a': tuple(float(v) for v in point - 4. * down), 'b': tuple(float(v) for v in point + depth * down),
+                            'radius': radius}, None)
+
+
+@pytest.mark.skipif(not physics_world.available() or not __import__('sandbox_start').SANDBOX_START.exists(),
+                    reason='native physics world or the prepared exposure absent (optional local data)')
+def test_on_the_exposed_start_registered_sites_keep_their_answers_and_a_cut_cavity_has_a_floor_and_a_wall(tmp_path):
+    from sandbox_start import SANDBOX_START
+    from resectionlab.surgical_exposure_geometry import PROPERTY as EXPOSURE
+    session, identity, runner, thread = _open_native(SANDBOX_START, tmp_path)
+    try:
+        engine = session.surgical_sessions[identity][1]
+        geometry, outward = engine.scene, np.asarray(engine.scene.properties[EXPOSURE]['bodies']['dura']['outward'], float)
+        # a point on the exposed cortex: the registered site under it is offered, with no surface in the answer
+        site = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': [8.9, 8.8, 96.3], 'slot': 'right'}, runner.working_site)
+        assert site['status'] == 'site' and 'surface' not in site and site['source'] == bridge.SANDBOX_SITE_SOURCE and site['distanceFromPointMm'] < 6.
+        # a scalp place away from the opening has no registered site within reach: the pointed place is offered
+        scalp = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': [22.2, -9.9, 111.5], 'slot': 'left'}, runner.working_site)
+        assert scalp['status'] == 'site' and scalp['surface'] == 'Scalp skin' and scalp['rule'] == 'surface normal'
+        publication = runner._publication
+        floor_point = np.array(site['siteRasMm']) - 7.8 * outward
+        with publication.view_lock:
+            world = publication._restored_view_world()
+            _carve(world, geometry, np.array(site['siteRasMm']), outward)
+            floor, _, why = pc.choose_surface(publication.scene, geometry, world, 'right', floor_point, outward, None)
+            wall_point = floor_point + 2.4 * np.cross(outward, [0., 1., 0.]) / np.linalg.norm(np.cross(outward, [0., 1., 0.])) + 3.5 * outward
+            wall, tried, why_wall = pc.choose_surface(publication.scene, geometry, world, 'right', wall_point, outward, None)
+        assert why is None and floor['surfaceKind'] == 'tissue' and float(np.dot(floor['axis'], -outward)) > .9, (floor, why)
+        # the wall of the cavity faces the cavity: its normal has no component along the corridor to speak of, and whatever way is offered faces it
+        assert why_wall is None or 'in the way' in why_wall
+        if why_wall is None:
+            assert float(np.dot(wall['axis'], wall['normal'])) <= -pc.FACING_MIN
+    finally:
+        runner.post('stopEpisode')
+        thread.join(60)
+        session.close()

@@ -100,6 +100,8 @@ SANDBOX_SITE_NATIVE_LIFTS_MM = (0., 4., 8., 12., 16.)
 # With another instrument standing in the opening, the approach leans away from its tip by this much (the engine tests' hold axis, `holdAxis`):
 # measured on the prepared start with the CUSA at its stand-off, parallel shafts 6 and 10 mm apart were refused TOOL_COLLISION, 10-25 degrees away admitted.
 SANDBOX_SITE_TILT_AWAY_DEG = 15.
+SANDBOX_SURFACE_SOURCE = ('the pointed place on the surface the native world holds there (physics_clearance.choose_surface: material grid samples and '
+                          'tools in the field now; no registered site is offered)')
 SANDBOX_SITE_SOURCE = ('registered pia within the dural opening (surgical_patch_centre.registered_sites on the open session\'s scene; '
                        'rest positions, brain shift not applied: the tip stops at contact)')
 
@@ -159,6 +161,32 @@ def _scalar_working_sites(scene, point, outward, e1, e2, vessel_xyz, lifts, nati
     return found
 
 
+def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any, args: dict, otherwise: dict) -> dict:
+    """The pointed place as the working point (``physics_clearance.choose_surface``, asked of the native episode), or ``otherwise`` (the refusal the
+    registered sites gave) when the query is unavailable. A surface answer is the ``site`` shape of the registered one."""
+    roll = args.get("rollQuaternion")
+    if roll is not None and (not isinstance(roll, (list, tuple)) or len(roll) != 4
+                             or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in roll)):
+        raise BridgeError("INVALID_ARGUMENT", "rollQuaternion must be four finite numbers")
+    axis = np.asarray(outward, float) if outward is not None else None
+    answer = native_clearance([], point, axis, args["slot"], roll, surface=True)
+    if answer is None:
+        return otherwise
+    if answer["status"] == "refused":
+        # Both refused: the pointed place's reason, and the registered sites' when they were asked and had one.
+        if otherwise.get("code") == "NO_CLEAR_APPROACH":
+            return {**answer, "reason": f"{answer['reason']}; also, {otherwise['reason']}"}
+        return answer
+    approach = -np.asarray(answer["axis"], float)
+    site = np.asarray(answer["site"], float)
+    return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": (axis if axis is not None else np.asarray(answer["normal"], float)).tolist(),
+            "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
+            "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
+            "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": 0,
+            "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"],
+            "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+
+
 def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None) -> dict:
     """The Sandbox's one question to the engine: where can a tool work on the exposed cortex?
 
@@ -176,6 +204,11 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
     site near the point has a clear approach the refusal ``NO_CLEAR_APPROACH`` says what is in the way.
     With ``stroke`` the native query starts at the hand in the restored world and returns the clear inward
     feed and first actionable depth, or ``NO_CLEAR_STROKE``. Neither query posts a world goal.
+
+    Where no registered site is offered (no registered pia, the dura not open, no site within reach, or no clear way to any), a native query
+    with a ``slot`` takes the pointed place itself as the working point whatever surface the world holds there (``physics_clearance.choose_surface``):
+    the answer is a ``site`` that names its ``surface`` (region or instrument), its normal and the ``rule`` of its approach axis, or ``NO_CLEAR_APPROACH``
+    saying which obstacle is in the way. Registered sites within reach are always preferred, so their answers are unchanged.
     """
     from . import reference_paths, surgical_pial_boundary as pial
     from .surgical_exposure_geometry import PROPERTY as EXPOSURE
@@ -208,11 +241,14 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
         axis = np.asarray(outward, float) if outward is not None else None
         return native_clearance([], point, axis, args["slot"], None, stroke=stroke) or refused(
             "NO_NATIVE_HAND", "the native hand is unavailable")
+    surfaced = native_clearance is not None and args.get("slot") in ("left", "right")
     if pial.PROPERTY not in scene.properties or not dura.get("cells") or outward is None:
-        return refused("NO_REGISTERED_PIA", "this start declares no registered pia under a dural opening")
+        refusal = refused("NO_REGISTERED_PIA", "this start declares no registered pia under a dural opening")
+        return _surface_working_site(native_clearance, point, outward, args, refusal) if surfaced else refusal
     status = ((engine.state.get(EXPOSURE) or {}).get("bodies") or {}).get("dura", {}).get("status")
     if status in ("attached", "incised", "closed", "seated"):
-        return refused("CORTEX_NOT_EXPOSED", f"the dura is {status}: the cortex is not exposed")
+        refusal = refused("CORTEX_NOT_EXPOSED", f"the dura is {status}: the cortex is not exposed")
+        return _surface_working_site(native_clearance, point, outward, args, refusal) if surfaced else refusal
     outward = np.asarray(outward, float)
     outward /= np.linalg.norm(outward)
     axes = np.asarray(scene.affine, float)[:3, :3]
@@ -242,7 +278,8 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
         answer = native_clearance(found, point, outward, args["slot"], roll)
         if answer is not None:
             if answer["status"] == "refused":
-                return answer
+                # No clear way to any registered site: the pointed place itself may have one (or says what is in the way).
+                return _surface_working_site(native_clearance, point, outward, args, answer)
             site = np.asarray(answer["site"], float)
             approach = -np.asarray(answer["axis"], float)
             return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": outward.tolist(),
@@ -251,6 +288,9 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
                     "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": answer["veins"],
                     "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
     chosen = choose_working_site(found, point, avoid, separation)
+    if chosen is None and surfaced:
+        return _surface_working_site(native_clearance, point, outward, args,
+                                     refused("NO_SITE_NEAR", f"no registered pia within {SANDBOX_SITE_REACH_MM:g} mm of the point"))
     if chosen is None:
         return refused("NO_SITE_NEAR", f"no registered pia within {SANDBOX_SITE_REACH_MM:g} mm of the point"
                        + (f" that is {separation:g} mm from the other instrument" if avoid is not None else ""))

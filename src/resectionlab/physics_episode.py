@@ -540,7 +540,7 @@ class NativeEpisodeRunner:
         self._epoch_start = time.time()
 
     # --- mailbox: any thread -------------------------------------------------------------------------------------
-    def working_site(self, found, point, outward, slot, roll, *, stroke=None):
+    def working_site(self, found, point, outward, slot, roll, *, stroke=None, surface=False):
         """The clearance answer of the running episode (``_Publication.working_site``), or None before the world exists."""
         publication = self._publication
         if publication is None or publication.scene is None or self._stop is not None:
@@ -556,6 +556,8 @@ class NativeEpisodeRunner:
             if chosen is None:
                 return {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': spent}
             return {'status': 'stroke', **chosen, 'clearance': spent}
+        if surface:
+            return publication.working_surface(point, outward, slot, roll)
         return publication.working_site(found, point, outward, slot, roll)
 
     def post(self, command, **payload):
@@ -1542,6 +1544,24 @@ class _Publication:
             return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why, 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'] or [0., 0., 1.],
                 'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'],
+                'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
+
+    def working_surface(self, point, outward, slot, roll):
+        """W1: the pointed place as the ``slot`` hand's working point on whatever surface the world holds there (``physics_clearance.choose_surface``),
+        asked of the same copy of the world. Read-only. Returns ``{'status': 'site', ...}`` or ``{'status': 'refused', 'code': 'NO_CLEAR_APPROACH', ...}``."""
+        from . import physics_clearance
+        began = time.perf_counter()
+        with self.view_lock:
+            world = self._restored_view_world()
+            restored = time.perf_counter()
+            chosen, tried, why = physics_clearance.choose_surface(self.scene, self.engine.scene, world, slot, np.asarray(point, float),
+                                                                  None if outward is None else np.asarray(outward, float), roll)
+        spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
+                 'checked': len(tried)}
+        if chosen is None:
+            return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why, 'clearance': spent}
+        return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],
+                'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'],
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def _native_view_locked(self):

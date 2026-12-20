@@ -825,6 +825,9 @@ export interface BringPlan {
   deviationDeg: number;
   /** The engine's estimate of vessel voxels on the site's axis, told on the card by the native world (it does not move the site there); absent elsewhere. */
   vesselVoxels?: number;
+  /** The region or instrument the native world found under the pointed place when no registered site was offered (W1): scalp, bone, dura, cortex, the wall
+   * or floor of a cut, an instrument left in the field. */
+  surface?: string;
   /** A hand already in the field whose straight way to the stand-off is blocked by another tool, while the way down the corridor is clear (native world): it is
    * drawn out first and comes in from outside (`bringToStandoff`). */
   viaExterior?: boolean;
@@ -1031,7 +1034,7 @@ export function planBring(slot: string, memory: WorkingPointMemory & {baseline?:
  * own outward axis (leaning away from the other hand's tip when it is in the opening). The tool comes in along that axis (the engine's own approach,
  * tests/test_surgical_episode_tool_matrix.py `_approach`), stops `standoffMm` clear and takes a hold with the short closing stroke along it. No
  * clearance search and no sideways offset: both landed outside what a narrow dural opening admits. */
-export interface EngineSite {siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]}
+export interface EngineSite {siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; surface?: string}
 export function siteBringPlan(slot: string, site: EngineSite, roll: readonly number[] | null | undefined, source: WorkingSource = 'registered-site'): BringPlan | null {
   const axis = unit((site.approachRasUnit ?? site.outwardRasUnit ?? []).map(v => -v));
   if (!axis || site.siteRasMm.length !== 3 || !site.siteRasMm.every(Number.isFinite)) return null;
@@ -1050,18 +1053,24 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 }
 /** What the engine's answer means for a bring: a plan, the sentence for a hand with no clear way to the point (the control says it on the card and
  * moves nothing), or null where the start answers another refusal and the rules of `planBring` apply. */
-export function siteOutcome(slot: string, reply: {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean}
+export function siteOutcome(slot: string, reply: {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; surface?: string}
   | {status: 'refused'; code: string; reason: string} | null | undefined, roll: readonly number[] | null | undefined, native = false): {plan: BringPlan} | {refused: string} | null {
-  if (reply?.status === 'refused' && reply.code === 'NO_CLEAR_APPROACH')
-    return {refused: `There is no clear way to the working point: ${reply.reason}. Move the ${otherSlot(slot)} instrument away or point at another place, then press F.`};
-  const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll) : null;
+  if (reply?.status === 'refused' && reply.code === 'NO_CLEAR_APPROACH') {
+    // A refusal about the pointed place itself (W1) names what is in the way, which may be anatomy, so it does not send the user to the other hand.
+    const geometric = /^(no clear approach for|no tissue surface within|that place is on|the world holds no material)/.test(reply.reason);
+    return {refused: `There is no clear way to the working point: ${reply.reason}. ${geometric ? 'Point at another place, or move what is in the way, then press F.'
+      : `Move the ${otherSlot(slot)} instrument away or point at another place, then press F.`}`};
+  }
+  // A surface answer (the pointed place on whatever the world holds there) is the pointed surface, not a registered cortex site.
+  const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll, reply.surface ? 'pointer' : 'registered-site') : null;
+  if (plan && reply?.status === 'site' && reply.surface) plan.surface = reply.surface;
   if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
   return plan ? {plan} : null;
 }
 /** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel under it. */
-export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number): string {
-  return `At the working point · ${workingSourceText[source]} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
+export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string): string {
+  return `At the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
 }
 
 export type BringStage = 'switching-off' | 'placing' | 'moving';
