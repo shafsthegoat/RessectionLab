@@ -114,17 +114,18 @@ def _pad(n):
     return (-n) % 8
 
 
-def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms=None):
+def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms=None, tail=b''):
     loop = str(loop_id).encode('utf-8')
     if len(loop) > 128:
         raise ValueError('STATE_STREAM_INVALID: loop id')
     timing = b"" if published_epoch_ms is None else struct.pack("<d", published_epoch_ms)
     header_bytes = _HEADER.size + len(loop) + _pad(_HEADER.size + len(loop)) + len(timing)
-    if len(payload) > MAX_PAYLOAD:
+    size = len(payload) + len(tail)
+    if size > MAX_PAYLOAD:
         raise ValueError('STATE_STREAM_LIMIT: frame payload exceeds 64 MiB')
-    head = _HEADER.pack(MAGIC, kind, header_bytes, len(payload), seq & 0xffffffff, quantum & 0xffffffff, len(loop), 0,
+    head = _HEADER.pack(MAGIC, kind, header_bytes, size, seq & 0xffffffff, quantum & 0xffffffff, len(loop), 0,
                         int(input_seq) & 0xffffffffffffffff)
-    return b''.join((head, loop, b'\0' * _pad(_HEADER.size + len(loop)), timing, payload))
+    return b''.join((head, loop, b'\0' * _pad(_HEADER.size + len(loop)), timing, payload, tail))
 
 
 def parse_header(data, offset=0):
@@ -468,7 +469,7 @@ def _key_changes(old_keys, old_rows, keys, rows, width):
     return ~same, old_keys[~np.isin(old_keys, keys, assume_unique=True)]
 
 
-def _record_section(rec):
+def _record_section(rec, *, direct=False):
     field, op = rec['field'], rec['op']
     name, kind, dtype, width = TYPED[field]
     if width is None:
@@ -477,30 +478,37 @@ def _record_section(rec):
     packed = rec.get('packedWall', False)
     wire_op = op | _PACKED_WALL if packed else op
 
+    def column(data, dtype):
+        rows = np.ascontiguousarray(data, dtype)
+        return rows.reshape(-1).view(np.uint8) if direct else rows.tobytes()
+
     def keyed_data(data):
-        rows = np.ascontiguousarray(data, item)
-        return _packed_wall(rows) if packed else rows.tobytes()
+        return _packed_wall(np.ascontiguousarray(data, item)) if packed else column(data, item)
 
     if op == ABSENT:
         head, parts = _RECORD.pack(field, op, dtype, width, 0, rec['revision'], rec['base'], 0, 0), []
     elif op == FULL:
         if kind == 'dense':
             data = np.ascontiguousarray(rec['buffer'], item)
-            rows, parts = len(data), [data.tobytes()]
+            rows, parts = len(data), [column(data, item)]
             head = _RECORD.pack(field, op, dtype, width, rows, rec['revision'], 0, 0, 0)
         else:
             keys, data = rec['buffer']
-            parts = [keys.astype('<i4').tobytes(), b'\0' * _pad(4 * len(keys)), keyed_data(data)]
+            parts = [column(keys, '<i4'), b'\0' * _pad(4 * len(keys)), keyed_data(data)]
             head = _RECORD.pack(field, wire_op, dtype, width, len(keys), rec['revision'], 0, len(keys), 0)
     elif op == RANGES:
         ranges = rec['ranges']
-        parts = [ranges.astype('<u4').tobytes(), np.ascontiguousarray(rec['data'], item).tobytes()]
+        parts = [column(ranges, '<u4'), column(rec['data'], item)]
         head = _RECORD.pack(field, op, dtype, width, rec['rows'], rec['revision'], rec['base'], len(ranges), 0)
     else:
         keys, deleted = rec['keys'], rec['deleted']
-        parts = [keys.astype('<i4').tobytes(), b'\0' * _pad(4 * len(keys)), keyed_data(rec['data']),
-                 deleted.astype('<i4').tobytes(), b'\0' * _pad(4 * len(deleted))]
+        parts = [column(keys, '<i4'), b'\0' * _pad(4 * len(keys)), keyed_data(rec['data']),
+                 column(deleted, '<i4'), b'\0' * _pad(4 * len(deleted))]
         head = _RECORD.pack(field, wire_op, dtype, width, rec['rows'], rec['revision'], rec['base'], len(keys), len(deleted))
+    if direct:
+        # The join owns all bytes before the publisher can advance its immutable base.
+        size = len(head) + sum(map(len, parts))
+        return b''.join((_SECTION.pack(RECORD, U8, size, size + _pad(size)), head, *parts, b'\0' * _pad(size)))
     body = b''.join((head, *parts))
     return _raw_section(RECORD, U8, len(body), body)
 

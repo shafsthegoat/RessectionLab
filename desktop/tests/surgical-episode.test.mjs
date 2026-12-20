@@ -1214,6 +1214,44 @@ test('only the ordered native decoder adopts a detached full deformation record'
   }
 });
 
+test('ordered native heat and dose adopt detached columns and never mutate earlier bases',()=>{
+  for(const [field,width,name] of [[13,3,'temperatureV1'],[10,1,'coagulationV1']]){
+    const rec={field,op:0,width,rows:1,revision:1,base:0,keys:Int32Array.of(7),data:new Float64Array(width).fill(3)};
+    const consumer=new EpisodeFieldConsumer();
+    consumer.take({revision:1,base:0,records:[rec]},true);
+    const b=consumer.buffers.get(field),view=episodeViewFields(consumer.buffers,[field])[name];
+    assert.equal(b.data,rec.data);
+    assert.equal(b.keys,rec.keys);
+    consumer.take({revision:2,base:1,records:[{...rec,revision:2,base:1,op:2,deleted:new Int32Array(),
+      data:new Float64Array(width).fill(9)}]},true);
+    assert.equal(consumer.buffers.get(field).data[0],9);
+    assert.equal(b.data[0],3);
+    assert.equal(view.rows[0],3);
+  }
+});
+
+test('only ordered native views share immutable FULL and KEYED columns through release',()=>{
+  for(const ordered of [false,true])for(const [field,name,Type] of [
+    [10,'coagulationV1',Float64Array],[12,'detachedCells',Uint32Array],
+  ]){
+    const consumer=new EpisodeFieldConsumer();
+    const take=rec=>{
+      consumer.take({revision:rec.revision,base:rec.base,records:[{field,width:1,...rec}]},ordered);
+      const b=consumer.buffers.get(field),view=episodeViewFields(consumer.buffers,[field])[name];
+      assert.equal(view.keys.buffer===b.keys.buffer,ordered);
+      assert.equal(view.rows.buffer===b.data.buffer,ordered);
+      return view;
+    };
+    const first=take({revision:1,base:0,op:0,rows:2,keys:Int32Array.of(1,2),data:Type.of(7,8)});
+    const next=take({revision:2,base:1,op:2,rows:2,keys:Int32Array.of(3),deleted:Int32Array.of(1),data:Type.of(9)});
+    consumer.take({revision:3,base:2,records:[{field,width:1,revision:3,base:2,op:3,rows:0}]},ordered);
+    assert.equal(episodeViewFields(consumer.buffers,[field])[name],undefined);
+    consumer.release();
+    assert.deepEqual(first,{keys:Int32Array.of(1,2),rows:Type.of(7,8),width:1});
+    assert.deepEqual(next,{keys:Int32Array.of(2,3),rows:Type.of(8,9),width:1});
+  }
+});
+
 test('an ordered deformation overlay shares only identical triples and omits removed cells',()=>{
   const prior={11:[0,2,3],15:[4,5,6],17:[7,8,9]};
   const buffers=new Map([[4,{field:4,width:3,rows:3,keys:Int32Array.of(11,15,20),

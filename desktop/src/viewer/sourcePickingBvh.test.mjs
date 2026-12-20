@@ -46,6 +46,22 @@ test('transient playback surfaces defer acceleration until demanded, preserve fi
   owner.dispose();assert.equal(a.raycast,THREE.Mesh.prototype.raycast);assert.equal(boundary.raycast,THREE.Mesh.prototype.raycast);
 });
 
+test('retiring an eager surface releases its mesh binding when the BVH cannot admit it',()=>{
+  const ray=new THREE.Raycaster(new THREE.Vector3(.1,.2,8),new THREE.Vector3(0,0,-1));
+  for(const options of [{maxInputBytes:1},{maxPending:1}]){
+    const {owner,workers}=fixture(options),first=mesh(),retired=mesh();
+    owner.install(first,first.geometry);
+    retired.updateMatrixWorld(true);
+    owner.install(retired,retired.geometry);
+    assert.equal(owner.stats().buildsRequested,options.maxPending?1:0);
+    equalHits(hits(retired,ray),hits(retired,ray,true));
+    retired.geometry.dispose();
+    assert.equal(retired.raycast,THREE.Mesh.prototype.raycast);
+    if(workers.length)workers[0].complete();
+    owner.dispose();
+  }
+});
+
 test('one bounded worker copies only the active job, transfers disposable inputs, and preserves indices',()=>{
   const {owner,workers}=fixture(),a=mesh(),b=mesh(),positions=a.geometry.attributes.position.array,index=a.geometry.index.array;
   const initialPositions=positions.slice(),initialIndex=index.slice();owner.install(a,a.geometry);owner.install(b,b.geometry);

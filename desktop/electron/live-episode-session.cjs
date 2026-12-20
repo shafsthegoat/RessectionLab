@@ -962,11 +962,13 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
 // persistence rows come from the engine through the episode's requestView command, not from pixels.
 
 // The page and the post-session reader use exactly the same classification.
-function summarizeEpisode(run, latency) {
+function summarizeEpisode(run, latency, mixed = false) {
   const l = run.log;
   const began = performance.now(), summary = run.meter.summary();
   const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
-    aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass});
+    aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass,
+    ...(mixed ? {revision: e.revision, operation: e.operation, removalLaw: e.removalLaw, noRemovalReason: e.noRemovalReason, instrument: e.acceptedHand?.instrument,
+      ...(e.contactStop && e.acceptedHand?.instrument === 'cranial_drill' ? {acceptedHand: e.acceptedHand} : {})} : {})});
   return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
     ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
       commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
@@ -1096,12 +1098,150 @@ function sessionAccounting(rows) {
 }
 
 const SESSION_TOOLS = {cusa: 'CUSA / ultrasonic aspirator', brain_retractor: 'Brain retractor', frazier_suction: 'Frazier suction',
-  irrigation: 'Irrigation', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps'};
+  irrigation: 'Irrigation', micro_scissors: 'Micro scissors', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps', cranial_drill: 'Cranial drill'};
 const arrowFor = deg => { const a = ((deg % 360) + 360) % 360; return a < 45 || a >= 315 ? 'ArrowRight' : a < 135 ? 'ArrowUp' : a < 225 ? 'ArrowLeft' : 'ArrowDown'; };
 const sub3 = (a, b) => a.map((v, i) => v - b[i]);
 const dot3 = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
 const norm3 = a => Math.hypot(...a);
 const lateralOf = (v, axis) => { const d = dot3(v, axis); return v.map((x, i) => x - d * axis[i]); };
+
+const isBoneSurface = hit => hit?.material === 'bone' || /^source-surface:skull(?:Outer|Inner)$/.test(hit?.object ?? '');
+
+function boneStop(aligned, effect, observedHand) {
+  if (!isBoneSurface(aligned?.hit) || effect?.operation !== 'move' || effect.contactStop !== 'CONTACT_FORCE_LIMIT' ||
+      !(effect.revision > aligned.revision)) return null;
+  const hand = effect.acceptedHand ?? observedHand;
+  if (!hand?.inserted || hand.active || hand.instrument !== 'cranial_drill') return null;
+  const travel = sub3(hand.position, aligned.position);
+  const travelMm = dot3(travel, aligned.ray);
+  const distanceMm = norm3(sub3(travel, aligned.ray.map(x => x * aligned.hit.distance)));
+  return travelMm >= .25 && distanceMm <= 4 ? {revision: effect.revision, position: hand.position, travelMm, distanceMm} : null;
+}
+
+function wetTarget(view, tip) {
+  const dot = (a, b) => a.reduce((total, value, i) => total + value * b[i], 0);
+  const {shape, affine} = view?.scene ?? {};
+  const {bodies, upRasUnit: up, cellVerticalExtentMm: extent} = view?.fluidBodiesV2 ?? {};
+  if (!shape || !affine || !bodies?.length || !up || !(extent > 0)) return null;
+  const [, ny, nz] = shape;
+  let best = null;
+  for (const body of bodies) {
+    for (const cell of body.cells) {
+      const v = [Math.floor(cell / (ny * nz)), Math.floor(cell / nz) % ny, cell % nz];
+      const centre = affine.slice(0, 3).map(row => dot(v, row) + row[3]);
+      const depth = body.levelMm - dot(centre, up);
+      if (!(depth > -extent / 2) || !(view.fluid?.[cell] > 0)) continue;
+      // A target within this wet cell, just below the drawn level. The native tool effect verifies aspiration.
+      const offset = Math.max(-.49 * extent, Math.min(.49 * extent, depth - .25));
+      const point = centre.map((x, i) => x + offset * up[i]);
+      const distanceMm = Math.hypot(...point.map((x, i) => x - tip[i]));
+      if (distanceMm <= 12 && (!best || distanceMm < best.distanceMm)) best = {cell, point, distanceMm, levelMm: body.levelMm};
+    }
+  }
+  return best;
+}
+
+// A vessel can be beneath the displayed surface. Only use retained samples
+// of the native wall. Negative keys are gap extensions without an owner.
+function nearbyVesselSamples(view, centre) {
+  const wall = view.materialBoundaryV1;
+  if (!wall?.nativeCutFront || wall.subSamplesPerAxis !== 4) return [];
+  const vessels = new Set(view.scene.regions.filter(r => r.material === 'vessel').map(r => r.id));
+  const [, ny, nz] = wall.shape, nearby = [];
+  for (const [cell, label, mask] of wall.rows) {
+    if (cell < 0 || !vessels.has(label)) continue;
+    const ijk = [Math.floor(cell / (ny * nz)), Math.floor(cell / nz) % ny, cell % nz];
+    if (mask !== null) {
+      let sub = -1, best = Infinity;
+      for (let k = 0; k < 64; k++) if ((mask[k >>> 5] >>> (k & 31)) & 1) {
+        const distance = ((k >> 4) - 1.5) ** 2 + (((k >> 2) & 3) - 1.5) ** 2 + ((k & 3) - 1.5) ** 2;
+        if (distance < best) { best = distance; sub = k; }
+      }
+      if (sub < 0) continue;
+      for (let i = 0; i < 3; i++) ijk[i] += (((sub >> (4 - 2 * i)) & 3) - 1.5) / 4;
+    }
+    const position = wall.affine.slice(0, 3).map(([a, b, c, d], i) =>
+      a * ijk[0] + b * ijk[1] + c * ijk[2] + d + (view.deformation?.[cell]?.[i] ?? 0));
+    const distance = Math.hypot(...position.map((v, i) => v - centre[i]));
+    if (distance <= 18) nearby.push({cell, position, distance});
+  }
+  return nearby.sort((a, b) => a.distance - b.distance || a.cell - b.cell).slice(0, 16);
+}
+
+// Keep a single witness per episode for bleeding from any tool. The
+// separate scissors check below must still match its own input window.
+function observeBleeding(records, view, at) {
+  const {episodeId, revision} = view.episodeDisplay ?? {};
+  const ledger = view.fluidLedgerV1, wounds = view.woundsV1;
+  if (!episodeId || ledger?.width !== 12 || !Number.isFinite(ledger.rows[2])) return;
+  const bled = ledger.rows[2];
+  const record = records[episodeId] ??= {baseline: bled, start: revision, peak: bled};
+  record.peak = Math.max(record.peak, bled);
+  if (record.flow || !(revision > record.start && bled > record.baseline) || wounds?.width !== 12) return;
+  for (let i = 0; i < wounds.keys.length; i++) {
+    const offset = i * 12, rate = wounds.rows[offset + 3];
+    if (rate > 0 && wounds.rows[offset + 8] === 0) {
+      record.flow = {at, revision, id: wounds.keys[i], rateMm3PerS: rate, bledMm3: bled - record.baseline};
+      break;
+    }
+  }
+}
+
+function mixedSessionCoverage(attempt, episodes, fluidTrials = [], bleedTrials = []) {
+  const effects = (episodeId, range) => {
+    if (range?.end == null) return [];
+    return (episodes.find(e => e.episodeId === episodeId)?.meter?.commandEvidence ?? [])
+      .filter(c => c.slot === 'right' && c.inputAt >= range.start && c.inputAt <= range.end)
+      .flatMap(c => (c.effects ?? []).map(effect => ({...effect, seq: c.seq})));
+  };
+  const result = (status, evidence) => ({status, ...evidence});
+  const episode = episodes.find(e => e.episodeId === attempt?.episodeId);
+  const stops = effects(attempt?.episodeId, attempt?.impact)
+    .filter(e => e.operation === 'move' && e.contactStop === 'CONTACT_FORCE_LIMIT');
+  const impact = attempt?.impact?.forceLimit;
+  const matchedStop = impact && stops.find(e => {
+    if (e.seq !== impact.seq || e.revision !== impact.revision) return false;
+    return boneStop(attempt.aligned, e, impact.hand);
+  });
+  const hardImpact = result(matchedStop ? 'PASS' : episode && attempt?.impact?.end != null ? 'FAIL' : 'NOT MEASURED',
+    {boneContact: impact?.boneContact ?? null, stopRows: stops.length, lastStop: stops.at(-1) ?? null, matchedStop: matchedStop ?? null});
+  const powered = effects(attempt?.episodeId, attempt?.drill).filter(e => e.operation === 'apply' &&
+    (!e.instrument || e.instrument === 'cranial_drill'));
+  const rotary = powered.filter(e => e.removalLaw === 'rotaryCutter' && (e.removedSubSamples > 0 || e.removedCells > 0));
+  const counts = rotary.reduce((a, e) => ({subSamples: a.subSamples + (e.removedSubSamples ?? 0), cells: a.cells + (e.removedCells ?? 0)}), {subSamples: 0, cells: 0});
+  const drill = result(matchedStop && rotary.some(e => e.revision > matchedStop.revision) ? 'PASS' : episode && attempt?.drill?.end != null ? 'FAIL' : 'NOT MEASURED',
+    {...counts, rotaryRows: rotary.length, firstRotary: rotary[0] ?? null, applyRows: powered.length,
+      noRemovalReasons: [...new Set(powered.map(e => e.noRemovalReason ?? e.noEffectReason).filter(Boolean))],
+      materialEvidence: 'The drill drove on a probed bone line. The rotary counts describe all material removed by the tool.'});
+  const sum = (evidence, instrument, field) => evidence.filter(e => e.operation === 'apply' && (!e.instrument || e.instrument === instrument))
+    .reduce((total, e) => total + (e[field] ?? 0), 0);
+  const pairs = fluidTrials.filter(t => episodes.some(e => e.episodeId === t.episodeId)).map(t => ({
+    cycle: t.cycle, episodeId: t.episodeId,
+    irrigatedMm3: sum(effects(t.episodeId, t.irrigation), 'irrigation', 'irrigatedMm3'),
+    aspiratedMm3: sum(effects(t.episodeId, t.suction), 'frazier_suction', 'aspiratedMm3'),
+  }));
+  const paired = pairs.find(p => p.irrigatedMm3 > 0 && p.aspiratedMm3 > 0);
+  const liquid = result(paired ? 'PASS' : pairs.length ? 'FAIL' : 'NOT MEASURED', {paired: paired ?? null, pairs,
+    irrigatedMm3: pairs.reduce((total, pair) => total + pair.irrigatedMm3, 0),
+    aspiratedMm3: pairs.reduce((total, pair) => total + pair.aspiratedMm3, 0)});
+  const wounds = bleedTrials.filter(t => episodes.some(e => e.episodeId === t.episodeId)).map(t => {
+    const cut = effects(t.episodeId, t.closing).find(e => e.operation === 'apply' && (!e.instrument || e.instrument === 'micro_scissors') &&
+      e.removalLaw === 'sharpEdge' && (e.removedSubSamples > 0 || e.removedCells > 0));
+    const {before, after, target} = t;
+    if (!cut || !before || !after || !target || before.episodeId !== t.episodeId || after.episodeId !== t.episodeId ||
+        !(before.revision < cut.revision) ||
+        !['injury', 'wounds', 'ledger'].every(field => (after.fieldRevisions?.[field] ?? 0) >= cut.revision)) return null;
+    const injury = after.vesselCells.find(cell => !before.vesselCells.includes(cell));
+    const wound = after.wounds.find(w => !before.wounds.some(prior => prior.id === w.id) && !w.sealed && w.flow > 0 &&
+      norm3(sub3(w.position, target.position)) <= 8);
+    const bledMm3 = after.bledMm3 - before.bledMm3;
+    return injury !== undefined && wound && bledMm3 > 0 ? {episodeId: t.episodeId, cycle: t.cycle, cut, injury, wound, bledMm3} : null;
+  });
+  const bleeding = result(wounds.some(Boolean) ? 'PASS' : bleedTrials.some(t => t.closing?.end != null && t.after) ? 'FAIL' : 'NOT MEASURED',
+    {evidence: wounds.find(Boolean) ?? null});
+  const rows = {hardImpact, drill, liquid, bleeding};
+  return {...rows, passed: Object.values(rows).every(row => row.status === 'PASS')};
+}
 
 /** The arrow-key velocities (mm per second) from two measured presses, and the key times that move the tip by `delta`. */
 function arrowSolve(e1, e2, delta) {
@@ -1354,7 +1494,8 @@ async function sandboxSession(ctx) {
   const metricsLib = require('./live-render-metrics.cjs'), scenarioLib = require('./live-scenario.cjs');
   const {execFileSync} = require('node:child_process');
   const wanted = id => !stepFilter || id === 'a' || stepFilter.includes(id);
-  const out = {schema: 'resectionlab.sandbox-session.v1', requestedS: durationS, seed, size, record: !!ctx.record, steps: {}, phases: [], excluded: [], cycles: [],
+  const out = {schema: 'resectionlab.sandbox-session.v1', requestedS: durationS, seed, size, record: !!ctx.record,
+    ...(ctx.mixed ? {mixed: true} : {}), steps: {}, phases: [], excluded: [], cycles: [],
     exchanges: [], hands: [], persistenceViews: [], resets: [], holds: [], sites: [], timings: {launchToRunningS: launch?.toRunningS ?? null}, log: [], error: null, completed: false};
   const note = (...a) => { const line = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); out.log.push(line.length > 400 ? line.slice(0, 400) : line); log('session', ...a); };
   const delay_ = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -1465,27 +1606,27 @@ async function sandboxSession(ctx) {
     await delay_(300);
   };
   const wheel = async deltaY => { const p = await field(); await mouse('mouseMoved', p.x, p.y); await send('dispatchMouseEvent', {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY}); await delay_(300); };
-  const waitIdleChange = slot => wait(async () => !(await js(`!!document.querySelector('[aria-label="${slot[0].toUpperCase() + slot.slice(1)} hand progress"]')`)), slot + ' tool change finished', 90000);
+  const waitIdleChange = (slot, limit = 90000) => wait(async () => !(await js(`!!document.querySelector('[aria-label="${slot[0].toUpperCase() + slot.slice(1)} hand progress"]')`)), slot + ' tool change finished', limit);
   /** Withdraw a hand through its own button when it holds nothing: a tool left in the field can block the other hand's way out. */
-  const clearHand = async slot => {
+  const clearHand = async (slot, remaining = ms => ms) => {
     const p = await pose(slot);
     if (!p?.inserted || p.held || p.grip) return {skipped: true, inserted: !!p?.inserted, holding: !!(p?.held || p?.grip)};
     const label = 'Withdraw ' + slot + ' hand', t0 = await now();
     try {
-      await wait(() => enabled(label), label + ' enabled', 10000);
+      await wait(() => enabled(label), label + ' enabled', remaining(10000));
       await press(label);
-      await wait(async () => !(await pose(slot))?.inserted, slot + ' hand withdrawn', 12000);
+      await wait(async () => !(await pose(slot))?.inserted, slot + ' hand withdrawn', remaining(12000));
       return {ok: true, ms: (await now()) - t0};
     } catch (error) { return {ok: false, reason: String(error.message ?? error).split('\n')[0], ms: (await now()) - t0}; }
   };
-  const trayExchange = async (slot, instrument) => {
+  const trayExchange = async (slot, instrument, remaining = ms => ms) => {
     const name = SESSION_TOOLS[instrument] ?? instrument;
     await takeHand(slot);
     if ((await pose(slot))?.instrument === instrument) return {instrument, skipped: true};
-    if (slot === 'right') { const cleared = await clearHand('left'); if (!cleared.skipped) out.exchanges.push({slot: 'left', cleared, at: await now()}); await takeHand(slot); }
+    if (slot === 'right') { const cleared = await clearHand('left', remaining); if (!cleared.skipped) out.exchanges.push({slot: 'left', cleared, at: await now()}); await takeHand(slot); }
     const goals = [];
     const t0 = await now();
-    await wait(() => enabled(name), name + ' enabled in the tray', 20000);
+    await wait(() => enabled(name), name + ' enabled in the tray', remaining(20000));
     const row = await phase('exchange', null, async () => {
       await press(name);
       await wait(async () => {
@@ -1493,8 +1634,8 @@ async function sandboxSession(ctx) {
         const stopped = await card(slot[0].toUpperCase() + slot.slice(1), 'tool change stopped');
         if (stopped) throw Error(name + ' was not taken: ' + stopped);
         return false;
-      }, name + ' exchanged into the ' + slot + ' hand', 90000);
-      await waitIdleChange(slot);
+      }, name + ' exchanged into the ' + slot + ' hand', remaining(90000));
+      await waitIdleChange(slot, remaining(90000));
       await delay_(250);
       return {instrument, slot, ms: (await now()) - t0, stopped: await card(slot[0].toUpperCase() + slot.slice(1), 'tool change stopped')};
     });
@@ -1974,8 +2115,57 @@ async function sandboxSession(ctx) {
     record('d', !!formed && still, !formed ? 'there was no retained hold' : !still ? 'the hold was lost during the cut' : null);
     return {...r, holdKept: still};
   };
+  // The app already exposes these accepted native fields to the viewer.
+  const mixedField = (read, args = null) => js(`(() => {
+    const view = window.__episodeHarness?.lastView;
+    const run = globalThis.__resectionlabEpisode;
+    return run && view?.episodeDisplay?.episodeId === run.id ? (${read})(view, ${q(args)}) : null;
+  })()`);
+  const mixedNativeEvidence = () => mixedField(view => {
+    const {episodeId, revision, fieldRevisions} = view.episodeDisplay;
+    const {fluidLedgerV1: ledger, woundsV1: wounds, injuryV1: injury} = view;
+    if (!ledger || ledger.width !== 12) return null;
+    return {episodeId, revision, fieldRevisions: {ledger: fieldRevisions.fluidLedgerV1, wounds: fieldRevisions.woundsV1,
+      injury: fieldRevisions.injuryV1}, bledMm3: ledger.rows[2],
+      vesselCells: injury?.width === 2 ? Array.from(injury.keys).filter((_, i) => injury.rows[i * 2 + 1] === 1) : [],
+      wounds: wounds?.width === 12 ? Array.from(wounds.keys, (id, i) => {
+        const offset = i * 12, row = wounds.rows;
+        return {id, position: Array.from(row.subarray(offset, offset + 3)), flow: row[offset + 3], sealed: row[offset + 8] === 1};
+      }) : []};
+  });
+  // Correct a short move from the poses the engine accepted. Native arrows use the camera's axes and W/S use the shaft.
+  const mixedSteerTo = async (target, remaining) => {
+    const speed = 5; // mm/s from the production manipulation control
+    let p;
+    for (let i = 0; i < 3; i++) {
+      p = await freshPose('right', remaining(1000));
+      if (!p?.inserted || !p.settled || p.active) break;
+      const delta = sub3(target, p.position);
+      if (norm3(delta) <= .65) break;
+      const cameraNow = await camera();
+      const t = solve3([cameraNow.right, cameraNow.up, shaft(p.quaternion)], delta);
+      if (!t) break;
+      const moves = [[t[0], 'ArrowLeft', 'ArrowRight'], [t[1], 'ArrowDown', 'ArrowUp']];
+      const axial = [t[2], 'KeyS', 'KeyW'];
+      if (t[2] < 0) moves.unshift(axial); else moves.push(axial);
+      for (const [mm, negative, positive] of moves) {
+        if (Math.abs(mm) >= .3) await holdKey(mm < 0 ? negative : positive, remaining(Math.min(1800, Math.abs(mm) / speed * 1000)));
+      }
+    }
+    return p;
+  };
+  const mixedBudget = limit => {
+    const deadline = Math.min(until_(), Date.now() + limit);
+    return ms => {
+      guard();
+      if (Date.now() >= deadline) throw Error('Mixed exercise reached its time bound');
+      return Math.min(ms, deadline - Date.now());
+    };
+  };
   const stepE = async spec => {
     const result = {};
+    const trial = ctx.mixed && native ? {episodeId: (await episode())?.id, cycle: out.cycles.at(-1).index} : null;
+    if (trial) (out.mixedFluid ??= []).push(trial);
     await phase('fluid', 'e', async () => {
       await takeHand('right');
       for (const [tool, approachMs, spaceMs, key_] of [['irrigation', spec.fluid.approachMs, spec.fluid.irrigateMs, 'irrigation'], ['frazier_suction', spec.fluid.approachMs, spec.fluid.aspirateMs, 'suction']]) {
@@ -1983,14 +2173,42 @@ async function sandboxSession(ctx) {
         await trayExchange('right', tool);
         await takeHand('right');
         result[key_ + 'Entry'] = await enterField('right');
-        await holdKey('KeyW', approachMs);
+        const hand = trial && key_ === 'suction' ? await pose('right') : null;
+        const wet = hand?.inserted ? await mixedField(wetTarget, hand.position) : null;
+        if (wet) {
+          trial.target = wet;
+          try { await mixedSteerTo(wet.point, mixedBudget(9000)); }
+          catch (error) {
+            if (error instanceof SessionOver) throw error;
+            trial.aimError = String(error.message ?? error).split('\n')[0];
+          }
+        } else await holdKey('KeyW', approachMs);
+        if (trial && (await pose('right'))?.instrument === tool) trial[key_] = {start: await now()};
         await key('Space', true); await delay_(spaceMs);
         result[key_] = {effect: await effectText('right'), pose: (await pose('right'))?.active, tip: (await pose('right'))?.position};
         await key('Space', false);
+        if (trial?.[key_]) trial[key_].end = await now();
         await delay_(300);
         // The liquid the world holds after this tool (the ledger the revisit check reads), so a check that read 0 mm³ at both ends can be told from irrigant that
         // was never held: read directly, not as a phase of its own.
         result[key_].ledgerMm3 = await js(`window.__sandboxSession.view(['fluid','nativeWorldV1']).then(v=>v.fluidMm3??null,()=>null)`).catch(() => null);
+      }
+      if (trial && result.irrigation?.ledgerMm3 > 0 && result.suction?.ledgerMm3 === 0) {
+        // Keep real liquid in the field for the original A to B to A persistence measurement.
+        const remaining = mixedBudget(16000);
+        try {
+          await trayExchange('right', 'irrigation', remaining);
+          await takeHand('right');
+          const entry = await enterField('right', remaining(4500));
+          if (entry.ok) {
+            await holdKey('KeyW', remaining(spec.fluid.approachMs));
+            await holdKey('Space', remaining(spec.fluid.irrigateMs));
+            trial.replenished = true;
+          }
+        } catch (error) {
+          if (error instanceof SessionOver) throw error;
+          trial.replenishError = String(error.message ?? error).split('\n')[0];
+        } finally { await releaseAll(); }
       }
       const back = await trayExchange('right', cutterId.value);
       await takeHand('right');
@@ -2143,6 +2361,82 @@ async function sandboxSession(ctx) {
     record('x', true, null);
     return result;
   };
+  const stepBleeding = async () => {
+    const trial = {episodeId: (await episode())?.id, cycle: out.cycles.at(-1).index};
+    (out.mixedBleeding ??= []).push(trial);
+    const remaining = mixedBudget(28000);
+    await phase('bleeding', null, async () => {
+      try {
+        const ref = siteState.A0;
+        if (!ref?.position) throw Error('No operative site for a vessel approach');
+        const cam = await camera(), origin = pixelOf(cam, workSurface(ref));
+        const [left, top, right, bottom] = cam.rect;
+        const scale = Math.tan(cam.fov * Math.PI / 360) / ((bottom - top) / 2);
+        const centre = [(left + right) / 2, (top + bottom) / 2];
+        const rays = [0, 12, 24, 36, 48, 60].flatMap(radius => (radius ? [0, 1, 2, 3, 4, 5, 6, 7] : [0]).map(i => {
+          const angle = i * Math.PI / 4;
+          const x = origin.x + radius * Math.cos(angle), y = origin.y + radius * Math.sin(angle);
+          const delta = cam.forward.map((v, axis) => v + (x - centre[0]) * scale * cam.right[axis] - (y - centre[1]) * scale * cam.up[axis]);
+          const length = norm3(delta);
+          return {x, y, direction: delta.map(v => v / length)};
+        })).filter(({x, y}) => x >= left && x < right && y >= top && y < bottom);
+        // Use the same ray probe that reads the displayed surfaces.
+        trial.target = await js(`(() => {
+          const origin = ${q(cam.position)};
+          for (const ray of ${q(rays)}) {
+            let hit = null;
+            document.dispatchEvent(new CustomEvent('operative-surface-probe',
+              {detail:{kind:'along',origin,direction:ray.direction,reply:value=>{hit=value}}}));
+            if (hit?.material === 'vessel' || /^(source-vessels:|operative-vessel-lumen:)/.test(hit?.object ?? '')) {
+              return {...ray, hit, position:origin.map((value,i)=>value+hit.distance*ray.direction[i])};
+            }
+          }
+          return null;
+        })()`);
+        if (!trial.target) {
+          const candidates = await mixedField(nearbyVesselSamples, workSurface(ref)) ?? [];
+          trial.retainedCandidates = candidates.length;
+          for (const sample of candidates) {
+            const px = pixelOf(cam, sample.position);
+            const surface = await surfaceAt(px.x, px.y);
+            if (surface) {
+              trial.target = {...px, ...sample, surface};
+              break;
+            }
+          }
+        }
+        if (!trial.target) throw Error('No registered vessel was reachable near the displayed surface');
+        await trayExchange('right', 'micro_scissors', remaining);
+        const brought = await bringAt('right', trial.target, remaining(7500));
+        trial.entry = {ok: brought.ok, stopped: brought.stopped};
+        if (!brought.ok || brought.pose?.instrument !== 'micro_scissors') throw Error(brought.stopped ?? 'The scissors did not enter the field');
+        // A point 1 mm behind the tip lies along the distal scissor edges.
+        const axis = shaft(brought.pose.quaternion);
+        await mixedSteerTo(trial.target.position.map((v, i) => v + axis[i]), remaining);
+        const p = await freshPose('right', remaining(1200));
+        if (!p?.inserted || !p.settled || norm3(sub3(p.position, trial.target.position)) > 2)
+          throw Error('The open scissors did not reach the displayed vessel');
+        trial.before = await mixedNativeEvidence();
+        if (!trial.before || trial.before.episodeId !== trial.episodeId) throw Error('No native wound and liquid baseline was available');
+        trial.closing = {start: await now()};
+        try { await holdKey('Space', remaining(550)); }
+        finally { trial.closing.end = await now(); }
+        try {
+          await wait(async () => {
+            trial.after = await mixedNativeEvidence();
+            return trial.after?.episodeId === trial.episodeId && trial.after.bledMm3 > trial.before.bledMm3;
+          }, 'native wound outflow after scissors closure', remaining(2800));
+        } finally { await holdKey('KeyS', remaining(600)); }
+      } catch (error) {
+        trial.error = String(error.message ?? error).split('\n')[0];
+        if (error instanceof SessionOver) throw error;
+      } finally {
+        await releaseAll();
+        note('bleeding exercise', trial.error ?? 'scissors closure and native outflow observed');
+      }
+    });
+  };
+
   const stepH = async spec => {
     const result = {};
     await phase('bipolar', 'h', async () => {
@@ -2156,6 +2450,113 @@ async function sandboxSession(ctx) {
     record('h', true, null);
     out.bipolar = result;
     return result;
+  };
+  const stepBone = async () => {
+    const attempt = out.mixedAttempt = {episodeId: (await episode())?.id ?? null, cycle: out.cycles.at(-1).index};
+    if (!native) { attempt.error = 'Native episode evidence is unavailable'; return; }
+    // Keep the rest of the programme running if the tray, bone approach or contact is unavailable.
+    const deadline = Math.min(until_(), Date.now() + 50000);
+    const remaining = limit => {
+      guard();
+      const ms = deadline - Date.now();
+      if (ms <= 0) throw Error('Bone exercise reached its 50 s time bound');
+      return Math.min(limit, ms);
+    };
+    const probe = (origins, direction) => js(`(${q(origins)}).map(origin=>{
+      let hit=null;
+      document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin,direction:${q(direction)},reply:value=>{hit=value}}}));
+      return hit;
+    })`);
+    try {
+      await phase('bone-approach', null, async () => {
+        await trayExchange('right', 'cranial_drill', remaining);
+        await takeHand('right');
+        let p = await freshPose('right', remaining(3000));
+        if (!p?.inserted) {
+          attempt.entry = await bringAt('right', null, remaining(8000));
+          p = attempt.entry.pose;
+        }
+        if (!p?.inserted || p.instrument !== 'cranial_drill') throw Error('The drill did not enter the field');
+        // Back out along the drill's own shaft before moving across the exposed opening.
+        await holdKey('KeyS', remaining(3500));
+        p = await freshPose('right', remaining(3000));
+        if (!p?.inserted || p.active || p.contact) throw Error('The unpowered drill could not retract into clear space');
+        const axis = shaft(p.quaternion), cam = await camera();
+        const origins = [0, 6, 12, 18, 24, 30, 36].flatMap(radius => (radius ? [0, 1, 2, 3, 4, 5, 6, 7] : [0]).map(i => {
+          const offset = cam.right.map((x, a) => radius * (x * Math.cos(i * Math.PI / 4) + cam.up[a] * Math.sin(i * Math.PI / 4)));
+          const across = lateralOf(offset, axis);
+          return p.position.map((x, a) => x + across[a]);
+        }));
+        const hits = await probe(origins, axis);
+        const target = origins.find((_, index) => isBoneSurface(hits[index]) && hits[index].distance >= 2 && hits[index].distance <= 30);
+        if (!target) throw Error('No exposed bone was visible on a reachable shaft line');
+        attempt.target = {origin: target, axis, hit: hits[origins.indexOf(target)]};
+        // Read back the engine's accepted motion after each pair of trusted arrow presses.
+        for (let i = 0; i < 4; i++) {
+          const delta = lateralOf(sub3(target, p.position), axis);
+          if (norm3(delta) <= .8) break;
+          const keys = arrowSolve(lateralOf(cam.right, axis), lateralOf(cam.up, axis), delta);
+          if (!keys) throw Error('The microscope plane could not steer across the drill shaft');
+          for (const [mm, negative, positive] of [[keys.right, 'ArrowLeft', 'ArrowRight'], [keys.up, 'ArrowDown', 'ArrowUp']]) {
+            if (Math.abs(mm) >= .3) await holdKey(mm < 0 ? negative : positive, remaining(Math.min(4000, Math.abs(mm) * 200)));
+          }
+          p = await freshPose('right', remaining(2400));
+          if (!p?.inserted || p.contact) throw Error('The drill met an obstruction on the lateral approach');
+        }
+        const at = await episode(), hand = at?.newest?.right, ray = shaft(hand.quaternion);
+        const [hit] = await probe([hand.position], ray);
+        if (!isBoneSurface(hit) || !(hit.distance >= 1 && hit.distance <= 30)) throw Error('The accepted drill shaft did not point at exposed bone');
+        attempt.aligned = {position: hand.position, ray, revision: at.newest.revision, hit};
+      });
+      await phase('hard-impact', null, async () => {
+        const aligned = attempt.aligned;
+        const bone = aligned.position.map((x, i) => x + aligned.ray[i] * aligned.hit.distance);
+        const impact = attempt.impact = {start: await now()};
+        await key('KeyW', true);
+        try {
+          await wait(async () => {
+            const state = await js(`(() => {
+              const run = globalThis.__resectionlabEpisode;
+              if (run?.id !== ${q(attempt.episodeId)}) return null;
+              const sent = run.log.sent.find(row => row.slot === 'right' && row.inputAt >= ${q(impact.start)} &&
+                row.goal?.kind === 'steer' && !row.goal.apply && row.seq !== null);
+              return {seq: sent?.seq ?? null, effect: run.effectOf(sent?.seq ?? null) ?? null,
+                revision: run.poses.newest?.quantum, hand: run.poses.newest?.slots.right};
+            })()`);
+            const p = state?.hand;
+            if (!p?.inserted || p.active || p.instrument !== 'cranial_drill' || state.revision <= aligned.revision) return false;
+            const distanceMm = norm3(sub3(p.position, bone));
+            const travelMm = dot3(sub3(p.position, aligned.position), aligned.ray);
+            if (p.contact && distanceMm <= 4 && travelMm >= .25) impact.touch = {revision: state.revision, position: p.position, distanceMm, travelMm};
+            const exactHand = state.revision === state.effect?.revision ? p : undefined;
+            const contact = boneStop(aligned, state.effect, exactHand);
+            if (!contact) return false;
+            impact.forceLimit = {seq: state.seq, revision: state.effect.revision, hand: state.effect.acceptedHand ?? exactHand, boneContact: contact};
+            return true;
+          }, 'the unpowered drill force limit on the probed bone approach', remaining(10000));
+        } catch (error) {
+          // Finish the drill workload after a generic stop too. It cannot satisfy the force-limit gate.
+          if (!impact.touch) throw error;
+          impact.stopError = String(error.message ?? error).split('\n')[0];
+        } finally { impact.end = await now(); }
+      });
+      await phase('drill', null, async () => {
+        const drill = attempt.drill = {start: await now()};
+        // W is still held at the stop. Space powers the ordinary drill feed on the same shaft line.
+        try {
+          await key('Space', true);
+          await sleep(remaining(2200));
+          drill.effect = await effectText('right');
+        } finally { drill.end = await now(); await releaseAll(); }
+      });
+      await holdKey('KeyS', remaining(1200));
+    } catch (error) {
+      attempt.error = String(error.message ?? error).split('\n')[0];
+      if (error instanceof SessionOver) throw error;
+    } finally {
+      await releaseAll();
+      note('bone exercise', attempt.error ?? 'unpowered contact and powered feed sent');
+    }
   };
   const stepI = async (spec, cycleIndex = 1) => {
     const result = {};
@@ -2291,7 +2692,12 @@ async function sandboxSession(ctx) {
   const recoverState = async () => { await releaseAll(); try { if ((await ui())?.run === 'paused') { await press('Resume'); await wait(async () => (await ui())?.run === 'running', 'running after recovery', 30000); } } catch { /* the next step reports it */ } };
   const latency = process.env.RESSECTIONLAB_EPISODE_LATENCY === '1';
   try {
-    await js(`(${installSessionRecorder.toString()})(${latency}, ${summarizeEpisode})`);
+    await js(`(${installSessionRecorder.toString()})(${latency}, (run, latency) => (${summarizeEpisode})(run, latency, ${!!ctx.mixed}))`);
+    if (ctx.mixed) await js(`(() => {
+      const records = window.__sandboxSession.blood = Object.create(null);
+      const observe = ${observeBleeding};
+      document.addEventListener('surgical-accepted-field', e => observe(records, e.detail.view, performance.now()));
+    })()`);
     await js('void(window.__episodeHarness.rightPoses=new Map())');
     const clock = await alignRendererClock(js);
     await js(`window.__episodeHarness.clock=${q(clock)}`);
@@ -2385,8 +2791,14 @@ async function sandboxSession(ctx) {
         await run('g', () => stepG(spec, ref, views));
         await resets();
         if (wanted('x')) await run('x', () => stepX());
+        if (ctx.mixed && native && c < 2 && !out.mixedBleeding?.some(t => t.after?.bledMm3 > t.before?.bledMm3))
+          await stepBleeding();
         await run('h', () => stepH(spec));
         await run('i', () => stepI(spec, c));
+        if (ctx.mixed && c < 2 && !out.mixedAttempt?.drill) {
+          if (out.mixedAttempt) (out.failedApproaches ??= []).push(out.mixedAttempt);
+          await stepBone();
+        }
         await resets();
         persist(out);
         persistenceCycles.push(views);
@@ -2401,6 +2813,7 @@ async function sandboxSession(ctx) {
   try {
     await releaseAll();
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
+    if (ctx.mixed) out.nativeBleeding = await js('window.__sandboxSession.blood');
     await sampleMemory().catch(() => {});
     out.environmentEnd = environment();
     await sampleFootprint();
@@ -2436,7 +2849,7 @@ async function sandboxSession(ctx) {
     let archived;
     if (pages) {
       const {EpisodeResponseMeter} = await import('../src/surgical-episode.ts');
-      archived = await pages.read(EpisodeResponseMeter, summarizeEpisode, latency);
+      archived = await pages.read(EpisodeResponseMeter, (run, timing) => summarizeEpisode(run, timing, ctx.mixed), latency);
       episodes = archived.episodes;
       for (const [name, rows] of Object.entries(archived.trace)) trace[name] = rows.concat(trace[name]);
     }
@@ -2509,12 +2922,29 @@ async function sandboxSession(ctx) {
     out.completed = !out.error && out.end.wallS >= durationS - 2;
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
-    out.gateLines = scenarioLib.sessionGateText(out.gates);
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));
     totalNoProbe.staleFrames = out.total.staleFrames; totalNoProbe.staleOf = out.total.staleOf;
     out.gatesWithoutProbe = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: totalNoProbe,
       windows: out.windows.filter(w => !w.probe), backlog: metricsLib.backlogTrend(out.windows.filter(w => !w.probe)), memory: out.memory,
       accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
+    if (ctx.mixed) {
+      const mixed = out.mixedCoverage = mixedSessionCoverage(out.mixedAttempt, sessionEpisodes, out.mixedFluid, out.mixedBleeding);
+      const {hardImpact, drill, liquid, bleeding} = mixed, note = out.mixedAttempt?.error ?? out.mixedAttempt?.impact?.stopError ?? (!out.mixedAttempt ? 'Bone exercise was not reached' : '');
+      const extra = [
+        {id: 'mixed-impact', gate: 'Unpowered drill impact at the bone surface', status: hardImpact.status, target: 'native force limit at the probed bone',
+          measured: `${hardImpact.stopRows} force-limit rows${hardImpact.boneContact ? `, ${hardImpact.boneContact.distanceMm.toFixed(2)} mm from the probed bone` : ''}`, note},
+        {id: 'mixed-drill', gate: 'Powered drill feed on the bone approach', status: drill.status, target: 'rotary removal after the unpowered bone contact',
+          measured: `${drill.subSamples} sub-samples / ${drill.cells} cells across ${drill.rotaryRows} rotary rows`, note: note || drill.noRemovalReasons.join(', ')},
+        {id: 'mixed-liquid', gate: 'Real irrigation and aspiration', status: liquid.status, target: 'positive native irrigation and Frazier aspiration in the same cycle',
+          measured: liquid.pairs.map(pair => `cycle ${pair.cycle}: ${pair.irrigatedMm3.toFixed(3)} mm³ in / ${pair.aspiratedMm3.toFixed(3)} mm³ out`).join(', ') || 'no fluid pair'},
+        {id: 'mixed-bleeding', gate: 'Bleeding after scissors closure', status: bleeding.status, target: 'new native vessel injury, open wound and positive bled volume',
+          measured: bleeding.evidence ? `${bleeding.evidence.bledMm3.toFixed(3)} mm³ from wound ${bleeding.evidence.wound.id}` : 'no matched bleeding event',
+          note: out.mixedBleeding?.at(-1)?.error},
+      ];
+      out.gates.push(...extra);
+      out.gatesWithoutProbe.push(...extra);
+    }
+    out.gateLines = scenarioLib.sessionGateText(out.gates);
     out.probeWindows = out.windows.filter(w => w.probe).length;
   } catch (error) { out.error ??= 'aggregation failed: ' + String(error.stack ?? error); out.completed = false; }
   finally {
@@ -2525,4 +2955,4 @@ async function sandboxSession(ctx) {
 }
 
 module.exports = {summarizeEpisode,sandbox,sandboxUsability,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
-  sessionInputRows,sessionAccounting,arrowSolve,arrowFor,solve3};
+  sessionInputRows,sessionAccounting,mixedSessionCoverage,wetTarget,nearbyVesselSamples,observeBleeding,arrowSolve,arrowFor,solve3};

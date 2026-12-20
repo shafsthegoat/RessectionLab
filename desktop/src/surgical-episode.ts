@@ -95,6 +95,9 @@ const wallRecords=new WeakMap<FieldBuffer,FieldRecord>();
 // Views of ordered masks own their decoded rows. Only the consumer borrows
 // the typed storage, until its last named base has expired.
 const orderedMasks=new WeakSet<FieldBuffer>();
+// Only these detached columns can be shared with a long-lived native view.
+// Unlike mask storage, they are never recycled.
+const orderedFamilySnapshots=new WeakSet<FieldBuffer>();
 
 /** The consumer of an episode's FIELD stream (EpisodeConsumer.take): the newest message is applied to the buffers of
  * the base it names; those of every acknowledged base a later message may name are kept (copy on write per field). */
@@ -126,10 +129,13 @@ export class EpisodeFieldConsumer {
       const before=buffers.get(rec.field);
       const current=this.buffers.get(rec.field);
       const mask=orderedNative&&rec.field===FIELD_MATERIAL_WALL&&rec.width===35;
+      const family=orderedNative&&nativeFamilyFields.some(([id])=>id===rec.field);
       let after:FieldBuffer|null;
       if(current?.revision===rec.revision)after=current;
-      else if(orderedNative&&rec.field===FIELD_DEFORMATION&&rec.op===RECORD_FULL){
-        // parseRecord already detached the two columns from the IPC packet.
+      else if(orderedNative&&rec.op===RECORD_FULL&&(rec.field===FIELD_DEFORMATION||family)){
+        // parseRecord already detached these columns from the IPC packet.
+        // KEYED merges allocate fresh columns, so the next update cannot
+        // mutate an older base, including a full temperature or dose field.
         after={field:rec.field,revision:rec.revision,width:rec.width,rows:rec.rows,data:rec.data!,keys:rec.keys!};
       }else{
         const spare=mask&&rec.op===RECORD_KEYED?this.spareWall:undefined;
@@ -137,6 +143,8 @@ export class EpisodeFieldConsumer {
         if(spare)this.spareWall=undefined;
         if(mask&&after)orderedMasks.add(after);
       }
+      if(family&&after&&after!==current&&(rec.op===RECORD_FULL||rec.op===RECORD_KEYED)&&
+        after.keys?.length===after.rows&&after.data.length===after.rows*after.width)orderedFamilySnapshots.add(after);
       if(after&&after!==current&&rec.field===FIELD_MATERIAL_WALL&&rec.op===RECORD_KEYED)wallRecords.set(after,rec);
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
       measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
@@ -952,7 +960,7 @@ export function episodeOutcomeText(event:{goal:string;status:string;outcomeClass
 // --- the displayed view of an episode -------------------------------------------------------------------------------
 const FIELD_PIAL=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
 /** The native world's families (FIELD ids 8 to 15, docs/episode-stream-contract.md): each reaches the view under its
- * native name as `NativeRows` (ascending keys and their rows, a copy the renderer may keep). */
+ * native name as `NativeRows` (ascending keys and their rows, a read-only snapshot the renderer may keep). */
 export const nativeFamilyFields=[[8,'fluidSpeciesV1'],[9,'woundsV1'],[10,'coagulationV1'],[11,'rigidBodies'],
   [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1']] as const;
 export interface NativeRows {keys:Int32Array;rows:Float64Array|Uint32Array;width:number}
@@ -1187,7 +1195,9 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
     else if(field===FIELD_FLUID){const f:Record<string,number>={};if(b)for(let i=0;i<b.rows;i++)f[String(b.keys![i])]=live![i];out.fluid=f;}
     else if(nativeFamilyFields.some(([id])=>id===field)){
       const name=nativeFamilyFields.find(([id])=>id===field)![1];
-      out[name]=b?{keys:b.keys!.slice(0,b.rows),rows:live!.slice() as Float64Array|Uint32Array,width:b.width} satisfies NativeRows:undefined;
+      const share=b&&orderedFamilySnapshots.has(b);
+      out[name]=b?{keys:share?b.keys!:b.keys!.slice(0,b.rows),
+        rows:(share?b.data:live!.slice()) as Float64Array|Uint32Array,width:b.width} satisfies NativeRows:undefined;
     }
     else if(field===FIELD_PIAL&&pialPacket&&(live||sparsePial)){
       if(pialRecord!==undefined){

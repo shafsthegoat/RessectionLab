@@ -1753,7 +1753,7 @@ def _buffers_equal(a, b):
 
 
 def episode_field_payload(revision, base, records, *, state_id=None, field_revisions=None, final=False,
-                          record_bytes=None, cortex=None, encode_ms=None):
+                          record_bytes=None, cortex=None, encode_ms=None, direct=False):
     """A FIELD payload of field records only: header seq = ``revision``, base token = the acknowledged revision;
     ``final`` sets the FINAL flag (the flush at stop: every field as of the committed endpoint)."""
     import json as _json
@@ -1765,7 +1765,7 @@ def episode_field_payload(revision, base, records, *, state_id=None, field_revis
     for rec in records:
         if encode_ms is not None:
             started = time.perf_counter()
-        sections.append(stream._record_section(rec))
+        sections.append(stream._record_section(rec, direct=direct))
         if encode_ms is not None:
             field = rec['field']
             encode_ms[field] = encode_ms.get(field, 0.) + (time.perf_counter() - started) * 1000.

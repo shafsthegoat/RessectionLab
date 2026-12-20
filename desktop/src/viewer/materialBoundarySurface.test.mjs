@@ -1021,6 +1021,37 @@ test('native tiles keep distant chunks resident, weld across a seam and match fr
   }
 });
 
+test('native clip growth preserves the exact field and half floats across edits on both sides',async()=>{
+  const {CavityClip}=await import('./operativeSourceScene.ts');
+  const clip=new CavityClip(),shape=[48,32,32],key=(x,y,z)=>(x*shape[1]+y)*shape[2]+z;
+  const samples=Int8Array.from({length:64},(_,i)=>i*4-128);
+  const live=new Map();
+  for(const rows of [
+    [[key(21,14,15),samples],[key(22,15,15),samples]],
+    [[key(22,15,15),null],[key(21,14,15),samples.slice().reverse()]],
+    [[key(6,15,15),samples]],
+    [[key(39,15,15),samples],[key(6,15,15),null]],
+  ]){
+    const changes=new Map(rows);
+    for(const [cell,d] of changes)if(d)live.set(cell,d);else live.delete(cell);
+    const result=clip.patchNative(changes,shape,false);
+    if(result.upload!=='new')continue;
+    const {size:[,ny,nz],origin,values}=clip.field;
+    const expected=new Float32Array(values.length),half=new Uint16Array(values.length);
+    for(const [cell,d] of live){
+      const [x,y,z]=[cell>>10,(cell>>5)&31,cell&31].map((v,a)=>4*(v-origin[a]-.375));
+      d.forEach((v,i)=>{
+        const at=((x+(i>>4))*ny+y+((i>>2)&3))*nz+z+(i&3);
+        expected[at]=.5-v/254;
+        half[at]=THREE.DataUtils.toHalfFloat(Math.max(0,Math.min(1,expected[at])));
+      });
+    }
+    assert.deepEqual(values,expected);
+    assert.deepEqual(clip.uniforms.uCavity.value.image.data,half);
+  }
+  clip.dispose();
+});
+
 test('native rest clip is shared by lamp, colour and picks, including growth and reset',async()=>{
   const {CavityClip,clipNativeSurface}=await import('./operativeSourceScene.ts');
   const clip=new CavityClip(),g=new THREE.BufferGeometry(),mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));

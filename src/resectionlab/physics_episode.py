@@ -641,8 +641,12 @@ class NativeEpisodeRunner:
 
     def _python_entry(self, seq):
         """A command the publisher serves: its input sequence counts as applied once every native command before it is."""
-        self._entry_native.append(self._entry_native[-1])
-        self._entry_python.append(seq)
+        if reference_paths.use_reference('episode-retain-mail'):
+            self._entry_native.append(self._entry_native[-1])
+            self._entry_python.append(seq)
+        else:
+            # bisect_right always chooses the last entry for this same native sequence.
+            self._entry_python[-1] = seq
 
     def _begin_stop(self, reason, seq):
         """Under the lock: end the episode (once): cancel every goal with the stop's sequence, then stop the world."""
@@ -693,7 +697,13 @@ class NativeEpisodeRunner:
         """The newest input sequence applied once the native world has applied ``native_applied``."""
         with self._lock:
             at = bisect.bisect_right(self._entry_native, native_applied) - 1
-            return self._entry_python[at]
+            applied = self._entry_python[at]
+            # The publisher observes serially increasing frames, even across a
+            # reset. Retain the most recent anchor and every pending command.
+            if at >= 128 and not reference_paths.use_reference('episode-retain-mail'):
+                del self._entry_native[:at]
+                del self._entry_python[:at]
+            return applied
 
     # --- the run: the one publisher thread -----------------------------------------------------------------------
     def run(self, session, args, emit, emit_binary=None, **options):
@@ -1130,8 +1140,12 @@ class _Publication:
         pose = self._pose(frame, applied, 0)
         field = self._send_fields(revision, bundled=True)
         published = time.time() * 1000. if self.owner._measure_latency else None
-        data = stream.frame(stream.UNIT, self.owner.episode_id, revision, revision, applied,
-                            pose + field, published_epoch_ms=published)
+        if reference_paths.use_reference('episode-copy-fields'):
+            data = stream.frame(stream.UNIT, self.owner.episode_id, revision, revision, applied,
+                                pose + field, published_epoch_ms=published)
+        else:
+            data = stream.frame(stream.UNIT, self.owner.episode_id, revision, revision, applied,
+                                pose, tail=field, published_epoch_ms=published)
         self.emit_binary(stream.UNIT, data)
         # On this reliable ordered lane only the previous send is a legal reconstruction base.
         # An install credit retires a number, never a snapshot.
@@ -1340,6 +1354,20 @@ class _Publication:
                            'mailboxEpochMs': arrived * 1000.,
                            'tickStartEpochMs': (owner._epoch_start + frame['tickStartWall']) * 1000.,
                            'tickEndEpochMs': (owner._epoch_start + frame['tickEndWall']) * 1000.})
+        # The native reader folds unsent outcomes and ends into the next frame.
+        # Only retire a goal after every event in that frame has been translated.
+        if (done or frame['goalEvents']) and not reference_paths.use_reference('episode-retain-mail'):
+            with owner._lock:
+                for native in done:
+                    self.seen_cancels.discard(native)
+                    owner._seqmap.pop(native, None)
+                for event in frame['goalEvents']:
+                    native = event['inputSeq']
+                    self.sampled.discard(native)
+                    if native in owner._seqmap:
+                        del owner._seqmap[native]
+                        owner._apply_only.discard(native)
+                        owner._arrivals.pop(native, None)
 
     # -- fields -----------------------------------------------------------------------------------------------------
     def _take_fields(self, revision):
@@ -1417,6 +1445,8 @@ class _Publication:
             view = _requested_view(fork, 'static', fields)
             if fields is None or 'fragments' in fields:
                 view['fragments'] = self.view_fields.fragments(fork)
+            if not reference_paths.use_reference('episode-retain-mail'):
+                self.static_views.clear()
             self.static_views[key] = view
         return view
 
@@ -1630,4 +1660,4 @@ def _equal(a, b):
 def _field_payload(revision, base, records, revisions, final, sizes, encode_ms=None):
     from .surgical_live_loop import episode_field_payload
     return episode_field_payload(revision, base, records, field_revisions=revisions, final=final, record_bytes=sizes,
-                                 encode_ms=encode_ms)
+                                 encode_ms=encode_ms, direct=not reference_paths.use_reference('episode-copy-fields'))

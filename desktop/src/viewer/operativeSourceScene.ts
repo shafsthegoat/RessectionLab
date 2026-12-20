@@ -165,12 +165,16 @@ export class CavityClip {
   private installed = new WeakSet<THREE.Material>();
   private texels?: Uint8Array;
   private ownedTexture: THREE.Data3DTexture | null = null;
+  // Only a native clip built from empty has a complete list of populated
+  // cells. Positions and half floats still use the original dense layout.
+  private nativeCells?: Set<number>;
   field: CavityField | null = null;
   readonly probe: number;
   constructor(probe = 0) { this.probe = probe; this.uniforms.uCavityProbe.value = probe; }
   get level() { return this.uniforms.uCavityLevel.value; }
   /** A texture owned elsewhere (the removal-field wall's resident clip volume, updated per chunk). */
   setResident(field: CavityField, texture: THREE.Data3DTexture, level = CAVITY_LEVEL) {
+    this.nativeCells = undefined;
     if (this.ownedTexture !== texture) {
       this.ownedTexture?.dispose();
       this.ownedTexture = null;
@@ -189,6 +193,7 @@ export class CavityClip {
    * bounding box is uploaded alone when the renderer can (`setTextureBoxUpload`), else the whole texture. Returns
    * what was done (for the timing log). */
   set(field: CavityField | null, level = CAVITY_LEVEL, reuse = false, region?: {lo: number[]; hi: number[]}) {
+    this.nativeCells = undefined;
     const held = this.field, texture = this.uniforms.uCavity.value;
     if (reuse && texture && texture === this.ownedTexture && field && held && held.values.length === field.values.length && held.step === field.step &&
       held.size.every((v, a) => v === field.size[a]) && held.origin.every((v, a) => v === field.origin[a])) {
@@ -219,6 +224,9 @@ export class CavityClip {
       return {compared: (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]), changed,
         upload: !changed ? 'none' : uploaded ? 'box' : 'whole', texels: box ? box.max.reduce((a, v, k) => a * (v - box.min[k]), 1) : 0};
     }
+    return this.replaceField(field, level);
+  }
+  private replaceField(field: CavityField | null, level: number, packed?: Uint16Array) {
     this.ownedTexture?.dispose();
     this.ownedTexture = null;
     this.uniforms.uCavity.value = null;
@@ -228,8 +236,8 @@ export class CavityClip {
     if (field) {
       // Half floats, not bytes: where a surface runs nearly along the level set (the pia at the cavity
       // mouth) 1/255 steps of the field cut its edge into teeth.
-      const data = new Uint16Array(field.values.length);
-      for (let i = 0; i < data.length; i++) data[i] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, field.values[i])));
+      const data = packed ?? new Uint16Array(field.values.length);
+      if (!packed) for (let i = 0; i < data.length; i++) data[i] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, field.values[i])));
       this.texels = undefined;
       const texture = new THREE.Data3DTexture(data, field.size[2], field.size[1], field.size[0]);
       texture.format = THREE.RedFormat;
@@ -257,6 +265,9 @@ export class CavityClip {
       for(let a=0;a<3;a++){low[a]=Math.min(low[a],p[a]);high[a]=Math.max(high[a],p[a]+1);}
     }
     const held=this.field;
+    if(!held)this.nativeCells=new Set();
+    const live=this.nativeCells;
+    let packed:Uint16Array|undefined;
     let field=held,base=held?.origin.map(x=>Math.round(x+.375))??[0,0,0];
     if(!held||low.some((x,a)=>x<=base[a]||high[a]>=base[a]+held.size[a]/4)){
       const end=high.map((v,a)=>Math.max(v+12,held?base[a]+held.size[a]/4:v));
@@ -265,7 +276,24 @@ export class CavityClip {
       const size=end.map((v,a)=>4*(v-base[a])) as Point3;
       const values=new Float32Array(size[0]*size[1]*size[2]);
       field={values,origin:base.map(v=>v-.375) as Point3,size,step:.25};
-      if(held){
+      // Avoid touching the empty padding or scanning the space between
+      // distant cuts. Zero-initialised pages already match both formats.
+      if(live)packed=new Uint16Array(values.length);
+      if(held&&live&&packed){
+        const [,sy,sz]=held.size;
+        for(const cell of live){
+          if(changes.has(cell))continue;
+          const [i,j,k]=xyz(cell);
+          const from=4*((i-old[0])*sy*sz+(j-old[1])*sz+k-old[2]);
+          const to=4*((i-base[0])*size[1]*size[2]+(j-base[1])*size[2]+k-base[2]);
+          for(let a=0;a<4;a++)for(let b=0;b<4;b++)for(let c=0;c<4;c++){
+            const value=held.values[from+(a*sy+b)*sz+c];
+            const at=to+(a*size[1]+b)*size[2]+c;
+            values[at]=value;
+            packed[at]=THREE.DataUtils.toHalfFloat(Math.max(0,Math.min(1,value)));
+          }
+        }
+      }else if(held){
         const [dx,dy,dz]=old.map((v,a)=>4*(v-base[a]));
         const [sx,sy,sz]=held.size;
         for(let x=0;x<sx;x++)for(let y=0;y<sy;y++){
@@ -282,16 +310,18 @@ export class CavityClip {
     const {size:[,sy,sz],values}=field!;
     let changed=0;
     for(const [cell,d] of changes){
+      if(d)live?.add(cell);else live?.delete(cell);
       const [x,y,z]=xyz(cell).map((v,a)=>4*(v-base[a]));
       for(let a=0;a<4;a++)for(let b=0;b<4;b++)for(let c=0;c<4;c++){
         const i=((x+a)*sy+y+b)*sz+z+c,value=d?Math.fround(.5-d[(a*4+b)*4+c]/254):0;
         if(values[i]===value)continue;
         values[i]=value;
         if(data)data[i]=THREE.DataUtils.toHalfFloat(value);
+        if(packed)packed[i]=THREE.DataUtils.toHalfFloat(Math.max(0,Math.min(1,value)));
         changed++;
       }
     }
-    if(!data||!texture)return this.set(field,.5);
+    if(!data||!texture)return this.replaceField(field,.5,packed);
     const lo=low.map((v,a)=>4*(v-base[a])).reverse() as Point3,hi=high.map((v,a)=>4*(v-base[a])).reverse() as Point3;
     const uploaded=changed&&textureBoxUpload?.(texture,lo,hi);
     if(changed&&!uploaded)texture.needsUpdate=true;
@@ -1878,7 +1908,8 @@ export class OperativeSourceScene {
     this.nativePoseKey = key;
     const started = performance.now();
     const kinds = new Map<number, string | undefined>(view.scene.regions.map(r => [r.id, headKind(r)]));
-    const removed = new Set(view.removed ?? []), owner = this.owner;
+    const removed = this.admitted?.removed === view.removed ? this.removedSourceCells : new Set(view.removed ?? []);
+    const owner = this.owner;
     // Cortex displacements cannot contribute to the scalp or dura stencil. Cells at rest still count
     // in its denominator through the tissue predicate below.
     const deformation = new NativeDeformation(view.deformation, this.shape, cell => {
@@ -1889,6 +1920,7 @@ export class OperativeSourceScene {
     measureEpisodeField('native-deformation', started, {...trace,rows:deformation.cells.size});
     const bodyStart = performance.now();
     const cells = nativeBodyCells(view.detachedCells), poses = nativeBodyPoses(view.rigidBodies);
+    for (const id of this.nativeRest.keys()) if (!cells.has(id)) this.nativeRest.delete(id);
     let wall: ReturnType<OperativeSourceScene['nativeWallRows']> | null = null;
     const rest = new Map<number, NativeVec3>();
     for (const [id, list] of cells) {

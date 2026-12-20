@@ -250,6 +250,57 @@ function deliveryStages(trace, meter = 'matches') {
   return {classes, rows, wallAtPose: {compared, older: wallLag.length, withoutStaleFlag: additional, lagTicks: stat(wallLag)}};
 }
 
+// Evaluate every fully active half-open 10 s window. A count changes only
+// immediately after an event crosses either endpoint. Advance both pointers
+// on a tie, so a regular 40 Hz stream always has exactly 400 completions.
+function rollingRates(times, spans) {
+  if (!times?.length) return null;
+  const sorted = times.slice().sort((a, b) => a - b);
+  let left = 0, right = 0, min = Infinity, max = 0;
+  for (const [start, end] of spans) {
+    if (end - start < 10000) continue;
+    while (sorted[left] < start) left++;
+    while (sorted[right] < start + 10000) right++;
+    for (;;) {
+      min = Math.min(min, right - left);
+      max = Math.max(max, right - left);
+      const next = Math.min(sorted[left] ?? Infinity, (sorted[right] ?? Infinity) - 10000);
+      if (next >= end - 10000) break;
+      while (sorted[left] === next) left++;
+      while (sorted[right] - 10000 === next) right++;
+    }
+  }
+  return Number.isFinite(min) ? {min: min / 10, max: max / 10} : null;
+}
+
+function activeWindows(session, trace) {
+  if (!trace || !Number.isFinite(session.startedAt) || !Number.isFinite(session.end?.at)) return null;
+  const spans = [];
+  let start = session.startedAt;
+  for (const [a, b] of [...(session.excluded ?? [])].sort(([a], [b]) => a - b)) {
+    if (a > start) spans.push([start, Math.min(a, session.end.at)]);
+    start = Math.max(start, b);
+  }
+  spans.push([start, session.end.at]);
+  const {clock, episodes} = trace.latency ?? {};
+  const times = [], durations = [], coverage = [];
+  for (const e of episodes ?? []) {
+    const ticks = new Map();
+    for (const batch of [...(e.native ?? []), e.tail]) for (const t of batch?.ticks ?? []) {
+      ticks.set(t.revision, {at: batch.epochMs - clock?.offset + 1000 * t.endWall, ms: t.tickMs});
+    }
+    const expected = session.ends?.find(row => row.episodeId === e.episodeId)?.summary?.ticks;
+    coverage.push({episodeId: e.episodeId, ticks: ticks.size, expected: expected ?? null});
+    for (const {at, ms} of ticks.values()) {
+      if (!clock?.valid || !spans.some(([a, b]) => a <= at && at < b)) continue;
+      times.push(at);
+      durations.push(ms);
+    }
+  }
+  return {ticksPerSecond: rollingRates(times, spans), completedFps: rollingRates(trace.fences, spans),
+    tickMs: stat(durations), coverage};
+}
+
 function summarizeSession(dir, run) {
   const s = run.sandboxSession;
   const gates = s.gates ?? scenarioLib.evaluateSessionGates({completed: false, error: 'no gate block in the receipt', programme: {steps: {}}});
@@ -261,7 +312,8 @@ function summarizeSession(dir, run) {
   }] : []);
   const file = path.join(dir, 'session-trace.json');
   const trace = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
-  return {dir, units, delivery: deliveryStages(trace), firstDelivery: deliveryStages(trace, 'firstVisible'),
+  return {dir, units, activeWindows: activeWindows(s, trace), mixedCoverage: s.mixedCoverage,
+    delivery: deliveryStages(trace), firstDelivery: deliveryStages(trace, 'firstVisible'),
     cardDelivery: deliveryStages(trace, 'fieldOrCard'), responseDelivery: deliveryStages(trace, 'engineResponse'),
     responseAccounting: s.responseAccounting, firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
     passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
@@ -300,6 +352,7 @@ function sessionText(row) {
   lines.push('  THIRDS', ...row.thirds.map(t => `    ${t.name}: ${metric(t)}`));
   lines.push('  PHASES', ...Object.entries(row.phases).map(([name, m]) => `    ${name} (${m.intervals}): ${metric(m)}`));
   lines.push('  WINDOWS (10 s)', ...row.windows.map(w => `    @${f(w.start / 1000, 0)}${w.partial ? ' (partial)' : ''} ${w.phase ?? '-'}: ${metric(w)}`));
+  if (row.activeWindows) lines.push('  ACTIVE ROLLING WINDOWS (10 s) ' + JSON.stringify(row.activeWindows));
   if (row.backlog) lines.push(`  backlog: ${JSON.stringify(row.backlog)}`);
   lines.push(`  memory: ${row.memory ? JSON.stringify(Object.fromEntries(Object.entries(row.memory).map(([k, v]) => [k, v && typeof v === 'object' ? {slope: v.slopeMiBPerMin, from: v.startMiB, to: v.endMiB} : v]))) : '-'}`);
   lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained}; by kind ${JSON.stringify(row.accounting?.kinds)}`);

@@ -481,7 +481,13 @@ test('a cut crossing a native block face gives identical position and normal bit
     const rows=removal(length,radius,true),req={...request(rows),nativeGapRows:true};
     const delta=prior.length?core.apply({...req,set:rows,drop:prior.map(r=>r[0])}):core.build(req);
     if(delta.nativeUpdate.rim)rim=delta;
-    for(const [key,tile] of delta.nativeUpdate.tiles)if(tile)installed.set(key,tile);else installed.delete(key);
+    for(const [key,tile] of delta.nativeUpdate.tiles){
+      if(!tile){installed.delete(key);continue;}
+      // A worker loses the emitted arrays at postMessage. Later marches
+      // must only reuse private lattice storage, even after a tile shrinks.
+      const transfer=[tile.positions,tile.normals,tile.wall,tile.owners,tile.tint].map(a=>a.buffer);
+      installed.set(key,structuredClone(tile,{transfer}));
+    }
     const full=new MaterialBandCore(init).build(req,{reference:true});
     assert.equal(installed.size,full.nativeUpdate.tiles.size);
     const shared=new Map();
@@ -553,6 +559,44 @@ test('ordered native rim slots preserve held surfaces through edits, shrink and 
   }
   assert.ok(retained>0);
   assert.ok(steps>0);
+});
+
+test('deferred atlas uploads keep one span per row and preserve every pending edit',async()=>{
+  const THREE=await import('three');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const g=new THREE.BufferGeometry();
+  for(const k of ['position','normal','sourcePialVoxel'])
+    g.setAttribute(k,new THREE.BufferAttribute(new Float32Array(512*3),3));
+  const sheet=new THREE.Mesh(g,new THREE.MeshStandardMaterial());
+  const atlas=new NativeDisplacement(sheet,shape),tex=atlas.uniform.value;
+  const uploaded=tex.image.data.slice();
+  tex.onUpdate(tex);
+  // The last vertex's position and normal straddle the row boundary.
+  g.attributes.position.setX(511,2);
+  g.attributes.normal.setY(511,1);
+  atlas.sheetRows(g,[511]);
+  assert.equal(atlas.publish(),32);
+  for(let i=1;i<=100;i++){
+    g.attributes.position.setX(0,i);
+    atlas.sheetRows(g,[0]);
+    assert.equal(atlas.publish(),16);
+  }
+  assert.equal(tex.updateRanges.length,2);
+  for(const {start,count} of tex.updateRanges){
+    const stride=4*tex.image.width;
+    assert.equal(Math.floor(start/stride),Math.floor((start+count-1)/stride));
+    uploaded.set(tex.image.data.subarray(start,start+count),start);
+  }
+  assert.deepEqual(uploaded,tex.image.data);
+  tex.clearUpdateRanges();
+  tex.onUpdate(tex);
+  g.attributes.position.setX(0,0);
+  atlas.sheetRows(g,[0]);
+  atlas.publish();
+  assert.deepEqual(tex.updateRanges,[{start:4,count:4}]);
+  atlas.dispose();
+  g.dispose();
+  sheet.material.dispose();
 });
 
 test('the native atlas returns donated storage after the last wall and patch are cleared',async()=>{

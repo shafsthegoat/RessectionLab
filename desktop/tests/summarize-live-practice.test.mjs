@@ -10,6 +10,28 @@ const script = fileURLToPath(new URL('../scripts/summarize-live-practice.mjs', i
 const position = z => [0, 0, z];
 const tool = z => ({position: position(z), quaternion: [0, 0, 0, 1]});
 
+test('rolling windows include bursts between fixed buckets, skip pauses and deduplicate native tails', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-summary-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const sandboxSession = {startedAt: 0, end: {at: 45000}, excluded: [[21000, 34000], [20000, 31000]]};
+  const batch = {epochMs: 1000, ticks: [1, 2, 18, 19, 25, 34, 44].map((endWall, i) =>
+    ({revision: i + 1, tickMs: endWall === 25 ? 99 : i + 1, endWall}))};
+  const latency = {clock: {valid: true, offset: 1000}, episodes: [{episodeId: 'first', native: [batch], tail: batch}]};
+  const fences = Array.from({length: 450}, (_, i) => i * 100);
+  fs.writeFileSync(path.join(dir, 'live.json'), JSON.stringify({sandboxSession}));
+  const audit = () => {
+    fs.writeFileSync(path.join(dir, 'session-trace.json'), JSON.stringify({latency, fences}));
+    return JSON.parse(execFileSync(process.execPath, [script, dir], {encoding: 'utf8'}))[0].activeWindows;
+  };
+  const result = audit();
+  assert.deepEqual(result.ticksPerSecond, {min: 0, max: .2});
+  assert.deepEqual(result.completedFps, {min: 10, max: 10});
+  assert.deepEqual(result.tickMs, {n: 6, median: 3, p95: 7, max: 7});
+  assert.equal(result.coverage[0].ticks, 7);
+  latency.clock.valid = false;
+  assert.equal(audit().ticksPerSecond, null);
+});
+
 test('an untimed video reports functional checks without claiming performance', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rslab-summary-'));
   t.after(() => fs.rmSync(dir, {recursive:true, force:true}));

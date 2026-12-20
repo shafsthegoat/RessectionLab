@@ -120,6 +120,8 @@ const sandboxMode = argv.includes('--sandbox');
 // evaluateSessionGates). --record writes one normal-speed MP4 of the window and is never a timed run. --steps runs only the named
 // programme steps of each cycle (a development aid: the gates then say what was not run).
 const sessionMode = argv.includes('--session');
+// --mixed-session adds a bounded unpowered bone impact and powered drill feed to the full Sandbox programme.
+const mixedSession = argv.includes('--mixed-session');
 // --sandbox --usability: bring to the working point (F), the depth cue and the two-hand sentences on the production controls
 // (live-episode-session.cjs sandboxUsability); a short run with stills, not a gate block.
 const usabilityMode = argv.includes('--usability');
@@ -157,6 +159,7 @@ assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 2
 assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
 assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= 1800), 'Use --duration between 30 and 1800 seconds');
+assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
 assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxm'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract) or m (free moves, a development aid)');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
@@ -1888,7 +1891,7 @@ app.on('browser-window-created', (_, win) => {
           }
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
-            durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, traceDirectory: output, relay,
+            durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
             heapUsage: () => wc.debugger.sendCommand('Runtime.getHeapUsage').catch(() => null),
             resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
             heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,

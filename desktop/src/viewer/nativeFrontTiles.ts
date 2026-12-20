@@ -23,6 +23,7 @@ export type NativeUpdate = {
   head?:Map<string,HeadCut|null>;
 };
 const SHIFT=1, SIDE=1<<SHIFT, N=4;
+const TILE_SIDE=(SIDE+2)*N, TILE_POINTS=TILE_SIDE**3;
 const zeros=()=>[0,0,0] as Point;
 const point=(c:number,[,ny,nz]:readonly number[]):Point=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
 
@@ -65,6 +66,12 @@ export class NativeFrontTiles {
   // Every tile is marched synchronously with a full cell of padding.
   // Keep the scratch local to this builder and bound it to one tile.
   private normals=new TileNormals();
+  // Fixed-size interior tiles are consumed synchronously. Only the two
+  // distance fields are retained by crossings and the gradient stencil.
+  private readonly tile:Pick<Required<BandLattice>,'uncut'|'pia'|'nodeOwner'|'known'|'sampled'>={
+    uncut:new Float32Array(TILE_POINTS),pia:new Float32Array(TILE_POINTS),
+    nodeOwner:new Int32Array(TILE_POINTS),known:new Uint8Array(TILE_POINTS).fill(1),sampled:new Uint8Array(TILE_POINTS),
+  };
   private cells=new Map<number,Cell>();
   private gaps=new Map<number,Map<number,Int8Array>>();
   private gapRows:boolean;
@@ -292,13 +299,14 @@ export class NativeFrontTiles {
           if(this.projected.has((i*ny+j)*nz+k))return true;
     return false;
   }
-  private lattice(lo:Point,hi:Point):BandLattice{
+  private lattice(lo:Point,hi:Point,tile?:typeof this.tile):BandLattice{
     const {shape}=this.base,[nx,ny,nz]=shape;
     const g0=lo.map(v=>(v-1)*N),size=hi.map((v,a)=>(v-lo[a]+2)*N) as Point;
     const lattice=new Lattice(g0,size,N),count=size[0]*size[1]*size[2];
-    const half=this.q*127,uncut=new Float32Array(count).fill(half),pia=new Float32Array(count).fill(-half);
-    const nodeOwner=new Int32Array(count).fill(-1),known=new Uint8Array(count).fill(1);
-    const sampled=new Uint8Array(count);
+    const half=this.q*127;
+    const uncut=(tile?.uncut??new Float32Array(count)).fill(half),pia=(tile?.pia??new Float32Array(count)).fill(-half);
+    const nodeOwner=(tile?.nodeOwner??new Int32Array(count)).fill(-1);
+    const known=tile?.known??new Uint8Array(count).fill(1),sampled=tile?tile.sampled.fill(0):new Uint8Array(count);
     let carvedSamples=0;
     for(let x=Math.max(0,lo[0]-1);x<Math.min(nx,hi[0]+1);x++)
       for(let y=Math.max(0,lo[1]-1);y<Math.min(ny,hi[1]+1);y++)
@@ -360,7 +368,7 @@ export class NativeFrontTiles {
     let rim=this.reset,points=0;
     for(const key of this.dirty){
       const lo=point(key,shape).map(v=>v*SIDE) as Point,hi=lo.map(v=>v+SIDE) as Point;
-      const L=this.lattice(lo,hi),{lattice,pia,uncut}=L;
+      const L=this.lattice(lo,hi,this.reference?undefined:this.tile),{lattice,pia,uncut}=L;
       points+=uncut.length;
       const cubes:number[]=[],boundary:number[]=[];
       const [,sy,sz]=lattice.size,dx=sy*sz,offsets=[1,sz,sz+1,dx,dx+1,dx+sz,dx+sz+1];
@@ -390,6 +398,12 @@ export class NativeFrontTiles {
         if(!block)this.crossings.set(key,block=new NativeCrossings());
         L.nativeCrossings=block;
         tiles.set(key,finish(this.surface(L,cubes,false),key));
+        // Marching has replaced this tile's old crossing fields. The
+        // emitted mesh owns separate buffers, so recycle the old pair.
+        if(!this.reference){
+          this.tile.uncut=prior?.uncut??new Float32Array(TILE_POINTS);
+          this.tile.pia=prior?.pia??new Float32Array(TILE_POINTS);
+        }
       }else if(this.live.delete(key)){this.crossings.delete(key);tiles.set(key,null);}
     }
     let rebuiltRims=0,reusedWalks=0,reusedSteps=0;
@@ -504,36 +518,41 @@ class TileNormals {
 /** A halo invalidates candidate tiles, not every triangle in them. Remember
  * the crossing list and its complete two-sample gradient stencil. Compare
  * exact scalar values and owners before marching or allocating a new mesh.
- * A tile is 16³ including its halo, so local lattice indices fit in u16. */
+ * Each row of a 16³ padded tile fits in one mask. For a fixed tile
+ * and local sample the owner is either its grid cell or absent. */
 class TileStencil {
   private cubes:number[];
-  private indices:Uint16Array;
-  private uncut:Float32Array;
-  private pia:Float32Array;
-  private owners:Int32Array;
+  readonly uncut:Float32Array;
+  readonly pia:Float32Array;
+  private needed=new Uint16Array(TILE_SIDE*TILE_SIDE);
+  private owned=new Uint16Array(TILE_SIDE*TILE_SIDE);
   constructor(L:BandLattice,cubes:number[]){
     this.cubes=cubes;
-    const [,sy,sz]=L.lattice.size,dx=sy*sz;
-    const needed=new Uint8Array(L.uncut.length);
-    for(const i of cubes)for(let a=i-2*dx;a<=i+3*dx;a+=dx)
-      for(let b=a-2*sz;b<=a+3*sz;b+=sz)needed.fill(1,b-2,b+4);
-    let n=0;
-    for(let i=0;i<needed.length;i++)n+=needed[i];
-    this.indices=new Uint16Array(n);
-    this.uncut=new Float32Array(n);
-    this.pia=new Float32Array(n);
-    this.owners=new Int32Array(n);
-    for(let i=0,j=0;i<needed.length;i++)if(needed[i]){
-      this.indices[j]=i;
-      this.uncut[j]=L.uncut[i];this.pia[j]=L.pia[i];this.owners[j]=L.nodeOwner[i];
-      j++;
+    this.uncut=L.uncut;
+    this.pia=L.pia;
+    for(const i of cubes){
+      // Each crossing needs both endpoints and two samples on either side.
+      const start=Math.floor(i/TILE_SIDE),mask=0b111111<<((i%TILE_SIDE)-2);
+      for(let x=start-2*TILE_SIDE;x<=start+3*TILE_SIDE;x+=TILE_SIDE)
+        for(let row=x-2;row<=x+3;row++)this.needed[row]|=mask;
+    }
+    for(let row=0;row<this.needed.length;row++){
+      let owned=0;
+      for(let bits=this.needed[row];bits;bits&=bits-1){
+        const bit=bits&-bits;
+        if(L.nodeOwner[row*TILE_SIDE+31-Math.clz32(bit)]!==-1)owned|=bit;
+      }
+      this.owned[row]=owned;
     }
   }
   matches(L:BandLattice,cubes:number[]){
     if(cubes.length!==this.cubes.length||cubes.some((v,i)=>v!==this.cubes[i]))return false;
-    for(let j=0;j<this.indices.length;j++){
-      const i=this.indices[j];
-      if(this.uncut[j]!==L.uncut[i]||this.pia[j]!==L.pia[i]||this.owners[j]!==L.nodeOwner[i])return false;
+    for(let row=0;row<this.needed.length;row++){
+      for(let bits=this.needed[row];bits;bits&=bits-1){
+        const bit=bits&-bits,i=row*TILE_SIDE+31-Math.clz32(bit);
+        if(this.uncut[i]!==L.uncut[i]||this.pia[i]!==L.pia[i]||
+          !!(this.owned[row]&bit)!==(L.nodeOwner[i]!==-1))return false;
+      }
     }
     return true;
   }

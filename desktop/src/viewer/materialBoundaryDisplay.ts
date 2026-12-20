@@ -250,6 +250,29 @@ export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: Mate
   return {current: pose.current, bound: pose.bound, boundNodes: pose.boundNodes, changed};
 }
 
+/** Native cut geometry already needs its axis-aligned box. Use it for the
+ * same sphere center and farthest-vertex radius that Three computes. */
+function nativeCutBounds(geometry: THREE.BufferGeometry) {
+  geometry.computeBoundingBox();
+  const position = geometry.getAttribute('position');
+  if (!(position instanceof THREE.BufferAttribute) || !(position.array instanceof Float32Array) ||
+      position.itemSize !== 3 || position.normalized || geometry.morphAttributes.position) {
+    geometry.computeBoundingSphere();
+    return;
+  }
+  const sphere = geometry.boundingSphere ??= new THREE.Sphere();
+  const {x, y, z} = geometry.boundingBox!.getCenter(sphere.center);
+  const values = position.array;
+  let maxRadiusSq = 0;
+  for (let i = 0; i < values.length; i += 3) {
+    const dx = x - values[i], dy = y - values[i + 1], dz = z - values[i + 2];
+    maxRadiusSq = Math.max(maxRadiusSq, dx * dx + dy * dy + dz * dz);
+  }
+  // Preserve Three's diagnostic for non-finite coordinates.
+  if (Number.isNaN(maxRadiusSq)) geometry.computeBoundingSphere();
+  else sphere.radius = Math.sqrt(maxRadiusSq);
+}
+
 /** The wall of a result, posed through the cut transport (or the scenario shift). */
 export function materialWallGeometry(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
   grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource,
@@ -290,7 +313,8 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
   wall.setAttribute(CUT_WALL_MOTION, new THREE.BufferAttribute(motion, 4));
   wall.setAttribute(CUT_WALL_NORMAL, new THREE.BufferAttribute(posedNormal, 3));
   wall.setIndex(new THREE.BufferAttribute(indices, 1));
-  wall.computeBoundingBox(); wall.computeBoundingSphere();
+  if (result.nativeFront) nativeCutBounds(wall);
+  else { wall.computeBoundingBox(); wall.computeBoundingSphere(); }
   return {wall, current, top, bound, boundNodes};
 }
 
@@ -302,6 +326,9 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
 export function reuseNativeWallBuffers(previous:THREE.BufferGeometry,next:THREE.BufferGeometry){
   const adopt=(a:THREE.BufferAttribute,b:THREE.BufferAttribute)=>{
     if(a.itemSize!==b.itemSize||a.normalized!==b.normalized||a.array.constructor!==b.array.constructor||a.array.length!==b.array.length)return false;
+    // An aliased column has no new words. Keep any uploads still queued
+    // on the previous attribute as it moves to the successor geometry.
+    if(a.array===b.array)return true;
     const before=new Uint32Array(a.array.buffer,a.array.byteOffset,a.array.length);
     const after=new Uint32Array(b.array.buffer,b.array.byteOffset,b.array.length);
     let lo=0,hi=after.length;
@@ -329,7 +356,7 @@ export function reuseNativeWallBuffers(previous:THREE.BufferGeometry,next:THREE.
 }
 
 /** Write (or create) the patch geometry: each attribute of the drawn pia at the patch's barycentric points. */
-export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry, wallCurrent?:Float32Array, field?:NativeCorticalMotion) {
+export function posePialPatch(result: Pick<MaterialBandResult, 'patch' | 'nativeFront'>, pial: PialSource, into?: THREE.BufferGeometry, wallCurrent?:Float32Array, field?:NativeCorticalMotion) {
   const {face, bary, triangles} = result.patch, count = face.length;
   const geometry = into ?? new THREE.BufferGeometry();
   const resident=geometry.hasAttribute('nativeLookup');
@@ -364,7 +391,8 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: P
   }
   if(resident)geometry.userData.nativePoseVersion=(geometry.userData.nativePoseVersion??0)+1;
   if (!into) geometry.setIndex(new THREE.BufferAttribute(triangles, 1));
-  geometry.computeBoundingBox(); geometry.computeBoundingSphere();
+  if (result.nativeFront) nativeCutBounds(geometry);
+  else { geometry.computeBoundingBox(); geometry.computeBoundingSphere(); }
   return geometry;
 }
 

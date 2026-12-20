@@ -440,6 +440,54 @@ def _deliver(consumer, frames):
     return revision
 
 
+def test_native_publisher_retires_only_translated_commands(monkeypatch):
+    from resectionlab import reference_paths
+
+    def run(reference):
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(reference))
+        owner = NativeEpisodeRunner('mail')
+        owner._measure_latency = False
+        events = []
+        reader, _ = _publication(owner.fields)
+        reader.owner, reader.emit = owner, events.append
+        serial = iter(range(1, 1001))
+        owner._runner = SimpleNamespace(post=lambda _: next(serial))
+        for n in range(1, 501):
+            owner._post_native(3*n, [dict(command='setGoal', goal=dict(kind='apply'))], 1.)
+            owner._python_entry(3*n + 1)
+            owner._python_entry(3*n + 2)
+            assert owner.applied_sequence(n - 1) == (3*n - 1 if n > 1 else 0)
+            assert owner.applied_sequence(n) == 3*n + 2
+            if n > 1:
+                end = dict(slot='right', kind='apply', inputSeq=n - 1, endSeq=n, status='replaced', reason='')
+                reader._report(dict(control=False, revision=n, outcomes=[], goalEvents=[end], lastAppliedInputSeq=n))
+        return owner, events
+
+    old, expected = run({'episode-retain-mail'})
+    new, actual = run(set())
+    assert actual == expected and len(actual) == 998
+    assert len(old._entry_native) == 1501
+    assert len(new._entry_native) == len(new._entry_python) <= 128
+    assert new._seqmap == {500: 1500}
+    assert new._apply_only == set(new._arrivals) == {500}
+
+
+def test_direct_native_record_bytes_match_copies():
+    for field, (_, kind, dtype, width) in stream.TYPED.items():
+        width = 35 if width is None else width
+        keys = np.arange(17, dtype='<i4')
+        data = np.arange(17 * width, dtype=stream._DTYPE[dtype]).reshape(17, width)
+        buffer = data if kind == 'dense' else (keys, data)
+        updated = data.copy()
+        if width:
+            updated[4] = 0
+        current = updated if kind == 'dense' else (keys, updated)
+        for rec in (stream.record(field, 1, buffer), stream.record(field, 2, current, (1, buffer))):
+            assert stream._record_section(rec, direct=True) == stream._record_section(rec)
+    assert stream.frame(stream.UNIT, 'e', 1, 1, 0, b'pose', tail=b'field') == stream.frame(
+        stream.UNIT, 'e', 1, 1, 0, b'posefield')
+
+
 def test_native_field_latency_times_the_actual_sections_without_altering_their_payload():
     publication = physics_world.module().Publication()
     out, frames = _publication(NativeFields())

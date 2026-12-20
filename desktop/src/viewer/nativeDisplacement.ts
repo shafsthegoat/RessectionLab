@@ -109,12 +109,14 @@ export class NativeDisplacement {
     x=Math.fround(x);y=Math.fround(y);z=Math.fround(z);
     if(a[i]===x&&a[i+1]===y&&a[i+2]===z&&a[i+3]===w)return;
     a[i]=x;a[i+1]=y;a[i+2]=z;a[i+3]=w;
-    if(this.first)return;
-    const row=Math.floor(at/width),range=this.dirty.get(row);
-    if(!range)this.dirty.set(row,{start:i,count:4});
+    if(!this.first)this.markDirty(i,4);
+  }
+  private markDirty(start:number,count:number){
+    const row=Math.floor(start/(4*width)),range=this.dirty.get(row);
+    if(!range)this.dirty.set(row,{start,count});
     else{
-      const end=Math.max(i+4,range.start+range.count);
-      range.start=Math.min(range.start,i);
+      const end=Math.max(start+count,range.start+range.count);
+      range.start=Math.min(range.start,start);
       range.count=end-range.start;
     }
   }
@@ -269,10 +271,12 @@ export class NativeDisplacement {
     let bytes=0;
     if(this.first)bytes=this.pixels.byteLength;
     else if(this.dirty.size){
-      for(const range of this.dirty.values()){
-        tex.addUpdateRange(range.start,range.count);
-        bytes+=4*range.count;
-      }
+      // Count this publication once. Three clears the queue only on upload,
+      // so fold any undrawn edits into the same per-row spans.
+      for(const range of this.dirty.values())bytes+=4*range.count;
+      for(const range of tex.updateRanges)this.markDirty(range.start,range.count);
+      tex.clearUpdateRanges();
+      for(const range of this.dirty.values())tex.addUpdateRange(range.start,range.count);
       tex.needsUpdate=true;
     }
     this.dirty.clear();
