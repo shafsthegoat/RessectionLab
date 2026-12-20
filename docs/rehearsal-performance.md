@@ -14700,3 +14700,15 @@ reuse those allocations. The working-set gate stays **FAIL** at +124 to
 +142 MiB/min. Within one run the physical samples swing ±300 MiB between
 collections, so a 480 s fit cannot yet show 10 MiB/min. Forcing collection
 was not used.
+
+*Second queueing attempt (item 2).* This used two unit credits
+(`RESECTIONLAB_NATIVE_UNIT_WINDOW=2`) and a viewer change. A queued cut
+unit's band edits went to the worker while the previous unit was still
+building, and its result was held until that unit installed. A10's two-credit
+runs had queued successors without building them. One 240 s run at 1440 used
+the same pin (indicative, launch load 6.27, swap 919 MiB). Credit wait fell
+to 0 / 2 ms and the in-contact worker to 5 / 15 ms p50 / p95. The cut's first
+drawn field then came from a much later unit: 260 / 3,658 ms. Clock 2 rose
+to 299 / 2,568 / 3,780 ms p50 / p95 / p99. Stale frames rose to 1,317 of
+11,876. The change was reverted and the protocol keeps one credit. The item 2
+gate stays **FAIL** after two attempts.
