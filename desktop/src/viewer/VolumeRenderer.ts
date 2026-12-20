@@ -104,7 +104,7 @@ import { validateDiagnosticLayer } from "./diagnosticLayer";
 import type { CheckedDiagnosticLayer, LoadedDiagnosticLayer } from "./diagnosticLayer";
 import { physicalBounds, placeInSourceFrame } from "./sceneGeometry";
 import { surfaceCameraDistance } from './surfaceCameraFit';
-import {acceptedRayGeometry,AcceptedResidualAtlas,acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
+import {acceptedRayGeometry,acceptedRayRanges,AcceptedResidualAtlas,acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
 import {useReference} from './referencePaths';
 import {deformOperativeVessel} from './operativeVesselSurface';
 import {installCorticalSignal,type CorticalSignal} from './cranialDepth';
@@ -1368,7 +1368,7 @@ export class VolumeRenderer {
     try{
       const a=modeledAnatomy(this.volume),b=modeledAnatomy(next),owner=a?.source??this.volume,nextOwner=b?.source??next;
       if(owner!==nextOwner||next.mri!==this.volume.mri||next.caseHash!==this.volume.caseHash||
-        JSON.stringify([next.shape,next.affine,next.frame])!==JSON.stringify([this.volume.shape,this.volume.affine,this.volume.frame]))throw Error('Modeled display source changed without a new renderer');
+        next!==this.volume&&JSON.stringify([next.shape,next.affine,next.frame])!==JSON.stringify([this.volume.shape,this.volume.affine,this.volume.frame]))throw Error('Modeled display source changed without a new renderer');
       const smoothing=this.surfaceSmoothing!==false;
       const sourceOnly=allowSourceOnly&&!this.pendingFallbackFit&&!!b&&!!interaction?.practiceHud&&!!interaction.view?.operativeExposureV1&&
         !interaction.preview&&!interaction.view.planarBladeManeuver&&!interaction.readOnly;
@@ -1406,7 +1406,18 @@ export class VolumeRenderer {
       const sameLayout=!!a&&!!b&&a.mappingKey===b.mappingKey&&!next.labelSets&&!this.volume.labelSets&&this.labelTexture.image.data?.length===next.mri.length*4&&
         this.labelCodes.slice(0,next.compartments.length).every(([,code])=>code<0)&&
         next.compartments.length===this.volume.compartments.length&&next.compartments.every((l,i)=>l.name===this.volume.compartments[i].name&&l.kind===this.volume.compartments[i].kind);
-      const candidates=sameLayout?[...new Set([...a!.modifiedIndices,...b!.modifiedIndices])].sort((x,y)=>x-y):null;
+      // Registration stores sorted unique indices. Merge once without a
+      // hash entry per previously occupied cell on every field unit.
+      const candidates=sameLayout?[] as number[]:null;
+      if(candidates){
+        const before=a!.modifiedIndices,after=b!.modifiedIndices;
+        for(let i=0,j=0;i<before.length||j<after.length;){
+          const id=Math.min(before[i]??Infinity,after[j]??Infinity);
+          candidates.push(id);
+          if(before[i]===id)i++;
+          if(after[j]===id)j++;
+        }
+      }
       const omitted=new Set<string>();
       const stage:ModelStage={generation:++this.modelGeneration,next,interaction,sourceMotion,prepared:new Map(),jobs:[],pack:!sameLayout,changedLayers:0,changedIndices:0,
         initialMapping:!a&&!!b&&!b.modifiedIndices.length,smoothing,requestedAt,sourceAsset:this.sourceAsset,sourceOnly,omitted};
@@ -1453,8 +1464,19 @@ export class VolumeRenderer {
       for(const old of this.volume.compartments)if(!next.compartments.some(l=>l.name===old.name)){stage.prepared.set(old.name,null);stage.changedLayers++;}
       if(candidates){
         const indices:number[]=[],values:number[]=[],current=this.labelTexture.image.data as Uint8Array;
-        for(const index of candidates){const row=[0,0,0,0];next.compartments.forEach((layer,i)=>{const [channel,flag]=this.labelCodes[i];if(flag>=0)throw Error('Modeled label layout requires independent source masks');if(layer.mask[index])row[channel]|=-flag;});
-          if(row.some((value,c)=>value!==current[index*4+c])){indices.push(index);values.push(...row);}}
+        const row=[0,0,0,0];
+        for(const index of candidates){
+          row.fill(0);
+          for(let i=0;i<next.compartments.length;i++){
+            const [channel,flag]=this.labelCodes[i];
+            if(flag>=0)throw Error('Modeled label layout requires independent source masks');
+            if(next.compartments[i].mask[index])row[channel]|=-flag;
+          }
+          const offset=index*4;
+          if(row[0]!==current[offset]||row[1]!==current[offset+1]||row[2]!==current[offset+2]||row[3]!==current[offset+3]){
+            indices.push(index);values.push(...row);
+          }
+        }
         stage.patch={indices:Uint32Array.from(indices),values:Uint8Array.from(values)};
       }else if(next.packedLabels){stage.packed=next.packedLabels;stage.pack=false;}
       this.canvas?.dispatchEvent(new CustomEvent('anatomy-work',{bubbles:true,detail:{kind:'modeled-state-admission',...this.surgicalDisplayIdentity(next,interaction,stage.generation),
@@ -2521,12 +2543,19 @@ export class VolumeRenderer {
     for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])this.acceptedAtlas.install(material);
     if(!mesh.customDepthMaterial)mesh.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
     this.acceptedAtlas.install(mesh.customDepthMaterial);
-    const raycast=mesh.raycast,sphere=new THREE.Sphere();
+    const raycast=mesh.raycast,sphere=new THREE.Sphere(),localRay=new THREE.Ray(),inverse=new THREE.Matrix4();
     mesh.raycast=function(this:THREE.Mesh,caster,hits){
       const original=this.geometry;
       // The rest bounds are expanded by the largest stencil shift: a ray that misses them misses the posed surface,
       // so it needs no posed copy (A12).
       if(original.boundingSphere&&!caster.ray.intersectsSphere(sphere.copy(original.boundingSphere).applyMatrix4(this.matrixWorld)))return;
+      if(this.matrixWorld.determinant()!==0){
+        localRay.copy(caster.ray).applyMatrix4(inverse.copy(this.matrixWorld).invert());
+        if(acceptedRayRanges(original,localRay,g=>{
+          this.geometry=g;
+          try{raycast.call(this,caster,hits);}finally{this.geometry=original;}
+        }))return;
+      }
       const posed=acceptedRayGeometry(original);
       if(posed===original){raycast.call(this,caster,hits);return;}
       this.geometry=posed;

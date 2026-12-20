@@ -1,3 +1,6 @@
+import {runSize} from './nativeRayBlocks.ts';
+import {bindProbeBounds,rayMeetsBox} from './sourcePickingBvh.ts';
+import {vectorRows} from './nativeFieldRows.ts';
 import type {NativeDisplacement} from './nativeDisplacement.ts';
 import * as THREE from 'three';
 import {displacementKeys,movedDestinations} from './nativeWorld.ts';
@@ -141,11 +144,11 @@ export class AcceptedSurfaceMotion {
       if(view.nativeWorldV1){
         // The sparse field includes the whole volume. Resolve the guard and RAS transform only
         // for cells in the displayed stencils. No scratch vector escapes sample or sampleRest.
-        const rows=view.deformation,token={};
+        const rows=view.deformation,token={},packed=vectorRows(rows),scratch:Point3=[0,0,0];
         const workspace=workspaces.get(owner)??new RestWorkspace();
         workspaces.set(owner,workspace);
         this.hasRest=id=>{
-          const d=rows?.[id];
+          const d=packed?packed.read(id,scratch):rows?.[id];
           return !!(d&&owner[id]&&!cleared.has(id)&&(d[0]||d[1]||d[2]));
         };
         const activate=this.activate=()=>{
@@ -159,7 +162,7 @@ export class AcceptedSurfaceMotion {
           activate();
           const hit=cells.get(id);
           if(hit)return hit;
-          const delta=rows?.[id];
+          const delta=packed?packed.read(id,scratch):rows?.[id];
           if(!delta||!owner[id]||cleared.has(id)||!(delta[0]||delta[1]||delta[2]))return;
           const cell=pool[cells.size]??={shift:zero,residual:[0,0,0],ambiguous:false};
           residualAt(id,Math.floor(id/(ny*nz)),Math.floor(id/nz)%ny,id%nz,delta,cell);
@@ -173,7 +176,10 @@ export class AcceptedSurfaceMotion {
         let next:Int32Array|undefined;
         for(let i=0;i<keys.length;i++){
           const id=keys[i];
-          if(!this.hasRest(id))continue;
+          if(packed){
+            const a=packed.values;
+            if(!owner[id]||cleared.has(id)||!(a[3*i]||a[3*i+1]||a[3*i+2]))continue;
+          }else if(!this.hasRest(id))continue;
           if(!next&&ids?.[this.restRows]!==id){
             next=new Int32Array(keys.length);
             if(ids)next.set(ids.subarray(0,this.restRows));
@@ -560,6 +566,7 @@ function gpuAcceptedMotion(geometry:THREE.BufferGeometry,state:DisplayState,fiel
     // A stencil shift is under one voxel (a guarded residual is at most half a voxel on each axis).
     geometry.boundingBox!.copy(state.bounds).expandByScalar(1);
     geometry.boundingSphere!.copy(state.sphere);geometry.boundingSphere!.radius+=1;
+    prepareRayBlocks(geometry,state);
   }
   const gpu=state.gpu,layout=field?.layoutToken;
   if(gpu.layout===layout)return;
@@ -621,6 +628,76 @@ export function acceptedRayGeometry(geometry:THREE.BufferGeometry){
   held.geometry.computeBoundingSphere();held.geometry.computeBoundingBox();
   held.field=field;
   return held.geometry;
+}
+/** Keep the expensive C1 interpolation lazy for depth probes too. The
+ * accepted residual is at most .500001 voxel on each axis. C1 corner
+ * weights are nonnegative and sum to one. Cover float storage as well. */
+type RayBlocks={boxes:Float32Array;index:THREE.BufferGeometry['index'];version?:number;
+  geometry:THREE.BufferGeometry;seen:Uint32Array;stamp:number;margin:number};
+const rayBlocks=new WeakMap<THREE.BufferGeometry,RayBlocks>();
+export function bindAcceptedRayBlocks(source:THREE.BufferGeometry,boxes:Float32Array){
+  const state=states.get(source);
+  if(!state?.gpu)return;
+  const geometry=new THREE.BufferGeometry();
+  if(source.index)geometry.setIndex(source.index);
+  geometry.setAttribute('position',state.base.clone());
+  geometry.boundingBox=source.boundingBox!.clone();
+  geometry.boundingSphere=source.boundingSphere!.clone();
+  const margin=.500001+2**-22*(1+Math.max(state.bounds.min.length(),state.bounds.max.length()));
+  bindProbeBounds(geometry,boxes,margin);
+  rayBlocks.set(source,{boxes,index:source.index,version:source.index?.version,
+    geometry,seen:new Uint32Array(state.base.count),stamp:0,margin});
+}
+function prepareRayBlocks(source:THREE.BufferGeometry,state:DisplayState){
+  const index=source.index,version=index?.version;
+  if(typeof Worker==='undefined'||typeof window==='undefined'||!(state.base.array instanceof Float32Array)||
+    (index&&!(index.array instanceof Uint16Array||index.array instanceof Uint32Array)))return;
+  let worker:Worker|undefined;
+  const close=()=>{worker?.terminate();worker=undefined;source.removeEventListener('dispose',close);};
+  try{
+    worker=new Worker(new URL('./nativeRayBlocks.worker.ts',import.meta.url),{type:'module'});
+    source.addEventListener('dispose',close);
+    worker.onerror=worker.onmessageerror=close;
+    worker.onmessage=({data}:MessageEvent<Float32Array>)=>{
+      if(worker&&source.index===index&&index?.version===version)bindAcceptedRayBlocks(source,data);
+      close();
+    };
+    worker.postMessage({position:state.base.array,index:index?.array??null});
+  }catch{close();}
+}
+/** Invoke the original raycaster on candidate runs in their original
+ * order. Keep original face ids and all hits for subsequent clipping.
+ * A pending build, unsupported layout or index change uses the full copy. */
+export function acceptedRayRanges(source:THREE.BufferGeometry,ray:THREE.Ray,visit:(g:THREE.BufferGeometry)=>void){
+  const state=states.get(source),blocks=rayBlocks.get(source);
+  if(!state?.gpu||!blocks||blocks.index!==source.index||blocks.version!==source.index?.version||source.drawRange.start%3!==0)return false;
+  const {geometry,boxes,seen,margin}=blocks,{base,field}=state;
+  const target=geometry.getAttribute('position') as THREE.BufferAttribute,ids=geometry.index?.array;
+  const {start,count}=source.drawRange,end=Math.min(start+count,ids?.length??base.count);
+  const p:Point3=[0,0,0],shift:Point3=[0,0,0],gradient=new Float64Array(9);
+  if(++blocks.stamp>0xffffffff){blocks.stamp=1;seen.fill(0);}
+  let first=-1;
+  for(let i=0,b=0;b<=boxes.length;b+=6,i+=runSize){
+    if(b<boxes.length&&rayMeetsBox(ray,boxes,b,margin)){
+      if(first<0)first=i;
+      continue;
+    }
+    if(first<0)continue;
+    const lo=Math.max(first,start),hi=Math.min(i,end);
+    first=-1;
+    if(lo>=hi)continue;
+    for(let k=lo;k<hi;k++){
+      const v=ids?ids[k]:k;
+      if(seen[v]===blocks.stamp)continue;
+      seen[v]=blocks.stamp;
+      p[0]=base.getX(v);p[1]=base.getY(v);p[2]=base.getZ(v);
+      if(field)field.sampleRest(p,noMask,shift,gradient);
+      target.setXYZ(v,p[0]+shift[0],p[1]+shift[1],p[2]+shift[2]);
+    }
+    geometry.setDrawRange(lo,hi-lo);
+    visit(geometry);
+  }
+  return true;
 }
 export function acceptedMotionOnGpu(geometry:THREE.BufferGeometry){return !!states.get(geometry)?.gpu;}
 

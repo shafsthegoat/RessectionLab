@@ -15389,3 +15389,110 @@ D2 pool, oblique pool, vessel, island, flap and overview at 1440
 views were inspected. The visible difference was the clock. The oblique
 field matched pixel for pixel. TypeScript, Vite and desktop tests
 469/1106/866 passed.
+
+**Topology and storage.** FIELD 4 and 5 use the
+[ordered columns](episode-stream-contract.md#ordered-native-tick-units-a6).
+One view owns a snapshot and one lookup table can serve all views with
+the same keys. The decoder can recycle the wall once the wet-cell masks
+have been copied. The pose worker keeps rest blocks in installation order,
+their floor probes and their last dependencies. It resolves the liquid
+slabs, dense stopped films in reach of each block, and the winning wet
+faces from the guarded motion. Transfer lists carry sparse corners, sheet
+positions, projection records and changed film blocks. The renderer rejoins
+these to the installed geometry, reduces shared wet seams and uploads
+changed ranges. The global floor level and seam means can change even on
+a retained block. A deformation change can alter every floor probe.
+
+The sheet and accepted surfaces have rest-space triangle runs built
+off-thread. Bounds expand by the motion envelope. Only runs a ray can
+hit need the posed triangle test. A missing bound falls back to a full
+search. Each tile indexes its correction texels through a chain of
+vertex indices per cube. The arachnoid retains its graph across clips.
+These changes leave global operations in projection, seam agreement,
+island connectivity, mask ownership and the draw. The worker also still
+visits each installed wet-floor block when the field changes.
+
+A diagnostic on a paused CUSA cut found a retired texture binding.
+The original frame was clean but rebinding the same shader on the same
+sheet before another draw left 13,416 black pixels (load 5.60 → 5.86,
+swap 895). The isolated run deliberately took just the contact view, so
+the harness's three-view completeness check failed. Releasing the old
+material binding when its atlas retires forces Three to bind the new
+uniforms, even with an identical program key.
+The repeat passed (load 2.11 → 2.99, swap 887). The paired contact,
+withdrawn overhead and profile fields matched pixel for pixel at the
+same state and wall digest. This diagnostic reinstalls a paused field.
+The measured sessions never do that.
+
+The first 180 s profile (11.80 → 6.71, swap 895, incomplete programme)
+covered 623 band installations. Worker replies arrived on all 623.
+At 50–99 tiles, median/p95 ms were 5.4/12.0 to the pose reply, including
+4.3/10.7 on that worker, 3.6/7.5 for the 111 surface rays, 1.3/2.2 in
+the field flush and 0.0/0.1 each for films and liquid record. During
+48.5 s of cut and held cut the main thread spent 61 ms/s posing the
+band (including 23 installing changed tiles), 28 on accepted motion
+and 230 drawing. The 10 ms/s motion goal still fails.
+
+Two passes on allocation. The first moved deformation, floor, ray and
+liquid work. The second replaced the wall's per-vertex maps with cube
+chains, cached seam and arachnoid adjacency and merged sorted label edits.
+Sampling includes collected objects. Rates are page self-allocation over
+mixed activity, including cuts, in MiB/min, excluding worker heaps. The
+samples use independent live trajectories, not paired tick streams.
+
+| Run | Load | Swap | Sample s | Page | Decode view | Bind wall | Open arachnoid | Install accepted state | Wet coat |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| alloc1 | 5.89 → 5.14 | 895 | 148 | 5553 | 532 | 193 | 131 | 174 | 290 |
+| prof2 | 11.80 → 6.71 | 895 | 148 | 4344 | below top sites | 155 | 113 | 152 | 152 |
+| alloc2 | 3.50 → 6.05 | 887 | 156 | 4078 | 0.8 | 1.8 | 19 | 123 | 285 |
+
+The page still fails 1024 MiB/min. The coat, the transfer back into
+legacy triangle tuples (118), modeled volume (143), collection operations
+and React remain substantial. A next option is to compute cross-tile
+seam means with the level in the worker and keep resident typed results
+through the final draw. Another is to persist native ownership deltas in
+place of rebuilding the two sets of moved and removed cells.
+
+**item2, 600 s**, indicative load 3.75 → 5.10, swap 887. Mixed programme
+PASS, bleeding placement timeout. Completed 48.5 fps, worst active window
+31.5. Tick 40.0 Hz, worst 23.3, p95 22.6 ms, no growing backlog. Tool
+and physical p95 247 and 312 ms (first 312, subsequent 343). Lost 0,
+unexplained 7, stale 7,761 of 28,914, late admissions 0. Renderer,
+GPU, main and sidecar slopes in MiB/min after 120 s over 8.0 min
+−16.0/−5.2/+7.1/+3.3, V8 used +0.2. The budget's separate 573 s
+fit failed on main +11.6. TypeScript, Vite and 469/1107/870 tests passed.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 350 | 4.5/18.8 |
+| 50–99 | 423 | 6.0/20.2 |
+| 100–149 | 628 | 7.6/22.5 |
+| 150–199 | 331 | 9.6/26.8 |
+| 200–299 | 110 | 11.2/39.1 |
+
+The cost still rises. At 200–299 tiles the median/p95 changed 11/73
+blocks, included 112/869 corrected points and took 32/47 ms on the
+pose worker. Its reply gates installation. Main thread films and liquid
+records each took 0.0/0.1 ms, flush 1.5/2.1, tile install 1.9/4.6
+and the 61 rays 5.2/11.1. After two passes the next options are to
+index probe dependencies by field support and to reuse protected poses
+only after proving the same ordered neighbour reads. Cuts in contact,
+p50/p95/p99 ms, including the worker delay in the end-to-end clock.
+
+| Stage in ms | item2 (36) |
+|---|---:|
+| Input to tick | 21/117/130 |
+| Applying tick | 17.4/39/39 |
+| To effect tick | 0/0/0 |
+| Effect to send | 8.3/65/75 |
+| Of which credit wait | 5.4/62/70 |
+| Later unit drawn | 0/74/218 |
+| IPC | -1.8/4.0/4.7 |
+| Decode | 1/1.3/1.4 |
+| Band worker | 14.6/56/98 |
+| Install | 7.8/24/24 |
+| Apply to frame | 53/86/139 |
+| Frame to submit | 3/28/28 |
+| Fence | 21/36/37 |
+| Effect to fence | 95/226/325 |
+| Total | 172/359/444 |

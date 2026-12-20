@@ -18,6 +18,7 @@ import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_FULL, 
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
 import type {SurgicalTool} from './surgical-types';
 import {nativeBandEdits,type MaterialBoundaryRow,type MaterialBoundaryView} from './viewer/materialBoundarySurface.ts';
+import {VectorRows,fluidRecord,vectorRows} from './viewer/nativeFieldRows.ts';
 import {applyViewPatch} from './surgical-view-delta.ts';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 
@@ -129,10 +130,10 @@ export class EpisodeFieldConsumer {
       const before=buffers.get(rec.field);
       const current=this.buffers.get(rec.field);
       const mask=orderedNative&&rec.field===FIELD_MATERIAL_WALL&&rec.width===35;
-      const family=orderedNative&&nativeFamilyFields.some(([id])=>id===rec.field);
+      const family=orderedNative&&(rec.field===FIELD_DEFORMATION||rec.field===FIELD_FLUID||nativeFamilyFields.some(([id])=>id===rec.field));
       let after:FieldBuffer|null;
       if(current?.revision===rec.revision)after=current;
-      else if(orderedNative&&rec.op===RECORD_FULL&&(rec.field===FIELD_DEFORMATION||family)){
+      else if(family&&rec.op===RECORD_FULL){
         // parseRecord already detached these columns from the IPC packet.
         // KEYED merges allocate fresh columns, so the next update cannot
         // mutate an older base, including a full temperature or dose field.
@@ -1210,6 +1211,14 @@ export function episodeViewFields(buffers:ReadonlyMap<number,FieldBuffer>,change
     const live=b?b.data.subarray(0,b.rows*b.width):null;
     if(field===FIELD_REMOVED)out.removed=b?Array.from(b.keys!.subarray(0,b.rows)):[];
     else if(field===FIELD_MOVED){const m:Array<[number,number]>=[];if(live)for(let i=0;i<b!.rows;i++)m.push([live[2*i],live[2*i+1]]);out.moved=m;}
+    else if(b?.keys&&orderedFamilySnapshots.has(b)&&b.data instanceof Float64Array&&field===FIELD_DEFORMATION){
+      const prior=vectorRows(priorDeformation),rows=new VectorRows(b.keys,b.data,prior);
+      out.deformation=rows.record();
+      measureEpisodeField('deformation-rows',started,{family:field,rows:b.rows,changed:rows.changed(prior)});
+    }
+    else if(b?.keys&&orderedFamilySnapshots.has(b)&&b.data instanceof Float64Array&&field===FIELD_FLUID){
+      out.fluid=fluidRecord(b.keys,b.data);
+    }
     else if(field===FIELD_DEFORMATION){
       const d:Record<string,[number,number,number]>={};
       let fresh=0;

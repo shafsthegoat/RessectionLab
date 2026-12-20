@@ -73,6 +73,9 @@ export function partitionExposureSurfaces(
   });
 }
 
+// Native episodes reuse immutable exposure records across field units.
+const exposureSeams = new WeakMap<object, Set<string>>();
+
 /** The ordinary 3D body mesh already draws the continuous lips of accepted
  * sheet/kerf edges. Suppress their duplicate raster diagnostic in 3D only.
  * All unrepresented cut, mesh and vascular evidence stays in the effect pass. */
@@ -80,7 +83,12 @@ export function effectsOutsideExposure(view: SurgicalView): SurgicalView {
   const exposure = view.operativeExposureV1;
   if (!exposure) return view;
   const key = ([a, b]: [number, number]) => (a < b ? a + ',' + b : b + ',' + a);
-  const represented = new Set(bodyNames.flatMap((name) => exposure.bodies[name].seamEdges.map(key)));
+  const native = view.episodeDisplay && view.nativeWorldV1;
+  let represented = native && exposureSeams.get(exposure);
+  if (!represented) {
+    represented = new Set(bodyNames.flatMap((name) => exposure.bodies[name].seamEdges.map(key)));
+    if (native) exposureSeams.set(exposure, represented);
+  }
   if (!represented.size) return view;
   const keep = (p: [number, number]) => !represented.has(key(p));
   return {

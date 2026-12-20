@@ -49,9 +49,12 @@ vec3 nativeOffset(vec3 p,out mat3 J){
 }
 `;
 
-type Cube={at:number;x:number;y:number;z:number;refs:number};
-type OverrideEntry={key:number;x:number;y:number;z:number;texels:number[]};
-type Binding={cubes:Map<number,Cube>;overrides:number[];geometry:THREE.BufferGeometry};
+// One chain per (tile, cube) points into the immutable rest attributes.
+// A position shared by two tiles has one entry in each. The same local
+// index reads both its rest point and its reserved correction texel.
+type CubeRun={head:number;next:Int32Array;rest:ArrayLike<number>;lookup:Float32Array};
+type Cube={at:number;x:number;y:number;z:number;refs:number;runs:CubeRun[]};
+type Binding={cubes:Map<number,Cube>;lookup:Float32Array;geometry:THREE.BufferGeometry};
 // Only the picker, inspection and liquid floor need CPU coordinates of
 // interior tiles. Resolve each at most once for the current publication.
 const readers=new WeakMap<THREE.BufferGeometry,(offsetsOnly:boolean)=>number>();
@@ -192,6 +195,10 @@ export class NativeDisplacement {
     material.needsUpdate=true;
     this.materials.set(material,()=>{
       material.onBeforeCompile=prior;material.customProgramCacheKey=key;material.needsUpdate=true;
+      // Three caches uniforms by material and program key. The next band
+      // can bind this same material before a single unbound draw. Release
+      // the old binding so it cannot address a retired displacement texture.
+      material.dispose();
     });
   }
   /** The wet face shares the wall stencil and guard. Its optical ripple
@@ -235,6 +242,7 @@ export class NativeDisplacement {
     material.needsUpdate=true;
     this.materials.set(material,()=>{
       material.onBeforeCompile=prior;material.customProgramCacheKey=key;material.needsUpdate=true;
+      material.dispose();
     });
   }
   sheetRows(g:THREE.BufferGeometry,changed?:readonly number[]){
@@ -245,12 +253,15 @@ export class NativeDisplacement {
       this.write(at+1,n.getX(i),n.getY(i),n.getZ(i),1);
     }
   }
+  private cubeKey(x:number,y:number,z:number){
+    return ((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
+  }
   private bindCube(x:number,y:number,z:number,held:Map<number,Cube>){
-    const k=((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
+    const k=this.cubeKey(x,y,z);
     let cube=this.cubes.get(k);
-    if(!cube)this.cubes.set(k,cube={x,y,z,refs:0,at:this.allocate(8)});
+    if(!cube)this.cubes.set(k,cube={x,y,z,refs:0,at:this.allocate(8),runs:[]});
     if(!held.has(k)){held.set(k,cube);cube.refs++;}
-    return cube.at;
+    return cube;
   }
   private releaseCubes(cubes:Map<number,Cube>){
     for(const [key,cube] of cubes)if(!--cube.refs){this.free.push(cube.at);this.cubes.delete(key);}
@@ -275,7 +286,7 @@ export class NativeDisplacement {
     vertices.forEach((v,i)=>{
       const x=positions[3*i],y=positions[3*i+1],z=positions[3*i+2];
       rest.setXYZ(v,x,y,z);
-      lookup[3*v]=this.bindCube(Math.floor(x),Math.floor(y),Math.floor(z),cubes);
+      lookup[3*v]=this.bindCube(Math.floor(x),Math.floor(y),Math.floor(z),cubes).at;
     });
     g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
     g.setAttribute('nativeBase',rest);
@@ -331,7 +342,6 @@ export class NativeDisplacement {
   private revision=0;
   // A12: override texels by exact rest position, and the texels holding a correction now. A publication writes the
   // corrections of the current protection pass and clears the ones it no longer has, instead of asking every vertex.
-  private readonly overrideIndex=new Map<number,OverrideEntry[]>();
   private written=new Set<number>();
   private readonly perVertexOverrides=useReference('native-override-per-vertex');
   wall(mesh:THREE.Mesh,tile?:MaterialBandResult){
@@ -339,25 +349,24 @@ export class NativeDisplacement {
     if(this.bindings.has(g))return;
     this.install(mesh.material as THREE.Material,false);
     const p=g.getAttribute('position'),lookup=new Float32Array(3*p.count);
-    const cubes=new Map<number,Cube>(),overrides:number[]=[],entries:OverrideEntry[]=[];
+    const cubes=new Map<number,Cube>(),next=new Int32Array(p.count);
     for(let i=0;i<p.count;i++){
       const x=Math.floor(p.getX(i)),y=Math.floor(p.getY(i)),z=Math.floor(p.getZ(i));
-      lookup[3*i]=this.bindCube(x,y,z,cubes);
+      const cube=this.bindCube(x,y,z,cubes);
+      lookup[3*i]=cube.at;
+      let run=cube.runs[cube.runs.length-1];
+      if(run?.next!==next){
+        run={head:-1,next,rest:p.array,lookup};
+        cube.runs.push(run);
+      }
+      next[i]=run.head;run.head=i;
       const at=this.allocate(2);
-      overrides.push(at);
       lookup[3*i+1]=at;
       // A reused slot may still hold an old correction.
       this.write(at,0,0,0,0);
-      const px=p.getX(i),py=p.getY(i),pz=p.getZ(i),key=Math.trunc(px*65536);
-      let list=this.overrideIndex.get(key);
-      if(!list)this.overrideIndex.set(key,list=[]);
-      let entry=list.find(e=>e.x===px&&e.y===py&&e.z===pz);
-      if(!entry)list.push(entry={key,x:px,y:py,z:pz,texels:[]});
-      entry.texels.push(at);
-      entries.push(entry);
     }
     g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
-    this.bindings.set(g,{geometry:g,cubes,overrides});
+    this.bindings.set(g,{geometry:g,cubes,lookup});
     if(tile){
       if(this.lazyRim)tileAtlases.set(g,this);
       let full=-1,offsets=-1,read=-1,stamp=0;
@@ -382,15 +391,15 @@ export class NativeDisplacement {
     const release=()=>{
       g.removeEventListener('dispose',release);
       this.releaseCubes(cubes);
-      for(let i=0;i<entries.length;i++){
-        const entry=entries[i],k=entry.texels.indexOf(overrides[i]);
-        if(k>=0)entry.texels.splice(k,1);
-        if(entry.texels.length)continue;
-        const list=this.overrideIndex.get(entry.key),j=list?list.indexOf(entry):-1;
-        if(j>=0)list!.splice(j,1);
-        if(list&&!list.length)this.overrideIndex.delete(entry.key);
+      for(const cube of cubes.values()){
+        const runs=cube.runs;
+        for(let i=0;i<runs.length;i++)if(runs[i].next===next){
+          runs[i]=runs[runs.length-1];runs.pop();break;
+        }
       }
-      for(const at of overrides){this.slots.push(at);this.written.delete(at);}
+      for(let i=1;i<lookup.length;i+=3){
+        const at=lookup[i];this.slots.push(at);this.written.delete(at);
+      }
       readers.delete(g);tileAtlases.delete(g);
       this.bindings.delete(g);
     };
@@ -423,20 +432,23 @@ export class NativeDisplacement {
       }
     }
     if(this.perVertexOverrides){
-      for(const {geometry,overrides} of this.bindings.values()){
+      for(const {geometry,lookup} of this.bindings.values()){
         const p=geometry.getAttribute('position').array;
-        for(let i=0;i<overrides.length;i++){
+        for(let i=0;i<lookup.length/3;i++){
           const d:Point|undefined=field?.correction(p[3*i],p[3*i+1],p[3*i+2]);
-          this.write(overrides[i],d?.x??0,d?.y??0,d?.z??0,d?1:0);
+          this.write(lookup[3*i+1],d?.x??0,d?.y??0,d?.z??0,d?1:0);
         }
       }
     }else{
       const now=new Set<number>();
       field?.eachCorrection((x,y,z,d)=>{
         extent=Math.max(extent,Math.abs(d.x),Math.abs(d.y),Math.abs(d.z));
-        const list=this.overrideIndex.get(Math.trunc(x*65536));
-        if(list)for(const entry of list)if(entry.x===x&&entry.y===y&&entry.z===z)
-          for(const at of entry.texels){
+        const cube=this.cubes.get(this.cubeKey(Math.floor(x),Math.floor(y),Math.floor(z)));
+        if(!cube)return;
+        for(const {head,next,rest,lookup} of cube.runs)
+          for(let i=head;i>=0;i=next[i]){
+            if(rest[3*i]!==x||rest[3*i+1]!==y||rest[3*i+2]!==z)continue;
+            const at=lookup[3*i+1];
             const q=field.projection(d);
             if(q&&q[6]>0&&q[3]*q[3]+q[4]*q[4]+q[5]*q[5]>1e-30){
               this.write(at,q[0],q[1],q[2],-q[6]);

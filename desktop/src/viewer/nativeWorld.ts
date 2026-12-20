@@ -1,3 +1,4 @@
+import {fluidRows,vectorRows,type FieldColumns} from './nativeFieldRows.ts';
 /** Drawing what the native world does (unit D2): pure conversions from the native families' rows (FIELD ids 4, 5 and 8
  * to 13, docs/episode-stream-contract.md) into the records the renderer already draws, and the per-cell motions the
  * source surfaces follow. Nothing here is drawn for a Python episode: every input is a native row.
@@ -67,7 +68,7 @@ function retainedMaskChanged(wall:WallRows|undefined,cell:number,words:number,he
 }
 
 export interface NativeFluidInput {shape:readonly number[];affine:readonly (readonly number[])[];gravityRasUnit:readonly number[]|null;
-  fluid:Record<string,number>|undefined;species?:NativeRows;wall?:WallRows;subSamplesPerAxis?:number;
+  fluid:Record<string,number>|undefined;columns?:FieldColumns;species?:NativeRows;wall?:WallRows;subSamplesPerAxis?:number;
   /** Cells holding an open wound (blood enters there). */
   inflowCells?:readonly number[]}
 
@@ -109,7 +110,13 @@ export function nativeFluidBodies(input:NativeFluidInput,cache?:NativeFluidSlabs
   const extent=[0,1,2].reduce((s,c)=>s+Math.abs(up[0]*A[0][c]+up[1]*A[1][c]+up[2]*A[2][c]),0);
   const height=(i:number,j:number,k:number)=>{let s=0;for(let r=0;r<3;r++)s+=up[r]*(A[r][0]*i+A[r][1]*j+A[r][2]*k+A[r][3]);return s;};
   const wet=new Map<number,number>();
-  for(const [key,value] of Object.entries(input.fluid??{})){const c=Number(key);if(value>0&&Number.isSafeInteger(c)&&c>=0&&c<nx*ny*nz)wet.set(c,value);}
+  const packed=input.columns??fluidRows(input.fluid);
+  if(packed){
+    for(let i=0;i<packed.keys.length;i++){
+      const c=packed.keys[i],value=packed.values[i];
+      if(value>0&&c>=0&&c<nx*ny*nz)wet.set(c,value);
+    }
+  }else for(const [key,value] of Object.entries(input.fluid??{})){const c=Number(key);if(value>0&&Number.isSafeInteger(c)&&c>=0&&c<nx*ny*nz)wet.set(c,value);}
   const blocks=cache?.begin(shape,affine,up,n);
   if(!wet.size)return {revision:2,frame:'physical-RAS-mm',upRasUnit:up,cellCapacityMm3:capacity,cellVerticalExtentMm:extent,bodies:[],containerRevision:4,subSamplesPerAxis:n};
   const inflow=new Set(input.inflowCells??[]);
@@ -269,10 +276,10 @@ export function movedDestinations(rows:Moves):ReadonlyMap<number,number>{
 // snapshot of just their numeric keys across the native sheet and registered surface readers.
 const rowKeys=new WeakMap<object,Int32Array>();
 export function indexNativeDisplacements(rows:object,keys:Int32Array,count:number){
-  rowKeys.set(rows,keys.slice(0,count));
+  if(!vectorRows(rows))rowKeys.set(rows,keys.slice(0,count));
 }
 export function displacementKeys(rows:object|undefined){
-  return rows ? rowKeys.get(rows)??Object.keys(rows).map(Number) : [];
+  return rows ? vectorRows(rows)?.keys??rowKeys.get(rows)??Object.keys(rows).map(Number) : [];
 }
 
 /** The deformation field: cell -> RAS displacement of its centre (cells without a row are at rest). */
@@ -283,12 +290,15 @@ export class NativeDeformation {
   constructor(rows:Record<string,readonly number[]>|undefined,shape:readonly number[],include?:(cell:number)=>boolean){
     this.shape=shape;
     this.cells=new Map();
-    const keys=displacementKeys(rows);
+    const keys=displacementKeys(rows),packed=vectorRows(rows);
     this.rowCount=keys.length;
     for(const cell of keys){
       if(include&&!include(cell))continue;
-      const v=rows![cell];
-      this.cells.set(cell,[v[0],v[1],v[2]]);
+      if(packed)this.cells.set(cell,packed.read(cell,[0,0,0])!);
+      else{
+        const v=rows![cell];
+        this.cells.set(cell,[v[0],v[1],v[2]]);
+      }
     }
   }
   get empty(){return this.cells.size===0;}

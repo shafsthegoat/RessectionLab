@@ -410,3 +410,25 @@ test('native liquid slab reuse matches full volume walks through fill, wall and 
     }
   }
 });
+
+test('worker liquid sees just the wet masks, including absent and full, after the wall is recycled',async()=>{
+  const {fluidRecord}=await import('./nativeFieldRows.ts');
+  const {prepareLiquid,liquidJob,resolveLiquid,installLiquid}=await import('./nativeLiquidJob.ts');
+  const {NativeFluidSlabs}=await import('./nativeWorld.ts');
+  const wall={keys:Int32Array.of(1,2,3,4),width:35,rows:4,data:new Uint32Array(140)};
+  wall.data.set([7,0,0xf0000001],35);wall.data[70]=WALL_FULL;
+  const fluid=fluidRecord(Int32Array.of(2,3,16),Float64Array.of(.125,.5,.723));
+  const input={shape,affine,wall,fluid,gravityRasUnit:[.3,.2,-1],inflowCells:[2]};
+  const reference=nativeFluidBodies(input,new NativeFluidSlabs());
+  const pending=prepareLiquid(input,new NativeFluidSlabs()),sync=prepareLiquid(input,new NativeFluidSlabs());
+  const job=structuredClone(liquidJob(pending));
+  assert.equal(job.wall.rows,2);
+  assert.equal(job.wall.width,3);
+  wall.data.fill(0);
+  installLiquid(pending,resolveLiquid(job,new NativeFluidSlabs()));
+  assert.deepEqual(pending,reference);
+  assert.deepEqual(sync,reference);
+  installLiquid(sync,[]);
+  assert.deepEqual(sync,reference);
+  assert.equal(liquidJob(pending),undefined);
+});

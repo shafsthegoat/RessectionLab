@@ -292,3 +292,20 @@ test('native film uniforms keep gravity, active rates, sealed and cleared sites,
   assert.ok(films.update([],[0,0,-1],1));
   assert.equal(u.filmCount.value,0);
 });
+
+test('dense thermal films send only affected rest blocks and include erasure',async()=>{
+  const {NativeFilmBlocks,rimBlock}=await import('./nativeFilmBlocks.ts');
+  const blocks=new NativeFilmBlocks(),rim={positions},remote={positions:positions.map(x=>x+80)};
+  const tiles=new Map([[5,remote]]);
+  const marks=[...Array(100)].map((_,i)=>({point:[.01*i,1,0],rate:0,stop:1,active:false}));
+  const input={spacing:1,points:Float64Array.from(marks.flatMap(m=>m.point))};
+  const initial=blocks.update(input,rim,tiles);
+  assert.deepEqual(initial.get(rimBlock),bleedingFilms(positions,marks,[0,0,-1]).clot);
+  assert.ok(initial.get(5).every(x=>x===0));
+  assert.equal(blocks.update(input,rim,tiles).size,0);
+  const next=blocks.update({...input,points:Float64Array.of(80,80,80)},rim,tiles);
+  assert.ok(next.get(rimBlock).every(x=>x===0));
+  assert.ok(next.get(5).some(x=>x>0));
+  tiles.delete(5);
+  assert.equal(blocks.update({...input,points:Float64Array.of(81,80,80)},rim,tiles).size,0);
+});

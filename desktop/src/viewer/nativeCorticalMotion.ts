@@ -1,3 +1,4 @@
+import {vectorRows,type VectorRows} from './nativeFieldRows.ts';
 import {Matrix3,Vector3} from 'three';
 import type {VertexAdjacency} from './incrementalVertexUpdate.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
@@ -130,9 +131,11 @@ export class NativeCorticalMotion {
   private retained:(cell:number)=>boolean;
   private readonly stencilAt=new Map<number,{value:Vector3;weights:number[];total:number}>();
   private rows:Record<string,readonly number[]>;
+  private packed?:VectorRows;
+  private readonly readRow:[number,number,number]=[0,0,0];
   constructor(shape:readonly number[],affine:readonly (readonly number[])[],rows:Record<string,readonly number[]>,
     retained:(cell:number)=>boolean){
-    this.shape=shape;this.rows=rows;this.retained=retained;
+    this.shape=shape;this.rows=rows;this.packed=vectorRows(rows);this.retained=retained;
     const [a,b,c]=affine;
     this.inverse=new Matrix3().set(a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2]).invert();
   }
@@ -141,11 +144,11 @@ export class NativeCorticalMotion {
   private readonly stencils:{value:Vector3;weights:number[];total:number}[]=[];
   update(rows:Record<string,readonly number[]>){
     this.pass=++nextPass;
-    this.rows=rows;
+    this.rows=rows;this.packed=vectorRows(rows);
     for(const {value,weights,total} of this.stencils){
       value.set(0,0,0);
       for(let i=0;i<weights.length;i+=2){
-        const d=rows[weights[i]];
+        const d=this.packed?this.packed.read(weights[i],this.readRow):rows[weights[i]];
         if(d){
           const w=weights[i+1];
           value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];
@@ -178,7 +181,7 @@ export class NativeCorticalMotion {
       if(!this.retained(cell))continue;
       const w=(i===x?2:1)*(j===y?2:1)*(k===z?2:1);
       total+=w;weights.push(cell,w);
-      const d=this.rows[cell];
+      const d=this.packed?this.packed.read(cell,this.readRow):this.rows[cell];
       if(d){value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];}
     }
     if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);

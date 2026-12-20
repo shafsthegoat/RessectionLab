@@ -200,9 +200,23 @@ Ray and inspection requests resolve CPU mirrors on demand, after a
 conservative displaced-bounds test where available.
 
 Wall spot and streak inputs fit in 32 vertex uniforms for small ordinary
-site lists. Larger lists, finite run lengths and partial stops retain the
-complete indexed CPU evaluation. The coat follows the same motion as
-its floor. Its coverage and shading still depend on the liquid surface.
+site lists. With more marks, [NativeFilmBlocks](nativeFilmBlocks.ts)
+keeps the stopped sites within reach of each rest block. The reply
+includes clot values only for new blocks or changed local sites. More
+than 32 active sites, finite run lengths and partial stops retain the
+complete indexed CPU evaluation. The coat follows its floor. The pose
+worker resolves [liquid levels](nativeLiquidJob.ts) in cell order and
+returns the wet face offsets, cells and corner motion for the coat.
+An early synchronous read resolves the same snapshot locally.
+[Fluid](nativeWorld.test.mjs) and [floor](wetFloorBounds.test.mjs)
+tests compare the two paths.
+
+The [probe broad phase](nativeRayBlocks.ts) groups consecutive triangle
+runs on the rest sheet. The worker builds bounds once. The renderer
+expands them by the maximum measured displacement on each reply and
+tests candidates in original order. Accepted surfaces use their own
+worker and the interpolation bound. Until bounds arrive, probes retain
+the full search. Picking uses the exact posed triangles in either case.
 Set `RESECTIONLAB_REFERENCE_PATHS=native-display-cpu,accepted-surface-cpu-pose`
 to compare with serial guard, patch, film, coat and accepted motion.
 [Guard and weld tests](nativeRim.test.mjs), [film tests](cavityWallFinish.test.mjs)

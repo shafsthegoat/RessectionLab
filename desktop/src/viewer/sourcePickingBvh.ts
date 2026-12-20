@@ -1,3 +1,4 @@
+import {runSize as probeRun} from './nativeRayBlocks.ts';
 import type {VertexAdjacency} from './incrementalVertexUpdate.ts';
 import * as THREE from 'three';
 import {acceleratedRaycast,MeshBVH} from 'three-mesh-bvh';
@@ -186,7 +187,12 @@ export class SourcePickingBvh {
 /** Native depth probes must query the displayed triangles, including surfaces posed too frequently
  * for an asynchronous BVH. Reject runs of faces only when the ray misses their entire local box.
  * Keep the original face order, side, normals, UVs, distance limits and clip filtering in Three. */
-const probeRun=96*3;
+const restBounds=new WeakMap<Geometry,{boxes:Float32Array;margin:number;version:number;index:Geometry['index']}>();
+export function bindProbeBounds(geometry:Geometry,boxes:Float32Array|undefined,margin:number){
+  if(!boxes){restBounds.delete(geometry);return;}
+  const version=(geometry.getAttribute('position') as THREE.BufferAttribute).version+(geometry.userData.nativePoseVersion??0);
+  restBounds.set(geometry,{boxes,margin,version,index:geometry.index});
+}
 interface ProbeBoxes {
   position:THREE.BufferAttribute;version:number;index:THREE.BufferAttribute|null;indexVersion?:number;
   positions:THREE.BufferAttribute['array'];indices?:THREE.BufferAttribute['array'];boxes:Float32Array;dirty?:Uint8Array;
@@ -198,6 +204,7 @@ const probeBoxes=new WeakMap<THREE.BufferGeometry,ProbeBoxes>();
  * its original faces. Mark the union across installs until the next ray.
  * A full write, skipped version or index edit still reboxes everything. */
 export function markSheetProbeEdits(geometry:Geometry,adjacency:VertexAdjacency,changed:readonly number[]){
+  if(restBounds.has(geometry))return;
   const prior=probeBoxes.get(geometry);
   if(!prior||!changed.length||!prior.index||prior.index!==geometry.index||prior.indexVersion!==prior.index.version||
     prior.indices!==prior.index.array||geometry.getAttribute('position')!==prior.position||prior.positions!==prior.position.array||
@@ -241,9 +248,9 @@ type Probe=(mesh:THREE.Mesh,hits:THREE.Intersection[])=>void;
 const activeProbe=new WeakMap<THREE.Raycaster,Probe>();
 /** `Ray.intersectsBox` on the run box at boxes[b..b+5] grown by 1e-5 (`Box3.expandByScalar`), in the same operations,
  * in locals: the Box3 and the call returning a point boxed a number per test (A12). */
-export function rayMeetsBox(ray:THREE.Ray,boxes:Float32Array,b:number){
-  const minX=boxes[b]+(-1e-5),minY=boxes[b+1]+(-1e-5),minZ=boxes[b+2]+(-1e-5);
-  const maxX=boxes[b+3]+1e-5,maxY=boxes[b+4]+1e-5,maxZ=boxes[b+5]+1e-5;
+export function rayMeetsBox(ray:THREE.Ray,boxes:Float32Array,b:number,pad=1e-5){
+  const minX=boxes[b]+(-pad),minY=boxes[b+1]+(-pad),minZ=boxes[b+2]+(-pad);
+  const maxX=boxes[b+3]+pad,maxY=boxes[b+4]+pad,maxZ=boxes[b+5]+pad;
   const {origin,direction}=ray;
   let tmin:number,tmax:number,tymin:number,tymax:number,tzmin:number,tzmax:number;
   const invdirx=1/direction.x,invdiry=1/direction.y,invdirz=1/direction.z;
@@ -276,7 +283,10 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     // Same broad phase as Mesh.raycast, before reading hundreds of
     // triangle runs on an off-axis vessel or fixed piece of skull.
     if(geometry.boundingSphere&&!raycaster.ray.intersectsSphere(sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld)))return;
-    const boxes=probeBounds(geometry,position,count);
+    const held=restBounds.get(geometry);
+    const fixed=held?.index===geometry.index&&held.version===position.version+(geometry.userData.nativePoseVersion??0);
+    const boxes=fixed?held.boxes:probeBounds(geometry,position,count);
+    const pad=fixed?held.margin+1e-5:1e-5;
     local.copy(raycaster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
     let first=-1;
     // As in cursor picking, restrict the synchronous query only. Restore the original draw range
@@ -284,7 +294,7 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     try{
       for(let b=0,i=0;b<=boxes.length;b+=6,i+=probeRun){
         if(b<boxes.length){
-          if(rayMeetsBox(local,boxes,b)){if(first<0)first=i;continue;}
+          if(rayMeetsBox(local,boxes,b,pad)){if(first<0)first=i;continue;}
         }
         if(first<0)continue;
         const lo=Math.max(first,start),hi=Math.min(i,count,start+limit);

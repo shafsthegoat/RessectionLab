@@ -432,6 +432,7 @@ export class WetFloorBuffer {
   private readonly probes=new WeakMap<THREE.BufferGeometry,FloorBlock>();
   private readonly wetBounds=new WeakMap<Record<string,number>,{shape:Point3;bounds:FloorBounds|undefined}>();
   private display:Float32Array=new Float32Array(0);
+  private adopted:Float32Array=new Float32Array(0);
   // Adjacent triangles usually hit the same few cells. A tag collision
   // falls through to the ledger. Only the dependency map survives a tile.
   private readonly probeKeys=new Int32Array(256);
@@ -521,6 +522,45 @@ export class WetFloorBuffer {
     }
     if(cell>=0){block.offsets.push(offset);block.cells.push(cell);}
     return cell;
+  }
+  /** Worker side. The immutable block keeps its probe vectors and
+   * dependency ledger. Send only the winning faces in source order and
+   * their displayed float32 corners for the cross-block seam reduction. */
+  sampleBlock(geometry:THREE.BufferGeometry,indices:Uint32Array,p:Float32Array,m:Float32Array,n:Float32Array,
+    wet:Record<string,number>,shape:Point3){
+    this.reset();
+    const block=this.tile(geometry,indices,p,m,4,n,wet,shape);
+    if(block)for(let k=0;k<indices.length;k+=3){
+      const a=indices[k],b=indices[k+1],c=indices[k+2];
+      if(a!==b&&b!==c&&a!==c)this.cell(block,k,3*a,3*b,3*c,shape[0],shape[1],shape[2],wet);
+    }
+    const held=this.probes.get(geometry);
+    if(!held?.sampled||!held.offsets.length)return;
+    const out=new Int32Array(11*held.offsets.length),values=new Float32Array(out.buffer);
+    for(let i=0;i<held.offsets.length;i++){
+      const k=held.offsets[i],at=11*i;
+      out[at]=k;out[at+1]=held.cells[i];
+      for(let j=0;j<3;j++)for(let a=0;a<3;a++)
+        values[at+2+3*j+a]=held.display[3*indices[k+j]+a];
+    }
+    return out;
+  }
+  /** Renderer side. Rejoin worker face offsets to the current immutable
+   * index and attribute slots. Leave positions on the GPU at rest. */
+  adoptBlock(geometry:THREE.BufferGeometry,rows:Int32Array){
+    this.first=this.count;
+    this.atlas=nativeTileAtlas(geometry);
+    this.lookup=this.atlas?geometry.getAttribute('nativeLookup'):undefined;
+    const indices=geometry.index!.array,p=geometry.getAttribute('position').array,n=geometry.getAttribute('ownerNormal').array;
+    const values=new Float32Array(rows.buffer,rows.byteOffset,rows.length);
+    if(this.adopted.length<p.length)this.adopted=new Float32Array(p.length);
+    this.display=this.adopted;
+    for(let at=0;at<rows.length;at+=11){
+      const k=rows[at];
+      for(let j=0;j<3;j++)for(let a=0;a<3;a++)
+        this.display[3*indices[k+j]+a]=values[at+2+3*j+a];
+      this.add(this.vertex(indices[k],p,n),this.vertex(indices[k+1],p,n),this.vertex(indices[k+2],p,n),rows[at+1]);
+    }
   }
   vertex(i:number,p:ArrayLike<number>,n:ArrayLike<number>){
     const old=this.slots[i];

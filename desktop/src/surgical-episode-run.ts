@@ -1,3 +1,4 @@
+import {prepareLiquid} from './viewer/nativeLiquidJob.ts';
 // One running persistent episode in the desktop (surgical-episode.ts holds the stream logic; docs-drafts/episode-bridge.md
 // "Message contract for the desktop owner"). It starts `surgicalEpisode` with the binary stream, sends goals and
 // acknowledgements as `episodeInput` without waiting for answers, applies POSE and FIELD frames as they arrive and
@@ -551,7 +552,8 @@ export class EpisodeRun {
     const inflow=wounds.filter(w=>!w.sealed&&w.flowMm3PerS>0).map(w=>cellAt(w.position,scene.shape,inverse)).filter(c=>c>=0);
     const wall=this.consumer.buffers.get(FIELD_MATERIAL_WALL);
     const fluid=(this.fieldsView.fluid??this.base.fluid) as Record<string,number>|undefined;
-    const record=nativeFluidBodies({shape:scene.shape,affine:scene.affine,gravityRasUnit:world?.gravityRasUnit??null,fluid,
+    const build=this.orderedUnits&&typeof Worker!=='undefined'?prepareLiquid:nativeFluidBodies;
+    const record=build({shape:scene.shape,affine:scene.affine,gravityRasUnit:world?.gravityRasUnit??null,fluid,
       species:this.fieldsView.fluidSpeciesV1 as NativeRows|undefined,inflowCells:inflow,subSamplesPerAxis:this.wallSubSamples,
       wall:wall&&wall.keys&&wall.data instanceof Uint32Array?{keys:wall.keys,data:wall.data,width:wall.width,rows:wall.rows}:undefined},this.fluidSlabs);
     this.fieldsView.fluidBodiesV2=record??undefined;

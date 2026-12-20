@@ -1477,3 +1477,29 @@ test('withdrawing an inserted tool that is not drawn is outside the view, even t
   // a drawn tool that is withdrawn is not hidden by this rule
   assert.notEqual(run(false).reason,hidden.reason);
 });
+
+test('ordered vectors and fluid keep immutable keyed columns through a later merge and release',async()=>{
+  const {vectorRows,fluidRows}=await import('../src/viewer/nativeFieldRows.ts');
+  const consumer=new EpisodeFieldConsumer();
+  const initial=(field,width,data)=>({field,op:0,width,revision:1,base:0,rows:2,keys:Int32Array.of(0,1234567),data:Float64Array.from(data)});
+  const records=[initial(4,3,[0,-0,1,2,3,4]),initial(5,1,[1,2])];
+  consumer.take({revision:1,base:0,records},true);
+  const a=episodeViewFields(consumer.buffers,[4,5]);
+  const old=vectorRows(a.deformation);
+  assert.equal(old.values,records[0].data);
+  assert.equal(fluidRows(a.fluid).values,records[1].data);
+  assert.equal(old.offset(1234567),3);
+  assert.equal(old.offset(1),-1);
+  assert.deepEqual(Object.keys(a.deformation),['0','1234567']);
+  assert.equal(Object.hasOwn(a.deformation,'0'),true);
+  const update=records.map(r=>({...r,revision:2,base:1,op:2,keys:Int32Array.of(8),deleted:Int32Array.of(1234567),
+    data:r.data.slice(0,r.width)}));
+  consumer.take({revision:2,base:1,records:update},true);
+  const b=episodeViewFields(consumer.buffers,[4,5],undefined,false,null,a.deformation);
+  consumer.release();
+  assert.deepEqual(a.deformation,{0:[0,-0,1],1234567:[2,3,4]});
+  assert.deepEqual(b.deformation,{0:[0,-0,1],8:[0,-0,1]});
+  assert.deepEqual(a.fluid,{0:1,1234567:2});
+  assert.deepEqual(b.fluid,{0:1,8:1});
+  assert.equal(vectorRows(b.deformation).changed(old),1);
+});

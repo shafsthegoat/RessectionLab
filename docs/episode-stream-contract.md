@@ -271,13 +271,19 @@ mask expires, its payload may become the decoder's one spare for the
 next KEYED merge. The memory meter includes its full capacity. The
 view holds an ordered array of decoded rows, sharing unchanged rows
 and keeping the same sparse worker edits. Late readers have no
-dependency on recycled words. The decoder also takes ownership of
-detached FULL deformation columns and can share unchanged triples
-between immutable views. For native families 8–15, ordered views share the
+dependency on recycled words. For native deformation and fluid (4 and 5)
+and families 8–15, ordered views share the
 detached FULL columns or the fresh columns produced by a KEYED merge.
 Readers may keep these snapshots across updates and release. They must
 never write to or transfer the arrays. Other views still copy the live
-columns. The [episode tests](../desktop/tests/surgical-episode.test.mjs)
+columns. [VectorRows](../desktop/src/viewer/nativeFieldRows.ts) keeps
+the numeric lookup for deformation while the ordered keys match. A
+legacy object read materializes only the requested triple. Worker jobs
+receive columns, since that object is a proxy. The
+[liquid job](../desktop/src/viewer/nativeLiquidJob.ts) copies the mask
+words for wet cells before the wall buffer can return to the decoder.
+The binary format and credit boundary are unchanged.
+The [episode tests](../desktop/tests/surgical-episode.test.mjs)
 check both lifetimes. [Storage measurements](rehearsal-performance.md#ordered-native-stream-storage-m2-december-15).
 
 For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.

@@ -339,3 +339,25 @@ test('accepted residuals share the sheet upload, track atlas growth and detach o
   assert.equal(residual(),.125);
   wall.dispose();shared.dispose();
 });
+
+test('accepted depth probes visit only intersecting runs and keep all original faces after motion',async()=>{
+  const {acceptedRayGeometry,acceptedRayRanges,bindAcceptedRayBlocks}=await import('./acceptedSurfaceMotion.ts');
+  const {nativeRayBlocks}=await import('./nativeRayBlocks.ts');
+  const points=[];
+  for(const x of [1,4,8,4])for(let i=0;i<96;i++)points.push([x,4,4],[x+1,4,4],[x,5,4]);
+  const source=geometry(points),owner=storage(Uint16Array),mask=storage(Uint8Array);
+  owner.fill(1);
+  const caster=new THREE.Raycaster(new THREE.Vector3(4.25,4.25,8),new THREE.Vector3(0,0,-1));
+  const compare=hits=>hits.map(hit=>[hit.faceIndex,hit.distance,hit.point.toArray()]);
+  let bound=false;
+  for(const z of [.1,.29,-.22,0]){
+    const v={...view({[id(4,4,4)]:[0,0,z]}),nativeWorldV1:{}};
+    applyAcceptedSurfaceMotion(source,new AcceptedSurfaceMotion(v,owner),mask,true,true,undefined,true);
+    if(!bound){bindAcceptedRayBlocks(source,nativeRayBlocks(source.getAttribute('position').array,null));bound=true;}
+    const all=[],runs=[],visit=(g,a)=>new THREE.Mesh(g).raycast(caster,a);
+    visit(acceptedRayGeometry(source),all);
+    assert.ok(acceptedRayRanges(source,caster.ray,g=>visit(g,runs)));
+    assert.equal(all.length,192);
+    assert.deepEqual(compare(runs),compare(all));
+  }
+});

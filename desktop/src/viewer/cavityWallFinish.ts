@@ -134,7 +134,7 @@ export function createResidentWallFilmScope() {
 }
 
 /** Reach of the round film terms (mm): the wet-density Gaussian (σ 1.2 mm) is below 2·10⁻⁴ of its peak. */
-const NEAR_MM = 5;
+export const NEAR_MM = 5;
 /** A streak runs at most five decay lengths downhill and is found within three half-widths laterally. */
 const STREAK_REACH_MM = OOZE_STREAK_LENGTH_MM * 5, LATERAL_MM = 3 * OOZE_STREAK_HALF_WIDTH_MM;
 const FILM_BUCKET_STRIDE = 4096, FILM_BUCKET_OFFSET = 2048;
@@ -597,16 +597,17 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
 /** Native wounds have no scenario pool cutoff. Evaluate the two existing film
  * terms at the same REST point as bleedingFilms, before interpolation. Large
  * site lists use the spatially indexed CPU implementation without truncation. */
-const siteLimit=32;
+export const siteLimit=32;
 export class NativeWallFilms {
   readonly uniforms={
     filmSites:{value:Array.from({length:siteLimit},()=>new THREE.Vector4())},
-    filmCount:{value:0},filmDown:{value:new THREE.Vector3()},filmAcross:{value:new THREE.Vector3()},
+    filmDense:{value:false},filmCount:{value:0},filmDown:{value:new THREE.Vector3()},filmAcross:{value:new THREE.Vector3()},
     filmSide:{value:new THREE.Vector3()},filmSpacing:{value:1},
   };
-  update(sites:OozeSite[],down:readonly number[],spacing:number){
+  update(sites:OozeSite[],down:readonly number[],spacing:number,dense=false){
     const u=this.uniforms;
-    if(sites.length>siteLimit||sites.some(s=>s.runMm!==undefined||(!s.active&&s.stop!==1))){
+    u.filmDense.value=dense;
+    if(sites.length>siteLimit||sites.some(s=>s.runMm!==undefined||(!s.active&&(STOP_MARK[s.stop??1]??1)!==1))){
       u.filmCount.value=-1;
       return false;
     }
@@ -626,6 +627,7 @@ export class NativeWallFilms {
   readonly shader=`
 uniform vec4 filmSites[${siteLimit}];
 uniform int filmCount;
+uniform bool filmDense;
 uniform float filmSpacing;
 uniform vec3 filmDown, filmSide, filmAcross;
 vec2 filmCell(vec3 p){
@@ -633,7 +635,7 @@ vec2 filmCell(vec3 p){
 }
 vec2 nativeFilms(vec3 p,vec2 baked){
   if(filmCount<0)return baked;
-  if(filmCount==0)return vec2(0.);
+  if(filmCount==0)return vec2(0.,filmDense?baked.y:0.);
   float coat=0.,dry=0.,blood=0.,clot=0.;
   for(int i=0;i<filmCount;i++){
     vec4 site=filmSites[i];
@@ -657,7 +659,7 @@ vec2 nativeFilms(vec3 p,vec2 baked){
     coat=max(coat,site.w*max(exp(-r2/${OOZE_SPOT_MM**2}),.8*streak));
   }
   float sheen=smoothstep(${f(.4*OOZE_SHEEN_DENSITY)},${f(2*OOZE_SHEEN_DENSITY)},blood);
-  return vec2(max(.4*sheen,coat*(1.-sheen)),max(dry,smoothstep(${f(.2*OOZE_SHEEN_DENSITY)},${f(OOZE_SHEEN_DENSITY)},clot)));
+  return vec2(max(.4*sheen,coat*(1.-sheen)),filmDense?baked.y:max(dry,smoothstep(${f(.2*OOZE_SHEEN_DENSITY)},${f(OOZE_SHEEN_DENSITY)},clot)));
 }
 `;
 }

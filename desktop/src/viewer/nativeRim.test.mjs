@@ -626,7 +626,15 @@ test('the native atlas returns donated storage after the last wall and patch are
   empty.material.dispose();
   assert.equal(atlas.bindings.size,0);
   assert.equal(atlas.slots.length+atlas.free.length,0);
+  let released=0;
+  sheet.material.addEventListener('dispose',()=>released++);
   atlas.dispose();
+  assert.equal(released,1,'a replacement with the same program key must bind its own atlas');
+  const next=new NativeDisplacement(sheet,shape);
+  const shader={uniforms:{},vertexShader:'void main() {}'};
+  sheet.material.onBeforeCompile(shader);
+  assert.equal(shader.uniforms.nativeField,next.uniform);
+  next.dispose();
   for(const m of [sheet,wall,patch])m.material.dispose();
   sheet.geometry.dispose();
 });

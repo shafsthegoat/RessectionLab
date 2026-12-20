@@ -99,3 +99,26 @@ test('non-Float32 owner normals retain the ordered probes',()=>{
   assert.equal(result.probes,1);
   assert.deepEqual(result.cells,[cell(center)]);
 });
+
+test('transferred wet corners retain the exact sampled floor across ties, motion, drying and reuse',async()=>{
+  const {BufferAttribute}=await import('three');
+  const tiles=[tile([8.95,8,8]),tile([28,9,9]),tile([10,8,8])];
+  for(const {geometry,positions,normals} of tiles){
+    geometry.setIndex(new BufferAttribute(indices,1));
+    geometry.setAttribute('position',new BufferAttribute(positions,3));
+    geometry.setAttribute('ownerNormal',new BufferAttribute(normals,3));
+  }
+  const worker=new WetFloorBuffer(),live=new WetFloorBuffer(),reference=new WetFloorBuffer(false);
+  for(const i of [0,0,1,2,3,0]){
+    const wet=i===3?{}:ledger([[8,8,8],1],[[9,8,8],i],[[27,9,9],.25]);
+    tiles[0].motion[0]=i*.8;
+    const expected=sample(reference,tiles,wet);
+    live.reset();
+    for(const {geometry,positions,motion,normals} of tiles){
+      const rows=worker.sampleBlock(geometry,indices,positions,motion,normals,wet,shape);
+      if(rows)live.adoptBlock(geometry,structuredClone(rows,{transfer:[rows.buffer]}));
+    }
+    assert.deepEqual(live.triangles,expected.triangles);
+    assert.deepEqual(live.cells.slice(0,live.triangles.length),expected.cells);
+  }
+});
