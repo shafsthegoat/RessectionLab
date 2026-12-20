@@ -2855,7 +2855,7 @@ struct Soft::Impl {
                     hex8::M3 f{1.,0.,0.,0.,1.,0.,0.,0.,1.};
                     for (int c=0; c<8; ++c) for (int i=0; i<3; ++i) for (int j=0; j<3; ++j)
                         f[3*i+j] += u[3*c+i]*grad[3*c+j];
-                    if (!(hex8::det3(f)>0.)) { rep.converged = false; return; }
+                    if (!(hex8::det3(f)>0.)) { if (sweep) ++rep.invalidTrials; rep.converged = false; return; }
                 }
             }
         }
@@ -3383,6 +3383,8 @@ struct Soft::Impl {
                    const std::vector<double>* candidate = nullptr) const {
         const auto sh = scene->shape();
         const double skin = .1; // mm, maximum permitted overlap
+        bool valid = true;
+        const auto assembled = R.contacts.size();
         const auto k = anatomy_stiffness(R);
         const auto origin = scene->to_ras({});
         const Vec3 basis[3] = {scene->to_ras({1.,0.,0.})-origin,scene->to_ras({0.,1.,0.})-origin,
@@ -3465,14 +3467,26 @@ struct Soft::Impl {
                         row.opposite = other;
                         if (candidate) {
                             const auto gap = row.gap+physics::dot(n,u+move)-opposite(R,row,*candidate);
-                            if (gap < -skin) return false;
+                            if (gap < -skin) {
+                                valid = false;
+                                // A hand or elastic recoil can drive the piece into a
+                                // plane outside the ballistic prediction. Add its row
+                                // and solve again, never double an existing penalty.
+                                const auto same = [&](const ContactRow& r) {
+                                    return r.source == source && r.opposite == other &&
+                                        !any_nonzero(r.rest-rest) && !any_nonzero(r.normal-n) &&
+                                        std::fabs(r.gap-row.gap)<1e-9;
+                                };
+                                if (std::none_of(R.contacts.begin(),R.contacts.begin()+assembled,same))
+                                    R.contacts.push_back(row);
+                            }
                         } else R.contacts.push_back(row);
                         break;
                     }
                 }
             }
         }
-        return true;
+        return valid;
     }
 
     void anatomy_rows(Region& R, const MaterialGrid& grid, double dt) {
@@ -3545,8 +3559,17 @@ struct Soft::Impl {
             R.anatomyPenetrationMm = R.anatomyForceN = 0.;
         }
         free_rows(R,grid,dt,gravity);
-        R.anatomyRows = int(R.contacts.size()-external);
-        step(R,dt,params,gravity,false,0.,nullptr,nullptr,false,&grid);
+        int extraRounds = 0, extraIterations = 0;
+        for (;;) {
+            const auto count = R.contacts.size();
+            R.anatomyRows = int(count-external);
+            step(R,dt,params,gravity,false,0.,nullptr,nullptr,false,&grid);
+            if (R.contacts.size() == count) break;
+            extraRounds += R.report.rounds;
+            extraIterations += R.report.totalIterations;
+        }
+        R.report.rounds += extraRounds;
+        R.report.totalIterations += extraIterations;
         if (R.report.converged) {
             finish_anatomy(R,external);
             return;
@@ -3931,6 +3954,17 @@ const std::vector<double>& Soft::density(int region) const { return region_at(im
 
 bool Soft::has_mobile(int region) const {
     return freeSoft_ && !region_at(impl_->regions,region).mobile.empty();
+}
+
+int Soft::mobile_component(int region, Vec3 rest) const {
+    const auto& R = region_at(impl_->regions,region);
+    const auto e = impl_->embed(R,rest);
+    if (e.piece < 0 || !R.free_piece(R.pieces[e.piece])) return -1;
+    return R.component[R.pieces[e.piece].nodes[0]];
+}
+
+int Soft::mobile_contact(int region, std::size_t row) const {
+    return mobile_component(region,region_at(impl_->regions,region).contacts.at(row).rest);
 }
 
 bool Soft::resolves(int region, std::int64_t samples) const {

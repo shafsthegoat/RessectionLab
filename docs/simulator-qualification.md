@@ -793,7 +793,7 @@ body fails even if it falls the right distance.
 | c. Standing | ρgL²/(2E) within 0.37%, reaction within 1% of mg | PASS, 0.01305459 vs 0.01305461 mm, 0.002610916 vs 0.002610922 N |
 | d. Flat punch | 0.05–0.2 mm, within 5% of attached response and both refinements | PASS, 37.135 / 76.887 / 156.405 mN, ≤0.184% from attached, ≤0.042% in time and ≤0.0011% in space |
 | e. Last bridge | tension ≤1% after one tick | PASS, 0.000979096 N to 0 N in 25 ms |
-| f. Lift | weight within 1%, elongation within 0.34%, slip and tear reported | FAIL before grip changes, 44.90 mN vs 0.653 mN, 0.007386 vs 0.007343 mm, slip and tear PASS |
+| f. Lift | weight within 1%, elongation within 0.34%, slip and tear reported | PASS, 4.972 mm lift, 0.652731 mN, 0.00734527 vs 0.00734322 mm, both release reasons |
 | g. Supported soft pair | both compress, excess reaction within 1% of mg, overlap ≤0.1 mm | PASS in one region, 0.652731 vs 0.652731 mN, 0.000131 mm |
 | h. State | identical restore and 1/2/4/6 worker bytes, pause, resume, reset and eight recording digests | PASS on the fixture and earlier archive, recordings pending |
 | i. Work | no resting solve, moving rounds plus CG iterations ≤3 times the attached press at 64 elements | PASS, press 18, flight 13 vs attached 14, rest 0 |
@@ -819,6 +819,22 @@ uses the existing penalty, with paired shape functions in one PCG for
 two components in the same soft region. Sliding uses the attachment
 coefficient (ASSUMED 0.5, tested at 0 and 0.5). The sampled sweep is
 also evaluated on the solved motion before advancing the state.
+A newly struck plane outside the prediction adds a row and retries
+the solve. Other rejected trials bisect the time interval. Exhausting
+six subdivisions reports failure, with no guarantee of completing
+that interval. This remains a qualification limit.
+
+The first lift read 44.90 mN. The springs and the jaw surfaces were
+pushing against each other. Free-piece jaw travel now stops at the
+measured patch width plus the two tip radii, and grip load includes
+the same hand’s pressure on that component. Extraction respects the
+same material bonds as detachment and still requires full exit. The
+64 mm³ lift refused extraction inside, then took exactly 4096 samples
+when the bottom reached 20.468 mm (exterior at 16 mm). A material
+cut in flight left two 32 mm³ children on the same ballistic path.
+A 4 mm blade through a separate 6 × 2 × 2 mm free coupon left two
+components of 704 and 754 samples with 78 removed, all ticks converged.
+These are synthetic fixtures.
 
 #### Released instruments and coupled impact (P3b)
 

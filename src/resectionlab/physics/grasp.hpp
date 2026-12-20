@@ -73,6 +73,9 @@ public:
     void exchanged(World&, int slot);
     void prepare_carry(World&, double dt);
     void prepare_contact(World&, double dt);
+    // P3c. Limit jaw travel on captured free material before contact assembles
+    // its rows. Grip load includes the same hand's pressure on that component.
+    bool seat_jaws(World&, int slot);
     const auto& placed() const { return placed_; }
     const PlacedTool* attached(int slot) const;
     std::uint64_t tears() const { return tears_; }

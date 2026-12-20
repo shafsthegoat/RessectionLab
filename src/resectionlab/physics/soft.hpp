@@ -315,6 +315,9 @@ public:
     const SoftRegionInput& region_input(int region) const;
     bool free_soft() const { return freeSoft_; }
     bool has_mobile(int region) const;
+    // Connected component of a retained sample or a tool row. -1 for supported material.
+    int mobile_component(int region, Vec3 rest) const;
+    int mobile_contact(int region, std::size_t row) const;
     bool resolves(int region, std::int64_t samples) const;
     void retain(int region, const MaterialGrid&, const std::vector<std::int64_t>& cells);
     const SoftParameters& parameters() const { return params_; }

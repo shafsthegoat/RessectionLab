@@ -1286,7 +1286,7 @@ def test_contact_history_is_per_tick_and_does_not_change_the_solve():
 
 # Free deformable pieces (P3c). Tests deliberately opt in before constructing the world.
 def p3c_world(monkeypatch, size=(4, 4, 4), *, floor=None, gap=0, gravity=(0., 0., -G), h=1, rate=40.,
-              bridge=False, jaws=None, tear=0., workers=1, permute=False, spacing=1., attached=False):
+              bridge=False, jaws=None, tear=0., workers=1, permute=False, spacing=1., attached=False, marker=False):
     """Block [0,size] mm. Bone floor, same-material pedestal or air. Optional neck to the scene boundary."""
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FREE_SOFT', '2')
     x, y, z = size
@@ -1295,6 +1295,8 @@ def p3c_world(monkeypatch, size=(4, 4, 4), *, floor=None, gap=0, gravity=(0., 0.
     labels[4:x+4, 4:y+4, k:k+z] = 1
     if bridge:
         labels[4:x+4, 4:y+4, k+z:] = 1
+    if marker:
+        labels[0, 0, k+z-1] = 2  # exterior extends to the original top
     if floor == 'bone':
         labels[:, :, 7] = 2
     elif floor == 'soft':
@@ -1540,3 +1542,84 @@ def test_p3c_floor_friction(monkeypatch):
         if not mu:
             assert v[:, 0].mean() == pytest.approx(50., rel=.01)
     assert positions[0] > 1. and abs(positions[1]) < .01
+
+
+def test_p3c_carry_and_extract(monkeypatch):
+    """2×2×16 mm. No removal until the bottom clears z=16 mm, then exactly 64 mm³ (4096 samples), once."""
+    import test_physics_grasp as tg
+    import test_physics_contact as tc
+
+    w, _ = p3c_world(monkeypatch, (2, 2, 16), floor='bone', marker=True, jaws=tg.jaws())
+    for _ in range(12):
+        w.tick()
+    tg.goal(w, 'activate', parameters={'jawOpeningMm': 4.})
+    tc.place(w, 'right', (1., 1., 15.5))
+    w.tick()
+    tg.goal(w, 'grasp')
+    assert tg.grasp(w)['holding'] and not tg.grasp(w)['body']
+    assert tg.goal(w, 'extract')['outcomes'][0]['reasonCode'] == 'INSIDE_EXTERIOR'
+    assert not w.grasp.extracted and w.grid.removed_sub_samples == 0
+    tc.move(w, 'right', (1., 1., 36.), speed=12.)
+    for _ in range(90):
+        w.tick()
+        assert tg.grasp(w)['holding'] and w.soft.report('brain')['converged']
+    x, u, _ = _p3c_nodes(w)
+    bottom = (x + u)[:, 2].min()
+    assert bottom > 16.
+    out = tg.goal(w, 'extract')['outcomes'][0]
+    print('P3c carry bottom mm, extracted', bottom, w.grasp.extracted)
+    assert out['status'] == 'accepted' and out['effect'] == 'extract' and not tg.grasp(w)['holding']
+    assert (out['removedSubSamples'], out['removedCells']) == (4096, 64)
+    assert w.grasp.extracted == {1: 4096} and w.soft.report('brain')['pieces'] == 0
+    snap = w.snapshot()
+    w.restore(snap)
+    w.tick()
+    assert w.grasp.extracted == {1: 4096} and w.grid.removed_sub_samples == 4096
+
+
+def test_p3c_recut_in_flight(monkeypatch):
+    """Two 32 mm³ children after a 2 mm kerf. Both inherit the parent's motion, gt and gt²/2 within 1% at 75 ms."""
+    w, _ = p3c_world(monkeypatch, (6, 4, 4), bridge=True)
+    _p3c_cut(w, 4.)
+    w.tick()
+    assert len(_p3c_nodes(w)[0]) == 96*8
+    old = w.grid.removed_sub_samples
+    # Journal a second cut in material coordinates while the parent is already 3 mm below its start.
+    w.grid.clear_solid(dict(kind='box', centre=[3., 2., 2.], half=[1., 3., 3.], axes=AXES), None)
+    for _ in range(2):
+        w.tick()
+    x, u, v = _p3c_nodes(w)
+    assert w.grid.removed_sub_samples - old == 32*64
+    assert w.soft.report('brain')['unconvergedTicks'] == 0
+    for child in (x[:, 0] <= 2., x[:, 0] >= 4.):
+        assert child.sum() == 32*8
+        assert u[child, 2].mean() == pytest.approx(-500*G*.075**2, rel=.01)
+        assert v[child, 2].mean() == pytest.approx(-75*G, rel=.01)
+
+
+def test_p3c_blade_through_free_coupon(monkeypatch):
+    """4 mm blade through a free 6×2×2 mm coupon. Exactly two resolved components, volume balance to one sample."""
+    from scipy.ndimage import label
+    import test_physics_cutting as cut
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FREE_SOFT', '2')
+    scene = cut.coupon_scene(dict(cuttingToughnessNPerMm=.01, wedgeResistanceMPa=0., densityKgPerM3=RHO),
+                             size=(6, 2, 2), tools=[cut.blade(edge=4., radius=.2)],
+                             soft=dict(regions=[dict(name='brain', labels=[1], youngPa=[1.e5],
+                                                     poissonRatio=.3, cellsPerElement=1)]))
+    w = native.World(scene, cut.hands(right=('blade', (3., 1., 2.6), cut.ACROSS)))
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.soft.declare('brain', (3., 1., .5), (8., 8., 8.))
+    w.tick()
+    assert len(_p3c_nodes(w)[0]) == 24*8
+    cut.move(w, 'right', (3., 1., -1.), speed=4., q=cut.ACROSS)
+    for _ in range(36):
+        w.tick()
+        assert w.soft.report('brain')['converged']
+    occupied = cut.occupancy(w, (12, 8, 10), (3, 3, 5), (9, 5, 7))
+    components, n = label(occupied)
+    children = np.bincount(components.ravel())[1:]
+    print('P3c blade retained, removed samples', children, w.grid.removed_sub_samples)
+    assert n == 2 and min(children) >= 64
+    assert sum(children) + w.grid.removed_sub_samples == 24*64
+    assert not _detached(w) and len(_p3c_nodes(w)[0]) >= 2*8

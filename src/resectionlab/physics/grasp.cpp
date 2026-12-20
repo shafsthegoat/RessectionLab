@@ -98,6 +98,13 @@ Vec3 body_origin(const RigidBody& b, const MaterialGrid& grid) {
     return (1./count)*source - (1./volume)*centred;
 }
 
+void set_aperture(Hand& hand, double aperture) {
+    auto it = std::lower_bound(hand.parameters.begin(), hand.parameters.end(), "jawOpeningMm",
+        [](const auto& x, const char* key) { return x.first < key; });
+    if (it != hand.parameters.end() && it->first == "jawOpeningMm") it->second = aperture;
+    else hand.parameters.insert(it, {"jawOpeningMm", aperture});
+}
+
 Outcome* control(World& world, int slot) {
     auto& out = world.pending().outcomes;
     for (auto it = out.rbegin(); it != out.rend(); ++it)
@@ -225,6 +232,18 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     g.thickness = hi-lo+ds;
     if (aperture > g.thickness || lo > .5*ds || hi < -.5*ds) return "NO_MATERIAL_BETWEEN_JAWS";
     if (g.body) rigid.set_gripped(g.body, true);
+    else if (const auto* soft = world.find<Soft>(); soft && soft->free_soft()) {
+        // Aperture drives jaw centre lines. Stop their inside faces at the
+        // measured patch, without exceeding the sweep that captured it.
+        const auto slope = dot(jaws[1]->b1-jaws[0]->b1,axis);
+        if (slope>0. && std::all_of(g.points.begin(),g.points.end(),[&](const auto& point) {
+            return point.region >= 0 && soft->mobile_component(point.region,grid.sample_centre(point.cell,point.sub)) >= 0;
+        })) {
+            const auto base = dot(jaws[1]->b0-jaws[0]->b0,axis);
+            g.thickness = std::clamp((g.thickness+jaws[0]->radius+jaws[1]->radius-base)/slope,aperture,opened);
+            set_aperture(world.hands().hand[slot],g.thickness);
+        }
+    }
     grips_[slot] = std::move(g);
     return {};
 }
@@ -263,6 +282,29 @@ void Grasp::prepare_carry(World& world, double dt) {
         constrain(world,slot,dt);
         carried_[slot] = grips_[slot].body;
     }
+}
+
+bool Grasp::seat_jaws(World& world, int slot) {
+    const auto* o = control(world,slot);
+    auto& h = world.hands().hand[slot];
+    if (!o || !h.inserted || (o->operation != "grasp" && o->operation != "apply")) return false;
+    const auto* entry = scene_.instrument(h.instrument);
+    if (o->operation == "apply" && (!entry || entry->effect != "grasp")) return false;
+    const auto opening = h.aperture(world.tool_shape(slot));
+    if (opening >= previous_[slot]) return false;
+    const auto& g = grips_[slot];
+    const auto& soft = *world.find<Soft>();
+    if (!g.holding()) {
+        for (int r=0; r<int(soft.region_count()); ++r) if (soft.has_mobile(r)) {
+            close(world,slot,previous_[slot]);
+            break;
+        }
+    } else if (g.kind == "jaw" && !g.body && !g.points.empty()) {
+        const auto& p = g.points.front();
+        if (p.region >= 0 && soft.mobile_component(p.region,world.find<MaterialGrid>()->sample_centre(p.cell,p.sub)) >= 0)
+            set_aperture(h,g.thickness);
+    }
+    return opening != h.aperture(world.tool_shape(slot));
 }
 
 void Grasp::constrain(World& world, int slot, double dt) {
@@ -309,12 +351,7 @@ bool Grasp::pick_up(World& world, int slot) {
         h.inserted = true;
         h.position = p.pose.position;
         h.quaternion = p.pose.quaternion;
-        if (world.tool_shape(slot).maxAperture > 0.) {
-            auto it = std::lower_bound(h.parameters.begin(), h.parameters.end(), "jawOpeningMm",
-                [](const auto& x, const char* key) { return x.first < key; });
-            if (it != h.parameters.end() && it->first == "jawOpeningMm") it->second = p.aperture;
-            else h.parameters.insert(it, {"jawOpeningMm", p.aperture});
-        }
+        if (world.tool_shape(slot).maxAperture > 0.) set_aperture(h, p.aperture);
         return true;
     }
     return false;
@@ -436,8 +473,10 @@ std::string Grasp::extract(World& world, int slot, Outcome& outcome) {
             if (!(bits & bit)) pending.emplace_back(cell, sub);
             bits |= bit;
         };
+        bool mobile = soft->has_mobile(region);
         for (const auto& p : g.points) {
             if (p.region != region || grid.owner(p.cell) || !grid.occupied(p.cell, p.sub)) return "STILL_ATTACHED";
+            mobile = mobile && soft->mobile_component(region,grid.sample_centre(p.cell,p.sub)) >= 0;
             visit(p.cell, p.sub);
         }
         for (std::size_t i = 0; i < pending.size(); ++i) {
@@ -449,7 +488,16 @@ std::string Grasp::extract(World& world, int slot, Outcome& outcome) {
             for (int axis = 0; axis < 3; ++axis) for (int sign : {-1,1}) {
                 auto c = cell;
                 int s = sub;
-                if (neighbour(grid, scene, c, s, axis, sign)) visit(c, s);
+                if (!neighbour(grid, scene, c, s, axis, sign)) continue;
+                // Reuse the detachment bond rule. A floor touching the piece in
+                // its reference configuration is not part of the lifted sample.
+                if (mobile && !std::binary_search(in.labels.begin(),in.labels.end(),grid.label(c))) {
+                    if (!soft->tie_released(region,cell) &&
+                        std::binary_search(in.tiedLabels.begin(),in.tiedLabels.end(),grid.label(c)))
+                        return "STILL_ATTACHED";
+                    continue;
+                }
+                visit(c,s);
             }
         }
         for (const auto& p : grips_[1-slot].points)
@@ -834,6 +882,22 @@ void Grasp::after_families(World& world, double) {
             for (const auto& f : soft->report(r).holds) {
                 if (f.id > spring(slot, 0) || f.id < spring(slot, g.points.size()-1)) continue;
                 if ((-1-f.id)%2 == slot) g.reaction = g.reaction - f.force;
+            }
+            if (g.kind == "jaw" && contact && soft->has_mobile(r)) {
+                // Internal squeeze cancels in the net grip load. Do not count a
+                // shaft touching the bed, a parked tool or the opposite hand.
+                std::set<int> held;
+                const auto* grid = world.find<MaterialGrid>();
+                for (const auto& p : g.points) if (p.region == r) {
+                    const int c = soft->mobile_component(r,grid->sample_centre(p.cell,p.sub));
+                    if (c >= 0) held.insert(c);
+                }
+                const auto& sources = contact->row_sources(r);
+                const auto& forces = soft->report(r).contactForces;
+                for (std::size_t i=0; i<std::min(sources.size(),forces.size()); ++i)
+                    if (sources[i].slot == slot && !sources[i].placedId && forces[i] > 0. &&
+                        held.count(soft->mobile_contact(r,i)))
+                        g.reaction = g.reaction - forces[i]*sources[i].normal;
             }
             if (in.tensileTearStrain > 0.) for (const auto& e : soft->strains(r)) {
                 if (!elements.count(e.gid)) continue;
