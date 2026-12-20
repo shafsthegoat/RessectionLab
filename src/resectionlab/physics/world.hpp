@@ -93,7 +93,7 @@ public:
     std::string snapshot() const;
     // START-UP (S4): every family's ``prime`` in tick order (the clock does not advance).
     void prime() { for (auto& family : families_) family->prime(*this); }
-    void restore(const std::string& bytes);   // all or nothing: a refused archive leaves the world as it was
+    void restore(const std::string& bytes, std::uint32_t omittedRigid = 0);   // all or nothing: a refused archive leaves the world as it was
     std::string digest() const { return physics::digest(snapshot()); }
 
     const Scene& scene() const { return *scene_; }
@@ -125,7 +125,7 @@ public:
     }
 
 private:
-    void load(const std::string& bytes);
+    void load(const std::string& bytes, std::uint32_t omittedRigid);
 
     std::shared_ptr<const Scene> scene_;
     Clock clock_;

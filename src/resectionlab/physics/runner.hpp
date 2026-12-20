@@ -115,6 +115,7 @@ public:
     // ``prime`` (S4 START-UP): the world's first activation and settle run here, before the baseline is taken and
     // before the first paced tick (``prime_ms`` reports their wall time), so tick 1 is an ordinary tick.
     Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false, bool prime = true);
+    std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
     double prime_ms() const { return primeMs_; }
     ~Runner();
     Runner(const Runner&) = delete;
@@ -176,6 +177,7 @@ private:
     std::unique_ptr<World> world_;
     const bool real_time_;
     double rate_ = DEFAULT_RATE_HZ;   // constant: a restore refuses another rate
+    std::uint32_t bodySoftRevision_ = 1;
     double primeMs_ = 0.;
     std::string baseline_;
 

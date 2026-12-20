@@ -104,6 +104,7 @@ def test_started_carries_every_key_the_python_episode_sends_but_the_material_wal
     assert set(native_started) - set(py_started) == {'engine', 'nativeBuild', 'nativeWorld', 'preparationMs',
                                                        'continuesWorld', 'keptStart', 'startTimings'}
     world = native_started['nativeWorld']
+    assert world['bodySoftRevision'] == 1
     assert world['schema'] == 'resectionlab.native-world-display.v1' and 'rigidBodies' in world['fields']
     assert world['gravityRasUnit'] is None or abs(np.linalg.norm(world['gravityRasUnit']) - 1) < 1e-12
     assert native_started['engine'] == 'native' and native_started['nativeBuild']['binarySha256']
@@ -207,7 +208,10 @@ def test_an_apply_with_no_tissue_physics_is_an_honest_no_effect_not_a_silent_one
     assert rows[0]['removedSubSamples'] == 0 and rows[0]['removedCells'] == 0
 
 
-def test_a_later_episode_of_the_same_practice_continues_the_world_and_a_reset_starts_fresh(thermal):
+@pytest.mark.parametrize('initial', [1, 2])
+def test_a_later_episode_of_the_same_practice_continues_the_world_and_a_reset_starts_fresh(thermal, monkeypatch, initial):
+    from resectionlab import physics_episode
+    monkeypatch.setenv(physics_episode.BODY_SOFT_ENV, str(initial))
     open_session, child = thermal
     session, identity = open_session('s')
     reply = child(session, steppingRevision=3, worldClockHz=40, retainBaseline=True)
@@ -220,8 +224,11 @@ def test_a_later_episode_of_the_same_practice_continues_the_world_and_a_reset_st
     assert out['summary']['continuedWorld'] is False
     # Leaving the Sandbox ends the episode; the next one of the same practice episode continues where the hands were,
     # and the committed Python endpoint is the one it started from.
+    monkeypatch.setenv(physics_episode.BODY_SOFT_ENV, '1')
     again, thread2, events2, out2 = run_native(session, identity, reply, episode='native-2')
-    assert next(e for e in events2 if e['kind'] == 'started')['continuesWorld'] is True
+    resumed = next(e for e in events2 if e['kind'] == 'started')
+    assert resumed['continuesWorld'] is True
+    assert resumed['nativeWorld']['bodySoftRevision'] == initial
     assert again._runner.frame()['hands'][1]['position'][0] == 11. and again._runner.frame()['worldTicks'] >= 1
     again.post('stopEpisode')
     thread2.join(30)
@@ -230,7 +237,9 @@ def test_a_later_episode_of_the_same_practice_continues_the_world_and_a_reset_st
     after = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
                     expectedEpisodeId=reply['branchId'], practiceHistory='selected')
     third, thread3, events3, out3 = run_native(session, identity, after, episode='native-3')
-    assert next(e for e in events3 if e['kind'] == 'started')['continuesWorld'] is False
+    fresh = next(e for e in events3 if e['kind'] == 'started')
+    assert fresh['continuesWorld'] is False
+    assert fresh['nativeWorld']['bodySoftRevision'] == 1
     assert third._runner.frame()['hands'][1]['position'] == start_hands[1]['position']
     third.post('stopEpisode')
     thread3.join(30)

@@ -7,10 +7,14 @@
 // tip offset for display and fluid, with the same capsules and flat cylinders as Contact. Additive
 // masses (overlapping parts, composite handles and bore fill ASSUMED), friction .4 and e=0 assumed.
 // See docs/simulator-qualification.md, Released instruments and coupled impact.
-// The pre-release empty Rigid section was optional. Omission means archive 4.
+// Empty Rigid sections were optional. Contact 7 identifies Rigid 7.
+// For earlier starts see World::load and the terminal recording section.
 // New worlds name their revision even before their first detachment or release.
 //
-// SOFT (P3b, archive 6). The swept body asks Contact for an immediate
+// SOFT (archive 8, bodySoftRevision). 1 is one-way contact with retained
+// anatomy (the default). Free bodies do not activate or load Hex8. 2 is
+// experimental, and implicit in archives 6 and 7 only. Under revision 2
+// the swept body asks Contact for an immediate
 // install. Active material supplies unilateral rows, not a second fixed
 // collider. The default linear Hex8 solve eliminates a six-DOF mass block
 // per body per region. Apply solved normal and Coulomb impulses before
@@ -22,7 +26,8 @@
 // spring. Against backing anatomy the tool stops at impact, and continued
 // command loads the spring to its cap. A placed tool is static. A tool never
 // collides with the body that hand grips. Older archives keep the stationary
-// end-pose obstacle. A tool is in
+// end-pose obstacle. Archive 8, one-way: admit tool motion before tissue
+// rows and limit edge motion before removing material. A tool is in
 // contact within 1e-6 mm (the anatomy's skin stays 1e-8 mm), and any static obstacle (anatomy, plane, tool) within
 // 1e-7 s of conservative advance (a body rotating against it no longer shrinks its steps without end). A body taking more than 64 impulses from static
 // obstacles in one collision pass is brought to rest against them for the rest of the tick (S4), and position projections
@@ -102,6 +107,9 @@ public:
     explicit Rigid(World& world);
     std::string name() const override { return "rigid"; }
     std::uint32_t version() const override { return revision_; }
+    std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
+    bool coupled() const { return bodySoftRevision_ == 2; }
+    void set_body_soft_revision(std::uint32_t revision);
     std::string let_go(int slot);
     void before_hands(World&, double) override;
     void cover(std::vector<Capsule>&, double dt) const;
@@ -112,8 +120,12 @@ public:
     bool loaded_by_soft(std::uint32_t id) const { return loaded_.count(id) != 0; }
     void save(Writer& w) const override;
     std::uint32_t omitted_state(Writer& w) const override;
+    std::string legacy_start(std::uint32_t version) const;
     void load(Reader&, std::uint32_t) override;
     void after_hands(World&, double dt) override;
+    // One-way bodies resolve once, between the hand's stiff sweep and the tissue rows.
+    bool admit_tools(World&, double dt);
+    Pose edge_limit(int slot, Pose command) const;
     void publish(World&, Publication&, std::uint64_t revision, bool full) override;
 
     void set_substep(double seconds);
@@ -157,19 +169,32 @@ public:
     }
 
 private:
-    std::uint32_t revision_ = 7;
+    std::uint32_t revision_ = 8, bodySoftRevision_ = 1;
     std::set<std::uint32_t> loaded_;
     Vec3 softLoad_;
     double softOverlap_ = 0.;
     std::vector<std::pair<std::uint32_t,Vec3>> checks_;
     struct Origin { std::string instrument; Pose pose; };
     std::array<Origin, 2> previous_, start_;  // start_ is local to this tick
-    struct GridCache {
+    bool advanced_ = false, allPairs_ = false;
+    struct Neighbours {
+        Capsule origin;
+        bool valid = false;
+        std::vector<std::size_t> cells;
+    };
+    // Within a tick only. Keys in tool order for this same pair of assemblies.
+    std::map<std::pair<std::uint32_t,std::size_t>, std::vector<Neighbours>> toolNeighbours_;
+    struct GridCover {
         bool valid = false;
         std::uint64_t revision = 0;
         std::array<std::int64_t,3> lo{}, hi{};
         std::vector<std::pair<std::array<std::int64_t,3>,std::array<std::int64_t,3>>> cover;
         RigidBody body;
+        std::vector<Neighbours> neighbours;
+    };
+    struct GridCache : GridCover {
+        std::vector<GridCover> recent;
+        std::size_t replace = 0;
     };
     std::map<std::uint32_t, GridCache> anatomy_;   // derived, never archived
     std::vector<RigidBody> tools_;                  // this tick's tool obstacles (derived from the hands, never archived)

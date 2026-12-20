@@ -277,7 +277,7 @@ def _stats(values):
             'max': max(values) if values else None, 'mean': sum(values) / len(values) if values else None}
 
 
-def archive_sections(data):
+def archive_sections(data, *, versions=None):
     """The sections of a physics world archive (world.hpp): {name: sha256 of the section's bytes}, families by name.
 
     Lets a replay compare family by family, so a family the recording did not have (an optional family still in its
@@ -307,6 +307,8 @@ def archive_sections(data):
     count, at = u64(body), body + 8
     for _ in range(count):
         name, start, stop = section(at)
+        if versions is not None:
+            versions[name] = struct.unpack_from('<I', data, start - 12)[0]
         out['family:' + name] = hashlib.sha256(data[start:stop]).hexdigest()
         at = stop
     return out
@@ -456,10 +458,17 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         raise SystemExit(f'scene digest {scene.digest} differs from the recorded {meta["sceneDigest"]}')
     baseline = (recording / 'baseline.bin').read_bytes()
     rate = float(meta['rateHz'])
+    # Before empty Rigid was explicit, Contact 6 accompanied three
+    # different laws. The final section can disambiguate a recorded start.
+    versions = {}
+    archive_sections((recording / 'final.bin').read_bytes(), versions=versions)
+    omitted_rigid = versions.get('rigid', 0)
+    if omitted_rigid not in (4, 5, 6, 7):
+        omitted_rigid = 0
 
     def fresh(snapshot):
         world = native.World(scene, meta['hands'], rate)
-        world.restore(snapshot)
+        world.restore(snapshot, omitted_rigid=omitted_rigid)
         if world.soft is not None:
             world.soft.set_parameters({'workers': int(workers), 'permuteTasks': bool(permute)})
         return world
@@ -487,7 +496,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             elif name == 'cancelGoal':
                 world.cancel_goal(command['slot'], seq, command.get('reason', ''))
             elif name == 'reset':
-                world.restore(baseline)
+                world.restore(baseline, omitted_rigid=omitted_rigid)
                 full = True
             elif name == 'stop':
                 stopped = True

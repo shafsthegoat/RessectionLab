@@ -124,11 +124,11 @@ struct HandContact {
 class Contact : public Family {
     friend class Rigid;
 public:
-    static constexpr std::uint32_t VERSION = 7;  // 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 8;  // 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
+    std::uint32_t version() const override { return unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
@@ -223,14 +223,15 @@ private:
                     const std::vector<ToolSolid>* other, double allowed, double allowedTool) const;
     Pose sweep(const ToolShape& shape, double aperture, const Pose& from, const Pose& target,
                const std::vector<Sample>& stiff, const std::vector<ToolSolid>* other, HandContact& c,
-               std::int64_t* substeps, bool* stopped) const;
+               std::int64_t* substeps, bool* stopped, bool unloading) const;
     void follow(World& world);
     void soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows, std::vector<RowSource>& sources,
                    HandContact& c, const std::vector<ToolSolid>& solids, PlaneSet* planes, std::uint64_t ownerKey) const;
     PlaneSet* planes_for(std::uint64_t owner, int region);
 
     std::shared_ptr<const Scene> scene_;
-    bool factorSolver_ = false, recover_ = true, bodyReaction_ = true;
+    bool factorSolver_ = false, recover_ = true, bodyReaction_ = true, unloadOnly_ = true;
+    std::array<bool,2> unloading_{};  // current tick only
     ContactParameters params_;
     std::array<HandContact, 2> hands_;
     bool boxDeclared_ = false;        // state: the box this family declared

@@ -343,6 +343,16 @@ def _rebuild_reset():
     return 'episode-rebuild-reset' in os.environ.get('RESECTIONLAB_REFERENCE_PATHS', '').replace(' ', '').split(',')
 
 
+BODY_SOFT_ENV = 'RESECTIONLAB_NATIVE_BODY_SOFT'
+
+
+def _body_soft_revision():
+    value = os.environ.get(BODY_SOFT_ENV, '1')
+    if value not in ('1', '2'):
+        raise ValueError(f'{BODY_SOFT_ENV} must be 1 or 2')
+    return int(value)
+
+
 def _edited_start(native, scene, hands, rate, owned=None):
     """The baseline the Runner restores before retaining its own Reset snapshot (None: the built world as it is).
 
@@ -353,12 +363,14 @@ def _edited_start(native, scene, hands, rate, owned=None):
     edits = json.loads(os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'))
     if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
         raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids and scripted setups')
-    if not edits and not owned:
+    body_soft = _body_soft_revision()
+    if not edits and not owned and body_soft == 1:
         return None, 0
     world = native.World(scene, hands, rate)
+    world.rigid.set_body_soft_revision(body_soft)
     if world.grid is None:
         if not edits:
-            return None, 0
+            return world.snapshot(), 0
         raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
     for body, cells in (owned or {}).items():
         for cell in cells:
@@ -746,7 +758,7 @@ class NativeEpisodeRunner:
         # S5: the scene and the settled baseline of this committed start, kept by the session (see the module notes).
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
-                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'))
+                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision())
         kept = None if _rebuild_reset() else starts.get(identity)
         if kept is not None and kept['key'] != start_key:
             kept = None
@@ -810,6 +822,7 @@ class NativeEpisodeRunner:
                 kept = None
                 baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine))
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
+            started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             timings['runnerMs'] = (self.clock() - started_wall) * 1e3
             if snapshot is None and kept is None and not _rebuild_reset():
                 starts[identity] = {'key': start_key, 'scene': scene, 'hands': hands, 'inputs': inputs,

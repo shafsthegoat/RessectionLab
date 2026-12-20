@@ -230,6 +230,8 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   const unavailable=!c.episodeAvailable
     ?'Live manipulation needs the binary state stream, which this build does not provide.'
     :view.steppingModelV1?.revision!==3?'This prepared start does not declare the persistent episode, so the Sandbox cannot run it.':null;
+  const freeContact=view.nativeWorldV1?.bodySoftRevision;
+  const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2?'Experimental tissue loading.':null;
   const stale=view.episodeDisplay?.stale??[];
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
@@ -238,7 +240,8 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     {world&&<WorldSwitch world={world} working={working}/>}
     <div className="sandbox-top">
     <p role="status" className="sandbox-status"><strong>{status.text}</strong>{status.clock&&<> · {status.clock}</>}
-      <span className="surgical-note sandbox-model"> · Research model · uncalibrated</span></p>
+      <span className="surgical-note sandbox-model"> · Research model · uncalibrated</span>
+      {sandbox.native&&releaseNote&&<> · {releaseNote}</>}</p>
     {unavailable&&<p role="alert" className="surgical-warning">{unavailable}</p>}
     <SandboxFault c={c} onLeave={onLeave} onRestartEngine={onRestartEngine}/>
     <div className="sandbox-actions">
@@ -291,7 +294,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
           <div className="sandbox-hand-actions">
             {sandbox.native&&<button type="button" aria-label={`Let go with ${handName(slot).toLowerCase()}`}
               disabled={!shown.instrument||!running||working||sandbox.pausing||changing||!operate}
-              title="Let go of the instrument. Press L while moving to throw it."
+              title={['Let go of the instrument. Press L while moving to throw it.',releaseNote].filter(Boolean).join(' ')}
               onClick={()=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot});focusPad();}}>Let go<kbd>L</kbd></button>}
             <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!shown.inserted||!running||working||sandbox.pausing||changing}
               title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}

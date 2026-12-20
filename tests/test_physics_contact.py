@@ -1053,3 +1053,51 @@ def test_sphere_force_moment_and_independent_point_edge_overlap(solver):
     expected = radius - np.sqrt((delta * delta).sum(axis=1).min())
     assert expected > 0.
     assert w.soft_penetration_mm() == pytest.approx(expected, abs=1e-12, rel=0.)
+
+
+def test_unloading_an_edge_while_steering_reports_no_force_in_free_flight():
+    """At 40 Hz, 10 mm/s steering adds 0.25 mm to a 0.05 mm recovery step. No lag or load in air."""
+    def plate(lab, m):
+        lab.fill(0)
+        lab[m:m+10, m:m+10, m:m+4] = 2
+    scene = scene_of((20, 12, 8), tools=[dict(id='probe', toolShape=sphere(1.))], shape_labels=plate)
+    w = native.World(scene, hands(right=('probe', (9.5, 5., 5.))))
+    w.tick()
+    move(w, 'right', (9.5, 5., 1.), speed=10.)
+    for _ in range(18):
+        w.tick()
+    c = w.contact.hand('right')
+    assert c['stiff'] and np.linalg.norm(c['offsetMm']) > 2.
+    last = np.array(c['position'])
+    w.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=[10., 0., 0.]))
+    free = 0
+    for _ in range(120):
+        w.tick()
+        c = w.contact.hand('right')
+        step = np.linalg.norm(c['position']-last)
+        assert step <= .30+1e-8
+        last = np.array(c['position'])
+        if not c['contact']:
+            np.testing.assert_array_equal(c['offsetMm'], 0.)
+            np.testing.assert_array_equal(c['forceN'], 0.)
+            if free:
+                assert step == pytest.approx(.25, abs=1e-8)
+            free += 1
+            if free == 8:
+                break
+    assert free == 8
+
+
+def test_contact_archives_reject_invalid_law_and_surface():
+    import struct
+    w, _ = bone_world(rate=40)
+    baseline = w.snapshot()
+    offset = baseline.index(struct.pack('<Q', 7) + b'contact') + 8 + len(b'contact')
+    for revision in (6, 7, 8):
+        for law, surface in ((0, 1), (5, 1), (1, 3), (4, 2)):
+            data = bytearray(baseline)
+            struct.pack_into('<I', data, offset, revision)
+            struct.pack_into('<II', data, offset+13, law, surface)
+            with pytest.raises(ValueError, match='contact law revision'):
+                w.restore(bytes(data))
+            assert w.snapshot() == baseline

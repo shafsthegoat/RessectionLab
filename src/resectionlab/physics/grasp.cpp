@@ -118,10 +118,11 @@ void finish(Hand& hand, Outcome& outcome, const std::string& reason) {
 }  // namespace
 
 void Grasp::before_hands(World& world, double) {
+    carried_ = {};
     for (int slot : {LEFT, RIGHT}) previous_[slot] = world.hands().hand[slot].aperture(world.tool_shape(slot));
 }
 
-std::string Grasp::close(World& world, int slot, double previous) {
+std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnly) {
     const auto& h = world.hands().hand[slot];
     const auto& shape = world.tool_shape(slot);
     const auto& grid = *world.find<MaterialGrid>();
@@ -215,6 +216,7 @@ std::string Grasp::close(World& world, int slot, double previous) {
         g.relative = {local(pose, body.pose.position), qmul(inverse(unit(pose.quaternion)), body.pose.quaternion)};
         break;
     }
+    if (!g.body && bodiesOnly) return "NO_MATERIAL_BETWEEN_JAWS";
     if (!g.body) for (const auto& sample : candidates(world, centre, reach))
         if (between(sample.position)) add(sample);
     if (g.points.empty()) return "NO_MATERIAL_BETWEEN_JAWS";
@@ -242,6 +244,25 @@ void Grasp::release(World& world, int slot, const std::string& reason, const cha
     g.kind.clear();
     g.reason = reason;
     if (reason.empty()) g = {};
+}
+
+// When a free body can stop a hand, the one-way rigid step runs before
+// the tissue rows. Give it the carried bodies' targets at that same time.
+void Grasp::prepare_carry(World& world, double dt) {
+    for (int slot : {LEFT, RIGHT}) {
+        const auto& hand = world.hands().hand[slot];
+        const auto* o = control(world,slot);
+        // The swept jaw gap captures the shank before collision with
+        // the closed jaws. Tissue grips wait for the admitted pose.
+        if (!grips_[slot].holding() && o && (o->operation == "grasp" ||
+            hand.aperture(world.tool_shape(slot)) < previous_[slot]))
+            close(world,slot,previous_[slot],true);
+        if (!grips_[slot].body) continue;
+        if ((o && o->operation == "release") || !hand.inserted ||
+            hand.aperture(world.tool_shape(slot)) > grips_[slot].thickness) continue;
+        constrain(world,slot,dt);
+        carried_[slot] = grips_[slot].body;
+    }
 }
 
 void Grasp::constrain(World& world, int slot, double dt) {
@@ -313,6 +334,7 @@ void Grasp::exchanged(World& world, int slot) {
     auto& h = world.hands().hand[slot];
     release(world, slot, {}, "INSTRUMENT_CHANGED");
     for (auto& p : placed_) if (p.attached && p.owner == slot) {
+        world.pending().holdEnds.push_back({slot_name(slot), "placed", p.instrument, "INSTRUMENT_CHANGED"});
         p.attached = false;
         h.inserted = false;
     }
@@ -347,12 +369,12 @@ void Grasp::prepare_contact(World& world, double dt) {
         if (o && o->operation == "release") {
             if (it->attached) h.inserted = h.active = false;
             world.pending().holdEnds.push_back({slot_name(slot), "placed", it->instrument,
-                                                o->operation == "release" ? "RELEASED" : "PICKED_UP"});
+                                                "RELEASED"});
             placed_.erase(it);
         } else if (o && (o->operation == "move" || o->operation == "place" || o->operation == "withdraw" ||
                          o->operation == "grasp" || (o->operation == "apply" && o->movedMm > 0.))) {
             world.pending().holdEnds.push_back({slot_name(slot), "placed", it->instrument,
-                                                o->operation == "release" ? "RELEASED" : "PICKED_UP"});
+                                                o->operation == "withdraw" ? "WITHDRAWN" : "PICKED_UP"});
             placed_.erase(it);
         } else {
             h.position = it->pose.position;
@@ -777,7 +799,7 @@ void Grasp::after_hands(World& world, double dt) {
             if (!g.clamp) release(world, slot, "NO_CLAMP_FORCE");
         }
         if (g.holding()) {
-            constrain(world, slot, dt);
+            if (!g.body || carried_[slot] != g.body) constrain(world, slot, dt);
             if (grasp) finish(h, *o, {});
         }
     }

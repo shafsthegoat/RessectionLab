@@ -712,6 +712,39 @@ the spatial refinement gate. The scalp strength fails the material gate.
 
 #### Released instruments and coupled impact (P3b)
 
+**P3b2, December 20.** New worlds use `bodySoftRevision=1` (one-way
+support by retained anatomy). The unchanged prepared drop slept after
+0.1 s with 1.67e-12 mm depth. Cut cube, entry cube and fleck fell 1, 1
+and 3 mm. The prepared CUSA press differed from the full solve by at
+most 9.36e-7 and 4.51e-8 relative for contact 1 and 4 (limit 1e-6).
+The new [edge test](../tests/test_physics_contact.py) recovered within
+0.30 mm per tick under continued steering, then travelled 0.25 mm per
+tick with zero force. A backed sphere stopped the second tip short of
+the soft block and stopped a blade before it removed any material.
+Both 400-tick grasps survived. Comparing the instrument neighbourhood
+cache with the original scan gave equal snapshots throughout three
+18-tick drops at the recorded app poses, including a restore.
+
+Hidden 120 s mixed runs at 1440 × 900 without release (same harness,
+different gesture timing) gave 39.992 ticks/s, p95 17.96 ms, worst active
+10 s 39.6 ticks/s on revision 1 and 39.986, 21.53 ms, 39.3 on the
+`b7a1894e` export. Load 4.75 to 5.00 and 4.74 to 6.93 respectively,
+swap 911 MiB throughout, neither backlog growing.
+
+With three releases, 1440 × 900 and 1050 × 720 held 40.008 and 39.999
+ticks/s overall without growing backlog. The 39.6 ticks/s window gate
+still **FAILS**. Worst 10 s 18.7 (fluid exchange) and 38.6 (first cut
+after Reset). Tick p95 35.86 and 25.80 ms. Load 7.80 to 12.64 and 10.86
+to 8.34, swap 911 to 911 and 911 to 903 MiB. The released pair and
+loaded hold were visible. Black cut margins remain. On a separate
+4,563-tick replay, caching recent grid queries and nearby shape pairs
+preserved the final bytes. The most expensive 400 ticks with a released
+instrument took 6.16 s of compute, down from 12.59 s (load 7 to 8).
+
+The coupled block tests declare revision 2 explicitly. The six earlier
+failures and timings below describe that experimental law, selected on
+fresh Sandbox starts by `RESECTIONLAB_NATIVE_BODY_SOFT=2`.
+
 Frozen separately from A–E in [rigid](../tests/test_physics_rigid.py) and
 [gravity](../tests/test_physics_gravity.py) (`-k p3b`). Parts are additive
 solid envelopes. Alloy assignment, hollow and composite envelopes, overlap,
@@ -737,7 +770,9 @@ at 8000 kg/m³ elsewhere. Instrument masses have not been measured.
 | Two 120 s mixed windows | 40 Hz, p95 ≤25 ms | FAIL. 6.24 and 6.08 Hz, p95 311 and 317 ms. Both include three accepted releases, cutting and a retained retractor. |
 
 The mixed checks count active time in the first 120 wall seconds, excluding
-Reset. The 1440 × 900 driver drained a tool change until 155.5 s and the
+Reset. Both runs reset after the initial pair of releases at 2.93–2.95 s.
+Thus those two bodies were absent during the slow cuts and holds. The
+third releases occurred at 108.1 and 119.0 s. The 1440 × 900 driver drained a tool change until 155.5 s and the
 1050 × 720 driver ended at 120.1 s. Worst active ten seconds gave 1.7
 and 3.1 ticks/s despite 41.8 and 52.2 completed frames/s. Load 10.88
 to 7.74 and 6.77 to 7.50, swap 919 MiB throughout. Both runs have

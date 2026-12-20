@@ -1151,6 +1151,7 @@ def _p3b_block(h, rate, *, gravity=0., slope=0., friction=0.):
                               prony=[], cellsPerElement=h, slidingLabels=[], tensileTearStrain=0.)])
     scene = native.Scene(labels, affine, [dict(id=1, material='soft_tissue')], [], MATERIAL, soft, [slope, 0., -gravity])
     w = native.World(scene, rate_hz=rate)
+    w.rigid.set_body_soft_revision(2)  # the coupled law under qualification
     w.contact.set_parameters(dict(autoRegion=False))
     w.soft.set_parameters(dict(maxElements=20000))
     w.soft.declare('brain', [16, 16, 15.875], [8]*3)

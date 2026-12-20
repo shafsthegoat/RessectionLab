@@ -153,6 +153,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
         world_->prime();
         primeMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
+    bodySoftRevision_ = world_->find<Rigid>()->body_soft_revision();
     baseline_ = world_->snapshot();
     ring_.assign(TICK_MS_RING, 0.);
     start_ = anchor_ = clock::now();

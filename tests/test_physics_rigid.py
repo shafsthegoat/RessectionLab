@@ -911,4 +911,119 @@ def test_p3b_missing_rigid_section_restores_the_original_law_even_after_a_new_sn
         w.restore(current)
         assert w.snapshot() == current
         sphere(w, 7, position=[0, 0, 8], velocity=[1, 0, 0], mass=.02)
-        assert b'rigid'+struct.pack('<I', 7) in w.snapshot()
+        section = w.snapshot().index(b'rigid') + len(b'rigid')
+        version, size, law = struct.unpack_from('<IQI', w.snapshot(), section)
+        assert (version, law) == (8, 1) and size > 4
+
+
+def test_body_soft_law_is_declared_once_and_follows_restore():
+    """Restoring either law must replace the current one, including before the first release."""
+    w = world()
+    assert w.rigid.body_soft_revision == 1
+    plain = w.snapshot()
+    with pytest.raises(ValueError, match='bodySoftRevision'):
+        w.rigid.set_body_soft_revision(0)
+    w.rigid.set_body_soft_revision(2)
+    coupled = w.snapshot()
+    assert plain != coupled
+    for data, value in ((plain, 1), (coupled, 2)):
+        w.restore(data)
+        assert w.rigid.body_soft_revision == value and w.snapshot() == data
+        w.tick()
+        with pytest.raises(ValueError, match='bodySoftRevision'):
+            w.rigid.set_body_soft_revision(1)
+
+
+def test_rigid_seven_is_still_coupled_and_keeps_its_exact_archive():
+    """Old 7 has no law tag. Restore on top of a new one-way world and preserve its bytes."""
+    import struct
+    w = world()
+    old = bytearray(w.snapshot())
+    outer = old.index(b'families') + len(b'families') + 4
+    section = old.index(b'rigid') + len(b'rigid')
+    for offset in (outer, section+4):
+        length, = struct.unpack_from('<Q', old, offset)
+        struct.pack_into('<Q', old, offset, length-4)
+    struct.pack_into('<I', old, section, 7)
+    del old[section+12:section+16]
+    w.restore(bytes(old))
+    assert w.rigid.body_soft_revision == 2 and w.snapshot() == old
+
+
+def test_blocked_tool_stops_before_soft_rows_are_made():
+    """Two tips. A backed sphere stops one at x=-.95 mm, leaving the other clear of the block."""
+    from test_physics_contact import scene_of, hands, move
+    tool = _probe(length=0.)
+    parts = tool['toolShape']['parts']
+    parts.append(dict(parts[0], a0=[0., 9., 0.], b0=[0., 9., 0.]))
+    tool['toolShape']['distalCount'] = 2
+    scene = scene_of((12, 12, 12), tools=[tool])
+    w = native.World(scene, hands(right=('probe', (-1., 6., 6.))))
+    sphere(w, 7, position=[1.05, -3., 6.], mass=.02)
+    w.rigid.plane(8, [2.05, -3., 6.], [-1., 0., 0.])
+    w.tick()
+    move(w, 'right', (4., 6., 6.))
+    for _ in range(8):
+        w.tick()
+        h = w.contact.hand('right')
+        assert h['position'][0] == pytest.approx(-.95, abs=1e-5)
+        assert np.linalg.norm(h['softForceN']) < 1e-10
+        assert w.soft.report('brain')['maxDisplacementMm'] < 1e-9
+
+
+@pytest.mark.parametrize('revision', [5, 6, 7])
+def test_p3b_transitional_omitted_rigid_section_uses_recorded_revision(revision):
+    """Contact 7 identifies Rigid 7. Earlier omitted starts need the terminal section's version."""
+    import struct
+    from test_physics_contact import bone_world
+    w = bone_world()[0] if revision == 7 else world()
+    raw = bytearray(w.snapshot())
+    if revision == 7:
+        struct.pack_into('<I', raw, raw.index(b'contact') + len(b'contact'), 7)
+    length_at = raw.index(b'families') + len(b'families') + 4
+    size, count = struct.unpack_from('<QQ', raw, length_at)
+    section = raw.index(b'rigid')-8
+    removed = 8+len(b'rigid')+12+struct.unpack_from('<Q', raw, section+8+len(b'rigid')+4)[0]
+    del raw[section:section+removed]
+    struct.pack_into('<QQ', raw, length_at, size-removed, count-1)
+    w.restore(bytes(raw), omitted_rigid=revision if revision != 7 else 0)
+    assert w.rigid.body_soft_revision == (2 if revision >= 6 else 1)
+    assert w.snapshot() == raw
+    sphere(w, 21, position=[0., 0., 80.])
+    assert b'rigid'+struct.pack('<I', revision) in w.snapshot()
+
+
+def test_release_anatomy_neighbours_preserve_every_impact_and_restore(monkeypatch):
+    """Exact archive equality to the full pair scan on every tick, cold cache at impact."""
+    monkeypatch.setenv("RESECTIONLAB_REFERENCE_PATHS", "rigid-instrument-pairs")
+    a, _, _ = _drop_world([5., 5., 100.], [0., 0., -G], floor=True)
+    monkeypatch.setenv("RESECTIONLAB_REFERENCE_PATHS", "")
+    b, _, _ = _drop_world([5., 5., 100.], [0., 0., -G], floor=True)
+    for w in (a, b):
+        _let_go(w)
+    for tick in range(20):
+        a.tick()
+        if tick in (3, 4, 5):
+            b.restore(b.snapshot())
+        b.tick()
+        assert a.snapshot() == b.snapshot(), tick
+
+
+def test_backed_body_blocks_the_blade_before_any_irreversible_cut():
+    """The same stroke that cuts the coupon must leave it whole behind a stop 0.875 mm above it."""
+    from test_physics_cutting import blade, coupon_scene, hands, move
+    scene = coupon_scene(dict(cuttingToughnessNPerMm=.1, wedgeResistanceMPa=0.), tools=[blade()])
+    for backed in (False, True):
+        w = native.World(scene, hands(right=('blade', (5., 5., 3.))))
+        if backed:
+            sphere(w, 7, radius=.25, position=[5., 5., 2.375], mass=.02)
+            w.rigid.plane(8, [5., 5., 2.125], [0., 0., 1.])
+        w.tick()
+        move(w, 'right', (5., 5., 1.), speed=10.)
+        removed = 0
+        for _ in range(12):
+            w.tick()
+            removed += w.cutting.hand('right')['removedSubSamples']
+            if backed:
+                assert w.contact.hand('right')['position'][2] >= 2.875-1e-6
+        assert (removed > 0) == (not backed)

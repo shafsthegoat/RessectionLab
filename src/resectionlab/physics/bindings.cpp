@@ -1010,11 +1010,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
             }
             return py::bytes(bytes);
         })
-        .def("restore", [](World& w, py::bytes data) {
+        .def("restore", [](World& w, py::bytes data, std::uint32_t omittedRigid) {
             std::string bytes = data;
             py::gil_scoped_release release;
-            w.restore(bytes);
-        })
+            w.restore(bytes, omittedRigid);
+        }, py::arg("data"), py::arg("omitted_rigid") = 0)
         .def("digest", [](const World& w) {
             py::gil_scoped_release release;
             return w.digest();
@@ -1037,6 +1037,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
             return py::make_tuple(props.mass, xyz(props.centre), tensor);
         });
         py::class_<Rigid>(m, "Rigid")
+            .def_property_readonly("body_soft_revision", &Rigid::body_soft_revision)
+            .def("set_body_soft_revision", &Rigid::set_body_soft_revision)
             .def("instruments", [](const Rigid& r) {
                 py::dict instruments;
                 for (const auto& [id, b] : r.bodies()) if (!b.instrument.empty())
@@ -2199,6 +2201,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
              py::arg("real_time") = true, py::arg("snapshot") = py::none(), py::arg("measure_latency") = false,
              py::arg("prime") = true)
         .def_property_readonly("prime_ms", &Runner::prime_ms)
+        .def_property_readonly("body_soft_revision", &Runner::body_soft_revision)
         .def("take_timings", &Runner::take_timings)
         .def("post", [](Runner& r, py::handle command) {
             Command c = parse_command(command);

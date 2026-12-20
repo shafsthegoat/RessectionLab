@@ -633,10 +633,11 @@ def test_stroke_places_at_target_and_exchange_before_snapshot_is_persistent():
     w.set_goal(dict(kind='exchange', slot='right', instrument='pair'))
     snap = w.snapshot()
     assert not w.grasp.placed()[0]['attached']
-    w.tick()
+    assert w.tick()['holdEnds'] == [dict(slot='right', hold='placed', instrument='blade',
+                                         reason='INSTRUMENT_CHANGED')]
     expected = w.digest()
     w.restore(snap)
-    w.tick()
+    assert not w.tick()['holdEnds']
     assert w.digest() == expected
     assert np.linalg.norm(w.grasp.placed()[0]['reactionN']) > 0
     goal(w, 'release')

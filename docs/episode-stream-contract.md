@@ -71,7 +71,10 @@ Native POSE sets held (8) for jaw, placed and suction holds. Jaw also sets grip 
 A native `holdEnded` event (version 1) carries `slot`, `hold`, `instrument`, `reason`
 and the delivering frame's `revision`. It needs no goal. A slow reader gets
 every ending in order, including an exchange while paused. A placed tool
-left with its arm still holds until released or picked up.
+left with its arm still holds until released or picked up. Exchange
+ends the hand's attachment with `INSTRUMENT_CHANGED`. Withdrawal reports
+`WITHDRAWN`, pickup by motion reports `PICKED_UP` and release reports
+`RELEASED`. A restore clears pending reports.
 
 ### Input effect evidence
 
@@ -517,6 +520,17 @@ sampled motion. The first and last actual centres and orientations of the
 last tick determine release velocity. Placement starts at rest. An empty
 hand can exchange, and a second release reports `EMPTY_HAND`. Its instrument
 id is the empty string. A successful input reports `toolStateChanged`.
+
+The started event's `nativeWorld.bodySoftRevision` reports the runner's
+actual baseline, including a resumed world. Revision 1 collides with the
+retained material without loading soft tissue. Revision 2 loads and
+activates tissue and is experimental. Rigid archive 8 stores this value
+even in an empty world. Versions 6 and 7 imply 2. Older archives imply 1.
+A fresh Sandbox selects 1 unless `RESECTIONLAB_NATIVE_BODY_SOFT=2`.
+For a transitional recording with no initial Rigid section, Contact 7
+identifies Rigid 7. Contact 6 ran with Rigid 4, 5 and 6. Replay reads
+the terminal section for those starts. A raw ambiguous start without
+that evidence uses 4 unless restored with an explicit `omitted_rigid`.
 
 Native FIELD 16 `releasedInstrumentsV1` is keyed by rigid body id. Each
 float64 row holds the zero-based index in the start's

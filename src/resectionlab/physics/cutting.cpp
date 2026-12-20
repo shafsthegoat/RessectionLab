@@ -11,6 +11,7 @@
 
 #include "contact.hpp"
 #include "grasp.hpp"
+#include "rigid.hpp"
 #include "soft.hpp"
 #include "tools.hpp"
 
@@ -1508,9 +1509,23 @@ void Cutting::edges(World& world) {
     const double t0 = now_ms();
     if (!world.find<MaterialGrid>()) return;
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& hand = world.hands().hand[slot];
+        const auto requested = hand.pose();
+        const auto* rigid = world.find<Rigid>();
+        const auto* entry = hand.inserted ? scene_->instrument(hand.instrument) : nullptr;
+        if (rigid && !rigid->bodies().empty() && entry &&
+            (number(entry->numbers,"bluntSeparation",0.) || number(entry->numbers,"rotaryRevision",0.) ||
+             std::any_of(entry->shape.parts.begin(),entry->shape.parts.end(),
+                         [](const auto& p){return tool_flag(p.form) == ToolFlag::SharpEdge;}))) {
+            const auto admitted = rigid->edge_limit(slot,requested);
+            hand.position = admitted.position;
+            hand.quaternion = admitted.quaternion;
+        }
         sharp_edges(world, slot);
         if (revision_ >= 7) blunt_edges(world, slot);
         rotary(world, slot);
+        hand.position = requested.position;
+        hand.quaternion = requested.quaternion;
     }
     timing_.edgeMs += now_ms() - t0;
     timing_.ms += now_ms() - t0;

@@ -154,7 +154,7 @@ std::string World::snapshot() const {
     return w.take();
 }
 
-void World::load(const std::string& bytes) {
+void World::load(const std::string& bytes, std::uint32_t omittedRigid) {
     Reader r(bytes);
     char magic[sizeof MAGIC];
     r.raw(magic, sizeof magic);
@@ -182,9 +182,28 @@ void World::load(const std::string& bytes) {
             const auto version = r.begin(family->name());
             family->load(r, version);
             r.end();
+            // A named section is authoritative, including an explicitly
+            // empty 7 restored after an older recording omitted that family.
+            if (omittedVersion_[i] > 4) if (auto* rigid = dynamic_cast<Rigid*>(family.get())) {
+                initial_[i] = rigid->legacy_start(4);
+                omittedVersion_[i] = 4;
+            }
             ++read;
         } else if (omittedVersion_[i]) {
-            // Written before the family existed, or while it was in its registration state.
+            // Before Rigid 8, empty families could be omitted. Contact 7
+            // uniquely identifies Rigid 7. Contact 6 spanned 4, 5 and 6:
+            // a recording can supply the version in its terminal archive.
+            if (auto* rigid = dynamic_cast<Rigid*>(family.get())) {
+                const auto* contact = find<Contact>();
+                const auto v = contact ? contact->version() : 0;
+                const auto revision = v == 7 ? 7u : (v == 6 || !v) && omittedRigid ? omittedRigid : 4u;
+                if ((v == 6 && revision > 6) || (v == 7 && omittedRigid && omittedRigid != 7))
+                    throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: incompatible omitted rigid version");
+                if (omittedVersion_[i] != revision) {
+                    initial_[i] = rigid->legacy_start(revision);
+                    omittedVersion_[i] = revision;
+                }
+            }
             Reader initial(initial_[i]);
             family->load(initial, omittedVersion_[i]);
             if (!initial.done()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: " + family->name());
@@ -197,12 +216,14 @@ void World::load(const std::string& bytes) {
     if (!r.done()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: trailing bytes");
 }
 
-void World::restore(const std::string& bytes) {
+void World::restore(const std::string& bytes, std::uint32_t omittedRigid) {
     const std::string previous = snapshot();
+    const auto* rigid = find<Rigid>();
+    const auto prior = rigid && rigid->version() <= 7 ? rigid->version() : 0;
     try {
-        load(bytes);
+        load(bytes, omittedRigid);
     } catch (...) {
-        load(previous);
+        load(previous, prior);
         throw;
     }
     pending_ = HandsOutput();

@@ -71,6 +71,7 @@ public:
     const auto& extracted() const { return extracted_; }
     void let_go(World&, int slot);
     void exchanged(World&, int slot);
+    void prepare_carry(World&, double dt);
     void prepare_contact(World&, double dt);
     const auto& placed() const { return placed_; }
     const PlacedTool* attached(int slot) const;
@@ -85,7 +86,7 @@ private:
     void close_devices(World&);
     bool deploy(World&, int slot, Outcome&);
     void release(World&, int slot, const std::string& reason, const char* ending = "RELEASED");
-    std::string close(World&, int slot, double previous);
+    std::string close(World&, int slot, double previous, bool bodiesOnly = false);
     void suction(World&, int slot);
     void constrain(World&, int slot, double dt);
     bool pick_up(World&, int slot);
@@ -94,6 +95,7 @@ private:
     std::uint64_t tears_ = 0, nextId_ = 1;
     std::vector<PlacedTool> placed_;
     std::map<std::uint16_t, std::uint64_t> extracted_;  // sub-samples by label
+    std::array<std::uint32_t, 2> carried_{};
     std::array<double, 2> previous_{};  // scratch for this tick only
 };
 

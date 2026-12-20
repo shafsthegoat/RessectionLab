@@ -342,13 +342,16 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
+    unloadOnly_ = version >= 8;
     bodyReaction_ = version >= 7;
     recover_ = version >= 6;
     factorSolver_ = recover_ ? r.boolean() : version == 5;
     if (version == 5 && r.u32() != 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact solver");
     p.lawRevision = version >= 3 ? r.u32() : 1;
     if (version >= 4) p.surfaceRevision = r.u32();
-    if ((version == 3 && (p.lawRevision < 2 || p.lawRevision > 3)) ||
+    if (p.lawRevision < 1 || p.lawRevision > 4 ||
+        (p.surfaceRevision != 1 && (p.lawRevision != 4 || p.surfaceRevision != 3)) ||
+        (version == 3 && (p.lawRevision < 2 || p.lawRevision > 3)) ||
         (version == 4 && (p.lawRevision != 4 || (p.surfaceRevision != 1 && p.surfaceRevision != 3))))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact law revision");
     p.stiffToleranceMm = r.f64();
@@ -619,7 +622,7 @@ bool Contact::admissible(const std::vector<ToolSolid>& solids, const std::vector
 
 Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, const Pose& target,
                     const std::vector<Sample>& stiff, const std::vector<ToolSolid>* other, HandContact& c,
-                    std::int64_t* substeps, bool* stopped) const {
+                    std::int64_t* substeps, bool* stopped, bool unloading) const {
     *stopped = false;
     const auto start_solids = tool_solids(shape, from, aperture);
     const Probe start = probe(start_solids, stiff, other);
@@ -666,6 +669,8 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
         }
     };
     auto fits = [&](const Pose& pose) {
+        // The slide and lift below may turn a substep outwards.
+        if (unloading && norm(pose.position-from.position) > norm(target.position-from.position)) return false;
         const auto solids = tool_solids(shape, pose, aperture);
         if (fullAdmissible_ || stiff.size() < 64) return admissible(solids, stiff, other, allowed, allowedTool);
         if (!cull.valid) rebase(pose, solids);
@@ -1405,6 +1410,7 @@ void Contact::after_hands(World& world, double dt) {
     factorSolver_ = soft && soft->parameters().solverRevision == 3;
     if (soft && (params_.lawRevision == 4) != (soft->parameters().contactRevision == 4))
         invalid("inconsistent mesh contact revision");
+    unloading_ = {};
     if (grasp) grasp->prepare_contact(world, dt);
     auto& hands = world.hands();
     const std::uint64_t tick = world.clock().ticks + 1;
@@ -1440,8 +1446,8 @@ void Contact::after_hands(World& world, double dt) {
         parked.insert(parked.end(), solids.begin(), solids.end());
     }
     const bool tracking = hands_[0].tracking || hands_[1].tracking || !parked.empty();
-    const auto* rigid = world.find<Rigid>();
-    if (soft && (tracking || (rigid && rigid->version() >= 6 && !rigid->bodies().empty()))) {
+    auto* rigid = world.find<Rigid>();
+    if (soft && (tracking || (rigid && rigid->coupled() && !rigid->bodies().empty()))) {
         // A manual region also needs to see grid edits before the stiff/soft classification.
         const double tSync = now_ms();
         soft->sync(world);
@@ -1486,7 +1492,25 @@ void Contact::after_hands(World& world, double dt) {
         // particular acos(dot(q,q)) can be non-zero by round-off on
         // placement. Bound both coordinates while carrying a hold.
         const bool holding = bodyReaction_ && grasp && grasp->hand(slot).holding();
-        if (recover_ && (norm(c.offset) > 0. || c.offsetAngle > 0. || holding)) {
+        if (unloadOnly_) {
+            // Archive 8. Only limit the return of a spring deflected by an
+            // obstacle. The ordinary tissue admittance keeps its own response.
+            // Recovery in addition to hand travel is ASSUMED 2 mm/s.
+            if (!edge && c.contact && (c.stiff || c.tool || holding)) {
+                const double step = norm(command.position - (from.position + c.offset)) + 2.*dt;
+                const Vec3 travel = target.position - from.position;
+                if (dot(travel,c.offset) > 0. && norm(travel) > step) {
+                    target.position = from.position + step*unit(travel);
+                    unloading_[slot] = true;
+                }
+                if (c.offsetAngle > 1e-8) {
+                    const auto turn = turn_toward(from.quaternion, target.quaternion,
+                                                  STEER_MAX_ANGULAR_DEG_PER_S*M_PI/180.*dt);
+                    unloading_[slot] |= turn.angle > STEER_MAX_ANGULAR_DEG_PER_S*M_PI/180.*dt;
+                    target.quaternion = turn.q;
+                }
+            }
+        } else if (recover_ && (norm(c.offset) > 0. || c.offsetAngle > 0. || holding)) {
             const double travel = norm(target.position - from.position);
             const double step = std::min(STEER_MAX_SPEED_MM_PER_S * dt,
                 std::max(2. * dt, norm(command.position - (from.position + c.offset))));
@@ -1534,7 +1558,7 @@ void Contact::after_hands(World& world, double dt) {
             timing_.stiffSamples += static_cast<std::int64_t>(stiff.size());
             if (same(cur, goal) && stiff.empty() && !otherSolids) break;
             bool stopped = false;
-            const Pose next = sweep(shape, aperture, cur, goal, stiff, otherSolids, c, &timing_.substeps, &stopped);
+            const Pose next = sweep(shape, aperture, cur, goal, stiff, otherSolids, c, &timing_.substeps, &stopped, unloading_[slot]);
             const bool progressed = !same(next, cur);
             cur = next;
             if (stopped || same(cur, target) || !progressed) break;
@@ -1583,6 +1607,14 @@ void Contact::after_hands(World& world, double dt) {
                 it->reasonCode = CONTACT_FORCE_LIMIT;
             }
             break;
+        }
+    }
+    // A body backed by anatomy can shorten the stiff sweep. Finish
+    // that motion before creating a single soft row at either tip.
+    if (rigid && tracking && rigid->admit_tools(world,dt)) {
+        for (int slot : {LEFT, RIGHT}) if (hands_[slot].tracking) {
+            const auto& shape = world.tool_shape(slot);
+            posedSolids[slot] = tool_solids(shape,hands_[slot].actual,hands.hand[slot].aperture(shape));
         }
     }
     timing_.stiffMs = now_ms() - tStiff;
@@ -1695,6 +1727,16 @@ void Contact::after_families(World& world, double) {
             c.stiffnessEstimate = 0.;
             c.lastPush = 0.;
             c.lastPushValid = false;
+        }
+        if (unloading_[slot] && !c.contact) {
+            // A spring unloaded over an edge has no reaction in air. Continue
+            // steering from the admitted pose, without a stored jump next tick.
+            auto& hand = world.hands().hand[slot];
+            hand.position = c.actual.position;
+            hand.quaternion = c.actual.quaternion;
+            c.offset = c.force = c.torque = {};
+            c.offsetAngle = 0.;
+            c.limited = false;
         }
         c.lastPosition = c.actual.position;
     }
