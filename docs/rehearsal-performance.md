@@ -15182,6 +15182,40 @@ for the lead:
 
 The 1050 × 720 run was not attempted after two failures at 1440.
 
+**F6b, the same demonstration by free steering (December 20).** Why the scissors did not open a vessel:
+
+- **"Bring" is limited by a rule, not by geometry.** It offers only registered pial sites within 12 mm of the pointer's
+  surface point (`SANDBOX_SITE_REACH_MM` in `desktop_bridge.sandbox_working_site`, sites from `physics_sites`). It
+  never offers a vessel or a sulcus. Under load, a Bring from outside the field takes about 8 s; the bleeding step
+  gave it 7.5 s.
+- **Free steering reaches the vessels.** The arrows and W/S of the manipulation control reach the UNKNOWN fragment
+  `vessel-angiography-486` (cell 2685020). It lies 9.5 mm below the site's pia and 10.2 mm off the corridor axis, under
+  10.5 mm of open space, 1 mm of cortex and a 2 mm sulcus. Its neighbour `vessel-angiography-380` lies under
+  `vein-3`, which stops the shaft 16 mm above it.
+- **The scissors cannot cut a vessel wall.** Closing jaws advance only while their cost is within the grip:
+  `gripForceN`, else the instrument's `gripForceCapN`, else 1 N. No instrument declares a cap and no control sets the
+  grip. At the vessel wall's ASSUMED cutting toughness of 17 N/mm (a dermis tearing-mode stand-in), a 1 mm vessel needs
+  about 17 N. The scissors therefore stall on the wall, whether they press with W held or come in from the side.
+- **The drill opens it.** Arterial segments are 84 mm or more away. Veins in reach are at −10.3 mmHg in the
+  semi-sitting posture.
+
+Hidden run at 1440 × 900, 170 s, ordinary controls only. The drill is steered above the vessel and the ordinary
+powered feed (W, then Space) runs down the shaft:
+
+- **Bleeding.** Two wounds opened, at 77.0 and 76.7 mm³/s. The supply law gives 77.47 at zero back-pressure, and the
+  difference is the back-pressure. The cavity held a steady 340 mm³; 22,188 mm³ were spilled by the end. The ledger
+  closed.
+- **Suction failed.** The cannula did not reach the liquid: 0.1 mm³ aspirated.
+- **Coagulation failed.** The bipolar reached the wound in contact but "delivered no heat": the drilled bore leaves
+  no retained tissue between the tips. The wounds kept bleeding.
+- **Stills.** `f6-03-pool` and `f6-07-sealed-30s` show the bore's black margins at the edge of the dura flap and a
+  small dark liquid surface at the bore. No red pool or stream is visible, because the bleeding lies about 10 mm
+  deep under the flap.
+- **Rate.** The worst 10 s window was 27.4 ticks/s (FAIL), in the drill phase. Tick p50/p95/max: drill feed
+  0.76/59.2/72.9 ms, bipolar 3.7/115.1/149.0 ms, cut 33.9/105.8/133.1 ms.
+
+The 1050 × 720 run was not done.
+
 A 200 s session after these changes (alloc3) gave, per site, before → after
 in MiB/min: the wet-floor tile reader 1,237 → 6, protection 973 → 1.4,
 `poseVertex` 483 → 67, the probe box test 435 → 7, `pose` 219 → 1.4 and
