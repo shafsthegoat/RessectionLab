@@ -781,6 +781,18 @@ export class EpisodeResponseMeter {
       const refused=engineEffects.find(effect=>effect.status==='refused'||effect.status==='rejected');
       const disposition=engineEffects.find(effect=>effect.status==='cancelled'||effect.status==='superseded');
       const noEffect=engineEffects.length>0&&engineEffects.every(effect=>effect.noEffectReason)&&engineEffects[0];
+      // A12: a stationary apply that delivered nothing states why only as its removal reason (for example
+      // NO_ELECTRODE_HEAT_DELIVERED with the forceps inactive). With no drawable travel or other change that is the reason.
+      const undelivered=kind==='apply'&&engineEffects.length>0&&
+        engineEffects.every(effect=>!physicalEffect(effect)&&!!effect.noRemovalReason)&&engineEffects[0].noRemovalReason;
+      // A12: an input the user followed at once by a stop (Reset, leaving): the episode ended before applying it,
+      // so it has neither an effect row nor a goal outcome. It was cancelled by that stop.
+      const stoppedBefore=this.native&&!engineEffects.length&&!outcome&&
+        this.sender.sent.some(x=>x.command==='stopEpisode'&&x.at>=s.at&&x.at-s.at<1000);
+      // A12: withdrawing a tool that is already withdrawn, or not drawn at all, cannot change anything visible.
+      const drawnBefore=beforeFrame?.slots?.[slot];
+      const hiddenWithdraw=this.native&&kind==='withdraw'&&!observedEffect&&
+        (!!before&&!before.inserted||!!drawnBefore&&!drawnBefore.visible&&!drawnBefore.inView);
       const stopped=this.native&&engineEffects.length>0&&engineEffects.every(e=>e.contactStop==='CONTACT_FORCE_LIMIT'&&
         !physicalEffect(e)&&(!e.acceptedHand||!!before&&sameHand(e.acceptedHand,before)));
       const classificationEvidence=ms!==null?{classification:'applied',reason:'matching physical change in a completed frame'}:
@@ -788,7 +800,10 @@ export class EpisodeResponseMeter {
         disposition||s.disposition?{classification:disposition?.status??s.disposition,reason:disposition?.noEffectReason??'RENDERER_SAFETY_QUEUE'}:
         stopped?{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'}:
         !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
+        !observedEffect&&undelivered?{classification:'no-effect-by-law',reason:undelivered}:
         outsideView?{classification:'outside-view',reason:'the accepted POSE and the installed hand agree, and the tool lies outside the view (tip off screen)'}:
+        stoppedBefore?{classification:'cancelled',reason:'EPISODE_STOPPED: the session stopped (Reset or leave) before the engine applied it'}:
+        hiddenWithdraw?{classification:'no-effect-by-law',reason:'ALREADY_WITHDRAWN: the tool was already withdrawn or not drawn, so nothing visible could change'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
       const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?'matching physical change in a completed frame':

@@ -14927,3 +14927,16 @@ candidates in Python on the restored world. It is 62–68 ms p50 per powered
 stroke. A native or vectorised candidate test, or answering from the tick
 thread's own state without a restore, would remove most of the 78–96 ms that
 A11 measured from the key to the powered command.
+
+**Item 6, the open unexplained inputs.** A11's 480 s run (mem1440) left six
+inputs unexplained in A4. Each was re-read from its command and engine rows:
+
+| Class | A11 evidence | Now |
+|---|---|---|
+| `cancelGoal` sent 1 ms before Reset, no effect row | 1 | **Cancelled by the stop.** An input with no effect row and no goal outcome, followed within 1 s by `stopEpisode`, was never applied: the episode ended first. Test: the same input without the stop stays unexplained |
+| Withdrawal of a tool that was already withdrawn or not drawn (`hidden mesh`, a drill withdrawn while hidden, 0.6 µm of travel then the withdrawal) | 1 | **No effect by law, `ALREADY_WITHDRAWN`.** Nothing visible could change. A hidden move keeps its own accounting |
+| Stationary bipolar apply with the forceps inactive (rev 3735: 0.37 µm, no removal, `noRemovalReason: NO_ELECTRODE_HEAT_DELIVERED`, no `noEffectReason`) | 1 | **No effect by law, by the engine's removal reason.** It applies only when no row has drawable travel or any other change. The engine-side line: an apply row that delivers nothing should also carry `noEffectReason` |
+| Move or steer with the tip off screen (0.125–0.375 mm steps; last row `TARGET_ALREADY_REACHED` or still moving) | 3 | **Not reclassified.** The user sees at most the shaft move. The tip and its effect are outside the view. The hand card answers it in A7 |
+
+The cancellation and the hidden withdrawal follow from the session's own
+record. The apply is explained by the reason the engine stated.

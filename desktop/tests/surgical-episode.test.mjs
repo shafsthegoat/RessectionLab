@@ -1412,3 +1412,41 @@ test('a sub-micrometre move with the engine reason is no effect by law, not an u
   const evidence=meter.summary().commandEvidence[0].classificationEvidence;
   assert.deepEqual(evidence,{classification:'no-effect-by-law',reason:'NO_LIQUID_AT_MOUTH'});
 });
+
+test('an input followed at once by a stop, with no effect row, is cancelled by that stop (A12)',()=>{
+  const {meter,sender,draw}=nativeMeter('move',{pose:{position:[0,0,1],quaternion:[0,0,0,1]}});
+  sender.send({command:'stopEpisode',reason:'Reset.'});
+  draw(1,0,{inserted:false},{visible:false,hidden:'hidden mesh'});
+  const evidence=meter.summary().commandEvidence[0].classificationEvidence;
+  assert.equal(evidence.classification,'cancelled');
+  const lone=nativeMeter('move',{pose:{position:[0,0,1],quaternion:[0,0,0,1]}});
+  lone.draw(1,0,{inserted:false},{visible:false,hidden:'hidden mesh'});
+  assert.equal(lone.meter.summary().commandEvidence[0].classificationEvidence.classification,'unexplained');
+});
+
+test('withdrawing a tool that is already withdrawn is an explained no-op, not a display miss (A12)',()=>{
+  const {meter,effect,draw}=nativeMeter('withdraw');
+  effect({movedMm:0.0000004});
+  draw(1,1,{inserted:false},{visible:false,hidden:'hidden mesh'});
+  const evidence=meter.summary().commandEvidence[0].classificationEvidence;
+  assert.equal(evidence.classification,'no-effect-by-law');
+  assert.match(evidence.reason,/ALREADY_WITHDRAWN/);
+  // a move of the same hidden tool is not a withdrawal: it keeps its own accounting
+  const moved=nativeMeter('move',{pose:{position:[0,0,1],quaternion:[0,0,0,1]}});
+  moved.draw(1,0,{inserted:false},{visible:false,hidden:'hidden mesh'});
+  assert.equal(moved.meter.summary().commandEvidence[0].classificationEvidence.classification,'unexplained');
+});
+
+test('a stationary apply that delivered nothing is explained by the engine removal reason (A12)',()=>{
+  const {meter,effect,draw}=nativeMeter('apply');
+  effect({movedMm:0.00037,removedSubSamples:0,removedCells:0,noRemovalReason:'NO_ELECTRODE_HEAT_DELIVERED'});
+  draw(1,1,{inserted:true},{visible:true});
+  const evidence=meter.summary().commandEvidence[0].classificationEvidence;
+  assert.equal(evidence.classification,'no-effect-by-law');
+  assert.equal(evidence.reason,'NO_ELECTRODE_HEAT_DELIVERED');
+  // a removal reason does not hide drawable travel: that apply still needs its drawn change
+  const moved=nativeMeter('apply');
+  moved.effect({movedMm:0.4,noRemovalReason:'NO_ELECTRODE_HEAT_DELIVERED'});
+  moved.draw(1,1,{inserted:true},{visible:true});
+  assert.notEqual(moved.meter.summary().commandEvidence[0].classificationEvidence.classification,'no-effect-by-law');
+});
