@@ -288,6 +288,7 @@ public:
     std::vector<Vec3> displacement_at(int region, const std::vector<Vec3>& rest) const;   // zero outside
     std::vector<Vec3> velocity_at(int region, const std::vector<Vec3>& rest) const;       // mm/s, zero outside
     std::vector<Vec3> deformed(int region, const std::vector<Vec3>& rest) const;
+    void deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t count) const;
     // The rest point whose deformed position is ``world`` (fixed-point iteration, at most ``iterations``); returns
     // false in ``ok`` where it does not converge to ``tolerance`` mm or leaves the active pieces.
     std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,

@@ -10,6 +10,7 @@
 #include "contact.hpp"
 #include "cutting.hpp"
 #include "soft.hpp"
+#include "pool.hpp"
 
 namespace resectionlab::physics {
 namespace {
@@ -28,7 +29,7 @@ double cylinder(double side, double end) {
 }  // namespace
 
 MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32_t cause,
-                                             const std::vector<CellBits>& edits) const {
+                                             const std::vector<CellBits>& edits, bool serial) const {
     const auto* soft = world.find<Soft>();
     const auto* cutting = world.find<Cutting>();
     const auto* contact = world.find<Contact>();
@@ -63,21 +64,23 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
     for (const auto cell : cells) out.push_back({cell, {}});
     for (const auto& [cell, donor] : gaps) out.push_back({cell, {}, donor});
     std::vector<Vec3> points;
-    points.reserve(out.size() * GRID_SAMPLES);
-    for (const auto& sample : out) {
-        const auto cell = sample.cell;
-        std::vector<Vec3> row;
-        row.reserve(GRID_SAMPLES);
-        for (int s = 0; s < GRID_SAMPLES; ++s) row.push_back(sample_centre(cell, s));
-        if (soft && cause != CAUSE_TEAR)
-            for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
-                const auto& labels = soft->region_input(r).labels;
-                if (std::binary_search(labels.begin(), labels.end(), sample.donor ? sample.donor : label(cell))) {
-                    row = soft->deformed(r, row);
-                    break;
+    if (serial) {
+        points.reserve(out.size() * GRID_SAMPLES);
+        for (const auto& sample : out) {
+            const auto cell = sample.cell;
+            std::vector<Vec3> row;
+            row.reserve(GRID_SAMPLES);
+            for (int s = 0; s < GRID_SAMPLES; ++s) row.push_back(sample_centre(cell, s));
+            if (soft && cause != CAUSE_TEAR)
+                for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
+                    const auto& labels = soft->region_input(r).labels;
+                    if (std::binary_search(labels.begin(), labels.end(), sample.donor ? sample.donor : label(cell))) {
+                        row = soft->deformed(r, row);
+                        break;
+                    }
                 }
-            }
-        points.insert(points.end(), row.begin(), row.end());
+            points.insert(points.end(), row.begin(), row.end());
+        }
     }
     if (cause == CAUSE_TEAR) {
         // Same principal-strain slabs as the failure law, restricted to the
@@ -106,10 +109,50 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
         }
         return out;
     }
+    // The pre-edit state is immutable until clear_cells. Each worker
+    // owns complete rows, in the same order as the journal and its gaps.
+    // Only fragmentation needs its points again after the stroke reduction.
+    const auto rows = [&](auto consume) {
+        if (serial) {
+            for (std::size_t i = 0; i < out.size(); ++i) consume(i, points.data() + i * GRID_SAMPLES);
+            return;
+        }
+        constexpr std::size_t chunk = 4;
+        const auto run = [&](std::size_t t) {
+            std::array<Vec3, GRID_SAMPLES> local;
+            const auto end = std::min(out.size(), (t + 1) * chunk);
+            for (std::size_t i = t * chunk; i < end; ++i) {
+                const auto& sample = out[i];
+                auto* row = points.empty() ? local.data() : points.data() + i * GRID_SAMPLES;
+                const auto ijk = index(sample.cell);
+                for (int s = 0; s < GRID_SAMPLES; ++s) {
+                    const auto& o = offsets_[s];
+                    row[s] = scene_->to_ras({ijk[0] + o.x, ijk[1] + o.y, ijk[2] + o.z});
+                }
+                if (soft) {
+                    const auto material = sample.donor ? sample.donor : label(sample.cell);
+                    for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
+                        const auto& labels = soft->region_input(r).labels;
+                        if (!std::binary_search(labels.begin(), labels.end(), material)) continue;
+                        soft->deform_into(r, row, row, GRID_SAMPLES);
+                        break;
+                    }
+                }
+                consume(i, row);
+            }
+        };
+        const auto tasks = (out.size() + chunk - 1) / chunk;
+        if (soft) soft->pool().run(tasks, run);
+        else for (std::size_t t = 0; t < tasks; ++t) run(t);
+    };
     const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
     const auto& shape = world.tool_shape(slot);
     const auto pose = world.tool_pose(slot);
     if (cause == CAUSE_FRAGMENTATION) {
+        if (!serial) {
+            points.resize(out.size() * GRID_SAMPLES);
+            rows([](std::size_t, const Vec3*) {});
+        }
         const auto tube = posed(*shape.flatTube, pose);
         const Vec3 axis = unit(tube.end - tube.start);
         const auto& params = scene_->instrument(hand.instrument)->numbers;
@@ -168,12 +211,14 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
     } else {
         solids = tool_solids(shape, pose, hand.aperture(shape));
     }
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        double distance = reach;
-        for (const auto& solid : solids)
-            distance = std::min(distance, clearance(solid, points[i], nullptr) - (cause == CAUSE_PUNCTURE ? h : 0.));
-        out[i / GRID_SAMPLES].mm[i % GRID_SAMPLES] = distance;
-    }
+    rows([&](std::size_t i, const Vec3* row) {
+        for (int s = 0; s < GRID_SAMPLES; ++s) {
+            double distance = reach;
+            for (const auto& solid : solids)
+                distance = std::min(distance, clearance(solid, row[s], nullptr) - (cause == CAUSE_PUNCTURE ? h : 0.));
+            out[i].mm[s] = distance;
+        }
+    });
     return out;
 }
 

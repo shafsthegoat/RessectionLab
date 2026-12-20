@@ -89,6 +89,8 @@ struct Values {
     bool powerBounds = false;  // reference: six power steps from a fixed start
     bool reference = false;   // separate sparse products and row updates for differential tests
     bool serialCoarseProducts = false;  // S5 sparse product scheduling
+    bool separatePasses = false;  // separate smoother and reduction passes, original warm start
+    bool scalarKernels = false;   // differential path for sparse products, component reductions and coarse solves
     bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
     FactorSchedule* schedule = nullptr;
     FactorStats* stats = nullptr;

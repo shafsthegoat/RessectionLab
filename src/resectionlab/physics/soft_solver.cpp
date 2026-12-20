@@ -6,7 +6,12 @@
 #include <cmath>
 #include <numeric>
 #include <limits>
+#include <type_traits>
 #include <utility>
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace resectionlab::physics::softsolve {
 
@@ -88,7 +93,36 @@ struct Dense {
     std::vector<std::int32_t> dofs;
     std::vector<double> L;
     std::vector<std::size_t> first;
+    std::size_t offset = 0;  // this component's slice of the terminal level's unused smoother scratch
 };
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+// Each 3x3 block stays row-major. LD3 reads the first two rows into three
+// pairs, one per column. Each lane keeps its own ordered scalar sum. The
+// last row adds the first two products before the third, also as before.
+// Issue two independent gathers at a time without combining partial sums.
+inline void block_row(const double* val, const std::int32_t* col, int begin, int end, const double* x,
+                      double& s0, double& s1, double& s2) {
+    float64x2_t sum = vdupq_n_f64(0.);
+    const auto add = [&](int k) {
+        const double* v = val + 9 * static_cast<std::size_t>(k);
+        const double* z = x + 3 * static_cast<std::size_t>(col[k]);
+        const auto rows = vld3q_f64(v);
+        const auto xy = vld1q_f64(z);
+        sum += vmulq_laneq_f64(rows.val[0], xy, 0) + vmulq_laneq_f64(rows.val[1], xy, 1)
+             + vmulq_n_f64(rows.val[2], z[2]);
+        s2 += vaddvq_f64(vld1q_f64(v + 6) * xy) + v[8] * z[2];
+    };
+    int k = begin;
+    for (; k < end - 1; k += 2) {
+        add(k);
+        add(k + 1);
+    }
+    if (k < end) add(k);
+    s0 = vgetq_lane_f64(sum, 0);
+    s1 = vgetq_lane_f64(sum, 1);
+}
+#endif
 
 }  // namespace
 
@@ -99,6 +133,7 @@ struct Level {
     std::vector<std::int32_t> comp;
     std::int32_t ncomp = 0;
     // pattern
+    std::vector<std::size_t> splitRows;
     std::vector<std::int32_t> mPtr, mPiece;             // per node: the pieces holding it (ascending)
     std::vector<std::int32_t> ptr, col, slot, diagSlot;  // BSR rows, columns, per piece 64 block indices
     std::vector<std::int32_t> colorPieces;              // pieces grouped by element colour
@@ -241,6 +276,18 @@ struct Solver::Impl {
                 L.col.insert(L.col.end(), row.begin(), row.end());
             }
             L.ptr[n + 1] = static_cast<std::int32_t>(L.col.size());
+        }
+        // At intermediate sizes, balance the number of blocks instead of
+        // handing a worker one short final row chunk. Whole rows remain
+        // independent. Leave dot products and their partials unchanged.
+        L.splitRows.clear();
+        if (L.col.size() >= 1920 && L.col.size() < 32768) {
+            const std::size_t jobs = std::max<std::size_t>(8, 4 * ((L.col.size() + 4095) / 4096));
+            for (std::size_t i = 0; i < jobs; ++i) {
+                const auto cut = static_cast<std::int32_t>(i * L.col.size() / jobs);
+                L.splitRows.push_back(std::lower_bound(L.ptr.begin(), L.ptr.end(), cut) - L.ptr.begin());
+            }
+            L.splitRows.push_back(N);
         }
         L.val.assign(L.col.size() * 9, 0.);
         L.dinv.assign(N, M3{});
@@ -429,7 +476,8 @@ struct Solver::Impl {
         // The first coarse level often has fewer than 600 nodes but thousands of
         // 3x3 blocks. Split these products by whole rows, independently of the
         // much cheaper vector loops. Never change a reduction's chunk boundaries.
-        const bool split = !values.serialCoarseProducts && !values.reference && L.col.size() >= 4096;
+        const bool split = !values.serialCoarseProducts && !values.reference &&
+                           (L.col.size() >= 4096 || (!values.separatePasses && !L.splitRows.empty()));
         const std::size_t chunk = split ? 64 : NODE_CHUNK;
         if (inCycle && !L.valf.empty()) {
             product_of(L, L.valf.data(), b, x, use, chunk, split, pool, emit);
@@ -442,11 +490,21 @@ struct Solver::Impl {
     template <class T, class Emit>
     void product_of(const Level& L, const T* val, const double* b, const std::vector<double>& x, bool use,
                     std::size_t chunk, bool split, Pool& pool, Emit& emit) const {
+        const bool balanced = split && !values.separatePasses && !L.splitRows.empty();
         const auto rows = [&](std::size_t t) {
-            const std::size_t end = std::min(L.N, (t + 1) * chunk);
-            for (std::size_t n = t * chunk; n < end; ++n) {
+            const std::size_t end = balanced ? L.splitRows[t + 1] : std::min(L.N, (t + 1) * chunk);
+            for (std::size_t n = balanced ? L.splitRows[t] : t * chunk; n < end; ++n) {
                 double s0 = 0., s1 = 0., s2 = 0.;
-                for (auto k = L.ptr[n]; k < L.ptr[n + 1]; ++k) {
+                auto k = L.ptr[n];
+#if defined(__aarch64__) && defined(__ARM_NEON)
+                if constexpr (std::is_same_v<T, double>) {
+                    if (!values.scalarKernels && !values.reference) {
+                        block_row(val, L.col.data(), k, L.ptr[n + 1], x.data(), s0, s1, s2);
+                        k = L.ptr[n + 1];
+                    }
+                }
+#endif
+                for (; k < L.ptr[n + 1]; ++k) {
                     const T* v = &val[9 * static_cast<std::size_t>(k)];
                     const std::size_t j = 3 * static_cast<std::size_t>(L.col[static_cast<std::size_t>(k)]);
                     const double x0 = x[j], x1 = x[j + 1], x2 = x[j + 2];
@@ -467,7 +525,7 @@ struct Solver::Impl {
                 emit(n, s0, s1, s2);
             }
         };
-        if (split) pool.run(ntasks(L.N, chunk), rows);
+        if (split) pool.run(balanced ? L.splitRows.size() - 1 : ntasks(L.N, chunk), rows);
         else run_level(L, pool, ntasks(L.N, chunk), rows);
     }
 
@@ -515,23 +573,29 @@ struct Solver::Impl {
         return s;
     }
 
+    // The first Chebyshev increment only needs this node's residual. On a
+    // zero start it can be computed by the pass producing the right side.
+    static void first_increment(Level& L, std::size_t n, double a, double b, double c, double theta) {
+        const auto& m = L.dinv[n];
+        L.d[3 * n] = (m[0] * a + m[1] * b + m[2] * c) / theta;
+        L.d[3 * n + 1] = (m[3] * a + m[4] * b + m[5] * c) / theta;
+        L.d[3 * n + 2] = (m[6] * a + m[7] * b + m[8] * c) / theta;
+    }
+
     // Chebyshev smoothing of level l: x += S (b - A x); ``zero``: x is zero on entry (one product saved).
-    void smooth(Level& L, std::vector<double>& x, bool zero, Pool& pool) {
+    void smooth(Level& L, std::vector<double>& x, bool zero, Pool& pool, bool firstReady, double* rz) {
         const double theta = (L.hi + L.lo) / 2., delta = (L.hi - L.lo) / 2., sigma = theta / delta;
         const double rho0 = 1. / sigma, rho1 = 1. / (2. * sigma - rho0);
         const double c1 = rho1 * rho0, c2 = 2. * rho1 / delta;
         // Delay the first update of x until all rows of A x have been read. Keep both additions separate,
         // in the same order, and use only the saved first increment in the second product.
-        residual(L, L.b, zero ? nullptr : &x, pool, [&](std::size_t n, double a, double b, double c) {
+        if (!firstReady) residual(L, L.b, zero ? nullptr : &x, pool, [&](std::size_t n, double a, double b, double c) {
             if (!zero) {
                 L.r[3 * n] = a;
                 L.r[3 * n + 1] = b;
                 L.r[3 * n + 2] = c;
             }
-            const auto& m = L.dinv[n];
-            L.d[3 * n] = (m[0] * a + m[1] * b + m[2] * c) / theta;
-            L.d[3 * n + 1] = (m[3] * a + m[4] * b + m[5] * c) / theta;
-            L.d[3 * n + 2] = (m[6] * a + m[7] * b + m[8] * c) / theta;
+            first_increment(L, n, a, b, c, theta);
         });
         residual(L, zero ? L.b : L.r, &L.d, pool, [&](std::size_t n, double a, double b, double c) {
             const auto& m = L.dinv[n];
@@ -542,19 +606,25 @@ struct Solver::Impl {
                 const double d = c1 * L.d[j] + c2 * z[i];
                 x[j] = (zero ? L.d[j] : x[j] + L.d[j]) + d;
             }
+            // Only the last fine smoother emits these PCG partials. They
+            // are still reduced in node order after the product barrier.
+            if (rz) rz[n] = L.b[3 * n] * x[3 * n] + L.b[3 * n + 1] * x[3 * n + 1] + L.b[3 * n + 2] * x[3 * n + 2];
         });
     }
 
     // z = V-cycle(level l) applied to levels[l].b, result in levels[l].x.
-    void vcycle(std::size_t l, Pool& pool) {
+    void vcycle(std::size_t l, Pool& pool, bool firstReady, double* rz = nullptr) {
         Level& L = levels[l];
         if (l + 1 == levels.size()) {
             coarsest(L, pool);
             return;
         }
         Level& C = levels[l + 1];
-        smooth(L, L.x, true, pool);
+        smooth(L, L.x, true, pool, firstReady, nullptr);
         spmv(L, L.b.data(), L.x, L.r, true, pool);
+        // The terminal level uses a dense solve and has no smoother.
+        const bool seedCoarse = firstReady && l + 2 < levels.size();
+        const double theta = (C.hi + C.lo) / 2.;
         run_level(C, pool, ntasks(C.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(C.N, (t + 1) * NODE_CHUNK);
             for (std::size_t c = t * NODE_CHUNK; c < end; ++c) {
@@ -565,9 +635,10 @@ struct Solver::Impl {
                     s0 += w * L.r[n]; s1 += w * L.r[n + 1]; s2 += w * L.r[n + 2];
                 }
                 C.b[3 * c] = s0; C.b[3 * c + 1] = s1; C.b[3 * c + 2] = s2;
+                if (seedCoarse) first_increment(C, c, s0, s1, s2, theta);
             }
         });
-        vcycle(l + 1, pool);
+        vcycle(l + 1, pool, seedCoarse);
         const bool masked = l == 0 && !freeMask.empty();
         run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
@@ -584,16 +655,37 @@ struct Solver::Impl {
                 L.x[3 * n] += s0; L.x[3 * n + 1] += s1; L.x[3 * n + 2] += s2;
             }
         });
-        smooth(L, L.x, false, pool);
+        smooth(L, L.x, false, pool, false, rz);
     }
 
     void coarsest(Level& L, Pool& pool) {
         run_level(L, pool, L.dense.size(), [&](std::size_t c) {
             const auto& D = L.dense[c];
             const std::size_t n = D.dofs.size();
-            std::vector<double> y(n);
+            std::vector<double> scratch;
+            const bool scalar = values.scalarKernels || values.reference;
+            if (scalar) scratch.resize(n);
+            double* y = scalar ? scratch.data() : L.d.data() + D.offset;
             for (std::size_t i = 0; i < n; ++i) y[i] = L.b[static_cast<std::size_t>(D.dofs[i])];
-            for (std::size_t i = 0; i < n; ++i) {
+            // The three coordinates of a node share their first structural
+            // column. Subtract the shared prefix in three independent chains,
+            // then resolve the dependencies within the diagonal 3x3 block.
+            if (!scalar) {
+                for (std::size_t i = 0; i < n; i += 3) {
+                    const double* a = &D.L[i * n];
+                    const double* b = a + n;
+                    const double* c = b + n;
+                    double u = y[i], v = y[i + 1], w = y[i + 2];
+                    for (std::size_t k = D.first[i]; k < i; ++k) {
+                        u -= a[k] * y[k];
+                        v -= b[k] * y[k];
+                        w -= c[k] * y[k];
+                    }
+                    y[i] = u / a[i];
+                    y[i + 1] = (v - b[i] * y[i]) / b[i + 1];
+                    y[i + 2] = (w - c[i] * y[i] - c[i + 1] * y[i + 1]) / c[i + 2];
+                }
+            } else for (std::size_t i = 0; i < n; ++i) {
                 double t = y[i];
                 for (std::size_t k = D.first[i]; k < i; ++k) t -= D.L[i * n + k] * y[k];
                 y[i] = t / D.L[i * n + i];
@@ -932,8 +1024,12 @@ struct Solver::Impl {
         for (std::size_t n = 0; n < L.N; ++n)
             for (int i = 0; i < 3; ++i) dofs[static_cast<std::size_t>(L.comp[n])].push_back(static_cast<std::int32_t>(3 * n + static_cast<std::size_t>(i)));
         L.dense.clear();
-        for (auto& d : dofs)
-            if (!d.empty()) L.dense.push_back({std::move(d), {}, {}});
+        std::size_t offset = 0;
+        for (auto& d : dofs) {
+            if (d.empty()) continue;
+            L.dense.push_back({std::move(d), {}, {}, offset});
+            offset += L.dense.back().dofs.size();
+        }
         std::vector<std::int32_t> local(3 * L.N, -1);
         for (const auto& D : L.dense)
             for (std::size_t i = 0; i < D.dofs.size(); ++i) local[static_cast<std::size_t>(D.dofs[i])] = static_cast<std::int32_t>(i);
@@ -1330,18 +1426,49 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     auto& p = I.p;
     auto& q = I.q;
     auto& rb = I.rb;
-    r.assign(D, 0.); p.assign(D, 0.); q.assign(D, 0.); rb.assign(D, 0.);
+    const bool separate = I.values.separatePasses || I.values.scalarKernels || I.values.reference;
+    const bool fused = !separate && !I.factor && I.levels.size() > 1;
+    const double fineTheta = (L0.hi + L0.lo) / 2.;
+    // Only r has unwritten entries (fixed degrees of a projected start).
+    r.assign(D, 0.);
+    if (separate) {
+        p.assign(D, 0.); q.assign(D, 0.); rb.assign(D, 0.);
+    } else {
+        p.resize(D); q.resize(D); rb.resize(D);
+    }
     // Per-component sums of per-node partials, in node order.
-    std::vector<double> nodePart(N);
+    // The first reduction precedes the first search direction. After
+    // the warm start and unloaded check, rb is free for all later partials.
+    std::vector<double> scratch;
+    if (separate) scratch.resize(N);
+    double* nodePart = separate ? scratch.data() : p.data();
     const auto reduce = [&](std::vector<double>& sums) {
         sums.assign(C, 0.);
-        for (std::size_t n = 0; n < N; ++n) sums[static_cast<std::size_t>(comp[n])] += nodePart[n];
+        if (I.values.scalarKernels || I.values.reference) {
+            for (std::size_t n = 0; n < N; ++n) sums[static_cast<std::size_t>(comp[n])] += nodePart[n];
+            return;
+        }
+        // Keep the running sum in a register between consecutive nodes of
+        // the same component. On re-entry continue from its previous sum.
+        if (C == 1) {
+            sums[0] = std::accumulate(nodePart, nodePart + N, 0.);
+            return;
+        }
+        for (std::size_t n = 0; n < N;) {
+            const auto c = comp[n];
+            double sum = sums[c];
+            do { sum += nodePart[n++]; } while (n < N && comp[n] == c);
+            sums[c] = sum;
+        }
     };
-    const auto comp_sums = [&](const std::vector<double>& a, const std::vector<double>& c2, std::vector<double>& sums) {
+    const auto comp_sums = [&](const std::vector<double>& a, const std::vector<double>& c2, std::vector<double>& sums,
+                               bool seedFine = false) {
         pool.run(ntasks(N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(N, (t + 1) * NODE_CHUNK);
-            for (std::size_t n = t * NODE_CHUNK; n < end; ++n)
+            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
                 nodePart[n] = a[3 * n] * c2[3 * n] + a[3 * n + 1] * c2[3 * n + 1] + a[3 * n + 2] * c2[3 * n + 2];
+                if (seedFine) Impl::first_increment(L0, n, a[3 * n], a[3 * n + 1], a[3 * n + 2], fineTheta);
+            }
         });
         reduce(sums);
     };
@@ -1379,8 +1506,10 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                         if (single) aw[i] -= c * AQ[k][i];
                     }
                 }
-            if (!single) I.spmv(L0, nullptr, w, aw, true, pool);
-            const double e = I.dot(w, aw, N, pool);
+            // With no prior direction neither pass touched w or A w.
+            const bool unchanged = !separate && Q.empty();
+            if (!single && !unchanged) I.spmv(L0, nullptr, w, aw, true, pool);
+            const double e = unchanged ? e0 : I.dot(w, aw, N, pool);
             if (!(e > (single ? 1e-20 : 1e-16) * e0) || !std::isfinite(e)) return;
             const double s = 1. / std::sqrt(e);
             for (std::size_t i = 0; i < D; ++i) {
@@ -1433,7 +1562,10 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         for (std::size_t i = 0; i < D; ++i)
             if (!loaded[comp[i / 3]] && (mask.empty() || mask[i] != 0.)) x[i] = r[i] = 0.;
     }
-    comp_sums(r, r, rr);
+    if (!separate) nodePart = rb.data();
+    // Seed the fine smoother from the actual residual, after all fragment
+    // corrections. An early exit simply discards these scratch increments.
+    comp_sums(r, r, rr, fused);
     bool any = false;
     for (std::size_t c = 0; c < C; ++c) {
         if (!present[c]) continue;
@@ -1456,22 +1588,25 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     const bool milestoned = restart && milestones && !predict;
     if (milestoned)
         while (milestone < milestones->size() && !(out.initialResidual < (*milestones)[milestone])) ++milestone;
-    const auto precondition = [&]() {
+    const auto precondition = [&](std::vector<double>& sums) {
         if (I.factor) {
             I.factor->apply(r,z,I.values.dual);
+            comp_sums(r, z, sums);
             return;
         }
         // The V-cycle reads the fine RHS without modifying it.
         r.swap(L0.b);
         I.inCycle = true;
-        I.vcycle(0, pool);
+        I.vcycle(0, pool, fused, fused ? nodePart : nullptr);
         I.inCycle = false;
         r.swap(L0.b);
+        if (fused) reduce(sums);
+        else comp_sums(r, z, sums);
     };
     if (any) {
-        precondition();
-        comp_sums(r, z, rz);
+        precondition(rz);
         for (std::size_t i = 0; i < D; ++i) p[i] = active[static_cast<std::size_t>(comp[i / 3])] ? z[i] : 0.;
+        std::vector<double> rzNew;
         for (int iteration = 0; iteration < maxIterations; ++iteration) {
             if (I.values.reference) {
                 I.spmv(L0, nullptr, p, q, true, pool);
@@ -1506,6 +1641,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                         }
                     if (!I.values.reference)
                         nodePart[n] = r[3 * n] * r[3 * n] + r[3 * n + 1] * r[3 * n + 1] + r[3 * n + 2] * r[3 * n + 2];
+                    if (fused) Impl::first_increment(L0, n, r[3 * n], r[3 * n + 1], r[3 * n + 2], fineTheta);
                 }
             });
             if (I.values.reference) comp_sums(r, r, rr);
@@ -1533,9 +1669,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                 }
                 if (crossed && restart()) break;
             }
-            precondition();
-            std::vector<double> rzNew;
-            comp_sums(r, z, rzNew);
+            precondition(rzNew);
             for (std::size_t c = 0; c < C; ++c) {
                 beta[c] = 0.;
                 if (!active[c]) continue;

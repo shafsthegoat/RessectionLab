@@ -249,6 +249,8 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         p2aRows_ = names.find(",contact-p2a-rows,") != std::string::npos;
         freshSweep_ = names.find(",contact-fresh-sweep,") != std::string::npos;
         fullScan_ = names.find(",contact-full-scan,") != std::string::npos;
+        fixedScan_ = names.find(",contact-fixed-scan,") != std::string::npos;
+        copySamples_ = names.find(",contact-copy-samples,") != std::string::npos;
         fullAdmissible_ = names.find(",contact-full-admissible,") != std::string::npos;
         longCover_ = names.find(",contact-long-cover,") != std::string::npos;
         repeatedCoverCells_ = names.find(",contact-repeated-cover-cells,") != std::string::npos;
@@ -939,9 +941,8 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         segments.emplace_back(s.a, s.b);
         radii.push_back(s.radius + params_.searchMarginMm);
     }
-    // Surface sub-samples of active soft cells near the tool (rest frame). S5: the scan depends on the tool's solids,
-    // the active elements, the search margin and the grid's cells in the box alone; while none of them changed (no
-    // edit journalled in the box and its one-cell rim) the last scan of this owner is reused, with the same result.
+    // One rest-space candidate set per live owner and region. The fixed-scan
+    // reference also caches occupancy and needs journal invalidation below.
     auto& scan = scans_[{ownerKey, static_cast<std::int32_t>(region)}];
     const auto& shp = scene_->shape();
     auto retained = [&](std::int64_t i, std::int64_t j, std::int64_t k) -> std::uint64_t {
@@ -961,9 +962,39 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                                                               std::min(shp[static_cast<std::size_t>(ax)] - 1, e[ax] * es + es - 1));
         }
     }
-    bool reuse = scan.valid && scan.search == params_.searchMarginMm && scan.clip == clip && same_solids(scan.solids) &&
-                 scan.gids == gids;
-    if (reuse && scan.gridRevision != grid.revision()) {
+    const double reach = params_.rowMarginMm + cell_reach + .5;
+    const bool coherent = !fixedScan_ && !fullScan_;
+    // Keep a padded superset of rest centres, with immutable labels but no
+    // assumptions about the active pieces, material masks or owners. Check
+    // those live only for centres within reach of the current deformed tool.
+    double required = params_.searchMarginMm + cell_reach;
+    bool reuse;
+    if (coherent) {
+        // A Hex8 displacement is a convex combination of nodal displacements
+        // (or zero outside). Capsules enclose tubes as well. The numeric guard
+        // only enlarges the candidate set, never the contact thresholds.
+        double maximum2 = 0.;
+        for (std::size_t i = 0; i < field.size(); i += 3) {
+            const Vec3 u{field[i], field[i + 1], field[i + 2]};
+            maximum2 = std::max(maximum2, dot(u, u));
+        }
+        required = std::min(required, reach + std::sqrt(maximum2)) + CULL_EPS_MM;
+        reuse = scan.valid && scan.solids.size() == solids.size();
+        for (int axis = 0; reuse && axis < 3; ++axis)
+            reuse = scan.clip[axis] <= clip[axis] && scan.clip[axis + 3] >= clip[axis + 3];
+        // The same parameter along two segments moves by at most the larger
+        // endpoint displacement. Compare to the original scan, not the last pose.
+        for (std::size_t n = 0; reuse && n < solids.size(); ++n) {
+            const auto& a = scan.solids[n];
+            const auto& b = solids[n];
+            const double motion = std::max(norm(a.a - b.a), norm(a.b - b.b));
+            reuse = motion + b.radius + required + CULL_EPS_MM <= a.radius + scan.search;
+        }
+    } else {
+        reuse = scan.valid && scan.search == params_.searchMarginMm && scan.clip == clip &&
+                same_solids(scan.solids) && scan.gids == gids;
+    }
+    if (!coherent && reuse && scan.gridRevision != grid.revision()) {
         const auto since = grid.changes_since(scan.gridRevision);
         if (since.overflow) reuse = false;
         for (std::size_t n = 0; reuse && n < since.cells.size(); ++n) {
@@ -973,16 +1004,32 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         }
     }
     if (!reuse) {
-        scan = ScanCache();
+        // Reuse storage on adjacent sweeps. The owner is erased on departure.
+        scan.valid = false;
+        scan.cells.clear();
+        scan.centres.clear();
+        scan.surface.clear();
+        scan.retained.clear();
+        scan.faces.clear();
         scan.solids = solids;
-        scan.gids = gids;
+        if (!coherent) scan.gids = gids;
         scan.clip = clip;
-        scan.search = params_.searchMarginMm;
+        scan.search = coherent ? required + SWEEP_CHUNK_MM : params_.searchMarginMm;
     }
     scan.gridRevision = grid.revision();
     auto& cells = scan.cells;
     auto& surface = scan.surface;
     auto& retainedBits = scan.retained;
+    auto set_masks = [&](std::size_t n, std::int64_t i, std::int64_t j, std::int64_t k, std::uint64_t m) {
+        const std::uint64_t pa = (m >> 16) | ((retained(i + 1, j, k) & 0xFFFFull) << 48);
+        const std::uint64_t ma = (m << 16) | (retained(i - 1, j, k) >> 48);
+        const std::uint64_t pb = ((m >> 4) & ~B3) | ((retained(i, j + 1, k) & B0) << 12);
+        const std::uint64_t mb = ((m << 4) & ~B0) | ((retained(i, j - 1, k) & B3) >> 12);
+        const std::uint64_t pc = ((m >> 1) & ~C3) | ((retained(i, j, k + 1) & C0) << 3);
+        const std::uint64_t mc = ((m << 1) & ~C0) | ((retained(i, j, k - 1) & C3) >> 3);
+        surface[n] = m & ~(pa & ma & pb & mb & pc & mc);
+        if (surfaceRevision >= 2) scan.faces[n] = {m & ~ma, m & ~pa, m & ~mb, m & ~pb, m & ~mc, m & ~pc};
+    };
     const auto& labels = scene_->labels();
     // S7: only cells inside the index-space box of the capsules' reach can pass the test below. A cell centre within
     // radius + cell_reach of a segment lies in that segment's RAS box grown by the same amount; the voxel box of its
@@ -992,7 +1039,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     if (!reuse && !fullScan_) {
         double lo[3] = {INF, INF, INF}, hi[3] = {-INF, -INF, -INF};
         for (std::size_t n = 0; n < segments.size(); ++n) {
-            const double r = radii[n] + cell_reach;
+            const double r = coherent ? solids[n].radius + scan.search : radii[n] + cell_reach;
             const auto& [a, b] = segments[n];
             const double mn[3] = {std::min(a.x, b.x) - r, std::min(a.y, b.y) - r, std::min(a.z, b.z) - r};
             const double mx[3] = {std::max(a.x, b.x) + r, std::max(a.y, b.y) + r, std::max(a.z, b.z) + r};
@@ -1022,21 +1069,26 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         const Vec3 centre = scene_->to_ras({static_cast<double>(i), static_cast<double>(j), static_cast<double>(k)});
         bool near = false;
         for (std::size_t n = 0; n < segments.size() && !near; ++n)
-            near = point_segment(centre, segments[n].first, segments[n].second - segments[n].first) <= radii[n] + cell_reach;
+            near = point_segment(centre, segments[n].first, segments[n].second - segments[n].first) <=
+                   (coherent ? solids[n].radius + scan.search : radii[n] + cell_reach);
         if (!near) continue;
+        if (coherent) {
+            cells.push_back(cell);
+            scan.centres.push_back(centre);
+            continue;
+        }
         const auto m = grid.mask(cell);
         if (!m || grid.owner(cell) != 0 || !soft_active(cell, region, soft, grid)) continue;
-        const std::uint64_t pa = (m >> 16) | ((retained(i + 1, j, k) & 0xFFFFull) << 48);
-        const std::uint64_t ma = (m << 16) | (retained(i - 1, j, k) >> 48);
-        const std::uint64_t pb = ((m >> 4) & ~B3) | ((retained(i, j + 1, k) & B0) << 12);
-        const std::uint64_t mb = ((m << 4) & ~B0) | ((retained(i, j - 1, k) & B3) >> 12);
-        const std::uint64_t pc = ((m >> 1) & ~C3) | ((retained(i, j, k + 1) & C0) << 3);
-        const std::uint64_t mc = ((m << 1) & ~C0) | ((retained(i, j, k - 1) & C3) >> 3);
         cells.push_back(cell);
-        surface.push_back(m & ~(pa & ma & pb & mb & pc & mc));
+        surface.emplace_back();
         retainedBits.push_back(m);
-        if (surfaceRevision >= 2) scan.faces.push_back({m & ~ma, m & ~pa, m & ~mb, m & ~pb, m & ~mc, m & ~pc});
+        if (surfaceRevision >= 2) scan.faces.emplace_back();
+        set_masks(cells.size() - 1, i, j, k, m);
             }
+    if (coherent && !reuse) {
+        surface.resize(cells.size());
+        if (surfaceRevision >= 2) scan.faces.resize(cells.size());
+    }
     scan.valid = true;
     if (cells.empty()) return;
     // Cell filter at the deformed cell centres, then every surface sample of the cells that can reach the tool. S5: in
@@ -1053,20 +1105,43 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     auto& pool = soft.pool();
     constexpr std::size_t CHUNK = 256;
     const auto tasks = [](std::size_t n) { return (n + CHUNK - 1) / CHUNK; };
-    const double reach = params_.rowMarginMm + cell_reach + .5;
+    const auto deform = [&](const Vec3* src, Vec3* dst, std::size_t count) {
+        if (copySamples_) {
+            const auto moved = soft.deformed(region, std::vector<Vec3>(src, src + count));
+            std::copy(moved.begin(), moved.end(), dst);
+        } else {
+            soft.deform_into(region, src, dst, count);
+        }
+    };
     std::vector<std::uint64_t> take(cells.size(), 0);
     pool.run(tasks(cells.size()), [&](std::size_t t) {
         const std::size_t b = t * CHUNK, e = std::min(cells.size(), b + CHUNK);
-        const auto moved = soft.deformed(region, std::vector<Vec3>(centres.begin() + static_cast<std::ptrdiff_t>(b),
-                                                                   centres.begin() + static_cast<std::ptrdiff_t>(e)));
+        Vec3 moved[CHUNK];
+        deform(centres.data() + b, moved, e - b);
         for (std::size_t n = b; n < e; ++n) {
             double best = INF;
             for (const auto& s : solids) best = std::min(best, clearance(s, moved[n - b], nullptr));
             if (best > reach) continue;
+            std::uint64_t bits;
+            if (coherent) {
+                // Reapply the exact rest-space predicate and read all seven
+                // current cells. Each task owns its own mask and take entries.
+                bool near = false;
+                for (std::size_t a = 0; a < segments.size() && !near; ++a)
+                    near = point_segment(centres[n], segments[a].first, segments[a].second - segments[a].first) <=
+                           radii[a] + cell_reach;
+                if (!near) continue;
+                const auto cell = cells[n];
+                const auto m = grid.mask(cell);
+                if (!m || grid.owner(cell) != 0 || !soft_active(cell, region, soft, grid)) continue;
+                const auto [i, j, k] = grid.index(cell);
+                set_masks(n, i, j, k, m);
+                bits = m;
+            } else bits = retainedBits[n];
             // A cell the tool may overlap offers every retained sub-sample, so material the tool has gone past the
             // surface of still pushes back (a thin blade or wall the surface sub-samples slipped around does not tunnel).
             take[n] = best < cell_reach + .5 && (surfaceRevision == 1 || !surface[n])
-                      ? retainedBits[n] : surface[n];
+                      ? bits : surface[n];
         }
     });
     std::vector<Vec3> rest;
@@ -1085,6 +1160,23 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         faceNormal[i] = unit(a) * (dot(a, edge[i]) > 0. ? 1. : -1.);
     }
     std::vector<std::uint8_t> inner;   // an interior sub-sample: a row only while it lies inside the tool
+    if (!copySamples_) {
+        std::size_t count = 0;
+        for (std::size_t n = 0; n < take.size(); ++n) {
+            if (!take[n]) continue;
+            if (surfaceRevision >= 2 && surface[n]) {
+                for (auto face : scan.faces[n]) count += __builtin_popcountll(face & take[n]);
+            } else count += __builtin_popcountll(take[n]);
+        }
+        rest.reserve(count);
+        owner.reserve(count);
+        subs.reserve(count);
+        inner.reserve(count);
+        if (surfaceRevision >= 2) {
+            areas.reserve(count);
+            inward.reserve(count);
+        }
+    }
     for (std::size_t n = 0; n < cells.size(); ++n) {
         const std::uint64_t bits = take[n];
         if (!bits) continue;
@@ -1129,10 +1221,9 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     std::vector<std::int32_t> keptAt(S, -1);
     pool.run(tasks(S), [&](std::size_t t) {
         const std::size_t b = t * CHUNK, e = std::min(S, b + CHUNK);
-        const auto part = soft.deformed(region, std::vector<Vec3>(rest.begin() + static_cast<std::ptrdiff_t>(b),
-                                                                  rest.begin() + static_cast<std::ptrdiff_t>(e)));
+        deform(rest.data() + b, deformed.data() + b, e - b);
+        auto it = kept.begin();
         for (std::size_t n = b; n < e; ++n) {
-            deformed[n] = part[n - b];
             double best = INF;
             Vec3 normal;
             for (const auto& s : solids) {
@@ -1158,12 +1249,13 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                     normal = nn;
                 }
             }
-            if (planes) {
+            if (!kept.empty()) {
                 const auto key = std::make_pair(owner[n], subs[n]);
-                const auto it = std::lower_bound(kept.begin(), kept.end(), key,
-                                                 [](const Plane& q, const std::pair<std::int64_t, std::int32_t>& k) {
-                                                     return std::make_pair(q.cell, q.sub) < k;
-                                                 });
+                // Both lists ascend by (cell, sub). Seek once per parallel chunk,
+                // then walk only the saved planes within this chunk's key range.
+                const auto less = [](const Plane& q, const auto& k) { return std::make_pair(q.cell, q.sub) < k; };
+                if (n == b || copySamples_) it = std::lower_bound(kept.begin(), kept.end(), key, less);
+                else while (it != kept.end() && less(*it, key)) ++it;
                 if (it != kept.end() && it->cell == key.first && it->sub == key.second) {
                     const double along = dot(it->normal, deformed[n]) - it->offset;
                     if (std::fabs(along - best) <= params_.planeToleranceMm) {

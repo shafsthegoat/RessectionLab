@@ -290,6 +290,16 @@ struct Fluid::System {
         int count = 0;
     };
     bool reuse = true;
+    bool scalarPressure = false;
+    // Working rows of the pressure operator, never archived. At most six
+    // open faces meet a voxel. Most rows fit three terms on each side of
+    // the diagonal. Move the split for a node with more than three on one
+    // side, keeping the exact original face order on both sides.
+    struct PressureRow {
+        double k[6];
+        std::int32_t col[6], node, split;
+    };
+    std::vector<PressureRow> pressure;
     std::vector<Row> rows;
     std::unordered_map<std::int64_t, std::int32_t> index;
     std::vector<std::int64_t> cell, cap;
@@ -328,6 +338,20 @@ struct Fluid::System {
         std::int64_t room = 0, visitedFrom = -1;
     };
     std::unordered_map<std::int64_t, Passage> passages;
+
+    // A deposit can revisit the same source in every substep. Its breadth-first
+    // traversal depends only on this tick's final geometry, never on liquid levels.
+    // Keep the queue itself as an ordered prefix, growing it only when needed.
+    struct SourceRoute {
+        struct Entry { std::int64_t cell, capacity; int depth, local; };
+        std::vector<Entry> queue;
+        std::vector<bool> seen;
+        std::size_t expanded = 0;
+    };
+    // At most four simultaneous roots, each with <= 6017 cells at depth 16.
+    // Extra roots take the original path. Dry worlds allocate no route storage.
+    std::array<SourceRoute, 4> routes;
+    bool cacheSources = true, routing = false;
 
     void clear() {
         rows.clear();
@@ -389,8 +413,14 @@ void Wound::load(Reader& r) {
 Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), input_(scene_->fluid()) {
     geo_ = std::make_shared<const Geometry>(*scene_);
     sys_ = std::make_unique<System>();
-    if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS"))
-        sys_->reuse = ("," + std::string(paths) + ",").find(",fluid-rebuild,") == std::string::npos;
+    if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
+        std::string names = "," + std::string(paths) + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        sys_->reuse = names.find(",fluid-rebuild,") == std::string::npos;
+        sys_->scalarPressure = names.find(",fluid-scalar-pressure,") != std::string::npos;
+        sys_->cacheSources = names.find(",fluid-source-bfs,") == std::string::npos;
+        damageLookup_ = names.find(",fluid-damage-lookup,") != std::string::npos;
+    }
     quantum_mm3_ = geo_->cellMm3 / (64. * QUANTA_PER_SAMPLE);
     const auto sp = scene_->spacing();
     pad_ = static_cast<std::int64_t>(std::ceil(number("regionMarginMm") / std::min({sp.x, sp.y, sp.z})));
@@ -764,6 +794,63 @@ void Fluid::settle_excess(World& world, std::int64_t cell) {
     };
     const int order[6][2] = {{geo.upAxis, geo.upSign}, {(geo.upAxis + 1) % 3, 1}, {(geo.upAxis + 1) % 3, -1},
                              {(geo.upAxis + 2) % 3, 1}, {(geo.upAxis + 2) % 3, -1}, {geo.upAxis, -geo.upSign}};
+    if (sys_->routing && !pushing) {
+        for (auto& route : sys_->routes) {
+            auto& queue = route.queue;
+            if (!queue.empty() && queue.front().cell != cell) continue;
+            constexpr int depth = 16, side = 2 * depth + 1, volume = side * side * side;
+            constexpr int stride[3] = {side * side, side, 1};
+            if (queue.empty()) {
+                route.seen.assign(volume, false);
+                route.seen[volume / 2] = true;
+                queue.push_back({cell, 0, 0, volume / 2});
+                route.expanded = 0;
+            }
+            // Every visit starts at the first neighbour. Room and species may
+            // change between substeps or even between two deposits in a substep.
+            for (std::size_t pos = 1; excess > 0; ++pos) {
+                while (pos == queue.size() && route.expanded < queue.size()) {
+                    const auto at = queue[route.expanded];   // push_back may reallocate
+                    if (at.depth >= depth) break;            // all remaining layers are final
+                    ++route.expanded;
+                    const auto ijk = grid->index(at.cell);
+                    const auto here = displacement_ ? open_mask(*grid, at.cell) : 0;
+                    for (const auto& [ax, sgn] : order) {
+                        // Every offset at this depth fits the local (2*depth+1)^3 cube.
+                        const auto local = at.local + sgn * stride[ax];
+                        if (route.seen[local]) continue;
+                        auto q = ijk;
+                        q[ax] += sgn;
+                        if (q[ax] < 0 || q[ax] >= geo.shape[ax] || !in_region(q)) continue;
+                        const auto nb = at.cell + sgn * geo.stride[ax];
+                        if (displacement_) {
+                            const auto there = open_mask(*grid, nb);
+                            const auto low = sgn > 0 ? here : there, high = sgn > 0 ? there : here;
+                            if (!geo.open_pairs(low, high, ax)) continue;
+                        }
+                        route.seen[local] = true;   // a blocked face must allow another approach
+                        const auto limit = cap(*grid, nb);
+                        if (limit > 0) queue.push_back({nb, limit, at.depth + 1, local});
+                    }
+                }
+                if (pos == queue.size()) break;
+                const auto& target = queue[pos];
+                const auto held = liquid_.find(target.cell);
+                const auto room = target.capacity - (held == liquid_.end() ? 0 : sum(held->second));
+                if (room <= 0) continue;
+                const auto part = take(cell, std::min(room, excess));
+                auto& dst = liquid_[target.cell];
+                for (int s = 0; s < SPECIES; ++s) dst[s] += part[s];
+                excess -= sum(part);
+                mark(target.cell);
+            }
+            if (excess > 0) {
+                const auto part = take(cell, excess);
+                for (int s = 0; s < SPECIES; ++s) ledger_.spilled[s] += part[s];
+            }
+            return;
+        }
+    }
     std::deque<std::pair<std::int64_t, int>> queue{{cell, 0}};
     std::set<std::int64_t> seen;
     if (pushing) passage(cell).visitedFrom = cell;
@@ -997,6 +1084,7 @@ void Fluid::after_families(World& world, double dt) {
     deformation(world, &displaced);
     timing_.deformMs = now_ms() - d0;
     // Settle solid intrusion first, while all searches share the swept geometry.
+    sys_->routing = false;
     for (std::size_t i = 0; i < solidCount; ++i) settle_excess(world, displaced[i]);
     sys_->passages.clear();
     for (std::size_t i = solidCount; i < displaced.size(); ++i)
@@ -1047,6 +1135,10 @@ void Fluid::after_families(World& world, double dt) {
     const double graphStart = now_ms();
     if (transport) begin_system(world);
     timing_.graphMs = now_ms() - graphStart;
+    // Displacement (including the unbounded swept-solid search) is complete.
+    sys_->routing = sys_->cacheSources && substeps > 1;
+    if (sys_->routing)
+        for (auto& route : sys_->routes) route.queue.clear();
     for (int i = 0; i < substeps; ++i) {
         bool changed = false;
         const double s0 = now_ms();
@@ -1061,6 +1153,7 @@ void Fluid::after_families(World& world, double dt) {
         vmax = std::max(vmax, velocity);
         moved |= changed;
     }
+    sys_->routing = false;
     if (transport) end_system();
     timing_.substeps = substeps;
     velocity_ = vmax;
@@ -1844,6 +1937,43 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             s.diag[i] = 1.;
             s.rhs[i] = s.phi0[i];
         }
+    const bool packed = s.reuse && !s.scalarPressure && m >= 32;
+    if (packed) {
+        // A lower neighbour must be solved earlier and an upper neighbour
+        // later. Bucket by longest lower path once per substep. Consecutive
+        // nodes in each bucket are independent, hiding FP divide latency
+        // in both IC sweeps. The node numbers and CG reductions never move.
+        // The rebuild-only face scratch is unused on this path.
+        auto& depth = s.adjFace;
+        auto& cursor = s.touchStart;
+        depth.resize(m);
+        cursor.assign(m + 1, 0);
+        for (std::size_t i = 0; i < m; ++i) {
+            int level = 0;
+            for (auto e = s.adjStart[i]; e < s.adjSplit[i]; ++e)
+                level = std::max(level, 1 + depth[s.adjNode[e]]);
+            depth[i] = level;
+            ++cursor[level + 1];
+        }
+        for (std::size_t i = 0; i < m; ++i) cursor[i + 1] += cursor[i];
+        s.pressure.resize(m);
+        for (std::size_t i = 0; i < m; ++i) {
+            auto& row = s.pressure[cursor[depth[i]]++];
+            row.node = static_cast<std::int32_t>(i);
+            const int lower = s.adjSplit[i] - s.adjStart[i];
+            const int upper = s.adjStart[i + 1] - s.adjSplit[i];
+            row.split = std::clamp(3, lower, 6 - upper);
+            for (int j = 0; j < 6; ++j) {
+                row.col[j] = static_cast<std::int32_t>(m);
+                row.k[j] = 0.;
+            }
+            for (auto e = s.adjStart[i]; e < s.adjStart[i + 1]; ++e) {
+                const int j = e < s.adjSplit[i] ? e - s.adjStart[i] : row.split + (e - s.adjSplit[i]);
+                row.col[j] = s.adjNode[e];
+                row.k[j] = s.adjK[e];
+            }
+        }
+    }
     timing_.assemblyMs += now_ms() - a0;
     // Preconditioner: incomplete Cholesky with no fill. The face graph of a voxel grid is bipartite (no two neighbours
     // of a cell are neighbours), so IC(0) is exactly M = (D + L) D^-1 (D + L^T) with d_i = a_ii - sum_{k<i} a_ik^2 / d_k.
@@ -1860,6 +1990,30 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         }
     };
     auto precondition = [&](const std::vector<double>& r, std::vector<double>& z) {
+        if (packed) {
+            for (const auto& row : s.pressure) {
+                const int i = row.node;
+                double y = r[i];
+                if (row.split == 3) {
+                    for (int j = 0; j < 3; ++j) y += row.k[j] * z[row.col[j]];
+                } else {
+                    for (int j = 0; j < row.split; ++j) y += row.k[j] * z[row.col[j]];
+                }
+                z[i] = y / s.dc[i];
+            }
+            for (std::size_t a = m; a-- > 0;) {
+                const auto& row = s.pressure[a];
+                const int i = row.node;
+                double y = 0.;
+                if (row.split == 3) {
+                    for (int j = 3; j < 6; ++j) y += row.k[j] * z[row.col[j]];
+                } else {
+                    for (int j = row.split; j < 6; ++j) y += row.k[j] * z[row.col[j]];
+                }
+                z[i] += y / s.dc[i];
+            }
+            return;
+        }
         for (std::size_t i = 0; i < m; ++i) {
             double y = r[i];
             for (auto e = s.adjStart[i]; e < s.adjSplit[i]; ++e) y += s.adjK[e] * z[s.adjNode[e]];
@@ -1872,6 +2026,15 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         }
     };
     auto apply = [&](const std::vector<double>& x, std::vector<double>& y) {
+        if (packed) {
+            for (const auto& row : s.pressure) {
+                const int i = row.node;
+                double v = dg[i] * x[i];
+                for (int j = 0; j < 6; ++j) v -= row.k[j] * x[row.col[j]];
+                y[i] = v;
+            }
+            return;
+        }
         for (std::size_t i = 0; i < m; ++i) {
             double v = dg[i] * x[i];
             for (auto e = s.adjStart[i]; e < s.adjStart[i + 1]; ++e)
@@ -1887,7 +2050,12 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     auto& p = s.pc;
     auto& ap = s.apc;
     x = s.phi0;
-    for (auto* v : {&xc, &r, &z, &p, &ap, &dg}) v->assign(m, 0.);
+    for (auto* v : {&r, &ap, &dg}) v->assign(m, 0.);
+    for (auto* v : {&xc, &z, &p}) v->assign(m + (packed ? 1 : 0), 0.);
+    // Padded terms read only this sentinel. With IEEE round-to-nearest,
+    // adding -0 in the triangular solves and subtracting +0 in A*x both
+    // preserve every finite value, including either sign of zero.
+    if (packed) z[m] = -0.;
     for (std::size_t i = 0; i < n; ++i)   // warm start: the last solved head of a cell that stays under liquid
         if (s.saturated[i] && std::isfinite(s.warm[i])) x[i] = s.warm[i];
     const double tolerance = .1 / (h * qpm);   // residual (mm^3/s) whose flux over h is under 0.1 quanta
@@ -2483,12 +2651,19 @@ void Fluid::coagulation(World& world, double dt) {
     const double cap = Thermal::capacity(*scene_);
     const double a = number("arrheniusFrequencyPerS"), ea = number("arrheniusActivationJPerMol");
     const double base = a * std::exp(-ea / (GAS_CONSTANT * (Thermal::AMBIENT + 273.15)));
+    // Both maps ascend by cell. Walk them together, including newly heated
+    // cells, without changing the order of injury booking or dose updates.
+    auto at = damage_.begin();
     for (const auto& [cell, c] : thermal.cells) {
         const double t = Thermal::AMBIENT + c.joules / cap;
         if (!(t > Thermal::AMBIENT)) continue;
         const double rate = a * std::exp(-ea / (GAS_CONSTANT * (t + 273.15))) - base;
         if (!(rate > 0.)) continue;
-        auto& omega = damage_[cell];
+        if (!damageLookup_) {
+            while (at != damage_.end() && at->first < cell) ++at;
+            if (at == damage_.end() || at->first != cell) at = damage_.emplace_hint(at, cell, 0.);
+        }
+        auto& omega = damageLookup_ ? damage_[cell] : at->second;
         omega += rate * dt;
         if (omega >= 1. && coagulated_.insert(cell).second) cutting->book_injury(cell, CAUSE_COAGULATION);
     }
@@ -2683,12 +2858,17 @@ void Fluid::publish(World&, Publication& out, std::uint64_t revision, bool full)
     {
         std::vector<std::int64_t> keys;
         std::vector<double> rows;
+        auto it = publishedDamage_.begin();
         for (const auto& [cell, omega] : damage_) {
-            const auto it = publishedDamage_.find(cell);
-            if (it != publishedDamage_.end() && it->second == omega) continue;
+            if (damageLookup_) it = publishedDamage_.find(cell);
+            else while (it != publishedDamage_.end() && it->first < cell) ++it;
+            const bool present = it != publishedDamage_.end() && it->first == cell;
+            if (present && it->second == omega) continue;
             keys.push_back(cell);
             rows.push_back(omega);
-            publishedDamage_[cell] = omega;
+            if (damageLookup_) publishedDamage_[cell] = omega;
+            else if (present) it->second = omega;
+            else it = publishedDamage_.emplace_hint(it, cell, omega);
         }
         if (full) out.replace(FIELD_COAGULATION, RowType::F64, 1, keys.data(), rows.data(), keys.size(), revision);
         else out.upsert(FIELD_COAGULATION, RowType::F64, 1, keys.data(), rows.data(), keys.size(), revision);

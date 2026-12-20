@@ -321,6 +321,7 @@ private:
     bool published_ = false;
     std::set<std::int64_t> dirty_;
     std::map<std::int64_t, double> publishedDamage_;
+    bool damageLookup_ = false;
     bool woundsDirty_ = true;
     std::array<double, LEDGER_WIDTH> publishedLedger_{};
 };

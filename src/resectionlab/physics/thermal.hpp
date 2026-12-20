@@ -9,6 +9,9 @@ constexpr const char* FIELD_THERMAL = "temperatureV1";
 
 struct HeatCell {
     double joules = 0., degreeSeconds = 0., seconds47 = 0.;
+    // Derived from the grid journal. Zero means untested, bit 6 marks a live
+    // centre, bits 0..5 the conducting faces in subtraction order.
+    std::uint8_t stencil = 0;
 };
 
 struct Thermal {
@@ -41,6 +44,8 @@ struct Thermal {
     // or the original ordered map reduction with cutting-map-heat.
     bool streamHeat = false;
     bool mapHeat = false;
+    bool scanFaces = false;
+    std::uint64_t gridRevision = 0;
     std::vector<std::pair<std::int64_t, double>> streams[7];
 };
 

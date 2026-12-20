@@ -295,6 +295,42 @@ def balance(w):
     return ledger
 
 
+def test_conducting_faces_follow_cut_ownership_journal_overflow_and_restore(monkeypatch):
+    n = 13
+    scene = specimen(tool(), [(n * .5, SYNTH)], spacing=.5, extent=(n * .5, n * .5))
+    centre = n**3 // 2
+
+    def run(paths):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w = native.World(scene, rate_hz=10.)
+        w.heat_pulse(centre, .1)
+        w.heat_pulse(0, .01)  # a boundary with three insulated faces
+        history = []
+        for i in range(16):
+            if i == 5:
+                w.grid.set_owner(centre + 1, 7)
+            if i == 6:
+                w.grid.set_owner(centre + 1, 0)
+                w.grid.clear(centre - 1, 2**64 - 1)
+            if i == 8:
+                w.grid.set_journal_limit(1)
+                for cell in (centre - n, centre + n, centre + n*n):
+                    w.grid.clear(cell, 2**64 - 1)
+            if i == 10:
+                snap = w.snapshot()
+                w.tick()
+                w.restore(snap)
+            w.tick()
+            data = fields(w)
+            history.append((w.digest(), {name: (data[name]['keys'].tobytes(), data[name]['rows'].tobytes())
+                                         for name in ('temperatureV1', 'coagulationV1') if name in data}))
+        return history
+
+    cached = run('')
+    assert cached == run('cutting-scan-heat,fluid-damage-lookup')
+    assert cached == run('cutting-map-heat,fluid-damage-lookup')
+
+
 def test_point_source_against_infinite_medium():
     # Place boundaries nearly four standard deviations away. Include the same exponential sink.
     n, h, t, joules = 25, .5, 5., .1

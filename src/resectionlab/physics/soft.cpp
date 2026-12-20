@@ -660,7 +660,10 @@ struct Soft::Impl {
     std::int64_t maxElements = 8000;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;
+    bool searchSinglePiece = false;
     bool serialCoarseProducts = false;
+    bool scalarKernels = false;
+    bool separatePasses = false;
     // Solver revision 2 without one of its parts (RESECTIONLAB_REFERENCE_PATHS=soft-solver2-exact-rounds: no deciding
     // rounds; soft-solver2-double-cycle: the V-cycle in double precision), to measure each part alone.
     bool exactRounds2 = false, doubleCycle2 = false;
@@ -1334,6 +1337,13 @@ struct Soft::Impl {
         const auto gid = gid_of(R, e[0], e[1], e[2]);
         const auto range = by_gid(R.pieces, gid);
         if (range.first == range.second) return out;
+        // The containing sample and the nearest retained sample necessarily choose
+        // the same piece here, including in a cut element with a vacant query point.
+        if (!searchSinglePiece && range.second - range.first == 1 && range.first->count > 0) {
+            out.piece = static_cast<std::int32_t>(range.first - R.pieces.begin());
+            hex8::corner_weights(t, out.w);
+            return out;
+        }
         int x[3];
         for (int a = 0; a < 3; ++a) x[a] = std::min(R.m - 1, std::max(0, static_cast<int>(std::floor(t[a] * R.m))));
         const int at = local(R, x[0], x[1], x[2]);
@@ -2155,6 +2165,8 @@ struct Soft::Impl {
                 values.reference = fullRebuild;
                 if (auditResidual) values.stats=&rep.factor;
                 values.serialCoarseProducts = serialCoarseProducts;
+                values.scalarKernels = scalarKernels;
+                values.separatePasses = separatePasses;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.singleCycle = params.solverRevision == 2 && !ogden && !doubleCycle2;
@@ -3213,12 +3225,15 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
+        impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
+        impl_->scalarKernels = names.find(",soft-scalar-kernels,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
         impl_->publicationMap = names.find(",soft-publication-map,") != std::string::npos;
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;
         impl_->rowsAct = names.find(",soft-unheld-rest,") == std::string::npos && !impl_->wakeRows;
         impl_->unrelaxedSettle = names.find(",soft-unrelaxed-settle,") != std::string::npos;
         impl_->auditResidual = names.find(",soft-audit-residual,") != std::string::npos;
+        impl_->searchSinglePiece = names.find(",soft-search-single-piece,") != std::string::npos;
         impl_->exactRounds2 = names.find(",soft-solver2-exact-rounds,") != std::string::npos;
         impl_->doubleCycle2 = names.find(",soft-solver2-double-cycle,") != std::string::npos;
     }
@@ -3890,6 +3905,12 @@ std::vector<Vec3> Soft::deformed(int region, const std::vector<Vec3>& rest) cons
     auto out = displacement_at(region, rest);
     for (std::size_t i = 0; i < out.size(); ++i) out[i] = rest[i] + out[i];
     return out;
+}
+
+void Soft::deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t count) const {
+    const auto& R = region_at(impl_->regions, region);
+    for (std::size_t i = 0; i < count; ++i)
+        moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i]));
 }
 
 std::vector<Vec3> Soft::rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok, int iterations,

@@ -33,6 +33,19 @@ rest model with deepcopy instead of using the engine's exact detached graph copi
 installs every POSE on receipt over whatever geometry it holds.
 ``episode-goal-replace`` lets the newest goal of a hand replace any goal, sampled or not (surgical_episode_loop).
 ``episode-dwell-ends-goal`` ends a held CUSA goal on the aspiration dwell partial (surgical_episode_loop).
+``episode-copy-fields`` builds native record bodies and concatenates the pose and field before framing.
+``episode-retain-mail`` retains the original input sequence history, goal metadata and static views.
+Native Sandbox kernel controls are read when the world is built. Use ``soft-cycle-passes``
+for separate smoother and reduction passes and the old sparse row partitions,
+``pool-locked-dispatch`` for the worker mutex and unconditional wake, and
+``cutting-serial-front`` for the original cut sampling. Use ``fluid-scalar-pressure`` for the original
+ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per deposit.
+``contact-fixed-scan`` restores the original pose-specific contact scan and cached material masks.
+``runner-four-workers`` keeps paced Sandbox episodes at four solve workers on Apple Silicon
+machines with at least six performance cores. Unpaced worlds and explicit replay sizes are unchanged.
+Earlier controls include ``soft-scalar-kernels``,
+``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,
+``cutting-per-row-puncture``, ``cutting-scan-heat`` and ``fluid-damage-lookup`` for the previous paths.
 ``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.

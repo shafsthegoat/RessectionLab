@@ -3,13 +3,16 @@
 #include "contact.hpp"
 #include "cutting.hpp"
 #include "grid.hpp"
+#include "soft.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 
 #if defined(__APPLE__)
 #include <pthread.h>
+#include <sys/sysctl.h>
 #elif defined(__linux__)
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -123,6 +126,25 @@ static void tools_of(const World& world, Frame& frame) {
 Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency, bool prime)
     : world_(std::move(world)), real_time_(real_time), measure_latency_(measure_latency) {
     if (!world_) throw std::invalid_argument("PHYSICS_RUNNER_INVALID: no world");
+#if defined(__APPLE__) && defined(__aarch64__)
+    // The calling thread is one of the solve workers. Short, repeated
+    // barriers suffer when the pool spills onto efficiency cores. Limit
+    // this policy to paced episodes, leaving explicit replay sizes alone.
+    if (auto* soft = world_->find<Soft>(); real_time_ && soft && soft->parameters().workers == 4) {
+        int performanceCores = 0;
+        std::size_t size = sizeof(performanceCores);
+        const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+        std::string names = "," + std::string(paths ? paths : "") + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        if (names.find(",runner-four-workers,") == std::string::npos &&
+            sysctlbyname("hw.perflevel0.physicalcpu", &performanceCores, &size, nullptr, 0) == 0 &&
+            performanceCores >= 6) {
+            auto parameters = soft->parameters();
+            parameters.workers = 6;
+            soft->set_parameters(parameters);
+        }
+    }
+#endif
     rate_ = world_->clock().rateHz;
     if (prime) {
         const auto t0 = std::chrono::steady_clock::now();

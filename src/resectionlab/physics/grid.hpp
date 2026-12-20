@@ -136,7 +136,7 @@ public:
     LabelCounts clear_cells(const std::vector<CellBits>& edits, const Front& front);
     LabelCounts clear_cells(const std::vector<CellBits>& edits, const Solid& solid, std::uint32_t classes = ~0u);
     double uncut_quantum() const;
-    Front tool_front(World& world, int slot, std::uint32_t cause, const std::vector<CellBits>& edits) const;
+    Front tool_front(World& world, int slot, std::uint32_t cause, const std::vector<CellBits>& edits, bool serial) const;
     LabelCounts clear_solid(const Solid& solid, std::uint32_t classes = ~0u);
     void set_owner(std::int64_t cell, std::uint32_t body);
     std::uint32_t owner(std::int64_t cell) const;

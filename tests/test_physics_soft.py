@@ -627,13 +627,16 @@ def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
     assert reports[-1]['levels'] >= 3 and reports[-1]['splitElements'] > 0
     assert max(r['iterations'] for r in reports[2:]) < 60          # multigrid: tens of iterations, not hundreds
     assert reports[-1]['historyUsed'] >= 2                        # the warm start uses the recent solutions
-    for reference in ('', 'soft-full-rebuild'):
+    for reference in ('', 'soft-full-rebuild', 'soft-cycle-passes,pool-locked-dispatch',
+                      'soft-scalar-kernels,soft-search-single-piece,pool-per-task-completion'):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
         for workers, permute in ((1, False), (2, False), (4, True), (3, True), (4, False)):
             if not reference and (workers, permute) == (4, False):
                 continue
-            other_digest, other_u, _ = _threaded_run(workers, permute)
+            other_digest, other_u, other_reports = _threaded_run(workers, permute)
             assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
+            for key in ('initialResidual', 'residual', 'roundIterations', 'converged', 'activeContacts'):
+                assert [r[key] for r in other_reports] == [r[key] for r in reports], (key, reference, workers, permute)
 
 
 def test_mass_is_off_without_a_declared_density_and_gravity_is_the_worlds():

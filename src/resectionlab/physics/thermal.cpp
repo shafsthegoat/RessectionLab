@@ -52,6 +52,24 @@ void Thermal::advance(World& world, const Scene& scene, double dt) {
     // Explicit conservative six-face exchange. Subdivide to keep the central weight >= 0.1.
     const int steps = std::max(1, int(std::ceil(2.*ALPHA*dt*(inv[0]+inv[1]+inv[2])/.9)));
     const double step = dt / steps, cap = capacity(scene);
+    if (!mapHeat && !scanFaces && gridRevision != grid.revision()) {
+        const auto changed = grid.changes_since(gridRevision);
+        if (changed.overflow || changed.cells.size() > cells.size() / 7) {
+            for (auto& entry : cells) entry.second.stencil = 0;
+        } else {
+            // Both removal and ownership changes affect the centre and its six
+            // neighbours. No world writes the material grid during a substep.
+            auto invalidate = [&](std::int64_t cell, int) {
+                const auto at = cells.find(cell);
+                if (at != cells.end()) at->second.stencil = 0;
+            };
+            for (auto cell : changed.cells) {
+                invalidate(cell, 0);
+                neighbours(scene, grid, cell, invalidate);
+            }
+        }
+        gridRevision = grid.revision();
+    }
     std::vector<std::pair<Vec3, double>> irrigation;
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         const auto& hand = world.hands().hand[slot];
@@ -126,23 +144,30 @@ void Thermal::indexed_step(World& world, const Scene& scene, const MaterialGrid&
     for (auto& s : streams) s.clear();
     for (auto& [cell, c] : cells) {
         if (!c.joules) continue;
-        if (!grid.mask(cell) || grid.owner(cell)) {
-            chips += c.joules;
-            c.joules = 0.;
-            continue;
+        if (scanFaces || !c.stencil) {
+            if (!grid.mask(cell) || grid.owner(cell)) {
+                chips += c.joules;
+                c.joules = 0.;
+                continue;
+            }
+            const auto ijk = grid.index(cell);
+            c.stencil = 64;
+            for (int a = 0; a < 3; ++a) {
+                const auto lo = cell - stride[a], hi = cell + stride[a];
+                if (ijk[a] > 0 && grid.mask(lo) && !grid.owner(lo)) c.stencil |= 1u << (2*a);
+                if (ijk[a] + 1 < shape[a] && grid.mask(hi) && !grid.owner(hi)) c.stencil |= 2u << (2*a);
+            }
         }
         const double start = c.joules;
         double remainder = start;
-        const auto ijk = grid.index(cell);
         for (int a = 0; a < 3; ++a) {
             const auto face = [&](std::int64_t other, bool plus) {
-                if (!grid.mask(other) || grid.owner(other)) return;
                 const double transfer = ALPHA * step * inv[a] * start;
                 remainder -= transfer;
                 streams[stream_of(a, plus)].emplace_back(other, transfer);
             };
-            if (ijk[a] > 0) face(cell - stride[a], false);
-            if (ijk[a] + 1 < shape[a]) face(cell + stride[a], true);
+            if (c.stencil & (1u << (2*a))) face(cell - stride[a], false);
+            if (c.stencil & (2u << (2*a))) face(cell + stride[a], true);
         }
         streams[3].emplace_back(cell, remainder);
     }
@@ -186,6 +211,8 @@ void Thermal::indexed_step(World& world, const Scene& scene, const MaterialGrid&
 void Thermal::publish(const Scene& scene, Publication& out, std::uint64_t revision) const {
     std::vector<std::int64_t> keys;
     std::vector<double> rows;
+    keys.reserve(cells.size());
+    rows.reserve(3 * cells.size());
     const double cap = capacity(scene);
     for (const auto& [cell, c] : cells) if (c.joules > 0.) {
         keys.push_back(cell);

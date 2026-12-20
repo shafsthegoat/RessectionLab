@@ -704,6 +704,40 @@ def test_moving_region_matches_rebuild_and_restore(monkeypatch, contact_revision
         assert world.snapshot() == reference.snapshot(), i
 
 
+@pytest.mark.parametrize('revision,shape', [(1, sphere(1.5)), (3, punch(1.5)), (4, sphere(1.5))])
+def test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore(monkeypatch, revision, shape):
+    scene = scene_of((16, 16, 14), tools=[dict(id='probe', toolShape=shape)], prony=PRONY)
+
+    def make(path, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        w = native.World(scene, hands(right=('probe', (8., 8., 14.25))))
+        w.set_contact_revision(revision)
+        w.soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
+        return w
+
+    worlds = [make('', 6), make('contact-fixed-scan', 1), make('contact-full-scan', 2)]
+    loaded = edited = False
+    for i in range(24):
+        for w in worlds:
+            if i == 0:
+                move(w, 'right', (8., 8., 13.), speed=8.)
+            if i == 8:
+                w.grid.clear_solid({'kind': 'capsule', 'a': [8., 8., 12.], 'b': [8., 8., 14.], 'radius': .45}, None)
+            if i == 10:
+                move(w, 'right', (11., 8., 13.), speed=12.)
+            if i in (11, 15):
+                w.contact.set_parameters({'searchMarginMm': .5 if i == 11 else 6.})
+            if i == 16:
+                w.restore(w.snapshot())
+            w.tick()
+        report = worlds[0].soft.report('brain')
+        loaded |= report['activeContacts'] > 0
+        edited |= i == 8 and report['topologyChanged']
+        assert len({w.digest() for w in worlds}) == 1, i
+    assert loaded and edited
+
+
 @pytest.mark.parametrize('h,half,elements', [(1., 8., 2048), (1., 12., 6912), (.5, 6., 6912), (.5, 8., 16384)])
 @pytest.mark.parametrize('kind', ['hold', 'flat'])
 def test_fine_mesh_hold_and_flat_punch_converge(h, half, elements, kind):

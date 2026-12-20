@@ -783,6 +783,27 @@ def press(numbers, tear, ticks=60):
     return world, first, sum(1 for c in causes if c & 4), sum(1 for c in causes if c & 8)
 
 
+def test_puncture_front_matches_serial_samples_after_restore(monkeypatch):
+    scene = soft_block({'punctureStrengthMPa': 5e-5}, tools=[probe()], tear=0.)
+
+    def run(paths, workers, permuted):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        world = native.World(scene, hands(right=('probe', (8., 8., 10.6))))
+        world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+        world.soft.set_parameters({'workers': workers, 'permuteTasks': permuted})
+        steer(world, 'right', (0., 0., -3.))
+        digests = []
+        for i in range(60):
+            if i == 30:
+                world.restore(world.snapshot())
+            world.tick()
+            digests.append(world.digest())
+        assert any(c & 4 for c in world.cutting.ledger()['lacerated'].values())
+        return digests
+
+    assert run('', 4, True) == run('cutting-serial-front', 1, False)
+
+
 def test_puncture_and_tear_exist_and_are_monotonic_in_their_thresholds():
     """A blunt probe pressed into a 1 kPa block: the reaction at the first rupture rises with the puncture strength
     (and with the tear strain), and a lower threshold never fails less."""

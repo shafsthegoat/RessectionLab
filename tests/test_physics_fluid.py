@@ -777,6 +777,39 @@ def test_the_wound_moves_with_the_tissue_and_blood_enters_where_it_is():
     assert np.linalg.norm(u) > .05 and np.allclose(moved, u, atol=1e-9)
 
 
+def test_arterial_overflow_matches_reference_through_restore(monkeypatch):
+    paths = {'fluid-source-bfs', 'fluid-scalar-pressure'}
+    base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p not in paths and p != 'fluid-rebuild']
+
+    def opened(reference):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base + (sorted(paths) if reference else [])))
+        world, shape = vessel_world()
+        cut(world, shape)
+        cut(world, shape, at=(4, 8, 7))
+        world.fluid.fill_below(world, [1, 14, 1, 14, 0, 31], 9.75, 'irrigant')
+        return world
+
+    ref, fast = opened(True), opened(False)
+    iterations = 0
+    for i in range(18):
+        if i == 8:
+            restored = opened(False)
+            restored.restore(fast.snapshot())
+            fast = restored
+        ref.tick()
+        fast.tick()
+        a, b = ref.fluid.timing(), fast.fluid.timing()
+        assert fast.digest() == ref.digest()
+        assert fast.fluid.ledger()['residualQuanta'] == 0
+        for key in ('iterations', 'substeps', 'coupled', 'limiterPasses', 'movedQuanta'):
+            assert a[key] == b[key]
+        if a['coupled'] >= 32 and a['substeps'] > 1:
+            iterations += a['iterations']
+    assert iterations > 0
+    assert len(fast.fluid.wounds()) == 2
+    assert fast.fluid.ledger()['bled']['blood'] > 0
+
+
 def test_the_blood_ledger_equals_the_integrated_wound_outflow():
     world, shape = vessel_world()
     cut(world, shape)

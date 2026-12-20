@@ -190,9 +190,12 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         globalPad_ = names.find(",cutting-global-pad,") != std::string::npos;
         allStrains_ = names.find(",cutting-all-strains,") != std::string::npos;
+        serialFront_ = names.find(",cutting-serial-front,") != std::string::npos;
+        perRowPuncture_ = names.find(",cutting-per-row-puncture,") != std::string::npos;
         thermal_.streamHeat = names.find(",cutting-stream-heat,") != std::string::npos ||
                               names.find(",cutting-scan-heat,") != std::string::npos;
         thermal_.mapHeat = names.find(",cutting-map-heat,") != std::string::npos;
+        thermal_.scanFaces = names.find(",cutting-scan-heat,") != std::string::npos;
     }
     materials_.assign(65536, CutMaterial());
     for (const auto& entry : scene_->label_table()) {
@@ -310,6 +313,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
     revision_ = std::max(5u, version);
     thermal.streamHeat = thermal_.streamHeat;
     thermal.mapHeat = thermal_.mapHeat;   // an execution choice of this world, not archived
+    thermal.scanFaces = thermal_.scanFaces;
     thermal_ = std::move(thermal);
     hands_ = hands;
     lacerated_ = std::move(lacerated);
@@ -468,7 +472,7 @@ void Cutting::book(World& world, int slot, const std::vector<CellBits>& edits, s
         }
     }
     if (cause == CAUSE_BREAK) grid.clear_cells(edits);
-    else grid.clear_cells(edits, grid.tool_front(world, slot, cause, edits));
+    else grid.clear_cells(edits, grid.tool_front(world, slot, cause, edits, serialFront_));
     if (slot >= 0) {
         auto& h = hands_[static_cast<std::size_t>(slot)];
         h.removedSubSamples += samples;
@@ -1311,6 +1315,12 @@ void Cutting::failure(World& world) {
                 const auto& ts = world.tool_shape(slot);
                 if (hand.inserted) solids[static_cast<std::size_t>(slot)] = tool_solids(ts, world.tool_pose(slot), hand.aperture(ts));
             }
+            // Punctures are booked only after this loop. Consecutive qualifying rows
+            // on one cell and tool see the same deformed samples and tool solids.
+            std::int64_t lastCell = -1;
+            int lastSlot = -1;
+            std::array<std::pair<Vec3, int>, GRID_SAMPLES> close;
+            std::size_t count = 0;
             for (std::size_t i = 0; i < sources.size(); ++i) {
                 const auto& src = sources[i];
                 const auto& m = materials_[grid.label(src.cell)];
@@ -1319,23 +1329,31 @@ void Cutting::failure(World& world) {
                 if (revision_ >= 7 && !src.placedId && entry && number(entry->numbers, "bluntSeparation", 0.))
                     continue;  // no point puncture; bulk failure still uses tensile tear below
                 // The samples of the row's cell along the tool's face: within one sub-sample of the tool solids.
-                const auto bits = grid.mask(src.cell);
-                std::vector<Vec3> rest;
-                std::vector<int> subs;
-                for (int sub = 0; sub < GRID_SAMPLES; ++sub)
-                    if (bits >> sub & 1u) {
-                        rest.push_back(grid.sample_centre(src.cell, sub));
-                        subs.push_back(sub);
+                if (perRowPuncture_ || lastCell != src.cell || lastSlot != src.slot) {
+                    lastCell = src.cell;
+                    lastSlot = src.slot;
+                    count = 0;
+                    const auto bits = grid.mask(src.cell);
+                    if (!bits) continue;
+                    std::vector<Vec3> rest;
+                    rest.reserve(GRID_SAMPLES);
+                    int subs[GRID_SAMPLES];
+                    for (int sub = 0; sub < GRID_SAMPLES; ++sub)
+                        if (bits >> sub & 1u) {
+                            subs[rest.size()] = sub;
+                            rest.push_back(grid.sample_centre(src.cell, sub));
+                        }
+                    const auto moved = soft->deformed(region, rest);
+                    const auto& own = solids[static_cast<std::size_t>(src.slot)];
+                    for (std::size_t n = 0; n < moved.size(); ++n) {
+                        double best = INF;
+                        for (const auto& s : own) best = std::min(best, clearance(s, moved[n], nullptr));
+                        if (best < hs) close[count++] = {moved[n], subs[n]};
                     }
-                if (rest.empty()) continue;
-                const auto moved = soft->deformed(region, rest);
-                const auto& own = solids[static_cast<std::size_t>(src.slot)];
-                for (std::size_t n = 0; n < moved.size(); ++n) {
-                    double best = INF;
-                    for (const auto& s : own) best = std::min(best, clearance(s, moved[n], nullptr));
-                    if (best < hs && norm(moved[n] - src.world) <= 1.5 * hs)
-                        punctured[static_cast<std::size_t>(src.slot)].emplace_back(src.cell, subs[n]);
                 }
+                for (std::size_t n = 0; n < count; ++n)
+                    if (norm(close[n].first - src.world) <= 1.5 * hs)
+                        punctured[static_cast<std::size_t>(src.slot)].emplace_back(src.cell, close[n].second);
             }
         }
         for (int slot = LEFT; slot <= RIGHT; ++slot) {

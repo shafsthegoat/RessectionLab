@@ -207,6 +207,8 @@ private:
     };
     bool freshSweep_ = false;  // reference: gather the grid again for every chunk
     bool fullScan_ = false;    // reference (S7): scan every cell of the active elements' box for soft rows
+    bool fixedScan_ = false;   // reference: gather active masks before filtering deformed centres
+    bool copySamples_ = false;
     bool fullAdmissible_ = false;   // reference (S7): test every stiff sample at every pose of a sweep
     bool longCover_ = false;   // reference (S6): the sweep cover only while more than a chunk of travel remains
     bool repeatedCoverCells_ = false;  // reference: read every station box in the cell cover
@@ -235,7 +237,7 @@ private:
     // state: the contact planes per (owner, region); owner = slot (0, 1) for a hand's tool, 2 + id for a parked tool
     std::map<std::pair<std::uint64_t, std::int32_t>, PlaneSet> planes_;
     bool p2aRows_ = false;            // reference path (execution choice, never archived)
-    // derived (not state): the last scan of the active cells near each owner's still tool (S5)
+    // derived (not state): last rest-space scan of each owner's tool
     struct ScanCache {
         bool valid = false;
         std::vector<ToolSolid> solids;
