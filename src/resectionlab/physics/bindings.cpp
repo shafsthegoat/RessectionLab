@@ -313,6 +313,7 @@ py::dict hand_dict(const HandView& v) {
     d["commandQuaternion"] = std::vector<double>{v.commandQuaternion.x, v.commandQuaternion.y, v.commandQuaternion.z,
                                                  v.commandQuaternion.w};
     d["contactForceN"] = std::vector<double>{v.contactForce.x, v.contactForce.y, v.contactForce.z};
+    d["rigidReactionN"] = std::vector<double>{v.rigidReaction.x, v.rigidReaction.y, v.rigidReaction.z};
     d["contact"] = v.contact;
     d["limited"] = v.limited;
     d["removedSubSamples"] = v.removedSubSamples;
@@ -1753,6 +1754,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                                                  h.actual.quaternion.w);
                 d["forceN"] = vec_tuple(h.force);
                 d["torqueNmm"] = vec_tuple(h.torque);
+                d["rigidReactionN"] = vec_tuple(h.rigidReaction);
                 d["softForceN"] = vec_tuple(h.softForce);
                 d["softTorqueNmm"] = vec_tuple(h.softTorque);
                 d["offsetMm"] = vec_tuple(h.offset);

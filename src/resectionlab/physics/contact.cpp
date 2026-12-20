@@ -312,6 +312,7 @@ void Contact::save(Writer& w) const {
     w.f64(params_.recentreMm);
     w.f64(params_.planeToleranceMm);
     for (const auto& h : hands_) h.save(w);
+    if (bodyReaction_) for (const auto& h : hands_) w.vec3(h.rigidReaction);
     w.boolean(boxDeclared_);
     w.vec3(boxCentre_);
     w.u64(ownsRows_.size());
@@ -341,6 +342,7 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
+    bodyReaction_ = version >= 7;
     recover_ = version >= 6;
     factorSolver_ = recover_ ? r.boolean() : version == 5;
     if (version == 5 && r.u32() != 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact solver");
@@ -362,6 +364,7 @@ void Contact::load(Reader& r, std::uint32_t version) {
     else p.rowBudget = ContactParameters{}.rowBudget;
     std::array<HandContact, 2> hands;
     for (auto& h : hands) h.load(r);
+    if (bodyReaction_) for (auto& h : hands) h.rigidReaction = r.vec3();
     const bool declared = r.boolean();
     const Vec3 centre = r.vec3();
     std::vector<bool> owns(r.count(1));
@@ -1462,12 +1465,14 @@ void Contact::after_hands(World& world, double dt) {
         const Pose command = h.pose();
         // The admittance along the tissue's reaction (the last solve's): where the hand's spring balances it.
         Pose target = command;
-        const double push = norm(c.softForce);
+        const auto reaction = bodyReaction_ ? c.softForce+c.rigidReaction : c.softForce;
+        c.rigidReaction = {};
+        const double push = norm(reaction);
         auto& edge = targets_[static_cast<std::size_t>(slot)];
         if (grasp && grasp->attached(slot)) target = grasp->attached(slot)->pose;
         else if (edge && !placed[static_cast<std::size_t>(slot)]) target = *edge;   // where the edge law cut to
         else if (push > 0.) {
-            const Vec3 d = c.softForce * (-1. / push);   // into the tissue
+            const Vec3 d = reaction * (-1. / push);   // into the tissue
             const double K = c.stiffnessEstimate;
             const double a0 = dot(c.actual.position, d), cc = dot(command.position, d);
             double a = (k.stiffness * cc + K * a0 - push) / (k.stiffness + K);
@@ -1477,12 +1482,17 @@ void Contact::after_hands(World& world, double dt) {
         const Pose from = c.actual;
         // Contact archive 6. Unload a deflected spring at finite hand speed, even when
         // there is no longer a goal. A fresh command may still travel its steered step.
-        if (recover_ && (norm(c.offset) > 0. || c.offsetAngle > 0.)) {
+        // Rotation alone cannot unload a translational spring. In
+        // particular acos(dot(q,q)) can be non-zero by round-off on
+        // placement. Bound both coordinates while carrying a hold.
+        const bool holding = bodyReaction_ && grasp && grasp->hand(slot).holding();
+        if (recover_ && (norm(c.offset) > 0. || c.offsetAngle > 0. || holding)) {
             const double travel = norm(target.position - from.position);
             const double step = std::min(STEER_MAX_SPEED_MM_PER_S * dt,
                 std::max(2. * dt, norm(command.position - (from.position + c.offset))));
-            if (travel > step) target.position = from.position + (target.position - from.position) * (step / travel);
-            if (c.offsetAngle > 0.)
+            if (travel > step && (!bodyReaction_ || holding || any_nonzero(c.offset)))
+                target.position = from.position + (target.position - from.position) * (step / travel);
+            if (c.offsetAngle > 0. || holding)
                 target.quaternion = turn_toward(from.quaternion, target.quaternion,
                                                  STEER_MAX_ANGULAR_DEG_PER_S * M_PI / 180. * dt).q;
         }

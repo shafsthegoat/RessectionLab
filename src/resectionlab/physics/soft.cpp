@@ -1504,7 +1504,8 @@ struct Soft::Impl {
         using Six = softsolve::Six;
         struct Block {
             std::array<Six,6> L{};
-            Six rhs{};
+            Six rhs{}, candidate{};
+            ImpactMetric* body = nullptr;
             std::map<std::size_t,Six> nodes;
             Six forward(Six a) const {
                 for (int i = 0; i < 6; ++i) {
@@ -1536,7 +1537,10 @@ struct Soft::Impl {
                 if (!r.impact) continue;
                 auto [it,created] = blocks.try_emplace(r.impact->id);
                 auto& block = it->second;
-                if (created) block.L = r.impact->metric;
+                if (created) {
+                    block.L = r.impact->metric;
+                    block.body = r.impact.get();
+                }
                 const auto n = r.normal, t = cross(r.arm,n);
                 const Six a{n.x,n.y,n.z,t.x,t.y,t.z};
                 rows[c] = {&block,a};
@@ -1566,18 +1570,43 @@ struct Soft::Impl {
             }
             for (auto& [block,a] : rows) if (block) a = block->forward(a);
         }
-        void recover(const std::vector<double>& x, std::vector<double>& shift) const {
+        void recover(const std::vector<double>& x, std::vector<double>& shift) {
             if (rows.empty()) return;
             shift.resize(rows.size());
             std::map<const Block*,Six> z;
-            for (const auto& [id,b] : blocks) {
+            for (auto& [id,b] : blocks) {
                 auto& q = z[&b];
                 q = b.rhs;
                 for (const auto& [dof,v] : b.nodes)
                     for (int i = 0; i < 6; ++i) q[i] += v[i]*x[dof];
+                b.candidate = q;
+                for (int i = 5; i >= 0; --i) {
+                    for (int j = i+1; j < 6; ++j) b.candidate[i] -= b.L[j][i]*b.candidate[j];
+                    b.candidate[i] /= b.L[i][i];
+                }
             }
             for (std::size_t c = 0; c < rows.size(); ++c)
                 if (rows[c].first) shift[c] = inner(rows[c].second,z.at(rows[c].first));
+        }
+        // The reduced curvature omits the squared distance of the old
+        // rigid increment to the conditional minimizer at the old x.
+        double curvature(const std::vector<double>& from) const {
+            double extra = 0.;
+            for (const auto& [id,b] : blocks) {
+                auto d = b.rhs;
+                for (const auto& [i,v] : b.nodes)
+                    for (int j=0; j<6; ++j) d[j] += v[j]*from[i];
+                for (int j=0; j<6; ++j) for (int i=j; i<6; ++i) d[j] -= b.L[i][j]*b.body->increment[i];
+                extra += inner(d,d);
+            }
+            return extra;
+        }
+        void accept(double alpha) const {
+            for (const auto& [id,b] : blocks) {
+                auto& d = b.body->increment;
+                for (int j=0; j<6; ++j) d[j] = alpha*b.candidate[j]+(1.-alpha)*d[j];
+                b.body->projected = true;
+            }
         }
     };
 
@@ -1796,7 +1825,8 @@ struct Soft::Impl {
     // k*min(g,0) in the directional derivative. Only trial iterates are damped. The
     // chosen set must still be solved, and every row checked, before accepting it.
     bool damp(Region& R, const System& S, const std::vector<double>& b,
-              const std::vector<double>& from, std::vector<double>& x) const {
+              const std::vector<double>& from, std::vector<double>& x, const std::vector<double>& oldShift,
+              const std::vector<double>& newShift, double extra, double& alpha) const {
         struct Crossing { double start, slope, k; bool active; };
         std::vector<Crossing> crossings;
         for (std::size_t c = 0; c < R.contacts.size(); ++c) {
@@ -1812,7 +1842,8 @@ struct Soft::Impl {
                 }
                 return normal + row.gap;
             };
-            const double g0 = gap(from), g1 = gap(x);
+            const double g0 = gap(from)-(oldShift.empty() ? 0. : oldShift[c]);
+            const double g1 = gap(x)-(newShift.empty() ? 0. : newShift[c]);
             const bool active = S.contactActive[c] != 0;
             if ((g0 < 0.) != active || (g1 < 0.) != active)
                 crossings.push_back({g0, g1 - g0, row.stiffness, active});
@@ -1823,7 +1854,7 @@ struct Soft::Impl {
         R.solver->apply(d, ad, *pool);
         R.solver->apply(x, ax, *pool);
         for (std::size_t i = 0; i < ax.size(); ++i) ax[i] -= b[i];
-        const double curvature = dot(d, ad), end = dot(d, ax);
+        const double curvature = dot(d, ad) + extra, end = dot(d, ax);
         const auto derivative = [&](double alpha) {
             double value = end + (alpha - 1.) * curvature;
             for (const auto& row : crossings) {
@@ -1839,6 +1870,7 @@ struct Soft::Impl {
             if (derivative(mid) > 0.) hi = mid;
             else lo = mid;
         }
+        alpha = hi;
         for (std::size_t i = 0; i < x.size(); ++i) x[i] = from[i] + hi * d[i];
         return true;
     }
@@ -2341,7 +2373,7 @@ struct Soft::Impl {
                     for (const auto& h : R.history) history.push_back(&h);
                 // Contact active set: activate penetrating rows, release rows that pull.
                 const auto update = [&](bool commit) {
-                    if (impact) projection.recover(x,bodyShift);
+                    if (!commit && impact) projection.recover(x,bodyShift);
                     bool changed = false;
                     if (commit) rep.factor.violation=0.;
                     for (std::size_t c = 0; c < R.contacts.size(); ++c) {
@@ -2385,6 +2417,7 @@ struct Soft::Impl {
                     restart = [&] { return update(false); };
                 // Globalise the fully solved Newton steps after the predictor budget is spent.
                 const auto from = !useDual && round >= predictors ? x : std::vector<double>{};
+                const auto oldShift = !from.empty() ? bodyShift : std::vector<double>{};
                 // Inexact Newton: solve for an increment, forcing term falls
                 // with the residual. The final nonlinear gate stays at tolerance.
                 // A patch gathers several stiff samples at one centroid. Retain an
@@ -2412,7 +2445,15 @@ struct Soft::Impl {
                 rep.cgMs += result.cgMs;
                 ++rep.rounds;
                 if (ogden) break;
-                const bool damped = !impact && !from.empty() && result.converged && update(false) && damp(R, S, b, from, x);
+                double alpha = 1.;
+                if (impact) projection.recover(x,bodyShift);
+                const bool damped = !from.empty() && result.converged && update(false) &&
+                    damp(R,S,b,from,x,oldShift,bodyShift,projection.curvature(from),alpha);
+                if (impact) {
+                    projection.accept(alpha);
+                    if (damped) for (std::size_t i=0; i<bodyShift.size(); ++i)
+                        bodyShift[i] = alpha*bodyShift[i] + (1.-alpha)*oldShift[i];
+                }
                 const bool changedSet = update(true);
                 // Estimate the Coulomb disk on the normal solution. Reassemble
                 // once with an opposing tangential force at each loaded point,

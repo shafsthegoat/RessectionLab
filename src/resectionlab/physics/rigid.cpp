@@ -903,6 +903,7 @@ void Rigid::collide(double remaining) {
     // rest of the call (an inelastic resting contact; gravity gives it new velocity at the next kick).
     constexpr int STALL_IMPULSES = 64;
     std::map<std::uint32_t, int> staticHits;
+    std::map<std::uint32_t,Vec3> backing;
     // A body wedged between obstacles that push it opposite ways: position projections stop after MAX_CORRECTIONS
     // in one call (the overlap then stays and is counted as a stall).
     constexpr int MAX_CORRECTIONS = 256;
@@ -979,9 +980,29 @@ void Rigid::collide(double remaining) {
                     blocked.push_back(id);
                     if (dynamic(b)) blocked.push_back(other);
                     deepest_ = std::max(deepest_,-g.distance);
+                    if (revision_ >= 7 && !dynamic(b) && !tool)
+                        backing[id] = g.normal;
                     const auto j = impact(a,b,g);
                     if (any_nonzero(j)) {
                         ++work_.impulses;
+                        if (revision_ >= 7 && tool && other < TOOL_OBSTACLE+2) {
+                            const auto slot = other-TOOL_OBSTACLE;
+                            auto& load = handImpulse_[slot];
+                            auto& moment = handMoment_[slot];
+                            load = load - .001*j;
+                            moment = moment - .001*cross(g.point-b.pose.position,j);
+                            const auto& hand = world_.hands().hand[slot];
+                            const auto k = coupling_of(world_.scene().instrument(hand.instrument));
+                            // A backing surface cannot yield. Stop at the
+                            // event, before advancing the tool through the
+                            // body, and let the hand spring take the rest.
+                            const bool backed = backing.count(id) && dot(backing.at(id),g.normal) < 0.;
+                            if (backed || norm(load)*world_.clock().rateHz >= k.forceCap ||
+                                norm(moment)*world_.clock().rateHz >= k.torqueCap) {
+                                b.velocity = b.momentum = {};
+                                blockedTool_[slot] = true;
+                            }
+                        }
                         // Struck by a moving body: no longer standing still.
                         frozen_.erase(id);
                         if (dynamic(b)) frozen_.erase(other);
@@ -1054,6 +1075,7 @@ void Rigid::collide(double remaining) {
         if (remaining == 0.) break;
         ++work_.drifts;
         for (auto& [id,b] : bodies_) drift(b,step);
+        if (revision_ >= 7) for (auto& t : tools_) drift(t,step);
         align(step);
         remaining -= step;
     }
@@ -1218,21 +1240,41 @@ void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& ro
 
 void Rigid::reactions(Soft& soft, int region, double dt, const std::vector<ContactRow>& rows,
                       std::size_t begin, const std::vector<double>& forces) {
+    // Read the body unknown that was actually solved. For an unfinished
+    // active set the proposed pressures of the NEXT round are not the
+    // current step's impulse. Keep the tissue-side sum independent so the
+    // momentum check can detect a residual.
+    const ImpactMetric* last = nullptr;
     for (std::size_t i=begin; i<rows.size() && i<forces.size(); ++i) {
         const auto& row = rows[i];
-        if (!row.impact || (!(forces[i] > 0.) && !any_nonzero(row.drag))) continue;
-        auto& body = bodies_.at(row.impact->id);
+        if (!row.impact) continue;
+        const auto& m = *row.impact;
+        auto& body = bodies_.at(m.id);
+        if (m.projected && last != &m) {
+            last = &m;
+            double w[6]{};
+            for (int j=0; j<6; ++j) for (int k=0; k<6; ++k) w[j] += m.metric[j][k]*m.increment[k];
+            const Vec3 f{w[0],w[1],w[2]}, moment{w[3],w[4],w[5]};
+            if (any_nonzero(f) || any_nonzero(moment)) loaded_.insert(body.id);
+            body.force = body.force + f;
+            body.torque = body.torque + .001*moment;
+        }
+        if (!(forces[i] > 0.) && !any_nonzero(row.drag)) continue;
         const auto load = forces[i]*row.normal + row.drag;
-        loaded_.insert(body.id);
         softLoad_ = softLoad_ + load;
-        body.force = body.force - load;
-        body.torque = body.torque - .001*cross(row.arm,load);
+        if (!m.projected) {
+            loaded_.insert(body.id);
+            body.force = body.force - load;
+            body.torque = body.torque - .001*cross(row.arm,load);
+        }
         checks_.push_back({body.id,soft.contact_position(region,i)});
     }
 }
 
 void Rigid::tool_obstacles(World& world) {
     tools_.clear();
+    handImpulse_ = handMoment_ = {};
+    blockedTool_ = {};
     if (revision_ >= 5) if (const auto* grasp = world.find<Grasp>())
         for (const auto& p : grasp->placed()) if (!p.attached) {
             RigidBody obstacle;
@@ -1249,7 +1291,15 @@ void Rigid::tool_obstacles(World& world) {
         if (revision_ >= 5) {
             const auto& h = world.hands().hand[slot];
             if (!h.inserted) continue;
-            tool.parts = assembly(world.tool_shape(slot), world.tool_pose(slot), h.aperture(world.tool_shape(slot)));
+            const auto end = world.tool_pose(slot);
+            if (revision_ >= 7) {
+                tool.motion = Motion::Kinematic;
+                tool.pose = previous_[slot].instrument == h.instrument ? start_[slot].pose : end;
+                const double hz = world.clock().rateHz;
+                tool.velocity = hz*(end.position-tool.pose.position);
+                tool.set_omega(hz*logarithm(qmul(end.quaternion,conjugate(tool.pose.quaternion))));
+                tool.parts = assembly(world.tool_shape(slot),{},h.aperture(world.tool_shape(slot)));
+            } else tool.parts = assembly(world.tool_shape(slot),end,h.aperture(world.tool_shape(slot)));
         } else for (const auto& c : world.posed_tool(slot))
             if (c.radius > 0.) {
                 Solid s;
@@ -1265,10 +1315,57 @@ void Rigid::tool_obstacles(World& world) {
             bool near = false;
             for (const auto& x : b.parts)
                 for (const auto& y : tool.parts)
-                    near = near || separation(posed_part(x, b.pose), y).distance <= 1e-3;
+                    near = near || separation(posed_part(x, b.pose), revision_ >= 7 ? posed_part(y,tool.pose) : y).distance
+                        <= 1e-3 + (norm(tool.velocity)+rotation_speed(tool))/world.clock().rateHz;
             if (near) { b.asleep = false; b.quietSeconds = 0.; }
         }
         tools_.push_back(std::move(tool));
+    }
+}
+
+void Rigid::react_on_hands(World& world, double dt) {
+    auto* contact = world.find<Contact>();
+    if (!contact) return;
+    for (const auto& tool : tools_) {
+        const auto slot = tool.id-TOOL_OBSTACLE;
+        if (slot > RIGHT || (!any_nonzero(handImpulse_[slot]) && !blockedTool_[slot])) continue;
+        auto& c = contact->hands_[slot];
+        auto& h = world.hands().hand[slot];
+        const auto k = coupling_of(world.scene().instrument(h.instrument));
+        c.contact = c.tool = true;
+        c.rigidReaction = (1./dt)*handImpulse_[slot];
+        if (blockedTool_[slot]) {
+            c.actual = tool.pose;
+            c.movedMm = norm(c.actual.position-start_[slot].pose.position);
+            c.offset = h.position-c.actual.position;
+            auto turn = logarithm(qmul(h.quaternion,conjugate(c.actual.quaternion)));
+            if (norm(c.offset)*k.stiffness > k.forceCap) {
+                c.offset = (k.forceCap/k.stiffness)*unit(c.offset);
+                h.position = c.actual.position+c.offset;
+                c.limited = true;
+            }
+            if (norm(turn)*k.rotStiffness > k.torqueCap) {
+                turn = (k.torqueCap/k.rotStiffness)*unit(turn);
+                h.quaternion = unit(qmul(exponential(turn),c.actual.quaternion));
+                c.limited = true;
+            }
+            c.offsetAngle = norm(turn);
+            c.force = k.stiffness*c.offset;
+            c.torque = k.rotStiffness*turn;
+        } else {
+            c.force = c.force-c.rigidReaction;
+            c.torque = c.torque-(1./dt)*handMoment_[slot];
+        }
+        if (norm(c.force) > k.forceCap) { c.force = k.forceCap*unit(c.force); c.limited = true; }
+        if (norm(c.torque) > k.torqueCap) { c.torque = k.torqueCap*unit(c.torque); c.limited = true; }
+        auto& outcomes = world.pending().outcomes;
+        for (auto it=outcomes.rbegin(); it!=outcomes.rend(); ++it) if (it->slot == slot_name(slot)) {
+            if (it->status != "refused") {
+                it->movedMm = c.movedMm;
+                if (c.limited) { it->status = "partial"; it->reasonCode = CONTACT_FORCE_LIMIT; }
+            }
+            break;
+        }
     }
 }
 
@@ -1397,6 +1494,7 @@ void Rigid::after_hands(World& world, double dt) {
             b.target.reset();
         }
     }
+    if (revision_ >= 7) react_on_hands(world,dt);
     audit();
 }
 
@@ -1452,7 +1550,7 @@ void Rigid::save(Writer& w) const {
 }
 
 void Rigid::load(Reader& r, std::uint32_t v) {
-    require(v >= 4 && v <= 6, "archive version");
+    require(v >= 4 && v <= 7, "archive version");
     revision_ = v;
     previous_ = {};
     if (v >= 5) for (auto& p : previous_) {

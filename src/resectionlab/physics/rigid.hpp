@@ -14,13 +14,13 @@
 // per body per region. Apply solved normal and Coulomb impulses before
 // drifting at the implicit end velocity. Re-evaluate sleeping support.
 //
-// TOOLS (phase 3, P3a). Each tick the posed capsules of both hands' tools (at the contact family's actual pose) are
-// static obstacles of every substep, with ids TOOL_OBSTACLE + slot: a tool pushes a body by the same non-penetration
-// projection and inelastic impulse as static anatomy and a body rests on a tool, but a moving tool imparts no
-// velocity of its own (the obstacle is taken at the tick's end pose with zero velocity: the simpler of the two
-// couplings, the hand feels no reaction from a free body). A hand's tool is no obstacle to the body that hand grips.
-// A sleeping body that a tool reaches wakes. A body squeezed between a tool and anatomy yields to the anatomy: the
-// tool's position projections stop after 8 per collision pass (the tool may then overlap the body). A tool is in
+// TOOLS (P3b, Rigid and Contact archive 7). Each held assembly sweeps the
+// actual tip's translation and rotation from the start of this tick. Impacts
+// transfer momentum at the witness and feed the opposite impulse to the hand
+// spring. Against backing anatomy the tool stops at impact, and continued
+// command loads the spring to its cap. A placed tool is static. A tool never
+// collides with the body that hand grips. Older archives keep the stationary
+// end-pose obstacle. A tool is in
 // contact within 1e-6 mm (the anatomy's skin stays 1e-8 mm), and any static obstacle (anatomy, plane, tool) within
 // 1e-7 s of conservative advance (a body rotating against it no longer shrinks its steps without end). A body taking more than 64 impulses from static
 // obstacles in one collision pass is brought to rest against them for the rest of the tick (S4), and position projections
@@ -153,7 +153,7 @@ public:
     }
 
 private:
-    std::uint32_t revision_ = 6;
+    std::uint32_t revision_ = 7;
     std::set<std::uint32_t> loaded_;
     Vec3 softLoad_;
     double softOverlap_ = 0.;
@@ -169,7 +169,10 @@ private:
     };
     std::map<std::uint32_t, GridCache> anatomy_;   // derived, never archived
     std::vector<RigidBody> tools_;                  // this tick's tool obstacles (derived from the hands, never archived)
+    std::array<Vec3,2> handImpulse_, handMoment_;
+    std::array<bool,2> blockedTool_;
     void tool_obstacles(World& world);
+    void react_on_hands(World&, double);
     RigidBody& anatomy(const RigidBody&, double seconds, const MaterialGrid&);
     void anatomy_box(const RigidBody&, double seconds, std::array<std::int64_t,3>& lo, std::array<std::int64_t,3>& hi) const;
     bool grid_supported(const RigidBody&, const MaterialGrid&);

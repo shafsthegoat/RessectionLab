@@ -89,6 +89,7 @@ HandView view_of(const World& world, int slot) {
         const auto& c = contact->hand(slot);
         if (c.tracking && hand.inserted && c.instrument == hand.instrument) {
             v.contactForce = c.force;
+            v.rigidReaction = c.rigidReaction;
             v.contact = c.contact;
             v.limited = c.limited;
         }

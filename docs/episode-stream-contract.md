@@ -62,6 +62,11 @@ Each 112-byte slot still starts at payload offset `88 + slotIndex * 112`. The ne
 
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
 
+For native Rigid and Contact 7, a free-body impact sets contact on that hand.
+The native runner reports the opposite impulse divided by the tick duration
+as `rigidReactionN` and the capped hand load as `contactForceN`. POSE carries
+the contact and limit bits, without either vector.
+
 Native POSE sets held (8) for jaw, placed and suction holds. Jaw also sets grip (4).
 A native `holdEnded` event (version 1) carries `slot`, `hold`, `instrument`, `reason`
 and the delivering frame's `revision`. It needs no goal. A slow reader gets

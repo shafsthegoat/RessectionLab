@@ -713,6 +713,32 @@ def test_p3b_momentum_and_strike():
     hand = w.contact.hand('right')
     assert s['velocity'][0] == pytest.approx((hand['position'][0]-5)*w.rate_hz, rel=.01)
     assert hand['rigidReactionN'][0] == pytest.approx(-s['momentumKgMS'][0]*w.rate_hz, rel=.01)
+    assert hand['forceN'][0] == pytest.approx(-hand['rigidReactionN'][0], rel=.01)
+    print('P3b strike', s['velocity'], hand['rigidReactionN'])
+
+
+def test_p3b_squeeze():
+    """A sphere trapped against x=8.1 mm stops a 1 mm tip at x=5.1 (1e-5 mm). 2 N/mm saturates at 10 N."""
+    from test_physics_contact import move
+    w, _, _ = _drop_world(tool=_probe(length=0))
+    sphere(w, 7, position=[7.1, 5, 100], mass=.02)
+    w.rigid.plane(8, [8.1, 5, 100], [-1, 0, 0])
+    w.tick()
+    move(w, 'right', [20, 5, 100], speed=10.)
+    for _ in range(32):
+        w.tick()
+        h = w.contact.hand('right')
+        assert h['position'][0] <= 5.1+1e-5
+        assert abs(w.rigid.state(7)['position'][0]-7.1) <= 1e-5
+        assert np.linalg.norm(h['forceN']) <= 10.+1e-10
+    print('P3b squeeze', h['position'], h['forceN'], h['offsetMm'])
+    assert h['limited'] and h['forceN'][0] == pytest.approx(10.)
+    prior = w.snapshot()
+    w.tick()
+    digest = w.digest()
+    w.restore(prior)
+    w.tick()
+    assert w.digest() == digest
 
 
 def test_p3b_persistence():

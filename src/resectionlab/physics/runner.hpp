@@ -66,7 +66,7 @@ struct HandView {
     // hand's force or torque cap held the command this tick.
     Vec3 commandPosition;
     Quat commandQuaternion;
-    Vec3 contactForce;
+    Vec3 contactForce, rigidReaction;
     bool contact = false, limited = false;
     // Cutting (unit P2b): what the tool removed this tick, the law that acted (or why a driven law removed nothing) and
     // the engaged edge length of a sharp part.

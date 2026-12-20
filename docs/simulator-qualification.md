@@ -726,10 +726,10 @@ at 8000 kg/m³ elsewhere. These are reference solids, not measured instruments.
 | a. Mass, centre, tensor | relative 1e-9 | PASS (steel, titanium, oblique parallel-axis term, box) |
 | b–c. Drop, throw and release twist | 1% at release and 100 ms, camera invariant | PASS (two postures, moving and stationary) |
 | d. Normal impact, both ends | 0 crossings, ≤0.1 mm, energy and momentum 1%, sleep | PASS (18 drops, ≤9e-16 mm, zero rebound, momentum within 1%) |
-| e. Sphere on Hex8 | Hertz depth and duration 20%, dt/2 and h/2 5%, impulse and weight 1%, overlap ≤0.1 mm | PASS on the block. 0.306 vs 0.357 mm, 9.8 vs 10.50 ms, refinement ≤2.4%, impulse error <1e-10%, 0.0196133 N. Recheck overlap in sleep |
+| e. Sphere on Hex8 | Hertz depth and duration 20%, dt/2 and h/2 5%, impulse and weight 1%, overlap ≤0.1 mm | PASS on the block. 0.306 vs 0.357 mm, 9.8 vs 10.50 ms, refinement ≤2.4%, impulse error <1e-10%, 0.0196133 N, 0.002423 mm asleep |
 | Loaded fragment on soft support | previous kerf drops 1 and 3 mm ±0.01 mm | FAIL. Cube 1.567 mm, fleck 3.137 mm. The support now sags. The original assertions stand. |
 | Prepared CUSA release at the standoff, native diagnostic | stable contact | FAIL. 0.957 mm overlap and >19 kN spurious force on step 7 at 40 Hz. The earlier midpoint step also stalled and reached 4.98 mm overlap. Joint treatment of hard and soft contacts remains open. |
-| f. Held strike | velocity and reaction 1% | NOT MEASURED |
+| f. Held strike | velocity and reaction 1% | PASS. 10 mm/s and −0.008 N exactly. Squeeze stops at x = 5.1 mm with 10 N and 5 mm spring offset. |
 | g. Persistence | exact restore, pause, reset and six old replays | NOT MEASURED |
 
 #### Q5 evidence amendment, December 15
