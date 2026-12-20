@@ -340,13 +340,16 @@ export interface HandKeys {
   take: null | {type: 'suction' | 'hold' | 'grasp'; momentary: boolean; noun: string};
   /** X: pull what is grasped out (only for a grasping tool). */
   extract: boolean;
-  /** What a held Space adds to the tool's parameters: jaws, electrodes and blades act closed (the engine acts at <= 0.5 mm). */
+  /** What a held Space adds to the tool's parameters: jaws and blades act closed (the engine acts at <= 0.5 mm). A coagulating
+   *  tool is not closed: its electrodes pass current through the tissue between its tips at the aperture it holds. */
   closing: Record<string, number>;
 }
 /** How far the closing stroke of a hold or grasp may advance along the shaft, and how fast (mm, mm/s). An inactive
  *  instrument stops at contact short of the tissue, so an in-place hold or grasp there takes nothing. */
 export const takeStroke = {advanceMm: 4, speedMmPerSecond: 2};
-const closedJaws = new Set(['grasp', 'coagulate', 'transect', 'sheet_cut']);
+// Space closes these jaws. Not a coagulating tool's: shut, its tips meet with no tissue between them and pass no current;
+// at its aperture the tissue between the tips takes the heat (fluid.hpp, coagulation).
+const closedJaws = new Set(['grasp', 'transect', 'sheet_cut']);
 /** The pose `mm` ahead of `pose` along the shaft (the tool's +z). */
 export function advanceAlongShaft(pose: {position: readonly number[]; quaternion: readonly number[]}, mm: number) {
   const [x, y, z, w] = pose.quaternion, n = Math.hypot(x, y, z, w) || 1;

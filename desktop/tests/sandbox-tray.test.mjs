@@ -69,7 +69,7 @@ test('G, X and Space follow what the catalogue says each tool is',()=>{
   // grasp closes the jaws (the engine grasps at <= 0.5 mm) whatever opening the tool rests at; X extracts only while held
   assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5}),{kind:'grasp',slot:'right',parameters:{jawOpeningMm:0}});
   assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5},identity).pose.position,[1,2,3+takeStroke.advanceMm]);
-  assert.deepEqual(handKeys(tool('bipolar_forceps'),false).closing,{jawOpeningMm:0});assert.deepEqual(cusa.closing,{});
+  assert.deepEqual(handKeys(tool('bipolar_forceps'),false).closing,{},'the bipolar coagulates at its aperture: shut, nothing lies between the tips');assert.deepEqual(forceps.closing,{jawOpeningMm:0});assert.deepEqual(cusa.closing,{});
   assert.deepEqual(takeGoal(forceps,'right',true,{jawOpeningMm:2.5}),{kind:'release',slot:'right'});
   assert.equal(extractGoal(forceps,'right',false),null);
   assert.deepEqual(extractGoal(forceps,'right',true),{kind:'extract',slot:'right'});
