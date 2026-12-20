@@ -7674,6 +7674,9 @@ On the same 772 unheld edited cuts without installation, total CG time was 6,495
 The remaining costs include repeated clearance probes within each sweep and V-cycles on changing
 pressure sets. Replay excludes desktop contention; the live rate and tick gates remain FAIL.
 
+See the [December 20 qualification report](../artifacts/native-sandbox-20261220/RESULT.md)
+for the combined build, paired sessions, host pressure and regression results.
+
 ##### Native replay budget (December 20)
 
 Use the six [S9 recordings](#over-budget-ticks-s9-december-15) under

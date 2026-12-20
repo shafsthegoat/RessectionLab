@@ -54,6 +54,15 @@ Sandbox also uses when explicitly selected or when the build is unavailable.
 two-patient and approach-comparison deliverables of [December 12](patient-to-surgery-gates.md); their replay and
 evidence safeguards stay. It is a research prototype: nothing here is clinical validation.
 
+**December 20, native Sandbox.** [Paired app runs and frozen replay](../artifacts/native-sandbox-20261220/RESULT.md)
+still fail the real-time gates on M2 Pro. The six original digests matched with
+solver 1. The combined four-worker run measured 157.33 unpaced native ticks/s,
+25.39 ms pooled p95 and 8.3 Hz in the hardest modeled 10-second window.
+[Repeated work](rehearsal-performance.md#reducing-repeated-sandbox-work-december-20)
+was removed from contact, attachment, field publication and the
+[viewer](../desktop/src/viewer/README.md#native-wet-floor-bounds-and-texture-ownership).
+The existing physics reference failures and missing evidence remain open.
+
 **NOT QUALIFIED.** Target machine: Apple M2 Pro, 16 GB. The goal of December 14, 2026 narrows the work to physics,
 speed and efficiency, in five phases: (1) the complete tick and the mutable world resident in C++
 ([plan](native-core-plan.md)), (2) free cuts, grasps and tool interactions, (3) gravity and dynamics, (4) bone,
