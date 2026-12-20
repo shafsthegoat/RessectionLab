@@ -14940,3 +14940,12 @@ inputs unexplained in A4. Each was re-read from its command and engine rows:
 
 The cancellation and the hidden withdrawal follow from the session's own
 record. The apply is explained by the reason the engine stated.
+
+The stencil values follow the same rule. The engine publishes deformation as a
+delta of the rows whose bits changed, and `episodeViewFields` keeps the array
+of every unchanged row. `NativeCorticalMotion.update` therefore re-evaluates
+only the stencils that weigh a changed or deleted row, through a per-cell
+reader index, in the same arithmetic order as before. Past a quarter of the
+stencils it falls back to the full pass. `native-cortical-full-update` selects
+the full pass on every unit. A test compares sparse edits, deletions and an
+empty unit with a fresh field.
