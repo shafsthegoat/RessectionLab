@@ -15073,7 +15073,16 @@ delays the next tick by at most its own 2–9 ms of the 25 ms period (no overrun
 or tick behind in the window with a 9 ms query). Still over the 5 ms p95 gate:
 the refusals that try all 25 axes (rim, leaning hand, retractor in the way) take
 8–12 ms, the time going to testing 35,000 samples for each axis and to the 40
-steps of the sweep.
+steps of the sweep. In the hidden 120 s mixed session at 1050 × 720 on the pin
+(`q1b/before1050`, the Python choice on a restored copy, and `q1b/after1050`,
+the native query; both are indicative, the gate rows FAIL for other reasons and
+the programme's inputs differ in number: 79 and 28), each stroke's answer took
+12–14 ms of restore and 35–114 ms of query before and 3.2–8.7 ms in all after
+(native 1.4–2.5 ms, one retry when the hand had just moved). Input to tick start
+for a cut already in contact: p50 19.9 ms, p95 65.9 ms (n = 8) before, p50 8.1 ms,
+p95 23.0 ms (n = 5) after; for an activation toggle p50 49.2 ms (n = 5) before and
+54.0 ms (n = 1) after, which waits for its own tick's work, not for the query.
+Both sessions' strokes cut (`deepStrokes`: 909 and 484 sub-samples removed).
 
 **Item 6, the open unexplained inputs.** A11's 480 s run (mem1440) left six
 inputs unexplained in A4. Each was re-read from its command and engine rows:
