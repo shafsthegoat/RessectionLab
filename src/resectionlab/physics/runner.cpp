@@ -250,8 +250,10 @@ void Runner::loop() {
         std::unique_lock<std::mutex> lock(mail_mu_);
         running_ = false;
         // Commands that arrived with or after the stop are not applied; snapshot requests are still answered.
-        for (auto& item : mail_)
+        for (auto& item : mail_) {
             if (item.snapshot) item.snapshot->set_value(world_->snapshot());
+            if (item.read) answer_read(item);
+        }
         mail_.clear();
     }
     {
@@ -261,11 +263,24 @@ void Runner::loop() {
     frame_cv_.notify_all();
 }
 
+void Runner::answer_read(Item& item) {
+    try {
+        item.read(*world_);
+        item.read_done->set_value();
+    } catch (...) {
+        item.read_done->set_exception(std::current_exception());
+    }
+}
+
 bool Runner::apply(std::vector<Item>& items) {
     bool stop = false, restored = false;
     for (auto& item : items) {
         if (item.snapshot) {
             item.snapshot->set_value(world_->snapshot());
+            continue;
+        }
+        if (item.read) {
+            answer_read(item);
             continue;
         }
         if (stop) continue;   // nothing after a stop is applied (or logged)
@@ -485,6 +500,24 @@ std::string Runner::snapshot() {
         mail_cv_.notify_one();
     }
     return answer.get();
+}
+
+void Runner::read_world(const std::function<void(const World&)>& read) {
+    std::future<void> done;
+    {
+        std::lock_guard<std::mutex> lock(mail_mu_);
+        if (!real_time_ || !running_) {
+            read(*world_);
+            return;
+        }
+        Item item;
+        item.read = read;
+        item.read_done = std::make_shared<std::promise<void>>();
+        done = item.read_done->get_future();
+        mail_.push_back(std::move(item));
+        mail_cv_.notify_one();
+    }
+    done.get();
 }
 
 std::vector<LoggedCommand> Runner::command_log() const {

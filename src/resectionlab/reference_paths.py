@@ -7,7 +7,9 @@ variable ``RESECTIONLAB_REFERENCE_PATHS`` holds comma-separated path names
 must look the function up through this module (``reference_paths.use_reference``)
 so that tests can substitute it.
 
-Sandbox stroke query (physics_clearance, unit Q1): ``stroke-query`` runs the original ``choose_stroke_reference``, which builds every retained
+Sandbox stroke query (physics_clearance, units Q1 and Q1b): the native episode answers the query from the running world on the tick thread
+(``stroke_query.cpp``, through ``choose_stroke_native``). ``stroke-query`` answers it in Python on a restored copy of the world
+(``choose_stroke``), and ``stroke-query-reference`` runs the original ``choose_stroke_reference`` there, which builds every retained
 sample of the capsule around the stroke, tests them for each axis, and asks the grid for the stiff samples of every row of every step,
 instead of building the cells near each axis tried, reading the cells' constants from the scene's table and gathering the stiff samples once
 for a wider capsule. Both answer number for number.

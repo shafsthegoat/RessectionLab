@@ -546,13 +546,23 @@ class NativeEpisodeRunner:
         if publication is None or publication.scene is None or self._stop is not None:
             return None
         if stroke is not None:
-            from .physics_clearance import choose_stroke
+            from . import reference_paths
+            from .physics_clearance import choose_stroke, choose_stroke_native
             began = time.perf_counter()
-            with publication.view_lock:
-                world = publication._restored_view_world()
-                restored = time.perf_counter()
-                chosen, why = choose_stroke(publication.scene, world, slot, publication.engine.scene.labels, stroke, outward)
-            spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1)}
+            native = None
+            if not (reference_paths.use_reference('stroke-query') or reference_paths.use_reference('stroke-query-reference')):
+                native = choose_stroke_native(self._runner, slot, stroke, outward)
+            if native is not None:
+                # Answered by the running world at a tick boundary: no copy of it is restored.
+                chosen, why, report = native
+                spent = {'restoreMs': 0., 'queryMs': round((time.perf_counter() - began) * 1e3, 1), 'path': 'native', **report}
+            else:
+                with publication.view_lock:
+                    world = publication._restored_view_world()
+                    restored = time.perf_counter()
+                    chosen, why = choose_stroke(publication.scene, world, slot, publication.engine.scene.labels, stroke, outward)
+                spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
+                         'path': 'restored'}
             if chosen is None:
                 return {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': spent}
             return {'status': 'stroke', **chosen, 'clearance': spent}

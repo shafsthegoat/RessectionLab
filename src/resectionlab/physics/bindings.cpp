@@ -23,6 +23,7 @@
 #include "site_index.hpp"
 #include "soft.hpp"
 #include "runner.hpp"
+#include "stroke_query.hpp"
 
 namespace py = pybind11;
 using namespace pybind11::literals;
@@ -2295,6 +2296,48 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 bytes = r.snapshot();
             }
             return py::bytes(bytes);
+        })
+        // The stroke query (stroke_query.hpp) on the tick thread at a tick boundary: ``axes`` (n, 3), ``quaternions`` (n, 4), ``tilts`` (n).
+        .def("stroke_query", [](Runner& r, const std::string& slot, const std::string& instrument, std::array<double, 3> position,
+                                std::array<double, 4> quaternion, std::array<double, 3> shaft, std::optional<double> amplitude,
+                                std::optional<double> aspiration,
+                                py::array_t<double, py::array::c_style | py::array::forcecast> axes,
+                                py::array_t<double, py::array::c_style | py::array::forcecast> quaternions,
+                                py::array_t<double, py::array::c_style | py::array::forcecast> tilts) {
+            StrokeRequest q;
+            q.slot = parse_slot(slot);
+            q.instrument = instrument;
+            q.position = {position[0], position[1], position[2]};
+            q.quaternion = {quaternion[0], quaternion[1], quaternion[2], quaternion[3]};
+            q.shaft = {shaft[0], shaft[1], shaft[2]};
+            q.amplitude = amplitude;
+            q.aspiration = aspiration;
+            if (axes.ndim() != 2 || axes.shape(1) != 3 || quaternions.ndim() != 2 || quaternions.shape(1) != 4 ||
+                quaternions.shape(0) != axes.shape(0) || tilts.size() != axes.shape(0))
+                throw py::value_error("STROKE_QUERY_INVALID: axes (n, 3), quaternions (n, 4), tilts (n)");
+            for (py::ssize_t i = 0; i < axes.shape(0); ++i) {
+                const double* a = axes.data() + 3 * i;
+                const double* o = quaternions.data() + 4 * i;
+                q.candidates.push_back({{a[0], a[1], a[2]}, {o[0], o[1], o[2], o[3]}, tilts.data()[i]});
+            }
+            StrokeAnswer a;
+            {
+                py::gil_scoped_release release;
+                r.read_world([&](const World& w) { a = stroke_query(w, q); });
+            }
+            static const char* const status[] = {"stroke", "refused", "stale", "ambiguous"};
+            py::dict d;
+            d["status"] = status[static_cast<int>(a.status)];
+            d["reason"] = a.reason;
+            d["chosen"] = a.chosen; d["firstMm"] = a.firstMm; d["travelMm"] = a.travelMm;
+            d["limit"] = a.limit.empty() ? py::object(py::none()) : py::object(py::str(a.limit));
+            d["instrument"] = a.instrument;
+            d["position"] = xyz(a.position);
+            d["quaternion"] = py::make_tuple(a.quaternion.x, a.quaternion.y, a.quaternion.z, a.quaternion.w);
+            d["cells"] = a.cells; d["builtCells"] = a.builtCells; d["points"] = a.points; d["gathers"] = a.gathers;
+            d["steps"] = a.steps; d["axesTried"] = a.axesTried; d["ms"] = a.ms;
+            d["phaseMs"] = std::vector<double>(a.phaseMs, a.phaseMs + 5);
+            return d;
         })
         .def("digest", &Runner::digest, py::call_guard<py::gil_scoped_release>())
         .def("baseline", [](const Runner& r) { return py::bytes(r.baseline()); })

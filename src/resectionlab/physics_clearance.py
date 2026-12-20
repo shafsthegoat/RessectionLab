@@ -13,7 +13,8 @@ boundary (``physics_episode._Publication.working_site`` restores the runner's sn
   from which some approach, the corridor's own axis first, then cones about it, is clear, or says in words what is in the way.
 
 * ``choose_stroke`` checks the native ultrasonic face and the retained samples along a powered inward stroke (``choose_stroke_reference`` is
-  its original, kept as the reference path ``stroke-query``).
+  its original, kept as the reference path ``stroke-query-reference``; ``choose_stroke_native`` answers from the running world, ``stroke-query``
+  selects the Python ``choose_stroke`` on a restored copy instead).
 
 Nothing here changes a physical law or writes to a world.
 """
@@ -566,7 +567,7 @@ STROKE_TILTS = (5., 10., 15.)
 # --- the stroke query behind the Sandbox's Space key (unit Q1) -------------------------------------------------------------------
 #
 # ``choose_stroke`` answers from a restored copy of the world, before the powered command is sent, so its time is the time from the key
-# to the first effect. It computes the same numbers as ``choose_stroke_reference`` (``RESECTIONLAB_REFERENCE_PATHS=stroke-query``): the
+# to the first effect. It computes the same numbers as ``choose_stroke_reference`` (``RESECTIONLAB_REFERENCE_PATHS=stroke-query-reference``): the
 # reductions run over the very same float64 values, in the same row-independent form, on a subset that cannot change them. The subset
 # keeps, of the retained samples in the capsule around the stroke, those that can lie in the path of some tried axis (a necessary
 # condition with a margin), and every sample of a soft region's cell (whose displacement the world does not bound: ``maxDisplacementMm``
@@ -789,8 +790,8 @@ def _stroke_limit(scene, world, hand, axis, quaternion, others, distance, stiff)
 def choose_stroke(scene, world, slot, labels, parameters, outward=None):
     """Plan the native ultrasonic stroke from the actual inserted tip. No world is ticked.
     Return the first reachable sample and available feed on the nearest clear axis, or a reason.
-    The answer is ``choose_stroke_reference``'s, number for number (``RESECTIONLAB_REFERENCE_PATHS=stroke-query`` runs that one)."""
-    if reference_paths.use_reference('stroke-query'):
+    The answer is ``choose_stroke_reference``'s, number for number (``RESECTIONLAB_REFERENCE_PATHS=stroke-query-reference`` runs that one)."""
+    if reference_paths.use_reference('stroke-query-reference'):
         return choose_stroke_reference(scene, world, slot, labels, parameters, outward)
     hand = next(h for h in world.hands() if h['slot'] == slot)
     name = hand['instrument']
@@ -843,8 +844,45 @@ def choose_stroke(scene, world, slot, labels, parameters, outward=None):
     return None, reason or 'no tissue the cutter can fragment is within reach'
 
 
+def choose_stroke_native(runner, slot, parameters, outward=None, attempts=4):
+    """``choose_stroke`` answered by the native world itself, on its tick thread at a tick boundary (``Runner.stroke_query``): no copy of the
+    world is made. The candidate axes are made here, with NumPy, from the hand's pose in the newest frame; the world answers ``stale`` with
+    its pose when the hand has moved since, and the axes are made again (``attempts`` times). Returns ``(answer, reason, report)`` with the answer
+    of ``choose_stroke`` and a report of the call, or ``None`` when the world cannot answer (no entry point, an answer within a nanometre of a
+    decision, or a hand that keeps moving): the caller then restores a copy and asks ``choose_stroke``."""
+    if not hasattr(runner, 'stroke_query'):
+        return None
+    amplitude, aspiration = parameters.get('amplitude'), parameters.get('aspiration')
+    frame = runner.frame()
+    if frame is None:
+        return None
+    hand = next(h for h in frame['hands'] if h['slot'] == slot)
+    instrument, position, quaternion = hand['instrument'], list(hand['position']), list(hand['quaternion'])
+    for attempt in range(attempts):
+        shaft = shaft_axis(quaternion)
+        tried = [(axis, tilt) for axis, tilt in approaches(-shaft, tilts=STROKE_TILTS)
+                 if not (tilt and outward is not None and -axis @ outward < math.cos(math.radians(max(TILTS_DEG))))]
+        quaternions = [quaternion_about(axis, quaternion) for axis, _ in tried]
+        answer = runner.stroke_query(slot, instrument, position, quaternion, shaft.tolist(),
+                                     None if amplitude is None else float(amplitude), None if aspiration is None else float(aspiration),
+                                     np.array([axis for axis, _ in tried]), np.array(quaternions), np.array([float(tilt) for _, tilt in tried]))
+        report = {'nativeMs': round(answer['ms'], 2), 'attempts': attempt + 1, 'cells': answer['cells'], 'builtCells': answer['builtCells'],
+                  'gathers': answer['gathers'], 'steps': answer['steps'], 'axesTried': answer['axesTried'], 'phaseMs': [round(v, 2) for v in answer['phaseMs']]}
+        if answer['status'] == 'stale':
+            instrument, position, quaternion = answer['instrument'], list(answer['position']), list(answer['quaternion'])
+            continue
+        if answer['status'] == 'ambiguous':
+            return None
+        if answer['status'] == 'refused':
+            return None, answer['reason'], report
+        k = answer['chosen']
+        return dict(axis=tried[k][0].tolist(), quaternion=quaternions[k].tolist(), start=list(answer['position']), firstMm=answer['firstMm'],
+                    travelMm=answer['travelMm'], tiltDeg=tried[k][1], limit=answer['limit']), None, report
+    return None
+
+
 def _stroke_samples_reference(scene, world, labels, tip, axis, radius):
-    """The original (``RESECTIONLAB_REFERENCE_PATHS=stroke-query``) of ``_stroke_samples``. Retained sub-samples in the cone, in RAS mm. As in Cutting::gather, exclude detached
+    """The original (``RESECTIONLAB_REFERENCE_PATHS=stroke-query-reference``) of ``_stroke_samples``. Retained sub-samples in the cone, in RAS mm. As in Cutting::gather, exclude detached
     owners and transport each active soft region's samples before testing mouth and rim."""
     grid, soft = world.grid, world.soft
     regions = soft.regions if soft else ()
@@ -918,7 +956,7 @@ def _stroke_limit_reference(scene, world, hand, axis, quaternion, others, distan
 
 
 def choose_stroke_reference(scene, world, slot, labels, parameters, outward=None):
-    """The original implementation (``RESECTIONLAB_REFERENCE_PATHS=stroke-query``). Plan the native ultrasonic stroke from the actual inserted tip. No world is ticked.
+    """The original implementation (``RESECTIONLAB_REFERENCE_PATHS=stroke-query-reference``). Plan the native ultrasonic stroke from the actual inserted tip. No world is ticked.
     Return the first reachable sample and available feed on the nearest clear axis, or a reason."""
     hand = next(h for h in world.hands() if h['slot'] == slot)
     name = hand['instrument']

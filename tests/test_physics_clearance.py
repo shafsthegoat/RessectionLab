@@ -266,17 +266,17 @@ def test_a_neighbour_must_clear_the_vessel_and_a_straight_stroke_stops_before_it
 # --- the stroke query of the Space key: the optimised path answers exactly as the reference path (unit Q1) -------------------------------
 
 def _both_paths(monkeypatch, ask):
-    """``ask()`` on the optimised path and on ``RESECTIONLAB_REFERENCE_PATHS=stroke-query``."""
+    """``ask()`` on the optimised path and on ``RESECTIONLAB_REFERENCE_PATHS=stroke-query-reference``."""
     monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
     new = ask()
-    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'stroke-query'}))
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'stroke-query-reference'}))
     old = ask()
     monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
     return new, old
 
 
 def test_the_reference_path_is_the_original_stroke_query(monkeypatch):
-    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'stroke-query'}))
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'stroke-query-reference'}))
     seen = []
     monkeypatch.setattr(pc, 'choose_stroke_reference', lambda *a, **k: seen.append(1) or ('reference', None))
     assert _stroke([([0., 0., 65.], 1)]) == ('reference', None) and seen
@@ -351,16 +351,30 @@ def _real_start_pair(tmp_path, monkeypatch):
 
         compared = []
 
+        def paused():
+            runner.post('pauseEpisode')
+            wait_for(lambda: runner._runner.paused, 30)
+
         def compare(label):
+            """The native world's own answer, the Python one on a restored copy and the original, on the same paused state."""
             publication = runner._publication
-            for settings in ({'aspiration': .5, 'amplitude': .5}, {'aspiration': 1., 'amplitude': 1.}, {}):
-                for toward in (outward, None):
-                    with publication.view_lock:
-                        world = publication._restored_view_world()
-                        new = pc.choose_stroke(publication.scene, world, 'right', publication.engine.scene.labels, settings, toward)
-                        old = pc.choose_stroke_reference(publication.scene, world, 'right', publication.engine.scene.labels, settings, toward)
-                    assert new == old and repr(new) == repr(old), (label, settings, new, old)
-                    compared.append((label, bool(new[0])))
+            paused()
+            try:
+                for settings in ({'aspiration': .5, 'amplitude': .5}, {'aspiration': 1., 'amplitude': 1.}, {}, {'amplitude': 0.}):
+                    for toward in (outward, None):
+                        with publication.view_lock:
+                            world = publication._restored_view_world()
+                            fast = pc.choose_stroke(publication.scene, world, 'right', publication.engine.scene.labels, settings, toward)
+                            old = pc.choose_stroke_reference(publication.scene, world, 'right', publication.engine.scene.labels, settings, toward)
+                        live = pc.choose_stroke_native(runner._runner, 'right', settings, toward)
+                        assert live is not None, (label, settings)
+                        live = live[:2]
+                        assert fast == old and repr(fast) == repr(old), (label, settings, fast, old)
+                        assert live == old and repr(live) == repr(old), (label, settings, live, old)
+                        compared.append((label, bool(old[0]), old[1]))
+            finally:
+                runner.post('resumeEpisode')
+                wait_for(lambda: not runner._runner.paused, 30)
 
         h0 = hands()['right']
         p0, q0 = np.array(h0['position']), list(h0['quaternion'])
@@ -393,6 +407,13 @@ def _real_start_pair(tmp_path, monkeypatch):
         goal(kind='exchange', slot='left', instrument='brain_retractor')
         goal(kind='place', slot='left', pose={'position': list(map(float, p0 + e1 * 4. + a0 * 2.)), 'quaternion': list(map(float, pc.quaternion_about(a0, hands()['left']['quaternion'])))})
         compare('retractor in the other hand')
+        move_to(p0 - a0 * 30.)
+        compare('far above the tissue')
+        goal(kind='withdraw', slot='right')
+        compare('withdrawn')
+        goal(kind='exchange', slot='right', instrument='dissector')
+        goal(kind='place', slot='right', pose={'position': list(map(float, p0 + a0 * 1.)), 'quaternion': list(map(float, q0))})
+        compare('a tool without an ultrasonic face')
         runner.post('stopEpisode')
         thread.join(60)
         return compared
@@ -402,4 +423,6 @@ def _real_start_pair(tmp_path, monkeypatch):
 
 def test_the_stroke_query_answers_as_the_reference_on_the_real_prepared_start(tmp_path, monkeypatch):
     compared = _real_start_pair(tmp_path, monkeypatch)
-    assert len(compared) == 7 * 6 and any(ok for _, ok in compared) and any(not ok for _, ok in compared), compared
+    assert len(compared) == 10 * 8
+    reasons = {why for _, ok, why in compared if not ok}
+    assert any(ok for _, ok, _ in compared) and len(reasons) >= 5, reasons

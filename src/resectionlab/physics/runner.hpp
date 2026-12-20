@@ -16,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -142,6 +143,10 @@ public:
 
     // State of the world at a tick boundary (paced: taken by the tick thread between ticks).
     std::string snapshot();
+    // Runs ``read`` on the world at a tick boundary and returns when it is done (paced: on the tick thread, between two ticks, like a
+    // snapshot; otherwise on the caller's). ``read`` must only read: it delays the next tick by its own time. An exception it throws
+    // is rethrown here.
+    void read_world(const std::function<void(const World&)>& read);
     std::string digest() { return physics::digest(snapshot()); }
     const std::string& baseline() const { return baseline_; }
 
@@ -170,11 +175,14 @@ private:
         std::int64_t seq = 0;
         Command command;
         std::shared_ptr<std::promise<std::string>> snapshot;   // internal snapshot request (not logged)
+        std::function<void(const World&)> read;                // internal read-only request (not logged)
+        std::shared_ptr<std::promise<void>> read_done;
     };
 
     void loop();
     bool apply(std::vector<Item>& items);   // returns true on stop
     void run_tick();
+    void answer_read(Item& item);
     void publish(std::shared_ptr<Frame> frame);
     void publish_control();
     void publish_fields(std::uint64_t revision, bool full);
