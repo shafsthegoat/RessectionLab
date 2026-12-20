@@ -239,3 +239,40 @@ test('a remeshed chunk only reuses vertices with exactly matching coordinates an
   evaluate.forget([17]);
   assert.equal(count(remeshed.slice(), sites).calls, 6, 'a removed chunk leaves no reusable generation');
 });
+
+test('native wall films refilm only the pieces whose geometry or sites changed, equal to a full refilm (A11)', async()=>{
+  const {OperativeSourceScene}=await import('./operativeSourceScene.ts');
+  const piece=offset=>{
+    const g=new THREE.BufferGeometry(),n=64,p=new Float32Array(3*n);
+    for(let i=0;i<n;i++){p[3*i]=offset+(i%8)*.5;p[3*i+1]=Math.floor(i/8)*.5;p[3*i+2]=5-.02*i;}
+    g.setAttribute('position',new THREE.BufferAttribute(p,3));
+    g.setAttribute('bloodFilm',new THREE.BufferAttribute(new Float32Array(n),1));
+    g.setAttribute('clotFilm',new THREE.BufferAttribute(new Float32Array(n),1));
+    return {mesh:new THREE.Mesh(g)};
+  };
+  const make=(rim,tiles)=>{
+    const s=Object.create(OperativeSourceScene.prototype);
+    Object.assign(s,{affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],shape:[16,16,16],outwardVoxel:[0,0,1],nativeFilmsKey:'',
+      nativeFilmPieces:new WeakMap(),materialBand:{wall:rim,tiles:new Map(tiles.map((t,i)=>[i,{piece:t}]))}});
+    return s;
+  };
+  const wounds=(flow)=>({keys:Uint32Array.from([1]),width:12,rows:Float64Array.from([1.5,1.5,4.6,flow,1,0,0,0,0,0,0,1])});
+  const view=flow=>({nativeWorldV1:{gravityRasUnit:[0,0,-1]},woundsV1:wounds(flow),coagulationV1:{keys:Uint32Array.from([(2*16+2)*16+4]),rows:Float64Array.from([1.2])}});
+  const arrays=pieces=>pieces.map(t=>[...t.mesh.geometry.getAttribute('bloodFilm').array,...t.mesh.geometry.getAttribute('clotFilm').array]);
+  const rim=piece(0),a=piece(4),b=piece(8);
+  const live=make(rim,[a,b]);
+  live.updateNativeBleeding(view(2));
+  const before=a.mesh.geometry.getAttribute('bloodFilm').version;
+  const b2=piece(8.25);
+  live.materialBand.tiles.set(1,{piece:b2});
+  live.updateNativeBleeding(view(2));
+  assert.equal(a.mesh.geometry.getAttribute('bloodFilm').version,before,'an unchanged tile keeps its films');
+  const fresh=make(piece(0),[piece(4),piece(8.25)]);
+  fresh.updateNativeBleeding(view(2));
+  assert.deepEqual(arrays([rim,a,b2]),arrays([fresh.materialBand.wall,...[...fresh.materialBand.tiles.values()].map(t=>t.piece)]));
+  live.updateNativeBleeding(view(3));
+  const again=make(piece(0),[piece(4),piece(8.25)]);
+  again.updateNativeBleeding(view(3));
+  assert.notEqual(a.mesh.geometry.getAttribute('bloodFilm').version,before,'changed sites refilm every piece');
+  assert.deepEqual(arrays([rim,a,b2]),arrays([again.materialBand.wall,...[...again.materialBand.tiles.values()].map(t=>t.piece)]));
+});

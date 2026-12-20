@@ -167,6 +167,11 @@ draws. `dropRetiringBand` then removes it in the same task. Dropping it first le
 cavity without its wall, and the pia closed over the cut, for the whole rebuild (about
 0.3–0.8 s at the first bone contact). A Reset still keeps or drops the band as before.
 
+Native wall films (`updateNativeBleeding`) are cached per piece. A piece is
+refilmed when its geometry, position array or version, film attributes,
+sites or gravity changed. A cut that replaces one tile no longer refilms the
+whole wall.
+
 An attached scalp opens along successive severed skin attachments. A cut
 confined to the galea leaves the surface intact. The exposed banks use the
 source skin and the skin-to-base thickness. Seeking backwards or placing

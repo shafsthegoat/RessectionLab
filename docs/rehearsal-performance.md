@@ -14712,3 +14712,19 @@ drawn field then came from a much later unit: 260 / 3,658 ms. Clock 2 rose
 to 299 / 2,568 / 3,780 ms p50 / p95 / p99. Stale frames rose to 1,317 of
 11,876. The change was reverted and the protocol keeps one credit. The item 2
 gate stays **FAIL** after two attempts.
+
+*Late-session frames (item 3).* The first 600 s confirmation at 1440 had a
+worst window of 12.1 fps at 581–592 s. It was indicative: launch load
+4.19 → 4.72, swap 919 MiB, and the programme had 2 of 3 Resets. The window
+was a cut late in the session, with physics at 40 ticks/s. Every frame
+carried a 58–65 ms unit install inside `render()`. In those 12 s the
+material band update took 23 ms per unit, wall films 14 ms, bleeding and
+lining 9 ms, and sliver protection and accepted surfaces 7 ms each. The
+cost grew with the drawn wall, not with the cut. On every unit whose key
+changed, `updateNativeBleeding` refilmed the rim and all wall tiles. The key
+holds every site and every tile mesh, so replacing one tile refilmed the
+whole wall. Each piece now keeps the films of its last positions, sites and
+gravity. Only replaced pieces, or every piece after the sites change, run
+`bleedingFilms` again: the same function on the same inputs. A test
+compares a partial refilm with a full one after a tile replacement and
+after a change of sites. The final confirmations below include this.

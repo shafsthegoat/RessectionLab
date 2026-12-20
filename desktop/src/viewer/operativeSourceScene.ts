@@ -4284,6 +4284,8 @@ export class OperativeSourceScene {
    * cell (thermal damage integral at or above 1, `coagulationV1`) are stopped sites with the bipolar code, which the
    * wall finish draws as the blanched, charred coagulated bed (`clotFilm`). Sample the rim and interior with the same sites. */
   private nativeFilmsKey = '';
+  private readonly nativeFilmPieces = new WeakMap<THREE.BufferGeometry, {sites: string; array: ArrayLike<number>; version: number;
+    blood: THREE.BufferAttribute; clot: THREE.BufferAttribute}>();
   private updateNativeBleeding(view: SurgicalView) {
     const tiles = this.materialBand?.tiles;
     const rim = this.materialBand?.wall;
@@ -4298,7 +4300,8 @@ export class OperativeSourceScene {
       const c = coag.keys[i];
       sites.push({point: [Math.floor(c / (ny * nz)), Math.floor(c / nz) % ny, c % nz], active: false, rate: 0, stop: 1});
     }
-    const key = JSON.stringify([sites, gravity, rim.mesh.id, ...Array.from(tiles.values(), t => t.piece.mesh.id)]);
+    const sitesKey = JSON.stringify([sites, gravity]);
+    const key = JSON.stringify([sitesKey, rim.mesh.id, ...Array.from(tiles.values(), t => t.piece.mesh.id)]);
     if (key === this.nativeFilmsKey) return;
     this.nativeFilmsKey = key;
     const down = gravity ? directionToVoxel(gravity as Point3, this.affine) : this.outwardVoxel.map(v => -v);
@@ -4306,7 +4309,14 @@ export class OperativeSourceScene {
     for (const piece of [rim, ...Array.from(tiles.values(), t => t.piece)]) {
       const g = piece.mesh.geometry, blood = g.getAttribute('bloodFilm') as THREE.BufferAttribute | undefined, clot = g.getAttribute('clotFilm') as THREE.BufferAttribute | undefined;
       if (!blood || !clot) continue;
-      const films = bleedingFilms(g.getAttribute('position').array as Float32Array, sites, down, spacing);
+      // A piece whose positions and sites are those of its last films keeps them: a cut that replaces one
+      // tile no longer refilms the whole wall (the same function of the same inputs, A11).
+      const position = g.getAttribute('position') as THREE.BufferAttribute;
+      const held = this.nativeFilmPieces.get(g);
+      if (held && held.sites === sitesKey && held.array === position.array && held.version === position.version &&
+        held.blood === blood && held.clot === clot) continue;
+      this.nativeFilmPieces.set(g, {sites: sitesKey, array: position.array, version: position.version, blood, clot});
+      const films = bleedingFilms(position.array as Float32Array, sites, down, spacing);
       (blood.array as Float32Array).set(films.blood); (clot.array as Float32Array).set(films.clot);
       blood.needsUpdate = clot.needsUpdate = true;
     }
