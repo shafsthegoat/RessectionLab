@@ -102,9 +102,10 @@ export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBound
 export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}
 export interface SurgicalView {episodeDisplay?:import('./surgical-episode').EpisodeDisplay}
 /** Native world episodes only (physics_episode.py, viewer/nativeWorld.ts): display constants and the families' rows. */
-export interface SurgicalView {nativeWorldV1?:{schema:string;gravityRasUnit:[number,number,number]|null;fields?:string[]};
+export interface SurgicalView {nativeWorldV1?:{schema:string;gravityRasUnit:[number,number,number]|null;fields?:string[];assembliesV1?:import('./viewer/releasedInstruments').NativeAssembly[]};
   fluidSpeciesV1?:import('./surgical-episode').NativeRows;woundsV1?:import('./surgical-episode').NativeRows;
   coagulationV1?:import('./surgical-episode').NativeRows;rigidBodies?:import('./surgical-episode').NativeRows;
+  releasedInstrumentsV1?:import('./surgical-episode').NativeRows;
   detachedCells?:import('./surgical-episode').NativeRows;temperatureV1?:import('./surgical-episode').NativeRows}
 export interface SurgicalView {cusaPassiveContactModel?:{revision:0|1}}
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}

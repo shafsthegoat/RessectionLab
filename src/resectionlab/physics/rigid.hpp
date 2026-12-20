@@ -191,6 +191,7 @@ private:
     std::map<std::uint32_t, RigidBody> bodies_;
     using Row = std::array<double, 13>;
     std::map<std::uint32_t, Row> published_;
+    std::set<std::uint32_t> publishedTools_;  // metadata follows the same lifetime as rigidBodies
 };
 
 }  // namespace resectionlab::physics

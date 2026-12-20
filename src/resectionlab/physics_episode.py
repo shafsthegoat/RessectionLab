@@ -439,7 +439,7 @@ def _scripted_setup(world, scene, edit):
         raise ValueError(f'MATERIAL_EDIT_INVALID: unknown start edit {kind!r}')
 
 
-def _native_world_display(engine):
+def _native_world_display(engine, scene):
     """What the renderer needs to draw the native families' rows that the stream does not carry: the world's one
     gravity direction (RAS unit, None without a posture: the liquid then has no level), as the scene was built with."""
     from .surgical_position import describe_position
@@ -447,10 +447,11 @@ def _native_world_display(engine):
     gravity = None if position is None else np.asarray(describe_position(position)['gravityRasMPerS2'], float)
     norm = None if gravity is None else float(np.linalg.norm(gravity))
     return {'schema': 'resectionlab.native-world-display.v1',
+            'assembliesV1': [scene.tool_shape(t['id']) for t in scene.instruments],
             'gravityRasUnit': None if not norm else (gravity / norm).tolist(),
             'fields': [stream.TYPED[f][0] for f in (stream.FLUID_SPECIES, stream.WOUNDS, stream.COAGULATION,
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
-                                                    stream.FLUID_LEDGER, stream.INJURY)]}
+                                                    stream.FLUID_LEDGER, stream.INJURY, stream.RELEASED_INSTRUMENTS)]}
 
 
 def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest):
@@ -759,7 +760,7 @@ class NativeEpisodeRunner:
             hands = physics_world.hands_from_engine(engine)
         timings['sceneMs'] = (self.clock() - mark) * 1e3
         mark = self.clock()
-        started_event = self._started_event(engine, state_id, start_actions, rate)
+        started_event = self._started_event(engine, state_id, start_actions, rate, scene)
         if (emit_binary is not None and args.get('stateStream') and self.real_time and
                 not reference_paths.use_reference('episode-units')):
             self.unit_window = int(os.environ.get('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1'))
@@ -859,7 +860,7 @@ class NativeEpisodeRunner:
         summary.update(out._latency())
         return summary
 
-    def _started_event(self, engine, state_id, start_actions, rate):
+    def _started_event(self, engine, state_id, start_actions, rate, scene):
         from . import surgical_removal_field as removal_field
         from .surgical_live_loop import MaterialWall
         receipt = physics_world.receipt() or {}
@@ -886,7 +887,7 @@ class NativeEpisodeRunner:
                 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'instruments': _episode_instruments(engine),
                 'slots': {name: {'instrument': slot['instrument'], 'parameters': dict(slot['parameters'])}
                           for name, slot in engine.state['slots'].items()},
-                'engine': ENGINE, 'nativeWorld': _native_world_display(engine), 'nativeBuild': {'schema': receipt.get('schema'),
+                'engine': ENGINE, 'nativeWorld': _native_world_display(engine, scene), 'nativeBuild': {'schema': receipt.get('schema'),
                                                   'binarySha256': receipt.get('binarySha256'),
                                                   'sourcesSha256': receipt.get('sources')}}
 
@@ -1278,7 +1279,7 @@ class _Publication:
                 row['toolStateChanged'] = status == 'accepted' and bool(
                     outcome['operation'] in ('release', 'extract') or
                     holding and outcome['operation'] in ('grasp', 'hold', 'activate'))
-            if outcome['operation'] == 'exchange':
+            if outcome['operation'] in ('exchange', 'letGo'):
                 row['toolStateChanged'] = status == 'accepted'
             why = outcome.get('effectReason')
             if outcome.get('electricalJ'):
@@ -1355,7 +1356,7 @@ class _Publication:
                 arrived = owner._arrivals.pop(native, None) if native is not None else None
                 if arrived is None:
                     continue
-                between = outcome['operation'] in ('exchange', 'extract')
+                between = outcome['operation'] in ('exchange', 'extract', 'letGo')
                 self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'inputTiming',
                            'inputSeq': seq(native), 'slot': outcome['slot'], 'revision': frame['revision'],
                            'owedTicks': None if between else frame['behindTicks'],

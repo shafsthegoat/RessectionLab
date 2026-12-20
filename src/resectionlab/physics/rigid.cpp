@@ -1621,11 +1621,21 @@ void Rigid::load(Reader& r, std::uint32_t v) {
                 (!j.parent || bodies_.count(j.parent)), "archived hinge bodies");
 }
 
-void Rigid::publish(World&, Publication& out, std::uint64_t rev, bool full) {
+void Rigid::publish(World& world, Publication& out, std::uint64_t rev, bool full) {
     if (bodies_.empty() && published_.empty()) return;
     std::vector<std::int64_t> keys, removed;
     std::vector<Row> rows;
+    std::vector<std::int64_t> released, retired;
+    std::vector<std::array<double,5>> tools;
+    const auto& catalog = world.scene().instruments();
     for (const auto& [id,b] : bodies_) {
+        if (!b.instrument.empty() && (full || !published_.count(id))) {
+            const auto i = std::find_if(catalog.begin(),catalog.end(),
+                [&name=b.instrument](const auto& t) { return t.id == name; });
+            released.push_back(id);
+            tools.push_back({double(i-catalog.begin()),b.aperture,b.localCentre.x,b.localCentre.y,b.localCentre.z});
+            publishedTools_.insert(id);
+        }
         const auto [p,q] = b.pose;
         const auto v = b.velocity, w = b.omega();
         Row row{p.x,p.y,p.z, q.x,q.y,q.z,q.w, v.x,v.y,v.z, w.x,w.y,w.z};
@@ -1636,7 +1646,18 @@ void Rigid::publish(World&, Publication& out, std::uint64_t rev, bool full) {
         }
     }
     for (const auto& [id,row] : published_) if (!bodies_.count(id)) removed.push_back(id);
-    for (auto id : removed) published_.erase(id);
+    for (auto id : removed) {
+        published_.erase(id);
+        if (publishedTools_.erase(id)) retired.push_back(id);
+    }
+    if (full && (!released.empty() || !retired.empty()))
+        out.replace("releasedInstrumentsV1",RowType::F64,5,released.data(),tools.data(),released.size(),rev);
+    else {
+        if (!released.empty())
+            out.upsert("releasedInstrumentsV1",RowType::F64,5,released.data(),tools.data(),released.size(),rev);
+        if (!retired.empty())
+            out.erase("releasedInstrumentsV1",RowType::F64,5,retired.data(),retired.size(),rev);
+    }
     if (full) out.replace("rigidBodies", RowType::F64, 13, keys.data(), rows.data(), keys.size(), rev);
     else {
         out.upsert("rigidBodies", RowType::F64, 13, keys.data(), rows.data(), keys.size(), rev);

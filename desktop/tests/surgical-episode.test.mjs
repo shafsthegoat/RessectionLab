@@ -921,6 +921,24 @@ test('A4 first visible response: a move drawn with its shaft in view counts besi
   assert.equal(away.meter.summary().commandEvidence[0].firstVisibleMs,null,'nothing of the tool is drawn in view');
 });
 
+test('Let go counts only the accepted empty hand stamped on this input',()=>{
+  for(const changed of [true,false]){
+    const {meter,effect,draw}=nativeMeter('letGo');
+    const card=(serial,revision,instrument,tool)=>{
+      meter.frame(serial,{episodeId:'ep',at:serial*10,poseRevision:revision,fieldRevision:revision,slots:{},removal:null,
+        cards:{right:{revision,inputSeq:revision,tool,instrument,state:instrument?'Withdrawn':'Choose a tool'}}});
+      meter.fence(serial,serial*10);
+    };
+    card(0,0,'cusa','CUSA');
+    effect({toolStateChanged:changed});
+    meter.goal({inputSeq:1,setSeq:1,status:'done',revision:1});
+    draw(1,1,{instrument:''});
+    card(4,1,'','Empty');
+    const row=meter.summary().commandEvidence[0];
+    assert.equal(row.responseMs,changed?40:null);
+  }
+});
+
 test('A4 first visible response of an exchange: the old tool leaving the view while the new one is mounted out of view',()=>{
   const {meter,effect,draw}=nativeMeter('exchange',{instrument:'frazier_suction'});
   effect({toolStateChanged:true});

@@ -18,8 +18,8 @@ const focusPad=()=>{if(typeof document!=='undefined')requestAnimationFrame(()=>d
 
 /** The tool tray of the selected hand: the episode's own catalogue grouped by its categories. One click is the whole change:
  * switch off and withdraw if needed, then exchange; the card says each step and every stop. */
-export function ToolTray({c,slot,disabled,reason}:{c:SurgicalController;slot:string;disabled:boolean;reason:string|null}) {
-  const catalog=c.view?.catalog,current=c.view?.slots[slot]?.instrument,change=c.sandbox.toolChanges[slot];
+export function ToolTray({c,slot,disabled,reason,mounted}:{c:SurgicalController;slot:string;mounted?:string;disabled:boolean;reason:string|null}) {
+  const catalog=c.view?.catalog,current=mounted??c.view?.slots[slot]?.instrument,change=c.sandbox.toolChanges[slot];
   // Native poses update the card frequently. Leave unchanged tray buttons
   // alone and dispatch a click through the latest committed controller.
   const latest=useRef(c.sandbox.chooseTool);
@@ -126,6 +126,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     void sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null);
     focusPad();
   };
+  const mounted=(cardPose?.loopId===nativeId?cardPose?.slots[c.slot]?.instrument:undefined)??view?.slots[c.slot]?.instrument;
   const changing=!!view&&Object.values(sandbox.toolChanges).some(change=>change.stage!==null);
   const trayBlock=paused||sandbox.pausing?'Resume to change tools.':!running?'Not running.':changing?'A tool change is in progress.':null;
   const hotkey=useRef<(event:KeyboardEvent)=>void>(()=>{});
@@ -139,8 +140,14 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         c.selectSlot(slots[(slots.indexOf(c.slot)+1)%slots.length]);
         return;
       }
+      if(action==='letGo'){
+        if(!sandbox.native||!running||working||sandbox.pausing||changing||!operate||!sandbox.handState(c.slot)?.instrument)return;
+        event.preventDefault();
+        c.runEpisodeControl({kind:'letGo',slot:c.slot as EpisodeSlot});
+        return;
+      }
       if(action==='bring'){
-        if(!view||working||!running||sandbox.pausing||changing||!operate)return;
+        if(!view||!mounted||working||!running||sandbox.pausing||changing||!operate)return;
         event.preventDefault();
         bringTo(c.slot);
         return;
@@ -152,8 +159,8 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         return;
       }
       if(action==='toolNext'||action==='toolPrevious'){
-        const current=view?.slots[c.slot]?.instrument;
-        if(!view||!current||trayBlock||working)return;
+        const current=mounted;
+        if(!view||current==null||trayBlock||working)return;
         event.preventDefault();
         const next=adjacentTool(toolGroups(view.catalog),current,action==='toolNext'?1:-1);
         if(next&&next!==current)void sandbox.chooseTool(c.slot as EpisodeSlot,next);
@@ -219,7 +226,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   },[]);
   if(!view)return null;
   const selectedChanging=sandbox.toolChanges[c.slot]?.stage!=null;
-  const steering=operate&&running&&!working&&!selectedChanging;
+  const steering=operate&&running&&!working&&!selectedChanging&&!!mounted;
   const unavailable=!c.episodeAvailable
     ?'Live manipulation needs the binary state stream, which this build does not provide.'
     :view.steppingModelV1?.revision!==3?'This prepared start does not declare the persistent episode, so the Sandbox cannot run it.':null;
@@ -282,10 +289,14 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         <div className="sandbox-hand-row">
           <small className="sandbox-hand-state">{model.state}</small>
           <div className="sandbox-hand-actions">
-            <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!hand.inserted||!running||working||sandbox.pausing||changing}
+            {sandbox.native&&<button type="button" aria-label={`Let go with ${handName(slot).toLowerCase()}`}
+              disabled={!shown.instrument||!running||working||sandbox.pausing||changing||!operate}
+              title="Let go of the instrument. Press L while moving to throw it."
+              onClick={()=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot});focusPad();}}>Let go<kbd>L</kbd></button>}
+            <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!shown.inserted||!running||working||sandbox.pausing||changing}
               title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
               onClick={()=>c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'})}>Withdraw</button>
-            <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!running||working||sandbox.pausing||changing||live?.grip||live?.held}
+            <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!shown.instrument||!running||working||sandbox.pausing||changing||live?.grip||live?.held}
               title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"
               onClick={()=>bringTo(slot)}><span>Bring</span><kbd>F</kbd></button>
           </div>
@@ -306,10 +317,11 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       <button type="button" aria-pressed={!operate} onClick={()=>sandbox.setMode('navigate')} title="Drag moves the camera; no tool input is sent (M toggles)">
         <Move3d size={13} aria-hidden="true"/> Navigate</button>
     </div>
-    <ToolTray c={c} slot={c.slot} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
+    <ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
-    <DepthChip cue={depth.cue} tip={depth.tip}/>
-    <LiveManipulation key={c.slot+':'+(view.slots[c.slot]?.instrument??'')} c={c} blocked={blocked} params={params} armed={steering}/>
+    {mounted?<><DepthChip cue={depth.cue} tip={depth.tip}/>
+      <LiveManipulation key={c.slot+':'+mounted} c={c} blocked={blocked} params={params} armed={steering}/></>
+      :<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
     {!!stale.length&&<details className="surgical-note" aria-label="Stale episode fields">
       <summary>Some views show the starting field</summary><p>{stale.map(field=>episodeStaleFields[field]).join(' · ')}</p></details>}
     {!!pendingSlots.length&&<p className="surgical-note" role="status">Instrument view is catching up · {pendingSlots.map(slot=>`${slot} hand`).join(', ')}</p>}

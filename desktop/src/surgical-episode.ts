@@ -188,7 +188,7 @@ export class EpisodeFieldConsumer {
 // --- goals ----------------------------------------------------------------------------------------------------------
 export interface EpisodePose {position:[number,number,number];quaternion:[number,number,number,number]}
 /** A goal (surgical_episode_loop.validate_goal); `pose` for place and move, `velocityMmPerSecond` for steer. */
-export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'release'|'activate'|'deactivate'|'withdraw'|'exchange'|'grasp'|'extract';
+export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'release'|'activate'|'deactivate'|'withdraw'|'exchange'|'grasp'|'extract'|'letGo';
   slot:EpisodeSlot;pose?:EpisodePose;velocityMmPerSecond?:[number,number,number];apply?:boolean;parameters?:Record<string,number>;
   speedMmPerSecond?:number;angularDegPerSecond?:number;pivot?:[number,number,number]|null;seconds?:number;distanceMm?:number;instrument?:string}
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}
@@ -476,7 +476,7 @@ export class EpisodeResponseMeter {
     const origin=this.rendererEpochOffset;
     const diff=(a:number|undefined,b:number|undefined)=>a===undefined||b===undefined?null:b-a;
     const rendererSendEpoch=s.dispatchedAt===undefined?undefined:origin+s.dispatchedAt;
-    const effectEnd=s.goal?.kind==='exchange'?input?.tickEndEpochMs:effectPose?.committedEpochMs||undefined;
+    const effectEnd=(s.goal?.kind==='exchange'||s.goal?.kind==='letGo')?input?.tickEndEpochMs:effectPose?.committedEpochMs||undefined;
     const readyField=f.fieldRevision===null?undefined:this.fieldAppliedAt.get(f.fieldRevision);
     return {consumedRevision:input?.revision??null,owedTicks:input?.owedTicks??null,poseRevision:source,fieldRevision:f.fieldRevision,
       stamps:{inputAt:s.inputAt,firstIntentAt,intentAt:s.at,dispatchAt:s.dispatchedAt,input,pose:publication,drawnPose,field,
@@ -540,7 +540,7 @@ export class EpisodeResponseMeter {
       const measuredEffect=(effect:EpisodeInputEffect|undefined)=>!this.hasInputEffects||effect?.revision!=null;
       // Latched activation and an exchanged tool can first appear in a POSE after the goal event.
       const latched=outcome?.status==='done'&&(kind==='activate'||kind==='deactivate')||
-        kind==='exchange'&&outcome?.status==='accepted';
+        kind==='exchange'&&outcome?.status==='accepted'||kind==='letGo'&&outcome?.status==='done';
       const inWindow=(pose:AcceptedPose|undefined):pose is AcceptedPose=>!!pose&&pose.loopId===episodeId&&seq!==null&&
         pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null,firstMs:number|null=null;
@@ -569,7 +569,7 @@ export class EpisodeResponseMeter {
         const firstVisibleSearch=(poseEffect:EpisodeInputEffect|undefined,exchange:boolean,until:number|undefined)=>{
           const seen=(slotState:EpisodeFrameSlot|undefined)=>slotState?.visible===true||slotState?.inView===true;
           const firstPoseEffect=poseEffect;
-          const insertionUntil=orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&['place','withdraw','exchange'].includes(x.goal?.kind??''))?.seq;
+          const insertionUntil=orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&['place','withdraw','exchange','letGo'].includes(x.goal?.kind??''))?.seq;
           return fenced.find((f,i)=>{
               const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
               if(f.at<s.at||f.poseRevision<(firstPoseEffect?.revision??0)||!pose||!hand||!sample)return false;
@@ -585,6 +585,7 @@ export class EpisodeResponseMeter {
               if(!seen(hand)&&!(seen(prior)&&!!prior&&(toolMoved(prior,hand)||prior.instrument!==hand.instrument||prior.inserted!==hand.inserted||prior.active!==hand.active)))return false;
               if(kind==='withdraw')return !hand.inserted&&before.inserted||toolMoved(hand,before);
               // A release that withdraws a placed tool: the drawn tool leaving the field is its change.
+              if(kind==='letGo')return !!before.instrument&&!hand.instrument&&!hand.inserted;
               if(kind==='release'&&!hand.inserted&&before.inserted)return true;
               if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
               if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
@@ -620,6 +621,7 @@ export class EpisodeResponseMeter {
             }
             const visibleBefore=beforeFrame?.slots?.[slot]?.visible;
             // A release that withdraws a placed tool shows the same change: the drawn tool leaves the field.
+            if(kind==='letGo'&&firstPoseEffect?.toolStateChanged&&before.instrument&&!hand.instrument&&!hand.inserted&&visibleBefore)return true;
             if((kind==='withdraw'||kind==='release')&&!hand.inserted&&before.inserted&&(this.native?visibleBefore===true:visibleBefore!==false))return true;
             if(this.native?hand.visible!==true:hand.visible===false){
               miss=hand.hidden??'hand not visible';
@@ -737,6 +739,7 @@ export class EpisodeResponseMeter {
               reading.inputSeq>=seq&&reading.inputSeq<until){
               const pose=this.poses.get(reading.revision)?.pose,hand=pose?.slots[slot];
               if(hand&&pose?.loopId===episodeId&&pose.inputSeq===reading.inputSeq&&reading.instrument===hand.instrument&&(
+                kind==='letGo'&&firstPoseEffect?.toolStateChanged&&before.instrument&&!hand.instrument&&reading.tool!==prior.tool||
                 kind==='exchange'&&firstPoseEffect?.toolStateChanged&&hand.instrument===s.goal?.instrument&&
                   hand.instrument!==before.instrument&&reading.tool&&prior.tool&&reading.tool!==prior.tool||
                 reading.state&&prior.state&&reading.state!==prior.state&&(
@@ -963,10 +966,10 @@ export function episodeOutcomeText(event:{goal:string;status:string;outcomeClass
 
 // --- the displayed view of an episode -------------------------------------------------------------------------------
 const FIELD_PIAL=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
-/** The native world's families (FIELD ids 8 to 15, docs/episode-stream-contract.md): each reaches the view under its
+/** The native world's families (FIELD ids 8 to 16, docs/episode-stream-contract.md): each reaches the view under its
  * native name as `NativeRows` (ascending keys and their rows, a read-only snapshot the renderer may keep). */
 export const nativeFamilyFields=[[8,'fluidSpeciesV1'],[9,'woundsV1'],[10,'coagulationV1'],[11,'rigidBodies'],
-  [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1']] as const;
+  [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1'],[16,'releasedInstrumentsV1']] as const;
 export interface NativeRows {keys:Int32Array;rows:Float64Array|Uint32Array;width:number}
 export const episodeStaleFields={
   materialBoundaryV1:'Cavity wall', cusaV4:'Sub-cell removal', vesselBleedingV1:'Bleeding', fluidBodiesV2:'Fluid bodies',

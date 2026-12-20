@@ -21,6 +21,7 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {cachedSurface,retainSurface} from './surfaceCache';
 import type {SurfaceDiagnostics} from './surfacePolicy';
 import {applyTubeVesselColor,applyWetVesselFinish,SurgicalFieldResources,SurgicalWetting} from "./surgicalFieldOptics";
+import {ReleasedInstruments} from "./releasedInstruments";
 import {surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
 import {surgicalFlowGroup,updateSurgicalFlowAnimation} from './surgicalFlowGeometry';
 import {OperativeScenarioScene} from './operativeScenarioScene';
@@ -2533,6 +2534,7 @@ export class VolumeRenderer {
   private surgicalFlowSource: SurgicalInteraction['flowDisplay'];
   private surgicalAnimation:{key:string;startedAt:number;speed:number;startSeconds:number;endSeconds:number}|null=null;
   private surgicalAnimationKey:string|null=null;
+  private releasedInstruments?:ReleasedInstruments;
   private surgicalSlots = new Map<string,{key:string;group:THREE.Group;instrument?:string}>();
   /** What the engine changed in the drawn picture since the last submitted frame (`engineFrameTrace.ts`). */
   private engineTraceState?:EngineFrameTrace;
@@ -2640,10 +2642,10 @@ export class VolumeRenderer {
     // geometry resident while the ghost and recorded tools move by transforms.
     if(!interaction?.view){
       this.surgicalFieldResources?.clear();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
-      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();
+      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();this.releasedInstruments=undefined;
       if(this.panes?.anatomy){
         const data=this.panes.anatomy.dataset;
-        for(const key of ['renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
+        for(const key of ['releasedTools','renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
       }
       this.surgicalEffects=null;this.surgicalEffectsView=null;this.surgicalEffectsOutcome=undefined;
       this.engineTrace.clear();this.engineTracedView=undefined;
@@ -2735,10 +2737,17 @@ export class VolumeRenderer {
     }
     this.clipSurgicalFieldEffects();
     const selectiveCusa=cusaContactModel(view)?.profile.schema===SELECTIVE_CUSA_SCHEMA;
+    if(view.releasedInstrumentsV1||this.releasedInstruments){
+      const released=this.releasedInstruments??=new ReleasedInstruments();
+      released.update(this.surgicalGroup,view,disposeObject,selectiveCusa);
+      if(this.panes?.anatomy)this.panes.anatomy.dataset.releasedTools=JSON.stringify([...released.drawn].map(([id,{group,slot}])=>
+        ({id,instrument:slot.instrument,position:group.position.toArray(),quaternion:group.quaternion.toArray(),revision:view.episodeDisplay?.fieldRevisions.rigidBodies})));
+    }
     const override=!interaction.preview&&interaction.practiceHud?this.posePacket:null;
     const retained=new Set<string>();
     for(const [name,stateSlot] of Object.entries(view.slots)){
       const newest=override?.persistentEpisode?override.slots[name]:null;
+      if(!(newest??stateSlot).instrument)continue;
       const old=this.surgicalSlots.get(name);
       const pending=view.episodeDisplay?.slotGeometryPending?.includes(name)||newest&&newest.instrument!==stateSlot.instrument;
       if(pending&&old){

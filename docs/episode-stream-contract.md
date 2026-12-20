@@ -144,7 +144,7 @@ the liquid carry `aspiratedMm3` and `liquidChanged`.
 their native names and row layouts: `fluidSpeciesV1` (id 8, F64 × 3), `woundsV1` (id 9, F64 × 12), `coagulationV1`
 (id 10, F64 × 1), `rigidBodies` (id 11, F64 × 13: body id → centre of mass RAS mm, unit quaternion x, y, z, w,
 velocity mm/s, angular velocity rad/s), `detachedCells` (id 12, U32 × 1: source cell → rigid body id) and
-`temperatureV1` (id 13, F64 × 3: °C, degree-seconds above ambient, seconds at or above 47 °C). Id 7 stays reserved.
+`temperatureV1` (id 13, F64 × 3: °C, degree-seconds above ambient, seconds at or above 47 °C). See [released instruments](#goal-kinds-and-the-order-of-input) for id 16. Id 7 stays reserved.
 No Python view carries these names, so a Python episode never writes them; `deformation` (id 4) and `fluid` (id 5)
 keep their ids. X1 carries two additional accounting records through the same keyed buffers:
 `fluidLedgerV1` (id 14, F64 × 12, key 0 as above) and `injuryV1` (id 15, U32 × 2, source cell →
@@ -515,7 +515,16 @@ Native `letGo` is a between-ticks hand command, distinct from releasing a
 grip. It transfers the tool to Rigid, empties the slot and interrupts a
 sampled motion. The first and last actual centres and orientations of the
 last tick determine release velocity. Placement starts at rest. An empty
-hand can exchange, and a second release reports `EMPTY_HAND`.
+hand can exchange, and a second release reports `EMPTY_HAND`. Its instrument
+id is the empty string. A successful input reports `toolStateChanged`.
+
+Native FIELD 16 `releasedInstrumentsV1` is keyed by rigid body id. Each
+float64 row holds the zero-based index in the start's
+`nativeWorld.assembliesV1`, jaw aperture in mm and three tip-local centre
+coordinates in mm. Read this metadata on insertion or full replacement.
+While the tool moves, `rigidBodies` carries its centre, orientation and
+velocities on every changed tick. Recover the tip by subtracting the rotated
+offset from the centre. Reset removes the row and the mesh.
 
 `setGoal` takes the kinds of `surgical_episode_loop.GOAL_KINDS`: `place`, `move`, `steer`, `apply`, `hold`, `grasp`,
 `release`, `withdraw`, `activate`, `deactivate`, `exchange` and `extract` (December 13: `grasp` and `extract` added).

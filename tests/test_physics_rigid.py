@@ -868,3 +868,27 @@ def test_let_go_queued_with_the_pointer_move_samples_its_actual_step():
     w.restore(saved)
     w.tick()
     assert w.digest() == after
+
+
+def test_released_instrument_metadata_and_each_moving_pose_reach_the_keyed_stream():
+    """The tip offset belongs to the assembly. A new moving pose is published every tick, independently of the hand."""
+    from resectionlab import surgical_state_stream as stream
+    from resectionlab.physics_episode import NativeFields
+
+    world, scene, _ = _drop_world(gravity=(0., 0., -G))
+    key, _ = _let_go(world)
+    pub, fields = native.Publication(), NativeFields()
+    for tick in range(1, 5):
+        world.tick()
+        world.publish(pub, tick, tick == 1)
+        updates = {fields.take(row) for row in pub.take()}
+        assert stream.RIGID_BODIES in updates and (stream.RELEASED_INSTRUMENTS in updates) == (tick == 1)
+        keys, rows = fields.rows[stream.RELEASED_INSTRUMENTS]
+        assert keys.tolist() == [key]
+        index, aperture, *offset = rows[0]
+        assert scene.tool_shape(scene.instruments[int(index)]['id'])['instrument'] == 'probe'
+        assert aperture == 0.
+        np.testing.assert_allclose(offset, [0., 0., -4.])
+        keys, rows = fields.rows[stream.RIGID_BODIES]
+        assert keys.tolist() == [key]
+        assert rows[0, 2] == pytest.approx(104. - 500.*G*(tick/world.rate_hz)**2)

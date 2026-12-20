@@ -99,7 +99,7 @@ export function exchangeBlock(slot: {inserted: boolean; active: boolean} | undef
  * LiveManipulation (arrows, W/S, Q/E, Space, G, X, P, Escape). Tab takes the other hand and [ ] step through the tool tray;
  * a focused button keeps Tab for ordinary keyboard navigation. */
 export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean;
-  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'bring' | 'inspect' | 'toolNext' | 'toolPrevious' | null {
+  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'bring' | 'letGo' | 'inspect' | 'toolNext' | 'toolPrevious' | null {
   if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return null;
   const target = event.target as {tagName?: string; isContentEditable?: boolean; getAttribute?: (name: string) => string | null} | null | undefined;
   const tag = target?.tagName?.toUpperCase();
@@ -110,7 +110,7 @@ export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: b
       target?.getAttribute?.('data-operative-steering') !== null;
     return !event.shiftKey && (!tag || tag === 'BODY' || steering) ? 'hand' : null;
   }
-  return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'KeyF' ? 'bring' : event.code === 'KeyI' ? 'inspect' : event.code === 'BracketRight' ? 'toolNext'
+  return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'KeyF' ? 'bring' : event.code === 'KeyL' ? 'letGo' : event.code === 'KeyI' ? 'inspect' : event.code === 'BracketRight' ? 'toolNext'
     : event.code === 'BracketLeft' ? 'toolPrevious' : null;
 }
 
@@ -1216,6 +1216,6 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
   if (!input.progress && !input.stopped && input.effect) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
-  return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool,
-    state: input.inserted ? `Inserted · ${input.active ? 'active' : 'inactive'}` : 'Withdrawn', lines};
+  return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool || 'Empty',
+    state: !input.tool ? 'Choose a tool' : input.inserted ? `Inserted · ${input.active ? 'active' : 'inactive'}` : 'Withdrawn', lines};
 }

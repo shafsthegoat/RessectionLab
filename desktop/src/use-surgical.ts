@@ -733,7 +733,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const ordered=owner.run.orderedUnits;
     const queued=(ordered||owner.run.nativeFront)&&!!owner.drawing;
     if(queuedAt===undefined||owner.run.nativeFront&&!ordered)
-      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued,ordered});
+      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued,ordered,
+        unitWindow:ordered?Number(owner.run.log.started?.unitWindow??1):undefined});
     // A cut in progress owns its worker result. Keep later units in decode order.
     if(queued&&ordered){
       (owner.units??=[]).push({view,at:arrivedAt});
@@ -1169,9 +1170,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   useEffect(()=>{
     if(!api?.onEvent)return;
     return api.onEvent(event=>{
+      if((event as unknown as {event?:string}).event==='engineStopped'&&current.current.sandbox!==false)setFault({kind:'engine',message:sandboxEngineStopped});
       if(current.current.sandbox===false)return;
       const {id,event:kind,live}=event as unknown as {id?:string;event?:string;live?:Record<string,unknown>};
-      if(kind==='engineStopped')setFault({kind:'engine',message:sandboxEngineStopped});
       if(kind==='live'&&id===episode.current?.run.id&&live?.kind==='holdEnded'&&live.version===1&&
         (live.slot==='left'||live.slot==='right')&&typeof live.reason==='string'){
         const text=`Hold ended · ${plainReason(live.reason)}.`;

@@ -34,6 +34,9 @@ test('hotkeys belong to the Sandbox only when no field owns the key',()=>{
   assert.equal(sandboxHotkey(key('KeyM')),'mode');
   assert.equal(sandboxHotkey(key('KeyK')),'pause');
   assert.equal(sandboxHotkey(key('KeyI')),'inspect');
+  assert.equal(sandboxHotkey(key('KeyL')),'letGo');
+  assert.equal(sandboxHotkey(key('KeyL',{repeat:true})),null);
+  assert.equal(sandboxHotkey(key('KeyL',{target:{tagName:'input'}})),null);
   assert.equal(sandboxHotkey(key('KeyI',{target:{tagName:'INPUT'}})),null);
   assert.equal(sandboxHotkey(key('KeyM',{metaKey:true})),null);
   assert.equal(sandboxHotkey(key('KeyK',{repeat:true})),null);

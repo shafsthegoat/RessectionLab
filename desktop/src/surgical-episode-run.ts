@@ -481,6 +481,11 @@ export class EpisodeRun {
         this.meter.pose(pose,at);
       }
       for(const [name,slot] of Object.entries(pose.slots)){
+        if(!slot.instrument){
+          // A released assembly is drawn from FIELD 16. An empty hand has no descriptor to fetch.
+          delete this.slotGeometry[name];this.geometryDirty.delete(name);this.geometryIntent.delete(name);
+          continue;
+        }
         if(slot.instrument!==(previous?.slots[name]?.instrument??this.base.slots[name]?.instrument))this.needSlotGeometry(name,pose.quantum,true);
         if((name==='left'||name==='right')&&slot.outcomeClass&&!slot.outcomeClass.startsWith('refused')){
           const sent=this.sender.lastGoal(name);

@@ -192,7 +192,7 @@
 .sandbox-hand>.sandbox-hand-pick{display:flex;align-items:baseline;gap:6px;min-width:0;padding:0;border:0;background:none;white-space:nowrap;font-size:11.5px}
 .sandbox-hand>.sandbox-hand-pick strong{text-transform:capitalize;flex:none}
 .sandbox-hand>.sandbox-hand-pick span{min-width:0;overflow:hidden;text-overflow:ellipsis;color:#9ab0bc;font-size:10.5px}
-.sandbox-hand-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.sandbox-hand-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 4px;min-width:0}
 .sandbox-hand-state{font-size:10px;color:#9ab0bc;white-space:nowrap}
 .sandbox-hand small[role]{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .sandbox-reason{color:#e6c488;font-size:10px;line-height:1.35}
@@ -219,7 +219,7 @@
 
 /* Bring to the working point (F), the depth cue and the chip beside the tip (docs/desktop-workflow.md, "Sandbox"). */
 .sandbox-hand-actions{display:flex;gap:4px;flex:none}
-.sandbox-hand-actions>button{min-width:0;text-align:center;padding:2px 7px;font-size:10.5px;line-height:1.3;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:4px;height:auto}
+.sandbox-hand-actions>button{min-width:max-content;text-align:center;padding:2px 5px;font-size:10.5px;line-height:1.3;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:4px;height:auto}
 .sandbox-hand-actions kbd{font-size:9px;opacity:.7}
 .sandbox-line{font-size:10px;line-height:1.35;color:#9fd4a4}
 .sandbox-line[data-on-line="on"]{color:#b8f0b0;font-weight:600}

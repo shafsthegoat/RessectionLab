@@ -590,6 +590,12 @@ draws as the blanched, charred coagulated bed. The scenario wound emitters (a we
 glyph, not the engine's liquid, and are not drawn for a native episode: its view masks the start view's
 `vesselBleedingV1`.
 
+[Released instruments](releasedInstruments.ts) use the hand mesh at the native
+assembly's aperture. The body pose is at the centre of mass, so subtract the
+rotated local offset before posing the mesh. A tray exchange has no bearing
+on the released tool. [Motion and Reset tests](releasedInstruments.test.mjs)
+bound per-tick travel by the incoming speed and the gravity contribution.
+
 **Bodies.** A rigid body made from cells starts at identity orientation with its centre at the centroid of its
 retained sub-samples, so a rest point x sits at p + R(q)(x − c0). The renderer takes c0 as the equal-weight
 centroid of the body's retained sub-samples (wall row masks; full cells elsewhere): exact when the body's labels
