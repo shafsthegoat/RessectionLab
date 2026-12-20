@@ -5,6 +5,7 @@ solid on the scene's own lattice (4 sub-samples per axis), so scalp, bone, dura,
 registered sites keep their answers (``desktop_bridge.sandbox_working_site`` asks them first). One real-start check on both prepared PTNT_9458 starts
 runs when the local packages exist.
 """
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -165,8 +166,20 @@ def test_a_cavity_floor_is_approached_down_the_cavity_and_its_wall_along_the_cor
     wall, tried, why = _choose(scene, geometry, world, [3.9, 0., -4.])
     assert why is None and wall['rule'] in ('corridor axis', 'open direction') and wall['tiltDeg'] > 0.
     assert float(np.dot(wall['axis'], [-1., 0., 0.])) < 0.        # leans from the free side of the wall, down the cavity
+    # The way must climb out of an 8 mm wide, 4 mm deep (from the point) cavity: from the stand-off, 4 mm along the axis from the point, it has at most 7.9 mm
+    # of width to rise 4 mm, so its elevation is at least atan(4 / 7.9) = 27 degrees from the horizontal, sin = .45. (Until the open directions were added the
+    # choice was among 30-degree cones of the corridor and the test said > .85; the cheapest clear way is now the least angle from the wall's normal, and .4 is
+    # that geometric bound less a margin.) It fails if the sweep ignores the material: the horizontal normal way, 0 here, would be chosen.
     assert float(np.dot(wall['axis'], -UP)) > .4
     assert tried[0]['rule'] == 'surface normal' and tried[0]['clear'] is False and tried[0]['blocker'] == 'Cerebral cortex'
+    # An oracle that does not use the ordering: the chosen way is clear when swept on its own, and every way of the ladder with a smaller angle from the normal is
+    # blocked, so nothing cheaper was passed over (the test fails if the order or the clearance of the choice is wrong either way).
+    others = pc.other_tools(scene, world, 'right')
+    pose = lambda axis: {'position': (np.array(wall['site']) - np.array(axis) * pc.STANDOFF_MM).tolist(), 'quaternion': pc.quaternion_about(axis, Q0).tolist()}  # noqa: E731
+    assert pc.surface_clearance(scene, geometry, world, 'cusa', pose(wall['axis']), wall['axis'], others)['clear'] is True
+    for axis, angle, _ in pc.surface_axes(np.array(wall['normal']), UP):
+        if angle < wall['tiltDeg'] - 1e-6:
+            assert pc.surface_clearance(scene, geometry, world, 'cusa', pose(axis), axis, others)['clear'] is False, (angle, axis)
 
 
 def test_a_tool_is_not_offered_a_way_through_the_material_of_the_world_and_the_refusal_names_it():
@@ -175,7 +188,8 @@ def test_a_tool_is_not_offered_a_way_through_the_material_of_the_world_and_the_r
     cap = Lattice(lambda p: np.where((p[:, 2] <= -10.) & (p[:, 2] > -10.5), 6, np.where((p[:, 2] <= 0.) & (p[:, 2] > -6.), 4, 0)))
     scene, world = _world(cap)
     chosen, tried, why = _choose(scene, cap, world, [0., 0., -10.2])
-    assert chosen is None and 'no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal' in why and 'Skull cortical bone' in why
+    assert chosen is None and why.code == 'SURFACE_BLOCKED' and str(why).startswith('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; in the way: Skull cortical bone (')
+    assert str(why).endswith(f'({len(tried)} of {len(tried)} ways)')
     assert all(t['blocker'] == 'Skull cortical bone' for t in tried) and len(tried) >= 100
 
 
@@ -228,8 +242,12 @@ def test_axes_face_the_surface_and_the_normal_comes_first():
     axes = pc.surface_axes(np.array([-1., 0., 0.]), UP)
     assert axes[0][2] == 'surface normal' and np.allclose(axes[0][0], [1., 0., 0.]) and axes[0][1] == 0.
     assert all(float(np.dot(axis, [-1., 0., 0.])) <= -pc.FACING_MIN for axis, _, _ in axes)
+    # three families, each needed: dropping the corridor's cones or the open tier changes this set (the second assertion's limits are the facing bound, 84.3
+    # degrees from the normal axis, for every axis, and the open tier's own 80 degrees)
     assert {rule for _, _, rule in axes} == {'surface normal', 'corridor axis', 'open direction'}
-    assert [angle for _, angle, _ in axes] == sorted(angle for _, angle, _ in axes) and max(angle for _, angle, _ in axes) < 90.
+    angles = [angle for _, angle, _ in axes]
+    assert angles == sorted(angles) and max(angles) <= math.degrees(math.acos(pc.FACING_MIN)) + 1e-6
+    assert all(angle <= pc.OPEN_MAX_DEG + 1e-6 for _, angle, rule in axes if rule == 'open direction')
     # the corridor axis itself grazes the wall and is not offered; its cone leaning to the free side is
     assert not any(rule == 'corridor axis' and np.allclose(axis, -UP) for axis, _, rule in axes)
     assert any(rule == 'corridor axis' and float(np.dot(axis, [-1., 0., 0.])) < 0. for axis, _, rule in axes)
