@@ -283,6 +283,52 @@ def test_d3_frozen_reference():
     assert within == len(rows) and max(resolution) <= 5.
 
 
+# D3T (fresh, frozen 2026-12-20 before its run; B1): the same source's temperature (Tsiagadigui 2022, Table 2, first use
+# E1): maximum temperature rise "TMM - TMI" of a T thermocouple in a 0.5 mm hole 2 mm deep, 0.5 mm from the 3.2 mm hole's
+# wall, no irrigation. The model: the D3 bit and block, the bone class's numbers, the rotary law's heat (heatFraction of
+# the cutting work into the wall cells) and the assumed thermal medium; the probe is the cell whose centre is nearest
+# (2.1, 0, -2) mm, its published temperature's maximum over the plunge (to 6 mm). Tolerance: each of 8 readings within
+# 20 %; maximum change 5 % under dt/2 and h/2.
+D3T_READINGS = {(100, 30): 18.82, (100, 60): 17.28, (200, 30): 20.89, (200, 60): 22.27,
+                (300, 30): 35.24, (300, 60): 31.28, (500, 30): 49.08, (500, 60): 47.71}
+
+
+def d3t_world(rpm, feed_mm_min, rate=40, spacing=.5):
+    bit = tool(1.6, spindleRpm=float(rpm), pointAngleDeg=118., pointAreaMm2=D3_CHISEL_MM2, motorPowerW=1e4, stallTorqueNmm=1e6)
+    feed = feed_mm_min / 60.
+    scene = specimen(bit, [(8., cut.params('bone'))], spacing=spacing)
+    w = start(scene, [0., 0., 1.6], hz=rate)
+    n = [round(10. / spacing), round(10. / spacing), round(8. / spacing)]
+    ijk = [round((2.1 - (.5 * spacing - 5.)) / spacing), round((0. - (.5 * spacing - 5.)) / spacing), round((2. - .5 * spacing) / spacing)]
+    probe = (ijk[0] * n[1] + ijk[1]) * n[2] + ijk[2]
+    pub, peak = native.Publication(), 37.
+    cut.steer(w, 'right', (0., 0., -feed))
+    for revision in range(1, int((6. + 1.6) / feed * rate) + 1):
+        w.tick()
+        w.publish(pub, revision, False)
+        field = next((f for f in pub.take() if f['name'] == 'temperatureV1'), None)
+        if field is not None and len(field['keys']):
+            hit = np.nonzero(np.asarray(field['keys']) == probe)[0]
+            if len(hit): peak = max(peak, float(field['rows'][hit[0], 0]))
+    return peak - 37.
+
+
+@pytest.mark.skipif(os.getenv('RESECTIONLAB_B1_D3T') != '1', reason='fresh reference D3T: evaluated once on 2026-12-20; run only on purpose')
+def test_d3t_frozen_reference():
+    rows = []
+    for (rpm, feed), measured in D3T_READINGS.items():
+        sim = d3t_world(rpm, feed)
+        rows.append((rpm, feed, measured, sim, (sim / measured - 1) * 100))
+        print(f'[D3T] {rpm} rpm, {feed} mm/min: rise {sim:.2f} K against {measured:.2f} K ({rows[-1][-1]:+.1f} %)', flush=True)
+    base = d3t_world(200, 30)
+    half_dt, half_h = d3t_world(200, 30, rate=80), d3t_world(200, 30, spacing=.25)
+    resolution = [abs(half_dt / base - 1) * 100, abs(half_h / base - 1) * 100]
+    within = sum(abs(r[-1]) <= 20. for r in rows)
+    print('[D3T]', within, 'of', len(rows), 'within 20 %; dt/2, h/2 change %', np.round(resolution, 2),
+          'PASS' if within == len(rows) and max(resolution) <= 5. else 'FAIL', flush=True)
+    assert within == len(rows) and max(resolution) <= 5.
+
+
 def d1(spacing, rate, thickness):
     # Clamp represented by fixed labels. The layer means sum to 5.30, independently of the
     # reported 5.31 total. Preserve their ratios for the thickness sensitivity runs.
