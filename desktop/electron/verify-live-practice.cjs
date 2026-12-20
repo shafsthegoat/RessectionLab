@@ -63,6 +63,8 @@ const removalField = argv.includes('--removal-field');
 // The measurement is of the production source-surface scene; the 1 mm cell fallback is measured only when asked.
 const allowFallback = argv.includes('--allow-fallback');
 // --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence or continuous gesture. Continuous profiles use profile-steer-<kind>.cpuprofile.
+// --heap-sampling-from S (with --sandbox --session): the renderer's sampling heap profile from S seconds to the end (session.heapprofile).
+// --memory-dumps-at S1,S2 (with --sandbox --session): memory-infra dumps and worker heaps at those session seconds (memory-dumps.json, memory-trace.json).
 const cpuProfile = argv.includes('--cpu-profile');
 const loopMode = argv.includes('--loop');
 const holdMs = option('--hold-ms') === undefined ? null : Number(option('--hold-ms'));
@@ -1889,6 +1891,40 @@ app.on('browser-window-created', (_, win) => {
             await startCpuProfile(4000);
             report.profile = {startedRenderer: await js('performance.now()')};
           }
+          // --heap-sampling-from S: V8's sampling heap profiler from S seconds into the session to its end. The saved
+          // profile keeps only allocations still live at the end, by call stack (retained growth after warm-up).
+          // --memory-dumps-at S1,S2,...: Chromium memory-infra dumps (all processes, detailed) and every worker isolate's heap at
+          // those session seconds, written to memory-trace.json and memory-dumps.json (diagnostic; no forced collection).
+          const dumpAt = (option('--memory-dumps-at') ?? '').split(',').map(Number).filter(Number.isFinite);
+          const dumpRows = [], dumpTimers = [], workers = new Map();
+          if (dumpAt.length) {
+            const {contentTracing} = require('electron');
+            wc.debugger.on('message', (_, method, params) => {
+              if (method === 'Target.attachedToTarget') workers.set(params.sessionId, params.targetInfo);
+              if (method === 'Target.detachedFromTarget') workers.delete(params.sessionId);
+            });
+            await wc.debugger.sendCommand('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
+            await contentTracing.startRecording({included_categories: ['disabled-by-default-memory-infra'], excluded_categories: ['*'],
+              memory_dump_config: {allowed_dump_modes: ['background', 'light', 'detailed'], triggers: []}, recording_mode: 'record-until-full',
+              trace_buffer_size_in_kb: 131072});
+            for (const at of dumpAt) dumpTimers.push(setTimeout(async () => {
+              const row = {at, renderer: await js('performance.now()').catch(() => null)};
+              row.workers = await Promise.all([...workers].map(async ([id, w]) => ({url: w.url, type: w.type,
+                heap: await wc.debugger.sendCommand('Runtime.getHeapUsage', {}, id).catch(String)})));
+              row.page = await wc.debugger.sendCommand('Runtime.getHeapUsage').catch(String);
+              row.dump = await wc.debugger.sendCommand('Tracing.requestMemoryDump', {deterministic: false, levelOfDetail: 'detailed'}).catch(String);
+              row.app = app.getAppMetrics();
+              dumpRows.push(row);
+            }, at * 1000));
+          }
+          const heapFrom = Number(option('--heap-sampling-from') ?? NaN);
+          let heapTimer = null;
+          if (Number.isFinite(heapFrom)) heapTimer = setTimeout(() => {
+            heapTimer = 'started';
+            void wc.debugger.sendCommand('HeapProfiler.enable').then(() => wc.debugger.sendCommand('HeapProfiler.startSampling',
+              {samplingInterval: 32768})).then(async () => { report.heapSampling = {startedRenderer: await js('performance.now()')}; })
+              .catch(error => { report.heapSampling = {error: String(error)}; });
+          }, heapFrom * 1000);
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
@@ -1903,6 +1939,16 @@ app.on('browser-window-created', (_, win) => {
               missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
           }
           if (cpuProfile) Object.assign(report.profile, {stoppedRenderer: await js('performance.now()'), file: await saveCpuProfile('session')});
+          if (dumpAt.length) {
+            dumpTimers.forEach(clearTimeout);
+            fs.writeFileSync(path.join(output, 'memory-dumps.json'), JSON.stringify(dumpRows));
+            await require('electron').contentTracing.stopRecording(path.join(output, 'memory-trace.json')).catch(() => null);
+          }
+          if (heapTimer === 'started' && report.heapSampling?.startedRenderer) {
+            const {profile} = await wc.debugger.sendCommand('HeapProfiler.stopSampling');
+            fs.writeFileSync(path.join(output, 'session.heapprofile'), JSON.stringify(profile));
+            Object.assign(report.heapSampling, {stoppedRenderer: await js('performance.now()'), file: 'session.heapprofile'});
+          } else if (heapTimer && heapTimer !== 'started') clearTimeout(heapTimer);
           const {rawTrace} = report.sandboxSession;
           if (rawTrace?.latency) rawTrace.latency.relay = (rawTrace.latency.relay ?? []).concat(relay);
           delete report.sandboxSession.rawTrace;

@@ -14650,3 +14650,53 @@ Unexplained inputs by cause:
 The 480 s run had 6 unexplained inputs and 0 lost, against 2 at baseline over
 240 s. Its programme reached more phases. The causes changed: the retractor and
 sub-micrometre classes disappeared, and the open classes remain.
+
+**Renderer growth (item 5).** Two hidden diagnostics were added to
+`verify-live-practice.cjs` for sessions. `--heap-sampling-from S` runs V8's
+sampling heap profiler from S seconds into the session to its end and keeps
+only allocations still live at the end, by call stack. `--memory-dumps-at
+S1,S2` records Chromium memory-infra and requests detailed dumps of every
+process at those seconds. It also reads every worker isolate's heap. Neither
+forces collection. The runs used the same pinned build, 480 s, mixed, hidden
+and recording off. They are mem1440 (quiet, load 3.82 → 4.13), mem1050
+(indicative, launch load 5.5) and dump1440 (load 3.9). All had swap 919 MiB.
+Slopes are least squares over all samples after a 120 s warm-up, about
+6 minutes.
+
+| Series, MiB/min | mem1440 | mem1050 | dump1440 |
+|---|---:|---:|---:|
+| Renderer working set (the gate series) | +124 | +142 | +133 |
+| Renderer physical footprint (macOS) | +46 | +72 | +59 |
+| Page V8 used / committed | +7 / +14 | +13 / +29 | +8 / +15 |
+| ArrayBuffer backing | +2 | +12 | +6 |
+| Known geometry, textures, targets | −1 / 0 / 0 | −1 / 0 / 0 | 0 / 0 / 0 |
+| GPU / main / sidecar physical | 0 / +2 / −6 | +9 / +2 / +14 | +1 / +5 / +7 |
+
+JS still live at the end, of allocations made after 120 s, was 39.7 MiB in
+mem1440, about 6.6 MiB/min. The largest allocators were V8 API objects
+(12.9 MiB), current vessel lumen materials (4.0 MiB), the retained Reset
+reply (3.6 MiB, replaced at each Reset), the modelled volume (2.6 MiB) and
+view fields (1.2 MiB). None of them is a retained unit or a growing store.
+Chromium's dumps at 125 s and 470 s of dump1440 attribute the renderer's
+private footprint, 2,056 → 2,125 MiB (+12 MiB/min):
+
+| Renderer allocator | 125 s → 470 s, MiB |
+|---|---|
+| V8 page heap, committed | 504 → 571 (used 187 → 297, garbage included) |
+| V8 worker heaps (material band worker total 21 → 93, used 20 → 23) | 49 → 102 |
+| Blink objects / Blink GC heap | 9 → 51 / 226 → 184 |
+| malloc | 110 → 135 |
+| PartitionAlloc | 1,160 → 1,177 |
+| WebGL, cc tiles | unchanged (244, 131) |
+
+The GPU process stayed at 1,107 → 1,115 MiB. The owner of the growth is the
+capacity of the V8 heaps in the page and the material band worker. It is not
+live data: worker used size rose 3 MiB while its heap grew 71 MiB. A smaller
+share is Blink-managed objects and malloc. No texture, buffer, render target
+or retained unit grows. Per unit, the cut pipeline allocates garbage in the
+deformation records, per-row view arrays and fresh worker result arrays. The
+heaps grow to hold that garbage between collections. A fix at the owner would
+reuse those allocations. The working-set gate stays **FAIL** at +124 to
++142 MiB/min. Within one run the physical samples swing ±300 MiB between
+collections, so a 480 s fit cannot yet show 10 MiB/min. Forcing collection
+was not used.
