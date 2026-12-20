@@ -15092,6 +15092,26 @@ bleeding. Tamponade by back-pressure is therefore the only spontaneous stop. It 
 the wound, a pressing tool or a clamp. At 69.7 mmHg it needs about 900 mm of blood, so an arterial wound in the open
 field does not stop by itself.
 
+**In the app (item 5), FAIL: no vessel was opened, so bleeding was not exercised.** Two hidden 120 s runs at
+1440 × 900 used ordinary controls on the exposed PTNT_9458 start: the mixed session's scissors-on-vessel step, then
+suction, bipolar and a second cut. Both runs finished at 40 ticks/s (worst 10 s window 39.96, owed ticks max 3).
+Tick p50/p95/max was 0.28/28.85/63.56 ms in the bleeding phase and 3.46/21.71/62.92 ms in suction. The ledger stayed 0
+throughout, because no wound opened:
+
+- Attempt 1: the step's ray probe found no vessel on the displayed surface (0 retained candidates).
+- Attempt 2: the scissors were aimed at the nearest bleed-capable cell next to open space (UNKNOWN
+  `vessel-angiography-380`, 13.7 mm from the registered site). The app could not bring them to that working point.
+
+The stills show a dry field and the cortex, with no liquid to judge. The nearest vessel in reach, `vein-3` at 3.2 mm,
+would not bleed in this posture (−10.3 mmHg). Pool, stream, aspiration and seal in the app remain NOT MEASURED. Options
+for the lead:
+
+- Allow the harness's external-cut path on a chosen vessel cell, which is not an ordinary control.
+- Give the scissors a deeper approach to an exposed UNKNOWN or arterial cell.
+- Use a start or posture in which an exposed vessel has positive pressure.
+
+The 1050 × 720 run was not attempted after two failures at 1440.
+
 A 200 s session after these changes (alloc3) gave, per site, before → after
 in MiB/min: the wet-floor tile reader 1,237 → 6, protection 973 → 1.4,
 `poseVertex` 483 → 67, the probe box test 435 → 7, `pose` 219 → 1.4 and
