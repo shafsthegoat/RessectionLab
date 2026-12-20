@@ -1704,3 +1704,142 @@ def test_f6_e2_a_steady_wet_set_reuses_its_transport_graph():
             assert built <= changed
         previous = wet
     assert changes < 80 and builds <= changes
+
+
+# --- F6e: the wounds of a vessel share its feeders (bleedingSupplyRevision 2) -------------------------------------------
+def network_reference(P, back, tree, sides, orifices):
+    """An independent solve of a small bleeding network with scipy: ``tree`` = {group: R_tree (Pa s/m3) or None},
+    ``sides`` = [(group, orifice, R_path)], ``orifices`` = [area mm2]; Kirchhoff with dP = R_k q^2 at each orifice
+    (outflow only). Returns the flow of each orifice (mm3/s)."""
+    from scipy.optimize import fsolve
+    groups = sorted(tree)
+    n = len(groups) + len(orifices)
+    rk = [RHO_B / (2. * (a * 1e-6) ** 2) for a in orifices]
+
+    def q(o, p):
+        return math.copysign(math.sqrt(abs(p - back) / rk[o]), p - back)
+
+    def residual(x):
+        out = []
+        for gi, g in enumerate(groups):
+            r = (P - x[gi]) / tree[g] if tree[g] else 0.
+            for sg, o, rp in sides:
+                if sg == g:
+                    r -= (x[gi] - x[len(groups) + o]) / rp
+            out.append(r)
+        for o in range(len(orifices)):
+            r = -q(o, x[len(groups) + o])
+            for sg, so, rp in sides:
+                if so == o:
+                    r += (x[groups.index(sg)] - x[len(groups) + o]) / rp
+            out.append(r)
+        return out
+
+    x = fsolve(residual, [P * .99] * len(groups) + [back + 1.] * len(orifices), xtol=1e-13)
+    return [max(0., q(o, x[len(groups) + o])) * 1e9 for o in range(len(orifices))]
+
+
+SUPPLY2 = dict(SUPPLY, bleedingSupplyRevision=2., supplyRetrogradeFraction=.5, floorCalibreLowFraction=.5,
+               floorCalibreHighFraction=2.)
+
+
+def opened_world(segments, cuts, numbers=SUPPLY2, mmhg=70.):
+    world, shape = supply_world(segments, numbers=numbers)
+    for at, bits in cuts:
+        world.external_cut([cell_of(shape, *at)], [bits])
+    world.fluid.set_vessel_pressure(0, mmhg)
+    world.fluid.set_substeps(1)
+    world.tick()
+    return world, shape
+
+
+@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
+def test_f6e_two_wounds_on_one_inlet_share_its_supply():
+    """F6e check a. Two nicks 6 and 14 mm from the one place a vessel is fed share that feeder: their total flow is the
+    network solution (one unseen tree, two paths, two orifices) within 1 %, and at most the flow of the nearer nick alone
+    (+1 %). Revision 1 gave each wound the whole tree (about twice the supply)."""
+    r, mmhg = .25, 70.
+    dp = mmhg * MMHG
+    world, _ = opened_world([row(0, 25)], [((6, 4, 7), 1 << 63), ((14, 4, 7), 1 << 63)])
+    w = world.fluid.wounds()
+    alone, _ = opened_world([row(0, 25)], [((6, 4, 7), 1 << 63)])
+    single = alone.fluid.wounds()[0]['flowMm3PerS']
+    ref = network_reference(dp, 0., {0: beyond(2 * r)}, [(0, 0, poiseuille(6, 2 * r)), (0, 1, poiseuille(14, 2 * r))],
+                            [w[0]['openingMm2'], w[1]['openingMm2']])
+    total = w[0]['flowMm3PerS'] + w[1]['flowMm3PerS']
+    err = abs(total - sum(ref)) / sum(ref) * 100.
+    old, _ = opened_world([row(0, 25)], [((6, 4, 7), 1 << 63), ((14, 4, 7), 1 << 63)], numbers=SUPPLY)
+    print(f'[F6e a] two nicks on one inlet: {w[0]["flowMm3PerS"]:.4f} + {w[1]["flowMm3PerS"]:.4f} = {total:.4f} mm^3/s against the '
+          f'network {sum(ref):.4f} ({err:.3f} %); the nearer nick alone {single:.4f}; revision 1 gave '
+          f'{sum(x["flowMm3PerS"] for x in old.fluid.wounds()):.4f}')
+    assert err <= 1. and total <= single * 1.01
+
+
+@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
+def test_f6e_a_branch_wound_and_a_trunk_wound_share_the_trunks_feeder():
+    """F6e check b. On the T-shaped vessel fed where its trunk leaves the scene, a nick at the branch end (path 11 + sqrt 2
+    mm) and a nick on the trunk at 5 mm share the one unseen tree: total within 1 % of the network, at most the trunk
+    nick alone (+1 %)."""
+    r = .25
+    dp = 70. * MMHG
+    tree = row(0, 20) + [(10, j, 7) for j in (5, 6, 7)]
+    world, _ = opened_world([tree], [((10, 7, 7), 1 << 63), ((5, 4, 7), 1 << 63)])
+    w = sorted(world.fluid.wounds(), key=lambda x: x['id'])
+    alone, _ = opened_world([tree], [((5, 4, 7), 1 << 63)])
+    single = alone.fluid.wounds()[0]['flowMm3PerS']
+    ref = network_reference(dp, 0., {0: beyond(2 * r)},
+                            [(0, 0, poiseuille(11. + math.sqrt(2.), 2 * r)), (0, 1, poiseuille(5., 2 * r))],
+                            [w[0]['openingMm2'], w[1]['openingMm2']])
+    total = sum(x['flowMm3PerS'] for x in w)
+    err = abs(total - sum(ref)) / sum(ref) * 100.
+    print(f'[F6e b] branch + trunk nicks: {total:.4f} mm^3/s against the network {sum(ref):.4f} ({err:.3f} %); trunk alone {single:.4f}')
+    assert err <= 1. and total <= single * 1.01
+
+
+@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
+def test_f6e_a_transection_bleeds_proximally_by_the_tree_and_distally_by_the_declared_retrograde_supply():
+    """F6e check c. A vessel fed at both faces, transected 10 mm from one: the proximal stump (the shorter path) bleeds
+    through the full unseen tree, the distal stump (19 mm) through the tree's conductance times supplyRetrogradeFraction
+    (ASSUMED 0..1): at 0 it bleeds nothing, at 1 as a second proximal stump; each within 1 % of the series law."""
+    r = .25
+    dp = 70. * MMHG
+    lumen = math.pi * r * r
+    rows = []
+    for f in (0., .5, 1.):
+        world, _ = opened_world([row(0, 29)], [((10, 4, 7), (1 << 64) - 1)], numbers=dict(SUPPLY2, supplyRetrogradeFraction=f))
+        q = world.fluid.wounds()[0]['flowMm3PerS']
+        proximal = series_flow(dp, poiseuille(10, 2 * r) + beyond(2 * r), orifice(lumen))
+        distal = series_flow(dp, poiseuille(19, 2 * r) + beyond(2 * r) / f, orifice(lumen)) if f > 0. else 0.
+        rows.append((f, q, proximal + distal, abs(q - proximal - distal) / (proximal + distal) * 100.))
+    old, _ = opened_world([row(0, 29)], [((10, 4, 7), (1 << 64) - 1)], numbers=SUPPLY)
+    print(f'[F6e c] revision 1, both stumps on full trees: {old.fluid.wounds()[0]["flowMm3PerS"]:.4f} mm^3/s')
+    for f, q, ref, err in rows:
+        print(f'[F6e c] transection, retrograde fraction {f}: {q:.4f} mm^3/s against {ref:.4f} ({err:.3f} %)')
+    assert all(err <= 1. for *_, err in rows) and rows[0][1] < rows[1][1] < rows[2][1]
+
+
+@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
+def test_f6e_a_nick_leaves_the_vessel_open_to_a_wound_beyond_it():
+    """F6e check d. A nick does not occlude its vessel: a second nick farther from the inlet still bleeds; a transection
+    between them leaves the farther nick fed only retrogradely (here no other inlet: nothing)."""
+    nicks, _ = opened_world([row(0, 20)], [((6, 4, 7), 1 << 63), ((12, 4, 7), 1 << 63)])
+    cut, _ = opened_world([row(0, 20)], [((6, 4, 7), (1 << 64) - 1), ((12, 4, 7), 1 << 63)])
+    far_nick = [w for w in nicks.fluid.wounds() if w['id'] == 2][0]['flowMm3PerS']
+    far_cut = [w for w in cut.fluid.wounds() if w['id'] == 2][0]['flowMm3PerS']
+    print(f'[F6e d] far nick beyond a nick: {far_nick:.4f} mm^3/s; beyond a transection: {far_cut:.4f}')
+    assert far_nick > 0. and far_cut == 0.
+
+
+@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
+def test_f6e_a_floored_calibre_reports_its_range():
+    """F6e check e. A vessel whose calibre is the grid floor (1 mm on this 1 mm grid) is UNKNOWN below it: the wound reports
+    its flow at floorCalibreLowFraction (0.5) and floorCalibreHighFraction (2) times the floor beside the declared one,
+    low < declared < high, and says the calibre is unknown."""
+    world, shape = supply_world([row(0, 20)], numbers=SUPPLY2, calibre=1.)
+    world.external_cut([cell_of(shape, 10, 4, 7)], [(1 << 64) - 1])
+    world.fluid.set_vessel_pressure(0, 70.)
+    world.tick()
+    w = world.fluid.wounds()[0]
+    print(f'[F6e e] floored 1 mm vessel: {w["flowLowMm3PerS"]:.3f} / {w["flowMm3PerS"]:.3f} / {w["flowHighMm3PerS"]:.3f} mm^3/s, '
+          f'calibre unknown {w["calibreUnknown"]}')
+    assert w['calibreUnknown'] and w['flowLowMm3PerS'] < w['flowMm3PerS'] < w['flowHighMm3PerS']
