@@ -14388,3 +14388,117 @@ desktop run passed 465 Electron, 1,097 renderer and 843 viewer tests.
 See `numbers.log`, `segment.json` and `desktop.log`. The native replay
 reports and session traces were compressed after verifying each
 round trip, with the original hashes in `compressed.sha256`.
+
+### Drawn physical effect (A11, December 20)
+
+**Two latency clocks.** The owner's definition of December 20 replaces a
+single input-to-visible figure. Each clock must have p95 below 100 ms at
+1440 × 900 and 1050 × 720. Clock 1, the tool response, runs from every
+input to the first completed GPU fence that presents the engine's
+response: pose, grip or activation (the A8 meter). Clock 2, the physical
+effect, runs from the tick in which the engine first produces a physical
+change to the first completed fence that shows it. For an input made with
+the tool already in contact, the change comes in the tick that applied the
+input, and clock 2 starts at the input. Physical changes are removal,
+liquid, bone, contact deformation and a hold forming or ending. The
+approach before first contact counts against neither clock but stays in
+the table as its own stage. No input leaves the accounting. Unexplained
+and lost inputs stay at gate zero. A4, the card meter A7 and the tool
+motion meter remain reported separately.
+
+`scripts/native_session_budget.py --stages RUN_DIR` adds the stage table
+by input class and both clocks to the ordinary roll-up. It reads the
+summarizer's A4 delivery rows, which now carry the A4 effect kind. No
+meter changed. The command and the engine's first result row at the
+applying tick choose the class, never the latency. Bone means the drill,
+grip means grasp, release, hold or extract, fluid means irrigation or
+suction. Activation toggle means the remaining `apply` inputs. A cut or
+move is in contact when that first row removed material or reported
+contact. Tool motion that first had the tip off screen is
+*entering the view*.
+
+**Baseline.** Pinned export of `b7a1894e` (sources equal to `c19ce1a3`),
+native binary SHA-256 `153063a3…`, hidden, recording off, PTNT_9458
+prepared start, `--sandbox --session --stepping r3-40 --duration 240
+--mixed-session --seed 20261203`, six paced solve workers. Both runs were
+quiet by the harness rule: load 2.94 → 3.76 and 3.38 → 3.91, swap
+927 MiB throughout. Times are ms, p50 / p95 / p99, over A4 winners of
+applied inputs. Stages overlap where noted. *Credit wait* is part of
+*unit sent*. Worker and install are part of *apply to frame start*.
+IPC includes a few ms of clock skew between Python and Electron.
+
+1440 × 900:
+
+| Stage | Cut, in contact (16) | Cut, approaching (8) | Motion in view (73) | Motion entering view (14) | Activation (8) | Grip (4) | Fluid (25) | Bone (9) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Input to tick start | 25 / 112 / 112 | 11 / 97 / 97 | 17 / 31 / 53 | 21 / 29 / 29 | 44 / 98 / 98 | 5.8 / 31 / 31 | 15 / 29 / 31 | 15 / 30 / 30 |
+| Applying tick | 14 / 20 / 20 | 3.5 / 13 / 13 | 3.1 / 7.0 / 14 | 1.4 / 4.0 / 4.0 | 20 / 45 / 45 | 5.7 / 8.3 / 8.3 | 3.4 / 11 / 13 | 0.4 / 2.7 / 2.7 |
+| Approach to the effect tick | 0 / 0 / 0 | 82 / 830 / 830 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 880 | 0 / 2737 / 2737 |
+| Effect tick end to unit sent | 13 / 43 / 43 | 1.4 / 5.9 / 5.9 | 1.3 / 11 / 24 | 0.8 / 1.8 / 1.8 | 15 / 75 / 75 | 1.0 / 1.3 / 1.3 | 1.2 / 4.2 / 24 | 1.6 / 12 / 12 |
+| Credit wait | 11 / 40 / 40 | 0 / 4.3 / 4.3 | 0 / 9.1 / 24 | 0 / 0 / 0 | 12 / 73 / 73 | 0 / 0 / 0 | 0 / 2.7 / 22 | 0 / 12 / 12 |
+| Later unit drawn | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 51 / 77 | 271 / 1679 / 1679 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 127 / 326 | 0 / 1206 / 1206 |
+| Decode | 1.7 / 2.4 / 2.4 | 1.5 / 6.1 / 6.1 | 9.2 / 18 / 21 | 6.4 / 20 / 20 | 1.7 / 2.2 / 2.2 | 5.4 / 7.1 / 7.1 | 12 / 20 / 59 | 5.4 / 14 / 14 |
+| Worker | 7.0 / 21 / 21 | 27 / 66 / 66 | – | – | 29 / 56 / 56 | 36 | 44 | 270 |
+| Install | 17 / 25 / 25 | 11 / 20 / 20 | – | – | 29 / 43 / 43 | 8.4 | 16 / 17 / 17 | 44 |
+| Apply to frame start | 27 / 47 / 47 | 38 / 86 / 86 | 1.1 / 9.1 / 11 | 0.9 / 6.7 / 6.7 | 48 / 67 / 67 | 0.4 / 46 / 46 | 0.5 / 19 / 63 | 4.8 / 533 / 533 |
+| Frame CPU to submit | 2.8 / 3.6 / 3.6 | 2.4 / 3.1 / 3.1 | 2.3 / 3.1 / 12 | 1.7 / 2.9 / 2.9 | 41 / 77 / 77 | 1.9 / 2.3 / 2.3 | 2.1 / 12 / 12 | 2.1 / 39 / 39 |
+| GPU fence | 16 / 42 / 42 | 15 / 24 / 24 | 13 / 23 / 30 | 12 / 25 / 25 | 21 / 42 / 42 | 13 / 18 / 18 | 18 / 30 / 38 | 13 / 17 / 17 |
+| Engine effect to fence | 76 / 101 / 101 | 69 / 106 / 106 | 28 / 78 / 116 | 299 / 1705 / 1705 | 133 / 232 / 232 | 20 / 66 / 66 | 43 / 170 / 367 | 41 / 1229 / 1229 |
+| A4 total | 113 / 205 / 205 | 272 / 890 / 890 | 50 / 99 / 139 | 324 / 1726 / 1726 | 213 / 355 / 355 | 37 / 79 / 79 | 68 / 374 / 999 | 72 / 3331 / 3331 |
+
+1050 × 720:
+
+| Stage | Cut, in contact (16) | Cut, approaching (9) | Motion in view (72) | Motion entering view (10) | Activation (8) | Grip (4) | Fluid (27) | Bone (9) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Input to tick start | 26 / 105 / 105 | 15 / 106 / 106 | 15 / 26 / 32 | 18 / 33 / 33 | 65 / 104 / 104 | 2.9 / 28 / 28 | 18 / 31 / 33 | 11 / 28 / 28 |
+| Applying tick | 16 / 23 / 23 | 3.7 / 12 / 12 | 2.5 / 5.3 / 6.7 | 1.4 / 4.1 / 4.1 | 22 / 28 / 28 | 7.0 / 9.9 / 9.9 | 3.3 / 13 / 13 | 0.3 / 3.2 / 3.2 |
+| Approach to the effect tick | 0 / 0 / 0 | 72 / 1901 / 1901 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 836 | 0 / 2738 / 2738 |
+| Effect tick end to unit sent | 1.4 / 60 / 60 | 1.7 / 8.0 / 8.0 | 1.0 / 2.1 / 14 | 0.7 / 1.9 / 1.9 | 42 / 60 / 60 | 1.1 / 16 / 16 | 1.1 / 2.0 / 4.8 | 1.6 / 2.3 / 2.3 |
+| Credit wait | 0 / 58 / 58 | 0 / 6.1 / 6.1 | 0 / 0.4 / 13 | 0 / 0 / 0 | 38 / 57 / 57 | 0 / 16 / 16 | 0 / 1.3 / 2.8 | 0 / 0 / 0 |
+| Later unit drawn | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 50 / 80 | 522 / 1602 / 1602 | 0 / 0 / 0 | 0 / 12 / 12 | 0 / 106 / 329 | 0 / 29 / 29 |
+| Decode | 1.6 / 2.1 / 2.1 | 1.5 / 2.3 / 2.3 | 8.9 / 15 / 17 | 6.5 / 11 / 11 | 1.7 / 2.2 / 2.2 | 6.5 / 62 / 62 | 10 / 14 / 14 | 1.7 / 15 / 15 |
+| Worker | 5.7 / 54 / 54 | 5.2 / 59 / 59 | – | – | 28 / 73 / 73 | 12 | 25 / 46 / 46 | 277 |
+| Install | 16 / 27 / 27 | 12 / 21 / 21 | – | – | 19 / 40 / 40 | 7.0 | 15 / 22 / 22 | 50 |
+| Apply to frame start | 29 / 83 / 83 | 26 / 76 / 76 | 1.7 / 9.9 / 12 | 0.1 / 0.8 / 0.8 | 48 / 89 / 89 | 0.5 / 21 / 21 | 1.4 / 46 / 64 | 2.9 / 541 / 541 |
+| Frame CPU to submit | 2.8 / 30 / 30 | 2.5 / 3.4 / 3.4 | 2.3 / 3.3 / 11 | 1.5 / 2.7 / 2.7 | 4.5 / 71 / 71 | 1.8 / 2.5 / 2.5 | 2.2 / 12 / 23 | 2.1 / 41 / 41 |
+| GPU fence | 15 / 64 / 64 | 17 / 27 / 27 | 13 / 23 / 28 | 11 / 18 / 18 | 16 / 56 / 56 | 14 / 16 / 16 | 18 / 26 / 29 | 12 / 27 / 27 |
+| Engine effect to fence | 79 / 169 / 169 | 64 / 96 / 96 | 29 / 76 / 127 | 550 / 1624 / 1624 | 145 / 200 / 200 | 48 / 80 / 80 | 45 / 140 / 364 | 30 / 599 / 599 |
+| A4 total | 158 / 216 / 216 | 277 / 1975 / 1975 | 47 / 101 / 134 | 572 / 1648 / 1648 | 255 / 327 / 327 | 59 / 90 / 90 | 66 / 382 / 931 | 50 / 3348 / 3348 |
+
+| Clock or meter, p50 / p95 / p99 (n) | 1440 × 900 | 1050 × 720 |
+|---|---:|---:|
+| Clock 1, tool response (A8) | 54 / 213 / 616 (156) | 54 / 216 / 327 (155) |
+| Clock 2, physical effect | 106 / 312 / 593 (40) | 105 / 285 / 599 (43) |
+| of which first contact, from the effect tick | 81 / 593 / 593 (10) | 69 / 599 / 599 (11) |
+| of which in contact, from the input | 125 / 312 / 355 (30) | 132 / 285 / 327 (32) |
+| A4, all applied inputs | 68 / 1176 / 1726 (157) | 63 / 668 / 1975 (154) |
+| Tool motion drawn | 69 / 754 / 1901 (147) | 63 / 893 / 1975 (149) |
+| Field or card (A7) | 57 / 616 / 1726 (157) | 56 / 382 / 1975 (155) |
+
+Ownership. The physics stages, owned by the other implementer, are the
+applying tick and the approach. Everything else is display delivery: the
+queue before the tick, publication and credit, IPC, decode, worker,
+install, frame and fence. In the A4 tail above one second, the tool
+either travelled from outside the view (70 to 86 completed frames with
+the tip off screen before the first visible frame) or approached tissue
+(0.5–2.7 s of physical travel). The drill's first bone contact paid a
+270 ms worker build and a 533 ms wait to its frame. Three causes dominate
+clock 2 for cuts in contact. A move that cut matched a later command of
+its gesture 78–95 ms after the input. A cut waited for the previous
+unit's credit (40 and 58 ms p95). Worker and install added about 25 ms
+and 45 ms p95. An activation toggle waited 57–73 ms for credit. It then
+installed its unit (19–43 ms) inside a frame whose CPU took 32–77 ms. One
+such frame compiled five WebGL programs. During hard impact the drawn
+program count rose by one on every logged frame (about 13 ms each):
+the replaced bone wall's material was disposed before its identical
+successor was drawn.
+
+Baseline gates at 1440 / 1050: completed fps 49.8 / 49.4, worst active
+10 s 33.3 / 33.1 (PASS); tick p95 20.0 / 18.1 ms; worst 10 s tick rate
+31.2 / 39.3 Hz; stale frames 666 of 11,809 / 803 of 11,716; A4 unexplained
+2 / 2 (a hidden-mesh release and a cancellation without an effect row,
+then a fenced pose without the requested change), lost 0; renderer,
+GPU, main and sidecar slopes +173 / −9 / +34 / −38 and +116 / −1 / +34 /
++12 MiB/min over 210 s; peak sampled RSS 4,271 / 4,772 MiB. Receipts:
+`testcases/outputs/sandbox-20261220/a11/base{1440,1050}` and
+`base*-budget.json`.

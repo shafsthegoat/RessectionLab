@@ -132,3 +132,32 @@ def test_missing_a4_evidence_never_falls_back_to_cards(tmp_path):
     assert result['a4']['p95Ms'] is None
     assert result['gates']['a4Latency'] == budget.NOT_MEASURED
     assert result['status'] == budget.NOT_MEASURED
+
+
+def test_stage_classes_come_from_the_command_not_the_latency():
+    ms = {key: 1.0 for key in ('intent', 'dispatch', 'ipc', 'mailbox', 'tick', 'effect', 'publication', 'priorCredit',
+                               'pipe', 'relay', 'decode', 'readyToFrame', 'submit', 'fence', 'effectToFence', 'total')}
+    cut = {'kind': 'cut', 'episode': 'e', 'seq': 1, 'ms': {**ms, 'worker': 5.0, 'install': 4.0, 'total': 900.0}}
+    approach = {'kind': 'cut', 'episode': 'e', 'seq': 2, 'ms': {**ms, 'effect': 800.0, 'total': 50.0}}
+    entering = {'kind': 'place', 'episode': 'e', 'seq': 3, 'offScreenFrames': 12, 'ms': ms}
+    drill = {'kind': 'move', 'episode': 'e', 'seq': 4, 'ms': ms}
+    commands = {('e', 1): {'kind': 'steer', 'first': {'removedSubSamples': 3, 'acceptedHand': {'instrument': 'cusa'}}},
+                ('e', 2): {'kind': 'move', 'first': {'removedSubSamples': 0, 'acceptedHand': {'instrument': 'cusa'}}},
+                ('e', 3): {'kind': 'place', 'first': {'acceptedHand': {'instrument': 'cusa'}}},
+                ('e', 4): {'kind': 'move', 'first': {'acceptedHand': {'instrument': 'cranial_drill'}}}}
+    table = budget.stage_table([cut, approach, entering, drill], commands)
+    assert set(table) == {'cut, already in contact', 'cut, approaching', 'tool motion, entering the view', 'bone', 'all'}
+    assert table['cut, already in contact']['stages']['total (A4)']['p95'] == 900.0
+    assert table['cut, already in contact']['stages']['queue: input to tick start']['p50'] == 4.0
+    assert table['all']['n'] == 4 and table['all']['stages']['worker']['p99'] == 5.0
+    assert table['bone']['stages']['worker']['p50'] is None
+
+
+def test_physical_effect_clock_starts_at_the_input_in_contact_and_at_the_effect_after_approach():
+    in_contact = {'effect': 'removal', 'ms': {'effect': 0.0, 'effectToFence': 40.0, 'total': 90.0}}
+    approach = {'effect': 'removal', 'ms': {'effect': 700.0, 'effectToFence': 60.0, 'total': 800.0}}
+    free = {'effect': 'move', 'ms': {'effect': 0.0, 'effectToFence': 30.0, 'total': 50.0}}
+    assert budget.physical_effect_ms(in_contact, 'cut, already in contact') == 90.0
+    assert budget.physical_effect_ms(approach, 'cut, approaching') == 60.0
+    assert budget.physical_effect_ms(free, 'tool motion, in view') is None
+    assert budget.physical_effect_ms(free, 'tool motion, in contact') == 50.0

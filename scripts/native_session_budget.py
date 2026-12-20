@@ -252,12 +252,128 @@ def summarize(root):
     }
 
 
+# Input classes of the A11 stage table. The class comes from the command and the
+# engine's first result row at the tick that applied it, never from its latency.
+FLUID_INSTRUMENTS = frozenset({'irrigation', 'frazier_suction'})
+GRIP_KINDS = frozenset({'grasp', 'release', 'hold', 'extract'})
+STAGES = (
+    ('queue: input to tick start', ('intent', 'dispatch', 'ipc', 'mailbox')),
+    ('applying tick', ('tick',)),
+    ('physics: applied tick to effect tick', ('effect',)),
+    ('effect tick end to unit sent', ('publication',)),
+    ('of which credit wait', ('priorCredit',)),
+    ('later unit drawn', ('laterPose', 'laterField')),
+    ('IPC', ('pipe', 'relay')),
+    ('decode', ('decode',)),
+    ('worker', ('worker',)),
+    ('install', ('install',)),
+    ('apply to frame start', ('readyToFrame',)),
+    ('frame CPU to submit', ('submit',)),
+    ('GPU fence', ('fence',)),
+    ('engine effect to fence', ('effectToFence',)),
+    ('total (A4)', ('total',)),
+)
+
+
+def input_class(row, command):
+    """bone, grip, fluid, activation toggle, cut (in contact or approaching) or tool motion."""
+    first = (command or {}).get('first') or {}
+    instrument = (first.get('acceptedHand') or {}).get('instrument')
+    kind = (command or {}).get('kind', row.get('kind'))
+    if instrument == 'cranial_drill':
+        return 'bone'
+    if kind in GRIP_KINDS:
+        return 'grip'
+    if instrument in FLUID_INSTRUMENTS or row.get('kind') == 'irrigate':
+        return 'fluid'
+    if kind == 'apply':
+        return 'activation toggle'
+    contact = ((first.get('removedSubSamples') or 0) > 0 or (first.get('removedCells') or 0) > 0
+               or bool(first.get('contactStop')) or 'contact' in str(first.get('outcomeClass') or ''))
+    if row.get('kind') in ('cut', 'hold'):
+        return 'cut, already in contact' if contact else 'cut, approaching'
+    if (row.get('offScreenFrames') or 0) > 0:
+        return 'tool motion, entering the view'
+    return 'tool motion, in contact' if contact else 'tool motion, in view'
+
+
+def rank(values, fraction):
+    values = sorted(v for v in values if finite(v))
+    return values[min(len(values) - 1, math.ceil(fraction * len(values)) - 1)] if values else None
+
+
+def stage_table(rows, commands):
+    """p50/p95/p99 of every delivery stage by input class (rows: the summarizer's firstDelivery rows)."""
+    def value(ms, keys):
+        present = [ms[key] for key in keys if finite(ms.get(key))]
+        if not present:
+            return None
+        return sum(present) if keys[0] != 'laterPose' else present[0]
+    groups = {}
+    for row in rows:
+        cls = input_class(row, commands.get((row.get('episode'), row.get('seq'))))
+        for name in (cls, 'all'):
+            groups.setdefault(name, []).append(row)
+    return {cls: {'n': len(group), 'stages': {
+        name: {'p50': rank(v, .5), 'p95': rank(v, .95), 'p99': rank(v, .99)}
+        for name, keys in STAGES for v in [[value(r['ms'], keys) for r in group]]}}
+        for cls, group in groups.items()}
+
+
+PHYSICAL_EFFECTS = frozenset({'removal', 'liquid'})
+PHYSICAL_CLASSES = frozenset({'tool motion, in contact', 'grip'})
+
+
+def physical_effect_ms(row, cls):
+    """Clock (2), the owner's definition of December 20: a physical change drawn. From the input when the
+    tool was already in contact (the change came in the tick that applied it), otherwise from the tick in
+    which the engine first produced the change; the approach before that is its own stage. None when the
+    input had no physical effect."""
+    ms = row.get('ms') or {}
+    if row.get('effect') not in PHYSICAL_EFFECTS and cls not in PHYSICAL_CLASSES:
+        return None
+    approach = ms.get('effect')
+    return ms.get('effectToFence') if finite(approach) and approach > 0 else ms.get('total')
+
+
+def stages(root, summarizer):
+    """The A11 stage table of one run, from the summarizer's A4 delivery rows."""
+    import subprocess
+    out = subprocess.run(['node', str(summarizer), str(root)], capture_output=True, text=True, check=True).stdout
+    delivery = json.loads(out)[0].get('firstDelivery') or {'rows': []}
+    trace = json.loads((root / 'session-trace.json').read_text())
+    commands = {(e['episodeId'], c['seq']): c for e in trace['latency']['episodes'] for c in e.get('commands', [])}
+    table = stage_table(delivery['rows'], commands)
+    at_tissue = [r['ms']['total'] for r in delivery['rows']
+                 if input_class(r, commands.get((r['episode'], r['seq']))) in ('cut, already in contact', 'tool motion, in contact')]
+    latency = {name: [i.get(key) for i in trace['inputs'] if i.get(cls) == 'applied'] for name, cls, key in (
+        ('a4AllInputs', 'firstVisibleClassification', 'firstVisibleMs'), ('toolMotionDrawn', 'classification', 'ms'),
+        ('fieldOrCard', 'fieldOrCardClassification', 'fieldOrCardMs'), ('engineResponse', 'responseClassification', 'responseMs'))}
+    latency['a4AtTissue'] = at_tissue
+    # The two clocks of the owner's December 20 decision, each gated at p95 below 100 ms.
+    latency['clock1ToolResponse'] = latency['engineResponse']
+    physical = [(input_class(r, commands.get((r['episode'], r['seq']))), r) for r in delivery['rows']]
+    latency['clock2PhysicalEffect'] = [v for cls, r in physical for v in [physical_effect_ms(r, cls)] if v is not None]
+    latency['clock2FirstContact'] = [r['ms'].get('effectToFence') for cls, r in physical
+                                     if physical_effect_ms(r, cls) is not None and (r['ms'].get('effect') or 0) > 0]
+    latency['clock2InContact'] = [r['ms'].get('total') for cls, r in physical
+                                  if physical_effect_ms(r, cls) is not None and not (r['ms'].get('effect') or 0) > 0]
+    return {'classes': table, 'latency': {k: {'n': len(v), 'p50': rank(v, .5), 'p95': rank(v, .95), 'p99': rank(v, .99)}
+                                          for k, v in latency.items()}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directories', type=Path, nargs='+', metavar='RUN_DIR')
+    parser.add_argument('--stages', action='store_true', help='add the A11 delivery stage table by input class')
     args = parser.parse_args()
+    summarizer = Path(__file__).resolve().parents[1] / 'desktop/scripts/summarize-live-practice.mjs'
     try:
-        print(json.dumps([summarize(path) for path in args.directories], indent=2, allow_nan=False))
+        results = [summarize(path) for path in args.directories]
+        if args.stages:
+            for result, path in zip(results, args.directories):
+                result['stages'] = stages(path, summarizer)
+        print(json.dumps(results, indent=2, allow_nan=False))
     except (OSError, KeyError, ValueError) as exc:
         parser.error(str(exc))
 

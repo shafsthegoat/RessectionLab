@@ -229,7 +229,7 @@ function deliveryStages(trace, meter = 'matches') {
         : match.effect === 'removal' || meter === 'engineResponse' && e.firstVisible?.some(m => m.seq === match.seq && m.effect === 'removal') ? 'cut'
         : match.effect === 'liquid' && command?.first?.acceptedHand?.instrument === 'irrigation'
         ? 'irrigate' : match.kind === 'steer' ? 'move' : match.kind;
-      rows.push({kind, episode: e.episodeId, seq: match.seq, via: match.via, offScreenFrames: hidden || 0, ms: {
+      rows.push({kind, episode: e.episodeId, seq: match.seq, via: match.via, effect: match.effect, offScreenFrames: hidden || 0, ms: {
         intent: h.inputToIntent, dispatch: h.intentToSend, ipc: h.sendToMailbox, mailbox: h.mailboxToTick, tick: h.tick,
         effect: h.consumedToEffect ?? (effectEnd != null && s.input?.tickEndEpochMs != null ? effectEnd - s.input.tickEndEpochMs : null),
         publication: field ? (laterField == null || h.effectToFieldPublish == null ? waitForUnit : h.effectToFieldPublish - laterField)
