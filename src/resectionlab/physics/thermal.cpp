@@ -60,7 +60,8 @@ void Thermal::advance(World& world, const Scene& scene, double dt) {
     }
     for (int j = 0; j < steps; ++j) {
         if (!mapHeat) {
-            indexed_step(world, scene, grid, inv, step, cap, irrigation);
+            if (streamHeat || !packed_step(scene, grid, inv, step, cap, irrigation))
+                indexed_step(world, scene, grid, inv, step, cap, irrigation);
             continue;
         }
         std::map<std::int64_t, double> next;
@@ -207,6 +208,7 @@ void Thermal::save(Writer& w) const {
 void Thermal::load(Reader& r) {
     for (auto* x : {&work, &chips, &outflow, &cooled, &peak, &peakDose, &peakSeconds47}) *x = r.f64();
     cells.clear();
+    box = {};
     for (auto n = r.count(32); n; --n) {
         const auto cell = r.i64();
         cells[cell] = {r.f64(), r.f64(), r.f64()};

@@ -24,12 +24,22 @@ struct Thermal {
     void advance(World& world, const Scene& scene, double dt);
     void indexed_step(World& world, const Scene& scene, const MaterialGrid& grid, const double inv[3], double step,
                       double cap, const std::vector<std::pair<Vec3, double>>& irrigation);
+    bool packed_step(const Scene&, const MaterialGrid&, const double inv[3], double step, double cap,
+                     const std::vector<std::pair<Vec3, double>>& irrigation);
     void publish(const Scene& scene, Publication& out, std::uint64_t revision) const;
     void save(Writer& w) const;
     void load(Reader& r);
-    // Execution only (not state): RESECTIONLAB_REFERENCE_PATHS=cutting-map-heat sums each substep in an ordered map,
-    // as before S9; the default sums the same contributions in the same order through an index, then walks the cells
-    // in ascending order (S9: a warm field of tens of thousands of cells cost 10-20 ms per tick in map insertions).
+    // Derived scratch for a compact warm field. Not saved. The map owns all dose and energy.
+    struct HeatBox {
+        std::array<std::int64_t, 3> lo{}, hi{};
+        std::vector<double> energy;
+        std::vector<std::uint8_t> conduct;
+        std::uint64_t revision = 0;
+        std::size_t covered = 0;
+    } box;
+    // Execution only. Select the seven-way merge with cutting-stream-heat
+    // or the original ordered map reduction with cutting-map-heat.
+    bool streamHeat = false;
     bool mapHeat = false;
     std::vector<std::pair<std::int64_t, double>> streams[7];
 };

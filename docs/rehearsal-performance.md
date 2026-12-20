@@ -7785,6 +7785,54 @@ The status covers just the measured gates in this directory. Multiple
 paired runs, warmed resets, persistence and physics qualification require
 additional evidence.
 
+##### Compact thermal diffusion (December 20)
+
+The [thermal step](../src/resectionlab/physics/thermal_box.cpp) scatters
+from the ordered dose map into reusable contiguous storage. It preserves
+the order of sources, each source's six subtractions, the addition of
+the centre contribution and the ascending inventory pass. A substep
+cannot propagate heat from a newly reached cell. The box caches the
+occupancy of individual cells, invalidated by grid edits and completely
+invalidated on journal overflow or restore. It holds no authoritative
+state. With fewer than 128 cells, over 524,288 slots or more than 16
+slots per tracked cell, the ordered merge handles the step. Active
+scratch payload is bounded by 4.5 MiB per box, excluding allocator
+capacity. Use `RESECTIONLAB_REFERENCE_PATHS=cutting-stream-heat` for the
+prior merge or `cutting-map-heat` for the earlier ordered reduction.
+
+Run [thermal differential tests](../tests/test_physics_thermal_box.py)
+and the [native replay checks](#native-replay-budget-december-20).
+The same four-worker clean build with this change and stage timing
+(`f453f1fe`) matched all six frozen expectations. Across 31,686 ticks
+the hand, removal and situation reports agreed. Across 95,058 regional
+reports convergence, counts, residuals, round iteration lists, contact
+counts, peak displacement and topology flags agreed. No unconverged
+region was reported. The native trace counted zero Python calls.
+
+| Episode | Native ticks/s | Tick p95 ms | Over 25 ms | Worst sliding 10 s Hz, modeled |
+|---|---:|---:|---:|---:|
+| 02d3d177 | 148.48 | 22.86 | 166 | 39.2 |
+| 4c1647b9 | 89.58 | 39.58 | 706 | 8.8 |
+| 94347450 | 403.78 | 7.31 | 2 | 39.9 |
+| afa3872c | 248.32 | 20.56 | 273 | 35.1 |
+| bda8d72f | 194.64 | 22.53 | 255 | 38.4 |
+| cea67453 | 164.57 | 23.56 | 181 | 38.6 |
+
+Pooled throughput was 157.91 ticks/s, p95 24.992 ms with 1,583 overruns
+and 27.29 s excess. The loaded sessions still **FAIL**. Only one
+recording met both timing thresholds. CG took 33.78% of all time and
+46.52% of over-budget time (isolated speedup bounds 1.51× and 1.87×).
+Heat took 1.02% and 0.79% respectively. Load ranged from 4.57 to 10.19
+and swap from 3,106 to 3,154 MiB. Run order and pressure differ from
+the initial reference. One replay even slowed down (bda8d72f).
+
+An interleaved box / merge / merge / box pass over 4c1647b9 ticks
+4,660–4,839 gave byte-identical end snapshots and mean thermal costs
+of 0.400 / 4.062 / 3.813 / 0.398 ms. Mean complete ticks were 108.49 /
+105.26 / 91.80 / 90.25 ms with 1-minute load 8.64–12.86. The stage
+saving is repeatable. The whole-session effect is confounded. See
+local `testcases/outputs/sandbox-20261220/{candidate,heat-diff.log,sessions-a.log}`.
+
 ##### Over-budget ticks, S11 (December 18)
 
 **Solver revision 3 stays opt-in.** The [qualification and decision](simulator-qualification.md#s11-solver-qualification-december-18)

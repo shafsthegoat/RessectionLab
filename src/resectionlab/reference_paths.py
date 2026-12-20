@@ -32,6 +32,8 @@ rest model with deepcopy instead of using the engine's exact detached graph copi
 installs every POSE on receipt over whatever geometry it holds.
 ``episode-goal-replace`` lets the newest goal of a hand replace any goal, sampled or not (surgical_episode_loop).
 ``episode-dwell-ends-goal`` ends a held CUSA goal on the aspiration dwell partial (surgical_episode_loop).
+``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
+``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
 ``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
 ``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running
 aggregates (surgical_episode_loop.TickRows; no id depends on the rows).

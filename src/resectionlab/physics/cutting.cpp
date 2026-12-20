@@ -190,6 +190,8 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         globalPad_ = names.find(",cutting-global-pad,") != std::string::npos;
         allStrains_ = names.find(",cutting-all-strains,") != std::string::npos;
+        thermal_.streamHeat = names.find(",cutting-stream-heat,") != std::string::npos ||
+                              names.find(",cutting-scan-heat,") != std::string::npos;
         thermal_.mapHeat = names.find(",cutting-map-heat,") != std::string::npos;
     }
     materials_.assign(65536, CutMaterial());
@@ -306,6 +308,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
         }
     }
     revision_ = std::max(5u, version);
+    thermal.streamHeat = thermal_.streamHeat;
     thermal.mapHeat = thermal_.mapHeat;   // an execution choice of this world, not archived
     thermal_ = std::move(thermal);
     hands_ = hands;
