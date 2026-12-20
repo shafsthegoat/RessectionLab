@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type {MaterialWallPose} from './materialBoundaryDisplay.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
 import type {NativeCorticalMotion} from './nativeCorticalMotion.ts';
+import {useReference} from './referencePaths.ts';
 
 // Coordinates in this texture are integer texel numbers. Consecutive eight-texel
 // blocks are the filtered corners of a voxel in xyz order (z varies fastest).
@@ -34,6 +35,7 @@ vec3 nativeOffset(vec3 p,out mat3 J){
 `;
 
 type Cube={at:number;x:number;y:number;z:number;refs:number};
+type OverrideEntry={key:number;x:number;y:number;z:number;texels:number[]};
 type Binding={cubes:Map<number,Cube>;overrides:number[];geometry:THREE.BufferGeometry};
 // Only the picker, inspection and liquid floor need CPU coordinates of
 // interior tiles. Resolve each at most once for the current publication.
@@ -189,12 +191,17 @@ export class NativeDisplacement {
   }
   private field?:NativeCorticalMotion;
   private revision=0;
+  // A12: override texels by exact rest position, and the texels holding a correction now. A publication writes the
+  // corrections of the current protection pass and clears the ones it no longer has, instead of asking every vertex.
+  private readonly overrideIndex=new Map<number,OverrideEntry[]>();
+  private written=new Set<number>();
+  private readonly perVertexOverrides=useReference('native-override-per-vertex');
   wall(mesh:THREE.Mesh,tile?:MaterialBandResult){
     const g=mesh.geometry;
     if(this.bindings.has(g))return;
     this.install(mesh.material as THREE.Material,false);
     const p=g.getAttribute('position'),lookup=new Float32Array(3*p.count);
-    const cubes=new Map<number,Cube>(),overrides:number[]=[];
+    const cubes=new Map<number,Cube>(),overrides:number[]=[],entries:OverrideEntry[]=[];
     for(let i=0;i<p.count;i++){
       const x=Math.floor(p.getX(i)),y=Math.floor(p.getY(i)),z=Math.floor(p.getZ(i));
       const k=((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
@@ -205,6 +212,15 @@ export class NativeDisplacement {
       const at=this.allocate(2);
       overrides.push(at);
       lookup[3*i+1]=at;
+      // A reused slot may still hold an old correction.
+      this.write(at,0,0,0,0);
+      const px=p.getX(i),py=p.getY(i),pz=p.getZ(i),key=Math.trunc(px*65536);
+      let list=this.overrideIndex.get(key);
+      if(!list)this.overrideIndex.set(key,list=[]);
+      let entry=list.find(e=>e.x===px&&e.y===py&&e.z===pz);
+      if(!entry)list.push(entry={key,x:px,y:py,z:pz,texels:[]});
+      entry.texels.push(at);
+      entries.push(entry);
     }
     g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
     this.bindings.set(g,{geometry:g,cubes,overrides});
@@ -231,7 +247,15 @@ export class NativeDisplacement {
     const release=()=>{
       g.removeEventListener('dispose',release);
       for(const [key,cube] of cubes)if(!--cube.refs){this.free.push(cube.at);this.cubes.delete(key);}
-      for(const at of overrides)this.slots.push(at);
+      for(let i=0;i<entries.length;i++){
+        const entry=entries[i],k=entry.texels.indexOf(overrides[i]);
+        if(k>=0)entry.texels.splice(k,1);
+        if(entry.texels.length)continue;
+        const list=this.overrideIndex.get(entry.key),j=list?list.indexOf(entry):-1;
+        if(j>=0)list!.splice(j,1);
+        if(list&&!list.length)this.overrideIndex.delete(entry.key);
+      }
+      for(const at of overrides){this.slots.push(at);this.written.delete(at);}
       readers.delete(g);
       this.bindings.delete(g);
     };
@@ -260,12 +284,23 @@ export class NativeDisplacement {
         this.write(at+i,c.x,c.y,c.z,1);
       }
     }
-    for(const {geometry,overrides} of this.bindings.values()){
-      const p=geometry.getAttribute('position').array;
-      for(let i=0;i<overrides.length;i++){
-        const d:Point|undefined=field?.correction(p[3*i],p[3*i+1],p[3*i+2]);
-        this.write(overrides[i],d?.x??0,d?.y??0,d?.z??0,d?1:0);
+    if(this.perVertexOverrides){
+      for(const {geometry,overrides} of this.bindings.values()){
+        const p=geometry.getAttribute('position').array;
+        for(let i=0;i<overrides.length;i++){
+          const d:Point|undefined=field?.correction(p[3*i],p[3*i+1],p[3*i+2]);
+          this.write(overrides[i],d?.x??0,d?.y??0,d?.z??0,d?1:0);
+        }
       }
+    }else{
+      const now=new Set<number>();
+      field?.eachCorrection((x,y,z,d)=>{
+        const list=this.overrideIndex.get(Math.trunc(x*65536));
+        if(list)for(const entry of list)if(entry.x===x&&entry.y===y&&entry.z===z)
+          for(const at of entry.texels){this.write(at,d.x,d.y,d.z,1);now.add(at);}
+      });
+      for(const at of this.written)if(!now.has(at))this.write(at,0,0,0,0);
+      this.written=now;
     }
     const tex=this.uniform.value;
     let bytes=0;

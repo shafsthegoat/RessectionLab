@@ -79,6 +79,8 @@ export class AcceptedSurfaceMotion {
   private resolveRest?:(id:number)=>Cell|undefined;
   private restRows=0;
   private layout?:RestLayout;
+  // A layout on its first use: the CPU path builds corner addresses only from the second use; the GPU path needs them now.
+  private fresh?:RestLayout;
   private resolved?:Array<Cell|undefined>;
   private activate?:()=>void;
   get rowCount(){return this.resolveRest?this.restRows:this.cells.size;}
@@ -194,6 +196,8 @@ export class AcceptedSurfaceMotion {
         }
         this.bounds.expandByScalar(1);
         workspace.layout={ids,shape,bounds:this.bounds.clone(),buckets:this.buckets};
+        this.fresh=workspace.layout;
+        this.resolved=workspace.resolved;
         return;
       }
       for(const key in view.deformation){
@@ -251,8 +255,8 @@ export class AcceptedSurfaceMotion {
   }
   /** Only materialise the binding on a second use of this support.
    * Row zero means stationary. Corner order is the interpolator's order. */
-  restCorners(geometry:THREE.BufferGeometry,key:number,vertices:number[],base:Attribute){
-    const layout=this.layout;
+  restCorners(geometry:THREE.BufferGeometry,key:number,vertices:number[],base:Attribute,firstUse=false){
+    const layout=this.layout??(firstUse?this.fresh:undefined);
     if(!layout)return;
     this.activate!();
     const bindings=layout.bindings??=new WeakMap();
@@ -325,6 +329,22 @@ export class AcceptedSurfaceMotion {
     return false;
   }
   get identityRaster(){return !this.hasRasterTransport;}
+  /** The active native cells in slot order (slot i+1 is `layout.ids[i]`, the order of `restCorners`). Their guarded
+   * residuals are what `sampleRest` interpolates; the GPU path uploads exactly these values (A12). */
+  get layoutToken():object|undefined{return this.layout??this.fresh;}
+  slotResiduals(write:(slot:number,x:number,y:number,z:number)=>void,slots?:Iterable<number>){
+    const layout=this.layout??this.fresh;
+    if(!layout)return 0;
+    this.activate!();
+    const resolved=this.resolved!;
+    for(const slot of slots??layout.ids.keys()){
+      const i=slots?slot-1:slot as number;
+      const cell=resolved[i]??=this.cell(layout.ids[i]);
+      const r=cell?.residual??zero;
+      write(i+1,r[0],r[1],r[2]);
+    }
+    return layout.ids.length;
+  }
   /** C1 interpolation of accepted neighboring center remainders. At material
    * boundaries the MRI may be transported only when all contributing owners
    * have the same reverse mapping. Ambiguous triangles get no inferred signal. */
@@ -390,10 +410,208 @@ export class AcceptedSurfaceMotion {
   }
 }
 
+// --- A12: native accepted motion in the vertex stage -------------------------------------------------------------
+// The direct native path (identity raster, moving geometry, not registered, no vessel region) keeps rest positions in
+// the static buffer. Each tick uploads only the guarded residual of every active cell (one texel per slot); two corner
+// attributes per vertex hold the slots of `restCorners`, rebuilt when the active cell set changes. The vertex stage
+// evaluates the same C1 stencil, shift and cofactor normal as `sampleRest`. `accepted-surface-cpu-pose` selects the CPU.
+const atlasWidth=1024;
+const acceptedShader=`
+uniform highp sampler2D acceptedResidual;
+attribute vec4 acceptedCornersLo;
+attribute vec4 acceptedCornersHi;
+vec3 acceptedRead(float s){int i=int(s+.5);return texelFetch(acceptedResidual,ivec2(i%${atlasWidth},i/${atlasWidth}),0).xyz;}
+`;
+const acceptedMain=`
+  vec3 acceptedShift=vec3(0.),acceptedR0=vec3(0.),acceptedR1=vec3(0.),acceptedR2=vec3(0.);
+  bool acceptedMoved=false;
+  if(max(max(max(acceptedCornersLo.x,acceptedCornersLo.y),max(acceptedCornersLo.z,acceptedCornersLo.w)),
+     max(max(acceptedCornersHi.x,acceptedCornersHi.y),max(acceptedCornersHi.z,acceptedCornersHi.w)))>.5){
+    vec3 acceptedT=position-floor(position);
+    vec3 acceptedH=acceptedT*acceptedT*(3.-2.*acceptedT),acceptedQ=6.*acceptedT*(1.-acceptedT);
+    for(int c=0;c<8;c++){
+      float slot=c<4?acceptedCornersLo[c]:acceptedCornersHi[c-4];
+      if(slot<.5)continue;
+      bool ax=(c&4)!=0,ay=(c&2)!=0,az=(c&1)!=0;
+      float wx=ax?acceptedH.x:1.-acceptedH.x,wy=ay?acceptedH.y:1.-acceptedH.y,wz=az?acceptedH.z:1.-acceptedH.z,w=wx*wy*wz;
+      if(w==0.)continue;
+      vec3 d=acceptedRead(slot);
+      acceptedShift+=w*d;
+      vec3 g=vec3((ax?acceptedQ.x:-acceptedQ.x)*wy*wz,wx*(ay?acceptedQ.y:-acceptedQ.y)*wz,wx*wy*(az?acceptedQ.z:-acceptedQ.z));
+      acceptedR0+=d.x*g;acceptedR1+=d.y*g;acceptedR2+=d.z*g;
+    }
+    acceptedMoved=any(notEqual(acceptedShift,vec3(0.)))||any(notEqual(acceptedR0,vec3(0.)))||
+      any(notEqual(acceptedR1,vec3(0.)))||any(notEqual(acceptedR2,vec3(0.)));
+  }
+`;
+const acceptedNormal=`
+  if(acceptedMoved){
+    float fa=1.+acceptedR0.x,fb=acceptedR0.y,fc=acceptedR0.z,fd=acceptedR1.x,fe=1.+acceptedR1.y,ff=acceptedR1.z,
+      fh=acceptedR2.x,fj=acceptedR2.y,fk=1.+acceptedR2.z;
+    vec3 n=objectNormal;
+    vec3 m=vec3(dot(vec3(fe*fk-ff*fj,ff*fh-fd*fk,fd*fj-fe*fh),n),dot(vec3(fc*fj-fb*fk,fa*fk-fc*fh,fb*fh-fa*fj),n),
+      dot(vec3(fb*ff-fc*fe,fc*fd-fa*ff,fa*fe-fb*fd),n));
+    if(dot(m,m)>1e-14)objectNormal=normalize(m);
+  }
+`;
+// The slots some GPU-posed vertex reads, per layout: only those residuals are resolved and uploaded each tick.
+const usedSlots=new WeakMap<object,Set<number>>();
+/** One residual texture per viewer for the GPU path of native accepted motion (A12). */
+export class AcceptedResidualAtlas {
+  readonly uniform:{value:THREE.DataTexture};
+  private pixels=new Float32Array(4*atlasWidth*8);
+  private first=true;
+  private written=0;
+  private field?:AcceptedSurfaceMotion;
+  private readonly dirty=new Map<number,{start:number;count:number}>();
+  private readonly materials=new WeakSet<THREE.Material>();
+  constructor(){this.uniform={value:this.texture()};}
+  private texture(){
+    const tex=new THREE.DataTexture(this.pixels,atlasWidth,this.pixels.length/(4*atlasWidth),THREE.RGBAFormat,THREE.FloatType);
+    tex.onUpdate=()=>{this.first=false;};
+    tex.needsUpdate=true;
+    return tex;
+  }
+  /** Upload this field's residuals: texels that changed, by row span. */
+  publish(field:AcceptedSurfaceMotion){
+    if(this.field===field)return;
+    this.field=field;
+    const count=field.rowCount+1;
+    if(4*count>this.pixels.length){
+      let rows=this.pixels.length/(4*atlasWidth);
+      while(4*atlasWidth*rows<4*count)rows*=2;
+      const grown=new Float32Array(4*atlasWidth*rows);grown.set(this.pixels);this.pixels=grown;
+      this.uniform.value.dispose();this.uniform.value=this.texture();this.first=true;
+    }
+    const a=this.pixels;
+    const write=(slot:number,x:number,y:number,z:number)=>{
+      const i=4*slot;x=Math.fround(x);y=Math.fround(y);z=Math.fround(z);
+      if(a[i]===x&&a[i+1]===y&&a[i+2]===z)return;
+      a[i]=x;a[i+1]=y;a[i+2]=z;a[i+3]=1;
+      if(this.first)return;
+      const row=Math.floor(slot/atlasWidth),range=this.dirty.get(row);
+      if(!range)this.dirty.set(row,{start:i,count:4});
+      else{const end=Math.max(i+4,range.start+range.count);range.start=Math.min(range.start,i);range.count=end-range.start;}
+    };
+    // Unread slots keep whatever they held; no vertex of this layout addresses them.
+    const written=field.slotResiduals(write,usedSlots.get(field.layoutToken!)??[])+1;
+    this.written=written;
+    const tex=this.uniform.value;
+    if(this.first){tex.needsUpdate=true;}
+    else if(this.dirty.size){
+      for(const range of tex.updateRanges){
+        const row=Math.floor(range.start/(4*atlasWidth)),held=this.dirty.get(row);
+        if(!held)this.dirty.set(row,{...range});
+        else{const end=Math.max(range.start+range.count,held.start+held.count);held.start=Math.min(held.start,range.start);held.count=end-held.start;}
+      }
+      tex.clearUpdateRanges();
+      for(const range of this.dirty.values())tex.addUpdateRange(range.start,range.count);
+      tex.needsUpdate=true;
+    }
+    this.dirty.clear();
+  }
+  /** Add the vertex stage to a material (and keep its other compile hooks). */
+  install(material:THREE.Material){
+    if(this.materials.has(material))return;
+    this.materials.add(material);
+    const prior=material.onBeforeCompile,key=material.customProgramCacheKey,base=key.call(material);
+    material.onBeforeCompile=(program,renderer)=>{
+      prior.call(material,program,renderer);
+      program.uniforms.acceptedResidual=this.uniform;
+      program.vertexShader=acceptedShader+program.vertexShader
+        .replace('void main() {','void main() {'+acceptedMain)
+        .replace('#include <beginnormal_vertex>','#include <beginnormal_vertex>'+acceptedNormal)
+        .replace('#include <begin_vertex>','#include <begin_vertex>\n  if(acceptedMoved)transformed+=acceptedShift;');
+    };
+    material.customProgramCacheKey=()=>base+'/accepted-motion-gpu-v1';
+    material.needsUpdate=true;
+  }
+}
+/** The direct native path on the GPU: corner slots for the field's layout; positions stay at rest. */
+function gpuAcceptedMotion(geometry:THREE.BufferGeometry,state:DisplayState,field:AcceptedSurfaceMotion|null,mask?:Uint8Array){
+  const {base}=state;
+  // A registered surface reads its rest point as position + offset. Positions stay at rest here, so the offset is
+  // zero; the unknown flag (an active corner, none of them in the mask) depends only on the active cells and the mask.
+  if(mask&&!state.offset){
+    state.offset=new THREE.BufferAttribute(new Float32Array(base.count*3),3);
+    state.unknown=new THREE.BufferAttribute(new Float32Array(base.count),1);
+    geometry.setAttribute('corticalRestOffset',state.offset);geometry.setAttribute('corticalUnknown',state.unknown);
+  }
+  if(!state.gpu){
+    const lo=new THREE.BufferAttribute(new Float32Array(4*base.count),4),hi=new THREE.BufferAttribute(new Float32Array(4*base.count),4);
+    geometry.setAttribute('acceptedCornersLo',lo);geometry.setAttribute('acceptedCornersHi',hi);
+    state.gpu={lo,hi};
+    // A stencil shift is under one voxel (a guarded residual is at most half a voxel on each axis).
+    geometry.boundingBox!.copy(state.bounds).expandByScalar(1);
+    geometry.boundingSphere!.copy(state.sphere);geometry.boundingSphere!.radius+=1;
+  }
+  const gpu=state.gpu,layout=field?.layoutToken;
+  if(gpu.layout===layout)return;
+  const lo=gpu.lo.array as Float32Array,hi=gpu.hi.array as Float32Array,unknown=mask?state.unknown!.array as Float32Array:undefined;
+  lo.fill(0);hi.fill(0);unknown?.fill(0);
+  const p:Point3=[0,0,0],shift:Point3=[0,0,0],g=new Float64Array(9);
+  let used=layout?usedSlots.get(layout):undefined;
+  if(layout&&!used)usedSlots.set(layout,used=new Set());
+  if(field&&layout)for(const key of field.buckets){
+    const vertices=state.buckets.get(key);
+    if(!vertices)continue;
+    const corners=field.restCorners(geometry,key,vertices,base,true);
+    if(!corners)continue;
+    for(let row=0;row<vertices.length;row++){
+      const i=vertices[row],at=8*row;
+      if(unknown){p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);unknown[i]=Number(field.sampleRest(p,mask!,shift,g,false,corners,at));}
+      for(let k=0;k<8;k++)if(corners[at+k])used!.add(corners[at+k]);
+      lo[4*i]=corners[at];lo[4*i+1]=corners[at+1];lo[4*i+2]=corners[at+2];lo[4*i+3]=corners[at+3];
+      hi[4*i]=corners[at+4];hi[4*i+1]=corners[at+5];hi[4*i+2]=corners[at+6];hi[4*i+3]=corners[at+7];
+    }
+  }
+  gpu.layout=layout;
+  gpu.lo.needsUpdate=gpu.hi.needsUpdate=true;
+  if(unknown){state.unknown!.needsUpdate=true;state.offset!.needsUpdate=true;}
+}
+/** Picking and probes on a GPU-posed surface: the same posed positions, computed only when a ray asks (A12). */
+const posedForRays=new WeakMap<THREE.BufferGeometry,{field:AcceptedSurfaceMotion|null;geometry:THREE.BufferGeometry}>();
+export function acceptedRayGeometry(geometry:THREE.BufferGeometry){
+  const state=states.get(geometry);
+  if(!state?.gpu)return geometry;
+  const field=state.field;
+  let held=posedForRays.get(geometry);
+  if(held?.field===field)return held.geometry;
+  if(!held){
+    const g=new THREE.BufferGeometry();
+    if(geometry.index)g.setIndex(geometry.index);
+    g.setAttribute('position',state.base.clone());
+    held={field:null,geometry:g};posedForRays.set(geometry,held);
+  }
+  const out=held.geometry.getAttribute('position') as Attribute,base=state.base;
+  out.copyArray(base.array);
+  if(field){
+    const p:Point3=[0,0,0],shift:Point3=[0,0,0],g=new Float64Array(9);
+    for(const key of field.buckets){
+      const vertices=state.buckets.get(key);
+      if(!vertices)continue;
+      const corners=field.restCorners(geometry,key,vertices,base,true);
+      for(let row=0;row<vertices.length;row++){
+        const i=vertices[row];
+        p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);
+        field.sampleRest(p,new Uint8Array(0),shift,g,false,corners,row*8);
+        if(shift[0]||shift[1]||shift[2])out.setXYZ(i,p[0]+shift[0],p[1]+shift[1],p[2]+shift[2]);
+      }
+    }
+  }
+  out.needsUpdate=true;
+  held.geometry.setDrawRange(geometry.drawRange.start,geometry.drawRange.count);
+  held.geometry.computeBoundingSphere();held.geometry.computeBoundingBox();
+  held.field=field;
+  return held.geometry;
+}
+export function acceptedMotionOnGpu(geometry:THREE.BufferGeometry){return !!states.get(geometry)?.gpu;}
+
 type Attribute=THREE.BufferAttribute;
 type SurfaceMotionEvidence={movedVertices:number;maxSubvoxelVertexOffsetMm:number};
 type DisplayState={known?:{mask:Uint8Array;rows:Uint8Array};base:Attribute;normal?:Attribute;positions?:Attribute;normals?:Attribute;offset?:Attribute;unknown?:Attribute;
-  bounds:THREE.Box3;sphere:THREE.Sphere;buckets:Map<number,number[]>;changed:number[];field:AcceptedSurfaceMotion|null;vesselMotion?:SurfaceMotionEvidence};
+  bounds:THREE.Box3;sphere:THREE.Sphere;buckets:Map<number,number[]>;changed:number[];field:AcceptedSurfaceMotion|null;vesselMotion?:SurfaceMotionEvidence;
+  gpu?:{layout?:object;lo:Attribute;hi:Attribute}};
 const states=new WeakMap<THREE.BufferGeometry,DisplayState>();
 /** Same rest coordinates for a resident clip before and after the first motion. */
 export function acceptedRestPosition(geometry:THREE.BufferGeometry){
@@ -408,14 +626,14 @@ export function acceptedVesselSurfaceMotion(geometry:THREE.BufferGeometry){
 /** Private display attributes. Registered mask, raw geometry and worker/cache
  * arrays remain immutable. Per-frame work visits the changed 8-cell buckets. */
 export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:AcceptedSurfaceMotion|null,
-  mask:Uint8Array,moveGeometry:boolean,registered:boolean,vesselRegion?:number){
+  mask:Uint8Array,moveGeometry:boolean,registered:boolean,vesselRegion?:number,gpu=false):number{
   let state=states.get(geometry);
   if(!field?.rowCount)field=null;
-  if((!state&&!field)||state?.field===field)return;
+  if((!state&&!field)||state?.field===field)return 0;
   if(!state){
-    const base=attr(geometry,'position');if(!base)return;
+    const base=attr(geometry,'position');if(!base)return 0;
     if(!geometry.boundingBox)geometry.computeBoundingBox();
-    if(!field!.bounds.intersectsBox(geometry.boundingBox!))return;
+    if(!field!.bounds.intersectsBox(geometry.boundingBox!))return 0;
     if(!geometry.boundingSphere)geometry.computeBoundingSphere();
     const buckets=new Map<number,number[]>(),shape=field!.shape;
     for(let i=0;i<base.count;i++){
@@ -425,6 +643,25 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
     state={base,normal:attr(geometry,'normal'),bounds:geometry.boundingBox!.clone(),sphere:geometry.boundingSphere!.clone(),buckets,changed:[],field:null};states.set(geometry,state);
   }
   const {base,normal}=state;
+  // A12: the direct native path in the vertex stage. Restore what an earlier CPU pose wrote, then bind slots.
+  if(gpu&&moveGeometry&&vesselRegion===undefined&&(!field||(field.nativeRest&&field.identityRaster))){
+    if(state.changed.length&&state.positions){
+      let lo=base.count,hi=-1;
+      for(const i of state.changed){
+        lo=Math.min(lo,i);hi=Math.max(hi,i);
+        state.positions.setXYZ(i,base.getX(i),base.getY(i),base.getZ(i));
+        if(normal)state.normals?.setXYZ(i,normal.getX(i),normal.getY(i),normal.getZ(i));
+        state.offset?.setXYZ(i,0,0,0);state.unknown?.setX(i,0);
+      }
+      for(const attribute of [state.positions,state.normals,state.offset,state.unknown])if(attribute){
+        const size=attribute.itemSize;
+        attribute.clearUpdateRanges();attribute.addUpdateRange(lo*size,(hi-lo+1)*size);attribute.needsUpdate=true;
+      }
+    }
+    state.changed.length=0;state.field=field;state.vesselMotion=undefined;
+    gpuAcceptedMotion(geometry,state,field,registered?mask:undefined);
+    return 0;
+  }
   // Reuse the geometry's change list. Track the union while restoring
   // and posing so an empty next field still uploads all restored rows.
   let first=base.count,last=-1;
@@ -498,6 +735,7 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
     if(movedVertices)state.vesselMotion={movedVertices,maxSubvoxelVertexOffsetMm};
   }
   state.changed.length=changed;
+  const result=changed;
   if(last>=0){
     for(const attribute of [state.positions,state.normals,state.offset,state.unknown])if(attribute){
       const size=attribute.itemSize;
@@ -515,4 +753,5 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
       }
     }
   }
+  return result;
 }

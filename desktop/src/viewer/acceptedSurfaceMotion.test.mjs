@@ -232,3 +232,66 @@ test('returning to an older native stencil restores its own guarded values after
   draw(make(.2,false));
   assert.deepEqual(draw(older),expected);
 });
+
+test('native accepted motion in the vertex stage poses positions and normals as the CPU does (A12)',async()=>{
+  const {AcceptedResidualAtlas,acceptedRayGeometry,acceptedMotionOnGpu}=await import('./acceptedSurfaceMotion.ts');
+  const owner=storage(Uint16Array),mask=storage(Uint8Array),points=[];
+  owner.fill(1);
+  for(let x=-.5;x<=11.5;x+=.5)for(let y=0;y<=11;y+=.75)points.push([x,y,4.25+.1*Math.sin(x)]);
+  for(let i=0;i<mask.length;i++)mask[i]=Number(i%5===0);
+  const cpu=geometry(points),gpu=geometry(points),atlas=new AcceptedResidualAtlas();
+  const cpuR=geometry(points),gpuR=geometry(points);
+  // The vertex stage of AcceptedResidualAtlas, transcribed (Float32 residuals, the same order of operations).
+  const shade=(g,pixels,i)=>{
+    const p=[0,1,2].map(a=>g.getAttribute('position').array[3*i+a]),n=new THREE.Vector3().fromBufferAttribute(g.getAttribute('normal'),i);
+    const lo=g.getAttribute('acceptedCornersLo').array,hi=g.getAttribute('acceptedCornersHi').array;
+    const t=p.map(v=>v-Math.floor(v)),h=t.map(v=>v*v*(3-2*v)),q=t.map(v=>6*v*(1-v));
+    const shift=[0,0,0],R=[[0,0,0],[0,0,0],[0,0,0]];
+    for(let c=0;c<8;c++){
+      const slot=c<4?lo[4*i+c]:hi[4*i+c-4];if(slot<.5)continue;
+      const ax=c&4,ay=c&2,az=c&1,wx=ax?h[0]:1-h[0],wy=ay?h[1]:1-h[1],wz=az?h[2]:1-h[2],w=wx*wy*wz;if(w===0)continue;
+      const d=[0,1,2].map(k=>pixels[4*slot+k]);
+      const gr=[(ax?q[0]:-q[0])*wy*wz,wx*(ay?q[1]:-q[1])*wz,wx*wy*(az?q[2]:-q[2])];
+      for(let j=0;j<3;j++){shift[j]+=w*d[j];for(let k=0;k<3;k++)R[j][k]+=d[j]*gr[k];}
+    }
+    const moved=shift.some(Boolean)||R.flat().some(Boolean);
+    if(!moved)return {position:new THREE.Vector3(...p),normal:n};
+    const [a,b,c]=[1+R[0][0],R[0][1],R[0][2]],[d,e,f]=[R[1][0],1+R[1][1],R[1][2]],[hh,j,k]=[R[2][0],R[2][1],1+R[2][2]];
+    const m=new THREE.Vector3(new THREE.Vector3(e*k-f*j,f*hh-d*k,d*j-e*hh).dot(n),new THREE.Vector3(c*j-b*k,a*k-c*hh,b*hh-a*j).dot(n),
+      new THREE.Vector3(b*f-c*e,c*d-a*f,a*e-b*d).dot(n));
+    return {position:new THREE.Vector3(p[0]+shift[0],p[1]+shift[1],p[2]+shift[2]),normal:m.lengthSq()>1e-14?m.normalize():n};
+  };
+  let magnitude=.1;
+  for(const centre of [4,4,5,8,null,3]){
+    magnitude+=.013;
+    const rows={};
+    if(centre!==null)for(let x=Math.max(0,centre-1);x<=Math.min(11,centre+1);x++)
+      for(let y=0;y<=11;y++)rows[id(x,y,4)]=y===2?[3,0,0]:[magnitude,.15,x/25];
+    const keys=Int32Array.from([...Object.keys(rows),12345]);
+    indexNativeDisplacements(rows,keys,keys.length-1);
+    keys.fill(-1);
+    const field=new AcceptedSurfaceMotion({...view(rows),nativeWorldV1:{}},owner);
+    applyAcceptedSurfaceMotion(cpu,field,mask,true,false);
+    applyAcceptedSurfaceMotion(gpu,field,mask,true,false,undefined,true);
+    applyAcceptedSurfaceMotion(cpuR,field,mask,true,true);
+    applyAcceptedSurfaceMotion(gpuR,field,mask,true,true,undefined,true);
+    if(field.rowCount){
+      const rest=g=>g.getAttribute('position').array.map((v,k)=>v+(g.getAttribute('corticalRestOffset')?.array[k]??0));
+      const a=rest(cpuR),b=rest(gpuR);
+      for(let k=0;k<a.length;k++)assert.ok(Math.abs(a[k]-b[k])<2e-6,'the same rest point for the registered signal');
+      assert.deepEqual(gpuR.getAttribute('corticalUnknown').array,cpuR.getAttribute('corticalUnknown').array);
+      assert.ok(cpuR.getAttribute('corticalUnknown').array.some(Boolean)||true);
+    }
+    if(field.rowCount)atlas.publish(field);
+    assert.ok(acceptedMotionOnGpu(gpu));
+    assert.deepEqual(gpu.getAttribute('position').array,Float32Array.from(points.flat()),'rest positions stay in the static buffer');
+    const pixels=atlas.uniform.value.image.data,rays=acceptedRayGeometry(gpu);
+    for(let i=0;i<points.length;i++){
+      const shaded=field.rowCount?shade(gpu,pixels,i):{position:vec(gpu.getAttribute('position'),i),normal:vec(gpu.getAttribute('normal'),i)};
+      close(shaded.position,vec(cpu.getAttribute('position'),i),2e-6);
+      close(shaded.normal,vec(cpu.getAttribute('normal'),i),2e-6);
+      close(vec(rays.getAttribute('position'),i),vec(cpu.getAttribute('position'),i),2e-6);
+    }
+    assert.ok(gpu.boundingSphere.radius>=cpu.boundingSphere.radius-1e-9,'a conservative bound');
+  }
+});

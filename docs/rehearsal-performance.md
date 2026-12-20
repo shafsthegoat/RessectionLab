@@ -14793,3 +14793,65 @@ polygon gaps at the edges of the skin opening during drilling and later
 cuts. The same recorded programme on the untouched desktop of `c19ce1a3`
 shows the same gaps in the same phases, so they predate A11. Their cause is
 still unknown.
+
+
+### Main-thread work proportional to change (A12, December 20)
+
+The A11 profile, continued. Hidden 160 s mixed profiled sessions ran at
+1440 × 900 against the pin of `b7a1894e` (binary `153063a3…`) with the A11
+hunks. Samples were taken every 4 ms. Values are main-thread ms per second
+of cut and hold-cut phases. Other agents' jobs loaded the machine. The
+baseline launch load was 5.07, item 1's 7.48, swap 911 MiB. All runs are
+indicative.
+
+**Item 1, deformation in the vertex stage.** The band's displacement atlas
+was already applied in the vertex stage. A11's 141 ms/s is the CPU work
+that feeds it: centre stencils, sliver protection, override texels, pia
+sheet rows and the rim mirror for picking. The largest single consumer
+outside the band was accepted surface motion (102 ms/s). It is almost all
+the tumour rim, about 2,500 vertices re-posed per tick, a soft registered
+layer. Its native direct path (identity raster, no vessel region) now
+keeps rest positions in the static buffer. Two corner-slot attributes per
+vertex, rebuilt only when the set of active cells changes, address a
+residual texture with one texel per cell. Each tick uploads by row span
+only the residuals some drawn vertex reads. The vertex stage evaluates
+the same C1 stencil, shift and cofactor normal as `sampleRest`, on the
+material and its shadow depth material. Registered consumers read
+`position + offset` as their rest point, so their offset is zero and the
+unknown flag is computed when the cell set changes. Rays use a posed copy
+computed only when a ray tests that mesh. `accepted-surface-cpu-pose`
+selects the CPU path. A test transcribes the vertex stage and matches CPU
+positions and normals within 2e-6 across layout changes, plus the
+registered rest point and unknown flag. The override texels of sliver
+protection are now written from the corrections of the current pass, by
+a rest-position index built when a tile is bound. They are no longer
+looked up per tile vertex. `native-override-per-vertex` selects the old
+loop. A test compares the whole atlas texel for texel through
+corrections, tile release and slot reuse.
+
+| ms/s during cuts | Baseline | Item 1 |
+|---|---:|---:|
+| View install (`setSurgical`) | 339 | 281 |
+| Accepted surface motion | 102 | 33 |
+| Band re-pose (`poseMaterialBand`) | 142 | 144 |
+| — of which sliver protection / shared pia / tile install | 40 / 30 / 8 | 37 / 38 / 27 |
+| Frame render / three.js attribute check | 230 / 102 | 253 / 110 |
+
+The target of at most 10 ms/s for re-posing plus accepted motion is
+**FAIL** at 177 ms/s. Band protection is a sequential 12-pass clamp, in
+which later slivers see earlier corrections. The shared pia sheet and its
+patch are posed on the CPU for picking and sheet rows. Neither has an
+exact one-pass vertex-stage equivalent here. The options are a GPU
+relaxation pass with an accepted, reported difference, or a lazy rim and
+pia mirror as for accepted surfaces.
+
+The CPU path (`RESECTIONLAB_REFERENCE_PATHS=accepted-surface-cpu-pose,native-override-per-vertex`)
+and the vertex-stage path drew A11's stills of the D2 intact-start edits at
+fixed microscope aims, hidden, at 1440 × 900. The views were opened and compared
+pixel by pixel. Pool, pool profile, vessel and island show the soft-tissue cavity
+walls and their protected override texels. They differ only in the session clock:
+at most 0.01 % of pixels by more than 8 levels. Overview and flap differ on 0.10 %
+and 1.11 % of pixels, all on the folded scalp. That is the gravity settling A11
+recorded between runs one simulated second apart. These stills do not expose the
+tumour rim. Its vertex stage is checked by the transcription test.
+

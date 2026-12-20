@@ -725,3 +725,46 @@ test('native depth rays resolve the current offsets without realizing interior n
     }
   }
 });
+
+test('publishing only the current corrections writes the same atlas as asking every vertex (A12)',async()=>{
+  const THREE=await import('three');
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const sheetMesh=()=>{
+    const g=new THREE.BufferGeometry();
+    for(const k of ['position','normal','sourcePialVoxel'])g.setAttribute(k,new THREE.BufferAttribute(new Float32Array(6),3));
+    return new THREE.Mesh(g,new THREE.MeshStandardMaterial());
+  };
+  const tile=positions=>{
+    const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.BufferAttribute(Float32Array.from(positions),3));
+    return new THREE.Mesh(g,new THREE.MeshStandardMaterial());
+  };
+  const parts=[{positions:Float32Array.of(7.5,8,8,8.5,8,8,8,7.94,8),wall:Uint32Array.of(0,1,2),normals:new Float32Array(9)},
+    {positions:Float32Array.of(8,7.94,8,9,8,8,8.5,8,8),wall:Uint32Array.of(0,1,2),normals:new Float32Array(9)}];
+  const make=reference=>{
+    const prior=process.env.RESECTIONLAB_REFERENCE_PATHS;
+    process.env.RESECTIONLAB_REFERENCE_PATHS=reference?'native-override-per-vertex':'';
+    try{return new NativeDisplacement(sheetMesh(),shape);}finally{process.env.RESECTIONLAB_REFERENCE_PATHS=prior;}
+  };
+  const fast=make(false),slow=make(true);
+  const fastTiles=parts.map(p=>tile(p.positions)),slowTiles=parts.map(p=>tile(p.positions));
+  for(const [atlas,tiles] of [[fast,fastTiles],[slow,slowTiles]])for(const t of tiles)atlas.wall(t);
+  for(const [step,amount] of [[0,1],[1,.4],[2,1.3],[3,0],[4,1]]){
+    const field={};
+    for(let y=6;y<=10;y++)for(let z=6;z<=10;z++)field[id(8,y,z)]=[0,amount,.1*step];
+    const motion=new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],field,()=>true);
+    motion.protect(parts);
+    if(step===2){
+      // A released tile returns its texels; a new one reuses them.
+      for(const tiles of [fastTiles,slowTiles])tiles[1].geometry.dispose();
+      fastTiles[1]=tile(parts[1].positions);slowTiles[1]=tile(parts[1].positions);
+      fast.wall(fastTiles[1]);slow.wall(slowTiles[1]);
+    }
+    fast.publish(motion);slow.publish(motion);
+    if(step===0)assert.ok(fast.written.size>0,'corrections to publish');
+    assert.deepEqual(fast.uniform.value.image.data,slow.uniform.value.image.data,'step '+step);
+  }
+  fast.publish();slow.publish();
+  assert.deepEqual(fast.uniform.value.image.data,slow.uniform.value.image.data);
+});

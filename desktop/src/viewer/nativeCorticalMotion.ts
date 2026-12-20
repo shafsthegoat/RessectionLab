@@ -204,6 +204,12 @@ export class NativeCorticalMotion {
       if(row.pass===this.pass&&row.p.x===x&&row.p.y===y&&row.p.z===z)return row.d;
     }
   }
+  /** Every correction of the current pass (one per rest position), for publishing only what protection changed. */
+  eachCorrection(visit:(x:number,y:number,z:number,d:Vector3)=>void){
+    if(!this.adjusted.size)return;
+    for(const entries of this.adjusted.values())for(const row of entries)
+      if(row.pass===this.pass)visit(row.p.x,row.p.y,row.p.z,row.d);
+  }
   private read(p:Corner){
     const known=this.correction(p.x,p.y,p.z);
     if(known)return known;

@@ -160,6 +160,18 @@ disposed only after the next submitted frame
 then reuse the cached WebGL program instead of compiling it again. The head
 band test compares the in-place index with a fresh install (A11).
 
+Accepted surface motion of the native direct path (a soft layer, identity raster, no
+vessel region) is posed in the vertex stage (A12). The static buffer keeps rest
+positions. Two corner-slot attributes address a residual texture with one texel
+per active cell (`AcceptedResidualAtlas`). They are rebuilt only when the cell set
+changes. Each tick uploads, by row span, only the residuals a drawn vertex reads.
+The shader evaluates the CPU's C1 stencil, shift and cofactor normal on the material
+and its shadow depth material. Rays use a posed copy made only when a ray tests
+the mesh. Registered consumers keep a zero offset. `accepted-surface-cpu-pose`
+selects the CPU path. Sliver-protection override texels are written from the
+current pass's corrections (`NativeCorticalMotion.eachCorrection`) instead of a
+lookup per tile vertex. `native-override-per-vertex` selects the old loop.
+
 A native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
 bone or dura edit beyond the baseline. That needs a whole new band. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result

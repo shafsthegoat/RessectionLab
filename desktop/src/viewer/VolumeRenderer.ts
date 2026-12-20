@@ -104,7 +104,8 @@ import { validateDiagnosticLayer } from "./diagnosticLayer";
 import type { CheckedDiagnosticLayer, LoadedDiagnosticLayer } from "./diagnosticLayer";
 import { physicalBounds, placeInSourceFrame } from "./sceneGeometry";
 import { surfaceCameraDistance } from './surfaceCameraFit';
-import {acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
+import {acceptedRayGeometry,AcceptedResidualAtlas,acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
+import {useReference} from './referencePaths';
 import {deformOperativeVessel} from './operativeVesselSurface';
 import {installCorticalSignal,type CorticalSignal} from './cranialDepth';
 import { ScanVolumeRenderer } from './ScanVolumeRenderer';
@@ -2426,6 +2427,7 @@ export class VolumeRenderer {
       ?new AcceptedSurfaceMotion(motion,owner):null;
     if(view?.nativeWorldV1)measureEpisodeField('accepted-field-build',fieldStart,
       {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision,rows:field?.rowCount});
+    let gpuField:AcceptedSurfaceMotion|undefined;
     for(const layer of this.volume?.compartments??[]){
       const pair=this.surfaceGeometry?.get(layer.name);if(!pair)continue;
       // Replaced layers have no draw or pick pass (surfaceVisible). Their
@@ -2470,9 +2472,22 @@ export class VolumeRenderer {
       const soft=['brain','soft_tissue','tumor'].includes(layer.kind??'');
       const vesselRegion=layer.kind==='vessel'?motion?.scene.regions.find(r=>r.name===layer.name&&r.material==='vessel')?.id:undefined;
       const movingVessel=vesselRegion!==undefined&&field?.movingVesselRegions.has(vesselRegion)===true;
-      if(registered)applyAcceptedSurfaceMotion(pair.source,field,layer.mask,false,true);
-      if(pair.smooth!==pair.source&&(soft||registered||vesselRegion!==undefined))
-        applyAcceptedSurfaceMotion(pair.smooth,field,layer.mask,soft||movingVessel,registered,movingVessel?vesselRegion:undefined);
+      const scope={episodeId:view?.episodeDisplay?.episodeId,revision:view?.episodeDisplay?.revision};
+      let surfaceAt=performance.now();
+      if(registered){
+        const rows=applyAcceptedSurfaceMotion(pair.source,field,layer.mask,false,true);
+        if(view?.nativeWorldV1)measureEpisodeField('accepted-surface',surfaceAt,{...scope,family:layer.name+':registered',rows});
+      }
+      if(pair.smooth!==pair.source&&(soft||registered||vesselRegion!==undefined)){
+        surfaceAt=performance.now();
+        // A12: the direct native path is posed in the vertex stage (reference path `accepted-surface-cpu-pose`).
+        const gpu=!!view?.nativeWorldV1&&soft&&!movingVessel&&!useReference('accepted-surface-cpu-pose');
+        if(gpu&&mesh?.geometry===pair.smooth)this.installAcceptedGpu(mesh);
+        const rows=applyAcceptedSurfaceMotion(pair.smooth,field,layer.mask,soft||movingVessel,registered,movingVessel?vesselRegion:undefined,gpu);
+        if(gpu&&field)gpuField=field;
+        if(view?.nativeWorldV1)measureEpisodeField('accepted-surface',surfaceAt,{...scope,
+          family:layer.name+(movingVessel?':vessel':soft?':moved':':registered-smooth'),rows});
+      }
       if(generatedTissue)for(const g of [pair.source,pair.smooth]){
         if(g.hasAttribute('corticalRestOffset')){
           g.setAttribute('finishRestOffset',g.getAttribute('corticalRestOffset'));
@@ -2481,7 +2496,25 @@ export class VolumeRenderer {
       }
       if(signal?.transport)signal.transport.value=mesh!.geometry.hasAttribute('corticalRestOffset');
     }
+    if(gpuField)this.acceptedAtlas.publish(gpuField);
     return true;
+  }
+  private readonly acceptedAtlas=new AcceptedResidualAtlas();
+  private readonly acceptedGpuMeshes=new WeakSet<THREE.Mesh>();
+  /** The vertex stage on the mesh's material and shadow depth material; rays use the posed positions. */
+  private installAcceptedGpu(mesh:THREE.Mesh){
+    if(this.acceptedGpuMeshes.has(mesh))return;
+    this.acceptedGpuMeshes.add(mesh);
+    for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])this.acceptedAtlas.install(material);
+    if(!mesh.customDepthMaterial)mesh.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
+    this.acceptedAtlas.install(mesh.customDepthMaterial);
+    const raycast=mesh.raycast;
+    mesh.raycast=function(this:THREE.Mesh,caster,hits){
+      const original=this.geometry,posed=acceptedRayGeometry(original);
+      if(posed===original){raycast.call(this,caster,hits);return;}
+      this.geometry=posed;
+      try{raycast.call(this,caster,hits);}finally{this.geometry=original;}
+    };
   }
   private displayedVesselMotion(view:SurgicalView|null){
     if(view?.physics?.brain?.assignment?.vesselMotionModel!=='retained-source-segments-v1')return null;
