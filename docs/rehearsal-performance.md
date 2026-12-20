@@ -15816,3 +15816,55 @@ one 2 mm cortical element before launch (`RESECTIONLAB_NATIVE_START_EDITS`).
 calls or entries. Exact replay retained the element throughout, no
 failed brain solves, final zero rounds, peak reported penetration
 0.0000104 mm. This only verifies the staged case.
+
+#### P3c promotion gate
+
+**FAIL.** Keep `RESECTIONLAB_NATIVE_FREE_SOFT=2` experimental. Matched
+source exports of 06170332 with the same renderer, using the pre-P3c
+physics files from cb59a3bc for the controls. Hidden 120 s mixed
+sessions, seed 20261203, swap 887.31 MiB throughout. Count aligned
+ticks in the first 120 s after the harness exclusions. The last column
+uses every complete active 10 s interval outside `hold-cut`. No
+post-hoc cuts around slow ticks. High loads make these results
+indicative. The first control at 1440 lacked the source file the
+trace aggregator imports, so it was discarded and repeated.
+
+| Start and viewport | One-minute load | ticks/s | Tick p50 / p95 / max, ms | Worst outside held cut, ticks/s |
+| --- | --- | ---: | --- | ---: |
+| Control 1440 × 900 | 4.05 → 3.03 | 40.00 | 2.34 / 14.23 / 64.55 | 39.7 |
+| Opt-in 1440 × 900 | 5.25 → 4.39 | 37.03 | 3.35 / 54.48 / 103.18 | 15.7 |
+| Control 1050 × 720 | 5.18 → 4.06 | 39.78 | 2.72 / 16.65 / 115.46 | 37.0 |
+| Opt-in 1050 × 720 | 4.18 → 5.08 | 14.38 | 15.25 / 328.05 / 564.62 | 2.2 |
+| Scripted free element 1050 × 720 | 5.67 → 7.97 | 10.93 | 28.16 / 513.32 / 2549.94 | 1.1 |
+
+**No-piece comparison NOT MEASURED.** In exact replays of both ordinary
+opt-in sessions there was no free brain or scalp piece, but as many
+as 22 / 20 mobile dura element keys. The two shorter cutting attempts
+also activated dura (15 / 22 keys). Those counts include entry on box
+growth. They do not prove a new detachment from an operation. Different
+actions and runtimes preclude attributing the whole slowdown to a
+single change.
+
+**Time advancement FAIL.** In the ordinary smaller run the dura region
+reported a failed solve on ticks 1546–2011, with 24 rounds on 465
+of those 466 ticks. With the scripted element, the brain region
+failed on 250 of 1441 recorded ticks, dura on five. Peak reported
+dura penetration was 0.10274 mm on a failed tick (0.02635 mm peak
+on converged ticks with mobile dura). These are whole-region readings.
+A failed trial does not commit its displacement, but after the retry
+limit the world clock can advance past unfinished regional time.
+Even a successful first substep can precede a failed second half.
+The 39.6 ticks/s gate fails. Next investigate the active rows on those
+ticks, a descent check for changing pressure sets and an atomic failure
+path for the entire tick. Contact discovery still needs moving surfaces
+for separated pieces, including the geometry seen by fluid.
+
+The requested tests including fast reference cases gave 417 passed,
+seven skipped (six optional performance cases and the older
+persistence start), one failed. At 120° and 2.79 N/mm the third scalp
+incision lost 0.57 mm of depth against a 0.05 mm allowance. Repeated
+on both builds with the default law, both gave depths 3.74, 4.77,
+4.20, 4.75 and 5.77 mm (loads 2.53 → 2.68 and 2.68 → 2.77).
+All 33 reference tests passed. Eight frozen recordings matched
+exactly at four workers, 49,266 ticks (load 4.09–5.18). See the
+[fixture table](simulator-qualification.md#free-deformable-pieces-p3c).

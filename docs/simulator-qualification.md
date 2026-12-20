@@ -836,7 +836,10 @@ A 4 mm blade through a separate 6 × 2 × 2 mm free coupon left two
 components of 704 and 754 samples with 78 removed, all ticks converged.
 These are synthetic fixtures. [Two hidden attempts](rehearsal-performance.md#free-deformable-pieces-p3c-december-20)
 freed zero resolved brain elements. The ordinary-control demonstration
-remains **FAIL**.
+remains **FAIL**. The [mixed runs](rehearsal-performance.md#p3c-promotion-gate)
+also failed the time and convergence gates. Neither ordinary mixed
+run stayed free of mobile dura, so no comparison without any mobile
+soft component is available.
 
 #### Released instruments and coupled impact (P3b)
 
