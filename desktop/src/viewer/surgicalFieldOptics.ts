@@ -645,6 +645,8 @@ class NativeCoat {
     const f=Math.max(0,Math.min(1,fraction??0)),depth=Math.cbrt(capacity),mu=WHOLE_BLOOD_ABSORPTION_PER_MM;
     if(this.prior.length!==8*p.count){this.prior=new Float64Array(8*p.count);this.used=0;}
     const prev=this.prior,changed=this.mixture!==f||this.thickness!==depth;
+    // Plain float attributes: write the arrays as setXYZ/setXYZW would, without boxing three to four doubles per call (A12).
+    const P=p.array as Float32Array,Nn=n.array as Float32Array,C=color.array as Float32Array;
     let start=vertices,end=0,from=vertices,to=0;
     for(let i=0;i<count;i++)for(let j=0;j<3;j++){
       const v=triangles[i][j],entry=sampled?undefined:indexed.get(v);
@@ -654,16 +656,16 @@ class NativeCoat {
       if(k>=this.used||!Object.is(prev[o],v[0])||!Object.is(prev[o+1],v[1])||!Object.is(prev[o+2],v[2])||
           !Object.is(prev[o+3],v[6])||!Object.is(prev[o+4],v[7])||!Object.is(prev[o+5],v[8])){
         const m=Math.hypot(v[6],v[7],v[8])||1;
-        p.setXYZ(k,v[0]-.12*v[6]/m,v[1]-.12*v[7]/m,v[2]-.12*v[8]/m);
-        n.setXYZ(k,-v[6]/m,-v[7]/m,-v[8]/m);
+        P[3*k]=v[0]-.12*v[6]/m;P[3*k+1]=v[1]-.12*v[7]/m;P[3*k+2]=v[2]-.12*v[8]/m;
+        Nn[3*k]=-v[6]/m;Nn[3*k+1]=-v[7]/m;Nn[3*k+2]=-v[8]/m;
         for(let a=0;a<3;a++){prev[o+a]=v[a];prev[o+3+a]=v[6+a];}
         start=Math.min(start,k);end=k+1;
       }
       if(k<this.used&&!changed&&prev[o+6]===fill&&prev[o+7]===lowPoint)continue;
       prev[o+6]=fill;prev[o+7]=lowPoint;
       const d=depth*fill*(1+2.5*lowPoint),shade=1-.25*fill-.2*lowPoint;
-      color.setXYZW(k,clear.r*Math.exp(-mu[0]*f*d)*shade,clear.g*Math.exp(-mu[1]*f*d)*shade,
-        clear.b*Math.exp(-mu[2]*f*d)*shade,.05+.17*fill+.12*lowPoint);
+      C[4*k]=clear.r*Math.exp(-mu[0]*f*d)*shade;C[4*k+1]=clear.g*Math.exp(-mu[1]*f*d)*shade;
+      C[4*k+2]=clear.b*Math.exp(-mu[2]*f*d)*shade;C[4*k+3]=.05+.17*fill+.12*lowPoint;
       from=Math.min(from,k);to=k+1;
     }
     // Keep spare rows out of the bounds used to sort transparent objects.

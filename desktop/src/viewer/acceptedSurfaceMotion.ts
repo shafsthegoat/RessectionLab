@@ -125,7 +125,9 @@ export class AcceptedSurfaceMotion {
                   }
               fixedGuard.set(id,nearby.length?nearby:null);
             }
-            if(!nearby||nearby.every(i=>cleared.has(i))){
+            let free=true;
+            if(nearby)for(let k=0;k<nearby.length&&free;k++)free=cleared.has(nearby[k]);
+            if(free){
               residual=into?.residual??[0,0,0];
               vector.toArray(residual);
             }
@@ -332,7 +334,7 @@ export class AcceptedSurfaceMotion {
   /** The active native cells in slot order (slot i+1 is `layout.ids[i]`, the order of `restCorners`). Their guarded
    * residuals are what `sampleRest` interpolates; the GPU path uploads exactly these values (A12). */
   get layoutToken():object|undefined{return this.layout??this.fresh;}
-  slotResiduals(write:(slot:number,x:number,y:number,z:number)=>void,slots?:Iterable<number>){
+  slotResiduals(write:(slot:number,residual:readonly number[])=>void,slots?:Iterable<number>){
     const layout=this.layout??this.fresh;
     if(!layout)return 0;
     this.activate!();
@@ -341,7 +343,7 @@ export class AcceptedSurfaceMotion {
       const i=slots?slot-1:slot as number;
       const cell=resolved[i]??=this.cell(layout.ids[i]);
       const r=cell?.residual??zero;
-      write(i+1,r[0],r[1],r[2]);
+      write(i+1,r);
     }
     return layout.ids.length;
   }
@@ -484,8 +486,9 @@ export class AcceptedResidualAtlas {
       this.uniform.value.dispose();this.uniform.value=this.texture();this.first=true;
     }
     const a=this.pixels;
-    const write=(slot:number,x:number,y:number,z:number)=>{
-      const i=4*slot;x=Math.fround(x);y=Math.fround(y);z=Math.fround(z);
+    // The residual array is passed whole: doubles passed to a call that is not inlined are boxed (A12).
+    const write=(slot:number,r:readonly number[])=>{
+      const i=4*slot,x=Math.fround(r[0]),y=Math.fround(r[1]),z=Math.fround(r[2]);
       if(a[i]===x&&a[i+1]===y&&a[i+2]===z)return;
       a[i]=x;a[i+1]=y;a[i+2]=z;a[i+3]=1;
       if(this.first)return;
@@ -569,6 +572,7 @@ function gpuAcceptedMotion(geometry:THREE.BufferGeometry,state:DisplayState,fiel
   gpu.lo.needsUpdate=gpu.hi.needsUpdate=true;
   if(unknown){state.unknown!.needsUpdate=true;state.offset!.needsUpdate=true;}
 }
+const noMask=new Uint8Array(0);
 /** Picking and probes on a GPU-posed surface: the same posed positions, computed only when a ray asks (A12). */
 const posedForRays=new WeakMap<THREE.BufferGeometry,{field:AcceptedSurfaceMotion|null;geometry:THREE.BufferGeometry}>();
 export function acceptedRayGeometry(geometry:THREE.BufferGeometry){
@@ -594,7 +598,7 @@ export function acceptedRayGeometry(geometry:THREE.BufferGeometry){
       for(let row=0;row<vertices.length;row++){
         const i=vertices[row];
         p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);
-        field.sampleRest(p,new Uint8Array(0),shift,g,false,corners,row*8);
+        field.sampleRest(p,noMask,shift,g,false,corners,row*8);
         if(shift[0]||shift[1]||shift[2])out.setXYZ(i,p[0]+shift[0],p[1]+shift[1],p[2]+shift[2]);
       }
     }

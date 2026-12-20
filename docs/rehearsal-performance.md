@@ -14949,3 +14949,41 @@ rows changing per unit at p50 (99 %; p95 8,590 of 8,889). The soft solver moves
 every node on every tick. The update and the sliver protection therefore have no
 unchanged region to skip. Listing a record's keys to find the changed rows
 allocated about 60 KB per unit by itself. The full pass stays the only path.
+
+**Item 5, allocation by site.** `--heap-sampling-collected` adds objects that
+were collected to the sampling heap profile, so it measures the allocation
+rate by site. `--heap-sampling-workers` samples every worker isolate the same
+way. The 200 s hidden session alloc2 (1440 × 900, sampled from 60 s, the build
+before these changes) allocated 7.8 GiB/min on the renderer main thread. The
+largest sites were not explicit allocations:
+
+| Site (stack) | MiB/min |
+|---|---:|
+| Wet-floor tile reader → `NativeCorticalMotion.offsets` (all tiles, every unit) | 1,237 |
+| Sliver protection → `read` | 973 |
+| `episodeViewFields`, the deformation record (one array per row; 99 % of rows change) | 545 |
+| `poseVertex` (head sheets) | 483 |
+| Depth probe box test (`nativeProbeHits`) | 435 |
+| Wet coat `update` | 223 |
+| `NativeCorticalMotion.pose` | 219 |
+| Accepted-surface rays (`acceptedRayGeometry`) | 179 |
+
+A Node benchmark of the protection pass reproduced the pattern. It allocated
+27 KB per call in `protect` and 13 KB in `read`. With inlining disabled the
+cost moved to `read` (108 KB) and `sample` (41 KB). These functions box every
+double passed to, or returned from, a call that is not inlined, so the hot
+loops allocated a heap number per argument per corner and vertex. The hot
+paths now pass the array that holds a position and read it inside the callee
+(`sampleIn`, `correctionIn`, a `Float64Array` rest position on each sliver
+corner). They keep their arithmetic in locals and store once. The changed
+paths are the protection clamp, the scalar form of its Vector3 sequence, the
+deformation sample, the head-sheet `poseVertex` and `at`, the probe's ray-box
+test (`rayMeetsBox`, the same slab test as `Ray.intersectsBox` on the grown
+box), the wet coat's attribute writes, the accepted-residual upload and the
+bounds of moved sheet vertices. The arithmetic and its order are unchanged,
+so every value is bit-identical. The existing kept-versus-fresh, pose and
+atlas tests pass unchanged. A new test checks the ray-box answer against
+three.js on 20,000 rays, including zero direction components and flat boxes.
+In Node, protection fell from 0.161 to 0.048 ms per call on the 2,485-vertex
+fixture, with no allocation left. The deformation record stays. Its
+identity is how every consumer sees a new unit.

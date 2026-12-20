@@ -134,12 +134,17 @@ export function updatePialTarget(target: Float32Array, rest: Float32Array, previ
 /** Keep a bounding box and sphere that contain the moved vertices (conservative; culling and pick early-outs only). */
 export function containMovedVertices(geometry: THREE.BufferGeometry, points: Float32Array, vertices: ArrayLike<number>) {
   if (!geometry.boundingBox || !geometry.boundingSphere) { geometry.computeBoundingBox(); geometry.computeBoundingSphere(); return; }
-  const p = new THREE.Vector3(), sphere = geometry.boundingSphere;
+  // `Box3.expandByPoint` and `Sphere.containsPoint` in locals, the same comparisons; the box is stored once (A12).
+  const box = geometry.boundingBox, sphere = geometry.boundingSphere, c = sphere.center, r2 = sphere.radius * sphere.radius;
+  let minX = box.min.x, minY = box.min.y, minZ = box.min.z, maxX = box.max.x, maxY = box.max.y, maxZ = box.max.z;
   let outside = false;
   for (let k = 0; k < vertices.length; k++) {
-    p.fromArray(points, 3 * vertices[k]);
-    geometry.boundingBox.expandByPoint(p);
-    if (!sphere.containsPoint(p)) outside = true;
+    const i = 3 * vertices[k], x = points[i], y = points[i + 1], z = points[i + 2];
+    minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
+    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
+    const dx = x - c.x, dy = y - c.y, dz = z - c.z;
+    if (!(dx * dx + dy * dy + dz * dz <= r2)) outside = true;
   }
+  box.min.set(minX, minY, minZ); box.max.set(maxX, maxY, maxZ);
   if (outside) geometry.computeBoundingSphere();
 }

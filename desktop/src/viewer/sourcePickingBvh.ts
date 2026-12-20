@@ -239,8 +239,30 @@ function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribut
 // still receives every hit, including those behind a clipped nearer face.
 type Probe=(mesh:THREE.Mesh,hits:THREE.Intersection[])=>void;
 const activeProbe=new WeakMap<THREE.Raycaster,Probe>();
+/** `Ray.intersectsBox` on the run box at boxes[b..b+5] grown by 1e-5 (`Box3.expandByScalar`), in the same operations,
+ * in locals: the Box3 and the call returning a point boxed a number per test (A12). */
+export function rayMeetsBox(ray:THREE.Ray,boxes:Float32Array,b:number){
+  const minX=boxes[b]+(-1e-5),minY=boxes[b+1]+(-1e-5),minZ=boxes[b+2]+(-1e-5);
+  const maxX=boxes[b+3]+1e-5,maxY=boxes[b+4]+1e-5,maxZ=boxes[b+5]+1e-5;
+  const {origin,direction}=ray;
+  let tmin:number,tmax:number,tymin:number,tymax:number,tzmin:number,tzmax:number;
+  const invdirx=1/direction.x,invdiry=1/direction.y,invdirz=1/direction.z;
+  if(invdirx>=0){tmin=(minX-origin.x)*invdirx;tmax=(maxX-origin.x)*invdirx;}
+  else{tmin=(maxX-origin.x)*invdirx;tmax=(minX-origin.x)*invdirx;}
+  if(invdiry>=0){tymin=(minY-origin.y)*invdiry;tymax=(maxY-origin.y)*invdiry;}
+  else{tymin=(maxY-origin.y)*invdiry;tymax=(minY-origin.y)*invdiry;}
+  if((tmin>tymax)||(tymin>tmax))return false;
+  if(tymin>tmin||isNaN(tmin))tmin=tymin;
+  if(tymax<tmax||isNaN(tmax))tmax=tymax;
+  if(invdirz>=0){tzmin=(minZ-origin.z)*invdirz;tzmax=(maxZ-origin.z)*invdirz;}
+  else{tzmin=(maxZ-origin.z)*invdirz;tzmax=(minZ-origin.z)*invdirz;}
+  if((tmin>tzmax)||(tzmin>tmax))return false;
+  if(tzmin>tmin||tmin!==tmin)tmin=tzmin;
+  if(tzmax<tmax||tmax!==tmax)tmax=tzmax;
+  return !(tmax<0);
+}
 export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D[]){
-  const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),box=new THREE.Box3(),sphere=new THREE.Sphere();
+  const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),sphere=new THREE.Sphere();
   const probe:Probe=(mesh,out)=>{
     const geometry=mesh.geometry,position=geometry.getAttribute('position');
     const count=geometry.index?.count??position?.count??0;
@@ -262,9 +284,7 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     try{
       for(let b=0,i=0;b<=boxes.length;b+=6,i+=probeRun){
         if(b<boxes.length){
-          box.min.fromArray(boxes,b);box.max.fromArray(boxes,b+3);
-          box.expandByScalar(1e-5);
-          if(local.intersectsBox(box)){if(first<0)first=i;continue;}
+          if(rayMeetsBox(local,boxes,b)){if(first<0)first=i;continue;}
         }
         if(first<0)continue;
         const lo=Math.max(first,start),hi=Math.min(i,count,start+limit);

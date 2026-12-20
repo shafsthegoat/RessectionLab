@@ -64,6 +64,8 @@ const removalField = argv.includes('--removal-field');
 const allowFallback = argv.includes('--allow-fallback');
 // --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence or continuous gesture. Continuous profiles use profile-steer-<kind>.cpuprofile.
 // --heap-sampling-from S (with --sandbox --session): the renderer's sampling heap profile from S seconds to the end (session.heapprofile).
+// --heap-sampling-collected (with --heap-sampling-from): the profile also counts objects collected since, so it gives the allocation rate by site.
+// --heap-sampling-workers (with --heap-sampling-from): the same in every worker isolate (worker-N.heapprofile, listed in live.json).
 // --draw-census-at S1,S2 (with --sandbox --session): every draw of one frame after each time (draw-census.json).
 // --memory-dumps-at S1,S2 (with --sandbox --session): memory-infra dumps and worker heaps at those session seconds (memory-dumps.json, memory-trace.json).
 const cpuProfile = argv.includes('--cpu-profile');
@@ -1945,10 +1947,28 @@ app.on('browser-window-created', (_, win) => {
           }, at * 1000));
           const heapFrom = Number(option('--heap-sampling-from') ?? NaN);
           let heapTimer = null;
+          // --heap-sampling-workers (with --heap-sampling-from): the same sampling in every worker isolate (the material band,
+          // liquid and inspection workers), from the same second or the worker's start if later, one profile per worker.
+          const heapSettings = {samplingInterval: 32768, ...(argv.includes('--heap-sampling-collected') ? {includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true} : {})};
+          const heapWorkers = new Map(), attachedWorkers = new Map(), sampleWorkers = Number.isFinite(heapFrom) && argv.includes('--heap-sampling-workers');
+          const sampleWorker = (id, info) => wc.debugger.sendCommand('HeapProfiler.enable', {}, id)
+            .then(() => wc.debugger.sendCommand('HeapProfiler.startSampling', heapSettings, id))
+            .then(() => heapWorkers.set(id, {url: info.url, type: info.type, startedAt: Date.now()})).catch(() => null);
+          if (sampleWorkers) {
+            wc.debugger.on('message', (_, method, params) => {
+              if (method === 'Target.attachedToTarget') {
+                attachedWorkers.set(params.sessionId, params.targetInfo);
+                if (heapTimer === 'started') void sampleWorker(params.sessionId, params.targetInfo);
+              }
+              if (method === 'Target.detachedFromTarget') { attachedWorkers.delete(params.sessionId); heapWorkers.delete(params.sessionId); }
+            });
+            await wc.debugger.sendCommand('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
+          }
           if (Number.isFinite(heapFrom)) heapTimer = setTimeout(() => {
             heapTimer = 'started';
+            if (sampleWorkers) for (const [id, info] of attachedWorkers) void sampleWorker(id, info);
             void wc.debugger.sendCommand('HeapProfiler.enable').then(() => wc.debugger.sendCommand('HeapProfiler.startSampling',
-              {samplingInterval: 32768})).then(async () => { report.heapSampling = {startedRenderer: await js('performance.now()')}; })
+              heapSettings)).then(async () => { report.heapSampling = {startedRenderer: await js('performance.now()')}; })
               .catch(error => { report.heapSampling = {error: String(error)}; });
           }, heapFrom * 1000);
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
@@ -1974,6 +1994,15 @@ app.on('browser-window-created', (_, win) => {
           if (heapTimer === 'started' && report.heapSampling?.startedRenderer) {
             const {profile} = await wc.debugger.sendCommand('HeapProfiler.stopSampling');
             fs.writeFileSync(path.join(output, 'session.heapprofile'), JSON.stringify(profile));
+            const workerProfiles = [];
+            for (const [id, w] of heapWorkers) {
+              const result = await wc.debugger.sendCommand('HeapProfiler.stopSampling', {}, id).catch(String);
+              if (typeof result === 'string' || !result?.profile) { workerProfiles.push({...w, error: result}); continue; }
+              const file = `worker-${workerProfiles.length}.heapprofile`;
+              fs.writeFileSync(path.join(output, file), JSON.stringify(result.profile));
+              workerProfiles.push({...w, file, seconds: (Date.now() - w.startedAt) / 1000});
+            }
+            if (sampleWorkers) report.heapSamplingWorkers = workerProfiles;
             Object.assign(report.heapSampling, {stoppedRenderer: await js('performance.now()'), file: 'session.heapprofile'});
           } else if (heapTimer && heapTimer !== 'started') clearTimeout(heapTimer);
           const {rawTrace} = report.sandboxSession;

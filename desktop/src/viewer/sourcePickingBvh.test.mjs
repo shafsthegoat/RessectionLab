@@ -280,3 +280,23 @@ test('a depth probe refits the union of moved sheet runs, with a full fallback o
   move(40*81,-40,false);move(40*81+80,40);check();
   geometry.dispose();mesh.material.dispose();
 });
+
+test('the probe box test answers as Ray.intersectsBox on the grown run box (A12)',async()=>{
+  const THREE=await import('three');
+  const {rayMeetsBox}=await import('./sourcePickingBvh.ts');
+  let seed=7;const rand=()=>((seed=(seed*1103515245+12345)>>>0)/4294967296)*8-4;
+  const boxes=new Float32Array(6),ray=new THREE.Ray(),box=new THREE.Box3();
+  let hits=0;
+  for(let n=0;n<20000;n++){
+    for(let k=0;k<3;k++){const a=rand(),b=rand();boxes[k]=Math.min(a,b);boxes[k+3]=n%97===0?boxes[k]:Math.max(a,b);}
+    ray.origin.set(rand(),rand(),rand());
+    // axis-aligned and zero components exercise the infinite and NaN slabs
+    ray.direction.set(n%5===0?0:rand(),n%7===0?0:rand(),n%11===0?0:rand());
+    if(n%13===0)ray.direction.set(0,0,n%2?1:-1);
+    box.min.fromArray(boxes,0);box.max.fromArray(boxes,3);box.expandByScalar(1e-5);
+    const want=ray.intersectsBox(box);
+    assert.equal(rayMeetsBox(ray,boxes,0),want,'ray '+n);
+    hits+=want?1:0;
+  }
+  assert.ok(hits>1000&&hits<19000);
+});

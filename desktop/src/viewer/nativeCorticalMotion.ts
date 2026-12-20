@@ -33,6 +33,10 @@ let nextPass=0;
 class Corner extends Vector3 {
   pass=0;
   delta=new Vector3();
+  // The same rest position as an array: sampling and correction lookups read it inside the callee, because doubles
+  // passed as arguments to a call that is not inlined are boxed (A12).
+  readonly at=new Float64Array(3);
+  place(point:Vector3){this.copy(point);this.at[0]=this.x;this.at[1]=this.y;this.at[2]=this.z;return this;}
 }
 type Sliver={a:Corner;b:Corner;c:Corner;t:number;limit:number;normal?:Vector3};
 const constraints=new WeakMap<Float32Array,Sliver[]>();
@@ -47,7 +51,7 @@ function slivers({positions:p,wall}:Wall){
   const corners=new Map<number,Corner>();
   const corner=(index:number,point:Vector3)=>{
     let value=corners.get(index);
-    if(!value){value=new Corner().copy(point);corners.set(index,value);}
+    if(!value){value=new Corner().place(point);corners.set(index,value);}
     return value;
   };
   const e=new Vector3(),f=new Vector3();
@@ -197,32 +201,45 @@ export class NativeCorticalMotion {
     }
     return this;
   }
+  private readonly point=new Float64Array(3);
   sample(x:number,y:number,z:number,offset:Vector3,J?:Matrix3){
+    const point=this.point;
+    point[0]=x;point[1]=y;point[2]=z;
+    this.sampleIn(point,0,offset,J);
+  }
+  /** `sample` at the position a[at..at+2]. */
+  private sampleIn(a:ArrayLike<number>,at:number,offset:Vector3,J?:Matrix3){
+    const x=a[at],y=a[at+1],z=a[at+2];
     const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
     const u=x-i,v=y-j,w=z-k;
-    offset.set(0,0,0);
+    // Accumulate in locals and store once: the same sums as addScaledVector, without a boxed store per corner (A12).
+    let ox=0,oy=0,oz=0;
     const m=J?.identity().elements,corners=this.cube(i,j,k);
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
-      const d=corners[a*4+b*2+c],p=a?u:1-u,q=b?v:1-v,r=c?w:1-w;
-      offset.addScaledVector(d,p*q*r);
+      const d=corners[a*4+b*2+c],p=a?u:1-u,q=b?v:1-v,r=c?w:1-w,s=p*q*r;
+      ox+=d.x*s;oy+=d.y*s;oz+=d.z*s;
       if(!m)continue;
       const dx=(a?1:-1)*q*r,dy=p*(b?1:-1)*r,dz=p*q*(c?1:-1);
       m[0]+=dx*d.x;m[1]+=dx*d.y;m[2]+=dx*d.z;
       m[3]+=dy*d.x;m[4]+=dy*d.y;m[5]+=dy*d.z;
       m[6]+=dz*d.x;m[7]+=dz*d.y;m[8]+=dz*d.z;
     }
+    offset.set(ox,oy,oz);
   }
   private pass=0;
   private readonly adjusted=new Map<number,{p:Vector3;d:Vector3;pass:number}[]>();
   private topology:Float32Array[]=[];
   private edges:Sliver[]=[];
   private retry:Sliver[]=[];
-  private foot=new Vector3();
-  private bend=new Vector3();
-  private edge=new Vector3();
-  private side=new Vector3();
   correction(x:number,y:number,z:number){
+    const point=this.point;
+    point[0]=x;point[1]=y;point[2]=z;
+    return this.correctionIn(point,0);
+  }
+  /** `correction` at the position a[at..at+2]. */
+  private correctionIn(a:ArrayLike<number>,at:number){
     if(!this.adjusted.size)return;
+    const x=a[at],y=a[at+1],z=a[at+2];
     const entries=this.adjusted.get(Math.trunc(x*65536));
     if(entries)for(let i=0;i<entries.length;i++){
       const row=entries[i];
@@ -236,10 +253,10 @@ export class NativeCorticalMotion {
       if(row.pass===this.pass)visit(row.p.x,row.p.y,row.p.z,row.d);
   }
   private read(p:Corner){
-    const known=this.correction(p.x,p.y,p.z);
+    const known=this.correctionIn(p.at,0);
     if(known)return known;
     if(p.pass!==this.pass){
-      this.sample(p.x,p.y,p.z,p.delta);
+      this.sampleIn(p.at,0,p.delta);
       p.pass=this.pass;
     }
     return p.delta;
@@ -268,21 +285,34 @@ export class NativeCorticalMotion {
       if(this.adjusted.size>4*this.edges.length+1024)this.adjusted.clear();
       this.retry=[];
     }
-    const {foot,bend,edge,side,retry}=this;
+    const {retry}=this;
     let edges=this.edges;
+    // Scalar form of the Vector3 sequence (copy/lerp, subVectors, lengthSq, cross/dot, setLength, copy/add), in the
+    // same operation order, so every correction is bit-identical without boxed stores into temporaries (A12).
     for(let pass=0;pass<12;pass++){
       let count=0;
       for(let i=0;i<edges.length;i++){
         const {a,b,c,t,limit,normal}=edges[i];
-        foot.copy(this.read(a)).lerp(this.read(b),t);
-        bend.subVectors(this.read(c),foot);
-        if(bend.lengthSq()<=limit*limit)continue;
+        const ra=this.read(a),rb=this.read(b);
+        let fx=ra.x,fy=ra.y,fz=ra.z;
+        fx+=(rb.x-fx)*t;fy+=(rb.y-fy)*t;fz+=(rb.z-fz)*t;
+        const rc=this.read(c);
+        let bx=rc.x-fx,by=rc.y-fy,bz=rc.z-fz;
+        if(bx*bx+by*by+bz*bz<=limit*limit)continue;
         if(normal){
-          edge.subVectors(b,a).add(this.read(b)).sub(this.read(a));
-          side.subVectors(c,a).add(this.read(c)).sub(this.read(a));
-          if(edge.cross(side).dot(normal)>0)continue;
+          const eb=this.read(b),ea=this.read(a);
+          let ex=b.x-a.x,ey=b.y-a.y,ez=b.z-a.z;
+          ex+=eb.x;ey+=eb.y;ez+=eb.z;ex-=ea.x;ey-=ea.y;ez-=ea.z;
+          const sc=this.read(c),sa=this.read(a);
+          let sx=c.x-a.x,sy=c.y-a.y,sz=c.z-a.z;
+          sx+=sc.x;sy+=sc.y;sz+=sc.z;sx-=sa.x;sy-=sa.y;sz-=sa.z;
+          const cx=ey*sz-ez*sy,cy=ez*sx-ex*sz,cz=ex*sy-ey*sx;
+          if(cx*normal.x+cy*normal.y+cz*normal.z>0)continue;
         }
-        this.adjust(c).copy(foot).add(bend.setLength(limit*.95));
+        const scale=1/(Math.sqrt(bx*bx+by*by+bz*bz)||1),length=limit*.95;
+        bx*=scale;by*=scale;bz*=scale;bx*=length;by*=length;bz*=length;
+        const d=this.adjust(c);
+        d.x=fx;d.y=fy;d.z=fz;d.x+=bx;d.y+=by;d.z+=bz;
         count++;
       }
       if(!count)break;
@@ -290,7 +320,7 @@ export class NativeCorticalMotion {
         let n=0;
         for(const item of edges){
           const {a,b,c}=item;
-          if(this.correction(a.x,a.y,a.z)||this.correction(b.x,b.y,b.z)||this.correction(c.x,c.y,c.z))retry[n++]=item;
+          if(this.correctionIn(a.at,0)||this.correctionIn(b.at,0)||this.correctionIn(c.at,0))retry[n++]=item;
         }
         retry.length=n;
         edges=retry;
@@ -303,7 +333,7 @@ export class NativeCorticalMotion {
     const {vertices,positions:p}=patchInterior(patch,this.source.rest,this.source.triangles);
     const d=new Vector3();
     vertices.forEach((v,i)=>{
-      this.sample(p[3*i],p[3*i+1],p[3*i+2],d);
+      this.sampleIn(p,3*i,d);
       for(let a=0;a<3;a++)out[3*v+a]=p[3*i+a]+d.getComponent(a);
     });
   }
@@ -341,7 +371,7 @@ export class NativeCorticalMotion {
         return;
       }
       const at=3*id;
-      this.sample(rest[at],rest[at+1],rest[at+2],offset);
+      this.sampleIn(rest,at,offset);
       for(let a=0;a<3;a++){
         const target=j<0?rest[at+a]:packet!.positions[3*j+a];
         positions[3*i+a]=(rest[at+a]+offset.getComponent(a))*(1-w)+target*w;
@@ -354,8 +384,8 @@ export class NativeCorticalMotion {
   offsets(p:Float32Array,motion:Float32Array){
     const d=new Vector3();
     for(let i=0,j=0;i<p.length;i+=3,j+=4){
-      this.sample(p[i],p[i+1],p[i+2],d);
-      const moved=this.correction(p[i],p[i+1],p[i+2])??d;
+      this.sampleIn(p,i,d);
+      const moved=this.correctionIn(p,i)??d;
       motion[j]=moved.x;motion[j+1]=moved.y;motion[j+2]=moved.z;motion[j+3]=1;
     }
   }
@@ -364,8 +394,8 @@ export class NativeCorticalMotion {
       motion=into?.motion??new Float32Array(p.length/3*4);
     const d=new Vector3(),J=new Matrix3(),n=new Vector3();
     for(let i=0,j=0;i<p.length;i+=3,j+=4){
-      this.sample(p[i],p[i+1],p[i+2],d,J);
-      const moved=this.correction(p[i],p[i+1],p[i+2])??d;
+      this.sampleIn(p,i,d,J);
+      const moved=this.correctionIn(p,i)??d;
       motion[j]=moved.x;motion[j+1]=moved.y;motion[j+2]=moved.z;
       motion[j+3]=1;
       // Same rounding as the position + offset in the vertex shader.

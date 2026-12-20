@@ -282,13 +282,15 @@ export class NativeDeformation {
    * and must not pull its surface back to rest. */
   at(p:readonly number[],out:Vec3=[0,0,0],tissue?:(cell:number)=>boolean):Vec3{
     out[0]=out[1]=out[2]=0;if(!this.cells.size)return out;
-    const [nx,ny,nz]=this.shape,f=[Math.floor(p[0]),Math.floor(p[1]),Math.floor(p[2])],t=[p[0]-f[0],p[1]-f[1],p[2]-f[2]];
+    // Locals instead of small arrays per call (A12): the same floors, fractions and weights.
+    const shape=this.shape,nx=shape[0],ny=shape[1],nz=shape[2],f0=Math.floor(p[0]),f1=Math.floor(p[1]),f2=Math.floor(p[2]);
+    const t0=p[0]-f0,t1=p[1]-f1,t2=p[2]-f2;
     let total=0;
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
-      const i=f[0]+a,j=f[1]+b,k=f[2]+c;if(i<0||j<0||k<0||i>=nx||j>=ny||k>=nz)continue;
+      const i=f0+a,j=f1+b,k=f2+c;if(i<0||j<0||k<0||i>=nx||j>=ny||k>=nz)continue;
       const cell=(i*ny+j)*nz+k;
       if(tissue&&!tissue(cell))continue;
-      const w=(a?t[0]:1-t[0])*(b?t[1]:1-t[1])*(c?t[2]:1-t[2]);total+=w;
+      const w=(a?t0:1-t0)*(b?t1:1-t1)*(c?t2:1-t2);total+=w;
       const d=this.cells.get(cell);if(!d)continue;
       out[0]+=w*d[0];out[1]+=w*d[1];out[2]+=w*d[2];}
     if(tissue&&total>0&&total<1){out[0]/=total;out[1]/=total;out[2]/=total;}
@@ -311,9 +313,12 @@ export const REST_POSITION='nativeRestVoxel',REST_NORMAL='nativeRestNormal';
 export const BIND_INSET=.25;
 type M3=number[];   // row-major 3x3
 const mul3=(a:M3,b:M3):M3=>[0,1,2].flatMap(r=>[0,1,2].map(c=>a[3*r]*b[c]+a[3*r+1]*b[3+c]+a[3*r+2]*b[6+c]));
-function inv3(m:M3):M3{
-  const [a,b,c,d,e,f,g,h,i]=m,A=e*i-f*h,B=-(d*i-f*g),C=d*h-e*g,det=a*A+b*B+c*C;
-  return [A/det,-(b*i-c*h)/det,(b*f-c*e)/det,B/det,(a*i-c*g)/det,-(a*f-c*d)/det,C/det,-(a*h-b*g)/det,(a*e-b*d)/det];
+function inv3(m:M3):M3{return inv3Into(m,new Array(9));}
+function inv3Into(m:M3,out:M3):M3{
+  const a=m[0],b=m[1],c=m[2],d=m[3],e=m[4],f=m[5],g=m[6],h=m[7],i=m[8],A=e*i-f*h,B=-(d*i-f*g),C=d*h-e*g,det=a*A+b*B+c*C;
+  out[0]=A/det;out[1]=-(b*i-c*h)/det;out[2]=(b*f-c*e)/det;out[3]=B/det;out[4]=(a*i-c*g)/det;out[5]=-(a*f-c*d)/det;
+  out[6]=C/det;out[7]=-(a*h-b*g)/det;out[8]=(a*e-b*d)/det;
+  return out;
 }
 /** Everything a pass needs, in voxel space: per body its voxel map (3x3 linear row-major + translation) and its cells. */
 export interface NativePose {shape:readonly number[];L:M3;Linv:M3;deformation:NativeDeformation;
@@ -343,9 +348,11 @@ export function nativePose(shape:readonly number[],affine:readonly (readonly num
 const inBox=(b:[Vec3,Vec3]|null,x:number,y:number,z:number)=>!!b&&x>=b[0][0]-.5&&x<=b[1][0]+.5&&y>=b[0][1]-.5&&y<=b[1][1]+.5&&z>=b[0][2]-.5&&z<=b[1][2]+.5;
 /** The cell a vertex at rest voxel x with rest normal n belongs to (the material just behind it), or -1. */
 export function bindingCell(x:readonly number[],n:readonly number[],shape:readonly number[]){
-  const l=Math.hypot(n[0],n[1],n[2])||1,p=[0,1,2].map(a=>Math.round(x[a]-BIND_INSET*n[a]/l));
-  return p.every((v,a)=>v>=0&&v<shape[a])?(p[0]*shape[1]+p[1])*shape[2]+p[2]:-1;
+  const l=Math.hypot(n[0],n[1],n[2])||1;
+  const p0=Math.round(x[0]-BIND_INSET*n[0]/l),p1=Math.round(x[1]-BIND_INSET*n[1]/l),p2=Math.round(x[2]-BIND_INSET*n[2]/l);
+  return p0>=0&&p0<shape[0]&&p1>=0&&p1<shape[1]&&p2>=0&&p2<shape[2]?(p0*shape[1]+p1)*shape[2]+p2:-1;
 }
+const scratch={d:[0,0,0] as Vec3,a:[0,0,0] as Vec3,b:[0,0,0] as Vec3,p:[0,0,0],J:[1,0,0,0,1,0,0,0,1] as M3,Ji:[0,0,0,0,0,0,0,0,0] as M3};
 /** A tissue that never deforms (bone: it moves only with a body). */
 export const NO_TISSUE=(_cell:number)=>false;
 /** One vertex: its posed voxel position and normal (out), and whether it moved. */
@@ -358,17 +365,19 @@ export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number
       const l=Math.hypot(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;return true;}
   }
   if(!inBox(pose.deformBox,x[0],x[1],x[2])||tissue===NO_TISSUE)return false;
-  const d=pose.deformation.at(x,[0,0,0],tissue),Li=pose.Linv;
-  const dv=[0,1,2].map(r=>Li[3*r]*d[0]+Li[3*r+1]*d[1]+Li[3*r+2]*d[2]);
-  if(!(Math.abs(dv[0])+Math.abs(dv[1])+Math.abs(dv[2])>0))return false;
-  out[0]+=dv[0];out[1]+=dv[1];out[2]+=dv[2];
+  // Scratch arrays instead of a dozen small arrays per vertex (A12); every value is computed as before.
+  const d=pose.deformation.at(x,scratch.d,tissue),Li=pose.Linv;
+  const dv0=Li[0]*d[0]+Li[1]*d[1]+Li[2]*d[2],dv1=Li[3]*d[0]+Li[4]*d[1]+Li[5]*d[2],dv2=Li[6]*d[0]+Li[7]*d[1]+Li[8]*d[2];
+  if(!(Math.abs(dv0)+Math.abs(dv1)+Math.abs(dv2)>0))return false;
+  out[0]+=dv0;out[1]+=dv1;out[2]+=dv2;
   // Normals follow the deformation: n' = J^-T n with J = I + grad u (central differences over half a cell).
-  const h=.5,J=[1,0,0,0,1,0,0,0,1],p=[x[0],x[1],x[2]];
+  const h=.5,J=scratch.J,p=scratch.p;
+  J[0]=1;J[1]=0;J[2]=0;J[3]=0;J[4]=1;J[5]=0;J[6]=0;J[7]=0;J[8]=1;p[0]=x[0];p[1]=x[1];p[2]=x[2];
   for(let c=0;c<3;c++){
-    p[c]=x[c]+h;const a=pose.deformation.at(p,[0,0,0],tissue);p[c]=x[c]-h;const b=pose.deformation.at(p,[0,0,0],tissue);p[c]=x[c];
+    p[c]=x[c]+h;const a=pose.deformation.at(p,scratch.a,tissue);p[c]=x[c]-h;const b=pose.deformation.at(p,scratch.b,tissue);p[c]=x[c];
     for(let r=0;r<3;r++)J[3*r+c]+=(Li[3*r]*(a[0]-b[0])+Li[3*r+1]*(a[1]-b[1])+Li[3*r+2]*(a[2]-b[2]))/(2*h);
   }
-  const Ji=inv3(J);
+  const Ji=inv3Into(J,scratch.Ji);
   for(let r=0;r<3;r++)outN[r]=Ji[r]*n[0]+Ji[3+r]*n[1]+Ji[6+r]*n[2];
   const l=Math.hypot(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;
   return true;
