@@ -14911,3 +14911,19 @@ samples changed. That needs the changed deformation rows. A new meter
 (`deformation-rows`, rows changed against the prior unit) and two install
 meters (`native-tile-install`, `native-rim-mirror`) record what that decision
 needs. Install against session time is reported with the 600 s runs below.
+
+**Item 4, the stroke query before a powered stroke.** Pressing Space asks the
+native world for the stroke ahead (`NativeEpisodeRunner.working_site` with a
+stroke, then `physics_clearance.choose_stroke`). Only then is the move goal that
+powers the tool sent. The answer's own timing, from every stroke of the A11 and
+A12 sessions, is split into two parts. A mailbox snapshot restored into the view
+world took 14.2–16.7 ms p50 and 29.6–87.1 ms p95. The Python stroke choice took
+61.9–68.2 ms p50 and 135.9–189.6 ms p95 (A11 final 1050: 12 strokes; A11 final
+1440: 16; A12 prof1d: 6). Both run under the view lock, and the command depends
+on the answer: axis, start, travel and a refusal. It therefore gates the
+command and cannot overlap it without predicting the answer. The renderer
+cannot shorten it. The line for the physics side: `choose_stroke` evaluates its
+candidates in Python on the restored world. It is 62–68 ms p50 per powered
+stroke. A native or vectorised candidate test, or answering from the tick
+thread's own state without a restore, would remove most of the 78–96 ms that
+A11 measured from the key to the powered command.
