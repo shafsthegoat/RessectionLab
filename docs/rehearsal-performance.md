@@ -15530,3 +15530,76 @@ p50/p95/p99 ms, including the worker delay in the end-to-end clock.
 | Fence | 21/36/37 |
 | Effect to fence | 95/226/325 |
 | Total | 172/359/444 |
+
+**Vessel draws.** The [native batches](../desktop/src/viewer/README.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2)
+merge the opaque paths in each shared material, including the static
+source exteriors. The draw index has distinct lamp and camera sections.
+The original faces and ownership stay available for picking. Sorted
+transparent objects, distinct surface finishes, moving instruments and
+the changing wall keep their own draws. The next largest category in
+the wide view was the wall (58 calls). The contact and inspection paths
+can replace one of those blocks independently.
+
+The census counts calls across all passes in the sampled frame and then
+in a one-second window. prof2 (11.80 → 6.71, swap 895) preceded batching
+and the second allocation pass. prof3 (11.33 → 7.66, swap 887) included
+both. The cameras and physical state can diverge in a live programme.
+
+| Time | Run | Vessel calls | All calls | Calls next s | Renderer ms next s |
+|---|---|---:|---:|---:|---:|
+| 60 s | prof2 | 415 | 571 | 22,840 | 98.6 |
+| 60 s | prof3 | 14 | 173 | 6,758 | 59.4 |
+| 120 s | prof2 | 59 | 224 | 12,968 | 97.9 |
+| 120 s | prof3 | 16 | 186 | 10,575 | 165.0 |
+
+The narrow view illustrates why fewer calls alone cannot guarantee
+a faster frame. The 160 s profile spent 214 ms/s in render during cuts.
+In separate D2 runs with and without batching (load 7.66 → 7.42 and
+7.42 → 6.67, swap 887) 1.11% of flap field pixels differed by more
+than eight levels. The flap was moving. In the inspected vessel pair a
+pending-state message and clock accounted for all differences over eight.
+A second diagnostic (`same3`, 4.85 → 5.99, swap 887) paused one state
+and switched the 974 paths between individual draws and six batches.
+All six fields including the open flap, vessel and two pool views matched
+pixel for pixel. TypeScript, Vite and 469/1107/872 desktop tests passed.
+
+**item3, 600 s**, load 5.99 → 6.30, swap 887.
+Indicative run, programme PASS. Completed
+47.1 fps, worst active 10 s 36.0.
+Tick 39.9 Hz, worst 22.0, tick p95 26.7 ms,
+no growing backlog. Tool/physical p95 267/300 ms,
+first/subsequent 267/300 ms. Lost 0, unexplained 6,
+stale 8,288 of 28,047. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes +49.1/+8.2/-6.4/+25.8/+8.3 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 575 | 4.1/21.4 |
+| 50–99 | 529 | 6.6/22.7 |
+| 100–149 | 648 | 7.8/23.7 |
+| 150–199 | 157 | 8.5/24.5 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item3 (36) |
+|---|---:|
+| Input to tick | 23/152/163 |
+| Applying tick | 22/38/47 |
+| To effect tick | 0/0/0 |
+| Effect to send | 5.2/44/61 |
+| Of which credit wait | 2.0/40/56 |
+| Later unit drawn | 0/185/198 |
+| IPC | -1.3/7.5/7.5 |
+| Decode | 0.9/1/1 |
+| Band worker | 8.2/51/54 |
+| Install | 6.2/23/26 |
+| Apply to frame | 31/74/76 |
+| Frame to submit | 3.7/28/31 |
+| Fence | 20/38/42 |
+| Effect to fence | 93/259/350 |
+| Total | 158/310/390 |
+
+Neither the flat install goal nor latency passed. The two bleeding
+placements stopped short and timed out respectively. No revision went
+backwards. Renderer and sidecar RSS exceed the growth limit in this
+session. V8 used grew much more slowly than renderer RSS.

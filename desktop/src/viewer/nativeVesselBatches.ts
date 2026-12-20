@@ -1,0 +1,165 @@
+import * as THREE from 'three';
+
+type Path = {
+  mesh: THREE.Mesh;
+  vertex: number;
+  z: number;
+};
+type Pass = {start: number; count: number; projection?: THREE.Matrix4; world?: THREE.Matrix4};
+
+/** One pair of vertex buffers per opaque wall material. The camera and
+ * lamp keep separate ranges in one index buffer, so an unchanged frame
+ * switches ranges without re-uploading either list. */
+class VesselDraw {
+  readonly mesh: THREE.Mesh;
+  readonly paths: Path[] = [];
+  private readonly visible: Path[] = [];
+  private readonly colour: Pass = {start: 0, count: 0};
+  private readonly lamp: Pass;
+  private readonly frustum = new THREE.Frustum();
+  private readonly projection = new THREE.Matrix4();
+  private readonly centre = new THREE.Vector4();
+
+  constructor(source: THREE.Mesh[], material: THREE.Material) {
+    let vertices = 0, indices = 0;
+    for (const mesh of source) {
+      this.paths.push({mesh, vertex: vertices, z: 0});
+      vertices += mesh.geometry.getAttribute('position').count;
+      indices += mesh.geometry.index!.count;
+    }
+    const geometry = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal']) {
+      const data = new Float32Array(3 * vertices);
+      for (const {mesh, vertex} of this.paths) data.set(mesh.geometry.getAttribute(name).array, 3 * vertex);
+      geometry.setAttribute(name, new THREE.BufferAttribute(data, 3));
+    }
+    this.lamp = {start: indices, count: 0};
+    const index = new THREE.BufferAttribute(new Uint32Array(indices * 2), 1).setUsage(THREE.DynamicDrawUsage);
+    geometry.setIndex(index);
+    geometry.computeBoundingSphere();
+    const first = source[0], mesh = this.mesh = new THREE.Mesh(geometry, material);
+    mesh.name = 'operative-vessel-batch:' + first.userData.vesselKind;
+    mesh.userData.compartment = first.userData.compartment;
+    mesh.userData.sourceSurface = true;
+    mesh.userData.vesselKind = first.userData.vesselKind;
+    mesh.matrix.copy(first.matrix);
+    mesh.matrixAutoUpdate = false;
+    mesh.matrixWorldNeedsUpdate = true;
+    mesh.castShadow = first.castShadow;
+    mesh.receiveShadow = first.receiveShadow;
+    mesh.renderOrder = first.renderOrder;
+    mesh.layers.mask = first.layers.mask;
+    mesh.onBeforeRender = (_r, _scene, camera) => this.select(camera, this.colour);
+    mesh.onBeforeShadow = (_r, _scene, _camera, lamp) => this.select(lamp, this.lamp);
+  }
+
+  invalidate() {
+    this.colour.projection = this.lamp.projection = undefined;
+    this.mesh.visible = this.paths.some(path => path.mesh.visible);
+  }
+
+  private select(camera: THREE.Camera, pass: Pass) {
+    const {geometry, matrixWorld} = this.mesh;
+    const projection = this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    if (!pass.projection?.equals(projection) || !pass.world?.equals(matrixWorld)) {
+      (pass.projection ??= new THREE.Matrix4()).copy(projection);
+      (pass.world ??= new THREE.Matrix4()).copy(matrixWorld);
+      this.frustum.setFromProjectionMatrix(projection, camera.coordinateSystem, camera.reversedDepth);
+      const visible = this.visible;
+      visible.length = 0;
+      for (const path of this.paths) {
+        const {mesh} = path;
+        if (!mesh.visible || (mesh.frustumCulled && !mesh.intersectsFrustum(this.frustum))) continue;
+        if (pass === this.colour) {
+          // Match Three's opaque sort within the material, including the
+          // homogeneous z coordinate and the stable object-id tie break.
+          const {x,y,z} = mesh.geometry.boundingSphere!.center;
+          path.z = this.centre.set(x,y,z,1).applyMatrix4(matrixWorld).applyMatrix4(projection).z;
+        }
+        visible.push(path);
+      }
+      if (pass === this.colour) visible.sort((a, b) => a.z - b.z || a.mesh.id - b.mesh.id);
+      const index = geometry.index!, out = index.array;
+      let end = pass.start, first = out.length, last = -1;
+      for (const {mesh, vertex} of visible) {
+        const {index: source, drawRange} = mesh.geometry;
+        const stop = Math.min(source!.count, drawRange.start + drawRange.count);
+        for (let i = drawRange.start; i < stop; i++, end++) {
+          const value = source!.array[i] + vertex;
+          if (out[end] === value) continue;
+          out[end] = value;
+          first = Math.min(first, end);
+          last = end;
+        }
+      }
+      pass.count = end - pass.start;
+      if (last >= first) {
+        index.addUpdateRange(first, last - first + 1);
+        index.needsUpdate = true;
+      }
+    }
+    geometry.setDrawRange(pass.start, pass.count);
+  }
+}
+
+/** Path meshes remain the exact picking pass, with their face numbers,
+ * source cells and unsupported estimates intact. Keep them in the scene
+ * graph for affine updates. Only the shared opaque render pass is merged. */
+export class NativeVesselBatches {
+  private readonly picks = new THREE.Object3D();
+  private readonly draws = new Map<THREE.Material, VesselDraw>();
+  private readonly root: THREE.Object3D;
+  constructor(root: THREE.Object3D) {
+    this.root = root;
+    this.picks.name = 'native-vessel-picks';
+    this.picks.visible = false;
+    this.picks.matrixAutoUpdate = false;
+    root.add(this.picks);
+  }
+  invalidate() {
+    for (const draw of this.draws.values()) draw.invalidate();
+  }
+  sync(paths: Iterable<{piece: {mesh: THREE.Mesh}}>) {
+    const groups = new Map<THREE.Material, THREE.Mesh[]>();
+    for (const {piece: {mesh}} of paths) {
+      const {geometry, material} = mesh;
+      // Transparent paths must interleave with every other transparent
+      // object. Keep the original draw and global sort for those paths.
+      if (Array.isArray(material) || material.transparent || (material as THREE.MeshPhysicalMaterial).transmission ||
+          !geometry.index || Object.keys(geometry.attributes).length !== 2 || !geometry.hasAttribute('normal')) continue;
+      let group = groups.get(material);
+      if (!group) groups.set(material, group = []);
+      group.push(mesh);
+    }
+    for (const [material, draw] of this.draws) {
+      const group = groups.get(material);
+      if (group && draw.paths.length === group.length && draw.paths.every((path, i) => path.mesh === group[i])) {
+        groups.delete(material);
+        draw.invalidate();
+        continue;
+      }
+      this.release(draw);
+      this.draws.delete(material);
+    }
+    for (const [material, group] of groups) {
+      const first = group[0];
+      if (group.length < 2 || group.some(m => !m.matrix.equals(first.matrix) || m.castShadow !== first.castShadow ||
+          m.receiveShadow !== first.receiveShadow || m.renderOrder !== first.renderOrder || m.layers.mask !== first.layers.mask)) continue;
+      const draw = new VesselDraw(group, material);
+      for (const mesh of group) this.picks.add(mesh);
+      draw.invalidate();
+      this.root.add(draw.mesh);
+      this.draws.set(material, draw);
+    }
+  }
+  private release(draw: VesselDraw) {
+    draw.mesh.removeFromParent();
+    draw.mesh.geometry.dispose();
+    for (const {mesh} of draw.paths) if (mesh.parent === this.picks) this.root.add(mesh);
+  }
+  dispose() {
+    for (const draw of this.draws.values()) this.release(draw);
+    this.draws.clear();
+    this.picks.removeFromParent();
+  }
+}

@@ -623,6 +623,18 @@ Only an episode whose `started.engine` is `native` reaches this path: every inpu
 Python episode draws exactly as before. [nativeWorld.ts](nativeWorld.ts) converts the rows into the records the
 renderer already draws; no second liquid renderer, film or finish was added.
 
+**Vessel draws.** [NativeVesselBatches](nativeVesselBatches.ts) combines
+opaque analytic lumens and source exteriors separately by shared material.
+Each batch retains the source affine, positions and normals. The camera
+and lamp use separate sections of one index buffer with per-path frustum
+tests. A changed exterior mask invalidates both sections. The colour pass
+keeps the original depth and object-id order within each material.
+Transparent paths return to the scene's ordinary transparent sort. The
+individual meshes remain the pick targets, with their original face numbers,
+cell bindings and source estimates. `RESECTIONLAB_REFERENCE_PATHS=native-vessel-paths`
+selects the individual draws. [Focused checks](nativeVesselBatches.test.mjs)
+exercise the two frusta, masked paths, shared-depth ties and picking.
+
 **Liquid.** The episode derives `fluidBodiesV2` (revision 2 with the revision-4 container) from `fluid`,
 `fluidSpeciesV1` and the wall rows: each face-connected set of wet cells is one body; a partial cell's container
 is its open sub-samples (the complement of the wall row's retained mask), any other wet cell a free voxel. The

@@ -51,6 +51,7 @@ import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {ScalpIncision} from './scalpIncision.ts';
 import {alignChain, contourChains, orientTriangles, smoothContour, triangulatePolygon, zipper} from './boneCutMesh.ts';
 import type {VesselLumenSegment} from './operativeVesselLumen';
+import {NativeVesselBatches} from './nativeVesselBatches.ts';
 import {buildVesselMotion,vesselFacesByPath,vesselWallOwner,type VesselMotionBuffers,type VesselMotionPlan,type VesselMotionSource} from './sourceMotionGeometry.ts';
 import {detachedVesselEstimates,vacatedVesselEstimate,type DetachedVesselEstimate} from './sourceVesselEstimates.ts';
 import {cavityField, cavitySurface, cavityWallField, columnCutField, flapKerfField, distanceToRemovedBoundary, relaxCavityWall, removalOccupancy, sampleCavity, CAVITY_LEVEL, CAVITY_STEP, type CavityField} from './sourceCavityField.ts';
@@ -1528,6 +1529,7 @@ export class OperativeSourceScene {
       }
       if(masked.length===display.masked.length&&masked.every((estimate,i)=>estimate===display.masked[i]))continue;
       display.masked=masked;
+      this.lumenBatches?.invalidate();
       const geometry=mesh.geometry,index=geometry.getIndex()!,array=index.array as Uint16Array|Uint32Array;
       const base=display.base??=array.slice(), hidden=new Set(masked.flatMap(estimate=>estimate.faces)), estimates=new Set<number>();
       let output=0;
@@ -1899,6 +1901,7 @@ export class OperativeSourceScene {
       (!!view.episodeDisplay || unchangedFields(view, ['vesselLumenV1'])))) this.updateVesselLumens(removed, preparedVessels);
     at = stage('vessel-update', at, 'vesselLumenV1');
     if(!view.nativeWorldV1||!view.episodeDisplay||!exposureSame||this.addedPieces)this.refreshVisibility();
+    this.syncLumenBatches();
     stage('source-visibility', at);
     this.poseNativeHead(view);
     this.updateNativeHeat(view);
@@ -2314,6 +2317,13 @@ export class OperativeSourceScene {
   // target. In a native episode a layer, vessel kind and side fully
   // determine the material. Three uploads its uniforms once per run.
   private lumenMaterials?:Map<string,THREE.MeshStandardMaterial>;
+  private lumenBatches?:NativeVesselBatches;
+  private lumenBatchDirty=false;
+  private syncLumenBatches(){
+    if(!this.lumenBatches||!this.lumenBatchDirty)return;
+    this.lumenBatches.sync(this.lumenPieces.values());
+    this.lumenBatchDirty=false;
+  }
   private lumenMaterial(layer:string,kind:string,exterior:boolean){
     const key=JSON.stringify([layer,kind,exterior]);
     const prior=this.lumenMaterials?.get(key);
@@ -2326,6 +2336,9 @@ export class OperativeSourceScene {
   private shareLumenMaterials(share:boolean){
     const previous=this.lumenMaterials;
     if(share===!!previous)return;
+    this.lumenBatches?.dispose();
+    this.lumenBatches=share&&!useReference('native-vessel-paths')?new NativeVesselBatches(this.group):undefined;
+    this.lumenBatchDirty=share;
     this.lumenMaterials=share?new Map():undefined;
     // A prepared scene can be reused on entry or return to Rehearse.
     for(const {piece:{mesh,layer,kind}} of this.lumenPieces.values()){
@@ -2387,6 +2400,7 @@ export class OperativeSourceScene {
     }
     const replaced=new Set(walls.map(wall=>wall.index));
     for(const [index,{piece}] of this.lumenPieces)if(!paths.has(index)||replaced.has(index)){
+      this.lumenBatchDirty=true;
       this.vesselExteriors.delete(piece.mesh);
       piece.mesh.removeFromParent();
       piece.mesh.geometry.dispose();
@@ -2395,6 +2409,7 @@ export class OperativeSourceScene {
       this.pieces.splice(this.pieces.indexOf(piece),1);
       this.lumenPieces.delete(index);
     }
+    if(walls.length)this.lumenBatchDirty=true;
     for(const {index,positions,normals,indices,cells,rimTriangles,exterior} of walls){
       const kind=asset.segmentKind[index]===1?'artery':asset.segmentKind[index]===2?'vein':'unknown';
       const stock=this.sourceVesselPieces.find(({piece})=>piece.mesh.userData.vesselKind===kind)?.piece;
@@ -4770,7 +4785,11 @@ export class OperativeSourceScene {
     for(let i=start;i<this.pieces.length;i++){
       const piece=this.pieces[i];
       this.styled.add(piece);
+      const before=piece.mesh.material as THREE.MeshPhysicalMaterial;
+      const transparent=before.transparent||!!before.transmission;
       apply(piece.mesh, piece.layer, piece.kind);
+      if(this.lumenBatches&&piece.group==='vessel'&&transparent!==(before.transparent||!!before.transmission))
+        this.lumenBatchDirty=true;
       const material = piece.mesh.material as THREE.MeshStandardMaterial;
       const kind = piece.mesh.userData.vesselKind as keyof typeof SOURCE_VESSEL_COLORS | undefined;
       if (kind) {
@@ -4792,6 +4811,7 @@ export class OperativeSourceScene {
     // update() just established visibility for every new piece using
     // the same layer settings. Settings changes take the full pass.
     if(!additionsOnly)this.refreshVisibility();
+    this.syncLumenBatches();
   }
 
   get sharedPia(){return this.pialMesh?.userData.sharedPialBoundary===true;}
@@ -4806,6 +4826,7 @@ export class OperativeSourceScene {
       display.lines.visible = !!this.visibility(display.intact[0]?.layer ?? '');
     }
     for (const piece of this.pieces) piece.mesh.visible = (state.get(piece.mesh) ?? true) && this.visibility(piece.layer);
+    this.lumenBatches?.invalidate();
     // In the ordinary opaque microscope the outer surface of the generated tumour is drawn only beside
     // removed tissue (behind a cut): elsewhere its coarse mesh pokes through the pia as pale rings.
     this.vacancy.uniforms.uUnderPiaHidden.value = this.ordinaryVesselExterior;
@@ -4974,6 +4995,7 @@ export class OperativeSourceScene {
     // resident clip belong to the wall, even before its first mesh arrives.
     if (this.fieldWall) this.dropFieldWall();
     this.stopPialWorker();
+    this.lumenBatches?.dispose();this.lumenBatches=undefined;
     const materials = new Set<THREE.Material>(this.lumenMaterials?.values());
     this.lumenMaterials=undefined;
     this.group.traverse((o) => {
