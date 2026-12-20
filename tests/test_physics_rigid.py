@@ -587,3 +587,167 @@ def test_ten_resting_bodies_cost_under_a_millisecond_while_material_is_cut_elsew
           f'p50 {np.median(ms):.4f} p95 {np.percentile(ms, 95):.4f} max {ms.max():.4f}')
     assert all(world.rigid.state(100 + n)['asleep'] for n in range(10))
     assert np.percentile(ms, 95) <= 1. and max(r[0] for r in settle) <= 5.
+
+
+# P3b. Freeze before enabling letGo. SI except for distances, poses and the body-frame tensor.
+def _probe(length=8., radius=1., form='probe-tip'):
+    part = dict(a0=[0, 0, -length], b0=[0, 0, 0], a1=[0]*3, b1=[0]*3, radius=radius, role='working', form=form)
+    return dict(id='probe', toolShape=dict(parts=[part], distalCount=1, profileId='probe', minAperture=0.,
+                                           maxAperture=0., defaultAperture=0.))
+
+
+def _drop_world(position=(5., 5., 100.), gravity=(0., 0., 0.), *, tip=True, floor=False, tool=None, rate=40):
+    from test_physics_contact import DOWN, hands
+    from test_physics_grasp import jaws
+    labels = np.zeros((12, 12, 4), np.uint16)
+    if floor:
+        labels[:, :, 0:2] = 2
+    scene = native.Scene(labels, np.eye(4), _BONE, [tool or _probe(), jaws()], _MATERIAL, None, list(gravity))
+    initial = hands(right=('probe', position, DOWN if tip else [0., 0., 0., 1.]))
+    return native.World(scene, initial, rate), scene, initial
+
+
+def _let_go(w):
+    w.set_goal(dict(kind='letGo', slot='right'))
+    key, = w.rigid.instruments()
+    assert not w.hands()[1]['instrument'] and not w.hands()[1]['inserted']
+    return key, w.rigid.state(key)
+
+
+@pytest.mark.parametrize('form,rho', [('probe-tip', 8000.), ('ultrasonic-handpiece', 4430.)])
+def test_p3b_mass(form, rho):
+    """rho V kg. Cylinder plus hemispheres at L/2+3r/8, and box Ixx=m(b²+c²)/12, kg mm². COM in mm. rtol 1e-9."""
+    w, _, _ = _drop_world(tool=_probe(form=form))
+    _, s = _let_go(w)
+    c, h = np.pi*8*rho*1e-9, 4*np.pi/3*rho*1e-9
+    transverse = c*(3+64)/12 + h*(.4-(3/8)**2+(4+3/8)**2)
+    expected = np.diag([transverse, transverse, .5*c+.4*h])
+    assert abs(s['mass']/(c+h)-1) <= 1e-9
+    np.testing.assert_allclose(s['position'], [5, 5, 104], rtol=1e-9)
+    np.testing.assert_allclose(s['inertia'], expected, rtol=1e-9)
+    mass, centre, tensor = native.solid_mass_properties([box([1, 2, 3], [2, 3, 4])], [rho])
+    assert mass == pytest.approx(48*rho*1e-9, rel=1e-9, abs=0.)
+    np.testing.assert_allclose(centre, [2, 3, 4], rtol=1e-9)
+    np.testing.assert_allclose(tensor, mass*np.diag([52, 40, 20])/12, rtol=1e-9)
+
+
+@pytest.mark.parametrize('moving', [False, True])
+def test_p3b_throw(moving):
+    """COM finite difference in mm/s and log(dQ)/dt rad/s within 1%. x=x0+vt+gt²/2, v=v0+gt and L at .1 s within 1%."""
+    from scipy.spatial.transform import Rotation
+    from test_physics_contact import move
+    for posture_z in (0, 90):
+        rows = []
+        for camera in (None, [80., 50., -32.]):
+            gravity = np.array(posture([0, 0, posture_z], camera).gravityRasMPerS2)
+            w, _, _ = _drop_world(gravity=gravity)
+            w.tick()
+            start = w.contact.hand('right')
+            if moving:
+                move(w, 'right', [12., 5., 100.], speed=10., q=[.99, 0., .14106736, 0.])
+            w.tick()
+            end = w.contact.hand('right')
+            rot = lambda h: Rotation.from_quat(h['quaternion'])
+            com = lambda h: rot(h).apply([0, 0, -4.])+h['position']
+            key, s = _let_go(w)
+            v = (com(end)-com(start))*w.rate_hz
+            omega = (rot(end)*rot(start).inv()).as_rotvec()*w.rate_hz
+            if moving:
+                assert np.linalg.norm(omega) > 0 and np.linalg.norm(v) > 0
+            np.testing.assert_allclose(s['omega'], omega, rtol=.01, atol=1e-10)
+            np.testing.assert_allclose(s['velocity'], v, rtol=.01, atol=1e-10)
+            for _ in range(4):
+                w.tick()
+            b = w.rigid.state(key)
+            assert percent(np.subtract(b['position'], com(end)), .1*v+5*gravity) < 1
+            assert percent(b['velocity'], v+100*gravity) < 1
+            np.testing.assert_allclose(b['angularMomentumKgM2S'], s['angularMomentumKgM2S'], rtol=.01, atol=1e-14)
+            pub = native.Publication()
+            w.publish(pub, 1, True)
+            rows.append([repr(r) for r in pub.take() if r['name'] == 'rigidBodies'])
+        assert rows[0] and rows[0] == rows[1]
+
+
+@pytest.mark.parametrize('speed', [.1, 1., 5.])
+@pytest.mark.parametrize('tip', [False, True])
+def test_p3b_impact(speed, tip):
+    """Drop v²/(2g) m onto plane, bone grid or 2 mm coupon. No crossing, depth <=.1 mm, |KE'/KE-e²|<=.01, sleep."""
+    for floor in ('plane', 'box', 'anatomy'):
+        height = 500*speed**2/G
+        z = 2.5 + (0 if tip else 8) + height
+        w, _, _ = _drop_world([5, 5, z], [0., 0., -G], tip=tip, floor=floor == 'anatomy', rate=1000)
+        if floor == 'box':
+            w.rigid.add(7, 1., np.eye(3), [box([6, 6, 1])], position=[5, 5, .5], motion='static')
+        if floor == 'plane':
+            w.rigid.plane(7, [0, 0, 1.5], [0, 0, 1])
+        key, initial = _let_go(w)
+        max_depth, bounce = 0., None
+        for _ in range(800):
+            w.tick()
+            s, report = w.rigid.state(key), w.rigid.contacts()
+            max_depth = max(max_depth, 6.5-s['position'][2], report['deepestMm'])
+            if report['impulses'] and bounce is None:
+                bounce = s['kineticJ']/(.5*initial['mass']*speed**2)
+            if s['asleep']:
+                break
+        print('P3b impact', speed, tip, floor, max_depth, bounce)
+        assert max_depth <= .1 and bounce is not None and abs(bounce-0.**2) <= .01 and s['asleep']
+
+
+def test_p3b_momentum_and_strike():
+    """Free bodies conserve Σmv in kg m/s to 1%. Inelastic moving hand gives v_tip, feels −Δp/dt N within 1%."""
+    from test_physics_contact import move
+    w, _, _ = _drop_world(tool=_probe(length=0))
+    key, s = _let_go(w)
+    sphere(w, 7, position=[2, 5, 100], velocity=[100., 0., 0.], mass=s['mass'])
+    w.tick()
+    assert w.rigid.state(key)['velocity'][0] > 0
+    assert percent(np.add(w.rigid.state(key)['momentumKgMS'], w.rigid.state(7)['momentumKgMS']),
+                   [.1*s['mass'], 0, 0]) < 1
+    w, _, _ = _drop_world(tool=_probe(length=0))
+    sphere(w, 7, position=[7.1, 5, 100], mass=.02)
+    w.tick()
+    move(w, 'right', [10, 5, 100], speed=10.)
+    w.tick()
+    s = w.rigid.state(7)
+    hand = w.contact.hand('right')
+    assert s['velocity'][0] == pytest.approx((hand['position'][0]-5)*w.rate_hz, rel=.01)
+    assert hand['rigidReactionN'][0] == pytest.approx(-s['momentumKgMS'][0]*w.rate_hz, rel=.01)
+
+
+def test_p3b_persistence():
+    """Two tray changes and a region excursion preserve the id. Restore, pause and reset require byte equality, zero drift."""
+    from test_physics_grasp import coupon, jaws, block, goal, CENTRE
+    scene = coupon(_probe(), jaws(), gravity=[0., 0., -G])
+    w = block(scene, tool='probe', p=CENTRE+[0, 0, 800])
+    key, _ = _let_go(w)
+    for slot in ('left', 'right'):
+        goal(w, 'exchange', slot, instrument='pair')
+    for dx in (9, 0):
+        w.soft.declare('block', CENTRE+[dx, 0, 0], [4, 4, 4])
+        w.tick()
+        assert key in w.rigid.instruments()
+    snap = w.snapshot()
+    w.tick()
+    end = w.digest()
+    w.restore(snap)
+    w.tick()
+    assert w.digest() == end
+    _, scene, initial = _drop_world(gravity=[0., 0., -G])
+    r = native.Runner(scene, initial, 40., False)
+    r.post(dict(command='setGoal', goal=dict(kind='letGo', slot='right')))
+    r.step(2)
+    r.post(dict(command='pause'))
+    r.step(1)
+    frozen = r.snapshot()
+    assert r.step(40) == 0 and r.snapshot() == frozen
+    r.post(dict(command='resume'))
+    assert r.step(1) == 1
+    check = native.World(scene, initial)
+    check.restore(frozen)
+    check.tick()
+    assert r.digest() == check.digest()
+    r.post(dict(command='pause'))
+    r.post(dict(command='reset'))
+    r.step(1)
+    assert r.snapshot() == r.baseline()

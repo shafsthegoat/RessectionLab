@@ -710,6 +710,26 @@ After Q3 (`2ac20e7a`, before Q2) these counts were 10, 8, 5 and 1. Q1 had 10, 9 
 E4b classified as FAIL. Q2 changes the B1 result. Dura strength can now be measured, but fails
 the spatial refinement gate. The scalp strength fails the material gate.
 
+#### Released instruments and coupled impact (P3b)
+
+Frozen separately from A–E in [rigid](../tests/test_physics_rigid.py) and
+[gravity](../tests/test_physics_gravity.py) (`-k p3b`). Parts are additive
+solid envelopes. Alloy assignment, hollow and composite envelopes, overlap,
+friction 0.4 and inelastic impact (e = 0) are ASSUMED. Use
+[Ti-6Al-4V ELI](https://www.azom.com/article.aspx?ArticleID=9365) at 4430 kg/m³
+for motor and ultrasonic handpieces and
+[316LVM](https://www.alleima.com/contentassets/289240b10b1244309cdf4d5ea0a5d04a/datasheet-alleima-316lvm-en-v2025-05-09-0638-version-1.pdf/download#page=2)
+at 8000 kg/m³ elsewhere. These are reference solids, not measured instruments.
+
+| Check | Gate | Status |
+| --- | --- | --- |
+| a. Mass, centre, tensor | relative 1e-9 | NOT MEASURED |
+| b–c. Drop, throw and release twist | 1% at release and 100 ms, camera invariant | NOT MEASURED |
+| d. Normal impact, both ends | 0 crossings, ≤0.1 mm, energy and momentum 1%, sleep | NOT MEASURED |
+| e. Sphere on Hex8 | Hertz depth and duration 20%, dt/2 and h/2 5%, impulse and weight 1%, overlap ≤0.1 mm | NOT MEASURED |
+| f. Held strike | velocity and reaction 1% | NOT MEASURED |
+| g. Persistence | exact restore, pause, reset and six old replays | NOT MEASURED |
+
 #### Q5 evidence amendment, December 15
 
 The [manifest](../manifests/physics-reference-cases-v1.json) records the source tables and locators in

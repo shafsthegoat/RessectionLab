@@ -1139,3 +1139,56 @@ def test_a_runner_activates_and_settles_before_its_first_tick():
     runner.step(1)
     unprimed.step(1)
     assert runner.digest() == unprimed.digest()
+
+
+def _p3b_block(h, rate, *, gravity=0.):
+    from test_physics_rigid import sphere
+    labels = np.zeros((36, 36, 20), np.uint16)
+    labels[2:-2, 2:-2, 2:18] = 1
+    affine = np.eye(4)
+    affine[:3, 3] = -1.5
+    soft = dict(regions=[dict(name='brain', labels=[1], youngPa=[100000.], poissonRatio=.3,
+                              prony=[], cellsPerElement=h, slidingLabels=[], tensileTearStrain=0.)])
+    scene = native.Scene(labels, affine, [dict(id=1, material='soft_tissue')], [], MATERIAL, soft, [0., 0., -gravity])
+    w = native.World(scene, rate_hz=rate)
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.soft.set_parameters(dict(maxElements=20000))
+    w.soft.declare('brain', [16, 16, 15.875], [8]*3)
+    sphere(w, mass=.002, radius=5., position=[16, 16, 20.875], velocity=[0., 0., 0. if gravity else -100.])
+    return w
+
+
+def test_p3b_hertz():
+    """Inertia-free elastic half-space E*=E/(1−ν²). d=(15mv²/(16E*√R))^.4 m, T=2.94d/v s, both ±20%.
+    Peak and duration change <=5% at dt/2 and h/2. Δp=−ΣF_tissue dt (N s), error <=1% of impulse.
+    """
+    d = (15*.002*.1**2/(16*(1e5/(1-.3**2))*np.sqrt(.005)))**.4
+    reference = np.array([d, 2.94*d/.1])
+    results = []
+    for h, rate in ((2, 5000), (2, 10000), (1, 5000)):
+        w = _p3b_block(h, rate)
+        peak = impulse = 0.
+        for tick in range(1, int(2*rate*reference[1])+1):
+            w.tick()
+            s = w.rigid.state(1)
+            depth = .001*(20.875-s['position'][2])
+            peak = max(peak, depth)
+            impulse -= w.rigid.contacts()['softLoadN'][2]/rate
+            if depth <= 0 and s['velocity'][2] > 0:
+                break
+        results.append([peak, tick/rate])
+        print('P3b Hertz', h, rate, results[-1], reference, impulse, s['momentumKgMS'][2]+.0002)
+        assert impulse > 0 and abs((s['momentumKgMS'][2]+.0002)/impulse-1) <= .01
+    assert np.max(np.abs(np.array(results)/reference-1)) <= .20
+    assert np.max(np.abs(np.array(results[1:])/results[0]-1)) <= .05
+
+
+def test_p3b_rest():
+    """Settled contact load = mg (N) within 1%, maximum represented soft overlap <=0.1 mm and velocity <1 mm/s."""
+    w = _p3b_block(2, 200, gravity=G)
+    for _ in range(200):
+        w.tick()
+    r = w.rigid.contacts()
+    print('P3b rest', r['softLoadN'], r['softOverlapMm'], w.rigid.state(1)['velocity'])
+    assert abs(r['softLoadN'][2]/(.002*G)+1) <= .01
+    assert r['softOverlapMm'] <= .1 and np.linalg.norm(w.rigid.state(1)['velocity']) < 1
