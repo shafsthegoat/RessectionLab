@@ -36,7 +36,7 @@ E_GREY = 866.
 # --- coupons ---------------------------------------------------------------------------------------------------------
 
 def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=.495, prony=(), margin=4,
-           extra_labels=None, sliding=(), pial=None, gravity=None, alpha=None):
+           extra_labels=None, sliding=(), pial=None, gravity=None, alpha=None, region_name='brain'):
     """A world whose label 1 fills a block of ``size`` cells (aligned to elements of 1, 2 and 4 cells) starting at
     ``margin``; RAS = (voxel + .5 - margin) * spacing, so the block spans [0, size * spacing] mm. Returns (world, soft)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -52,7 +52,7 @@ def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=
                 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
                 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
                 'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
-    soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': nu,
+    soft = {'regions': [{'name': region_name, 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': nu,
                          'prony': [list(p) for p in prony], 'cellsPerElement': cells_per_element,
                          'slidingLabels': list(sliding)}]}
     if alpha is not None:
@@ -1438,3 +1438,55 @@ def test_p3c_work(monkeypatch):
     for _ in range(60):
         w.tick()
     assert w.soft.report('brain')['rounds'] == 0
+
+
+def layer_cantilever(layer, through, couple, **parameters):
+    """D2 numerical reference. Rectangular strip with zero inertia, no tears, 20:2:1 and a full clamp.
+    End traction or pure couple gives L/20,000 displacement in Euler–Bernoulli theory. Report the area
+    mean over the end face. The reference omits transverse shear and the 3D boundary layer at the clamp.
+    """
+    young, thickness = {'dura': (70e6, 1.), 'scalp': (22.5e6, 4.)}[layer]
+    length, width, h = 20 * thickness, 2 * thickness, thickness / through
+    size = (20 * through, 2 * through, through)
+    w, s = coupon(size, spacing=h, cells_per_element=1, young=young, nu=.45, region_name=layer)
+    if parameters:
+        s.set_parameters(parameters)
+    centre = extent(size, h) / 2.
+    s.declare(layer, centre, centre + 1.)
+    s.set_dirichlet(layer, 1, *face_box(size, 0, 0, h), (0., 0., 0.))
+    rigidity = young * 1e-6 * width * thickness**3 / 12  # N mm²
+    reference = thickness * 1e-3
+    force = 3 * rigidity * reference / length**3
+    moment = 2 * rigidity * reference / length**2
+    key = 1
+    for j in range(size[1]):
+        y = (j + .5) * h
+        if couple:
+            for z, sign in ((0., -1.), (thickness, 1.)):
+                key += 1
+                s.set_load(layer, key, (length, y, z), (sign * moment / thickness / size[1], 0., 0.))
+        else:
+            for k in range(through):
+                key += 1
+                s.set_load(layer, key, (length, y, (k + .5) * h), (0., 0., -force / (through * size[1])))
+    w.tick()
+    r = s.report(layer)
+    assert r['converged'] and r['residual'] <= 1.e-8
+    nodes = s.nodes(layer)
+    end = np.isclose(nodes['rest'][:, 0], length)
+    y, z = nodes['rest'][end, 1:].T
+    weights = np.where((y < 1e-6) | (y > width - 1e-6), .5, 1.) * np.where((z < 1e-6) | (z > thickness - 1e-6), .5, 1.)
+    return -np.average(nodes['u'][end, 2], weights=weights) / reference
+
+
+@pytest.mark.parametrize('layer,through,traction,couple', [
+    ('dura', 1, 1.34476617, 1.34697122), ('dura', 2, .96411556, .96701944),
+    ('dura', 4, .97713502, .98048115), ('scalp', 2, .96411556, .96701944),
+    ('scalp', 4, .97713502, .98048115),
+])
+def test_layer_cantilever_reference(layer, through, traction, couple):
+    """Freeze the old discretization's response, including its one-element failure."""
+    for mode, expected in enumerate((traction, couple)):
+        ratio = layer_cantilever(layer, through, mode)
+        assert ratio == pytest.approx(expected, abs=1e-6)
+        assert (abs(ratio - 1.) <= .05) == (through >= 2)

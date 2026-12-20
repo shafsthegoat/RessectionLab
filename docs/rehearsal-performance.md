@@ -15951,3 +15951,89 @@ on both builds with the default law, both gave depths 3.74, 4.77,
 All 33 reference tests passed. Eight frozen recordings matched
 exactly at four workers, 49,266 ticks (load 4.09–5.18). See the
 [fixture table](simulator-qualification.md#free-deformable-pieces-p3c).
+
+### Thin stiff layers (D2, December 20)
+
+**Measured before changing the law.** Replayed the original commands at
+four workers. At each step recorded source and nearest retained sample
+(cell and sub-sample), label, ties on the embedding piece and every
+change of side within the solve. All four final digests matched. These
+are counts from instrumented runs, separate from performance timings.
+Probe and summaries under local `testcases/outputs/sandbox-20261220/d2/`.
+The production trace already records round changes and gaps.
+
+All four use soft law 1. An attached bone face contributes four
+bilateral three-axis springs until released. A cut through the active
+box has a far-field spring where material continues. Neither changes
+side during a solve. No sliding faces on the two layers and no paired
+moving interfaces (those require soft 4). The unilateral rows are
+tool samples, moving bodies, mobile faces swept across retained cells
+in free-soft 2, or corners against the nearest **rest** sample of
+another material, including brain. A bone sample can also occur on a
+tied piece. Counts below average over all ticks. Each entry gives
+rows assembled for the first dynamic solve / changes within it.
+Rest contributes zero work. Ties count faces. Brain includes tumour.
+
+| Recording and range | Layer | Ties | Bone | Brain | Vessel | Tool | Body or swept |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Held cut 4583–4864 | Dura | 11.6 | 15 / 7.6 | 615 / 588 | 5.1 / 0.06 | 39 / 2.8 | 0 |
+| Held cut | Scalp | 8.6 | 16.7 / 2.6 | 0 | 0 | 0 | 0 |
+| Suction 279–283 | Dura | 47.6 | 146 / 76 | 2,392 / 2,335 | 494 / 247 | 0 | 245 / 533 |
+| Suction | Scalp | 229 | 4,377 / 8,662 | 0 | 0 | 0 | 1,196 / 2,546 |
+| Bipolar 2737–4124 | Dura | 0 | 0 | 879 / 31 | 2.1 / 0 | 0.12 / 0 | 0 |
+| Bipolar | Scalp | 0 | 0 | 0 | 0 | 0 | 0 |
+| P3c 1546–2011 | Dura | 0 | 0 | 67.5 / 39.3 | 11.6 / 9.6 | 3 / 0 | 313 / 413 |
+| P3c | Scalp | 0 | 0 | 0 | 0 | 0 | 0 |
+
+* **4c1647b9.** The 227 dura solves cost 2,345 rounds and 72,568
+  component CG iterations. The nearest sample is chosen once per solve.
+  Its tangent plane starts active for negative clearance at the current
+  deformation. Rebuilding does not count as a change. Of 167,842 anatomy
+  changes, 137,240 retained the previous pair, 25,238 switched nearest
+  target and only 2,183 involved a tied piece. None within 1e−14 mm of
+  zero and 416 within 1e−10. Only 23,190 net state changes. Simultaneous
+  activation and unloading repeatedly reverse as the sheet equilibrates
+  against the stiff penalties (25 E s). Tick 4589 went from 787 active to
+  862, 729, 610 and ultimately 361 in 21 rounds including seven damped
+  steps. The search stayed fixed throughout.
+* **82812962.** By the fifth tick after release the dura had 1,225 body
+  rows. Both layers ran out of rounds. Of 43,310 scalp bone changes
+  across this impact, 36,865 involved tied pieces.
+* **db01df8b.** All 466 steps failed with 20 mobile pieces. Including
+  retries, 13,515 attempts and 2,760,152 flips of swept rows. On 453
+  final attempts one such row still changed in round 24 despite a
+  linear residual under 1e−8. Tick 1547 repeated tick 1546's final
+  violation of 7.225e−8 mm.
+* **830c7a06.** 1,041 solves in 1,388 bipolar ticks, 3.37 rounds and
+  194 CG iterations per tick. The rounded zero is 0.48 external rows
+  per tick, genuinely zero after 3100. At 3300 there are 1,184 internal
+  rows and a four-tick cycle
+  (378/390/380/391 active). 37–47 nearest targets change between ticks
+  3298–3310. Four ticks back the targets match and the field differs
+  by less than 4e−14 mm. Travel 1.048e−5 mm exceeds
+  the 1e−5 rest threshold. Two ticks back differs by 1.55e−7 mm
+  (threshold 1e−9). The 43,107 changes are all against brain or tumour.
+
+**Spectrum.** Captured the final dura tangent and applied one V-cycle B
+to every unit vector. At 4589, 4610, 4789 and 3300 the spectral condition
+numbers (thousands) with active rows were 351, 77, 102, 28.6 and without
+them 1,289, 1,238, 148, 153 (mass and bilateral terms retained). Active
+rows stiffen weak modes. The standalone cycle has spectral radius
+ρ(I−BA) 0.981, 0.981, 0.976, 0.984 respectively, κ(BA) 52, 55, 42, 63.
+Aggregation doubles pitch on all three axes, including the single
+element thickness (4589 went from 1,198 to 431 nodes).
+
+**Bending.** The frozen [cantilever check](../tests/test_physics_soft.py)
+compares the signed mean end deflection under a transverse load and
+a pure couple with [Purdue ME 323, cases 3 and 1, PL³/(3EI) and ML²/(2EI)](https://www.purdue.edu/freeform/me323/wp-content/uploads/sites/2/2023/10/Exam2-Equations-_Superposition_Fall-2023_10_27_2023.pdf#page=2).
+A 20 × 2 × 1 mm strip at 70 MPa and ν = 0.45 gives 1.345 and
+1.347 µm against 1 µm. With two then four elements through thickness
+the ratios are 0.964/0.967 and 0.977/0.980, also for geometrically
+similar scalp. Transverse shear takes 50%, 9.6%, 3.1% of the energy.
+The one-element strip also loses essentially all bulk energy (centre
+dilatation vanishes in bending). With ν = 0 its first ratio is 0.927.
+There is parasitic shear but the net error at ν = 0.45 is excessive
+compliance. Frozen A2a starts at two elements. At h/2 the first tear
+moves to within 0.085 mm of the clamp at 8.98% gauge strain vs 10.17%
+at h, with midplane motion below 2e−8 mm at h/2. Its earlier failure
+is sensitive to a local peak near the clamp even without bending.
