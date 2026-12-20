@@ -17,16 +17,20 @@ import numpy as np
 MMHG_PA = 133.322387415
 
 
-def class_pressure_mmhg(kind, numbers, gravity_magnitude=9.80665):
-    """The wet field's vessel pressure of a segment class at the site (mmHg): arterial or UNKNOWN (kind 0 or 1) at the
-    arterial pressure, venous (2) at the venous, less rho g h of the site's height above the heart."""
+def class_pressure_mmhg(kind, numbers, down, gravity_magnitude=9.80665):
+    """The wet field's vessel pressure of a segment class at the site (mmHg), as fluid.cpp ``vessel_pressure`` computes it:
+    arterial or UNKNOWN (kind 0 or 1) at the arterial pressure, venous (2) at the venous, less rho g h with h the site's
+    SIGNED height above the heart along the gravity direction ``down`` (a site below the heart raises the pressure)."""
     mmhg = numbers['venousPressureMmHg'] if kind == 2 else numbers['arterialPressureMmHg']
-    height_m = math.sqrt(sum(numbers.get(f'heartToSite{a}Mm', 0.) ** 2 for a in 'XYZ')) * 1e-3
+    heart_to_site = np.array([numbers.get(f'heartToSite{a}Mm', 0.) for a in 'XYZ'], float)
+    down = np.asarray(down, float)
+    norm = float(np.linalg.norm(down))
+    height_m = -float(heart_to_site @ (down / norm)) * 1e-3 if norm > 0. else 0.
     return mmhg - numbers['bloodDensityKgPerM3'] * gravity_magnitude * height_m / MMHG_PA
 
 
-def candidates(labels, affine, regions, segments, numbers, point, outward, *, radius=25., limit=12, step=.5, gravity=9.80665,
-               opened=()):
+def candidates(labels, affine, regions, segments, numbers, point, outward, down, *, radius=25., limit=12, step=.5,
+               gravity=9.80665, opened=()):
     """Bleed-capable vessel cells within ``radius`` mm of ``point``: dicts with the cell, its RAS centre, the segment and
     class, the pressure at the site, the distance, ``cover``: the materials (region names) crossed going outward from the
     cell to the first unlabelled cell, with the length sampled in each (mm, in steps of ``step`` from the cell centre), and
@@ -45,7 +49,7 @@ def candidates(labels, affine, regions, segments, numbers, point, outward, *, ra
     materials = {int(r['id']): str(r.get('material', '')) for r in regions}
     out = []
     for segment in segments:
-        pressure = class_pressure_mmhg(int(segment['kind']), numbers, gravity)
+        pressure = class_pressure_mmhg(int(segment['kind']), numbers, down, gravity)
         if not pressure > 0.:
             continue
         cells = np.asarray(segment['cells'], np.int64)
@@ -107,8 +111,14 @@ def for_package(package, point=None):
         outward = (np.asarray(site['cusaStandoffRasMm'], float) - np.asarray(site['posedPiaRasMm'], float)
                    if 'cusaStandoffRasMm' in site else engine.scene.properties[EXPOSURE]['bodies']['dura']['outward'])
         fluid = physics_world.fluid_input(engine)
+        position = engine.state.get('patientPosition')
+        if position is not None:
+            from .surgical_position import describe_position
+            down = np.asarray(describe_position(position)['gravityRasMPerS2'], float)
+        else:
+            down = np.zeros(3)   # no posture: no gravity, no height term (as the world)
         return candidates(engine.scene.labels, engine.scene.affine, engine.scene.regions, fluid['segments'], fluid['numbers'],
-                          point, outward, opened=[*(engine.state.get('removed') or ()),
+                          point, outward, down, opened=[*(engine.state.get('removed') or ()),
                                                   *(c for cells in physics_world.moved_body_cells(engine).values() for c in cells)])
     finally:
         session.close()

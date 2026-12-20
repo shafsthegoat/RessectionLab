@@ -1235,7 +1235,8 @@ function mixedSessionCoverage(attempt, episodes, fluidTrials = [], bleedTrials =
     const wound = after.wounds.find(w => !before.wounds.some(prior => prior.id === w.id) && !w.sealed && w.flow > 0 &&
       norm3(sub3(w.position, target.position)) <= 8);
     const bledMm3 = after.bledMm3 - before.bledMm3;
-    return injury !== undefined && wound && bledMm3 > 0 ? {episodeId: t.episodeId, cycle: t.cycle, cut, injury, wound, bledMm3} : null;
+    return injury !== undefined && wound && bledMm3 > 0 ? {episodeId: t.episodeId, cycle: t.cycle, cut, injury, wound, bledMm3,
+      targetSource: target.scene ? 'scene' : 'display'} : null;
   });
   const bleeding = result(wounds.some(Boolean) ? 'PASS' : bleedTrials.some(t => t.closing?.end != null && t.after) ? 'FAIL' : 'NOT MEASURED',
     {evidence: wounds.find(Boolean) ?? null});
@@ -3120,7 +3121,9 @@ async function sandboxSession(ctx) {
         {id: 'mixed-liquid', gate: 'Real irrigation and aspiration', status: liquid.status, target: 'positive native irrigation and Frazier aspiration in the same cycle',
           measured: liquid.pairs.map(pair => `cycle ${pair.cycle}: ${pair.irrigatedMm3.toFixed(3)} mm³ in / ${pair.aspiratedMm3.toFixed(3)} mm³ out`).join(', ') || 'no fluid pair'},
         {id: 'mixed-bleeding', gate: 'Bleeding after scissors closure', status: bleeding.status, target: 'new native vessel injury, open wound and positive bled volume',
-          measured: bleeding.evidence ? `${bleeding.evidence.bledMm3.toFixed(3)} mm³ from wound ${bleeding.evidence.wound.id}` : 'no matched bleeding event',
+          // The keys are the app's; the target is not: a scene-chosen vessel lies under cover where a user cannot see it.
+          measured: bleeding.evidence ? `${bleeding.evidence.bledMm3.toFixed(3)} mm³ from wound ${bleeding.evidence.wound.id}` +
+            (bleeding.evidence.targetSource === 'scene' ? ' (target chosen from the scene vessel table, which a user cannot see)' : '') : 'no matched bleeding event',
           note: out.mixedBleeding?.at(-1)?.error},
       ];
       out.gates.push(...extra);
