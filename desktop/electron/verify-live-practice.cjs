@@ -1895,7 +1895,7 @@ app.on('browser-window-created', (_, win) => {
           // profile keeps only allocations still live at the end, by call stack (retained growth after warm-up).
           // --memory-dumps-at S1,S2,...: Chromium memory-infra dumps (all processes, detailed) and every worker isolate's heap at
           // those session seconds, written to memory-trace.json and memory-dumps.json (diagnostic; no forced collection).
-          const dumpAt = (option('--memory-dumps-at') ?? '').split(',').map(Number).filter(Number.isFinite);
+          const dumpAt = (option('--memory-dumps-at') ?? '').split(',').filter(Boolean).map(Number).filter(Number.isFinite);
           const dumpRows = [], dumpTimers = [], workers = new Map();
           if (dumpAt.length) {
             const {contentTracing} = require('electron');

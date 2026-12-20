@@ -14630,9 +14630,10 @@ frames without evidence:
 - In the 480 s run, all 27 remaining frames were one held pose in hard impact
   with no drawn wall at all. The drill's first bone edit switched the band to
   its head form. The viewer then dropped every drawn wall and tile and restored
-  the pia over the cut until a whole rebuild finished (about 0.3–0.8 s). That
-  matches the black gaps around the opening that S13 and S14 saw while
-  drilling. The old band now stays drawn until the new band's first result,
+  the pia over the cut until a whole rebuild finished (about 0.3–0.8 s).
+  The black gaps around the opening that S13 and S14 saw are a separate
+  defect. They still appear in the recording under item 6. The old band now
+  stays drawn until the new band's first result,
   and is retired in the same task. The head band test asserts no drop and a
   result equal to a fresh scene. The live effect is measured under item 6.
 
@@ -14728,3 +14729,65 @@ gravity. Only replaced pieces, or every piece after the sites change, run
 `bleedingFilms` again: the same function on the same inputs. A test
 compares a partial refilm with a full one after a tile replacement and
 after a change of sites. The final confirmations below include this.
+
+**Confirmation (item 6).** Two 600 s hidden mixed sessions ran on the build
+I ended with: the pin of `b7a1894e` with all A11 viewer and `_Publication`
+hunks, native binary `153063a3…`, six workers, recording off and seed
+20261203. The roll-up is `native_session_budget.py --stages`. The worst
+windows follow its sweep. The harness's own table sweeps differently and
+reads 17.8 and 27.8 fps.
+
+| Gate | 1440 × 900 | 1050 × 720 |
+|---|---|---|
+| Machine (1 min load, swap MiB) | 6.73 → 5.53, 919: **indicative** (concurrent shared-checkout jobs) | 2.77 → 2.83, 919: qualifying environment |
+| Programme | PASS, 3/3 Resets | PASS, 3/3 Resets |
+| Tick p95 / session rate / worst 10 s | FAIL 26.0 ms / 39.5 / 10.6 ticks/s | FAIL 122.0 ms / 26.8 / 7.6 ticks/s |
+| Backlog | PASS, +0.05 ticks/min | FAIL, +221 ticks/min, rise 1,788 ticks |
+| Completed fps, session / worst 10 s | FAIL 41.1 / 14.9 | FAIL 45.8 / 26.9 |
+| Clock 1, tool response, p50 / p95 / p99 | FAIL 76 / 301 / 618 ms | FAIL 62 / 338 / 3,710 ms |
+| Clock 2, physical effect | FAIL 123 / 347 / 607 ms | FAIL 94 / 423 / 614 ms |
+| — first contact, from the effect tick | 89 / 164 / 607 ms | 56 / 180 / 614 ms |
+| — in contact, from the input | 156 / 347 / 486 ms | 111 / 423 / 518 ms |
+| A4 all applied / field or card (A7) / tool motion, p95 | 1,327 / 400 / 1,044 ms | 1,911 / 889 / 976 ms |
+| A4 accounting | FAIL: 474 inputs, unexplained 6, lost 0 | FAIL: 305 inputs, unexplained 5, lost 0 |
+| Stale frames, metered | FAIL 1,621 of 24,772 | FAIL 2,611 of 27,415 |
+| — coherent older pair / drawn wall older / no wall evidence | 1,593 / 0 / 28 | 2,583 / 0 / 28 |
+| Working-set slopes renderer / GPU / main / sidecar | FAIL +78 / −8 / +22 / −10 MiB/min | FAIL +66 / −2 / +21 / −6 MiB/min |
+| Peak sampled RSS | PASS 5,112 MiB | PASS 5,276 MiB |
+
+The 1050 session's physics fell behind: cut 24 ticks/s, fluid 17, hold 32.
+The ticks inside the applying stage reached 125–140 ms p95. Neither the
+native binary nor its physics sources changed. The renderer kept 43–48 fps
+in those phases, so the cause is physics cost on this trajectory. It is
+handed to the physics side. At 1440 the worst frame windows were cuts late
+in the session. Each frame carried 44–48 ms of unit install: the material
+band re-pose of about 21 ms per unit, accepted surfaces and sliver
+protection. Wall films no longer appear among the largest stages. The 28
+frames without wall evidence at each size are the whole-band rebuild when
+the drill first meets bone. The retiring band stays drawn meanwhile, but the
+wall status does not yet report its revision. Receipts are in
+`testcases/outputs/sandbox-20261220/a11/final{1440,1050}` and `*-budget.json`.
+The bulky traces are on the owner's drive under
+`qc/sandbox-20261220/a11/`, with `archive.sha256`.
+
+A defect in the new diagnostic affected every session from the memory-dump
+run onward, including both confirmations. With `--memory-dumps-at` absent,
+the harness still recorded memory-infra tracing and took one detailed dump
+at session start. No periodic dump ran, but those runs carried that extra
+work. It is fixed (`.filter(Boolean)` before parsing). Two frozen recordings
+replayed on the pin reproduce their recorded digests exactly: `94347450`
+with 937 ticks and `02d3d177` with 4,546. The physics sources and binary
+are unchanged.
+
+The before/after stills used the D2 intact-start edits and fixed microscope
+aims (`testcases/outputs/sandbox-20261214/d2/views.json`). The views are a
+soft-tissue cavity in profile, two bores and a kerf, irrigant pooled in a
+bore, a bleeding vessel, an island and the scalp flap. Stills from the
+untouched desktop of `c19ce1a3` were compared with the final build at both
+sizes. Pool, pool profile, vessel, island and overview differ by at most
+8 levels outside the clock. The flap differs on 1.1–1.25 % of pixels, all
+on the folded scalp. Those captures fall one simulated second apart, and the
+flap is still settling under gravity. The 240 s recorded run (excluded from
+timing) shows the tools moving and the opening growing. It still has black
+polygon gaps at the edges of the skin opening during drilling and later
+cuts.
