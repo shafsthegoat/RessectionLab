@@ -2252,7 +2252,7 @@ async function sandboxSession(ctx) {
     const {fluidLedgerV1: ledger, woundsV1: wounds, injuryV1: injury} = view;
     if (!ledger || ledger.width !== 12) return null;
     return {episodeId, revision, fieldRevisions: {ledger: fieldRevisions.fluidLedgerV1, wounds: fieldRevisions.woundsV1,
-      injury: fieldRevisions.injuryV1}, bledMm3: ledger.rows[2],
+      injury: fieldRevisions.injuryV1}, bledMm3: ledger.rows[2], aspiratedMm3: ledger.rows[3],
       vesselCells: injury?.width === 2 ? Array.from(injury.keys).filter((_, i) => injury.rows[i * 2 + 1] === 1) : [],
       wounds: wounds?.width === 12 ? Array.from(wounds.keys, (id, i) => {
         const offset = i * 12, row = wounds.rows;
@@ -2490,7 +2490,7 @@ async function sandboxSession(ctx) {
   const stepBleeding = async () => {
     const trial = {episodeId: (await episode())?.id, cycle: out.cycles.at(-1).index};
     (out.mixedBleeding ??= []).push(trial);
-    const remaining = mixedBudget(28000);
+    const remaining = mixedBudget(70000);
     await phase('bleeding', null, async () => {
       try {
         const ref = siteState.A0;
@@ -2507,7 +2507,9 @@ async function sandboxSession(ctx) {
           return {x, y, direction: delta.map(v => v / length)};
         })).filter(({x, y}) => x >= left && x < right && y >= top && y < bottom);
         // Use the same ray probe that reads the displayed surfaces.
-        trial.target = await js(`(() => {
+        // The scene's nearest bleed-capable vessel first (physics_vessel_targets); a displayed vessel may be a vein, which
+        // does not bleed at the site's height.
+        trial.target = ctx.sceneVessels?.length ? {position: ctx.sceneVessels[0].rasMm, scene: ctx.sceneVessels[0]} : await js(`(() => {
           const origin = ${q(cam.position)};
           for (const ray of ${q(rays)}) {
             let hit = null;
@@ -2531,19 +2533,32 @@ async function sandboxSession(ctx) {
             }
           }
         }
+        // A vessel in a sulcus is not on the displayed surface: the scene's nearest bleed-capable vessel (positive pressure at
+        // the site's height, physics_vessel_targets) is reached by steering (arrows and W), as a user would, not by Bring.
+        if (!trial.target && ctx.sceneVessels?.length) trial.target = {position: ctx.sceneVessels[0].rasMm, scene: ctx.sceneVessels[0]};
         if (!trial.target) throw Error('No registered vessel was reachable near the displayed surface');
         await trayExchange('right', 'micro_scissors', remaining);
-        // 12 s: a Bring from outside the field takes 8 to 10 s (it travels at the hand's 15 mm/s), and 7.5 s timed out before it arrived (W1).
-        const brought = await bringAt('right', trial.target, remaining(12000));
-        trial.entry = {ok: brought.ok, stopped: brought.stopped};
-        if (!brought.ok || brought.pose?.instrument !== 'micro_scissors') throw Error(brought.stopped ?? 'The scissors did not enter the field');
-        // A point 1 mm behind the tip lies along the distal scissor edges.
-        const axis = shaft(brought.pose.quaternion);
-        await mixedSteerTo(trial.target.position.map((v, i) => v + axis[i]), remaining);
-        const p = await freshPose('right', remaining(1200));
-        if (!p?.inserted || !p.settled || norm3(sub3(p.position, trial.target.position)) > 2)
-          throw Error('The open scissors did not reach the displayed vessel');
-        trial.before = await mixedNativeEvidence();
+        if (trial.target.scene) {
+          trial.entry = await enterField('right', remaining(8000));
+          trial.before = await mixedNativeEvidence();
+          let p = await freshPose('right', remaining(1200));
+          const axis = shaft(p.quaternion);
+          for (let k = 0; k < 3; k++) p = await mixedSteerTo(trial.target.position.map((v, i) => v - axis[i] * 13.5), remaining);
+          for (let k = 0; k < 3; k++) p = await mixedSteerTo(trial.target.position.map((v, i) => v + axis[i] * 1.5), remaining);
+          trial.reached = p?.position ?? null;
+        } else {
+          // 12 s: a Bring from outside the field takes 8 to 10 s (it travels at the hand's 15 mm/s), and 7.5 s timed out before it arrived (W1).
+          const brought = await bringAt('right', trial.target, remaining(12000));
+          trial.entry = {ok: brought.ok, stopped: brought.stopped};
+          if (!brought.ok || brought.pose?.instrument !== 'micro_scissors') throw Error(brought.stopped ?? 'The scissors did not enter the field');
+          // A point 1 mm behind the tip lies along the distal scissor edges.
+          const axis = shaft(brought.pose.quaternion);
+          await mixedSteerTo(trial.target.position.map((v, i) => v + axis[i]), remaining);
+          const p = await freshPose('right', remaining(1200));
+          if (!p?.inserted || !p.settled || norm3(sub3(p.position, trial.target.position)) > 2)
+            throw Error('The open scissors did not reach the displayed vessel');
+          trial.before = await mixedNativeEvidence();
+        }
         if (!trial.before || trial.before.episodeId !== trial.episodeId) throw Error('No native wound and liquid baseline was available');
         trial.closing = {start: await now()};
         try { await holdKey('Space', remaining(550)); }
@@ -2554,6 +2569,35 @@ async function sandboxSession(ctx) {
             return trial.after?.episodeId === trial.episodeId && trial.after.bledMm3 > trial.before.bledMm3;
           }, 'native wound outflow after scissors closure', remaining(2800));
         } finally { await holdKey('KeyS', remaining(600)); }
+        // Aspirate the pool at the wound with the Frazier, then coagulate the wound with the bipolar pressed on its bed.
+        const wound = (trial.after?.wounds ?? []).find(w => !w.sealed && w.flow > 0);
+        if (wound) {
+          const steerTo = async (point, k = 3) => { let q; for (let i = 0; i < k; i++) q = await mixedSteerTo(point, remaining); return q; };
+          await trayExchange('right', 'frazier_suction', remaining);
+          await enterField('right', remaining(8000));
+          let q = await freshPose('right', remaining(1200));
+          let axis = shaft(q.quaternion);
+          await steerTo(wound.position.map((v, i) => v - axis[i] * 6));
+          await steerTo(wound.position.map((v, i) => v - axis[i] * .5));
+          const before = (await mixedNativeEvidence())?.aspiratedMm3 ?? null;
+          await key('Space', true); await delay_(Math.min(4000, remaining(4000))); await key('Space', false);
+          trial.aspiration = {before, after: (await mixedNativeEvidence())?.aspiratedMm3 ?? null};
+          await holdKey('KeyS', remaining(600));
+          await trayExchange('right', 'bipolar_forceps', remaining);
+          await enterField('right', remaining(8000));
+          q = await freshPose('right', remaining(1200));
+          axis = shaft(q.quaternion);
+          await steerTo(wound.position.map((v, i) => v - axis[i] * 6));
+          await steerTo(wound.position.map((v, i) => v + axis[i] * .5), 2);
+          for (let i = 0; i < 6; i++) {
+            await key('KeyW', true); await delay_(200); await key('Space', true); await delay_(1500);
+            await key('Space', false); await key('KeyW', false); await delay_(300);
+            if ((await mixedNativeEvidence())?.wounds?.find(w => w.id === wound.id)?.sealed) break;
+          }
+          trial.sealedAt = await now();
+          trial.sealed = (await mixedNativeEvidence())?.wounds?.find(w => w.id === wound.id)?.sealed ?? false;
+          await holdKey('KeyS', remaining(600));
+        }
       } catch (error) {
         trial.error = String(error.message ?? error).split('\n')[0];
         if (error instanceof SessionOver) throw error;

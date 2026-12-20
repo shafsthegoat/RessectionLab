@@ -15283,6 +15283,89 @@ across it, before the jaws closed. Flow, as a fraction of the supply law's 77.47
   (`nearbyVesselSamples`), which list no vessel cell in an unopened sulcus (0 candidates). The steering hunk was not
   reached and is not committed.
 
+**F6d, the cost of the scissor and bipolar stretches, the bipolar's jaws, and the session step (December 20).**
+
+*Where the slow ticks are.* A hidden 150 s run of the F6c demonstration at 1050 × 720 was recorded with
+`RESECTIONLAB_NATIVE_RECORD_DIR` (`20261220T164120-surgical-830c7a06…`, digest
+`sha256:96225e068fb340707f80e114fd873888218b02d564922a77964cdbedfc37f57d`; a frozen workload, archived on the HDD under
+`qc/sandbox-20261220/f6/f6d`). Replayed unpaced with four workers it reproduces that digest. Stretches are by the right
+hand's instrument; transection ticks are the scissors' ticks that removed material.
+
+| Stretch | ticks | tickMs mean/p95 | soft mean/p95 | contact mean/p95 | fluid mean/p95 | cutting mean/p95 | rigid mean/p95 | attach mean/p95 | publish mean/p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| steering scissors in the sulcus | 1616 | 7.03/13.55 | 4.23/8.97 | 2.08/3.30 | 0.41/0.92 | 0.08/0.12 | 0.00/0.00 | 0.00/0.00 | 0.23/0.34 |
+| transection (scissors ticks that removed material) | 116 | 19.85/69.65 | 14.08/66.24 | 4.36/5.99 | 0.43/0.74 | 0.63/1.88 | 0.00/0.00 | 0.06/0.15 | 0.29/0.36 |
+| suction (Frazier) | 634 | 6.04/12.74 | 3.05/7.34 | 0.80/1.45 | 1.87/2.68 | 0.10/0.12 | 0.00/0.00 | 0.00/0.00 | 0.22/0.33 |
+| bipolar | 1388 | 26.03/36.87 | 22.59/33.34 | 1.10/1.33 | 1.64/2.22 | 0.25/0.42 | 0.00/0.00 | 0.00/0.00 | 0.45/0.59 |
+
+| Stretch | region | elements | contact rows | rounds | CG iterations | topology changed | at rest | soft ms mean/p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| steering scissors in the sulcus | brain | 1015 | 131 | 1.01 | 9 | 0.03 | 0.17 | 5.3/15.2 |
+| steering scissors in the sulcus | scalp | 1 | 0 | 0.00 | 0 | 0.00 | 1.00 | 0.0/0.0 |
+| steering scissors in the sulcus | dura | 277 | 1 | 0.32 | 14 | 0.01 | 0.96 | 2.5/0.1 |
+| transection (scissors ticks that removed material) | brain | 1191 | 176 | 2.38 | 32 | 0.89 | 0.00 | 15.1/21.2 |
+| transection (scissors ticks that removed material) | scalp | 2 | 0 | 0.01 | 0 | 0.02 | 0.99 | 0.0/0.0 |
+| transection (scissors ticks that removed material) | dura | 396 | 8 | 1.23 | 55 | 0.02 | 0.89 | 11.7/107.3 |
+| suction (Frazier) | brain | 712 | 131 | 0.86 | 10 | 0.05 | 0.26 | 4.1/11.9 |
+| suction (Frazier) | scalp | 0 | 0 | 0.00 | 0 | 0.00 | 1.00 | 0.0/0.0 |
+| suction (Frazier) | dura | 229 | 13 | 0.18 | 13 | 0.01 | 0.96 | 1.4/0.1 |
+| bipolar | brain | 1485 | 360 | 0.83 | 7 | 0.02 | 0.25 | 4.7/14.6 |
+| bipolar | scalp | 0 | 0 | 0.00 | 0 | 0.00 | 1.00 | 0.0/0.0 |
+| bipolar | dura | 331 | 0 | 3.37 | 194 | 0.00 | 0.25 | 32.3/49.6 |
+
+The soft family carries the cost:
+- **Transection.** The brain region's topology changes on 89 % of the ticks (the scissors open a new fringe), with about 176
+  contact rows over 2.4 rounds; the dura region reaches 107 ms p95. This is the deep-insertion shape.
+- **Bipolar stretch.** The dura region keeps solving, 3.4 rounds and 194 CG iterations with no contact rows, and is at rest
+  on only 25 % of ticks.
+- **Steering.** Unpaced, it costs 13.6 ms p95. The 118–261 ms p95 of the app sessions came with the session's load, not
+  from this workload.
+
+*The bipolar's jaws.* The Sandbox's Space closed a coagulating tool's jaws to 0 (`sandbox.ts closedJaws`). The tips met
+with nothing between them and delivered no heat. Space now passes current at the aperture the bipolar holds (2 mm by
+default); there is no Sandbox control for jaw aperture or power. Native check after a scissor transection: tips held 1.5
+or 3 mm apart, pressed 0.5 mm into the bed, seal the wound (0.75 J, seal share 1); closed to 0 they deliver 0 J. Two
+in-app runs at 2 mm still gave *no heat*, with the pressed tips stopped at the wound's surface.
+
+The physics defect, for the contact and grasp owner:
+- `Hand::aperture` (hands.hpp) is taken as commanded. `Contact::sweep` (contact.cpp) sweeps the pose at a fixed aperture.
+- `Grasp::seat_jaws` and `Grasp::close` (grasp.cpp) stop closing jaws on material only for two `ToolFlag::Jaw` parts with
+  effect `grasp` on mobile soft regions.
+- The bipolar's `electrode` parts are not jaws, so its aperture closes through retained tissue with no resistance.
+- Needed: admit an aperture change like a motion. Sweep the moving working parts (jaws and electrodes) from the previous
+  to the commanded aperture in sub-sample steps, and stop where the tissue between their inside faces pushes back more
+  than the instrument's declared closing force (`gripForceCapN`, the soft contact reaction). Keep the admitted aperture
+  in the hand (`set_aperture`).
+
+*Bleeding a user can see: not achieved.* Every bleed-capable vessel within 25 mm of the registered site lies 10 mm or
+more off the corridor axis, 8.5–12.5 mm deep, in a sulcus or under tumour beneath the bone rim and dural edge. The
+venous ones near the surface do not bleed at −10.3 mmHg in the semi-sitting posture. A resection toward
+`vessel-angiography-457`, under 12 mm of tumour, went as follows:
+- In the app the CUSA (Space and W) cut the column about 11 mm deep in 2.6 s.
+- The scissors, brought back in from the site, stopped in contact 13 mm short at the cavity's entry at both sizes, and
+  nothing bled.
+- The cavity lies under the rim: `f6-00c-cavity` shows no new cut in the working view.
+
+A visible bleed needs a start or posture with a bleed-capable vessel in the open corridor.
+
+*The session step.* `physics_vessel_targets.py` (tests `tests/test_physics_vessel_targets.py`) lists bleed-capable vessel
+cells near the site from the scene. It keeps arterial and UNKNOWN classes at positive pressure at the site's height, and
+reports the cover along the corridor axis to open space (the start's emptied cells and moved bone flap count as open) and
+any vessel or bone farther up that column. The hidden session asks it once (`sceneVessels`). The bleeding step steers the
+scissors to the nearest unblocked candidate, opens it, steers the Frazier mouth onto the wound and the bipolar onto its
+bed, and records `aspiration` and `sealed`. A 300 s mixed session at 1050 × 720:
+- vessel cell 2685020 opened at 77.47 mm³/s;
+- PASS for bleeding after scissor closure: 42.5 mm³ at the check, an episode peak of 1,869 mm³;
+- aspirated 19.0 → 332.9 mm³, then sealed;
+- worst 10 s window 28.2 ticks/s, in the step;
+- after the step, 40.1 ticks/s with tick p50/p95 3.6/36.5 ms.
+
+A later Reset of the programme clears the field, so the seal's hold beyond the step is not measured there.
+
+*Tick gate on a blade-opened wound.* The episode places open micro-scissors across cell 2685020. The blade opens the wound
+during the placement: 26 published frames carry `woundsV1`, the first 4.0 s before the jaw goal, and that goal is
+cancelled. Gate PASS: 482 ticks, 0 Python calls on the tick thread.
+
 A 200 s session after these changes (alloc3) gave, per site, before → after
 in MiB/min: the wet-floor tile reader 1,237 → 6, protection 973 → 1.4,
 `poseVertex` 483 → 67, the probe box test 435 → 7, `pose` 219 → 1.4 and
