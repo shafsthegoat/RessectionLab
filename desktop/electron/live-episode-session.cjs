@@ -1194,7 +1194,7 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
   };
   const tipOver = async slot => { const p = await pose(slot); return p ? {position: p.position, inserted: p.inserted, contact: p.contact, held: p.held, grip: p.grip, active: p.active, instrument: p.instrument} : null; };
   try {
-    await js(`(${installSessionRecorder.toString()})()`);
+    await js(`(${installSessionRecorder.toString()})(false, ${summarizeEpisode})`);
     await js(`document.addEventListener('surgical-episode-bodyhold',e=>(window.__bodyHoldLog??=[]).push(e.detail))`);
     await js('void(window.__episodeHarness.rightPoses=new Map())');
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);

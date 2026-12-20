@@ -7,6 +7,9 @@ variable ``RESECTIONLAB_REFERENCE_PATHS`` holds comma-separated path names
 must look the function up through this module (``reference_paths.use_reference``)
 so that tests can substitute it.
 
+Sandbox Bring: ``sandbox-working-sites`` gathers registered sites one anchor at a time
+instead of using the native column index. Both paths run the same live clearance query.
+
 Live-loop paths (surgical_live_loop): ``live-transaction`` runs every quantum as a
 full bridge request with fork and step instead of the admitted transaction with
 ``SurgicalEngine.step_detached`` and deferred metrics; ``live-metadata-chain``

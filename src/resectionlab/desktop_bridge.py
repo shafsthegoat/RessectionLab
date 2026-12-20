@@ -93,6 +93,7 @@ def _keys(args: dict, allowed: set[str]) -> None:
 
 
 SANDBOX_SITE_REACH_MM = 12.
+SANDBOX_SITE_RADII_MM = (0., 2., 4., 6., 8., 10., SANDBOX_SITE_REACH_MM)
 SANDBOX_SITE_STANDOFF_MM = 4.
 # Native episodes also look for sites above the point along the corridor's axis (the point may lie on a cavity floor): heights of the anchors, mm.
 SANDBOX_SITE_NATIVE_LIFTS_MM = (0., 4., 8., 12., 16.)
@@ -131,6 +132,33 @@ def choose_working_site(candidates: list, point: np.ndarray, avoid: np.ndarray |
     return min(usable, key=lambda c: (c['veins'] > 0, float(np.linalg.norm(c['site'] - point))))
 
 
+def _scalar_working_sites(scene, point, outward, e1, e2, vessel_xyz, lifts, native):
+    from . import surgical_patch_centre as centre
+
+    found, seen = [], set()
+    for lift in lifts:
+        for radius in SANDBOX_SITE_RADII_MM:
+            for degrees in ((0,) if radius == 0. else range(0, 360, 30)):
+                direction = np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2
+                anchor = point + lift * outward + radius * direction
+                hit = next(centre.registered_sites(scene, {"corticalContactRasMm": anchor.tolist()}), None)
+                if hit is None:
+                    continue
+                site = np.asarray(hit[0], float)
+                key = tuple(np.round(site, 1))
+                offset = site - point
+                reach = np.linalg.norm(offset - (offset @ outward) * outward) if native else np.linalg.norm(offset)
+                if key in seen or reach > SANDBOX_SITE_REACH_MM:
+                    continue
+                seen.add(key)
+                rel = vessel_xyz - site
+                height = rel @ outward
+                lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
+                found.append({"site": site, "normal": np.asarray(hit[1], float),
+                              "veins": int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.)))})
+    return found
+
+
 def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None) -> dict:
     """The Sandbox's one question to the engine: where can a tool work on the exposed cortex?
 
@@ -149,8 +177,7 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
     With ``stroke`` the native query starts at the hand in the restored world and returns the clear inward
     feed and first actionable depth, or ``NO_CLEAR_STROKE``. Neither query posts a world goal.
     """
-    from . import surgical_patch_centre as centre
-    from . import surgical_pial_boundary as pial
+    from . import reference_paths, surgical_pial_boundary as pial
     from .surgical_exposure_geometry import PROPERTY as EXPOSURE
     _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion", "stroke"})
     identity = _string(args.get("caseHash"), "caseHash", maximum=128)
@@ -197,30 +224,16 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
         vessel = [r["id"] for r in scene.regions if r.get("material") == "vessel"]
         vessel_xyz = scene.points(np.flatnonzero(np.isin(scene.labels.ravel(), vessel))) if vessel else np.zeros((0, 3))
         scene._sandbox_vessel_xyz = vessel_xyz
-    found, seen = [], set()
-    # On a native episode the point may be a pick on the floor of a cavity the session cut: deeper along the corridor than the pial site above it, which
-    # is then not among the sites nearest the point. The anchors are also lifted along the corridor's axis, and the reach is measured across it.
-    lifts = SANDBOX_SITE_NATIVE_LIFTS_MM if native_clearance is not None else (0.,)
-    for lift in lifts:
-        for radius in (0., 2., 4., 6., 8., 10., SANDBOX_SITE_REACH_MM):
-            for degrees in ((0,) if radius == 0. else range(0, 360, 30)):
-                direction = np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2
-                anchor = point + lift * outward + radius * direction
-                hit = next(centre.registered_sites(scene, {"corticalContactRasMm": anchor.tolist()}), None)
-                if hit is None:
-                    continue
-                site = np.asarray(hit[0], float)
-                key = tuple(np.round(site, 1))
-                offset = site - point
-                reach = np.linalg.norm(offset - (offset @ outward) * outward) if native_clearance is not None else np.linalg.norm(offset)
-                if key in seen or reach > SANDBOX_SITE_REACH_MM:
-                    continue
-                seen.add(key)
-                rel = vessel_xyz - site
-                height = rel @ outward
-                lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
-                found.append({"site": site, "normal": np.asarray(hit[1], float),
-                              "veins": int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.)))})
+    # A point on a cavity floor can lie well below its registered site. Native queries lift the
+    # anchors along the corridor and measure reach across it. Only the static search is indexed.
+    native = native_clearance is not None
+    lifts = SANDBOX_SITE_NATIVE_LIFTS_MM if native else (0.,)
+    found = None
+    if native and not reference_paths.use_reference('sandbox-working-sites'):
+        from .physics_sites import indexed_sites
+        found = indexed_sites(scene, point, outward, e1, e2, vessel_xyz, dura["cells"], lifts, SANDBOX_SITE_RADII_MM)
+    if found is None:
+        found = _scalar_working_sites(scene, point, outward, e1, e2, vessel_xyz, lifts, native)
     if native_clearance is not None and found and args.get("slot") in ("left", "right"):
         roll = args.get("rollQuaternion")
         if roll is not None and (not isinstance(roll, (list, tuple)) or len(roll) != 4

@@ -20,6 +20,7 @@
 #include "rigid.hpp"
 #include "attach.hpp"
 #include "pia_table.hpp"
+#include "site_index.hpp"
 #include "soft.hpp"
 #include "runner.hpp"
 
@@ -824,6 +825,28 @@ PYBIND11_MODULE(_physics_cpp, m) {
     for (unsigned i = 0; i < static_cast<unsigned>(Form::Count); ++i) forms.append(form_name(Form(i)));
     m.attr("TOOL_FORMS") = py::tuple(forms);
     m.attr("TOOL_ROLES") = py::make_tuple(role_name(Role::Working), role_name(Role::Shaft));
+
+    using SiteColumns = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>;
+    py::class_<SiteIndex>(m, "SiteIndex")
+        .def(py::init([](py::array_t<float, py::array::c_style | py::array::forcecast> ijk,
+                         py::array_t<std::uint32_t, py::array::c_style | py::array::forcecast> faces,
+                         SiteColumns flap, int nx, int ny) {
+            if (ijk.ndim() != 2 || ijk.shape(1) != 3 || faces.ndim() != 2 || faces.shape(1) != 3 ||
+                flap.ndim() != 2 || flap.shape(1) != 2) throw py::value_error("Invalid site geometry");
+            py::gil_scoped_release release;
+            return SiteIndex(ijk.data(), ijk.shape(0), faces.data(), faces.shape(0), flap.data(), flap.shape(0), nx, ny);
+        }))
+        .def("pairs", [](const SiteIndex& index, py::array_t<double, py::array::c_style | py::array::forcecast> origins,
+                         SiteColumns offsets, double halfWidth, bool firstOnly) {
+            if (origins.ndim() != 2 || origins.shape(1) != 3 || offsets.ndim() != 2 || offsets.shape(1) != 2)
+                throw py::value_error("Invalid site rays");
+            std::vector<SiteIndex::Pair> pairs;
+            {
+                py::gil_scoped_release release;
+                pairs = index.pairs(origins.data(), origins.shape(0), offsets.data(), offsets.shape(0), halfWidth, firstOnly);
+            }
+            return tool_array(pairs);
+        });
 
     py::class_<Scene, std::shared_ptr<Scene>>(m, "Scene")
         .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
