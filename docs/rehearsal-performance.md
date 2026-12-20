@@ -14987,3 +14987,29 @@ three.js on 20,000 rays, including zero direction components and flat boxes.
 In Node, protection fell from 0.161 to 0.048 ms per call on the 2,485-vertex
 fixture, with no allocation left. The deformation record stays. Its
 identity is how every consumer sees a new unit.
+
+<a id="bleeding-supply-and-steady-flow-f6-december-20"></a>
+
+### Bleeding supply and steady flow (F6, December 20)
+
+D1 found every tick after a drilled vessel cost 110–125 ms: one wound bled 846 mm³/s in the app, and in its native
+reproduction two wounds bled about 3,000 mm³/s each. The orifice law had no upstream resistance, so a 1 mm vessel at
+70 mmHg delivered Bernoulli efflux. `bleedingSupplyRevision` 1 (default for new scenes; the law, its checks and its
+parameters are in [simulator qualification](simulator-qualification.md#bleeding-supply-and-sustained-flow-f6)) bleeds a
+wound at what its supply delivers. Every PTNT_9458 segment is at the 1 mm grid floor, and the wounds measured below lie
+on fragments with no cell on the face of the scene (connectivity UNKNOWN), so each is fed through the declared tree
+beyond the graph: 77.4 mm³/s (4.6 mL/min) at 69.7 mmHg. The reference cut flow's IQR gives 46–108 mm³/s; with
+calibre exponent 1 it would be 3.2 times higher.
+
+The same prepared start (built as D1's test builds it), four workers, unpaced, fluid family per tick:
+
+| Workload | Revision | Flow per wound, mm³/s | Fluid p50 / p95, ms | Substeps | CG iterations | Wet cells |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| S13's arterial cells, ticks 250–450 | 0 | 2,802.6 | 16.65 / 18.19 | 9 | 648 | 1,672 |
+| S13's arterial cells, ticks 250–450 | 1 | 77.5 | 0.071 / 0.103 | 2 | 16 | 44 |
+| D1's two wounds, ticks 450–600 | 0 | 3,179.3 and 2,984.6 | 27.25 / 29.63 | 7 | 784 | 2,687 |
+| D1's two wounds, ticks 450–600 | 1 | 77.4 and 77.4 | 0.408 / 0.432 | 2 | 18 | 199 |
+
+Revision 0 reproduces D1's flows to the 0.1 mm³/s. D1's wounds are reproduced by cutting the hand's powered feed from
+its `proto.log` as a 2 mm bore, because at `1007b042` D1's drive stops at the bone and opens no vessel on either
+revision. Load 5–10 (one-minute average).

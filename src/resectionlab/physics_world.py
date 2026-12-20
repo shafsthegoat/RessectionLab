@@ -901,6 +901,26 @@ FLUID_PARAMETERS = {
                                                    'values 0.0508-0.0583, SE about 3 %; 0.0474 with 1/r-weighted '
                                                    'calibres); E4b held out'),
     'irrigationMaxMlPerMin': (10., ASSUMED + ': full irrigation flow of an instrument without its own number'),
+    # F6 (fluid.hpp section 3): a wound bleeds at the flow its supply delivers. Method after Boisvert et al. 2013 (IEEE
+    # Trans Biomed Eng 60:1013-1022, abstract read: pressures and flows on the MRA vessel graph completed with virtual
+    # vessels from the principle of minimum work); steady and lumped here.
+    'bleedingSupplyRevision': (1., 'F6: each fed stump is the Poiseuille resistance of its centreline path to where the '
+                                   'vessel leaves the scene, in series with the declared tree beyond the graph and '
+                                   'the E2 orifice; a fragment with no cell on the face of the scene (connectivity '
+                                   'UNKNOWN) is fed through that tree alone; an unfed stump bleeds nothing (ASSUMED no '
+                                   'collateral)'),
+    'supplyReferenceFlowMlPerMin': (35., 'verified (paper): median cut flow of the superficial temporal artery, distal '
+                                         'end cut, measured "with no resistance" by a microvascular flow meter: 35.0 '
+                                         'mL/min, IQR 21.0-48.8, range 6-98, n = 257 (Eun IS, Park IS 2024, J Korean '
+                                         'Neurosurg Soc 67:158-165, PMC10924909); IQR -40/+39 %'),
+    'supplyReferenceCalibreMm': (1.8, 'verified (paper): median STA diameter 1.8 mm (0.7-3.0), micro-gauge, same series '
+                                      '(Eun and Park 2024)'),
+    'supplyReferencePressureMmHg': (90., ASSUMED + ': driving pressure of the reference cut flow (the series reports no '
+                                         'blood pressure); 70-105 mmHg moves the tree resistance -22/+17 %'),
+    'supplyCalibreExponent': (3., ASSUMED + ': the cut flow of the unseen tree scales as d^3 (Murray 1926: flow '
+                                  'proportional to d^3 in a minimum-work tree, as in Boisvert 2013); Eun 2024 diameter '
+                                  'groups rise less steeply, so with exponent 1 a 1 mm vessel would deliver 3.2 times '
+                                  'more (uncertainty)'),
 }
 VESSEL_KINDS = {'artery': 1, 'vein': 2, 'sinus': 2}
 

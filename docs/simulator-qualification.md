@@ -541,7 +541,7 @@ come from large-vessel surgical sealers.
 | Electrode power, gap, desiccation | 5 W, 3 mm, 100 °C | assumed-research; boiling analytic |
 | Arrhenius A, Ea | 7.39 × 10³⁹ s⁻¹, 2.577 × 10⁵ J/mol | unverified-secondary (recalled, not opened) |
 | Seal strength S (burst P = S φ / r) | 0.0531 N/mm (Q3; P5a 0.0508 from the 1–6 mm group alone) | calibrated on E4a only, all three groups |
-| Clot half time | off | NOT MEASURED |
+| Clot half time | off | NOT MEASURED (F6: no opened primary source; tamponade by back-pressure is the only spontaneous stop) |
 
 Stability: backward Euler on the head system is unconditionally stable and monotone; the substep is
 chosen for the front, h = min(1/40 s, L/v) with v the previous substep's largest face velocity (at most 16
@@ -667,12 +667,34 @@ each test passes in its scene. The frozen A–E manifest is unchanged, and E1–
 
 | Check | Expected | Tolerance | Status |
 | --- | --- | --- | --- |
-| a. Supply limit | a transected straight vessel fed where it leaves the scene bleeds at most π r⁴ ΔP / (8 μ L) and equals the series law of the path, the tree beyond the graph and the lumen orifice; both stumps bleed by their own supply, an unfed stump nothing (ASSUMED no collateral), a nick is one orifice fed in parallel | 1 % | expected-fail (law not built) |
-| b. Vessel tree | a branch wound bleeds by its centreline path to the inflow (11 + √2 mm), less than a trunk wound at 5 mm; a fragment with no cell on the face of the scene (connectivity UNKNOWN) bleeds through the declared bound alone, above zero and below the bare orifice | 1 % | expected-fail |
-| c. Pressure dependence | flow falls with liquid over the wound and with the site's height, stops at tamponade; a coagulated wound stays sealed 200 ticks at 60 mmHg | 1 % | expected-fail |
-| d. Balance | 60 s of bleeding to a drain, suction on then off: added = held + spilled + aspirated at every tick | 0.1 % (integer ledger: 0 quanta) | PASS (0 quanta, both revisions) |
-| e. Sustained-flow cost | after 20 s, at most 2 substeps and 40 CG iterations per tick; graph built only when the wet set changes; digests equal to the full solve every tick | counters | expected-fail (graph rebuilt every tick) |
-| f. D1 | `test_a_drill_that_opened_a_vessel_leaves_a_world_at_rest_and_a_small_idle_tick`, assertions unedited | its own | expected-fail |
+| a. Supply limit | a transected straight vessel fed where it leaves the scene bleeds at most π r⁴ ΔP / (8 μ L) and equals the series law of the path, the tree beyond the graph and the lumen orifice; both stumps bleed by their own supply, an unfed stump nothing (ASSUMED no collateral), a nick is one orifice fed in parallel | 1 % | **PASS**, seven cases 0.000 % (L 4, 10, 20 mm; tree beyond; two stumps; nick; unfed stump) |
+| b. Vessel tree | a branch wound bleeds by its centreline path to the inflow (11 + √2 mm), less than a trunk wound at 5 mm; a fragment with no cell on the face of the scene (connectivity UNKNOWN) bleeds through the declared bound alone, above zero and below the bare orifice | 1 % | **PASS**, 0.000 %: 9.444, 9.609 and 9.723 mm³/s against 823.9 mm³/s for the bare orifice |
+| c. Pressure dependence | flow falls with liquid over the wound and with the site's height, stops at tamponade; a coagulated wound stays sealed 200 ticks at 60 mmHg | 1 % | **PASS**, 0.000 %; tamponade 0 mm³/s; sealed after 2 ticks at 5 W, no burst |
+| d. Balance | 60 s of bleeding to a drain, suction on then off: added = held + spilled + aspirated at every tick | 0.1 % (integer ledger: 0 quanta) | **PASS**, 0 quanta at every tick, both revisions (76.71 mm³/s; 1,954.8 mm³ aspirated in the first 30 s) |
+| e. Sustained-flow cost | after 20 s, at most 2 substeps and 40 CG iterations per tick; graph built only when the wet set changes; digests equal to the full solve every tick | counters | **PASS** on the law alone: 1 substep and 16 iterations at 76.71 mm³/s. The graph clause is vacuous in this fixture: films of a few quanta on the full channel's top come and go with period 2, so the wet set changes every tick |
+| f. D1 | `test_a_drill_that_opened_a_vessel_leaves_a_world_at_rest_and_a_small_idle_tick`, assertions unedited | its own | expected-fail: at `1007b042` its drive opens no vessel on either revision (the drill stops at the bone now; D1's wound was opened after the unpowered drill had passed through the head). Its `at_rest` and `wet <= 64` assertions do not hold for an unsealed fed wound; see the F6 record in [rehearsal performance](rehearsal-performance.md#bleeding-supply-and-steady-flow-f6-december-20) |
+
+The law (`bleedingSupplyRevision` 1, default for new scenes; scenes and recordings without it keep revision 0).
+The vessel graph of a segment is its cells joined through 26 neighbours. A cell on a face of the scene grid is where
+the vessel leaves the scene. The cells of every wound on the segment are removed. Each side of a wound is a stump.
+It is fed along its shortest centreline path L to such a cell; otherwise it is unfed (ASSUMED: no collateral). A
+segment with no such cell is a fragment whose feeder the graph does not show (UNKNOWN), and it gets one stump with L = 0.
+A fed stump is R = 128 μ L / (π d⁴) + R_beyond, in series with E2's orifice K ρ / (2 A²). The unseen tree beyond the
+graph is R_beyond = P_ref / Q_ref · (d_ref / d)ⁿ. A transection bleeds from each fed stump through its own lumen; a nick
+is one orifice fed by the stumps in parallel. The stumps are rebuilt when a wound's cells change, not per tick. The
+method follows [Boisvert et al. 2013](https://doi.org/10.1109/TBME.2012.2230326) (abstract read): flows on the MRA
+graph, completed by virtual vessels from minimum work. Here it is steady and lumped.
+
+| Parameter | Value | Evidence | Uncertainty |
+| --- | --- | --- | --- |
+| Reference cut flow Q_ref | 35 mL/min | verified (paper): median superficial temporal artery cut flow, distal end cut, flow meter "with no resistance", n = 257 ([Eun and Park 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC10924909/), J Korean Neurosurg Soc 67:158–165) | IQR 21.0–48.8 (−40/+39 %), range 6–98 |
+| Reference calibre d_ref | 1.8 mm | verified (paper): median STA diameter by micro-gauge, same series | range 0.7–3.0 mm |
+| Reference pressure P_ref | 90 mmHg | ASSUMED: the series reports no blood pressure | 70–105 mmHg: R_beyond −22/+17 % |
+| Calibre exponent n | 3 | ASSUMED: minimum work (Murray 1926), as Boisvert's virtual vessels | Eun's diameter groups rise less steeply; with n = 1 a 1 mm vessel delivers 3.2 times more |
+| Blood viscosity μ, density ρ | 3.5 mPa s, 1060 kg/m³ | E2 fixture constants; μ lies within one SD of 3.26 ± 0.43 mPa s at 100 s⁻¹, 37 °C ([Rosenson 1996](https://pubmed.ncbi.nlm.nih.gov/8697575/), abstract) | wall shear of a 77 mm³/s bleed in 1 mm is about 800 s⁻¹: Newtonian |
+| Calibre d | the segment's (PTNT_9458: all 716 at the 1 mm grid floor) | the start's local thickness | below the grid UNKNOWN; the floor overstates small vessels |
+| Collateral supply of a distal stump | none | ASSUMED | a stump fed through collaterals would bleed |
+| Spontaneous clotting | none | no opened primary source for a clotting time at a cut small vessel | a wound bleeds until sealed, tamponaded or reset |
 
 ### Qualification status (Q1, December 14)
 

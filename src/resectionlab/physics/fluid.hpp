@@ -72,6 +72,19 @@
 //    (the contact family's force over the touching part's cross-section). Blood enters the liquid at the wound's
 //    CURRENT position (the soft family's displacement of its rest point). Clotting is off unless ``clotHalfTimeS`` > 0
 //    (assumed-research): the conductance then halves every half time.
+//    SUPPLY (``bleedingSupplyRevision`` 1, F6; 0 keeps the law above). A wound bleeds what its supply delivers. The
+//    segment's graph is its cells joined through their 26 neighbours (centre distances in mm); a cell on a face of the
+//    scene grid is where the vessel leaves the scene. The cells of every wound of the segment are taken out of the
+//    graph. Each side of a wound is a stump, fed when it reaches such a cell, along the shortest centreline path L,
+//    and unfed otherwise (no collateral: ASSUMED). A segment with no such cell is a fragment whose feeder the graph
+//    does not show (connectivity UNKNOWN): one stump with L = 0. A fed stump has R = 128 mu L / (pi d^4) + R_beyond in
+//    series with the orifice R_k = K rho / (2 A^2), where R_beyond = P_ref / Q_ref (d_ref / d)^n is the unseen tree
+//    beyond the graph: the measured cut flow Q_ref of an artery of calibre d_ref at P_ref (``supplyReference*``),
+//    scaled to the calibre by minimum work (``supplyCalibreExponent``). A transection (the opening reaches the lumen)
+//    bleeds from every fed stump through its own lumen; a nick is one orifice of its opening fed by the stumps in
+//    parallel. The stumps are derived from the wounds' cells and the scene, rebuilt when a wound's cells change, never
+//    per tick and never archived. A wound left alone bleeds until it is sealed, tamponaded or the world is reset:
+//    no spontaneous clotting is modelled (no opened primary source for a clotting time at a cut small vessel).
 // 4. COAGULATION. A driven hand with ``electrode`` parts whose tips are within ``electrodeMaxGapMm`` with retained
 //    tissue between them deposits ``electrodePowerW`` (hand, else instrument, else the declared default) into the
 //    cells between the tips by retained sub-samples, only into cells below ``desiccationC`` (water boils: dried tissue
@@ -240,6 +253,8 @@ private:
     struct System;   // the tick's transport system (derived, rebuilt every active tick from the state)
     std::int64_t cap(const MaterialGrid& grid, std::int64_t cell) const;   // capacity with the grid in hand
     void build_segments();
+    void supply(World& world);   // bleedingSupplyRevision 1: each wound's fed stumps from the segment graph
+    double supplied_flow(const Wound& w, std::size_t index, double dp_pa) const;
     void update_region(World& world);
     bool in_region(const std::array<std::int64_t, 3>& ijk) const;
     void deposit(World& world, std::int64_t cell, const Quanta& q);
@@ -283,6 +298,14 @@ private:
     // immutable, derived from the scene
     std::vector<Segment> segments_;
     std::unordered_map<std::int64_t, std::int32_t> segmentOf_;   // vessel cell -> segment
+    std::vector<std::vector<std::int64_t>> segmentCells_;        // per segment, ascending
+    int supplyRevision_ = 0;                                     // bleedingSupplyRevision (scene, F6)
+    // Derived from the wounds' cells and the scene (never state): per wound, the centreline path (mm) of each fed stump
+    // to where the vessel leaves the scene (0 for a fragment fed only through the tree beyond the graph) and the number
+    // of stumps that reach no supply. Rebuilt when a wound's cells change or after a restore.
+    struct Supply { std::vector<double> paths; std::int32_t unfed = 0; bool fragment = false; };
+    std::vector<Supply> supply_;
+    bool supplyValid_ = false;
 
     // state
     std::array<std::int64_t, 6> declared_{0, -1, 0, -1, 0, -1};

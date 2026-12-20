@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <queue>
 #include <limits>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +41,7 @@ const NumericMap& defaults() {
         {"arrheniusActivationJPerMol", 2.577e5},
         {"arrheniusFrequencyPerS", 7.39e39},
         {"arterialPressureMmHg", 90.},
+        {"bleedingSupplyRevision", 0.},
         {"bloodDensityKgPerM3", 1060.},
         {"bloodViscosityPaS", .0035},
         {"clotHalfTimeS", 0.},
@@ -62,6 +64,10 @@ const NumericMap& defaults() {
         {"retainedFilmMm", .05},
         {"sealStrengthNPerMm", .0530847},   // Q3: E4a, three groups (physics_world.SEAL_STRENGTH_N_PER_MM)
         {"solidDisplacementRevision", 0.},
+        {"supplyCalibreExponent", 3.},
+        {"supplyReferenceCalibreMm", 1.8},
+        {"supplyReferenceFlowMlPerMin", 35.},
+        {"supplyReferencePressureMmHg", 90.},
         {"venousPressureMmHg", 10.},
         {"woundJoinMm", 2.},
     };
@@ -427,6 +433,14 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     const auto revision = number("solidDisplacementRevision");
     if (revision != 0. && revision != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: solid displacement");
     displacement_ = revision == 1.;
+    const auto supplyRevision = number("bleedingSupplyRevision");
+    if (supplyRevision != 0. && supplyRevision != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: bleeding supply");
+    supplyRevision_ = static_cast<int>(supplyRevision);
+    if (supplyRevision_ == 1)
+        for (const char* key : {"supplyCalibreExponent", "supplyReferenceCalibreMm", "supplyReferenceFlowMlPerMin",
+                                "supplyReferencePressureMmHg"})
+            if (!std::isfinite(number(key)) || !(number(key) > 0.))
+                throw std::invalid_argument(std::string("PHYSICS_SCENE_INVALID: ") + key);
     build_segments();
 }
 
@@ -441,11 +455,13 @@ double Fluid::number(const char* key) const {
 void Fluid::build_segments() {
     segments_.clear();
     segmentOf_.clear();
+    segmentCells_.clear();
     const auto& labels = scene_->labels();
     if (input_) {
         for (const auto& s : input_->segments) {
             const auto index = static_cast<std::int32_t>(segments_.size());
             segments_.push_back({s.id, s.kind, s.calibreMm, s.lengthMm});
+            segmentCells_.push_back(s.cells);
             for (auto c : s.cells) segmentOf_.emplace(c, index);
         }
     }
@@ -467,10 +483,12 @@ void Fluid::build_segments() {
         std::deque<std::int64_t> queue{c};
         segmentOf_.emplace(c, index);
         std::int64_t count = 0;
+        std::vector<std::int64_t> members;
         while (!queue.empty()) {
             const auto at = queue.front();
             queue.pop_front();
             ++count;
+            members.push_back(at);
             const std::int64_t ijk[3] = {at / stride[0], (at / stride[1]) % shape[1], at % shape[2]};
             for (int ax = 0; ax < 3; ++ax)
                 for (int sgn : {-1, 1}) {
@@ -485,6 +503,8 @@ void Fluid::build_segments() {
         const double area = M_PI * floor * floor / 4.;
         segments_.push_back({"label-" + std::to_string(label) + "-cell-" + std::to_string(c), kind[label], floor,
                              std::max(floor, count * geo.cellMm3 / area)});
+        std::sort(members.begin(), members.end());
+        segmentCells_.push_back(std::move(members));
     }
 }
 
@@ -534,6 +554,7 @@ void Fluid::save(Writer& w) const {
 }
 
 void Fluid::load(Reader& r, std::uint32_t version) {
+    supplyValid_ = false;
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid version");
     for (auto& v : declared_) v = r.i64();
     liquid_.clear();
@@ -614,6 +635,7 @@ void Fluid::restored(World& world) {
         sys_->previous.clear();
     }
     timing_ = Timing();
+    supplyValid_ = false;
 }
 
 // --- region -------------------------------------------------------------------------------------------------------------
@@ -1054,6 +1076,7 @@ void Fluid::open_wounds(World& world) {
         into->rest = centre * (1. / double(into->cells.size()));
         known.insert(cell);
         woundsDirty_ = true;
+        supplyValid_ = false;
     }
     // Opening: cleared sub-samples of the wound's cells times the sub-sample face, at most the lumen.
     const auto sp = scene_->spacing();
@@ -1381,6 +1404,170 @@ void Fluid::draw(World& world, const Sink& sink, bool* changed) {
     if (got) *changed = true;
 }
 
+// --- bleeding supply (bleedingSupplyRevision 1, F6) ------------------------------------------------------------------
+// The vessel graph of a segment is its cells joined through their 26 neighbours (edge length: the centre distance in mm).
+// A cell on a face of the scene grid is where the vessel leaves the scene: its supply lies beyond the graph. The cells of
+// every wound of the segment are taken out of the graph (a cut cell passes no supply). For each wound, each side of it
+// (a component of the remaining graph touching the wound) is a stump: fed when it reaches a cell on the face of the scene,
+// with the shortest centreline path from the wound cell centre to that cell; unfed otherwise (no collateral: ASSUMED). A
+// wound cell on the face of the scene is fed directly (path 0). A segment with no cell on the face of the scene is a
+// fragment whose connection to its feeder the graph does not show (connectivity UNKNOWN): the wound is one stump fed
+// through the declared tree beyond the graph alone (path 0).
+void Fluid::supply(World& world) {
+    (void)world;
+    supplyValid_ = true;
+    supply_.assign(wounds_.size(), Supply{});
+    const auto shape = scene_->shape();
+    const std::int64_t stride[3] = {shape[1] * shape[2], shape[2], 1};
+    const auto& a = scene_->affine();
+    const Vec3 col[3] = {{a[0], a[4], a[8]}, {a[1], a[5], a[9]}, {a[2], a[6], a[10]}};
+    struct Step { int di, dj, dk; std::int64_t offset; double length; };
+    std::vector<Step> steps;
+    for (int di = -1; di <= 1; ++di)
+        for (int dj = -1; dj <= 1; ++dj)
+            for (int dk = -1; dk <= 1; ++dk)
+                if (di || dj || dk)
+                    steps.push_back({di, dj, dk, di * stride[0] + dj * stride[1] + dk * stride[2],
+                                     norm(col[0] * double(di) + col[1] * double(dj) + col[2] * double(dk))});
+    auto ijk_of = [&](std::int64_t c) { return std::array<std::int64_t, 3>{c / stride[0], (c / stride[1]) % shape[1], c % shape[2]}; };
+    auto on_face = [&](std::int64_t c) {
+        const auto q = ijk_of(c);
+        for (int ax = 0; ax < 3; ++ax)
+            if (q[ax] == 0 || q[ax] == shape[ax] - 1) return true;
+        return false;
+    };
+    std::map<std::int32_t, std::vector<std::size_t>> bySegment;
+    for (std::size_t i = 0; i < wounds_.size(); ++i) {
+        if (wounds_[i].segment < 0 || wounds_[i].segment >= std::int32_t(segmentCells_.size())) {
+            supply_[i].fragment = true;
+            supply_[i].paths = {0.};
+            continue;
+        }
+        bySegment[wounds_[i].segment].push_back(i);
+    }
+    for (const auto& [segment, list] : bySegment) {
+        const auto& cells = segmentCells_[static_cast<std::size_t>(segment)];
+        const auto n = cells.size();
+        auto find = [&](std::int64_t c) -> std::int64_t {
+            const auto it = std::lower_bound(cells.begin(), cells.end(), c);
+            return it != cells.end() && *it == c ? std::int64_t(it - cells.begin()) : -1;
+        };
+        std::vector<std::uint8_t> blocked(n, 0), inlet(n, 0);
+        bool fed = false;
+        for (std::size_t v = 0; v < n; ++v) fed |= (inlet[v] = on_face(cells[v]));
+        if (!fed) {
+            for (auto i : list) {
+                supply_[i].fragment = true;
+                supply_[i].paths = {0.};
+            }
+            continue;
+        }
+        for (auto i : list)
+            for (auto c : wounds_[i].cells) {
+                const auto v = find(c);
+                if (v >= 0) blocked[static_cast<std::size_t>(v)] = 1;
+            }
+        auto neighbours = [&](std::size_t v, auto&& visit) {
+            const auto q = ijk_of(cells[v]);
+            for (const auto& st : steps) {
+                const std::int64_t r[3] = {q[0] + st.di, q[1] + st.dj, q[2] + st.dk};
+                if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[0] >= shape[0] || r[1] >= shape[1] || r[2] >= shape[2]) continue;
+                const auto u = find(cells[v] + st.offset);
+                if (u >= 0) visit(static_cast<std::size_t>(u), st.length);
+            }
+        };
+        // Shortest centreline distance to a fed cell over the unblocked graph (Dijkstra from every fed cell).
+        std::vector<double> dist(n, INF);
+        using Item = std::pair<double, std::size_t>;
+        std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
+        for (std::size_t v = 0; v < n; ++v)
+            if (inlet[v] && !blocked[v]) {
+                dist[v] = 0.;
+                heap.push({0., v});
+            }
+        while (!heap.empty()) {
+            const auto [d, v] = heap.top();
+            heap.pop();
+            if (d > dist[v]) continue;
+            neighbours(v, [&](std::size_t u, double len) {
+                if (blocked[u] || !(d + len < dist[u])) return;
+                dist[u] = d + len;
+                heap.push({dist[u], u});
+            });
+        }
+        // Components of the unblocked graph (the sides of the wounds).
+        std::vector<std::int32_t> comp(n, -1);
+        std::int32_t comps = 0;
+        for (std::size_t v0 = 0; v0 < n; ++v0) {
+            if (blocked[v0] || comp[v0] >= 0) continue;
+            std::vector<std::size_t> stack{v0};
+            comp[v0] = comps;
+            while (!stack.empty()) {
+                const auto v = stack.back();
+                stack.pop_back();
+                neighbours(v, [&](std::size_t u, double) {
+                    if (blocked[u] || comp[u] >= 0) return;
+                    comp[u] = comps;
+                    stack.push_back(u);
+                });
+            }
+            ++comps;
+        }
+        for (auto i : list) {
+            std::map<std::int32_t, double> sides;   // component -> shortest path from the wound (mm)
+            bool direct = false;
+            for (auto c : wounds_[i].cells) {
+                const auto v = find(c);
+                if (v < 0) continue;
+                direct |= inlet[static_cast<std::size_t>(v)] != 0;
+                neighbours(static_cast<std::size_t>(v), [&](std::size_t u, double len) {
+                    if (blocked[u]) return;
+                    const auto it = sides.find(comp[u]);
+                    const double path = dist[u] + len;
+                    if (it == sides.end()) sides.emplace(comp[u], path);
+                    else it->second = std::min(it->second, path);
+                });
+            }
+            auto& out = supply_[i];
+            if (direct) out.paths.push_back(0.);
+            for (const auto& [side, path] : sides) {
+                if (std::isfinite(path)) out.paths.push_back(path);
+                else ++out.unfed;
+            }
+        }
+    }
+}
+
+// The flow a wound's supply delivers at driving pressure ``dp_pa``: each fed stump is the Poiseuille resistance of its
+// centreline path in series with the declared tree beyond the graph, R_beyond = P_ref / Q_ref (d_ref / d)^n (the measured
+// cut flow Q_ref of an artery of calibre d_ref at P_ref, scaled to calibre d), and the wound orifice (E2's kinetic term,
+// R_k = K rho / (2 A^2)). A transection (the opening reaches the lumen) bleeds from every fed stump through its own lumen;
+// a nick is one orifice of its opening fed by the stumps in parallel.
+double Fluid::supplied_flow(const Wound& w, std::size_t index, double dp_pa) const {
+    if (!(dp_pa > 0.) || index >= supply_.size() || supply_[index].paths.empty()) return 0.;
+    const auto sp = scene_->spacing();
+    const double calibre = w.segment >= 0 ? segments_[w.segment].calibreMm : std::min({sp.x, sp.y, sp.z});
+    const double mu = number("bloodViscosityPaS"), rho = number("bloodDensityKgPerM3"), k = number("entranceLossK");
+    const double d = calibre * 1e-3;
+    const double qref = number("supplyReferenceFlowMlPerMin") * 1e-6 / 60.;
+    const double beyond = number("supplyReferencePressureMmHg") * MMHG_PA / qref *
+                          std::pow(number("supplyReferenceCalibreMm") / calibre, number("supplyCalibreExponent"));
+    const double lumen = M_PI * calibre * calibre / 4.;
+    auto series = [&](double rv, double area_mm2) {
+        const double a = area_mm2 * 1e-6, rk = k * rho / (2. * a * a);
+        return 2. * dp_pa / (rv + std::sqrt(rv * rv + 4. * rk * dp_pa)) * 1e9;
+    };
+    auto stump = [&](double path_mm) { return 128. * mu * path_mm * 1e-3 / (M_PI * d * d * d * d) + beyond; };
+    if (w.openingMm2 >= lumen) {
+        double q = 0.;
+        for (double path : supply_[index].paths) q += series(stump(path), lumen);
+        return q;
+    }
+    double conductance = 0.;
+    for (double path : supply_[index].paths) conductance += 1. / stump(path);
+    return series(1. / conductance, w.openingMm2);
+}
+
 void Fluid::bleeding(World& world, double h, bool* changed) {
     if (wounds_.empty()) return;
     const Geometry& geo = *geo_;
@@ -1413,8 +1600,13 @@ void Fluid::bleeding(World& world, double h, bool* changed) {
         w.backPa = rho_b * geo.g * depth * 1e-3 + contact_pa;
         const double calibre = w.segment >= 0 ? segments_[w.segment].calibreMm : std::min({sp.x, sp.y, sp.z});
         const double length = w.segment >= 0 ? segments_[w.segment].lengthMm : calibre;
-        double q = w.sealed ? 0. : pressure_flow(w.vesselPa - w.backPa, mu_b, rho_b, calibre, length, w.openingMm2,
-                                                 number("entranceLossK"));
+        double q = 0.;
+        if (!w.sealed && supplyRevision_ == 1) {
+            if (!supplyValid_) supply(world);
+            q = supplied_flow(w, static_cast<std::size_t>(&w - wounds_.data()), w.vesselPa - w.backPa);
+        } else if (!w.sealed) {
+            q = pressure_flow(w.vesselPa - w.backPa, mu_b, rho_b, calibre, length, w.openingMm2, number("entranceLossK"));
+        }
         if (half > 0.) q *= std::exp2(-w.openedSeconds / half);   // assumed-research clotting, off by default
         w.flowMm3PerS = q;
         if (!(q > 0.)) {

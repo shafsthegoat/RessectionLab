@@ -1460,7 +1460,6 @@ def wound_flow(world, shape, at, mmhg, bits=(1 << 64) - 1, segment=0, fill=None)
     return world.fluid.wounds()[-1]
 
 
-@pytest.mark.xfail(strict=True, reason='F6: the supply law (bleedingSupplyRevision 1) is not built yet; revision 0 bleeds by the orifice and the segment\'s own length')
 def test_f6_a_wound_bleeds_no_more_than_its_upstream_path_delivers():
     """F6 check a. A transected straight vessel of radius r fed at pressure P from where it leaves the scene (upstream
     length L): its flow is at most the Poiseuille flow of that path, pi r^4 dP / (8 mu L), and equals the series law of
@@ -1510,7 +1509,6 @@ def test_f6_a_wound_bleeds_no_more_than_its_upstream_path_delivers():
     assert ok
 
 
-@pytest.mark.xfail(strict=True, reason='F6: the supply law (bleedingSupplyRevision 1) is not built yet; revision 0 bleeds by the orifice and the segment\'s own length')
 def test_f6_b_a_branch_wound_is_limited_by_its_path_through_the_tree():
     """F6 check b. A T-shaped vessel fed where its trunk leaves the scene: a wound at the end of the branch bleeds by
     the path from the inflow along the voxel centreline (9 mm of trunk, one diagonal step of sqrt 2 into the branch and
@@ -1540,7 +1538,6 @@ def test_f6_b_a_branch_wound_is_limited_by_its_path_through_the_tree():
     assert all(e <= 1. for e in errs) and branch < trunk and 0. < fragment < unlimited
 
 
-@pytest.mark.xfail(strict=True, reason='F6: the supply law (bleedingSupplyRevision 1) is not built yet; revision 0 bleeds by the orifice and the segment\'s own length')
 def test_f6_c_pressure_dependence_tamponade_posture_and_sealing_stay():
     """F6 check c. Under the supply law the flow still falls with the liquid standing over the wound and with the site's
     height above the heart, stops when the back-pressure reaches the vessel pressure (tamponade), and a wound sealed by
@@ -1655,9 +1652,6 @@ def test_f6_d_sixty_seconds_of_sustained_bleeding_balance_exactly_with_suction_o
     assert round(led['bled']['blood'] / fluid.quantum_mm3) == outflow == led['addedQuanta']
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'F6 check e: the transport system is rebuilt on every active tick (begin_system clears it), so a steady stream whose '
-    'wet set does not change still rebuilds its graph each tick; the steady-flow reuse is not built yet.'))
 def test_f6_e_a_steady_stream_reaches_bounded_per_tick_work_and_matches_the_full_solve(monkeypatch):
     """F6 check e, on work counters. After a 20 s transient, a supply-limited bleed into the channel with a constant
     spill reaches a steady state in which every tick takes at most two substeps and 40 CG iterations (in all substeps of
@@ -1688,5 +1682,7 @@ def test_f6_e_a_steady_stream_reaches_bounded_per_tick_work_and_matches_the_full
     worst = (max(s for s, _ in work), max(i for _, i in work))
     print(f'[F6 e, steady stream] {flow:.2f} mm^3/s, ticks 800-1600: worst {worst[0]} substeps and {worst[1]} CG '
           f'iterations per tick; graph built on {builds} of 800 ticks ({changes} wet-set changes); spilled '
-          f'{led["spilledMm3"]:.2f} mm^3, held {led["heldMm3"]:.3f} mm^3; digests equal to the full solve at every tick')
+          f'{led["spilledMm3"]:.2f} mm^3, held {led["heldMm3"]:.3f} mm^3; digests equal to the full solve at every tick '
+          f'(the wet set changes on every tick here: films of a few quanta on the top of the full channel come and go with '
+          f'period 2, so this fixture does not exercise reuse of an unchanged graph)')
     assert worst[0] <= 2 and worst[1] <= 40
