@@ -3166,7 +3166,26 @@ export class OperativeSourceScene {
     this.headInk.clear();
     for(const {kind,opening} of this.headWalls.values())this.trimInk(kind,opening);
   }
+  /** The band a native head band replaces, still drawn until the new band's first result. */
+  private retiringBand?: MaterialBandState;
+  private dropRetiringBand() {
+    const mb=this.retiringBand;
+    if(!mb)return;
+    this.retiringBand=undefined;
+    this.displacement?.dispose();
+    this.displacement=undefined;
+    this.corticalMotion=undefined;
+    if (mb.wall) this.removePiece(mb.wall, true);
+    if(mb.tiles)for(const {piece} of mb.tiles.values())this.removePiece(piece,true);
+    mb.wallMaterial?.dispose();
+    if (mb.patch) { mb.patch.removeFromParent(); mb.patch.geometry.dispose(); }
+    const pial = this.pialSource(), index = pial?.geometry.index;
+    if (pial && index && mb.hidden?.length) hidePialTriangles(index, pial.triangles, mb.hidden, new Uint32Array(0));
+    if (mb.tiles || this.cavity.field === mb.drawn?.result.carved) this.cavity.set(null);
+    this.cavityFilms = undefined; this.fluidFloor = undefined; this.lazyFloor = undefined;
+  }
   private dropMaterialBand(keepWorker=false) {
+    this.dropRetiringBand();
     this.clearHeadCuts();
     const mb = this.materialBand!;
     this.displacement?.dispose();
@@ -3218,7 +3237,19 @@ export class OperativeSourceScene {
       const keep=!!(nativeResetBands.has(material)&&prior.nativeFront&&!head&&!prior.head&&!prior.inFlight&&
         prior.owner===owner&&old?.view.nativeWorldV1&&old.material.subSamplesPerAxis===material.subSamplesPerAxis&&
         JSON.stringify(old.view.scene.regions)===JSON.stringify(view.scene.regions));
-      this.dropMaterialBand(keep);
+      // A native cut front gaining head cuts (the first scalp, bone or dura edit) needs a whole new band. Keep the
+      // drawn walls, tiles and pial hiding until that band draws its first result (A11): dropping them first left the
+      // cavity without a wall for the whole rebuild.
+      const handover=!keep&&head&&!prior.head&&!!prior.drawn&&!this.retiringBand&&
+        !!material.nativeCutFront&&!!view.nativeWorldV1&&!!view.episodeDisplay;
+      if(handover){
+        this.retiringBand=prior;
+        prior.backend.dispose();
+        prior.poseWorker?.worker.terminate();
+        this.bandSentAt.clear();
+        this.bandHeld.clear();
+        this.materialBand=undefined;
+      }else this.dropMaterialBand(keep);
       if(keep)this.materialBand={head,backend:prior.backend,owner,seq:prior.seq,inFlight:0,appliedSeq:prior.seq,
         ahead:[],target:null,sentDigest:null,record:prior.record};
     }
@@ -3445,6 +3476,8 @@ export class OperativeSourceScene {
     const sent = timing?.sent, firstSentAt = timing?.firstSentAt;
     const superseded = result.digest !== mb.target!.material.bandDigest;
     const started = performance.now();
+    // Swap in the same task: the retired band's pieces go just before this band's first result is drawn.
+    this.dropRetiringBand();
     if(result.nativeUpdate)mb.pendingNative=undefined;
     mb.result = result;
     mb.resultWallRevision=sent?.wallRevision;
@@ -4737,6 +4770,7 @@ export class OperativeSourceScene {
     });
     for (const material of materials) material.dispose();
     this.releaseRetiredMaterials();
+    this.dropRetiringBand();
     if (this.materialBand) this.dropMaterialBand();
     this.foldWorker?.terminate();
     this.pialAppearance.dispose();

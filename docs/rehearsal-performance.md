@@ -14608,3 +14608,45 @@ in place and uploads only the changed triangles. Its index equals a fresh
 install in the head band test. The frame gate in drilling stays **FAIL**
 until the confirmation runs measure these changes. The image comparison
 is under item 6.
+
+**Stale frames and unexplained inputs (item 4).** The existing stale meter is
+unchanged. `--stages` now adds `staleClasses`. For every metered stale frame it
+compares the drawn wall with the publisher's wall at the drawn pose. That is a
+content revision of the wall family, not the message number.
+
+| Stale frame class | base 1440 | base 1050 | mem 1440 (480 s, item 4 fixes) |
+|---|---:|---:|---:|
+| Coherent older pair: pose, field and wall agree; a newer decoded unit was still building | 634 | 766 | 1239 |
+| Drawn wall older than the wall at the drawn pose | 0 | 0 | 0 |
+| No wall evidence | 32 | 37 | 27 |
+| All metered stale frames | 666 of 11,809 | 803 of 11,716 | 1,266 of 21,949 |
+
+No frame drew a wall older than its pose. A coherent older pair is latency,
+which the two clocks measure. It is not geometry disagreement. Two causes left
+frames without evidence:
+
+- At baseline, a unit sent on a credit between ticks wrote a fresh timing row
+  without the wall it carried. `_Publication` now records it.
+- In the 480 s run, all 27 remaining frames were one held pose in hard impact
+  with no drawn wall at all. The drill's first bone edit switched the band to
+  its head form. The viewer then dropped every drawn wall and tile and restored
+  the pia over the cut until a whole rebuild finished (about 0.3–0.8 s). That
+  matches the black gaps around the opening that S13 and S14 saw while
+  drilling. The old band now stays drawn until the new band's first result,
+  and is retired in the same task. The head band test asserts no drop and a
+  result equal to a fresh scene. The live effect is measured under item 6.
+
+Unexplained inputs by cause:
+
+| Cause | Before | Fix |
+|---|---|---|
+| A release of a placed retractor that the engine withdrew. The hand mesh is hidden once withdrawn | 1 per baseline run | Count the drawn tool leaving the field as its change. This is the evidence a withdrawal already used. 0 in the 480 s run |
+| A move or suction apply with 0.4–700 nm of travel, with or without an engine reason | 1–2 in the worker runs | The publisher gives travel under 1 µm the no-travel reason of an unmoved hand. The meter counts motion only above the 1 µm it can draw, so a stated reason now classifies as no effect by law |
+| A `cancelGoal` dispatched 1 ms before Reset, with no effect row | 1 per run | Open. The trace does not record whether its mailbox receipt arrived, so the stream cannot yet distinguish a refusal from a discard by Reset |
+| A move or steer whose tool tip was off screen the whole time | 0–3 | Not reclassified. Outside-view counting applies only to placement, withdrawal and exchange by design. A card or depth change answers it in A7 |
+| A withdrawal of a tool that was already hidden, with sub-micrometre travel | 1 (480 s) | Open. Nothing visible could change |
+| A powered apply without removal, travel or engine reason | 1 (480 s) | Open. The engine states no reason. The physics side should name one (for example dry cutting) |
+
+The 480 s run had 6 unexplained inputs and 0 lost, against 2 at baseline over
+240 s. Its programme reached more phases. The causes changed: the retractor and
+sub-micrometre classes disappeared, and the open classes remain.

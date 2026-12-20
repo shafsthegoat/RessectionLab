@@ -161,3 +161,14 @@ def test_physical_effect_clock_starts_at_the_input_in_contact_and_at_the_effect_
     assert budget.physical_effect_ms(approach, 'cut, approaching') == 60.0
     assert budget.physical_effect_ms(free, 'tool motion, in view') is None
     assert budget.physical_effect_ms(free, 'tool motion, in contact') == 50.0
+
+
+def test_stale_frames_are_classified_by_the_wall_at_the_drawn_pose():
+    trace = {'latency': {'episodes': [{
+        'native': [{'frames': [{'revision': 10, 'wallRevision': 8}, {'revision': 11, 'wallRevision': 11},
+                               {'revision': 12, 'control': True}]}],
+        'completed': [{'geometryStale': True, 'poseRevision': 10, 'wallRevision': 8},
+                      {'geometryStale': True, 'poseRevision': 11, 'wallRevision': 9},
+                      {'geometryStale': True, 'poseRevision': 12, 'wallRevision': 9},
+                      {'geometryStale': False, 'poseRevision': 11, 'wallRevision': 11}]}]}}
+    assert budget.stale_classes(trace) == {'coherentOlderPair': 1, 'drawnWallOlderThanPose': 1, 'noWallEvidence': 1}

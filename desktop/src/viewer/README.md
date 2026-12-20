@@ -160,6 +160,13 @@ disposed only after the next submitted frame
 then reuse the cached WebGL program instead of compiling it again. The head
 band test compares the in-place index with a fresh install (A11).
 
+A native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
+bone or dura edit beyond the baseline. That needs a whole new band. The band it replaces
+stays drawn, with its walls, tiles and pial hiding, until the new band's first result
+draws. `dropRetiringBand` then removes it in the same task. Dropping it first left the
+cavity without its wall, and the pia closed over the cut, for the whole rebuild (about
+0.3–0.8 s at the first bone contact). A Reset still keeps or drops the band as before.
+
 An attached scalp opens along successive severed skin attachments. A cut
 confined to the galea leaves the surface intact. The exposed banks use the
 source skin and the skin-to-base thickness. Seeking backwards or placing

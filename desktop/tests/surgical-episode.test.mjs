@@ -1351,3 +1351,31 @@ test('a card can fence before the first wall and cannot become a geometry sample
   assert.equal(meter.latencyTrace().completed.length,0);
   assert.equal(meter.latencyTrace().earlyCards.length,2);
 });
+
+test('a release that withdraws a placed tool is shown when the drawn tool leaves the field (A11)',()=>{
+  for(const visibleBefore of [true,false]){
+    const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=sender.sent.length+1;return true;},()=>100);
+    const placed={instrument:'brain_retractor',position:[0,0,1],quaternion:[0,0,0,1],active:false,inserted:true,visible:true};
+    const meter=new EpisodeResponseMeter(sender,{left:placed},'ep');
+    meter.hasInputEffects=true;meter.native=true;
+    const draw=(revision,seq,slot,at)=>{
+      meter.pose({loopId:'ep',quantum:revision,inputSeq:seq,slots:{left:slot},simulatedS:revision/40},at);
+      meter.frame(revision,{episodeId:'ep',at:at+2,poseRevision:revision,fieldRevision:revision,slots:{left:slot},removal:null});
+      meter.fence(revision,at+10);
+    };
+    draw(1,0,{...placed,visible:visibleBefore},50);
+    sender.once({kind:'release',slot:'left'},100);
+    meter.effect({inputSeq:1,revision:2,slot:'left',status:'accepted',operation:'release',movedMm:0,toolStateChanged:true});
+    draw(2,1,{...placed,inserted:false,visible:false,hidden:'hidden mesh'},150);
+    const evidence=meter.summary().commandEvidence[0];
+    assert.equal(evidence.firstVisibleMs,visibleBefore?60:null,'only a tool that was drawn can be seen leaving');
+  }
+});
+
+test('a sub-micrometre move with the engine reason is no effect by law, not an unexplained miss (A11)',()=>{
+  const {meter,effect,draw}=nativeMeter('apply');
+  effect({movedMm:7e-6,noEffectReason:'NO_LIQUID_AT_MOUTH'});
+  draw(1,1,{inserted:true,position:[0,0,7e-6]},{visible:true});
+  const evidence=meter.summary().commandEvidence[0].classificationEvidence;
+  assert.deepEqual(evidence,{classification:'no-effect-by-law',reason:'NO_LIQUID_AT_MOUTH'});
+});

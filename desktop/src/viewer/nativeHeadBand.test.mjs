@@ -332,3 +332,43 @@ test('a re-cut opening updates the sheet index in place and matches a fresh buil
     assert.equal(skin.geometry.index,pristineOf(live,'skin'),'an ended opening restores the original index');
   } finally {live.dispose();fresh.dispose();}
 });
+
+test('a native band that gains head cuts keeps its drawn band until the new band draws, then matches a fresh scene (A11)', async()=>{
+  const {OperativeSourceScene}=await import('./operativeSourceScene.ts');
+  const THREE=await import('three');
+  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const make=()=>{
+    const surfaces=new Map();
+    for(const [name,mesh] of Object.entries(source.sheets)) {
+      const body=name==='skin'?'scalp':name==='dura'?'dura':'bone';
+      const cells=Int32Array.from({length:mesh.positions.length/3},(_,v)=>id(
+        Math.round(mesh.positions[3*v]),Math.round(mesh.positions[3*v+1]),Math.round(mesh.positions[3*v+2])));
+      surfaces.set(name,{...mesh,name,body,cells,ownerCells:cells,layers:[regions[body==='scalp'?0:body==='bone'?2:4].name]});
+    }
+    const scene=new OperativeSourceScene({surfaces,grid:{shape,affine},outlines:{},tracts:[]},regions,base.outward,()=>new THREE.MeshStandardMaterial());
+    scene.setOwner(labels,regions);
+    return scene;
+  };
+  const view=(stateId,band,baseline=[])=>({stateId,scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[],nativeWorldV1:{},
+    episodeDisplay:{episodeId:'test',revision:1,fieldRevisions:{materialBoundaryV1:1}},
+    materialBoundaryV1:{wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,nativeCutFront:1,
+      schema:'resectionlab.material-boundary-view.v1',materialBoundary:'pia-clipped-v1',bandMm:2,bandDigest:stateId,rows:band,nativeBaselineRemoved:baseline}});
+  const live=make(),fresh=make();
+  const drawn=scene=>{
+    const names=[];scene.group.traverse(o=>{if(/^source-native|cavity|wall/.test(o.name))names.push(o.name);});
+    return {names:names.sort(),indices:['skin','skullOuter','skullInner','dura'].map(n=>Array.from(scene.group.getObjectByName('source-surface:'+n)?.geometry.index?.array??[]))};
+  };
+  try {
+    live.update(view('plain',rows,rows.map(r=>r[0])));
+    assert.equal(live.materialBand?.head,false,'no head edit yet');
+    const backend=live.materialBand.backend,drop=live.dropMaterialBand.bind(live);
+    let dropped=0;live.dropMaterialBand=(...a)=>{dropped++;return drop(...a);};
+    live.update(view('head',rows));
+    assert.equal(dropped,0,'handed over, never dropped first');
+    fresh.update(view('head',rows));
+    assert.equal(live.materialBand.head,true);
+    assert.notEqual(live.materialBand.backend,backend,'a whole new band');
+    assert.equal(live.retiringBand,undefined,'the drawn band is retired once the new band drew');
+    assert.deepEqual(drawn(live),drawn(fresh));
+  } finally {live.dispose();fresh.dispose();}
+});

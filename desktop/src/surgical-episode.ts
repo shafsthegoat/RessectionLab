@@ -354,7 +354,8 @@ export function decodeEpisodeInputEffects(message:Record<string,unknown>):Episod
   });
 }
 const cutsMaterial=(effect:EpisodeInputEffect)=>!!(effect.removedSubSamples||effect.removedCells);
-const movesTool=(effect:EpisodeInputEffect)=>!!(effect.movedMm||effect.rotated);
+// Travel the frame meter can draw (`translated` below uses the same 1 µm); a smaller move is no visible effect.
+const movesTool=(effect:EpisodeInputEffect)=>(effect.movedMm??0)>.001||!!effect.rotated;
 const physicalEffect=(effect:EpisodeInputEffect)=>cutsMaterial(effect)||movesTool(effect)||
   !!(effect.toolStateChanged||effect.materialChanged||(effect.liquidChanged??effect.aspiratedMm3));
 type PhysicalEffect='move'|'instrument'|'removal'|'liquid';
@@ -583,6 +584,8 @@ export class EpisodeResponseMeter {
               const prior=i>0?fenced[i-1].slots?.[slot]:undefined;
               if(!seen(hand)&&!(seen(prior)&&!!prior&&(toolMoved(prior,hand)||prior.instrument!==hand.instrument||prior.inserted!==hand.inserted||prior.active!==hand.active)))return false;
               if(kind==='withdraw')return !hand.inserted&&before.inserted||toolMoved(hand,before);
+              // A release that withdraws a placed tool: the drawn tool leaving the field is its change.
+              if(kind==='release'&&!hand.inserted&&before.inserted)return true;
               if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
               if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
               if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
@@ -616,7 +619,8 @@ export class EpisodeResponseMeter {
               return false;
             }
             const visibleBefore=beforeFrame?.slots?.[slot]?.visible;
-            if(kind==='withdraw'&&!hand.inserted&&before.inserted&&(this.native?visibleBefore===true:visibleBefore!==false))return true;
+            // A release that withdraws a placed tool shows the same change: the drawn tool leaves the field.
+            if((kind==='withdraw'||kind==='release')&&!hand.inserted&&before.inserted&&(this.native?visibleBefore===true:visibleBefore!==false))return true;
             if(this.native?hand.visible!==true:hand.visible===false){
               miss=hand.hidden??'hand not visible';
               if(this.native&&hand.hidden==='tip off screen'&&!outsideView&&(kind==='place'?hand.inserted&&(!before.inserted||toolMoved(hand,before)):

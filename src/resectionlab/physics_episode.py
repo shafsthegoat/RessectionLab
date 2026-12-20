@@ -915,6 +915,8 @@ class NativeEpisodeRunner:
 class _Publication:
     """The publisher thread's state: what it has sent, its acknowledgements and the terminal figures."""
 
+    DRAWN_TRAVEL_MM = 1e-3   # the desktop meter's smallest drawn translation (surgical-episode.ts `translated`)
+
     def __init__(self, owner, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate, scene=None,
                  hands=None):
         self.owner, self.engine, self.runner = owner, engine, runner
@@ -1130,7 +1132,9 @@ class _Publication:
             # A rate event may already have drained the original blocked
             # row. Keep its publication timestamps in the next batch.
             if self.owner._measure_latency and not self.timings:
-                self.timings.append({'revision': revision, 'control': frame['control'], 'creditRetry': True})
+                # The wall it carries, so the frame meter can compare the drawn wall at this pose.
+                self.timings.append({'revision': revision, 'control': frame['control'], 'creditRetry': True,
+                                     'wallRevision': self.publisher.current.get(stream.WALL, (0,))[0]})
         if not retry and self.owner._measure_latency and self.timings:
             self.timings[-1].update(waitingForAck=occupied >= self.unit_window,
                                     wallRevision=self.publisher.current.get(stream.WALL, (0,))[0])
@@ -1302,12 +1306,13 @@ class _Publication:
                 row['contactStop'] = code          # the hand's force cap held the tool: it moved less than asked
             elif code:
                 row['noEffectReason'] = code
-            if outcome['operation'] == 'move' and not row['movedMm'] and previous and revision is not None:
+            # Travel under DRAWN_TRAVEL_MM cannot be drawn: it keeps the no-travel reason of an unmoved hand (A11).
+            if outcome['operation'] == 'move' and row['movedMm'] < self.DRAWN_TRAVEL_MM and previous and revision is not None:
                 before = next((h for h in previous['hands'] if h['slot'] == hand['slot']), None)
                 if before and before['instrument'] == hand['instrument']:
                     if before['quaternion'] != hand['quaternion']:
                         row['rotated'] = True
-                    elif before['position'] == hand['position'] and status in ('accepted', 'partial'):
+                    elif sum((a - b) ** 2 for a, b in zip(before['position'], hand['position'])) < self.DRAWN_TRAVEL_MM ** 2 and status in ('accepted', 'partial'):
                         row['noEffectReason'] = code or ('CONTACT_NO_TRAVEL' if hand.get('contact') else 'NO_POSE_CHANGE')
             effects.append(row)
         for event in frame['goalEvents']:

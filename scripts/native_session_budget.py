@@ -320,6 +320,24 @@ def stage_table(rows, commands):
         for cls, group in groups.items()}
 
 
+def stale_classes(trace):
+    """What each metered stale frame drew, beside the meter (A11). The publisher's wall at the drawn POSE is the
+    wall the engine had for that tick: a frame whose drawn wall equals it drew a coherent older pair while a newer
+    decoded unit was building; an older drawn wall is a disagreement; a missing reading is named as such."""
+    out = {'coherentOlderPair': 0, 'drawnWallOlderThanPose': 0, 'noWallEvidence': 0}
+    for episode in trace.get('latency', {}).get('episodes', []):
+        batches = [b for b in (episode.get('native') or []) + [episode.get('tail')] if b]
+        walls = {f['revision']: f.get('wallRevision') for b in batches for f in b.get('frames', []) if not f.get('control')}
+        for frame in episode.get('completed') or []:
+            if not frame.get('geometryStale'):
+                continue
+            wanted, drawn = walls.get(frame.get('poseRevision')), frame.get('wallRevision')
+            key = ('noWallEvidence' if wanted is None or drawn is None else
+                   'drawnWallOlderThanPose' if wanted > drawn else 'coherentOlderPair')
+            out[key] += 1
+    return out
+
+
 PHYSICAL_EFFECTS = frozenset({'removal', 'liquid'})
 PHYSICAL_CLASSES = frozenset({'tool motion, in contact', 'grip'})
 
@@ -373,6 +391,7 @@ def main():
         if args.stages:
             for result, path in zip(results, args.directories):
                 result['stages'] = stages(path, summarizer)
+                result['stages']['staleClasses'] = stale_classes(json.loads((path / 'session-trace.json').read_text()))
         print(json.dumps(results, indent=2, allow_nan=False))
     except (OSError, KeyError, ValueError) as exc:
         parser.error(str(exc))

@@ -1250,3 +1250,21 @@ def test_install_credit_between_ticks_releases_only_the_current_complete_sample(
     pub._mail(acks_only=new_sample_ready)
     assert sent == ([] if new_sample_ready else [(6, 5, True)])
     assert not pub.outstanding
+
+
+def test_credit_retry_timing_row_names_the_wall_it_sends():
+    """A unit sent on a credit between ticks carries the newest wall; its fresh timing row must name it (A11)."""
+    from resectionlab import surgical_state_stream as stream
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(_measure_latency=True, episode_id='e')
+    pub.timings, pub.outstanding, pub.unit_window, pub.occupancy = [], set(), 1, [0, 0]
+    pub.envelope_bytes, pub.window = 0, {'bytes': 0}
+    pub.publisher = SimpleNamespace(coalesced_frames=1, current={stream.WALL: (41, b'')}, ack=lambda revision: True)
+    pub._pose = lambda frame, applied, skipped: b'p' * 8
+    pub._send_fields = lambda revision, bundled=False: b'f' * 8
+    sent = []
+    pub.emit_binary = lambda kind, data: sent.append(kind)
+    pub._unit(dict(revision=44, control=False), 7, retry=True)
+    assert sent == [stream.UNIT]
+    assert pub.timings[-1]['creditRetry'] and pub.timings[-1]['wallRevision'] == 41
+    assert pub.timings[-1]['unitBytes'] > 0
