@@ -1433,13 +1433,13 @@ def beyond(calibre_mm, numbers=SUPPLY):
 SUPPLY_SHAPE = (30, 9, 12)
 
 
-def supply_world(segments, *, numbers=None, kind=1, calibre=.5, gravity=(0., 0., -G), tools=(), hand=None):
+def supply_world(segments, *, numbers=None, kind=1, calibre=.5, gravity=(0., 0., -G), tools=(), hand=None,
+                 shape=SUPPLY_SHAPE):
     """Tissue (label 1) under an open cavity from z = 7.5 mm; vessel rows (label 2) at z = 7 mm under its floor. Each
     entry of ``segments`` is a list of (i, j, k) cells of one segment. A vessel cell on the face of the grid is where
     the vessel leaves the scene: its supply comes from beyond the graph there."""
-    shape = SUPPLY_SHAPE
     labels = np.ones(shape, np.uint16)
-    labels[1:29, 1:8, 8:12] = 0
+    labels[1:shape[0] - 1, 1:shape[1] - 1, 8:12] = 0
     rows = []
     for n, cells in enumerate(segments):
         for v in cells:
@@ -1866,3 +1866,119 @@ def test_f6e_a_sealed_wound_leaves_the_network():
     w = f.wounds()[0]
     print(f'[F6e f] sealed: {w["sealed"]}, flow {w["flowMm3PerS"]:.4f} mm^3/s, bled {bled:.4f} then {f.ledger()["bled"]["blood"]:.4f}')
     assert w['sealed'] and w['flowMm3PerS'] == 0. and f.ledger()['bled']['blood'] == bled
+
+
+# F6f: the supply network of bleedingSupplyRevision 2 is kept between updates (a label field per segment and per nick,
+# repaired outward from the cells a change removes) instead of rebuilt; the full rebuild stays selectable as the reference
+# path ``fluid-supply-rebuild``. ``supplyVisits`` counts the cells the update settles or tests in a tick.
+F6F_TUBE = [(j, k) for j in (3, 4, 5) for k in (5, 6, 7)]   # a 3 x 3 mm vessel along i, fed at both faces
+
+
+def f6f_paths(monkeypatch, reference):
+    base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p != 'fluid-supply-rebuild']
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base + (['fluid-supply-rebuild'] if reference else [])))
+
+
+def f6f_grow(length, bits, calibre, monkeypatch, cells=12):
+    """A cut drawn along the vessel's top row one cell per tick from 6 mm; the incremental and the full-rebuild worlds
+    side by side. One wound throughout (woundJoinMm declared long enough)."""
+    worlds = []
+    for reference in (True, False):
+        f6f_paths(monkeypatch, reference)
+        tube = [(i, j, k) for i in range(length) for j, k in F6F_TUBE]
+        world, shape = supply_world([tube], numbers=dict(SUPPLY2, woundJoinMm=100.), calibre=calibre, shape=(length, 9, 12))
+        world.fluid.set_vessel_pressure(0, 70.)
+        world.fluid.set_substeps(1)
+        worlds.append(world)
+    ref, fast = worlds
+    visits, rebuild = [], []
+    for i in range(6, 6 + cells):
+        for w in worlds:
+            w.external_cut([cell_of(shape, i, 4, 7)], [bits])
+            w.tick()
+        flows = [[(x['flowMm3PerS'], x['flowLowMm3PerS'], x['flowHighMm3PerS']) for x in w.fluid.wounds()] for w in worlds]
+        assert fast.digest() == ref.digest() and flows[0] == flows[1], f'tick {i - 6}: the incremental update diverged'
+        visits.append(fast.fluid.timing()['supplyVisits'])
+        rebuild.append(ref.fluid.timing()['supplyVisits'])
+    assert len(fast.fluid.wounds()) == 1 and fast.fluid.wounds()[0]['flowMm3PerS'] > 0.
+    return visits, rebuild
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'F6f: the supply network is rebuilt for the whole segment whenever a wound gains a cell; there is no supplyVisits '
+    'counter and no fluid-supply-rebuild reference path.'))
+def test_f6f_a_cut_growing_along_a_vessel_repairs_its_supply_locally_and_equals_the_full_rebuild(monkeypatch):
+    """F6f check a, on work counters and equality. A nick (one sub-sample per cell, calibre 3 mm: it stays a nick) and a
+    transection (whole cells, calibre 0.5 mm: transected from its first cell) grow along a vessel fed at both faces, 40
+    and 80 mm long. At every tick the flows (declared, low, high) and the world digest equal the full rebuild's exactly.
+    Bound: after the wound's first cell, the update visits at most 4 cells per added wound cell, the same count at both
+    lengths. The first cell relabels the row behind it up to where the far inlet is nearer (once per wound; it depends on
+    the length), at most the segment's cells. The full rebuild visits every reachable cell of the segment per wound."""
+    rows = []
+    for name, bits, calibre in (('nick', 1 << 63, 3.), ('transection', (1 << 64) - 1, .5)):
+        got = {length: f6f_grow(length, bits, calibre, monkeypatch) for length in (40, 80)}
+        for length, (visits, rebuild) in got.items():
+            print(f'[F6f a] {name}, {length} mm vessel ({9 * length} cells): visits per tick {visits}; full rebuild {rebuild}')
+            rows.append((name, length, visits, rebuild))
+        assert got[40][0][1:] == got[80][0][1:], f'{name}: the work after the first cell depends on the vessel length'
+    for name, length, visits, rebuild in rows:
+        assert max(visits[1:]) <= 4 and visits[0] <= 9 * length
+        assert min(rebuild) >= 9 * length - 12
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'F6f: the supply network is rebuilt for the whole segment whenever a wound gains a cell; there is no supplyVisits '
+    'counter and no fluid-supply-rebuild reference path.'))
+def test_f6f_a_cut_growing_on_the_largest_real_vessel_stays_local_and_equals_the_full_rebuild(monkeypatch):
+    """F6f check b, on the PTNT_9458 start (skipped without it). On its largest vessel segment (vessel-angiography-6,
+    12,295 cells, calibre at the 1 mm floor) a cut grows by one whole cell per tick for 30 ticks outward from the
+    segment's first cell (on the scene face), as in the cost measurement (29.0 ms mean, 47.1 ms max per tick before
+    F6f; four wounds, each transected from its first cell). At every tick the flows and the digest equal the full
+    rebuild's exactly, and the update visits at most 256 cells per added cell (2 % of the segment; the full rebuild
+    visits all 12,295 per wound)."""
+    from sandbox_start import SANDBOX_START
+    from resectionlab.physics_episode import _edited_start
+    if not Path(SANDBOX_START).exists():
+        pytest.skip(f'local Sandbox start absent: {SANDBOX_START}')
+    import tempfile
+    from resectionlab.desktop_bridge import BridgeSession, _Request
+    session = BridgeSession(Path(tempfile.mkdtemp()))
+    try:
+        ident = session.execute('loadCase', {'path': str(Path(SANDBOX_START).resolve())}, _Request('t'),
+                                lambda *a, **k: None)['caseHash']
+        session.execute('surgicalRehearsal', {'caseHash': ident, 'command': 'resumeSavedState',
+                                              'practiceHistory': 'selected'}, _Request('t'), lambda *a, **k: None)
+        engine = session.surgical_sessions[ident][1].fork()
+    finally:
+        session.close()
+    segments = physics_world.fluid_input(engine)['segments']
+    big = max(segments, key=lambda s: len(s['cells']))
+    cells = np.asarray(big['cells'])
+    assert len(cells) == 12295
+    shape = engine.scene.labels.shape
+    ijk = np.stack([cells // (shape[1] * shape[2]), (cells // shape[2]) % shape[1], cells % shape[2]], -1)
+    order = cells[np.argsort(np.linalg.norm(ijk - ijk[0], axis=1), kind='stable')[:30]]
+    scene = physics_world.scene_from_engine(engine)
+    hands = physics_world.hands_from_engine(engine)
+    baseline, _ = _edited_start(native, scene, hands, 40., physics_world.moved_body_cells(engine))
+    runner = native.Runner(scene, hands, 40., False, baseline, False)
+    settled = runner.baseline()
+    del runner
+    worlds = []
+    for reference in (True, False):
+        f6f_paths(monkeypatch, reference)
+        world = native.World(scene, hands, 40.)
+        world.restore(settled)
+        worlds.append(world)
+    ref, fast = worlds
+    visits, rebuild = [], []
+    for k, cell in enumerate(order):
+        for w in worlds:
+            w.external_cut([int(cell)], [(1 << 64) - 1])
+            w.tick()
+        flows = [[(x['flowMm3PerS'], x['flowLowMm3PerS'], x['flowHighMm3PerS']) for x in w.fluid.wounds()] for w in worlds]
+        assert fast.digest() == ref.digest() and flows[0] == flows[1], f'tick {k}: the incremental update diverged'
+        visits.append(fast.fluid.timing()['supplyVisits'])
+        rebuild.append(ref.fluid.timing()['supplyVisits'])
+    print(f'[F6f b] vessel-angiography-6, {len(fast.fluid.wounds())} wounds: visits per tick {visits}; full rebuild {rebuild}')
+    assert max(visits) <= 256
