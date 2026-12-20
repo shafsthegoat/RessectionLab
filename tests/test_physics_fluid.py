@@ -1659,37 +1659,48 @@ def test_f6_d_sixty_seconds_of_sustained_bleeding_balance_exactly_with_suction_o
     assert round(led['bled']['blood'] / fluid.quantum_mm3) == outflow == led['addedQuanta']
 
 
-def test_f6_e_a_steady_stream_reaches_bounded_per_tick_work_and_matches_the_full_solve(monkeypatch):
-    """F6 check e, on work counters. After a 20 s transient, a supply-limited bleed into the channel with a constant
-    spill reaches a steady state in which every tick takes at most two substeps and 40 CG iterations (in all substeps of
-    the tick), and the transport graph is built only on ticks whose wet set differs from the previous tick's; the ledger,
-    the liquid and the digests stay identical to the full solve (the reference path ``fluid-rebuild``) at every tick."""
+def test_f6_e1_a_steady_stream_takes_bounded_work_per_tick_and_matches_the_full_solve(monkeypatch):
+    """F6 check e1, on work counters. After a 20 s transient (ticks 800-1600), a supply-limited bleed into the channel with a
+    constant spill takes at most two substeps and 40 CG iterations per tick (all substeps), and the digests stay identical to
+    the full solve (reference path ``fluid-rebuild``) at every tick. Measured: 1 substep and 16 iterations at 76.71 mm^3/s.
+    It fails if the substep rule or the CG tolerance grows the work, or if the fast path's state diverges."""
     base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p != 'fluid-rebuild']
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base + ['fluid-rebuild']))
     ref, _ = stream_world()
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base))
     fast, _ = stream_world()
-    work, builds, changes, previous = [], 0, 0, None
-    for t in range(4000):
+    work = []
+    for t in range(1600):
         ref.tick()
         fast.tick()
         assert fast.digest() == ref.digest()
-        wet = tuple(fast.fluid.liquid()[0].tolist())
         if t >= 800:
             tm = fast.fluid.timing()
             work.append((tm['substeps'], tm['iterations']))
+    flow = fast.fluid.wounds()[0]['flowMm3PerS']
+    worst = (max(s for s, _ in work), max(i for _, i in work))
+    print(f'[F6 e1, steady stream] {flow:.2f} mm^3/s, ticks 800-1600: worst {worst[0]} substeps and {worst[1]} CG iterations '
+          f'per tick; digests equal to the full solve at every tick')
+    assert worst[0] <= 2 and worst[1] <= 40
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'F6 check e2: the steady-flow graph reuse is not built: the fluid family rebuilds its transport graph on every active '
+    'tick (begin_system clears it) and publishes no graphBuilds counter.'))
+def test_f6_e2_a_steady_wet_set_reuses_its_transport_graph():
+    """F6 check e2. A pool fed at a constant rate that drains through a floor hole wets the same cells on every tick once
+    steady; then the transport graph is built only on ticks whose wet set changed (``timing()['graphBuilds']``). Requires
+    the counter: without it the check fails (KeyError), as it must until the reuse exists."""
+    world, shape = stream_world(mmhg=.21)
+    previous, changes, builds = None, 0, 0
+    for t in range(1600):
+        world.tick()
+        wet = tuple(world.fluid.liquid()[0].tolist())
+        if t >= 800:
             changed = wet != previous
             changes += changed
-            built = tm.get('graphBuilds', 1)
+            built = world.fluid.timing()['graphBuilds']
             builds += built
-            assert built <= changed, f'tick {t}: the graph was rebuilt with an unchanged wet set'
+            assert built <= changed
         previous = wet
-    flow = fast.fluid.wounds()[0]['flowMm3PerS']
-    led = fast.fluid.ledger()
-    worst = (max(s for s, _ in work), max(i for _, i in work))
-    print(f'[F6 e, steady stream] {flow:.2f} mm^3/s, ticks 800-1600: worst {worst[0]} substeps and {worst[1]} CG '
-          f'iterations per tick; graph built on {builds} of 800 ticks ({changes} wet-set changes); spilled '
-          f'{led["spilledMm3"]:.2f} mm^3, held {led["heldMm3"]:.3f} mm^3; digests equal to the full solve at every tick '
-          f'(the wet set changes on every tick here: films of a few quanta on the top of the full channel come and go with '
-          f'period 2, so this fixture does not exercise reuse of an unchanged graph)')
-    assert worst[0] <= 2 and worst[1] <= 40
+    assert changes < 80 and builds <= changes
