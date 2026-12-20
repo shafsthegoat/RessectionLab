@@ -15014,6 +15014,39 @@ Revision 0 reproduces D1's flows to the 0.1 mm³/s. D1's wounds are reproduced b
 its `proto.log` as a 2 mm bore, because at `1007b042` D1's drive stops at the bone and opens no vessel on either
 revision. Load 5–10 (one-minute average).
 
+Six workers give the same digests and counters as four (the fluid family is single-threaded). Fluid p50 / p95 in ms,
+steady ticks, one-minute load 5.4–6.3:
+
+| Workload | Revision 0, 6 workers | Revision 1, 4 workers | Revision 1, 6 workers |
+| --- | ---: | ---: | ---: |
+| S13's arterial cells | 17.09 / 18.36 | 0.065 / 0.066 | 0.069 / 0.074 |
+| D1's two wounds | 27.59 / 29.52 | 0.425 / 0.510 | 0.406 / 0.433 |
+
+The flow each class delivers at the PTNT_9458 registered site, from transecting the nearest cell of the nearest
+segment of the class: arterial `artery-1` (1,584 cells, leaves the grid, nearest cell 83.8 mm away) 74.1 mm³/s; the
+nearest vein `vein-3` (3.2 mm away) 0, because the site is 260 mm above the heart and the venous pressure there is
+−10.3 mmHg (air entry not modelled); an UNKNOWN fragment `vessel-angiography-380` 77.5 mm³/s at the arterial pressure.
+
+**The cost of a stream that does not change (item 3).** The target was a sustained bleed with spill at most 3 ms p95 in
+the fluid family with four and six workers, and D1's reproduction inside the 25 ms tick. The supply law meets it
+without a new solver path, so no exactness risk was taken. The candidates were measured in the brief's order:
+
+- Building the graph only when the wet set changes: S13's wet set was constant on 400 of 400 steady ticks, but the
+  graph costs 0.02 of 0.065 ms. D1's stream changed its wet set on every tick, so the graph would be rebuilt anyway.
+  Not built.
+- Warm start: the heads of the last moving substep are already the next solve's start (state).
+- Substeps from the front speed: the steady streams take two substeps under CFL 1. A coarser rule failed the drain gate in
+  F3.
+- Explicit routing of an established stream: not needed at these flows.
+
+**Clotting and tamponade (item 4).** A wound left alone bleeds until it is sealed, tamponaded or the world is reset;
+`clotHalfTimeS` stays 0. The bleeding-time literature found does not give a clotting time for a cut vessel of 0.5–2 mm.
+Rodgers and Levin's review of 1,083 studies ([Semin Thromb Hemost 1990](https://pubmed.ncbi.nlm.nih.gov/2406907/),
+abstract) found the standardized skin bleeding time no better than a non-informative test at predicting surgical
+bleeding. Tamponade by back-pressure is therefore the only spontaneous stop. It is declared physics: the liquid over
+the wound, a pressing tool or a clamp. At 69.7 mmHg it needs about 900 mm of blood, so an arterial wound in the open
+field does not stop by itself.
+
 A 200 s session after these changes (alloc3) gave, per site, before → after
 in MiB/min: the wet-floor tile reader 1,237 → 6, protection 973 → 1.4,
 `poseVertex` 483 → 67, the probe box test 435 → 7, `pose` 219 → 1.4 and
