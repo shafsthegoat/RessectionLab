@@ -503,6 +503,12 @@ selects the earlier independent sampling for differential runs.
 
 ## Goal kinds and the order of input
 
+Native `letGo` is a between-ticks hand command, distinct from releasing a
+grip. It transfers the tool to Rigid, empties the slot and interrupts a
+sampled motion. The first and last actual centres and orientations of the
+last tick determine release velocity. Placement starts at rest. An empty
+hand can exchange, and a second release reports `EMPTY_HAND`.
+
 `setGoal` takes the kinds of `surgical_episode_loop.GOAL_KINDS`: `place`, `move`, `steer`, `apply`, `hold`, `grasp`,
 `release`, `withdraw`, `activate`, `deactivate`, `exchange` and `extract` (December 13: `grasp` and `extract` added).
 

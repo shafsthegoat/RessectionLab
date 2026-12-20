@@ -69,6 +69,7 @@ public:
     const Grip& hand(int slot) const { return grips_.at(slot); }
     std::string extract(World&, int slot, Outcome&);
     const auto& extracted() const { return extracted_; }
+    void let_go(World&, int slot);
     void exchanged(World&, int slot);
     void prepare_contact(World&, double dt);
     const auto& placed() const { return placed_; }

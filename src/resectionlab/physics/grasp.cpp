@@ -176,7 +176,32 @@ std::string Grasp::close(World& world, int slot, double previous) {
         g.points.push_back({s.cell, s.sub, s.region, x});
     };
     for (const auto& [id, body] : rigid.bodies()) {
-        if (body.cells.empty() || norm(body.pose.position-centre) > body.radius+reach) continue;
+        if (norm(body.pose.position-centre) > body.radius+reach) continue;
+        if (!body.instrument.empty()) {
+            // A released assembly has no grid cells. Intersect the jaw sweep with
+            // each cylindrical shank, including the two spherical end caps.
+            if (body.motion != Motion::Dynamic) continue;
+            const Vec3 line = rotate(pose.quaternion, axis);
+            for (const auto& part : body.parts) {
+                const auto& c = part.capsule;
+                const Vec3 a = global(body.pose, c.a), d = global(body.pose, c.b)-a;
+                const Vec3 p = a + (any_nonzero(d) ? std::clamp(dot(centre-a,d)/dot(d,d), 0., 1.) : 0.)*d;
+                const Vec3 delta = p-centre;
+                const double offset = dot(line,delta);
+                if (norm(delta-line*offset) > radius+c.radius || std::abs(offset) > c.radius ||
+                    c.radius+std::abs(offset) > half || aperture > 2*c.radius) continue;
+                g.body = id;
+                g.material = "instrument";
+                g.thickness = 2*c.radius;
+                g.friction = body.friction;
+                g.relative = {local(pose, body.pose.position), qmul(inverse(unit(pose.quaternion)), body.pose.quaternion)};
+                rigid.set_gripped(id, true);
+                grips_[slot] = std::move(g);
+                return {};
+            }
+            continue;
+        }
+        if (body.cells.empty()) continue;
         const auto origin = body_origin(body, grid);
         for (const auto& [cell, bits] : body.cells)
             for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((bits >> sub) & 1 && grid.occupied(cell, sub)) {
@@ -274,6 +299,15 @@ bool Grasp::pick_up(World& world, int slot) {
     return false;
 }
 
+void Grasp::let_go(World& world, int slot) {
+    release(world, slot, {}, "INSTRUMENT_RELEASED");
+    for (auto it = placed_.begin(); it != placed_.end(); ++it) if (it->attached && it->owner == slot) {
+        world.pending().holdEnds.push_back({slot_name(slot), "placed", it->instrument, "INSTRUMENT_RELEASED"});
+        placed_.erase(it);
+        break;
+    }
+}
+
 // Exchange runs between ticks, including when the runner next publishes a paused control frame.
 void Grasp::exchanged(World& world, int slot) {
     auto& h = world.hands().hand[slot];
@@ -357,6 +391,7 @@ std::string Grasp::extract(World& world, int slot, Outcome& outcome) {
     if (g.body) {
         if (!rigid.bodies().count(g.body) || rigid.linked(g.body)) return "STILL_ATTACHED";
         const auto& b = rigid.body(g.body);
+        if (!b.instrument.empty()) return "RELEASE_INSTRUMENT_WITH_JAWS";
         edits = b.cells;
         for (const auto& part : b.parts) {
             const auto& box = part.box;
@@ -864,7 +899,7 @@ void Grasp::load(Reader& r, std::uint32_t v) {
         g.strain = r.f64(); g.tearLimit = r.f64();
         g.body = r.u32(); g.relative = {r.vec3(), r.quat()};
         g.points.resize(r.count(44));
-        if (g.holding() != !g.points.empty() || (g.holding() && !scene_.instrument(g.instrument)) ||
+        if (g.holding() != (!g.points.empty() || g.body != 0) || (g.holding() && !scene_.instrument(g.instrument)) ||
             (g.holding() && g.kind != "jaw" && g.kind != "suction"))
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grip");
         for (auto& p : g.points) {

@@ -751,3 +751,94 @@ def test_p3b_persistence():
     r.post(dict(command='reset'))
     r.step(1)
     assert r.snapshot() == r.baseline()
+
+
+def test_pick_up_released_shank_and_restore_while_carrying_it():
+    from test_physics_contact import place, move
+    from test_physics_grasp import goal
+    w, _, _ = _drop_world(tool=_probe(radius=.4))
+    key, _ = _let_go(w)
+    goal(w, 'exchange', 'left', instrument='pair')
+    place(w, 'left', [5, 5, 104])
+    w.tick()
+    goal(w, 'grasp', 'left')
+    assert w.grasp.hand('left')['body'] == key
+    move(w, 'left', [5, 5, 108])
+    saved = w.snapshot()
+    for _ in range(12):
+        w.tick()
+    end = w.digest()
+    assert w.rigid.state(key)['position'][2] == pytest.approx(108.)
+    w.restore(saved)
+    for _ in range(12):
+        w.tick()
+    assert w.digest() == end
+    goal(w, 'release', 'left')
+    assert key in w.rigid.instruments()
+
+
+def test_released_tool_still_excludes_liquid():
+    from test_physics_fluid import displacement_pool, lower_capsule, cell_of
+    w = displacement_pool()
+    lower_capsule(w, 6.)
+    cell = cell_of((12, 12, 18), 5, 5, 8)
+    capacity = w.fluid.capacity(w, cell)
+    w.set_goal(dict(kind='letGo', slot='left'))
+    w.tick()
+    assert w.rigid.instruments() and w.fluid.ledger()['residualQuanta'] == 0
+    assert w.fluid.capacity(w, cell) == capacity < 1.
+
+
+def test_release_at_a_stop_uses_blocked_pose_and_empty_hand_can_rearm():
+    from test_physics_contact import move, place
+    from test_physics_grasp import goal
+    w, _, _ = _drop_world([5, 5, 3], floor=True)
+    w.tick()
+    move(w, 'right', [5, 5, 0], speed=15.)
+    for _ in range(5):
+        w.tick()
+    p = w.contact.hand('right')
+    w.tick()
+    assert w.contact.hand('right')['stiff'] and np.linalg.norm(p['offsetMm']) > 0
+    key, s = _let_go(w)
+    assert np.linalg.norm(s['velocity']) < 1e-6
+    assert goal(w, 'letGo')['outcomes'][-1]['reasonCode'] == 'EMPTY_HAND'
+    assert goal(w, 'exchange', instrument='probe')['outcomes'][0]['status'] == 'accepted'
+    place(w, 'right', [5, 5, 80])
+    w.tick()
+    w.set_goal(dict(kind='letGo', slot='right'))
+    ids = set(w.rigid.instruments())
+    assert key in ids and len(ids) == 2
+    assert not np.any(w.rigid.state(next(iter(ids-{key})))['velocity'])
+
+
+def test_released_two_part_mass_uses_full_parallel_axis_tensor():
+    tool = _probe()
+    p, = tool['toolShape']['parts']
+    tool['toolShape']['parts'].append(dict(p, a0=[2., 1., -7.], b0=[2., 1., 1.]))
+    w, _, _ = _drop_world(tool=tool)
+    _, body = _let_go(w)
+    c, h = np.pi*8*8e-6, 4*np.pi/3*8e-6
+    m = c+h
+    d = np.array([1., .5, .5])
+    I = c*(3+64)/12 + h*(.4-(3/8)**2+(4+3/8)**2)
+    tensor = np.diag([I, I, .5*c+.4*h])+m*(d@d*np.eye(3)-np.outer(d, d))
+    np.testing.assert_allclose(body['inertia'], 2*tensor, rtol=1e-9)
+    np.testing.assert_allclose(body['position'], [6., 4.5, 103.5], rtol=1e-9)
+
+
+def test_let_go_queued_with_the_pointer_move_samples_its_actual_step():
+    from test_physics_contact import move
+    w, _, _ = _drop_world()
+    w.tick()
+    move(w, 'right', [8., 5., 100.], speed=10.)
+    w.set_goal(dict(kind='letGo', slot='right'))
+    w.tick()
+    saved = w.snapshot()
+    w.tick()
+    key, = w.rigid.instruments()
+    assert w.rigid.state(key)['velocity'][0] == pytest.approx(10.)
+    after = w.digest()
+    w.restore(saved)
+    w.tick()
+    assert w.digest() == after

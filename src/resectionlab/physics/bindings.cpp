@@ -1027,7 +1027,21 @@ PYBIND11_MODULE(_physics_cpp, m) {
     {
         using Triple = std::array<double, 3>;
         const auto vec = [](Triple v) { return Vec3{v[0], v[1], v[2]}; };
+        m.def("solid_mass_properties", [](py::list parts, std::vector<double> densities) {
+            std::vector<Solid> solids;
+            for (auto item : parts) solids.push_back(parse_solid(item));
+            const auto props = solid_mass_properties(solids, densities);
+            py::list tensor;
+            for (auto row : props.inertia) tensor.append(xyz(row));
+            return py::make_tuple(props.mass, xyz(props.centre), tensor);
+        });
         py::class_<Rigid>(m, "Rigid")
+            .def("instruments", [](const Rigid& r) {
+                py::dict instruments;
+                for (const auto& [id, b] : r.bodies()) if (!b.instrument.empty())
+                    instruments[py::int_(id)] = b.instrument;
+                return instruments;
+            })
             .def("set_substep", &Rigid::set_substep)
             .def("add", [vec](Rigid& r, std::uint32_t id, double mass, std::array<Triple,3> inertia,
                               py::list parts, Triple position, std::array<double,4> quaternion, Triple velocity,

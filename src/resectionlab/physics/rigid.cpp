@@ -1,6 +1,7 @@
 #include "rigid.hpp"
 
 #include "grasp.hpp"
+#include "contact.hpp"
 
 #include <set>
 
@@ -174,6 +175,12 @@ Vec3 support(const Solid& s, Vec3 n, double band) {
     if (s.kind == SolidKind::Box) return support(s.box,n,band);
     const auto& c = s.capsule;
     const double d = dot(c.b-c.a,n);
+    if (s.kind == SolidKind::Cylinder) {
+        const auto axis = unit(c.b-c.a);
+        const auto radial = n-dot(n,axis)*axis;
+        const auto end = std::abs(d) <= band ? .5*(c.a+c.b) : (d > 0 ? c.b : c.a);
+        return norm(radial) < 1e-12 ? end : end + c.radius*unit(radial);
+    }
     return c.radius*n + (std::abs(d) <= band ? .5*(c.a+c.b) : (d > 0 ? c.b : c.a));
 }
 
@@ -209,6 +216,16 @@ Gap boxes(const OrientedBox& a, const OrientedBox& b) {
 // -inf for any other pair of shapes. A pair whose bound exceeds every threshold the collision pass compares the gap
 // with contributes nothing and is skipped (S4: the pass's result is the same, its work is not).
 double face_gap_bound(const Solid& a, const Solid& b) {
+    if (a.kind != SolidKind::Box && b.kind == SolidKind::Box) {
+        double bound = -1e300;
+        const auto h = halves(b.box);
+        for (int k = 0; k < 3; ++k) {
+            const auto n = b.box.axes[k];
+            const double x = dot(a.capsule.a-b.box.centre,n), y = dot(a.capsule.b-b.box.centre,n);
+            bound = std::max(bound,std::max(std::min(x,y),-std::max(x,y))-h[k]-a.capsule.radius);
+        }
+        return bound;
+    }
     if (a.kind != SolidKind::Box || b.kind != SolidKind::Box) return -1e300;
     const auto& A = a.box;
     const auto& B = b.box;
@@ -227,7 +244,7 @@ double face_gap_bound(const Solid& a, const Solid& b) {
     return best;
 }
 
-Gap separation(const Solid& a, const Solid& b) {
+Gap round_gap(const Solid& a, const Solid& b) {
     if (a.kind == SolidKind::Box) {
         if (b.kind == SolidKind::Box) return boxes(a.box,b.box);
         auto g = capsule_box(b.capsule,a.box);
@@ -235,6 +252,24 @@ Gap separation(const Solid& a, const Solid& b) {
         return g;
     }
     return b.kind == SolidKind::Box ? capsule_box(a.capsule,b.box) : capsules(a.capsule,b.capsule);
+}
+
+Gap separation(const Solid& a, const Solid& b) {
+    auto g = round_gap(a,b);
+    if (a.kind != SolidKind::Cylinder && b.kind != SolidKind::Cylinder) return g;
+    // The rounded cover gives a lower bound. Test the flat faces and the
+    // cover's separating direction using the actual cylinder supports.
+    auto test = [&](Vec3 n) {
+        const auto x = support(a,-1.*n,0.), y = support(b,n,0.);
+        const double gap = dot(x-y,n);
+        if (gap > g.distance) g = {gap,n,a.kind == SolidKind::Cylinder ? x : y};
+    };
+    test(g.normal);
+    for (const auto* s : {&a,&b}) if (s->kind == SolidKind::Cylinder) {
+        auto n = unit(s->capsule.b-s->capsule.a);
+        test(n); test(-1.*n);
+    }
+    return g;
 }
 
 Solid posed_part(Solid s, Pose p) {
@@ -306,6 +341,10 @@ void kick(RigidBody& b, Vec3 gravity, double h) {
 // contributes zero even while spinning. The separating plane remains valid until its gap can close.
 double rotation_speed(const RigidBody& b) {
     if (!b.rotatingRadius || !any_nonzero(b.momentum)) return 0.;
+    // For a slender assembly |L|/I_min is dominated by axial spin, even
+    // when tumbling across the shaft. Bound the actual point speed instead,
+    // |omega x r|² <= (omega.I.omega) trace([r]x I^-1 [r]x^T).
+    if (b.pointMobility > 0.) return std::sqrt(b.pointMobility*std::max(0.,dot(b.momentum,b.omega())));
     double sum = 0;
     for (auto row : b.inverse) sum += dot(row,row);
     return b.rotatingRadius*norm(b.momentum)*std::sqrt(sum);
@@ -323,12 +362,22 @@ void validate(RigidBody& b) {
     require(finite(b.velocity) && finite(b.momentum) && finite(b.force) && finite(b.torque), "state");
     if (b.plane) require(b.motion == Motion::Static && std::abs(norm(*b.plane)-1.) < 1e-10, "plane");
     b.inverse = invert(b.inertia);
-    b.rotatingRadius = b.radius = 0.;
+    b.rotatingRadius = b.radius = b.pointMobility = 0.;
     for (const auto& s : b.parts) {
-        if (s.kind == SolidKind::Capsule) {
+        if (s.kind == SolidKind::Capsule || s.kind == SolidKind::Cylinder) {
             const auto& c = s.capsule;
+            if (!b.instrument.empty()) {
+                const double trace = b.inverse[0].x+b.inverse[1].y+b.inverse[2].z;
+                for (auto p : {c.a,c.b}) {
+                    const double speed = std::sqrt(std::max(0., dot(p,p)*trace-dot(p,mul(b.inverse,p))));
+                    // A capsule's support radius does not rotate. The rim of
+                    // a flat face does, so include the radius in its bound.
+                    const double extra = s.kind == SolidKind::Cylinder ? c.radius*std::sqrt(trace) : 0.;
+                    b.pointMobility = std::max(b.pointMobility,(speed+extra)*(speed+extra));
+                }
+            }
             const double r = std::max(norm(c.a),norm(c.b));
-            b.rotatingRadius = std::max(b.rotatingRadius,r);
+            b.rotatingRadius = std::max(b.rotatingRadius,r+(s.kind == SolidKind::Cylinder ? c.radius : 0.));
             b.radius = std::max(b.radius,r+c.radius);
             require(finite(c.a) && finite(c.b) && c.radius > 0 && std::isfinite(c.radius), "capsule");
         } else {
@@ -357,6 +406,127 @@ void RigidBody::set_omega(Vec3 v) {
 }
 double RigidBody::kinetic_j() const {
     return .5e-6*(mass*dot(velocity, velocity) + dot(momentum, omega()));
+}
+
+MassProperties solid_mass_properties(const std::vector<Solid>& parts, const std::vector<double>& densities) {
+    require(!parts.empty() && parts.size() == densities.size(), "part densities");
+    MassProperties result;
+    // Add a symmetric dyad in a fixed multiplication order, including for off-axis parts.
+    auto dyad = [&](double scale, Vec3 a) {
+        for (int i = 0; i < 3; ++i) {
+            const double v = i == 0 ? a.x : i == 1 ? a.y : a.z;
+            result.inertia[i] = result.inertia[i] + scale*(a*v);
+        }
+    };
+    auto isotropic = [&](double v) {
+        result.inertia[0].x += v; result.inertia[1].y += v; result.inertia[2].z += v;
+    };
+    std::vector<std::pair<double,Vec3>> centres;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const auto& s = parts[i];
+        const double rho = densities[i]*1e-9;
+        require(rho > 0 && std::isfinite(rho), "density");
+        double mass;
+        Vec3 centre;
+        if (s.kind == SolidKind::Box) {
+            const auto h = halves(s.box);
+            mass = 8*rho*h[0]*h[1]*h[2];
+            centre = s.box.centre;
+            for (int k = 0; k < 3; ++k) {
+                const double v = mass*h[k]*h[k]/3;
+                isotropic(v);
+                dyad(-v, s.box.axes[k]);
+            }
+        } else {
+            const auto& c = s.capsule;
+            const double r = c.radius, length = norm(c.b-c.a);
+            const double cylinder = M_PI*r*r*length*rho;
+            const double caps = s.kind == SolidKind::Capsule ? (4./3)*M_PI*r*r*r*rho : 0.;
+            mass = cylinder+caps;
+            centre = .5*(c.a+c.b);
+            const double axial = (.5*cylinder+.4*caps)*r*r;
+            // Two hemispheres. Their centroids are 3r/8 from the flat faces.
+            const double transverse = cylinder*(3*r*r+length*length)/12 +
+                caps*(.4*r*r + .375*length*r + .25*length*length);
+            isotropic(transverse);
+            if (length) dyad(axial-transverse, unit(c.b-c.a));
+        }
+        require(mass > 0. && std::isfinite(mass), "part mass");
+        result.mass += mass;
+        result.centre = result.centre + (mass/result.mass)*(centre-result.centre);
+        centres.emplace_back(mass, centre);
+    }
+    for (const auto& [mass, p] : centres) {
+        const Vec3 d = p-result.centre;
+        isotropic(mass*dot(d,d));
+        dyad(-mass, d);
+    }
+    return result;
+}
+
+static std::vector<Solid> assembly(const ToolShape& shape, Pose pose, double aperture) {
+    std::vector<Solid> parts;
+    for (const auto& t : tool_solids(shape, pose, aperture)) {
+        Solid s;
+        s.kind = t.tube ? SolidKind::Cylinder : SolidKind::Capsule;
+        s.capsule = {t.a, t.b, t.radius};
+        parts.push_back(s);
+    }
+    return parts;
+}
+
+void Rigid::before_hands(World& world, double) {
+    if (revision_ < 5) return;
+    for (int slot : {LEFT, RIGHT}) {
+        const auto& hand = world.hands().hand[slot];
+        start_[slot] = hand.inserted ? Origin{hand.instrument, world.tool_pose(slot)} : Origin{};
+    }
+}
+
+std::string Rigid::let_go(int slot) {
+    auto& h = world_.hands().hand[slot];
+    if (h.instrument.empty()) return "EMPTY_HAND";
+    const auto& shape = world_.tool_shape(slot);
+    RigidBody b;
+    b.instrument = h.instrument;
+    b.aperture = h.aperture(shape);
+    b.parts = assembly(shape, {}, b.aperture);
+    if (b.parts.empty()) return "NO_TOOL_GEOMETRY";
+    std::vector<double> densities;
+    for (const auto& part : shape.parts) {
+        if ((shape.flatTube || shape.suctionMouth) && part.role == Role::Working) continue;
+        densities.push_back(part.form == Form::MotorHandpiece || part.form == Form::UltrasonicHandpiece ? 4430. : 8000.);
+    }
+    densities.resize(b.parts.size(), 8000.);
+    const auto props = solid_mass_properties(b.parts, densities);
+    b.mass = props.mass;
+    b.inertia = props.inertia;
+    b.localCentre = props.centre;
+    b.friction = .4;
+    for (auto& part : b.parts) {
+        part.capsule.a = part.capsule.a-props.centre;
+        part.capsule.b = part.capsule.b-props.centre;
+    }
+    b.id = 1u << 28;
+    while (b.id < TOOL_OBSTACLE && bodies_.count(b.id)) ++b.id;
+    if (b.id == TOOL_OBSTACLE) return "NO_BODY_ID";
+    const auto tip = world_.tool_pose(slot);
+    auto com = [&](Pose p) { return p.position + rotate(p.quaternion, props.centre); };
+    b.pose = {com(tip), tip.quaternion};
+    const auto& prev = previous_[slot];
+    Vec3 omega;
+    if (prev.instrument == h.instrument && h.inserted) {
+        const double rate = world_.clock().rateHz;
+        b.velocity = rate*(b.pose.position-com(prev.pose));
+        omega = rate*logarithm(qmul(tip.quaternion,conjugate(prev.pose.quaternion)));
+    }
+    revision_ = std::max(revision_,5u);
+    add(std::move(b), omega);
+    if (auto* grip = world_.find<Grasp>()) grip->let_go(world_, slot);
+    h.position = tip.position; h.quaternion = tip.quaternion;
+    h.instrument.clear(); h.parameters.clear(); h.inserted = h.active = false;
+    previous_[slot] = {};
+    return {};
 }
 
 Rigid::Rigid(World& world) : world_(world) {
@@ -521,6 +691,48 @@ bool Rigid::grid_supported(const RigidBody& b, const MaterialGrid& grid) {
 
 RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid) {
     const auto& scene = world_.scene();
+    // A long instrument's bounding sphere can enclose most of a head. Cover
+    // the actual segments in short boxes, enlarged by the conservative travel
+    // bound and rounded out to grid tiles. The key depends only on this pose.
+    if (!a.instrument.empty()) {
+        auto& cached = anatomy_[a.id];
+        const auto& scene = world_.scene();
+        const auto& m = scene.inverse();
+        std::vector<std::pair<Index, Index>> boxes;
+        const double travel = (norm(a.velocity)+rotation_speed(a))*h;
+        for (const auto& part : a.parts) {
+            const auto c = posed_part(part,a.pose).capsule;
+            const int count = std::max(1, static_cast<int>(std::ceil(norm(c.b-c.a)/8.)));
+            for (int i = 0; i < count; ++i) {
+                const Vec3 p = scene.to_voxel(c.a+((i+.5)/count)*(c.b-c.a));
+                const double coords[]{p.x,p.y,p.z};
+                Index lo, hi;
+                bool intersects = true;
+                for (int j = 0; j < 3; ++j) {
+                    const double d = (.5*norm(c.b-c.a)/count+c.radius+travel+WAKE_BAND) *
+                        norm(Vec3{m[4*j],m[4*j+1],m[4*j+2]})+.5;
+                    const double limit = scene.shape()[j];
+                    lo[j] = std::clamp(4*std::floor((coords[j]-d)/4.),0.,limit);
+                    hi[j] = std::clamp(4*std::ceil((coords[j]+d)/4.),-1.,limit-1.);
+                    intersects &= hi[j] >= lo[j];
+                }
+                if (intersects) boxes.emplace_back(lo,hi);
+            }
+        }
+        if (!cached.valid || cached.cover != boxes || cached.revision != grid.revision()) {
+            std::set<std::int64_t> cells;
+            for (const auto& [lo,hi] : boxes)
+                for (auto cell : grid.cells_with_material(lo,hi)) if (!grid.owner(cell)) cells.insert(cell);
+            std::vector<CellBits> samples;
+            for (auto cell : cells) samples.push_back({cell,grid.mask(cell)});
+            cached.body.motion = Motion::Static;
+            cached.body.parts = voxel_parts(scene,grid,samples);
+            cached.cover = std::move(boxes);
+            cached.revision = grid.revision();
+            cached.valid = true;
+        }
+        return cached.body;
+    }
     Index lo, hi;
     anatomy_box(a, h, lo, hi);
     auto& cache = anatomy_[a.id];
@@ -801,7 +1013,7 @@ void Rigid::collide(double remaining) {
                     }
                     for (const auto& y : b.parts) {
                         const auto posed = posed_part(y,b.pose);
-                        if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
+                        if ((revision_ >= 5 || x.kind == SolidKind::Box) && face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
                         visit(separation(x,posed));
                     }
                 }
@@ -810,7 +1022,7 @@ void Rigid::collide(double remaining) {
             for (auto& tool : tools_) {
                 const auto* grasp = world_.find<Grasp>();
                 const auto slot = static_cast<int>(tool.id - TOOL_OBSTACLE);
-                if (grasp && grasp->hand(slot).body == id) continue;
+                if (slot <= RIGHT && grasp && grasp->hand(slot).body == id) continue;
                 pair(tool);
             }
             if (grid && !a.asleep && !still && !a.parts.empty()) pair(anatomy(a,remaining,*grid));
@@ -842,11 +1054,24 @@ void Rigid::add_plane(std::uint32_t id, Vec3 point, Vec3 normal) {
 
 void Rigid::tool_obstacles(World& world) {
     tools_.clear();
+    if (revision_ >= 5) if (const auto* grasp = world.find<Grasp>())
+        for (const auto& p : grasp->placed()) if (!p.attached) {
+            RigidBody obstacle;
+            obstacle.motion = Motion::Static;
+            obstacle.id = TOOL_OBSTACLE+2;
+            obstacle.parts = assembly(world.scene().instrument(p.instrument)->shape, p.pose, p.aperture);
+            validate(obstacle);
+            tools_.push_back(std::move(obstacle));
+        }
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         RigidBody tool;
         tool.id = TOOL_OBSTACLE + static_cast<std::uint32_t>(slot);
         tool.motion = Motion::Static;
-        for (const auto& c : world.posed_tool(slot))
+        if (revision_ >= 5) {
+            const auto& h = world.hands().hand[slot];
+            if (!h.inserted) continue;
+            tool.parts = assembly(world.tool_shape(slot), world.tool_pose(slot), h.aperture(world.tool_shape(slot)));
+        } else for (const auto& c : world.posed_tool(slot))
             if (c.radius > 0.) {
                 Solid s;
                 s.kind = SolidKind::Capsule;
@@ -872,6 +1097,12 @@ void Rigid::after_hands(World& world, double dt) {
     impulses_.clear();
     deepest_ = 0.;
     stalls_ = 0;
+    // Promotion may have let go between before_hands and this hook. Keep the
+    // preceding completed interval available until all commands have run.
+    if (revision_ >= 5) previous_ = start_;
+    if (revision_ >= 5) for (const auto& o : world.pending().outcomes)
+        if ((o.operation == "place" || o.operation == "exchange" || o.operation == "letGo") && o.status == "accepted")
+            previous_[o.slot == "left" ? LEFT : RIGHT] = {};
     work_ = Work();
     tools_.clear();
     if (bodies_.empty()) return;
@@ -967,6 +1198,9 @@ void Rigid::after_hands(World& world, double dt) {
 }
 
 void Rigid::save(Writer& w) const {
+    if (revision_ >= 5) for (const auto& p : previous_) {
+        w.str(p.instrument); w.vec3(p.pose.position); w.quat(p.pose.quaternion);
+    }
     w.u32(steps_);
     w.f64(deepest_);
     w.u64(impulses_.size());
@@ -984,6 +1218,7 @@ void Rigid::save(Writer& w) const {
     w.u64(bodies_.size());
     for (const auto& [id,b] : bodies_) {
         w.u32(id);
+        if (revision_ >= 5) { w.str(b.instrument); w.f64(b.aperture); w.vec3(b.localCentre); }
         w.u8(static_cast<std::uint8_t>(b.motion));
         w.boolean(b.asleep);
         w.boolean(b.gridSupport);
@@ -1002,7 +1237,7 @@ void Rigid::save(Writer& w) const {
         w.u64(b.parts.size());
         for (const auto& s : b.parts) {
             w.u8(static_cast<std::uint8_t>(s.kind));
-            if (s.kind == SolidKind::Capsule) {
+            if (s.kind == SolidKind::Capsule || s.kind == SolidKind::Cylinder) {
                 w.vec3(s.capsule.a); w.vec3(s.capsule.b); w.f64(s.capsule.radius);
             } else {
                 w.vec3(s.box.centre); w.vec3(s.box.half);
@@ -1013,7 +1248,12 @@ void Rigid::save(Writer& w) const {
 }
 
 void Rigid::load(Reader& r, std::uint32_t v) {
-    require(v == version(), "archive version");
+    require(v == 4 || v == 5, "archive version");
+    revision_ = v;
+    previous_ = {};
+    if (v >= 5) for (auto& p : previous_) {
+        p.instrument = r.str(); p.pose = {r.vec3(), r.quat()}; check_pose(p.pose);
+    }
     steps_ = r.u32();
     require(steps_ && steps_ <= 1000000, "archive steps");
     deepest_ = r.f64();
@@ -1038,6 +1278,11 @@ void Rigid::load(Reader& r, std::uint32_t v) {
     for (auto n = r.count(128); n; --n) {
         RigidBody b;
         b.id = r.u32();
+        if (v >= 5) {
+            b.instrument = r.str(); b.aperture = r.f64(); b.localCentre = r.vec3();
+            require((b.instrument.empty() || world_.scene().instrument(b.instrument)) &&
+                    std::isfinite(b.aperture) && finite(b.localCentre), "archive instrument");
+        }
         b.motion = static_cast<Motion>(r.u8());
         b.asleep = r.boolean();
         b.gridSupport = r.boolean();
@@ -1058,7 +1303,7 @@ void Rigid::load(Reader& r, std::uint32_t v) {
         b.parts.resize(r.count(57));
         for (auto& s : b.parts) {
             s.kind = static_cast<SolidKind>(r.u8());
-            if (s.kind == SolidKind::Capsule) {
+            if (s.kind == SolidKind::Capsule || s.kind == SolidKind::Cylinder) {
                 s.capsule = {r.vec3(), r.vec3(), r.f64()};
             } else {
                 s.box.centre = r.vec3(); s.box.half = r.vec3();

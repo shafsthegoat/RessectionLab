@@ -723,9 +723,9 @@ at 8000 kg/m³ elsewhere. These are reference solids, not measured instruments.
 
 | Check | Gate | Status |
 | --- | --- | --- |
-| a. Mass, centre, tensor | relative 1e-9 | NOT MEASURED |
-| b–c. Drop, throw and release twist | 1% at release and 100 ms, camera invariant | NOT MEASURED |
-| d. Normal impact, both ends | 0 crossings, ≤0.1 mm, energy and momentum 1%, sleep | NOT MEASURED |
+| a. Mass, centre, tensor | relative 1e-9 | PASS (steel, titanium, oblique parallel-axis term, box) |
+| b–c. Drop, throw and release twist | 1% at release and 100 ms, camera invariant | PASS (two postures, moving and stationary) |
+| d. Normal impact, both ends | 0 crossings, ≤0.1 mm, energy and momentum 1%, sleep | PASS (18 drops, ≤9e-16 mm, zero rebound, momentum within 1%) |
 | e. Sphere on Hex8 | Hertz depth and duration 20%, dt/2 and h/2 5%, impulse and weight 1%, overlap ≤0.1 mm | NOT MEASURED |
 | f. Held strike | velocity and reaction 1% | NOT MEASURED |
 | g. Persistence | exact restore, pause, reset and six old replays | NOT MEASURED |

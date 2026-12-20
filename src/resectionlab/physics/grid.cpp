@@ -44,6 +44,18 @@ struct CapsuleShape {
     }
 };
 
+struct CylinderShape : CapsuleShape {
+    using CapsuleShape::CapsuleShape;
+    double distance(Vec3 p) const {
+        if (!dd) return CapsuleShape::distance(p);
+        const double t = dot(p-c.a,d)/dd;
+        const double radial = norm(p-(c.a+t*d))-c.radius;
+        const double axial = std::max(-t,t-1.)*std::sqrt(dd);
+        return std::min(std::max(radial,axial),0.)+std::hypot(std::max(0.,radial),std::max(0.,axial));
+    }
+    bool contains(Vec3 p) const { return distance(p) <= 0.; }
+};
+
 struct BoxShape {
     OrientedBox b;
     explicit BoxShape(const OrientedBox& box) : b(box) {
@@ -293,6 +305,7 @@ std::vector<CellBits> MaterialGrid::inside(const Shape& shape, std::uint32_t cla
 std::vector<CellBits> MaterialGrid::samples_inside(const Solid& solid, std::uint32_t classes) const {
     switch (solid.kind) {
         case SolidKind::Capsule: return inside(CapsuleShape(solid.capsule), classes);
+        case SolidKind::Cylinder: return inside(CylinderShape(solid.capsule), classes);
         case SolidKind::Box: return inside(BoxShape(solid.box), classes);
     }
     throw std::invalid_argument("MATERIAL_SOLID_INVALID: kind");
@@ -494,6 +507,7 @@ LabelCounts MaterialGrid::clear_cells(const std::vector<CellBits>& edits, const 
     if (edits.empty()) return {};
     switch (solid.kind) {
         case SolidKind::Capsule: return clear_cells(edits, distances(CapsuleShape(solid.capsule), classes, edits));
+        case SolidKind::Cylinder: return clear_cells(edits, distances(CylinderShape(solid.capsule), classes, edits));
         case SolidKind::Box: return clear_cells(edits, distances(BoxShape(solid.box), classes, edits));
     }
     throw std::invalid_argument("MATERIAL_SOLID_INVALID: kind");

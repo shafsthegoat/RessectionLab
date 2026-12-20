@@ -62,7 +62,7 @@ struct OrientedBox {
     Vec3 half;
 };
 
-enum class SolidKind : std::uint8_t { Capsule = 0, Box = 1 };
+enum class SolidKind : std::uint8_t { Capsule = 0, Box = 1, Cylinder = 2 };
 
 struct Solid {
     SolidKind kind = SolidKind::Capsule;

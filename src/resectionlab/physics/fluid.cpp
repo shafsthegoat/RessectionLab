@@ -2448,7 +2448,11 @@ void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
         for (const auto& p : grasp->placed())
             if (!p.attached) update(Parked, p.id, p.pose, p.aperture, &scene_->instrument(p.instrument)->shape, nullptr);
     if (const auto* rigid = world.find<Rigid>())
-        for (const auto& [id, body] : rigid->bodies()) update(Body, id, body.pose, 0., nullptr, &body);
+        for (const auto& [id, body] : rigid->bodies()) {
+            if (!body.instrument.empty())
+                update(Body, id, body.tip(), body.aperture, &scene_->instrument(body.instrument)->shape, nullptr);
+            else update(Body, id, body.pose, 0., nullptr, &body);
+        }
     for (auto it = s.objects.begin(); it != s.objects.end();) {
         if (it->second.present) { ++it; continue; }
         returned(it->second);

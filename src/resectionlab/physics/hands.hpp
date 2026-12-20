@@ -40,7 +40,7 @@ struct Pose {
 };
 
 enum class GoalKind : std::uint8_t {
-    Place, Move, Steer, Apply, Hold, Grasp, Release, Withdraw, Activate, Deactivate, Exchange, Extract
+    Place, Move, Steer, Apply, Hold, Grasp, Release, Withdraw, Activate, Deactivate, Exchange, Extract, LetGo
 };
 enum class GoalStatus : std::uint8_t { Active, Withdrawn, Done, Partial, Refused, Replaced, Cancelled };
 const char* kind_name(GoalKind kind);

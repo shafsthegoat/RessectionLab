@@ -2,6 +2,12 @@
 // in kg mm²/s. The public load and report interfaces use SI: 1 N = 1000 kg mm/s², 1 N m = 1e6 kg mm²/s².
 // Shapes are local to the centre of mass. A sphere is a capsule of zero segment length.
 //
+// RELEASE (P3b, archive 5). letGo consumes the last actual pose step, including rotation of the
+// centre about the tip. Placement and exchange start at rest. Preserve the assembly, aperture and
+// tip offset for display and fluid, with the same capsules and flat cylinders as Contact. Additive
+// masses (overlapping parts, composite handles and bore fill ASSUMED), friction .4 and e=0 assumed.
+// See docs/simulator-qualification.md, Released instruments and coupled impact.
+//
 // TOOLS (phase 3, P3a). Each tick the posed capsules of both hands' tools (at the contact family's actual pose) are
 // static obstacles of every substep, with ids TOOL_OBSTACLE + slot: a tool pushes a body by the same non-penetration
 // projection and inelastic impulse as static anatomy and a body rests on a tool, but a moving tool imparts no
@@ -37,7 +43,14 @@ using Tensor = std::array<Vec3, 3>;    // symmetric, row major
 constexpr std::uint32_t TOOL_OBSTACLE = 0xfffffff0u;   // + slot: the body id of a hand's tool in impulses
 enum class Motion : std::uint8_t { Dynamic, Static, Kinematic };
 
+struct MassProperties { double mass = 0.; Vec3 centre; Tensor inertia{}; };
+MassProperties solid_mass_properties(const std::vector<Solid>&, const std::vector<double>& densities);
+
 struct RigidBody {
+    std::string instrument;
+    double aperture = 0., pointMobility = 0.;  // derived max squared surface speed per twice the rotational energy
+    Vec3 localCentre;
+    Pose tip() const { return {pose.position - rotate(pose.quaternion, localCentre), pose.quaternion}; }
     std::uint32_t id = 0;
     Motion motion = Motion::Dynamic;
     double mass = 1., restitution = 0., friction = 0.;
@@ -78,7 +91,9 @@ class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
     std::string name() const override { return "rigid"; }
-    std::uint32_t version() const override { return 4; }
+    std::uint32_t version() const override { return revision_; }
+    std::string let_go(int slot);
+    void before_hands(World&, double) override;
     void save(Writer&) const override;
     void load(Reader&, std::uint32_t) override;
     void after_hands(World&, double dt) override;
@@ -125,10 +140,14 @@ public:
     }
 
 private:
+    std::uint32_t revision_ = 5;
+    struct Origin { std::string instrument; Pose pose; };
+    std::array<Origin, 2> previous_, start_;  // start_ is local to this tick
     struct GridCache {
         bool valid = false;
         std::uint64_t revision = 0;
         std::array<std::int64_t,3> lo{}, hi{};
+        std::vector<std::pair<std::array<std::int64_t,3>,std::array<std::int64_t,3>>> cover;
         RigidBody body;
     };
     std::map<std::uint32_t, GridCache> anatomy_;   // derived, never archived

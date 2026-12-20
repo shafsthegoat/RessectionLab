@@ -2,6 +2,7 @@
 
 #include "grasp.hpp"
 #include "contact.hpp"
+#include "rigid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,7 @@ constexpr std::uint32_t HANDS_ARCHIVE_VERSION = 1;
 constexpr double PI = 3.141592653589793;
 
 const char* const KIND_NAMES[] = {"place", "move", "steer", "apply", "hold", "grasp", "release", "withdraw",
-                                  "activate", "deactivate", "exchange", "extract"};
+                                  "activate", "deactivate", "exchange", "extract", "letGo"};
 const char* const STATUS_NAMES[] = {"active", "withdrawn", "done", "partial", "refused", "replaced", "cancelled"};
 
 [[noreturn]] void invalid(const std::string& what) { throw std::invalid_argument("EPISODE_GOAL_INVALID: " + what); }
@@ -81,7 +82,7 @@ bool one_tick(GoalKind k) {
     return k == GoalKind::Place || k == GoalKind::Hold || k == GoalKind::Grasp || k == GoalKind::Release ||
            k == GoalKind::Activate || k == GoalKind::Deactivate;
 }
-bool between_ticks(GoalKind k) { return k == GoalKind::Exchange || k == GoalKind::Extract; }
+bool between_ticks(GoalKind k) { return k == GoalKind::Exchange || k == GoalKind::Extract || k == GoalKind::LetGo; }
 bool pose_target(GoalKind k) { return k == GoalKind::Move || k == GoalKind::Steer; }
 bool stroke_kind(GoalKind k) { return k == GoalKind::Hold || k == GoalKind::Grasp; }
 
@@ -93,7 +94,7 @@ bool GoalSpec::steering() const {
 GoalSpec validate_goal(const GoalInput& in) {
     GoalSpec g;
     int kind = -1;
-    for (int i = 0; i < 12; ++i)
+    for (int i = 0; i < 13; ++i)
         if (in.kind == KIND_NAMES[i]) kind = i;
     if (kind < 0) invalid("fields or kind");
     g.kind = static_cast<GoalKind>(kind);
@@ -169,7 +170,7 @@ void GoalSpec::save(Writer& w) const {
 
 void GoalSpec::load(Reader& r) {
     const auto k = r.u8();
-    if (k >= 12) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: goal kind");
+    if (k >= 13) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: goal kind");
     kind = static_cast<GoalKind>(k);
     const auto s = r.u8();
     if (s > 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: goal slot");
@@ -473,6 +474,10 @@ void Hands::run_between_ticks(int slot, World& world, HandsOutput& out) {
         goal.ticks += 1;
         goal.finish(GoalStatus::Done);
         o.status = "accepted";
+    } else if (goal.spec.kind == GoalKind::LetGo && world.find<Rigid>()) {
+        o.reasonCode = world.find<Rigid>()->let_go(slot);
+        o.status = o.reasonCode.empty() ? "accepted" : "refused";
+        goal.finish(o.reasonCode.empty() ? GoalStatus::Done : GoalStatus::Refused, o.reasonCode);
     } else if (goal.spec.kind == GoalKind::Extract && world.find<Grasp>()) {
         o.reasonCode = world.find<Grasp>()->extract(world, slot, o);
         o.status = o.reasonCode.empty() ? "accepted" : "refused";
@@ -518,7 +523,9 @@ void Hands::set_goal(const GoalSpec& spec, std::int64_t seq, double rate, World&
             replace(slot, out);
         }
     }
-    if (!h.queue.empty() || (h.goal && !h.goal->yields())) {
+    // Releasing a moving tool interrupts even a timed application or withdrawal.
+    const bool releaseNow = spec.kind == GoalKind::LetGo && h.goal && h.goal->sampled;
+    if (!h.queue.empty() || (h.goal && !h.goal->yields() && !releaseNow)) {
         h.queue.push_back(std::move(fresh));   // waits its turn: an unsampled goal is never dropped
         return;
     }
@@ -597,7 +604,12 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
                                              shape.minAperture : shape.defaultAperture);
         Outcome o;
         const auto* grasp = world.find<Grasp>();
-        if (control.operation == "place" && grasp && (grasp->hand(slot).holding() || grasp->attached(slot))
+        if (grasp && h.instrument.empty() && world.find<Rigid>()->version() >= 5) {
+            o.slot = slot_name(slot);
+            o.operation = control.operation;
+            o.status = "refused";
+            o.reasonCode = "EMPTY_HAND";
+        } else if (control.operation == "place" && grasp && (grasp->hand(slot).holding() || grasp->attached(slot))
             && world.find<Contact>()->version() >= 6) {
             o.slot = slot_name(slot);
             o.operation = control.operation;
