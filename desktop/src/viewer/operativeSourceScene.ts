@@ -2476,6 +2476,15 @@ export class OperativeSourceScene {
 
   /** Clip the two skull tables and expose just those cut faces which abut surviving bone.
    * All input is in the original material frame. The bone flap is a rigid engine body. */
+  /** Materials of replaced bone and drilled-hole walls. Disposing one before its successor (same shader) is
+   * first drawn releases the shared WebGL program, so the next frame compiles it again. They are disposed
+   * after the next submitted frame (`releaseRetiredMaterials`, called by the renderer) or with the scene. */
+  private readonly retiredMaterials: THREE.Material[] = [];
+  private retireMaterial(material: THREE.Material) { this.retiredMaterials.push(material); }
+  releaseRetiredMaterials() {
+    if (!this.retiredMaterials.length) return;
+    for (const material of this.retiredMaterials.splice(0)) material.dispose();
+  }
   private updateBoneRemoval(removed: ReadonlySet<number>, flapCells?: readonly number[]) {
     const owner = this.owner, bone = this.bodies.get('bone');
     if (!bone) return;
@@ -2520,7 +2529,7 @@ export class OperativeSourceScene {
       for (const {piece} of this.boneWalls) {
         piece.mesh.removeFromParent();
         piece.mesh.geometry.dispose();
-        (piece.mesh.material as THREE.Material).dispose();
+        this.retireMaterial(piece.mesh.material as THREE.Material);
         this.pieces.splice(this.pieces.indexOf(piece), 1);
       }
       this.boneWalls = [];
@@ -3079,7 +3088,7 @@ export class OperativeSourceScene {
     this.headPatches.length = 0;
     for (const {piece} of this.headWalls.values()) {
       this.removePiece(piece,true);
-      (piece.mesh.material as THREE.Material).dispose();
+      this.retireMaterial(piece.mesh.material as THREE.Material);
     }
     this.headWalls.clear();
   }
@@ -3091,19 +3100,21 @@ export class OperativeSourceScene {
     if(!delta.size)return;
     // Several independent openings can share a source index. Restore only
     // the changed patches. Keep the original for picks and the last reset.
+    // A re-cut opening on the same sheet updates the working index in place
+    // (only the triangles whose hiding changed are written and uploaded).
+    const retiring:{key:string;mesh:THREE.Mesh;geometry:THREE.BufferGeometry;original:THREE.BufferAttribute;hidden:Uint32Array}[]=[];
     for(let i=this.headPatches.length-1;i>=0;i--){
-      const {key,geometry,original,patch,hidden}=this.headPatches[i];
+      const {key,mesh,geometry,original,patch,hidden}=this.headPatches[i];
       if(!delta.has(key))continue;
       patch.removeFromParent();patch.geometry.dispose();
       this.headPatches.splice(i,1);
-      if(!this.headPatches.some(p=>p.geometry===geometry))geometry.setIndex(original);
-      else hidePialTriangles(geometry.index!,original.array as Uint32Array,hidden,new Uint32Array());
+      retiring.push({key,mesh,geometry,original,hidden});
     }
     for(const [key,cut] of delta){
       const old=this.headWalls.get(key);
       if(old){
         this.removePiece(old.piece,true);
-        (old.piece.mesh.material as THREE.Material).dispose();
+        this.retireMaterial(old.piece.mesh.material as THREE.Material);
         this.headWalls.delete(key);
       }
       if(!cut)continue;
@@ -3113,16 +3124,23 @@ export class OperativeSourceScene {
       for (const {sheet,hidden,patch:part} of patches) {
         const mesh = this.headPiece(sheet)?.mesh;
         const held=this.headPatches.find(p=>p.mesh===mesh);
-        const original=held?.original??mesh?.geometry.index;
+        const original=held?.original??retiring.find(r=>r.mesh===mesh)?.original??mesh?.geometry.index;
         if (!mesh || !original) continue;
         const triangles = original.array as Uint32Array;
         const patch = new THREE.Mesh(posePialPatch({patch:part},{geometry:mesh.geometry,triangles}),mesh.material);
         patch.name = 'source-native-patch:'+sheet;
         patch.castShadow = mesh.castShadow; patch.receiveShadow = mesh.receiveShadow;
         patch.customDepthMaterial = mesh.customDepthMaterial;
-        const index = held ? mesh.geometry.index! : new THREE.BufferAttribute(triangles.slice(),1);
-        hidePialTriangles(index,triangles,undefined,hidden);
-        mesh.geometry.setIndex(index);
+        const at = retiring.findIndex(r=>r.key===key&&r.mesh===mesh&&r.original===original&&mesh.geometry.index!==original);
+        if (at >= 0) {
+          hidePialTriangles(mesh.geometry.index!,triangles,retiring[at].hidden,hidden);
+          retiring.splice(at,1);
+        } else {
+          const working = held || retiring.some(r=>r.mesh===mesh&&r.original===original)&&mesh.geometry.index!==original;
+          const index = working ? mesh.geometry.index! : new THREE.BufferAttribute(triangles.slice(),1);
+          hidePialTriangles(index,triangles,undefined,hidden);
+          mesh.geometry.setIndex(index);
+        }
         mesh.add(patch);
         this.headPatches.push({key,hidden,mesh,geometry:mesh.geometry,original,patch,sourceFaces:part.sourceFaces});
       }
@@ -3137,6 +3155,12 @@ export class OperativeSourceScene {
       piece.mesh.castShadow = false;
       piece.mesh.visible = this.visibility(layer);
       this.headWalls.set(key,{piece,kind,opening});
+    }
+    // Openings that ended (or moved to another sheet): unhide their triangles, or restore the original index.
+    for(const {geometry,original,hidden} of retiring){
+      if(geometry.index===original)continue;
+      if(!this.headPatches.some(p=>p.geometry===geometry))geometry.setIndex(original);
+      else hidePialTriangles(geometry.index!,original.array as Uint32Array,hidden,new Uint32Array());
     }
     for(const [g,index] of this.headInk)g.setIndex(index);
     this.headInk.clear();
@@ -4712,6 +4736,7 @@ export class OperativeSourceScene {
       if (Array.isArray(m)) m.forEach(x => materials.add(x)); else if (m) materials.add(m);
     });
     for (const material of materials) material.dispose();
+    this.releaseRetiredMaterials();
     if (this.materialBand) this.dropMaterialBand();
     this.foldWorker?.terminate();
     this.pialAppearance.dispose();

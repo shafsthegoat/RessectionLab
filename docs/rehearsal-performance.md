@@ -14561,3 +14561,50 @@ in-contact move. Options for the owner and the physics side:
   the credit wait.
 - Batch draws to cut the 104 ms/s of VAO checks. Batching vessel draws
   needs a depth-order comparison.
+
+**Frames through cuts (item 3).** In the 240 s baselines every active
+10 s window passed: 33.3 / 33.1 fps worst at 1440 / 1050. The collapse
+appears when a session reaches the powered drill, after hard impact. In
+those windows the renderer main thread was saturated by unit installs.
+View install took 410 ms/s, the material band update (`cavity-update`)
+242 ms/s, and single frames ran 92–127 ms of install inside `render()`.
+Per-thread `ps` samples every 2 s are averages, so they only indicate.
+The renderer main thread averaged 57–78 % over drill and cuts, with
+peaks of 86–99.6 %. Renderer threads run at priority 47 (main) and 37
+(workers). Every sidecar thread, the tick thread and the paced solve
+pool, runs at 31. The OS therefore already prefers the renderer. The same
+pinned build and programme ran with six workers (default) and with four
+(`RESECTIONLAB_REFERENCE_PATHS=runner-four-workers`). All four runs had
+launch load 3.4–3.9 and swap 919–927 MiB, quiet by the harness rule.
+Values are completed fps / ticks per second by phase.
+
+| Run | Worst 10 s fps | Worst 10 s ticks/s | Cut | Hard impact | Drill | Sidecar / renderer CPU %, drill and impact |
+|---|---:|---:|---|---|---|---|
+| 1440, six | 19.2 | 29.9 | 40 / 40 | 37 / 32 | 9 / 36 (3 s) | 280 / 106 |
+| 1440, four | 30.8 | 17.1 | 39 / 40 | 48 / 25 | 17 / 22 (2 s) | 206 / 154 |
+| 1050, six | 30.5 | 31.3 | 40 / 40 | 50 / 31 | not reached | 213 / 76 |
+| 1050, four | 36.3 | 20.4 | 43 / 40 | 45 / 31 | 36 / 7 (2 s) | 115 / 114 |
+
+Four workers give the renderer more of the cores in drilling and impact
+and raise the frame rate there. In the same phases the physics falls
+behind: 22 and 7 ticks/s in the drill, 25 against 32 in impact. That
+violates the tick-rate gate and would slow simulated time. Neither count
+passes both gates. A lower QoS for the pool would not help, because the
+renderer already outranks it. Recommendation to the lead for the physics
+side: keep six workers. Revisit the count only after the renderer's drill
+install is shorter. No line in `src/resectionlab/physics/*` was changed.
+
+Two renderer changes remove work that did not follow the change. First,
+a replaced bone wall or drilled-hole wall disposed its material before
+the identical successor was drawn. three.js then released the shared
+program and compiled it again on the next frame. Retired materials are
+now disposed after the next submitted frame. During bone approach and
+hard impact the logged slow frames with a new program fell from 24
+(339 ms in total) to 2 (54 ms) in the profiled run, and to 1 in the
+six-worker 1440 run. Second, a head delta that re-cut an opening restored
+the sheet's original index, copied the whole triangle index and uploaded
+it again on every drill unit. The opening now updates the working index
+in place and uploads only the changed triangles. Its index equals a fresh
+install in the head band test. The frame gate in drilling stays **FAIL**
+until the confirmation runs measure these changes. The image comparison
+is under item 6.

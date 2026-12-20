@@ -4122,6 +4122,8 @@ export class VolumeRenderer {
     this.renderer.setScissorTest(false);
     this.gpuTimer?.end();
     this.queueAdmissionSlices();
+    // Replaced wall materials stay alive until their successors have been drawn (one shared program).
+    this.sourceScene?.releaseRetiredMaterials();
     this.lastSubmittedSurgicalView=renderedView;
     // A newer queued FIELD still counts as stale for the latency meter.
     // It cannot prevent the admitted geometry from releasing its own slot.

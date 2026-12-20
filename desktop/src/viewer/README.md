@@ -151,6 +151,15 @@ static display model for the operative field, without fragment or flap
 dynamics. [The synthetic check](nativeHeadBand.test.mjs) requires the shared
 rim to agree within 0.00001 mm on tilted source sheets.
 
+A head delta that re-cuts an opening on the same sheet updates that sheet's
+working index in place. Only triangles whose hiding changed are written and
+uploaded, by ranges. An opening that ends restores the original index once no
+other opening uses that sheet. Replaced bone and drilled-hole wall materials are
+disposed only after the next submitted frame
+(`OperativeSourceScene.releaseRetiredMaterials`). Their identical successors
+then reuse the cached WebGL program instead of compiling it again. The head
+band test compares the in-place index with a fresh install (A11).
+
 An attached scalp opens along successive severed skin attachments. A cut
 confined to the galea leaves the surface intact. The exposed banks use the
 source skin and the skin-to-base thickness. Seeking backwards or placing

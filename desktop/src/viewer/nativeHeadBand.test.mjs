@@ -278,3 +278,57 @@ test('overlapping native openings weld across a whole missing dura column',async
   assert.deepEqual([cut.rimFallbacks,cut.rims,cut.welded],[0,1,1]);
   assert.equal(directedLoops(cut.wall.wall,()=>true).length,2);
 });
+
+test('a re-cut opening updates the sheet index in place and matches a fresh build (A11)', async()=>{
+  const {OperativeSourceScene}=await import('./operativeSourceScene.ts');
+  const THREE=await import('three');
+  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const wider=rows.map(([cell,label,,pia])=>{
+    const x=Math.floor(cell/(12*14)),y=Math.floor(cell/14)%12,words=[0,0];
+    for (let bit=0;bit<64;bit++) {
+      const dx=x-6+(bit>>4)/4-.375, dy=y-6+(bit>>2&3)/4-.375;
+      if (Math.hypot(dx,dy) > (label===5 ? 1.4 : 2.0)) words[bit>>5] |= 1<<(bit&31);
+    }
+    return [cell,label,words.every(w=>w===-1)?null:words.map(w=>w>>>0),pia];
+  });
+  const make=()=>{
+    const surfaces=new Map();
+    for(const [name,mesh] of Object.entries(source.sheets)) {
+      const body=name==='skin'?'scalp':name==='dura'?'dura':'bone';
+      const cells=Int32Array.from({length:mesh.positions.length/3},(_,v)=>id(
+        Math.round(mesh.positions[3*v]),Math.round(mesh.positions[3*v+1]),Math.round(mesh.positions[3*v+2])));
+      surfaces.set(name,{...mesh,name,body,cells,ownerCells:cells,layers:[regions[body==='scalp'?0:body==='bone'?2:4].name]});
+    }
+    const scene=new OperativeSourceScene({surfaces,grid:{shape,affine},outlines:{},tracts:[]},regions,base.outward,()=>new THREE.MeshStandardMaterial());
+    scene.setOwner(labels,regions);
+    return scene;
+  };
+  const view=(stateId,digest,band)=>({stateId,scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[],
+    episodeDisplay:{episodeId:'test',revision:1,fieldRevisions:{materialBoundaryV1:1}},
+    materialBoundaryV1:{wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,
+      schema:'resectionlab.material-boundary-view.v1',materialBoundary:'pia-clipped-v1',bandMm:2,bandDigest:digest,rows:band,nativeBaselineRemoved:[]}});
+  const live=make(), fresh=make();
+  const original=new Map(), pristineOf=(scene,name)=>original.get(name);
+  original.set('skin',live.group.getObjectByName('source-surface:skin').geometry.index);
+  try {
+    live.update(view('a','a',rows));
+    const skin=live.group.getObjectByName('source-surface:skin'), first=skin.geometry.index;
+    // The worker's incremental reply: a head delta for the same openings (updateHeadCuts), against a fresh install.
+    const cuts=buildHeadCuts(base,source,regions,wider,quantum);
+    first.clearUpdateRanges();
+    live.updateHeadCuts(new Map(cuts.map(c=>[c.kind,c])));
+    fresh.update(view('a','a',rows));
+    fresh.installHeadCuts(buildHeadCuts(base,source,regions,wider,quantum));
+    const again=fresh.group.getObjectByName('source-surface:skin').geometry.index;
+    assert.equal(skin.geometry.index,first,'the working index is updated in place');
+    assert.deepEqual(Array.from(skin.geometry.index.array),Array.from(again.array),'the same drawn sheet as a fresh install');
+    const uploaded=first.updateRanges.reduce((n,r)=>n+r.count,0);
+    assert.ok(uploaded>0&&uploaded<first.array.length,'only the changed triangles are uploaded');
+    for(const name of ['skullOuter','skullInner','dura']){
+      const a=live.group.getObjectByName('source-surface:'+name)?.geometry.index,b=fresh.group.getObjectByName('source-surface:'+name)?.geometry.index;
+      if(a&&b)assert.deepEqual(Array.from(a.array),Array.from(b.array),name);
+    }
+    live.updateHeadCuts(new Map(cuts.map(c=>[c.kind,null])));
+    assert.equal(skin.geometry.index,pristineOf(live,'skin'),'an ended opening restores the original index');
+  } finally {live.dispose();fresh.dispose();}
+});
