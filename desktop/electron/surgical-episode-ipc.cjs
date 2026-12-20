@@ -56,14 +56,19 @@ class SurgicalEpisodeIpc {
     return true;
   }
 
-  frame(frame){
+  frame(frame,onUnitCopied){
     const run=this.current;
     if(!run||frame.loopId!==run.id)return false;
     if(!this.canSend(run))return true;
     if(run.discardDisplay&&frame.kind!=='end')return true;
     // Native UNITs form a reliable delta chain bounded by install credits at the publisher.
     // Neither the one-waiter FIELD lane nor a decode acknowledgement may retire one.
-    if(frame.kind==='pose'||frame.kind==='unit')this.deliver(run,'research:stream',frame);
+    if(frame.kind==='pose'||frame.kind==='unit'){
+      const sent=this.deliver(run,'research:stream',frame);
+      // The owned UNIT lane queues no bytes. A successful Electron send
+      // has copied the frame synchronously before returning.
+      if(sent&&frame.kind==='unit')onUnitCopied?.();
+    }
     else if(frame.kind==='end'){
       run.end=frame;
       this.pump(run);

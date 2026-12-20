@@ -74,7 +74,7 @@ test('a renderer disappearing during send stops the episode before further deliv
   const f=fixture();
   f.owner.send=()=>{throw Error('Render frame was disposed');};
   try{
-    assert.doesNotThrow(()=>f.ipc.frame({loopId:'ep',seq:1,kind:'field'}));
+    assert.equal(f.ipc.frame({loopId:'ep',seq:1,kind:'unit'},()=>assert.fail('failed UNIT was reported as copied')),true);
     assert.equal(f.inputs.at(-1).args.command,'stopEpisode');
     assert.doesNotThrow(()=>f.ipc.frame({loopId:'ep',seq:2,kind:'pose'}));
   }finally{f.finish();await f.done;}
@@ -113,6 +113,8 @@ test('only a native owner discarding the display can bypass an outstanding FIELD
     assert.equal((await f.ipc.input({},stop)).accepted,false);
     await f.ipc.input(f.owner,stop);
     assert.equal('discardDisplay' in f.inputs.at(-1).args,false);
+    if(native)
+      assert.equal(f.ipc.frame({loopId:'ep',seq:3,kind:'unit'},()=>assert.fail('discarded UNIT was reported as copied')),true);
     f.ipc.frame({loopId:'ep',seq:3,kind:'field'});
     f.ipc.frame({loopId:'ep',seq:4,kind:'end'});
     f.finish();
@@ -128,7 +130,10 @@ test('only a native owner discarding the display can bypass an outstanding FIELD
 
 test('every unit travels in order without an IPC consumption ack and END follows the final FIELD',async()=>{
   const f=fixture();
-  for(const [seq,kind] of ['unit','unit','unit','field','end'].entries())f.ipc.frame({loopId:'ep',kind,seq:seq+1});
+  const copied=[];
+  for(const [seq,kind] of ['unit','unit','unit','field','end'].entries())
+    assert.equal(f.ipc.frame({loopId:'ep',kind,seq:seq+1},()=>copied.push(f.sent.at(-1).frame.seq)),true);
+  assert.deepEqual(copied,[1,2,3]);
   assert.deepEqual(f.sent.map(s=>s.frame.seq),[1,2,3,4]);
   assert.equal(f.ipc.consumed(f.owner,'ep',4),true);
   assert.deepEqual(f.sent.map(s=>s.frame.seq),[1,2,3,4,5]);

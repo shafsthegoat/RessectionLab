@@ -25,13 +25,18 @@ const STREAM_MAGIC=Buffer.from('RLS1');
 const STREAM_HEADER_BYTES=32;
 const MAX_STREAM_PAYLOAD_BYTES=64*1024*1024;
 const STREAM_KINDS=new Map([[1,'pose'],[2,'field'],[3,'end'],[4,'unit']]);
+const MAX_REUSABLE_UNIT_BYTES=1024*1024;
 // A live loop's terminal result waits this long for the END frame of its stream (the two pipes are independent).
 const STREAM_END_WAIT_MS=2000;
 
-/** Cuts length-prefixed frames out of arbitrary chunks; `onFrame(frame)` gets each complete, checked frame. */
+/** Cuts length-prefixed frames out of arbitrary chunks. With reuseUnits,
+ * onFrame may return true only after a synchronous copy that leaves no reader
+ * of the UNIT's bytes. All other deliveries own their backing store. */
 class StreamFrameReader {
-  constructor(onFrame) {
+  constructor(onFrame, reuseUnits = false) {
     this.onFrame = onFrame;
+    this.reuseUnits = reuseUnits;
+    this.unitBuffer = null;
     this.header = Buffer.alloc(STREAM_HEADER_BYTES);
     this.frame = null;
     this.bytes = 0;
@@ -53,8 +58,11 @@ class StreamFrameReader {
         const payloadBytes = head.readUInt32LE(8), loopBytes = head.readUInt16LE(20);
         if (!STREAM_KINDS.has(kind) || loopBytes > 128 || headerBytes < STREAM_HEADER_BYTES + loopBytes ||
             headerBytes % 8 || payloadBytes > MAX_STREAM_PAYLOAD_BYTES) return this.fail('bad frame header');
-        // A dedicated backing store can go straight to the renderer when the final chunk arrives.
-        this.frame = Buffer.allocUnsafeSlow(headerBytes + payloadBytes);
+        const length = headerBytes + payloadBytes;
+        const spare = kind === 4 ? this.unitBuffer : null;
+        if (kind === 4 || kind === 3) this.clearUnitBuffer();
+        // Keep the exact backing length to avoid serializing unused bytes.
+        this.frame = spare?.length === length ? spare : Buffer.allocUnsafeSlow(length);
         head.copy(this.frame);
       }
       const frame = this.frame;
@@ -66,17 +74,24 @@ class StreamFrameReader {
       this.bytes = 0;
       const baseHeader = (STREAM_HEADER_BYTES + frame.readUInt16LE(20) + 7) & ~7;
       const publishedEpochMs = frame.readUInt16LE(6) === baseHeader + 8 ? frame.readDoubleLE(baseHeader) : undefined;
-      this.onFrame({
-        kind: STREAM_KINDS.get(frame.readUInt16LE(4)), seq: frame.readUInt32LE(12), quantum: frame.readUInt32LE(16),
+      const kind = STREAM_KINDS.get(frame.readUInt16LE(4));
+      const copied = this.onFrame({
+        kind, seq: frame.readUInt32LE(12), quantum: frame.readUInt32LE(16),
         inputSeq: Number(frame.readBigUInt64LE(24)), loopId: frame.toString('utf8', STREAM_HEADER_BYTES, STREAM_HEADER_BYTES + frame.readUInt16LE(20)),
         bytes: new Uint8Array(frame.buffer, frame.byteOffset, frame.length), publishedEpochMs,
       });
+      if (this.reuseUnits && kind === 'unit' && frame.length <= MAX_REUSABLE_UNIT_BYTES && copied === true)
+        this.unitBuffer = frame;
     }
+  }
+  clearUnitBuffer() {
+    this.unitBuffer = null;
   }
   fail(why) {
     this.failed = why;
     this.frame = null;
     this.bytes = 0;
+    this.clearUnitBuffer();
     throw new Error('STATE_STREAM_INVALID: ' + why);
   }
 }
@@ -90,7 +105,8 @@ function timingText(value) {
 }
 
 class Sidecar extends EventEmitter {
-  constructor({ python, cwd, sourcePath, transferDir, executable, runDir, observedSourceRoot, prefixWorker, preparedPrefixCacheDirectory, restartLimit = 3, restartWindowMs = 60000 }) {
+  constructor({ python, cwd, sourcePath, transferDir, executable, runDir, observedSourceRoot, prefixWorker,
+    preparedPrefixCacheDirectory, forwardStream, restartLimit = 3, restartWindowMs = 60000 }) {
     super();
     this.assets = new AssetRegistry(transferDir);
     this.pending = new Map();
@@ -106,6 +122,7 @@ class Sidecar extends EventEmitter {
     this.streamAvailable = !executable && process.env.RESSECTIONLAB_STATE_STREAM !== '0';
     this.streamEnded = new Set();
     this.streamDeferred = new Map();
+    this.forwardStream = forwardStream;
     const env = { ...process.env, PYTHONUNBUFFERED: '1' };
     delete env.PYTHONHOME;
     delete env.QT_PLUGIN_PATH;
@@ -141,7 +158,7 @@ class Sidecar extends EventEmitter {
     const live = () => child === this.child;
     this.closed = false;
     if (this.streamAvailable) {
-      this.streamReader = new StreamFrameReader(frame => this.receiveFrame(frame));
+      this.streamReader = new StreamFrameReader(frame => this.receiveFrame(frame), !!this.forwardStream);
       child.stdio[3].on('data', chunk => {
         if (!live()) return;
         try { this.streamReader.push(chunk); } catch (error) { this.failAll(error); child.kill('SIGTERM'); }
@@ -248,6 +265,7 @@ class Sidecar extends EventEmitter {
     return new Promise((resolve, reject) => {
       const expire = () => {
         this.pending.delete(id);
+        if (op === 'surgicalEpisode') this.streamReader?.clearUnitBuffer();
         this.child.stdin.write(JSON.stringify({ id: randomUUID(), op: 'cancel', args: { requestId: id } }) + '\n');
         reject(new Error(ceilingMs === null ? 'Operation exceeded its local time budget'
           : Date.now() >= renew.ceilingAt ? 'Verification exceeded its absolute local time ceiling'
@@ -352,7 +370,9 @@ class Sidecar extends EventEmitter {
       const deferred = this.streamDeferred.get(frame.loopId);
       if (deferred) { this.streamDeferred.delete(frame.loopId); clearTimeout(deferred.timer); deferred.run(); }
     }
-    this.emit('stream', frame);
+    const copied = this.forwardStream?.(frame);
+    const hasListeners = this.emit('stream', frame);
+    return !hasListeners && pending.op === 'surgicalEpisode' && copied === true;
   }
 
   async handle(message, transport = null) {
@@ -410,6 +430,7 @@ class Sidecar extends EventEmitter {
     const forwardEvent = timing ? Number(process.hrtime.bigint() - forwardStartedNs) : undefined;
     if (terminal) {
       clearTimeout(pending.timeout); this.pending.delete(message.id);
+      if (pending.op === 'surgicalEpisode') this.streamReader?.clearUnitBuffer();
       if (message.event === 'result') pending.resolve(message.result);
       else pending.reject(new Error(message.event === 'cancelled' ? 'Operation cancelled' : `${message.error?.code || 'ENGINE_ERROR'}: ${message.error?.message || 'Local research operation failed'}`));
     }
@@ -436,6 +457,7 @@ class Sidecar extends EventEmitter {
 
   failAll(error) {
     this.closed = true;
+    this.streamReader?.clearUnitBuffer();
     for (const pending of this.pending.values()) { clearTimeout(pending.timeout); pending.reject(error); }
     this.pending.clear();
     this.emit('event', { event: 'engineStopped', error: { code: 'ENGINE_STOPPED', message: error.message } });

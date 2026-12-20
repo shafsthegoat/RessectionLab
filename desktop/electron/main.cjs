@@ -106,6 +106,19 @@ async function startEngine() {
   if (!app.isPackaged && !frozenStateDir) config.observedSourceRoot = repo;
   await fs.mkdir(app.getPath('userData'), { recursive: true });
   await fs.access(config.executable || config.python);
+  // The prefix engine retains the ordinary EventEmitter stream contract.
+  const pipelineEnabled = !app.isPackaged && process.env.RESSECTIONLAB_PREFIX_PIPELINE === '1';
+  const referenceUnitAllocations = (process.env.RESECTIONLAB_REFERENCE_PATHS || '').split(',')
+    .some(name => name.trim() === 'episode-unit-allocations');
+  const forwardStream = (frame,onUnitCopied) => {
+    if(!episodeIpc.frame(frame,onUnitCopied)&&window&&!window.isDestroyed())window.webContents.send('research:stream',frame);
+  };
+  const forwardStreamSynchronously = frame => {
+    let copied=false;
+    forwardStream(frame,()=>{copied=true;});
+    return copied;
+  };
+  if (!pipelineEnabled && !referenceUnitAllocations) config.forwardStream = forwardStreamSynchronously;
   const createWorker = async ({prefixWorker} = {}) => {
     const allocateTransferDir=async root=>{
       const directory=await fs.mkdtemp(path.join(root,'ressectionlab-'));
@@ -128,9 +141,6 @@ async function startEngine() {
     try { return new Sidecar({...config, transferDir, ...(prefixWorker ? {prefixWorker} : {})}); }
     catch (error) { await fs.rm(transferDir, {recursive:true, force:true}); throw error; }
   };
-  // Qualification remains explicit while the default single-worker replay is
-  // unchanged. Existing packaged engines do not implement the fixed roles.
-  const pipelineEnabled = !app.isPackaged && process.env.RESSECTIONLAB_PREFIX_PIPELINE === '1';
   const maxWallMs = process.env.RESSECTIONLAB_PREFIX_PIPELINE_MAX_WALL_MS === undefined
     ? 7200000 : Number(process.env.RESSECTIONLAB_PREFIX_PIPELINE_MAX_WALL_MS);
   if (pipelineEnabled && (!Number.isSafeInteger(maxWallMs) || maxWallMs < 100 || maxWallMs > 7200000))
@@ -147,7 +157,7 @@ async function startEngine() {
     window.webContents.send('research:event',event==='result'&&op==='surgicalRehearsal'&&nativeResets.has(id)
       ?{event,op,id}:payload);
   });
-  engine.on('stream', frame => { if(!episodeIpc.frame(frame)&&window&&!window.isDestroyed())window.webContents.send('research:stream',frame); });
+  if (!config.forwardStream) engine.on('stream', forwardStream);
   engine.on('diagnostic', message => log(message));
 }
 

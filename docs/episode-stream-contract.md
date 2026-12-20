@@ -303,6 +303,28 @@ native lanes. `RESECTIONLAB_NATIVE_UNIT_WINDOW` selects the credit count (defaul
   Untraced native writes keep no per-frame timing history. See the
   [writer measurement](rehearsal-performance.md#native-session-memory-m1-december-15).
 
+**Native UNIT buffer ownership.** The ordinary desktop sidecar may keep
+one receive buffer of at most 1 MiB. A subsequent UNIT of exactly the same
+size can reuse that allocation only after the owner has synchronously
+copied the previous message through Electron. Any additional stream
+listener, failed send or abandoned delivery prevents that reuse. END
+clears the slot. FIELD, POSE, END and the prefix pipeline keep their own
+buffers. The install credit, frame sequence and renderer still refer to
+the original UNIT. Set `RESECTIONLAB_REFERENCE_PATHS=episode-unit-allocations`
+before launch for independent allocations on every frame.
+
+Run `node --test desktop/electron/state-stream.test.cjs desktop/electron/surgical-episode-ipc.test.cjs`
+for fragmentation, ordering, invalidation and owner tests. On Electron
+44.5.1 a separate hidden receiver checked 96 frames after the sender
+overwrote its bytes immediately on return. All lengths, offsets, sequence
+numbers and payloads matched, including 75 reuses, the exact 1 MiB limit
+and larger packets. The local probe and result are under
+`testcases/outputs/sandbox-20261220/{unit-smoke.cjs,unit-preload.cjs,units.log}`.
+On the clean 1440 × 900 stream the 16,541 UNITs totalled 2,717 MiB.
+Applying this rule to the recorded lengths would avoid allocating 778 MiB
+across 7,925 frames. Every byte is still sent. Cumulative allocation
+savings do not predict a working-set slope.
+
 #### Presented hand and depth evidence (A7)
 
 The native hand card takes the mounted instrument, insertion and
