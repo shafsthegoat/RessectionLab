@@ -633,3 +633,36 @@ def test_stroke_places_at_target_and_exchange_before_snapshot_is_persistent():
     assert np.linalg.norm(w.grasp.placed()[0]['reactionN']) > 0
     goal(w, 'release')
     assert not w.grasp.placed()
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'H1 hold persistence: a jaw grasp is torn by the contact release of its own tool. The left forceps is held 1.75 mm '
+    'short of its command by tool-to-tool contact with the parked right CUSA (Contact c.tool, offsetMm); when the right '
+    'tool moves away the offset is removed within one tick, tool_pose() steps 1.75 mm, constrain() moves every spring '
+    'target with it, the held elements strain to 0.37 (> tensileTearStrain 0.34) and after_families() releases with '
+    'GRIP_TEAR. With no goal on the left hand the reason is published nowhere (physics_episode reports gripReason only '
+    'on a goal outcome row), so the user sees the hold vanish.'))
+def test_forceps_grasp_survives_the_other_tool_moving_away_to_a_second_site():
+    """The A -> B -> A rule on the prepared start: a loaded forceps grasp at A is kept while the other hand's CUSA
+    leaves A for a site B 9 mm away, unless a declared physical release is published."""
+    w, point, outward, side, q = prepared()
+    cell, sub, _ = w.grid.nearest(point + 4*side + outward, 5., ['soft_tissue'])
+    target = np.asarray(w.grid.sample_centre(cell, sub))
+    goal(w, 'exchange', 'left', instrument='tumor_forceps')
+    place(w, 'left', target + .30*outward, q)
+    w.tick()
+    goal(w, 'grasp', 'left', parameters={'jawOpeningMm': 0.})
+    move(w, 'left', target - 1.5*outward, speed=2., q=q)
+    for _ in range(80):
+        w.tick()
+    held = w.grasp.hand('left')
+    assert held['holding'] and held['kind'] == 'jaw' and held['samples'] > 0
+    samples = held['samples']
+    # B lies 9 mm from A on the side away from the forceps (180 degrees); the right CUSA walks there from A.
+    cell_b, sub_b, _ = w.grid.nearest(point - 9.*side + outward, 6., ['soft_tissue'])
+    b = np.asarray(w.grid.sample_centre(cell_b, sub_b))
+    move(w, 'right', b + .3*outward, speed=15., q=q)
+    for _ in range(60):
+        w.tick()
+        now = w.grasp.hand('left')
+        assert now['holding'] and now['samples'] == samples, (now['reason'], now['samples'])
