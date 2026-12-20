@@ -251,6 +251,7 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         fullScan_ = names.find(",contact-full-scan,") != std::string::npos;
         fullAdmissible_ = names.find(",contact-full-admissible,") != std::string::npos;
         longCover_ = names.find(",contact-long-cover,") != std::string::npos;
+        repeatedCoverCells_ = names.find(",contact-repeated-cover-cells,") != std::string::npos;
     }
 }
 
@@ -435,6 +436,13 @@ std::vector<std::int64_t> Contact::cells_near(const std::vector<std::pair<Vec3, 
     const double h = std::min({sp.x, sp.y, sp.z});
     const auto& labels = scene_->labels();
     std::vector<std::int64_t> out;
+    std::array<std::int64_t, 3> previousLo{}, previousHi{};
+    bool havePrevious = false;
+    const auto append = [&](std::int64_t x, std::int64_t y, std::int64_t first, std::int64_t last) {
+        const auto base = (x * shape[1] + y) * shape[2];
+        for (auto z = first; z <= last; ++z)
+            if (labels[static_cast<std::size_t>(base + z)]) out.push_back(base + z);
+    };
     for (std::size_t i = 0; i < segments.size(); ++i) {
         const auto [a, b] = segments[i];
         const double r = radii[i];
@@ -455,12 +463,23 @@ std::vector<std::int64_t> Contact::cells_near(const std::vector<std::pair<Vec3, 
                 if (lo[ax] > hi[ax]) empty = true;
             }
             if (empty) continue;
-            for (auto x = lo[0]; x <= hi[0]; ++x)
-                for (auto y = lo[1]; y <= hi[1]; ++y)
-                    for (auto z = lo[2]; z <= hi[2]; ++z) {
-                        const std::int64_t cell = (x * shape[1] + y) * shape[2] + z;
-                        if (labels[static_cast<std::size_t>(cell)]) out.push_back(cell);
+            // An overlapping voxel was already considered in the previous box, even when that box
+            // skipped it because it overlapped its own predecessor. Retain the sorted, unique result
+            // for overlap with any earlier box.
+            for (auto x = lo[0]; x <= hi[0]; ++x) {
+                const bool sharedX = havePrevious && x >= previousLo[0] && x <= previousHi[0];
+                for (auto y = lo[1]; y <= hi[1]; ++y) {
+                    if (sharedX && y >= previousLo[1] && y <= previousHi[1]) {
+                        append(x, y, lo[2], std::min(hi[2], previousLo[2] - 1));
+                        append(x, y, std::max(lo[2], previousHi[2] + 1), hi[2]);
+                    } else {
+                        append(x, y, lo[2], hi[2]);
                     }
+                }
+            }
+            previousLo = lo;
+            previousHi = hi;
+            havePrevious = !repeatedCoverCells_;
         }
     }
     std::sort(out.begin(), out.end());

@@ -709,6 +709,81 @@ def test_publication_of_deformation_and_pial_rows():
     assert list(fields['sourcePialBoundaryV1']['deleted']) == [3, 10] and len(fields['sourcePialBoundaryV1']['keys']) == 0
 
 
+def test_soft_publication_reference_on_shared_pia_and_skipped_samples(monkeypatch):
+    labels = np.zeros((16, 16, 16), np.uint16)
+    labels[4:8, 4:12, 4:12] = 1
+    labels[8:12, 4:12, 4:12] = 3
+    affine = np.eye(4)
+    affine[:3, 3] = -3.5
+    material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none'}
+    # The vertices' keys interleave across the regions. Vertex 9 sits on
+    # their shared element face and both regions may move it.
+    ijk = [[10.5, 7.5, 11.5], [6.5, 7.5, 11.5], [7.5, 7.5, 11.5], [10.5, 8.5, 11.5]]
+    soft_scene = {
+        'pialVertices': np.array([2, 4, 9, 12], np.uint32),
+        'pialIjk': np.array(ijk, np.float32),
+        'regions': [{'name': name, 'labels': [label], 'youngPa': [E_GREY], 'poissonRatio': .495,
+                     'cellsPerElement': 2} for label, name in ((1, 'left'), (3, 'right'))],
+    }
+    region_metadata = [{'id': label, 'material': 'soft_tissue'} for label in (1, 3)]
+    scene = native.Scene(labels, affine, region_metadata, [], material, soft_scene)
+    worlds = []
+    for paths in ('', 'soft-publication-map'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        world = native.World(scene)
+        for name in ('left', 'right'):
+            world.soft.declare(name, (4., 4., 4.), (5., 5., 5.))
+        worlds.append(world)
+    fields = ('sourcePialBoundaryV1', 'deformation')
+
+    def publish(world, revision, full):
+        publication = native.Publication()
+        world.publish(publication, revision, full)
+        rows = [d for d in publication.take() if d['name'] in fields]
+        return {d['name']: (d['revision'], d['full'], *(d[k].tobytes() for k in ('keys', 'rows', 'deleted')))
+                for d in rows}
+
+    def compare(revision, full=False):
+        assert worlds[0].snapshot() == worlds[1].snapshot()
+        left = publish(worlds[0], revision, full)
+        assert left == publish(worlds[1], revision, full)
+        return left
+
+    def move(right):
+        for world in worlds:
+            for name, x in (('left', -.125), ('right', right)):
+                world.soft.set_dirichlet(name, 4, (4., 4., 4.), (5., 5., 5.), (x, 0., 0.))
+            world.tick()
+
+    start = [w.snapshot() for w in worlds]
+    assert all(compare(0, True)[name][2] == b'' for name in fields)
+    move(.25)
+    row = compare(1)['sourcePialBoundaryV1']
+    assert np.frombuffer(row[2], np.int64).tolist() == [2, 4, 9, 12]
+    moved = np.frombuffer(row[3], np.uint32).reshape(-1, 4)[:, 1:].view(np.float32)
+    assert list(moved[:, 0]) == [10.75, 6.375, 7.75, 10.75]
+    assert compare(2) == {}
+
+    move(.5)
+    move(.75)
+    assert compare(3)['sourcePialBoundaryV1'][3]
+    for world in worlds:
+        for index in np.argwhere(labels == 3):
+            cell = int(np.ravel_multi_index(index, labels.shape))
+            world.grid.clear(cell, (1 << 64) - 1)
+        world.tick()
+    after_edit = compare(4)['sourcePialBoundaryV1']
+    assert np.frombuffer(after_edit[4], np.int64).tolist() == [2, 12]
+    # Now the earlier region owns the formerly shared vertex.
+    rows = np.frombuffer(after_edit[3], np.uint32).reshape(-1, 4)
+    assert np.frombuffer(after_edit[2], np.int64).tolist() == [9]
+    assert rows[0, 1:].view(np.float32)[0] == 7.375
+    assert compare(5, True)['sourcePialBoundaryV1'][1]
+    for world, snapshot in zip(worlds, start, strict=True):
+        world.restore(snapshot)
+    assert all(compare(6, True)[name][2] == b'' for name in fields)
+
+
 # --- the real prepared start (optional local data) ----------------------------------------------------------------
 
 _opened = {}

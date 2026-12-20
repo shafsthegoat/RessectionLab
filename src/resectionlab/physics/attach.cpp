@@ -50,6 +50,7 @@ Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         sampleFlood_ = names.find(",attach-sample-flood,") != std::string::npos;
         hashFlood_ = names.find(",attach-hash-flood,") != std::string::npos;
+        materializeSupported_ = names.find(",attach-materialize-supported,") != std::string::npos;
     }
     region_of_label_.assign(65536, -1);
     density_of_label_.assign(65536, 0.);
@@ -296,6 +297,9 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                     todo.push_back({O, s.sub});
                 }
         }
+        // Start-state callers only inspect support. Current-state callers
+        // read the cells only when the component is unsupported.
+        if (!materializeSupported_ && (atStart || C.far || C.tied)) return C;
         for (const auto& [cell, I] : infos)
             if (I.bits) C.bits.emplace(cell, I.bits);
         return C;

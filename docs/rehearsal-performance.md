@@ -7874,6 +7874,27 @@ relaxation, scalpel toughness or a CUSA removal rate. The [frozen
 qualification cases](simulator-qualification.md#sandbox-reference-cases-a-to-e-frozen-december-14-2026)
 retain their own gates and missing measurements.
 
+##### Reducing repeated Sandbox work (December 20)
+
+Select the original paths by listing the names below in `RESECTIONLAB_REFERENCE_PATHS`.
+The timings describe individual stages. Hidden session gates are measured separately.
+Local receipts are in `testcases/outputs/sandbox-20261220/` under `publish-sol/verify.log`,
+`verify-peak-nodes-r2.log`, `solcpu/attach/focus.log` and `contact-sol/mixed-ab.log`.
+
+In [soft.cpp](../src/resectionlab/physics/soft.cpp), `Soft::publish` replaces per-tick `std::map` builds for `sourcePialBoundaryV1` and `deformation` with `SoftPublicationRows`, stably merging key-sorted region runs via `std::inplace_merge` (`soft-publication-map` in [reference_paths.py](../src/resectionlab/reference_paths.py)). Four focused checks in [soft tests](../tests/test_physics_soft.py) passed and all 60 tick snapshots and native deltas matched across a restore and full publication. For the 58 incremental ticks, publication p50 fell from 2.99–3.01 ms to 1.47 ms and p95 from 3.45–3.71 ms to 1.89–1.91 ms. Instrumented `operator new` calls fell from 1,208,381 to 11,686 while requested bytes fell from 347.91 to 333.84 MB.
+
+In [physics_episode.py](../src/resectionlab/physics_episode.py), `_coagulation_rows` merges ascending `coagulationV1` upserts via `np.searchsorted` while keeping retained snapshot arrays immutable (`episode-coagulation-merge`). Over 30 archived ticks, coagulation-ingest p50/p95 fell from 3.69/3.97 ms to 0.67/0.74 ms, with [episode tests](../tests/test_physics_episode.py) verifying `KEYED`/`FULL` bytes, NaN payloads, and `EPISODE_FIELD_KEY` bounds.
+
+In [attach.cpp](../src/resectionlab/physics/attach.cpp), start-state queries and supported components (`far` or `tied`) skip building the cell map after traversal (`attach-materialize-supported`), matching 6 detachment fixtures using [gravity tests](../tests/test_physics_gravity.py) across 20 global floods while reducing materialized maps from 20 to 7 and map-node allocations from 2,188 to 1,345 (untimed).
+
+In [contact.cpp](../src/resectionlab/physics/contact.cpp), the stiff sweep cell cover skips voxels overlapping the prior station box before sorting labelled cells (`contact-repeated-cover-cells`), with [contact tests](../tests/test_physics_contact.py) checking identical `stiffSamples`, `substeps`, and snapshots across 49 ticks with clears and restores.
+Consecutive boxes visit the same immutable labels in their intersection. The final
+sort and unique pass handles overlaps with all earlier boxes. The 4,469-tick
+cea67453 comparison retained all 423,216 stiff samples and 28,891 sweep substeps.
+The stiff stage took 1,062 ms versus 1,814 ms with the repeated reads.
+A separate 937-tick interleaved test improved this stage by 38% with no
+consistent improvement in overall p95.
+
 ##### Over-budget ticks, S11 (December 18)
 
 **Solver revision 3 stays opt-in.** The [qualification and decision](simulator-qualification.md#s11-solver-qualification-december-18)

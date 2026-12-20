@@ -265,6 +265,44 @@ def test_a_tool_slides_along_bone():
     assert abs(hand['position'][2] - (top - .125)) < .2
 
 
+def test_overlapping_contact_cover_matches_every_station_box(monkeypatch):
+    def labels(lab, margin):
+        lab[lab == 1] = 0
+        lab[margin:margin + 12, margin:margin + 10, margin:margin + 6] = 2
+        lab[margin:margin + 12, margin + 10:margin + 12, margin:margin + 6] = 1
+        lab[margin + 7:margin + 9, margin + 4:margin + 7, margin + 6] = 2
+
+    tools = [dict(id='punch', toolShape=punch(1.25)), dict(id='probe', toolShape=sphere(.75))]
+    scene = scene_of((12, 12, 8), tools=tools, shape_labels=labels, spacing=.75)
+    commands = hands(left=('punch', (1., 4., 5.)), right=('probe', (8., 4.5, 5.)))
+    monkeypatch.delenv('RESECTIONLAB_REFERENCE_PATHS', raising=False)
+    optimized = native.World(scene, commands)
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'contact-repeated-cover-cells')
+    reference = native.World(scene, commands)
+    saw_stiff = saw_samples = saw_motion = False
+    for tick in range(49):
+        for world in (optimized, reference):
+            if tick == 0:
+                move(world, 'left', (8.6, 4., 3.5), q=[.9659258262890683, 0., .25881904510252074, 0.])
+                move(world, 'right', (1., 4.5, 4.25))
+            elif tick == 12:
+                world.grid.clear((9 * 16 + 6) * 12 + 8, (1 << 64) - 1)
+            elif tick == 24:
+                move(world, 'right', (7., 7.5, 4.), q=[.8660254037844386, .5, 0., 0.])
+            elif tick == 36:
+                world.restore(world.snapshot())
+                place(world, 'left', (-1., 5., 5.))
+            world.tick()
+        left = optimized.contact.hand('left')
+        saw_stiff |= left['stiff']
+        saw_motion |= left['movedMm'] > 0.
+        saw_samples |= optimized.contact.timing()['stiffSamples'] > 0
+        assert optimized.contact.timing()['stiffSamples'] == reference.contact.timing()['stiffSamples']
+        assert optimized.contact.timing()['substeps'] == reference.contact.timing()['substeps']
+        assert optimized.snapshot() == reference.snapshot(), tick
+    assert saw_stiff and saw_samples and saw_motion
+
+
 def test_a_thin_plate_is_not_tunnelled():
     world, top = bone_world(plate=1, rate=12.)     # 1.25 mm per tick against a 1 mm plate
     move(world, 'right', (10., 10., 0.))

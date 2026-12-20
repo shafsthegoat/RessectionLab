@@ -196,7 +196,7 @@ struct Soft::Impl {
 
     std::shared_ptr<const Scene> scene;
     std::vector<Region> regions;
-    bool publishedOnce = false;
+    bool publicationMap = false;
     static constexpr std::size_t HISTORY = 4;
     static constexpr std::size_t PIECE_CHUNK = 64;   // pieces per task (fixed: never derived from the worker count)
 
@@ -3214,6 +3214,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
+        impl_->publicationMap = names.find(",soft-publication-map,") != std::string::npos;
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;
         impl_->rowsAct = names.find(",soft-unheld-rest,") == std::string::npos && !impl_->wakeRows;
         impl_->unrelaxedSettle = names.find(",soft-unrelaxed-settle,") != std::string::npos;
@@ -4097,18 +4098,63 @@ void Soft::supports(int region, std::vector<double>* robin, std::vector<hex8::M3
 
 // --------------------------------------------------------------------------------------------------- publication
 
+namespace {
+
+// Each region already visits its source keys in ascending order. Merge the
+// contiguous runs stably so the last nonzero row of a shared vertex wins.
+template<class Row>
+class SoftPublicationRows {
+public:
+    SoftPublicationRows(bool use_map, std::size_t previous_size) : use_map_(use_map) {
+        if (!use_map_) rows_.reserve(previous_size);
+    }
+
+    void add(std::int64_t key, const Row& row) {
+        if (use_map_) map_[key] = row;
+        else rows_.emplace_back(key, row);
+    }
+
+    void finish_region() {
+        if (merged_ && merged_ < rows_.size() && rows_[merged_ - 1].first > rows_[merged_].first) {
+            std::inplace_merge(rows_.begin(), rows_.begin() + merged_, rows_.end(),
+                               [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
+        merged_ = rows_.size();
+    }
+
+    template<class Visit>
+    void visit(Visit visit) const {
+        if (use_map_) {
+            for (const auto& [key, row] : map_) visit(key, row);
+        } else {
+            for (std::size_t i = 0; i < rows_.size(); ++i) {
+                const auto& [key, row] = rows_[i];
+                if (i + 1 == rows_.size() || key != rows_[i + 1].first) visit(key, row);
+            }
+        }
+    }
+
+private:
+    bool use_map_;
+    std::size_t merged_ = 0;
+    std::vector<std::pair<std::int64_t, Row>> rows_;
+    std::map<std::int64_t, Row> map_;
+};
+
+}  // namespace
+
 void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) {
     const auto* soft = scene_->soft();
     if (impl_->regions.empty()) return;
     const auto& inv = scene_->inverse();
-    // Union of the regions' rows (a later region's row wins on the same key; regions do not share labels).
-    std::map<std::int64_t, std::array<std::uint32_t, 4>> pial;
-    std::map<std::int64_t, std::array<double, 3>> deformation;
+    auto& previous = impl_->regions.front();
+    SoftPublicationRows<std::array<std::uint32_t, 4>> pial(impl_->publicationMap, previous.pubPialKeys.size());
+    SoftPublicationRows<std::array<double, 3>> deformation(impl_->publicationMap, previous.pubDefKeys.size());
     for (auto& R : impl_->regions) {
         impl_->embeddings(R);
         for (std::size_t i = 0; i < R.defCell.size(); ++i) {
             const Vec3 d = impl_->cached_displacement(R, R.defEmb[i]);
-            if (d.x != 0. || d.y != 0. || d.z != 0.) deformation[R.defCell[i]] = {d.x, d.y, d.z};
+            if (d.x != 0. || d.y != 0. || d.z != 0.) deformation.add(R.defCell[i], {d.x, d.y, d.z});
         }
         for (std::size_t i = 0; i < R.pialIndex.size(); ++i) {
             const Vec3 d = impl_->cached_displacement(R, R.pialEmb[i]);
@@ -4123,52 +4169,49 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
                 changed |= value != rest[a];
                 std::memcpy(&row[static_cast<std::size_t>(a + 1)], &value, 4);
             }
-            if (changed) pial[soft->pial.vertices[idx]] = row;
+            if (changed) pial.add(soft->pial.vertices[idx], row);
         }
+        pial.finish_region();
+        deformation.finish_region();
     }
-    auto& R0 = impl_->regions.front();   // the publication memory lives with the first region
-    const auto emit = [&](const char* name, RowType type, std::uint32_t width, auto& current, auto& keys_held,
-                          auto& rows_held) {
+    const auto emit = [&](const char* name, RowType type, std::uint32_t width, const auto& current,
+                          auto& keys_held, auto& rows_held) {
         std::vector<std::int64_t> keys, erased;
-        using Row = typename std::decay_t<decltype(current)>::mapped_type;
-        std::vector<Row> rows;
+        std::decay_t<decltype(rows_held)> rows;
         if (full) {
-            for (const auto& [k, row] : current) {
-                keys.push_back(k);
+            keys.reserve(keys_held.size());
+            rows.reserve(rows_held.size());
+            current.visit([&](std::int64_t key, const auto& row) {
+                keys.push_back(key);
+                rows.push_back(row);
+            });
+            out.replace(name, type, width, keys.data(), rows.data(), keys.size(), revision);
+            keys_held = std::move(keys);
+            rows_held = std::move(rows);
+            return;
+        }
+        std::size_t h = 0;
+        current.visit([&](std::int64_t key, const auto& row) {
+            while (h < keys_held.size() && keys_held[h] < key) erased.push_back(keys_held[h++]);
+            if (h == keys_held.size() || keys_held[h] != key || std::memcmp(&rows_held[h], &row, sizeof(row)) != 0) {
+                keys.push_back(key);
                 rows.push_back(row);
             }
-            out.replace(name, type, width, keys.data(), rows.data(), keys.size(), revision);
-        } else {
-            std::size_t h = 0;
-            auto it = current.begin();
-            while (h < keys_held.size() || it != current.end()) {
-                if (it == current.end() || (h < keys_held.size() && keys_held[h] < it->first)) {
-                    erased.push_back(keys_held[h++]);
-                } else if (h < keys_held.size() && keys_held[h] == it->first) {
-                    if (std::memcmp(&rows_held[h], &it->second, sizeof(Row)) != 0) {
-                        keys.push_back(it->first);
-                        rows.push_back(it->second);
-                    }
-                    ++h;
-                    ++it;
-                } else {
-                    keys.push_back(it->first);
-                    rows.push_back(it->second);
-                    ++it;
-                }
-            }
-            if (!keys.empty()) out.upsert(name, type, width, keys.data(), rows.data(), keys.size(), revision);
-            if (!erased.empty()) out.erase(name, type, width, erased.data(), erased.size(), revision);
-        }
+            if (h < keys_held.size() && keys_held[h] == key) ++h;
+        });
+        while (h < keys_held.size()) erased.push_back(keys_held[h++]);
+        if (!keys.empty()) out.upsert(name, type, width, keys.data(), rows.data(), keys.size(), revision);
+        if (!erased.empty()) out.erase(name, type, width, erased.data(), erased.size(), revision);
+        if (!impl_->publicationMap && keys.empty() && erased.empty()) return;
         keys_held.clear();
         rows_held.clear();
-        for (const auto& [k, row] : current) {
-            keys_held.push_back(k);
+        current.visit([&](std::int64_t key, const auto& row) {
+            keys_held.push_back(key);
             rows_held.push_back(row);
-        }
+        });
     };
-    emit(FIELD_PIAL, RowType::U32, 4, pial, R0.pubPialKeys, R0.pubPialRows);
-    emit(FIELD_DEFORMATION, RowType::F64, 3, deformation, R0.pubDefKeys, R0.pubDefRows);
+    emit(FIELD_PIAL, RowType::U32, 4, pial, previous.pubPialKeys, previous.pubPialRows);
+    emit(FIELD_DEFORMATION, RowType::F64, 3, deformation, previous.pubDefKeys, previous.pubDefRows);
 }
 
 // ------------------------------------------------------------------------------------------------------ archive

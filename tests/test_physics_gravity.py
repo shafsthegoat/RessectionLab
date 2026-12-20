@@ -498,6 +498,49 @@ def test_a_bridged_island_stays_until_the_bridge_is_cleared():
     assert world.rigid.state(d['body'])['position'][2] < 12. - 40.
 
 
+
+@pytest.mark.parametrize('below', ['air', 'dura'])
+def test_attachment_flood_rows_match_the_reference_path(monkeypatch, below):
+    def sample(world, revision):
+        publication = native.Publication()
+        world.publish(publication, revision, True)
+        rows = next((row for row in publication.take() if row['name'] == 'detachedCells'), None)
+        detached = None if rows is None else (rows['keys'].tobytes(), rows['rows'].tobytes())
+        report = {key: value for key, value in world.attach.report().items() if key not in {'ms', 'adoptMs'}}
+        return world.snapshot(), world.digest(), _detached(world), report, detached
+
+    def trace(reference):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        world = plate(below=below)
+        world.tick()
+        if below == 'air':
+            ring(world, bridge=True)
+        else:
+            # A closed kerf leaves the interior dura tied to the intact bone.
+            for centre, half in (
+                ([8., 12., 10.], [.5, 4.5, .6]), ([16., 12., 10.], [.5, 4.5, .6]),
+                ([12., 8., 10.], [4.5, .5, .6]), ([12., 16., 10.], [4.5, .5, .6]),
+            ):
+                world.grid.clear_solid({'kind': 'box', 'centre': centre, 'axes': AXES, 'half': half}, ['membrane'])
+        world.tick()
+        assert world.grid.removed_sub_samples > 0
+        assert not _detached(world)
+        held = sample(world, 1)
+        if below == 'dura':
+            assert world.attach.report()['floods'] >= 2
+            return [held]
+        world.grid.clear_solid({'kind': 'box', 'centre': [16., 12., 12.], 'axes': AXES, 'half': [.5, 1.5, 2.]}, ['bone'])
+        world.tick()
+        assert world.attach.report()['floods'] >= 1
+        (island,) = _detached(world)
+        assert island['cells'] == 147
+        torn = sample(world, 2)
+        world.tick()
+        return [held, torn, sample(world, 3)]
+
+    assert trace('') == trace('attach-materialize-supported')
+
+
 def test_an_island_on_dura_rests_and_is_state():
     world = plate(below='dura')
     world.tick()

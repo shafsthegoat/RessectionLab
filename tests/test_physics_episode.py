@@ -529,6 +529,64 @@ def test_a_synthetic_native_delta_round_trips_through_the_episode_consumer():
     assert out.ingest(publication.take(), 7) is False and fields.unsupported['someFutureField'] == 1
 
 
+def test_coagulation_upserts_preserve_the_keyed_wire_and_retained_bases(monkeypatch):
+    from resectionlab import reference_paths
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    candidate = NativeFields()
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'episode-coagulation-merge'}))
+    reference = NativeFields()
+    rng = np.random.default_rng(2040)
+    key_space = np.arange(-40, 100, dtype='<i8') * 100_000
+    bytes_by_key = {}
+    held_candidate = held_reference = None
+    retained = []
+
+    for revision in range(1, 24):
+        full = revision in (1, 12, 19)
+        if revision == 12:
+            keys = key_space[:0]  # a FULL clear, followed by a fresh upsert
+        elif revision == 4:
+            keys = np.array(sorted(bytes_by_key)[1::2], dtype='<i8')  # a partial replacement on unchanged support
+        elif revision == 8:
+            keys = key_space  # a superset of the held column
+        else:
+            keys = np.sort(rng.choice(key_space, size=int(rng.integers(8, 45)), replace=False))
+        deleted = np.setdiff1d(key_space[::11], keys) if revision % 5 == 0 else key_space[:0]
+        bits = rng.integers(0, 2**64 - 1, size=len(keys), dtype=np.uint64).astype('<u8')
+        if len(bits):
+            bits[:4] = [0x8000000000000000, 0, 0x7ff8000000000001, 0x7ff8000000000002]
+        delta = dict(name='coagulationV1', type='f64', width=1, revision=revision, full=full,
+                     keys=keys, rows=bits.view('<f8').reshape(-1, 1), deleted=deleted)
+        assert candidate.take(delta) == reference.take(delta) == stream.COAGULATION
+        actual = candidate.buffer(stream.COAGULATION)
+        expected = reference.buffer(stream.COAGULATION)
+
+        if full:
+            bytes_by_key.clear()
+        for key in deleted:
+            bytes_by_key.pop(int(key), None)
+        bytes_by_key.update(zip(map(int, keys), bits, strict=True))
+        ordered = sorted(bytes_by_key)
+        assert actual[0].dtype.str == '<i4' and actual[0].tolist() == ordered
+        assert actual[1].dtype.str == '<f8' and actual[1].shape == (len(ordered), 1)
+        assert actual[1].tobytes() == np.array([bytes_by_key[key] for key in ordered], dtype='<u8').tobytes()
+
+        actual_record = stream.record(stream.COAGULATION, revision, actual, held_candidate)
+        expected_record = stream.record(stream.COAGULATION, revision, expected, held_reference)
+        assert stream._record_section(actual_record) == stream._record_section(expected_record)
+        if revision % 3 == 1:
+            held_candidate, held_reference = (revision, actual), (revision, expected)
+            retained.append((actual, tuple(column.tobytes() for column in actual)))
+
+    for actual, saved in retained:
+        assert tuple(column.tobytes() for column in actual) == saved
+    for name, outside in (('keys', -(2**31) - 1), ('keys', 2**31), ('deleted', 2**31)):
+        with pytest.raises(ValueError, match='EPISODE_FIELD_KEY'):
+            candidate.take({**delta, name: np.array([outside], '<i8'),
+                            'rows': np.zeros((1, 1), '<f8') if name == 'keys' else delta['rows']})
+
+
 # --- the Native gate in the real process ----------------------------------------------------------------------------------
 def test_no_python_runs_on_the_tick_thread_during_a_two_second_episode_with_goals(thermal, monkeypatch):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_TICK_TRACE', '1')

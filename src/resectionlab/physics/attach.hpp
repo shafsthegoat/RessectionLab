@@ -164,6 +164,7 @@ private:
     bool checkedValid_ = false;
     bool hashFlood_ = false;     // RESECTIONLAB_REFERENCE_PATHS=attach-hash-flood: global floods with per-sample lookups (before S9)
     bool sampleFlood_ = false;   // RESECTIONLAB_REFERENCE_PATHS=attach-sample-flood: the local flood sample by sample (before S5)
+    bool materializeSupported_ = false;  // RESECTIONLAB_REFERENCE_PATHS=attach-materialize-supported
     std::uint64_t checked_ = 0;
     AttachReport report_;
     std::map<std::int64_t, std::uint32_t> published_;

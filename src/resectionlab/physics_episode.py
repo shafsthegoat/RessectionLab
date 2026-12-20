@@ -133,6 +133,38 @@ def _existing_rows(old_keys, keys):
     return None
 
 
+def _coagulation_rows(held, keys, rows):
+    """Merge ascending coagulation upserts into an immutable keyed snapshot."""
+    old_keys, old_rows = held
+    at = np.searchsorted(old_keys, keys)
+    # Positions equal to len(old_keys) are the sorted arrivals past the end.
+    in_bounds = np.searchsorted(at, len(old_keys))
+    present = old_keys[at[:in_bounds]] == keys[:in_bounds]
+    added_count = len(keys) - np.count_nonzero(present)
+    if not added_count:
+        updated = old_rows.copy()
+        updated[at] = rows
+        return old_keys, updated
+    if len(keys) - added_count == len(old_keys):
+        return keys, rows
+
+    # Each preceding insertion shifts this update one position. Leave places
+    # for the new keys, carry the old rows forward, and apply the updates.
+    added = np.ones(len(keys), dtype=bool)
+    added[:in_bounds] = ~present
+    at += np.cumsum(added) - added
+    size = len(old_keys) + added_count
+    merged_keys = np.empty(size, dtype=old_keys.dtype)
+    merged_rows = np.empty((size, old_rows.shape[1]), dtype=old_rows.dtype)
+    retained = np.ones(size, dtype=bool)
+    retained[at[added]] = False
+    merged_keys[retained] = old_keys
+    merged_rows[retained] = old_rows
+    merged_keys[at[added]] = keys[added]
+    merged_rows[at] = rows
+    return merged_keys, merged_rows
+
+
 class _WallSheets:
     """Project archived per-label extensions to the sheets that use them, before FIELD differencing.
 
@@ -205,6 +237,7 @@ class NativeFields:
 
     def __init__(self, wall_scene=None):
         self.incremental_wall = not reference_paths.use_reference('episode-wall')
+        self.merge_coagulation = not reference_paths.use_reference('episode-coagulation-merge')
         self.wall_sheets = _WallSheets(wall_scene) if wall_scene is not None else None
         self.rows = {}                  # stream field -> (keys int32 [n], rows [n, width])
         self.revisions = {}
@@ -245,6 +278,8 @@ class NativeFields:
             self.rows[field] = (held[0], rows)
         elif delta['full'] or held is None:
             self.rows[field] = (keys.astype('<i4'), rows)
+        elif field == stream.COAGULATION and not deleted.size and self.merge_coagulation:
+            self.rows[field] = _coagulation_rows(held, keys.astype('<i4'), rows)
         elif not deleted.size and (at := _existing_rows(held[0], keys)) is not None:
             updated = held[1].copy()
             updated[at] = rows

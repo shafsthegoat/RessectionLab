@@ -26,6 +26,7 @@ rest model with deepcopy instead of using the engine's exact detached graph copi
 ``episode-pial-band-overlay`` merges sparse voxel positions before packing the band.
 ``episode-wall-owned-rows`` uses the existing mask-wall snapshot comparison instead of owned-row revisions.
 ``episode-field-coalescing`` sends every changed FIELD sample before the reader acknowledges the prior one.
+``episode-coagulation-merge`` uses the generic keyed-row join for native coagulation upserts.
 ``episode-first-cut-wall`` samples the material wall at its regular interval.
 ``episode-frame-fence`` makes the episode viewer poll submitted GPU fences on display refresh.
 ``episode-pose-geometry-hold`` sends native POSE frames without the field revision they depend on (A4), so the viewer
@@ -33,6 +34,8 @@ installs every POSE on receipt over whatever geometry it holds.
 ``episode-goal-replace`` lets the newest goal of a hand replace any goal, sampled or not (surgical_episode_loop).
 ``episode-dwell-ends-goal`` ends a held CUSA goal on the aspiration dwell partial (surgical_episode_loop).
 ``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
+``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
+``attach-materialize-supported`` builds the cell rows after every global attachment flood.
 ``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
 ``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
 ``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running
@@ -121,6 +124,8 @@ unchanged (surgical_brain_shift._BodyOverlay.replace_soft_pairs; the full build 
 sources in a separate pass).
 ``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over
 every raster cell (surgical_removal_field.locations) instead of over the cells that can hold them.
+Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` scans all voxels in every
+station box before sorting the labelled cells, including those already read by the previous box.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of

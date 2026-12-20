@@ -209,6 +209,7 @@ private:
     bool fullScan_ = false;    // reference (S7): scan every cell of the active elements' box for soft rows
     bool fullAdmissible_ = false;   // reference (S7): test every stiff sample at every pose of a sweep
     bool longCover_ = false;   // reference (S6): the sweep cover only while more than a chunk of travel remains
+    bool repeatedCoverCells_ = false;  // reference: read every station box in the cell cover
     std::vector<Sample> stiff_samples(World& world, const std::vector<ToolSolid>& solids, double travel,
                                       SweepCover* cover = nullptr) const;
     Probe probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
