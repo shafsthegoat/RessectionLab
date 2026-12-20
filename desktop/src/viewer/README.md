@@ -172,6 +172,16 @@ selects the CPU path. Sliver-protection override texels are written from the
 current pass's corrections (`NativeCorticalMotion.eachCorrection`) instead of a
 lookup per tile vertex. `native-override-per-vertex` selects the old loop.
 
+A cut keeps the cortical stencil field (`NativeCorticalMotion.retain`). Only
+stencils within one cell of a changed cell are re-weighed
+(`native-cortical-fresh-field` builds a fresh field). The sliver correction index
+survives tile changes. Per-unit hot loops pass the array holding a position, not
+its coordinates: `sampleIn`, `correctionIn`, `rayMeetsBox`, `poseVertex` with
+scratch arrays, and the wet coat's direct attribute writes. Doubles passed to or
+returned from calls that are not inlined are boxed, which allocated gigabytes per
+minute. Keep the arithmetic and its order when changing these. The tests compare
+results bit for bit (A12).
+
 A native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
 bone or dura edit beyond the baseline. That needs a whole new band. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result

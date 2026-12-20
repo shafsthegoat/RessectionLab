@@ -15125,3 +15125,105 @@ The body walk uses a constant neighbour table. The wall mask is compared in
 place and copied only for a rebuilt slab. One record went from 3.5 MB and
 8.4 ms to 0.26 MB and 1.2 ms. The 16 liquid tests, including the drawn volume
 at the level, pass unchanged.
+
+**Main-thread cost during cuts, item by item.** These are 160 s hidden
+profiled sessions at 1440 × 900 on the pinned `b7a1894e` world, in ms/s of
+cut and hold-cut phases. They are indicative. Launch load was 5.07 / 7.48 /
+10.7 / 4.45, swap 911 → 895 MiB.
+
+| ms/s during cuts | A11 (prof0) | Item 1 (prof1d) | Items 2–3 (prof3) | Item 5 (prof5) |
+|---|---:|---:|---:|---:|
+| View install (`setSurgical`) | 339 | 281 | 262 | 295 |
+| Accepted surface motion | 102 | 33 | 34 | 37 |
+| Band re-pose (`poseMaterialBand`) | 142 | 144 | 130 | 163 |
+| — sliver protection | 40 | 37 | 37 | 52 |
+| Frame render / attributed to `needsUpdate` | 230 / 102 | 253 / 110 | 225 / 96 | 244 / 101 |
+| Garbage collector | – | 13.5 | 9.9 | 12.1 |
+
+Per-second rates follow how much wall exists while cutting, which differs
+between sessions: prof5 cut for 54 s against 39 s in prof3. The meter's
+own normalisation shows protection at 0.123 / 0.127 / 0.129 / 0.130 ms per
+1,000 protected vertices (prof3, alloc2, alloc3, prof5). Its CPU time is
+unchanged. Item 5 removed its allocation, not its arithmetic.
+
+**Confirmation (item 7).** The lead could not be asked mid-run whether HEAD's
+native default is safe. The pin is therefore `b7a1894e` again: Python and
+native binaries, `_physics_cpp` `153063a3…`. Its desktop is A11's plus every
+committed A12 change up to `583f3c41` (`refresh.sh` applies `git diff
+aa04f9a6 HEAD` for the A12 files to the pin's own copies). HEAD's P3b2
+desktop changes need its newer physics and are not in the pin. Each size ran
+one hidden 600 s mixed session with recording off.
+
+| Gate | 1440 × 900 (load 5.29 → 5.01) | 1050 × 720 (load 4.41 → 6.48) |
+|---|---|---|
+| Hidden, recording off | PASS | PASS |
+| Programme | NOT MEASURED | NOT MEASURED |
+| Completed fps, session / worst active 10 s | FAIL 42.2 / 20.4 | FAIL 48.4 / 27.8 |
+| Physics ticks/s, session / worst 10 s; tick p95 | FAIL 11.8 / 2.9; 293 ms | FAIL 40.0 / 19.8; 25.3 ms |
+| Backlog | FAIL, growing | not growing (gate NOT MEASURED) |
+| Clock 1, tool response p50 / p95 / p99 | 80 / 746 / 1,817 ms (n = 150) | 70 / 461 / 2,587 ms (n = 384) |
+| Clock 2, physical effect | 106 / 655 / 746 (n = 30) | 117 / 323 / 589 (n = 87) |
+| — first contact / in contact p95 | 646 / 746 | 560 / 323 |
+| A4 accounting | FAIL: 194 inputs, unexplained 1, lost 0 | FAIL: 496 inputs, unexplained 48, lost 0 (A7: 5) |
+| Stale frames; wall older than its pose | 1,675 of 27,359; 0 | 2,294 of 28,857; 0 |
+| Memory MiB/min renderer / GPU / main / sidecar (whole run) | −17.1 / −0.6 / −11.3 / −11.5 over 617 s (gate NOT MEASURED) | FAIL +15.0 / −6.6 / +19.1 / −46.5 over 570 s |
+| After 120 s warm-up (memfit) | −49.3 / −1.2 / −11.5 / +2.6 | +19.2 / −2.2 / +15.6 / −37.4 |
+
+Swap was 895 MiB throughout. The 1440 session lost its physics after the
+drill and the hard impact, about 110 s in. For the rest of the session the
+native tick averaged 124 ms (p50 23, p95 300, max 712). In the run's own
+window (12:19:40–12:30:52) the sidecar averaged 102 % CPU, with a thread
+above 40 % in 245 of 309 two-second samples. The renderer averaged 61 % on a
+machine at load 5. It is the native tick, not the renderer, and the programme
+stretched: a 277 s hold at 6 ticks/s, fluid at 9. A11's 1050 run showed the same collapse (26.8 ticks/s). Clocks and
+install at 1440 carry that tick: queue to tick start 254–288 ms p95 and the
+applying tick 275–302 ms p95.
+
+At 1050 the physics held 40 ticks/s. Compared with A11's 1050 run, the worst
+10 s went from 26.9 to 27.8 fps and clock 2 in contact from 423 to 323 ms p95.
+The renderer slope went from +66 to +15 MiB/min, main from +21 to +19. Both
+still exceed 10. Cuts in contact (n = 28) spent, at p50 / p95: queue to tick
+25 / 143, applying tick 21 / 57, credit wait 6.2 / 36, worker 7 / 80,
+install 22 / 40, apply to frame start 32 / 106, frame CPU 2.8 / 35 and GPU
+fence 18 / 51 ms, a total of 151 / 313. The credit wait is not under 10 ms
+p95 (36 ms). A11 measured an overlapping two-credit build making clock 2
+worse, so the single credit stays.
+
+The A4 unexplained inputs at 1050 are classes already named: 30 moves or
+steers with the tip off screen, 14 withdrawals of a hidden drill (the rule
+fixed after this run) and 4 hidden moves or steers. All 30 off-screen moves
+come from cycles 3 and 4 of the programme. There the harness aimed at
+targets outside the 1050 view: the pixel was clamped to the viewport corner
+and the aim errors were 5.8–15.9 mm, against ≤ 3.4 mm in cycles 0–2. No A11
+1050 run reached cycle 3. A11's 1440 run did, with no off-view aim. This is a
+framing limit of the harness programme at 1050 late in a session, not a lost
+input.
+
+**Install against session time.** Cut-unit main-thread install p50 / p95 in
+ms by minute:
+
+| Session time | 1440: install (tiles) | 1050: install (tiles) |
+|---|---|---|
+| 0–60 s | 9.3 / 24.6 (57) | 9.4 / 24.2 (49) |
+| 60–120 s | 21.5 / 32.7 (95) | 18.8 / 34.0 (79) |
+| 120–180 s | 36.5 / 104.9 (159) | 20.0 / 42.8 (115) |
+| 180–240 s | – | 28.8 / 43.7 (148) |
+| 300–360 s | 77.3 / 82.9 (165) | 25.6 / 48.0 (176) |
+| after the Reset at 360 s | – | 6.1 / 8.6 (11) → 21.5 / 36.3 (130) |
+
+It is not flat. It still grows with the drawn wall and resets with it, so the
+item 3 target of 8 ms p95 is **FAIL**. Late cut units at 1440 spent 66 ms in
+the material band update. Wall films took 31.8 ms, the field flush 23.6,
+the native liquid record 19.5 (a large pool after 134 s of irrigation), the
+surface ray 16.1, a head-band mesh build 10.0 and protection 8.8. Each of
+these runs over the whole wall or the whole pool per unit.
+
+**Final stills.** The confirmation pin, carrying every A12 change, drew A11's
+stills at both sizes. They were compared with the CPU-path stills of item 1,
+taken before items 2–6 on the reference paths. Island, overview, pool, pool
+profile and vessel are identical or differ only in the session clock: at most
+0.02 % of pixels by more than 8 levels, and 0 to 2 levels on several views.
+The flap differs on 1.1–1.25 % of pixels in the field view and 0.47 % in the
+app view, all on the folded scalp, which is the gravity settling recorded
+above. The flap app still and its difference image were opened. The panels,
+slices and overlays are unchanged.
