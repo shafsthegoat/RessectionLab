@@ -25,6 +25,7 @@ import contextlib
 import io
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -1734,6 +1735,9 @@ def main(argv=None):
                         help='assemble results.json / results.md from the per-selection files in --out (newest wins)')
     parser.add_argument('--progress', action='store_true', help='print probe progress to stderr')
     parser.add_argument('--calibration', action='store_true', help='also the labelled A1a calibration line')
+    parser.add_argument('--sheet-revision', type=int, choices=(1, 2),
+                        default=int(os.environ.get('RESECTIONLAB_NATIVE_SHEET') or 1),
+                        help='elastic dura and scalp, 1 for the original element, 2 for incompatible modes')
     parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4), default=1,
                         help='linear contact reference cases with the recorded solver (1) or factor solvers (3 and 4)')
     parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
@@ -1742,6 +1746,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     global PROGRESS, BRAIN_LAW, PROBE_CONTACT_REVISION, MESH_CONTACT, SOLVER_REVISION
     SOLVER_REVISION = args.solver_revision
+    if args.sheet_revision == 2:
+        if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
+            parser.error('sheet 2 uses the linear constitutive family with solver 1')
+        args.out = str(Path(args.out) / 'sheet-2')
     if SOLVER_REVISION == 3:
         if args.brain_law != 'linear-corotational' or (not args.merge and
                 (not args.cases or set(args.cases.split(',')) - {'A1d', 'A2b', 'A5', 'B1', 'B2', 'IND'})):
@@ -1776,11 +1784,23 @@ def main(argv=None):
         parser.error('unsupported Ogden case')
     if keys and BRAIN_LAW != 'ogden-1' and keys & {'STABILITY', 'TRANSFER', 'HOLD'}:
         parser.error('these additional checks require --brain-law ogden-1')
-    results = run(keys, args.fast)
+    # Several frozen cases call the test fixtures' world constructors.
+    # Select the same native law for all of them and restore the caller's environment.
+    env = 'RESECTIONLAB_NATIVE_SHEET'
+    previous = os.environ.get(env)
+    try:
+        os.environ[env] = str(args.sheet_revision)
+        results = run(keys, args.fast)
+    finally:
+        if previous is None:
+            os.environ.pop(env, None)
+        else:
+            os.environ[env] = previous
     payload = {'schema': 'resectionlab.physics-reference-results.v1', 'manifest': str(MANIFEST_PATH.relative_to(ROOT)),
                'manifestFrozen': MANIFEST['frozen'], 'build': (physics_world.receipt() or {}).get('binarySha256'),
                'staleSources': stale_sources(),
                'brainLaw': BRAIN_LAW, 'probeContactRevision': PROBE_CONTACT_REVISION, 'solverRevision': SOLVER_REVISION,
+               'sheetRevision': args.sheet_revision,
                'cuttingContactRevision': 4 if MESH_CONTACT else 1, 'fast': args.fast, 'gates': gates(), 'results': results}
     if BRAIN_LAW == 'linear-corotational' and (args.calibration or (keys is None and not args.fast)):
         payload['a1Calibration'] = a1_calibration()

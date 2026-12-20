@@ -770,7 +770,8 @@ class NativeEpisodeRunner:
         # S5: the scene and the settled baseline of this committed start, kept by the session (see the module notes).
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
-                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision())
+                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(),
+                     os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'))
         kept = None if _rebuild_reset() else starts.get(identity)
         if kept is not None and kept['key'] != start_key:
             kept = None
@@ -835,6 +836,7 @@ class NativeEpisodeRunner:
                 baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine))
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
+            started_event['nativeWorld']['sheetRevision'] = runner.sheet_revision
             timings['runnerMs'] = (self.clock() - started_wall) * 1e3
             if snapshot is None and kept is None and not _rebuild_reset():
                 starts[identity] = {'key': start_key, 'scene': scene, 'hands': hands, 'inputs': inputs,

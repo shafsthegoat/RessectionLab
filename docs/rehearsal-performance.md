@@ -16037,3 +16037,44 @@ compliance. Frozen A2a starts at two elements. At h/2 the first tear
 moves to within 0.085 mm of the clamp at 8.98% gauge strain vs 10.17%
 at h, with midplane motion below 2e−8 mm at h/2. Its earlier failure
 is sensitive to a local peak near the clamp even without bending.
+
+**Sheet revision 2, experimental.** Select `RESECTIONLAB_NATIVE_SHEET=2`
+on creation, `--law-override sheet-2` for replay or `--sheet-revision 2`
+for reference cases. The original law remains revision 1. Only the
+elastic regions named dura and scalp change. The single-element bending
+error calls for correcting both missing dilatation and spurious shear.
+[Wilson's nine incompatible modes, equations 6.14–15](https://edwilson.neocities.org/bookshelf/2005/2005%20Chapter%206.pdf#page=8)
+enrich each affine brick by three vector displacements proportional to
+1−ξ², 1−η² and 1−ζ². Integrate the full elastic energy at eight points
+and eliminate those amplitudes locally, once per reference geometry.
+Orthogonality of the gradients reduces the local inverse to three
+acoustic tensors. The original solver, mass, corotation, nodal
+kinematics, embeddings, centre strains and tear rule remain. Solver 1
+only. No relaxation branches on the sheets.
+
+The contact surface uses a separating plane of the grid-aligned
+sample boxes. A slide along a face preserves its normal and offset.
+Each material corner remembers its retained partner and face and uses
+the last converged active flag for that pair. Nearest-centre search
+still checks for erased material and closer obstacles, preferring the
+previous partner on a tie. At most one archived pair per tested corner
+(8 per cell). For a counterface declared in another soft region,
+the static contact pressure uses its compliance in series with the sheet's
+(`1/k = 1/k_A + 1/k_B`, each from the original contact scale). A rigid
+counterface adds no compliance. The counterface still stays at rest
+under soft law 1. This cannot transfer motion across the interface.
+The separate swept free-piece law retains its penetration check. Ties are compliant springs and only 1.3% of held-cut
+changes involved tied pieces, so bone rows remain on tied pieces too.
+
+**Checkpoint diagnostics, not promotion gates.** Force and couple
+ratios at one, two and four elements become 0.980/0.986,
+0.979/0.985 and 0.983/0.988. From just before tick 4582, using the
+sheet stiffness alone for all counterfaces left 3/282 dura failures
+(56, 7 and 1 changes on the final round). With series compliance,
+0/282, mean tick 27.36 ms, p95 58.93 ms, mean dura step 8.54 ms.
+The price is substantial indentation into the static proxy (median
+0.0049 mm, p95 0.141 mm, peak 1.191 mm). From 3281 the bipolar cycle
+stops with either law. Both fail all five P3c probes from 1546.
+Load 8.69→4.96, swap 4194→4194 MiB on the second run. No solver or
+round limit changed. The swept mobile faces and motion of both
+sides of the interface still need work.

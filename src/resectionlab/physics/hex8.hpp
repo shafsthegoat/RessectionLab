@@ -135,6 +135,51 @@ inline Reference make_reference(const M3& edges) {
 
 inline double lame_to_bulk(double mu, double nu) { return 2. * mu * (1. + nu) / (3. * (1. - 2. * nu)); }
 
+// Nine incompatible displacement modes on an affine brick (Wilson, ch. 6, eqs. 6.14–15).
+// Each vector coefficient of 1−xi_a² gives a gradient proportional to xi_a times the
+// reciprocal-axis normal n. Normalise the scalar factor to ±1 at the Gauss points.
+// The three modes per direction have unit-shear acoustic tensor I + (1+lambda) nnᵀ,
+// and different directions are orthogonal under the quadrature. Thus the 9x9 Schur
+// complement reduces to three 3x3 contractions. Condense once per reference element.
+// Keep the centre volume term in its existing slot, with all remaining terms scaled
+// by mu. This decomposition requires a fixed kappa/mu and no Prony branches.
+inline void incompatible_modes(Reference& ref, double nu) {
+    const double bulk = lame_to_bulk(1., nu), lambda = bulk - 2./3.;
+    const auto inv = inverse3(ref.edges);
+    // Restore full bulk integration before eliminating the internal displacements.
+    for (int i = 0; i < 24; ++i)
+        for (int j = i; j < 24; ++j) {
+            double value = 0.;
+            for (const auto& g : ref.gauss) value += (g[i]-ref.div[i])*(g[j]-ref.div[j]);
+            ref.kdev[24*i+j] += bulk*ref.volume*value/8.;
+        }
+    for (int a = 0; a < 3; ++a) {
+        double n[3] = {inv[3*a], inv[3*a+1], inv[3*a+2]};
+        const double length = std::sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+        for (double& x : n) x /= length;
+        // Columns of the coupling block are tractions sigma(B_i) n projected onto this mode.
+        double t[24][3] = {}, normal[24] = {};
+        for (int k = 0; k < 8; ++k) {
+            const double w = (2*CORNER[k][a]-1)/8.;
+            for (int i = 0; i < 24; ++i) {
+                const auto* g = &ref.gauss[k][3*(i/3)];
+                const int d = i%3;
+                t[i][d] += w*(n[0]*g[0] + n[1]*g[1] + n[2]*g[2]);
+                for (int j = 0; j < 3; ++j) t[i][j] += w*(g[j]*n[d] + lambda*g[d]*n[j]);
+            }
+        }
+        for (int i = 0; i < 24; ++i)
+            for (int j = 0; j < 3; ++j) normal[i] += n[j]*t[i][j];
+        for (int i = 0; i < 24; ++i)
+            for (int j = i; j < 24; ++j) {
+                double value = -(1.+lambda)/(2.+lambda)*normal[i]*normal[j];
+                for (int d = 0; d < 3; ++d) value += t[i][d]*t[j][d];
+                ref.kdev[24*i+j] -= ref.volume*value;
+                ref.kdev[24*j+i] = ref.kdev[24*i+j];
+            }
+    }
+}
+
 // Eigen decomposition of a symmetric 3x3 by cyclic Jacobi rotations: ``values`` ascending, ``vectors`` columns.
 inline void sym_eigen(const M3& s, double values[3], M3* vectors = nullptr) {
     double a[3][3] = {{s[0], s[1], s[2]}, {s[3], s[4], s[5]}, {s[6], s[7], s[8]}};

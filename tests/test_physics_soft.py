@@ -1487,6 +1487,73 @@ def layer_cantilever(layer, through, couple, **parameters):
 def test_layer_cantilever_reference(layer, through, traction, couple):
     """Freeze the old discretization's response, including its one-element failure."""
     for mode, expected in enumerate((traction, couple)):
-        ratio = layer_cantilever(layer, through, mode)
+        ratio = layer_cantilever(layer, through, mode, sheetRevision=1)
         assert ratio == pytest.approx(expected, abs=1e-6)
         assert (abs(ratio - 1.) <= .05) == (through >= 2)
+
+
+@pytest.mark.parametrize('layer', ['dura', 'scalp'])
+def test_sheet_revision_reproduces_cantilever_and_affine_patch(layer):
+    for mode in (0, 1):
+        for through in (1, 2, 4):
+            assert layer_cantilever(layer, through, mode, sheetRevision=2) == pytest.approx(1., abs=.05)
+    w, s = coupon((4, 4, 4), cells_per_element=1, young=70e6, nu=.45, region_name=layer)
+    s.set_parameters({'sheetRevision': 2})
+    s.declare(layer, [2.] * 3, [3.] * 3)
+    s.sync(w)
+    centre = (2., 2., 2.)
+    grad = np.array([[.004, -.002, .001], [.003, -.006, .002], [-.001, .002, .005]])
+    rest = s.nodes(layer)['rest']
+    for i in np.where((np.abs(rest-centre) == 2.).any(axis=1))[0]:
+        s.set_dirichlet(layer, int(i + 1), rest[i], [1e-6] * 3, grad @ rest[i])
+    w.tick()
+    assert s.report(layer)['converged']
+    np.testing.assert_allclose(s.nodes(layer)['u'], rest @ grad.T, atol=1e-9)
+
+
+def test_sheet_pairs_restore_on_load_and_are_released_on_separation(monkeypatch):
+    def floor(labels):
+        labels[:, :, 3] = 2
+
+    def make():
+        w, s = coupon((6, 4, 1), cells_per_element=1, young=70e6, nu=.45, region_name='dura',
+                      extra_labels=floor, gravity=(0., 0., -9.81))
+        s.declare('dura', (3., 2., .5), (4., 3., 1.))
+        s.set_density('dura', [1040.])
+        s.set_dirichlet('dura', 1, *face_box((6, 4, 1), 0, 0), (0., 0., 0.))
+        return w
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_SHEET', '1')
+    old = make().snapshot()
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_SHEET', '2')
+    w = make()
+    assert w.soft.parameters['sheetRevision'] == 2
+    w.restore(old)
+    assert w.snapshot() == old and w.soft.parameters['sheetRevision'] == 1
+    w.soft.set_parameters({'sheetRevision': 2})
+    at = (5.5, 2., .5)
+    w.soft.set_load('dura', 2, at, (0., 0., -.01))
+    w.tick()
+    r = w.soft.report('dura')
+    assert r['converged'] and r['anatomyActive'] > 0 and r['anatomyForceN'] > 0.
+    loaded = w.snapshot()
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_SHEET', '1')
+    clone = make()
+    clone.restore(loaded)
+    assert clone.snapshot() == loaded and clone.soft.parameters['sheetRevision'] == 2
+    clone.soft.set_parameters({'workers': 1, 'permuteTasks': True})
+    for t in (w, clone):
+        t.soft.set_load('dura', 2, at, (0., 0., .01))
+        t.tick()
+        r = t.soft.report('dura')
+        assert r['converged'] and r['anatomyRows'] > 0 and r['anatomyForceN'] == 0.
+        assert t.soft.displacement_at('dura', [at])[0, 2] > 0.
+    assert clone.snapshot() == w.snapshot()
+
+
+def test_sheet_revision_requires_constant_bulk_to_shear_ratio():
+    w, s = coupon(region_name='dura', prony=((.3, .05),))
+    before = w.snapshot()
+    with pytest.raises(ValueError, match='elastic'):
+        s.set_parameters({'sheetRevision': 2})
+    assert w.snapshot() == before

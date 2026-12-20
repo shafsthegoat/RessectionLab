@@ -381,8 +381,11 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'contact-4'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'sheet-2', 'contact-4'):
         raise ValueError('unknown law override')
+    if override == 'sheet-2':
+        original.soft.set_parameters({'sheetRevision': 2})
+        return None, original.snapshot()
     if override in ('solver-3', 'solver-4'):
         original.set_solver_revision(int(override[-1]))
         return None, original.snapshot()
@@ -485,6 +488,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
     if metadata is not None:
         metadata['rateHz'] = rate
         metadata['solverRevision'] = world.soft.parameters['solverRevision'] if world.soft is not None else None
+        metadata['sheetRevision'] = world.soft.parameters.get('sheetRevision', 1) if world.soft is not None else None
     by_revision = {}
     for revision, seq, command in meta['log']:
         by_revision.setdefault(int(revision), []).append((int(seq), command))
@@ -769,7 +773,7 @@ def main(argv=None):
                         help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'contact-4'),
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'sheet-2', 'contact-4'),
                         help='replay the recorded start (zero ticks except for contact-4, solver-3 and solver-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,

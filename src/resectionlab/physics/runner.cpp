@@ -154,6 +154,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
         primeMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     bodySoftRevision_ = world_->find<Rigid>()->body_soft_revision();
+    if (const auto* soft = world_->find<Soft>()) sheetRevision_ = soft->parameters().sheetRevision;
     baseline_ = world_->snapshot();
     ring_.assign(TICK_MS_RING, 0.);
     start_ = anchor_ = clock::now();

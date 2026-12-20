@@ -1433,6 +1433,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["contactRounds"] = p.contactRounds;
                 d["lawRevision"] = p.lawRevision;
                 d["solverRevision"] = p.solverRevision;
+                d["sheetRevision"] = p.sheetRevision;
                 d["contactRevision"] = p.contactRevision;
                 d["maxElements"] = p.maxElements;
                 d["workers"] = p.workers;
@@ -1449,6 +1450,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "maxIterations") p.maxIterations = item.second.cast<std::int32_t>();
                     else if (key == "lawRevision") p.lawRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRevision" && item.second.cast<std::uint32_t>() == p.contactRevision) continue;
+                    else if (key == "sheetRevision") p.sheetRevision = item.second.cast<std::uint32_t>();
                     else if (key == "solverRevision") p.solverRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
                     else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
@@ -2246,6 +2248,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
              py::arg("prime") = true)
         .def_property_readonly("prime_ms", &Runner::prime_ms)
         .def_property_readonly("body_soft_revision", &Runner::body_soft_revision)
+        .def_property_readonly("sheet_revision", &Runner::sheet_revision)
         .def("take_timings", &Runner::take_timings)
         .def("post", [](Runner& r, py::handle command) {
             Command c = parse_command(command);

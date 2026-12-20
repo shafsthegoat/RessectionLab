@@ -86,6 +86,7 @@ struct Soft::Impl {
         int s = 2, m = 8, words = 8;
         std::array<std::int64_t, 3> E{}, NL{};
         hex8::Reference ref;
+        bool sheet = false;
         std::vector<std::int16_t> slot;      // label -> index in in->labels, -1
         std::vector<std::uint8_t> sliding;   // label -> 1 when a sliding label
         std::vector<std::uint8_t> tied;      // label -> 1 when a tied label
@@ -134,6 +135,11 @@ struct Soft::Impl {
         std::int32_t settlePasses = 0;
         double settleMs = 0.;                // derived (wall time of the last settle; not archived)
         double settleStalledMm = 0.;         // derived: the last pass's change when the settle stopped without progress
+        // A material corner is the key, a retained obstacle face is its partner.
+        // The last converged set survives topology installs. Never reuse a removed target.
+        struct Face { std::int64_t target; unsigned side; bool active; };
+        std::map<std::int64_t, Face> pairs;
+        std::vector<std::pair<std::int64_t, Face>> trialPairs;
         std::int32_t anatomyRows = 0, anatomyActive = 0;   // derived: this tick's rows against static anatomy
         double anatomyPenetrationMm = 0., anatomyForceN = 0., anatomyMs = 0.;
         bool declared = false, automatic = false;
@@ -1235,6 +1241,7 @@ struct Soft::Impl {
         gather(R.v, T.v);
         T.history.resize(R.history.size());
         for (std::size_t i = 0; i < R.history.size(); ++i) gather(R.history[i], T.history[i]);
+        T.pairs = std::move(R.pairs);
         T.mobile = std::move(R.mobile);
         T.pins = std::move(R.pins);
         T.loads = std::move(R.loads);
@@ -3113,7 +3120,7 @@ struct Soft::Impl {
 
     // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
     bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, double travel, double k,
-                     ContactRow& row) const {
+                     ContactRow& row, std::int64_t source, Region::Face& face) const {
         const auto& sh = scene->shape();
         const auto& labels = scene->labels();
         const auto sp = scene->spacing();
@@ -3136,6 +3143,8 @@ struct Soft::Impl {
         const auto reach = static_cast<std::int64_t>(std::ceil((ANATOMY_MARGIN_MM + travel) / cellMin));
         double best = std::numeric_limits<double>::infinity();
         std::array<std::int64_t, 4> bestKey{};
+        const auto it = R.sheet ? R.pairs.find(source) : R.pairs.end();
+        bool incumbent = false;
         Vec3 q;
         for (std::int64_t ring = 0; ring <= reach; ++ring) {
             if (ring > 0) {
@@ -3156,11 +3165,61 @@ struct Soft::Impl {
                                 const Vec3 y2 = grid.sample_centre(n, t);
                                 const double d = norm(p - y2);
                                 const std::array<std::int64_t, 4> key{di, dj, dk, t};
-                                if (d < best || (d == best && key < bestKey)) { best = d; q = y2; bestKey = key; }
+                                const bool previous = it != R.pairs.end() && it->second.target == GRID_SAMPLES*n + t;
+                                if (d < best || (d == best && (previous != incumbent ? previous : key < bestKey))) {
+                                    best = d; q = y2; bestKey = key; incumbent = previous;
+                                }
                             }
                     }
         }
-        if (!(best - s < ANATOMY_MARGIN_MM + travel) || !(best > 0.)) return false;
+        if (!(best - s < ANATOMY_MARGIN_MM + travel)) return false;
+        if (R.sheet) {
+            // The material samples are grid-aligned boxes. Use their separating
+            // face rather than the tangent of a sphere at each corner. Sliding
+            // over one plane now leaves both its normal and its offset fixed.
+            const auto target = GRID_SAMPLES * cell_of(at[0]+bestKey[0],at[1]+bestKey[1],at[2]+bestKey[2])+bestKey[3];
+            const bool same = incumbent;
+            // If the centre has entered retained material use the face back
+            // toward its origin, as in the original recovery rule.
+            bool inside = true;
+            for (int axis = 0; axis < 3; ++axis)
+                inside &= std::fabs(physics::dot(R.normal[axis],p-q)) <= .5*R.height[axis]/R.m;
+            double bestFace = -std::numeric_limits<double>::infinity();
+            for (int axis = 0; axis < 3; ++axis) {
+                const auto n = R.normal[axis];
+                const double pitch = R.height[axis]/R.m;
+                // The two rest centres differ by an integer number of face
+                // spacings, even on an oblique scan. Preserve exact zero gaps.
+                const auto offset = std::round(physics::dot(n,a.X-q)/pitch);
+                const double shift = physics::dot(n,u);
+                const double distance = pitch*offset + (inside ? 0. : shift);
+                const bool negative = distance < 0. || (distance == 0. && offset < 0.);
+                const double gap = ((negative ? -offset : offset)-1.)*pitch;
+                const double separation = std::fabs(distance)-pitch;
+                const unsigned side = 2*axis + negative;
+                if (separation > bestFace || (same && separation == bestFace && side == it->second.side)) {
+                    bestFace = separation;
+                    face = {target,side,false};
+                    row.normal = negative ? -1.*n : n;
+                    row.gap = gap;
+                }
+            }
+            row.rest = a.X;
+            // The static proxy on the other side is deformable if its label
+            // belongs to a soft region. Eliminate the two surface indentations
+            // under a common normal force: 1/k_pair = 1/k_self + 1/k_other.
+            // No elastic declaration (e.g. bone) means a rigid counterface.
+            row.stiffness = k;
+            const auto label = labels[std::size_t(target/GRID_SAMPLES)];
+            for (const auto& otherRegion : regions) if (otherRegion.slot[label] >= 0) {
+                const double otherK = anatomy_stiffness(otherRegion);
+                row.stiffness = k*otherK/(k+otherK);
+                break;
+            }
+            row.active = same && it->second.side == face.side ? it->second.active : row.gap + physics::dot(row.normal,u) < 0.;
+            return true;
+        }
+        if (!(best > 0.)) return false;
         // Inside the other material (the sub-sample at p is retained there): push it back out the way it came,
         // toward its rest position; outside, away from the nearest sample.
         bool inside = false;
@@ -3489,6 +3548,20 @@ struct Soft::Impl {
         return valid;
     }
 
+    static void sheet_reference(Region& R, unsigned revision) {
+        const bool enable = revision == 2 && (R.in->name == "dura" || R.in->name == "scalp");
+        if (enable == R.sheet) return;
+        if (enable && (!R.ratios.empty() || R.in->ogden())) invalid("sheet 2 requires elastic dura and scalp");
+        R.sheet = enable;
+        R.ref = hex8::make_reference(R.ref.edges);
+        if (enable) hex8::incompatible_modes(R.ref, R.in->poissonRatio);
+        R.solverTopo = false;
+        R.pending.prepared = {};
+        R.pairs.clear();
+        R.trialPairs.clear();
+        R.atRest = R.restHeld = R.restAdopt = false;
+    }
+
     void anatomy_rows(Region& R, const MaterialGrid& grid, double dt) {
         const double start = now_ms();
         R.anatomyRows = R.anatomyActive = 0;
@@ -3512,6 +3585,7 @@ struct Soft::Impl {
                     }
         };
         std::vector<ContactRow> rows;
+        R.trialPairs.clear();
         for (const auto& piece : R.pieces) {
             if (R.free_piece(piece)) continue;
             const auto e = eijk(R, piece.gid);
@@ -3539,7 +3613,12 @@ struct Soft::Impl {
                             // material in one tick).
                             const double travel = norm(velocity(R, sample.emb)) * dt;
                             ContactRow row;
-                            if (anatomy_row(R, grid, sample, travel, k, row)) rows.push_back(row);
+                            const auto source = GRID_SAMPLES*cell+sub;
+                            Region::Face face{};
+                            if (anatomy_row(R, grid, sample, travel, k, row, source, face)) {
+                                rows.push_back(row);
+                                if (R.sheet) R.trialPairs.emplace_back(source,face);
+                            }
                         }
                     }
         }
@@ -3574,6 +3653,7 @@ struct Soft::Impl {
             finish_anatomy(R,external);
             return;
         }
+        R.trialPairs.clear();
         R.contacts.resize(external);
         ++R.unconverged;
         if (level==6) {
@@ -3596,6 +3676,15 @@ struct Soft::Impl {
     // force) and drop them (they are rebuilt from the state every tick).
     void finish_anatomy(Region& R, std::size_t external) {
         auto& rep = R.report;
+        if (R.sheet && rep.converged) {
+            R.pairs.clear();
+            for (std::size_t i = 0; i < R.trialPairs.size(); ++i) {
+                auto& [key,face] = R.trialPairs[i];
+                face.active = R.contacts.at(external+i).active;
+                R.pairs.emplace(key,face);
+            }
+        }
+        R.trialPairs.clear();
         for (std::size_t c = external; c < R.contacts.size(); ++c) {
             const auto& row = R.contacts[c];
             const auto e = witness(R,row.rest,row.source);
@@ -3894,6 +3983,13 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         std::sort(R.pialByElement.begin(), R.pialByElement.end());
         impl_->regions.push_back(std::move(R));
     }
+    if (const char* law = std::getenv("RESECTIONLAB_NATIVE_SHEET")) {
+        if (std::string(law) == "2") {
+            auto params = params_;
+            params.sheetRevision = 2;
+            set_parameters(params);
+        } else if (*law && std::string(law) != "1") invalid("sheet revision");
+    }
 }
 
 Soft::~Soft() = default;
@@ -3925,6 +4021,14 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
+    if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
+    if (p.sheetRevision == 2 && (p.solverRevision != 1 || nonlinear_)) invalid("sheet 2 requires linear solver 1");
+    if (p.sheetRevision == 2)
+        for (const auto& R : impl_->regions)
+            if ((R.in->name == "dura" || R.in->name == "scalp") && !R.ratios.empty())
+                invalid("sheet 2 requires elastic dura and scalp");
+    if (params_.sheetRevision != p.sheetRevision)
+        for (auto& R : impl_->regions) Impl::sheet_reference(R,p.sheetRevision);
     if ((p.lawRevision >= 4) != (params_.lawRevision >= 4)) Impl::layer_labels(impl_->regions, p.lawRevision >= 4);
     // A rest state is a fixed point of either solver revision: changing only the solver keeps it.
     if (p.lawRevision != params_.lawRevision || p.contactRevision != params_.contactRevision)
@@ -4227,7 +4331,10 @@ void Soft::after_hands(World& world, double dt) {
             }
         }
         bool settled = false;
-        if (R.pieces.empty()) R.settleDue = true;
+        if (R.pieces.empty()) {
+            R.settleDue = true;
+            R.pairs.clear();
+        }
         else if (R.settleDue) {
             impl_->settle(R, params_, g, dt, grid);
             settled = R.atRest;   // the settle solved the changed topology
@@ -4943,7 +5050,8 @@ void Soft::save(Writer& w) const {
     if (version() >= 10) w.u32(params_.lawRevision);
     if (version() >= 12) w.u32(params_.solverRevision);
     if (version() >= 13) w.u32(params_.contactRevision);
-    if (freeSoft_) w.u32(2);
+    if (version() >= 16) w.u32(freeSoft_ ? 2 : 1);
+    if (version() >= 17) w.u32(params_.sheetRevision);
     w.f64(params_.tolerance);
     w.u32(static_cast<std::uint32_t>(params_.maxIterations));
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
@@ -4973,6 +5081,12 @@ void Soft::save(Writer& w) const {
             w.boolean(R.pendingTopologyChange);
             w.u32(R.anatomyRows); w.u32(R.anatomyActive);
             w.f64(R.anatomyPenetrationMm); w.f64(R.anatomyForceN);
+        }
+        if (R.sheet) {
+            w.u64(R.pairs.size());
+            for (const auto& [sample,face] : R.pairs) {
+                w.i64(sample); w.i64(face.target); w.u32(face.side); w.boolean(face.active);
+            }
         }
         w.boolean(R.declared);
         w.boolean(R.automatic);
@@ -5056,13 +5170,18 @@ void Soft::load(Reader& r, std::uint32_t version) {
         (version >= 10 && (params.lawRevision < (nonlinear_ || version >= 12 ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
     params.solverRevision = version >= 12 ? r.u32() : 1;
-    if (version == 16 ? (nonlinear_ || params.solverRevision != 1) : version >= 14 ? (nonlinear_ || params.solverRevision != (version == 14 ? 3u : 4u)) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
+    if (version >= 16 ? (nonlinear_ || params.solverRevision != 1) : version >= 14 ? (nonlinear_ || params.solverRevision != (version == 14 ? 3u : 4u)) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
                      : params.solverRevision != 1 && (nonlinear_ || params.solverRevision != 2))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");
     params.contactRevision = version >= 13 ? r.u32() : 1;
     if (version >= 13 && params.contactRevision != 4 && !(version >= 14 && params.contactRevision == 1))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft contact revision");
-    if (version == 16 && (r.u32() != 2 || params.lawRevision != 1 || params.contactRevision != 1))
+    const auto freeRevision = version >= 16 ? r.u32() : 1;
+    params.sheetRevision = version >= 17 ? r.u32() : 1;
+    if (version >= 17 && params.sheetRevision != 2)
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: sheet revision");
+    if ((freeRevision != 1 && freeRevision != 2) || (version == 16 && freeRevision != 2) ||
+        (freeRevision == 2 && (params.lawRevision != 1 || params.contactRevision != 1)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: free soft revision");
     params.tolerance = r.f64();
     params.maxIterations = static_cast<std::int32_t>(r.u32());
@@ -5072,6 +5191,9 @@ void Soft::load(Reader& r, std::uint32_t version) {
     // Read everything into fresh regions first: the world restores all or nothing.
     std::vector<Impl::Region> regions = impl_->regions;
     for (auto& R : regions) {
+        Impl::sheet_reference(R,params.sheetRevision);
+        R.pairs.clear();
+        R.trialPairs.clear();
         if (r.str() != R.in->name) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft region name");
         if (nonlinear_ && r.str() != R.in->materialLaw) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft material");
         const auto nd = r.count(8);
@@ -5103,7 +5225,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
         }
         R.mobile.clear();
         R.pins.clear();
-        if (version == 16) {
+        if (freeRevision == 2) {
             const auto end = R.E[0]*R.E[1]*R.E[2];
             for (auto n = r.count(12); n; --n) {
                 auto gid = r.i64();
@@ -5118,6 +5240,16 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.pendingTopologyChange = r.boolean();
             R.anatomyRows = r.u32(); R.anatomyActive = r.u32();
             R.anatomyPenetrationMm = r.f64(); R.anatomyForceN = r.f64();
+        }
+        if (R.sheet) {
+            const auto end = std::int64_t(scene_->labels().size())*GRID_SAMPLES;
+            for (auto n = r.count(21); n; --n) {
+                const auto sample = r.i64();
+                Impl::Region::Face face{r.i64(),r.u32(),r.boolean()};
+                if (sample < 0 || sample >= end || face.target < 0 || face.target >= end ||
+                    face.side >= 6 || !R.pairs.emplace(sample,face).second)
+                    throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: sheet contact");
+            }
         }
         R.declared = r.boolean();
         R.automatic = version >= 3 && r.boolean();
@@ -5245,7 +5377,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     }
     Impl::layer_labels(regions,params.lawRevision >= 4);
     impl_->regions = std::move(regions);
-    freeSoft_ = version == 16;
+    freeSoft_ = freeRevision == 2;
     params_ = params;
     impl_->maxElements = params.maxElements;
 }

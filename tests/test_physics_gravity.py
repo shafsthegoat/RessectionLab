@@ -37,7 +37,7 @@ MATERIAL = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., '
 
 
 def block(size, *, gravity=(0., 0., -G), young=1e5, nu=.3, cells_per_element=1, density=RHO, immersion=0.,
-          margin=2, outer=None, prony=()):
+          margin=2, outer=None, prony=(), region_name="brain"):
     """A world whose label 1 fills a block of ``size`` cells; RAS = voxel + .5 - margin (1 mm cells), so the block
     spans [0, size] mm. ``outer``: a larger block of label 1 around it (cells beyond ``size`` on every side) so a box
     declared on the inner part has far-field support. Returns (world, soft)."""
@@ -51,7 +51,7 @@ def block(size, *, gravity=(0., 0., -G), young=1e5, nu=.3, cells_per_element=1, 
     region = {'id': 1, 'material': 'soft_tissue'}
     if density is not None:
         region['densityKgPerM3'] = float(density)
-    soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': nu,
+    soft = {'regions': [{'name': region_name, 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': nu,
                          'prony': [list(p) for p in prony], 'cellsPerElement': cells_per_element,
                          'immersionDensityKgPerM3': float(immersion)}]}
     scene = native.Scene(labels, affine, [region], [], MATERIAL, soft, None if gravity is None else list(gravity))
@@ -755,21 +755,24 @@ def test_a_one_cell_fleck_the_start_left_free_is_a_one_cell_body_never_debris():
 
 # --- stage 4: a flap hangs by its attachment ----------------------------------------------------------------------------
 
-def _clamped_flap(gravity, young=22.5e6, size=(20, 10, 2)):
+def _clamped_flap(gravity, young=22.5e6, size=(20, 10, 2), layer='brain'):
     """A thin plate spanning [0, 20] x [0, 10] x [0, 2] mm clamped node by node on its x = 0 face (one Dirichlet row
     per node, ids 100 + n)."""
-    world, soft = block(size, gravity=gravity, young=young, nu=.45)
-    soft.declare('brain', np.asarray(size) / 2., np.asarray(size) / 2. + 1.)
+    world, soft = block(size, gravity=gravity, young=young, nu=.45, region_name=layer)
+    if layer == 'scalp':
+        soft.set_parameters({'sheetRevision': 2})
+    soft.declare(layer, np.asarray(size) / 2., np.asarray(size) / 2. + 1.)
     face_nodes = [(0., float(y), float(z)) for y in range(size[1] + 1) for z in range(size[2] + 1)]
     for n, x in enumerate(face_nodes):
-        soft.set_dirichlet('brain', 100 + n, x, (1e-6, 1e-6, 1e-6), (0., 0., 0.))
+        soft.set_dirichlet(layer, 100 + n, x, (1e-6, 1e-6, 1e-6), (0., 0., 0.))
     world.tick()
     return world, soft, face_nodes
 
 
-def test_hinge_torque_of_a_flap_held_horizontal_matches_r_x_m_g_through_the_soft_solve():
-    world, soft, nodes = _clamped_flap((0., 0., -G))
-    reactions = soft.report('brain')['dirichlet']
+@pytest.mark.parametrize('layer', ['brain', 'scalp'])
+def test_hinge_torque_of_a_flap_held_horizontal_matches_r_x_m_g_through_the_soft_solve(layer):
+    world, soft, nodes = _clamped_flap((0., 0., -G), layer=layer)
+    reactions = soft.report(layer)['dirichlet']
     pivot = np.array([0., 5., 1.])
     torque = np.zeros(3)
     force = np.zeros(3)
@@ -781,13 +784,14 @@ def test_hinge_torque_of_a_flap_held_horizontal_matches_r_x_m_g_through_the_soft
     analytic = m * G * 10.   # N mm: r x m g with the centre of mass 10 mm from the hinge
     err = abs(-torque[1] - analytic) / analytic
     print(f'[P3a hinge] holding torque {-torque[1]:.6e} N mm vs r x m g {analytic:.6e} ({100 * err:.4f} %); vertical '
-          f'reaction {force[2]:.6e} N vs m g {m * G:.6e}; tip sag {soft.report("brain")["maxDisplacementMm"]:.2e} mm')
+          f'reaction {force[2]:.6e} N vs m g {m * G:.6e}; tip sag {soft.report(layer)["maxDisplacementMm"]:.2e} mm')
     assert err < .05 and force[2] == pytest.approx(m * G, rel=1e-6)
 
 
-def test_the_flap_hangs_straight_when_gravity_lies_along_it():
-    world, soft, _ = _clamped_flap((G, 0., 0.))
-    u = soft.nodes('brain')['u']
+@pytest.mark.parametrize('layer', ['brain', 'scalp'])
+def test_the_flap_hangs_straight_when_gravity_lies_along_it(layer):
+    world, soft, _ = _clamped_flap((G, 0., 0.), layer=layer)
+    u = soft.nodes(layer)['u']
     assert np.abs(u[:, 0]).max() > 0.
     lateral = np.abs(u[:, 1:].mean(axis=0)).max()
     print(f'[P3a hang] along-flap stretch {np.abs(u[:, 0]).max():.3e} mm, mean lateral {lateral:.3e} mm')
@@ -1623,3 +1627,27 @@ def test_p3c_blade_through_free_coupon(monkeypatch):
     assert n == 2 and min(children) >= 64
     assert sum(children) + w.grid.removed_sub_samples == 24*64
     assert not _detached(w) and len(_p3c_nodes(w)[0]) >= 2*8
+
+
+@pytest.mark.parametrize('soft_floor', [False, True])
+def test_sheet_pressure_survives_tangential_sliding_and_uses_both_declared_compliances(soft_floor):
+    labels = np.zeros((8, 8, 8), np.uint16)
+    labels[3:5, 3:5, 4] = 1
+    labels[:, :, 3] = 2
+    table = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO},
+             {'id': 2, 'material': 'soft_tissue' if soft_floor else 'bone'}]
+    regions = [dict(name='dura', labels=[1], youngPa=[70e6], poissonRatio=.45, cellsPerElement=1)]
+    if soft_floor:
+        regions.append(dict(name='brain', labels=[2], youngPa=[1e3], poissonRatio=.45, cellsPerElement=1))
+    w = native.World(native.Scene(labels, np.eye(4), table, [], MATERIAL, {'regions': regions}, [0., 0., -G]))
+    w.soft.set_parameters({'sheetRevision': 2})
+    centre, half = [3.5, 3.5, 4.], [1.5] * 3
+    w.soft.declare('dura', centre, half)
+    stiffness = 25 * .25 / (1./70 + (1./.001 if soft_floor else 0.))
+    for slide in (0., .04, -.04):
+        w.soft.set_dirichlet('dura', 1, centre, half, (slide, 0., -.01))
+        w.tick()
+        r = w.soft.report('dura')
+        assert r['converged'] and r['anatomyActive'] == 16
+        assert r['anatomyPenetrationMm'] == pytest.approx(.01)
+        assert r['anatomyForceN'] == pytest.approx(16 * stiffness * .01)

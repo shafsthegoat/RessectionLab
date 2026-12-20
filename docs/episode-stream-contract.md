@@ -527,6 +527,12 @@ last tick determine release velocity. Placement starts at rest. An empty
 hand can exchange, and a second release reports `EMPTY_HAND`. Its instrument
 id is the empty string. A successful input reports `toolStateChanged`.
 
+The started event's `nativeWorld.sheetRevision` reports the restored
+soft family's layer law. Revision 1 uses the original mean-dilatation
+elements. [Revision 2](rehearsal-performance.md#thin-stiff-layers-d2-december-20)
+also records the last converged anatomical contact pairs and their active
+flags in Soft archive 17. The optional free-piece law is independent.
+
 The started event's `nativeWorld.bodySoftRevision` reports the runner's
 actual baseline, including a resumed world. Revision 1 collides with the
 retained material without loading soft tissue. Revision 2 loads and
