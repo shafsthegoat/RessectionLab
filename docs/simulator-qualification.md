@@ -711,6 +711,16 @@ tests stay as they are.
 | d. Wound | a scissor transection of a 1 mm vessel fed at both ends bleeds from both stumps by the supply law, at the cut cell's position | 1 % | expected-fail |
 | e. Other tissues | scalp, dura, brain and bone cutting tests unchanged | their own | PASS (34 passed, 7 skipped without local starts) |
 
+Parameters (`physics_world.CUTTING_PARAMETERS['vessel']` and `SHARP_CAPACITY`; vessel labels declare `vesselCutRevision`
+1 in new scenes, recorded scenes keep their own numbers):
+
+| Parameter | Value | Evidence | Effect on the grip to sever a 1 mm vessel (h = 1 mm; 0.877 N at the values) |
+| --- | --- | --- | --- |
+| Wall cutting toughness Gc_wall | 2.79 N/mm | ASSUMED: no primary blade-cutting value for vessel wall opened; guillotine tests exist for plaque only (Barrett 2016, Cunnane 2016, values not in the abstracts); taken equal to the table's skin cutting-mode value (Doran 2004) | range 0.5–17 N/mm → 0.157–5.34 N; 17 is the dermis tearing mode used before |
+| Wall thickness t / d | 0.1, every vessel label | ASSUMED: dimensions of the cortical arteries and veins Monson et al. tested (2003, 2005) are not in the abstracts | range 0.05–0.2 → 0.44–1.75 N; veins are thinner-walled |
+| Micro-scissor grip capacity `gripForceCapN` | 2 N, on every instrument with scissor edges | ASSUMED: closing force through micro-scissor jaws NOT MEASURED. For scale, tip-force maxima in cadaver microneurosurgery were 1.33 N in sharp dissection (2.49 N with injury) and 2.04 N blunt (Marcus 2014, Int J Med Robot 10:251, Table 2) | range 1–5 N; at 1 N (the former default) a 1 mm vessel is severed only below Gc_wall 3.2 N/mm |
+| Blade push | the hand's coupling cap (10 N) | unchanged | a drawn blade needs Gc_eff × depth along the draw |
+
 ### Qualification status (Q1, December 14)
 
 One runner, [`scripts/physics_reference.py`](../scripts/physics_reference.py), reads the manifest and runs every

@@ -128,6 +128,15 @@ BLADE_WEDGE = {
                                   '2010), the measured blade nearest the scalpel profile'),
 }
 SHARP_FORMS = ('blade-heel', 'blade-point', 'scissor-edge')
+# F6c: the closing force of a scissor's jaws (cutting.hpp, closing jaws: a step is taken while its cost is at most the
+# grip times the edges' travel). Declared on every instrument with scissor edges; without it the law takes 1 N.
+SHARP_CAPACITY = {
+    'gripForceCapN': (2., 'ASSUMED (range 1-5 N): the closing force a surgeon applies through micro-scissor jaws is NOT '
+                          'MEASURED (no primary source found, searched 2026-12-20). For scale, instrument-tissue force maxima '
+                          'in cadaver microneurosurgery were 1.33 N in sharp arachnoid dissection without injury and 2.49 N '
+                          'with injury, 2.04 and 4.28 N in blunt dissection (Marcus et al. 2014, Int J Med Robot 10:251-256, '
+                          'doi:10.1002/rcs.1568, Table 2): tip forces of a teleoperated instrument, not jaw closing forces'),
+}
 
 
 # Rated speed and continuous motor limits, not measurements of a particular drive. Straight equivalent
@@ -179,6 +188,8 @@ def _instrument_input(engine, name, tool):
             entry.update(ultrasonic_numbers(engine))
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
+        if any(part['form'] == 'scissor-edge' for part in shape['parts']):
+            entry.update({key: value for key, (value, _) in SHARP_CAPACITY.items()})
     return entry
 
 
@@ -281,6 +292,25 @@ CUTTING_PARAMETERS = {
         'wedgeResistanceMPa': (0., SOFT_TISSUE_NO_PLASTIC_WEDGE),
         'punctureStrengthMPa': (1., ASSUMED + ': vessel-wall puncture pressure NOT MEASURED'),
         'vesselWall': (1., 'material class vessel'),
+        # F6c (cutting.hpp, vesselCutRevision 1): the edge law prices a vessel cell as a thin-walled tube, the wall's
+        # cutting toughness times its share pi d t / A of the raster section; cuttingToughnessNPerMm above is then unused.
+        'vesselCutRevision': (1., 'F6c: a vessel-wall label is a thin-walled tube within its cells: severing it cuts the '
+                                  'wall section pi d t (d the segment calibre, t its wall), not the solid voxel'),
+        'vesselWallCuttingToughnessNPerMm': (2.79, ASSUMED + ': blade (cutting-mode) toughness of the vessel wall NOT '
+                                                  'MEASURED: no primary value opened (searched 2026-12-20; guillotine '
+                                                  'blade tests exist for atherosclerotic plaque, Barrett 2016 Acta '
+                                                  'Biomater 43:88-100 and Cunnane 2016 Acta Biomater 31:264-275, values '
+                                                  'not in the abstracts). Taken equal to the skin cutting-mode value of '
+                                                  'this table (Doran 2004, 2.79 kJ/m^2); range 0.5-17 N/mm, 17 being the '
+                                                  'dermis tearing mode used before (tearing of collagenous membranes is '
+                                                  'higher still: bovine pericardium initiation 13-16 kJ/m^2, Tang et al. '
+                                                  '2025, Sci Adv 11:eadw0808, a tearing mode with fibre bridging that a '
+                                                  'sharp edge does not engage)'),
+        'wallThicknessRatio': (.1, ASSUMED + ': wall thickness over calibre of cerebral arteries and cortical veins NOT '
+                                   'MEASURED in an opened primary source (Monson et al. 2003, J Biomech Eng 125:288-294, and '
+                                   '2005, J Biomech 38:737-744, tested surgical cortical arteries and veins; dimensions not '
+                                   'in the abstracts); range 0.05-0.2, one ratio for every vessel label (cortical veins are '
+                                   'thinner-walled than arteries)'),
     },
 }
 CUTTING_PARAMETERS['tumour'] = CUTTING_PARAMETERS['brain']
