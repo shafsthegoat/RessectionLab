@@ -7674,6 +7674,77 @@ On the same 772 unheld edited cuts without installation, total CG time was 6,495
 The remaining costs include repeated clearance probes within each sweep and V-cycles on changing
 pressure sets. Replay excludes desktop contention; the live rate and tick gates remain FAIL.
 
+##### Native replay budget (December 20)
+
+Use the six [S9 recordings](#over-budget-ticks-s9-december-15) under
+`testcases/outputs/sandbox-20261214/lead/clean2/recordings/full*` on a local
+M2 Pro with 16 GiB. The [A–E case definitions](../manifests/physics-reference-cases-v1.json)
+and solver 1 remain fixed. Keep the recorded expectations and use one
+speed pass per file. Run expensive commands serially through
+`scripts/dev_job.py run --kind replay --wait --name NAME -- COMMAND`.
+
+```sh
+.venv/bin/python scripts/native_tick_trace.py RECORDING --replay --workers 4 --out REPORT.json
+.venv/bin/python scripts/native_replay_budget.py REPORT.json OTHER.json.gz > budget.json
+.venv/bin/python -m pytest tests/test_native_replay_budget.py -q
+```
+
+The [analyzer](../scripts/native_replay_budget.py) requires the original
+digest and all sections, a common build, worker count and task order.
+Keep permutation, restore, repeats and penetration audits in separate runs.
+The replay receipt records the clock and solver revision on new runs.
+For older receipts verify the assumed 40 Hz and revision 1 separately.
+Unpaced throughput divides tick count by summed native tick time including
+publication. Applying commands, draining publication, inspecting the state
+and writing the report are outside that clock.
+
+Release tick *i* at 25*i* ms from zero, starting it only after its predecessor
+has completed. `modeledWorstRolling10sTicksPerSecond` reproduces the S9
+completion-aligned estimate. `modeledWorstAny10sTicksPerSecond` also checks
+the first full window and every instant a completion leaves the open-left
+window. A full 10 s stall can give zero even when the first estimate is
+positive. Both are serial cost models. Actual pace, GPU completions and
+input latency require the hidden app.
+
+Install takes precedence over the hold and activity classes. A cut is
+an edit when soft topology changed. The over-budget subset is fixed at
+ticks above 25 ms. Excess sums only the amount above 25 ms. Stage times
+use the entire duration of those ticks. Soft setup includes assembly.
+Do not add inclusive region step, settlement or trial timers to the
+breakdown. The thermal timer separates diffusion and cooling from the
+cutting family, excluding publication. Older receipts report this as
+unknown. Each Amdahl limit is 1/(1−share) assuming only that stage becomes
+free. It does not predict a tail percentile.
+
+**Clean reference.** Built the native world and desktop from an archive
+of `12421993` on the M2 Pro, independent of the working directory's
+uncommitted changes. Binary `8dfd5dab` had zero Python symbols in its
+physics objects. The separate 243-tick native trace counted zero Python
+entries. The local inputs, SHA-256 list and timing receipts are in
+`testcases/outputs/sandbox-20261220/{frozen.sha256,six,head-six2.log}`.
+The 1-minute load at replay completion ranged from 5.62 to 8.54. Swap
+was 1,143–1,151 MiB. These are single, loaded runs. No speed comparison
+to a quieter historical run can be inferred.
+
+| Recorded episode | Native ticks/s | Tick p95 ms | Over 25 ms | S9 worst 10 s Hz |
+|---|---:|---:|---:|---:|
+| 02d3d177 | 106.09 | 31.99 | 400 | 31.2 |
+| 4c1647b9 | 69.88 | 54.50 | 1,023 | 8.1 |
+| 94347450 | 325.31 | 9.74 | 7 | 39.9 |
+| afa3872c | 216.76 | 23.94 | 375 | 30.3 |
+| bda8d72f | 204.63 | 21.33 | 204 | 39.2 |
+| cea67453 | 155.51 | 25.70 | 238 | 39.0 |
+
+All six original digests matched. Across 31,686 ticks the pooled rate
+was 133.18 native ticks/s and p95 was 29.50 ms. 2,247 ticks incurred
+43.76 s of excess. Held cuts with edits incurred 15.97 s, held
+indentation 8.63 s, installs 6.15 s and unheld cuts with edits 4.90 s.
+Slow held edits averaged 6.2 reported rounds and 151 component
+iterations. CG took 32.75% of all time and 42.77% of slow tick time,
+limiting isolated speedups to 1.49× and 1.75× respectively. The next
+largest slow tick shares were cutting 21.08%, contact 13.57%, soft
+setup 7.41% and publication 5.00%. The old binary cannot isolate heat.
+
 ##### Over-budget ticks, S11 (December 18)
 
 **Solver revision 3 stays opt-in.** The [qualification and decision](simulator-qualification.md#s11-solver-qualification-december-18)

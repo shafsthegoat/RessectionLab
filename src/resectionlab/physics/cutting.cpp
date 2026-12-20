@@ -1507,8 +1507,11 @@ void Cutting::after_families(World& world, double dt) {
     t = now_ms();
     failure(world);
     bridges(world);
+    const double heatStart = now_ms();
     thermal_.advance(world, *scene_, dt);
-    timing_.failureMs = now_ms() - t;
+    const double finished = now_ms();
+    timing_.heatMs = finished - heatStart;
+    timing_.failureMs = finished - t;
     // A tool with a law that removed nothing says why: nothing in its reach, or a load below what the material needs.
     const auto* contact = world.find<Contact>();
     for (int slot = LEFT; slot <= RIGHT; ++slot) {

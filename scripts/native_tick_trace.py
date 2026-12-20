@@ -432,7 +432,8 @@ def override_start(original, inputs, meta, override):
     return scene, world.snapshot()
 
 
-def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False):
+def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False,
+                metadata=None):
     """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
     import pickle
     import time
@@ -463,6 +464,9 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         if changed_scene is not None:
             scene = changed_scene
         world = fresh(baseline)
+    if metadata is not None:
+        metadata['rateHz'] = rate
+        metadata['solverRevision'] = world.soft.parameters['solverRevision'] if world.soft is not None else None
     by_revision = {}
     for revision, seq, command in meta['log']:
         by_revision.setdefault(int(revision), []).append((int(seq), command))
@@ -506,6 +510,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             row['stiffPenetrationMm'] = max(world.contact.hand(s)['deepestStiffMm'] for s in ('left', 'right'))
         if detail:
             row['situation'], row['hands'] = situation(world, row['removed'])
+            if world.cutting is not None:
+                row['cutting'] = world.cutting.timing()
         if detail and world.soft is not None:
             soft = []
             for name in regions:
@@ -609,14 +615,16 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     build = (physics_world.receipt() or {}).get('binarySha256')
     runs = []
     digest_expected, sections_expected, source = expected_final(recording, override)
+    metadata = {}
     for _ in range(max(1, repeat)):
-        ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override, audit=audit)
+        ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override,
+                                                     audit=audit, metadata=metadata)
         sections = archive_sections(final)
         ok, differing, extra = compare_sections(sections_expected, sections)
         runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks), 'sections': sections,
                      'sectionsMatch': ok, 'differing': differing, 'extra': extra})
     import os
-    report = {'schema': 'resectionlab.native-replay.v1', 'recording': str(recording), 'workers': workers,
+    report = {'schema': 'resectionlab.native-replay.v1', **metadata, 'recording': str(recording), 'workers': workers,
               'permute': permute, 'restoreAt': restore_at, 'repeat': len(runs), 'loadAverage': os.getloadavg(),
               'build': build, 'recordedDigest': recorded, 'expectedDigest': digest_expected, 'expectedSource': source,
               'digests': [r['digest'] for r in runs],

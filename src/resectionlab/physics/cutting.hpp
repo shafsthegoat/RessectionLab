@@ -168,6 +168,7 @@ public:
 
     struct Timing {
         double ms = 0., edgeMs = 0., fragmentationMs = 0., failureMs = 0.;
+        double heatMs = 0.;  // included in failureMs, excludes publication
         std::int64_t candidates = 0;
     };
     const Timing& timing() const { return timing_; }

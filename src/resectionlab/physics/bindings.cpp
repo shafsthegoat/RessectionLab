@@ -1881,6 +1881,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 py::dict d;
                 d["ms"] = t.ms; d["edgeMs"] = t.edgeMs; d["fragmentationMs"] = t.fragmentationMs;
                 d["failureMs"] = t.failureMs; d["candidates"] = t.candidates;
+                d["heatMs"] = t.heatMs;
                 return d;
             });
         world_class.def("external_cut", [](World& w, py::object cells, py::object bits, std::uint32_t cause) {
