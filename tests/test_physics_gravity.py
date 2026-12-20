@@ -1230,3 +1230,33 @@ def test_p3b_downhill_motion_loads_tissue_tangentially():
     b = w.rigid.state(1)
     assert b['position'][0] > 16. and impulse[0] > 0.
     np.testing.assert_allclose(b['momentumKgMS']+impulse, .002*.03*np.array([g, 0., -g]), atol=1e-9)
+
+
+def test_contact_history_is_per_tick_and_does_not_change_the_solve():
+    """Read CG, pressure and active-set changes after each tick against an untraced world."""
+    reference = _p3b_block(2, 200, gravity=G)
+    w = _p3b_block(2, 200, gravity=G)
+    w.soft.trace_contacts(True)
+    for _ in range(3):
+        w.tick()
+        reference.tick()
+        assert w.snapshot() == reference.snapshot()
+        detail = w.soft.contact_trace('brain')
+        report = w.soft.report('brain')
+        rounds = detail['rounds']
+        assert rounds and len(rounds) == report['rounds']
+        assert [r['cg'] for r in rounds] == report['roundIterations']
+        assert rounds[-1]['residual'] == report['residual']
+        assert all(r['added']+r['removed'] == len(r['changedRows']) for r in rounds)
+        impact = detail['bodies'][1]
+        assert impact['rows'] >= impact['loaded'] > 0 and impact['projected']
+        np.testing.assert_allclose(impact['tissueN'], w.rigid.contacts()['softLoadN'], atol=1e-12)
+        np.testing.assert_allclose(impact['bodyN'], -np.array(impact['tissueN']), atol=1e-8)
+    w.soft.trace_contacts(False)
+    w.tick()
+    assert not w.soft.contact_trace('brain')['rounds']
+    w.soft.trace_contacts(True)
+    w.tick()
+    assert w.soft.contact_trace('brain')['rounds']
+    w.restore(w.snapshot())
+    assert not w.soft.contact_trace('brain')['rounds']

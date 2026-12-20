@@ -1568,6 +1568,37 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["tensile"] = tensile; d["compressive"] = compressive; d["shear"] = shear;
                 return d;
             }, py::arg("region"))
+            .def("trace_contacts", &Soft::trace_contacts)
+            .def("contact_trace", [region_of, vec_tuple](const Soft& s, py::handle region) {
+                const auto& t = s.contact_trace(region_of(s,region));
+                py::list rounds;
+                for (const auto& r : t.rounds) {
+                    py::dict d;
+                    d["trial"] = r.trial; d["statics"] = r.statics; d["correction"] = r.correction;
+                    d["round"] = r.index; d["cg"] = r.iterations; d["cgMs"] = r.ms;
+                    d["initial"] = r.initial; d["residual"] = r.residual; d["history"] = r.residuals;
+                    d["cgConverged"] = r.converged; d["projected"] = r.projected;
+                    d["active"] = r.active; d["added"] = r.added; d["removed"] = r.removed;
+                    d["changedRows"] = r.changedRows;
+                    d["bodyActive"] = r.bodyActive; d["bodyFlips"] = r.bodyFlips;
+                    d["roundoffFlips"] = r.roundoffFlips; d["alpha"] = r.alpha;
+                    d["violationMm"] = r.violation; d["dragRows"] = r.sliding;
+                    d["staleRows"] = r.stale; d["staleN"] = r.staleN;
+                    rounds.append(std::move(d));
+                }
+                py::dict bodies;
+                for (const auto& [id,b] : t.bodies) {
+                    py::dict d;
+                    d["rows"] = b.rows; d["loaded"] = b.loaded; d["projected"] = b.projected;
+                    d["penaltyNPerMm"] = b.penalty; d["massNPerMm"] = b.massTerm;
+                    d["minGapMm"] = b.minGap;
+                    d["tissueN"] = vec_tuple(b.tissueN); d["bodyN"] = vec_tuple(b.bodyN);
+                    bodies[py::int_(id)] = std::move(d);
+                }
+                return py::dict(py::arg("rounds")=rounds, py::arg("bodies")=bodies, py::arg("fullScans")=t.full,
+                                py::arg("edits")=t.edits, py::arg("atRest")=t.atRest,
+                                py::arg("scanMs")=t.scanMs, py::arg("pressMs")=t.pressMs);
+            })
             .def("report", [region_of, vec_tuple](const Soft& s, py::handle region) {
                 const auto& r = s.report(region_of(s, region));
                 const auto reactions = [&](const std::vector<Reaction>& rows) {

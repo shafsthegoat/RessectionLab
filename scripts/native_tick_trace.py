@@ -38,6 +38,8 @@ CG, rounds, iterations, elements, pieces, nodes, active contacts, whether the re
 1 unless the replay ends on the recorded final digest. ``--workers``/``--permute`` set the solver's execution options
 (never state); ``--restore-at T`` snapshots the world after tick T and continues the log in a fresh world restored
 from that snapshot; ``--repeat N`` replays N times and reports the per-statistic medians.
+``--contact-history FIRST LAST`` includes every contact round and CG residual for that inclusive tick range.
+Collection is opt-in because it adds work to the solve. Use a separate run for timings.
 
 For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` selects soft revision 2, revision 2
 with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8) declares the soft family's solver
@@ -441,7 +443,7 @@ def override_start(original, inputs, meta, override):
 
 
 def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False,
-                metadata=None):
+                metadata=None, contact_history=None):
     """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
     import pickle
     import time
@@ -509,6 +511,12 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             if override and world.snapshot() != snapshot:
                 raise SystemExit(f'law override restore changed state at tick {revision}')
             full = True
+        trace = contact_history and contact_history[0] <= revision + 1 <= contact_history[1]
+        if contact_history and world.soft is not None:
+            if trace and (revision + 1 == contact_history[0] or full):
+                world.soft.trace_contacts(True)
+            elif revision == contact_history[1]:
+                world.soft.trace_contacts(False)
         result, ms = world.tick_timed(publication, revision + 1, full)
         publication.take()
         full = False
@@ -554,6 +562,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                              'installed': rep['installed'], 'settlePasses': rep['settlePasses'],
                              'settleMs': rep['settleMs'], 'maxDisplacementMm': rep['maxDisplacementMm'],
                              'anatomyMs': rep['anatomyMs'], 'attempts': rep.get('attempts', 1), 'ms': {k: rep['ms'][k] for k in SOFT_STAGES}})
+                if trace:
+                    soft[-1]['contactTrace'] = world.soft.contact_trace(name)
             row['soft'] = soft
             if world.contact is not None:
                 row['contact'] = world.contact.timing()
@@ -625,7 +635,8 @@ def summarize_replay(ticks):
     return out
 
 
-def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None, audit=False):
+def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None, audit=False,
+               contact_history=None):
     from resectionlab import physics_world
     build = (physics_world.receipt() or {}).get('binarySha256')
     runs = []
@@ -633,7 +644,7 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     metadata = {}
     for _ in range(max(1, repeat)):
         ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override,
-                                                     audit=audit, metadata=metadata)
+                                                     audit=audit, metadata=metadata, contact_history=contact_history)
         sections = archive_sections(final)
         ok, differing, extra = compare_sections(sections_expected, sections)
         runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks), 'sections': sections,
@@ -743,6 +754,8 @@ def main(argv=None):
     parser.add_argument('--restore-at', type=int, default=None,
                         help='--replay: snapshot after this tick and continue in a fresh world restored from it')
     parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
+    parser.add_argument('--contact-history', type=int, nargs=2, metavar=('FIRST', 'LAST'),
+                        help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
     parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'contact-4'),
@@ -753,11 +766,13 @@ def main(argv=None):
                              'state (digest, sections, commit id, reason) to RECORDING/expected.json beside the recorded '
                              'one, and require it from then on')
     args = parser.parse_args(argv)
+    if args.contact_history and (not args.replay or not 1 <= args.contact_history[0] <= args.contact_history[1]):
+        parser.error('--contact-history requires --replay and 1 <= FIRST <= LAST')
     if args.release and (not args.native or args.replay):
         parser.error('--release requires --native without --replay')
     if args.replay:
         report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline, args.law_override,
-                            args.audit_penetration)
+                            args.audit_penetration, args.contact_history)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
         print(json.dumps({k: report[k] for k in ('matches', 'lawOverride', 'determinism', 'exactDigest', 'differingSections', 'extraSections',

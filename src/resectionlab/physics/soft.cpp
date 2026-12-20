@@ -184,6 +184,7 @@ struct Soft::Impl {
         std::vector<std::int64_t> pubDefKeys;
         std::vector<std::array<double, 3>> pubDefRows;
         RegionReport report;
+        ContactTrace trace;
         std::int64_t added = 0, removed = 0, dropped = 0;
         double fringeMs = 0., prepareMs = 0., waitMs = 0.;
         bool installed = false, late = false, preparedGraph = false;
@@ -197,6 +198,7 @@ struct Soft::Impl {
 
     std::shared_ptr<const Scene> scene;
     std::vector<Region> regions;
+    bool traceContacts = false;
     bool publicationMap = false;
     static constexpr std::size_t HISTORY = 4;
     static constexpr std::size_t PIECE_CHUNK = 64;   // pieces per task (fixed: never derived from the worker count)
@@ -625,6 +627,7 @@ struct Soft::Impl {
             if (!fullRebuild && R.elements <= maxElements) {
                 const auto since = grid.changes_since(R.syncedRevision);
                 if (!since.overflow) {
+                    if (traceContacts) ++R.trace.edits;
                     const bool changed = edit(R, grid, since.cells);
                     if (changed) R.schedule.invalidate(R.discarded);
                     R.syncedRevision = grid.revision();
@@ -633,12 +636,17 @@ struct Soft::Impl {
             }
         }
         // Reference path, initial declaration, changed box or density, restore or journal overflow.
+        const double scan = traceContacts ? now_ms() : 0.;
         R.syncedRevision = grid.revision();
         R.fullCheck = false;
         std::vector<Piece> next;
         for (auto gid : R.candidates) {
             auto parts = split(R, gid, element_bits(R, grid, gid));
             for (auto& p : parts) next.push_back(std::move(p));
+        }
+        if (traceContacts) {
+            ++R.trace.full;
+            R.trace.scanMs += now_ms()-scan;
         }
         // Unchanged topology: the same (gid, anchor, bits) sequence.
         bool same = next.size() == R.pieces.size();
@@ -2230,6 +2238,14 @@ struct Soft::Impl {
             std::vector<std::uint8_t> working, last;
             bool useDual = !impact && params.solverRevision == 3 && !fullRounds && !trial && !statics && !R.contacts.empty();
             for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
+                ContactRound* trace = nullptr;
+                if (traceContacts) {
+                    trace = &R.trace.rounds.emplace_back();
+                    trace->trial = trial != nullptr;
+                    trace->statics = statics;
+                    trace->correction = rep.rotationIterations;
+                    trace->index = round;
+                }
                 softsolve::Compliance dual;
                 std::vector<double> b = ogden ? residual : rhs;
                 if (frictionApplied) for (std::size_t c=0; c<R.contacts.size(); ++c) {
@@ -2399,6 +2415,18 @@ struct Soft::Impl {
                             S.contactActive[c] ? gap : -gap);
                         if (want != static_cast<bool>(S.contactActive[c])) {
                             if (!commit) return true;
+                            if (trace) {
+                                trace->changedRows.emplace_back(c,gap);
+                                if (want) ++trace->added;
+                                else ++trace->removed;
+                                if (row.impact) {
+                                    ++trace->bodyFlips;
+                                    const double scale = std::abs(un)+std::abs(row.gap)+
+                                        (bodyShift.empty() ? 0. : std::abs(bodyShift[c]));
+                                    if (std::abs(gap) <= 32*std::numeric_limits<double>::epsilon()*scale)
+                                        ++trace->roundoffFlips;
+                                }
+                            }
                             S.contactActive[c] = want;
                             changed = true;
                         }
@@ -2430,7 +2458,14 @@ struct Soft::Impl {
                 }
                 const auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, *pool, restart,
                     params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty(), deciding ? &MILESTONES : nullptr,
-                    round < predictors);
+                    round < predictors, trace ? &trace->residuals : nullptr);
+                if (trace) {
+                    trace->initial = result.initialResidual;
+                    trace->residual = result.residual;
+                    trace->converged = result.converged;
+                    trace->iterations = result.iterations;
+                    trace->ms = result.cgMs;
+                }
                 rep.iterations = result.iterations;
                 rep.roundIterations.push_back(result.iterations);
                 rep.totalIterations += result.totalIterations;
@@ -2455,6 +2490,24 @@ struct Soft::Impl {
                         bodyShift[i] = alpha*bodyShift[i] + (1.-alpha)*oldShift[i];
                 }
                 const bool changedSet = update(true);
+                if (trace) {
+                    trace->alpha = alpha;
+                    trace->violation = rep.factor.violation;
+                    for (std::size_t c=0; c<R.contacts.size(); ++c) {
+                        const auto& row = R.contacts[c];
+                        if (S.contactActive[c]) ++trace->active;
+                        if (!row.impact) continue;
+                        trace->projected |= row.impact->projected;
+                        if (S.contactActive[c]) ++trace->bodyActive;
+                        if (any_nonzero(row.drag)) {
+                            ++trace->sliding;
+                            if (!S.contactActive[c]) {
+                                ++trace->stale;
+                                trace->staleN += norm(row.drag);
+                            }
+                        }
+                    }
+                }
                 // Estimate the Coulomb disk on the normal solution. Reassemble
                 // once with an opposing tangential force at each loaded point,
                 // capped by the impulse that would arrest that point's slip.
@@ -3544,6 +3597,7 @@ void Soft::declare(int region, Vec3 centre, Vec3 half) {
 
 void Soft::before_hands(World& world, double dt) {
     impl_->tick = world.clock().ticks + 1;
+    if (impl_->traceContacts) for (auto& R : impl_->regions) R.trace = {};
     // At 15 mm/s and 40 Hz this covers 8 * .375 mm. The last installed set may be
     // one interval old when we decide again. The next install takes one more interval.
     impl_->margin = 2 * Impl::LEAD * 15. * dt;
@@ -3758,7 +3812,9 @@ void Soft::after_hands(World& world, double dt) {
         }
         const auto region = &R-impl_->regions.data();
         priorRows[region] = R.contacts.size();
+        const double press = impl_->traceContacts ? now_ms() : 0.;
         if (rigid && !R.pieces.empty()) rigid->press(*this,region,dt,R.contacts);
+        if (impl_->traceContacts) R.trace.pressMs = now_ms()-press;
         if (R.contacts.size() != priorRows[region]) {
             R.rowsReplaced = true;
             R.atRest = false;
@@ -3840,11 +3896,33 @@ void Soft::after_hands(World& world, double dt) {
         }
         const auto region = &R-impl_->regions.data();
         if (R.contacts.size() > priorRows[region]) {
+            if (impl_->traceContacts) for (std::size_t i=priorRows[region]; i<R.contacts.size(); ++i) {
+                const auto& row = R.contacts[i];
+                if (!row.impact) continue;
+                const auto& metric = *row.impact;
+                auto& t = R.trace.bodies[metric.id];
+                ++t.rows;
+                t.massTerm = metric.metric[0][0];
+                t.penalty += row.stiffness;
+                t.minGap = std::min(t.minGap,row.gap);
+                t.projected = metric.projected;
+                if (i < R.report.contactForces.size()) {
+                    const double pressure = R.report.contactForces[i];
+                    if (pressure > 0.) ++t.loaded;
+                    t.tissueN = t.tissueN + (pressure*row.normal + row.drag);
+                }
+                if (!t.projected) t.bodyN = -1.*t.tissueN;
+                else if (t.rows == 1) for (int j=0; j<6; ++j) {
+                    const double x = metric.increment[j];
+                    t.bodyN = t.bodyN + x*Vec3{metric.metric[0][j],metric.metric[1][j],metric.metric[2][j]};
+                }
+            }
             rigid->reactions(*this,region,dt,R.contacts,priorRows[region],R.report.contactForces);
             R.contacts.resize(priorRows[region]);
             R.report.contactForces.resize(priorRows[region]);
             R.atRest = R.restHeld = false;
         }
+        if (impl_->traceContacts) R.trace.atRest = R.atRest;
         R.report.settlePasses = R.settlePasses;
         R.report.settleMaxMm = R.settleMaxMm;
         R.report.settleMs = R.settleMs;
@@ -3969,6 +4047,7 @@ void Soft::restored(World&) {
         R.pubDefKeys.clear();
         R.pubDefRows.clear();
         R.report = RegionReport();
+        R.trace = {};
         R.added = R.removed = R.dropped = 0;
         R.prepareMs = R.waitMs = R.fringeMs = 0.;
         R.installed = R.late = R.preparedGraph = false;
@@ -4242,6 +4321,13 @@ void Soft::cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segm
                         out.push_back((i * sh[1] + j) * sh[2] + k);
     }
 }
+
+void Soft::trace_contacts(bool enabled) {
+    impl_->traceContacts = enabled;
+    for (auto& r : impl_->regions) r.trace = {};
+}
+
+const ContactTrace& Soft::contact_trace(int region) const { return region_at(impl_->regions,region).trace; }
 
 const RegionReport& Soft::report(int region) const { return region_at(impl_->regions, region).report; }
 Pool& Soft::pool() const { return *impl_->pool; }

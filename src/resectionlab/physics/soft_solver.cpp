@@ -1417,7 +1417,7 @@ static void solve_fragment(const Level& L, const std::vector<std::int32_t>& node
 SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
                           Pool& pool, const std::function<bool()>& restart, bool exactUnloaded,
-                          const std::vector<double>* milestones, bool predictorRound) {
+                          const std::vector<double>* milestones, bool predictorRound, std::vector<double>* residuals) {
     auto& I = *impl_;
     SolveReport out;
     out.levels = static_cast<std::int32_t>(I.levels.size());
@@ -1662,6 +1662,11 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                 res[c] = std::sqrt(rr[c]) / normB[c];
                 if (!std::isfinite(res[c]) || res[c] <= tolerance) active[c] = 0;
                 going = going || active[c];
+            }
+            if (residuals) {
+                double worst = 0.;
+                for (std::size_t c=0; c<C; ++c) if (present[c]) worst = std::max(worst,res[c]);
+                residuals->push_back(worst);
             }
             if (!going) break;
             // An intermediate iterate may already disprove the assumed contact set. Only the caller

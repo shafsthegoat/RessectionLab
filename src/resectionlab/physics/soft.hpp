@@ -175,6 +175,30 @@ struct Reaction {
     Vec3 force;                    // N, exerted on the tissue
 };
 
+// Opt-in diagnostics for the last tick, including all trial and settle
+// passes. Residuals are the worst relative residual across components.
+struct ContactRound {
+    bool trial = false, statics = false, converged = false, projected = false;
+    int correction = 0, index = 0, iterations = 0, active = 0, added = 0, removed = 0;
+    int bodyActive = 0, bodyFlips = 0, roundoffFlips = 0, sliding = 0, stale = 0;
+    double initial = 0., residual = 0., ms = 0., alpha = 1., violation = 0., staleN = 0.;
+    std::vector<double> residuals;
+    std::vector<std::pair<std::size_t, double>> changedRows;
+};
+struct ImpactTrace {
+    int rows = 0, loaded = 0;
+    bool projected = false;
+    double penalty = 0., massTerm = 0., minGap = 0.;
+    Vec3 tissueN{}, bodyN{};
+};
+struct ContactTrace {
+    int full = 0, edits = 0;
+    double pressMs = 0., scanMs = 0.;
+    bool atRest = false;
+    std::vector<ContactRound> rounds;
+    std::map<std::uint32_t,ImpactTrace> bodies;
+};
+
 // The report of a region's last tick (derived: not archived).
 struct RegionReport {
     std::string region;
@@ -318,6 +342,8 @@ public:
     void cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach,
                     std::vector<std::int64_t>& out) const;
     const RegionReport& report(int region) const;
+    void trace_contacts(bool enabled);
+    const ContactTrace& contact_trace(int region) const;
     // The region's nodal displacements in canonical order (S5: the contact family's row reuse compares them).
     const std::vector<double>& field(int region) const;
     // The family's workers (execution only; S5: the contact family's row gather runs its fixed chunks on them).

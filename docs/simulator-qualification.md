@@ -760,6 +760,45 @@ The coupled block tests declare revision 2 explicitly. The six earlier
 failures and timings below describe that experimental law, selected on
 fresh Sandbox starts by `RESECTIONLAB_NATIVE_BODY_SOFT=2`.
 
+For diagnosis, run [native_tick_trace.py](../scripts/native_tick_trace.py)
+with `RECORDING --replay --contact-history FIRST LAST --out REPORT.json`.
+Tick numbers are inclusive. Each region records rebuilds, body and tissue
+forces, changed row indices and gaps, friction on inactive rows, and CG
+residuals by round, including trials. Use a separate run for budgets.
+The [trace test](../tests/test_physics_gravity.py) checks unchanged state.
+
+* Intact scalp, suction, revision 2. A five-tick replay after release
+  reproduced the final bytes. Tick 2 had 2,946 candidate rows on 548
+  elements, just three loaded. CG ended at 5.36e-9 but 24 rounds and 485
+  iterations left 0.00863 mm complementarity error and a 1.278 N force
+  imbalance. Of 6,269 body row changes none was within the roundoff band.
+  At tick 5 the instrument had 478 scalp rows. Nine loose bodies supplied
+  all 1,225 dura rows (2,587 elements, 24 rounds, 3,682 iterations,
+  1,853 ms CG), two more all 1,167 brain rows. Full scans cost 30 ms
+  of 3,160 ms. Activation of fragments amplified a failed impact.
+* Exposed cortex, forceps, revision 2. All 24 ticks after release ended
+  on the recorded bytes. The rigid stall and sleep alternated with wake
+  until tick 18, when no brain pressure rows opposed the fall. Tick 19
+  converged on 393 elements and 1,227 rows (17 rounds, 385 iterations),
+  yet 0.0108 N drag remained on inactive rows. Tick 22 converged too
+  (16 rounds, 481 iterations), with 51.28 mm peak nodal motion from
+  rest and 0.424 mm overlap at loaded points. The linearized sample
+  gaps did not constrain the swept rotating shape. Active tissue had
+  no backing collider. Hard and soft support were solved separately.
+  Tick 24 took 551 ms, including 249 ms in rigid collision.
+* These timings include tracing (load 7.22 to 6.88, swap 903 MiB).
+  A sleeping sphere still processed 1,632 rows, but with zero CG steps
+  and no rebuild. In a split block at 200 Hz two regions independently
+  slowed the sphere by 88.32 mm/s combined vs 46.71 on one block.
+  A hard stop left the single block with the same load despite 0.241 mm
+  less approach. Without projection the Ogden fixture rebounded at
+  1,392 mm/s from 100 mm/s. These are failed experimental checks.
+* `4c1647b9`, ticks 4583–4864, reproduced its recorded digest. Dura
+  took 72,568 iterations in 2,345 rounds and 5.66 s of CG (load
+  10.79 to 10.69, swap 903 MiB). Of 168,631 active changes, 167,842
+  came from anatomy and none from bodies. Thin stiff layers are costly
+  in both cases. This recording has no free-body mass block.
+
 Frozen separately from A–E in [rigid](../tests/test_physics_rigid.py) and
 [gravity](../tests/test_physics_gravity.py) (`-k p3b`). Parts are additive
 solid envelopes. Alloy assignment, hollow and composite envelopes, overlap,
