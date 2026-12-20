@@ -733,8 +733,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const ordered=owner.run.orderedUnits;
     const queued=(ordered||owner.run.nativeFront)&&!!owner.drawing;
     if(queuedAt===undefined||owner.run.nativeFront&&!ordered)
-      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued,ordered,
-        unitWindow:ordered?Number(owner.run.log.started?.unitWindow??1):undefined});
+      liveDetail('surgical-episode-geometry-demand',{display:episodeDisplay,sceneId:view.scene?.sceneId,view,queued,ordered});
     // A cut in progress owns its worker result. Keep later units in decode order.
     if(queued&&ordered){
       (owner.units??=[]).push({view,at:arrivedAt});
