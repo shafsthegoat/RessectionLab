@@ -7833,6 +7833,47 @@ of 0.400 / 4.062 / 3.813 / 0.398 ms. Mean complete ticks were 108.49 /
 saving is repeatable. The whole-session effect is confounded. See
 local `testcases/outputs/sandbox-20261220/{candidate,heat-diff.log,sessions-a.log}`.
 
+##### Solver and hardware evidence (December 20)
+
+Keep solver 1 and the portable CPU implementation. No experimental kernel shipped. A change to the initial guess can alter the sequence of unilateral contact sets. Check the full nodal and contact force histories, including rejected sets, before considering a numerical revision.
+
+**Source facts and bounded A/B tests.** No third-party solver entered the tree. Reviewed code carries copyleft licenses ([SOFA asynchronous factor](https://github.com/sofa-framework/sofa/blob/master/Sofa/Component/LinearSolver/Direct/src/sofa/component/linearsolver/direct/AsyncSparseLDLSolver.inl) LGPL 2.1 or later, [CHOLMOD update implementation](https://github.com/DrTimothyAldenDavis/SuiteSparse/blob/dev/CHOLMOD/Modify/cholmod_updown.c) GPL 2.0 or later). Untested candidates require bounded solver-1 comparisons.
+
+| Method | Bounded comparison with solver 1 |
+|---|---|
+| [AMPS](https://arxiv.org/abs/1811.00328) and [progressive Cholesky](https://www.tiantianliu.cn/papers/li21chol/li21chol.html) | Count changed rows and tree ancestors after edits, comparing full factor time against update, ordering, wait, and extra memory. |
+| [Localized Schur complement](https://pmc.ncbi.nlm.nih.gov/articles/PMC6485523/) | Hold contact sets fixed on 4c1647b9 edits, counting reached columns, solves, and dense storage while noting S11's 1,408-row stall. |
+| [MAS-PNCG](https://arxiv.org/html/2604.19892v1) | Test local Woodbury preconditioning on an 8–32 node patch with the existing outer operator, contact tests, and stopping criterion. |
+| [POD-augmented CG](https://arxiv.org/abs/1512.05820) | Compare four stored solutions with up to eight directions on unchanged topology, rejecting when projection costs exceed saved iterations. |
+
+**Local experimental evidence.** All Metal, SIMD, and allocation experiments used private local S13–S14 kernels before the heat change. Logs sit under `testcases/outputs/sandbox-20261220/{probe,capture.log,metal.log,metal-app.log,products2.log,reuse.log,cortical2.log}`.
+
+*Metal V-cycle (`probe.mm`, `kernels.metal`).* The prototype ran a resident FP32 preconditioner inside an FP64 CPU outer solve with a recomputed true relative residual. It used matrices from tick 4,660 of 4c1647b9 on M2 Pro (8 warmups, 100 repeats). Metal wall includes encode, launch, wait, and readback, and CPU medians group FP64 V-cycles. Three repeats measured contention with the 1440 × 900 app (load 5.35–5.93, swap 3,097.88 MiB). Reject Metal because isolated GPU exceeded CPU time on all sizes, tails reached 2,881.75 µs, and full-episode parity stays **NOT MEASURED**.
+
+| Nodes | CPU µs | GPU µs (isolated) | Metal wall µs (isolated) | Refresh µs (isolated) | Contention wall µs (p95) | Resident MiB | Iters | True rel |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3,591 | 178.94 | 766.25 | 951.04 | 114.83 | 914.75–942.58 (1,501.00–2,881.75) | 4.27 | 34 | 9.41e−9 |
+| 3,818 | 183.02 | 757.38 | 940.71 | 117.46 | 1,000.96–1,041.33 (1,667.38–1,718.38) | 4.56 | 38 | 9.53e−9 |
+| 363 | 43.79 | 437.33 | 591.96 | 11.29 | 603.79–673.92 (990.42–1,009.12) | 0.46 | 42 | 9.12e−9 |
+
+*CPU block-SpMV (`products2.log`).* Symmetric `0, 1, 2, 2, 1, 0` on ticks 4,660–4,839 compared `vld3q_f64` (`PRODUCT=0`), `vld1q_f64`/`vpaddq_f64` (`PRODUCT=1`), and repacked `L.packed` (`PRODUCT=2`). Digest-identical tick sums were 12,660.0 and 11,387.1 ms (`PRODUCT=0`), 13,322.4 and 11,295.2 ms (`PRODUCT=1`), and 11,629.3 and 11,458.5 ms (`PRODUCT=2`). Host load fluctuated between 6.22 and 7.64 (swap 3,097.88 MiB). The second `PRODUCT=0` (11.42 s) matched or beat `PRODUCT=2` (11.66, 11.49 s), and `PRODUCT=2` added repack cost (7.52, 7.42 vs 6.03–7.24 ms) and buffer memory.
+
+*Experimental scratch reuse (`reuse.log`).* ABBA runs (`fresh`, `reuse`, `reuse2`, `fresh2`, 2,565 solves) kept digest parity while cutting `solve` allocations from 50,758 (245.2 MiB) and 48,698 (231.0 MiB) to 13,279 (108.1 MiB) and 12,625 (116.1 MiB), and `cg` allocations from 37,205 (32.6 MiB) and 35,417 (25.1 MiB) to 5,518 (19.5 MiB) and 4,457 (20.6 MiB). Setup stayed at 146,603–155,382 (468.3–476.0 MiB), and tick sums showed no consistent improvement (11,648.5, 11,637.2 ms fresh vs 12,818.6, 11,601.8 ms reuse, load 3.74–5.84, swap 3,153.94 MiB).
+
+*Cortical sliver prebinding (`cortical2.log`).* Alternating A/B over 880 wire units (686 `protect()`, 3,005 corrections) matched `RESECTIONLAB_REFERENCE_PATHS=cortical-motion-bindings` bit-for-bit. `BoundCorner` saved 115.24 ms across 459 steady updates (269.39 vs 384.63 ms) yet added 190.75 ms across 227 cold rebuilds (387.66 vs 196.91 ms), ending 75.51 ms (13.0%) slower (657.05 vs 581.54 ms).
+
+**Validation limits.** Retraction [pressure histories](https://pubmed.ncbi.nlm.nih.gov/3806207/)
+and [ex vivo relaxation](https://pubmed.ncbi.nlm.nih.gov/28756040/)
+motivate comparing force and displacement over a hold and after release.
+The [wire cutting study](https://arxiv.org/abs/2102.11268) motivates
+checking force, fracture work and the resulting separation. For
+[ultrasonic aspiration](https://pubmed.ncbi.nlm.nih.gov/8701547/),
+compare the cut, debris, fluid and heat accounts through contact and
+withdrawal. A matching simulation cannot establish human intraoperative
+relaxation, scalpel toughness or a CUSA removal rate. The [frozen
+qualification cases](simulator-qualification.md#sandbox-reference-cases-a-to-e-frozen-december-14-2026)
+retain their own gates and missing measurements.
+
 ##### Over-budget ticks, S11 (December 18)
 
 **Solver revision 3 stays opt-in.** The [qualification and decision](simulator-qualification.md#s11-solver-qualification-december-18)
