@@ -14790,4 +14790,6 @@ on the folded scalp. Those captures fall one simulated second apart, and the
 flap is still settling under gravity. The 240 s recorded run (excluded from
 timing) shows the tools moving and the opening growing. It still has black
 polygon gaps at the edges of the skin opening during drilling and later
-cuts.
+cuts. The same recorded programme on the untouched desktop of `c19ce1a3`
+shows the same gaps in the same phases, so they predate A11. Their cause is
+still unknown.
