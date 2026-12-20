@@ -1576,9 +1576,9 @@ class _Publication:
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
                  'checked': len(tried)}
         if chosen is None:
-            return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why, 'clearance': spent}
+            return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],
-                'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'],
+                'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'], 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'],
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def _native_view_locked(self):

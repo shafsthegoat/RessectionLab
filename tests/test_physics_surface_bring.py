@@ -124,7 +124,9 @@ def test_a_scalp_point_is_a_surface_facing_outward_and_is_approached_along_its_n
     assert np.allclose(surface['normal'], UP, atol=.05)
     chosen, tried, why = _choose(scene, geometry, world, [3., -2., 0.2])
     assert why is None and chosen['tiltDeg'] == 0. and chosen['rule'] == 'surface normal' and chosen['surface'] == 'Scalp skin'
-    assert np.allclose(chosen['axis'], -UP, atol=.05) and chosen['site'] == [3., -2., .2] and len(tried) == 1
+    assert np.allclose(chosen['axis'], -UP, atol=.05) and len(tried) == 1
+    # the pointed point (0.2 mm above the top voxel's centre) is moved onto the surface: the first free place above the grid's last occupied sample
+    assert np.allclose(chosen['site'][:2], [3., -2.]) and .4 < chosen['site'][2] < .8 and chosen['snappedMm'] == pytest.approx(chosen['site'][2] - .2, abs=1e-6)
 
 
 def test_a_sloping_scalp_is_approached_perpendicular_to_it_with_no_corridor_to_follow():
@@ -353,7 +355,9 @@ def test_on_the_intact_head_bring_is_offered_on_the_scalp_at_any_place_and_names
             for point in _scalp_points(geometry):
                 answer = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': point, 'slot': slot}, runner.working_site)
                 assert answer['status'] == 'site' and answer['surface'] == 'Scalp skin' and answer['rule'] == 'surface normal', answer
-                assert answer['source'] == bridge.SANDBOX_SURFACE_SOURCE and answer['siteRasMm'] == pytest.approx(point)
+                assert answer['source'] == bridge.SANDBOX_SURFACE_SOURCE
+                # on the surface the grid holds: within a voxel of the displayed point, which is what the answer reports as its distance
+                assert answer['distanceFromPointMm'] < 1.5 and np.linalg.norm(np.array(answer['siteRasMm']) - point) == pytest.approx(answer['distanceFromPointMm'])
                 # the tool comes in against the outward normal of the scalp (the approach given is back out of the head)
                 assert float(np.dot(answer['approachRasUnit'], answer['normalRasUnit'])) > .99 and answer['clearance']['tiltDeg'] == 0.
         # the dura under the planned opening has bone and scalp on it: not a place any way reaches, and the answer says what is in the way
@@ -396,7 +400,7 @@ def test_on_the_exposed_start_registered_sites_keep_their_answers_and_a_cut_cavi
         scalp = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': [22.2, -9.9, 111.5], 'slot': 'left'}, runner.working_site)
         assert scalp['status'] == 'site' and scalp['surface'] == 'Scalp skin' and scalp['rule'] == 'surface normal'
         publication = runner._publication
-        floor_point = np.array(site['siteRasMm']) - 7.8 * outward
+        floor_point = np.array(site['siteRasMm']) - 10.0 * outward     # 0.5 mm above the carved cavity's bottom (8 mm below the site, 2.5 mm radius)
         with publication.view_lock:
             world = publication._restored_view_world()
             _carve(world, geometry, np.array(site['siteRasMm']), outward)
@@ -429,3 +433,43 @@ def test_a_registered_site_is_the_pointed_surface_only_at_the_pointed_height_alo
 
 def _site_at(xyz):
     return {'site': list(xyz), 'normal': [0., 0., 1.], 'veins': 0}
+
+
+# --- the offered working point lies ON the surface the world holds (review finding 5) -------------------------------------------------
+
+def test_a_point_buried_under_a_cavity_floor_is_moved_up_onto_it_and_a_point_deeper_than_the_probe_reaches_is_refused():
+    geometry, inside = _cavity()
+    scene, world = _world(geometry, empty=inside)
+    # the floor is at z = -8 (occupied samples up to -8.0 + the sample offset); a picked mesh 4.4 mm behind it
+    floor, _, why = _choose(scene, geometry, world, [0., 0., -12.4])
+    assert why is None and floor['wasInside'] is True and 3.8 <= floor['snappedMm'] <= 5.0, floor
+    assert abs(floor['site'][2] - -8.) < .6 and abs(floor['site'][0]) < .2 and np.allclose(floor['axis'], -UP, atol=.1)
+    # the free side is where it was put: no occupied sample within the snap probe of the site, and one within a step below it
+    grid = world.grid
+    assert not pc._occupied_at(grid, geometry, floor['site'])
+    assert pc._occupied_at(grid, geometry, np.array(floor['site']) - [0., 0., 2 * pc.SNAP_STEP_MM + .1])
+    # 10 mm below the floor the probe sees only tissue: refused with its code
+    chosen, tried, why = _choose(scene, geometry, world, [0., 0., -18.])
+    assert chosen is None and tried == [] and why.code == 'NO_SURFACE'
+
+
+def test_a_point_behind_a_wall_is_moved_onto_the_wall_on_the_cavity_side():
+    geometry, inside = _cavity()
+    scene, world = _world(geometry, empty=inside)
+    wall, _, why = _choose(scene, geometry, world, [7., 0., -4.])      # the wall of the cavity is at x = 4, 3 mm in front of the point
+    assert why is None and wall['wasInside'] is True and 2.4 <= wall['snappedMm'] <= 3.6, wall
+    assert 3.4 < wall['site'][0] < 4.7 and np.allclose(wall['normal'], [-1., 0., 0.], atol=.2)
+    assert not pc._occupied_at(world.grid, geometry, wall['site'])
+
+
+def test_a_drawn_surface_ahead_of_or_behind_the_grid_is_brought_onto_the_grids_surface():
+    geometry = _flat()
+    scene, world = _world(geometry)
+    top = None
+    for z in (2.0, 1.2, .5, -.6, -1.5, -3.0):      # before the snap, -1.5 and -3.0 were offered as they were: working points inside the tissue
+        chosen, _, why = _choose(scene, geometry, world, [1., 2., z])
+        assert why is None, (z, why)
+        top = top if top is not None else chosen['site'][2]
+        assert abs(chosen['site'][2] - top) < .15, (z, chosen['site'])      # every one lands on the same place of the same surface
+        assert chosen['wasInside'] is (z < .6) and abs(chosen['snappedMm'] - abs(chosen['site'][2] - z)) < 1e-6
+    assert .3 < top < .8 and abs(_choose(scene, geometry, world, [1., 2., top])[0]['snappedMm']) < .01

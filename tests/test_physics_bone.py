@@ -244,6 +244,45 @@ def test_point_term_holds_a_weak_push_and_is_absent_on_a_burr():
     assert w.cutting.ledger()['removedByLabel']
 
 
+# D3 (fresh, frozen 2026-12-20 before the law was run on it; B1). Tsiagadigui et al. 2022, Heliyon 8:e08927
+# (doi:10.1016/j.heliyon.2022.e08927, PMC8861400, open access; Table 1, Table 2 and section 2.3 read in the full text):
+# one-year bovine tibial cortex 5-9 mm thick, de-periosted, saline; a new 3.2 mm 316L stainless steel twist drill
+# ("cutting angle 118 deg, helix angle 30 deg, 2 flutes") on a CNC machine at an imposed feed, no irrigation; thrust on a
+# six-axis sensor. The readings are the first drilling with each new bit (trial E1, "Mean Forces" of Table 2, N), mean of 3
+# bits. The law sees the bit's geometry only: radius 1.6 mm, point angle 118 deg, two flutes, the rpm, and a chisel
+# (web) area that the source does not give: ASSUMED 0.025 mm^2, the value identified for D2's 3.2 mm bit, a small term
+# (10.3 N at the indentation hardness). Bone numbers are the bone class's (no fit to D3). Tolerance: every reading within
+# 20 %, and the peak thrust changes at most 5 % under dt/2 and under h/2 (0.25 mm lattice).
+D3_READINGS = {(100, 30): 262.48, (100, 60): 547.34, (200, 30): 154.64, (200, 60): 226.25,
+               (300, 30): 94.66, (300, 60): 170.73, (500, 30): 60.57, (500, 60): 81.53}
+D3_CHISEL_MM2 = .025
+
+
+def d3_world(rpm, feed_mm_min, rate=40, spacing=.5):
+    """Peak thrust of the D3 bit plunged at the imposed feed into an 8 mm cortical block with the bone class's numbers."""
+    bit = tool(1.6, spindleRpm=float(rpm), pointAngleDeg=118., pointAreaMm2=D3_CHISEL_MM2, motorPowerW=1e4, stallTorqueNmm=1e6)
+    feed = feed_mm_min / 60.
+    w = start(specimen(bit, [(8., cut.params('bone'))], spacing=spacing), [0., 0., 1.6], hz=rate)
+    rows = advance(w, (0., 0., -feed), int((1.6 + 1.5) / feed * rate))
+    return max(r['thrustN'] for r in rows)
+
+
+@pytest.mark.skipif(os.getenv('RESECTIONLAB_B1_D3') != '1', reason='fresh reference D3: evaluated once on 2026-12-20 (rotary revision 2); run only on purpose')
+def test_d3_frozen_reference():
+    rows = []
+    for (rpm, feed), measured in D3_READINGS.items():
+        sim = d3_world(rpm, feed)
+        rows.append((rpm, feed, measured, sim, (sim / measured - 1) * 100))
+        print(f'[D3] {rpm} rpm, {feed} mm/min: {sim:.1f} N against {measured:.1f} N ({rows[-1][-1]:+.1f} %)', flush=True)
+    base = d3_world(200, 30)
+    half_dt, half_h = d3_world(200, 30, rate=80), d3_world(200, 30, spacing=.25)
+    resolution = [abs(half_dt / base - 1) * 100, abs(half_h / base - 1) * 100]
+    within = sum(abs(r[-1]) <= 20. for r in rows)
+    print('[D3]', within, 'of', len(rows), 'within 20 %; dt/2, h/2 change %', np.round(resolution, 2),
+          'PASS' if within == len(rows) and max(resolution) <= 5. else 'FAIL', flush=True)
+    assert within == len(rows) and max(resolution) <= 5.
+
+
 def d1(spacing, rate, thickness):
     # Clamp represented by fixed labels. The layer means sum to 5.30, independently of the
     # reported 5.31 total. Preserve their ratios for the thickness sensitivity runs.

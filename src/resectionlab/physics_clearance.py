@@ -402,6 +402,79 @@ def _tool_surface(point, names):
     return best
 
 
+class Refusal(str):
+    """A refusal sentence that carries its ``code`` (what the desktop switches its wording on): ``NO_SURFACE`` (nothing solid at the pointed place, or it is buried
+    deeper than the probe reaches), ``OWN_INSTRUMENT``, ``NO_FACING_WAY`` (no direction faces the surface), ``SURFACE_BLOCKED`` (every way meets something named)."""
+
+    def __new__(cls, text, code):
+        self = super().__new__(cls, text)
+        self.code = code
+        return self
+
+
+# The place a pointed point is moved to on the world's surface: samples of the grid are looked for within this of each step along the normal.
+SNAP_PROBE_MM = .22   # at least half the diagonal of a sample cell (0.25 mm): no sample can lie between two probes
+SNAP_STEP_MM = .125
+SNAP_DIRECTIONS = 42
+SNAP_FACING_MIN = .3
+
+
+def _occupied_at(grid, geometry, point):
+    solid = {'kind': 'capsule', 'a': tuple(float(v) for v in point), 'b': tuple(float(v) for v in point), 'radius': SNAP_PROBE_MM}
+    return bool(len(_occupied_centres(grid, geometry, solid)[0]))
+
+
+def _directions(first, count=SNAP_DIRECTIONS):
+    """``first`` and ``count`` equal-area directions over the sphere."""
+    golden = math.pi * (3. - math.sqrt(5.))
+    out = [_unit(first)]
+    for i in range(count):
+        z = 1. - 2. * (i + .5) / count
+        r = math.sqrt(max(0., 1. - z * z))
+        out.append(np.array([r * math.cos(i * golden), r * math.sin(i * golden), z]))
+    return out
+
+
+def _march(grid, geometry, point, direction, inside, limit_mm):
+    """Distance along ``direction`` to the first free place (from inside material) or to the last free place before material (from the open), or ``None``."""
+    previous = 0.
+    for i in range(1, int(math.ceil(limit_mm / SNAP_STEP_MM)) + 1):
+        d = i * SNAP_STEP_MM
+        occupied = _occupied_at(grid, geometry, point + direction * d)
+        if inside and not occupied:
+            return d
+        if not inside and occupied:
+            return previous
+        previous = d
+    return None
+
+
+def snap_to_surface(grid, geometry, point, normal, *, limit_mm=None, facing=False):
+    """The point on the boundary of the world's material nearest to ``point``: of the directions ``normal`` (first, it wins a tie) and ``SNAP_DIRECTIONS``
+    equal-area others, the shortest march to the boundary (from a point inside material the first free place, from a free point the last free place before
+    material), ``facing`` restricting them as described below. Returns ``(site, signed_mm)`` (``signed_mm`` negative when the point was inside material) or ``(None, None)`` when no boundary lies within
+    ``limit_mm`` (default: the last probe radius of ``surface_at``)."""
+    limit = SURFACE_RADII_MM[-1] if limit_mm is None else limit_mm
+    point = np.asarray(point, float)
+    inside = _occupied_at(grid, geometry, point)
+    best, best_direction = None, None
+    for index, direction in enumerate(_directions(normal)):
+        # With ``facing`` (a point in a layer thinner than the probe, whose normal is the corridor's) only directions within about 72 degrees of the normal: the
+        # point is put on the face the normal looks from, not on the back of the layer. Otherwise any direction: a buried point's own gradient normal is
+        # unreliable, and the nearest boundary decides. A point inside material marches out, a free point marches in.
+        if facing and float(np.dot(direction, _unit(normal))) < SNAP_FACING_MIN:
+            continue
+        for sign in ((1.,) if inside else (-1.,)):
+            d = _march(grid, geometry, point, direction * sign, inside, limit if best is None else min(limit, best - 1e-9))
+            if d is not None and (best is None or d < best - 1e-9):
+                best, best_direction = d, direction * sign
+        if best is not None and best <= SNAP_STEP_MM:
+            break
+    if best is None:
+        return None, None
+    return point + best_direction * best, (-best if inside else best)
+
+
 def _thin_layer_normal(centres, away, outward):
     """The normal of a layer thinner than the probe (a one-voxel dura): the axis of least spread of its occupied samples, signed toward ``outward``
     (else toward ``away``), since the centroid of a layer the point lies in says nothing about the side."""
@@ -428,6 +501,29 @@ def sites_on_the_pointed_surface(point, candidates, outward):
     return kept
 
 
+def _gradient_normal(grid, geometry, point, outward=None):
+    """``(outward unit normal, region label of the nearest sample, fraction, radius, thin)`` from the occupied samples in the first sphere about ``point`` (radii of
+    ``SURFACE_RADII_MM``) that is neither empty nor full, or ``None``."""
+    for radius in SURFACE_RADII_MM:
+        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in point), 'b': tuple(float(v) for v in point), 'radius': radius}
+        centres, cells = _occupied_centres(grid, geometry, solid)
+        within = np.linalg.norm(centres - point, axis=1) <= radius if len(centres) else np.zeros(0, bool)
+        centres, cells = centres[within], cells[within]
+        fraction = len(centres) / _sphere_volume_samples(geometry, radius)
+        if fraction < SURFACE_FRACTIONS[0] or fraction > SURFACE_FRACTIONS[1]:
+            continue
+        away = point - centres.mean(axis=0)
+        # Within a fifth of the radius of the centroid the sphere holds a layer (or a ball) about the point: its side is not in the centroid.
+        # A layer thinner than the sphere fills little of it; a sphere that is nearly full of material has a centroid near its centre for another reason.
+        thin = float(np.linalg.norm(away)) < .2 * radius and fraction < .5
+        if not thin and float(np.linalg.norm(away)) < 1e-6:
+            continue
+        normal = _thin_layer_normal(centres, away, outward) if thin else _unit(away)
+        nearest = int(np.argmin(np.linalg.norm(centres - point, axis=1)))
+        return normal, region_name(geometry, cells[nearest]), float(fraction), radius, thin
+    return None
+
+
 def surface_at(scene_geometry, world, slot, point, others, outward=None):
     """What the world holds at ``point``: ``{'kind': 'instrument' | 'tissue', 'label', 'normal'}`` (the outward unit normal), or ``{'refused': sentence}``
     when the point is on the asking hand's own instrument, or no occupied sample lies within the last of ``SURFACE_RADII_MM``."""
@@ -437,28 +533,29 @@ def surface_at(scene_geometry, world, slot, point, others, outward=None):
         found = _tool_surface(point, [(f'{slot} instrument ({_words(own["instrument"])})',
                                              np.asarray(world.posed_tool(slot)['capsules'], float).reshape(-1, 7))])
         if found:
-            return {'refused': f'that place is on this hand\'s own instrument ({_words(own["instrument"])})'}
+            return {'refused': f'that place is on this hand\'s own instrument ({_words(own["instrument"])})', 'code': 'OWN_INSTRUMENT'}
     found = _tool_surface(point, others)
     if found:
         return {'kind': 'instrument', 'label': found[1], 'normal': found[2].tolist(), 'gapMm': found[0]}
     grid = getattr(world, 'grid', None)
     if grid is None:
-        return {'refused': 'the world holds no material there'}
-    for radius in SURFACE_RADII_MM:
-        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in point), 'b': tuple(float(v) for v in point), 'radius': radius}
-        centres, cells = _occupied_centres(grid, scene_geometry, solid)
-        within = np.linalg.norm(centres - point, axis=1) <= radius if len(centres) else np.zeros(0, bool)
-        centres, cells = centres[within], cells[within]
-        fraction = len(centres) / _sphere_volume_samples(scene_geometry, radius)
-        if fraction < SURFACE_FRACTIONS[0] or fraction > SURFACE_FRACTIONS[1]:
-            continue
-        away = point - centres.mean(axis=0)
-        # Within a fifth of the radius of the centroid the sphere holds a layer (or a ball) about the point: its side is not in the centroid.
-        normal = _unit(away) if float(np.linalg.norm(away)) >= .2 * radius else _thin_layer_normal(centres, away, outward)
-        nearest = int(np.argmin(np.linalg.norm(centres - point, axis=1)))
-        return {'kind': 'tissue', 'label': region_name(scene_geometry, cells[nearest]), 'normal': normal.tolist(),
-                'fraction': float(fraction), 'radiusMm': radius}
-    return {'refused': f'no tissue surface within {SURFACE_RADII_MM[-1]:g} mm of that place (it is in the open or inside tissue)'}
+        return {'refused': 'the world holds no material there', 'code': 'NO_SURFACE'}
+    coarse = _gradient_normal(grid, scene_geometry, point, outward)
+    if coarse is None:
+        return {'refused': f'no tissue surface within {SURFACE_RADII_MM[-1]:g} mm of that place (it is in the open or inside tissue)', 'code': 'NO_SURFACE'}
+    normal, label, fraction, radius, thin = coarse
+    # The offered place lies ON the surface: the pointed point (a drawn mesh ahead of or behind the grid, or buried under it) is moved to the nearest boundary of
+    # the material, and the normal is read again where the surface is, or refused when no boundary lies within the probe's reach.
+    site, signed = snap_to_surface(grid, scene_geometry, point, normal, facing=thin)
+    if site is None:
+        return {'refused': f'that place is {"inside " + label if fraction > .5 else "in the open near " + label} with no surface within '
+                           f'{SURFACE_RADII_MM[-1]:g} mm', 'code': 'NO_SURFACE'}
+    local = _gradient_normal(grid, scene_geometry, site, outward)
+    if local is not None:
+        normal, label = local[0], local[1]
+    return {'kind': 'tissue', 'label': label, 'normal': normal.tolist(), 'fraction': float(fraction), 'radiusMm': radius,
+            'site': site.tolist(), 'snappedMm': abs(signed), 'wasInside': signed < 0.}
+
 
 
 def _penetration(world, geometry, rows, tip):
@@ -559,7 +656,8 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     others = other_tools(scene, world, slot)
     surface = surface_at(geometry, world, slot, point, others, outward)
     if 'refused' in surface:
-        return None, [], surface['refused']
+        return None, [], Refusal(surface['refused'], surface['code'])
+    point = np.asarray(surface.get('site', point), float)
     normal = np.asarray(surface['normal'], float)
     tried, blockers, best = [], {}, None
     for axis, tilt, rule in surface_axes(normal, outward):
@@ -583,14 +681,16 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         cost = TILT_COST_MM_PER_DEG * tilt + (EXTERIOR_COST_MM if via_exterior else 0.)
         if best is None or cost < best['costMm']:
             best = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
-                    'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind']}
+                    'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
+                    'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
     if best is not None:
         return best, tried, None
     reach = max(t['tiltDeg'] for t in tried)
     named = ', '.join(f'{name} ({count} of {len(tried)} ways)' for name, count in sorted(blockers.items(), key=lambda kv: -kv[1]) if name)
     if not tried:
-        return None, tried, f'no way toward {surface["label"]} faces it: every axis lies along its surface or through it'
-    return None, tried, (f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; in the way: {named or "something"}')
+        return None, tried, Refusal(f'no way toward {surface["label"]} faces it: every axis lies along its surface or through it', 'NO_FACING_WAY')
+    return None, tried, Refusal(f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; '
+                                f'in the way: {named or "something"}', 'SURFACE_BLOCKED')
 
 
 # A held advance is 5 mm/s. Look ahead through one working stroke, including the stand-off.
