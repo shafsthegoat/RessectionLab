@@ -7745,6 +7745,46 @@ limiting isolated speedups to 1.49× and 1.75× respectively. The next
 largest slow tick shares were cutting 21.08%, contact 13.57%, soft
 setup 7.41% and publication 5.00%. The old binary cannot isolate heat.
 
+##### Hidden native session budget (December 20)
+
+Use the hidden Sandbox session harness at 1440 × 900 and 1050 × 720
+with `--sandbox --session --stepping r3-40 --duration 480 --seed 20261203`.
+Leave recording off. Enable `RESSECTIONLAB_EPISODE_LATENCY=1` before
+launch to save native tick rows and display fences. Keep each run in a
+new directory. As for unpaced replay, serialize large trace checks through
+`scripts/dev_job.py`.
+
+```sh
+.venv/bin/python scripts/native_session_budget.py RUN_DIR [OTHER_RUN_DIR ...]
+.venv/bin/python -m pytest tests/test_native_session_budget.py -q
+```
+
+The [analyzer](../scripts/native_session_budget.py) aligns the native
+clock with renderer time. It matches every episode with its terminal
+tick count and checks contiguous revisions, including the paged tail.
+A missing or conflicting row cannot yield a passing simulation rate.
+Active time excludes the intervals recorded by the harness for operations
+such as Reset. The minimum rate checks every half-open 10-second
+window wholly inside an active span. It includes intervening stalls and
+counts completed GPU fences. Session rate must also stay in 39.6–40.4 Hz.
+
+Use **A4** for the first drawn physical response attributed to the input.
+A tip entering the frustum and a later physical effect can occur well
+after a command was applied. The card and engine-response meters remain
+separate. Visibility here is measured at the GPU fence. OS presentation
+and pixel-level occlusion are unmeasured. Retain unexplained inputs,
+including a release without a visible change. Metered stale frames can
+include a coherent old pair held for newer geometry. Review the drawn
+wall against its actual POSE separately.
+
+Memory slopes use the four process series in the harness, after warm-up
+and for at least 120 seconds. The sampled app peak sums simultaneous
+working sets including Chromium utilities. Shared pages may be counted
+more than once. Physical footprint, allocations and swap are distinct.
+The status covers just the measured gates in this directory. Multiple
+paired runs, warmed resets, persistence and physics qualification require
+additional evidence.
+
 ##### Over-budget ticks, S11 (December 18)
 
 **Solver revision 3 stays opt-in.** The [qualification and decision](simulator-qualification.md#s11-solver-qualification-december-18)
