@@ -790,3 +790,49 @@ test('a field kept across cuts matches a fresh field after its retained cells ch
     assert.deepEqual(read(kept),read(fresh));
   }
 });
+
+test('ordered motion worker returns the serial clamp and tapered sheet across a cut, motion and reset',async()=>{
+  const {NativeBandPose}=await import('./nativeBandPose.ts');
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {vertexFaceAdjacency}=await import('./incrementalVertexUpdate.ts');
+  const affine=[[0,-1,0,2],[1,0,0,0],[0,0,1,0],[0,0,0,1]];
+  const lane=new NativeBandPose({shape,affine,rest:pial.positions,triangles:pial.triangles,labels:init.labels,regions:[7]});
+  const adjacency=vertexFaceAdjacency(pial.triangles,pial.positions.length/3);
+  const core=new MaterialBandCore(init),tiles=new Map();
+  let rim,removed=new Set(),fixes=0;
+  for(const [seq,radius] of [1.31,0,1.64,0,1.31].entries()){
+    const keys=Int32Array.from({length:seq===1?4:24*16*16},(_,i)=>i);
+    const values=Float64Array.from({length:keys.length*3},(_,i)=>Math.sin(i*7+seq)*3);
+    const rows={};
+    for(const id of keys)rows[id]=values.subarray(3*id,3*id+3);
+    const packet={indices:Uint32Array.of(1,300),positions:Float32Array.of(1,4,9,8,6,7)};
+    const input={seq,keys,values,packet};
+    if(radius){
+      const band=(seq===4?new MaterialBandCore(init):core).build({...request(removal(0,radius)),digest:String(seq)});
+      const edit=band.nativeUpdate;
+      if(edit.rim){rim=band;input.rim=band;input.hidden=band.hidden;}
+      if(edit.reset){tiles.clear();input.reset=true;}
+      input.tiles=edit.tiles;
+      for(const [id,t] of edit.tiles){tiles.delete(id);if(t)tiles.set(id,t);}
+      input.removed=seq===2?Int32Array.of(id(8,8,7)):new Int32Array();
+      removed=new Set(input.removed);
+    }
+    const result=lane.prepare(structuredClone(input));
+    const make=()=>new NativeCorticalMotion(shape,affine,rows,id=>!removed.has(id));
+    const fresh=make(),admitted=make(),parts=[rim,...tiles.values()];
+    fresh.protect(parts);
+    admitted.adopt(result.corrections,pial.positions,pial.triangles);
+    fixes+=result.corrections.length;
+    admitted.eachCorrection((x,y,z,d)=>{
+      const q=Float32Array.from(admitted.projection(d));
+      const length=Math.hypot(q[3],q[4],q[5]);
+      for(let a=0;a<3;a++){
+        const shaded=q[a]+q[a+3]*q[6]/length;
+        assert.ok(Math.abs(shaded-d.getComponent(a))<2e-6);
+      }
+    });
+    for(const part of parts)assert.deepEqual(admitted.pose(part),fresh.pose(part));
+    assert.deepEqual(result.sheet,fresh.sheet(pial.positions,pial.triangles,adjacency,rim.hidden,packet));
+  }
+  assert.ok(fixes>0);
+});

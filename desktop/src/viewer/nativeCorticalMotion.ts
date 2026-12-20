@@ -80,7 +80,7 @@ type Patch=MaterialBandResult['patch'];
 const interiors=new WeakMap<Patch,{vertices:number[];positions:Float32Array}>();
 /** The patch perimeter joins unsplit source faces by linear interpolation.
  * Only its interior may follow the curved extension independently. */
-function patchInterior(patch:Patch,rest:Float32Array,triangles:Uint32Array){
+export function patchInterior(patch:Patch,rest:Float32Array,triangles:Uint32Array){
   const prior=interiors.get(patch);
   if(prior)return prior;
   const {face,bary,triangles:T,wallVertex}=patch;
@@ -227,6 +227,15 @@ export class NativeCorticalMotion {
     offset.set(ox,oy,oz);
   }
   private pass=0;
+  // One ordered active set. Earlier clamps may feed later edges. Keep the
+  // last projection per corrected rest point for the vertex program.
+  private readonly projections=new WeakMap<Vector3,Float64Array>();
+  projection(d:Vector3){return this.projections.get(d);}
+  private projectionRow(d:Vector3){
+    let row=this.projections.get(d);
+    if(!row)this.projections.set(d,row=new Float64Array(7));
+    return row;
+  }
   private readonly adjusted=new Map<number,{p:Vector3;d:Vector3;pass:number}[]>();
   private topology:Float32Array[]=[];
   private edges:Sliver[]=[];
@@ -270,12 +279,26 @@ export class NativeCorticalMotion {
       return row.d;
     }
     const d=new Vector3();
-    entries.push({p,d,pass:this.pass});
+    entries.push({p:p.clone(),d,pass:this.pass});
     return d;
+  }
+  /** Restore the ordered worker pass. Keep the three exact rest coordinates,
+   * three CPU offset components, foot, bend and limit of the final clamp. */
+  adopt(corrections:Float64Array,rest:Float32Array,triangles:Uint32Array){
+    this.pass=++nextPass;
+    this.source={rest,triangles};
+    if(this.adjusted.size>1024+corrections.length)this.adjusted.clear();
+    const point=new Corner();
+    for(let i=0;i<corrections.length;i+=13){
+      point.fromArray(corrections,i);
+      const d=this.adjust(point).fromArray(corrections,i+3);
+      const row=this.projectionRow(d);
+      for(let j=0;j<7;j++)row[j]=corrections[i+6+j];
+    }
   }
   /** Limit transverse motion relative to the long edge only on slivers.
    * Key by rest position, so copies on different tiles cannot separate. */
-  protect(parts:Wall[]){
+  protect(parts:Wall[],project=false){
     this.pass=++nextPass;
     if(this.topology.length!==parts.length||parts.some((p,i)=>p.positions!==this.topology[i])){
       this.topology=parts.map(p=>p.positions);
@@ -310,8 +333,12 @@ export class NativeCorticalMotion {
           if(cx*normal.x+cy*normal.y+cz*normal.z>0)continue;
         }
         const scale=1/(Math.sqrt(bx*bx+by*by+bz*bz)||1),length=limit*.95;
-        bx*=scale;by*=scale;bz*=scale;bx*=length;by*=length;bz*=length;
         const d=this.adjust(c);
+        if(project){
+          const row=this.projectionRow(d);
+          row[0]=fx;row[1]=fy;row[2]=fz;row[3]=bx;row[4]=by;row[5]=bz;row[6]=length;
+        }else this.projections.delete(d);
+        bx*=scale;by*=scale;bz*=scale;bx*=length;by*=length;bz*=length;
         d.x=fx;d.y=fy;d.z=fz;d.x+=bx;d.y+=by;d.z+=bz;
         count++;
       }

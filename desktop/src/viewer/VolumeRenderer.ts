@@ -1338,6 +1338,19 @@ export class VolumeRenderer {
    * commit in one task. The source MRI/context and unaffected meshes survive.
    * True admits a request (which may be pending); false leaves it failed. */
   installSurgicalState(next:ViewerVolume,interaction:SurgicalInteraction|null,allowSourceOnly=false):boolean {
+    // Ordered motion can reach us directly before React commits its effect
+    // for the *previous*, already credited unit. Replaying that effect used
+    // to cancel a newer worker request and strand the outstanding credit.
+    // This applies only to repeats within the same live native stream.
+    const display=interaction?.view?.episodeDisplay;
+    if(display&&interaction?.view?.nativeWorldV1&&interaction.onUnitInstalled&&!interaction.preview){
+      const olderThan=(other?:SurgicalInteraction|null)=>{
+        const prior=other?.view?.episodeDisplay;
+        return other?.onUnitInstalled&&!other.preview&&prior?.episodeId===display.episodeId&&prior.revision>display.revision;
+      };
+      if(olderThan(this.pendingCorticalState?.interaction)||olderThan(this.modelStage?.interaction))return true;
+      if(olderThan(this.surgicalInteraction))return false;
+    }
     return this.installAcceptedSurgicalState(next,interaction,allowSourceOnly);
   }
   private installAcceptedSurgicalState(next:ViewerVolume,interaction:SurgicalInteraction|null,allowSourceOnly:boolean,
@@ -2496,7 +2509,7 @@ export class VolumeRenderer {
       }
       if(signal?.transport)signal.transport.value=mesh!.geometry.hasAttribute('corticalRestOffset');
     }
-    if(gpuField)this.acceptedAtlas.publish(gpuField);
+    if(gpuField)this.acceptedAtlas.publish(gpuField,this.sourceScene?.nativeAtlas);
     return true;
   }
   private readonly acceptedAtlas=new AcceptedResidualAtlas();
@@ -2665,6 +2678,7 @@ export class VolumeRenderer {
     if(this.exposure)this.exposure.setSourceSurfaces(!!this.sourceScene);
     const sourceStarted=performance.now();
     if(this.sourceScene&&incomingView)this.refreshSourceScene(prepared?.vessels);
+    this.acceptedAtlas?.rebind(this.sourceScene?.nativeAtlas);
     this.syncNativeRims(incomingView);
     const sourceMs=performance.now()-sourceStarted;
     const frame=interaction?.recordedFrame,display=interaction?.preview?undefined:interaction?.playbackDisplay;

@@ -1,3 +1,4 @@
+import {nativeTileAtlas,type NativeDisplacement} from './nativeDisplacement.ts';
 import * as THREE from 'three';
 import {joinedFreeField,type FieldSample} from './freeFieldSurface.ts';
 import type {SurgicalView} from '../surgical-types';
@@ -392,8 +393,30 @@ export class WetFloorBuffer {
   private count=0;
   private first=0;
   private readonly rejectDisjoint:boolean;
+  atlas?:NativeDisplacement;
+  private lookup?:THREE.BufferAttribute|THREE.InterleavedBufferAttribute;
+  readonly bindings=new WeakMap<FluidFloorVertex,{base:number;guard:number}>();
+  private wetBox(wet:Record<string,number>,shape:Point3){
+    let entry=this.wetBounds.get(wet);
+    if(!entry||!sameFloorShape(entry.shape,shape)){
+      entry={shape:[...shape],bounds:wetCellBounds(wet,shape)};
+      this.wetBounds.set(wet,entry);
+    }
+    return entry.bounds;
+  }
+  /** Reject only when the entire displaced block misses even the padded
+   * ledger. A displacement-only update then needs no dry vertex mirror. */
+  disjoint(g:THREE.BufferGeometry,wet:Record<string,number>,shape:Point3){
+    const atlas=nativeTileAtlas(g);
+    if(!this.rejectDisjoint||!atlas||!g.boundingBox||!Number.isFinite(atlas.margin))return false;
+    const box=this.wetBox(wet,shape);
+    if(!box)return false;
+    const {min,max}=g.boundingBox,{low,high}=box,d=atlas.margin;
+    return max.x+d<low[0]||min.x-d>high[0]||max.y+d<low[1]||min.y-d>high[1]||max.z+d<low[2]||min.z-d>high[2];
+  }
   constructor(rejectDisjoint=!useReference('wet-floor-bounds')){this.rejectDisjoint=rejectDisjoint;}
   reset(){
+    this.atlas=undefined;this.lookup=undefined;
     const faces=this.triangles.length;
     // Discard the unused tail after a large contraction. The face pool
     // points into vertices, so trim both even when only one shrank.
@@ -416,6 +439,8 @@ export class WetFloorBuffer {
   tile(geometry:THREE.BufferGeometry,indices:ArrayLike<number>,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>,
        wet:Record<string,number>,shape?:Point3){
     this.first=this.count;
+    this.atlas=nativeTileAtlas(geometry);
+    this.lookup=this.atlas?geometry.getAttribute('nativeLookup'):undefined;
     let block=this.probes.get(geometry);
     if(!block){
       block={display:new Float32Array(p.length),sampled:false,values:new Map(),offsets:[],cells:[]};
@@ -435,12 +460,7 @@ export class WetFloorBuffer {
     // Float32 owner normals keep reach * component in double precision's
     // normal range. An arbitrary numeric array could underflow that product.
     if(this.rejectDisjoint&&shape&&n instanceof Float32Array){
-      let entry=this.wetBounds.get(wet);
-      if(!entry||!sameFloorShape(entry.shape,shape)){
-        entry={shape:[...shape],bounds:wetCellBounds(wet,shape)};
-        this.wetBounds.set(wet,entry);
-      }
-      const wetBox=entry.bounds;
+      const wetBox=this.wetBox(wet,shape);
       if(wetBox){
         const {low,high}=block.bounds??=posedFloorBounds(display);
         const {low:wetLow,high:wetHigh}=wetBox;
@@ -507,6 +527,11 @@ export class WetFloorBuffer {
     if(old>=this.first)return this.vertices[old];
     const index=this.slots[i]=this.count++;
     const v=this.vertices[index]??=[0,0,0,0,0,0,0,0,0];
+    if(this.lookup){
+      let slot=this.bindings.get(v);
+      if(!slot)this.bindings.set(v,slot={base:0,guard:0});
+      slot.base=this.lookup.getX(i);slot.guard=this.lookup.getY(i);
+    }
     for(let j=0;j<3;j++){
       v[j]=this.display[3*i+j];
       v[j+3]=p[3*i+j];v[j+6]=n[3*i+j];
@@ -577,6 +602,7 @@ class NativeCoat {
   // otherwise unchanged block. Compare their resolved inputs per corner.
   private prior=new Float64Array(0);
   private used=0;
+  private coatBinding?:{atlas:NativeDisplacement;material:THREE.Material};
   private mixture=NaN;
   private thickness=NaN;
   private clear=new THREE.Color(CLEAR_FLUID);
@@ -630,13 +656,15 @@ class NativeCoat {
     triangles.length=count;
     if(!count)return null;
     const vertices=3*count;
+    const atlas=sampled?this.floor.atlas:undefined;
     const capacityRows=this.mesh?.geometry.getAttribute('position').count??0;
-    if(!this.mesh||capacityRows<vertices||capacityRows>4*vertices){
+    if(!this.mesh||capacityRows<vertices||capacityRows>4*vertices||!!atlas!==this.mesh.geometry.hasAttribute("nativeLookup")){
       const limit=capacityRows<vertices?Math.max(vertices,capacityRows*2):vertices;
       this.mesh?.geometry.dispose();
       const g=new THREE.BufferGeometry();
       for(const [name,width] of [['position',3],['normal',3],['color',4]] as const)
         g.setAttribute(name,new THREE.BufferAttribute(new Float32Array(limit*width),width).setUsage(THREE.DynamicDrawUsage));
+      if(atlas)g.setAttribute('nativeLookup',new THREE.BufferAttribute(new Float32Array(3*limit),3));
       this.mesh=new THREE.Mesh(g,material??coatMaterial());
       this.mesh.name='field:wet-coat';this.mesh.raycast=()=>{};this.mesh.renderOrder=2;
     }
@@ -647,13 +675,38 @@ class NativeCoat {
     const prev=this.prior,changed=this.mixture!==f||this.thickness!==depth;
     // Plain float attributes: write the arrays as setXYZ/setXYZW would, without boxing three to four doubles per call (A12).
     const P=p.array as Float32Array,Nn=n.array as Float32Array,C=color.array as Float32Array;
+    const lookup=g.getAttribute('nativeLookup') as THREE.BufferAttribute|undefined;
+    if(this.coatBinding&&(this.coatBinding.atlas!==atlas||this.coatBinding.material!==mesh.material)){
+      this.coatBinding.atlas.releaseCoat(this.coatBinding.material);
+      this.coatBinding=undefined;
+    }
+    if(atlas){
+      atlas.bindCoat(mesh.material,down,low,high,clear,mu,f*depth);
+      this.coatBinding??={atlas,material:mesh.material};
+    }
+    // A nearly horizontal pool may span less than the float32 round-off
+    // in a height projection. Keep its normalized height in that case.
+    const resolveLevel=!atlas||high-low<.01;
     let start=vertices,end=0,from=vertices,to=0;
+    const bounds=atlas?new THREE.Box3():undefined,posed=new THREE.Vector3();
     for(let i=0;i<count;i++)for(let j=0;j<3;j++){
       const v=triangles[i][j],entry=sampled?undefined:indexed.get(v);
       const k=3*i+j,o=8*k;
       const fill=entry?entry[0]/entry[1]:this.seams.fill(k);
-      const lowPoint=down&&high>low?(v[0]*down[0]+v[1]*down[1]+v[2]*down[2]-low)/(high-low):0;
-      if(k>=this.used||!Object.is(prev[o],v[0])||!Object.is(prev[o+1],v[1])||!Object.is(prev[o+2],v[2])||
+      const lowPoint=!resolveLevel?-1:down&&high>low?(v[0]*down[0]+v[1]*down[1]+v[2]*down[2]-low)/(high-low):0;
+      if(atlas&&lookup&&bounds){
+        const slot=this.floor.bindings.get(v)!;
+        if(k>=this.used||lookup.getX(k)!==slot.base||lookup.getY(k)!==slot.guard||
+          P[3*k]!==v[3]||P[3*k+1]!==v[4]||P[3*k+2]!==v[5]||
+          prev[o+3]!==v[6]||prev[o+4]!==v[7]||prev[o+5]!==v[8]){
+          const m=Math.hypot(v[6],v[7],v[8])||1;
+          lookup.setXYZ(k,slot.base,slot.guard,0);
+          p.setXYZ(k,v[3],v[4],v[5]);n.setXYZ(k,-v[6]/m,-v[7]/m,-v[8]/m);
+          for(let a=0;a<3;a++)prev[o+3+a]=v[6+a];
+          start=Math.min(start,k);end=k+1;
+        }
+        bounds.expandByPoint(posed.set(v[0]+.12*Nn[3*k],v[1]+.12*Nn[3*k+1],v[2]+.12*Nn[3*k+2]));
+      }else if(k>=this.used||!Object.is(prev[o],v[0])||!Object.is(prev[o+1],v[1])||!Object.is(prev[o+2],v[2])||
           !Object.is(prev[o+3],v[6])||!Object.is(prev[o+4],v[7])||!Object.is(prev[o+5],v[8])){
         const m=Math.hypot(v[6],v[7],v[8])||1;
         P[3*k]=v[0]-.12*v[6]/m;P[3*k+1]=v[1]-.12*v[7]/m;P[3*k+2]=v[2]-.12*v[8]/m;
@@ -661,8 +714,13 @@ class NativeCoat {
         for(let a=0;a<3;a++){prev[o+a]=v[a];prev[o+3+a]=v[6+a];}
         start=Math.min(start,k);end=k+1;
       }
-      if(k<this.used&&!changed&&prev[o+6]===fill&&prev[o+7]===lowPoint)continue;
+      if(k<this.used&&(atlas||!changed)&&prev[o+6]===fill&&prev[o+7]===lowPoint)continue;
       prev[o+6]=fill;prev[o+7]=lowPoint;
+      if(atlas){
+        C[4*k]=fill;C[4*k+1]=lowPoint;
+        from=Math.min(from,k);to=k+1;
+        continue;
+      }
       const d=depth*fill*(1+2.5*lowPoint),shade=1-.25*fill-.2*lowPoint;
       C[4*k]=clear.r*Math.exp(-mu[0]*f*d)*shade;C[4*k+1]=clear.g*Math.exp(-mu[1]*f*d)*shade;
       C[4*k+2]=clear.b*Math.exp(-mu[2]*f*d)*shade;C[4*k+3]=.05+.17*fill+.12*lowPoint;
@@ -672,16 +730,21 @@ class NativeCoat {
     if(vertices<this.used||start===0)
       for(let k=vertices;k<p.count;k++)p.setXYZ(k,p.getX(0),p.getY(0),p.getZ(0));
     g.setDrawRange(0,vertices);
-    if(end||vertices!==this.used)g.computeBoundingSphere();
+    if(bounds)bounds.getBoundingSphere(g.boundingSphere??=new THREE.Sphere());
+    else if(end||vertices!==this.used)g.computeBoundingSphere();
     this.used=vertices;this.mixture=f;this.thickness=depth;
-    for(const attr of [p,n,color]){
+    for(const attr of lookup?[p,n,color,lookup]:[p,n,color]){
       const lo=attr===color?from:start,hi=attr===color?to:end;
       if(hi>lo){attr.addUpdateRange(lo*attr.itemSize,(hi-lo)*attr.itemSize);attr.needsUpdate=true;}
     }
     placeInSourceFrame(mesh,view.scene.affine);
     return {mesh,attached};
   }
-  dispose(){this.mesh?.geometry.dispose();}
+  dispose(){
+    if(this.coatBinding)this.coatBinding.atlas.releaseCoat(this.coatBinding.material);
+    this.coatBinding=undefined;
+    this.mesh?.geometry.dispose();
+  }
 }
 
 /** A thin film of pooled fluid coating the displayed cavity floor and wall where the engine holds

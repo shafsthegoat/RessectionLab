@@ -593,3 +593,71 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
   material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v14' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }
+
+/** Native wounds have no scenario pool cutoff. Evaluate the two existing film
+ * terms at the same REST point as bleedingFilms, before interpolation. Large
+ * site lists use the spatially indexed CPU implementation without truncation. */
+const siteLimit=32;
+export class NativeWallFilms {
+  readonly uniforms={
+    filmSites:{value:Array.from({length:siteLimit},()=>new THREE.Vector4())},
+    filmCount:{value:0},filmDown:{value:new THREE.Vector3()},filmAcross:{value:new THREE.Vector3()},
+    filmSide:{value:new THREE.Vector3()},filmSpacing:{value:1},
+  };
+  update(sites:OozeSite[],down:readonly number[],spacing:number){
+    const u=this.uniforms;
+    if(sites.length>siteLimit||sites.some(s=>s.runMm!==undefined||(!s.active&&s.stop!==1))){
+      u.filmCount.value=-1;
+      return false;
+    }
+    u.filmCount.value=sites.length;
+    if(!sites.length)return true;
+    const {gravity,side,across}=prepareFilmInputs(sites,down,spacing);
+    u.filmDown.value.copy(gravity);
+    u.filmSide.value.copy(side);
+    u.filmAcross.value.copy(across);
+    u.filmSpacing.value=spacing;
+    sites.forEach(({point,active,rate},i)=>{
+      const strength=active?Math.min(1,.45+.55*Math.max(0,rate)/OOZE_FULL_RATE_MM3_PER_S):-1;
+      u.filmSites.value[i].set(point[0],point[1],point[2],strength);
+    });
+    return true;
+  }
+  readonly shader=`
+uniform vec4 filmSites[${siteLimit}];
+uniform int filmCount;
+uniform float filmSpacing;
+uniform vec3 filmDown, filmSide, filmAcross;
+vec2 filmCell(vec3 p){
+  return floor(vec2(dot(p,filmSide),dot(p,filmAcross))*filmSpacing/${f(LATERAL_MM)});
+}
+vec2 nativeFilms(vec3 p,vec2 baked){
+  if(filmCount<0)return baked;
+  if(filmCount==0)return vec2(0.);
+  float coat=0.,dry=0.,blood=0.,clot=0.;
+  for(int i=0;i<filmCount;i++){
+    vec4 site=filmSites[i];
+    vec3 d=(p-site.xyz)*filmSpacing;
+    float r2=dot(d,d);
+    if(r2<=${f(NEAR_MM**2)}){
+      float density=${FILM_DENSITY_NORM}*exp(-r2/${f(2*OOZE_DENSITY_SIGMA_MM**2)});
+      if(site.w<0.){
+        dry=max(dry,exp(-r2/${f(CLOT_PATCH_MM**2)}));
+        clot+=density;
+      }else blood+=density;
+    }
+    if(site.w<0.)continue;
+    float along=dot(d,filmDown);
+    if(along>${f(STREAK_REACH_MM)})continue;
+    // The CPU considers the union of neighbouring 3D spot and 2D streak buckets.
+    vec3 nearDelta=abs(floor(p*filmSpacing/${f(NEAR_MM)})-floor(site.xyz*filmSpacing/${f(NEAR_MM)}));
+    if(any(greaterThan(nearDelta,vec3(1.)))&&any(greaterThan(abs(filmCell(p)-filmCell(site.xyz)),vec2(1.))))continue;
+    float side2=max(0.,r2-along*along);
+    float streak=along>0.?exp(-side2/${OOZE_STREAK_HALF_WIDTH_MM**2}-along/${f(OOZE_STREAK_LENGTH_MM)}):0.;
+    coat=max(coat,site.w*max(exp(-r2/${OOZE_SPOT_MM**2}),.8*streak));
+  }
+  float sheen=smoothstep(${f(.4*OOZE_SHEEN_DENSITY)},${f(2*OOZE_SHEEN_DENSITY)},blood);
+  return vec2(max(.4*sheen,coat*(1.-sheen)),max(dry,smoothstep(${f(.2*OOZE_SHEEN_DENSITY)},${f(OOZE_SHEEN_DENSITY)},clot)));
+}
+`;
+}

@@ -1,3 +1,4 @@
+import type {NativeDisplacement} from './nativeDisplacement.ts';
 import * as THREE from 'three';
 import {displacementKeys,movedDestinations} from './nativeWorld.ts';
 import type {SurgicalView} from '../surgical-types';
@@ -420,9 +421,10 @@ export class AcceptedSurfaceMotion {
 const atlasWidth=1024;
 const acceptedShader=`
 uniform highp sampler2D acceptedResidual;
+uniform int acceptedBase;
 attribute vec4 acceptedCornersLo;
 attribute vec4 acceptedCornersHi;
-vec3 acceptedRead(float s){int i=int(s+.5);return texelFetch(acceptedResidual,ivec2(i%${atlasWidth},i/${atlasWidth}),0).xyz;}
+vec3 acceptedRead(float s){int i=acceptedBase+int(s+.5);return texelFetch(acceptedResidual,ivec2(i%${atlasWidth},i/${atlasWidth}),0).xyz;}
 `;
 const acceptedMain=`
   vec3 acceptedShift=vec3(0.),acceptedR0=vec3(0.),acceptedR1=vec3(0.),acceptedR2=vec3(0.);
@@ -465,6 +467,7 @@ export class AcceptedResidualAtlas {
   private first=true;
   private written=0;
   private field?:AcceptedSurfaceMotion;
+  private shared?:NativeDisplacement;
   private readonly dirty=new Map<number,{start:number;count:number}>();
   private readonly materials=new WeakSet<THREE.Material>();
   constructor(){this.uniform={value:this.texture()};}
@@ -475,10 +478,18 @@ export class AcceptedResidualAtlas {
     return tex;
   }
   /** Upload this field's residuals: texels that changed, by row span. */
-  publish(field:AcceptedSurfaceMotion){
-    if(this.field===field)return;
+  rebind(shared?:NativeDisplacement){
+    if(shared!==this.shared&&this.field)this.publish(this.field,shared);
+  }
+  publish(field:AcceptedSurfaceMotion,shared?:NativeDisplacement){
+    if(this.field===field&&this.shared===shared)return;
     this.field=field;
+    this.shared=shared;
     const count=field.rowCount+1;
+    if(shared){
+      shared.accepted(count,write=>field.slotResiduals(write,usedSlots.get(field.layoutToken!)??[]));
+      return;
+    }
     if(4*count>this.pixels.length){
       let rows=this.pixels.length/(4*atlasWidth);
       while(4*atlasWidth*rows<4*count)rows*=2;
@@ -520,7 +531,9 @@ export class AcceptedResidualAtlas {
     const prior=material.onBeforeCompile,key=material.customProgramCacheKey,base=key.call(material);
     material.onBeforeCompile=(program,renderer)=>{
       prior.call(material,program,renderer);
-      program.uniforms.acceptedResidual=this.uniform;
+      const atlas=this;
+      program.uniforms.acceptedResidual={get value(){return (atlas.shared??atlas).uniform.value;}};
+      program.uniforms.acceptedBase={get value(){return atlas.shared?.acceptedBase??0;}};
       program.vertexShader=acceptedShader+program.vertexShader
         .replace('void main() {','void main() {'+acceptedMain)
         .replace('#include <beginnormal_vertex>','#include <beginnormal_vertex>'+acceptedNormal)
@@ -613,7 +626,7 @@ export function acceptedMotionOnGpu(geometry:THREE.BufferGeometry){return !!stat
 
 type Attribute=THREE.BufferAttribute;
 type SurfaceMotionEvidence={movedVertices:number;maxSubvoxelVertexOffsetMm:number};
-type DisplayState={known?:{mask:Uint8Array;rows:Uint8Array};base:Attribute;normal?:Attribute;positions?:Attribute;normals?:Attribute;offset?:Attribute;unknown?:Attribute;
+type DisplayState={support?:{layout:object;mask:Uint8Array};known?:{mask:Uint8Array;rows:Uint8Array};base:Attribute;normal?:Attribute;positions?:Attribute;normals?:Attribute;offset?:Attribute;unknown?:Attribute;
   bounds:THREE.Box3;sphere:THREE.Sphere;buckets:Map<number,number[]>;changed:number[];field:AcceptedSurfaceMotion|null;vesselMotion?:SurfaceMotionEvidence;
   gpu?:{layout?:object;lo:Attribute;hi:Attribute}};
 const states=new WeakMap<THREE.BufferGeometry,DisplayState>();
@@ -647,6 +660,15 @@ export function applyAcceptedSurfaceMotion(geometry:THREE.BufferGeometry,field:A
     state={base,normal:attr(geometry,'normal'),bounds:geometry.boundingBox!.clone(),sphere:geometry.boundingSphere!.clone(),buckets,changed:[],field:null};states.set(geometry,state);
   }
   const {base,normal}=state;
+  // An unposed registered surface needs only the UNKNOWN flag. In an
+  // identity raster it depends exclusively on the active cells and mask.
+  // Residual changes alone never dirty any of these static attributes.
+  const support=!moveGeometry&&registered&&vesselRegion===undefined&&field?.identityRaster?field.layoutToken:undefined;
+  if(support&&state.support?.layout===support&&state.support.mask===mask){
+    state.field=field;
+    return 0;
+  }
+  state.support=support?{layout:support,mask}:undefined;
   // A12: the direct native path in the vertex stage. Restore what an earlier CPU pose wrote, then bind slots.
   if(gpu&&moveGeometry&&vesselRegion===undefined&&(!field||(field.nativeRest&&field.identityRaster))){
     if(state.changed.length&&state.positions){

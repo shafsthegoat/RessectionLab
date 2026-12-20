@@ -295,3 +295,47 @@ test('native accepted motion in the vertex stage poses positions and normals as 
     assert.ok(gpu.boundingSphere.radius>=cpu.boundingSphere.radius-1e-9,'a conservative bound');
   }
 });
+
+test('native registered mask remains static on a residual-only change and clears on removal',()=>{
+  const owner=storage(Uint16Array),mask=storage(Uint8Array),site=id(4,4,4);
+  owner[site]=1;
+  const raw=geometry([[4,4,4]]),apply=(v,removed=[])=>applyAcceptedSurfaceMotion(raw,
+    new AcceptedSurfaceMotion({...view({[site]:[v,0,0]}),nativeWorldV1:{},removed},owner),mask,false,true);
+  apply(.1);
+  const unknown=raw.getAttribute('corticalUnknown'),version=unknown.version;
+  assert.equal(unknown.getX(0),1);
+  apply(.2);
+  assert.equal(unknown.version,version);
+  apply(.2,[site]);
+  assert.equal(unknown.getX(0),0);
+});
+
+test('accepted residuals share the sheet upload, track atlas growth and detach on replacement',async()=>{
+  const {AcceptedResidualAtlas}=await import('./acceptedSurfaceMotion.ts');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const owner=storage(Uint16Array),mask=storage(Uint8Array),site=id(4,4,4);
+  owner[site]=mask[site]=1;
+  const geo=geometry([[4,4,4]]),sheet=geo.clone();
+  sheet.setAttribute('sourcePialVoxel',sheet.getAttribute('position').clone());
+  const shared=new NativeDisplacement(new THREE.Mesh(sheet,new THREE.MeshStandardMaterial()),shape,true);
+  const atlas=new AcceptedResidualAtlas(),material=new THREE.MeshStandardMaterial(),program={uniforms:{},vertexShader:''};
+  atlas.install(material);material.onBeforeCompile(program);
+  const {acceptedResidual,acceptedBase}=program.uniforms;
+  const residual=()=>acceptedResidual.value.image.data[4*(acceptedBase.value+1)];
+  const field=new AcceptedSurfaceMotion({...view({[site]:[.25,0,0]}),nativeWorldV1:{}},owner);
+  applyAcceptedSurfaceMotion(geo,field,mask,true,true,undefined,true);
+  atlas.publish(field,shared);
+  assert.equal(acceptedResidual.value,shared.uniform.value);
+  assert.equal(residual(),.125);
+  const oldTexture=acceptedResidual.value;
+  const wall=geometry(Array.from({length:34000},()=>[4,4,4]));
+  shared.wall(new THREE.Mesh(wall,new THREE.MeshStandardMaterial()));
+  assert.notEqual(acceptedResidual.value,oldTexture);
+  assert.equal(residual(),.125);
+  assert.equal(shared.uniform.value.image.data[4*2+2],1);
+  atlas.rebind();
+  assert.notEqual(acceptedResidual.value,shared.uniform.value);
+  assert.equal(acceptedBase.value,0);
+  assert.equal(residual(),.125);
+  wall.dispose();shared.dispose();
+});

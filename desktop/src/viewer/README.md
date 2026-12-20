@@ -182,6 +182,32 @@ returned from calls that are not inlined are boxed, which allocated gigabytes pe
 minute. Keep the arithmetic and its order when changing these. The tests compare
 results bit for bit (A12).
 
+[Native display installation (A13)](../../../docs/rehearsal-performance.md#install-proportional-to-change-a13-december-20)
+uses the far end of the same atlas for the accepted residuals. Its base
+moves when the texture grows. The registered UNKNOWN flag depends only on
+the mask and the active support. It stays resident through residual changes.
+
+For a tiled native cut, the band retains the installation credit through
+a second worker reply ([NativeBandPose](nativeBandPose.ts)). It keeps
+the ordered rest blocks, filters the V5 field and applies the coupled
+edge guard. Each corrected rest point carries the foot, bend and length
+limit of its last projection. The shader applies that limit at every
+copy of the point, including welded patch vertices and wet faces. The
+worker also computes the twelve-ring transition onto the registered
+sheet. The sheet keeps its indexed normals, including hidden neighbours.
+The patch reads source rows and barycentric weights from the atlas.
+Ray and inspection requests resolve CPU mirrors on demand, after a
+conservative displaced-bounds test where available.
+
+Wall spot and streak inputs fit in 32 vertex uniforms for small ordinary
+site lists. Larger lists, finite run lengths and partial stops retain the
+complete indexed CPU evaluation. The coat follows the same motion as
+its floor. Its coverage and shading still depend on the liquid surface.
+Set `RESECTIONLAB_REFERENCE_PATHS=native-display-cpu,accepted-surface-cpu-pose`
+to compare with serial guard, patch, film, coat and accepted motion.
+[Guard and weld tests](nativeRim.test.mjs), [film tests](cavityWallFinish.test.mjs)
+and [shared texture tests](acceptedSurfaceMotion.test.mjs) exercise these paths.
+
 A native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
 bone or dura edit beyond the baseline. That needs a whole new band. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result
@@ -1859,7 +1885,9 @@ For an engine recording with a verified approach, **View down approach** frames 
 The hidden harness records [native install costs](../../../docs/rehearsal-performance.md#native-field-installation-a5-december-15).
 `native-pia` counts changed position rows and logical position plus normal
 bytes. `native-protect` reports wall vertex count and the equivalent CPU
-pose scratch size (40 bytes per vertex). `native-tiles` distinguishes an
+pose scratch size (40 bytes per vertex) for serial execution. Worker
+replies report transferred correction bytes and compute time.
+`native-pose-ready` includes delivery and waiting for the reply. `native-tiles` distinguishes an
 unchanged band, a tile edit and a rim replacement, with the prior tile
 count, changed keys including erasures, rim position bytes and patch size.
 

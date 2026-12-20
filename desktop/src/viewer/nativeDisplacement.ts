@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type {MaterialWallPose} from './materialBoundaryDisplay.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
-import type {NativeCorticalMotion} from './nativeCorticalMotion.ts';
+import {patchInterior,type NativeCorticalMotion} from './nativeCorticalMotion.ts';
+import {NativeWallFilms} from './cavityWallFinish.ts';
 import {useReference} from './referencePaths.ts';
 
 // Coordinates in this texture are integer texel numbers. Consecutive eight-texel
@@ -15,10 +16,18 @@ attribute vec3 nativeLookup;
 vec4 nativeRead(int i){
   return texelFetch(nativeField,ivec2(i%1024,i/1024),0);
 }
+// A clipped patch stores its three source vertex addresses and barycentric
+// weights once. The perimeter uses sheet displacement. Welded and inner
+// vertices use the same cube as the wall. All inherit the sheet's normals.
+vec3 nativePatch(int row,int channel){
+  ivec3 ids=ivec3(nativeRead(row).xyz)+ivec3(channel);
+  vec3 w=nativeRead(row+1).xyz;
+  return nativeRead(ids.x).xyz*w.x+nativeRead(ids.y).xyz*w.y+nativeRead(ids.z).xyz*w.z;
+}
 vec3 nativeOffset(vec3 p,out mat3 J){
   J=mat3(1.);
   int base=int(nativeLookup.x);
-  if(base<0)return nativeRead(-base).xyz;
+  if(base<0)return nativeLookup.z<0.?nativePatch(-base,0):nativeRead(-base).xyz;
   vec3 f=fract(p),d=vec3(0.);
   for(int i=0;i<8;i++){
     vec3 side=vec3(float(i>>2),float((i>>1)&1),float(i&1));
@@ -30,6 +39,12 @@ vec3 nativeOffset(vec3 p,out mat3 J){
     J[2]+=c*(w.x*w.y*s.z);
   }
   vec4 fixup=nativeRead(int(nativeLookup.y));
+  // A negative lane selects the last active sliver constraint. Its foot
+  // already includes every earlier edge correction in the same sweep.
+  if(fixup.w<0.){
+    vec3 bend=nativeRead(int(nativeLookup.y)+1).xyz;
+    return fixup.xyz+normalize(bend)*(-fixup.w);
+  }
   return fixup.w>0.?fixup.xyz:d;
 }
 `;
@@ -40,6 +55,8 @@ type Binding={cubes:Map<number,Cube>;overrides:number[];geometry:THREE.BufferGeo
 // Only the picker, inspection and liquid floor need CPU coordinates of
 // interior tiles. Resolve each at most once for the current publication.
 const readers=new WeakMap<THREE.BufferGeometry,(offsetsOnly:boolean)=>number>();
+const tileAtlases=new WeakMap<THREE.BufferGeometry,NativeDisplacement>();
+export function nativeTileAtlas(g:THREE.BufferGeometry){return tileAtlases.get(g);}
 let nextReadStamp=0;
 export function syncNativeTile(g:THREE.BufferGeometry,offsetsOnly=false){return readers.get(g)?.(offsetsOnly);}
 type Point=THREE.Vector3;
@@ -48,11 +65,13 @@ const zero=new THREE.Vector3();
 /** Resident cortical field. Binding lifetimes follow topology, not publications.
  * The CPU mirrors remain available for ray hits and wet-floor construction. */
 export class NativeDisplacement {
+  readonly films=useReference('native-display-cpu')?undefined:new NativeWallFilms();
   readonly uniform:{value:THREE.DataTexture};
   private pixels:Float32Array;
   private next:number;
   private readonly sheetEnd:number;
   private readonly initialSize:number;
+  readonly lazyRim:boolean;
   private free:number[]=[];
   private slots:number[]=[];
   private cubes=new Map<number,Cube>();
@@ -63,7 +82,8 @@ export class NativeDisplacement {
   private depth?:THREE.MeshDepthMaterial;
   private sheet:THREE.Mesh;
   private shape:readonly number[];
-  constructor(sheet:THREE.Mesh,shape:readonly number[]){
+  constructor(sheet:THREE.Mesh,shape:readonly number[],lazyRim=false){
+    this.lazyRim=lazyRim;
     this.sheet=sheet;
     this.shape=shape;
     const g=sheet.geometry,n=g.getAttribute('position').count;
@@ -91,19 +111,41 @@ export class NativeDisplacement {
     tex.needsUpdate=true;
     return tex;
   }
+  // The opposite end of the same texture holds accepted C1 residuals.
+  // Growth moves only that contiguous slab. Wall and sheet addresses
+  // remain stable, even when a topology update and new motion coincide.
+  private acceptedSize=0;
+  get acceptedBase(){return this.pixels.length/4-this.acceptedSize;}
+  private resize(length:number,accepted=this.acceptedSize){
+    const before=this.pixels;
+    const storage=new Float32Array(length);
+    storage.set(before.subarray(0,4*this.next));
+    if(this.acceptedSize)storage.set(before.subarray(4*this.acceptedBase),length-4*accepted);
+    this.acceptedSize=accepted;
+    this.pixels=storage;
+    this.uniform.value.dispose();
+    this.uniform.value=this.texture();
+    this.dirty.clear();
+    this.first=true;
+  }
+  accepted(count:number,emit:(write:(slot:number,r:readonly number[])=>void)=>void){
+    if(count>this.acceptedSize){
+      const size=Math.ceil(count/width)*width;
+      let length=this.pixels.length;
+      while(4*(this.next+size)>length)length*=2;
+      if(length===this.pixels.length)this.acceptedSize=size;
+      else this.resize(length,size);
+    }
+    const base=this.acceptedBase;
+    emit((slot,r)=>this.write(base+slot,r[0],r[1],r[2],1));
+    this.flush();
+  }
   private allocate(size:number){
     const prior=(size===8?this.free:this.slots).pop();
     if(prior!==undefined)return prior;
     const at=this.next;
+    if(this.next+size>this.acceptedBase)this.resize(this.pixels.length*2);
     this.next+=size;
-    if(this.next*4>this.pixels.length){
-      const storage=new Float32Array(this.pixels.length*2);
-      storage.set(this.pixels);
-      this.pixels=storage;
-      this.uniform.value.dispose();
-      this.uniform.value=this.texture();
-      this.first=true;
-    }
     return at;
   }
   private write(at:number,x:number,y:number,z:number,w:number){
@@ -128,6 +170,11 @@ export class NativeDisplacement {
     material.onBeforeCompile=(program,renderer)=>{
       prior.call(material,program,renderer);
       program.uniforms.nativeField=this.uniform;
+      if(!sheet&&this.films){
+        Object.assign(program.uniforms,this.films.uniforms);
+        program.vertexShader=this.films.shader+program.vertexShader.replace('vBlood=bloodFilm;vClot=clotFilm;',
+          'vec2 films=nativeFilms(position,vec2(bloodFilm,clotFilm));vBlood=films.x;vClot=films.y;');
+      }
       const setup=sheet?'vec3 nativePoint=nativeBase;':'vec3 nativePoint=position;';
       program.vertexShader=shader+(sheet?'attribute vec3 nativeBase;\n':'')+program.vertexShader
         .replace('void main() {',`void main() {
@@ -135,13 +182,56 @@ export class NativeDisplacement {
           mat3 nativeJ;
           vec3 nativeDelta=nativeOffset(nativePoint,nativeJ);`)
         .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
-          ${sheet?'objectNormal=nativeRead(int(nativeLookup.z)).xyz;':
+          ${sheet?'objectNormal=nativeLookup.z<0.?normalize(nativePatch(-int(nativeLookup.z),1)):nativeRead(int(nativeLookup.z)).xyz;':
           'if(determinant(nativeJ)>1.e-8)objectNormal=normalize(transpose(inverse(nativeJ))*objectNormal);'}`)
         .replace(sheet?'#include <begin_vertex>':'#include <project_vertex>',sheet?
           '#include <begin_vertex>\ntransformed=nativePoint+nativeDelta;':
           'transformed+=nativeDelta;\n#include <project_vertex>');
     };
-    material.customProgramCacheKey=()=>base+'/native-displacement-v1/'+sheet;
+    material.customProgramCacheKey=()=>base+'/native-displacement-v2/'+sheet+'/'+!!this.films;
+    material.needsUpdate=true;
+    this.materials.set(material,()=>{
+      material.onBeforeCompile=prior;material.customProgramCacheKey=key;material.needsUpdate=true;
+    });
+  }
+  /** The wet face shares the wall stencil and guard. Its optical ripple
+   * follows the displaced position, lifted 0.12 cell along the coat normal. */
+  private readonly coat={
+    coatDown:{value:new THREE.Vector3()},coatLevels:{value:new THREE.Vector2()},
+    coatClear:{value:new THREE.Color()},coatAbsorption:{value:new THREE.Vector3()},
+  };
+  releaseCoat(material:THREE.Material){
+    this.materials.get(material)?.();
+    this.materials.delete(material);
+  }
+  bindCoat(material:THREE.Material,down:readonly number[]|null,low:number,high:number,
+    clear:THREE.Color,absorption:readonly number[],depthFraction:number){
+    const uniforms=this.coat;
+    if(down)uniforms.coatDown.value.fromArray(down);
+    uniforms.coatLevels.value.set(high>low?low:0,high>low?1/(high-low):0);
+    uniforms.coatClear.value.copy(clear);
+    uniforms.coatAbsorption.value.fromArray(absorption).multiplyScalar(depthFraction);
+    if(this.materials.has(material))return;
+    const prior=material.onBeforeCompile,key=material.customProgramCacheKey,base=key.call(material);
+    material.onBeforeCompile=(program,renderer)=>{
+      prior.call(material,program,renderer);
+      program.uniforms.nativeField=this.uniform;
+      Object.assign(program.uniforms,uniforms);
+      program.vertexShader=shader+`
+        uniform vec3 coatDown,coatClear,coatAbsorption;
+        uniform vec2 coatLevels;
+      `+program.vertexShader.replace('vCoatRest=position;',`
+        mat3 coatGradient;
+        vec3 face=position+nativeOffset(position,coatGradient);
+        transformed=face+.12*normal;
+        vCoatRest=transformed;
+        // Shared fill is topological. Pool height and tint follow motion.
+        float level=color.g>=0.?color.g:clamp((dot(face,coatDown)-coatLevels.x)*coatLevels.y,0.,1.);
+        float fill=color.r;
+        float shade=1.-.25*fill-.2*level;
+        vColor=vec4(coatClear*exp(-coatAbsorption*(fill*(1.+2.5*level)))*shade,.05+.17*fill+.12*level);`);
+    };
+    material.customProgramCacheKey=()=>base+'/native-coat-v1';
     material.needsUpdate=true;
     this.materials.set(material,()=>{
       material.onBeforeCompile=prior;material.customProgramCacheKey=key;material.needsUpdate=true;
@@ -154,6 +244,45 @@ export class NativeDisplacement {
       this.write(at,p.getX(i)-rest.getX(i),p.getY(i)-rest.getY(i),p.getZ(i)-rest.getZ(i),1);
       this.write(at+1,n.getX(i),n.getY(i),n.getZ(i),1);
     }
+  }
+  private bindCube(x:number,y:number,z:number,held:Map<number,Cube>){
+    const k=((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
+    let cube=this.cubes.get(k);
+    if(!cube)this.cubes.set(k,cube={x,y,z,refs:0,at:this.allocate(8)});
+    if(!held.has(k)){held.set(k,cube);cube.refs++;}
+    return cube.at;
+  }
+  private releaseCubes(cubes:Map<number,Cube>){
+    for(const [key,cube] of cubes)if(!--cube.refs){this.free.push(cube.at);this.cubes.delete(key);}
+  }
+  bindPatch(g:THREE.BufferGeometry,wall:THREE.BufferGeometry,patch:MaterialBandResult['patch'],triangles:Uint32Array){
+    if(g.hasAttribute('nativeLookup'))return;
+    const rest=g.getAttribute('sourcePialVoxel').clone(),lookup=new Float32Array(3*rest.count);
+    const binding=wall.getAttribute('nativeLookup'),p=wall.getAttribute('position'),cubes=new Map<number,Cube>();
+    const {vertices,positions}=patchInterior(patch,this.sheet.geometry.getAttribute('nativeBase').array as Float32Array,triangles);
+    for(let i=0;i<rest.count;i++){
+      const row=this.allocate(2),v=patch.wallVertex?.[i]??-1,f=3*patch.face[i];
+      this.write(row,1+2*triangles[f],1+2*triangles[f+1],1+2*triangles[f+2],0);
+      this.write(row+1,patch.bary[3*i],patch.bary[3*i+1],patch.bary[3*i+2],0);
+      lookup[3*i+2]=-row;
+      if(v<0)lookup[3*i]=-row;
+      else{
+        rest.setXYZ(i,p.getX(v),p.getY(v),p.getZ(v));
+        lookup[3*i]=binding.getX(v);
+        lookup[3*i+1]=binding.getY(v);
+      }
+    }
+    vertices.forEach((v,i)=>{
+      const x=positions[3*i],y=positions[3*i+1],z=positions[3*i+2];
+      rest.setXYZ(v,x,y,z);
+      lookup[3*v]=this.bindCube(Math.floor(x),Math.floor(y),Math.floor(z),cubes);
+    });
+    g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
+    g.setAttribute('nativeBase',rest);
+    g.addEventListener('dispose',()=>{
+      for(let i=0;i<rest.count;i++)this.slots.push(-lookup[3*i+2]);
+      this.releaseCubes(cubes);
+    });
   }
   patch(g:THREE.BufferGeometry,wall:THREE.BufferGeometry,vertices?:Int32Array){
     if(!g.hasAttribute('nativeLookup')){
@@ -190,6 +319,15 @@ export class NativeDisplacement {
     return {...pose,changed:pose.bound};
   }
   private field?:NativeCorticalMotion;
+  private patchRevision=new WeakMap<THREE.BufferGeometry,number>();
+  readPatch(g:THREE.BufferGeometry,wall:THREE.BufferGeometry,apply:(current:Float32Array,field?:NativeCorticalMotion)=>void){
+    if(this.patchRevision.get(g)===this.revision)return;
+    syncNativeTile(wall);
+    const pose=this.mirrors.get(wall);
+    if(!pose)return;
+    apply(pose.current,this.field);
+    this.patchRevision.set(g,this.revision);
+  }
   private revision=0;
   // A12: override texels by exact rest position, and the texels holding a correction now. A publication writes the
   // corrections of the current protection pass and clears the ones it no longer has, instead of asking every vertex.
@@ -204,11 +342,7 @@ export class NativeDisplacement {
     const cubes=new Map<number,Cube>(),overrides:number[]=[],entries:OverrideEntry[]=[];
     for(let i=0;i<p.count;i++){
       const x=Math.floor(p.getX(i)),y=Math.floor(p.getY(i)),z=Math.floor(p.getZ(i));
-      const k=((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
-      let cube=this.cubes.get(k);
-      if(!cube)this.cubes.set(k,cube={x,y,z,refs:0,at:this.allocate(8)});
-      if(!cubes.has(k)){cubes.set(k,cube);cube.refs++;}
-      lookup[3*i]=cube.at;
+      lookup[3*i]=this.bindCube(x,y,z,cubes);
       const at=this.allocate(2);
       overrides.push(at);
       lookup[3*i+1]=at;
@@ -225,6 +359,7 @@ export class NativeDisplacement {
     g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
     this.bindings.set(g,{geometry:g,cubes,overrides});
     if(tile){
+      if(this.lazyRim)tileAtlases.set(g,this);
       let full=-1,offsets=-1,read=-1,stamp=0;
       readers.set(g,offsetsOnly=>{
         if(read!==this.revision){
@@ -246,7 +381,7 @@ export class NativeDisplacement {
     }
     const release=()=>{
       g.removeEventListener('dispose',release);
-      for(const [key,cube] of cubes)if(!--cube.refs){this.free.push(cube.at);this.cubes.delete(key);}
+      this.releaseCubes(cubes);
       for(let i=0;i<entries.length;i++){
         const entry=entries[i],k=entry.texels.indexOf(overrides[i]);
         if(k>=0)entry.texels.splice(k,1);
@@ -256,11 +391,15 @@ export class NativeDisplacement {
         if(list&&!list.length)this.overrideIndex.delete(entry.key);
       }
       for(const at of overrides){this.slots.push(at);this.written.delete(at);}
-      readers.delete(g);
+      readers.delete(g);tileAtlases.delete(g);
       this.bindings.delete(g);
     };
     g.addEventListener('dispose',release);
   }
+  // Trilinear coefficients are non-negative and sum to one. Include
+  // every override too. Bound in voxel axes, with round-off for float32
+  // interpolation, storage and the final addition to the rest position.
+  margin=0;
   publish(field?:NativeCorticalMotion){
     this.field=field;
     this.revision++;
@@ -270,17 +409,16 @@ export class NativeDisplacement {
     if(this.next!==this.sheetEnd&&!this.cubes.size&&
        this.next-this.sheetEnd===8*this.free.length+2*this.slots.length){
       this.free=[];this.slots=[];this.next=this.sheetEnd;
-      if(this.pixels.length>this.initialSize){
-        this.pixels=this.pixels.slice(0,this.initialSize);
-        this.uniform.value.dispose();
-        this.uniform.value=this.texture();
-        this.first=true;
-      }
+      let length=this.initialSize;
+      while(4*(this.next+this.acceptedSize)>length)length*=2;
+      if(this.pixels.length>length)this.resize(length);
     }
+    let extent=0;
     for(const {at,x,y,z} of this.cubes.values()){
       const corners=field?.cube(x,y,z);
       for(let i=0;i<8;i++){
         const c=corners?.[i]??zero;
+        extent=Math.max(extent,Math.abs(c.x),Math.abs(c.y),Math.abs(c.z));
         this.write(at+i,c.x,c.y,c.z,1);
       }
     }
@@ -295,13 +433,25 @@ export class NativeDisplacement {
     }else{
       const now=new Set<number>();
       field?.eachCorrection((x,y,z,d)=>{
+        extent=Math.max(extent,Math.abs(d.x),Math.abs(d.y),Math.abs(d.z));
         const list=this.overrideIndex.get(Math.trunc(x*65536));
         if(list)for(const entry of list)if(entry.x===x&&entry.y===y&&entry.z===z)
-          for(const at of entry.texels){this.write(at,d.x,d.y,d.z,1);now.add(at);}
+          for(const at of entry.texels){
+            const q=field.projection(d);
+            if(q&&q[6]>0&&q[3]*q[3]+q[4]*q[4]+q[5]*q[5]>1e-30){
+              this.write(at,q[0],q[1],q[2],-q[6]);
+              this.write(at+1,q[3],q[4],q[5],0);
+            }else this.write(at,d.x,d.y,d.z,1);
+            now.add(at);
+          }
       });
       for(const at of this.written)if(!now.has(at))this.write(at,0,0,0,0);
       this.written=now;
     }
+    this.margin=this.perVertexOverrides?Infinity:extent+32*2**-23*(extent+Math.max(...this.shape)+1);
+    return this.flush();
+  }
+  private flush(){
     const tex=this.uniform.value;
     let bytes=0;
     if(this.first)bytes=this.pixels.byteLength;

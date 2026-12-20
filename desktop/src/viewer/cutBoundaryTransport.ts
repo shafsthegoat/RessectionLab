@@ -1,4 +1,4 @@
-import {syncNativeTile} from './nativeDisplacement.ts';
+import {nativeTileAtlas,syncNativeTile} from './nativeDisplacement.ts';
 import {useReference} from './referencePaths.ts';
 /** Display transport of the documented retained cut support, in source IJK and RAS mm. */
 import * as THREE from 'three';
@@ -538,7 +538,13 @@ export function installCutWallMesh(mesh:THREE.Mesh,texturePose=false) {
   mesh.frustumCulled=false;
   const original=mesh.geometry,raycast=mesh.raycast;
   const fullNativePose=useReference('native-probe-full-wall-pose');
+  const local=new THREE.Ray(),inverse=new THREE.Matrix4(),box=new THREE.Box3();
   mesh.raycast=(caster,hits)=>{
+    const atlas=nativeTileAtlas(original);
+    if(atlas&&original.boundingBox&&Number.isFinite(atlas.margin)&&mesh.matrixWorld.determinant()!==0){
+      local.copy(caster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
+      if(!local.intersectsBox(box.copy(original.boundingBox).expandByScalar(atlas.margin)))return;
+    }
     const geometry=posedCutWallGeometry(original,fullNativePose);
     if(!geometry)return;
     mesh.geometry=geometry;

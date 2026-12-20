@@ -15227,3 +15227,95 @@ The flap differs on 1.1–1.25 % of pixels in the field view and 0.47 % in the
 app view, all on the folded scalp, which is the gravity settling recorded
 above. The flap app still and its difference image were opened. The panels,
 slices and overlays are unchanged.
+
+### Install proportional to change (A13, December 20)
+
+Hidden native Sandbox on PTNT_9458, seed 20261203. One ordered installation
+credit. The initial export was `d4f2601b`, built in a private source export
+as `_physics_cpp` SHA-256 `9803d9ba`. Measurements below use this build and
+1440 × 900 unless specified. Each load pair is the one-minute load at
+start and end. Swap is used MiB. A12's [last two sessions](#main-thread-work-proportional-to-change-a12-december-20)
+used `153063a3`, load 5.29 → 5.01 and 4.41 → 6.48, swap 895 throughout.
+They are historical comparisons. The larger run also had a physics backlog.
+
+**Deformation.** The [viewer paths and switches](../desktop/src/viewer/README.md)
+retain the same source data, clipping and visible passes. These are the
+remaining dependencies of the six operations.
+
+| Quantity | Why the serial calculation ran | Native installation |
+|---|---|---|
+| Band and rim | The rim supplied posed positions to the patch and queries. | Static rest vertices read the eight filtered corners and analytic inverse-transpose normal in the vertex shader. Ray and inspection requests resolve CPU mirrors on demand. |
+| Slivers | A later edge can read a correction from a different tile earlier in the same sweep. | A resident worker keeps ordered edge stencils and runs the coupled sweeps. Every copy of a corrected point projects the final bend at the stored foot and limit in the shader. Independent parallel edge clamps would change the surface. |
+| Wall films | The serial path revisited the wall for moving wound sites. | Small ordinary lists feed the rest-space spot, streak, density and clot functions in the vertex shader. A larger or unsupported list still takes the complete spatial calculation. |
+| Registered pia | Indexed source normals include neighbours hidden by a cut. The weld blends the packet over twelve rings. | The worker computes the weld. Changed vertex rows and indexed normals still update a CPU mirror. Colour and depth use the same displacement and barycentric patch lookup. |
+| Wet coating | Wet-cell choice, shared seam means and gravity extrema depend on posed triangles. | The shader displaces and lifts wet faces and evaluates gravity tint and ripple coordinates. The CPU retains coverage, means, extrema and the normalized height for a span below 0.01 voxel. |
+| Accepted surfaces | Raw registration withholds signal outside the mask. Guarded residuals use a different C1 stencil. | The existing vertex and depth shaders read residuals from the other end of the cortical atlas. An unchanged support and mask keep the raw flag. Nonidentity raster and explicit vessel attachments retain their own paths. |
+
+The common atlas uploads merged dirty row spans. A single texture is
+not a single GL call. Support changes, liquid probes and coupled protection
+still require work beyond a sub-upload. `native-pose-ready` times the
+additional worker round trip, included in end-to-end latency. The original
+`worker` stage still measures the material band.
+
+The first 160 s CPU profile (load 5.16 → 8.39, swap 895, indicative)
+spent 49 ms/s of cut time in main-thread band pose and 28 in accepted
+surfaces (A12 recorded 130–163 and 34–37). In 326 edits at 50–99
+drawn tiles the guard took 3.7/5.6 ms median/p95 in the worker and
+4.8/10.4 ms through delivery. There were 102 older admission attempts.
+At revision 3253 an already credited 3252 replaced the pending request.
+The eventual install took 3658 ms including the wait. The tool and effect
+p95s were 829 and 619 ms. The live admission check now rejects such
+callbacks within that episode, preserving the successor and its credit.
+The [regression](../desktop/src/viewer/surgicalRenderer.test.mjs) also
+checks Reset and preview. This profile predates the shared residual slab
+and final coat shader.
+
+**Item 1, 600 s mixed** (load 11.17 → 6.14, swap 895, indicative).
+No older admission or out-of-order install. One of 21,378 unit installs
+exceeded 250 ms. Completed frames averaged 46.5/s, worst active 10 s
+32.2/s. Tool p95 251 ms, physical effect 320 (first 179, already touching
+337). Lost/unexplained 0/2, stale 6,088/27,651. The mixed programme
+passed its meter, though a bleeding attempt timed out positioning the hand.
+The 120 s warm-up fit over the following eight minutes was −56.5/−8.4/−15.7/−20.4
+MiB/min (renderer/GPU/main/sidecar), with live V8 +16.5. FAIL on latency,
+staleness and accounting. The full-session install is still not flat.
+
+| Drawn tiles before the edit | Edits | Main install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 454 | 5.7/22.6 |
+| 50–99 | 359 | 8.6/24.6 |
+| 100–149 | 674 | 16.6/33.1 |
+| 150–199 | 358 | 11.7/34.2 |
+
+At 150–199 tiles, guard round trip 9.6/14.7 ms, film update 2.1/10.2,
+surface ray when needed 8.6/11.7, flush 3.4/4.0, liquid record 1.0/1.1.
+The option for dense films is to retain the site index in the worker and
+return changed attributes. The guard requires ordered neighbour reads.
+
+Cuts already in contact, p50/p95/p99 ms. Each stage is ranked separately.
+The negative IPC estimate is kept as measured across clocks.
+
+| Stage in ms | item1 (40) |
+|---|---:|
+| Input to tick | 22/128/134 |
+| Applying tick | 21/38/43 |
+| To effect tick | 0/0/1337 |
+| Effect to send | 15.2/84/96 |
+| Of which credit wait | 13.5/79/93 |
+| Later unit drawn | 0/56/97 |
+| IPC | -0.7/5.1/9.7 |
+| Decode | 1.9/3.3/3.5 |
+| Band worker | 5.8/55/70 |
+| Install | 12.3/23/34 |
+| Apply to frame | 30/90/116 |
+| Frame to submit | 3/4.2/28 |
+| Fence | 20/39/44 |
+| Effect to fence | 90/171/187 |
+| Total | 166/288/1403 |
+
+D2 pool, oblique pool, vessel, island, flap and overview at 1440
+(before load 8.39 → 7.05, after 6.14 → 6.56, swap 895): at most
+0.01% of field pixels differed by more than eight levels. The two pool
+views were inspected. The visible difference was the clock. The oblique
+field matched pixel for pixel. TypeScript, Vite and desktop tests
+469/1106/866 passed.

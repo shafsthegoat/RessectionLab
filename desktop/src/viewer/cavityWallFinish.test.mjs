@@ -276,3 +276,19 @@ test('native wall films refilm only the pieces whose geometry or sites changed, 
   assert.notEqual(a.mesh.geometry.getAttribute('bloodFilm').version,before,'changed sites refilm every piece');
   assert.deepEqual(arrays([rim,a,b2]),arrays([again.materialBand.wall,...[...again.materialBand.tiles.values()].map(t=>t.piece)]));
 });
+
+test('native film uniforms keep gravity, active rates, sealed and cleared sites, with an exact dense fallback',async()=>{
+  const {NativeWallFilms}=await import('./cavityWallFinish.ts');
+  const films=new NativeWallFilms(),u=films.uniforms;
+  const sites=[{point:[2,4,8],active:true,rate:.006},{point:[2,7,8],active:false,rate:0,stop:1}];
+  assert.ok(films.update(sites,[0,0,-2],.5));
+  assert.equal(u.filmCount.value,2);
+  assert.deepEqual(u.filmSites.value[0].toArray(),[2,4,8,.7250000000000001]);
+  assert.equal(u.filmSites.value[1].w,-1);
+  assert.deepEqual(u.filmDown.value.toArray(),[0,0,-1]);
+  assert.equal(u.filmSpacing.value,.5);
+  assert.equal(films.update(Array(33).fill(sites[0]),[0,0,-1],1),false);
+  assert.equal(u.filmCount.value,-1);
+  assert.ok(films.update([],[0,0,-1],1));
+  assert.equal(u.filmCount.value,0);
+});

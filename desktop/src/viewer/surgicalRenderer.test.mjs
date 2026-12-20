@@ -1371,3 +1371,22 @@ test('leaving a native episode detaches its registered field and only that episo
   assert.equal(disposed,1);
   assert.equal(r.episodeSource('one',source.caseHash),undefined);
 });
+
+test('late React effect for an installed native unit leaves its successor and credit pending',()=>{
+  const {r,source}=modeledFixture();
+  const request=(episodeId,revision)=>({view:{nativeWorldV1:{},episodeDisplay:{episodeId,revision}},onUnitInstalled(){}});
+  const prior=request('live',42),successor=request('live',43);
+  r.surgicalInteraction=prior;
+  r.pendingCorticalState={next:source,interaction:successor,sourceOnly:true};
+  const admissions=[];
+  r.installAcceptedSurgicalState=(_,value)=>{admissions.push(value);return true;};
+  assert(r.installSurgicalState(source,{...prior}));
+  assert.equal(r.pendingCorticalState.interaction,successor);
+  assert.deepEqual(admissions,[]);
+  assert(r.installSurgicalState(source,successor));
+  r.surgicalInteraction=successor;r.pendingCorticalState=null;
+  assert.equal(r.installSurgicalState(source,prior),false);
+  const reset=request('reset',1),preview={...prior,preview:prior.view};
+  assert(r.installSurgicalState(source,reset));assert(r.installSurgicalState(source,preview));
+  assert.deepEqual(admissions,[successor,reset,preview]);
+});
