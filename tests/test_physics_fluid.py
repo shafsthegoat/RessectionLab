@@ -1336,7 +1336,7 @@ def test_a_vessel_opened_by_drilling_bleeds_its_supply_cheaply_and_rests_once_se
     world = native.World(scene, hands, 40.)
     world.restore(settled)
     f = world.fluid
-    assert f.number('bleedingSupplyRevision') == 1.
+    assert f.number('bleedingSupplyRevision') in (1., 2.)   # each wound on its own fragment: the same law under both
     shape = engine.scene.labels.shape
     on_face = {}
     for n, row in enumerate(physics_world.fluid_input(engine)['segments']):
@@ -1753,7 +1753,6 @@ def opened_world(segments, cuts, numbers=SUPPLY2, mmhg=70.):
     return world, shape
 
 
-@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
 def test_f6e_two_wounds_on_one_inlet_share_its_supply():
     """F6e check a. Two nicks 6 and 14 mm from the one place a vessel is fed share that feeder: their total flow is the
     network solution (one unseen tree, two paths, two orifices) within 1 %, and at most the flow of the nearer nick alone
@@ -1775,7 +1774,6 @@ def test_f6e_two_wounds_on_one_inlet_share_its_supply():
     assert err <= 1. and total <= single * 1.01
 
 
-@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
 def test_f6e_a_branch_wound_and_a_trunk_wound_share_the_trunks_feeder():
     """F6e check b. On the T-shaped vessel fed where its trunk leaves the scene, a nick at the branch end (path 11 + sqrt 2
     mm) and a nick on the trunk at 5 mm share the one unseen tree: total within 1 % of the network, at most the trunk
@@ -1796,7 +1794,6 @@ def test_f6e_a_branch_wound_and_a_trunk_wound_share_the_trunks_feeder():
     assert err <= 1. and total <= single * 1.01
 
 
-@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
 def test_f6e_a_transection_bleeds_proximally_by_the_tree_and_distally_by_the_declared_retrograde_supply():
     """F6e check c. A vessel fed at both faces, transected 10 mm from one: the proximal stump (the shorter path) bleeds
     through the full unseen tree, the distal stump (19 mm) through the tree's conductance times supplyRetrogradeFraction
@@ -1818,7 +1815,6 @@ def test_f6e_a_transection_bleeds_proximally_by_the_tree_and_distally_by_the_dec
     assert all(err <= 1. for *_, err in rows) and rows[0][1] < rows[1][1] < rows[2][1]
 
 
-@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
 def test_f6e_a_nick_leaves_the_vessel_open_to_a_wound_beyond_it():
     """F6e check d. A nick does not occlude its vessel: a second nick farther from the inlet still bleeds; a transection
     between them leaves the farther nick fed only retrogradely (here no other inlet: nothing)."""
@@ -1830,7 +1826,6 @@ def test_f6e_a_nick_leaves_the_vessel_open_to_a_wound_beyond_it():
     assert far_nick > 0. and far_cut == 0.
 
 
-@pytest.mark.xfail(strict=True, reason='F6e: bleedingSupplyRevision 2 (the wounds of a vessel as one network) is not built yet')
 def test_f6e_a_floored_calibre_reports_its_range():
     """F6e check e. A vessel whose calibre is the grid floor (1 mm on this 1 mm grid) is UNKNOWN below it: the wound reports
     its flow at floorCalibreLowFraction (0.5) and floorCalibreHighFraction (2) times the floor beside the declared one,
@@ -1843,3 +1838,22 @@ def test_f6e_a_floored_calibre_reports_its_range():
     print(f'[F6e e] floored 1 mm vessel: {w["flowLowMm3PerS"]:.3f} / {w["flowMm3PerS"]:.3f} / {w["flowHighMm3PerS"]:.3f} mm^3/s, '
           f'calibre unknown {w["calibreUnknown"]}')
     assert w['calibreUnknown'] and w['flowLowMm3PerS'] < w['flowMm3PerS'] < w['flowHighMm3PerS']
+
+
+def test_f6e_a_sealed_wound_leaves_the_network():
+    """F6e check f. Sealing a transected wound under revision 2 stops its flow on the next tick and the blood ledger stops
+    growing (a sealed wound is no longer an orifice of its vessel's network; caught by D1's test when the seal did not
+    rebuild the network)."""
+    world, _ = opened_world([row(12, 18, j=2)], [((15, 2, 7), (1 << 64) - 1)])
+    f = world.fluid
+    for _ in range(5):
+        world.tick()
+    assert f.wounds()[0]['flowMm3PerS'] > 0.
+    f.add_damage(f.wounds()[0]['cells'], 50.)
+    world.tick()
+    bled = f.ledger()['bled']['blood']
+    for _ in range(20):
+        world.tick()
+    w = f.wounds()[0]
+    print(f'[F6e f] sealed: {w["sealed"]}, flow {w["flowMm3PerS"]:.4f} mm^3/s, bled {bled:.4f} then {f.ledger()["bled"]["blood"]:.4f}')
+    assert w['sealed'] and w['flowMm3PerS'] == 0. and f.ledger()['bled']['blood'] == bled

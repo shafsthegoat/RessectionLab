@@ -2083,6 +2083,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     d["contactMmHg"] = w.contactPa / MMHG_PA; d["burstMmHg"] = w.burstPa / MMHG_PA;
                     d["sealed"] = w.sealed; d["sealShare"] = w.sealShare; d["burstShare"] = w.burstShare;
                     d["bursts"] = w.bursts; d["openedSeconds"] = w.openedSeconds;
+                    d["flowLowMm3PerS"] = w.flowLowMm3PerS; d["flowHighMm3PerS"] = w.flowHighMm3PerS;
+                    d["calibreUnknown"] = w.calibreUnknown;
                     out.append(d);
                 }
                 return out;

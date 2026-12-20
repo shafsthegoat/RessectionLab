@@ -64,10 +64,13 @@ const NumericMap& defaults() {
         {"retainedFilmMm", .05},
         {"sealStrengthNPerMm", .0530847},   // Q3: E4a, three groups (physics_world.SEAL_STRENGTH_N_PER_MM)
         {"solidDisplacementRevision", 0.},
+        {"floorCalibreHighFraction", 2.},
+        {"floorCalibreLowFraction", .5},
         {"supplyCalibreExponent", 3.},
         {"supplyReferenceCalibreMm", 1.8},
         {"supplyReferenceFlowMlPerMin", 35.},
         {"supplyReferencePressureMmHg", 90.},
+        {"supplyRetrogradeFraction", .5},
         {"venousPressureMmHg", 10.},
         {"woundJoinMm", 2.},
     };
@@ -434,9 +437,14 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     if (revision != 0. && revision != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: solid displacement");
     displacement_ = revision == 1.;
     const auto supplyRevision = number("bleedingSupplyRevision");
-    if (supplyRevision != 0. && supplyRevision != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: bleeding supply");
+    if (supplyRevision != 0. && supplyRevision != 1. && supplyRevision != 2.)
+        throw std::invalid_argument("PHYSICS_SCENE_INVALID: bleeding supply");
     supplyRevision_ = static_cast<int>(supplyRevision);
-    if (supplyRevision_ == 1)
+    if (supplyRevision_ == 2 && !(number("supplyRetrogradeFraction") >= 0. && number("supplyRetrogradeFraction") <= 1. &&
+                                  number("floorCalibreLowFraction") > 0. && number("floorCalibreLowFraction") <= 1. &&
+                                  number("floorCalibreHighFraction") >= 1.))
+        throw std::invalid_argument("PHYSICS_SCENE_INVALID: bleeding supply revision 2");
+    if (supplyRevision_ >= 1)
         for (const char* key : {"supplyCalibreExponent", "supplyReferenceCalibreMm", "supplyReferenceFlowMlPerMin",
                                 "supplyReferencePressureMmHg"})
             if (!std::isfinite(number(key)) || !(number(key) > 0.))
@@ -461,7 +469,10 @@ void Fluid::build_segments() {
         for (const auto& s : input_->segments) {
             const auto index = static_cast<std::int32_t>(segments_.size());
             segments_.push_back({s.id, s.kind, s.calibreMm, s.lengthMm});
-            segmentCells_.push_back(s.cells);
+            auto cells = s.cells;   // sorted here: the supply graph looks cells up by bisection
+            std::sort(cells.begin(), cells.end());
+            cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+            segmentCells_.push_back(std::move(cells));
             for (auto c : s.cells) segmentOf_.emplace(c, index);
         }
     }
@@ -1568,6 +1579,294 @@ double Fluid::supplied_flow(const Wound& w, std::size_t index, double dp_pa) con
     return series(1. / conductance, w.openingMm2);
 }
 
+// --- bleeding supply as one network per vessel (bleedingSupplyRevision 2, F6e) -------------------------------------------
+// The wounds of a segment share its feeders. The inlets are the connected groups of the segment's cells on a face of the
+// scene (26 neighbours); each is fed through ONE unseen tree (R_beyond of revision 1). The group nearest the segment's
+// first wound along the centreline is the proximal feeder (full conductance); every other group feeds retrogradely or
+// through collaterals at ``supplyRetrogradeFraction`` of that conductance (ASSUMED, 0..1; 0: a distal stump bleeds only
+// what its own side holds). A fragment with no face cell has one unseen feeder of its own (UNKNOWN connectivity). Each
+// wound's sides reach the inlets along the shortest centreline path through the segment's cells, less the cells of the
+// segment's transected or sealed wounds (a nick leaves its vessel open to the others) and its own cells. A transection
+// has one lumen orifice per fed side; a nick one orifice of its opening fed by its sides. Rebuilt when a wound's cells
+// or its transection state change, not per tick.
+void Fluid::network(World& world) {
+    const auto sp = scene_->spacing();
+    const double h = std::min({sp.x, sp.y, sp.z});
+    std::vector<std::uint8_t> transected(wounds_.size(), 0);
+    for (std::size_t i = 0; i < wounds_.size(); ++i) {
+        const auto& w = wounds_[i];
+        const double d = w.segment >= 0 ? segments_[w.segment].calibreMm : h;
+        transected[i] = w.sealed || w.openingMm2 >= M_PI * d * d / 4.;
+    }
+    // Rebuilt when a wound's cells change (supplyValid_), or its transection or seal state does (a sealed wound leaves the
+    // network; a transection already blocked its cells, so sealing it does not change that flag alone).
+    std::vector<std::uint8_t> state(wounds_.size());
+    for (std::size_t i = 0; i < wounds_.size(); ++i) state[i] = std::uint8_t(transected[i] | (wounds_[i].sealed ? 2 : 0));
+    if (supplyValid_ && state == transected_) return;
+    (void)world;
+    supplyValid_ = true;
+    transected_ = state;
+    nets_.clear();
+    const auto shape = scene_->shape();
+    const std::int64_t stride[3] = {shape[1] * shape[2], shape[2], 1};
+    const auto& a = scene_->affine();
+    const Vec3 col[3] = {{a[0], a[4], a[8]}, {a[1], a[5], a[9]}, {a[2], a[6], a[10]}};
+    struct Step { int di, dj, dk; std::int64_t offset; double length; };
+    std::vector<Step> steps;
+    for (int di = -1; di <= 1; ++di)
+        for (int dj = -1; dj <= 1; ++dj)
+            for (int dk = -1; dk <= 1; ++dk)
+                if (di || dj || dk)
+                    steps.push_back({di, dj, dk, di * stride[0] + dj * stride[1] + dk * stride[2],
+                                     norm(col[0] * double(di) + col[1] * double(dj) + col[2] * double(dk))});
+    auto ijk_of = [&](std::int64_t c) { return std::array<std::int64_t, 3>{c / stride[0], (c / stride[1]) % shape[1], c % shape[2]}; };
+    auto on_face = [&](std::int64_t c) {
+        const auto q = ijk_of(c);
+        for (int ax = 0; ax < 3; ++ax)
+            if (q[ax] == 0 || q[ax] == shape[ax] - 1) return true;
+        return false;
+    };
+    std::map<std::int32_t, std::vector<std::size_t>> bySegment;
+    for (std::size_t i = 0; i < wounds_.size(); ++i) bySegment[wounds_[i].segment].push_back(i);
+    for (const auto& [segment, list] : bySegment) {
+        Net net;
+        net.segment = segment;
+        const bool known = segment >= 0 && segment < std::int32_t(segmentCells_.size());
+        static const std::vector<std::int64_t> none;
+        const auto& cells = known ? segmentCells_[static_cast<std::size_t>(segment)] : none;
+        const auto n = cells.size();
+        auto find = [&](std::int64_t c) -> std::int64_t {
+            const auto it = std::lower_bound(cells.begin(), cells.end(), c);
+            return it != cells.end() && *it == c ? std::int64_t(it - cells.begin()) : -1;
+        };
+        auto neighbours = [&](std::size_t v, auto&& visit) {
+            const auto q = ijk_of(cells[v]);
+            for (const auto& st : steps) {
+                const std::int64_t r[3] = {q[0] + st.di, q[1] + st.dj, q[2] + st.dk};
+                if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[0] >= shape[0] || r[1] >= shape[1] || r[2] >= shape[2]) continue;
+                const auto u = find(cells[v] + st.offset);
+                if (u >= 0) visit(static_cast<std::size_t>(u), st.length);
+            }
+        };
+        // inlet groups: connected components of the face cells
+        std::vector<std::int32_t> group(n, -1);
+        std::int32_t groups = 0;
+        for (std::size_t v0 = 0; v0 < n; ++v0) {
+            if (group[v0] >= 0 || !on_face(cells[v0])) continue;
+            std::vector<std::size_t> stack{v0};
+            group[v0] = groups;
+            while (!stack.empty()) {
+                const auto v = stack.back();
+                stack.pop_back();
+                neighbours(v, [&](std::size_t u, double) {
+                    if (group[u] >= 0 || !on_face(cells[u])) return;
+                    group[u] = groups;
+                    stack.push_back(u);
+                });
+            }
+            ++groups;
+        }
+        if (groups == 0) {   // a fragment (or cells outside any segment): one unseen feeder, every wound on it at path 0
+            net.treeFraction = {1.};
+            for (auto i : list) {
+                if (wounds_[i].sealed) continue;
+                net.wounds.push_back({i, {{0, 0.}}, transected[i] != 0});
+            }
+            nets_.push_back(std::move(net));
+            continue;
+        }
+        std::vector<std::uint8_t> blocked(n, 0);
+        for (auto i : list)
+            if (transected[i])
+                for (auto c : wounds_[i].cells) {
+                    const auto v = find(c);
+                    if (v >= 0) blocked[static_cast<std::size_t>(v)] = 1;
+                }
+        for (auto i : list) {
+            if (wounds_[i].sealed) continue;
+            std::vector<std::uint8_t> off = blocked;
+            std::vector<std::size_t> own;
+            for (auto c : wounds_[i].cells) {
+                const auto v = find(c);
+                if (v >= 0) { off[static_cast<std::size_t>(v)] = 1; own.push_back(static_cast<std::size_t>(v)); }
+            }
+            // Dijkstra from every unblocked face cell, carrying its inlet group
+            std::vector<double> dist(n, INF);
+            std::vector<std::int32_t> source(n, -1);
+            using Item = std::pair<double, std::size_t>;
+            std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
+            for (std::size_t v = 0; v < n; ++v)
+                if (group[v] >= 0 && !off[v]) { dist[v] = 0.; source[v] = group[v]; heap.push({0., v}); }
+            while (!heap.empty()) {
+                const auto [dv, v] = heap.top();
+                heap.pop();
+                if (dv > dist[v]) continue;
+                neighbours(v, [&](std::size_t u, double len) {
+                    if (off[u] || !(dv + len < dist[u])) return;
+                    dist[u] = dv + len;
+                    source[u] = source[v];
+                    heap.push({dist[u], u});
+                });
+            }
+            // sides: components of the unblocked graph touching the wound; each fed one at its nearest inlet
+            std::map<std::int32_t, Side> sides;   // by the group feeding it
+            bool direct = false;
+            std::int32_t directGroup = -1;
+            for (auto v : own) {
+                if (group[v] >= 0) { direct = true; directGroup = group[v]; }
+                neighbours(v, [&](std::size_t u, double len) {
+                    if (off[u] || !(dist[u] < INF)) return;
+                    const double path = dist[u] + len;
+                    const auto g = source[u];
+                    auto it = sides.find(g);
+                    if (it == sides.end()) sides.emplace(g, Side{g, path});
+                    else it->second.pathMm = std::min(it->second.pathMm, path);
+                });
+            }
+            NetWound nw{i, {}, transected[i] != 0};
+            if (direct) nw.sides.push_back({directGroup, 0.});
+            for (const auto& [g, side] : sides)
+                if (!direct || g != directGroup) nw.sides.push_back(side);
+            net.wounds.push_back(std::move(nw));
+        }
+        // the proximal feeder: the group of the shortest side of the segment's first wound with a fed side
+        std::int32_t proximal = 0;
+        for (const auto& nw : net.wounds)
+            if (!nw.sides.empty()) {
+                proximal = std::min_element(nw.sides.begin(), nw.sides.end(),
+                                            [](const Side& x, const Side& y) { return x.pathMm < y.pathMm; })->group;
+                break;
+            }
+        net.treeFraction.assign(static_cast<std::size_t>(groups), number("supplyRetrogradeFraction"));
+        net.treeFraction[static_cast<std::size_t>(proximal)] = 1.;
+        nets_.push_back(std::move(net));
+    }
+}
+
+// One network solve per segment: source pressure P (the class pressure at the site) through each feeder's tree resistance
+// R_beyond / f to its inlet node, inlet nodes to orifice nodes along the sides' Poiseuille paths, each orifice to its
+// wound's back-pressure by the orifice law dP = R_k q^2. Kirchhoff's current law with the orifices linearised at their last
+// drop (damped fixed point, to 1e-12 relative); the solution is the wound's flow at the declared calibre, and, when the
+// calibre is the grid floor (UNKNOWN below it), also at ``floorCalibreLowFraction`` and ``floorCalibreHighFraction`` of it.
+void Fluid::network_flows(const std::vector<double>& back) {
+    const auto sp = scene_->spacing();
+    const double h = std::min({sp.x, sp.y, sp.z});
+    const double mu = number("bloodViscosityPaS"), rho = number("bloodDensityKgPerM3"), k = number("entranceLossK");
+    const double qref = number("supplyReferenceFlowMlPerMin") * 1e-6 / 60.;
+    for (auto& w : wounds_) { w.flowMm3PerS = w.flowLowMm3PerS = w.flowHighMm3PerS = 0.; w.calibreUnknown = false; }
+    for (const auto& net : nets_) {
+        if (net.wounds.empty()) continue;
+        const double declared = net.segment >= 0 ? segments_[net.segment].calibreMm : h;
+        const bool floored = declared <= h * (1. + 1e-9);
+        const double P = wounds_[net.wounds.front().wound].vesselPa;
+        auto solve = [&](double d_mm, std::vector<double>* flows) {
+            const double d = d_mm * 1e-3, lumen = M_PI * d_mm * d_mm / 4.;
+            const double beyond = number("supplyReferencePressureMmHg") * MMHG_PA / qref *
+                                  std::pow(number("supplyReferenceCalibreMm") / d_mm, number("supplyCalibreExponent"));
+            const auto G = net.treeFraction.size();
+            // orifices: (wound slot, area mm2); edges: (group, orifice, R)
+            struct Orifice { std::size_t slot; double area; };
+            std::vector<Orifice> orifices;
+            struct Edge { std::size_t group, orifice; double r; };
+            std::vector<Edge> edges;
+            for (std::size_t s = 0; s < net.wounds.size(); ++s) {
+                const auto& nw = net.wounds[s];
+                if (nw.sides.empty()) continue;
+                const double opening = std::min(wounds_[nw.wound].openingMm2, lumen);
+                if (nw.transection) {
+                    for (const auto& side : nw.sides) {
+                        orifices.push_back({s, lumen});
+                        edges.push_back({std::size_t(side.group), orifices.size() - 1,
+                                         std::max(1e3, 128. * mu * side.pathMm * 1e-3 / (M_PI * d * d * d * d))});
+                    }
+                } else if (opening > 0.) {
+                    orifices.push_back({s, opening});
+                    for (const auto& side : nw.sides)
+                        edges.push_back({std::size_t(side.group), orifices.size() - 1,
+                                         std::max(1e3, 128. * mu * side.pathMm * 1e-3 / (M_PI * d * d * d * d))});
+                }
+            }
+            const auto O = orifices.size();
+            flows->assign(net.wounds.size(), 0.);
+            if (!O) return;
+            const auto N = G + O;
+            std::vector<double> g(O, 0.), pb(O);
+            for (std::size_t o = 0; o < O; ++o) {
+                pb[o] = back[net.wounds[orifices[o].slot].wound];
+                const double a = orifices[o].area * 1e-6, rk = k * rho / (2. * a * a);
+                g[o] = P > pb[o] ? 1. / std::sqrt(rk * (P - pb[o])) : 0.;
+            }
+            std::vector<double> p(N, 0.);
+            for (int iteration = 0; iteration < 200; ++iteration) {
+                std::vector<double> A(N * N, 0.), b(N, 0.);
+                for (std::size_t gi = 0; gi < G; ++gi) {
+                    const double f = net.treeFraction[gi];
+                    if (f > 0.) { A[gi * N + gi] += f / beyond; b[gi] += f / beyond * P; }
+                    else A[gi * N + gi] += 1e-30;   // a feeder with no supply: its node floats with what it is joined to
+                }
+                for (const auto& e : edges) {
+                    const auto i = e.group, j = G + e.orifice;
+                    const double c = 1. / e.r;
+                    A[i * N + i] += c; A[j * N + j] += c; A[i * N + j] -= c; A[j * N + i] -= c;
+                }
+                for (std::size_t o = 0; o < O; ++o) {
+                    const auto j = G + o;
+                    A[j * N + j] += g[o] + 1e-30;
+                    b[j] += g[o] * pb[o];
+                }
+                // Gaussian elimination with partial pivoting (N is a few nodes)
+                std::vector<double> M = A, x = b;
+                for (std::size_t c = 0; c < N; ++c) {
+                    std::size_t piv = c;
+                    for (std::size_t r = c + 1; r < N; ++r)
+                        if (std::fabs(M[r * N + c]) > std::fabs(M[piv * N + c])) piv = r;
+                    if (piv != c) { for (std::size_t q = 0; q < N; ++q) std::swap(M[c * N + q], M[piv * N + q]); std::swap(x[c], x[piv]); }
+                    if (!(std::fabs(M[c * N + c]) > 0.)) continue;
+                    for (std::size_t r = c + 1; r < N; ++r) {
+                        const double m = M[r * N + c] / M[c * N + c];
+                        if (m == 0.) continue;
+                        for (std::size_t q = c; q < N; ++q) M[r * N + q] -= m * M[c * N + q];
+                        x[r] -= m * x[c];
+                    }
+                }
+                for (std::size_t c = N; c-- > 0;) {
+                    double sum = x[c];
+                    for (std::size_t q = c + 1; q < N; ++q) sum -= M[c * N + q] * p[q];
+                    p[c] = std::fabs(M[c * N + c]) > 0. ? sum / M[c * N + c] : 0.;
+                }
+                double change = 0.;
+                for (std::size_t o = 0; o < O; ++o) {
+                    const double drop = p[G + o] - pb[o];
+                    const double a = orifices[o].area * 1e-6, rk = k * rho / (2. * a * a);
+                    const double target = drop > 0. ? 1. / std::sqrt(rk * drop) : 0.;
+                    const double next = g[o] > 0. && target > 0. ? std::sqrt(g[o] * target) : target;
+                    change = std::max(change, std::fabs(next - g[o]) / std::max(next, 1e-300));
+                    g[o] = next;
+                }
+                if (change < 1e-12) break;
+            }
+            for (std::size_t o = 0; o < O; ++o) {
+                const double drop = p[G + o] - pb[o];
+                const double a = orifices[o].area * 1e-6, rk = k * rho / (2. * a * a);
+                if (drop > 0.) (*flows)[orifices[o].slot] += std::sqrt(drop / rk) * 1e9;
+            }
+        };
+        std::vector<double> flows, low, high;
+        solve(declared, &flows);
+        if (floored) {
+            solve(declared * number("floorCalibreLowFraction"), &low);
+            solve(declared * number("floorCalibreHighFraction"), &high);
+        }
+        for (std::size_t s = 0; s < net.wounds.size(); ++s) {
+            auto& w = wounds_[net.wounds[s].wound];
+            w.flowMm3PerS = flows[s];
+            w.calibreUnknown = floored;
+            w.flowLowMm3PerS = floored ? low[s] : flows[s];
+            w.flowHighMm3PerS = floored ? high[s] : flows[s];
+        }
+    }
+}
+
 void Fluid::bleeding(World& world, double h, bool* changed) {
     if (wounds_.empty()) return;
     const Geometry& geo = *geo_;
@@ -1577,7 +1876,32 @@ void Fluid::bleeding(World& world, double h, bool* changed) {
     const double half = number("clotHalfTimeS");
     const auto sp = scene_->spacing();
     const double sub = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    std::vector<std::int64_t> outlet(wounds_.size(), -1);
+    std::vector<double> back;
+    const bool networked = supplyRevision_ == 2;
+    for (int pass = networked ? 0 : 1; pass < 2; ++pass)
     for (auto& w : wounds_) {
+        const auto index = static_cast<std::size_t>(&w - wounds_.data());
+        if (networked && pass == 1) {
+            // Revision 2: the flows were solved together (network_flows) from every wound's back-pressure of this substep.
+            const double q0 = w.flowMm3PerS;
+            double q = q0;
+            if (half > 0.) q *= std::exp2(-w.openedSeconds / half);
+            w.flowMm3PerS = q;
+            if (!(q > 0.)) { w.carry = 0.; continue; }
+            const double want = q * h / quantum_mm3_ + w.carry;
+            const auto n = static_cast<std::int64_t>(std::floor(want));
+            w.carry = want - double(n);
+            if (n <= 0) continue;
+            Quanta add{};
+            add[BLOOD] = n;
+            ledger_.bled[BLOOD] += n;
+            w.outflowQuanta += n;
+            deposit(world, outlet[index], add);
+            woundsDirty_ = true;
+            *changed = true;
+            continue;
+        }
         w.vesselPa = vessel_pressure(world, w.segment, w.position);
         const auto cell = open_cell_near(world, w.position);
         double depth = 0.;
@@ -1598,6 +1922,15 @@ void Fluid::bleeding(World& world, double h, bool* changed) {
         if (const auto* grips = world.find<Grasp>()) contact_pa += grips->clamp_pressure_pa(w.position);
         w.contactPa = contact_pa;
         w.backPa = rho_b * geo.g * depth * 1e-3 + contact_pa;
+        if (networked) {   // pass 0: the pressures and outlets of every wound, then one solve
+            outlet[index] = cell;
+            back.push_back(w.backPa);
+            if (index + 1 == wounds_.size()) {
+                network(world);
+                network_flows(back);
+            }
+            continue;
+        }
         const double calibre = w.segment >= 0 ? segments_[w.segment].calibreMm : std::min({sp.x, sp.y, sp.z});
         const double length = w.segment >= 0 ? segments_[w.segment].lengthMm : calibre;
         double q = 0.;

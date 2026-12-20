@@ -85,6 +85,14 @@
 //    parallel. The stumps are derived from the wounds' cells and the scene, rebuilt when a wound's cells change, never
 //    per tick and never archived. A wound left alone bleeds until it is sealed, tamponaded or the world is reset:
 //    no spontaneous clotting is modelled (no opened primary source for a clotting time at a cut small vessel).
+//    NETWORK (``bleedingSupplyRevision`` 2, F6e; 1 keeps the paragraph above). The wounds of a segment share its feeders.
+//    Inlets are the connected groups of the segment's face cells, each fed through ONE unseen tree; the group nearest the
+//    segment's first wound is proximal (full conductance), every other one feeds at ``supplyRetrogradeFraction`` (ASSUMED,
+//    0..1) of it; a fragment has one unseen feeder. Only transected or sealed wounds block their cells (a nick leaves the
+//    vessel open). Source, trees, Poiseuille side paths and orifices form one Kirchhoff network per segment, solved each
+//    substep from every wound's back-pressure (orifices linearised, damped fixed point); rebuilt when a wound's cells,
+//    transection or seal change. A calibre at the grid floor is UNKNOWN below it: the wound also reports its flow at
+//    ``floorCalibreLowFraction`` and ``floorCalibreHighFraction`` of it (derived, not archived).
 // 4. COAGULATION. A driven hand with ``electrode`` parts whose tips are within ``electrodeMaxGapMm`` with retained
 //    tissue between them deposits ``electrodePowerW`` (hand, else instrument, else the declared default) into the
 //    cells between the tips by retained sub-samples, only into cells below ``desiccationC`` (water boils: dried tissue
@@ -165,6 +173,10 @@ struct Wound {
     // last tick's report (archived so a restored world reports identically)
     Vec3 position;
     double flowMm3PerS = 0., vesselPa = 0., backPa = 0., contactPa = 0., burstPa = 0.;
+    // bleedingSupplyRevision 2 (derived each tick, not archived): the flow at the low and high end of the calibre range when
+    // the segment's calibre is the grid floor (UNKNOWN below it), else equal to the flow; and whether it is floored.
+    double flowLowMm3PerS = 0., flowHighMm3PerS = 0.;
+    bool calibreUnknown = false;
     void save(Writer& w) const;
     void load(Reader& r);
 };
@@ -255,6 +267,8 @@ private:
     void build_segments();
     void supply(World& world);   // bleedingSupplyRevision 1: each wound's fed stumps from the segment graph
     double supplied_flow(const Wound& w, std::size_t index, double dp_pa) const;
+    void network(World& world);  // bleedingSupplyRevision 2: the wounds of each segment as one resistance network
+    void network_flows(const std::vector<double>& back);   // solves it: each wound's flow (and its calibre range)
     void update_region(World& world);
     bool in_region(const std::array<std::int64_t, 3>& ijk) const;
     void deposit(World& world, std::int64_t cell, const Quanta& q);
@@ -304,6 +318,14 @@ private:
     // to where the vessel leaves the scene (0 for a fragment fed only through the tree beyond the graph) and the number
     // of stumps that reach no supply. Rebuilt when a wound's cells change or after a restore.
     struct Supply { std::vector<double> paths; std::int32_t unfed = 0; bool fragment = false; };
+    // Revision 2: per segment with wounds, the inlet groups (connected sets of the segment's cells on a face of the scene, each
+    // fed through one unseen tree; the proximal one fully, the others by ``supplyRetrogradeFraction``) and, per wound, its
+    // fed sides (inlet group, centreline path mm) and whether it is a transection (one orifice per side) or a nick (one).
+    struct Side { std::int32_t group = -1; double pathMm = 0.; };
+    struct NetWound { std::size_t wound = 0; std::vector<Side> sides; bool transection = false; };
+    struct Net { std::int32_t segment = -1; std::vector<double> treeFraction; std::vector<NetWound> wounds; };
+    std::vector<Net> nets_;
+    std::vector<std::uint8_t> transected_;   // per wound, the transection (1) and seal (2) state the networks were built for
     std::vector<Supply> supply_;
     bool supplyValid_ = false;
 

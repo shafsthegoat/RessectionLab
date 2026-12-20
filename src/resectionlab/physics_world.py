@@ -934,12 +934,15 @@ FLUID_PARAMETERS = {
     # F6 (fluid.hpp section 3): a wound bleeds at the flow its supply delivers. Method after Boisvert et al. 2013 (IEEE
     # Trans Biomed Eng 60:1013-1022, abstract read: pressures and flows on the MRA vessel graph completed with virtual
     # vessels from the principle of minimum work); steady and lumped here.
-    'bleedingSupplyRevision': (1., 'F6: each fed stump is the Poiseuille resistance of its centreline path to where the '
+    'bleedingSupplyRevision': (2., 'F6e: the wounds of a vessel are one resistance network: one unseen tree per inlet '
+                                   '(a connected group of face cells), the proximal one fully, the others retrogradely; '
+                                   'revision 1 below gave every wound and stump a whole tree. F6: '
                                    'vessel leaves the scene, in series with the declared tree beyond the graph and '
                                    'the E2 orifice; a fragment with no cell on the face of the scene (connectivity '
                                    'UNKNOWN) is fed through that tree alone; an unfed stump bleeds nothing (ASSUMED no '
                                    'collateral)'),
-    'supplyReferenceFlowMlPerMin': (35., 'verified (paper): median cut flow of the superficial temporal artery, distal '
+    'supplyReferenceFlowMlPerMin': (35., 'veins and UNKNOWN vessels take this ARTERIAL reference tree too (ASSUMED: no '
+                                         'venous cut-flow source opened); verified (paper): median cut flow of the superficial temporal artery, distal '
                                          'end cut, measured "with no resistance" by a microvascular flow meter: 35.0 '
                                          'mL/min, IQR 21.0-48.8, range 6-98, n = 257 (Eun IS, Park IS 2024, J Korean '
                                          'Neurosurg Soc 67:158-165, PMC10924909); IQR -40/+39 %'),
@@ -947,6 +950,13 @@ FLUID_PARAMETERS = {
                                       '(Eun and Park 2024)'),
     'supplyReferencePressureMmHg': (90., ASSUMED + ': driving pressure of the reference cut flow (the series reports no '
                                          'blood pressure); 70-105 mmHg moves the tree resistance -22/+17 %'),
+    'supplyRetrogradeFraction': (.5, ASSUMED + ': a distal stump (an inlet group other than the proximal one) is fed '
+                                     'retrogradely or through collaterals at this fraction of an unseen tree\'s '
+                                     'conductance; no source opened; range 0 (no supply) to 1 (a second proximal feeder)'),
+    'floorCalibreLowFraction': (.5, ASSUMED + ': a calibre at the grid floor is UNKNOWN below it; the low end of its range '
+                                    'is half the floor (a vessel thin enough to mark a voxel only by partial volume)'),
+    'floorCalibreHighFraction': (2., 'the scene\'s calibre estimator (surgical_vessel_bleeding.CALIBRE_ESTIMATOR, local '
+                                     'thickness): a vessel not resolved at the grid is thinner than two voxels'),
     'supplyCalibreExponent': (3., ASSUMED + ': the cut flow of the unseen tree scales as d^3 (Murray 1926: flow '
                                   'proportional to d^3 in a minimum-work tree, as in Boisvert 2013); Eun 2024 diameter '
                                   'groups rise less steeply, so with exponent 1 a 1 mm vessel would deliver 3.2 times '
@@ -992,5 +1002,10 @@ def fluid_input(engine):
         if region.get('material') == 'vessel':
             name = str(region.get('name', '')).lower()
             labels[int(region['id'])] = next((k for word, k in VESSEL_KINDS.items() if word in name), 0)
+    floor = float(spacing.min())
+    floored = sum(1 for row in segments if row['calibreMm'] <= floor * (1. + 1e-9))
+    provenance['segmentCalibre'] = (f'UNKNOWN for {floored} of {len(segments)} segments: their calibre is the grid floor '
+                                    f'({floor:g} mm; medialMedian or spacing.min()), range floorCalibreLowFraction to '
+                                    f'floorCalibreHighFraction of it; the wound reports its flow at both ends')
     return {'segments': segments, 'vesselLabels': labels, 'numbers': numbers,
             'provenanceJson': json.dumps(provenance, sort_keys=True)}
