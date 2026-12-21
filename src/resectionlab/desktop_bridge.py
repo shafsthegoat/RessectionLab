@@ -212,7 +212,7 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
     """
     from . import reference_paths, surgical_pial_boundary as pial
     from .surgical_exposure_geometry import PROPERTY as EXPOSURE
-    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion", "stroke"})
+    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion", "stroke", "touching"})
     identity = _string(args.get("caseHash"), "caseHash", maximum=128)
     point = _sandbox_point(args.get("pointRasMm"), "pointRasMm")
     avoid = _sandbox_point(args["avoidRasMm"], "avoidRasMm") if args.get("avoidRasMm") is not None else None
@@ -231,6 +231,11 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
     exposure = scene.properties.get(EXPOSURE) or {}
     dura = (exposure.get("bodies") or {}).get("dura") or {}
     outward = dura.get("outward")
+    if args.get("touching"):
+        # What the hand's tool touches now (the card of a hand stopped at contact names it): native episodes only.
+        if native_clearance is None or args.get("slot") not in ("left", "right"):
+            return refused("NO_NATIVE_HAND", "the native hand is unavailable")
+        return native_clearance([], point, None, args["slot"], None, touching=True) or refused("NO_NATIVE_HAND", "the native hand is unavailable")
     if "stroke" in args:
         stroke = args["stroke"]
         if native_clearance is None or args.get("slot") not in ("left", "right"):

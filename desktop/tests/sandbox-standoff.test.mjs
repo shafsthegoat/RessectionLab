@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -342,6 +342,14 @@ test('a surface answer is the pointed place: the pointed surface on the card wit
   assert.equal(arrivalText('pointer',4),'At the working point · pointed surface · 4 mm clear');
   assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
   assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
+});
+
+test('a hand stopped at contact names what it is stopped on, nearest first, at most three',()=>{
+  assert.equal(contactText([{what:'Skull cortical bone',kind:'stiff',depthMm:.31},{what:'Dura (assumed)',kind:'stiff',depthMm:-.2}]),'Stopped on Skull cortical bone (0.3 mm in), Dura (assumed).');
+  assert.equal(contactText([{what:'left instrument (brain retractor)',kind:'tool',depthMm:-.4}]),'Stopped on the left instrument (brain retractor).');
+  assert.equal(contactText([1,2,3,4].map(i=>({what:'r'+i,kind:'soft',depthMm:0}))),'Stopped on r1, r2, r3.');
+  assert.equal(contactText([]),null);
+  assert.equal(contactText(null),null);
 });
 
 test('a way that presses soft tissue aside is told on arrival, and only then',()=>{

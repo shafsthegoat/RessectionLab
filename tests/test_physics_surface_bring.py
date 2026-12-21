@@ -628,3 +628,32 @@ def test_a_cavity_floor_under_a_bone_lip_is_refused_naming_the_bone_until_the_op
     scene, world = _world(geometry, empty=wider, radius=2.)
     chosen, tried, why = _choose(scene, geometry, world, point)
     assert why is None and float(np.dot(chosen['axis'], -UP)) > .95
+
+
+# --- what a hand stopped at contact is touching (X1) --------------------------------------------------------------------------------------
+
+def test_a_tool_touching_bone_and_the_other_tool_names_both_and_a_tool_in_the_open_names_nothing():
+    geometry = Lattice(lambda p: np.where(p[:, 2] <= 0., 4, 0))        # bone below z = 0.5
+    scene, world = _world(geometry, right_inserted=True)
+    inserted = scene.posed_tool('cusa', {'position': [0., 0., 1.4], 'quaternion': DOWN}, 0.)       # tip sphere 1 mm in radius: its lowest point 0.4 above the samples' top (0.375)
+    world.posed_tool = lambda slot: inserted
+    world.hands = lambda: [{'slot': 'right', 'instrument': 'cusa', 'inserted': True, 'position': [0., 0., 1.4], 'quaternion': DOWN},
+                           {'slot': 'left', 'instrument': 'brain_retractor', 'inserted': False}]
+    contacts = pc.tool_contacts(scene, geometry, world, 'right')
+    assert [c['what'] for c in contacts] == ['Skull cortical bone'] and contacts[0]['kind'] == 'stiff' and -pc.TOUCH_SKIN_MM <= contacts[0]['depthMm'] <= 0.
+    # driven .5 mm in: a reach into the bone is reported as one
+    deeper = scene.posed_tool('cusa', {'position': [0., 0., .9], 'quaternion': DOWN}, 0.)
+    world.posed_tool = lambda slot: deeper
+    assert 0.2 < pc.tool_contacts(scene, geometry, world, 'right')[0]['depthMm'] < 1.
+    # in the open, 5 mm above: nothing; a hand that is not inserted touches nothing
+    high = scene.posed_tool('cusa', {'position': [0., 0., 6.], 'quaternion': DOWN}, 0.)
+    world.posed_tool = lambda slot: high
+    assert pc.tool_contacts(scene, geometry, world, 'right') == []
+    withdrawn = _world(geometry)[1]
+    assert pc.tool_contacts(scene, geometry, withdrawn, 'right') == []
+    # the other hand's tool 0.3 mm from the shaft is touched too (a 1 mm capsule 2.3 mm beside a 1 mm shaft)
+    scene2, both = _world(geometry, mate={'position': [2.3, 0., 1.4], 'quaternion': DOWN}, right_inserted=True)
+    mate_rows = both.posed_tool('left')
+    both.posed_tool = lambda slot: deeper if slot == 'right' else mate_rows
+    kinds = {c['kind']: c for c in pc.tool_contacts(scene2, geometry, both, 'right')}
+    assert set(kinds) == {'stiff', 'tool'} and kinds['tool']['what'].startswith('left instrument') and kinds['tool']['depthMm'] <= 0.

@@ -528,7 +528,7 @@ function bindOperations() {
   });
   handle('liveInput', async args => engine.request('liveInput', plainArgs(args, ['loopId','seq','intent','release','ack','stop']), 10000));
   // Where a tool can work on the exposed cortex (desktop_bridge.sandbox_working_site): a read of the open session's scene, answered while an episode runs.
-  handle('sandboxWorkingSite', async args => engine.request('sandboxWorkingSite', plainArgs(args, ['caseHash','pointRasMm','avoidRasMm','minSeparationMm','slot','rollQuaternion','stroke']), 20000));
+  handle('sandboxWorkingSite', async args => engine.request('sandboxWorkingSite', plainArgs(args, ['caseHash','pointRasMm','avoidRasMm','minSeparationMm','slot','rollQuaternion','stroke','touching']), 20000));
   // Persistent revision-3 episode (surgical_live_loop.EpisodeRunner; docs-drafts/episode-bridge.md): one request runs
   // until stopped; its JSON events are 'live' research events and its POSE and FIELD frames the binary stream. Goals,
   // acknowledgements, save and stop are episodeInput messages to its mailbox (never waiting for the engine).

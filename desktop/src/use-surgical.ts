@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {arrivalText,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
+import {arrivalText,contactText,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -155,6 +155,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // Sandbox: what each hand last did (fades), the tool changes in progress, and the session clock (the engine's cumulative
   // simulated clock minus its value at the prepared start, so it survives an episode restart and only a reset zeroes it).
   const handNotes=useRef(new HandNotes());
+  const contactAsked=useRef<Record<string,number>>({});   // when each hand's contact was last named (the question is asked at most every 1.5 s)
+  const contactNames=useRef<Record<string,{text:string;at:number}>>({});   // what each hand was last found stopped on
   const [,setNotesVersion]=useState(0);
   const [toolChanges,setToolChanges]=useState<Record<string,ToolChangeStatus>>({});
   const toolBusy=useRef(new Set<string>());
@@ -635,6 +637,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(note&&owner.run.log.started?.engine==='native'&&(event.goal==='hold'||event.goal==='grasp')&&!toolBusy.current.has(event.slot))
           setToolChange(event.slot,null);
         if(handNotes.current.take(event.slot,note,performance.now()))setNotesVersion(n=>n+1);
+        if(owner.run.log.started?.engine==='native'&&(event.outcomeClass==='contact-stop'||event.outcomeClass==='contact-limit'||event.status==='partial'))void nameContact(owner,event.slot);
       }
     };
     let clockAt=0;
@@ -659,7 +662,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         let changed=false;
         for(const effect of effects){
           const hand=owner.run.poses.newest?.slots[effect.slot],tool=current.current.result?.view.catalog.find(t=>t.id===hand?.instrument);
-          if(handNotes.current.take(effect.slot,effectNote(effect,tool),receivedAt))changed=true;
+          let note=effectNote(effect,tool);
+          // The generic stop is replaced by what the tool is stopped on once the engine has been asked (the ask is made below, at most every 1.5 s).
+          const named=contactNames.current[effect.slot];
+          if(effect.contactStop&&note?.text==='Stopped at contact.'&&named&&receivedAt-named.at<6000)note={text:named.text,tone:'effect'};
+          if(handNotes.current.take(effect.slot,note,receivedAt))changed=true;
+          if(effect.contactStop&&owner.run.log.started?.engine==='native')void nameContact(owner,effect.slot);
         }
         if(changed)setNotesVersion(n=>n+1);
       },
@@ -1008,9 +1016,23 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     try{reply=await ask({caseHash:owner.source.caseHash,...siteQuestion(owner.run.log.started?.engine==='native',slot,target.point,mate,roll)});}
     catch(error){failure=error instanceof Error?error.message:String(error);}
     if(failure!==null){liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,error:failure,at:performance.now()});return siteFailure(slot,failure);}
-    if(reply?.status==='stroke')return null;
+    if(reply?.status==='stroke'||reply?.status==='touching')return null;
     liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,surface:reply.surface??null,rule:reply.rule??null,yielding:reply.yielding??null,snappedMm:reply.snappedMm??null,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
     return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
+  }
+  /** A hand the engine stopped at contact says what it is stopped on (the world's contact report has flags, not materials): the touching query on a copy of the world. */
+  async function nameContact(owner:EpisodeOwner,slot:string){
+    const now=performance.now(),last=contactAsked.current[slot]??-1e9;
+    if(now-last<1500)return;
+    contactAsked.current[slot]=now;
+    const ask=current.current.api?.sandboxWorkingSite,hand=handNow(owner,slot);
+    if(!ask||!hand)return;
+    let reply:Awaited<ReturnType<typeof ask>>|null=null;
+    try{reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,touching:true});}catch{return;}
+    const text=reply?.status==='touching'?contactText(reply.contacts):null;
+    if(text)contactNames.current[slot]={text,at:performance.now()};
+    liveDetail('surgical-episode-contact',{slot,contacts:reply?.status==='touching'?reply.contacts:null,text,at:performance.now()});
+    if(text&&handNotes.current.take(slot,{text,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
   }
   async function cuttingStroke(slot:EpisodeSlot,parameters:Record<string,number>,signal:AbortSignal){
     const owner=episode.current,ask=current.current.api?.sandboxWorkingSite;

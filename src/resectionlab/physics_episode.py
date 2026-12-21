@@ -544,7 +544,7 @@ class NativeEpisodeRunner:
         self._epoch_start = time.time()
 
     # --- mailbox: any thread -------------------------------------------------------------------------------------
-    def working_site(self, found, point, outward, slot, roll, *, stroke=None, surface=False):
+    def working_site(self, found, point, outward, slot, roll, *, stroke=None, surface=False, touching=False):
         """The clearance answer of the running episode (``_Publication.working_site``), or None before the world exists."""
         publication = self._publication
         if publication is None or publication.scene is None or self._stop is not None:
@@ -570,6 +570,8 @@ class NativeEpisodeRunner:
             if chosen is None:
                 return {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': spent}
             return {'status': 'stroke', **chosen, 'clearance': spent}
+        if touching:
+            return publication.working_touching(slot)
         if surface:
             return publication.working_surface(point, outward, slot, roll)
         return publication.working_site(found, point, outward, slot, roll)
@@ -1583,6 +1585,18 @@ class _Publication:
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'] or [0., 0., 1.],
                 'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'],
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
+
+    def working_touching(self, slot):
+        """X1: what the ``slot`` hand's tool touches now (``physics_clearance.tool_contacts``), on the same copy of the world. Read-only."""
+        from . import physics_clearance
+        began = time.perf_counter()
+        with self.view_lock:
+            world = self._restored_view_world()
+            restored = time.perf_counter()
+            self.engine.scene._displaced_bodies = physics_clearance.displaced_bodies(self.engine)
+            contacts = physics_clearance.tool_contacts(self.scene, self.engine.scene, world, slot)
+        return {'status': 'touching', 'contacts': contacts,
+                'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1)}}
 
     def working_surface(self, point, outward, slot, roll):
         """W1: the pointed place as the ``slot`` hand's working point on whatever surface the world holds there (``physics_clearance.choose_surface``),

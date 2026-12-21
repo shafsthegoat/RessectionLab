@@ -1099,6 +1099,12 @@ export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels
   if (yielding?.length) return `${where} · pressing aside ${yielding.join(', ')}; the tool stops where the tissue resists${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
   return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
 }
+/** What the card says of a hand stopped at contact, from the engine's `touching` answer (physics_clearance.tool_contacts): the regions and tools the tool is on or in, nearest first
+ * (at most three; a reach into material is given in mm). Null when the answer names nothing. */
+export function contactText(contacts: ReadonlyArray<{what: string; kind: string; depthMm: number}> | null | undefined): string | null {
+  const named = (contacts ?? []).slice(0, 3).map(c => c.kind === 'tool' ? `the ${c.what}` : c.depthMm > 0.05 ? `${c.what} (${c.depthMm.toFixed(1)} mm in)` : c.what);
+  return named.length ? `Stopped on ${named.join(', ')}.` : null;
+}
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
 export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…', ...bringText};

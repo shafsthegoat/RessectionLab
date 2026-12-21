@@ -318,6 +318,52 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
     return None, tried, f'the way to every site near that point is blocked by the {what}'
 
 
+# What a tool is touching: the regions of the world whose occupied samples lie within ``TOUCH_SKIN_MM`` of the posed tool's surface, and the other tools of the field. The
+# card of a hand stopped at contact names them (unit X1: the world's contact report carries flags, not what was met).
+TOUCH_SKIN_MM = .6
+
+
+def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM):
+    """``[{'what', 'kind', 'class', 'depthMm', 'samples'}]`` nearest first: the material the ``slot`` hand's tool touches or has reached into (``depthMm`` > 0 is a reach into
+    it by that much, <= 0 the gap to it, within ``skin_mm``), then the other tools of the field closer than ``skin_mm``. Read-only, on the world copy."""
+    hand = next(h for h in world.hands() if h['slot'] == slot)
+    if not hand['inserted']:
+        return []
+    rows = np.asarray(world.posed_tool(slot)['capsules'], float).reshape(-1, 7)
+    grid = getattr(world, 'grid', None)
+    found = {}
+    names = list(getattr(grid, 'material_classes', ())) if grid is not None else []
+    classify = getattr(grid, 'material_class', None)
+    for row in rows:
+        if row[6] <= 0.:
+            continue
+        a, b = row[:3], row[3:6]
+        ab = b - a
+        span = float(ab @ ab)
+        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': float(row[6]) + skin_mm}
+        centres, cells = _occupied_centres(grid, geometry, solid) if grid is not None else (np.zeros((0, 3)), np.zeros(0, np.int64))
+        if not len(centres):
+            continue
+        t = np.zeros(len(centres)) if span < 1e-12 else np.clip((centres - a) @ ab / span, 0., 1.)
+        reach = float(row[6]) - np.linalg.norm(centres - (a + ab[None, :] * t[:, None]), axis=1)      # > 0: inside the capsule
+        for cell in np.unique(cells):
+            mask = cells == cell
+            depth = float(reach[mask].max())
+            name = region_name(geometry, cell)
+            kind = 'tissue'
+            if classify is not None and names:
+                kind = 'stiff' if names[int(classify(int(cell)))] in STIFF_CLASSES else 'soft'
+            entry = found.setdefault(name, {'what': name, 'kind': kind, 'class': kind, 'depthMm': depth, 'samples': 0})
+            entry['depthMm'] = max(entry['depthMm'], depth)
+            entry['samples'] += int(mask.sum())
+    for name, other in other_tools(scene, world, slot):
+        gap = rows_gap(rows, other)
+        if gap < skin_mm:
+            found[name] = {'what': name, 'kind': 'tool', 'class': 'tool', 'depthMm': -gap, 'samples': 0}
+    return sorted(found.values(), key=lambda c: -c['depthMm'])
+
+
+
 # --- any physical surface: the pointed place as the working point (unit W1) ---------------------------------------------------------
 #
 # ``choose_site`` offers the registered pial sites near the pointer. ``choose_surface`` is its general form, used where no registered site is
