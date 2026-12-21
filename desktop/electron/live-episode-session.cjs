@@ -1741,7 +1741,12 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
     const cur = async () => (await js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`));
     if ((await cur()) === want) return;
     await keyTo('Tab', true); await keyTo('Tab', false);
-    await wait(async () => (await cur()) === want, 'Tab selects the ' + slot + ' hand', 10000);
+    // Tab takes the other hand from the field or the page; a button the user just clicked keeps Tab for keyboard navigation (sandboxHotkey), so the user
+    // clicks the hand's card instead: the same click a user makes.
+    try { await wait(async () => (await cur()) === want, 'Tab selects the ' + slot + ' hand', 1500); return; } catch {}
+    const r = await js(`(()=>{const b=[...document.querySelectorAll('.sandbox-hand-pick')].find(e=>e.querySelector('strong')?.textContent.trim().toLowerCase().startsWith(${q(slot)}));if(!b)return null;const r=b.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`);
+    if (r) for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await send('dispatchMouseEvent', {type, x: r.x, y: r.y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1});
+    await wait(async () => (await cur()) === want, 'the ' + slot + ' hand card selects the hand', 10000);
   };
   const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
   const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {left:r.left,top:r.top,w:r.width,h:r.height}})()`);
@@ -1776,6 +1781,7 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
       hands: {left: await pose('left'), right: await pose('right')}};
     if (stillName) row.still = (await still(stillName))?.app ?? null;
     out.steps.push(row); log('access-check', name, JSON.stringify(row.cards).slice(0, 300), JSON.stringify(row.tick).slice(0, 200));
+    if (options.logSteps) log('access-step-json', JSON.stringify(row));   // the whole row on the log: a run stopped by its time limit keeps its steps
     return row;
   };
   const probeGrid = (f, n) => js(`(()=>{const f=${q(f)},N=${n},pts=[];for(let j=0;j<N;j++)for(let i=0;i<N;i++){const x=Math.round(f.left+f.w*(i+.5)/N),y=Math.round(f.top+f.h*(j+.5)/N);let p=null;
@@ -1789,7 +1795,8 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay(1500);
     await begin();
-    const stages = {census: accessCensus, layers: accessLayers, ghost: accessGhost, reach: accessReach, progress: accessProgress, retract: accessRetract, both: accessBoth, bone: accessBone, dura: accessDura, access: accessAccess, toolchange: accessToolChange};
+    const stages = {census: accessCensus, layers: accessLayers, ghost: accessGhost, reach: accessReach, progress: accessProgress, retract: accessRetract, both: accessBoth, bone: accessBone, dura: accessDura, access: accessAccess, toolchange: accessToolChange,
+      physical: accessPhysical, point: accessPoint, tilt: accessTilt, retain: accessRetain, bimanual: accessBimanual, holdprobe: accessHoldProbe, demo: accessDemo};
     if (!stages[stage]) throw Error('Unknown access-check stage ' + stage);
     await stages[stage](api);
   } catch (error) {
@@ -2186,6 +2193,520 @@ async function accessAccess(a) {
     retractorHeld: !!(holdStep?.left?.held || holdStep?.left?.grip),
     reachCountedBeforeAfter: !!before && !!after, offeredBefore: before?.offered ?? null, offeredAfter: after?.offered ?? null,
   };
+  a.out.durationS = (Date.now() - t0) / 1000;
+}
+
+// ---- unit X2: the physical facts of "see it, cannot reach it, change the exposure, reach it" -----------------------------------------------------------------
+// Every fact below is read from the engine's state after ordinary inputs: the accepted POSE (the tool's tip and axis, its contact flags), the read-only touching
+// query on a copy of the world (what the posed tool touches, by region), the engine's requested view (removed cells, holds, placed instruments and their load) and the
+// FIELD stream's displacement rows. The Bring query's answer is recorded beside them and labelled as the query; it is never the verdict.
+
+/** What the working view draws under a pixel: the app's own pick (the point) and the material of the first displayed surface along the camera ray through it. */
+async function drawnAt(a, px) {
+  const cam = await a.camera(), point = await a.surfaceAt(Math.round(px.x), Math.round(px.y));
+  const along = await pickMaterial(a, px, cam);
+  return {pixel: [Math.round(px.x), Math.round(px.y)], point, material: along?.material ?? null, object: along?.object ?? null};
+}
+
+/** The drawn places of a material in the working view: a grid of the app's own along-ray picks, thinned to places `spacingMm` apart. */
+async function drawnPlaces(a, material, {n = 40, spacingMm = 2.5, max = 40} = {}) {
+  const f = await a.field(), cam = await a.camera(), out = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const px = {x: Math.round(f.left + f.w * (i + .5) / n), y: Math.round(f.top + f.h * (j + .5) / n)};
+    const m = await pickMaterial(a, px, cam);
+    if (m?.material !== material) continue;
+    const point = await a.surfaceAt(px.x, px.y);
+    if (point && out.every(o => a.dist(o.point, point) >= spacingMm)) out.push({pixel: [px.x, px.y], point, object: m.object});
+  }
+  return out.slice(0, max);
+}
+
+/** The engine's requested view (removed cells, holds, placed instruments with their load): engine state at a tick boundary. */
+const engineView = (a, fields = ['removed', 'holds', 'nativeWorldV1']) => a.js(`window.__sandboxSession.view(${a.q(fields)}).then(v=>({ms:v.ms,error:v.error??null,stateId:v.stateId??null,
+  removed:v.removed??null,removedSubSamples:v.removedSubSamples??null,holds:v.holds??null,placed:(v.native?.placed??[]).map(p=>({id:p.id,instrument:p.instrument,owner:p.owner,attached:p.attached,holdingForceN:p.holdingForceN,reactionN:p.reactionN})),digest:v.native?.digest??null}))`);
+
+/** What a hand's posed tool touches now (the touching query on a copy of the world): region, class, reach into it (mm). */
+const touching = (a, slot, point) => a.js(`window.resectionApi.sandboxWorkingSite({caseHash:${a.q(a.options.caseHash)},pointRasMm:${a.q(point)},slot:${a.q(slot)},touching:true})`).catch(e => ({error: String(e)}));
+/** The Bring query (what F asks) for a point: recorded as the QUERY, never as the physical verdict. */
+const askQuery = (a, slot, point) => a.js(`window.resectionApi.sandboxWorkingSite({caseHash:${a.q(a.options.caseHash)},pointRasMm:${a.q(point)},slot:${a.q(slot)}})`).catch(e => ({error: String(e)}));
+
+/** F with the pointer on `px` for the selected hand: waits for the card's progress line to go and the hand to settle; returns the engine's tip and what the app planned. */
+async function bringAt(a, slot, px) {
+  const {js} = a;
+  await a.selectHand(slot);
+  const from = await js('(window.__episodeHarness.bring??[]).length'), t0 = await a.now();
+  await a.mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(250);
+  await a.holdKey('KeyF', 60); await delay(600);
+  const progress = () => a.text(a.cap(slot) + ' progress');
+  let saw = false;
+  await a.wait(async () => { const p = await progress(); if (p) { saw = true; return false; }
+    const ev = await js(`(window.__episodeHarness.bring??[]).slice(${from}).some(e=>e.event==='surgical-bring-result')`);
+    return ev || (!saw && (await a.now()) - t0 > 3500); }, 'Bring settled', 90000);
+  await delay(900);
+  const events = await js(`(window.__episodeHarness.bring??[]).slice(${from}).map(e=>({event:e.event,ok:e.ok,message:e.message,reachedMm:e.reachedMm,point:e.point,standoff:e.standoff,source:e.source,surface:e.surface,
+    answer:e.answer?{status:e.answer.status,code:e.answer.code,reason:e.answer.reason,surface:e.answer.surface,rule:e.answer.rule,yielding:e.answer.yielding,siteRasMm:e.answer.siteRasMm,approachRasUnit:e.answer.approachRasUnit,distanceFromPointMm:e.answer.distanceFromPointMm,source:e.answer.source}:undefined,
+    text:e.text,contacts:e.contacts,at:Math.round(e.at)}))`);
+  return {keyToEndS: ((await a.now()) - t0) / 1000, events, hand: await a.pose(slot)};
+}
+
+/** The hand's tool advanced along its own axis with W (no Space: nothing is cut) until its tip is within `tolMm` of `target`, passes it, or stops (no progress). */
+async function advanceTo(a, slot, target, {tolMm = 2, maxMs = 15000, stepMs = 300} = {}) {
+  const sub = (u, v) => u.map((x, i) => x - v[i]), dot = (u, v) => u.reduce((s, x, i) => s + x * v[i], 0);
+  await a.selectHand(slot);
+  const began = Date.now(), trace = [];
+  let last = null, still = 0, end = 'time';
+  while (Date.now() - began < maxMs) {
+    const p = await a.pose(slot), d = a.dist(p.position, target), ahead = dot(sub(target, p.position), axisOfPose(p));
+    trace.push({tip: p.position.map(v => +v.toFixed(2)), d: +d.toFixed(2), ahead: +ahead.toFixed(2), contact: !!p.contact, limited: !!p.contactLimited});
+    if (d <= tolMm) { end = 'arrived'; break; }
+    if (ahead <= -tolMm) { end = 'passed beside it'; break; }
+    if (last !== null && last - d < .1) { if (++still >= 3) { end = p.contact || p.contactLimited ? 'stopped in contact' : 'stopped (no progress)'; break; } } else still = 0;
+    last = d;
+    await a.holdKey('KeyW', stepMs); await delay(200);
+  }
+  await delay(1500);   // the touching name is asked by the app a moment after a stop
+  const p = await a.pose(slot);
+  return {end, tip: p.position, axis: axisOfPose(p), distMm: a.dist(p.position, target), contact: !!p.contact, contactLimited: !!p.contactLimited, trace: trace.slice(-8)};
+}
+
+/** The physical facts of one hand at one target: tip distance, contact flags, what it touches (touching query), the card's text. */
+async function handFacts(a, slot, target) {
+  const p = await a.pose(slot);
+  const touch = await touching(a, slot, target);
+  return {tip: p?.position ?? null, reactionN: p?.reactionN ?? null, axis: p ? axisOfPose(p) : null, distMm: p ? a.dist(p.position, target) : null, contact: !!p?.contact, contactLimited: !!p?.contactLimited,
+    inserted: p?.inserted ?? null, instrument: p?.instrument ?? null, held: !!p?.held, grip: !!p?.grip, placed: !!p?.placed,
+    touches: Array.isArray(touch?.contacts) ? touch.contacts : (touch?.contacts ?? touch), card: await a.cardText(slot), effect: await a.effect(slot), depth: await a.depth(slot)};
+}
+
+/** The camera orbited by the user's gesture: Shift + right-drag in the field by (dx, dy) pixels, in short moves. */
+async function orbit(a, dx, dy) {
+  const f = await a.field(), x0 = Math.round(f.left + f.w * .5), y0 = Math.round(f.top + f.h * .5), n = Math.max(4, Math.ceil(Math.hypot(dx, dy) / 12));
+  const ev = (type, x, y, buttons) => a.send('dispatchMouseEvent', {type, x, y, button: 'right', buttons, modifiers: 8, clickCount: type === 'mouseMoved' ? 0 : 1});
+  await a.keyTo('ShiftLeft', true);
+  await ev('mousePressed', x0, y0, 2);
+  for (let i = 1; i <= n; i++) { await ev('mouseMoved', Math.round(x0 + dx * i / n), Math.round(y0 + dy * i / n), 2); await delay(25); }
+  await ev('mouseReleased', x0 + dx, y0 + dy, 0);
+  await a.keyTo('ShiftLeft', false);
+  await delay(1200);
+  return a.camera();
+}
+
+/** The point's pixel in the present view, refined to the nearest pixel whose own pick is drawn on `material` and within `tolMm` of the point; null when none (not drawn). */
+async function pixelDrawing(a, point, material = 'tumor', tolMm = 1.5) {
+  const cam = await a.camera(), c = a.pixelOf(cam, point);
+  let best = null;
+  for (let r = 0; r <= 12; r += 3) for (let dy = -r; dy <= r; dy += 3) for (let dx = -r; dx <= r; dx += 3) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+    const px = {x: Math.round(c.x + dx), y: Math.round(c.y + dy)}, d = await drawnAt(a, px);
+    if (!d.point) continue;
+    const e = a.dist(d.point, point);
+    if (e <= tolMm && (material === null || d.material === material) && (!best || e < best.errMm)) best = {...d, errMm: e};
+  }
+  return best;
+}
+
+/** The deformation rows near points: the largest displacement (mm) of a moved cell within `radiusMm` of each point, and the maximum over all rows. Needs the scene's
+ * cell -> RAS map, which the renderer does not hold: the rows are dumped and reduced offline (probe/displacement.py) against the same cells. */
+const deformationRows = a => deformationDump(a.js);
+
+/** The working view the run began in: when the camera has left it (Inspect cut flies the view when a tool leaves a cavity), I (the ordinary toggle) returns it. */
+async function ensureView(a) {
+  const same = c => a.out.view0 && a.dist(c.position, a.out.view0.position) < 1 && a.dist(c.target ?? c.position, a.out.view0.target ?? a.out.view0.position) < 1;
+  if (!a.out.view0) { a.out.view0 = await a.camera(); return true; }
+  for (let i = 0; i < 2; i++) {
+    if (same(await a.camera())) return true;
+    await a.holdKey('KeyI', 60); await delay(1800);
+  }
+  const ok = same(await a.camera());
+  a.out.viewRestores = (a.out.viewRestores ?? 0) + 1;
+  return ok;
+}
+/** Touches the target's own material (the touching query lists it within the skin): the physical test that the tool is AT the tumour, not on what covers it. */
+const touchesTumour = facts => Array.isArray(facts.touches) && facts.touches.some(c => /Tumou?r/i.test(c.what ?? '') && (c.depthMm ?? -1) >= -0.6);
+
+/** Stage physical (item 2 census): every drawn place of tumour in the present view (the app's own along-ray pick reads 'tumor'), the hand brought by F with the pointer
+ * on it and then fed along its axis with W, the tip's distance to the drawn point read from the engine's pose: physically reached or stopped, and on what. */
+async function accessPhysical(a) {
+  const slot = a.options.slot ?? 'right';
+  if (a.options.orbit) a.out.orbitCamera = await orbit(a, a.options.orbit[0], a.options.orbit[1]);
+  await a.begin();
+  await ensureView(a);
+  const places = a.options.places ?? await drawnPlaces(a, 'tumor', {n: a.options.grid ?? 40, spacingMm: a.options.spacingMm ?? 3, max: a.options.max ?? 14});
+  await a.step('drawn tumour places in the view', {places, camera: await a.camera()}, 'x2-physical-start');
+  a.out.places = [];
+  for (const [k, place] of places.entries()) {
+    await a.begin();
+    const viewOk = await ensureView(a);
+    const drawn = await drawnAt(a, {x: place.pixel[0], y: place.pixel[1]}), T = drawn.point ?? place.point;
+    const brought = await bringAt(a, slot, {x: place.pixel[0], y: place.pixel[1]});
+    const afterBring = await handFacts(a, slot, T);
+    const fed = await advanceTo(a, slot, T, {maxMs: a.options.feedMs ?? 9000});
+    const facts = await handFacts(a, slot, T);
+    const row = {k, pixel: place.pixel, drawn, target: T, brought: {keyToEndS: brought.keyToEndS, events: brought.events.slice(-6)}, afterBring: {distMm: afterBring.distMm, card: afterBring.card, touches: afterBring.touches},
+      fed: {end: fed.end, distMm: fed.distMm, trace: fed.trace}, facts, viewOk, reached: facts.distMm <= (a.options.tolMm ?? 2) && touchesTumour(facts)};
+    a.out.places.push(row);
+    await a.step(`place ${k}: ${row.reached ? 'reached' : 'not reached'} (${facts.distMm.toFixed(1)} mm)`, {place: row}, k < (a.options.stills ?? 3) ? `x2-physical-${k}` : null);
+  }
+}
+
+/** Stage point (item 2 for chosen places, and the start of items 3 to 5): the drawn check, F, the feed along the axis, the steering by hand, the names of what stops the
+ * tool; for each hand in `slots`. Options: targets [{name, ras}] (the point; its pixel is found where the view draws it), orbit [dx, dy]. */
+async function accessPoint(a) {
+  if (a.options.orbit) a.out.orbitCamera = await orbit(a, a.options.orbit[0], a.options.orbit[1]);
+  a.out.targets = [];
+  for (const target of a.options.targets) {
+    for (const slot of a.options.slots ?? ['right', 'left']) {
+      await a.begin();
+      const viewOk = await ensureView(a);
+      const px = await pixelDrawing(a, target.ras, a.options.material ?? 'tumor');
+      const row = {name: target.name, slot, drawn: px, viewOk};
+      if (!px) { a.out.targets.push(row); await a.step(`${target.name}: not drawn in this view`, {row}); continue; }
+      const T = px.point;
+      row.query = await askQuery(a, slot, T);
+      const brought = await bringAt(a, slot, {x: px.pixel[0], y: px.pixel[1]});
+      row.brought = {keyToEndS: brought.keyToEndS, events: brought.events.slice(-6), facts: await handFacts(a, slot, T)};
+      row.fed = await advanceTo(a, slot, T, {maxMs: 9000});
+      row.fedFacts = await handFacts(a, slot, T);
+      row.reachedAfterFeed = row.fedFacts.distMm <= (a.options.tolMm ?? 2) && touchesTumour(row.fedFacts);
+      await a.step(`${target.name}, ${slot} hand: F then W`, {row: {...row, query: {status: row.query?.status, code: row.query?.code, reason: row.query?.reason, surface: row.query?.surface, yielding: row.query?.yielding}}}, `x2-point-${target.name}-${slot}-fed`.replace(/\W+/g, '-'));
+      if (!row.reachedAfterFeed && a.options.steer !== false) {
+        row.steer = await steerByHand(a, slot, T, {maxAdvanceMs: 20000, tolMm: a.options.tolMm ?? 2});
+        row.steer.trace = row.steer.trace.slice(-6);
+        await delay(2500);
+        row.steerFacts = await handFacts(a, slot, T);
+        row.reachedAfterSteer = row.steerFacts.distMm <= (a.options.tolMm ?? 2) && touchesTumour(row.steerFacts);
+        await a.step(`${target.name}, ${slot} hand: steered by hand toward it`, {row: {steer: row.steer, steerFacts: row.steerFacts}}, `x2-point-${target.name}-${slot}-steered`.replace(/\W+/g, '-'));
+      }
+      a.out.targets.push(row);
+      if (a.options.withdrawBetween !== false) { await a.selectHand(slot); await a.press('Withdraw ' + slot + ' hand').catch(() => {}); await delay(2500); }
+    }
+  }
+}
+
+/** Shift + an arrow held `ms`: the hand's tool tilts about its tip (the keys the hint names). Returns the axis change in degrees. */
+async function tiltHand(a, slot, arrow, ms) {
+  await a.selectHand(slot);
+  const before = axisOfPose(await a.pose(slot));
+  await a.keyTo('ShiftLeft', true); await a.holdKey(arrow, ms); await a.keyTo('ShiftLeft', false);
+  await delay(500);
+  const after = axisOfPose(await a.pose(slot));
+  return Math.acos(Math.max(-1, Math.min(1, before.reduce((s, v, i) => s + v * after[i], 0)))) * 180 / Math.PI;
+}
+
+/** Stage tilt (item 3a): from the stop of item 2 at one target, the user tilts the hand (Shift + arrows: which and how long), lines the tip up again with the arrows,
+ * feeds it with W; repeated over a fan of tilts. The physical working freedom is the count of the tried tilts whose tip reaches the point. */
+async function accessTilt(a) {
+  const slot = a.options.slot ?? 'right', target = a.options.target;
+  if (a.options.orbit) a.out.orbitCamera = await orbit(a, a.options.orbit[0], a.options.orbit[1]);
+  await ensureView(a);
+  const px = await pixelDrawing(a, target.ras, 'tumor');
+  if (!px) throw Error('the target is not drawn in this view');
+  const T = px.point;
+  a.out.target = {name: target.name, drawn: px};
+  await a.begin();
+  const brought = await bringAt(a, slot, {x: px.pixel[0], y: px.pixel[1]});
+  const fed = await advanceTo(a, slot, T, {maxMs: 9000});
+  const base = await handFacts(a, slot, T);
+  await a.step('before: F then W', {T, brought: brought.events.slice(-4), fed, base}, 'x2-tilt-before');
+  a.out.tries = [];
+  const fan = a.options.fan ?? [['ArrowLeft', 900], ['ArrowRight', 900], ['ArrowUp', 900], ['ArrowDown', 900], ['ArrowLeft', 1800], ['ArrowRight', 1800], ['ArrowUp', 1800], ['ArrowDown', 1800]];
+  for (const [arrow, ms] of fan) {
+    await a.begin();
+    // back out 6 mm (S), tilt, then the same steering a user does: arrows to line up, W to feed
+    await a.selectHand(slot); await a.holdKey('KeyS', 1200); await delay(300);
+    const deg = await tiltHand(a, slot, arrow, ms);
+    const steer = await steerByHand(a, slot, T, {maxAdvanceMs: 16000, tolMm: a.options.tolMm ?? 2});
+    await delay(2000);
+    const facts = await handFacts(a, slot, T);
+    const row = {keys: `Shift+${arrow} ${ms} ms`, tiltDeg: deg, end: steer.end, distMm: facts.distMm, reached: facts.distMm <= (a.options.tolMm ?? 2) && touchesTumour(facts), facts};
+    a.out.tries.push(row);
+    await a.step(`tilt Shift+${arrow} ${ms} ms (${deg.toFixed(0)} deg): ${row.reached ? 'reached' : 'stopped'} at ${facts.distMm.toFixed(1)} mm`, {row}, row.reached ? `x2-tilt-reached-${a.out.tries.length}` : null);
+    if (row.reached && a.options.removeOnReach !== false && !a.out.removal) {
+      a.out.removal = await cusaStroke(a, slot, T);
+      await a.step('CUSA stroke at the reached point', {removal: a.out.removal}, 'x2-tilt-removed');
+      if (a.options.stopOnReach !== false) break;
+    }
+    // back to the base pose for the next try: Bring again (F at the same pixel)
+    await ensureView(a);
+    await bringAt(a, slot, {x: px.pixel[0], y: px.pixel[1]});
+  }
+  a.out.freedom = {tried: a.out.tries.length, reached: a.out.tries.filter(t => t.reached).length};
+}
+
+/** A CUSA stroke at the tip: Space held with a short feed (W); the removed cells and sub-samples are read from the engine's view before and after. */
+async function cusaStroke(a, slot, T, {feedMs = 900, holdMs = 2500} = {}) {
+  const before = await engineView(a);
+  await a.selectHand(slot);
+  await a.keyTo('Space', true); await delay(300);
+  await a.keyTo('KeyW', true); await delay(feedMs); await a.keyTo('KeyW', false);
+  await delay(holdMs); await a.keyTo('Space', false);
+  await delay(1500);
+  const after = await engineView(a);
+  const had = new Set(before.removed ?? []);
+  const added = (after.removed ?? []).filter(c => !had.has(c));
+  return {target: T, tip: (await a.pose(slot)).position, removedCellsAdded: added, removedCellsAddedCount: added.length,
+    subSamplesBefore: before.removedSubSamples, subSamplesAfter: after.removedSubSamples, effect: await a.effect(slot), card: await a.cardText(slot), stateId: after.stateId};
+}
+
+/** Stage retract (items 3b and 4): the CUSA is withdrawn, the left hand's brain retractor is brought to the obstructing cortex (option `retractAt`: a RAS point; its
+ * pixel is where the view draws it), fed to contact and its hold taken (G); the left hand takes the suction (the retractor stays, loaded); the CUSA is brought to the
+ * target and fed; a stroke removes tumour; the hold is let go (the left hand takes the retractor back and releases); the tissue's recovery is sampled; the removal is
+ * read again after a tool exchange and after leaving for another site and returning; the target is tried again without the retractor. */
+async function accessRetain(a) {
+  const {press, wait} = a, T0 = a.options.target.ras, slot = 'right';
+  if (a.options.orbit) a.out.orbitCamera = await orbit(a, a.options.orbit[0], a.options.orbit[1]);
+  const drawnT = await pixelDrawing(a, T0, 'tumor');
+  if (!drawnT) throw Error('target not drawn');
+  const T = drawnT.point;
+  a.out.target = {drawn: drawnT};
+  const rec = async (label, extra = {}, still = null) => {
+    const view = await engineView(a), deform = await deformationRows(a);
+    const row = {label, view: {removedCount: view.removed?.length ?? null, removedSubSamples: view.removedSubSamples, holds: view.holds, placed: view.placed, stateId: view.stateId},
+      deform, right: await handFacts(a, 'right', T), left: await handFacts(a, 'left', T), at: Date.now(), ...extra};
+    a.out.records = a.out.records ?? []; a.out.records.push({...row, removed: view.removed});
+    await a.step(label, {record: {...row, deform: {count: deform?.count, moved: deform?.moved}}}, still);
+    return row;
+  };
+  await a.begin();
+  // before: the CUSA brought and fed to the target (the stop of item 2)
+  await bringAt(a, slot, {x: drawnT.pixel[0], y: drawnT.pixel[1]});
+  await advanceTo(a, slot, T, {maxMs: 9000});
+  await rec('before: the CUSA brought and fed toward the target', {query: await askQuery(a, slot, T)}, 'x2-retain-before');
+  // the CUSA is withdrawn; the retractor taken in the left hand and brought to the cortex to retract
+  await a.selectHand('right'); await press('Withdraw right hand'); await wait(async () => (await a.pose('right'))?.inserted === false, 'right withdrawn', 60000);
+  await a.selectHand('left');
+  if ((await a.pose('left'))?.instrument !== 'brain_retractor') {
+    await press('Brain retractor');
+    await wait(async () => (await a.pose('left'))?.instrument === 'brain_retractor', 'retractor exchanged', 90000);
+    await wait(async () => !(await a.cardText('left'))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000);
+  }
+  const R = await pixelDrawing(a, a.options.retractAt, null, 2.5);
+  if (!R) throw Error('the cortex to retract is not drawn');
+  a.out.retractAt = R;
+  await bringAt(a, 'left', {x: R.pixel[0], y: R.pixel[1]});
+  // tilt the blade toward the side it pushes (option `push`: [arrow, ms] with Shift), feed to contact, then press on (W) and hold (G)
+  if (a.options.push) { await a.keyTo('ShiftLeft', true); await a.holdKey(a.options.push[0], a.options.push[1]); await a.keyTo('ShiftLeft', false); await delay(400); }
+  const began = Date.now();
+  await a.keyTo('KeyW', true);
+  try { while (Date.now() - began < 20000) { const p = await a.pose('left'); if (p?.contact) break; await delay(100); } } finally { await a.keyTo('KeyW', false); }
+  if (a.options.pressMs) await a.holdKey('KeyW', a.options.pressMs);
+  if (a.options.sweep) for (const [arrow, ms] of a.options.sweep) await a.holdKey(arrow, ms);   // the blade swept across: arrows move it, the cortex comes with it
+  await a.holdKey('KeyG', 150);
+  await wait(async () => { const p = await a.pose('left'); return !!(p?.held || p?.grip); }, 'the retractor holds', 20000).catch(() => {});
+  await delay(2500);
+  await rec('the retractor holds the cortex', {}, 'x2-retain-holding');
+  // the left hand takes another tool: the retractor stays in the field, loaded
+  await press(a.options.otherLeft ?? 'Frazier suction');
+  await wait(async () => (await a.pose('left'))?.instrument !== 'brain_retractor', 'left hand changed tool', 90000).catch(() => {});
+  await wait(async () => !(await a.cardText('left'))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000).catch(() => {});
+  await delay(2000);
+  await ensureView(a);
+  const T1 = (await pixelDrawing(a, T, 'tumor', 4)) ?? drawnT;   // the target may have moved under the retraction: where the view draws it now
+  await rec('the left hand took another tool; the retractor stays', {targetNow: T1}, 'x2-retain-left-free');
+  // the CUSA to the same point
+  await a.selectHand('right');
+  await bringAt(a, slot, {x: T1.pixel[0], y: T1.pixel[1]});
+  const fed = await advanceTo(a, slot, T1.point, {maxMs: 12000});
+  const reach = await rec('after retraction: the CUSA brought and fed to the target', {fed, query: await askQuery(a, slot, T1.point)}, 'x2-retain-reached');
+  a.out.reached = reach.right.distMm <= (a.options.tolMm ?? 2);
+  // removal there
+  a.out.removal = await cusaStroke(a, slot, T1.point);
+  await rec('after a CUSA stroke at the target', {removal: {count: a.out.removal.removedCellsAddedCount, subSamplesBefore: a.out.removal.subSamplesBefore, subSamplesAfter: a.out.removal.subSamplesAfter}}, 'x2-retain-removed');
+  // release: the CUSA withdraws, the left hand takes the retractor back (the tray) and lets go (G)
+  await a.selectHand('right'); await press('Withdraw right hand').catch(() => {}); await delay(2000);
+  await a.selectHand('left');
+  await press('Brain retractor');
+  await wait(async () => (await a.pose('left'))?.instrument === 'brain_retractor' && !(await a.pose('left'))?.placed, 'the retractor taken back', 90000).catch(() => {});
+  await wait(async () => !(await a.cardText('left'))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000).catch(() => {});
+  await rec('the left hand has the retractor back (still holding)');
+  await a.holdKey('KeyG', 150); await delay(400);
+  await a.selectHand('left'); await press('Withdraw left hand').catch(() => {});
+  const released = Date.now();
+  a.out.recovery = [];
+  for (const t of [0, 1000, 2500, 5000, 9000, 15000]) {
+    while (Date.now() - released < t) await delay(100);
+    a.out.recovery.push({t, deform: await deformationRows(a)});
+  }
+  await rec('15 s after the hold was let go', {}, 'x2-retain-released');
+  // persistence: a tool exchange, then leaving for another site and returning
+  await a.selectHand('right');
+  await press('Frazier suction'); await delay(4000);
+  await wait(async () => !(await a.cardText('right'))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000).catch(() => {});
+  await press('CUSA'); await delay(4000);
+  await wait(async () => !(await a.cardText('right'))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000).catch(() => {});
+  await rec('after a tool exchange (CUSA, suction, CUSA)');
+  if (a.options.siteB) {
+    const B = await pixelDrawing(a, a.options.siteB, null, 3);
+    if (B) await bringAt(a, slot, {x: B.pixel[0], y: B.pixel[1]});
+    await rec('at another site B', {B}, 'x2-retain-at-B');
+  }
+  await ensureView(a);
+  const T2 = (await pixelDrawing(a, T1.point, null, 4)) ?? T1;
+  await bringAt(a, slot, {x: T2.pixel[0], y: T2.pixel[1]});
+  const fed2 = await advanceTo(a, slot, T1.point, {maxMs: 12000});
+  const back = await rec('back at the target without the retractor: F then W', {fed: fed2, drawnNow: T2, query: await askQuery(a, slot, T1.point)}, 'x2-retain-back');
+  // the cells the stroke emptied, read again in every later record of the engine's view
+  const added = a.out.removal.removedCellsAdded;
+  const keptIn = label => { const r = a.out.records.find(x => x.label === label) ?? a.out.records.at(-1); const s = new Set(r.removed ?? []); return added.filter(c => s.has(c)).length; };
+  a.out.persistence = {strokeEmptied: added.length, keptAfterRelease: keptIn('15 s after the hold was let go'), keptAfterExchange: keptIn('after a tool exchange (CUSA, suction, CUSA)'),
+    keptAtReturn: keptIn(a.out.records.at(-1).label), reachableWithoutRetractor: back.right.distMm <= (a.options.tolMm ?? 2), distWithoutRetractorMm: back.right.distMm};
+}
+
+/** Stage bimanual (item 5): at a reached point (option target), the CUSA (right) fed there, then the suction (left) brought by F to the same pixel: what stops it (card,
+ * touching query: the other instrument's shaft named), then the suction tilted away (Shift + arrow) and fed beside it; the CUSA removes with the suction in the cavity;
+ * the minimum gap between the shafts is read from the touching query (an instrument within the skin is listed with its gap). */
+async function accessBimanual(a) {
+  const T0 = a.options.target.ras;
+  if (a.options.orbit) a.out.orbitCamera = await orbit(a, a.options.orbit[0], a.options.orbit[1]);
+  const d = await pixelDrawing(a, T0, 'tumor');
+  if (!d) throw Error('target not drawn');
+  const T = d.point;
+  await a.begin();
+  await bringAt(a, 'right', {x: d.pixel[0], y: d.pixel[1]});
+  await advanceTo(a, 'right', T, {maxMs: 9000});
+  await a.step('the CUSA at the point', {right: await handFacts(a, 'right', T)}, 'x2-both-cusa');
+  const brought = await bringAt(a, 'left', {x: d.pixel[0], y: d.pixel[1]});
+  const fed = await advanceTo(a, 'left', T, {maxMs: 9000});
+  await delay(2000);
+  await a.step('the suction brought to the same point', {brought: brought.events.slice(-4), fed, left: await handFacts(a, 'left', T), right: await handFacts(a, 'right', T)}, 'x2-both-interfere');
+  a.out.resolve = [];
+  for (const [arrow, ms] of a.options.fan ?? [['ArrowLeft', 1200], ['ArrowRight', 1200], ['ArrowUp', 1200], ['ArrowDown', 1200]]) {
+    await a.selectHand('left'); await a.holdKey('KeyS', 1200);
+    const deg = await tiltHand(a, 'left', arrow, ms);
+    const steer = await steerByHand(a, 'left', T, {maxAdvanceMs: 12000, tolMm: 4});
+    await delay(2000);
+    const left = await handFacts(a, 'left', T);
+    a.out.resolve.push({keys: `Shift+${arrow} ${ms} ms`, deg, end: steer.end, left});
+    await a.step(`suction tilted Shift+${arrow} (${deg.toFixed(0)} deg): ${left.distMm.toFixed(1)} mm from the point`, {left}, null);
+    if (left.distMm <= 4) break;
+    await bringAt(a, 'left', {x: d.pixel[0], y: d.pixel[1]});
+  }
+  a.out.removal = await cusaStroke(a, 'right', T);
+  await a.step('the CUSA removes with the suction beside it', {removal: {count: a.out.removal.removedCellsAddedCount}, left: await handFacts(a, 'left', T), right: await handFacts(a, 'right', T)}, 'x2-both-working');
+}
+
+/** The placed instruments and their load from the engine's view (nativeWorldV1.placed: holdingForceN, reactionN), and the left pose's hold bits. */
+async function holdState(a, label, extra = {}) {
+  const v = await engineView(a), p = await a.pose('left'), d = await deformationDump(a.js);
+  const mag = r => Array.isArray(r) ? Math.hypot(...r) : (typeof r === 'number' ? r : null);
+  const row = {label, at: Date.now(), handReactionN: p?.reactionN ?? null, held: !!p?.held, grip: !!p?.grip, placed: !!p?.placed, contact: !!p?.contact, limited: !!p?.contactLimited, instrument: p?.instrument, tip: p?.position,
+    placedTools: (v.placed ?? []).map(x => ({...x, reactionMagN: mag(x.reactionN)})), holds: v.holds, moved: d?.moved ?? null, maxDisplacementMm: d && d.rows.length ? Math.max(...Array.from({length: d.rows.length / 3}, (_, i) => Math.hypot(d.rows[3 * i], d.rows[3 * i + 1], d.rows[3 * i + 2]))) : 0,
+    card: await a.cardText('left'), effect: await a.effect('left'), ...extra};
+  (a.out.holdRows ??= []).push(row);
+  await a.step('hold: ' + label, {hold: row});
+  return row;
+}
+
+/** Stage holdprobe (the lead's request of December 21): ordinary-control sequences for a LOADED brain-retractor hold, read from the engine. options.runs is a list of
+ * sequences; each is a list of steps: 'tray:NAME' (Tab to the left hand, the tray button), 'withdraw:SLOT' (the hand's Withdraw button), 'point:at' (F with the pointer
+ * on where the view draws options.at), 'W:MS' / 'S:MS' / 'ArrowLeft:MS' ... (a key held), 'G' (the hold key), 'wait:S', 'state:LABEL' (the engine's view: placed
+ * instruments with their reaction and holding force, the hold bits, the displacement rows, what the left tool touches, the card), 'reset' (the Reset button). */
+async function accessHoldProbe(a) {
+  const {press, wait} = a;
+  await ensureView(a);
+  const P = await pixelDrawing(a, a.options.at, null, 3);
+  a.out.at = P;
+  const settle = slot => wait(async () => !(await a.cardText(slot))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000).catch(() => {});
+  a.out.runs = [];
+  for (const [n, seq] of a.options.runs.entries()) {
+    const run = {n, seq, rows: []}; a.out.runs.push(run);
+    let touchAt = null;
+    for (const stepSpec of seq) {
+      const [op, arg] = stepSpec.split(':');
+      if (op === 'tray') { await a.selectHand('left'); await press(arg); await settle('left'); await delay(1500); }
+      else if (op === 'withdraw') { await a.selectHand(arg); await press('Withdraw ' + arg + ' hand').catch(() => {}); await delay(2500); }
+      else if (op === 'point') { await ensureView(a); const b = await bringAt(a, 'left', {x: P.pixel[0], y: P.pixel[1]}); run.rows.push({step: stepSpec, bring: b.events.filter(e => e.event === 'surgical-bring-result').map(e => e.message ?? 'ok')}); }
+      else if (op === 'G') { await a.selectHand('left'); await a.holdKey('KeyG', 120); await delay(2500); }
+      else if (op === 'wait') { await delay(Number(arg) * 1000); }
+      else if (op === 'reset') { await press('Reset'); await delay(800); await press('Confirm reset').catch(() => {}); await delay(1500);
+        await wait(async () => (await a.ui())?.run === 'running' && !!(await a.pose('left')), 'running after Reset', 240000); await delay(3000); }
+      else if (op === 'state') {
+        const p = await a.pose('left'), touch = p?.inserted ? await touching(a, 'left', p.position) : null;
+        if (op === 'state' && arg === 'touch') touchAt = p?.position ?? null;
+        const row = await holdState(a, `run ${n}: ${arg}`, {touches: touch?.contacts ?? touch, travelFromTouchMm: touchAt && p ? a.dist(p.position, touchAt) : null});
+        run.rows.push({step: stepSpec, held: row.held, placed: row.placed, contact: row.contact, limited: row.limited, placedTools: row.placedTools, maxDisplacementMm: row.maxDisplacementMm, moved: row.moved, card: row.card, touches: row.touches, travelFromTouchMm: row.travelFromTouchMm});
+        if (arg && arg.startsWith('still')) await a.still('x2-holdprobe-' + n + '-' + arg);
+      }
+      else { await a.selectHand('left'); await a.holdKey(op === 'W' ? 'KeyW' : op === 'S' ? 'KeyS' : op, Number(arg)); await delay(600); }
+    }
+  }
+}
+
+/** Stage demo (X2, the walk-through checked end to end): one drawn tumour place (options.target), ordinary controls only, every verdict read from the engine.
+ * 1 the CUSA brought by F and fed by W: where it stops and on what; 2 the CUSA withdrawn, the left hand's brain retractor pointed onto the cortex beside it (options.at) and
+ * pushed with W (held by the hand: its reaction from the POSE slot); 3 the CUSA brought again and fed: reached or not; 4 a CUSA stroke (Space with a short W feed):
+ * the cells the engine emptied; 5 the left hand withdraws the retractor: the drawn surface at the target over 10 s, the emptied cells again; 6 a tool exchange of the right
+ * hand and a visit to another place (options.siteB) and back: the emptied cells again and the reach without the retractor. */
+async function accessDemo(a) {
+  const {press, wait} = a, tol = a.options.tolMm ?? 2, t0 = Date.now();
+  await ensureView(a);
+  const settle = slot => wait(async () => !(await a.cardText(slot))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000).catch(() => {});
+  const drawn = await pixelDrawing(a, a.options.target, 'tumor');
+  if (!drawn) throw Error('the target is not drawn as tumour in the working view');
+  const T = drawn.point, px = {x: drawn.pixel[0], y: drawn.pixel[1]};
+  const facts = async (slot, label, extra = {}, still = null) => {
+    const f = await handFacts(a, slot, T);
+    const row = {label, slot, distMm: f.distMm, reachedTumour: f.distMm <= tol && touchesTumour(f), ...f, ...extra};
+    (a.out.demo ??= []).push(row);
+    await a.step('demo: ' + label, {demo: row}, still);
+    return row;
+  };
+  a.out.target = {drawn, query: await askQuery(a, 'right', T)};
+  // 1 the CUSA toward the drawn tumour
+  await a.begin();
+  const b1 = await bringAt(a, 'right', px);
+  const f1 = await advanceTo(a, 'right', T, {tolMm: tol, maxMs: 8000});
+  const before = await facts('right', '1 the CUSA brought (F) and fed (W) toward the drawn tumour', {bring: b1.events.filter(e => e.event === 'surgical-bring-result').map(e => e.message ?? 'ok'), feed: f1}, 'x2-demo-1-cusa-stopped');
+  // 2 the retractor
+  await a.begin();
+  await a.selectHand('right'); await press('Withdraw right hand').catch(() => {}); await delay(2500);
+  await a.selectHand('left'); await press('Brain retractor'); await settle('left'); await delay(1200);
+  await ensureView(a);
+  const R = await pixelDrawing(a, a.options.at, null, 3);
+  if (!R) throw Error('the cortex to retract is not drawn');
+  const surfaceBefore = await a.surfaceAt(px.x, px.y);
+  const b2 = await bringAt(a, 'left', {x: R.pixel[0], y: R.pixel[1]});
+  const touchTip = (await a.pose('left')).position;
+  await a.holdKey('KeyW', a.options.pushMs ?? 1000); await delay(1500);
+  const surfaceRetracted = await a.surfaceAt(px.x, px.y);
+  const retract = await facts('left', '2 the retractor pointed onto the cortex (F) and pushed (W) by the left hand', {at: R, bring: b2.events.filter(e => e.event === 'surgical-bring-result').map(e => e.message ?? 'ok'),
+    bladeTravelMm: a.dist((await a.pose('left')).position, touchTip), drawnSurfaceAtTargetMovedMm: surfaceBefore && surfaceRetracted ? a.dist(surfaceBefore, surfaceRetracted) : null,
+    targetDrawnNow: await drawnAt(a, px)}, 'x2-demo-2-retracted');
+  // 3 the CUSA again
+  await a.begin();
+  const T3 = (await pixelDrawing(a, T, 'tumor', 4)) ?? drawn;
+  const b3 = await bringAt(a, 'right', {x: T3.pixel[0], y: T3.pixel[1]});
+  const f3 = await advanceTo(a, 'right', T, {tolMm: tol, maxMs: 9000});
+  const after = await facts('right', '3 with the retraction held: the CUSA brought (F) and fed (W) again', {bring: b3.events.filter(e => e.event === 'surgical-bring-result').map(e => e.message ?? 'ok'), feed: f3, drawnNow: T3,
+    query: await askQuery(a, 'right', T)}, 'x2-demo-3-cusa-again');
+  // 4 removal
+  await a.begin();
+  const removal = await cusaStroke(a, 'right', T, {feedMs: a.options.feedMs ?? 900, holdMs: a.options.strokeMs ?? 2500});
+  const nearMm = removal.tip ? a.dist(removal.tip, T) : null;
+  await facts('right', '4 a CUSA stroke (Space held, W 0.9 s)', {removed: {count: removal.removedCellsAddedCount, cells: removal.removedCellsAdded, subSamplesBefore: removal.subSamplesBefore, subSamplesAfter: removal.subSamplesAfter, tipToTargetMm: nearMm}}, 'x2-demo-4-removed');
+  // 5 release
+  await a.begin();
+  await a.selectHand('left'); await press('Withdraw left hand').catch(() => {});
+  const released = Date.now(), recovery = [];
+  for (const t of [500, 2500, 5000, 10000]) { while (Date.now() - released < t) await delay(100); recovery.push({t, surface: await a.surfaceAt(px.x, px.y)}); }
+  const kept = async () => { const v = await engineView(a); const s = new Set(v.removed ?? []); return removal.removedCellsAdded.filter(c => s.has(c)).length; };
+  await facts('right', '5 10 s after the left hand withdrew the retractor', {recovery: recovery.map(r => ({t: r.t, movedFromRetractedMm: r.surface && surfaceRetracted ? a.dist(r.surface, surfaceRetracted) : null, fromBeforeMm: r.surface && surfaceBefore ? a.dist(r.surface, surfaceBefore) : null})),
+    keptAfterRelease: await kept()}, 'x2-demo-5-released');
+  // 6 tool exchange, another place and back
+  await a.begin();
+  await a.selectHand('right'); await press('Frazier suction'); await settle('right'); await delay(1500);
+  await press('CUSA'); await settle('right'); await delay(1500);
+  const keptAfterExchange = await kept();
+  await ensureView(a);
+  if (a.options.siteB) { const B = await pixelDrawing(a, a.options.siteB, null, 3); if (B) await bringAt(a, 'right', {x: B.pixel[0], y: B.pixel[1]}); }
+  await ensureView(a);
+  const T6 = (await pixelDrawing(a, T, null, 4)) ?? drawn;
+  const b6 = await bringAt(a, 'right', {x: T6.pixel[0], y: T6.pixel[1]});
+  const f6 = await advanceTo(a, 'right', T, {tolMm: tol, maxMs: 9000});
+  const back = await facts('right', '6 after a tool exchange and a visit to B, back without the retractor: F and W', {bring: b6.events.filter(e => e.event === 'surgical-bring-result').map(e => e.message ?? 'ok'), feed: f6,
+    keptAfterExchange, keptAtReturn: await kept(), drawnNow: T6, query: await askQuery(a, 'right', T)}, 'x2-demo-6-back');
+  a.out.verdicts = {drawn: drawn.material === 'tumor', inaccessibleBefore: !before.reachedTumour, stopBeforeMm: before.distMm, retractorLoadedN: retract.reactionN, reachedAfter: after.reachedTumour, tipAfterMm: after.distMm,
+    removedAtTarget: removal.removedCellsAddedCount, keptAfterRelease: (a.out.demo.find(r => r.label.startsWith('5')) ?? {}).keptAfterRelease, keptAfterExchange, keptAtReturn: back.keptAtReturn, reachedWithoutRetractor: back.reachedTumour};
   a.out.durationS = (Date.now() - t0) / 1000;
 }
 
