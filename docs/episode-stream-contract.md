@@ -60,6 +60,19 @@ Native Sandbox has its own publisher and process memory measurements.
 
 Each 112-byte slot still starts at payload offset `88 + slotIndex * 112`. The new little-endian layout is `<16s32sdddddddBB6x`. The slot flag byte at offset 104 keeps bits 1, 2, 4 and 8. Bit 16 means the control reported contact or cutting dwell. Bit 32 means that contact limited or stopped the control. Bit 64 (native episodes only, December 14) means an instrument of this hand was left in the field: the hand changed tool and the instrument it held a retained hold with stays there, still loaded (`placed`). Offset 105 is the control's outcome-class byte, using the existing class codes from the POSE header. 255 represents an absent or unclassified control. Bytes 106 through 111 are padding.
 
+**POSE layout revision 2: the tissue's reaction per hand (native episodes, O1, December 21).** The POSE flag `256`
+(`POSE_REACTION`) in the header word at payload offset 80 declares that every slot carries `reactionN`, a little-endian
+f32 at slot offset 108 (bytes 106 and 107 stay padding; slot layout `<16s32sdddddddBB2xf`, still 112 bytes, so no byte is
+added per tick). It is what the world pushes back on that hand's tool this tick, in newtons, as a magnitude (no frame):
+the soft solve's reaction on the tool plus the tick-average impulse of free bodies on it, or, when stiff anatomy or the
+other tool stops the tool, the hand's force that the stop balances (`HandView.tissueReaction`, `physics/runner.hpp`). It
+is 0, never absent, when the tool touches nothing. Under a press (`pressN`) the hand's own force is the set force, so this
+is the measure of whether the tissue holds the tool or gives way: on exposed brain a 1 N press meets 0.013 N.
+Revision 1 wrote those bytes as zero padding and never sets the flag; a decoder reads `reactionN` only under the flag, so
+every recorded unit stream decodes unchanged (`desktop/tests/surgical-state-stream.test.mjs`,
+`tests/test_surgical_state_stream.py`). The hand card says *tissue 0.013 N* whenever the hand touches something, and
+*pressing 1.00 N · tissue 0.013 N* under R.
+
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
 
 For native Rigid and Contact 7, a free-body impact sets contact on that hand.

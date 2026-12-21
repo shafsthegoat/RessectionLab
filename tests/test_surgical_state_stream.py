@@ -158,6 +158,19 @@ def test_pose_frame_layout_and_outcome_classes():
     # A4: a native POSE names the newest field revision of its tick in the formerly reserved word.
     declared = stream.pose_payload(Engine, {'stateId': state_id, 'geometryRevision': 4321})
     assert len(declared) == len(payload) and stream.decode_pose(declared)['geometryRevision'] == 4321
+    # POSE layout revision 2 (O1): a slot's reactionN rides in revision 1's zero padding, flagged; same size. A record
+    # without it is byte-identical to revision 1 and decodes without the field.
+    assert not pose['flags'] & stream.POSE_REACTION and 'reactionN' not in pose['slots']['right']
+    assert payload[88 + 112 + 106:88 + 2 * 112] == b'\0' * 6
+    Engine.state['slots']['right']['reactionN'] = .0125
+    Engine.state['slots']['left']['reactionN'] = 0.
+    reacting = stream.pose_payload(Engine, {'stateId': state_id})
+    decoded = stream.decode_pose(reacting)
+    assert len(reacting) == len(payload) and decoded['flags'] & stream.POSE_REACTION
+    assert decoded['slots']['right']['reactionN'] == pytest.approx(.0125, rel=1e-7)
+    assert decoded['slots']['left']['reactionN'] == 0.
+    for slot in Engine.state['slots'].values():
+        del slot['reactionN']
     with pytest.raises(ValueError):
         stream.parse_header(b'XXXX' + data[4:])
     assert stream.outcome_class({'status': 'accepted', 'events': [{'kind': 'contact_stop'}]}) == stream.CONTACT_STOP

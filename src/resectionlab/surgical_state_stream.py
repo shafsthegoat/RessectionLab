@@ -36,7 +36,7 @@ POSE, FIELD, END, UNIT = 1, 2, 3, 4
 MAX_PAYLOAD = 64 * 1024 * 1024
 _HEADER = struct.Struct('<4sHHIIIHHQ')          # 32 bytes, then the loop id
 _POSE = struct.Struct('<dddddIBBBB32sII')        # 88 bytes, then slots
-_SLOT = struct.Struct('<16s32sdddddddBB6x')      # 112 bytes
+_SLOT = struct.Struct('<16s32sdddddddBB2xf')     # 112 bytes; the f32 is the slot's reaction (POSE_REACTION), else 0 (padding)
 _FIELD = struct.Struct('<IIII32sHHId')            # 64 bytes, then tokens
 _SECTION = struct.Struct('<HHIQ')                 # 16 bytes
 STATUS = {'accepted': 0, 'partial': 1, 'rejected': 2}
@@ -47,6 +47,9 @@ PIAL = 'sourcePialBoundaryV1'
 PIAL_FIELD = 'positionsByVertexLE'
 # Pose flags.
 FINAL, RELEASE_CHECKED, BEHIND, CONTACT = 1, 2, 4, 8
+# POSE layout revision 2 (O1, December 21): the slots carry ``reactionN`` (f32 at slot byte 108, which revision 1 wrote as
+# zero padding). Same size; an older record has the flag clear and decodes without the field.
+POSE_REACTION = 256
 SLOT_CONTACT, SLOT_CONTACT_STOP, SLOT_PLACED = 16, 32, 64   # SLOT_PLACED: native episode, an instrument of this hand is left in the field
 
 # Operator-observable outcome classes (never the material or structure the engine met).
@@ -149,6 +152,8 @@ def pose_payload(engine, meta, flags=0):
     if state.get('contact'):
         flags |= CONTACT
     parts = []
+    if any('reactionN' in slot for slot in slots.values()):
+        flags |= POSE_REACTION
     for name in sorted(slots):
         slot = slots[name]
         x, y, z = slot['position']
@@ -169,7 +174,7 @@ def pose_payload(engine, meta, flags=0):
                 if code not in _DWELL and klass in (CONTACT_LIMIT, CONTACT_STOP):
                     bits |= SLOT_CONTACT_STOP
         parts.append(_SLOT.pack(_text(name, 16), _text(slot.get('instrument') or '', 32), float(x), float(y), float(z),
-                                float(qx), float(qy), float(qz), float(qw), bits, klass))
+                                float(qx), float(qy), float(qz), float(qw), bits, klass, float(slot.get('reactionN') or 0.)))
     head = _POSE.pack(float(meta.get('simulatedS', 0.)), float(state.get('elapsedSeconds') or 0.),
                       float(meta.get('lagS', 0.)), float(meta.get('committedEpochMs', 0.)),
                       float(meta.get('startEpochMs', 0.)), int(clock.get('ticks') or 0),
@@ -185,14 +190,15 @@ def decode_pose(payload):
      geometry) = _POSE.unpack_from(payload, 0)
     slots = {}
     for i in range(count):
-        name, instrument, x, y, z, qx, qy, qz, qw, bits, slot_class = _SLOT.unpack_from(
+        name, instrument, x, y, z, qx, qy, qz, qw, bits, slot_class, reaction = _SLOT.unpack_from(
             payload, _POSE.size + i * _SLOT.size)
         slots[name.rstrip(b'\0').decode()] = {
             'instrument': instrument.rstrip(b'\0').decode(), 'position': [x, y, z], 'quaternion': [qx, qy, qz, qw],
             'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8),
             'contact': bool(bits & SLOT_CONTACT), 'contactStop': bool(bits & SLOT_CONTACT_STOP),
             'placed': bool(bits & SLOT_PLACED),
-            'outcomeClass': None if slot_class == OTHER else CLASS_NAMES.get(slot_class)}
+            'outcomeClass': None if slot_class == OTHER else CLASS_NAMES.get(slot_class),
+            **({'reactionN': reaction} if flags & POSE_REACTION else {})}
     return {'simulatedS': simulated, 'elapsedSeconds': elapsed, 'lagS': lag, 'committedEpochMs': committed,
             'startEpochMs': started,
             'worldTicks': ticks, 'status': {v: k for k, v in STATUS.items()}.get(status),

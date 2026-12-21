@@ -16,6 +16,9 @@ const OPERATION=['move','apply','activate','deactivate'] as const;
 export const OUTCOME_CLASSES:Record<number,string>={0:'accepted',1:'contact-stop',2:'contact-limit',3:'cutting-dwell',4:'refused-tool',
   5:'refused-workspace',6:'refused-guard',7:'engine-limit',8:'grip-release-unavailable',255:'refused-other'};
 export const POSE_FINAL=1,POSE_RELEASE_CHECKED=2,POSE_BEHIND=4,POSE_CONTACT=8;
+/** POSE layout revision 2 (O1, December 21): each slot carries reactionN as f32 at slot byte 108 (revision 1's zero padding,
+ * same size). A record without the flag is revision 1 and decodes without the field. */
+export const POSE_REACTION=256;
 const PIAL='sourcePialBoundaryV1',PIAL_FIELD='positionsByVertexLE';
 
 /** A frame as the main process forwards it (desktop/electron/sidecar.cjs StreamFrameReader). */
@@ -25,7 +28,9 @@ export interface AcceptedSlotPose {instrument:string;position:[number,number,num
   /** Native episodes: an instrument of this hand was left in the field (a placed hold survives the hand changing tool). */
   placed?:boolean;
   // Gesture streams report state contact. Persistent episodes report the slot's control outcome.
-  contact:boolean;contactLimited?:boolean;outcomeClass?:string|null}
+  contact:boolean;contactLimited?:boolean;outcomeClass?:string|null;
+  /** POSE revision 2 (native episode): what the world pushes back on the tool this tick, N; 0 when it touches nothing. */
+  reactionN?:number}
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
 export interface AcceptedPose {loopId:string;poseSeq:number;quantum:number;inputSeq:number;stateId:string;simulatedS:number;
   elapsedSeconds:number;lagS:number;committedEpochMs:number;startEpochMs:number;worldTicks:number;status:string|null;operation:string;outcomeClass:string;
@@ -91,13 +96,14 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   const p=h.payload,view=new DataView(p.buffer,p.byteOffset,p.byteLength);
   const count=p[47];
   if(p.byteLength!==POSE_BYTES+count*SLOT_BYTES)fail('pose size');
-  const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT);
+  const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION);
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
     slots[cstr(p.subarray(o,o+16))]={instrument:cstr(p.subarray(o+16,o+48)),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
       active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),
       contact:episode?!!(bits&16):contact,
-      ...(episode?{contactLimited:!!(bits&32),placed:!!(bits&64),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{})};
+      ...(episode?{contactLimited:!!(bits&32),placed:!!(bits&64),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{}),
+      ...(reaction?{reactionN:view.getFloat32(o+108,true)}:{})};
   }
   return {loopId:frame.loopId,poseSeq:h.seq,quantum:h.quantum,inputSeq:h.inputSeq,simulatedS:view.getFloat64(0,true),
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),

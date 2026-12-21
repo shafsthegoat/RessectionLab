@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {FieldStreamDecoder,decodePose,POSE_CONTACT,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
+import {FieldStreamDecoder,decodePose,POSE_CONTACT,POSE_REACTION,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
   FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_DEFORMATION,FIELD_FLUID} from '../src/surgical-state-stream.ts';
 import {SurgicalViewDeltaStore,surgicalViewChange} from '../src/surgical-view-delta.ts';
 
@@ -44,6 +44,21 @@ test('a POSE frame carries the engine pose bit for bit',()=>{
   assert.equal(pose.outcomeClass,'contact-stop');assert.equal(pose.worldTicks,130);assert.equal(pose.flags&POSE_CONTACT,0);
   assert.deepEqual(pose.slots.right,{instrument:'cusa',position:[1.5,-2.25,3.125],quaternion:[0,0,.6,.8],active:true,inserted:true,grip:false,held:false,contact:false});
   assert.equal(pose.committedEpochMs,1700000000000.5);assert.equal(pose.startEpochMs,1699999999800.25);
+});
+
+test('a POSE record of layout revision 1 decodes unchanged and revision 2 adds each slot\'s reaction (O1)',()=>{
+  // The golden frame is revision 1 (no POSE_REACTION flag), as every recorded unit stream before December 21.
+  const old=decodePose(frames[2],true);
+  assert.equal(old.flags&POSE_REACTION,0);assert.equal('reactionN' in old.slots.right,false);
+  // Revision 2: the flag in the POSE word at 80 and an f32 at slot byte 108 (revision 1's zero padding); same size.
+  const bytes=frames[2].bytes.slice(),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),payload=view.getUint16(6,true);
+  view.setUint32(payload+80,view.getUint32(payload+80,true)|POSE_REACTION,true);
+  const slots=bytes[payload+47];
+  for(let i=0;i<slots;i++)view.setFloat32(payload+88+i*112+108,.0125*(i+1),true);
+  const pose=decodePose({...frames[2],bytes},true);
+  assert.equal(bytes.byteLength,frames[2].bytes.byteLength);
+  assert.deepEqual(Object.values(pose.slots).map(s=>s.reactionN),Array.from({length:slots},(_,i)=>Math.fround(.0125*(i+1))));
+  assert.deepEqual({...pose.slots.right,reactionN:undefined},{...old.slots.right,reactionN:undefined});
 });
 
 test('typed field records edit one persistent buffer per field in place, by range and by key',()=>{

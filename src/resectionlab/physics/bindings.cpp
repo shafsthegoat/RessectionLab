@@ -317,6 +317,7 @@ py::dict hand_dict(const HandView& v) {
     d["rigidReactionN"] = std::vector<double>{v.rigidReaction.x, v.rigidReaction.y, v.rigidReaction.z};
     d["contact"] = v.contact;
     d["limited"] = v.limited;
+    d["tissueReactionN"] = v.tissueReaction;
     d["removedSubSamples"] = v.removedSubSamples;
     d["removedCells"] = v.removedCells;
     d["cutLaw"] = v.cutLaw.empty() ? py::object(py::none()) : py::object(py::str(v.cutLaw));

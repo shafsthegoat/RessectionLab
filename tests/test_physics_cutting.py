@@ -1331,7 +1331,10 @@ def test_a_press_rests_the_hand_on_the_tissue_at_the_set_force():
     press direction (the goal's, else the shaft): the hand's own spring rests on the wall at the set force, the command
     follows the tool at no more than the steering cap (15 mm/s), and an over-set offset is released at once."""
     w = _press_world()
+    assert w.hands()[1]['tissueReactionN'] == 0.             # POSE reactionN (O1): 0 when the tool touches nothing
     rows = _press(w, 3., 60, pressDirZ=-1.)
+    # A stiff wall stops the tool: what it pushes back is the hand's force that the stop balances, the set force.
+    assert w.hands()[1]['tissueReactionN'] == pytest.approx(3., abs=.05)
     speeds = [(a[0] - b[0]) * w.rate_hz for a, b in zip(rows, rows[1:])]
     assert max(speeds) <= 15. + 1e-6                       # approach at most the steering cap
     assert rows[-1][2] and rows[-1][1] == pytest.approx(3., abs=.05)

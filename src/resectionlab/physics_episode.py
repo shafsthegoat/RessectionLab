@@ -1280,6 +1280,9 @@ class _Publication:
             slots[hand['slot']] = {'instrument': hand['instrument'], 'position': hand['position'],
                                    'quaternion': hand['quaternion'], 'active': hand['active'],
                                    'inserted': hand['inserted'], 'grip': hand.get('holding') == 'jaw'}
+            if 'tissueReactionN' in hand:
+                # What the world pushes back on the tool this tick, 0 out of contact (runner.hpp HandView.tissueReaction).
+                slots[hand['slot']]['reactionN'] = float(hand['tissueReactionN']) if hand.get('contact') else 0.
             if hand.get('holding') in ('placed', 'suction', 'jaw'):
                 holds[hand['slot']] = hand['holding']
         for tool in frame.get('placed') or ():

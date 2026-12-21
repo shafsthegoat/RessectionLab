@@ -846,6 +846,11 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
     assert slots['left']['placed'] and not slots['left']['held'] and not slots['right']['placed']
     slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right')], [{**tool, 'attached': True}])
     assert slots['left']['held'] and not slots['left']['placed']
+    # POSE revision 2 (O1): each hand's tissue reaction, 0 when the tool touches nothing (never absent).
+    touching = {**hand('right'), 'contact': True, 'tissueReactionN': .013}
+    slots = pose_bits([{**hand('left'), 'tissueReactionN': .5}, touching])
+    assert slots['left']['reactionN'] == 0. and slots['right']['reactionN'] == pytest.approx(.013, rel=1e-6)
+    assert 'reactionN' not in pose_bits([hand('left'), hand('right')])['right']   # a build without the field: revision 1
 
 
 def test_the_irrigators_flow_is_the_native_families_flow_and_nothing_else_is_renamed():
