@@ -43,7 +43,7 @@ inline Step step(int sub, int axis, int dir) {
 Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
     for (const auto& tool : scene_->instruments())
         for (const auto& [key, value] : tool.numbers)
-            (void)key, (void)value;   // v4 writes the bond section whatever the catalogue (v3 did so only with closure devices)
+            if ((key == "plateStrengthN" || key == "threadStrengthN") && value > 0.) legacy_ = 3;   // v4 always writes bonds
     // Read once per world, outside the tick (an execution choice, never archived).
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
@@ -753,7 +753,14 @@ void Attach::publish(World& world, Publication& out, std::uint64_t revision, boo
     published_ = std::move(now);
 }
 
-void Attach::save(Writer& w) const {
+void Attach::save(Writer& w) const { save_as(w, revision_); }
+
+std::uint32_t Attach::omitted_state(Writer& w) const {
+    save_as(w, legacy_);   // called at registration: the state is the empty family's
+    return legacy_;
+}
+
+void Attach::save_as(Writer& w, std::uint32_t revision) const {
     w.u32(nextId_);
     w.u64(deferred_.size());
     for (auto c : deferred_) w.i64(c);
@@ -770,8 +777,8 @@ void Attach::save(Writer& w) const {
         w.vec3(d.velocity);
         w.boolean(d.entered);
     }
-    if (revision_ >= 4) w.u32(params_.supportRevision);
-    if (revision_ >= 3) {
+    if (revision >= 4) w.u32(params_.supportRevision);
+    if (revision >= 3) {
         w.u32(nextBond_); w.u64(bonds_.size());
         for (const auto& b : bonds_) {
             w.u32(b.id); w.u32(b.body); b.a.save(w); b.b.save(w);

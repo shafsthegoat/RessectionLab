@@ -579,7 +579,10 @@ assumed rate. Scenes without the number keep the earlier law bit for bit.
 and the kerf's temperature tint are illustrative.
 
 **A flap of any size comes free (O1, December 21).** Attach v4 declares `supportRevision` (archived; new worlds 2,
-archives before v4 1, selectable through the attach parameters). Under revision 2 a bone (rigid-class) component is
+archives before v4 1, selectable through the attach parameters). A v4 world always archives its attach section, even
+while it holds nothing; an archive without the section was written before v4 (the empty family was left out) and
+restores as v2, or v3 with closure devices, at support revision 1, with the old bytes (fixed after the replay of
+recording `830c7a06` diverged under the first v4 build). Under revision 2 a bone (rigid-class) component is
 supported when its flood passes half of the samples of the start component it belongs to, or reaches the scene's
 boundary, instead of when a sample lies 60 mm from the flood's seed or the flood passes 1,048,576 samples. Under the old
 rule a flap wider than about 60 mm never came free, whatever was cut. The start components are found once per world in

@@ -5,6 +5,7 @@ checked) and replaced the revision-1 fit in ``test_calibration_reproduction``.""
 import math
 import os
 import re
+import struct
 import sys
 import threading
 import time
@@ -778,3 +779,74 @@ def test_a_flap_cut_all_the_way_round_is_free_however_wide_it_is():
     assert flaps[0]['massKg'] == pytest.approx(expected, rel=1e-9) and flaps[0]['cells'] > math.pi * 33 ** 2 * 3 * .9
     assert not [d for d in _wide_plate(1).attach.detachments() if not d['soft']]
     assert w.attach.parameters['supportRevision'] == 2
+
+
+def _families(archive):
+    """The family sections of a physics world archive (world.hpp): [(name, version, start, stop)], plus the families
+    section's own (body start, stop)."""
+    u64 = lambda at: struct.unpack_from('<Q', archive, at)[0]
+
+    def section(at):
+        n = u64(at)
+        tag = archive[at + 8:at + 8 + n].decode()
+        version = struct.unpack_from('<I', archive, at + 8 + n)[0]
+        return tag, version, at, at + 8 + n + 12, at + 8 + n + 12 + u64(at + 8 + n + 4)
+
+    pos = 12   # magic, archive format
+    for _ in range(3):   # world, clock, hands
+        pos = section(pos)[4]
+    tag, _, head, body, end = section(pos)
+    assert tag == 'families' and end == len(archive)
+    out, at = [], body + 8
+    for _ in range(u64(body)):
+        name, version, start, inner, stop = section(at)
+        out.append((name, version, start, inner, stop))
+        at = stop
+    return out, head, body
+
+
+def _without(archive, name):
+    """``archive`` as a build before the family's v4 wrote it: the family's section left out (count and length fixed)."""
+    families, head, body = _families(archive)
+    _, _, start, _, stop = next(f for f in families if f[0] == name)
+    out = bytearray(archive[:start] + archive[stop:])
+    struct.pack_into('<Q', out, body, len(families) - 1)
+    struct.pack_into('<Q', out, body - 8, len(out) - body)
+    return bytes(out)
+
+
+def test_an_archive_without_an_attach_section_replays_support_revision_1_with_its_old_bytes():
+    """O1 fix of attach v4: a world always archives its attach declaration from v4 on; an archive without the section
+    (written before v4, when the empty family was left out) restores as the catalogue's old version (2 here, 3 with
+    closure devices) with support revision 1, leaves the section out again while it is empty, and after its first
+    detachment writes the pre-v4 layout (no support revision, no bonds without closure devices). A new world keeps v4 and
+    support revision 2 through its own archive."""
+    import test_physics_gravity as tg
+    labels = np.zeros((110, 110, 12), np.uint16)   # as _wide_plate: the plate beyond the kerf is supported under both
+    labels[:, :, 5:8] = 2
+    regions = [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920., **cut.params('bone')}]
+    scene = native.Scene(labels, np.eye(4), regions, [], tg.MATERIAL, None, [0., 0., -9.80665])
+
+    def disc(w):
+        for deg in np.arange(0., 360., 5.):
+            t = math.radians(deg)
+            p = [55. + 6. * math.cos(t), 55. + 6. * math.sin(t)]
+            w.grid.clear_solid({'kind': 'capsule', 'a': [*p, 3.], 'b': [*p, 9.], 'radius': .9}, ['bone'])
+        w.tick()
+        assert [d for d in w.attach.detachments() if not d['soft']]
+        return {f[0]: f for f in _families(w.snapshot())[0]}
+
+    new = native.World(scene)
+    baseline = new.snapshot()
+    assert {f[0]: f[1] for f in _families(baseline)[0]}['attach'] == 4   # declared even while empty
+    old = native.World(scene)
+    old.restore(_without(baseline, 'attach'))
+    assert old.attach.parameters['supportRevision'] == 1
+    assert old.snapshot() == _without(baseline, 'attach')   # still left out while empty, as before v4
+    new.restore(baseline)
+    assert new.attach.parameters['supportRevision'] == 2
+    a, b = disc(old)['attach'], disc(new)['attach']
+    assert a[1] == 2 and b[1] == 4
+    old_body, new_body = old.snapshot()[a[3]:a[4]], new.snapshot()[b[3]:b[4]]
+    # v4 = the v2 body, then the support revision (u32) and the bond section (u32 next id, u64 count 0).
+    assert new_body[:len(old_body)] == old_body and len(new_body) == len(old_body) + 4 + 12

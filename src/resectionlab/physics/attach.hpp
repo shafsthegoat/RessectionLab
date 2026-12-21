@@ -124,6 +124,10 @@ public:
     const auto& bonds() const { return bonds_; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
+    // OMITTED STATE (O1 fix of v4): the registration state is the pre-v4 empty family (v2, or v3 with closure devices,
+    // support revision 1). A world that archives it is a v4 world, so it always writes its section (never omitted); an
+    // archive without an attach section is older than v4 and restores as v2/v3 with support revision 1 and its old bytes.
+    std::uint32_t omitted_state(Writer& w) const override;
     void before_hands(World& world, double dt) override;
     void after_families(World& world, double dt) override;
     void restored(World& world) override;
@@ -143,6 +147,8 @@ public:
 
 private:
     std::uint32_t revision_ = 4, nextBond_ = 0x40000000;   // v4 (O1): bonds always written, then the support revision
+    std::uint32_t legacy_ = 2;   // the version this catalogue had before v4: 3 with closure devices, else 2
+    void save_as(Writer& w, std::uint32_t revision) const;
     // SUPPORT REVISION 2: the start's bone components (cell-level, face-connected cells of one rigid bond group), built once.
     mutable bool startComponentsBuilt_ = false;
     mutable std::unordered_map<std::int64_t, std::int32_t> startComponent_;
