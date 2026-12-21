@@ -128,8 +128,11 @@ accepted POSE and installed hand agree, and whose drawn hand the viewer itself
 marks `hidden: "tip off screen"` (the tip projects outside the frame), is
 classified `outside-view`: the engine applied it and the world holds the change,
 but no drawing can show it, so it is counted for what it is and never enters
-the response times. A hand with no stated reason, a `hidden mesh`, or any other
-kind of input (a move, an apply) stays `unexplained`.
+the response times. A steer or exchange of a parked tool (neither the hand before
+the input nor any accepted hand of its command is inserted) whose drawn hand is
+`hidden mesh` is also `outside-view` (R2): the surgeon view does not draw a parked
+tool. An inserted tool that is not drawn, a hand with no stated reason, or any
+other kind of input (a move, an apply) stays `unexplained`.
 
 ### Native wet-field fields (P5a)
 
@@ -428,6 +431,12 @@ and keeps its own misses. Earlier traces retain their original gate.
   depth text on the card must have changed from the pre-input fence
   at the corresponding engine sample. A stationary apply still needs
   its field effect. A4 retains the latency to drawn removal.
+* Heat without travel is an effect (R2). An accepted or partial
+  bipolar effect that delivered electrical energy (`electricalJ > 0`)
+  is drawn by the first completed frame whose field revision, and
+  content revision when stated, reaches the effect's revision. The
+  meter's kind is `heat`. It is a revision test: the thermal and
+  coagulation fields of that tick are installed, not a pixel change.
 * A change of tool or insertion state can be read on the card even
   if a shaft was visible at input. Check the old and new committed
   text and require the new instrument and state in the stamped pose.

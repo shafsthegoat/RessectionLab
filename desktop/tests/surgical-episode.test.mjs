@@ -858,6 +858,18 @@ function nativeMeter(kind,params={}){
   return {sender,meter,effect,draw};
 }
 
+test('R2: a steer of a parked tool that the surgeon view does not draw is outside the view, an inserted one stays a display miss',()=>{
+  const classOf=meter=>meter.summary().commandEvidence[0].classificationEvidence.classification;
+  for(const inserted of [false,true]){
+    const {meter,effect,draw}=nativeMeter('steer');
+    const acceptedHand={instrument:'cusa',position:[0,0,.125],quaternion:[0,0,0,1],active:false,inserted};
+    effect({acceptedHand,movedMm:.125});
+    draw(1,1,{position:[0,0,.125],inserted},{visible:false,hidden:'hidden mesh'});
+    assert.equal(meter.summary().measured,0);
+    assert.equal(classOf(meter),inserted?'unexplained':'outside-view',inserted?'inserted':'parked');
+  }
+});
+
 test('native placement and activation require the changed state in a visible, completed frame',()=>{
   for(const kind of ['place','activate']){
     const {meter,effect,draw}=nativeMeter(kind);
@@ -1042,6 +1054,29 @@ test('a liquid command needs a changed, settled liquid drawing at or after its f
   assert.equal(meter.summary().measured,0);
   finish(3,2,'level');
   assert.equal(meter.summary().matches[0].ms,75);
+});
+
+test('R2: a delivered bipolar dose without travel is drawn with the first completed frame of its tick',()=>{
+  const {meter,effect}=nativeMeter('apply');
+  effect({electricalJ:.125,movedMm:.0003});
+  const finish=(serial,revision,content)=>{
+    meter.frame(serial,{episodeId:'ep',at:serial*25-5,poseRevision:revision,fieldRevision:revision,contentRevision:content,slots:{},removal:null});
+    meter.fence(serial,serial*25);
+  };
+  finish(0,0,0);
+  assert.equal(meter.summary().measured,0);
+  finish(1,1,0);              // the field is the tick's, but the drawn content is older: not yet
+  assert.equal(meter.summary().measured,0);
+  finish(2,1,1);
+  const result=meter.summary();
+  assert.equal(result.matches[0].effect,'heat');
+  assert.equal(result.matches[0].ms,50);
+  // No energy delivered: nothing to draw, as before.
+  const quiet=nativeMeter('apply');
+  quiet.effect({electricalJ:0,movedMm:.0003});
+  quiet.meter.frame(1,{episodeId:'ep',at:20,poseRevision:1,fieldRevision:1,contentRevision:1,slots:{},removal:null});
+  quiet.meter.fence(1,25);
+  assert.equal(quiet.meter.summary().measured,0);
 });
 
 test('fenced native cuts release only the matching admitted view and leave no pending ack',async()=>{

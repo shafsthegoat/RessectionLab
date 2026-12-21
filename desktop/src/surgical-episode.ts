@@ -362,7 +362,7 @@ const cutsMaterial=(effect:EpisodeInputEffect)=>!!(effect.removedSubSamples||eff
 const movesTool=(effect:EpisodeInputEffect)=>(effect.movedMm??0)>.001||!!effect.rotated;
 const physicalEffect=(effect:EpisodeInputEffect)=>cutsMaterial(effect)||movesTool(effect)||
   !!(effect.toolStateChanged||effect.materialChanged||(effect.liquidChanged??effect.aspiratedMm3));
-type PhysicalEffect='move'|'instrument'|'removal'|'liquid';
+type PhysicalEffect='move'|'instrument'|'removal'|'liquid'|'heat';
 const sameHand=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>a.instrument===b.instrument&&a.active===b.active&&a.inserted===b.inserted&&
   a.position.every((v,i)=>v===b.position[i])&&a.quaternion.every((v,i)=>v===b.quaternion[i]);
 type StreamTiming={publishedEpochMs?:number;mainReceivedEpochMs?:number;rendererAt:number};
@@ -475,7 +475,7 @@ export class EpisodeResponseMeter {
     const admittedAt=source===f.poseRevision?f.poseAdmittedAt:undefined;
     const drawnPose=this.poseTiming.get(source),publication=this.poseTiming.get(revision);
     const field=f.fieldRevision===null?undefined:this.fieldTiming.get(f.fieldRevision);
-    const usesField=effect==='removal'||effect==='liquid';
+    const usesField=effect==='removal'||effect==='liquid'||effect==='heat';
     const primary=usesField?field:drawnPose;
     const origin=this.rendererEpochOffset;
     const diff=(a:number|undefined,b:number|undefined)=>a===undefined||b===undefined?null:b-a;
@@ -708,6 +708,18 @@ export class EpisodeResponseMeter {
             f.liquid&&f.liquid.revision>=revision&&f.liquid.drawn!==prior.drawn);
           if(drawn)add(drawn,'liquid',revision);
         }
+        // R2: a delivered bipolar dose with no cut, liquid or drawable travel is a heat effect. The temperature and
+        // coagulation rows of every unit are installed with it, so its first drawn frame is the first completed frame
+        // whose installed field (and content, when reported) includes the tick that delivered the energy.
+        const heat=this.native&&!firstCut&&!liquid&&engineEffects.find(e=>(e.electricalJ??0)>0&&e.revision!=null&&
+          (e.status==='accepted'||e.status==='partial'));
+        if(heat&&ms===null){
+          const revision=heat.revision!;
+          miss='heat effect without a completed frame of its tick';
+          const drawn=fenced.find(f=>f.at>=s.at&&f.fieldRevision!=null&&f.fieldRevision>=revision&&
+            (f.contentRevision==null||f.contentRevision>=revision));
+          if(drawn){add(drawn,'heat',revision);addFirst(drawn,'heat',revision);}
+        }
         if(this.native){
           // A8. The card can precede admission of the field. Its own
           // stamped engine pose must establish the physical change.
@@ -795,6 +807,10 @@ export class EpisodeResponseMeter {
       const drawnBefore=beforeFrame?.slots?.[slot];
       const alreadyWithdrawn=this.native&&kind==='withdraw'&&!observedEffect&&!!before&&!before.inserted;
       const hiddenWithdraw=this.native&&kind==='withdraw'&&!!before&&before.inserted&&!!drawnBefore&&!drawnBefore.visible&&!drawnBefore.inView;
+      // R2: a steer or exchange of a parked tool (not inserted before or after, as the engine accepted it) moves a tool the surgeon
+      // view deliberately does not draw ('hidden mesh'). Nothing in view can change: outside the view, not a display miss.
+      const parkedHidden=this.native&&!!before&&!before.inserted&&engineEffects.some(e=>e.acceptedHand)&&
+        engineEffects.every(e=>!e.acceptedHand?.inserted)&&fenced.some(f=>f.at>=s.at&&f.slots?.[slot]?.hidden==='hidden mesh');
       const stopped=this.native&&engineEffects.length>0&&engineEffects.every(e=>e.contactStop==='CONTACT_FORCE_LIMIT'&&
         !physicalEffect(e)&&(!e.acceptedHand||!!before&&sameHand(e.acceptedHand,before)));
       const classificationEvidence=ms!==null?{classification:'applied',reason:'matching physical change in a completed frame'}:
@@ -807,6 +823,7 @@ export class EpisodeResponseMeter {
         stoppedBefore?{classification:'cancelled',reason:'EPISODE_STOPPED: the session stopped (Reset or leave) before the engine applied it'}:
         alreadyWithdrawn?{classification:'no-effect-by-law',reason:'ALREADY_WITHDRAWN: the tool was already withdrawn, so nothing could change'}:
         hiddenWithdraw?{classification:'outside-view',reason:'the tool was not drawn when it was withdrawn (hidden mesh, not in view), so nothing in view could change'}:
+        parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
       const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?'matching physical change in a completed frame':
