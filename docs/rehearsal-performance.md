@@ -16650,3 +16650,13 @@ groove in the bone rim has no black margin. Thin dark rims follow the upper edge
 seen edge-on; a still cannot say whether that is shading or a gap, so this is evidence for the renderer's owner, not a
 finding. D1's earlier `record300` failure of the same row was the engine throwing the drill 57 mm in one tick at the
 touch (hand-off item 3), not the harness.
+
+**Replays and the incision's stall.** The six frozen recordings, D1's two (`record300`, `record480`) and the three B1
+openings replay to their recorded digests exactly on the B1 build (HEAD `cdeca739` with liquid cooling; four
+workers; load 2.6–6.4): cea67453 `1f0512dc`, 4c1647b9 `93f1938e`, 02d3d177 `1e624a95`, 94347450 `c7b0d883`,
+bda8d72f `3b1edce2`, afa3872c `c2a73c18`, r300 `15188e40`, r480 `f9872c3c`, o1440b `d00381c7`, o1440c `644a01a0`,
+o1440d `f2ea3dab`. The scenes they recorded declare no `liquidCoolingPerS`, so their heat is unchanged. The replay of
+o1440d names the stall at the end of the incision: for 105 consecutive ticks the soft family takes 386–392 ms per tick.
+All of it is the scalp region's anatomy stage (`anatomyMs` 389.7, 589 elements); the solve itself takes about 3 ms.
+Over the whole replay, ticks are p95 17.6 ms and 263 exceed 25 ms. The recordings, runs, stills and replay reports are
+on the HDD under `qc/sandbox-20261220/b1/`.
